@@ -1,11 +1,12 @@
 // 间隔重复（Spaced Repetition）：从 Obsidian spaced-repetition 模块按功能迁移。
-// - 卡片语法：`问题::答案 #flashcards`、`问题:::答案`（双向）、多行块 `? / ??` 与自定义分隔符；
+// - 卡片语法：`问题::答案 #flashcards`、`问题:::答案`（双向）、多行块 `? / ??` / 结束标记与自定义分隔符；
 // - cloze 挖空（可配置 `==高亮==` / `**粗体**` / `{{大括号}}` 与自定义模式、编号/提示）、标题上下文；
 // - 层级牌组（标签子牌组 / frontmatter deck / 可选的文件夹转牌组）、忽略标签与目录、#review 笔记复习；
-// - 调度算法：SM-2（可配 baseEase / lapse / easyBonus / 负载均衡 / 最大间隔）与 FSRS（ts-fsrs，可配目标保留率）；
-// - 复习体验：卡片排序、Cram、跳过、延后、重置、撤销、来源跳转、卡片信息、下次间隔预览；
-// - 统计：牌组、状态分布、近 7 天历史、14 天到期预测；复习提醒（周期 / 启动检查 / 通知 / 声音 / 自动打开）；
-// - 数据保存在 srs.json，兼容旧版本 srs.json。
+// - 笔记复习 OSR：按 review 标签分牌组、链接图谱 PageRank 权重与最大链接贡献系数、笔记队列/下一篇笔记/自动下一笔记；
+// - 调度算法：SM-2（可配 baseEase / lapse / easyBonus / 负载均衡 / 最大间隔）、FSRS 与笔记 OSR（可起始日 startOfDay）；
+// - 复习体验：卡片排序、Cram、跳过（今日不再出现）、延后、重置、撤销、编辑/删除卡片、来源跳转、卡片信息、下次间隔预览；
+// - 统计：牌组树、状态/间隔/掌握度/成熟度分布、近 7 天历史、14 天到期预测、笔记统计；复习提醒（周期 / 启动检查 / 通知 / 声音 / 自动打开）；
+// - 数据保存在 srs.json，兼容旧版本 srs.json（含删除墓碑与编辑覆盖）。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {createEmptyCard, fsrs, Rating, State, type Card as FsrsCard, type CardInput, type FSRS, type Grade as FsrsGrade} from "ts-fsrs";
@@ -33,15 +34,30 @@ interface SrsSettings {
     singleLineReversedSeparator: string;
     multilineSeparator: string;
     multilineReversedSeparator: string;
+    multilineCardEndMarker: string;
     tagsToReview: string[];
     noteTagsToIgnore: string[];
+    noteFoldersToIgnore: string[];
+    openRandomNote: boolean;
+    autoNextNote: boolean;
+    maxNDaysNotesReviewQueue: number;
     ignoreFolders: string[];
     baseEase: number;
     lapsesIntervalChange: number;
     easyBonus: number;
     loadBalance: boolean;
     maximumInterval: number;
+    maxLinkFactor: number;
     fsrsDesiredRetention: number;
+    startOfDay: string;
+    initiallyExpandAllSubdecksInTree: boolean;
+    flashcardWidthPercentage: number;
+    flashcardHeightPercentage: number;
+    flashcardAgainText: string;
+    flashcardHardText: string;
+    flashcardGoodText: string;
+    flashcardEasyText: string;
+    showDeleteButtonInCardView: boolean;
     enableReviewReminders: boolean;
     reviewReminderIntervalMinutes: number;
     reviewReminderCheckOnStartup: boolean;
@@ -83,11 +99,29 @@ interface DayStats {
     easy: number;
 }
 
+interface SrsOverride {
+    question: string;
+    answer: string;
+    deck: string;
+    context: string;
+}
+
 interface SrsState {
     cards: SrsCard[];
     lastScan: number;
     reviewsByDay: Record<string, DayStats>;
     settings: SrsSettings;
+    overrides: Record<string, SrsOverride>;
+    deletedIds: Record<string, string>;
+    postponedDay: string;
+    postponedIds: string[];
+}
+
+interface NoteGraphData {
+    paths: Set<string>;
+    outgoing: Map<string, Map<string, number>>;
+    incoming: Map<string, Map<string, number>>;
+    ranks: Map<string, number>;
 }
 
 interface ParseContext {
@@ -136,15 +170,30 @@ const DEFAULT_SETTINGS: SrsSettings = {
     singleLineReversedSeparator: ":::",
     multilineSeparator: "?",
     multilineReversedSeparator: "??",
+    multilineCardEndMarker: "",
     tagsToReview: ["#review"],
     noteTagsToIgnore: [],
+    noteFoldersToIgnore: ["**/*.excalidraw.md"],
+    openRandomNote: false,
+    autoNextNote: false,
+    maxNDaysNotesReviewQueue: 365,
     ignoreFolders: [],
     baseEase: 250,
     lapsesIntervalChange: 0.5,
     easyBonus: 1.3,
     loadBalance: true,
     maximumInterval: 36525,
+    maxLinkFactor: 1,
     fsrsDesiredRetention: 0.9,
+    startOfDay: "00:00:00",
+    initiallyExpandAllSubdecksInTree: true,
+    flashcardWidthPercentage: 60,
+    flashcardHeightPercentage: 60,
+    flashcardAgainText: "重来",
+    flashcardHardText: "困难",
+    flashcardGoodText: "良好",
+    flashcardEasyText: "简单",
+    showDeleteButtonInCardView: false,
     enableReviewReminders: false,
     reviewReminderIntervalMinutes: 5,
     reviewReminderCheckOnStartup: false,
@@ -154,7 +203,23 @@ const DEFAULT_SETTINGS: SrsSettings = {
     reviewReminderPlaySound: true,
 };
 
-let state: SrsState = {cards: [], lastScan: 0, reviewsByDay: {}, settings: {...DEFAULT_SETTINGS}};
+let state: SrsState = {
+    cards: [],
+    lastScan: 0,
+    reviewsByDay: {},
+    settings: {...DEFAULT_SETTINGS},
+    overrides: {},
+    deletedIds: {},
+    postponedDay: "",
+    postponedIds: [],
+};
+let noteGraph: NoteGraphData = {
+    paths: new Set(),
+    outgoing: new Map(),
+    incoming: new Map(),
+    ranks: new Map(),
+};
+let lastSelectedNoteDeck = "";
 let reminderTimer: number | null = null;
 let startupReminderTimer: number | null = null;
 let srsDialogOpen = false;
@@ -171,6 +236,32 @@ function clamp(value: number, min: number, max: number): number {
     return Math.min(max, Math.max(min, value));
 }
 
+function startOfDayParts(): {h: number; m: number; s: number} {
+    const raw = String(state.settings?.startOfDay || "00:00:00").trim();
+    const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(raw);
+    if (!m) return {h: 0, m: 0, s: 0};
+    return {
+        h: clamp(Math.floor(Number(m[1])), 0, 23),
+        m: clamp(Math.floor(Number(m[2])), 0, 59),
+        s: clamp(Math.floor(Number(m[3] || 0)), 0, 59),
+    };
+}
+
+// 逻辑日边界：按 startOfDay 计算某时刻所属的“今天”起点（00:00:00 时等价本地午夜）
+function logicalDayStart(ts: number): number {
+    const {h, m, s} = startOfDayParts();
+    const d = new Date(ts);
+    const boundary = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m, s, 0).getTime();
+    return ts < boundary ? boundary - DAY_MS : boundary;
+}
+
+function nextLogicalDayStart(ts: number): number {
+    const start = new Date(logicalDayStart(ts));
+    const {h, m, s} = startOfDayParts();
+    const next = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1, h, m, s, 0);
+    return next.getTime();
+}
+
 function hashId(input: string): string {
     let h = 2166136261;
     for (let i = 0; i < input.length; i++) {
@@ -182,7 +273,7 @@ function hashId(input: string): string {
 
 
 function normDay(ts: number): string {
-    const d = new Date(ts);
+    const d = new Date(logicalDayStart(ts));
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
@@ -219,11 +310,21 @@ function normalizeSettings(raw: any): SrsSettings {
         return list.length ? list : [...fallback];
     };
     const list = (key: keyof SrsSettings) => Array.isArray(s[key]) ? parseList(s[key]) : parseList(s[key] ?? "");
+    const listDefault = (key: keyof SrsSettings) => {
+        if (s[key] === undefined || s[key] === null) return [...(DEFAULT_SETTINGS[key] as string[])];
+        return list(key);
+    };
     const order = ["due-first", "due-first-random", "new-first", "random"].includes(String(s.cardOrder)) ? String(s.cardOrder) as SrsCardOrder : DEFAULT_SETTINGS.cardOrder;
     const sep = (key: keyof SrsSettings) => {
         const v = typeof s[key] === "string" ? s[key].trim() : "";
         return v || String(DEFAULT_SETTINGS[key]);
     };
+    const label = (key: keyof SrsSettings) => {
+        const v = typeof s[key] === "string" ? s[key].trim() : "";
+        return v || String(DEFAULT_SETTINGS[key]);
+    };
+    const startOfDayRaw = typeof s.startOfDay === "string" ? s.startOfDay.trim() : "";
+    const startOfDay = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.test(startOfDayRaw) ? startOfDayRaw : DEFAULT_SETTINGS.startOfDay;
     return {
         algorithm: s.algorithm === "fsrs" ? "fsrs" : "sm2",
         flashcardTags: tags("flashcardTags", DEFAULT_SETTINGS.flashcardTags),
@@ -241,15 +342,30 @@ function normalizeSettings(raw: any): SrsSettings {
         singleLineReversedSeparator: sep("singleLineReversedSeparator"),
         multilineSeparator: sep("multilineSeparator"),
         multilineReversedSeparator: sep("multilineReversedSeparator"),
+        multilineCardEndMarker: typeof s.multilineCardEndMarker === "string" ? s.multilineCardEndMarker.trim() : "",
         tagsToReview: tags("tagsToReview", DEFAULT_SETTINGS.tagsToReview),
         noteTagsToIgnore: normalizeTags(s.noteTagsToIgnore),
+        noteFoldersToIgnore: listDefault("noteFoldersToIgnore"),
+        openRandomNote: bool("openRandomNote"),
+        autoNextNote: bool("autoNextNote"),
+        maxNDaysNotesReviewQueue: Math.round(num("maxNDaysNotesReviewQueue", 1, 3650)),
         ignoreFolders: list("ignoreFolders"),
         baseEase: num("baseEase", 130, 370),
         lapsesIntervalChange: num("lapsesIntervalChange", 0.1, 1),
         easyBonus: num("easyBonus", 1, 3),
         loadBalance: bool("loadBalance"),
         maximumInterval: Math.round(num("maximumInterval", 1, 36525)),
+        maxLinkFactor: num("maxLinkFactor", 0, 1),
         fsrsDesiredRetention: num("fsrsDesiredRetention", 0.7, 0.99),
+        startOfDay,
+        initiallyExpandAllSubdecksInTree: bool("initiallyExpandAllSubdecksInTree"),
+        flashcardWidthPercentage: Math.round(num("flashcardWidthPercentage", 20, 100)),
+        flashcardHeightPercentage: Math.round(num("flashcardHeightPercentage", 20, 100)),
+        flashcardAgainText: label("flashcardAgainText"),
+        flashcardHardText: label("flashcardHardText"),
+        flashcardGoodText: label("flashcardGoodText"),
+        flashcardEasyText: label("flashcardEasyText"),
+        showDeleteButtonInCardView: bool("showDeleteButtonInCardView"),
         enableReviewReminders: bool("enableReviewReminders"),
         reviewReminderIntervalMinutes: Math.round(num("reviewReminderIntervalMinutes", 1, 1440)),
         reviewReminderCheckOnStartup: bool("reviewReminderCheckOnStartup"),
@@ -261,35 +377,50 @@ function normalizeSettings(raw: any): SrsSettings {
 }
 
 export async function initSpacedRepetition(plugin: Plugin): Promise<void> {
-    state = {cards: [], lastScan: 0, reviewsByDay: {}, settings: {...DEFAULT_SETTINGS}};
+    state = {
+        cards: [],
+        lastScan: 0,
+        reviewsByDay: {},
+        settings: {...DEFAULT_SETTINGS},
+        overrides: {},
+        deletedIds: {},
+        postponedDay: "",
+        postponedIds: [],
+    };
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         if (raw) {
             const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
             if (Array.isArray(parsed?.cards)) {
-                state.cards = parsed.cards.filter((c: any) => c && typeof c.id === "string").map((c: any) => ({
-                    id: c.id,
-                    path: String(c.path || ""),
-                    question: String(c.question || ""),
-                    answer: String(c.answer || ""),
-                    due: Number(c.due) || Date.now(),
-                    interval: Number(c.interval) || 0,
-                    ease: Number(c.ease) || 2.5,
-                    reps: Number(c.reps) || 0,
-                    lapses: Number(c.lapses) || 0,
-                    updatedAt: Number(c.updatedAt) || Date.now(),
-                    deck: String(c.deck || DEFAULT_DECK),
-                    context: String(c.context || ""),
-                    direction: c.direction === "reverse" ? "reverse" : c.direction === "note" ? "note" : "forward",
-                    state: Number.isFinite(Number(c.state)) ? Number(c.state) : undefined,
-                    stability: Number.isFinite(Number(c.stability)) ? Number(c.stability) : undefined,
-                    difficulty: Number.isFinite(Number(c.difficulty)) ? Number(c.difficulty) : undefined,
-                    lastReview: Number(c.lastReview) || undefined,
-                    scheduledDays: Number.isFinite(Number(c.scheduledDays)) ? Number(c.scheduledDays) : undefined,
-                    elapsedDays: Number.isFinite(Number(c.elapsedDays)) ? Number(c.elapsedDays) : undefined,
-                    learningSteps: Number.isFinite(Number(c.learningSteps)) ? Number(c.learningSteps) : undefined,
-                    group: typeof c.group === "string" ? c.group : undefined,
-                }));
+                state.cards = parsed.cards.filter((c: any) => c && typeof c.id === "string").map((c: any) => {
+                    const direction: SrsDirection = c.direction === "reverse" ? "reverse" : c.direction === "note" ? "note" : "forward";
+                    const rawEase = Number(c.ease) || (direction === "note" ? Number(DEFAULT_SETTINGS.baseEase) : 2.5);
+                    // 旧笔记卡按 SM-2 倍数保存 ease，迁移为 OSR 百分比
+                    const ease = direction === "note" && rawEase < 10 ? rawEase * 100 : rawEase;
+                    return {
+                        id: c.id,
+                        path: String(c.path || ""),
+                        question: String(c.question || ""),
+                        answer: String(c.answer || ""),
+                        due: Number(c.due) || Date.now(),
+                        interval: Number(c.interval) || 0,
+                        ease,
+                        reps: Number(c.reps) || 0,
+                        lapses: Number(c.lapses) || 0,
+                        updatedAt: Number(c.updatedAt) || Date.now(),
+                        deck: String(c.deck || DEFAULT_DECK),
+                        context: String(c.context || ""),
+                        direction,
+                        state: Number.isFinite(Number(c.state)) ? Number(c.state) : undefined,
+                        stability: Number.isFinite(Number(c.stability)) ? Number(c.stability) : undefined,
+                        difficulty: Number.isFinite(Number(c.difficulty)) ? Number(c.difficulty) : undefined,
+                        lastReview: Number(c.lastReview) || undefined,
+                        scheduledDays: Number.isFinite(Number(c.scheduledDays)) ? Number(c.scheduledDays) : undefined,
+                        elapsedDays: Number.isFinite(Number(c.elapsedDays)) ? Number(c.elapsedDays) : undefined,
+                        learningSteps: Number.isFinite(Number(c.learningSteps)) ? Number(c.learningSteps) : undefined,
+                        group: typeof c.group === "string" ? c.group : undefined,
+                    } as SrsCard;
+                });
             }
             state.lastScan = Number(parsed?.lastScan) || 0;
             if (parsed?.reviewsByDay && typeof parsed.reviewsByDay === "object") {
@@ -303,17 +434,51 @@ export async function initSpacedRepetition(plugin: Plugin): Promise<void> {
                     };
                 }
             }
+            if (parsed?.overrides && typeof parsed.overrides === "object") {
+                for (const [id, rawOverride] of Object.entries(parsed.overrides as Record<string, any>)) {
+                    if (!rawOverride || typeof rawOverride !== "object") continue;
+                    state.overrides[id] = {
+                        question: String(rawOverride.question || ""),
+                        answer: String(rawOverride.answer || ""),
+                        deck: String(rawOverride.deck || ""),
+                        context: String(rawOverride.context || ""),
+                    };
+                }
+            }
+            if (parsed?.deletedIds && typeof parsed.deletedIds === "object") {
+                for (const [id, rawHash] of Object.entries(parsed.deletedIds as Record<string, any>)) {
+                    if (typeof rawHash === "string") state.deletedIds[id] = rawHash;
+                }
+            }
+            state.postponedDay = typeof parsed?.postponedDay === "string" ? parsed.postponedDay : "";
+            if (Array.isArray(parsed?.postponedIds)) {
+                state.postponedIds = parsed.postponedIds.map((x: any) => String(x)).filter(Boolean);
+            }
             state.settings = normalizeSettings(parsed?.settings);
         }
     } catch (e) {
         console.warn("[syfe-srs] 读取复习数据失败:", e);
-        state = {cards: [], lastScan: 0, reviewsByDay: {}, settings: {...DEFAULT_SETTINGS}};
+        state = {
+            cards: [],
+            lastScan: 0,
+            reviewsByDay: {},
+            settings: {...DEFAULT_SETTINGS},
+            overrides: {},
+            deletedIds: {},
+            postponedDay: "",
+            postponedIds: [],
+        };
     }
+    ensurePostponedFresh();
     scheduleReviewReminders(plugin);
 }
 
 async function saveState(plugin: Plugin): Promise<void> {
     await plugin.saveData(STORAGE_KEY, JSON.stringify(state));
+}
+
+function cardContentHash(card: {question: string; answer: string}): string {
+    return hashId(`${card.question}\n${card.answer}`);
 }
 
 function makeCard(
@@ -333,7 +498,7 @@ function makeCard(
         answer: a,
         due: Date.now(),
         interval: 0,
-        ease: 2.5,
+        ease: direction === "note" ? Number(DEFAULT_SETTINGS.baseEase) : 2.5,
         reps: 0,
         lapses: 0,
         updatedAt: Date.now(),
@@ -632,15 +797,21 @@ function parseCards(content: string, path: string, ctx: ParseContext): SrsCard[]
                 continue;
             }
         }
-        // 2) 多行块：从 #flashcard 行到空行/下一个 #flashcard；问答用配置分隔符（兼容 ? / ?? / --- / :: / :::）
+        // 2) 多行块：从 #flashcard 行到空行 / 结束标记 / 下一个 #flashcard；问答用配置分隔符（兼容 ? / ?? / --- / :: / :::）
         const block: string[] = [];
+        const endMarker = settings.multilineCardEndMarker.trim();
         if (tagless) block.push(tagless);
         let j = i + 1;
+        let endMarkerAt = -1;
         while (j < lines.length && lines[j].trim() && !ctx.flashRe.test(lines[j])) {
+            if (endMarker && lines[j].trim() === endMarker) {
+                endMarkerAt = j;
+                break;
+            }
             block.push(lines[j]);
             j++;
         }
-        i = j - 1;
+        i = endMarkerAt >= 0 ? endMarkerAt : j - 1;
         if (block.length < 2) continue;
         const multiBasic = settings.multilineSeparator;
         const multiReversed = settings.multilineReversedSeparator;
@@ -656,11 +827,13 @@ function parseCards(content: string, path: string, ctx: ParseContext): SrsCard[]
     return cards;
 }
 
-function parseNoteReviewCard(content: string, path: string, ctx: ParseContext): SrsCard | null {
+function parseNoteReviewCards(content: string, path: string, ctx: ParseContext): SrsCard[] {
     const {body, fmDeck, reviewFlag} = parseFrontmatter(content);
-    if (ctx.noteIgnoreRe && ctx.noteIgnoreRe.test(body)) return null;
-    const hasReviewTag = ctx.noteRe.test(body);
-    if (!reviewFlag && !hasReviewTag) return null;
+    if (ctx.noteIgnoreRe && ctx.noteIgnoreRe.test(body)) return [];
+    const tagMatcher = new RegExp(ctx.noteRe.source, "gi");
+    const matchedTags = Array.from(new Set((body.match(tagMatcher) || []).map(t => t.toLowerCase())));
+    const hasReviewTag = matchedTags.length > 0;
+    if (!reviewFlag && !hasReviewTag) return [];
     const titleMatch = /^\s{0,3}#\s+(.+?)\s*#*\s*$/m.exec(body);
     const fileName = path.split("/").pop() || path;
     const title = (titleMatch ? titleMatch[1] : fileName.replace(/\.md$/i, "")).trim();
@@ -674,18 +847,171 @@ function parseNoteReviewCard(content: string, path: string, ctx: ParseContext): 
         .replace(/\s+/g, " ")
         .trim();
     const answer = plain.slice(0, 600) || "（空笔记）";
-    const deck = fmDeck || NOTE_DECK;
-    return makeCard(path, title, answer, {
+    const decks = hasReviewTag
+        ? matchedTags.map(tag => tag.replace(/^#/, "").replace(/\/+$/, "")).filter(Boolean)
+        : [fmDeck || "review"];
+    const uniqueDecks = Array.from(new Set(decks.length ? decks : ["review"]));
+    return uniqueDecks.map(deck => makeCard(path, title, answer, {
         deck,
-        context: NOTE_DECK,
+        context: `#${deck}`,
         direction: "note",
         idPrefix: "note",
         group: `${path}|note`,
-        stableKey: `${path}|note`,
-    });
+        stableKey: `note\n${path}\n${deck}`,
+    }));
 }
 
-async function scanCards(settings: SrsSettings): Promise<{cards: SrsCard[]; scannedPaths: Set<string>}> {
+function extractLinkTargets(content: string): string[] {
+    const clean = content.replace(/```[\s\S]*?```/g, " ").replace(/~~~[\s\S]*?~~~/g, " ").replace(/`[^`\n]*`/g, " ");
+    const targets: string[] = [];
+    const wikiRe = /!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]+)?\]\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = wikiRe.exec(clean))) {
+        const raw = String(m[1] || "").trim();
+        if (raw) targets.push(raw);
+    }
+    const mdRe = /!?\[[^\]\n]*\]\(\s*(?:<([^()<>\n]*)>|([^()<>\n\s]+))(?:\s+"[^"]*")?\s*\)/g;
+    while ((m = mdRe.exec(clean))) {
+        const raw = String(m[1] || m[2] || "").trim();
+        if (!raw || /^(https?:|mailto:|data:|javascript:)/i.test(raw)) continue;
+        const noHash = raw.split("#")[0];
+        if (!noHash || !/\.md$/i.test(noHash)) continue;
+        targets.push(noHash);
+    }
+    return targets;
+}
+
+function normalizePosixPath(input: string): string {
+    const out: string[] = [];
+    for (const part of input.replace(/\\/g, "/").split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") out.pop();
+        else out.push(part);
+    }
+    return out.join("/");
+}
+
+function buildNoteGraph(linkTargets: Map<string, string[]>, paths: string[]): NoteGraphData {
+    const pathSet = new Set(paths);
+    const basename = new Map<string, string[]>();
+    for (const p of paths) {
+        const key = (p.split("/").pop() || p).replace(/\.md$/i, "").toLowerCase();
+        const list = basename.get(key) || [];
+        list.push(p);
+        basename.set(key, list);
+    }
+    const outgoing = new Map<string, Map<string, number>>();
+    const incoming = new Map<string, Map<string, number>>();
+    for (const p of paths) {
+        outgoing.set(p, new Map());
+        incoming.set(p, new Map());
+    }
+    const resolveTarget = (fromPath: string, rawTarget: string): string | null => {
+        let target = rawTarget.trim().split("#")[0].trim();
+        if (!target) return null;
+        try {
+            target = decodeURIComponent(target);
+        } catch { /* ignore */ }
+        target = target.replace(/\\/g, "/").replace(/^\.?\//, "");
+        if (!/\.md$/i.test(target)) target += ".md";
+        if (pathSet.has(target)) return target;
+        if (target.includes("/")) {
+            const dir = fromPath.split("/").slice(0, -1).join("/");
+            const relative = normalizePosixPath(`${dir}/${target}`);
+            if (pathSet.has(relative)) return relative;
+            const suffix = "/" + normalizePosixPath(target);
+            const suffixHit = paths.find(p => p.endsWith(suffix));
+            if (suffixHit) return suffixHit;
+        }
+        const key = (target.split("/").pop() || target).replace(/\.md$/i, "").toLowerCase();
+        const candidates = basename.get(key) || [];
+        if (!candidates.length) return null;
+        const fromDir = fromPath.split("/").slice(0, -1).join("/");
+        return candidates.find(p => p.startsWith(`${fromDir}/`)) || candidates[0];
+    };
+    for (const [fromPath, targets] of linkTargets) {
+        if (!pathSet.has(fromPath)) continue;
+        for (const raw of targets) {
+            const toPath = resolveTarget(fromPath, raw);
+            if (!toPath || toPath === fromPath) continue;
+            const out = outgoing.get(fromPath)!;
+            out.set(toPath, (out.get(toPath) || 0) + 1);
+            const inc = incoming.get(toPath)!;
+            inc.set(fromPath, (inc.get(fromPath) || 0) + 1);
+        }
+    }
+    const N = Math.max(1, paths.length);
+    const ranks = new Map<string, number>();
+    for (const p of paths) ranks.set(p, 1 / N);
+    const damping = 0.85;
+    for (let iter = 0; iter < 24; iter++) {
+        const next = new Map<string, number>();
+        for (const p of paths) next.set(p, (1 - damping) / N);
+        for (const p of paths) {
+            const out = outgoing.get(p);
+            if (!out || !out.size) continue;
+            let totalWeight = 0;
+            for (const count of out.values()) totalWeight += count;
+            if (!totalWeight) continue;
+            const share = damping * (ranks.get(p) || 0);
+            for (const [toPath, count] of out) {
+                next.set(toPath, (next.get(toPath) || 0) + share * (count / totalWeight));
+            }
+        }
+        for (const p of paths) ranks.set(p, next.get(p) || 0);
+    }
+    for (const p of paths) ranks.set(p, (ranks.get(p) || 0) * 10000);
+    return {paths: pathSet, outgoing, incoming, ranks};
+}
+
+function avgFlashcardEasePercent(path: string): number | null {
+    const list = state.cards.filter(c => c.path === path && c.direction !== "note" && ((c.reps || 0) > 0 || (c.interval || 0) > 0));
+    if (!list.length) return null;
+    const values = list.map(c => (c.ease || 2.5) <= 10 ? (c.ease || 2.5) * 100 : (c.ease || 2.5));
+    return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function computeNoteInitialEase(path: string, settings: SrsSettings, graph: NoteGraphData = noteGraph): number {
+    const baseEase = clamp(settings.baseEase, 130, 370);
+    const outMap = graph.outgoing.get(path);
+    const inMap = graph.incoming.get(path);
+    let totalLinkCount = 0;
+    let weightSum = 0;
+    let weightedEaseSum = 0;
+    const accumulate = (node: string, count: number) => {
+        totalLinkCount += count;
+        const rank = graph.ranks.get(node) ?? 1;
+        const weight = count * Math.max(rank, 0.0001);
+        const ease = avgFlashcardEasePercent(node) ?? baseEase;
+        weightedEaseSum += weight * ease;
+        weightSum += weight;
+    };
+    if (inMap) for (const [src, count] of inMap) accumulate(src, count);
+    if (outMap) for (const [dst, count] of outMap) accumulate(dst, count);
+    const linkContribution = totalLinkCount > 0
+        ? clamp(settings.maxLinkFactor, 0, 1) * Math.min(1, Math.log(totalLinkCount + 0.5) / Math.log(64))
+        : 0;
+    const linkEase = weightSum > 0 ? weightedEaseSum / weightSum : baseEase;
+    let ease = (1 - linkContribution) * baseEase + linkContribution * linkEase;
+    const flashAvg = avgFlashcardEasePercent(path);
+    if (flashAvg !== null) ease = (ease + flashAvg) / 2;
+    return Math.round(clamp(ease, 130, 370));
+}
+
+function ensurePostponedFresh(): void {
+    const today = normDay(Date.now());
+    if (state.postponedDay !== today) {
+        state.postponedDay = today;
+        state.postponedIds = [];
+    }
+}
+
+function isPostponed(card: SrsCard): boolean {
+    ensurePostponedFresh();
+    return state.postponedIds.includes(card.id);
+}
+
+async function scanCards(settings: SrsSettings): Promise<{cards: SrsCard[]; scannedPaths: Set<string>; graph: NoteGraphData}> {
     const ctx = makeParseContext(settings);
     const roots = collectScanRoots();
     const files: {path: string; name: string; size: number; updated: string}[] = [];
@@ -694,32 +1020,52 @@ async function scanCards(settings: SrsSettings): Promise<{cards: SrsCard[]; scan
     }
     const scannedPaths = new Set<string>();
     const cards: SrsCard[] = [];
+    const linkTargets = new Map<string, string[]>();
     const BATCH = 16;
     for (let i = 0; i < files.length; i += BATCH) {
         const batch = files.slice(i, i + BATCH);
         const results = await Promise.all(batch.map(async f => {
-            if (shouldIgnorePath(f.path, settings.ignoreFolders)) return {path: f.path, ok: true, cards: [] as SrsCard[]};
+            if (shouldIgnorePath(f.path, settings.ignoreFolders)) return {path: f.path, ok: true, cards: [] as SrsCard[], targets: [] as string[]};
+            const noteIgnored = shouldIgnorePath(f.path, settings.noteFoldersToIgnore);
             try {
                 const content = await readTextFile(f.path);
                 const flash = parseCards(content, f.path, ctx);
-                const noteCard = parseNoteReviewCard(content, f.path, ctx);
-                return {path: f.path, ok: true, cards: noteCard ? [...flash, noteCard] : flash};
+                const noteCards = noteIgnored ? [] : parseNoteReviewCards(content, f.path, ctx);
+                return {
+                    path: f.path,
+                    ok: true,
+                    cards: noteCards.length ? [...flash, ...noteCards] : flash,
+                    targets: extractLinkTargets(content),
+                };
             } catch {
-                return {path: f.path, ok: false, cards: [] as SrsCard[]};
+                return {path: f.path, ok: false, cards: [] as SrsCard[], targets: [] as string[]};
             }
         }));
         for (const result of results) {
-            if (result.ok) scannedPaths.add(result.path);
+            if (result.ok) {
+                scannedPaths.add(result.path);
+                linkTargets.set(result.path, result.targets);
+            }
             cards.push(...result.cards);
         }
     }
-    return {cards, scannedPaths};
+    const graph = buildNoteGraph(linkTargets, Array.from(scannedPaths));
+    for (const card of cards) {
+        if (card.direction === "note") {
+            card.ease = computeNoteInitialEase(card.path, settings, graph);
+            card.interval = 0;
+        }
+    }
+    return {cards, scannedPaths, graph};
 }
 
 export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: number; due: number; newCount: number; noteDue: number}> {
-    const {cards, scannedPaths} = await scanCards(state.settings);
+    const {cards, scannedPaths, graph} = await scanCards(state.settings);
+    noteGraph = graph;
+    ensurePostponedFresh();
     const existing = new Map(state.cards.map(c => [c.id, c]));
     const oldByLegacy = new Map<string, SrsCard>();
+    const oldNoteByPath = new Map<string, SrsCard>();
     const legacyIdsFor = (path: string, question: string, answer: string) => [
         hashId(`${path}\n${question}\n${answer}`),
         hashId(`cloze\n${path}\n${question}\n${answer}`),
@@ -730,6 +1076,9 @@ export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: n
         for (const legacyId of legacyIdsFor(old.path, old.question, old.answer)) {
             oldByLegacy.set(legacyId, old);
         }
+        if (old.direction === "note" && !oldNoteByPath.has(old.path)) {
+            oldNoteByPath.set(old.path, old);
+        }
     }
     const scanned = new Set(scannedPaths);
     const next = new Map<string, SrsCard>();
@@ -739,6 +1088,8 @@ export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: n
         next.set(old.id, old);
     }
     for (const card of cards) {
+        const deletedHash = state.deletedIds[card.id];
+        if (deletedHash && deletedHash === cardContentHash(card)) continue;
         let old = existing.get(card.id) || next.get(card.id);
         if (!old) {
             for (const legacyId of legacyIdsFor(card.path, card.question, card.answer)) {
@@ -746,7 +1097,8 @@ export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: n
                 if (old) break;
             }
         }
-        next.set(card.id, old ? {
+        if (!old && card.direction === "note") old = oldNoteByPath.get(card.path);
+        let merged: SrsCard = old ? {
             ...old,
             id: card.id,
             path: card.path,
@@ -756,7 +1108,19 @@ export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: n
             context: card.context || old.context || "",
             direction: card.direction || old.direction || "forward",
             group: card.group || old.group || `${card.path}|${card.question}`,
-        } : card);
+            ease: card.direction === "note" ? ((old.ease || 0) < 10 ? (old.ease || 2.5) * 100 : old.ease) : old.ease,
+        } : card;
+        const override = state.overrides[card.id];
+        if (override) {
+            merged = {
+                ...merged,
+                question: override.question || merged.question,
+                answer: override.answer || merged.answer,
+                deck: override.deck || merged.deck,
+                context: override.context !== undefined ? override.context : merged.context,
+            };
+        }
+        next.set(card.id, merged);
     }
     // 扫描根可能重叠(如父目录与子目录同时挂载)，按 id 去重后写回
     state.cards = Array.from(next.values());
@@ -893,9 +1257,101 @@ function balancedInterval(baseInterval: number, now: number, excludeId: string):
 }
 
 function nextDayStart(nowMs: number): number {
-    const d = new Date(nowMs);
-    d.setHours(24, 0, 0, 0);
-    return d.getTime();
+    return nextLogicalDayStart(nowMs);
+}
+
+function noteDueHistogram(excludePath: string, now: number): Map<number, number> {
+    const counts = new Map<number, number>();
+    const base = logicalDayStart(now);
+    for (const c of state.cards) {
+        if (c.direction !== "note" || c.path === excludePath) continue;
+        if ((c.reps || 0) <= 0 && (c.interval || 0) <= 0) continue;
+        const days = Math.max(0, Math.ceil((c.due - base) / DAY_MS));
+        counts.set(days, (counts.get(days) || 0) + 1);
+    }
+    return counts;
+}
+
+function leastUsedNoteInterval(interval: number, fuzz: number, counts: Map<number, number>): number {
+    if (!counts.has(interval)) return interval;
+    let best = interval;
+    let bestCount = counts.get(interval) || 0;
+    outer: for (let i = 1; i <= fuzz; i++) {
+        for (const candidate of [interval - i, interval + i]) {
+            if (candidate < 1) continue;
+            if (!counts.has(candidate)) {
+                best = candidate;
+                break outer;
+            }
+            const count = counts.get(candidate) || 0;
+            if (count < bestCount) {
+                best = candidate;
+                bestCount = count;
+            }
+        }
+    }
+    return best;
+}
+
+// 笔记复习 OSR：按链接图谱/闪卡平均掌握度计算初始 ease，之后按区间/难度/延迟更新
+function noteOsrNext(card: SrsCard, grade: SrsGrade, settings: SrsSettings, now: number, initial: boolean): {
+    interval: number; ease: number; due: number; reps: number; lapses: number; state: number;
+    lastReview: number; updatedAt: number; scheduledDays: number; elapsedDays: number;
+} {
+    const originalInterval = initial ? 1 : Math.max(1, card.interval || 1);
+    let ease = initial
+        ? computeNoteInitialEase(card.path, settings)
+        : clamp((card.ease || settings.baseEase) > 10 ? card.ease : (card.ease || 2.5) * 100, 130, 370);
+    const delayedDays = initial ? 0 : Math.max(0, Math.floor((now - (card.due || now)) / DAY_MS));
+    let interval = originalInterval;
+    let lapses = card.lapses || 0;
+    if (grade === "easy") {
+        ease += 20;
+        interval = ((interval + delayedDays) * ease) / 100 * settings.easyBonus;
+    } else if (grade === "good") {
+        interval = ((interval + delayedDays / 2) * ease) / 100;
+    } else if (grade === "hard") {
+        ease = Math.max(130, ease - 20);
+        interval = Math.max(1, (interval + delayedDays / 4) * settings.lapsesIntervalChange);
+    } else {
+        ease = Math.max(130, ease - 20);
+        interval = 0;
+        lapses += 1;
+    }
+    const rounded = Math.round(interval);
+    if (settings.loadBalance && rounded > 7) {
+        const fuzz = rounded <= 21 ? 1 : rounded <= 180 ? Math.min(3, Math.floor(rounded * 0.05)) : Math.min(7, Math.floor(rounded * 0.025));
+        if (fuzz > 0) interval = leastUsedNoteInterval(rounded, fuzz, noteDueHistogram(card.path, now));
+    }
+    interval = Math.min(settings.maximumInterval, Math.max(0, interval));
+    interval = Math.round(interval * 10) / 10;
+    const dayZero = logicalDayStart(now);
+    const due = interval <= 0 ? now + 10 * 60 * 1000 : dayZero + interval * DAY_MS;
+    ease = Math.round(clamp(ease, 130, 370));
+    return {
+        interval,
+        ease,
+        due,
+        reps: (card.reps || 0) + 1,
+        lapses,
+        state: grade === "again" ? 1 : 2,
+        lastReview: now,
+        updatedAt: now,
+        scheduledDays: interval,
+        elapsedDays: Math.max(0, Math.floor((now - (card.lastReview || now)) / DAY_MS)),
+    };
+}
+
+function scheduleNote(card: SrsCard, grade: SrsGrade, settings: SrsSettings): void {
+    const now = Date.now();
+    const initial = !(card.reps > 0) && !(card.interval > 0) && !card.lastReview;
+    const next = noteOsrNext(card, grade, settings, now, initial);
+    // 同一笔记出现在多个 review 标签牌组时共享排期
+    for (const sibling of state.cards) {
+        if (sibling.direction !== "note" || sibling.path !== card.path) continue;
+        Object.assign(sibling, next);
+    }
+    Object.assign(card, next);
 }
 
 function sm2Next(card: SrsCard, grade: SrsGrade, now: number, settings: SrsSettings, applyBalance: boolean): Partial<SrsCard> {
@@ -941,6 +1397,10 @@ function sm2Next(card: SrsCard, grade: SrsGrade, now: number, settings: SrsSetti
 }
 
 function schedule(card: SrsCard, grade: SrsGrade, settings: SrsSettings): void {
+    if (card.direction === "note") {
+        scheduleNote(card, grade, settings);
+        return;
+    }
     const now = Date.now();
     if (settings.algorithm === "fsrs") {
         try {
@@ -959,6 +1419,10 @@ function schedule(card: SrsCard, grade: SrsGrade, settings: SrsSettings): void {
 
 function previewDue(card: SrsCard, grade: SrsGrade, settings: SrsSettings, nowMs = Date.now()): number | null {
     try {
+        if (card.direction === "note") {
+            const initial = !(card.reps > 0) && !(card.interval > 0) && !card.lastReview;
+            return noteOsrNext(card, grade, settings, nowMs, initial).due;
+        }
         if (settings.algorithm === "fsrs") {
             const scheduler = makeFsrsScheduler(settings);
             const nowDate = new Date(nowMs);
@@ -974,7 +1438,7 @@ function previewDue(card: SrsCard, grade: SrsGrade, settings: SrsSettings, nowMs
 }
 
 function fsrsRetrievability(card: SrsCard, nowMs = Date.now()): number | null {
-    if (state.settings.algorithm !== "fsrs" || !card.stability || !card.lastReview) return null;
+    if (card.direction === "note" || state.settings.algorithm !== "fsrs" || !card.stability || !card.lastReview) return null;
     try {
         const scheduler = makeFsrsScheduler(state.settings);
         return scheduler.get_retrievability(srsCardToFsrsInput(card, new Date(nowMs)), new Date(nowMs), false);
@@ -991,7 +1455,8 @@ function fmtDue(ts: number): string {
 }
 
 function formatInterval(dueMs: number, nowMs = Date.now()): string {
-    const diff = Math.max(0, dueMs - nowMs);
+    const diff = dueMs - nowMs;
+    if (diff <= 60 * 1000) return "现在";
     const minutes = diff / (60 * 1000);
     if (minutes < 60) return `${Math.max(1, Math.round(minutes))}分钟`;
     const hours = minutes / 60;
@@ -1043,13 +1508,32 @@ function renderStatsHtml(): string {
         const st = cardState(c);
         stateCounts[clamp(st, 0, 3)]++;
     }
-    const deckRows = Array.from(deckMap.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN")).map(([deck, info]) =>
-        `<div class="syfe-srs__statrow"><span>${esc(deck)}</span><span>到期 ${info.due} / 新 ${info.newCount} / 共 ${info.total}</span></div>`
-    ).join("");
+    const deckEntryRow = (deck: string, info: {total: number; due: number; newCount: number}, sub = false) =>
+        `<div class="syfe-srs__statrow${sub ? " syfe-srs__subrow" : ""}"${sub ? ` style="padding-left:${Math.max(0, deck.split("/").length - 1) * 12}px"` : ""}><span>${esc(deck)}</span><span>到期 ${info.due} / 新 ${info.newCount} / 共 ${info.total}</span></div>`;
+    const sortedDecks = Array.from(deckMap.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+    const topDeckGroups = new Map<string, [string, {total: number; due: number; newCount: number}][]>();
+    for (const entry of sortedDecks) {
+        const top = entry[0].split("/")[0] || entry[0];
+        const group = topDeckGroups.get(top) || [];
+        group.push(entry);
+        topDeckGroups.set(top, group);
+    }
+    const hasDeckTree = sortedDecks.some(([deck]) => deck.includes("/")) || topDeckGroups.size < sortedDecks.length;
+    const deckRows = sortedDecks.length ? (hasDeckTree
+        ? Array.from(topDeckGroups.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN")).map(([top, entries]) => {
+            if (entries.length === 1 && entries[0][0] === top) return deckEntryRow(top, entries[0][1]);
+            const sum = entries.reduce((acc, [, info]) => ({
+                total: acc.total + info.total,
+                due: acc.due + info.due,
+                newCount: acc.newCount + info.newCount,
+            }), {total: 0, due: 0, newCount: 0});
+            const openAttr = state.settings.initiallyExpandAllSubdecksInTree ? " open" : "";
+            return `<details class="syfe-srs__deckgroup"${openAttr}><summary class="syfe-srs__statrow syfe-srs__decksummary"><span>${esc(top)}</span><span>到期 ${sum.due} / 新 ${sum.newCount} / 共 ${sum.total}</span></summary>${entries.map(([deck, info]) => deckEntryRow(deck, info, true)).join("")}</details>`;
+        }).join("")
+        : sortedDecks.map(([deck, info]) => deckEntryRow(deck, info)).join("")) : "";
     const days: string[] = [];
     for (let i = 6; i >= 0; i--) {
-        const d = new Date();
-        d.setDate(d.getDate() - i);
+        const d = new Date(now - i * DAY_MS);
         const key = normDay(d.getTime());
         const st = state.reviewsByDay[key] || emptyDay();
         const n = st.again + st.hard + st.good + st.easy;
@@ -1077,7 +1561,52 @@ function renderStatsHtml(): string {
             <span class="syfe-srs__daynum">${n || ""}</span>
         </div>`);
     }
-    const noteDue = state.cards.filter(c => c.direction === "note" && c.due <= now).length;
+    const flashCards = state.cards.filter(c => c.direction !== "note");
+    const scheduledCards = state.cards.filter(c => (c.interval || 0) > 0);
+    const intervalBuckets: [string, number][] = [
+        ["≤1天", scheduledCards.filter(c => c.interval <= 1).length],
+        ["2-7天", scheduledCards.filter(c => c.interval > 1 && c.interval <= 7).length],
+        ["8-30天", scheduledCards.filter(c => c.interval > 7 && c.interval <= 30).length],
+        ["31-90天", scheduledCards.filter(c => c.interval > 30 && c.interval <= 90).length],
+        ["91-180天", scheduledCards.filter(c => c.interval > 90 && c.interval <= 180).length],
+        [">180天", scheduledCards.filter(c => c.interval > 180).length],
+    ];
+    const avgInterval = scheduledCards.length ? scheduledCards.reduce((sum, c) => sum + c.interval, 0) / scheduledCards.length : 0;
+    const longestInterval = scheduledCards.reduce((max, c) => Math.max(max, c.interval), 0);
+    const intervalRows = intervalBuckets.map(([label, count]) =>
+        `<div class="syfe-srs__statrow"><span>${label}</span><span>${count}</span></div>`).join("") +
+        `<div class="syfe-srs__dim">平均间隔 ${Math.round(avgInterval * 10) / 10} 天 · 最长间隔 ${Math.round(longestInterval * 10) / 10} 天</div>`;
+    const scheduledFlash = flashCards.filter(c => (c.reps || 0) > 0);
+    const flashEaseValues = scheduledFlash.map(c => (c.ease || 2.5) <= 10 ? (c.ease || 2.5) : (c.ease || 2.5) / 100);
+    const easeBuckets: [string, number][] = [
+        ["<1.8", flashEaseValues.filter(v => v < 1.8).length],
+        ["1.8-2.2", flashEaseValues.filter(v => v >= 1.8 && v < 2.2).length],
+        ["2.2-2.6", flashEaseValues.filter(v => v >= 2.2 && v < 2.6).length],
+        ["2.6-3.0", flashEaseValues.filter(v => v >= 2.6 && v < 3.0).length],
+        ["≥3.0", flashEaseValues.filter(v => v >= 3.0).length],
+    ];
+    const avgEase = flashEaseValues.length ? flashEaseValues.reduce((sum, v) => sum + v, 0) / flashEaseValues.length : state.settings.baseEase / 100;
+    const easeRows = easeBuckets.map(([label, count]) =>
+        `<div class="syfe-srs__statrow"><span>${label}</span><span>${count}</span></div>`).join("") +
+        `<div class="syfe-srs__dim">平均掌握度 ${avgEase.toFixed(2)}</div>`;
+    const maturity = {
+        newCount: flashCards.filter(c => (c.reps || 0) <= 0).length,
+        young: flashCards.filter(c => (c.reps || 0) > 0 && (c.interval || 0) < 21).length,
+        mature: flashCards.filter(c => (c.reps || 0) > 0 && (c.interval || 0) >= 21).length,
+    };
+    const noteCards = state.cards.filter(c => c.direction === "note").sort((a, b) => a.due - b.due || a.question.localeCompare(b.question, "zh-CN"));
+    const noteDue = noteCards.filter(c => c.due <= now).length;
+    const noteNew = noteCards.filter(c => cardState(c) === 0).length;
+    const noteRows = noteCards.slice(0, 80).map(c => {
+        const easePct = Math.round((c.ease || 0) > 10 ? c.ease : (c.ease || 2.5) * 100);
+        return `<div class="syfe-srs__notestatrow" data-note-open="${esc(c.path)}" title="点击打开笔记">
+            <span class="syfe-srs__notedeck">${esc(c.deck || "review")}</span>
+            <span class="syfe-srs__notetitle">${esc(c.question)}</span>
+            <span class="syfe-srs__notemeta">${easePct}% · ${Math.round((c.interval || 0) * 10) / 10}天</span>
+            <span class="syfe-srs__notemeta">${c.due <= now ? (cardState(c) === 0 ? "新笔记" : "已到期") : fmtDue(c.due)}</span>
+        </div>`;
+    }).join("");
+    const noteStatsHtml = `<div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">笔记复习统计（到期 ${noteDue} / 新 ${noteNew} / 共 ${noteCards.length}）</div>${noteRows || `<div class="syfe-srs__dim">暂无 #review 笔记</div>`}${noteCards.length > 80 ? `<div class="syfe-srs__dim">仅显示前 80 条</div>` : ""}</div>`;
     const fsrsLine = state.settings.algorithm === "fsrs" ? (() => {
         const fsrsCards = state.cards.filter(c => (c.stability || 0) > 0);
         const avgStability = fsrsCards.length ? fsrsCards.reduce((sum, c) => sum + (c.stability || 0), 0) / fsrsCards.length : 0;
@@ -1094,8 +1623,12 @@ function renderStatsHtml(): string {
     </div>
     <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">状态分布</div><div class="syfe-srs__statrow"><span>新卡片</span><span>${stateCounts[0]}</span></div><div class="syfe-srs__statrow"><span>学习中</span><span>${stateCounts[1]}</span></div><div class="syfe-srs__statrow"><span>复习中</span><span>${stateCounts[2]}</span></div><div class="syfe-srs__statrow"><span>重学中</span><span>${stateCounts[3]}</span></div></div>
     <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">牌组</div>${deckRows || `<div class="syfe-srs__dim">暂无卡片</div>`}</div>
+    <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">闪卡成熟度（新 / 学习中 &lt;21天 / 成熟 ≥21天）</div><div class="syfe-srs__statrow"><span>新卡片</span><span>${maturity.newCount}</span></div><div class="syfe-srs__statrow"><span>学习中</span><span>${maturity.young}</span></div><div class="syfe-srs__statrow"><span>成熟卡片</span><span>${maturity.mature}</span></div></div>
+    <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">间隔分布</div>${intervalRows}</div>
+    <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">掌握度分布（ease）</div>${easeRows}</div>
     <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">近 7 天复习</div><div class="syfe-srs__days">${days.join("")}</div></div>
     <div class="syfe-srs__statblock"><div class="syfe-srs__statlabel">未来 14 天到期预测</div><div class="syfe-srs__days syfe-srs__forecast">${forecast.join("")}</div></div>
+    ${noteStatsHtml}
     <div class="syfe-srs__dim">今日分布：重来 ${today.again} · 困难 ${today.hard} · 良好 ${today.good} · 简单 ${today.easy} · 记住率 ${accuracy}% · 笔记到期 ${noteDue}</div>
     ${fsrsLine}`;
 }
@@ -1162,12 +1695,14 @@ function setInputChecked(root: HTMLElement, id: string, checked: boolean): void 
 function renderSettingsHtml(root: HTMLElement): void {
     const s = state.settings;
     root.innerHTML = `<div class="syfe-srs__setgrid">
-        <label class="syfe-srs__setfield">调度算法<select class="b3-select" id="syfe-srs-set-algorithm"><option value="sm2">SM-2</option><option value="fsrs">FSRS</option></select></label>
+        <label class="syfe-srs__setfield">调度算法<select class="b3-select" id="syfe-srs-set-algorithm"><option value="sm2">SM-2</option><option value="fsrs">FSRS（闪卡）</option></select></label>
         <label class="syfe-srs__setfield">FSRS 目标保留率（0.70–0.99）<input class="b3-text-field" id="syfe-srs-set-retention" type="number" min="0.7" max="0.99" step="0.01"></label>
         <label class="syfe-srs__setfield">最大间隔（天）<input class="b3-text-field" id="syfe-srs-set-maxinterval" type="number" min="1" max="36525"></label>
         <label class="syfe-srs__setfield">SM-2 基础掌握度（130–370）<input class="b3-text-field" id="syfe-srs-set-baseease" type="number" min="130" max="370"></label>
         <label class="syfe-srs__setfield">困难间隔系数（0.1–1）<input class="b3-text-field" id="syfe-srs-set-lapse" type="number" min="0.1" max="1" step="0.05"></label>
         <label class="syfe-srs__setfield">简单奖励（1–3）<input class="b3-text-field" id="syfe-srs-set-easybonus" type="number" min="1" max="3" step="0.05"></label>
+        <label class="syfe-srs__setfield">笔记最大链接贡献（0–1）<input class="b3-text-field" id="syfe-srs-set-maxlinkfactor" type="number" min="0" max="1" step="0.05"></label>
+        <label class="syfe-srs__setfield">每日起始时间（HH:MM:SS）<input class="b3-text-field" id="syfe-srs-set-startofday" type="text" placeholder="00:00:00"></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-loadbalance"> 启用负载均衡</label>
         <label class="syfe-srs__setfield">复习顺序<select class="b3-select" id="syfe-srs-set-order"><option value="due-first">到期优先（顺序）</option><option value="due-first-random">到期优先（乱序）</option><option value="new-first">新卡片优先</option><option value="random">全部乱序</option></select></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-context"> 显示卡片上下文</label>
@@ -1179,14 +1714,27 @@ function renderSettingsHtml(root: HTMLElement): void {
         <label class="syfe-srs__setfield">笔记复习标签<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-notetags" rows="2"></textarea></label>
         <label class="syfe-srs__setfield">忽略的笔记标签<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-noteignore" rows="2"></textarea></label>
         <label class="syfe-srs__setfield">忽略的目录/glob（每行一个）<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-foldersignore" rows="2"></textarea></label>
+        <label class="syfe-srs__setfield">忽略的笔记目录/glob（每行一个）<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-notefoldersignore" rows="2"></textarea></label>
+        <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-openrandomnote"> 笔记复习随机打开</label>
+        <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-autonextnote"> 评分笔记后自动打开下一篇</label>
+        <label class="syfe-srs__setfield">笔记队列显示未来天数（1–3650）<input class="b3-text-field" id="syfe-srs-set-maxnotedays" type="number" min="1" max="3650"></label>
         <label class="syfe-srs__setfield">单行分隔符<input class="b3-text-field" id="syfe-srs-set-sep-basic" type="text"></label>
         <label class="syfe-srs__setfield">单行双向分隔符<input class="b3-text-field" id="syfe-srs-set-sep-rev" type="text"></label>
         <label class="syfe-srs__setfield">多行分隔符<input class="b3-text-field" id="syfe-srs-set-msep-basic" type="text"></label>
         <label class="syfe-srs__setfield">多行双向分隔符<input class="b3-text-field" id="syfe-srs-set-msep-rev" type="text"></label>
+        <label class="syfe-srs__setfield">多行卡片结束标记（留空=空行结束）<input class="b3-text-field" id="syfe-srs-set-msep-end" type="text"></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-highlight"> 将 ==高亮== 转为挖空</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-bold"> 将 **粗体** 转为挖空</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-curly"> 将 {{大括号}} 转为挖空</label>
         <label class="syfe-srs__setfield">自定义挖空模式（每行一个，如 {{[c123::]answer[::hint]}}）<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-cloze" rows="2"></textarea></label>
+        <label class="syfe-srs__setfield">卡片宽度（% 窗口宽，20–100）<input class="b3-text-field" id="syfe-srs-set-width" type="number" min="20" max="100"></label>
+        <label class="syfe-srs__setfield">卡片高度（% 窗口高，20–100）<input class="b3-text-field" id="syfe-srs-set-height" type="number" min="20" max="100"></label>
+        <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-expandsubdecks"> 初始展开子牌组树</label>
+        <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-showdelete"> 在卡片视图中显示删除按钮</label>
+        <label class="syfe-srs__setfield">「重来」按钮文案<input class="b3-text-field" id="syfe-srs-set-label-again" type="text"></label>
+        <label class="syfe-srs__setfield">「困难」按钮文案<input class="b3-text-field" id="syfe-srs-set-label-hard" type="text"></label>
+        <label class="syfe-srs__setfield">「良好」按钮文案<input class="b3-text-field" id="syfe-srs-set-label-good" type="text"></label>
+        <label class="syfe-srs__setfield">「简单」按钮文案<input class="b3-text-field" id="syfe-srs-set-label-easy" type="text"></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-remind"> 启用复习提醒</label>
         <label class="syfe-srs__setfield">提醒间隔（分钟，1–1440）<input class="b3-text-field" id="syfe-srs-set-remind-interval" type="number" min="1" max="1440"></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-remind-startup"> 启动后立即检查</label>
@@ -1196,6 +1744,7 @@ function renderSettingsHtml(root: HTMLElement): void {
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-remind-sound"> 提醒时播放提示音</label>
     </div>
     <div class="syfe-srs__setactions">
+        <button class="b3-button b3-button--outline syfe-srs__danger" id="syfe-srs-set-clearall">清空全部复习进度</button>
         <button class="b3-button b3-button--outline" id="syfe-srs-set-save">保存设置</button>
         <button class="b3-button b3-button--text" id="syfe-srs-set-default">恢复默认</button>
     </div>`;
@@ -1205,6 +1754,8 @@ function renderSettingsHtml(root: HTMLElement): void {
     setInputValue(root, "syfe-srs-set-baseease", s.baseEase);
     setInputValue(root, "syfe-srs-set-lapse", s.lapsesIntervalChange);
     setInputValue(root, "syfe-srs-set-easybonus", s.easyBonus);
+    setInputValue(root, "syfe-srs-set-maxlinkfactor", s.maxLinkFactor);
+    setInputValue(root, "syfe-srs-set-startofday", s.startOfDay);
     setInputChecked(root, "syfe-srs-set-loadbalance", s.loadBalance);
     setInputValue(root, "syfe-srs-set-order", s.cardOrder);
     setInputChecked(root, "syfe-srs-set-context", s.showContext);
@@ -1216,14 +1767,27 @@ function renderSettingsHtml(root: HTMLElement): void {
     setInputValue(root, "syfe-srs-set-notetags", s.tagsToReview.join(" "));
     setInputValue(root, "syfe-srs-set-noteignore", s.noteTagsToIgnore.join(" "));
     setInputValue(root, "syfe-srs-set-foldersignore", s.ignoreFolders.join("\n"));
+    setInputValue(root, "syfe-srs-set-notefoldersignore", s.noteFoldersToIgnore.join("\n"));
+    setInputChecked(root, "syfe-srs-set-openrandomnote", s.openRandomNote);
+    setInputChecked(root, "syfe-srs-set-autonextnote", s.autoNextNote);
+    setInputValue(root, "syfe-srs-set-maxnotedays", s.maxNDaysNotesReviewQueue);
     setInputValue(root, "syfe-srs-set-sep-basic", s.singleLineSeparator);
     setInputValue(root, "syfe-srs-set-sep-rev", s.singleLineReversedSeparator);
     setInputValue(root, "syfe-srs-set-msep-basic", s.multilineSeparator);
     setInputValue(root, "syfe-srs-set-msep-rev", s.multilineReversedSeparator);
+    setInputValue(root, "syfe-srs-set-msep-end", s.multilineCardEndMarker);
     setInputChecked(root, "syfe-srs-set-highlight", s.convertHighlightsToClozes);
     setInputChecked(root, "syfe-srs-set-bold", s.convertBoldTextToClozes);
     setInputChecked(root, "syfe-srs-set-curly", s.convertCurlyBracketsToClozes);
     setInputValue(root, "syfe-srs-set-cloze", s.clozePatterns.join("\n"));
+    setInputValue(root, "syfe-srs-set-width", s.flashcardWidthPercentage);
+    setInputValue(root, "syfe-srs-set-height", s.flashcardHeightPercentage);
+    setInputChecked(root, "syfe-srs-set-expandsubdecks", s.initiallyExpandAllSubdecksInTree);
+    setInputChecked(root, "syfe-srs-set-showdelete", s.showDeleteButtonInCardView);
+    setInputValue(root, "syfe-srs-set-label-again", s.flashcardAgainText);
+    setInputValue(root, "syfe-srs-set-label-hard", s.flashcardHardText);
+    setInputValue(root, "syfe-srs-set-label-good", s.flashcardGoodText);
+    setInputValue(root, "syfe-srs-set-label-easy", s.flashcardEasyText);
     setInputChecked(root, "syfe-srs-set-remind", s.enableReviewReminders);
     setInputValue(root, "syfe-srs-set-remind-interval", s.reviewReminderIntervalMinutes);
     setInputChecked(root, "syfe-srs-set-remind-startup", s.reviewReminderCheckOnStartup);
@@ -1243,6 +1807,8 @@ function collectSettingsForm(root: HTMLElement): SrsSettings {
         baseEase: Number(val("syfe-srs-set-baseease")),
         lapsesIntervalChange: Number(val("syfe-srs-set-lapse")),
         easyBonus: Number(val("syfe-srs-set-easybonus")),
+        maxLinkFactor: Number(val("syfe-srs-set-maxlinkfactor")),
+        startOfDay: val("syfe-srs-set-startofday"),
         loadBalance: chk("syfe-srs-set-loadbalance"),
         cardOrder: val("syfe-srs-set-order"),
         showContext: chk("syfe-srs-set-context"),
@@ -1254,14 +1820,27 @@ function collectSettingsForm(root: HTMLElement): SrsSettings {
         tagsToReview: parseTagTokens(val("syfe-srs-set-notetags")),
         noteTagsToIgnore: parseTagTokens(val("syfe-srs-set-noteignore")),
         ignoreFolders: parseList(val("syfe-srs-set-foldersignore")),
+        noteFoldersToIgnore: parseList(val("syfe-srs-set-notefoldersignore")),
+        openRandomNote: chk("syfe-srs-set-openrandomnote"),
+        autoNextNote: chk("syfe-srs-set-autonextnote"),
+        maxNDaysNotesReviewQueue: Number(val("syfe-srs-set-maxnotedays")),
         singleLineSeparator: val("syfe-srs-set-sep-basic"),
         singleLineReversedSeparator: val("syfe-srs-set-sep-rev"),
         multilineSeparator: val("syfe-srs-set-msep-basic"),
         multilineReversedSeparator: val("syfe-srs-set-msep-rev"),
+        multilineCardEndMarker: val("syfe-srs-set-msep-end"),
         convertHighlightsToClozes: chk("syfe-srs-set-highlight"),
         convertBoldTextToClozes: chk("syfe-srs-set-bold"),
         convertCurlyBracketsToClozes: chk("syfe-srs-set-curly"),
         clozePatterns: parseList(val("syfe-srs-set-cloze")),
+        flashcardWidthPercentage: Number(val("syfe-srs-set-width")),
+        flashcardHeightPercentage: Number(val("syfe-srs-set-height")),
+        initiallyExpandAllSubdecksInTree: chk("syfe-srs-set-expandsubdecks"),
+        showDeleteButtonInCardView: chk("syfe-srs-set-showdelete"),
+        flashcardAgainText: val("syfe-srs-set-label-again"),
+        flashcardHardText: val("syfe-srs-set-label-hard"),
+        flashcardGoodText: val("syfe-srs-set-label-good"),
+        flashcardEasyText: val("syfe-srs-set-label-easy"),
         enableReviewReminders: chk("syfe-srs-set-remind"),
         reviewReminderIntervalMinutes: Number(val("syfe-srs-set-remind-interval")),
         reviewReminderCheckOnStartup: chk("syfe-srs-set-remind-startup"),
@@ -1276,14 +1855,103 @@ function settingsNeedRescan(a: SrsSettings, b: SrsSettings): boolean {
     const keys: (keyof SrsSettings)[] = [
         "flashcardTags", "flashcardTagsToIgnore", "convertFoldersToDecks",
         "singleLineSeparator", "singleLineReversedSeparator", "multilineSeparator", "multilineReversedSeparator",
-        "convertHighlightsToClozes", "convertBoldTextToClozes", "convertCurlyBracketsToClozes", "clozePatterns",
-        "tagsToReview", "noteTagsToIgnore", "ignoreFolders",
+        "multilineCardEndMarker", "convertHighlightsToClozes", "convertBoldTextToClozes", "convertCurlyBracketsToClozes", "clozePatterns",
+        "tagsToReview", "noteTagsToIgnore", "ignoreFolders", "noteFoldersToIgnore",
     ];
     return keys.some(key => JSON.stringify(a[key]) !== JSON.stringify(b[key]));
 }
 
+function resetAllProgress(): void {
+    const now = Date.now();
+    for (const card of state.cards) {
+        card.due = now;
+        card.interval = 0;
+        card.ease = card.direction === "note" ? Number(state.settings.baseEase) : 2.5;
+        card.reps = 0;
+        card.lapses = 0;
+        card.state = 0;
+        card.stability = 0;
+        card.difficulty = 0;
+        card.lastReview = 0;
+        card.scheduledDays = 0;
+        card.elapsedDays = 0;
+        card.learningSteps = 0;
+        card.updatedAt = now;
+    }
+    state.reviewsByDay = {};
+    state.overrides = {};
+    state.deletedIds = {};
+    state.postponedIds = [];
+    state.postponedDay = normDay(now);
+}
+
+function noteRank(path: string): number {
+    return noteGraph.ranks.get(path) || 0;
+}
+
+// 下一篇笔记：优先已调度且到期，其次新笔记；同一天内按链接 PageRank 排序
+function pickNextNoteCard(deckFilter?: string): SrsCard | null {
+    ensurePostponedFresh();
+    const all = state.cards.filter(c => c.direction === "note" && !isPostponed(c));
+    if (!all.length) return null;
+    const now = Date.now();
+    const candidates = (pool: SrsCard[]): SrsCard[] => {
+        const due = pool
+            .filter(c => cardState(c) !== 0 && c.due <= now)
+            .sort((a, b) => a.due - b.due || noteRank(b.path) - noteRank(a.path));
+        const fresh = pool
+            .filter(c => cardState(c) === 0)
+            .sort((a, b) => noteRank(b.path) - noteRank(a.path) || a.due - b.due);
+        return due.length ? due : fresh;
+    };
+    const choose = (list: SrsCard[]): SrsCard | null => {
+        if (!list.length) return null;
+        const chosen = state.settings.openRandomNote ? list[Math.floor(Math.random() * list.length)] : list[0];
+        lastSelectedNoteDeck = chosen.deck;
+        return chosen;
+    };
+    if (deckFilter) {
+        return choose(candidates(all.filter(c => c.deck === deckFilter)));
+    }
+    const decks = Array.from(new Set(all.map(c => c.deck || "review"))).sort((a, b) => a.localeCompare(b, "zh-CN"));
+    if (!decks.length) return null;
+    const preferred = lastSelectedNoteDeck && decks.includes(lastSelectedNoteDeck) ? lastSelectedNoteDeck : "";
+    const ordered = preferred ? [preferred, ...decks.filter(d => d !== preferred)] : decks;
+    for (const deck of ordered) {
+        const chosen = choose(candidates(all.filter(c => c.deck === deck)));
+        if (chosen) return chosen;
+    }
+    return null;
+}
+
+function openNoteCard(plugin: any, card: SrsCard | null): boolean {
+    if (!card) {
+        showMessage("没有待复习的笔记（到期或新笔记）", 2500);
+        return false;
+    }
+    try {
+        plugin.openFile?.(card.path);
+        showMessage(`打开笔记复习：${card.question}（#${card.deck}）`, 2500);
+        return true;
+    } catch (e) {
+        showMessage(`打开笔记失败：${(e as Error)?.message || e}`, 3000, "error");
+        return false;
+    }
+}
+
+export async function openNextNoteReview(plugin: Plugin): Promise<void> {
+    try {
+        await refreshSpacedRepetition(plugin);
+    } catch (e) {
+        console.warn("[syfe-srs] 笔记队列扫描失败:", e);
+    }
+    const card = pickNextNoteCard();
+    openNoteCard(plugin, card);
+}
+
 export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions = {}): void {
     srsDialogOpen = true;
+    ensurePostponedFresh();
     let queue: SrsCard[] = [];
     let current: SrsCard | null = null;
     let revealed = false;
@@ -1292,8 +1960,13 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     let notesOnly = !!opts.notesOnly;
     let showStats = !!opts.showStats;
     let showSettings = !!opts.showSettings;
+    let showNotes = false;
     let showInfo = false;
-    let lastUndo: {id: string; before: SrsCard; dayKey: string; dayBefore: DayStats} | null = null;
+    let editing = false;
+    let deleteArmed = false;
+    let lastUndo: {cards: SrsCard[]; gradedId: string; dayKey: string; dayBefore: DayStats} | null = null;
+    const dialogWidth = Math.round(clamp((window.innerWidth || 1440) * state.settings.flashcardWidthPercentage / 100, 520, 1600));
+    const dialogHeight = Math.round(clamp((window.innerHeight || 900) * state.settings.flashcardHeightPercentage / 100, 480, 1200));
     const dialog = new Dialog({
         title: "间隔重复",
         content: `<div class="b3-dialog__content syfe-srs">
@@ -1302,15 +1975,18 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                 <select class="b3-select syfe-srs__deck" id="syfe-srs-deck" title="按牌组筛选"><option value="__all">全部牌组</option></select>
                 <label class="syfe-srs__cram" title="忽略到期时间，自由复习所选牌组，不改变排期"><input type="checkbox" id="syfe-srs-cram"> Cram</label>
                 <label class="syfe-srs__cram" title="只复习笔记复习队列（#review）"><input type="checkbox" id="syfe-srs-notesonly"> 仅笔记</label>
+                <button class="b3-button b3-button--outline" id="syfe-srs-notesbtn">笔记队列</button>
+                <button class="b3-button b3-button--outline" id="syfe-srs-nextnote">下一篇笔记</button>
                 <button class="b3-button b3-button--outline" id="syfe-srs-statsbtn">统计</button>
                 <button class="b3-button b3-button--outline" id="syfe-srs-settingsbtn">设置</button>
                 <button class="b3-button b3-button--text" id="syfe-srs-undo" disabled>撤销</button>
                 <span class="syfe-srs__status" id="syfe-srs-status">准备扫描…</span>
             </div>
+            <div class="syfe-srs__panel" id="syfe-srs-notes" hidden></div>
             <div class="syfe-srs__panel" id="syfe-srs-stats" hidden></div>
             <div class="syfe-srs__panel syfe-srs__settings" id="syfe-srs-settings" hidden></div>
             <div class="syfe-srs__card" id="syfe-srs-card"></div>
-            <div class="syfe-srs__hint" id="syfe-srs-hint">空格显示答案 · 1 重来 · 2 困难 · 3 良好 · 4 简单 · S 跳过 · P 延后 · U 撤销</div>
+            <div class="syfe-srs__hint" id="syfe-srs-hint">空格显示答案 · 1 重来 · 2 困难 · 3 良好 · 4 简单 · S 跳过 · P 延后 · U 撤销 · E 编辑</div>
             <div class="syfe-srs__actions" id="syfe-srs-actions">
                 <button class="b3-button b3-button--text" id="syfe-srs-reveal">显示答案</button>
                 <button class="b3-button b3-button--outline syfe-srs__again" data-grade="again" disabled>重来</button>
@@ -1322,12 +1998,14 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                 <button class="b3-button b3-button--text" id="syfe-srs-skip">跳过</button>
                 <button class="b3-button b3-button--text" id="syfe-srs-postpone">延后 1 天</button>
                 <button class="b3-button b3-button--text" id="syfe-srs-reset">重置进度</button>
+                <button class="b3-button b3-button--text" id="syfe-srs-edit">编辑卡片</button>
+                <button class="b3-button b3-button--text" id="syfe-srs-delete" hidden>删除卡片</button>
                 <button class="b3-button b3-button--text" id="syfe-srs-source">打开来源</button>
                 <button class="b3-button b3-button--text" id="syfe-srs-info">卡片信息</button>
             </div>
         </div>`,
-        width: "860px",
-        height: "680px",
+        width: `${dialogWidth}px`,
+        height: `${dialogHeight}px`,
         destroyCallback: () => {
             srsDialogOpen = false;
         },
@@ -1341,22 +2019,39 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     const notesOnlyInput = dialog.element.querySelector("#syfe-srs-notesonly") as HTMLInputElement;
     const statsBtn = dialog.element.querySelector("#syfe-srs-statsbtn") as HTMLButtonElement;
     const settingsBtn = dialog.element.querySelector("#syfe-srs-settingsbtn") as HTMLButtonElement;
+    const notesBtn = dialog.element.querySelector("#syfe-srs-notesbtn") as HTMLButtonElement;
+    const nextNoteBtn = dialog.element.querySelector("#syfe-srs-nextnote") as HTMLButtonElement;
     const undoBtn = dialog.element.querySelector("#syfe-srs-undo") as HTMLButtonElement;
+    const notesEl = dialog.element.querySelector("#syfe-srs-notes") as HTMLElement;
     const statsEl = dialog.element.querySelector("#syfe-srs-stats") as HTMLElement;
     const settingsEl = dialog.element.querySelector("#syfe-srs-settings") as HTMLElement;
     const hintEl = dialog.element.querySelector("#syfe-srs-hint") as HTMLElement;
     const skipBtn = dialog.element.querySelector("#syfe-srs-skip") as HTMLButtonElement;
     const postponeBtn = dialog.element.querySelector("#syfe-srs-postpone") as HTMLButtonElement;
     const resetBtn = dialog.element.querySelector("#syfe-srs-reset") as HTMLButtonElement;
+    const editBtn = dialog.element.querySelector("#syfe-srs-edit") as HTMLButtonElement;
+    const deleteBtn = dialog.element.querySelector("#syfe-srs-delete") as HTMLButtonElement;
     const sourceBtn = dialog.element.querySelector("#syfe-srs-source") as HTMLButtonElement;
     const infoBtn = dialog.element.querySelector("#syfe-srs-info") as HTMLButtonElement;
     cramInput.checked = cram;
     notesOnlyInput.checked = notesOnly;
-    hintEl.textContent = cram
-        ? "Cram 模式：浏览所选范围全部卡片，评分只移到下一张、不写入排期 · 空格显示答案 · 1-4 评分"
-        : "空格显示答案 · 1 重来 · 2 困难 · 3 良好 · 4 简单 · S 跳过 · P 延后 · U 撤销";
 
-    const poolForMode = (): SrsCard[] => state.cards.filter(c => !notesOnly || c.direction === "note");
+    const gradeLabels = (): Record<SrsGrade, string> => ({
+        again: state.settings.flashcardAgainText || "重来",
+        hard: state.settings.flashcardHardText || "困难",
+        good: state.settings.flashcardGoodText || "良好",
+        easy: state.settings.flashcardEasyText || "简单",
+    });
+
+    const refreshHint = () => {
+        const l = gradeLabels();
+        hintEl.textContent = cram
+            ? "Cram 模式：浏览所选范围全部卡片，评分只移到下一张、不写入排期 · 空格显示答案 · 1-4 评分"
+            : `空格显示答案 · 1 ${l.again} · 2 ${l.hard} · 3 ${l.good} · 4 ${l.easy} · S 跳过 · P 延后 · U 撤销 · E 编辑`;
+    };
+    refreshHint();
+
+    const poolForMode = (): SrsCard[] => state.cards.filter(c => (!notesOnly || c.direction === "note") && !isPostponed(c));
 
     const renderDeckOptions = () => {
         const now = Date.now();
@@ -1387,8 +2082,54 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         if (showSettings) renderSettingsHtml(settingsEl);
     };
 
+    const renderNotesQueue = () => {
+        notesEl.hidden = !showNotes;
+        notesBtn.classList.toggle("is-active", showNotes);
+        if (!showNotes) return;
+        const now = Date.now();
+        const horizonDays = state.settings.maxNDaysNotesReviewQueue;
+        const horizonEnd = now + horizonDays * DAY_MS;
+        const notes = state.cards.filter(c => c.direction === "note");
+        const byDeck = new Map<string, {fresh: SrsCard[]; due: SrsCard[]; upcoming: SrsCard[]; later: number}>();
+        for (const c of notes) {
+            const deck = c.deck || "review";
+            const item = byDeck.get(deck) || {fresh: [], due: [], upcoming: [], later: 0};
+            if (isPostponed(c)) {
+                item.later++;
+            } else if (cardState(c) === 0) {
+                item.fresh.push(c);
+            } else if (c.due <= now) {
+                item.due.push(c);
+            } else if (c.due <= horizonEnd) {
+                item.upcoming.push(c);
+            } else {
+                item.later++;
+            }
+            byDeck.set(deck, item);
+        }
+        const row = (c: SrsCard, tag: string, tagClass: string) =>
+            `<div class="syfe-srs__noterow" data-note-open="${esc(c.path)}" title="点击打开笔记 ${esc(c.path)}">
+                <span class="syfe-srs__notetag ${tagClass}">${tag}</span>
+                <span class="syfe-srs__notetitle">${esc(c.question)}</span>
+                <span class="syfe-srs__notemeta">${Math.round((c.ease || 0) > 10 ? c.ease : (c.ease || 2.5) * 100)}%</span>
+                <span class="syfe-srs__notemeta">${c.due <= now ? (cardState(c) === 0 ? "新笔记" : "已到期") : esc(fmtDue(c.due))}</span>
+            </div>`;
+        const decks = Array.from(byDeck.entries()).sort((a, b) => a[0].localeCompare(b[0], "zh-CN"));
+        const html = decks.length ? decks.map(([deck, info]) => {
+            const sortByDue = (list: SrsCard[]) => [...list].sort((a, b) => a.due - b.due || noteRank(b.path) - noteRank(a.path));
+            const sortFresh = (list: SrsCard[]) => [...list].sort((a, b) => noteRank(b.path) - noteRank(a.path) || a.question.localeCompare(b.question, "zh-CN"));
+            return `<div class="syfe-srs__notedeckgroup">
+                <div class="syfe-srs__notedeckhead">#${esc(deck)} <span class="syfe-srs__notemeta">新 ${info.fresh.length} / 到期 ${info.due.length} / 未来 ${horizonDays} 天内 ${info.upcoming.length}${info.later ? ` / 更晚或已跳过 ${info.later}` : ""}</span></div>
+                ${sortFresh(info.fresh).map(c => row(c, "新", "is-new")).join("")}
+                ${sortByDue(info.due).map(c => row(c, "到期", "is-due")).join("")}
+                ${sortByDue(info.upcoming).map(c => row(c, fmtDue(c.due), "is-upcoming")).join("")}
+            </div>`;
+        }).join("") : `<div class="syfe-srs__dim">暂无笔记复习（给笔记加上 #review 标签）</div>`;
+        notesEl.innerHTML = `<div class="syfe-srs__noteshead">笔记复习队列 · 最多显示未来 ${horizonDays} 天内到期 · 点击条目打开笔记</div>${html}`;
+    };
+
     const updateGradeButtons = () => {
-        const labels: Record<SrsGrade, string> = {again: "重来", hard: "困难", good: "良好", easy: "简单"};
+        const labels = gradeLabels();
         for (const btn of gradeBtns) {
             const g = btn.dataset.grade as SrsGrade;
             let text = labels[g];
@@ -1397,11 +2138,12 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                 if (due !== null) text += ` (${formatInterval(due)})`;
             }
             btn.textContent = text;
-            btn.disabled = !revealed || !current;
+            btn.disabled = editing || !revealed || !current;
         }
     };
 
     const render = () => {
+        deleteBtn.hidden = !state.settings.showDeleteButtonInCardView;
         if (!current) {
             const now = Date.now();
             const deckPool = poolForMode().filter(c => activeDeck === "__all" || c.deck === activeDeck);
@@ -1410,30 +2152,62 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                 ? `所选范围没有卡片。点「扫描卡片」重新读取 #flashcards / #review。`
                 : `这一轮没有到期卡片（${esc(activeDeck === "__all" ? (notesOnly ? "全部笔记" : "全部牌组") : activeDeck)} 到期 ${due} / 共 ${deckPool.length}）。<br>可切换牌组、勾选「Cram」或「仅笔记」，或点「扫描卡片」重新读取。`}</div>`;
             revealBtn.disabled = true;
+            editBtn.textContent = "编辑卡片";
+            editBtn.disabled = true;
+            deleteBtn.textContent = "删除卡片";
+            deleteBtn.disabled = true;
             updateGradeButtons();
             undoBtn.disabled = !lastUndo;
             for (const btn of [skipBtn, postponeBtn, resetBtn, sourceBtn, infoBtn]) btn.disabled = true;
             return;
         }
+        if (editing) {
+            cardEl.innerHTML = `<div class="syfe-srs__editor">
+                <div class="syfe-srs__editortitle">编辑卡片 <span class="syfe-srs__dim">${esc(current.path)}</span></div>
+                <label class="syfe-srs__editfield">问题 / 正面<textarea class="b3-text-field" id="syfe-srs-edit-q" rows="4">${esc(current.question)}</textarea></label>
+                <label class="syfe-srs__editfield">答案 / 背面<textarea class="b3-text-field" id="syfe-srs-edit-a" rows="4">${esc(current.answer)}</textarea></label>
+                <div class="syfe-srs__editrow">
+                    <label class="syfe-srs__editfield">牌组<input class="b3-text-field" id="syfe-srs-edit-deck" type="text" value="${esc(current.deck || DEFAULT_DECK)}"></label>
+                    <label class="syfe-srs__editfield">上下文<input class="b3-text-field" id="syfe-srs-edit-context" type="text" value="${esc(current.context || "")}"></label>
+                </div>
+                <div class="syfe-srs__editactions">
+                    <button class="b3-button b3-button--outline" data-srs-act="edit-save">保存</button>
+                    <button class="b3-button b3-button--text" data-srs-act="edit-cancel">取消</button>
+                </div>
+            </div>`;
+            revealBtn.disabled = true;
+            editBtn.textContent = "取消编辑";
+            editBtn.disabled = false;
+            deleteBtn.disabled = true;
+            updateGradeButtons();
+            undoBtn.disabled = !lastUndo;
+            for (const btn of [skipBtn, postponeBtn, resetBtn, sourceBtn, infoBtn]) btn.disabled = true;
+            return;
+        }
+        const isNote = current.direction === "note";
         const kindBadge = current.direction === "reverse" ? `<span class="syfe-srs__badge">反向</span>`
-            : current.direction === "note" ? `<span class="syfe-srs__badge">笔记</span>` : "";
-        const algoBadge = `<span class="syfe-srs__badge">${state.settings.algorithm === "fsrs" ? "FSRS" : "SM-2"}</span>`;
+            : isNote ? `<span class="syfe-srs__badge">笔记</span>` : "";
+        const algoBadge = `<span class="syfe-srs__badge">${isNote ? "OSR" : state.settings.algorithm === "fsrs" ? "FSRS" : "SM-2"}</span>`;
+        const easeDisplay = isNote
+            ? `${Math.round((current.ease || 0) > 10 ? current.ease : (current.ease || 2.5) * 100)}%`
+            : (current.ease || 0).toFixed(2);
         const infoHtml = showInfo ? (() => {
             const retrieval = fsrsRetrievability(current);
-            const rows = [
+            const rows: [string, string][] = [
                 ["状态", stateLabel(current)],
                 ["牌组", current.deck || DEFAULT_DECK],
                 ["来源", current.path],
-                ["方向", current.direction === "reverse" ? "反向" : current.direction === "note" ? "笔记" : "正向"],
+                ["方向", isNote ? "笔记" : current.direction === "reverse" ? "反向" : "正向"],
                 ["间隔", `${current.interval || 0} 天`],
                 ["重复/遗忘", `${current.reps || 0} / ${current.lapses || 0}`],
-                ["掌握度 ease", (current.ease || 0).toFixed(2)],
+                ["掌握度 ease", easeDisplay],
                 ["上次复习", current.lastReview ? fmtDue(current.lastReview) : "尚未复习"],
-                ...(state.settings.algorithm === "fsrs" ? [
+                ...(isNote ? [["链接 PageRank", String(Math.round(noteRank(current.path)))]] as [string, string][] : []),
+                ...(!isNote && state.settings.algorithm === "fsrs" ? [
                     ["稳定度 stability", current.stability ? current.stability.toFixed(2) : "-"],
                     ["难度 difficulty", current.difficulty ? current.difficulty.toFixed(2) : "-"],
                     ["可提取性", retrieval !== null ? `${Math.round(retrieval * 100)}%` : "-"],
-                ] : []),
+                ] as [string, string][] : []),
             ];
             return `<div class="syfe-srs__infobox">${rows.map(([k, v]) =>
                 `<div class="syfe-srs__inforow"><span>${esc(k)}</span><span title="${esc(v)}">${esc(v)}</span></div>`).join("")}</div>`;
@@ -1444,7 +2218,11 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
             `<div class="syfe-srs__q">${esc(current.question).replace(/\n/g, "<br>")}</div>` +
             (revealed ? `<div class="syfe-srs__a">${esc(current.answer).replace(/\n/g, "<br>")}</div>` : "") +
             infoHtml;
-        revealBtn.disabled = revealed;
+        revealBtn.disabled = revealed || editing;
+        editBtn.textContent = "编辑卡片";
+        editBtn.disabled = false;
+        deleteBtn.textContent = deleteArmed ? "确认删除？" : "删除卡片";
+        deleteBtn.disabled = false;
         updateGradeButtons();
         undoBtn.disabled = !lastUndo;
         for (const btn of [skipBtn, postponeBtn, resetBtn, sourceBtn, infoBtn]) btn.disabled = false;
@@ -1460,44 +2238,71 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     };
 
     const buildQueue = () => {
+        ensurePostponedFresh();
         const now = Date.now();
         const pool = poolForMode().filter(c => activeDeck === "__all" || c.deck === activeDeck);
         if (cram) {
             queue = shuffle(pool);
         } else {
             const due = pool.filter(c => c.due <= now);
+            const seenNote = new Set<string>();
+            const dedup = due.filter(c => {
+                if (c.direction !== "note" || activeDeck !== "__all") return true;
+                if (seenNote.has(c.path)) return false;
+                seenNote.add(c.path);
+                return true;
+            });
             const order = state.settings.cardOrder;
             if (order === "due-first-random" || order === "random") {
-                queue = shuffle(due);
+                queue = shuffle(dedup);
             } else if (order === "new-first") {
-                queue = [...due].sort((a, b) => {
+                queue = [...dedup].sort((a, b) => {
                     const na = cardState(a) === 0 ? 0 : 1;
                     const nb = cardState(b) === 0 ? 0 : 1;
                     return na - nb || a.due - b.due;
                 });
             } else {
-                queue = [...due].sort((a, b) => a.due - b.due);
+                queue = [...dedup].sort((a, b) => a.due - b.due);
             }
         }
+        editing = false;
+        deleteArmed = false;
         current = null;
         nextCard();
     };
 
     const nextCard = () => {
+        ensurePostponedFresh();
         const now = Date.now();
         queue = queue.filter(c => {
             const live = state.cards.find(x => x.id === c.id);
-            return !!live && (cram || live.due <= now);
+            return !!live && !isPostponed(live) && (cram || live.due <= now);
         });
-        current = cram ? (queue[0] || null) : (queue.find(c => c.due <= now) || null);
+        const candidates = cram ? queue : queue.filter(c => c.due <= now);
+        let picked: SrsCard | null = null;
+        const seenNotes = new Set<string>();
+        for (const c of candidates) {
+            if (c.direction === "note" && activeDeck === "__all") {
+                if (seenNotes.has(c.path)) continue;
+                seenNotes.add(c.path);
+            }
+            picked = c;
+            break;
+        }
+        current = picked;
         revealed = false;
+        editing = false;
+        deleteArmed = false;
+        showInfo = false;
         const pool = poolForMode().filter(c => activeDeck === "__all" || c.deck === activeDeck);
         const due = pool.filter(c => c.due <= now).length;
+        const skipped = state.postponedIds.length;
         statusEl.textContent = current
-            ? `${cram ? "Cram " : ""}本轮剩余 ${queue.length} 张 · 所选到期 ${due} / ${pool.length} · 全库 ${state.cards.length}`
-            : `${cram ? "Cram 无卡片" : "没有到期卡片"} · 所选 ${pool.length} 张 · 全库 ${state.cards.length} 张`;
+            ? `${cram ? "Cram " : ""}本轮剩余 ${queue.length} 张 · 所选到期 ${due} / ${pool.length} · 全库 ${state.cards.length}${skipped ? ` · 今日已跳过 ${skipped}` : ""}`
+            : `${cram ? "Cram 无卡片" : "没有到期卡片"} · 所选 ${pool.length} 张 · 全库 ${state.cards.length} 张${skipped ? ` · 今日已跳过 ${skipped}` : ""}`;
         renderDeckOptions();
         renderStats();
+        if (showNotes) renderNotesQueue();
         render();
     };
 
@@ -1505,6 +2310,7 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         statusEl.textContent = "扫描挂载根…";
         try {
             const result = await refreshSpacedRepetition(plugin as any);
+            ensurePostponedFresh();
             buildQueue();
             statusEl.textContent = `共 ${result.total} 张，到期 ${result.due} 张（笔记到期 ${result.noteDue}） · ${statusEl.textContent}`;
         } catch (e) {
@@ -1513,17 +2319,22 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         }
     };
 
+    const relatedCards = (card: SrsCard): SrsCard[] =>
+        card.direction === "note"
+            ? state.cards.filter(c => c.direction === "note" && c.path === card.path)
+            : [card];
+
     const grade = (g: SrsGrade) => {
-        if (!current || !revealed) return;
+        if (!current || !revealed || editing) return;
         const card = current;
+        const beforeCards = relatedCards(card).map(cloneCard);
+        const dayKey = normDay(Date.now());
+        const dayBefore = cloneDay(state.reviewsByDay[dayKey] || emptyDay());
         if (!cram) {
-            const before = cloneCard(card);
-            const dayKey = normDay(Date.now());
-            const dayBefore = cloneDay(state.reviewsByDay[dayKey] || emptyDay());
             schedule(card, g, state.settings);
             const st = state.reviewsByDay[dayKey] || (state.reviewsByDay[dayKey] = emptyDay());
             st[g]++;
-            if (state.settings.burySiblingCards && card.group) {
+            if (state.settings.burySiblingCards && card.direction !== "note" && card.group) {
                 const buryUntil = nextDayStart(Date.now());
                 const now = Date.now();
                 for (const sibling of state.cards) {
@@ -1534,31 +2345,49 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                     }
                 }
             }
-            lastUndo = {id: card.id, before, dayKey, dayBefore};
-            queue = queue.filter(c => c.id !== card.id);
+            lastUndo = {cards: beforeCards, gradedId: card.id, dayKey, dayBefore};
             void saveState(plugin as any);
+        }
+        if (card.direction === "note") {
+            queue = queue.filter(c => !(c.direction === "note" && c.path === card.path));
         } else {
             queue = queue.filter(c => c.id !== card.id);
         }
+        const reviewDeck = card.deck;
         nextCard();
+        if (!cram && card.direction === "note" && state.settings.autoNextNote) {
+            const nextNote = pickNextNoteCard(reviewDeck || undefined);
+            if (nextNote) openNoteCard(plugin, nextNote);
+        }
     };
 
     const undo = () => {
         if (!lastUndo) return;
-        const idx = state.cards.findIndex(c => c.id === lastUndo!.id);
-        if (idx < 0) return;
-        const restored = cloneCard(lastUndo.before);
-        state.cards[idx] = restored;
-        const day = state.reviewsByDay[lastUndo.dayKey];
-        if (day) state.reviewsByDay[lastUndo.dayKey] = cloneDay(lastUndo.dayBefore);
+        const snap = lastUndo;
         lastUndo = null;
+        for (const before of snap.cards) {
+            const idx = state.cards.findIndex(c => c.id === before.id);
+            if (idx >= 0) state.cards[idx] = cloneCard(before);
+            else state.cards.push(cloneCard(before));
+        }
+        const day = state.reviewsByDay[snap.dayKey];
+        if (day) state.reviewsByDay[snap.dayKey] = cloneDay(snap.dayBefore);
         void saveState(plugin as any);
         if (!cram) {
+            const restored = state.cards.find(c => c.id === snap.gradedId) || cloneCard(snap.cards[0]);
+            if (restored.direction === "note") {
+                queue = queue.filter(c => !(c.direction === "note" && c.path === restored.path));
+            } else {
+                queue = queue.filter(c => c.id !== restored.id);
+            }
             current = restored;
             revealed = true;
-            queue = [restored, ...queue.filter(c => c.id !== restored.id)];
+            editing = false;
+            deleteArmed = false;
+            queue = [restored, ...queue];
             renderDeckOptions();
             renderStats();
+            if (showNotes) renderNotesQueue();
             render();
             statusEl.textContent = `已撤销上一张评分 · 本轮剩余 ${queue.length} 张 · 全库 ${state.cards.length}`;
         } else {
@@ -1567,49 +2396,168 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     };
 
     const skip = () => {
-        if (!current) return;
+        if (!current || editing) return;
         const card = current;
-        const rest = queue.filter(c => c.id !== card.id);
-        queue = [...rest, card];
-        if (!rest.length) {
-            revealed = false;
-            render();
-        } else {
-            nextCard();
+        state.postponedDay = normDay(Date.now());
+        const ids = new Set(state.cards.filter(c =>
+            card.direction === "note"
+                ? (c.direction === "note" && c.path === card.path)
+                : (c.id === card.id || (!!card.group && c.direction !== "note" && c.group === card.group))
+        ).map(c => c.id));
+        for (const id of ids) {
+            if (!state.postponedIds.includes(id)) state.postponedIds.push(id);
         }
+        queue = queue.filter(c => !ids.has(c.id));
+        editing = false;
+        deleteArmed = false;
+        void saveState(plugin as any);
+        nextCard();
     };
 
     const postpone = () => {
-        if (!current) return;
-        current.due = Date.now() + DAY_MS;
-        current.updatedAt = Date.now();
-        queue = queue.filter(c => c.id !== current!.id);
+        if (!current || editing) return;
+        const card = current;
+        const targets = relatedCards(card);
+        const until = Math.max(Date.now(), card.due || 0) + DAY_MS;
+        for (const t of targets) {
+            t.due = until;
+            t.updatedAt = Date.now();
+        }
+        const targetIds = new Set(targets.map(t => t.id));
+        queue = queue.filter(c => !targetIds.has(c.id));
+        editing = false;
+        deleteArmed = false;
         void saveState(plugin as any);
         nextCard();
     };
 
     const resetCurrent = () => {
-        if (!current) return;
-        current.due = Date.now();
-        current.interval = 0;
-        current.ease = clamp(state.settings.baseEase, 130, 370) / 100;
-        current.reps = 0;
-        current.lapses = 0;
-        current.state = 0;
-        current.stability = 0;
-        current.difficulty = 0;
-        current.lastReview = 0;
-        current.scheduledDays = 0;
-        current.elapsedDays = 0;
-        current.learningSteps = 0;
-        current.updatedAt = Date.now();
-        lastUndo = null;
-        if (!queue.some(c => c.id === current!.id)) queue.unshift(current);
+        if (!current || editing) return;
+        const card = current;
+        const beforeCards = relatedCards(card).map(cloneCard);
+        const dayKey = normDay(Date.now());
+        const dayBefore = cloneDay(state.reviewsByDay[dayKey] || emptyDay());
+        const targets = relatedCards(card);
+        const noteBaseEase = clamp(state.settings.baseEase, 130, 370);
+        for (const t of targets) {
+            t.due = Date.now();
+            t.interval = 0;
+            t.ease = t.direction === "note" ? noteBaseEase : 2.5;
+            t.reps = 0;
+            t.lapses = 0;
+            t.state = 0;
+            t.stability = 0;
+            t.difficulty = 0;
+            t.lastReview = 0;
+            t.scheduledDays = 0;
+            t.elapsedDays = 0;
+            t.learningSteps = 0;
+            t.updatedAt = Date.now();
+        }
+        lastUndo = {cards: beforeCards, gradedId: card.id, dayKey, dayBefore};
+        if (card.direction === "note") {
+            queue = queue.filter(c => !(c.direction === "note" && c.path === card.path));
+        } else {
+            queue = queue.filter(c => c.id !== card.id);
+        }
+        queue.unshift(card);
+        editing = false;
+        deleteArmed = false;
         revealed = false;
         void saveState(plugin as any);
         renderDeckOptions();
         renderStats();
+        if (showNotes) renderNotesQueue();
         render();
+    };
+
+    const saveEdit = () => {
+        if (!current) return;
+        const qEl = cardEl.querySelector("#syfe-srs-edit-q") as HTMLTextAreaElement | null;
+        const aEl = cardEl.querySelector("#syfe-srs-edit-a") as HTMLTextAreaElement | null;
+        const dEl = cardEl.querySelector("#syfe-srs-edit-deck") as HTMLInputElement | null;
+        const cEl = cardEl.querySelector("#syfe-srs-edit-context") as HTMLInputElement | null;
+        const question = (qEl?.value || "").trim();
+        const answer = (aEl?.value || "").trim();
+        const deck = (dEl?.value || "").trim() || DEFAULT_DECK;
+        const context = (cEl?.value || "").trim();
+        if (!question || !answer) {
+            showMessage("问题与答案不能为空", 2500, "error");
+            return;
+        }
+        const card = current;
+        const oldDeck = card.deck;
+        card.question = question;
+        card.answer = answer;
+        card.deck = deck;
+        card.context = context;
+        card.updatedAt = Date.now();
+        state.overrides[card.id] = {question, answer, deck, context};
+        if (card.direction === "note") {
+            for (const sibling of state.cards) {
+                if (sibling.id === card.id || sibling.direction !== "note" || sibling.path !== card.path) continue;
+                sibling.question = question;
+                sibling.answer = answer;
+                sibling.context = context;
+                sibling.updatedAt = Date.now();
+                const prev = state.overrides[sibling.id];
+                state.overrides[sibling.id] = {question, answer, deck: prev?.deck || sibling.deck, context};
+            }
+        }
+        editing = false;
+        deleteArmed = false;
+        if (oldDeck !== deck) {
+            if (activeDeck !== "__all" && activeDeck === oldDeck) activeDeck = "__all";
+            renderDeckOptions();
+        }
+        void saveState(plugin as any);
+        renderStats();
+        if (showNotes) renderNotesQueue();
+        render();
+        showMessage("卡片已编辑，覆盖内容按卡片 id 持久化（源文件未改动）", 2400);
+    };
+
+    const deleteCurrent = () => {
+        if (!current || editing) return;
+        if (!deleteArmed) {
+            deleteArmed = true;
+            render();
+            return;
+        }
+        const card = current;
+        const targets = relatedCards(card);
+        const ids = new Set(targets.map(t => t.id));
+        for (const t of targets) {
+            state.deletedIds[t.id] = cardContentHash(t);
+            delete state.overrides[t.id];
+        }
+        state.cards = state.cards.filter(c => !ids.has(c.id));
+        queue = queue.filter(c => !ids.has(c.id));
+        lastUndo = null;
+        deleteArmed = false;
+        editing = false;
+        void saveState(plugin as any);
+        renderDeckOptions();
+        renderStats();
+        if (showNotes) renderNotesQueue();
+        nextCard();
+        showMessage(`已删除 ${targets.length} 张卡片（源文件未改动；重新扫描时不再出现，仅当源卡片内容变化才会重新加入）`, 3200);
+    };
+
+    const openNotePath = (path: string) => {
+        if (!path) return;
+        try {
+            (plugin as any).openFile?.(path);
+        } catch (e) {
+            showMessage(`打开笔记失败：${(e as Error)?.message || e}`, 3000, "error");
+        }
+    };
+
+    const openNextNoteLocal = () => {
+        if (activeDeck !== "__all") lastSelectedNoteDeck = activeDeck;
+        const card = pickNextNoteCard();
+        openNoteCard(plugin, card);
+        if (showNotes) renderNotesQueue();
     };
 
     const openSource = () => {
@@ -1622,17 +2570,44 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     };
 
     revealBtn.addEventListener("click", () => {
+        if (editing) return;
         revealed = true;
         render();
     });
     for (const btn of gradeBtns) {
         btn.addEventListener("click", () => grade(btn.dataset.grade as SrsGrade));
     }
+    cardEl.addEventListener("click", (e) => {
+        const act = (e.target as HTMLElement).closest("[data-srs-act]") as HTMLElement | null;
+        if (!act) return;
+        if (act.dataset.srsAct === "edit-save") {
+            saveEdit();
+        } else if (act.dataset.srsAct === "edit-cancel") {
+            editing = false;
+            deleteArmed = false;
+            render();
+        }
+    });
+    cardEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            saveEdit();
+        }
+    });
+    editBtn.addEventListener("click", () => {
+        if (!current) return;
+        editing = !editing;
+        deleteArmed = false;
+        showInfo = false;
+        render();
+    });
+    deleteBtn.addEventListener("click", deleteCurrent);
     skipBtn.addEventListener("click", skip);
     postponeBtn.addEventListener("click", postpone);
     resetBtn.addEventListener("click", resetCurrent);
     sourceBtn.addEventListener("click", openSource);
     infoBtn.addEventListener("click", () => {
+        if (editing) return;
         showInfo = !showInfo;
         render();
     });
@@ -1643,9 +2618,7 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     });
     cramInput.addEventListener("change", () => {
         cram = cramInput.checked;
-        hintEl.textContent = cram
-            ? "Cram 模式：浏览所选范围全部卡片，评分只移到下一张、不写入排期 · 空格显示答案 · 1-4 评分"
-            : "空格显示答案 · 1 重来 · 2 困难 · 3 良好 · 4 简单 · S 跳过 · P 延后 · U 撤销";
+        refreshHint();
         buildQueue();
     });
     notesOnlyInput.addEventListener("change", () => {
@@ -1653,8 +2626,29 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         if (notesOnly && activeDeck !== "__all") activeDeck = "__all";
         buildQueue();
     });
+    notesBtn.addEventListener("click", () => {
+        showNotes = !showNotes;
+        if (showNotes) {
+            showStats = false;
+            renderStats();
+        }
+        renderNotesQueue();
+    });
+    nextNoteBtn.addEventListener("click", openNextNoteLocal);
+    notesEl.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement).closest("[data-note-open]") as HTMLElement | null;
+        if (row) openNotePath(row.dataset.noteOpen || "");
+    });
+    statsEl.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement).closest("[data-note-open]") as HTMLElement | null;
+        if (row) openNotePath(row.dataset.noteOpen || "");
+    });
     statsBtn.addEventListener("click", () => {
         showStats = !showStats;
+        if (showStats) {
+            showNotes = false;
+            renderNotesQueue();
+        }
         renderStats();
     });
     settingsBtn.addEventListener("click", () => {
@@ -1664,13 +2658,14 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
     settingsEl.addEventListener("click", (e) => {
         const target = e.target as HTMLElement;
         if (target.closest("#syfe-srs-set-save")) {
-            const oldSettings = {...state.settings, flashcardTags: [...state.settings.flashcardTags], flashcardTagsToIgnore: [...state.settings.flashcardTagsToIgnore], clozePatterns: [...state.settings.clozePatterns], tagsToReview: [...state.settings.tagsToReview], noteTagsToIgnore: [...state.settings.noteTagsToIgnore], ignoreFolders: [...state.settings.ignoreFolders]};
+            const oldSettings = {...state.settings, flashcardTags: [...state.settings.flashcardTags], flashcardTagsToIgnore: [...state.settings.flashcardTagsToIgnore], clozePatterns: [...state.settings.clozePatterns], tagsToReview: [...state.settings.tagsToReview], noteTagsToIgnore: [...state.settings.noteTagsToIgnore], ignoreFolders: [...state.settings.ignoreFolders], noteFoldersToIgnore: [...state.settings.noteFoldersToIgnore]};
             const next = collectSettingsForm(settingsEl);
             state.settings = next;
             void saveState(plugin as any);
             scheduleReviewReminders(plugin);
             showSettings = false;
             renderSettings();
+            refreshHint();
             if (settingsNeedRescan(oldSettings, next)) {
                 void scan();
             } else {
@@ -1678,12 +2673,28 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
             }
             showMessage("间隔重复设置已保存", 2000);
         } else if (target.closest("#syfe-srs-set-default")) {
-            state.settings = {...DEFAULT_SETTINGS};
+            state.settings = {...DEFAULT_SETTINGS, flashcardTags: [...DEFAULT_SETTINGS.flashcardTags], flashcardTagsToIgnore: [...DEFAULT_SETTINGS.flashcardTagsToIgnore], clozePatterns: [...DEFAULT_SETTINGS.clozePatterns], tagsToReview: [...DEFAULT_SETTINGS.tagsToReview], noteTagsToIgnore: [...DEFAULT_SETTINGS.noteTagsToIgnore], ignoreFolders: [...DEFAULT_SETTINGS.ignoreFolders], noteFoldersToIgnore: [...DEFAULT_SETTINGS.noteFoldersToIgnore]};
             void saveState(plugin as any);
             scheduleReviewReminders(plugin);
             renderSettingsHtml(settingsEl);
+            refreshHint();
             buildQueue();
             showMessage("已恢复默认设置", 2000);
+        } else if (target.closest("#syfe-srs-set-clearall")) {
+            const btn = target.closest("#syfe-srs-set-clearall") as HTMLButtonElement;
+            if (btn.dataset.confirm !== "1") {
+                btn.dataset.confirm = "1";
+                btn.textContent = "确认清空全部进度？";
+                btn.classList.add("syfe-srs__danger");
+                return;
+            }
+            resetAllProgress();
+            lastUndo = null;
+            void saveState(plugin as any);
+            showSettings = false;
+            renderSettings();
+            buildQueue();
+            showMessage("已清空全部复习进度（卡片与笔记内容保留）", 3000);
         }
     });
     (dialog.element.querySelector("#syfe-srs-scan") as HTMLButtonElement).addEventListener("click", () => void scan());
@@ -1692,12 +2703,12 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
         const key = e.key.toLowerCase();
         if (e.code === "Space" || e.key === " ") {
-            if (!revealed && current) {
+            if (!revealed && current && !editing) {
                 e.preventDefault();
                 revealed = true;
                 render();
             }
-        } else if (revealed && current && ["1", "2", "3", "4"].includes(key)) {
+        } else if (revealed && current && !editing && ["1", "2", "3", "4"].includes(key)) {
             e.preventDefault();
             grade((["again", "hard", "good", "easy"] as const)[Number(key) - 1]);
         } else if (key === "u") {
@@ -1712,11 +2723,23 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         } else if (key === "r") {
             e.preventDefault();
             resetCurrent();
+        } else if (key === "e") {
+            if (current && !editing) {
+                e.preventDefault();
+                editing = true;
+                deleteArmed = false;
+                render();
+            }
+        } else if (key === "n") {
+            e.preventDefault();
+            openNextNoteLocal();
         }
     });
     renderDeckOptions();
     renderStats();
     if (showSettings) renderSettings();
+    if (showNotes) renderNotesQueue();
     render();
+    if (showSettings) renderSettings();
     void scan();
 }

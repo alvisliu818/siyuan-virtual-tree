@@ -250,7 +250,7 @@ import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
 import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive} from "./extensions/templates";
-import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
+import {initSpacedRepetition, openNextNoteReview, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {
     initStyleSettings,
@@ -2136,6 +2136,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "srsReviewNotes",
             hotkey: "",
             callback: () => openSpacedRepetitionDialog(this as any, {notesOnly: true}),
+        });
+        this.addCommand({
+            langKey: "srsNextNote",
+            hotkey: "",
+            callback: () => void openNextNoteReview(this as any),
         });
         this.addCommand({
             langKey: "srsStats",
@@ -4983,6 +4988,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openSpacedRepetitionDialog(this as any);
     }
 
+    openNextNoteReview(): void {
+        void openNextNoteReview(this as any);
+    }
+
     openSqlConsole(): void {
         openSqlConsoleDialog(this as any);
     }
@@ -7080,7 +7089,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         srsBtn.className = "b3-button b3-button--outline";
         srsBtn.textContent = "开始复习…";
         srsBtn.addEventListener("click", () => openSpacedRepetitionDialog(this as any));
-        addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 按功能迁移：支持标签/文件夹牌组、单行双向/多行/cloze 挖空与自定义分隔符、#review 笔记复习；SM-2（可配掌握度/间隔/负载均衡）与 FSRS（ts-fsrs，目标保留率）双算法，含 Cram、跳过/延后/重置/撤销、间隔预览、统计预测与复习提醒；数据保存在 srs.json", srsBtn);
+        addRow("openFiles", "间隔重复", "从 Obsidian spaced-repetition 按功能迁移：支持标签/文件夹牌组、单行双向/多行（含结束标记）/cloze 挖空与自定义分隔符、#review 与子标签笔记牌组；卡片支持编辑覆盖、两步确认删除（内容 hash 墓碑）、今日不再出现式跳过、延后/重置/撤销、批量撤销与卡片信息；笔记复习采用 OSR 链接图谱 PageRank + 闪卡平均掌握度调度，提供笔记队列面板、下一篇笔记命令、openRandomNote/autoNextNote/队列未来天数与本日逻辑日起点；SM-2 与 FSRS 双算法，Cram、按钮文案与卡片尺寸设置、牌组树与成熟度/掌握度/笔记统计、清空全部进度及复习提醒；数据保存在 srs.json", srsBtn);
 
         const sqlBtn = document.createElement("button");
         sqlBtn.className = "b3-button b3-button--outline";
