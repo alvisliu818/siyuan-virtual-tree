@@ -1,0 +1,540 @@
+// 局域网实时协作客户端：把当前打开的 Markdown/文本文件挂到启用了「实时协作」的
+// 局域网同步任务上。每个会话维护一份 LanTextDoc，负责：
+//   - 启动时向对端拉取房间全量操作，没有历史时用当前文件内容建立初始操作；
+//   - 编辑器每次本地改动转成 CRDT 操作，先落本机待发送队列（断线/重启不丢），再推送对端；
+//   - 定时增量拉取对端操作并合并，结果不同则回调宿主更新编辑器与磁盘；
+//   - 重复操作按 opId 幂等，多端同时插删由 CRDT 统一收敛。
+import type {Plugin} from "siyuan";
+import {
+    LanTextDoc,
+    isValidLanCrdtOp,
+    makeCrdtSiteId,
+    normalizeCollabPath,
+    type LanCrdtOp,
+    type LanCrdtStoredOp,
+} from "./lan-collab-core";
+import {
+    lanCollabPull,
+    lanCollabPush,
+    parseLanSyncTasks,
+    type LanSyncTask,
+} from "./lan-sync";
+import {deviceLocalRoot} from "../utils/sync-root";
+import {getWorkspacePath} from "../utils/system-path";
+import {loadLocalStateTextMigrated, saveLocalStateJson} from "../utils/local-state";
+
+export type LanCollabPhase = "connecting" | "live" | "offline" | "error" | "closed";
+
+export interface LanCollabStatus {
+    phase: LanCollabPhase;
+    message?: string;
+    taskId: string;
+    taskName: string;
+    path: string;
+    relativePath: string;
+    lastSyncedAt?: number;
+    pendingOps?: number;
+}
+
+export interface LanCollabHooks {
+    /** 收到对端合并结果：宿主应把编辑器内容替换成该文本（不得再次当成本地编辑） */
+    applyRemoteText(text: string): void;
+    /** 把当前合并文本写入模型与磁盘；source=remote 表示内容来自对端 */
+    persistText(text: string, source: "local" | "remote"): void | Promise<void>;
+    onStatus?(status: LanCollabStatus): void;
+}
+
+const COLLAB_STATE_FILE = "lan-collab-client.json";
+const DEFAULT_POLL_MS = 800;
+const LOCAL_PERSIST_DELAY_MS = 420;
+const PUSH_DELAY_MS = 80;
+
+interface CollabClientState {
+    version: number;
+    siteId: string;
+    pending: Record<string, LanCrdtOp[]>;
+}
+
+let clientState: CollabClientState | null = null;
+let stateLoading: Promise<CollabClientState> | null = null;
+let stateSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let stateSavePlugin: Plugin | null = null;
+let stateSaveChain: Promise<void> = Promise.resolve();
+
+async function loadClientState(plugin: Plugin): Promise<CollabClientState> {
+    if (clientState) return clientState;
+    if (!stateLoading) {
+        stateLoading = (async () => {
+            let parsed: any = null;
+            try {
+                const raw = await loadLocalStateTextMigrated(plugin as any, COLLAB_STATE_FILE);
+                parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+            } catch {
+                parsed = null;
+            }
+            const siteId = typeof parsed?.siteId === "string" && parsed.siteId
+                ? parsed.siteId
+                : makeCrdtSiteId();
+            const pending: Record<string, LanCrdtOp[]> = {};
+            if (parsed?.pending && typeof parsed.pending === "object") {
+                for (const [key, list] of Object.entries(parsed.pending as Record<string, any>)) {
+                    if (!Array.isArray(list)) continue;
+                    const ops = list.filter(isValidLanCrdtOp);
+                    if (ops.length) pending[key] = ops;
+                }
+            }
+            clientState = {version: 1, siteId, pending};
+            return clientState;
+        })();
+    }
+    return await stateLoading;
+}
+
+function scheduleStateSave(plugin: Plugin): void {
+    stateSavePlugin = plugin;
+    if (stateSaveTimer) return;
+    stateSaveTimer = setTimeout(() => {
+        stateSaveTimer = null;
+        const state = clientState;
+        const p = stateSavePlugin;
+        if (!state || !p) return;
+        const snapshot = JSON.parse(JSON.stringify(state));
+        stateSaveChain = stateSaveChain
+            .then(() => saveLocalStateJson(COLLAB_STATE_FILE, snapshot))
+            .catch(e => console.warn("[siyuan-file-editor] 保存局域网协作待发队列失败:", e));
+    }, 450);
+}
+
+/** 测试/卸载清理用：把内存里的待发队列立即落盘。 */
+export async function flushLanCollabClientState(plugin: Plugin): Promise<void> {
+    const state = clientState;
+    if (!state) return;
+    if (stateSaveTimer) {
+        clearTimeout(stateSaveTimer);
+        stateSaveTimer = null;
+    }
+    await stateSaveChain;
+    await saveLocalStateJson(COLLAB_STATE_FILE, JSON.parse(JSON.stringify(state)));
+}
+
+function kernelRootOfTask(task: LanSyncTask): string {
+    const raw = String(deviceLocalRoot(task) || "").trim();
+    if (!raw) return "";
+    if (raw.startsWith("/")) {
+        const norm = raw.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
+        return norm || "/";
+    }
+    const ws = String(getWorkspacePath() || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const abs = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!ws) return "";
+    if (abs.toLowerCase() === ws.toLowerCase()) return "/";
+    if (abs.toLowerCase().startsWith(ws.toLowerCase() + "/")) {
+        return "/" + abs.slice(ws.length + 1).replace(/^\/+/, "");
+    }
+    return "";
+}
+
+function relPathUnderRoot(kernelPath: string, kernelRoot: string): string {
+    const p = String(kernelPath || "").replace(/\\/g, "/");
+    if (!p.startsWith("/")) return "";
+    if (kernelRoot === "/") return normalizeCollabPath(p);
+    if (p === kernelRoot) return "";
+    if (!p.startsWith(kernelRoot + "/")) return "";
+    return normalizeCollabPath(p.slice(kernelRoot.length + 1));
+}
+
+/** 找到覆盖该内核路径、并勾选了「实时协作」的同步任务（最长根优先）。 */
+export function findLanCollabTaskForPath(plugin: any, kernelPath: string): {task: LanSyncTask; relativePath: string} | null {
+    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks).filter(t => t.collab === true);
+    let best: {task: LanSyncTask; relativePath: string; rootLen: number} | null = null;
+    for (const task of tasks) {
+        const root = kernelRootOfTask(task);
+        if (!root) continue;
+        const rel = relPathUnderRoot(kernelPath, root);
+        if (!rel) continue;
+        if (!/\.(md|markdown|txt)$/i.test(rel)) continue;
+        if (task.includeRules && task.includeRules.trim()) {
+            try {
+                const include = task.includeRules.split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(s => new RegExp(s));
+                if (include.length && !include.some(re => re.test(rel))) continue;
+            } catch { /* 无效规则交给任务保存时校验 */ }
+        }
+        if (task.excludeRules && task.excludeRules.trim()) {
+            try {
+                const exclude = task.excludeRules.split(/\r?\n/).map(s => s.trim()).filter(Boolean).map(s => new RegExp(s));
+                if (exclude.some(re => re.test(rel))) continue;
+            } catch { /* 忽略无效规则 */ }
+        }
+        if (!best || root.length > best.rootLen) best = {task, relativePath: rel, rootLen: root.length};
+    }
+    return best ? {task: best.task, relativePath: best.relativePath} : null;
+}
+
+export class LanCollabSession {
+    readonly siteId: string;
+    private doc = new LanTextDoc();
+    private pending: LanCrdtOp[] = [];
+    private lastSeq = 0;
+    private lastKnownText: string;
+    /** 编辑器当前实际文本（含初始化失败期间用户在本地做的修改） */
+    private latestText: string;
+    private initialized = false;
+    private started = false;
+    private disposed = false;
+    private polling = false;
+    private flushing = false;
+    private applyingRemote = false;
+    private timer: ReturnType<typeof setInterval> | null = null;
+    private pushTimer: ReturnType<typeof setTimeout> | null = null;
+    private persistTimer: ReturnType<typeof setTimeout> | null = null;
+    private phase: LanCollabPhase = "connecting";
+    private lastSyncedAt = 0;
+    private pushFailures = 0;
+    private stateKey: string;
+
+    constructor(
+        private plugin: Plugin,
+        readonly task: LanSyncTask,
+        readonly path: string,
+        readonly relativePath: string,
+        initialText: string,
+        private hooks: LanCollabHooks,
+        siteId: string,
+    ) {
+        this.siteId = siteId;
+        this.lastKnownText = String(initialText ?? "");
+        this.latestText = this.lastKnownText;
+        this.stateKey = `${task.id}\n${normalizeCollabPath(relativePath)}`;
+    }
+
+    isApplyingRemote(): boolean {
+        return this.applyingRemote;
+    }
+
+    getStatus(): LanCollabStatus {
+        return {
+            phase: this.phase,
+            message: this.statusMessage(),
+            taskId: this.task.id,
+            taskName: this.task.name || this.task.id,
+            path: this.path,
+            relativePath: this.relativePath,
+            lastSyncedAt: this.lastSyncedAt || undefined,
+            pendingOps: this.pending.length || undefined,
+        };
+    }
+
+    private pollMs(): number {
+        const raw = Number(this.task.collabPollMs) || DEFAULT_POLL_MS;
+        return Math.max(200, Math.min(10000, Math.round(raw)));
+    }
+
+    private statusMessage(): string {
+        if (this.phase === "live") return this.pending.length ? `协作中 · 待同步 ${this.pending.length} 条` : "协作中";
+        if (this.phase === "connecting") return "协作连接中…";
+        if (this.phase === "offline") return "协作离线，自动重连中…";
+        if (this.phase === "error") return "协作异常，自动重试中…";
+        return "协作已停止";
+    }
+
+    private emit(phase?: LanCollabPhase): void {
+        if (phase) this.phase = phase;
+        try {
+            this.hooks.onStatus?.(this.getStatus());
+        } catch { /* 状态回调失败不影响同步 */ }
+    }
+
+    private async initialize(): Promise<void> {
+        const res = await lanCollabPull(this.task, this.task.remoteRootId || "", this.relativePath, 0);
+        const stored: LanCrdtStoredOp[] = Array.isArray(res?.ops) ? res.ops : [];
+        for (const entry of stored) {
+            if (!entry || !isValidLanCrdtOp(entry.op)) continue;
+            this.doc.applyOp(entry.op);
+            const seq = Math.floor(Number(entry.seq) || 0);
+            if (seq > this.lastSeq) this.lastSeq = seq;
+        }
+        if (Number(res?.latest) > this.lastSeq) this.lastSeq = Number(res.latest);
+
+        const state = await loadClientState(this.plugin);
+        const savedPending = state.pending[this.stateKey] || [];
+        if (savedPending.length) {
+            for (const op of savedPending) this.doc.applyOp(op);
+            this.pending = savedPending.slice();
+        }
+
+        const hadRemote = stored.length > 0;
+        const localNow = this.latestText;
+        if (hadRemote || this.pending.length) {
+            const merged = this.doc.text();
+            if (merged !== localNow) {
+                if (localNow !== this.lastKnownText) {
+                    // 初始化失败期间用户继续改了本地文件：把这段差异转成新操作叠在远端状态上，
+                    // 既不丢本机输入，也不会因为整篇重建而与远端已有字符重复。
+                    const ops = this.doc.createLocalOps(localNow, this.siteId);
+                    if (ops.length) {
+                        this.pending.push(...ops);
+                        this.persistPendingState();
+                    }
+                    this.lastKnownText = this.doc.text();
+                    this.latestText = this.lastKnownText;
+                } else {
+                    this.lastKnownText = merged;
+                    this.latestText = merged;
+                    this.applyingRemote = true;
+                    try {
+                        this.hooks.applyRemoteText(merged);
+                    } finally {
+                        this.applyingRemote = false;
+                    }
+                    await this.safePersist(merged, "remote");
+                }
+            } else {
+                this.lastKnownText = merged;
+            }
+        } else if (localNow) {
+            // 对端还没有这篇文档的协作房间：用当前文件内容建立初始操作。
+            const seed = this.doc.createLocalOps(localNow, this.siteId);
+            if (seed.length) {
+                this.pending.push(...seed);
+                this.persistPendingState();
+            }
+            this.lastKnownText = this.doc.text();
+        }
+        this.initialized = true;
+        if (this.pending.length) void this.flushPending();
+        this.lastSyncedAt = Date.now();
+        this.pushFailures = 0;
+        this.emit("live");
+    }
+
+    async start(): Promise<void> {
+        if (this.started || this.disposed) return;
+        this.started = true;
+        this.emit("connecting");
+        try {
+            await this.initialize();
+        } catch (e) {
+            this.pushFailures++;
+            this.emit("connecting");
+            console.warn("[siyuan-file-editor] 局域网协作初始同步失败，将自动重试:", (e as Error)?.message || e);
+        }
+        if (this.disposed) return;
+        this.timer = setInterval(() => void this.tick(), this.pollMs());
+        // 初始失败时尽快重试一次，不必等第一个完整轮询周期
+        if (!this.initialized) setTimeout(() => void this.tick(), 1500);
+    }
+
+    /** 编辑器每次文本变化后调用（远端应用期间宿主导入会跳过）。 */
+    handleLocalText(newText: string): void {
+        if (this.disposed || this.applyingRemote) return;
+        const text = String(newText ?? "");
+        this.latestText = text;
+        if (!this.initialized) {
+            // 首次拉取尚未成功：先记住本地最新内容，initialize 成功后会把差异补成 CRDT 操作。
+            return;
+        }
+        if (text === this.lastKnownText) return;
+        const ops = this.doc.createLocalOps(text, this.siteId);
+        if (!ops.length) {
+            this.lastKnownText = this.doc.text();
+            return;
+        }
+        this.lastKnownText = this.doc.text();
+        this.pending.push(...ops);
+        this.persistPendingState();
+        this.schedulePush();
+        this.scheduleLocalPersist(this.lastKnownText);
+        this.emit();
+    }
+
+    private persistPendingState(): void {
+        if (!clientState) return;
+        if (this.pending.length) clientState.pending[this.stateKey] = this.pending.slice();
+        else delete clientState.pending[this.stateKey];
+        scheduleStateSave(this.plugin);
+    }
+
+    private schedulePush(delay = PUSH_DELAY_MS): void {
+        if (this.disposed || this.pushTimer) return;
+        this.pushTimer = setTimeout(() => {
+            this.pushTimer = null;
+            void this.flushPending();
+        }, delay);
+    }
+
+    private scheduleLocalPersist(text: string): void {
+        if (this.persistTimer) clearTimeout(this.persistTimer);
+        this.persistTimer = setTimeout(() => {
+            this.persistTimer = null;
+            if (this.disposed) return;
+            void this.safePersist(text, "local");
+        }, LOCAL_PERSIST_DELAY_MS);
+    }
+
+    private async safePersist(text: string, source: "local" | "remote"): Promise<void> {
+        try {
+            await this.hooks.persistText(text, source);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网协作落盘失败:", (e as Error)?.message || e);
+        }
+    }
+
+    private async flushPending(): Promise<void> {
+        if (this.disposed || this.flushing || !this.pending.length) return;
+        this.flushing = true;
+        const batch = this.pending.slice(0, 240);
+        try {
+            await lanCollabPush(this.task, this.task.remoteRootId || "", this.relativePath, batch);
+            const ack = new Set(batch.map(op => op.opId));
+            this.pending = this.pending.filter(op => !ack.has(op.opId));
+            this.pushFailures = 0;
+            this.lastSyncedAt = Date.now();
+            this.persistPendingState();
+            this.scheduleLocalPersist(this.lastKnownText);
+            this.emit("live");
+        } catch (e) {
+            this.pushFailures++;
+            this.emit(this.pushFailures > 2 ? "offline" : this.phase);
+            console.warn("[siyuan-file-editor] 推送局域网协作操作失败，稍后重试:", (e as Error)?.message || e);
+        } finally {
+            this.flushing = false;
+            if (!this.disposed && this.pending.length) this.schedulePush(Math.min(5000, 500 * Math.max(1, this.pushFailures)));
+        }
+    }
+
+    private async pollOnce(): Promise<void> {
+        if (this.disposed || this.polling) return;
+        this.polling = true;
+        try {
+            const res = await lanCollabPull(this.task, this.task.remoteRootId || "", this.relativePath, this.lastSeq);
+            const stored: LanCrdtStoredOp[] = Array.isArray(res?.ops) ? res.ops : [];
+            let applied = 0;
+            for (const entry of stored) {
+                if (!entry || !isValidLanCrdtOp(entry.op)) continue;
+                if (this.doc.applyOp(entry.op)) applied++;
+                const seq = Math.floor(Number(entry.seq) || 0);
+                if (seq > this.lastSeq) this.lastSeq = seq;
+            }
+            if (Number(res?.latest) > this.lastSeq) this.lastSeq = Number(res.latest);
+            if (applied > 0) {
+                const text = this.doc.text();
+                if (text !== this.lastKnownText) {
+                    this.lastKnownText = text;
+                    this.latestText = text;
+                    this.applyingRemote = true;
+                    try {
+                        this.hooks.applyRemoteText(text);
+                    } finally {
+                        this.applyingRemote = false;
+                    }
+                    await this.safePersist(text, "remote");
+                }
+            }
+            const wasOffline = this.phase !== "live";
+            this.pushFailures = 0;
+            this.lastSyncedAt = Date.now();
+            if (wasOffline) this.emit("live");
+            else if (this.pending.length) this.emit();
+        } catch (e) {
+            this.pushFailures++;
+            this.emit(this.pushFailures > 2 ? "offline" : this.phase);
+        } finally {
+            this.polling = false;
+        }
+    }
+
+    private async tick(): Promise<void> {
+        if (this.disposed) return;
+        if (!this.initialized) {
+            try {
+                await this.initialize();
+            } catch (e) {
+                this.pushFailures++;
+                this.emit(this.pushFailures > 2 ? "offline" : "connecting");
+            }
+            return;
+        }
+        if (this.pending.length && !this.flushing) await this.flushPending();
+        await this.pollOnce();
+    }
+
+    /** 供宿主/测试在本地改动仍处于防抖期时立即推进一轮同步。 */
+    async syncNow(): Promise<void> {
+        if (this.disposed) return;
+        if (!this.timer) this.timer = setInterval(() => void this.tick(), this.pollMs());
+        await this.tick();
+    }
+
+    async dispose(): Promise<void> {
+        if (this.disposed) return;
+        // 关闭前尽量把待发操作推出去，断网时留在本地待发队列下次继续。
+        if (this.initialized && this.pending.length) {
+            try { await this.flushPending(); } catch { /* 留给重试 */ }
+        }
+        // 把防抖窗口里还没落盘的本地内容写掉，避免关闭页签后磁盘仍是旧稿
+        if (this.persistTimer) {
+            clearTimeout(this.persistTimer);
+            this.persistTimer = null;
+            await this.safePersist(this.lastKnownText, "local");
+        }
+        this.disposed = true;
+        if (this.timer) clearInterval(this.timer);
+        if (this.pushTimer) clearTimeout(this.pushTimer);
+        if (this.persistTimer) clearTimeout(this.persistTimer);
+        this.timer = null;
+        this.pushTimer = null;
+        this.persistTimer = null;
+        this.emit("closed");
+        activeSessions.delete(this.path);
+    }
+}
+
+const activeSessions = new Map<string, LanCollabSession>();
+
+/**
+ * 宿主入口：若该路径属于启用了实时协作的局域网任务，返回并启动会话。
+ * 不在任务范围 / 未启用协作 / 非文本文件时返回 null（正常走普通编辑）。
+ */
+export async function startLanCollabSession(
+    plugin: any,
+    kernelPath: string,
+    initialText: string,
+    hooks: LanCollabHooks,
+): Promise<LanCollabSession | null> {
+    const hit = findLanCollabTaskForPath(plugin, kernelPath);
+    if (!hit) return null;
+    const prev = activeSessions.get(kernelPath);
+    if (prev) await prev.dispose();
+    const state = await loadClientState(plugin);
+    const session = new LanCollabSession(plugin, hit.task, kernelPath, hit.relativePath, initialText, hooks, state.siteId);
+    activeSessions.set(kernelPath, session);
+    try {
+        await session.start();
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 启动局域网协作会话失败:", (e as Error)?.message || e);
+    }
+    return session;
+}
+
+export function getLanCollabSession(path: string): LanCollabSession | undefined {
+    return activeSessions.get(path);
+}
+
+export function getActiveLanCollabStatuses(): LanCollabStatus[] {
+    return [...activeSessions.values()].map(s => s.getStatus());
+}
+
+/** 立即推进所有活跃协作会话一轮（推送待发操作 + 拉取远端操作），返回会话数。 */
+export async function syncLanCollabNow(): Promise<number> {
+    const list = [...activeSessions.values()];
+    await Promise.all(list.map(s => s.syncNow().catch(() => undefined)));
+    return list.length;
+}
+
+export async function stopAllLanCollabSessions(): Promise<void> {
+    const list = [...activeSessions.values()];
+    activeSessions.clear();
+    for (const s of list) {
+        try { await s.dispose(); } catch { /* 忽略 */ }
+    }
+}

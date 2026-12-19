@@ -104,6 +104,13 @@ export function openLanSyncDialog(plugin: any): void {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>实时协作</span>
+                                <label class="syfe-lansync__check" title="打开任务范围内的 Markdown/文本文件时接入 CRDT 实时合并；两端可同时编辑同一篇笔记，操作按字符合并而不是整文件互相覆盖。对端也需使用 0.6.255+ 并勾选同一任务">
+                                    <input id="syfe-ls-collab" type="checkbox" />
+                                    启用 CRDT 实时协作（打开的文本笔记与对端边写边合并）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>忽略路径</span>
                                 <label class="syfe-lansync__check" title="只对本任务放行；不修改设置里的全局忽略路径">
                                     <input id="syfe-ls-allow-ignored" type="checkbox" />
@@ -237,7 +244,7 @@ export function openLanSyncDialog(plugin: any): void {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}</span>
             </div>`).join("");
     };
 
@@ -257,6 +264,7 @@ export function openLanSyncDialog(plugin: any): void {
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-ls-live").checked = t?.liveSync === true;
+        inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
@@ -333,6 +341,7 @@ export function openLanSyncDialog(plugin: any): void {
             excludeRules: taOf("#syfe-ls-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
+            collab: inputOf("#syfe-ls-collab").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
@@ -641,19 +650,47 @@ export function openLanSyncDialog(plugin: any): void {
         setReport(report);
     }));
 
-    q("#syfe-ls-run").addEventListener("click", withTask(async (t) => {
-        statusEl.textContent = "同步中...";
-        const report = await runLanSync(plugin, t, false, msg => (statusEl.textContent = msg), {trigger: "manual"});
+    const runSyncOnce = async (t: LanSyncTask, allowBulkDeletes: boolean, keepStatus = false): Promise<ReturnType<typeof runLanSync>> => {
+        statusEl.textContent = allowBulkDeletes ? "已确认批量删除，同步中..." : "同步中...";
+        const report = await runLanSync(plugin, t, false, msg => {
+            if (!keepStatus) statusEl.textContent = msg;
+        }, {trigger: "manual", allowBulkDeletes});
         if (!report.cancelled) {
             t.lastSyncTs = Date.now();
             await saveLanSyncTasks(plugin, tasks);
-            statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
+            if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
+            else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
         } else {
             const st = getLanSyncState(t.id);
             statusEl.textContent = st?.phase === "paused" ? "同步已暂停,可继续" : "同步已取消(已完成部分保留)";
         }
         setReport(report);
         refreshRunButtons();
+        return report;
+    };
+
+    q("#syfe-ls-run").addEventListener("click", withTask(async (t) => {
+        const report = await runSyncOnce(t, false);
+        const held = report.heldDeletions || [];
+        if (held.length > 0 && !report.cancelled) {
+            const remote = held.filter(x => x.direction === "deleteRemote").length;
+            const local = held.filter(x => x.direction === "deleteLocal").length;
+            confirm(
+                "批量删除保护",
+                `本轮识别到 ${held.length} 个推断删除（本机已删除→删远端 ${remote} 个，云端已删除→删本机 ${local} 个），超过安全阈值，已全部暂停。请先确认不是同步目录/规则配置错误。\n\n确认后才会真正执行删除；不确定时请点「取消」，文件不会改动，基线也会保留。`,
+                () => {
+                    void (async () => {
+                        try {
+                            const r2 = await runSyncOnce(t, true);
+                            if (r2.heldDeletions?.length) showMessage(`仍有 ${r2.heldDeletions.length} 项删除被暂停`, 3000, "info");
+                            else showMessage("已确认批量删除并完成同步", 2500, "info");
+                        } catch (e) {
+                            setReport(null, `失败: ${(e as Error)?.message || e}`);
+                        }
+                    })();
+                },
+            );
+        }
     }));
 
     pauseBtn.addEventListener("click", () => {

@@ -51,6 +51,7 @@ import {ensureSiyuanLute} from "../utils/lute-guard";
 import {colorizeCached, flushActiveBlock, onMonacoThemeChanged, setEditingKey, unmountBlockEditor} from "../editor/monaco-block";
 import {openNativeSiyuanForSyPath} from "../components/siyuan-new-doc";
 import {openVaultLogCurrentDiffDialog} from "../components/vault-log-dialog";
+import {startLanCollabSession, getLanCollabSession, type LanCollabSession, type LanCollabStatus} from "../api/lan-sync-collab";
 
 // Markdown 编辑 Tab:对齐 Obsidian 的三态编辑器
 // - live    实时预览:Vditor ir(即时渲染)或 CM6 源码态富渲染,可编辑
@@ -148,6 +149,8 @@ export interface MarkdownTabInstance {
     _editor?: import("monaco-editor").editor.IStandaloneCodeEditor;
     // CM6 编辑面(设置「Markdown 编辑器 = cm6」时,live 态的编辑器)
     _cm6?: Cm6MarkdownHandle;
+    // 局域网实时协作会话（仅启用了 collab 的同步任务 + live CM6 编辑态）
+    _collab?: LanCollabSession | null;
     // 结构化内核编辑面(ProseMirror;设置「Markdown 编辑器 = structured」时 live/reading)
     _structured?: StructuredHandle;
     _model?: import("monaco-editor").editor.ITextModel;
@@ -1154,6 +1157,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 <div class="syfe-md">
                     <div class="syfe-md__bar">
                         <span class="syfe-md__dirty" style="display:none;">●</span>
+                        <span class="syfe-md__collab" style="display:none;"></span>
                         <span class="syfe-md__path syfe-md__crumbs syfe-crumbs-scroll" data-path="${escapeHTML(path)}">${renderPathSegments(path)}</span>
                         <span class="fn__flex-1"></span>
                         <span class="syfe-md__customactions" style="display:none;"></span>
@@ -1985,6 +1989,12 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     },
                     onSave: save,
                     onInput: () => {
+                        // 局域网实时协作把本地改动转成 CRDT 操作；远端写入经 external 事务
+                        // 不触发 onInput，这里再做一次 isApplyingRemote 保护双保险。
+                        const collab = self._collab ?? getLanCollabSession(path);
+                        if (collab && !collab.isApplyingRemote()) {
+                            collab.handleLocalText(self._cm6?.getValue() ?? "");
+                        }
                         markDirty(path, true);
                         updateDirtyUI(true);
                         // 标题增删/改名会改变面包屑内容
@@ -2022,6 +2032,36 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     placeholder: "输入 Markdown 内容...",
                 });
                 self._cm6 = cm;
+                updateMarkdownCollabBadge(self, null);
+                // 启用了「实时协作」的局域网任务：打开该文件时挂 CRDT 会话。
+                // 未命中任务时 startLanCollabSession 立即返回 null，不产生任何网络/轮询开销。
+                void startLanCollabSession(plugin, path, cm.getValue(), {
+                    applyRemoteText: (text: string) => {
+                        if (self._cm6 === cm) cm.applyExternalText(text);
+                    },
+                    persistText: async (text: string, source: "local" | "remote") => {
+                        if (self._cm6 !== cm) return;
+                        if (source === "local" && cm.getValue() !== text) cm.applyExternalText(text);
+                        self._model?.setValue(text);
+                        await saveModel(path);
+                        markDirty(path, false);
+                        updateDirtyUI(false);
+                        self._hcrumbsHandle?.refresh();
+                    },
+                    onStatus: (status: LanCollabStatus) => {
+                        if (self._cm6 === cm) updateMarkdownCollabBadge(self, status);
+                    },
+                }).then(session => {
+                    if (!session) return;
+                    if (self._cm6 !== cm) {
+                        void session.dispose();
+                        return;
+                    }
+                    self._collab = session;
+                    updateMarkdownCollabBadge(self, session.getStatus());
+                }).catch(e => {
+                    console.warn("[siyuan-file-editor] 启动局域网实时协作失败:", e);
+                });
                 self._hcrumbsHandle?.refresh();
                 attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);
                 // 搜索结果跳转 / 链接位置:行号直跳,标题锚点换算成行(与 Monaco 源码态同款)
@@ -2714,6 +2754,12 @@ function destroyMonaco(tab: MarkdownTabInstance): void {
 
 // 销毁 CM6 编辑面(不碰 model:内容已由 syncLiveToModel 归位)
 function destroyCm6(tab: MarkdownTabInstance): void {
+    if (tab._collab) {
+        const collab = tab._collab;
+        tab._collab = null;
+        void collab.dispose();
+    }
+    updateMarkdownCollabBadge(tab, null);
     if (tab._cm6) {
         try {
             tab._cm6.destroy();
@@ -2722,6 +2768,23 @@ function destroyCm6(tab: MarkdownTabInstance): void {
         }
         tab._cm6 = undefined;
     }
+}
+
+// 页头局域网协作状态条：显示「协作中 / 协作连接中… / 协作离线…」与任务名
+function updateMarkdownCollabBadge(tab: MarkdownTabInstance, status: LanCollabStatus | null): void {
+    const el = tab.element?.querySelector(".syfe-md__collab") as HTMLElement | null;
+    if (!el) return;
+    if (!status) {
+        el.style.display = "none";
+        el.textContent = "";
+        el.removeAttribute("data-phase");
+        el.removeAttribute("title");
+        return;
+    }
+    el.style.display = "";
+    el.dataset.phase = status.phase;
+    el.textContent = status.message || (status.phase === "live" ? "协作中" : "协作…");
+    el.title = `局域网实时协作 · ${status.taskName} · ${status.relativePath}`;
 }
 
 // 销毁结构化内核编辑面(不碰 model:内容已由 syncLiveToModel 归位)

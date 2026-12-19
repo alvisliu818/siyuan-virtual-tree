@@ -8,7 +8,7 @@
 // 范围:源码编辑体验 —— 语法高亮、行号、撤销历史、查找面板、行链接/图片粘贴
 // 由宿主(md-tab)接线;页面属性/专有块扩展在各自 cm6-*.ts 中。
 
-import {EditorState, Prec, Compartment} from "@codemirror/state";
+import {EditorState, Prec, Compartment, Annotation} from "@codemirror/state";
 import {
     EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter,
     drawSelection, dropCursor, placeholder, Command,
@@ -55,6 +55,7 @@ import {cm6CanvasEmbed} from "./cm6-canvas-embed";
 import {cm6CodeEmbed, cm6CodeLinkHover, codeTagCompletionSource} from "./cm6-code-embed";
 import {cm6TracetimeLabels} from "./cm6-tracetime";
 import {cm6VaultLogDiff} from "./cm6-vault-log-diff";
+import {cm6TagPageBlocks} from "./cm6-tag-page-block";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
 import {cm6LogseqBlocks} from "./cm6-logseq";
@@ -67,6 +68,10 @@ import {attachHoverEditor} from "./cm6-hover-editor";
 import {cm6GitLineAuthoring} from "./cm6-git-blame";
 import {cm6GitSigns} from "./cm6-git-signs";
 import {toSystemPath} from "../utils/system-path";
+
+// 局域网协作等「远端内容写入」专用事务标记：这类 docChanged 不再回调 onInput，
+// 否则宿主会把它当成用户输入重新打脏/回写，造成本地↔远端互相触发。
+const externalDocChange = Annotation.define<boolean>();
 
 export interface Cm6MarkdownOptions {
     /** 初始内容(Markdown 全文) */
@@ -150,6 +155,8 @@ export interface Cm6MarkdownOptions {
     dataviewBlocks?: boolean;
     /** smart-connections 围栏块（```smart-connections）；需要 currentPath，缺省开启 */
     smartConnectionsBlocks?: boolean;
+    /** tag-pages 标签页围栏块（```tag-page）；需要 currentPath，缺省开启 */
+    tagPageBlocks?: boolean;
     /** Obsidian Tasks 查询围栏块（```tasks / ```task）；需要 currentPath，缺省开启 */
     tasksQueryBlocks?: boolean;
     /** 读取 md-tasks.json 设置（自定义状态 / 全局查询 / 预设） */
@@ -184,6 +191,8 @@ export interface Cm6MarkdownOptions {
 export interface Cm6MarkdownHandle {
     getValue(): string;
     setValue(v: string): void;
+    /** 远端协作文本写入：只替换变化区间且不触发 onInput（保留未变化部分与选区映射）。 */
+    applyExternalText(v: string): boolean;
     focus(): void;
     /** 失焦(移动端工具栏点击后收起软键盘) */
     blur(): void;
@@ -1194,6 +1203,13 @@ export function createCm6MarkdownEditor(
                     onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
                 }))]
                 : []),
+            // tag-pages 围栏块（```tag-page）列出关联文档与子标签，同样先于通用代码块渲染接管
+            ...(opts.tagPageBlocks !== false && opts.currentPath
+                ? [Prec.highest(cm6TagPageBlocks({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
+                }))]
+                : []),
             // smart-connections 围栏块（相关笔记列表）先于通用代码块渲染接管
             ...(opts.smartConnectionsBlocks !== false && opts.currentPath
                 ? [Prec.highest(cm6SmartConnectionsBlocks({
@@ -1356,7 +1372,7 @@ export function createCm6MarkdownEditor(
             keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
             placeholder(opts.placeholder ?? ""),
             EditorView.updateListener.of((u) => {
-                if (u.docChanged) {
+                if (u.docChanged && !u.transactions.some(tr => tr.annotation(externalDocChange) === true)) {
                     opts.onInput();
                 }
                 if ((u.docChanged || u.selectionSet) && opts.onCursor) opts.onCursor();
@@ -1418,6 +1434,22 @@ export function createCm6MarkdownEditor(
             view.dispatch({
                 changes: {from: 0, to: view.state.doc.length, insert: v},
             });
+        },
+        applyExternalText(v: string): boolean {
+            const cur = view.state.doc.toString();
+            if (cur === v) return true;
+            let prefix = 0;
+            const maxPrefix = Math.min(cur.length, v.length);
+            while (prefix < maxPrefix && cur.charCodeAt(prefix) === v.charCodeAt(prefix)) prefix++;
+            let suffix = 0;
+            const maxSuffix = Math.min(cur.length - prefix, v.length - prefix);
+            while (suffix < maxSuffix
+                && cur.charCodeAt(cur.length - 1 - suffix) === v.charCodeAt(v.length - 1 - suffix)) suffix++;
+            view.dispatch({
+                changes: {from: prefix, to: cur.length - suffix, insert: v.slice(prefix, v.length - suffix)},
+                annotations: externalDocChange.of(true),
+            });
+            return true;
         },
         focus: () => view.focus(),
         blur: () => {

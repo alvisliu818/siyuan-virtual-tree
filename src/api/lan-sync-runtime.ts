@@ -256,6 +256,8 @@ export interface LanSyncRunOptions {
     onlyPaths?: string[];
     /** 强制同步这些路径:绕过规则、单文件上限与墓碑 */
     forcePaths?: string[];
+    /** 用户已确认批量删除保护挂起的删除项；本轮放行推断删除 */
+    allowBulkDeletes?: boolean;
     /** 本轮同步记录/内容快照 ID(daemon 路径由渲染层生成,保证两边写同一份) */
     historyRunId?: string;
     /** 内容快照落盘回调(daemon 内直接写工作区 external 目录);缺省写本机运行态目录 */
@@ -390,6 +392,7 @@ async function runLanSyncInDaemon(
         choices: options?.choices,
         onlyPaths: options?.onlyPaths,
         forcePaths: options?.forcePaths,
+        allowBulkDeletes: options?.allowBulkDeletes === true,
         budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         trigger: options?.trigger,
         historyRunId,
@@ -588,6 +591,7 @@ export async function runLanSync(
             choices: options?.choices,
             onlyPaths: options?.onlyPaths,
             forcePaths: options?.forcePaths,
+            allowBulkDeletes: options?.allowBulkDeletes === true,
             signal: controller.signal,
             // 局域网同步不写「内容版本」版本库(单份 JSON 每次整份重写,批量首同步会卡死);
             // 这里只在内存收集少量小文本改动,整轮结束写一个独立的 per-run 快照文件供同步历史查看。
