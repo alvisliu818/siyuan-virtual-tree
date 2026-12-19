@@ -193,6 +193,133 @@ function insertBlock(text: string, cursorOffset = text.length): Command {
     };
 }
 
+/** 用 open/close 包裹选区；空选区插入一对并选中占位内容，已有包裹则去掉。 */
+function wrapSelection(open: string, close: string, placeholder = ""): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        let nextRange: {from: number; to: number} | null = null;
+        let delta = 0;
+        for (const range of state.selection.ranges) {
+            const before = state.sliceDoc(Math.max(0, range.from - open.length), range.from);
+            const after = state.sliceDoc(range.to, Math.min(state.doc.length, range.to + close.length));
+            const text = state.sliceDoc(range.from, range.to);
+            if (!range.empty && before === open && after === close) {
+                changes.push({from: range.from - open.length, to: range.to + close.length, insert: text});
+                if (range === state.selection.main) nextRange = {from: range.from - open.length + delta, to: range.to - open.length + delta};
+                delta -= open.length + close.length;
+                continue;
+            }
+            const body = text || placeholder;
+            const insert = open + body + close;
+            changes.push({from: range.from, to: range.to, insert});
+            if (range === state.selection.main) {
+                nextRange = {from: range.from + delta + open.length, to: range.from + delta + open.length + body.length};
+            }
+            delta += insert.length - text.length;
+        }
+        if (!changes.length) return false;
+        view.dispatch({
+            changes,
+            selection: nextRange ? {anchor: nextRange.from, head: nextRange.to} : undefined,
+            userEvent: "input",
+        });
+        view.focus();
+        return true;
+    };
+}
+
+/** 上下移动当前行（或选中的整行块）。 */
+function swapSelectedLines(direction: -1 | 1): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const range = state.selection.main;
+        const first = state.doc.lineAt(range.from);
+        const last = state.doc.lineAt(range.to);
+        if (direction < 0) {
+            if (first.number <= 1) return false;
+            const prev = state.doc.line(first.number - 1);
+            const block = state.sliceDoc(first.from, last.to);
+            const delta = -(prev.length + 1);
+            view.dispatch({
+                changes: {from: prev.from, to: last.to, insert: `${block}\n${prev.text}`},
+                selection: {anchor: Math.max(prev.from, range.anchor + delta), head: Math.max(prev.from, range.head + delta)},
+                userEvent: "input.move",
+            });
+        } else {
+            if (last.number >= state.doc.lines) return false;
+            const next = state.doc.line(last.number + 1);
+            const block = state.sliceDoc(first.from, last.to);
+            const delta = next.length + 1;
+            view.dispatch({
+                changes: {from: first.from, to: next.to, insert: `${next.text}\n${block}`},
+                selection: {anchor: range.anchor + delta, head: range.head + delta},
+                userEvent: "input.move",
+            });
+        }
+        view.focus();
+        return true;
+    };
+}
+
+/** 复制/剪切选区（空选区取当前行），粘贴走异步剪贴板。 */
+function clipboardAction(kind: "copy" | "cut" | "paste"): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const range = state.selection.main;
+        if (kind === "paste") {
+            const read = navigator.clipboard?.readText?.();
+            if (!read) return false;
+            void read.then((text) => {
+                if (!text) return;
+                view.dispatch({
+                    changes: {from: range.from, to: range.to, insert: text},
+                    selection: {anchor: range.from + text.length},
+                    userEvent: "input.paste",
+                });
+                view.focus();
+            }).catch(() => {});
+            return true;
+        }
+        const text = range.empty ? state.doc.lineAt(range.from).text : state.sliceDoc(range.from, range.to);
+        if (!text) return false;
+        const write = navigator.clipboard?.writeText?.(text);
+        if (write) void write.catch(() => {});
+        if (kind === "cut") {
+            const from = range.empty ? state.doc.lineAt(range.from).from : range.from;
+            const to = range.empty ? state.doc.lineAt(range.from).to : range.to;
+            view.dispatch({changes: {from, to, insert: ""}, userEvent: "delete.cut"});
+        }
+        view.focus();
+        return true;
+    };
+}
+
+/** 把选区转为 Obsidian 标签；选中文字中的空白替换为连字符。 */
+function insertTagCommand(): Command {
+    return (view: EditorView) => {
+        const range = view.state.selection.main;
+        const raw = view.state.sliceDoc(range.from, range.to).trim();
+        if (raw) {
+            const tag = raw.replace(/^#+|#+$/g, "").replace(/\s+/g, "-");
+            view.dispatch({
+                changes: {from: range.from, to: range.to, insert: `#${tag}`},
+                selection: {anchor: range.from + 1 + tag.length},
+                userEvent: "input",
+            });
+        } else {
+            const tag = "标签";
+            view.dispatch({
+                changes: {from: range.from, insert: `#${tag}`},
+                selection: {anchor: range.from + 1, head: range.from + 1 + tag.length},
+                userEvent: "input",
+            });
+        }
+        view.focus();
+        return true;
+    };
+}
+
 /** 用带内联样式的 span 包裹选区（文字颜色/背景色）。 */
 function applyInlineStyle(prop: "color" | "background-color", value: string): Command {
     return (view: EditorView) => {
@@ -963,8 +1090,11 @@ const ACTIONS: FormatAction[] = [
 export type EditorToolbarActionId =
     | "bold" | "italic" | "strikethrough" | "highlight" | "inlineCode" | "inlineMath"
     | "bulletList" | "numberedList" | "taskList" | "cycleList"
-    | "callout" | "link" | "indent" | "undent" | "undo" | "redo"
-    | "formatBrush" | "focus"
+    | "quote" | "comments" | "callout" | "codeBlock" | "mathBlock" | "table" | "image"
+    | "wikilink" | "embed" | "tag" | "link" | "divider"
+    | "alignLeft" | "alignCenter" | "alignRight" | "alignJustify"
+    | "indent" | "undent" | "undo" | "redo" | "copy" | "cut" | "paste"
+    | "swapLineUp" | "swapLineDown" | "formatBrush" | "clearFormat" | "outline" | "focus"
     | `heading${1 | 2 | 3 | 4 | 5 | 6}`;
 
 /**
@@ -985,16 +1115,50 @@ export function runEditingToolbarAction(view: EditorView, action: EditorToolbarA
         case "numberedList": return toggleLinePrefix("1. ")(view);
         case "taskList": return toggleTaskList()(view);
         case "cycleList": return runTextToolOnView(view, "cycleList");
+        case "quote": return toggleLinePrefix("> ")(view);
+        case "comments": return wrapSelection("%%", "%%", "注释")(view);
         case "callout": return insertBlock("> [!note]\n> ")(view);
+        case "codeBlock": return insertBlock("```\n\n```\n", 4)(view);
+        case "mathBlock": return insertBlock("$$\n\n$$\n", 3)(view);
+        case "table": return insertBlock("\n| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n", 6)(view);
+        case "image": return insertBlock("![]()", 4)(view);
+        case "wikilink": return wrapSelection("[[", "]]", "笔记")(view);
+        case "embed": return wrapSelection("![[", "]]", "文件")(view);
+        case "tag": return insertTagCommand()(view);
         case "link": return insertLinkCommand(view);
+        case "divider": return insertBlock("\n---\n")(view);
+        case "alignLeft": return setAlignment("left")(view);
+        case "alignCenter": return setAlignment("center")(view);
+        case "alignRight": return setAlignment("right")(view);
+        case "alignJustify": return setAlignment("justify")(view);
         case "indent": return changeIndent(1)(view);
         case "undent": return changeIndent(-1)(view);
         case "undo": return undo(view);
         case "redo": return redo(view);
+        case "copy": return clipboardAction("copy")(view);
+        case "cut": return clipboardAction("cut")(view);
+        case "paste": return clipboardAction("paste")(view);
+        case "swapLineUp": return swapSelectedLines(-1)(view);
+        case "swapLineDown": return swapSelectedLines(1)(view);
         case "formatBrush": return formatPainter()(view);
+        case "clearFormat": return clearFormattingAction()(view);
+        case "outline": {
+            openMarkdownOutlineDialog(view);
+            return true;
+        }
         case "focus": return toggleFocusMode()(view);
         default: return false;
     }
+}
+
+/** AI 改写命令入口（润色 / 精简 / 扩写 / 自定义要求），与工具条 AI 按钮共用同一实现。 */
+export function runEditingToolbarAiAction(view: EditorView, plugin: any, kind: "polish" | "concise" | "expand" | "custom"): boolean {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法调用 AI", 3000, "error");
+        return false;
+    }
+    void runAiAction(view, plugin, kind);
+    return true;
 }
 
 /** 隐藏/显示编辑工具条（命令面板入口，写入 editing-toolbar.json 并即时刷新）。 */

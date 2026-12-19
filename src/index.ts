@@ -45,7 +45,7 @@ import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
-import {runEditingToolbarAction, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
+import {runEditingToolbarAction, runEditingToolbarAiAction, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
     setGitSignsEnabled,
@@ -168,7 +168,7 @@ import {initFileVersions, setVersionKeepCount, setVersionAllowedExtensions, setV
 import {configureVersionAutoSave, stopVersionAutoSave, runVersionAutoSaveTick} from "./version-control/version-autosave";
 import {saveActiveVersionNow, saveActiveVersionWithLabel, restoreLastPreRestoreVersion, findActiveEditorPath} from "./version-control/version-actions";
 import {openLocalVersionHistoryPanel} from "./version-control/version-ui";
-import {setTrashMode, configureTrashStorage} from "./utils/trash";
+import {setTrashMode, configureTrashStorage, deleteToTrash} from "./utils/trash";
 import {configureLocalStateStorage} from "./utils/local-state";
 import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
@@ -424,11 +424,17 @@ import {disposeMusicCard} from "./utils/music-card";
 import {openDictDialog} from "./components/dict-dialog";
 import {openWordbookDialog} from "./components/wordbook-dialog";
 import {openEudicSyncDialog} from "./components/eudic-sync-dialog";
-import {openOcrDialog} from "./components/ocr-dialog";
+import {openOcrDialog, openTextExtractorSettingsDialog} from "./components/ocr-dialog";
 import {openDaemonDialog} from "./components/daemon-dialog";
 import {startImageAutoIndexer, stopImageAutoIndexer, getImageAutoIndexStatus} from "./api/image-auto-index";
 import {ensureDaemon, loadDaemonPrefs, readDaemonInfo, daemonStatus, saveDaemonPrefs, daemonRpc} from "./utils/daemon-client";
 import {runOcr as runOcrFile} from "./utils/ocr";
+import {
+    extractTextToClipboard,
+    extractTextToNewNote,
+    initTextExtractorSettings,
+    isTextExtractable,
+} from "./utils/text-extractor";
 import {initWordbook, disposeWordbook} from "./utils/wordbook";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
@@ -646,6 +652,15 @@ function runEditorToolbarActionCommand(action: EditorToolbarActionId): void {
     }
 }
 
+function runEditorAiRewriteCommand(plugin: any, kind: "polish" | "concise" | "expand" | "custom"): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    runEditingToolbarAiAction(view, plugin, kind);
+}
+
 async function runEditorAiCompletionCommand(plugin: any): Promise<void> {
     const view = getActiveCm6View();
     if (!view) {
@@ -653,6 +668,14 @@ async function runEditorAiCompletionCommand(plugin: any): Promise<void> {
         return;
     }
     await triggerAiCompletion(view, plugin);
+}
+
+function activeExtractablePath(plugin: any): string | null {
+    const pdf = getActivePdfTab(plugin);
+    if (pdf?.path && isTextExtractable(pdf.path)) return pdf.path;
+    const p = findActiveEditorPath(plugin);
+    if (p && isTextExtractable(p)) return p;
+    return null;
 }
 
 function runTableFormulaCommand(): void {
@@ -1686,6 +1709,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 (this as any).externalRename = ctrl;
             }).catch(e => console.warn("[siyuan-file-editor] 外部重命名监听初始化失败:", e));
             await initWordbook(this);
+        void initTextExtractorSettings(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
             void initVaultLog(this).catch(e => console.warn("[siyuan-file-editor] 库变更日志初始化失败:", e));
@@ -2182,13 +2206,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["toolbarToggleNumberedList", "numberedList"],
             ["toolbarToggleTaskList", "taskList"],
             ["toolbarCycleList", "cycleList"],
+            ["toolbarToggleQuote", "quote"],
+            ["toolbarToggleComments", "comments"],
             ["toolbarInsertCallout", "callout"],
+            ["toolbarInsertCodeBlock", "codeBlock"],
+            ["toolbarInsertMathBlock", "mathBlock"],
+            ["toolbarInsertTable", "table"],
+            ["toolbarInsertImage", "image"],
+            ["toolbarInsertWikilink", "wikilink"],
+            ["toolbarInsertEmbed", "embed"],
+            ["toolbarInsertTag", "tag"],
             ["toolbarInsertLink", "link"],
+            ["toolbarInsertDivider", "divider"],
+            ["toolbarAlignLeft", "alignLeft"],
+            ["toolbarAlignCenter", "alignCenter"],
+            ["toolbarAlignRight", "alignRight"],
+            ["toolbarAlignJustify", "alignJustify"],
             ["toolbarIndent", "indent"],
             ["toolbarUndent", "undent"],
             ["toolbarUndo", "undo"],
             ["toolbarRedo", "redo"],
+            ["toolbarCopy", "copy"],
+            ["toolbarCut", "cut"],
+            ["toolbarPaste", "paste"],
+            ["toolbarSwapLineUp", "swapLineUp"],
+            ["toolbarSwapLineDown", "swapLineDown"],
             ["toolbarFormatBrush", "formatBrush"],
+            ["toolbarClearFormat", "clearFormat"],
+            ["toolbarOutline", "outline"],
             ["toolbarFocusMode", "focus"],
             ["toolbarHeading1", "heading1"],
             ["toolbarHeading2", "heading2"],
@@ -2209,6 +2254,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => void runEditorAiCompletionCommand(this as any),
         });
+        const toolbarAiCommands: Array<[string, "polish" | "concise" | "expand" | "custom"]> = [
+            ["toolbarAiPolish", "polish"],
+            ["toolbarAiConcise", "concise"],
+            ["toolbarAiExpand", "expand"],
+            ["toolbarAiCustom", "custom"],
+        ];
+        for (const [langKey, kind] of toolbarAiCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => runEditorAiRewriteCommand(this as any, kind),
+            });
+        }
         this.addCommand({
             langKey: "openTemplates",
             hotkey: "",
@@ -3489,6 +3547,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openOcr",
             hotkey: "",
             callback: () => void openOcrDialog(this),
+        });
+        this.addCommand({
+            langKey: "openTextExtractorSettings",
+            hotkey: "",
+            callback: () => void openTextExtractorSettingsDialog(this),
+        });
+        this.addCommand({
+            langKey: "textExtractorActiveToClipboard",
+            hotkey: "",
+            callback: () => {
+                const p = activeExtractablePath(this);
+                if (!p) {
+                    showMessage("当前没有可提取文本的 PDF / Office / 图片页签", 3000, "info");
+                    return;
+                }
+                void extractTextToClipboard(this, p).catch(() => {});
+            },
+        });
+        this.addCommand({
+            langKey: "textExtractorActiveToNewNote",
+            hotkey: "",
+            callback: () => {
+                const p = activeExtractablePath(this);
+                if (!p) {
+                    showMessage("当前没有可提取文本的 PDF / Office / 图片页签", 3000, "info");
+                    return;
+                }
+                void extractTextToNewNote(this, p).catch(() => {});
+            },
         });
         this.addCommand({
             langKey: "openDaemonPanel",
@@ -5420,6 +5507,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void openOcrDialog(this);
     }
 
+    // 命令/测试用:文本提取与缓存设置
+    openTextExtractorSettings(): void {
+        void openTextExtractorSettingsDialog(this as any);
+    }
+
+    // 命令/测试用:回收站
+    openTrash(): void {
+        openTrashDialog(this as any);
+    }
+
+    // 脚本/测试用:把指定路径移入插件回收站(与文件树删除共用同一实现)
+    movePathToTrash(path: string, isDir = false) {
+        return deleteToTrash(path, isDir);
+    }
+
     // 命令/测试用:后台服务面板
     openDaemon(): void {
         openDaemonDialog();
@@ -6586,6 +6688,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         configProfilesBtn.textContent = "配置方案…";
         configProfilesBtn.addEventListener("click", () => void openConfigProfilesDialog(this));
         addRow("openFiles", "配置方案", "把当前插件配置保存为多套命名快照：方案描述、复制/重命名/删除、覆盖、编辑方案 JSON、应用前差异预览与二次确认、JSON 导入导出；切换前自动备份当前配置", configProfilesBtn);
+
+        const textExtractorBtn = document.createElement("button");
+        textExtractorBtn.className = "b3-button b3-button--outline";
+        textExtractorBtn.textContent = "文本提取与缓存…";
+        textExtractorBtn.addEventListener("click", () => void openTextExtractorSettingsDialog(this));
+        addRow("openFiles", "文本提取（Text Extractor）", "从 PDF / Office（docx、xlsx、pptx、epub 等）与图片（本机 OCR）提取纯文本并缓存：文件树右键可复制到剪贴板、创建提取笔记、清除单文件缓存；设置缓存位置（集中式插件数据目录 / 相邻式原文件旁 .text-extractor.json）、右键菜单开关，支持预览提取文本与一键清空缓存，配置保存在 text-extractor.json", textExtractorBtn);
 
         // 记住阅读/编辑位置:从 Obsidian scrolling 迁移;只存行号,跨字号/窗口宽度仍有效
         this.rememberScrollPositionInput = document.createElement("input");

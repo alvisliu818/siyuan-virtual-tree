@@ -52,6 +52,13 @@ import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
 import {indexFileTreePath} from "../utils/index-manager";
 import {speakFile, speakFileSummarized} from "../voice/tts-actions";
 import {currentViewLockBadgeHTML} from "../utils/current-view";
+import {
+    clearTextCacheForFile,
+    extractTextToClipboard,
+    extractTextToNewNote,
+    isTextExtractable,
+    isTextExtractorRightClickEnabled,
+} from "../utils/text-extractor";
 
 // 文件树操作接口(由插件入口提供)
 export interface IFileTreeActions {
@@ -1400,6 +1407,31 @@ export function showFileTreeMenu(
                 icon: "iconFile",
                 label: "生成附件元数据笔记",
                 click: () => void actions.plugin.createAttachmentNote(path),
+            });
+        }
+        if (!isDir && isTextExtractable(path) && isTextExtractorRightClickEnabled()) {
+            menu.addItem({
+                icon: "iconFile",
+                label: "提取文本（Text Extractor）",
+                submenu: [
+                    {
+                        icon: "iconCopy",
+                        label: "提取文本到剪贴板",
+                        click: () => void extractTextToClipboard(actions.plugin || null, path).catch(() => {}),
+                    },
+                    {
+                        icon: "iconFile",
+                        label: "提取文本并创建新笔记",
+                        click: () => void extractTextToNewNote(actions.plugin || null, path).catch(() => {}),
+                    },
+                    {
+                        icon: "iconTrashcan",
+                        label: "清除此文件文本缓存",
+                        click: () => void clearTextCacheForFile(actions.plugin || null, path).then((removed) => {
+                            showMessage(removed ? "已清除该文件的文本缓存" : "该文件当前没有文本缓存", 2400, "info");
+                        }),
+                    },
+                ],
             });
         }
         // Markdown 文件可直接导入思源(下载到临时目录后走标准导入)
