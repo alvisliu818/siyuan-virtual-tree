@@ -11,10 +11,15 @@
 import {
     ActiveTaskTimer,
     ActiveWorkoutTimer,
+    BankCard,
+    BankCardKind,
+    BankCardSettings,
+    BankFeeCycle,
     BudgetPlanCategory,
     BudgetPlanSavings,
     Checkin,
     Countdown,
+    createDefaultBankCardSettings,
     createDefaultData,
     createDefaultFitnessData,
     createDefaultGoogleTasksSyncState,
@@ -74,7 +79,17 @@ import {
     WorkoutExerciseLog,
     WorkoutSession,
 } from "./types";
-import {addDays, isValidKey, todayKey} from "./dates";
+import {addDays, addYears, diffDays, isValidKey, todayKey} from "./dates";
+import {
+    bankCardActiveDue,
+    bankDailyPlanLine,
+    buildBankSwipePlan,
+    nextAnnualFeeDate,
+    nextMonthlyDue,
+    nextMonthlyDueAfter,
+    normalizeMonthDay,
+    rollBankCardCycles,
+} from "./bank-cards";
 
 import {STORAGE_KEY} from "./constants";
 
@@ -595,11 +610,96 @@ function sanitizeBudgetPlan(raw: any): MonthBudgetPlan {
     return plan;
 }
 
+function sanitizeBankCard(raw: any): BankCard | null {
+    if (!raw || typeof raw !== "object") return null;
+    const kind: BankCardKind = raw.kind === "debit" ? "debit" : "credit";
+    const bankName = String(raw.bankName || "").trim().slice(0, 40) || "我的银行";
+    const cardName = String(raw.cardName || "").trim().slice(0, 40) || "未命名卡片";
+    const id = typeof raw.id === "string" && raw.id ? raw.id.slice(0, 60) : newId("bc");
+    const card: BankCard = {
+        id, kind, bankName, cardName,
+        note: typeof raw.note === "string" ? raw.note.slice(0, 200) : "",
+        currentRequired: 0, currentDone: 0, nextRequired: 0, nextDone: 0,
+        createdAt: num(raw.createdAt, Date.now()),
+        updatedAt: num(raw.updatedAt, Date.now()),
+    };
+    const cleanInt = (v: any, min: number, max: number, dflt: number): number => {
+        const n = Math.round(num(v, dflt));
+        return Math.max(min, Math.min(max, n));
+    };
+    if (kind === "credit") {
+        if (raw.billDay !== undefined && raw.billDay !== null && raw.billDay !== "") {
+            card.billDay = cleanInt(raw.billDay, 1, 31, 10);
+        }
+        if (raw.repaymentDay !== undefined && raw.repaymentDay !== null && raw.repaymentDay !== "") {
+            card.repaymentDay = cleanInt(raw.repaymentDay, 1, 31, 20);
+            card.nextRepaymentDue = typeof raw.nextRepaymentDue === "string" && isValidKey(raw.nextRepaymentDue)
+                ? raw.nextRepaymentDue
+                : nextMonthlyDue(todayKey(), card.repaymentDay);
+        }
+        card.repaymentLeadDays = cleanInt(raw.repaymentLeadDays, 0, 60, 3);
+        if (typeof raw.lastRepaymentDate === "string" && isValidKey(raw.lastRepaymentDate)) {
+            card.lastRepaymentDate = raw.lastRepaymentDate;
+        }
+        const feeAmount = num(raw.annualFeeAmount, 0);
+        if (feeAmount > 0) card.annualFeeAmount = Math.round(feeAmount * 100) / 100;
+        const monthDay = normalizeMonthDay(String(raw.annualFeeMonthDay || ""));
+        if (monthDay) {
+            card.annualFeeMonthDay = monthDay;
+            const fallbackCur = nextAnnualFeeDate(todayKey(), monthDay);
+            card.currentCycleDue = typeof raw.currentCycleDue === "string" && isValidKey(raw.currentCycleDue)
+                ? raw.currentCycleDue : fallbackCur;
+            card.nextCycleDue = typeof raw.nextCycleDue === "string" && isValidKey(raw.nextCycleDue)
+                && raw.nextCycleDue > (card.currentCycleDue as string)
+                ? raw.nextCycleDue : addYears(card.currentCycleDue as string, 1);
+        }
+        card.currentRequired = cleanInt(raw.currentRequired, 0, 999, 0);
+        card.currentDone = cleanInt(raw.currentDone, 0, card.currentRequired, 0);
+        card.nextRequired = cleanInt(raw.nextRequired, 0, 999, 0);
+        card.nextDone = cleanInt(raw.nextDone, 0, card.nextRequired, 0);
+        if (typeof raw.repaymentTaskId === "string" && raw.repaymentTaskId) {
+            card.repaymentTaskId = raw.repaymentTaskId.slice(0, 60);
+        }
+    } else {
+        card.activityIntervalDays = cleanInt(raw.activityIntervalDays, 1, 3650, 90);
+        if (typeof raw.lastActiveDate === "string" && isValidKey(raw.lastActiveDate)) {
+            card.lastActiveDate = raw.lastActiveDate;
+            card.nextActiveDue = typeof raw.nextActiveDue === "string" && isValidKey(raw.nextActiveDue)
+                ? raw.nextActiveDue
+                : addDays(raw.lastActiveDate, card.activityIntervalDays);
+        } else {
+            card.lastActiveDate = todayKey();
+            card.nextActiveDue = typeof raw.nextActiveDue === "string" && isValidKey(raw.nextActiveDue)
+                ? raw.nextActiveDue
+                : addDays(todayKey(), card.activityIntervalDays);
+        }
+        card.activityAction = String(raw.activityAction || "").trim().slice(0, 160)
+            || "发生 1 笔主动交易（消费 / 转账 / 缴费）";
+        card.managementFeeNote = typeof raw.managementFeeNote === "string" ? raw.managementFeeNote.slice(0, 240) : "";
+        if (typeof raw.activityTaskId === "string" && raw.activityTaskId) {
+            card.activityTaskId = raw.activityTaskId.slice(0, 60);
+        }
+    }
+    return card;
+}
+
+function sanitizeBankSettings(raw: any): BankCardSettings {
+    const out = createDefaultBankCardSettings();
+    if (!raw || typeof raw !== "object") return out;
+    out.dailySwipeLimit = Math.max(1, Math.min(99, Math.round(num(raw.dailySwipeLimit, out.dailySwipeLimit))));
+    out.reminderLeadDays = Math.max(0, Math.min(365, Math.round(num(raw.reminderLeadDays, out.reminderLeadDays))));
+    if (typeof raw.planStartDate === "string" && isValidKey(raw.planStartDate)) out.planStartDate = raw.planStartDate;
+    if (typeof raw.taskListId === "string" && raw.taskListId) out.taskListId = raw.taskListId.slice(0, 60);
+    if (typeof raw.masterTaskId === "string" && raw.masterTaskId) out.masterTaskId = raw.masterTaskId.slice(0, 60);
+    return out;
+}
+
 function sanitizeFinance(raw: any): FinanceData {
     const out: FinanceData = {
         version: 1, entries: [], budgets: {}, startingBalance: 0,
         buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
         manualIncomeSources: [], incomeCategories: [], expenseCategories: [], budgetPlans: {},
+        bankCards: [], bankSettings: createDefaultBankCardSettings(),
     };
     if (!raw || typeof raw !== "object") return out;
     const entries: FinanceEntry[] = [];
@@ -753,6 +853,20 @@ function sanitizeFinance(raw: any): FinanceData {
             out.budgetPlans[k] = sanitizeBudgetPlan(raw.budgetPlans[k]);
         }
     }
+    const seenCards = new Set<string>();
+    if (Array.isArray(raw.bankCards)) {
+        for (const c of raw.bankCards) {
+            const card = sanitizeBankCard(c);
+            if (!card) continue;
+            let cid = card.id;
+            if (seenCards.has(cid)) cid = newId("bc");
+            seenCards.add(cid);
+            card.id = cid;
+            out.bankCards.push(card);
+            if (out.bankCards.length >= 200) break;
+        }
+    }
+    out.bankSettings = sanitizeBankSettings(raw.bankSettings);
     return out;
 }
 
@@ -1525,6 +1639,7 @@ export function setTaskStatus(p: IPlannerPlugin, id: string, status: TaskStatus)
         t.doneAt = status === "done" ? Date.now() : undefined;
         t.updatedAt = Date.now();
     }, {kind: "task", id});
+    if (status === "done") handleBankTaskCompletion(p, id);
 }
 
 /**
@@ -1546,6 +1661,7 @@ export function completeTask(p: IPlannerPlugin, id: string, done: boolean): Task
         }
     }, {kind: "task", id});
     if (done && source.recur) spawnNextOccurrence(p, source);
+    if (done) handleBankTaskCompletion(p, id);
     return getTask(id);
 }
 
@@ -2106,6 +2222,7 @@ export function getFinance(): FinanceData {
             version: 1, entries: [], budgets: {}, startingBalance: 0,
             buckets: createDefaultSavingsBuckets(), recurring: [], incomeModes: {}, manualIncome: {},
             manualIncomeSources: [], incomeCategories: DEFAULT_INCOME_CATEGORIES.slice(), expenseCategories: [], budgetPlans: {},
+            bankCards: [], bankSettings: createDefaultBankCardSettings(),
         };
     }
     if (!Array.isArray(cached.finance.buckets)) cached.finance.buckets = createDefaultSavingsBuckets();
@@ -2119,7 +2236,553 @@ export function getFinance(): FinanceData {
     if (!Array.isArray(cached.finance.manualIncomeSources)) cached.finance.manualIncomeSources = [];
     if (!Array.isArray(cached.finance.incomeCategories)) cached.finance.incomeCategories = [];
     if (!cached.finance.budgetPlans || typeof cached.finance.budgetPlans !== "object") cached.finance.budgetPlans = {};
+    if (!Array.isArray(cached.finance.bankCards)) cached.finance.bankCards = [];
+    if (!cached.finance.bankSettings || typeof cached.finance.bankSettings !== "object") {
+        cached.finance.bankSettings = createDefaultBankCardSettings();
+    }
+    if (!Number.isFinite(Number(cached.finance.bankSettings.dailySwipeLimit))) cached.finance.bankSettings.dailySwipeLimit = 6;
+    if (!Number.isFinite(Number(cached.finance.bankSettings.reminderLeadDays))) cached.finance.bankSettings.reminderLeadDays = 2;
     return cached.finance;
+}
+
+// ==== 银行卡管理（信用卡还款 / 免年费刷卡总任务 / 储蓄卡活跃账户）====
+
+export interface BankSyncSummary {
+    created: number;
+    updated: number;
+    completed: number;
+    removed: number;
+    pendingSwipes: number;
+}
+
+function ensureBankTaskList(p: IPlannerPlugin): string {
+    const f = getFinance();
+    let list = f.bankSettings.taskListId ? cached.lists.find(l => l.id === f.bankSettings.taskListId) : undefined;
+    if (!list) list = cached.lists.find(l => l.name === "银行卡任务");
+    if (!list) list = addTaskList(p, "银行卡任务", "#3b82f6", "💳");
+    if (f.bankSettings.taskListId !== list.id) {
+        mutate(() => {
+            getFinance().bankSettings.taskListId = list!.id;
+        }, {kind: "finance-bank-settings", id: list!.id});
+    }
+    return list.id;
+}
+
+export function getBankCards(): BankCard[] {
+    const today = todayKey();
+    return getFinance().bankCards.map(c => rollBankCardCycles(c, today));
+}
+
+export function getBankCardSettings(): BankCardSettings {
+    return {...getFinance().bankSettings};
+}
+
+export function addBankCard(p: IPlannerPlugin, input: Partial<BankCard>): BankCard | null {
+    const today = todayKey();
+    const kind: BankCardKind = input.kind === "debit" ? "debit" : "credit";
+    const bankName = String(input.bankName || "").trim().slice(0, 40);
+    const cardName = String(input.cardName || "").trim().slice(0, 40);
+    if (!bankName || !cardName) return null;
+    const base: any = {
+        ...input,
+        id: newId("bc"), kind, bankName, cardName,
+        createdAt: Date.now(), updatedAt: Date.now(),
+        repaymentTaskId: undefined, activityTaskId: undefined,
+    };
+    if (kind === "credit") {
+        base.repaymentLeadDays = input.repaymentLeadDays ?? 3;
+        if (base.repaymentDay !== undefined && base.repaymentDay !== null && base.repaymentDay !== "") {
+            base.repaymentDay = Math.max(1, Math.min(31, Math.round(Number(base.repaymentDay) || 20)));
+            base.nextRepaymentDue = nextMonthlyDue(today, base.repaymentDay);
+        }
+        const md = normalizeMonthDay(String(input.annualFeeMonthDay || ""));
+        if (md) {
+            base.annualFeeMonthDay = md;
+            base.currentCycleDue = nextAnnualFeeDate(today, md);
+            base.nextCycleDue = addYears(base.currentCycleDue, 1);
+        } else {
+            base.annualFeeMonthDay = undefined;
+            base.currentCycleDue = undefined;
+            base.nextCycleDue = undefined;
+        }
+    } else {
+        base.activityIntervalDays = input.activityIntervalDays ?? 90;
+        base.lastActiveDate = input.lastActiveDate && isValidKey(input.lastActiveDate) ? input.lastActiveDate : today;
+        base.nextActiveDue = addDays(base.lastActiveDate, Math.max(1, Math.round(Number(base.activityIntervalDays) || 90)));
+    }
+    const card = sanitizeBankCard(base);
+    if (!card) return null;
+    mutate(() => {
+        getFinance().bankCards.push(card);
+    }, {kind: "finance-bankcard", id: card.id});
+    return card;
+}
+
+export function updateBankCard(p: IPlannerPlugin, id: string, patch: Partial<BankCard>): BankCard | null {
+    const f = getFinance();
+    const idx = f.bankCards.findIndex(c => c.id === id);
+    if (idx < 0) return null;
+    const old = f.bankCards[idx];
+    const today = todayKey();
+    const oldKind = old.kind;
+    const kind: BankCardKind = patch.kind === "debit" ? "debit" : patch.kind === "credit" ? "credit" : old.kind;
+    if (patch.bankName !== undefined && !String(patch.bankName).trim()) return null;
+    if (patch.cardName !== undefined && !String(patch.cardName).trim()) return null;
+    const merged: any = {...old, ...patch, id: old.id, kind, updatedAt: Date.now()};
+    if (kind === "credit") {
+        if (patch.repaymentDay !== undefined && merged.repaymentDay !== old.repaymentDay) {
+            const d = Math.max(1, Math.min(31, Math.round(Number(merged.repaymentDay) || 20)));
+            merged.repaymentDay = d;
+            merged.nextRepaymentDue = nextMonthlyDue(today, d);
+        } else if (merged.repaymentDay && (!merged.nextRepaymentDue || !isValidKey(merged.nextRepaymentDue))) {
+            merged.nextRepaymentDue = nextMonthlyDue(today, Math.max(1, Math.min(31, Math.round(Number(merged.repaymentDay) || 20))));
+        }
+        if (patch.annualFeeMonthDay !== undefined || old.annualFeeMonthDay !== merged.annualFeeMonthDay || !old.currentCycleDue || !old.nextCycleDue) {
+            const md = normalizeMonthDay(String(merged.annualFeeMonthDay || ""));
+            if (md) {
+                const feeChanged = md !== old.annualFeeMonthDay || !old.currentCycleDue;
+                merged.annualFeeMonthDay = md;
+                if (feeChanged) {
+                    merged.currentCycleDue = nextAnnualFeeDate(today, md);
+                    merged.nextCycleDue = addYears(merged.currentCycleDue, 1);
+                }
+            } else {
+                merged.annualFeeMonthDay = undefined;
+                merged.currentCycleDue = undefined;
+                merged.nextCycleDue = undefined;
+            }
+        }
+        merged.activityIntervalDays = undefined;
+        merged.lastActiveDate = undefined;
+        merged.nextActiveDue = undefined;
+        merged.activityAction = undefined;
+        merged.managementFeeNote = undefined;
+        delete merged.activityTaskId;
+        if (oldKind !== kind) delete merged.repaymentTaskId;
+    } else {
+        if (patch.activityIntervalDays !== undefined) {
+            merged.activityIntervalDays = Math.max(1, Math.min(3650, Math.round(Number(patch.activityIntervalDays) || 90)));
+        }
+        if (patch.lastActiveDate !== undefined && isValidKey(String(patch.lastActiveDate || ""))) {
+            merged.lastActiveDate = patch.lastActiveDate;
+        }
+        if (!merged.lastActiveDate || !isValidKey(merged.lastActiveDate)) merged.lastActiveDate = today;
+        if (oldKind !== kind) merged.lastActiveDate = today;
+        const interval = Math.max(1, Math.round(Number(merged.activityIntervalDays) || 90));
+        if (oldKind !== kind || patch.activityIntervalDays !== undefined || patch.lastActiveDate !== undefined || !merged.nextActiveDue) {
+            merged.nextActiveDue = addDays(merged.lastActiveDate, interval);
+        }
+        merged.billDay = undefined;
+        merged.repaymentDay = undefined;
+        merged.repaymentLeadDays = undefined;
+        merged.lastRepaymentDate = undefined;
+        merged.nextRepaymentDue = undefined;
+        merged.annualFeeAmount = undefined;
+        merged.annualFeeMonthDay = undefined;
+        merged.currentCycleDue = undefined;
+        merged.nextCycleDue = undefined;
+        merged.currentRequired = 0;
+        merged.currentDone = 0;
+        merged.nextRequired = 0;
+        merged.nextDone = 0;
+        delete merged.repaymentTaskId;
+    }
+    const card = sanitizeBankCard(merged);
+    if (!card) return null;
+    moveExistingBankTaskIds(old, card);
+    mutate(() => {
+        const list = getFinance().bankCards;
+        const i = list.findIndex(c => c.id === id);
+        if (i >= 0) list[i] = card;
+    }, {kind: "finance-bankcard-update", id});
+    return card;
+}
+
+function moveExistingBankTaskIds(prev: BankCard, next: BankCard): void {
+    if (next.kind === "credit" && prev.repaymentTaskId) next.repaymentTaskId = prev.repaymentTaskId;
+    if (next.kind === "debit" && prev.activityTaskId) next.activityTaskId = prev.activityTaskId;
+}
+
+export function deleteBankCard(p: IPlannerPlugin, id: string): void {
+    const f = getFinance();
+    const card = f.bankCards.find(c => c.id === id);
+    if (!card) return;
+    if (card.repaymentTaskId) deleteTask(p, card.repaymentTaskId);
+    if (card.activityTaskId) deleteTask(p, card.activityTaskId);
+    mutate(() => {
+        getFinance().bankCards = getFinance().bankCards.filter(c => c.id !== id);
+    }, {kind: "finance-bankcard", id});
+}
+
+export function adjustBankCardSwipe(
+    p: IPlannerPlugin,
+    id: string,
+    cycle: BankFeeCycle,
+    action: "inc" | "dec" | "done" | "reset",
+): BankCard | null {
+    const today = todayKey();
+    const f = getFinance();
+    const raw = f.bankCards.find(c => c.id === id);
+    if (!raw) return null;
+    let card = rollBankCardCycles(raw, today);
+    const reqKey = cycle === "current" ? "currentRequired" : "nextRequired";
+    const doneKey = cycle === "current" ? "currentDone" : "nextDone";
+    const required = Math.max(0, Math.round(Number(card[reqKey]) || 0));
+    const done = Math.max(0, Math.round(Number(card[doneKey]) || 0));
+    let nextDone = done;
+    if (action === "inc") nextDone = Math.min(required, done + 1);
+    else if (action === "dec") nextDone = Math.max(0, done - 1);
+    else if (action === "done") nextDone = required;
+    else if (action === "reset") nextDone = 0;
+    card = {...card, [doneKey]: nextDone, updatedAt: Date.now()};
+    mutate(() => {
+        const list = getFinance().bankCards;
+        const i = list.findIndex(c => c.id === id);
+        if (i >= 0) list[i] = card;
+    }, {kind: "finance-bankcard-swipe", id});
+    return card;
+}
+
+export function markBankCardRepaid(p: IPlannerPlugin, id: string): boolean {
+    const today = todayKey();
+    const f = getFinance();
+    const raw = f.bankCards.find(c => c.id === id);
+    if (!raw || raw.kind !== "credit" || !raw.repaymentDay) return false;
+    const day = Math.max(1, Math.min(31, Math.round(raw.repaymentDay)));
+    let card = rollBankCardCycles(raw, today);
+    const task = card.repaymentTaskId ? getTask(card.repaymentTaskId) : undefined;
+    const baseDue = card.nextRepaymentDue && isValidKey(card.nextRepaymentDue) && card.nextRepaymentDue > today
+        ? card.nextRepaymentDue
+        : today;
+    const nextDue = nextMonthlyDueAfter(baseDue, day);
+    card = {...card, lastRepaymentDate: today, nextRepaymentDue: nextDue, updatedAt: Date.now()};
+    mutate(() => {
+        const list = getFinance().bankCards;
+        const i = list.findIndex(c => c.id === id);
+        if (i >= 0) list[i] = card;
+    }, {kind: "finance-bankcard-repay", id});
+    if (task && task.status !== "done") {
+        updateTask(p, task.id, {status: "todo", doneAt: undefined, due: nextDue});
+    }
+    return true;
+}
+
+export function markBankCardActive(p: IPlannerPlugin, id: string): boolean {
+    const today = todayKey();
+    const f = getFinance();
+    const raw = f.bankCards.find(c => c.id === id);
+    if (!raw || raw.kind !== "debit") return false;
+    const interval = Math.max(1, Math.round(Number(raw.activityIntervalDays) || 90));
+    const nextDue = addDays(today, interval);
+    const card: BankCard = {...raw, lastActiveDate: today, nextActiveDue: nextDue, updatedAt: Date.now()};
+    mutate(() => {
+        const list = getFinance().bankCards;
+        const i = list.findIndex(c => c.id === id);
+        if (i >= 0) list[i] = card;
+    }, {kind: "finance-bankcard-active", id});
+    if (card.activityTaskId) {
+        const task = getTask(card.activityTaskId);
+        if (task && task.status !== "done") {
+            updateTask(p, task.id, {status: "todo", doneAt: undefined, due: nextDue});
+        }
+    }
+    return true;
+}
+
+export function updateBankCardSettings(p: IPlannerPlugin, patch: Partial<BankCardSettings>): BankCardSettings {
+    const f = getFinance();
+    const s = f.bankSettings;
+    mutate(() => {
+        if (patch.dailySwipeLimit !== undefined) {
+            s.dailySwipeLimit = Math.max(1, Math.min(99, Math.round(Number(patch.dailySwipeLimit) || 6)));
+        }
+        if (patch.reminderLeadDays !== undefined) {
+            s.reminderLeadDays = Math.max(0, Math.min(365, Math.round(Number(patch.reminderLeadDays) || 0)));
+        }
+        if (patch.planStartDate !== undefined) {
+            if (isValidKey(String(patch.planStartDate || ""))) s.planStartDate = patch.planStartDate;
+            else delete s.planStartDate;
+        }
+    }, {kind: "finance-bank-settings", id: "bank"});
+    return {...s};
+}
+
+function applyTaskPatch(p: IPlannerPlugin, task: Task, patch: Partial<Task>): boolean {
+    let changed = false;
+    for (const k of Object.keys(patch) as Array<keyof Task>) {
+        const a = task[k];
+        const b = patch[k];
+        if (JSON.stringify(a) !== JSON.stringify(b)) {
+            changed = true;
+            break;
+        }
+    }
+    if (changed) updateTask(p, task.id, patch);
+    return changed;
+}
+
+function buildMasterTaskNote(plan: ReturnType<typeof buildBankSwipePlan>, settings: BankCardSettings): string {
+    const lines: string[] = [];
+    lines.push("多张信用卡免年费任务合并为一个总任务，按年费收取日从早到晚分配优先级（P1 最高）。");
+    lines.push(`每天计划刷 ${plan.dailySwipeLimit} 笔，剩余共 ${plan.totalRemaining} 笔，预计需要 ${plan.requiredDays} 天完成。`);
+    if (plan.completionDate) lines.push(`预计完成日：${plan.completionDate}；提前 ${plan.reminderLeadDays} 天提醒（${plan.reminderDate || plan.completionDate}）。`);
+    lines.push("");
+    lines.push("各卡免年费进度与优先级：");
+    plan.obligations.forEach(o => {
+        const risk = o.risk ? `，⚠ 按当前每天 ${plan.dailySwipeLimit} 笔预计 ${o.plannedFinishDate} 完成，比收取日晚 ${o.riskDays} 天` : "";
+        lines.push(`${o.priorityLabel} ${o.bankName} ${o.cardName} ${o.cycleLabel}：${o.done}/${o.required}，还差 ${o.remaining} 笔，${o.dueDate} 收取${o.overdue ? "（已过收取日）" : `（还有 ${o.daysLeft} 天）`}${risk}`);
+    });
+    lines.push("");
+    lines.push(`每日自动拆分（从 ${plan.startDate} 开始）：`);
+    const shown = plan.dailyPlans.slice(0, 31);
+    shown.forEach(d => lines.push(`${d.date}：${bankDailyPlanLine(d)}（${d.total} 笔）`));
+    if (plan.dailyPlans.length > shown.length) lines.push(`… 共 ${plan.requiredDays} 天，剩余 ${plan.dailyPlans.length - shown.length} 天请见财务页银行卡管理`);
+    lines.push("");
+    lines.push("提示：多数银行仅统计消费/计积分交易，存款、取现、转账通常不计入免年费笔数，退货会扣减；具体以发卡行规则为准。");
+    return lines.join("\n");
+}
+
+/**
+ * 把银行卡状态同步为规划器任务：
+ * - 每张信用卡一条还款任务（到期前 repaymentLeadDays 天提醒）；
+ * - 每张储蓄卡一条活跃账户任务；
+ * - 所有信用卡的免年费刷卡需求合并为一条「信用卡免年费总任务」，包含各卡优先级、自动拆分天数与提前提醒。
+ */
+export function syncBankTasks(p: IPlannerPlugin): BankSyncSummary {
+    const today = todayKey();
+    const f = getFinance();
+    const summary: BankSyncSummary = {created: 0, updated: 0, completed: 0, removed: 0, pendingSwipes: 0};
+    const beforeCardsJson = JSON.stringify(f.bankCards);
+    const cards: BankCard[] = f.bankCards.map(c => rollBankCardCycles(c, today));
+    let cardsDirty = JSON.stringify(cards) !== beforeCardsJson;
+    const settings = f.bankSettings;
+    let settingsDirty = false;
+
+    if (!cards.length && !settings.masterTaskId) {
+        if (cardsDirty) mutate(() => { getFinance().bankCards = cards; }, {kind: "finance-bank-roll", id: today});
+        return summary;
+    }
+    const listId = ensureBankTaskList(p);
+    if (settings.taskListId !== listId) settingsDirty = true;
+
+    const tasksAll = () => cached.tasks;
+    const findLinked = (id?: string) => id ? tasksAll().find(t => t.id === id) : undefined;
+
+    for (let i = 0; i < cards.length; i++) {
+        let card = cards[i];
+        let changed = false;
+        if (card.kind === "credit") {
+            // —— 信用卡还款任务 ——
+            if (card.repaymentDay) {
+                const day = Math.max(1, Math.min(31, Math.round(card.repaymentDay)));
+                let linked = findLinked(card.repaymentTaskId);
+                if (linked && linked.status === "done") {
+                    const baseDue = card.nextRepaymentDue && isValidKey(card.nextRepaymentDue) && card.nextRepaymentDue > today
+                        ? card.nextRepaymentDue
+                        : today;
+                    const nextDue = nextMonthlyDueAfter(baseDue, day);
+                    card = {...card, lastRepaymentDate: today, nextRepaymentDue: nextDue, updatedAt: Date.now()};
+                    updateTask(p, linked.id, {status: "todo", doneAt: undefined, due: nextDue});
+                    linked = getTask(linked.id);
+                    changed = true;
+                    summary.updated++;
+                }
+                if (!card.nextRepaymentDue || !isValidKey(card.nextRepaymentDue)) {
+                    card = {...card, nextRepaymentDue: nextMonthlyDue(today, day), updatedAt: Date.now()};
+                    changed = true;
+                }
+                const due = card.nextRepaymentDue as string;
+                const leadDays = Math.max(0, Math.min(60, Math.round(Number(card.repaymentLeadDays ?? 3))));
+                const daysLeft = diffDays(today, due);
+                const priority: 0 | 1 | 2 | 3 = daysLeft <= 0 ? 3 : daysLeft <= 3 ? 2 : 1;
+                const title = `信用卡还款：${card.bankName} ${card.cardName}`;
+                const note = [
+                    `每月 ${day} 日到期还款（账单日 ${card.billDay || "未设置"} 日）。`,
+                    `建议到期前 ${leadDays} 天检查自动还款/账户余额；多数银行提供约 3 天宽限期，以发卡行规则为准。`,
+                    "在任务列表勾选完成后会自动记录本次还款，并顺延到下一个还款日。",
+                    card.note ? `备注：${card.note}` : "",
+                ].filter(Boolean).join("\n");
+                const patch: Partial<Task> = {
+                    title, note, status: "todo", due, dueTime: "09:00",
+                    remindAt: leadDays === 0 ? "09:00" : undefined,
+                    priority, listId, tags: ["银行卡", "信用卡还款"],
+                    remindBefore: leadDays > 0 ? leadDays * 1440 : undefined,
+                    recur: undefined,
+                };
+                if (!linked) {
+                    const created = addTask(p, patch);
+                    card = {...card, repaymentTaskId: created.id};
+                    changed = true;
+                    summary.created++;
+                } else if (applyTaskPatch(p, linked, patch)) {
+                    summary.updated++;
+                }
+            } else if (card.repaymentTaskId) {
+                const linked = findLinked(card.repaymentTaskId);
+                if (linked) deleteTask(p, linked.id);
+                const {repaymentTaskId: _drop, ...rest} = card;
+                card = rest as BankCard;
+                changed = true;
+                summary.removed++;
+            }
+
+            // —— 信用卡免年费状态校验：任务由总任务统一维护，不单独建任务 ——
+        } else {
+            // —— 储蓄卡活跃账户任务 ——
+            const interval = Math.max(1, Math.round(Number(card.activityIntervalDays) || 90));
+            let linked = findLinked(card.activityTaskId);
+            if (linked && linked.status === "done") {
+                const nextDue = addDays(today, interval);
+                card = {...card, lastActiveDate: today, nextActiveDue: nextDue, updatedAt: Date.now()};
+                updateTask(p, linked.id, {status: "todo", doneAt: undefined, due: nextDue});
+                linked = getTask(linked.id);
+                changed = true;
+                summary.updated++;
+            }
+            if (!card.nextActiveDue || !isValidKey(card.nextActiveDue)) {
+                card = {...card, nextActiveDue: bankCardActiveDue(card, today), updatedAt: Date.now()};
+                changed = true;
+            }
+            const due = card.nextActiveDue as string;
+            const daysLeft = diffDays(today, due);
+            const priority: 0 | 1 | 2 | 3 = daysLeft <= 0 ? 2 : daysLeft <= 7 ? 1 : 0;
+            const action = card.activityAction || "发生 1 笔主动交易（消费 / 转账 / 缴费）";
+            const title = `储蓄卡活跃：${card.bankName} ${card.cardName}`;
+            const note = [
+                `每 ${interval} 天至少活跃一次：${action}。`,
+                `上次活跃：${card.lastActiveDate || "未记录"}；下次到期：${due}。`,
+                card.managementFeeNote ? `账户管理费/余额提示：${card.managementFeeNote}` : "",
+                "在任务列表勾选完成后会自动记录本次活跃，并顺延到下一个活跃周期。",
+                "提示：长期无主动交易可能被暂停非柜面业务或转为睡眠账户；以发卡行规则为准。",
+                card.note ? `备注：${card.note}` : "",
+            ].filter(Boolean).join("\n");
+            const leadDays = Math.max(1, Math.min(7, Math.round(Number(settings.reminderLeadDays) || 2)));
+            const patch: Partial<Task> = {
+                title, note, status: "todo", due, dueTime: "09:00",
+                priority, listId, tags: ["银行卡", "储蓄卡活跃"],
+                remindBefore: leadDays * 1440,
+                recur: undefined,
+            };
+            if (!linked) {
+                const created = addTask(p, patch);
+                card = {...card, activityTaskId: created.id};
+                changed = true;
+                summary.created++;
+            } else if (applyTaskPatch(p, linked, patch)) {
+                summary.updated++;
+            }
+        }
+        if (changed) {
+            if (JSON.stringify(cards[i]) !== JSON.stringify(card)) cardsDirty = true;
+            cards[i] = card;
+        }
+    }
+
+    // —— 多张信用卡免年费：合并为一个总任务 ——
+    const plan = buildBankSwipePlan(cards, settings, today);
+    summary.pendingSwipes = plan.totalRemaining;
+    let master = findLinked(settings.masterTaskId);
+    if (plan.totalRemaining > 0) {
+        const subtasks: Subtask[] = plan.obligations.map(o => ({
+            id: `ob-${o.cardId}-${o.cycle}`,
+            title: `[${o.priorityLabel}] ${o.bankName} ${o.cardName} ${o.cycleLabel}：${o.done}/${o.required}，${o.dueDate} 收取${o.overdue ? "（已过收取日）" : ""}${o.risk ? ` ⚠ 可能晚 ${o.riskDays} 天` : ""}`,
+            done: false,
+        }));
+        const title = `信用卡免年费总任务：剩 ${plan.totalRemaining} 笔 · 每天 ${plan.dailySwipeLimit} 笔 · 约 ${plan.requiredDays} 天`;
+        const note = buildMasterTaskNote(plan, settings);
+        const patch: Partial<Task> = {
+            title, note, status: "todo", due: plan.completionDate, dueTime: "09:00",
+            remindAt: plan.reminderLeadDays === 0 ? "09:00" : undefined,
+            doneAt: undefined, priority: 3, listId, tags: ["银行卡", "信用卡免年费"],
+            subtasks, remindBefore: plan.reminderLeadDays > 0 ? plan.reminderLeadDays * 1440 : undefined,
+            recur: undefined,
+        };
+        if (!master) {
+            const created = addTask(p, patch);
+            settings.masterTaskId = created.id;
+            settingsDirty = true;
+            summary.created++;
+        } else if (applyTaskPatch(p, master, patch)) {
+            summary.updated++;
+        }
+    } else if (master) {
+        const doneSubtasks = master.subtasks.map(s => ({...s, done: true}));
+        const patch: Partial<Task> = {
+            title: "信用卡免年费总任务：全部达标 ✓",
+            note: "所有已配置的信用卡免年费刷卡任务均已达标。新增卡片或调整年费条件后会自动重新激活总任务。",
+            status: "done", doneAt: master.doneAt || Date.now(), due: undefined, dueTime: undefined,
+            remindAt: undefined, remindBefore: undefined, subtasks: doneSubtasks, listId, priority: 0,
+        };
+        if (applyTaskPatch(p, master, patch)) summary.completed++;
+    }
+
+    if (cardsDirty) {
+        mutate(() => { getFinance().bankCards = cards; }, {kind: "finance-bank-roll", id: today});
+    }
+    if (settingsDirty) {
+        mutate(() => { getFinance().bankSettings = settings; }, {kind: "finance-bank-settings", id: "sync"});
+    }
+    return summary;
+}
+
+/** 在任务列表勾选完成银行卡关联任务时，回写银行卡状态并自动续上下一个周期 */
+function handleBankTaskCompletion(p: IPlannerPlugin, taskId: string): void {
+    const today = todayKey();
+    const f = getFinance();
+    const task = getTask(taskId);
+    if (!task || task.status !== "done") return;
+    if (f.bankSettings.masterTaskId === taskId) {
+        const cards = f.bankCards.map(c => {
+            const rolled = rollBankCardCycles(c, today);
+            if (rolled.kind !== "credit" || !rolled.annualFeeMonthDay) return c;
+            return {
+                ...rolled,
+                currentDone: Math.max(0, rolled.currentRequired || 0),
+                nextDone: Math.max(0, rolled.nextRequired || 0),
+                updatedAt: Date.now(),
+            };
+        });
+        mutate(() => { getFinance().bankCards = cards; }, {kind: "finance-bankcard-master", id: taskId});
+        syncBankTasks(p);
+        return;
+    }
+    const cardIdx = f.bankCards.findIndex(c => c.repaymentTaskId === taskId || c.activityTaskId === taskId);
+    if (cardIdx < 0) return;
+    const raw = f.bankCards[cardIdx];
+    if (raw.kind === "credit" && raw.repaymentTaskId === taskId) {
+        const day = Math.max(1, Math.min(31, Math.round(Number(raw.repaymentDay) || 1)));
+        const baseDue = raw.nextRepaymentDue && isValidKey(raw.nextRepaymentDue) && raw.nextRepaymentDue > today
+            ? raw.nextRepaymentDue
+            : task.due && isValidKey(task.due) && task.due > today ? task.due : today;
+        const nextDue = nextMonthlyDueAfter(baseDue, day);
+        mutate(() => {
+            const i = getFinance().bankCards.findIndex(c => c.id === raw.id);
+            if (i >= 0) {
+                getFinance().bankCards[i] = {
+                    ...rollBankCardCycles(getFinance().bankCards[i], today),
+                    lastRepaymentDate: today,
+                    nextRepaymentDue: nextDue,
+                    updatedAt: Date.now(),
+                };
+            }
+        }, {kind: "finance-bankcard-repay", id: raw.id});
+        updateTask(p, taskId, {status: "todo", doneAt: undefined, due: nextDue});
+    } else if (raw.kind === "debit" && raw.activityTaskId === taskId) {
+        const interval = Math.max(1, Math.round(Number(raw.activityIntervalDays) || 90));
+        const nextDue = addDays(today, interval);
+        mutate(() => {
+            const i = getFinance().bankCards.findIndex(c => c.id === raw.id);
+            if (i >= 0) {
+                getFinance().bankCards[i] = {
+                    ...getFinance().bankCards[i],
+                    lastActiveDate: today,
+                    nextActiveDue: nextDue,
+                    updatedAt: Date.now(),
+                };
+            }
+        }, {kind: "finance-bankcard-active", id: raw.id});
+        updateTask(p, taskId, {status: "todo", doneAt: undefined, due: nextDue});
+    }
 }
 
 export function addFinanceEntry(
