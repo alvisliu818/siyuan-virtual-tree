@@ -1100,6 +1100,29 @@ span.syfe-mount__icon {
     font-size: 14px;
 }
 
+/* 局域网实时协作状态条（页头）：live 绿色、connecting 中性、offline 橙色 */
+.syfe-md__collab {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface);
+    white-space: nowrap;
+}
+.syfe-md__collab[data-phase="live"] {
+    color: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+}
+.syfe-md__collab[data-phase="offline"],
+.syfe-md__collab[data-phase="error"] {
+    color: var(--b3-card-error-color, #d64545);
+    border-color: currentColor;
+}
+
 .syfe-md__path {
     font-family: var(--b3-font-family-code);
     white-space: nowrap;
@@ -26756,6 +26779,27 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .cm-editor .syfe-sc-empty { padding: 4px 0; opacity: 0.7; font-size: 12px; }
 .cm-editor .syfe-sc-error { color: var(--b3-card-error-color, #d64545); font-size: 12px; }
 .cm-editor .syfe-sc-foot { margin-top: 5px; font-size: 11px; opacity: 0.6; }
+/* ===== 0.6.255 CM6 tag-page 围栏块 ===== */
+.cm-editor .syfe-tag-page-block { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-background); font-size: 13px; line-height: 1.6; user-select: text; }
+.cm-editor .syfe-tag-page-block__head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed var(--b3-border-color); font-size: 11px; }
+.cm-editor .syfe-tag-page-block__badge { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); font-weight: 600; letter-spacing: 0.3px; }
+.cm-editor .syfe-tag-page-block__tag { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b3-theme-primary); font-weight: 600; font-family: var(--b3-font-family-code, monospace); }
+.cm-editor .syfe-tag-page-block__btn { flex: 0 0 auto; padding: 1px 7px; border: 1px solid var(--b3-border-color); border-radius: 4px; background: var(--b3-theme-background); color: var(--b3-theme-on-surface); font-size: 11px; line-height: 1.6; cursor: pointer; }
+.cm-editor .syfe-tag-page-block__btn:hover { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.cm-editor .syfe-tag-page-block__btn--primary { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.cm-editor .syfe-tag-page-block__meta { margin-bottom: 5px; font-size: 11px; opacity: 0.72; }
+.cm-editor .syfe-tag-page-block__subs { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 6px; }
+.cm-editor .syfe-tag-page-block__subtag { padding: 1px 7px; border: 1px solid var(--b3-border-color); border-radius: 999px; background: var(--b3-theme-surface); color: var(--b3-theme-primary); font-size: 11px; cursor: pointer; }
+.cm-editor .syfe-tag-page-block__subtag:hover { border-color: var(--b3-theme-primary); }
+.cm-editor .syfe-tag-page-block__docs { display: flex; flex-direction: column; gap: 3px; }
+.cm-editor .syfe-tag-page-block__doc { display: block; width: 100%; padding: 4px 7px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--b3-theme-primary); text-align: left; font: inherit; cursor: pointer; }
+.cm-editor .syfe-tag-page-block__doc:hover { background: var(--b3-theme-surface); border-color: var(--b3-border-color); }
+.cm-editor .syfe-tag-page-block__doc-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+.cm-editor .syfe-tag-page-block__doc-path { display: block; font-size: 11px; opacity: 0.58; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cm-editor .syfe-tag-page-block__empty,
+.cm-editor .syfe-tag-page-block__loading { padding: 4px 0; opacity: 0.68; font-size: 12px; }
+.cm-editor .syfe-tag-page-block__error { color: var(--b3-card-error-color, #d64545); font-size: 12px; }
+.cm-editor .syfe-tag-page-block__foot { margin-top: 5px; font-size: 11px; opacity: 0.55; }
 .cm-editor .syfe-tq-block { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-background); font-size: 13px; line-height: 1.6; overflow-x: auto; user-select: text; }
 .cm-editor .syfe-tq-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed var(--b3-border-color); font-size: 11px; color: var(--b3-theme-on-surface); }
 .cm-editor .syfe-tq-badge-label { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; background: var(--b3-theme-primary); color: var(--b3-theme-on-primary, #fff); font-weight: 600; letter-spacing: 0.3px; }

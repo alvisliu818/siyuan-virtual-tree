@@ -1091,6 +1091,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         choices: body?.choices,
                         onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
                         forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
+                        allowBulkDeletes: body?.allowBulkDeletes === true,
                         budgetMs: Number(body?.budgetMs) || undefined,
                         trigger: body?.trigger,
                         historyRunId: historyRunId || undefined,

@@ -194,7 +194,8 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions} from "./api/lan-sync";
+import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {listLanSyncEvents} from "./api/lan-sync-events";
@@ -4711,6 +4712,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
+        // 局域网实时协作:关闭所有会话并落盘待发队列
+        try {
+            void stopAllLanCollabSessions().then(() => flushLanCollabClientState(this as any)).catch(() => undefined);
+        } catch {
+            // ignore
+        }
         // 本机同步版本库:把防抖窗口里的内容强制落盘
         try {
             void flushOdVersions();
@@ -6334,11 +6341,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 同步执行入口(设置保存后命令面板/自动化/调试探针可用):按任务 id 跑一次同步,
     // 返回可读报告。preview=true 只算差异不动文件。
-    async runLanSyncTaskById(id: string, preview = false): Promise<string> {
+    async runLanSyncTaskById(id: string, preview = false, options?: {allowBulkDeletes?: boolean}): Promise<string> {
         const task = parseLanSyncTasks(this.config.lanSyncTasks).find(t => t.id === id);
         if (!task) throw new Error(`没有局域网同步任务「${id}」`);
-        const report = preview ? await previewLanSync(this, task) : await runLanSync(this, task, false);
+        const report = preview
+            ? await previewLanSync(this, task)
+            : await runLanSync(this, task, false, undefined, {allowBulkDeletes: options?.allowBulkDeletes === true});
         return formatLanSyncReport(report);
+    }
+
+    /** 读取某局域网同步任务上一次运行被批量删除保护挂起的删除项(JSON) */
+    async lanSyncHeldDeletions(id: string): Promise<string> {
+        return JSON.stringify(await loadLanHeldDeletions(this as any, id));
+    }
+
+    /** 用户确认批量删除保护：放行挂起删除并重跑一次同步 */
+    async confirmLanSyncBulkDeletes(id: string): Promise<string> {
+        return this.runLanSyncTaskById(id, false, {allowBulkDeletes: true});
+    }
+
+    /** 当前打开的文档上活跃的局域网实时协作会话状态(JSON) */
+    lanCollabStatuses(): string {
+        return JSON.stringify(getActiveLanCollabStatuses());
+    }
+
+    async lanCollabStopAll(): Promise<void> {
+        await stopAllLanCollabSessions();
+        await flushLanCollabClientState(this as any);
+    }
+
+    /** 立即推进所有局域网实时协作会话一轮（推送待发 + 拉取远端） */
+    async lanCollabSyncNow(): Promise<number> {
+        const n = await syncLanCollabNow();
+        await flushLanCollabClientState(this as any);
+        return n;
     }
 
     /** 调试/诊断:当前局域网实时监听的任务与错误 */

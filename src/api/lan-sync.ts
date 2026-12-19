@@ -48,6 +48,13 @@ import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
+import {
+    LanCollabStore,
+    LanTextDoc,
+    isValidLanCrdtOp,
+    normalizeCollabPath,
+    type LanCrdtOp,
+} from "./lan-collab-core";
 
 // Plugin 泛型上没有 config 字段(插件实例才有),统一收窄
 type PluginWithConfig = Plugin & {config: any};
@@ -229,11 +236,24 @@ export interface LanSyncTask {
      * 不再只报告等人确认。默认关闭;桌面端/移动端各自保存本机目录,该开关随任务同步。
      */
     mirrorDeletes?: boolean;
+    /**
+     * 实时协作:打开该任务范围内的 Markdown/文本文件时接入 CRDT 文本合并，
+     * 两端可同时编辑同一篇笔记，操作经 /api/lan-sync/collab/* 增量同步。
+     */
+    collab?: boolean;
+    /** 实时协作轮询间隔毫秒（空 = 默认 800ms，范围 200~10000） */
+    collabPollMs?: number;
     lastSyncTs?: number;
 }
 
 export type SyncPlanKind = "push" | "pull" | "deleteRemote" | "remoteDeleted" | "conflict" | "skip";
 export type SyncPlanChoice = "keepLocal" | "keepRemote" | "skip" | "deleteLocal" | "keepBoth";
+/** 被批量删除保护拦下的推断删除项（等待用户确认）。 */
+export interface LanHeldDeletion {
+    path: string;
+    direction: "deleteRemote" | "deleteLocal";
+    reason: string;
+}
 
 /** 单个路径的同步计划项(面板的计划预览/逐项处理用) */
 export interface SyncPlanItem {
@@ -266,10 +286,52 @@ export interface LanSyncReport {
     partial?: boolean;
     /** 收尾校验:本轮已传文件逐个回查是否真的落地(体积一致) */
     verify?: {checked: number; failed: string[]};
+    /** 批量删除保护拦下的推断删除（仅计划报告，等待用户确认后再同步） */
+    heldDeletions?: LanHeldDeletion[];
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
     return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: []};
+}
+
+// ===== 批量删除保护：待确认项持久化（库外 local-state） =====
+const HELD_DELETIONS_KEY = "lan-sync-held-deletions.json";
+interface HeldDeletionRecord {
+    at: number;
+    localRoot?: string;
+    items: LanHeldDeletion[];
+}
+type HeldDeletionStore = Record<string, HeldDeletionRecord>;
+
+async function readHeldDeletionStore(plugin: PluginWithConfig): Promise<HeldDeletionStore> {
+    try {
+        const raw = await loadLocalStateJsonMigrated<HeldDeletionStore>(plugin, HELD_DELETIONS_KEY);
+        return raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+    } catch {
+        return {};
+    }
+}
+
+/** 读取某任务上一次同步被批量删除保护挂起的删除项。 */
+export async function loadLanHeldDeletions(plugin: PluginWithConfig, taskId: string): Promise<LanHeldDeletion[]> {
+    const store = await readHeldDeletionStore(plugin);
+    return Array.isArray(store[taskId]?.items) ? store[taskId].items : [];
+}
+
+/** 保存（覆盖）某任务挂起的删除项。 */
+export async function saveLanHeldDeletions(plugin: PluginWithConfig, taskId: string, items: LanHeldDeletion[], localRoot?: string): Promise<void> {
+    const store = await readHeldDeletionStore(plugin);
+    if (!items.length) delete store[taskId];
+    else store[taskId] = {at: Date.now(), ...(localRoot ? {localRoot} : {}), items};
+    await saveLocalStateJson(HELD_DELETIONS_KEY, store);
+}
+
+/** 清除某任务的挂起删除项（确认执行或恢复正常后）。 */
+export async function clearLanHeldDeletions(plugin: PluginWithConfig, taskId: string): Promise<void> {
+    const store = await readHeldDeletionStore(plugin);
+    if (!(taskId in store)) return;
+    delete store[taskId];
+    await saveLocalStateJson(HELD_DELETIONS_KEY, store);
 }
 
 // ===== 任务存取(配置里的 lanSyncTasks JSON 串) =====
@@ -399,6 +461,57 @@ const rootWatchSuppressUntil = new Map<string, number>();
 // 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
 // 不应再被当成「本机新改动」推回对端,否则两端会来回触发。
 const rootWatchHolds = new Set<string>();
+
+// ===== 局域网实时协作服务端存储 =====
+// 每个共享根 × 相对路径一个房间，保存按 seq 递增的 CRDT 操作日志。
+// 日志落在库外 local-state（lan-vault-sync 子目录），服务端重启后可恢复房间；
+// 收到新操作时同时把合并后的文本写回共享根对应文件，便于未开协作编辑器的端也拿到最新内容。
+const LAN_COLLAB_STATE_FILE = "lan-sync-collab-ops.json";
+const lanCollabStore = new LanCollabStore();
+let lanCollabStoreLoaded = false;
+let lanCollabStoreLoading: Promise<void> | null = null;
+let lanCollabSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let lanCollabSaveChain: Promise<void> = Promise.resolve();
+
+async function ensureLanCollabStore(plugin: PluginWithConfig): Promise<void> {
+    if (lanCollabStoreLoaded) return;
+    if (!lanCollabStoreLoading) {
+        lanCollabStoreLoading = (async () => {
+            try {
+                const raw = await loadLocalStateJsonMigrated<any>(plugin, LAN_COLLAB_STATE_FILE);
+                if (raw) lanCollabStore.hydrate(raw);
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 读取局域网协作房间失败，按空房间启动:", e);
+            }
+            lanCollabStoreLoaded = true;
+            lanCollabStoreLoading = null;
+        })();
+    }
+    await lanCollabStoreLoading;
+}
+
+function scheduleLanCollabStoreSave(plugin: PluginWithConfig): void {
+    if (lanCollabSaveTimer) return;
+    lanCollabSaveTimer = setTimeout(() => {
+        lanCollabSaveTimer = null;
+        if (!lanCollabStore.takeDirty()) return;
+        const snapshot = lanCollabStore.serialize();
+        lanCollabSaveChain = lanCollabSaveChain
+            .then(() => saveLocalStateJson(LAN_COLLAB_STATE_FILE, snapshot))
+            .catch(e => console.warn("[siyuan-file-editor] 保存局域网协作房间失败:", e));
+    }, 900);
+}
+
+export async function flushLanCollabStore(plugin: PluginWithConfig): Promise<void> {
+    if (lanCollabSaveTimer) {
+        clearTimeout(lanCollabSaveTimer);
+        lanCollabSaveTimer = null;
+    }
+    await lanCollabSaveChain;
+    if (lanCollabStore.takeDirty()) {
+        await saveLocalStateJson(LAN_COLLAB_STATE_FILE, lanCollabStore.serialize());
+    }
+}
 
 export function holdLanSyncRootWatch(rootId: string): void {
     const key = String(rootId || "");
@@ -1038,6 +1151,131 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return;
     }
+    // ---- 局域网实时协作（CRDT 文本合并）----
+    if (pathname === "/api/lan-sync/collab/pull" && req.method === "GET") {
+        const rootId = String(query.get("rootId") || "");
+        const rel = normalizeCollabPath(String(query.get("path") || ""));
+        if (!rootId || !rel) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        const absRoot = findRoot(rootId);
+        if (!absRoot) {
+            json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
+            return;
+        }
+        await ensureLanCollabStore(plugin as PluginWithConfig);
+        // 首次打开协作：若房间还不存在，用共享根里的当前文件内容建立初始房间。
+        // 这样两端同时打开同一篇已有文件时都以服务端基线为起点，不会各自整篇播种导致内容翻倍。
+        if (!lanCollabStore.hasRoom(rootId, rel) && /\.(md|markdown|txt)$/i.test(rel)) {
+            try {
+                const nreq = reqNode();
+                const f = nreq("fs");
+                const pathMod = nreq("path");
+                const full = pathMod.join(absRoot, rel);
+                const st = f.statSync(full);
+                if (st && st.isFile() && st.size > 0 && st.size <= 4096 * 1024) {
+                    const seedText = String(f.readFileSync(full, "utf8"));
+                    if (seedText) {
+                        const seedDoc = new LanTextDoc();
+                        const seedOps = seedDoc.createLocalOps(seedText, "server");
+                        if (seedOps.length) {
+                            lanCollabStore.push(rootId, rel, seedOps);
+                            scheduleLanCollabStoreSave(plugin as PluginWithConfig);
+                        }
+                    }
+                }
+            } catch { /* 文件不存在/不可读：保留空房间，由客户端播种 */ }
+        }
+        const since = Math.max(0, Math.floor(Number(query.get("since") || 0) || 0));
+        const result = lanCollabStore.pull(rootId, rel, since);
+        json(res, 200, {
+            exists: result.exists,
+            latest: result.latest,
+            ops: result.ops.map(entry => ({seq: entry.seq, op: entry.op})),
+        });
+        return;
+    }
+    if (pathname === "/api/lan-sync/collab/push" && req.method === "POST") {
+        try {
+            const body = await readJsonBody(req, res);
+            const rootId = String(body?.rootId || "");
+            const rel = normalizeCollabPath(String(body?.path || ""));
+            const ops: LanCrdtOp[] = Array.isArray(body?.ops) ? body.ops : [];
+            if (!rootId || !rel || !ops.length || ops.length > 500) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            if (!ops.every(isValidLanCrdtOp)) {
+                json(res, 400, {error: "包含无效的协作操作"});
+                return;
+            }
+            if (!findRoot(rootId)) {
+                json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
+                return;
+            }
+            await ensureLanCollabStore(plugin as PluginWithConfig);
+            const result = lanCollabStore.push(rootId, rel, ops);
+            if (result.accepted > 0) {
+                scheduleLanCollabStoreSave(plugin as PluginWithConfig);
+                // 服务端落盘合并后的文本：即使此刻服务端没人打开这篇笔记，
+                // 共享根里也能看到最新内容，后续整文件同步/重开编辑器不会回退。
+                const abs = findRoot(rootId);
+                if (abs && result.text.length <= MAX_FILE_BYTES) {
+                    try {
+                        const nreq = reqNode();
+                        const f = nreq("fs");
+                        const pathMod = nreq("path");
+                        const full = pathMod.join(abs, rel);
+                        ensureParentDirs(f, pathMod, full);
+                        const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
+                        try {
+                            f.writeFileSync(tmp, result.text, "utf8");
+                            f.renameSync(tmp, full);
+                        } catch {
+                            try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
+                            f.writeFileSync(full, result.text, "utf8");
+                        }
+                        touchRootRevision(rootId, true);
+                    } catch (e) {
+                        console.warn("[siyuan-file-editor] 协作合并文本写入共享根失败:", rel, e);
+                    }
+                }
+            }
+            json(res, 200, {accepted: result.accepted, latest: result.latest, text: result.text});
+        } catch (e) {
+            json(res, 400, {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
+    if (pathname === "/api/lan-sync/collab/state" && req.method === "GET") {
+        const rootId = String(query.get("rootId") || "");
+        const rel = normalizeCollabPath(String(query.get("path") || ""));
+        if (!rootId || !rel) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        if (!findRoot(rootId)) {
+            json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
+            return;
+        }
+        await ensureLanCollabStore(plugin as PluginWithConfig);
+        const exists = lanCollabStore.hasRoom(rootId, rel);
+        const latest = lanCollabStore.pull(rootId, rel, 0).latest;
+        json(res, 200, {
+            exists,
+            latest,
+            chars: exists ? lanCollabStore.text(rootId, rel).length : 0,
+            text: exists ? lanCollabStore.text(rootId, rel) : "",
+        });
+        return;
+    }
+    if (pathname === "/api/lan-sync/collab/docs" && req.method === "GET") {
+        await ensureLanCollabStore(plugin as PluginWithConfig);
+        const rootId = String(query.get("rootId") || "");
+        json(res, 200, {docs: lanCollabStore.list(rootId || undefined)});
+        return;
+    }
     json(res, 404, {error: "未知端点"});
 }
 
@@ -1229,6 +1467,48 @@ export interface LanRemoteRevision {
     serverId: string;
     revision: number;
     updatedAt: number;
+}
+
+/** 局域网实时协作：增量拉取某根下某文件的 CRDT 操作（since 之后）。 */
+export async function lanCollabPull(
+    task: LanSyncTask,
+    rootId: string,
+    rel: string,
+    since: number,
+): Promise<{exists: boolean; latest: number; ops: Array<{seq: number; op: LanCrdtOp}>}> {
+    const data = await remoteJson(
+        task,
+        `/api/lan-sync/collab/pull?rootId=${encodeURIComponent(rootId)}&path=${encodeURIComponent(rel)}&since=${Math.max(0, Math.floor(Number(since) || 0))}`,
+        "GET",
+        undefined,
+        12000,
+    );
+    return {
+        exists: data?.exists === true,
+        latest: Number(data?.latest) || 0,
+        ops: Array.isArray(data?.ops) ? data.ops : [],
+    };
+}
+
+/** 局域网实时协作：把本地 CRDT 操作推给对端房间，对端按 opId 幂等合并并落盘。 */
+export async function lanCollabPush(
+    task: LanSyncTask,
+    rootId: string,
+    rel: string,
+    ops: LanCrdtOp[],
+): Promise<{accepted: number; latest: number; text?: string}> {
+    const data = await remoteJson(
+        task,
+        "/api/lan-sync/collab/push",
+        "POST",
+        JSON.stringify({rootId, path: rel, ops}),
+        20000,
+    );
+    return {
+        accepted: Number(data?.accepted) || 0,
+        latest: Number(data?.latest) || 0,
+        text: typeof data?.text === "string" ? data.text : undefined,
+    };
 }
 
 /**
@@ -2918,6 +3198,11 @@ export interface ThreeWaySyncOptions {
      */
     mirrorDeletes?: boolean;
     /**
+     * 批量删除保护：本轮推断删除（本机已删→删远端 / 云端已删→删本机）超过阈值时
+     * 挂起全部删除并写入 report.heldDeletions；用户确认后传 true 再同步。
+     */
+    allowBulkDeletes?: boolean;
+    /**
      * 本轮时间上限(ms)。到点后不再开始新文件,提前返回 partial=true。
      * 设备隧道批量首同步靠它切成时间片,避免单轮跑太久把渲染进程拖死。
      */
@@ -2971,7 +3256,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, baselineFlushMs = 800} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, allowBulkDeletes = false, baselineFlushMs = 800} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -3177,6 +3462,60 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ...(r?.hash ? {remoteHash: r.hash} : {}),
     });
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
+    // 批量删除保护（对齐参考仓库 DeleteBreaker）：目录选错、同步范围误配置、基线错配时，
+    // 三方比对会把大量文件判成「本机已删除」或「云端已删除」。在真正开始循环前先统计
+    // 本轮将自动提交的推断删除；超过阈值就整批挂起（不删任何文件、保留基线），
+    // 报告 heldDeletions 等用户确认后再带 allowBulkDeletes 重跑。
+    const inferredRemoteDeletes: string[] = [];
+    const inferredLocalDeletes: string[] = [];
+    if (!preserveFilteredBaseline) {
+        for (const rel of rels) {
+            if (!allowPath(rel) || forcedPath(rel)) continue;
+            const l = local[rel];
+            const r = remoteMap[rel];
+            const b = baseline[rel];
+            if (!b) continue;
+            if (!l && r && pushable && !forcePullPaths?.has(rel)) {
+                const choice = choices?.[rel];
+                if (choice !== "keepRemote" && choice !== "keepBoth") inferredRemoteDeletes.push(rel);
+            } else if (l && !r) {
+                const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
+                if (everRemote && !localChangedOf(l, b)) {
+                    const choice = choices?.[rel];
+                    const autoMirror = mirrorDeletes && choice !== "keepLocal" && choice !== "keepBoth" && choice !== "skip";
+                    if (choice === "deleteLocal" || autoMirror) inferredLocalDeletes.push(rel);
+                }
+            }
+        }
+    }
+    const inferredTotal = inferredRemoteDeletes.length + inferredLocalDeletes.length;
+    const knownFiles = Math.max(scopedBaselineCount, localCount, remoteCount);
+    const inferredShare = knownFiles > 0 ? inferredTotal / knownFiles : 0;
+    // 阈值：单轮推断删除 >20 项，或 ≥10 项且超过当前文件数的 5%
+    const bulkDeleteTripped = inferredTotal > 20 || (inferredTotal >= 10 && inferredShare > 0.05);
+    const holdDeletes = new Map<string, LanHeldDeletion>();
+    if (bulkDeleteTripped && !allowBulkDeletes) {
+        const thresholdText = `本轮识别到 ${inferredTotal} 个推断删除（${inferredRemoteDeletes.length} 个本机已删除、${inferredLocalDeletes.length} 个云端已删除），超过安全阈值`;
+        for (const rel of inferredRemoteDeletes) {
+            holdDeletes.set(rel, {path: rel, direction: "deleteRemote", reason: `${thresholdText}；已暂停提交远端删除，确认后才会删除`});
+        }
+        for (const rel of inferredLocalDeletes) {
+            holdDeletes.set(rel, {path: rel, direction: "deleteLocal", reason: `${thresholdText}；已暂停移入本机回收站，确认后才会删除`});
+        }
+        report.heldDeletions = Array.from(holdDeletes.values());
+        onProgress?.(`批量删除保护：已暂停 ${inferredTotal} 个推断删除，等待确认`);
+        detailLog(taskId, "warn", "bulk-delete-breaker",
+            `批量删除保护触发：${thresholdText}，已暂停 ${inferredTotal} 项`,
+            {data: {推断删除: inferredTotal, 本机已删除: inferredRemoteDeletes.length, 云端已删除: inferredLocalDeletes.length, 当前文件数: knownFiles}});
+    }
+    if (!preview) {
+        try {
+            if (report.heldDeletions?.length) await saveLanHeldDeletions(plugin, taskId, report.heldDeletions, localRoot);
+            else if (bulkDeleteTripped || allowBulkDeletes || !preserveFilteredBaseline) await clearLanHeldDeletions(plugin, taskId);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存待确认删除项失败:", e);
+        }
+    }
     // OneDrive 默认「拉取推送」：远端新增/远端修改先落地，再处理本端新增/修改与删除。
     // 冲突条目仍然走原有的本端优先 + 远端留副本策略，顺序只影响互不冲突的条目。
     if (order === "pull-first") {
@@ -3763,6 +4102,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
+        // 批量删除保护挂起：不删除、不更新基线，等用户确认后重跑
+        const held = holdDeletes.get(rel);
+        if (held) {
+            plan(rel, "skip", l, r, held.reason);
+            skipRel(rel, `批量删除保护:等待确认${held.direction === "deleteRemote" ? "(删除远端)" : "(删除本机)"}`);
+            continue;
+        }
         // 每 50 个文件主动让出一次事件循环:纯计划/跳过分支没有 await,
         // 上万文件时会把渲染线程连续占住,界面看起来就是白屏。
         if (index > 0 && index % 50 === 0) {
@@ -4477,6 +4823,8 @@ export interface LanSyncRunOptions {
     onlyPaths?: string[];
     /** 强制同步的路径:绕过任务规则、单文件上限、删除墓碑,只同步这些路径 */
     forcePaths?: string[];
+    /** 用户已确认批量删除保护挂起的删除项；本轮放行推断删除 */
+    allowBulkDeletes?: boolean;
 }
 
 export async function runLanSyncTask(
@@ -4637,6 +4985,7 @@ export async function runLanSyncTask(
             signal: options?.signal,
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
+            allowBulkDeletes: options?.allowBulkDeletes === true,
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
         });
@@ -4667,6 +5016,13 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("已删除本机文件(远端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);
+    if (report.heldDeletions?.length) {
+        lines.push(`批量删除保护(已暂停 ${report.heldDeletions.length} 项,确认后才会删除):`);
+        for (const it of report.heldDeletions.slice(0, 50)) {
+            lines.push(`  ${it.direction === "deleteRemote" ? "[删除远端]" : "[删除本机]"} ${it.path}`);
+        }
+        if (report.heldDeletions.length > 50) lines.push(`  … 共 ${report.heldDeletions.length} 条`);
+    }
     push("冲突跳过", report.conflicts);
     push("其他跳过", report.skipped);
     if (lines.length === 0) lines.push("两侧已一致,无需同步");
