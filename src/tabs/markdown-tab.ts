@@ -34,7 +34,7 @@ import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
-import {resolveCurrentViewMode} from "../utils/current-view";
+import {getCurrentViewSettings, rememberCurrentViewPath, resolveCurrentViewMode, type CurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
 import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
@@ -127,6 +127,9 @@ export interface MarkdownTabInstance {
     _monacoThemeOff?: {dispose(): void};
     // 模型被外部变更重载后的刷新订阅;卸载时注销
     _modelReloadOff?: () => void;
+    // current-view:上次解析的规则模式 + 根据规则切换视图(frontmatter 变化时用)
+    _lastRuleMode?: CurrentViewMode;
+    _applyRuleMode?: (mode: CurrentViewMode | undefined, source?: string) => void;
 }
 
 // Vditor 静态资源目录(webpack 已复制 vditor/dist 到插件目录)
@@ -829,6 +832,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
     // 同一文件两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
     const path = (rawPath || "").replace(/\\/g, "/");
+    rememberCurrentViewPath(path);
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -1406,6 +1410,28 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     }
                     await saveModel(path);
                     updateDirtyUI(false);
+                    // current-view:frontmatter/规则变化检测(off=不处理 / notify=提示 / auto=自动切换)
+                    if (self._model && !self.data?.mode) {
+                        const nextRule = resolveCurrentViewMode(path, self._model.getValue());
+                        if (nextRule !== self._lastRuleMode) {
+                            const prevRule = self._lastRuleMode;
+                            self._lastRuleMode = nextRule;
+                            const cfg = getCurrentViewSettings();
+                            if (cfg.frontmatterChangeReload !== "off") {
+                                const label = (m: CurrentViewMode) => m === "reading" ? "阅读" : m === "source" ? "源码" : "实时预览";
+                                if (nextRule && nextRule !== self._mode) {
+                                    if (cfg.frontmatterChangeReload === "auto") {
+                                        const targetMode = nextRule;
+                                        window.setTimeout(() => self._applyRuleMode?.(targetMode, "frontmatter"), 0);
+                                    } else if (prevRule !== nextRule) {
+                                        showMessage(`frontmatter 指定视图变为「${label(nextRule)}」，可点顶部模式按钮切换（或用规则对话框设为自动）`, 4500, "info");
+                                    }
+                                } else if (!nextRule && prevRule && cfg.frontmatterChangeReload === "auto") {
+                                    window.setTimeout(() => self._applyRuleMode?.(undefined, "frontmatter"), 0);
+                                }
+                            }
+                        }
+                    }
                     if (!silent) showMessage("已保存", 2000, "info");
                 } catch (e) {
                     showMessage(`保存失败: ${e}`, 5000, "error");
@@ -1752,6 +1778,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true,
+                    plugin,
                     syncEmbeds: true,
                     syncEmbedSettings: {
                         editable: plugin.config.syncEmbedsEditable !== false,
@@ -2056,6 +2083,28 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 else void enterVditor("wysiwyg", true);
             };
 
+            // current-view:按解析出的模式(或全局默认)切换视图;frontmatter 变化策略设为 auto 时调用
+            self._applyRuleMode = (mode: CurrentViewMode | undefined, source = "rule") => {
+                if (!self.element?.isConnected) return;
+                let target = mode || ((plugin.config.globalReadingMode === true
+                    ? "reading"
+                    : (plugin.config.markdownDefaultMode || "live")) as CurrentViewMode);
+                if ((target as string) === "wysiwyg") target = "live";
+                if (target === self._mode) return;
+                if (target === "source") {
+                    enterSource();
+                } else if (target === "reading") {
+                    syncLiveToModel();
+                    enterReading();
+                } else {
+                    enterLive();
+                }
+                if (getCurrentViewSettings().showLockNotifications) {
+                    const label = target === "reading" ? "阅读" : target === "source" ? "源码" : "实时预览";
+                    showMessage(`视图已按${source === "frontmatter" ? " frontmatter " : "规则"}切换为「${label}」`, 2500, "info");
+                }
+            };
+
             // 模式切换按钮
             this.element.querySelector<HTMLElement>(".syfe-md__bar")!.addEventListener("click", (e: MouseEvent) => {
                 const target = e.target as HTMLElement;
@@ -2337,6 +2386,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     enterLive();
                 }
                 syncModeButtons();
+                self._lastRuleMode = this.data?.mode ? undefined : resolveCurrentViewMode(path, self._model.getValue());
             })();
         },
         beforeDestroy(this: MarkdownTabInstance): boolean | void {

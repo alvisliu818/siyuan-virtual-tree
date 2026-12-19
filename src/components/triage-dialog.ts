@@ -5,6 +5,9 @@ import {openFileTab} from "../tabs/editor-tab";
 import {openVaultLintDialog} from "./vault-lint-dialog";
 import {openConflictMergeDialog} from "./conflict-merge-dialog";
 import {conflictInfo, scanConflicts} from "../utils/conflicts";
+import {openMaintenanceOpsDialog} from "./maintenance-ops-dialog";
+import {loadMaintenanceOps} from "../utils/maintenance-ops";
+import {openDiagnosticsDialog, readLightRuntimeSnapshot} from "../extensions/diagnostics";
 import {DEFAULT_LINT_OPTIONS, RULE_LABELS, RULE_ORDER, scanVaultLint, type LintResult} from "../utils/vault-lint";
 import {
     activeItems,
@@ -52,7 +55,7 @@ export function openTriageDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "待处理中心",
         content: `<div class="b3-dialog__content syfe-orphan syfe-triage">
-            <div class="syfe-orphan__hint">聚合需要人看一眼的事情：同步冲突副本、库巡检问题。只做跳转与忽略，不自动改动文件。</div>
+            <div class="syfe-orphan__hint">聚合需要人看一眼的事情：同步冲突副本、库巡检问题、运行期捕获错误、定期保养失败。只做跳转与忽略，不自动改动文件。</div>
             <div class="syfe-orphan__actions">
                 <button class="b3-button b3-button--text" id="syfe-triage-refresh">刷新</button>
                 <button class="b3-button b3-button--text" id="syfe-triage-lint">扫描库问题</button>
@@ -130,6 +133,12 @@ export function openTriageDialog(plugin: Plugin): void {
                     } else if (item.kind === "lint") {
                         dialog.destroy();
                         openVaultLintDialog(plugin);
+                    } else if (item.kind === "maintenance") {
+                        dialog.destroy();
+                        openMaintenanceOpsDialog(plugin, "plan");
+                    } else if (item.kind === "module") {
+                        dialog.destroy();
+                        openDiagnosticsDialog(plugin);
                     } else {
                         showMessage(item.detail, 3000, "info");
                     }
@@ -167,26 +176,33 @@ export function openTriageDialog(plugin: Plugin): void {
         statusEl.textContent = "正在收集…";
         try {
             const next: TriageItem[] = [];
-            const conflicts = await scanConflicts();
-            for (const c of conflicts.slice(0, 50)) {
-                next.push({
-                    key: `conflict:${c.path}`,
-                    kind: "conflict",
-                    title: c.name,
-                    detail: `${c.vendor} · 正本 ${c.originalPath}`,
-                    module: "time-machine",
-                    path: c.path,
-                });
-            }
-            if (conflicts.length > 50) {
-                next.push({
-                    key: "conflict:more",
-                    kind: "conflict",
-                    title: `还有 ${conflicts.length - 50} 个冲突副本`,
-                    detail: "可先在文件树中逐个确认，或忽略 30 天",
-                    module: "time-machine",
-                });
-            }
+            // 运行期诊断:捕获到的错误 / 警告(单插件架构下等价于参考模块的“模块异常”视图)
+            try {
+                const snap = readLightRuntimeSnapshot();
+                if (snap.errorCount > 0) {
+                    next.push({
+                        key: "runtime:errors",
+                        kind: "module",
+                        title: `运行期捕获 ${snap.errorCount} 个错误${snap.warnCount ? ` / ${snap.warnCount} 个警告` : ""}`,
+                        detail: `运行 ${Math.max(0, Math.round(snap.uptimeMs / 1000))} 秒，内存 ${Math.round((snap.memory.usedBytes || 0) / 1048576)} MB；打开诊断面板查看运行摘要与环形日志`,
+                        module: "diagnostics",
+                    });
+                }
+            } catch { /* 诊断快照失败不影响其他来源 */ }
+            // 定期保养失败:不静默,进待处理(与参考 triage 对齐)
+            try {
+                const maint = await loadMaintenanceOps(plugin);
+                const planResult = String(maint.planLastResult || "");
+                if (planResult.includes("失败")) {
+                    next.push({
+                        key: "maintenance:plan",
+                        kind: "maintenance",
+                        title: "定期保养失败",
+                        detail: `${planResult}${maint.planLastAt ? ` · ${new Date(maint.planLastAt).toLocaleString()}` : ""}`,
+                        module: "maintenance",
+                    });
+                }
+            } catch { /* 保养状态读取失败不影响其他来源 */ }
             if (lintResult) {
                 for (const rule of RULE_ORDER) {
                     const list = lintResult.issues.filter(i => i.rule === rule);
@@ -201,7 +217,31 @@ export function openTriageDialog(plugin: Plugin): void {
                     });
                 }
             }
-            items = next;
+            // 先渲染本地可立即得到的来源(运行期/保养/已缓存巡检),冲突扫描较慢时不让它们被“正在收集”挡住
+            items = next.slice();
+            render();
+            const conflicts = await scanConflicts();
+            const merged = next.slice();
+            for (const c of conflicts.slice(0, 50)) {
+                merged.push({
+                    key: `conflict:${c.path}`,
+                    kind: "conflict",
+                    title: c.name,
+                    detail: `${c.vendor} · 正本 ${c.originalPath}`,
+                    module: "time-machine",
+                    path: c.path,
+                });
+            }
+            if (conflicts.length > 50) {
+                merged.push({
+                    key: "conflict:more",
+                    kind: "conflict",
+                    title: `还有 ${conflicts.length - 50} 个冲突副本`,
+                    detail: "可先在文件树中逐个确认，或忽略 30 天",
+                    module: "time-machine",
+                });
+            }
+            items = merged;
             render();
         } catch (e) {
             statusEl.textContent = `收集失败：${(e as Error)?.message || e}`;
