@@ -2401,6 +2401,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["canvasToggleReadonly", "toggle-readonly"],
             ["canvasToggleFocus", "toggle-focus"],
             ["canvasFitView", "fit-view"],
+            ["canvasSwapNodes", "swap-nodes"],
+            ["canvasZoomSelection", "zoom-to-selection"],
+            ["canvasPullOutgoing", "pull-outgoing-links"],
+            ["canvasPullBacklinks", "pull-backlinks"],
             ["canvasPresent", "present"],
             ["canvasExportSvg", "export-svg"],
             ["canvasExportPng", "export-png"],
@@ -7398,7 +7402,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         unifiedSearchBtn.className = "b3-button b3-button--outline";
         unifiedSearchBtn.textContent = "打开统一搜索…";
         unifiedSearchBtn.addEventListener("click", () => void openUnifiedSearchDialog(this));
-        addRow("fileTree", "统一搜索", "同一个输入框并行查本地文件（全部类型）、Everything 文件名、AnyTXT 全文，结果按统一权重融合并带来源标记；支持 file:/path:/ext:/tag:/content: 语法、搜索历史与固定查询，单源失败不影响其他来源", unifiedSearchBtn);
+        addRow("fileTree", "统一搜索", "同一个输入框并行查本地文件（全部类型）、Everything 文件名、AnyTXT 全文，结果按统一权重融合并带来源标记；支持 file:/title:/path:/ext:/tag:/content:/backlink: 语法、-排除项、\"精确短语\"、.ext 简写、搜索历史与固定查询，单源失败不影响其他来源", unifiedSearchBtn);
 
         // 外部存储根目录（参考 my obsidian 的「库外存储根目录」）：统一搜索索引等库外数据落在这里
         {

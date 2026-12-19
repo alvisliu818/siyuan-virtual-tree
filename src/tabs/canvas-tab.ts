@@ -12,6 +12,9 @@ import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {CANVAS_TAB_TYPE} from "../constants";
 import {basename, dirname, joinPath} from "../utils/path";
 import {readDir, readTextFile, writeFile} from "../api/file";
+import {findBacklinksCached} from "../utils/backlink";
+import {listMarkdownFiles} from "../utils/markdown-files";
+import {collectScanRoots, normPath, resolveWikilink} from "../utils/wikilink";
 import {openPdf} from "../utils/pdf-extract";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
@@ -4614,6 +4617,398 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
         showMessage("画布设置已保存", 1800, "info");
     });
     bindAct("save", () => void saveNow(true));
+
+            /** 交换选中的两个节点的位置与大小（advanced-canvas swap-nodes）。 */
+            const swapSelectedNodes = () => {
+                if (readOnly) {
+                    showMessage("只读模式：退出只读后才能交换节点", 1800, "info");
+                    return;
+                }
+                if (selected.size !== 2) {
+                    showMessage("交换节点需要恰好选中两个节点", 2000, "info");
+                    return;
+                }
+                const nodes = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                if (nodes.length !== 2) return;
+                const [a, b] = nodes;
+                const box = {x: b.x, y: b.y, width: b.width, height: b.height};
+                b.x = a.x;
+                b.y = a.y;
+                b.width = a.width;
+                b.height = a.height;
+                a.x = box.x;
+                a.y = box.y;
+                a.width = box.width;
+                a.height = box.height;
+                markDirty();
+                renderAll();
+                showMessage("已交换两个节点的位置与大小", 1800, "info");
+            };
+
+            /** 缩放到当前选区；选中连线时按两端节点范围缩放。 */
+            const zoomToSelection = () => {
+                let list = selectionRootNodes();
+                if (!list.length && selectedEdge) {
+                    const edge = data.edges.find((e) => e.id === selectedEdge);
+                    list = edge ? [edge.fromNode, edge.toNode].map(nodeById).filter(Boolean) as CanvasNode[] : [];
+                }
+                if (!list.length) list = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                if (!list.length) {
+                    showMessage("请先选中节点或连线", 1800, "info");
+                    return;
+                }
+                const minX = Math.min(...list.map((n) => n.x));
+                const minY = Math.min(...list.map((n) => n.y));
+                const maxX = Math.max(...list.map((n) => n.x + n.width));
+                const maxY = Math.max(...list.map((n) => n.y + n.height));
+                const rect = stage.getBoundingClientRect();
+                const pad = 60;
+                const z = Math.max(0.2, Math.min(3, Math.min(
+                    (rect.width - pad * 2) / Math.max(1, maxX - minX),
+                    (rect.height - pad * 2) / Math.max(1, maxY - minY),
+                )));
+                zoom = z;
+                panX = (rect.width - (maxX - minX) * z) / 2 - minX * z;
+                panY = (rect.height - (maxY - minY) * z) / 2 - minY * z;
+                applyTransform();
+            };
+
+            const canvasFileExists = async (target: string): Promise<boolean> => {
+                try {
+                    const entries = await readDir(dirname(target));
+                    if (!Array.isArray(entries)) return false;
+                    const name = basename(target);
+                    return entries.some((e: any) => !e.isDir && String(e.name || "") === name);
+                } catch {
+                    return false;
+                }
+            };
+
+            const canvasRelativeRef = (target: string): string => {
+                const dir = dirname(path).replace(/\\/g, "/").replace(/\/+$/, "");
+                const normalized = target.replace(/\\/g, "/");
+                const prefix = dir ? `${dir.toLowerCase()}/` : "";
+                if (dir && normalized.toLowerCase().startsWith(prefix)) return `./${normalized.slice(dir.length + 1)}`;
+                return normalized;
+            };
+
+            /** 把导入的文件路径排到现有节点右侧（6 行一列），避免全部叠在画布中心。 */
+            const createPulledFileNodes = (targets: string[]): number => {
+                if (!targets.length) return 0;
+                const cfg = canvasUiSettings;
+                const width = cfg.maxNodeWidth > 0 ? Math.min(cfg.fileWidth, cfg.maxNodeWidth) : cfg.fileWidth;
+                const height = cfg.fileHeight;
+                const gap = 40;
+                const visible = data.nodes.filter((n) => n.type !== "group");
+                let startX = 0;
+                let startY = 0;
+                if (visible.length) {
+                    startX = Math.max(...visible.map((n) => n.x + n.width)) + 80;
+                    startY = Math.min(...visible.map((n) => n.y));
+                } else {
+                    const center = centerWorld(width, height);
+                    startX = center.x;
+                    startY = center.y;
+                }
+                const created: CanvasNode[] = [];
+                targets.forEach((target, idx) => {
+                    const col = Math.floor(idx / 6);
+                    const row = idx % 6;
+                    const x = Math.round(startX + col * (width + gap));
+                    const y = Math.round(startY + row * (height + gap));
+                    const node: CanvasNode = {
+                        id: newId("n"),
+                        type: "file",
+                        x,
+                        y,
+                        width,
+                        height,
+                        file: canvasRelativeRef(target),
+                    };
+                    data.nodes.push(node);
+                    created.push(node);
+                });
+                selected = new Set(created.map((n) => n.id));
+                selectedEdge = null;
+                markDirty();
+                renderAll();
+                return created.length;
+            };
+
+            const extractCanvasRawLinks = (text: string): string[] => {
+                const out: string[] = [];
+                const source = String(text || "");
+                const wikilinkRe = /!?\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]/g;
+                let match: RegExpExecArray | null;
+                while ((match = wikilinkRe.exec(source))) {
+                    const raw = String(match[1] || "").trim();
+                    if (raw) out.push(raw);
+                }
+                const mdLinkRe = /!?\[[^\]]*\]\(\s*(?:<([^()<>\n]*)>|([^()<>\s]+))(?:\s+"[^"]*")?\s*\)/g;
+                while ((match = mdLinkRe.exec(source))) {
+                    const raw = String(match[1] || match[2] || "").trim();
+                    if (!raw || /^(https?:|mailto:|tel:|data:|siyuan:|#)/i.test(raw)) continue;
+                    out.push(raw.replace(/[?#].*$/, ""));
+                }
+                return out;
+            };
+
+            /** 出链解析：优先按当前文件同目录解析（裸名补 .md），再回退到全局 wikilink 索引。 */
+            const resolvePulledLink = async (raw: string, baseDir: string): Promise<string> => {
+                let clean = String(raw || "").trim();
+                if (!clean || /^(https?:|mailto:|tel:|data:|siyuan:|javascript:|blob:)/i.test(clean)) return "";
+                try { clean = decodeURIComponent(clean); } catch { /* keep raw */ }
+                clean = clean.replace(/[?#].*$/, "").replace(/\s*=\d+x\d+$/, "");
+                if (!clean) return "";
+                if (/^[A-Za-z]:[\\/]/.test(clean) || clean.startsWith("/")) {
+                    const abs = clean.replace(/\\/g, "/");
+                    if (await canvasFileExists(abs)) return abs;
+                } else {
+                    const rel = clean.replace(/\\/g, "/").replace(/^\.\//, "");
+                    const candidates = [joinPath(baseDir, rel)];
+                    if (!/\.[a-z0-9]{1,12}$/i.test(rel)) candidates.push(joinPath(baseDir, `${rel}.md`));
+                    for (const candidate of candidates) {
+                        if (await canvasFileExists(candidate)) return candidate.replace(/\\/g, "/");
+                    }
+                }
+                try {
+                    const resolved = await resolveWikilink(clean, baseDir);
+                    const target = resolved?.path ? resolved.path.replace(/\\/g, "/") : "";
+                    if (target && await canvasFileExists(target)) return target;
+                } catch { /* ignore */ }
+                return "";
+            };
+
+            /** 把选中文件节点（或全部节点/文本节点）的出链文件拉进画布。 */
+            const pullOutgoingLinksToCanvas = async () => {
+                if (readOnly) {
+                    showMessage("只读模式：退出只读后才能导入出链", 1800, "info");
+                    return;
+                }
+                const selectedNodes = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                const sources = selectedNodes.length ? selectedNodes : data.nodes;
+                const refs: Array<{raw: string; baseDir: string}> = [];
+                for (const node of sources) {
+                    if (node.type === "file" && node.file) {
+                        const target = resolveCanvasFilePath(path, node.file);
+                        if (!/\.md$/i.test(target)) continue;
+                        try {
+                            const text = await readTextFile(target);
+                            if (/^\s*\{\s*"code"\s*:\s*404/.test(text)) continue;
+                            for (const raw of extractCanvasRawLinks(text)) refs.push({raw, baseDir: dirname(target)});
+                        } catch { /* 读不到文件就跳过 */ }
+                    } else if (node.type === "text" && node.text) {
+                        for (const raw of extractCanvasRawLinks(node.text)) refs.push({raw, baseDir: dirname(path)});
+                    }
+                }
+                const existing = new Set<string>();
+                if (path) existing.add(normPath(path));
+                for (const node of data.nodes) {
+                    if (node.type === "file" && node.file) {
+                        const abs = resolveCanvasFilePath(path, node.file);
+                        if (abs) existing.add(normPath(abs));
+                    }
+                }
+                const targets: string[] = [];
+                const seen = new Set<string>();
+                for (const ref of refs) {
+                    const target = await resolvePulledLink(ref.raw, ref.baseDir);
+                    if (!target) continue;
+                    const key = normPath(target);
+                    if (seen.has(key) || existing.has(key)) continue;
+                    seen.add(key);
+                    targets.push(target);
+                }
+                const added = createPulledFileNodes(targets);
+                if (!added) {
+                    showMessage("出链导入：没有发现新的可导入文件", 2000, "info");
+                } else {
+                    showMessage(`已从出链导入 ${added} 个文件节点`, 2400, "info");
+                }
+            };
+
+            /** 把指向选中文件节点（或画布本身）的反链文件拉进画布。 */
+            const pullBacklinksToCanvas = async () => {
+                if (readOnly) {
+                    showMessage("只读模式：退出只读后才能导入反链", 1800, "info");
+                    return;
+                }
+                const selectedNodes = Array.from(selected).map(nodeById).filter(Boolean) as CanvasNode[];
+                const targetPaths: string[] = [];
+                if (selectedNodes.length) {
+                    for (const node of selectedNodes) {
+                        if (node.type !== "file" || !node.file) continue;
+                        const target = resolveCanvasFilePath(path, node.file);
+                        if (target) targetPaths.push(target);
+                    }
+                } else if (path) {
+                    targetPaths.push(path);
+                }
+                const existing = new Set<string>();
+                if (path) existing.add(normPath(path));
+                for (const node of data.nodes) {
+                    if (node.type === "file" && node.file) {
+                        const abs = resolveCanvasFilePath(path, node.file);
+                        if (abs) existing.add(normPath(abs));
+                    }
+                }
+                const targets: string[] = [];
+                const seen = new Set<string>();
+                const rawRefMatchesTarget = (raw: string, sourcePath: string, targetPath: string): boolean => {
+                    let clean = String(raw || "").trim();
+                    if (!clean || /^(https?:|mailto:|tel:|data:|siyuan:|javascript:|blob:|#)/i.test(clean)) return false;
+                    try { clean = decodeURIComponent(clean); } catch { /* keep */ }
+                    clean = clean.replace(/[?#].*$/, "").replace(/\s*=\d+x\d+$/, "");
+                    if (!clean) return false;
+                    const targetNorm = normPath(targetPath);
+                    const targetBase = basename(targetPath).toLowerCase();
+                    const targetStem = targetBase.replace(/\.[a-z0-9]+$/i, "");
+                    if (/^[A-Za-z]:[\\/]/.test(clean) || clean.startsWith("/")) {
+                        return normPath(clean.replace(/\\/g, "/")) === targetNorm;
+                    }
+                    const rel = clean.replace(/\\/g, "/").replace(/^\.\//, "");
+                    const resolved = normPath(joinPath(dirname(sourcePath), rel)).replace(/\/\.\//g, "/");
+                    if (resolved === targetNorm) return true;
+                    if (!/\.[a-z0-9]{1,12}$/i.test(rel) && normPath(`${joinPath(dirname(sourcePath), rel)}.md`) === targetNorm) return true;
+                    const lower = rel.toLowerCase();
+                    if (lower === targetBase || lower.endsWith(`/${targetBase}`)) return true;
+                    return targetBase.endsWith(".md") && (lower === targetStem || lower.endsWith(`/${targetStem}`));
+                };
+                const scanCandidates = async (candidates: string[]): Promise<boolean> => {
+                    const concurrency = 8;
+                    for (let i = 0; i < candidates.length; i += concurrency) {
+                        const chunk = candidates.slice(i, i + concurrency);
+                        const matchedChunk = await Promise.all(chunk.map(async (candidate) => {
+                            const key = normPath(candidate);
+                            if (seen.has(key) || existing.has(key)) return "";
+                            let text = "";
+                            try {
+                                text = await readTextFile(candidate);
+                            } catch {
+                                return "";
+                            }
+                            if (!text) return "";
+                            const refs = extractCanvasRawLinks(text);
+                            if (!refs.length) return "";
+                            return targetPaths.some(tp => refs.some(raw => rawRefMatchesTarget(raw, candidate, tp))) ? candidate : "";
+                        }));
+                        for (const hit of matchedChunk) {
+                            if (!hit) continue;
+                            const key = normPath(hit);
+                            if (seen.has(key) || existing.has(key)) continue;
+                            seen.add(key);
+                            targets.push(hit.replace(/\\/g, "/"));
+                        }
+                        if (targets.length) return true;
+                    }
+                    return false;
+                };
+
+                // 1) 先扫目标同目录的兄弟 Markdown：最常见且几乎零成本，不必等待全库/挂载扫描。
+                if (targetPaths.length) {
+                    const siblingSet = new Set<string>();
+                    for (const tp of targetPaths) {
+                        try {
+                            const dir = dirname(tp);
+                            const entries = await readDir(dir);
+                            for (const entry of entries) {
+                                if (entry.isDir || !/\.md$/i.test(entry.name || "")) continue;
+                                siblingSet.add(joinPath(dir, entry.name));
+                            }
+                        } catch { /* 目录读取失败则走全量扫描 */ }
+                    }
+                    await scanCandidates(Array.from(siblingSet));
+                }
+
+                // 2) 有挂载根时复用反链索引（设软超时：超大挂载/外部盘根不能把命令卡死）。
+                if (!targets.length && targetPaths.length) {
+                    let hasRoots = false;
+                    try { hasRoots = collectScanRoots().length > 0; } catch { /* ignore */ }
+                    if (hasRoots) {
+                        const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T): Promise<T> => new Promise((resolve) => {
+                            let settled = false;
+                            const timer = window.setTimeout(() => {
+                                if (settled) return;
+                                settled = true;
+                                resolve(fallback);
+                            }, ms);
+                            p.then((v) => {
+                                if (settled) return;
+                                settled = true;
+                                window.clearTimeout(timer);
+                                resolve(v);
+                            }, () => {
+                                if (settled) return;
+                                settled = true;
+                                window.clearTimeout(timer);
+                                resolve(fallback);
+                            });
+                        });
+                        for (const targetPath of targetPaths) {
+                            try {
+                                const items = await withTimeout(findBacklinksCached(targetPath), 4000, null as any);
+                                if (!Array.isArray(items)) continue;
+                                for (const item of items) {
+                                    if (item.kind !== "md-file" || !item.sourcePath) continue;
+                                    const src = item.sourcePath.replace(/\\/g, "/");
+                                    const key = normPath(src);
+                                    if (seen.has(key) || existing.has(key)) continue;
+                                    if (!await canvasFileExists(src)) continue;
+                                    seen.add(key);
+                                    targets.push(src);
+                                }
+                            } catch { /* 反链扫描失败时跳过该目标 */ }
+                        }
+                    }
+                }
+
+                // 3) 兜底扫描：全库扫描只枚举 Markdown，避免 assets 等大目录占满上限；
+                // 范围尽量收敛到 /data 与目标所在的挂载根，而不是无差别扫所有外部大目录。
+                if (!targets.length && targetPaths.length) {
+                    try {
+                        const rootsSet = new Set<string>(["/data"]);
+                        const normTargets = targetPaths.map(tp => normPath(tp));
+                        try {
+                            for (const r of collectScanRoots()) {
+                                const nr = normPath(r);
+                                if (!nr || nr === "/data" || nr.startsWith("/data/")) continue;
+                                if (normTargets.some(tp => tp === nr || tp.startsWith(nr + "/"))) rootsSet.add(r);
+                            }
+                        } catch { /* ignore */ }
+                        const listed = await listMarkdownFiles({maxFiles: 2000, roots: Array.from(rootsSet)});
+                        await scanCandidates(listed.map(f => f.path));
+                    } catch { /* 兜底扫描失败不影响已找到的反链 */ }
+                }
+                const added = createPulledFileNodes(targets);
+                if (!added) {
+                    showMessage("反链导入：没有发现新的反链文件", 2000, "info");
+                } else {
+                    showMessage(`已从反链导入 ${added} 个文件节点`, 2400, "info");
+                }
+            };
+
+            let pullCommandBusy = false;
+            const DIRECT_CANVAS_COMMANDS: Record<string, () => void | Promise<void>> = {
+                "swap-nodes": swapSelectedNodes,
+                "zoom-to-selection": zoomToSelection,
+                "pull-outgoing-links": () => {
+                    if (pullCommandBusy) {
+                        showMessage("正在导入出链，请稍候…", 1600, "info");
+                        return;
+                    }
+                    pullCommandBusy = true;
+                    void pullOutgoingLinksToCanvas().finally(() => { pullCommandBusy = false; });
+                },
+                "pull-backlinks": () => {
+                    if (pullCommandBusy) {
+                        showMessage("正在导入，请稍候…", 1600, "info");
+                        return;
+                    }
+                    pullCommandBusy = true;
+                    void pullBacklinksToCanvas().finally(() => { pullCommandBusy = false; });
+                },
+            };
+
             const CANVAS_COMMAND_ACTIONS: Record<string, string> = {
                 "add-text": "add-text",
                 "add-file": "add-file",
@@ -4636,6 +5031,12 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (!canvasUiSettings.commandsFeatureEnabled) return;
                 const action = String((ev as CustomEvent)?.detail?.action || "");
                 if (!action) return;
+                const direct = DIRECT_CANVAS_COMMANDS[action];
+                if (direct) {
+                    try { promotePreviewTab(this); } catch { /* ignore */ }
+                    void direct();
+                    return;
+                }
                 const act = CANVAS_COMMAND_ACTIONS[action] || action;
                 const btn = this.element.querySelector(`[data-canvas-act="${act}"]`) as HTMLElement | null;
                 if (btn) btn.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));

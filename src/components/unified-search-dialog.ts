@@ -48,13 +48,40 @@ interface UnifiedHit {
     snippet: string;
 }
 
-interface ParsedQuery {
+export interface ParsedQuery {
+    /** 兼容旧调用：正向关键词拼接（片段高亮与外部搜索用） */
     text: string;
+    /** 正向普通词（AND）与带引号的精确短语 */
+    textTerms: string[];
+    phrases: string[];
     file: string[];
     path: string[];
     ext: string[];
     tag: string[];
     content: string[];
+    backlink: string[];
+    /** 排除项：负向关键词 / 负向精确短语 / 负向字段 */
+    notText: string[];
+    notPhrases: string[];
+    notFile: string[];
+    notPath: string[];
+    notExt: string[];
+    notTag: string[];
+    notContent: string[];
+    notBacklink: string[];
+}
+
+function emptyParsedQuery(): ParsedQuery {
+    return {
+        text: "", textTerms: [], phrases: [],
+        file: [], path: [], ext: [], tag: [], content: [], backlink: [],
+        notText: [], notPhrases: [], notFile: [], notPath: [], notExt: [], notTag: [], notContent: [], notBacklink: [],
+    };
+}
+
+export function hasPositiveUnifiedQuery(q: ParsedQuery): boolean {
+    return !!(q.textTerms.length || q.phrases.length || q.file.length || q.path.length
+        || q.ext.length || q.tag.length || q.content.length || q.backlink.length);
 }
 
 interface SearchPrefs {
@@ -68,50 +95,114 @@ function esc(s: string): string {
 }
 
 export function parseUnifiedQuery(input: string): ParsedQuery {
-    const result: ParsedQuery = {text: "", file: [], path: [], ext: [], tag: [], content: []};
-    const rest: string[] = [];
-    const re = /(file|path|ext|tag|content):(?:"([^"]*)"|(\S+))/gi;
+    const result = emptyParsedQuery();
+    const rawInput = String(input || "");
+    // 字段算符：支持前缀 - 排除、引号包裹值、title: 作为 file: 别名、link: 作为 backlink: 别名
+    const fieldRe = /(^|\s)(-?)(file|title|path|ext|tag|content|backlink|link):(?:"([^"]*)"|([^\s]+))/gi;
     let consumed = false;
-    const stripped = String(input || "").replace(re, (_m, key: string, quoted?: string, plain?: string) => {
+    const stripped = rawInput.replace(fieldRe, (_m, lead: string, neg: string, key: string, quoted?: string, plain?: string) => {
         consumed = true;
-        const k = key.toLowerCase() as "file" | "path" | "ext" | "tag" | "content";
-        const v = (quoted ?? plain ?? "").trim();
-        if (v) result[k].push(v.toLowerCase());
-        return " ";
+        const k = key.toLowerCase();
+        const value = (quoted ?? plain ?? "").trim().toLowerCase();
+        if (value) {
+            const negated = neg === "-";
+            if (k === "file" || k === "title") (negated ? result.notFile : result.file).push(value);
+            else if (k === "path") (negated ? result.notPath : result.path).push(value);
+            else if (k === "ext") (negated ? result.notExt : result.ext).push(value.replace(/^\./, ""));
+            else if (k === "tag") (negated ? result.notTag : result.tag).push(value.replace(/^#/, ""));
+            else if (k === "content") (negated ? result.notContent : result.content).push(value);
+            else if (k === "backlink" || k === "link") (negated ? result.notBacklink : result.backlink).push(value.replace(/^#/, ""));
+        }
+        return lead ? " " : " ";
     }).trim();
-    if (consumed) result.text = stripped;
-    else result.text = String(input || "").trim();
-    // 没有使用字段语法时，支持裸 #tag
-    const tagMatches = Array.from(result.text.matchAll(/(^|\s)#([\p{L}\p{N}_/-]+)/gu));
-    for (const m of tagMatches) if (m[2]) result.tag.push(m[2].toLowerCase());
-    result.text = result.text.replace(/(^|\s)#([\p{L}\p{N}_/-]+)/gu, " ").trim();
+    const rest = consumed ? stripped : rawInput.trim();
+    // 普通词：支持 -排除词、-"精确短语"、带引号精确短语、.pdf 扩展名简写；多个普通词按 AND
+    const tokenRe = /(-?)"([^"]*)"|(\S+)/g;
+    let match: RegExpExecArray | null;
+    while ((match = tokenRe.exec(rest))) {
+        if (match[2] !== undefined) {
+            const phrase = match[2].trim().toLowerCase();
+            if (!phrase) continue;
+            if (match[1] === "-") result.notPhrases.push(phrase);
+            else result.phrases.push(phrase);
+            continue;
+        }
+        const raw = (match[3] || "").trim();
+        if (!raw) continue;
+        const negated = raw.startsWith("-") && raw.length > 1;
+        const token = (negated ? raw.slice(1) : raw).toLowerCase();
+        if (!token) continue;
+        if (/^\.[a-z0-9]{1,12}$/.test(token)) {
+            (negated ? result.notExt : result.ext).push(token.slice(1));
+        } else if (negated) {
+            result.notText.push(token);
+        } else {
+            result.textTerms.push(token);
+        }
+    }
+    // 没有使用字段语法时，裸 #tag 仍然作为标签过滤
+    const tagSource = [...result.textTerms, ...result.phrases];
+    const kept: string[] = [];
+    for (const token of tagSource) {
+        const m = /^#([\p{L}\p{N}_/-]+)$/u.exec(token);
+        if (m) result.tag.push(m[1].toLowerCase());
+        else kept.push(token);
+    }
+    result.textTerms = result.textTerms.filter(t => !/^#[\p{L}\p{N}_/-]+$/u.test(t));
+    result.phrases = result.phrases.filter(t => !/^#[\p{L}\p{N}_/-]+$/u.test(t));
+    result.text = [...kept].join(" ").trim();
     return result;
+}
+
+/** 低干扰检测：正文中是否出现指向 target 的 wikilink / Markdown 链接。 */
+function hasBacklinkTo(content: string, target: string): boolean {
+    const clean = target.toLowerCase().replace(/^#+/, "").replace(/\.md$/i, "").replace(/^\/+/, "");
+    if (!clean) return false;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(
+        `\\[\\[(?:[^\\]|#]*\\/)?${escaped}(?:\\.md)?(?:[|#][^\\]]*)?\\]\\]|\\]\\((?:[^)]*\\/)?${escaped}\\.md(?:#[^)]*)?\\)`,
+        "i",
+    );
+    return re.test(content);
 }
 
 function matchesQuery(hit: {name: string; path: string; ext?: string; tags?: string[]; content?: string}, q: ParsedQuery): boolean {
     const name = hit.name.toLowerCase();
     const path = hit.path.toLowerCase();
+    const content = (hit.content ?? "").toLowerCase();
+    const ext = (hit.ext ?? extname(hit.name)).toLowerCase();
+    const tags = (hit.tags ?? []).map(t => t.toLowerCase());
+    const haystack = `${name}\n${path}\n${content}`;
     for (const term of q.file) if (!name.includes(term)) return false;
     for (const term of q.path) if (!path.includes(term)) return false;
-    for (const term of q.ext) {
-        const clean = term.startsWith(".") ? term : `.${term}`;
-        if ((hit.ext ?? extname(hit.name)).toLowerCase() !== clean) return false;
-    }
-    for (const term of q.tag) {
-        const tags = hit.tags ?? [];
-        if (!tags.some(t => t === term || t.startsWith(`${term}/`))) return false;
-    }
-    for (const term of q.content) if (!(hit.content ?? "").toLowerCase().includes(term)) return false;
+    for (const term of q.ext) if (ext !== `.${term.replace(/^\./, "")}`) return false;
+    for (const term of q.tag) if (!tags.some(t => t === term || t.startsWith(`${term}/`))) return false;
+    for (const term of q.content) if (!content.includes(term)) return false;
+    for (const term of q.backlink) if (!hasBacklinkTo(content, term)) return false;
+    for (const term of q.textTerms) if (!haystack.includes(term)) return false;
+    for (const phrase of q.phrases) if (!haystack.includes(phrase)) return false;
+    // 排除项：任意命中即淘汰
+    for (const term of q.notFile) if (name.includes(term)) return false;
+    for (const term of q.notPath) if (path.includes(term)) return false;
+    for (const term of q.notExt) if (ext === `.${term.replace(/^\./, "")}`) return false;
+    for (const term of q.notTag) if (tags.some(t => t === term || t.startsWith(`${term}/`))) return false;
+    for (const term of q.notContent) if (content.includes(term)) return false;
+    for (const term of q.notBacklink) if (hasBacklinkTo(content, term)) return false;
+    for (const term of q.notText) if (haystack.includes(term)) return false;
+    for (const phrase of q.notPhrases) if (haystack.includes(phrase)) return false;
     return true;
 }
 
 function scoreLocalHit(q: ParsedQuery, name: string, path: string, content: string): number {
     let score = 0;
-    const text = q.text.toLowerCase();
-    if (text) {
-        const lowerName = name.toLowerCase();
-        const lowerPath = path.toLowerCase();
-        const lowerContent = content.toLowerCase();
+    const lowerName = name.toLowerCase();
+    const lowerPath = path.toLowerCase();
+    const lowerContent = content.toLowerCase();
+    const terms = [...q.textTerms, ...q.phrases];
+    for (const rawTerm of terms) {
+        const text = rawTerm.toLowerCase();
+        if (!text) continue;
+        const isPhrase = q.phrases.includes(rawTerm);
         if (lowerName === text) score += 120;
         else if (lowerName.includes(text)) score += 60 + (lowerName.startsWith(text) ? 25 : 0);
         if (lowerPath.includes(text)) score += 18;
@@ -122,11 +213,18 @@ function scoreLocalHit(q: ParsedQuery, name: string, path: string, content: stri
             at += text.length;
         }
         score += Math.min(10, count) * 8;
+        if (isPhrase) score += 20 + Math.min(40, count * 6);
     }
     if (q.file.length) score += 30;
     if (q.content.length) score += 30;
     if (q.tag.length) score += 25;
+    if (q.backlink.length) score += 25;
+    if (!terms.length && (q.file.length || q.path.length || q.ext.length || q.tag.length || q.content.length || q.backlink.length)) score += 10;
     return score;
+}
+
+function plainUnifiedQuery(q: ParsedQuery): string {
+    return [...q.textTerms, ...q.phrases, ...q.file, ...q.path, ...q.content, ...q.tag].join(" ").trim();
 }
 
 function extractTagsFromText(text: string): string[] {
@@ -214,7 +312,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         height: "680px",
         content: `<div class="b3-dialog__content syfe-unified">
             <div class="syfe-unified__bar">
-                <input class="b3-text-field fn__flex-1" data-role="query" value="${esc(initialQuery)}" placeholder="搜索… 支持 file: path: ext: tag: content: 语法" />
+                <input class="b3-text-field fn__flex-1" data-role="query" value="${esc(initialQuery)}" placeholder='搜索… 支持 file: path: ext: tag: content: backlink:、-排除项、&quot;精确短语&quot;、.ext' />
                 <button class="b3-button" data-act="run">搜索</button>
                 <button class="b3-button b3-button--outline" data-act="pin">固定</button>
             </div>
@@ -288,7 +386,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         listEl.innerHTML = "";
         statusEl.textContent = busy ? statusEl.textContent : sourceStatus.join(" · ") || "";
         if (!lastResults.length) {
-            if (!busy) listEl.innerHTML = `<div class="syfe-unified__empty">没有结果。试试更短的关键词，或用 file:/path:/ext:/tag:/content: 缩小范围。</div>`;
+            if (!busy) listEl.innerHTML = `<div class="syfe-unified__empty">没有结果。试试更短的关键词，或使用 file:/path:/ext:/tag:/content:/backlink:、-排除项、-"精确短语" 缩小范围。</div>`;
             return;
         }
         for (const hit of lastResults) {
@@ -321,7 +419,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
     const runSearch = async () => {
         const raw = queryEl.value.trim();
         if (!raw) {
-            showMessage("输入关键词或用 file:/path:/ext:/tag:/content: 语法", 2500, "info");
+            showMessage("输入关键词，或使用 file:/path:/ext:/tag:/content:/backlink: 与排除语法", 2500, "info");
             return;
         }
         const token = ++cancelToken;
@@ -330,6 +428,14 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         sourceStatus = [];
         footStatusEl.textContent = "";
         const qParsed = parseUnifiedQuery(raw);
+        if (!hasPositiveUnifiedQuery(qParsed)) {
+            showMessage("请至少输入一个关键词或正向字段条件（file:/path:/ext:/tag:/content:/backlink:）；排除项需配合正向条件使用", 3200, "info");
+            busy = false;
+            lastResults = [];
+            sourceStatus = [];
+            listEl.innerHTML = `<div class="syfe-unified__empty">排除项需要配合正向关键词或字段条件使用。</div>`;
+            return;
+        }
         const useLocal = (root.querySelector('[data-source="local"]') as HTMLInputElement).checked;
         const useEverything = (root.querySelector('[data-source="everything"]') as HTMLInputElement).checked;
         const useAnytxt = (root.querySelector('[data-source="anytxt"]') as HTMLInputElement).checked;
@@ -339,7 +445,17 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         const everythingWeight = weightInput("everything");
         const anytxtWeight = weightInput("anytxt");
         prefs.weights = {local: localWeight, everything: everythingWeight, anytxt: anytxtWeight};
-        const plain = qParsed.text || [...qParsed.file, ...qParsed.path, ...qParsed.content, ...qParsed.tag].join(" ");
+        const plain = plainUnifiedQuery(qParsed) || qParsed.text;
+        const externalMetaQuery: ParsedQuery = {
+            ...emptyParsedQuery(),
+            file: qParsed.file,
+            path: qParsed.path,
+            ext: qParsed.ext,
+            notFile: qParsed.notFile,
+            notPath: qParsed.notPath,
+            notExt: qParsed.notExt,
+        };
+        const hasContentExcludes = !!(qParsed.notText.length || qParsed.notPhrases.length || qParsed.notContent.length || qParsed.notBacklink.length);
         const rules = parseWeightRules((plugin?.config?.searchWeightRules || "").split(/\r?\n/));
         statusEl.textContent = "正在并行搜索…";
         listEl.innerHTML = `<div class="syfe-unified__empty">正在并行搜索…</div>`;
@@ -358,7 +474,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                     const filter = getIndexFilterText();
                     const weightRules = String(plugin?.config?.searchWeightRules || "")
                         .split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-                    const snippetQuery = qParsed.text || qParsed.content[0] || qParsed.tag[0] || plain;
+                    const snippetQuery = qParsed.text || qParsed.phrases[0] || qParsed.content[0] || qParsed.tag[0] || qParsed.backlink[0] || plain;
                     const body = {
                         storageRoot: configuredRoot,
                         roots,
@@ -404,8 +520,10 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 })();
                 if (daemonResult) return daemonResult;
                 const {files, truncated} = await listAllFiles({maxFiles: 10000});
-                // 只做 file:/path:/ext: 过滤时不需要读正文;有普通关键词 / content:/tag: 才读
-                const needContent = !!qParsed.text || qParsed.content.length > 0 || qParsed.tag.length > 0;
+                // 只做 file:/path:/ext: 过滤时不需要读正文;有普通关键词 / content:/tag:/backlink: / 排除词才读
+                const needContent = !!(qParsed.textTerms.length || qParsed.phrases.length || qParsed.content.length
+                    || qParsed.tag.length || qParsed.backlink.length || qParsed.notText.length
+                    || qParsed.notPhrases.length || qParsed.notContent.length || qParsed.notBacklink.length);
                 const maxBytes = Math.max(1024, Number(plugin?.config?.searchMaxFileSize) || 1024 * 1024);
                 const configuredRoot = configuredExternalRoot(plugin);
                 // 需要正文时才加载外部索引缓存；名称/扩展名过滤保持无 IO 快路径
@@ -423,12 +541,13 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 let cacheDirty = false;
                 const now = Date.now();
                 const metaOnlyQuery: ParsedQuery = {
-                    text: "",
+                    ...emptyParsedQuery(),
                     file: qParsed.file,
                     path: qParsed.path,
                     ext: qParsed.ext,
-                    tag: [],
-                    content: [],
+                    notFile: qParsed.notFile,
+                    notPath: qParsed.notPath,
+                    notExt: qParsed.notExt,
                 };
                 const hits: UnifiedHit[] = [];
                 const concurrency = 6;
@@ -494,8 +613,8 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         const meta = {name, path: file.path, ext, tags, content: text};
                         if (!matchesQuery(meta, qParsed)) continue;
                         const score = (scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules)) * localWeight;
-                        if (score <= 0 && !qParsed.file.length && !qParsed.path.length && !qParsed.ext.length && !qParsed.tag.length && !qParsed.content.length) continue;
-                        const snippetQuery = qParsed.text || qParsed.content[0] || qParsed.tag[0] || plain;
+                        if (score <= 0) continue;
+                        const snippetQuery = qParsed.text || qParsed.phrases[0] || qParsed.content[0] || qParsed.tag[0] || qParsed.backlink[0] || plain;
                         hits.push({
                             path: file.path,
                             name,
@@ -518,34 +637,40 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 return {source: "本地", hits: hits.slice(0, 80), note: `本地文件 ${Math.min(hits.length, 80)}${truncated ? "+" : ""}${counts}`};
             })());
         }
-        if (useEverything && plugin?.config?.searchEverythingUrl && plain) {
+        if (useEverything && plugin?.config?.searchEverythingUrl && plain && !hasContentExcludes) {
             tasks.push((async () => {
                 try {
                     const res = await withTimeout(searchEverything(plain, {url: plugin.config.searchEverythingUrl, limit: 40}), 8000);
-                    const hits = res.map(h => ({
-                        path: normalizePath(h.path || h.name),
-                        name: h.name,
-                        source: "Everything" as const,
-                        score: (40 + weightForPath(h.path || h.name, rules)) * everythingWeight,
-                        snippet: h.isDir ? "文件夹" : "",
-                    }));
+                    const hits = res.map(h => {
+                        const path = normalizePath(h.path || h.name);
+                        return {
+                            path,
+                            name: h.name,
+                            source: "Everything" as const,
+                            score: (40 + weightForPath(path, rules)) * everythingWeight,
+                            snippet: h.isDir ? "文件夹" : "",
+                        };
+                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery));
                     return {source: "Everything", hits, note: `Everything ${hits.length}`};
                 } catch (e) {
                     return {source: "Everything", hits: [] as UnifiedHit[], note: `Everything 失败：${(e as Error)?.message || e}`};
                 }
             })());
         }
-        if (useAnytxt && plugin?.config?.searchAnytxtUrl && plain) {
+        if (useAnytxt && plugin?.config?.searchAnytxtUrl && plain && !hasContentExcludes) {
             tasks.push((async () => {
                 try {
                     const res = await withTimeout(searchAnyTxt(plain, {url: plugin.config.searchAnytxtUrl, limit: 30}), 8000);
-                    const hits = res.map(h => ({
-                        path: normalizePath(h.path || h.name),
-                        name: h.name,
-                        source: "AnyTXT" as const,
-                        score: (35 + weightForPath(h.path || h.name, rules)) * anytxtWeight,
-                        snippet: "",
-                    }));
+                    const hits = res.map(h => {
+                        const path = normalizePath(h.path || h.name);
+                        return {
+                            path,
+                            name: h.name,
+                            source: "AnyTXT" as const,
+                            score: (35 + weightForPath(path, rules)) * anytxtWeight,
+                            snippet: "",
+                        };
+                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery));
                     return {source: "AnyTXT", hits, note: `AnyTXT ${hits.length}`};
                 } catch (e) {
                     return {source: "AnyTXT", hits: [] as UnifiedHit[], note: `AnyTXT 失败：${(e as Error)?.message || e}`};
