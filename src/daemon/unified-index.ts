@@ -414,6 +414,9 @@ export class UnifiedIndexService {
 
         const q = req?.query || {};
         const qText = String(q.text || "").trim();
+        const textTerms: string[] = (Array.isArray(q.textTerms) ? this.stringList(q.textTerms) : (qText ? [qText] : []))
+            .map(s => s.toLowerCase()).filter(Boolean);
+        const phrases: string[] = this.stringList(q.phrases).map(s => s.toLowerCase()).filter(Boolean);
         const fileTerms: string[] = this.stringList(q.file).map(s => s.toLowerCase());
         const pathTerms: string[] = this.stringList(q.path).map(s => s.toLowerCase());
         const extTerms: string[] = this.stringList(q.ext).map(s => {
@@ -422,15 +425,28 @@ export class UnifiedIndexService {
         });
         const tagTerms: string[] = this.stringList(q.tag).map(s => s.toLowerCase());
         const contentTerms: string[] = this.stringList(q.content);
-        const hasAnyFilter = !!qText || fileTerms.length > 0 || pathTerms.length > 0 || extTerms.length > 0
-            || tagTerms.length > 0 || contentTerms.length > 0;
+        const backlinkTerms: string[] = this.stringList(q.backlink).map(s => s.toLowerCase());
+        const notTextTerms: string[] = this.stringList(q.notText).map(s => s.toLowerCase());
+        const notPhrases: string[] = this.stringList(q.notPhrases).map(s => s.toLowerCase());
+        const notFileTerms: string[] = this.stringList(q.notFile).map(s => s.toLowerCase());
+        const notPathTerms: string[] = this.stringList(q.notPath).map(s => s.toLowerCase());
+        const notExtTerms: string[] = this.stringList(q.notExt).map(s => {
+            const clean = s.toLowerCase();
+            return clean.startsWith(".") ? clean : `.${clean}`;
+        });
+        const notTagTerms: string[] = this.stringList(q.notTag).map(s => s.toLowerCase());
+        const notContentTerms: string[] = this.stringList(q.notContent).map(s => s.toLowerCase());
+        const notBacklinkTerms: string[] = this.stringList(q.notBacklink).map(s => s.toLowerCase());
+        const hasAnyFilter = textTerms.length > 0 || phrases.length > 0 || fileTerms.length > 0 || pathTerms.length > 0
+            || extTerms.length > 0 || tagTerms.length > 0 || contentTerms.length > 0 || backlinkTerms.length > 0;
 
         if (!hasAnyFilter || !this.db) {
             return {ok: true, supported: true, hits: [], ...this.status()};
         }
 
         const ftsTerms: Array<{text: string; col?: "content_tokens"}> = [];
-        if (qText) ftsTerms.push({text: qText});
+        for (const t of textTerms) ftsTerms.push({text: t});
+        for (const t of phrases) ftsTerms.push({text: t});
         for (const t of contentTerms) ftsTerms.push({text: t, col: "content_tokens"});
         const built = buildFtsQuery(ftsTerms);
         const useFts = !!built.match;
@@ -457,6 +473,54 @@ export class UnifiedIndexService {
             where.push("EXISTS (SELECT 1 FROM file_tags ft WHERE ft.path = f.path AND (ft.tag = ? OR ft.tag LIKE ? ESCAPE '\\'))");
             params.push(term, `${escapeLike(term)}/%`);
         }
+        const appendBacklinkCondition = (term: string, negate: boolean) => {
+            const clean = term.toLowerCase().replace(/^#+/, "").replace(/\.md$/i, "").replace(/^\/+/, "");
+            if (!clean) return;
+            const e = escapeLike(clean);
+            const patterns = [
+                `%[[${e}]]%`, `%[[${e}|%`, `%[[${e}#%`,
+                `%/${e}]]%`, `%/${e}|%`, `%/${e}#%`,
+                `%](${e})%`, `%](${e}.md%`,
+            ];
+            const ors = patterns.map(() => "LOWER(COALESCE(d.raw_text, '')) LIKE ? ESCAPE '\\'");
+            where.push(`${negate ? "NOT " : ""}(${ors.join(" OR ")})`);
+            params.push(...patterns);
+        };
+        for (const phrase of phrases) {
+            where.push("LOWER(COALESCE(d.raw_text, '')) LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(phrase)}%`);
+        }
+        for (const term of backlinkTerms) appendBacklinkCondition(term, false);
+        for (const term of notTextTerms) {
+            const like = `%${escapeLike(term)}%`;
+            where.push("NOT (LOWER(f.name) LIKE ? ESCAPE '\\' OR LOWER(f.path) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(d.raw_text, '')) LIKE ? ESCAPE '\\')");
+            params.push(like, like, like);
+        }
+        for (const phrase of notPhrases) {
+            where.push("LOWER(COALESCE(d.raw_text, '')) NOT LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(phrase)}%`);
+        }
+        for (const term of notFileTerms) {
+            where.push("LOWER(f.name) NOT LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(term)}%`);
+        }
+        for (const term of notPathTerms) {
+            where.push("LOWER(f.path) NOT LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(term)}%`);
+        }
+        for (const clean of notExtTerms) {
+            where.push("f.ext != ?");
+            params.push(clean);
+        }
+        for (const term of notTagTerms) {
+            where.push("NOT EXISTS (SELECT 1 FROM file_tags ft WHERE ft.path = f.path AND (ft.tag = ? OR ft.tag LIKE ? ESCAPE '\\'))");
+            params.push(term, `${escapeLike(term)}/%`);
+        }
+        for (const term of notContentTerms) {
+            where.push("LOWER(COALESCE(d.raw_text, '')) NOT LIKE ? ESCAPE '\\'");
+            params.push(`%${escapeLike(term)}%`);
+        }
+        for (const term of notBacklinkTerms) appendBacklinkCondition(term, true);
         for (const single of built.singles) {
             const like = `%${escapeLike(single.text)}%`;
             if (single.col === "content_tokens") {
@@ -493,7 +557,7 @@ export class UnifiedIndexService {
         }
 
         const rules = parseWeightRules(this.stringList(req?.weightRules));
-        const baseScore = Math.max(0.1, useFts ? 1 : (fileTerms.length ? 30 : 0) + (contentTerms.length ? 30 : 0) + (tagTerms.length ? 25 : 1));
+        const baseScore = Math.max(0.1, useFts ? 1 : (textTerms.length ? 30 : 0) + (phrases.length ? 30 : 0) + (fileTerms.length ? 30 : 0) + (contentTerms.length ? 30 : 0) + (tagTerms.length ? 25 : 0) + (backlinkTerms.length ? 25 : 1));
         const ranked = rows.map(row => {
             const rank = Number(row.rank) || 0;
             const bm25Score = useFts ? Math.max(0.1, -rank * 10) : baseScore;
@@ -507,7 +571,7 @@ export class UnifiedIndexService {
         const limit = clampInt(req?.limit, 80, 1, 200);
         const top = ranked.slice(0, limit);
 
-        const snippetQuery = String(req?.snippetQuery || qText || contentTerms[0] || tagTerms[0] || "");
+        const snippetQuery = String(req?.snippetQuery || qText || textTerms[0] || phrases[0] || contentTerms[0] || tagTerms[0] || backlinkTerms[0] || "");
         const getDoc = this.db.prepare("SELECT raw_text FROM docs WHERE path = ?");
         const hits = top.map(hit => {
             let snippet = "";
