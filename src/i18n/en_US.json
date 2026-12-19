@@ -31,6 +31,9 @@
   "openJournals": "Journals",
   "openFileManager": "File Manager",
   "openTerminal": "Open Terminal",
+  "openTerminalProfile": "Open Terminal with Profile...",
+  "terminalFind": "Terminal: Find",
+  "terminalSaveHistory": "Terminal: Save History to File...",
   "oneDriveSync": "OneDrive Sync",
   "oneDriveSyncPanel": "OneDrive Sync Panel",
   "shareInbox": "Share Inbox",
@@ -460,5 +463,6 @@
   "openUnlinkedFilesBroken": "Unlinked Files: Broken Links",
   "openUnlinkedFilesEmpty": "Unlinked Files: Empty Files",
   "openUnlinkedFilesEmptyDirs": "Unlinked Files: Empty Folders",
-  "createDrawioDiagram": "Draw.io: New Diagram"
+  "createDrawioDiagram": "Draw.io: New Diagram",
+    "migrateDrawioSvg": "Migrate legacy Draw.io SVG…"
 }

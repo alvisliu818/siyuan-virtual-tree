@@ -31,6 +31,9 @@
   "openJournals": "日志流",
   "openFileManager": "文件管理器",
   "openTerminal": "打开终端",
+  "openTerminalProfile": "按配置打开终端…",
+  "terminalFind": "终端: 查找",
+  "terminalSaveHistory": "终端: 保存历史为文件…",
   "oneDriveSync": "OneDrive 同步",
   "oneDriveSyncPanel": "OneDrive 同步面板",
   "shareInbox": "分享收件箱",
@@ -460,5 +463,6 @@
   "openUnlinkedFilesBroken": "未链接文件：失效链接",
   "openUnlinkedFilesEmpty": "未链接文件：空文件",
   "openUnlinkedFilesEmptyDirs": "未链接文件：空目录",
-  "createDrawioDiagram": "Draw.io：新建图表"
+  "createDrawioDiagram": "Draw.io：新建图表",
+    "migrateDrawioSvg": "迁移旧版 Draw.io SVG…"
 }

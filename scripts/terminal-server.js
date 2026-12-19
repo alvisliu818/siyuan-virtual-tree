@@ -317,15 +317,18 @@ function main() {
                     try {
                         // bash 需要 --login 加载 /etc/profile(PATH 注入 git/mingw64 工具链)、
                         // -i 强制交互;cmd/pwsh 交互模式无需参数,保持空数组
-                        const spawnArgs = path.basename(sessionShell).toLowerCase() === "bash.exe"
+                        const defaultArgs = path.basename(sessionShell).toLowerCase() === "bash.exe"
                             ? ["--login", "-i"]
                             : [];
+                        const extraArgs = Array.isArray(msg.extraArgs) ? msg.extraArgs.map(String) : [];
+                        const spawnArgs = defaultArgs.concat(extraArgs);
+                        const sessionEnv = Object.assign({}, process.env, msg.env && typeof msg.env === "object" ? msg.env : {});
                         ptyProcess = pty.spawn(sessionShell, spawnArgs, {
                             name: "xterm-color",
                             cols: cols,
                             rows: rows,
                             cwd: cwd,
-                            env: process.env,
+                            env: sessionEnv,
                         });
                     } catch (e) {
                         send({type: "error", message: `无法启动 shell (${sessionShell}): ${e.message}`});

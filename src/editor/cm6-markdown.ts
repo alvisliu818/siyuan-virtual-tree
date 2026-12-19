@@ -1184,7 +1184,11 @@ export function createCm6MarkdownEditor(
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
                 : []),
             ...(opts.drawioEmbeds !== false && opts.currentPath
-                ? [Prec.highest(cm6DrawioEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                ? [Prec.highest(cm6DrawioEmbed({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenEmbed,
+                    getPreviewClickAction: () => opts.plugin?.config?.drawioPreviewClickAction || "editor",
+                }))]
                 : []),
             ...(opts.canvasEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6CanvasEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]

@@ -6,7 +6,13 @@ import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirro
 import {readTextFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 import {resolveWikilink} from "../utils/wikilink";
-import {parseDrawioXml, renderDrawioPageSVG} from "../utils/drawio";
+import {
+    makeDrawioViewerHeightComment,
+    parseDrawioXml,
+    parseDrawioViewerHeightComment,
+    readDrawioXmlFromText,
+    renderDrawioPageSVG,
+} from "../utils/drawio";
 import {
     openDrawioDialog,
     openDrawioFilePreview,
@@ -29,7 +35,28 @@ const ANY_FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const EMBED_LINE = /^\s*!\[\[([^\]|#\n]+?)(?:#([^\]|\n]+))?(?:\|[^\]]*)?\]\]\s*$/;
 
 function isDrawioTarget(target: string): boolean {
-    return /\.(drawio|dio)$/i.test(String(target || "").trim());
+    return /\.(drawio|dio|drawio\.svg)$/i.test(String(target || "").trim());
+}
+
+function readViewerHeight(view: EditorView, blockFrom: number): number | null {
+    const doc = view.state.doc;
+    const line = doc.lineAt(Math.max(0, Math.min(doc.length, blockFrom)));
+    if (line.number <= 1) return null;
+    return parseDrawioViewerHeightComment(doc.line(line.number - 1).text);
+}
+
+function writeViewerHeight(view: EditorView, blockFrom: number, height: number): void {
+    const doc = view.state.doc;
+    const line = doc.lineAt(Math.max(0, Math.min(doc.length, blockFrom)));
+    const comment = makeDrawioViewerHeightComment(height);
+    if (line.number > 1) {
+        const prev = doc.line(line.number - 1);
+        if (parseDrawioViewerHeightComment(prev.text) !== null) {
+            view.dispatch({changes: {from: prev.from, to: prev.to, insert: comment}});
+            return;
+        }
+    }
+    view.dispatch({changes: {from: line.from, to: line.from, insert: `${comment}\n`}});
 }
 
 function scanBlocks(state: EditorState): DrawioBlock[] {
@@ -95,11 +122,13 @@ function scanBlocks(state: EditorState): DrawioBlock[] {
 
 class DrawioWidget extends WidgetType {
     private cancelled = false;
+    private dragCleanup?: () => void;
 
     constructor(
         readonly block: DrawioBlock,
         readonly currentPath: string,
         readonly onOpen?: (path: string) => void,
+        readonly getPreviewClickAction?: () => string,
     ) {
         super();
     }
@@ -149,6 +178,16 @@ class DrawioWidget extends WidgetType {
         stage.className = "syfe-drawio-embed__stage";
         stage.textContent = "正在渲染…";
         wrap.appendChild(stage);
+        const resizeHandle = document.createElement("div");
+        resizeHandle.className = "syfe-drawio-embed__resize";
+        resizeHandle.title = "拖拽调整预览高度（自动写入 height 注释）";
+        resizeHandle.textContent = "⋮⋮";
+        wrap.appendChild(resizeHandle);
+        const savedHeight = readViewerHeight(view, block.from);
+        if (savedHeight) {
+            stage.style.height = `${savedHeight}px`;
+            stage.style.flex = "0 0 auto";
+        }
 
         const stop = (e: Event) => {
             if ((e.target as HTMLElement)?.closest("select")) return;
@@ -176,6 +215,14 @@ class DrawioWidget extends WidgetType {
                 openDrawioFilePreview(resolvedPath, page);
             }
         };
+        const openEditor = () => {
+            if (block.kind === "fence") {
+                this.openFenceEditor(view);
+            } else if (resolvedPath) {
+                if (this.onOpen) this.onOpen(resolvedPath);
+                else openDrawioDialog(resolvedPath);
+            }
+        };
         previewBtn.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -184,16 +231,48 @@ class DrawioWidget extends WidgetType {
         stage.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            openPreview();
+            const action = this.getPreviewClickAction ? this.getPreviewClickAction() : "editor";
+            if (action === "none") return;
+            if (action === "viewer") {
+                openPreview();
+                return;
+            }
+            openEditor();
         });
         editBtn.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
-            if (block.kind === "fence") this.openFenceEditor(view);
-            else if (resolvedPath) {
-                if (this.onOpen) this.onOpen(resolvedPath);
-                else openDrawioDialog(resolvedPath);
-            }
+            openEditor();
+        });
+        resizeHandle.addEventListener("pointerdown", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const startY = e.clientY;
+            const startH = stage.getBoundingClientRect().height || 280;
+            let finalHeight = Math.round(startH);
+            let moved = false;
+            const onMove = (ev: PointerEvent) => {
+                const next = Math.max(120, Math.min(1200, Math.round(startH + ev.clientY - startY)));
+                finalHeight = next;
+                moved = true;
+                stage.style.height = `${next}px`;
+                stage.style.flex = "0 0 auto";
+                view.requestMeasure();
+            };
+            const onUp = () => {
+                cleanup();
+                if (moved) writeViewerHeight(view, block.from, finalHeight);
+            };
+            const cleanup = () => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                this.dragCleanup = undefined;
+            };
+            this.dragCleanup = cleanup;
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+            window.addEventListener("pointercancel", onUp);
         });
     }
 
@@ -238,7 +317,7 @@ class DrawioWidget extends WidgetType {
                 if (this.cancelled || !wrap.isConnected) return;
                 if (!resolved?.path) throw new Error("找不到文件");
                 resolvedPath = resolved.path;
-                xml = await readTextFile(resolved.path);
+                xml = readDrawioXmlFromText(await readTextFile(resolved.path));
             } catch (e) {
                 if (this.cancelled || !wrap.isConnected) return;
                 const stage = document.createElement("div");
@@ -287,7 +366,7 @@ class DrawioWidget extends WidgetType {
                 if (svg) {
                     svg.style.maxWidth = "100%";
                     svg.style.height = "auto";
-                    svg.style.maxHeight = "460px";
+                    svg.style.maxHeight = stage.style.height ? "100%" : "460px";
                     svg.style.display = "block";
                     svg.style.margin = "0 auto";
                 }
@@ -306,6 +385,12 @@ class DrawioWidget extends WidgetType {
 
     destroy(): void {
         this.cancelled = true;
+        try {
+            this.dragCleanup?.();
+        } catch {
+            // ignore
+        }
+        this.dragCleanup = undefined;
     }
 
     ignoreEvent(): boolean {
@@ -313,22 +398,26 @@ class DrawioWidget extends WidgetType {
     }
 }
 
-function buildDecorations(state: EditorState, currentPath: string, onOpen?: (path: string) => void): DecorationSet {
+function buildDecorations(state: EditorState, currentPath: string, onOpen?: (path: string) => void, getPreviewClickAction?: () => string): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new DrawioWidget(block, currentPath, onOpen),
+            widget: new DrawioWidget(block, currentPath, onOpen, getPreviewClickAction),
             block: true,
         }).range(block.from, block.to));
     }
     return Decoration.set(ranges, true);
 }
 
-export function cm6DrawioEmbed(opts: {currentPath: string; onOpen?: (path: string) => void}): Extension[] {
+export function cm6DrawioEmbed(opts: {
+    currentPath: string;
+    onOpen?: (path: string) => void;
+    getPreviewClickAction?: () => string;
+}): Extension[] {
     const field = StateField.define<DecorationSet>({
-        create: (state) => buildDecorations(state, opts.currentPath, opts.onOpen),
+        create: (state) => buildDecorations(state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction),
         update: (value, tr) => tr.docChanged
-            ? buildDecorations(tr.state, opts.currentPath, opts.onOpen)
+            ? buildDecorations(tr.state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction)
             : value.map(tr.changes),
         provide: (f) => EditorView.decorations.from(f),
     });

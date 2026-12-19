@@ -4,7 +4,7 @@ import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {collectNoteAttachments} from "../utils/delete-cleanup";
 import {maybeOfferDeleteCleanup} from "./delete-cleanup-dialog";
 import {openLinkConvertDialog} from "./link-convert-dialog";
-import {openDrawioDialog, openDrawioFilePreview} from "./drawio-dialog";
+import {openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog} from "./drawio-dialog";
 import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
@@ -1325,7 +1325,17 @@ export function showFileTreeMenu(
             label: "重命名",
             click: () => renameEntry(path, rootEl, rootPath),
         });
-        if (!isDir && /\.(drawio|dio)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+        if (!isDir && /\.svg$/i.test(path) && !/\.drawio\.svg$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+            menu.addItem({
+                icon: "iconDraw",
+                label: "迁移旧版 Draw.io SVG…",
+                click: () => void openLegacyDrawioMigrationDialog(() => {
+                    void refreshPath(rootEl, dirname(path), rootPath);
+                    notifyFilesChanged();
+                }),
+            });
+        }
+        if (!isDir && /\.(drawio|dio|drawio\.svg)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
                 icon: "iconDraw",
                 label: "预览 Draw.io…",

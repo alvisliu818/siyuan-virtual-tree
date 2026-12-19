@@ -56,6 +56,13 @@ export interface EditorConfig {
     terminalShell: string; // 终端 shell:auto|pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: string; // 终端服务 WebSocket 地址(仅 server 模式)
     terminalShowStatusBar: boolean; // 终端顶部状态栏(目录/已连接/PTY/重启)是否显示,默认隐藏
+    terminalFontSize: number; // 终端字号(配置档案未覆盖时使用)
+    terminalFontFamily: string; // 终端字体
+    terminalCursorStyle: "block" | "underline" | "bar"; // 终端光标样式
+    terminalCursorBlink: boolean; // 终端光标是否闪烁
+    terminalScrollback: number; // 终端回滚缓冲行数
+    terminalTheme: "dark" | "light" | "solarized" | "contrast"; // 终端配色
+    terminalRestoreHistory: boolean; // 关闭/重开终端时保存并恢复历史
     siyuanWorkspacePath: string; // 思源工作空间系统路径(用于终端工作目录转换)
     colorTheme: string; // 代码主题:""=自动(优先扩展主题);"__siyuan__"=思源配色;其他=主题 name
     iconTheme: string; // 图标主题:""=自动(第一个);"__none__"=思源内置图标;其他=扩展 id
@@ -68,6 +75,8 @@ export interface EditorConfig {
     // Excalidraw 集成：Markdown 嵌入预览、保存后自动导出、新建绘图默认子目录
     excalidrawEmbeds: boolean;
     excalidrawAutoExport: "none" | "svg" | "png" | "pdf" | "both" | "all";
+    /** 点击 Draw.io 内嵌预览时的行为：打开编辑器 / 打开只读预览器 / 无动作 */
+    drawioPreviewClickAction?: "editor" | "viewer" | "none";
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
@@ -499,6 +508,13 @@ export const DEFAULT_CONFIG: EditorConfig = {
     terminalShell: "auto", // auto 自动检测,可选 pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: "ws://127.0.0.1:9800",
     terminalShowStatusBar: false, // 终端状态栏默认隐藏
+    terminalFontSize: 14,
+    terminalFontFamily: "Menlo, Consolas, 'Courier New', monospace",
+    terminalCursorStyle: "block",
+    terminalCursorBlink: true,
+    terminalScrollback: 5000,
+    terminalTheme: "dark",
+    terminalRestoreHistory: true,
     siyuanWorkspacePath: "", // 留空则自动从思源配置获取
     colorTheme: "", // 自动
     iconTheme: "", // 自动
@@ -508,6 +524,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     markdownReadingEngine: "cm6",    // 仅保留 CM6 阅读引擎(vditor / structured 已废弃)
     excalidrawEmbeds: true,
     excalidrawAutoExport: "none",
+    drawioPreviewClickAction: "editor",
     excalidrawNewFolder: "",
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     hoverEditor: true,            // 链接悬停编辑窗默认开

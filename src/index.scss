@@ -2889,6 +2889,146 @@ button.syfe-editor__arrow--exp:hover {
 
     .xterm-viewport {
         overflow-y: auto;
+        // xterm 默认会给 viewport 涂黑；浅色主题下会在白色画布四周露出一圈黑边
+        background-color: transparent !important;
+    }
+}
+
+.syfe-terminal__find {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    flex-shrink: 0;
+
+    &[hidden] {
+        display: none;
+    }
+}
+
+.syfe-terminal__find-input {
+    flex: 1;
+    min-width: 120px;
+    height: 26px;
+    padding: 2px 8px;
+    font-size: 12px;
+}
+
+.syfe-terminal__find-status {
+    min-width: 44px;
+    text-align: center;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-terminal__find-case {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    white-space: nowrap;
+}
+
+.syfe-terminal__find-btn {
+    flex-shrink: 0;
+    min-height: 24px;
+    padding: 0 7px;
+    font-size: 12px;
+}
+
+/* === 终端配置档案弹窗 / 选择器 === */
+.syfe-tprofile {
+    padding-top: 10px;
+}
+
+.syfe-tprofile__toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-tprofile__select {
+    flex: 1;
+    min-width: 150px;
+}
+
+.syfe-tprofile__hint {
+    margin: 10px 0 8px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-tprofile__form {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+}
+
+.syfe-tprofile__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+
+    input,
+    select,
+    textarea {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    textarea {
+        resize: vertical;
+        font-family: var(--b3-font-family-code);
+    }
+
+    &--wide {
+        grid-column: 1 / -1;
+    }
+}
+
+.syfe-tprofile-pick {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-tprofile-pick__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+
+    &:hover {
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-tprofile-pick__meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+
+    b {
+        font-size: 13px;
+        color: var(--b3-theme-on-background);
+    }
+
+    span {
+        font-size: 11px;
+        color: var(--b3-theme-on-surface);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
     }
 }
 
@@ -11630,6 +11770,40 @@ span.syfe-cm-properties__star {
     line-height: 1.6;
     white-space: pre;
     overflow: auto;
+}
+
+.syfe-cssdlg__mode {
+    flex: 0 0 auto !important;
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface);
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    white-space: nowrap;
+}
+
+.syfe-cssdlg__kbd-hint {
+    flex: 1 1 auto !important;
+    text-align: right;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-cssdlg__editor {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+
+    .cm-editor {
+        height: 100%;
+    }
 }
 
 .syfe-cssdlg__actions {
@@ -29003,7 +29177,7 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-drawio-embed__pages { height: 24px; padding: 0 4px; font-size: 12px; margin-left: auto; }
 .syfe-drawio-embed__stage {
     overflow: auto;
-    max-height: 480px;
+    max-height: 1200px;
     background: #fff;
     border-radius: 4px;
     padding: 8px;
@@ -29972,3 +30146,36 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-media-shortcuts__section { margin-top: 8px; font-weight: 600; font-size: 13px; }
 .syfe-media-shortcuts__status { min-height: 18px; color: var(--b3-theme-error, #d32f2f); font-size: 12px; }
 .syfe-media-shortcuts__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--b3-border-color, rgba(127,127,127,.25)); }
+
+/* ---------- Draw.io 预览拖拽高度 / 旧 SVG 迁移 ---------- */
+.syfe-drawio-embed__resize {
+    height: 12px;
+    margin-top: 2px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: ns-resize;
+    color: var(--b3-theme-on-surface-variant, #888);
+    font-size: 10px;
+    letter-spacing: 2px;
+    opacity: .55;
+    touch-action: none;
+    user-select: none;
+}
+.syfe-drawio-embed__resize:hover { opacity: 1; }
+.syfe-drawio-migrate__list {
+    margin-top: 8px;
+    max-height: 50vh;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    padding: 4px 8px;
+}
+.syfe-drawio-migrate__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 0;
+    font-size: 12px;
+    word-break: break-all;
+}
