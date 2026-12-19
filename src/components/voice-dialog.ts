@@ -3,10 +3,11 @@
 import {Dialog, showMessage} from "siyuan";
 import {
     tts, ttsSupported, loadVoiceSettings, saveVoiceSettings,
-    listVoices, normalizeVoiceSettings, VOICE_SUMMARY_RATIOS, type VoiceSettings, type TtsSnapshot,
+    listVoices, normalizeVoiceSettings, VOICE_SUMMARY_RATIOS, createTtsQueueItem,
+    type VoiceSettings, type TtsSnapshot, type TtsQueueItem, type TtsItemKind,
 } from "../voice/tts-engine";
 import {
-    getCurrentNoteText, getSelectedText, speakText, enqueueText, summarizeTextForSpeech, stopVoice,
+    getCurrentNoteText, getCurrentNoteTextFromCursor, getSelectedText, speakText, enqueueText, summarizeTextForSpeech, stopVoice,
 } from "../voice/tts-actions";
 import {EDGE_VOICES} from "../voice/edge-client";
 import {exportEdgeMp3} from "../voice/edge-export";
@@ -22,6 +23,21 @@ function esc(s: string): string {
 
 function fmtRate(n: number): string {
     return `${Number(n).toFixed(2)}×`;
+}
+
+function ttsKindLabel(kind: TtsItemKind): string {
+    const labels: Record<TtsItemKind, string> = {
+        note: "笔记",
+        selection: "选区",
+        summary: "摘要",
+        cursor: "从光标",
+        text: "文本",
+    };
+    return labels[kind] || "文本";
+}
+
+function countTtsChars(text: string): string {
+    return `${String(text || "").length} 字`;
 }
 
 function clampNum(n: number, min: number, max: number): number {
@@ -42,6 +58,9 @@ export function openVoiceDialog(plugin: any): void {
     let recognition: any = null;
     let wantListen = false;
     let finalTranscript = "";
+    let previewTimer: number | null = null;
+    let previewItem: TtsQueueItem | null = null;
+    let previewRaw: {text: string; title: string; kind: TtsItemKind; path?: string} | null = null;
     const supported = ttsSupported();
     const SR = speechRecognitionCtor();
 
@@ -61,6 +80,7 @@ export function openVoiceDialog(plugin: any): void {
                 <textarea class="b3-text-field syfe-voice__text" id="voice-text" rows="7" placeholder="输入或粘贴要朗读的文本；留空点「朗读」会自动读取当前笔记 / 选中文本"></textarea>
                 <div class="syfe-voice__actions">
                     <button class="b3-button b3-button--outline" id="voice-read-current">读取当前笔记</button>
+                    <button class="b3-button b3-button--outline" id="voice-read-cursor">从光标</button>
                     <button class="b3-button b3-button--outline" id="voice-read-selection">读取选中文本</button>
                     <button class="b3-button" id="voice-speak">朗读</button>
                     <button class="b3-button b3-button--outline" id="voice-enqueue">加入队列</button>
@@ -69,6 +89,8 @@ export function openVoiceDialog(plugin: any): void {
                     <button class="b3-button b3-button--outline" id="voice-stop">停止</button>
                 </div>
                 <div class="syfe-voice__playbar">
+                    <button class="b3-button b3-button--outline" id="voice-prev-item">上一项</button>
+                    <button class="b3-button b3-button--outline" id="voice-next-item">下一项</button>
                     <button class="b3-button b3-button--outline" id="voice-prev">上一段</button>
                     <button class="b3-button b3-button--outline" id="voice-toggle">暂停/继续</button>
                     <button class="b3-button b3-button--outline" id="voice-next">下一段</button>
@@ -77,6 +99,26 @@ export function openVoiceDialog(plugin: any): void {
                     <span class="syfe-voice__queue" id="voice-queue"></span>
                 </div>
                 <div class="syfe-voice__chunk" id="voice-chunk"></div>
+                <div class="syfe-voice__deck">
+                    <aside class="syfe-voice__panel syfe-voice__queue-panel">
+                        <div class="syfe-voice__panel-head">
+                            <b>播放队列</b>
+                            <span class="syfe-voice__count" id="voice-queue-count">0</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--text" id="voice-queue-clear">清空</button>
+                        </div>
+                        <div class="syfe-voice__panel-scroll syfe-voice__queue-list" id="voice-queue-list"></div>
+                    </aside>
+                    <section class="syfe-voice__panel syfe-voice__transcript-panel">
+                        <div class="syfe-voice__panel-head">
+                            <b id="voice-transcript-title">朗读文本</b>
+                            <span class="syfe-voice__badge" id="voice-transcript-badge">预览</span>
+                            <span class="fn__flex-1"></span>
+                            <span class="syfe-voice__meta" id="voice-transcript-meta">0 段</span>
+                        </div>
+                        <div class="syfe-voice__panel-scroll syfe-voice__segments" id="voice-segment-list"></div>
+                    </section>
+                </div>
 
                 <div class="syfe-voice__settings">
                     <label class="syfe-voice__field"><span>语音引擎</span>
@@ -159,6 +201,7 @@ export function openVoiceDialog(plugin: any): void {
         width: "780px",
         height: "82vh",
         destroyCallback: () => {
+            if (previewTimer) { try { window.clearTimeout(previewTimer); } catch { /* ignore */ } previewTimer = null; }
             if (unsub) { try { unsub(); } catch { /* ignore */ } unsub = null; }
             if (recognition) { try { wantListen = false; recognition.stop(); } catch { /* ignore */ } recognition = null; }
             if (activeDialog === dialog) activeDialog = null;
@@ -179,6 +222,18 @@ export function openVoiceDialog(plugin: any): void {
     const queueEl = $(".syfe-voice__queue") as HTMLElement;
     const barFill = $(".syfe-voice__bar-fill") as HTMLElement;
     const toggleBtn = $btn("#voice-toggle");
+    const prevItemBtn = $btn("#voice-prev-item");
+    const nextItemBtn = $btn("#voice-next-item");
+    const prevSegBtn = $btn("#voice-prev");
+    const nextSegBtn = $btn("#voice-next");
+    const queueCountEl = $("#voice-queue-count");
+    const queueListEl = $("#voice-queue-list");
+    const transcriptTitleEl = $("#voice-transcript-title");
+    const transcriptBadgeEl = $("#voice-transcript-badge");
+    const transcriptMetaEl = $("#voice-transcript-meta");
+    const segmentListEl = $("#voice-segment-list");
+    let lastQueueKey = "";
+    let lastTranscriptKey = "";
 
     // ===== 标签切换 =====
     dialog.element.querySelectorAll(".syfe-voice__tab").forEach(tab => {
@@ -192,19 +247,173 @@ export function openVoiceDialog(plugin: any): void {
     });
 
     // ===== TTS 状态 =====
+    const renderQueue = (snap: TtsSnapshot) => {
+        queueCountEl.textContent = String(snap.queue.length);
+        const key = `${snap.itemIndex}|${snap.queue.map(item => `${item.id}:${item.title}`).join("|")}`;
+        if (key === lastQueueKey) return;
+        lastQueueKey = key;
+        queueListEl.innerHTML = "";
+        if (!snap.queue.length) {
+            const empty = document.createElement("div");
+            empty.className = "syfe-voice__empty";
+            empty.textContent = "队列为空。把当前笔记加入队列后，可以连续朗读多篇。";
+            queueListEl.appendChild(empty);
+            return;
+        }
+        snap.queue.forEach((item, index) => {
+            const row = document.createElement("div");
+            row.className = `syfe-voice__queue-item${index === snap.itemIndex ? " is-current" : ""}`;
+            row.dataset.index = String(index);
+            const icon = document.createElement("div");
+            icon.className = "syfe-voice__queue-icon";
+            icon.textContent = item.kind === "summary" ? "✨" : item.kind === "cursor" ? "↪" : "📄";
+            const body = document.createElement("div");
+            body.className = "syfe-voice__queue-body";
+            const title = document.createElement("div");
+            title.className = "syfe-voice__queue-title";
+            title.textContent = item.title || ttsKindLabel(item.kind);
+            const meta = document.createElement("div");
+            meta.className = "syfe-voice__queue-meta";
+            meta.textContent = `${ttsKindLabel(item.kind)} · ${item.segments.length} 段 · ${countTtsChars(item.text)}`;
+            body.append(title, meta);
+            const remove = document.createElement("button");
+            remove.type = "button";
+            remove.className = "b3-button b3-button--text syfe-voice__queue-remove";
+            remove.textContent = "×";
+            remove.title = "移出队列";
+            remove.setAttribute("aria-label", "移出队列");
+            remove.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                tts.removeFromQueue(item.id);
+            });
+            row.append(icon, body, remove);
+            row.addEventListener("click", () => { void tts.playItem(index); });
+            queueListEl.appendChild(row);
+        });
+    };
+
+    const renderTranscript = (item: TtsQueueItem | null, snap: TtsSnapshot, isPreview: boolean) => {
+        const key = item ? `${item.id}:${item.segments.length}:${item.title}:${isPreview ? "preview" : "queue"}` : "empty";
+        if (key !== lastTranscriptKey) {
+            lastTranscriptKey = key;
+            segmentListEl.innerHTML = "";
+            if (!item) {
+                transcriptTitleEl.textContent = "朗读文本";
+                transcriptBadgeEl.textContent = "预览";
+                transcriptMetaEl.textContent = "0 段";
+                const empty = document.createElement("div");
+                empty.className = "syfe-voice__empty";
+                empty.textContent = "打开一篇 Markdown 笔记或输入文本后，这里会显示分段文本。";
+                segmentListEl.appendChild(empty);
+            } else {
+                transcriptTitleEl.textContent = item.title || ttsKindLabel(item.kind);
+                transcriptBadgeEl.textContent = isPreview ? "预览" : ttsKindLabel(item.kind);
+                transcriptMetaEl.textContent = `${item.segments.length} 段 · ${countTtsChars(item.text)}`;
+                item.segments.forEach((segment, index) => {
+                    const row = document.createElement("div");
+                    row.className = "syfe-voice__segment";
+                    row.dataset.index = String(index);
+                    const idx = document.createElement("span");
+                    idx.className = "syfe-voice__segment-index";
+                    idx.textContent = String(index + 1);
+                    const text = document.createElement("span");
+                    text.className = "syfe-voice__segment-text";
+                    text.textContent = segment;
+                    row.append(idx, text);
+                    row.addEventListener("click", () => {
+                        if (isPreview) {
+                            ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+                            void speakText(plugin, item.text, item.title || ttsKindLabel(item.kind), {
+                                settings, prepared: true, kind: item.kind, path: item.path, startSegment: index,
+                            });
+                            globalStatus.textContent = `从第 ${index + 1} 段开始朗读`;
+                            return;
+                        }
+                        tts.seekSegment(index);
+                    });
+                    segmentListEl.appendChild(row);
+                });
+            }
+        }
+        if (!item) return;
+        const activeIndex = isPreview ? -1 : snap.segmentIndex;
+        const rows = segmentListEl.querySelectorAll(".syfe-voice__segment");
+        rows.forEach((row, index) => {
+            const el = row as HTMLElement;
+            const active = index === activeIndex;
+            el.classList.toggle("is-active", active);
+            if (active && typeof el.scrollIntoView === "function") {
+                try { el.scrollIntoView({block: "nearest"}); } catch { /* ignore */ }
+            }
+        });
+    };
+
     const paintTts = (snap: TtsSnapshot) => {
         const active = snap.state !== "idle";
-        progressEl.textContent = active
-            ? `${snap.engine === "edge" ? "Edge · " : ""}${snap.state === "paused" ? "已暂停" : "播放中"} · ${Math.min(snap.index + 1, snap.total)} / ${snap.total}`
-            : "未播放";
-        queueEl.textContent = snap.queueCount > 0 ? `队列 ${snap.queueCount}` : "";
-        barFill.style.width = active && snap.total > 0 ? `${Math.round(((snap.index + (snap.state === "playing" ? 0.5 : 0)) / snap.total) * 100)}%` : "0%";
-        chunkEl.textContent = snap.error || snap.chunk || "";
+        const item = snap.queue.length > 0 ? (snap.queue[snap.itemIndex] || null) : null;
+        const displayItem = item || previewItem;
+        const isPreview = !item && !!displayItem;
+        const segTotal = item ? snap.segmentCount : (displayItem?.segments.length || 0);
+        const segIndex = item ? snap.segmentIndex : 0;
+        progressEl.textContent = active && item
+            ? `${snap.engine === "edge" ? "Edge · " : ""}${snap.state === "paused" ? "已暂停" : "播放中"} · 第 ${Math.min(segIndex + 1, segTotal)} / ${segTotal} 段`
+            : isPreview ? `预览 · ${segTotal} 段` : "未播放";
+        queueEl.textContent = snap.queueCount > 0 ? `队列 ${snap.itemIndex + 1}/${snap.itemCount}` : "";
+        const totalSegments = displayItem?.segments.length || 0;
+        const overall = totalSegments > 0
+            ? ((item ? segIndex + (snap.state === "playing" ? 0.5 : 0) : 0) / totalSegments) * 100
+            : 0;
+        barFill.style.width = `${Math.max(0, Math.min(100, overall))}%`;
+        chunkEl.textContent = snap.error || (item
+            ? (snap.chunk || item.text.slice(0, 240))
+            : displayItem
+                ? `预览：${displayItem.text.slice(0, 200)}${displayItem.text.length > 200 ? "…" : ""}`
+                : "");
         chunkEl.classList.toggle("is-error", !!snap.error);
         toggleBtn.textContent = snap.state === "paused" ? "继续" : "暂停";
         toggleBtn.disabled = !active;
+        prevItemBtn.disabled = !snap.queue.length || snap.itemIndex <= 0;
+        nextItemBtn.disabled = !snap.queue.length || snap.itemIndex >= snap.queue.length - 1;
+        prevSegBtn.disabled = !item;
+        nextSegBtn.disabled = !item;
+        renderQueue(snap);
+        renderTranscript(displayItem, snap, isPreview);
     };
     let unsub: (() => void) | null = tts.subscribe(paintTts);
+
+    // 预览项：未入队时展示当前笔记/输入文本的分段，点击分段即可从该段开始朗读。
+    const setPreviewFromRaw = (rawText: string, title: string, kind: TtsItemKind, path?: string) => {
+        const raw = String(rawText || "").trim();
+        if (!raw) {
+            previewItem = null;
+            previewRaw = null;
+        } else {
+            previewRaw = {text: raw, title, kind, path};
+            previewItem = createTtsQueueItem(raw, settings, {title, kind, path});
+        }
+        paintTts(tts.snapshot());
+    };
+
+    const refreshPreviewFromCurrent = () => {
+        const typed = textEl.value.trim();
+        if (typed) {
+            const info = getCurrentNoteText(plugin);
+            const same = !!(info && info.text.trim() === typed);
+            setPreviewFromRaw(typed, same ? info!.title : "朗读内容", same ? "note" : "text", same ? info!.path : undefined);
+            return;
+        }
+        const info = getCurrentNoteText(plugin);
+        if (info) setPreviewFromRaw(info.text, info.title, "note", info.path);
+        else setPreviewFromRaw("", "", "text");
+    };
+
+    const schedulePreviewRefresh = () => {
+        if (previewTimer) { try { window.clearTimeout(previewTimer); } catch { /* ignore */ } }
+        previewTimer = window.setTimeout(() => {
+            previewTimer = null;
+            refreshPreviewFromCurrent();
+        }, 180);
+    };
 
     // ===== 设置加载 =====
     const persistSettings = () => {
@@ -212,6 +421,7 @@ export function openVoiceDialog(plugin: any): void {
         tts.configure(settings);
         void saveVoiceSettings(plugin, settings);
         globalStatus.textContent = "设置已保存";
+        schedulePreviewRefresh();
     };
 
     const applySettingsToUi = () => {
@@ -337,6 +547,8 @@ export function openVoiceDialog(plugin: any): void {
     bindVoiceCheck("#voice-include-comments", "includeComments");
 
     // ===== 读取文本 / 朗读 =====
+    textEl.addEventListener("input", schedulePreviewRefresh);
+
     const loadCurrentIntoTextarea = (): string => {
         const info = getCurrentNoteText(plugin);
         if (!info) {
@@ -344,6 +556,7 @@ export function openVoiceDialog(plugin: any): void {
             return "";
         }
         textEl.value = info.text;
+        setPreviewFromRaw(info.text, info.title, "note", info.path);
         globalStatus.textContent = `已读取：${info.title}（${info.text.length} 字）`;
         return info.text;
     };
@@ -352,47 +565,84 @@ export function openVoiceDialog(plugin: any): void {
         const text = loadCurrentIntoTextarea();
         if (text) showMessage(`已读取 ${text.length} 字`, 2000, "info");
     });
+    $btn("#voice-read-cursor").addEventListener("click", async () => {
+        if (settings.engine !== "edge" && !supported) {
+            showMessage("当前环境不支持系统语音朗读（Web Speech API 不可用），请切换到 Edge 在线语音", 4000, "error");
+            return;
+        }
+        const full = getCurrentNoteText(plugin);
+        if (!full) {
+            showMessage("没有找到可朗读的当前笔记（请先打开 Markdown 文件或思源文档）", 3500, "info");
+            return;
+        }
+        const from = getCurrentNoteTextFromCursor(plugin);
+        if (!from) {
+            showMessage("光标之后没有可朗读的文本", 3000, "info");
+            return;
+        }
+        textEl.value = from.text;
+        setPreviewFromRaw(from.text, from.title, "cursor", from.path);
+        ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
+        tts.configure(settings);
+        globalStatus.textContent = "从光标位置开始朗读";
+        const ok = await speakText(plugin, from.text, from.title, {settings, kind: "cursor", path: from.path});
+        if (ok) globalStatus.textContent = `从光标开始朗读（${from.text.length} 字）`;
+    });
     $btn("#voice-read-selection").addEventListener("click", () => {
         const sel = getSelectedText();
         if (!sel) { showMessage("当前没有选中的文本", 3000, "info"); return; }
         textEl.value = sel;
+        setPreviewFromRaw(sel, "选中内容", "selection");
         globalStatus.textContent = `已读取选区（${sel.length} 字）`;
     });
 
-    const resolveText = (): string => {
+    const resolveTextInfo = (): {text: string; title: string; kind: TtsItemKind; path?: string} => {
         const typed = textEl.value.trim();
-        if (typed) return typed;
+        if (typed) {
+            const info = getCurrentNoteText(plugin);
+            if (info && info.text.trim() === typed) {
+                return {text: typed, title: info.title, kind: "note", path: info.path};
+            }
+            if (previewRaw && previewRaw.text.trim() === typed) {
+                return {text: typed, title: previewRaw.title, kind: previewRaw.kind, path: previewRaw.path};
+            }
+            return {text: typed, title: "朗读内容", kind: "text"};
+        }
         const info = getCurrentNoteText(plugin);
-        if (!info) return "";
+        if (!info) return {text: "", title: "", kind: "text"};
         textEl.value = info.text;
-        return info.text.trim();
+        setPreviewFromRaw(info.text, info.title, "note", info.path);
+        return {text: info.text.trim(), title: info.title, kind: "note", path: info.path};
     };
+
+    const resolveText = (): string => resolveTextInfo().text;
 
     $btn("#voice-speak").addEventListener("click", async () => {
         if (settings.engine !== "edge" && !supported) {
             showMessage("当前环境不支持系统语音朗读（Web Speech API 不可用），请切换到 Edge 在线语音", 4000, "error");
             return;
         }
-        const text = resolveText();
+        const info = resolveTextInfo();
+        const text = info.text;
         if (!text) { showMessage("没有可朗读的文本：请先打开笔记或输入内容", 3500, "info"); return; }
-        const info = getCurrentNoteText(plugin);
-        const title = info && info.text.trim() === text ? info.title : "朗读内容";
         ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
         tts.configure(settings);
-        await speakText(plugin, text, title, {settings});
+        await speakText(plugin, text, info.title, {settings, kind: info.kind, path: info.path});
     });
 
     $btn("#voice-enqueue").addEventListener("click", async () => {
-        const text = resolveText();
+        const info = resolveTextInfo();
+        const text = info.text;
         if (!text) { showMessage("没有可加入队列的文本", 3500, "info"); return; }
-        const info = getCurrentNoteText(plugin);
-        const title = info && info.text.trim() === text ? info.title : "朗读内容";
         ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
         tts.configure(settings);
-        const ok = await enqueueText(plugin, text, title, {settings});
+        const ok = await enqueueText(plugin, text, info.title, {settings, kind: info.kind, path: info.path});
         if (ok) {
             const snap = tts.snapshot();
-            globalStatus.textContent = snap.state === "idle" ? "开始播放" : `已加入队列（待播 ${snap.queueCount}）`;
+            globalStatus.textContent = `已加入队列（共 ${snap.queueCount} 项）`;
+        } else {
+            globalStatus.textContent = "该项已在队列中";
+            showMessage("该项已在朗读队列中", 2200, "info");
         }
     });
 
@@ -442,10 +692,11 @@ export function openVoiceDialog(plugin: any): void {
             summaryEl.textContent = summaryText;
             summaryWrap.style.display = "";
             globalStatus.textContent = "AI 摘要生成完成，开始朗读";
-            const info = getCurrentNoteText(plugin);
-            const title = info && info.text.trim() === text ? info.title : "AI 摘要";
+            const info = resolveTextInfo();
+            const title = info.kind === "note" ? info.title : "AI 摘要";
             ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
-            await speakText(plugin, summaryText, `${title}（摘要）`, {settings, prepared: true});
+            await speakText(plugin, summaryText, `${title}（摘要）`, {settings, prepared: true, kind: "summary", path: info.path});
+            setPreviewFromRaw(summaryText, `${title}（摘要）`, "summary", info.path);
         } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             globalStatus.textContent = `AI 概括失败：${msg}`;
@@ -462,7 +713,13 @@ export function openVoiceDialog(plugin: any): void {
     });
     $btn("#voice-prev").addEventListener("click", () => tts.prev());
     $btn("#voice-next").addEventListener("click", () => tts.next());
+    prevItemBtn.addEventListener("click", () => tts.previousItem());
+    nextItemBtn.addEventListener("click", () => tts.nextItem());
     toggleBtn.addEventListener("click", () => tts.toggle());
+    $btn("#voice-queue-clear").addEventListener("click", () => {
+        tts.clearQueue();
+        globalStatus.textContent = "播放队列已清空";
+    });
 
     $btn("#voice-summary-copy").addEventListener("click", () => {
         if (!summaryText) return;
@@ -590,7 +847,8 @@ export function openVoiceDialog(plugin: any): void {
     $btn("#voice-record-read").addEventListener("click", async () => {
         if (settings.engine !== "edge" && !supported) { showMessage("当前环境不支持系统语音朗读，请切换到 Edge 在线语音", 3500, "error"); return; }
         ensureVoiceFloatingBar(plugin, () => plugin?.openVoicePanel?.());
-        await speakText(plugin, resolveText() || getCurrentNoteText(plugin)?.text || "", "当前笔记", {settings});
+        const info = resolveTextInfo();
+        await speakText(plugin, info.text || getCurrentNoteText(plugin)?.text || "", info.title || "当前笔记", {settings, kind: "note"});
     });
     $btn("#voice-record-summary").addEventListener("click", async () => {
         if (settings.engine !== "edge" && !supported) { showMessage("当前环境不支持系统语音朗读，请切换到 Edge 在线语音", 3500, "error"); return; }
@@ -604,7 +862,8 @@ export function openVoiceDialog(plugin: any): void {
             dialog.element.querySelectorAll(".syfe-voice__pane").forEach(p => {
                 (p as HTMLElement).style.display = (p as HTMLElement).dataset.pane === "tts" ? "" : "none";
             });
-            await speakText(plugin, summaryText, `${info.title}（摘要）`, {settings, prepared: true});
+            await speakText(plugin, summaryText, `${info.title}（摘要）`, {settings, prepared: true, kind: "summary", path: info.path});
+            setPreviewFromRaw(summaryText, `${info.title}（摘要）`, "summary", info.path);
         } catch (e) {
             showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
         }
@@ -615,6 +874,7 @@ export function openVoiceDialog(plugin: any): void {
         settings = await loadVoiceSettings(plugin);
         applySettingsToUi();
         tts.configure(settings);
+        refreshPreviewFromCurrent();
         await fillVoices();
         globalStatus.textContent = supported ? "就绪（系统语音 / Edge 在线语音）" : "系统 TTS 不可用，可切换 Edge 在线语音或使用录音";
     })();

@@ -1,11 +1,11 @@
-// 语音朗读动作：读取当前笔记/选区/文件，调用 TTS 引擎，支持 AI 概括后朗读。
+// 语音朗读动作：读取当前笔记/选区/文件/光标后文，调用 TTS 引擎，支持 AI 概括后朗读。
 import {showMessage} from "siyuan";
 import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
 import {readTextFile} from "../api/file";
 import {loadModelHub, chatModel, toAiConfig} from "../api/model-hub";
 import {chatCompletion} from "../api/ai";
 import {
-    tts, ttsSupported, loadVoiceSettings, type VoiceSettings,
+    tts, ttsSupported, loadVoiceSettings, type VoiceSettings, type TtsItemKind,
 } from "./tts-engine";
 import {ensureVoiceFloatingBar} from "./voice-floating";
 import {basename} from "../utils/path";
@@ -14,6 +14,18 @@ export interface CurrentNoteText {
     title: string;
     text: string;
     path?: string;
+    /** Markdown 页签实例，用于读取 CM6 光标位置 */
+    tab?: any;
+    /** 从光标朗读时记录起始偏移 */
+    cursorOffset?: number;
+}
+
+export interface VoiceTextOptions {
+    settings?: VoiceSettings;
+    prepared?: boolean;
+    kind?: TtsItemKind;
+    path?: string;
+    startSegment?: number;
 }
 
 export function getSelectedText(): string {
@@ -30,7 +42,7 @@ export function getCurrentNoteText(plugin: any): CurrentNoteText | null {
         const info = getVisibleMarkdownContent(plugin);
         if (info && info.text && info.text.trim()) {
             const title = basename(info.path || "").replace(/\.[^.]+$/, "");
-            return {title, text: info.text, path: info.path};
+            return {title, text: info.text, path: info.path, tab: info.tab};
         }
     } catch {
         // 忽略，继续尝试思源原生文档
@@ -50,11 +62,51 @@ export function getCurrentNoteText(plugin: any): CurrentNoteText | null {
     return null;
 }
 
+// 思源原生文档编辑区的选区锚点相对正文的字符偏移（用于从光标朗读）。
+function getProtyleSelectionOffset(): number | null {
+    try {
+        const sel = window.getSelection?.();
+        if (!sel || !sel.rangeCount || !sel.anchorNode) return null;
+        const anchorEl = sel.anchorNode.nodeType === 1
+            ? sel.anchorNode as Element
+            : sel.anchorNode.parentElement;
+        const protyle = anchorEl?.closest?.(".protyle-wysiwyg") as HTMLElement | null;
+        if (!protyle || !protyle.isConnected || protyle.offsetParent === null) return null;
+        const range = document.createRange();
+        range.selectNodeContents(protyle);
+        range.setEnd(sel.anchorNode, sel.anchorOffset);
+        return range.toString().length;
+    } catch {
+        return null;
+    }
+}
+
+// 从当前光标位置截取到文末；无法定位光标时回退为全文。
+export function getCurrentNoteTextFromCursor(plugin: any): CurrentNoteText | null {
+    const info = getCurrentNoteText(plugin);
+    if (!info) return null;
+    let offset: number | null = null;
+    try {
+        const caret = info.tab?._cm6?.getCaret?.();
+        if (caret && typeof caret.offset === "number") offset = caret.offset;
+    } catch {
+        // 忽略，继续尝试原生编辑区选区
+    }
+    if (offset === null) offset = getProtyleSelectionOffset();
+    if (offset === null) {
+        return {...info, title: `${info.title} · 从光标`};
+    }
+    const safe = Math.max(0, Math.min(info.text.length, offset));
+    const tail = info.text.slice(safe).trim();
+    if (!tail) return null;
+    return {...info, title: `${info.title} · 从光标`, text: tail, cursorOffset: safe};
+}
+
 export async function speakText(
     plugin: any,
     rawText: string,
     title = "",
-    opts?: {settings?: VoiceSettings; prepared?: boolean},
+    opts?: VoiceTextOptions,
 ): Promise<boolean> {
     const text = String(rawText || "").trim();
     if (!text) {
@@ -71,7 +123,14 @@ export async function speakText(
             if (typeof plugin?.openVoicePanel === "function") plugin.openVoicePanel();
             else window.dispatchEvent(new CustomEvent("syfe-voice-open-panel"));
         });
-        await tts.speak(text, {title, settings, prepared: opts?.prepared});
+        await tts.speak(text, {
+            title,
+            settings,
+            prepared: opts?.prepared,
+            kind: opts?.kind,
+            path: opts?.path,
+            startSegment: opts?.startSegment,
+        });
         return true;
     } catch (e) {
         showMessage(`朗读失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
@@ -83,14 +142,19 @@ export async function enqueueText(
     plugin: any,
     rawText: string,
     title = "",
-    opts?: {settings?: VoiceSettings; prepared?: boolean},
+    opts?: VoiceTextOptions,
 ): Promise<boolean> {
     const text = String(rawText || "").trim();
     if (!text) return false;
     try {
         const settings = opts?.settings || await loadVoiceSettings(plugin);
-        await tts.enqueue(text, {title, settings, prepared: opts?.prepared});
-        return true;
+        return await tts.enqueue(text, {
+            title,
+            kind: opts?.kind,
+            path: opts?.path,
+            prepared: opts?.prepared,
+            settings,
+        });
     } catch (e) {
         showMessage(`加入队列失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
         return false;
@@ -103,7 +167,45 @@ export async function speakCurrentNote(plugin: any): Promise<void> {
         showMessage("没有找到可朗读的当前笔记（请先打开 Markdown 文件或思源文档）", 4000, "info");
         return;
     }
-    await speakText(plugin, info.text, info.title);
+    await speakText(plugin, info.text, info.title, {path: info.path, kind: "note"});
+}
+
+export async function speakCurrentNoteFromCursor(plugin: any): Promise<void> {
+    const full = getCurrentNoteText(plugin);
+    if (!full) {
+        showMessage("没有找到可朗读的当前笔记（请先打开 Markdown 文件或思源文档）", 4000, "info");
+        return;
+    }
+    const from = getCurrentNoteTextFromCursor(plugin);
+    if (!from) {
+        showMessage("光标之后没有可朗读的文本", 3000, "info");
+        return;
+    }
+    await speakText(plugin, from.text, from.title, {path: from.path, kind: "cursor"});
+}
+
+export async function enqueueCurrentNote(plugin: any): Promise<void> {
+    const info = getCurrentNoteText(plugin);
+    if (!info) {
+        showMessage("没有找到可加入队列的当前笔记（请先打开 Markdown 文件或思源文档）", 4000, "info");
+        return;
+    }
+    const settings = await loadVoiceSettings(plugin);
+    try {
+        const added = await tts.enqueue(info.text, {
+            title: info.title,
+            kind: "note",
+            path: info.path,
+            settings,
+        });
+        showMessage(added ? `已把「${info.title}」加入朗读队列` : "当前笔记已在朗读队列中", 2500, "info");
+    } catch (e) {
+        showMessage(`加入队列失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+    }
+}
+
+export function togglePauseVoice(): void {
+    tts.toggle();
 }
 
 export async function speakSelection(plugin: any): Promise<void> {
@@ -112,7 +214,7 @@ export async function speakSelection(plugin: any): Promise<void> {
         showMessage("请先选中要朗读的文本", 3000, "info");
         return;
     }
-    await speakText(plugin, sel, "选中内容");
+    await speakText(plugin, sel, "选中内容", {kind: "selection"});
 }
 
 export async function speakFile(plugin: any, path: string): Promise<void> {
@@ -122,7 +224,7 @@ export async function speakFile(plugin: any, path: string): Promise<void> {
         let text = "";
         if (info && info.path === path && info.text.trim()) text = info.text;
         else text = await readTextFile(path);
-        await speakText(plugin, text, title);
+        await speakText(plugin, text, title, {path, kind: "note"});
     } catch (e) {
         showMessage(`读取文件失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
     }
@@ -164,13 +266,17 @@ export async function explainAndSpeak(
     plugin: any,
     text: string,
     title = "",
-    opts?: {onSummary?: (summary: string) => void; speak?: boolean},
+    opts?: {onSummary?: (summary: string) => void; speak?: boolean; path?: string; kind?: TtsItemKind; summaryRatio?: number},
 ): Promise<string> {
     showMessage("正在用 AI 生成朗读摘要…", 2500, "info");
-    const summary = await summarizeTextForSpeech(plugin, text);
+    const summary = await summarizeTextForSpeech(plugin, text, opts?.summaryRatio);
     opts?.onSummary?.(summary);
     if (opts?.speak !== false) {
-        await speakText(plugin, summary, title ? `${title}（摘要）` : "AI 摘要", {prepared: true});
+        await speakText(plugin, summary, title ? `${title}（摘要）` : "AI 摘要", {
+            prepared: true,
+            path: opts?.path,
+            kind: opts?.kind || "summary",
+        });
     }
     return summary;
 }
@@ -182,7 +288,7 @@ export async function speakCurrentNoteSummarized(plugin: any): Promise<void> {
         return;
     }
     try {
-        await explainAndSpeak(plugin, info.text, info.title);
+        await explainAndSpeak(plugin, info.text, info.title, {path: info.path, kind: "summary"});
     } catch (e) {
         showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
     }
@@ -193,7 +299,7 @@ export async function speakFileSummarized(plugin: any, path: string): Promise<vo
         const title = basename(path).replace(/\.[^.]+$/, "");
         const info = getVisibleMarkdownContent(plugin);
         const text = (info && info.path === path && info.text.trim()) ? info.text : await readTextFile(path);
-        await explainAndSpeak(plugin, text, title);
+        await explainAndSpeak(plugin, text, title, {path, kind: "summary"});
     } catch (e) {
         showMessage(`AI 概括失败：${e instanceof Error ? e.message : String(e)}`, 6000, "error");
     }
