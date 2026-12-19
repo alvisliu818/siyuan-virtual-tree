@@ -18,6 +18,7 @@ import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../comp
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {guardUnsavedClose} from "../utils/close-guard";
 import {showFileTreeMenu, findTreeRootEl, buildFileTreeActions, copyText} from "../components/file-tree";
+import {buildCustomCommandEntries} from "../utils/custom-menu";
 import {enableHeadingCrumbs, flashHeading, scrollToTopOf, scrollParentOf, findRelatedPagesByTags, type HeadingCrumbsHandle, type HeadingCrumb} from "../components/md-heading-crumbs";
 // 带位置的文件链接:标题锚点 / 行号(详见 utils/file-ref.ts)
 import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, setPendingRef, type FileRef} from "../utils/file-ref";
@@ -93,6 +94,8 @@ export interface MarkdownTabInstance {
     _autoSaveTimer?: number;
     _themeObserver?: MutationObserver;
     _keydownHandler?: (e: KeyboardEvent) => void;
+    // 自定义命令菜单变化后刷新页头按钮;页签关闭时摘除
+    _customMenuChanged?: () => void;
     _backlink?: BacklinkPanel;
     // 渲染态(Vditor)链接点击委托(双链;destroyVditor 时摘除)
     _vditorLinkClick?: (e: MouseEvent) => void;
@@ -1087,6 +1090,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         <span class="syfe-md__dirty" style="display:none;">●</span>
                         <span class="syfe-md__path syfe-md__crumbs syfe-crumbs-scroll" data-path="${escapeHTML(path)}">${renderPathSegments(path)}</span>
                         <span class="fn__flex-1"></span>
+                        <span class="syfe-md__customactions" style="display:none;"></span>
                         <button class="b3-button b3-button--small b3-button--outline syfe-md__findbtn" title="在文档内查找(Ctrl+F)">
                             <svg class="syfe-md__findicon"><use xlink:href="#iconSearch"></use></svg>
                         </button>
@@ -1116,6 +1120,38 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             this._contentEl = this.element.querySelector(".syfe-md__content") as HTMLElement;
             this._dirtyDot = this.element.querySelector(".syfe-md__dirty") as HTMLElement;
             const self = this;
+            // 页头按钮:把配置里 place=header 的自定义命令渲染到页签工具栏,
+            // 配置弹窗保存后广播 syfe:custom-menu-changed 即时重绘(无需重开页签)。
+            const renderCustomHeaderActions = () => {
+                const host = self.element.querySelector<HTMLElement>(".syfe-md__customactions");
+                if (!host) return;
+                const entries = buildCustomCommandEntries("header");
+                host.innerHTML = "";
+                host.style.display = entries.length ? "" : "none";
+                for (const entry of entries) {
+                    const btn = document.createElement("button");
+                    btn.className = "b3-button b3-button--small b3-button--outline syfe-md__customaction";
+                    btn.dataset.command = entry.command;
+                    btn.title = entry.label;
+                    btn.setAttribute("aria-label", entry.label);
+                    if (entry.color) btn.style.color = entry.color;
+                    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+                    svg.setAttribute("class", "syfe-md__findicon");
+                    const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+                    use.setAttribute("xlink:href", `#${entry.icon}`);
+                    svg.appendChild(use);
+                    btn.appendChild(svg);
+                    btn.addEventListener("click", (e: MouseEvent) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        entry.run();
+                    });
+                    host.appendChild(btn);
+                }
+            };
+            renderCustomHeaderActions();
+            this._customMenuChanged = renderCustomHeaderActions;
+            window.addEventListener("syfe:custom-menu-changed", this._customMenuChanged);
             // 页签头图标 → 虚拟文件树同款(重试版:新建与会话恢复的页签都覆盖)
             applyFileTabHeadIconWhenReady(self, path, "iconMarkdown");
 
@@ -2538,6 +2574,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             if (this._keydownHandler) {
                 window.removeEventListener("keydown", this._keydownHandler, true);
                 this._keydownHandler = undefined;
+            }
+            if (this._customMenuChanged) {
+                window.removeEventListener("syfe:custom-menu-changed", this._customMenuChanged);
+                this._customMenuChanged = undefined;
             }
         },
         resize(this: MarkdownTabInstance) {

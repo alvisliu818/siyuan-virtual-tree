@@ -7,6 +7,7 @@ import {Menu, showMessage} from "siyuan";
 import {lookupDictionary, normalizeWord} from "../utils/dictionary";
 import {addWordbookEntry, findWordbookEntry} from "../utils/wordbook";
 import {openDictDialog} from "../components/dict-dialog";
+import {appendCustomMenuItems} from "../utils/custom-menu";
 
 /** 选区里是否含英文字母(用于决定是否展示划词快捷条/菜单)。 */
 export function selectionHasEnglish(text: string): boolean {
@@ -83,6 +84,8 @@ export function cm6DictSelectionMenu(): Extension {
                 label: "加入生词本",
                 click: () => void addTermToWordbook(word, line),
             });
+            // 划词查词菜单里同样追加用户自定义的「编辑器右键」命令
+            appendCustomMenuItems(menu, "editor");
             menu.open({x: event.clientX, y: event.clientY});
             return true;
         },

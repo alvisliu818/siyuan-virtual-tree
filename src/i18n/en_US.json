@@ -87,7 +87,7 @@
   "copyRuntimeSummary": "Copy Plugin Runtime Summary",
   "openVaultSnapshot": "Vault Snapshots",
   "openCommandPalette": "Command Palette",
-  "openCustomMenu": "Customize Context Menu",
+  "openCustomMenu": "Customize Command Menu",
   "openMacroManager": "Macro Manager",
   "openDailyLog": "Daily Log",
   "openCssSnippets": "CSS Snippets",
