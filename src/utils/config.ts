@@ -65,6 +65,48 @@ export function getDeleteCleanupAttachmentProperties(): string[] {
     return splitConfigList(raw);
 }
 
+/** 空文件夹处理行为（advanced-rename-and-delete-handler 的 EmptyFolderBehavior） */
+export function getEmptyFolderBehavior(): "keep" | "delete" | "delete-with-parents" {
+    const v = configCache?.emptyFolderBehavior ?? DEFAULT_CONFIG.emptyFolderBehavior;
+    return v === "keep" || v === "delete" || v === "delete-with-parents" ? v : "delete-with-parents";
+}
+
+/** 空文件夹处理是否包含笔记自身所在目录（默认开，保持本插件原有行为） */
+export function shouldDeleteEmptyNoteFolders(): boolean {
+    return configCache?.deleteEmptyNoteFolders !== false;
+}
+
+/** 重命名/移动笔记时是否让独占附件跟随到新附件目录（默认开） */
+export function shouldRenameAttachmentFolder(): boolean {
+    return configCache?.shouldRenameAttachmentFolder !== false;
+}
+
+/** 重命名/移动笔记时是否同步重命名随迁附件文件（默认关） */
+export function shouldRenameAttachmentFiles(): boolean {
+    return configCache?.shouldRenameAttachmentFiles === true;
+}
+
+/** 随迁附件撞名时是否把目标同名文件移入回收站并替换（默认关=自动加后缀） */
+export function shouldDeleteConflictingAttachments(): boolean {
+    return configCache?.shouldDeleteConflictingAttachments === true;
+}
+
+/** 是否把删除后仍被其他笔记引用的共享附件转交给仍在引用它的笔记 */
+export function shouldRescueSharedAttachments(): boolean {
+    return configCache?.shouldRescueSharedAttachments === true;
+}
+
+/** 共享附件多个候选、优先级列表无法选出唯一赢家时的处理方式 */
+export function getRescueSharedAttachmentMode(): "prompt" | "skip" {
+    return configCache?.rescueSharedAttachmentMode === "skip" ? "skip" : "prompt";
+}
+
+/** 共享附件转交用的笔记优先级条目（每行一条，去掉空行） */
+export function getNotePriorities(): string[] {
+    const raw = configCache?.notePriorities ?? DEFAULT_CONFIG.notePriorities ?? "";
+    return String(raw || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+}
+
 /** 判断 Markdown 文本的 YAML frontmatter 是否含给定属性名之一 */
 export function frontmatterHasAnyProperty(content: string, properties: string[]): boolean {
     if (!content || !properties?.length) return false;

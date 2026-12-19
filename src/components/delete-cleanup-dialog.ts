@@ -17,13 +17,15 @@ function esc(s: unknown): string {
 }
 
 export function openDeleteCleanupDialog(notePath: string, plan: DeleteCleanupPlan, onDone?: () => void): void {
-    const total = plan.attachments.length + plan.folders.length;
+    const rescueItems = plan.sharedItems || [];
+    const total = plan.attachments.length + plan.folders.length + rescueItems.length;
     if (!total) return;
 
     const header = [`已删除「${esc(basename(notePath))}」`];
     if (plan.attachments.length) header.push(`${plan.attachments.length} 个附件仅被它引用（${formatBytes(plan.totalBytes)}）`);
     if (plan.folders.length) header.push(`${plan.folders.length} 个文件夹因此变空`);
-    if (plan.shared) header.push(`${plan.shared} 个附件还有其他笔记在用，不会动`);
+    if (plan.shared) header.push(`${plan.shared} 个附件还有其他笔记在用，不会被删除`);
+    if (rescueItems.length) header.push(`${rescueItems.length} 个共享附件可转交给仍在引用它的笔记`);
 
     const dialog = new Dialog({
         title: "删除后清理",
@@ -36,7 +38,7 @@ export function openDeleteCleanupDialog(notePath: string, plan: DeleteCleanupPla
             <div class="syfe-cleanup__list" id="syfe-cleanup-list"></div>
             <div class="syfe-cleanup__footer">
                 <button class="b3-button b3-button--cancel" id="syfe-cleanup-skip">忽略</button>
-                <button class="b3-button" id="syfe-cleanup-apply">清理所选</button>
+                <button class="b3-button" id="syfe-cleanup-apply">执行所选</button>
             </div>
         </div>`,
         width: "720px",
@@ -51,6 +53,7 @@ export function openDeleteCleanupDialog(notePath: string, plan: DeleteCleanupPla
 
     const attachBoxes: Array<{path: string; box: HTMLInputElement}> = [];
     const folderBoxes: Array<{path: string; box: HTMLInputElement}> = [];
+    const rescueSelects: Array<{path: string; select: HTMLSelectElement}> = [];
 
     const group = (title: string, count: number): HTMLElement => {
         const el = document.createElement("div");
@@ -91,19 +94,57 @@ export function openDeleteCleanupDialog(notePath: string, plan: DeleteCleanupPla
             row(g, basename(path) || path, path, path, folderBoxes);
         }
     }
+    if (rescueItems.length) {
+        const g = group("共享附件转交（只移动，不删除）", rescueItems.length);
+        for (const item of rescueItems) {
+            const el = document.createElement("div");
+            el.className = "syfe-cleanup__row syfe-cleanup__row--rescue";
+            el.title = item.path;
+            const name = document.createElement("span");
+            name.className = "syfe-cleanup__name";
+            name.textContent = basename(item.path);
+            const meta = document.createElement("span");
+            meta.className = "syfe-cleanup__meta";
+            meta.textContent = `仍被 ${item.candidates.length} 篇笔记引用`;
+            const select = document.createElement("select");
+            select.className = "b3-select syfe-cleanup__rescue-select";
+            const keep = document.createElement("option");
+            keep.value = "";
+            keep.textContent = "保持原位";
+            select.appendChild(keep);
+            for (const candidate of item.candidates) {
+                const opt = document.createElement("option");
+                opt.value = candidate;
+                opt.textContent = candidate.replace(/^\/data\//, "");
+                if (item.defaultNote && candidate === item.defaultNote) opt.selected = true;
+                select.appendChild(opt);
+            }
+            if (!item.defaultNote) select.value = "";
+            el.append(name, meta, select);
+            g.appendChild(el);
+            rescueSelects.push({path: item.path, select});
+        }
+    }
 
     const syncStatus = () => {
-        const picked = [...attachBoxes, ...folderBoxes].filter(x => x.box.checked);
+        const pickedAttach = attachBoxes.filter(x => x.box.checked);
+        const pickedFolders = folderBoxes.filter(x => x.box.checked);
+        const pickedRescue = rescueSelects.filter(x => !!x.select.value);
+        const pickedCount = pickedAttach.length + pickedFolders.length + pickedRescue.length;
         const bytes = plan.attachments.reduce((sum, item, idx) => sum + (attachBoxes[idx]?.box.checked ? item.bytes : 0), 0);
-        statusEl.textContent = picked.length ? `已选 ${picked.length} 项，约 ${formatBytes(bytes)}` : "未选择任何项";
-        applyBtn.disabled = picked.length === 0;
+        const parts = [`已选 ${pickedCount} 项`];
+        if (pickedAttach.length || pickedFolders.length) parts.push(`约 ${formatBytes(bytes)}`);
+        if (pickedRescue.length) parts.push(`转交 ${pickedRescue.length} 个共享附件`);
+        statusEl.textContent = pickedCount ? parts.join("，") : "未选择任何项";
+        applyBtn.disabled = pickedCount === 0;
     };
     listEl.addEventListener("change", syncStatus);
     syncStatus();
 
     toggleBtn.addEventListener("click", () => {
-        const allChecked = [...attachBoxes, ...folderBoxes].every(x => x.box.checked);
-        for (const x of [...attachBoxes, ...folderBoxes]) x.box.checked = !allChecked;
+        const boxes = [...attachBoxes, ...folderBoxes];
+        const allChecked = boxes.length > 0 && boxes.every(x => x.box.checked);
+        for (const x of boxes) x.box.checked = !allChecked;
         toggleBtn.textContent = allChecked ? "全选" : "全不选";
         syncStatus();
     });
@@ -117,16 +158,20 @@ export function openDeleteCleanupDialog(notePath: string, plan: DeleteCleanupPla
         const picked = {
             attachments: new Set(attachBoxes.filter(x => x.box.checked).map(x => x.path)),
             folders: new Set(folderBoxes.filter(x => x.box.checked).map(x => x.path)),
+            rescue: new Map(rescueSelects.filter(x => !!x.select.value).map(x => [x.path, x.select.value] as [string, string])),
         };
         try {
             const result = await applyDeleteCleanup(plan, picked);
             notifyFilesChanged();
-            const parts = [`清理 ${result.deleted} 个附件（${formatBytes(result.bytes)}）`];
+            const parts: string[] = [];
+            if (result.deleted) parts.push(`清理 ${result.deleted} 个附件（${formatBytes(result.bytes)}）`);
             if (result.folders) parts.push(`${result.folders} 个空文件夹`);
+            if (result.rescued) parts.push(`转交 ${result.rescued} 个共享附件`);
+            if (!parts.length) parts.push("未改动任何文件");
             if (result.errors.length) {
                 showMessage(`${parts.join("、")}，但有 ${result.errors.length} 项失败：${result.errors[0]}`, 6000, "error");
             } else {
-                showMessage(parts.join("、") + "，已移入回收站", 3500, "info");
+                showMessage(parts.join("、") + "，已移入回收站/更新引用", 3500, "info");
             }
             dialog.destroy();
             try {
@@ -150,7 +195,7 @@ export async function maybeOfferDeleteCleanup(notePath: string, referenced: stri
     try {
         if (referenced.length) showMessage("正在检查可一起清理的附件…", 2000, "info");
         const plan = await planDeleteCleanup(notePath, referenced);
-        if (!plan.attachments.length && !plan.folders.length) {
+        if (!plan.attachments.length && !plan.folders.length && !(plan.sharedItems?.length)) {
             if (plan.shared) {
                 showMessage(`${plan.shared} 个附件还有其他笔记在用，保持原样`, 3000, "info");
             }

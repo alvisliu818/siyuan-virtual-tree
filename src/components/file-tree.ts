@@ -8,10 +8,11 @@ import {openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog
 import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
-import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored} from "../utils/config";
+import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored, shouldDeleteEmptyNoteFolders} from "../utils/config";
 import {collectLinkRewritesBatch, applyLinkRewrites, type LinkPathMapping} from "../utils/link-rewrite";
+import {planAttachmentTravel, applyAttachmentTravelMoves, rollbackAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, type AttachmentTravelMove} from "../utils/delete-cleanup";
 import {buildCustomMenuEntries} from "../utils/custom-menu";
-import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
+import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath, normalizePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
 import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith} from "../utils/external-app";
@@ -734,19 +735,64 @@ async function collectMoveMappings(oldPath: string, newPath: string, isDir: bool
 // 先收集引用改写计划，再执行真实的移动/重命名，最后写回引用；扫描失败不阻断移动本身。
 async function movePathWithReferenceUpdates(path: string, newPath: string, isDir: boolean, doMove: () => Promise<void>): Promise<{files: number; links: number; errors: string[]}> {
     let sources: Awaited<ReturnType<typeof collectLinkRewritesBatch>> = [];
+    let movedAttachments: AttachmentTravelMove[] = [];
     try {
         const mappings = await collectMoveMappings(path, newPath, isDir);
-        if (mappings.length > 0) sources = await collectLinkRewritesBatch(mappings);
+        if (mappings.length > 0) {
+            // 附件随笔记移动：先规划并搬走独占附件（在收集引用改写计划前完成，
+            // 这样笔记内指向附件的链接会一并按新位置重算），主操作失败时回滚。
+            let allMappings = mappings;
+            try {
+                const travel = await planAttachmentTravel(mappings);
+                if (travel.moves.length) {
+                    const applied = await applyAttachmentTravelMoves(travel.moves);
+                    movedAttachments = applied.moved;
+                    if (applied.errors.length) console.warn("[siyuan-file-editor] 部分附件随笔记移动失败:", applied.errors);
+                    allMappings = [...mappings, ...movedAttachments];
+                }
+            } catch (e) {
+                console.warn("[siyuan-file-editor] 规划附件随笔记移动失败:", e);
+            }
+            sources = await collectLinkRewritesBatch(allMappings);
+        }
     } catch (e) {
+        if (movedAttachments.length) {
+            await rollbackAttachmentTravelMoves(movedAttachments);
+            movedAttachments = [];
+        }
         console.warn("[siyuan-file-editor] 收集移动引用改写计划失败:", e);
     }
-    await doMove();
-    if (!sources.length) return {files: 0, links: 0, errors: []};
     try {
-        return await applyLinkRewrites(sources);
+        await doMove();
     } catch (e) {
-        return {files: 0, links: 0, errors: [String((e as Error)?.message || e)]};
+        if (movedAttachments.length) await rollbackAttachmentTravelMoves(movedAttachments);
+        throw e;
     }
+    let result = {files: 0, links: 0, errors: [] as string[]};
+    if (sources.length) {
+        try {
+            result = await applyLinkRewrites(sources);
+        } catch (e) {
+            result = {files: 0, links: 0, errors: [String((e as Error)?.message || e)]};
+        }
+    }
+    // 移动/重命名后按「空文件夹行为」清理变空的旧附件目录（及开启选项时的笔记旧目录）。
+    try {
+        const seeds = new Set<string>();
+        for (const m of movedAttachments) seeds.add(dirname(m.oldPath));
+        const oldDir = dirname(path);
+        if (isDir || shouldDeleteEmptyNoteFolders()) {
+            const newDir = dirname(newPath);
+            if (isDir || normalizePath(oldDir) !== normalizePath(newDir)) seeds.add(oldDir);
+        }
+        if (seeds.size) {
+            const cleaned = await cleanupEmptyFoldersForSeeds([...seeds]);
+            if (cleaned > 0) notifyFilesChanged();
+        }
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 移动后清理空文件夹失败:", e);
+    }
+    return result;
 }
 
 // 重命名
