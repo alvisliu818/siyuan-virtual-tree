@@ -46,6 +46,8 @@ export interface AiPromptOptions {
     message?: string;
     defaultValue?: string;
     placeholder?: string;
+    /** 可选快捷提示词，点击后填入输入框（不自动提交）。 */
+    suggestions?: Array<string | {label: string; value?: string}>;
 }
 
 export function aiPromptText(options: AiPromptOptions): Promise<string | null> {
@@ -57,11 +59,16 @@ export function aiPromptText(options: AiPromptOptions): Promise<string | null> {
             try { dlg.destroy(); } catch { /* ignore */ }
             resolve(value);
         };
+        const suggestionItems = (options.suggestions || []).map(item => {
+            if (typeof item === "string") return {label: item, value: item};
+            return {label: item.label, value: item.value ?? item.label};
+        }).filter(item => item.label.trim());
         const dlg = new Dialog({
             title: options.title || "输入",
             width: "560px",
             content: `<div class="b3-dialog__content syfe-ai-prompt">
     ${options.message ? `<div class="syfe-ai-prompt__msg">${escapeHTML(options.message)}</div>` : ""}
+    ${suggestionItems.length ? `<div class="syfe-ai-prompt__suggestions">${suggestionItems.map((item, index) => `<button type="button" class="b3-button b3-button--outline syfe-ai-prompt__suggestion" data-suggestion-index="${index}">${escapeHTML(item.label)}</button>`).join("")}</div>` : ""}
     <textarea class="b3-text-field syfe-ai-prompt__input" id="syfe-ai-prompt-input" rows="5" placeholder="${escapeHTML(options.placeholder || "")}"></textarea>
 </div>
 <div class="b3-dialog__action">
@@ -71,6 +78,15 @@ export function aiPromptText(options: AiPromptOptions): Promise<string | null> {
         });
         const input = dlg.element.querySelector("#syfe-ai-prompt-input") as HTMLTextAreaElement;
         input.value = options.defaultValue || "";
+        dlg.element.querySelectorAll<HTMLButtonElement>("[data-suggestion-index]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const item = suggestionItems[Number(btn.dataset.suggestionIndex)];
+                if (!item) return;
+                input.value = item.value;
+                input.focus();
+                input.setSelectionRange(input.value.length, input.value.length);
+            });
+        });
         dlg.element.querySelector("#syfe-ai-prompt-ok")?.addEventListener("click", () => done(input.value));
         dlg.element.querySelector("#syfe-ai-prompt-cancel")?.addEventListener("click", () => done(null));
         dlg.element.querySelector(".b3-dialog__close")?.addEventListener("click", () => done(null));

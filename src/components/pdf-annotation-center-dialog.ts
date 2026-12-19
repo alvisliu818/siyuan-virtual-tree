@@ -54,10 +54,20 @@ interface PdfCenterSettings {
     restoreSelection: boolean;
     reportPath: string;
     selectionColor: string;
+    selectionFormat: "callout" | "quote" | "link";
+    extractFolder: string;
 }
 
 const PDF_PAGE_HEADINGS_KEY = "syfe-pdf-include-page-headings";
 const PDF_RESTORE_SELECTION_KEY = "syfe-pdf-restore-selection";
+
+function normalizePdfExtractFolder(raw: unknown, fallback = "PDF 文本"): string {
+    if (typeof raw !== "string") return fallback;
+    const segments = raw.trim().replace(/\\/g, "/").split("/")
+        .map(part => part.trim())
+        .filter(part => part && part !== "." && part !== "..");
+    return segments.join("/") || fallback;
+}
 
 function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
     const obj = raw && typeof raw === "object" ? raw : {};
@@ -72,6 +82,10 @@ function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
     const reportPath = typeof obj.reportPath === "string" && obj.reportPath.trim()
         ? obj.reportPath.trim()
         : "/data/pdf-annotations-report.md";
+    const selectionFormat = obj.selectionFormat === "quote" || obj.selectionFormat === "link" || obj.selectionFormat === "callout"
+        ? obj.selectionFormat
+        : "callout";
+    const extractFolder = normalizePdfExtractFolder(obj.extractFolder);
     return {
         maxFiles,
         maxAnnotations,
@@ -80,6 +94,8 @@ function normalizePdfCenterSettings(raw: any): PdfCenterSettings {
         restoreSelection: obj.restoreSelection !== false,
         reportPath,
         selectionColor,
+        selectionFormat,
+        extractFolder,
     };
 }
 
@@ -87,6 +103,16 @@ function syncPdfCenterLocalMirror(settings: PdfCenterSettings): void {
     try {
         localStorage.setItem(PDF_PAGE_HEADINGS_KEY, settings.includePageHeadings ? "1" : "0");
         localStorage.setItem(PDF_RESTORE_SELECTION_KEY, settings.restoreSelection ? "1" : "0");
+        localStorage.setItem("syfe-pdf-cite-format", settings.selectionFormat);
+    } catch { /* ignore */ }
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:pdf-settings-changed", {
+            detail: {
+                selectionFormat: settings.selectionFormat,
+                includePageHeadings: settings.includePageHeadings,
+                restoreSelection: settings.restoreSelection,
+            },
+        }));
     } catch { /* ignore */ }
 }
 
@@ -165,6 +191,10 @@ export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDial
                 <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="includeEmbeds" checked /><span>解析 ![[paper.pdf]] 嵌入写法</span></label>
                 <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="includePageHeadings" checked /><span>PDF 文本提取按页分节（## 第 N 页）</span></label>
                 <label class="syfe-pdfcenter__check"><input type="checkbox" data-setting="restoreSelection" checked /><span>打开带 selection= 的 PDF 链接时高亮恢复选区</span></label>
+                <label class="syfe-pdfcenter__field"><span>选区引用默认格式</span><select class="b3-select" data-setting="selectionFormat">
+                    <option value="callout">Callout</option><option value="quote">引用块</option><option value="link">引用链接</option>
+                </select></label>
+                <label class="syfe-pdfcenter__field"><span>文本提取保存目录（笔记本内）</span><input class="b3-text-field" data-setting="extractFolder" value="PDF 文本" placeholder="PDF 文本" /></label>
                 <span class="syfe-pdfcenter__settings-hint">设置保存在 pdf-center-settings.json；修改后自动重新扫描。</span>
             </div>
             <div class="syfe-pdfcenter__status" data-role="status"></div>
@@ -225,9 +255,13 @@ export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDial
         citeFormatEl.value = "link";
     }
     citeFormatEl.addEventListener("change", () => {
+        const format = normalizePdfCitationFormat(citeFormatEl.value);
         try {
-            localStorage.setItem("syfe-pdf-cite-format", normalizePdfCitationFormat(citeFormatEl.value));
+            localStorage.setItem("syfe-pdf-cite-format", format);
         } catch { /* ignore */ }
+        settings = normalizePdfCenterSettings({...settings, selectionFormat: format});
+        applySettingsUi();
+        persistSettings();
     });
     const scopeBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
     const settingsPanel = q<HTMLElement>('[data-role="settings-panel"]');
@@ -236,6 +270,8 @@ export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDial
     const includeEmbedsInput = q<HTMLInputElement>('[data-setting="includeEmbeds"]');
     const includePageHeadingsInput = q<HTMLInputElement>('[data-setting="includePageHeadings"]');
     const restoreSelectionInput = q<HTMLInputElement>('[data-setting="restoreSelection"]');
+    const selectionFormatInput = q<HTMLSelectElement>('[data-setting="selectionFormat"]');
+    const extractFolderInput = q<HTMLInputElement>('[data-setting="extractFolder"]');
     const addColorEl = q<HTMLSelectElement>('[data-role="add-color"]');
     const reportPathEl = q<HTMLInputElement>('[data-role="report-path"]');
 
@@ -253,6 +289,9 @@ export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDial
         includeEmbedsInput.checked = settings.includeEmbeds;
         includePageHeadingsInput.checked = settings.includePageHeadings;
         restoreSelectionInput.checked = settings.restoreSelection;
+        selectionFormatInput.value = settings.selectionFormat;
+        extractFolderInput.value = settings.extractFolder;
+        citeFormatEl.value = settings.selectionFormat;
         reportPathEl.value = settings.reportPath;
         addColorEl.value = settings.selectionColor;
     };
@@ -296,6 +335,16 @@ export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDial
     });
     restoreSelectionInput.addEventListener("change", () => {
         settings = normalizePdfCenterSettings({...settings, restoreSelection: restoreSelectionInput.checked});
+        applySettingsUi();
+        persistSettings();
+    });
+    selectionFormatInput.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, selectionFormat: selectionFormatInput.value});
+        applySettingsUi();
+        persistSettings();
+    });
+    extractFolderInput.addEventListener("change", () => {
+        settings = normalizePdfCenterSettings({...settings, extractFolder: extractFolderInput.value});
         applySettingsUi();
         persistSettings();
     });
