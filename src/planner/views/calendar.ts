@@ -5,7 +5,7 @@
 // 月份/选中日的浏览状态存模块级变量 —— 同一会话内切走再切回来不丢位置。
 import {Dialog, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
-import {getData, getHabits, getTasks, completeTask, getCheckin, getProject, updateTask} from "../store";
+import {getData, getHabits, getTasks, completeTask, getCheckin, getProject, updateTask, addTask, addCountdown} from "../store";
 import {Countdown, DateKey, Task} from "../types";
 import {
     addDays,
@@ -18,13 +18,14 @@ import {
     todayKey,
     weekdayOf,
 } from "../dates";
-import {escapeHTML} from "../ui-common";
+import {escapeHTML, readLocalTextFile} from "../ui-common";
 import {
     buildPlannerIcs,
     buildTaskReschedulePatch,
     buildTaskResizePatch,
     fmtHHMM,
     parseHHMM,
+    parsePlannerIcs,
     snapSlotMinute,
     taskDropSlot,
     taskSlotEnd,
@@ -451,6 +452,7 @@ export function renderCalendar(ctx: ViewCtx): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics" title="导出任务与倒数日到 .ics 日历文件">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="import-ics" title="从 .ics 日历文件导入任务与倒数日（也可直接粘贴内容）">导入 ICS</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
@@ -485,6 +487,10 @@ export function renderCalendar(ctx: ViewCtx): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "import-ics") {
+            openIcsImportDialog(plugin, () => renderCalendar(ctx));
             return;
         }
         if (act === "gist") {
@@ -653,6 +659,7 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="import-ics" title="从 .ics 日历文件导入任务与倒数日（也可直接粘贴内容）">导入 ICS</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
@@ -686,6 +693,10 @@ function renderWeekView(ctx: ViewCtx, weekStart: number): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "import-ics") {
+            openIcsImportDialog(plugin, () => renderCalendar(ctx));
             return;
         }
         if (act === "gist") {
@@ -749,6 +760,7 @@ function renderDayView(ctx: ViewCtx): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="import-ics" title="从 .ics 日历文件导入任务与倒数日（也可直接粘贴内容）">导入 ICS</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
@@ -791,6 +803,10 @@ function renderDayView(ctx: ViewCtx): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "import-ics") {
+            openIcsImportDialog(plugin, () => renderCalendar(ctx));
             return;
         }
         if (act === "gist") {
@@ -876,6 +892,7 @@ function renderListView(ctx: ViewCtx): void {
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="next">›</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="today">今天</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="ics">导出 ICS</button>
+                <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="import-ics" title="从 .ics 日历文件导入任务与倒数日（也可直接粘贴内容）">导入 ICS</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="gist" title="发布到私密 GitHub Gist，生成可订阅的 ICS 链接">发布到 Gist</button>
                 <button class="b3-button b3-button--outline syfe-pl__minibtn" data-cal-act="newtask">+ 新建日程</button>
             </div>
@@ -903,6 +920,10 @@ function renderListView(ctx: ViewCtx): void {
         }
         if (act === "ics") {
             exportCalendarIcs();
+            return;
+        }
+        if (act === "import-ics") {
+            openIcsImportDialog(plugin, () => renderCalendar(ctx));
             return;
         }
         if (act === "gist") {
@@ -949,6 +970,126 @@ function exportCalendarIcs(): void {
     } catch (e) {
         showMessage(`导出 ICS 失败：${(e as Error)?.message || e}`, 2200, "error");
     }
+}
+
+function openIcsImportDialog(plugin: any, onDone?: () => void): void {
+    const dialog = new Dialog({
+        title: "导入 ICS 日历",
+        width: "640px",
+        height: "600px",
+        content: `<div class="b3-dialog__content syfe-ics-import">
+            <div class="syfe-orphan__hint">从 .ics 文件导入日程：带「倒数日 · / 纪念日 ·」前缀或导入标记的归入倒数日（支持 RRULE 每年重复），其余归入任务日程；定时事件保留开始/结束时间，已完成状态会保留；重复日程自动跳过。</div>
+            <label class="syfe-gist__row" style="margin:10px 0"><span>选择文件</span><input type="file" class="fn__flex-1" id="syfe-ics-file" accept=".ics,text/calendar" /></label>
+            <textarea class="b3-text-field fn__block" id="syfe-ics-text" placeholder="也可以直接粘贴 .ics 文本（BEGIN:VCALENDAR … END:VCALENDAR）" style="min-height:230px;width:100%;resize:vertical;box-sizing:border-box;font-family:monospace"></textarea>
+            <div class="syfe-orphan__status" id="syfe-ics-status" style="margin-top:8px">选择 .ics 文件或粘贴内容后点击导入</div>
+            <div class="syfe-orphan__status" id="syfe-ics-result" style="margin-top:4px;font-weight:600"></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+                <button class="b3-button b3-button--cancel" id="syfe-ics-cancel">关闭</button>
+                <button class="b3-button b3-button--text" id="syfe-ics-import">导入</button>
+            </div>
+        </div>`,
+    });
+    const fileEl = dialog.element.querySelector("#syfe-ics-file") as HTMLInputElement;
+    const textEl = dialog.element.querySelector("#syfe-ics-text") as HTMLTextAreaElement;
+    const statusEl = dialog.element.querySelector("#syfe-ics-status") as HTMLElement;
+    const resultEl = dialog.element.querySelector("#syfe-ics-result") as HTMLElement;
+    const importBtn = dialog.element.querySelector("#syfe-ics-import") as HTMLButtonElement;
+
+    const refreshPreview = () => {
+        const raw = textEl.value;
+        if (!raw.trim()) {
+            statusEl.textContent = "选择 .ics 文件或粘贴内容后点击导入";
+            return;
+        }
+        try {
+            const parsed = parsePlannerIcs(raw);
+            const cds = parsed.events.filter(e => e.countdown).length;
+            statusEl.textContent = `识别到 ${parsed.events.length} 个日程（任务 ${parsed.events.length - cds}、倒数日 ${cds}）`
+                + `${parsed.skippedNoDate ? `，忽略无日期 ${parsed.skippedNoDate}` : ""}`
+                + `${parsed.skippedCancelled ? `，忽略已取消 ${parsed.skippedCancelled}` : ""}`;
+        } catch (e) {
+            statusEl.textContent = `解析失败：${(e as Error)?.message || e}`;
+        }
+    };
+    textEl.addEventListener("input", refreshPreview);
+    fileEl.addEventListener("change", async () => {
+        const file = fileEl.files?.[0];
+        if (!file) return;
+        try {
+            textEl.value = await readLocalTextFile(file);
+            refreshPreview();
+        } catch (e) {
+            statusEl.textContent = `读取文件失败：${(e as Error)?.message || e}`;
+        }
+    });
+    importBtn.addEventListener("click", () => {
+        const raw = textEl.value;
+        if (!raw.trim()) {
+            statusEl.textContent = "请选择 .ics 文件或粘贴 .ics 内容";
+            return;
+        }
+        let parsed: ReturnType<typeof parsePlannerIcs>;
+        try {
+            parsed = parsePlannerIcs(raw);
+        } catch (e) {
+            statusEl.textContent = `解析失败：${(e as Error)?.message || e}`;
+            return;
+        }
+        if (!parsed.events.length) {
+            statusEl.textContent = `没有可导入的 VEVENT 日程${parsed.skippedNoDate ? `（忽略无日期 ${parsed.skippedNoDate}）` : ""}`;
+            return;
+        }
+        const existingTaskKeys = new Set(getTasks().map(t => `${t.due ?? ""}|${t.scheduledTime || t.dueTime || ""}|${t.title}`));
+        const existingCdKeys = new Set(getData().countdowns.map(c => `${c.date}|${c.title}`));
+        let tasksAdded = 0;
+        let cdsAdded = 0;
+        let dup = 0;
+        for (const ev of parsed.events) {
+            if (ev.countdown) {
+                const key = `${ev.date}|${ev.summary}`;
+                if (existingCdKeys.has(key)) {
+                    dup++;
+                    continue;
+                }
+                existingCdKeys.add(key);
+                addCountdown(plugin, {
+                    title: ev.summary,
+                    date: ev.date,
+                    kind: ev.countdownKind,
+                    repeatYearly: ev.yearly,
+                    note: ev.description,
+                });
+                cdsAdded++;
+            } else {
+                const key = `${ev.date}|${ev.time}|${ev.summary}`;
+                if (existingTaskKeys.has(key)) {
+                    dup++;
+                    continue;
+                }
+                existingTaskKeys.add(key);
+                addTask(plugin, {
+                    title: ev.summary,
+                    note: ev.description,
+                    due: ev.date,
+                    scheduledTime: ev.time || undefined,
+                    endTime: ev.endTime || undefined,
+                    estimatedMinutes: ev.estimatedMinutes,
+                    status: ev.done ? "done" : "todo",
+                });
+                tasksAdded++;
+            }
+        }
+        const summary = `导入完成：任务 ${tasksAdded}、倒数日 ${cdsAdded}`
+            + `${dup ? `，跳过重复 ${dup}` : ""}`
+            + `${parsed.skippedNoDate ? `，忽略无日期 ${parsed.skippedNoDate}` : ""}`
+            + `${parsed.skippedCancelled ? `，忽略已取消 ${parsed.skippedCancelled}` : ""}`;
+        resultEl.textContent = summary;
+        statusEl.textContent = "可继续导入，或关闭对话框查看日历";
+        showMessage(summary, 3500, "info");
+        if (tasksAdded || cdsAdded) onDone?.();
+    });
+    dialog.element.querySelector("#syfe-ics-cancel")?.addEventListener("click", () => dialog.destroy());
+    refreshPreview();
 }
 
 function openGistPublishDialog(plugin: any): void {

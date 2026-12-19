@@ -1,6 +1,6 @@
 // 「财务」视图：Momentum Finances 按功能并入规划器。
 // 收支流水分录、月度汇总、预算进度、支出分类环图、近 6 个月收入/支出趋势、明细删除、CSV 导出与月报复制。
-import {confirm, showMessage} from "siyuan";
+import {confirm, Dialog, showMessage} from "siyuan";
 import {ViewCtx} from "../context";
 import {
     addBudgetPlanCategory,
@@ -58,7 +58,7 @@ import {
     updateSavingsBucket,
 } from "../store";
 import {addDays, addMonths, diffDays, formatCNFull, todayKey, yearMonthOf} from "../dates";
-import {emptyState, escapeHTML} from "../ui-common";
+import {emptyState, escapeHTML, readLocalTextFile} from "../ui-common";
 import {BankCard, BankCardKind, BankFeeCycle, DEFAULT_INCOME_CATEGORIES, FinanceData, FinanceEntry, FinanceIncomeMode, FinanceKind, Task} from "../types";
 import {
     bankCardActiveDue,
@@ -85,7 +85,7 @@ import {
     incomeModeShortLabel,
     resolveMonthIncome,
 } from "../finance-income";
-import {buildFinanceWorkbook, buildFinanceYearWorkbook, financeWorkbookFileName, financeYearWorkbookFileName} from "../finance-excel";
+import {buildFinanceWorkbook, buildFinanceYearWorkbook, entriesToFinanceCsv, financeWorkbookFileName, financeYearWorkbookFileName, parseFinanceCsv} from "../finance-excel";
 import {buildFinanceMonthReportMarkdown} from "../finance-report";
 import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
 
@@ -950,6 +950,8 @@ export function renderFinance(ctx: ViewCtx): void {
             <span class="fn__flex-1"></span>
             <span class="syfe-pl__small">今天 ${escapeHTML(formatCNFull(today))}</span>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export>导出 CSV</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-all title="导出全部月份的流水为 CSV 备份（中文表头，可再次导入）">导出全部 CSV</button>
+            <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-import-csv title="从 .csv 导入流水（支持中英文表头/无表头，自动跳过重复与异常行）">导入 CSV</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls title="本月多工作表 Excel（总览/明细/分类/每日/预算与储蓄/周期模板/工作计费）">导出月度 Excel</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-export-xls-year title="当前年份 12 个月年度财务 Excel（总览含 12 个月收支预算表 + 7 个工作表）">导出年度 Excel</button>
             <button class="b3-button b3-button--outline syfe-pl__minibtn" data-fin-copy>复制月报</button>
@@ -1603,6 +1605,36 @@ function bindFinanceEvents(ctx: ViewCtx): void {
         a.click();
         a.remove();
         window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    });
+
+    // 导出全部 CSV（参考 life ledger exportCsv：中文表头全量备份，可再导入）
+    q("[data-fin-export-all]")?.addEventListener("click", () => {
+        const entries = getFinance().entries;
+        if (!entries.length) {
+            showMessage("还没有账目可导出", 2000, "info");
+            return;
+        }
+        try {
+            const csv = entriesToFinanceCsv(entries);
+            const blob = new Blob([`\ufeff${csv}`], {type: "text/csv;charset=utf-8"});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url;
+            a.download = `finance-all-${todayKey()}.csv`;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+            showMessage(`已导出 ${entries.length} 笔全部账目（CSV 备份）`, 2200, "info");
+        } catch (e) {
+            showMessage(`导出全部 CSV 失败：${(e as Error)?.message || e}`, 2500, "error");
+        }
+    });
+
+    // 导入 CSV（参考 life ledger importCsv：容错解析 + 跳过重复与异常行）
+    q("[data-fin-import-csv]")?.addEventListener("click", () => {
+        openFinanceCsvImportDialog(plugin, () => renderFinance(ctx));
     });
 
     // 导出 Excel（SpreadsheetML 多工作表）
@@ -2395,4 +2427,108 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             (row?.querySelector("[data-fs-edit-save]") as HTMLElement | null)?.click();
         }
     });
+}
+
+/** 导入记账 CSV（参考 life ledger importCsv 按功能并入财务视图）。 */
+function openFinanceCsvImportDialog(plugin: any, onDone?: () => void): void {
+    const dialog = new Dialog({
+        title: "导入记账 CSV",
+        width: "680px",
+        height: "600px",
+        content: `<div class="b3-dialog__content syfe-fin-csv-import">
+            <div class="syfe-orphan__hint">支持中文表头（日期、收支、分类、金额、备注）、英文表头（date、type、category、amount、note）或无表头；收支可写 收入/支出 或 income/expense；兼容 Excel 的 CRLF、引号、单元格内换行与 YYYY/M/D 日期；重复流水自动跳过，异常行会列出原因。</div>
+            <label class="syfe-gist__row" style="margin:10px 0"><span>选择文件</span><input type="file" class="fn__flex-1" id="syfe-fin-csv-file" accept=".csv,text/csv" /></label>
+            <textarea class="b3-text-field fn__block" id="syfe-fin-csv-text" placeholder="也可以直接粘贴 CSV 内容，例如：&#10;日期,收支,分类,金额,备注&#10;2026-12-20,支出,餐饮,25.5,午餐" style="min-height:230px;width:100%;resize:vertical;box-sizing:border-box;font-family:monospace"></textarea>
+            <div class="syfe-orphan__status" id="syfe-fin-csv-status" style="margin-top:8px">选择 .csv 文件或粘贴内容后点击导入</div>
+            <div class="syfe-orphan__status" id="syfe-fin-csv-result" style="margin-top:4px;font-weight:600"></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+                <button class="b3-button b3-button--cancel" id="syfe-fin-csv-cancel">关闭</button>
+                <button class="b3-button b3-button--text" id="syfe-fin-csv-import">导入</button>
+            </div>
+        </div>`,
+    });
+    const fileEl = dialog.element.querySelector("#syfe-fin-csv-file") as HTMLInputElement;
+    const textEl = dialog.element.querySelector("#syfe-fin-csv-text") as HTMLTextAreaElement;
+    const statusEl = dialog.element.querySelector("#syfe-fin-csv-status") as HTMLElement;
+    const resultEl = dialog.element.querySelector("#syfe-fin-csv-result") as HTMLElement;
+    const importBtn = dialog.element.querySelector("#syfe-fin-csv-import") as HTMLButtonElement;
+
+    const refreshPreview = () => {
+        const raw = textEl.value;
+        if (!raw.trim()) {
+            statusEl.textContent = "选择 .csv 文件或粘贴内容后点击导入";
+            return;
+        }
+        try {
+            const parsed = parseFinanceCsv(raw);
+            const income = parsed.entries.filter(e => e.kind === "income").length;
+            const expense = parsed.entries.length - income;
+            statusEl.textContent = `识别到 ${parsed.entries.length} 笔流水（收入 ${income}、支出 ${expense}）`
+                + `${parsed.skipped.length ? `，异常行 ${parsed.skipped.length}` : ""}`;
+        } catch (e) {
+            statusEl.textContent = `解析失败：${(e as Error)?.message || e}`;
+        }
+    };
+    textEl.addEventListener("input", refreshPreview);
+    fileEl.addEventListener("change", async () => {
+        const file = fileEl.files?.[0];
+        if (!file) return;
+        try {
+            textEl.value = await readLocalTextFile(file);
+            refreshPreview();
+        } catch (e) {
+            statusEl.textContent = `读取文件失败：${(e as Error)?.message || e}`;
+        }
+    });
+    importBtn.addEventListener("click", () => {
+        const raw = textEl.value;
+        if (!raw.trim()) {
+            statusEl.textContent = "请选择 .csv 文件或粘贴 CSV 内容";
+            return;
+        }
+        let parsed: ReturnType<typeof parseFinanceCsv>;
+        try {
+            parsed = parseFinanceCsv(raw);
+        } catch (e) {
+            statusEl.textContent = `解析失败：${(e as Error)?.message || e}`;
+            return;
+        }
+        if (!parsed.entries.length) {
+            statusEl.textContent = parsed.skipped.length
+                ? `没有可导入的流水，异常行 ${parsed.skipped.length} 行`
+                : "没有可导入的流水";
+            resultEl.textContent = parsed.skipped.slice(0, 3).map(s => `第 ${s.line} 行：${s.reason}`).join("；");
+            return;
+        }
+        const existing = new Set(getFinance().entries.map(e => `${e.date}|${e.kind}|${e.amount}|${e.category}|${e.note ?? ""}`));
+        let added = 0;
+        let dup = 0;
+        for (const e of parsed.entries) {
+            const amount = Math.round(Math.abs(Number(e.amount) || 0) * 100) / 100;
+            const category = String(e.category || "").trim().slice(0, 30) || "其他";
+            const note = String(e.note || "").slice(0, 200);
+            const key = `${e.date}|${e.kind}|${amount}|${category}|${note}`;
+            if (existing.has(key)) {
+                dup++;
+                continue;
+            }
+            const created = addFinanceEntry(plugin, {date: e.date, kind: e.kind, amount, category, note});
+            if (!created) {
+                parsed.skipped.push({line: 0, reason: `无法写入流水：${e.date} ${e.category} ${e.amount}`});
+                continue;
+            }
+            existing.add(key);
+            added++;
+        }
+        const summary = `导入完成：新增 ${added} 笔`
+            + `${dup ? `，跳过重复 ${dup}` : ""}`
+            + `${parsed.skipped.length ? `，跳过异常行 ${parsed.skipped.length}` : ""}`;
+        resultEl.textContent = summary;
+        const skippedPreview = parsed.skipped.slice(0, 3).map(s => `第 ${s.line} 行：${s.reason}`).join("；");
+        statusEl.textContent = skippedPreview || "可继续导入，或关闭对话框查看流水";
+        showMessage(summary, 3200, "info");
+        if (added) onDone?.();
+    });
+    dialog.element.querySelector("#syfe-fin-csv-cancel")?.addEventListener("click", () => dialog.destroy());
+    refreshPreview();
 }
