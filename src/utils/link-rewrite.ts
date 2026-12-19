@@ -9,7 +9,7 @@
 import {readTextFile, writeFile} from "../api/file";
 import {dirname, basename} from "./path";
 import {collectScanRoots, walkFiles, isDataRootPath, getLinkIndex, lookupInIndex, normPath} from "./wikilink";
-import {getBacklinkScanFilter} from "./config";
+import {getBacklinkScanFilter, isRenameDeletePathIgnored} from "./config";
 
 const MD_EXTS = new Set([".md", ".markdown"]);
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
@@ -107,18 +107,37 @@ function resolveWikiTarget(
     return bareIsOld && stripMd(target).toLowerCase() === oldStem.toLowerCase() ? normPath(oldPath) : null;
 }
 
+/** 链接显示文本正好是旧文件名/旧短名时，跟随改成新文件名/新短名；自定义文字保持原样 */
+function rewriteSelfDisplayText(text: string, oldPath: string, newPath: string, oldStem: string): string | null {
+    const trimmed = text.trim();
+    if (!trimmed) return null;
+    const oldBase = basename(oldPath);
+    const newBase = basename(newPath);
+    const newStem = stripMd(newBase);
+    const lower = trimmed.toLowerCase();
+    if (lower === oldBase.toLowerCase()) return newBase;
+    if (lower === oldStem.toLowerCase()) return newStem;
+    return null;
+}
+
 function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string, bareIsOld: boolean, index: any): string | null {
     const bang = raw.startsWith("!") ? "!" : "";
     const body = raw.slice(bang.length + 2, -2);
     const pipe = body.indexOf("|");
     const targetPart = pipe >= 0 ? body.slice(0, pipe) : body;
-    const alias = pipe >= 0 ? body.slice(pipe) : "";
+    let alias = pipe >= 0 ? body.slice(pipe) : "";
     const hash = targetPart.indexOf("#");
     const target = hash >= 0 ? targetPart.slice(0, hash) : targetPart;
     const anchor = hash >= 0 ? targetPart.slice(hash) : "";
     if (!target.trim()) return null;
     const resolved = resolveWikiTarget(sourcePath, target, oldPath, oldStem, bareIsOld, index);
     if (!resolved || resolved !== normPath(oldPath)) return null;
+    // 嵌入的别名常是尺寸（![[img|300]]），不当作显示文字改写
+    if (!bang && pipe >= 0) {
+        const aliasText = body.slice(pipe + 1);
+        const nextAlias = rewriteSelfDisplayText(aliasText, oldPath, newPath, oldStem);
+        if (nextAlias !== null) alias = `|${nextAlias}`;
+    }
     const hadPath = /[\\/]/.test(target) || target.startsWith(".");
     const hadExt = /\.(md|markdown)$/i.test(target);
     let next: string;
@@ -132,10 +151,10 @@ function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: 
     return `${bang}[[${next}${anchor}${alias}]]`;
 }
 
-function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, newPath: string): string | null {
-    const m = /^(!?\[[^\]]*\]\()([^)]+)(\))$/.exec(raw);
+function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string): string | null {
+    const m = /^(!?\[)([^\]]*)(\]\()([^)]+)(\))$/.exec(raw);
     if (!m) return null;
-    const inner = m[2];
+    const inner = m[4];
     const {target, suffix} = splitPos(inner);
     if (!target) return null;
     const resolved = resolveMarkdownTarget(sourcePath, target);
@@ -143,7 +162,12 @@ function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, n
     let rel = relPath(dirname(sourcePath), newPath);
     rel = rel.replace(/ /g, "%20");
     const prefix = target.startsWith("./") ? "./" : "";
-    return `${m[1]}${prefix}${rel}${suffix}${m[3]}`;
+    let label = m[2];
+    if (!m[1].startsWith("!")) {
+        const nextLabel = rewriteSelfDisplayText(label, oldPath, newPath, oldStem);
+        if (nextLabel !== null) label = nextLabel;
+    }
+    return `${m[1]}${label}${m[3]}${prefix}${rel}${suffix}${m[5]}`;
 }
 
 function rewriteHtmlAttr(raw: string, sourcePath: string, oldPath: string, newPath: string): string | null {
@@ -176,7 +200,7 @@ function rewriteLine(
             return next ?? raw;
         });
         s = s.replace(/!?\[[^\]\n]*\]\([^)]+\)/g, (raw) => {
-            const next = rewriteMarkdownLink(raw, sourcePath, oldPath, newPath);
+            const next = rewriteMarkdownLink(raw, sourcePath, oldPath, newPath, oldStem);
             if (next !== null) changed = true;
             return next ?? raw;
         });
@@ -216,6 +240,13 @@ export function rewriteLinksInContent(
             if (/^---\s*$/.test(raw)) {
                 inFrontmatter = false;
                 frontmatterDone = true;
+                continue;
+            }
+            // frontmatter 里的双链/Markdown 链接同样跟随重命名（frontmatter-markdown-links）
+            const next = rewriteLine(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index);
+            if (next !== null) {
+                hits.push({line: i + 1, before: raw, after: next});
+                lines[i] = next;
             }
             continue;
         }
@@ -244,6 +275,7 @@ export function rewriteLinksInContent(
 export async function collectLinkRewrites(oldPath: string, newPath: string): Promise<RewriteSource[]> {
     const roots = collectScanRoots();
     if (roots.length === 0) return [];
+    if (isRenameDeletePathIgnored(oldPath) || isRenameDeletePathIgnored(newPath)) return [];
     const files: {path: string; name: string; size: number; updated: string}[] = [];
     for (const root of roots) {
         await walkFiles(root, files, {
@@ -264,6 +296,7 @@ export async function collectLinkRewrites(oldPath: string, newPath: string): Pro
     for (const f of files) {
         const key = normPath(f.path);
         if (key === oldKey || seen.has(key)) continue;
+        if (isRenameDeletePathIgnored(f.path)) continue;
         seen.add(key);
         let content: string;
         try {

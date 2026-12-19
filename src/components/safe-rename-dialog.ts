@@ -4,6 +4,7 @@ import {Dialog, showMessage} from "siyuan";
 import {basename, dirname, joinPath} from "../utils/path";
 import {renameFile} from "../api/file";
 import {collectLinkRewrites, applyLinkRewrites, type RewriteSource} from "../utils/link-rewrite";
+import {isRenameDeletePathIgnored} from "../utils/config";
 
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch] as string));
@@ -90,6 +91,13 @@ export function openSafeRenameDialog(path: string, onDone?: (newPath: string) =>
             return;
         }
         newPath = joinPath(dirname(path), name);
+        if (isRenameDeletePathIgnored(path) || isRenameDeletePathIgnored(newPath)) {
+            sources = [];
+            listEl.innerHTML = `<div class="syfe-orphan__empty">该路径在「重命名/删除处理器」范围外：只重命名，不扫描也不改写引用。</div>`;
+            statusEl.textContent = "范围外：仅重命名，不更新引用";
+            applyBtn.disabled = false;
+            return;
+        }
         scanBtn.disabled = true;
         applyBtn.disabled = true;
         statusEl.textContent = "扫描中…";

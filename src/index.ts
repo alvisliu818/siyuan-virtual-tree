@@ -118,7 +118,9 @@ import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
 import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
-import {loadConfig, saveConfig, getIndexFilterText} from "./utils/config";
+import {loadConfig, saveConfig, getIndexFilterText, isRenameDeletePathIgnored, getRenameDeleteScopeFilter} from "./utils/config";
+import {rewriteLinksInContent} from "./utils/link-rewrite";
+import {isCleanupAttachmentPath, planDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
 import {showOpenDialog} from "./utils/open-dialog";
 import {DEFAULT_EXTERNAL_STORAGE_ROOT} from "./utils/external-storage";
@@ -986,6 +988,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabShowPlannerInput?: HTMLInputElement;
     private newTabShowDashboardInput?: HTMLInputElement;
     private deleteCleanupInput?: HTMLInputElement;
+    private renameDeleteScopeIncludeInput?: HTMLInputElement;
+    private renameDeleteScopeExcludeInput?: HTMLInputElement;
+    private deleteCleanupAttachmentEndingsInput?: HTMLInputElement;
+    private deleteCleanupAttachmentPropertiesInput?: HTMLInputElement;
     // 自动快照:开关 + 间隔小时
     private snapshotAutoInput?: HTMLInputElement;
     private snapshotAutoHoursInput?: HTMLInputElement;
@@ -5315,6 +5321,44 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return this.getCssEditorStateForTest();
     }
 
+    // 测试/诊断用:重命名/删除处理器（链接改写、范围过滤、附件分类）
+    renameDeleteRewriteForTest(content: string, sourcePath: string, oldPath: string, newPath: string): any {
+        const oldStem = String(oldPath || "").replace(/\\/g, "/").split("/").pop()!.replace(/\.(md|markdown)$/i, "");
+        const oldBase = String(oldPath || "").replace(/\\/g, "/").split("/").pop()!.toLowerCase();
+        const index: any = {
+            byName: new Map([[oldBase, [oldPath]]]),
+            byStem: new Map([[oldStem.toLowerCase(), [oldPath]]]),
+            byNameLower: new Map(),
+            builtAt: Date.now(),
+            truncated: false,
+        };
+        return rewriteLinksInContent(content, sourcePath, oldPath, newPath, oldStem, true, index);
+    }
+
+    renameDeleteScopeIgnoredForTest(path: string): boolean {
+        return isRenameDeletePathIgnored(path);
+    }
+
+    deleteCleanupClassifyForTest(path: string): Promise<boolean> {
+        return isCleanupAttachmentPath(path);
+    }
+
+    deleteCleanupPlanForTest(notePath: string, referenced: string[]): Promise<any> {
+        return planDeleteCleanup(notePath, referenced);
+    }
+
+    renameDeleteScopeRulesForTest(): any {
+        const f = getRenameDeleteScopeFilter();
+        return {white: f.white.map(r => r.label), black: f.black.map(r => r.label)};
+    }
+
+    async setRenameDeleteConfigForTest(patch: Record<string, any>): Promise<any> {
+        this.config = {...this.config, ...(patch || {})};
+        await saveConfig(this, this.config);
+        const f = getRenameDeleteScopeFilter();
+        return {white: f.white.map(r => r.label), black: f.black.map(r => r.label)};
+    }
+
     // 测试/诊断用:终端配置档案、历史、查找与外观
     getTerminalProfilesForTest(): any[] {
         return listTerminalProfiles();
@@ -6346,6 +6390,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.deleteCleanupInput.type = "checkbox";
         this.deleteCleanupInput.className = "b3-switch";
         addRow("openFiles", "删除后清理", "从 Obsidian advanced-rename-and-delete-handler 迁移：删除一篇 Markdown 笔记后，弹一次确认，把它独占的附件（还有别的笔记在用的绝不删）和因此变空的文件夹一起移入回收站。默认开，每次都要你点确认；关掉后删除不再有额外弹窗", this.deleteCleanupInput);
+
+        const renameDeleteInput = (placeholder: string): HTMLInputElement => {
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "b3-text-field fn__block";
+            input.placeholder = placeholder;
+            return input;
+        };
+        this.renameDeleteScopeIncludeInput = renameDeleteInput("留空 = 全部；如 notes, drafts（逗号或换行分隔，支持子串/正则）");
+        addRow("openFiles", "重命名/删除处理器包含范围", "只对命中的路径更新引用与删除清理（留空 = 全部路径）；逗号或换行分隔，普通文本按路径子串/目录名匹配，也支持 /正则/flags", this.renameDeleteScopeIncludeInput);
+        this.renameDeleteScopeExcludeInput = renameDeleteInput("如 archive, templates（排除优先于包含）");
+        addRow("openFiles", "重命名/删除处理器排除范围", "命中这些规则的路径保持原样：安全重命名仍只改名、不改引用，删除后不弹清理确认；逗号或换行分隔，支持子串/正则", this.renameDeleteScopeExcludeInput);
+        this.deleteCleanupAttachmentEndingsInput = renameDeleteInput(".excalidraw.md, .canvas.md");
+        addRow("openFiles", "按附件处理的 Markdown 结尾", "删除清理/未引用附件扫描时，文件名为这些结尾的 Markdown 也按附件对待（默认 .excalidraw.md，让 Excalidraw 绘图随笔记清理）；逗号或换行分隔，留空 = 不额外识别", this.deleteCleanupAttachmentEndingsInput);
+        this.deleteCleanupAttachmentPropertiesInput = renameDeleteInput("excalidraw-plugin, drawing");
+        addRow("openFiles", "按附件处理的 frontmatter 属性", "Markdown 的 YAML frontmatter 顶层含这些属性名之一时按附件对待（默认 excalidraw-plugin，即带该属性的 .md 绘图）；逗号或换行分隔，留空 = 关闭属性识别", this.deleteCleanupAttachmentPropertiesInput);
 
         const vaultLintBtn = document.createElement("button");
         vaultLintBtn.className = "b3-button b3-button--outline";
@@ -8295,6 +8355,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.startTabTitleInput) this.startTabTitleInput.value = this.config.startTabTitle || "";
         if (this.scriptMenuFolderInput) this.scriptMenuFolderInput.value = this.config.scriptMenuFolder || "scripts/obsidian";
         if (this.deleteCleanupInput) this.deleteCleanupInput.checked = this.config.deleteCleanup !== false;
+        if (this.renameDeleteScopeIncludeInput) this.renameDeleteScopeIncludeInput.value = this.config.renameDeleteScopeInclude ?? DEFAULT_CONFIG.renameDeleteScopeInclude ?? "";
+        if (this.renameDeleteScopeExcludeInput) this.renameDeleteScopeExcludeInput.value = this.config.renameDeleteScopeExclude ?? DEFAULT_CONFIG.renameDeleteScopeExclude ?? "";
+        if (this.deleteCleanupAttachmentEndingsInput) this.deleteCleanupAttachmentEndingsInput.value = this.config.deleteCleanupAttachmentEndings ?? DEFAULT_CONFIG.deleteCleanupAttachmentEndings ?? "";
+        if (this.deleteCleanupAttachmentPropertiesInput) this.deleteCleanupAttachmentPropertiesInput.value = this.config.deleteCleanupAttachmentProperties ?? DEFAULT_CONFIG.deleteCleanupAttachmentProperties ?? "";
         if (this.startSearchBlocksInput) this.startSearchBlocksInput.checked = this.config.startSearchBlocks !== false;
         if (this.startSearchWebUrlInput) this.startSearchWebUrlInput.value = this.config.startSearchWebUrl || DEFAULT_CONFIG.startSearchWebUrl;
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
@@ -8852,6 +8916,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             startTabTitle: (this.startTabTitleInput?.value || "").trim(),
             deleteCleanup: this.deleteCleanupInput?.checked ?? true,
+            renameDeleteScopeInclude: (this.renameDeleteScopeIncludeInput?.value || "").trim(),
+            renameDeleteScopeExclude: (this.renameDeleteScopeExcludeInput?.value || "").trim(),
+            deleteCleanupAttachmentEndings: (this.deleteCleanupAttachmentEndingsInput?.value || "").trim(),
+            deleteCleanupAttachmentProperties: (this.deleteCleanupAttachmentPropertiesInput?.value || "").trim(),
             // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
             customMenuItems: this.config.customMenuItems || [],
             scriptMenuFolder: (this.scriptMenuFolderInput?.value || "").trim() || "scripts/obsidian",

@@ -148,6 +148,13 @@ export interface EditorConfig {
     openHomeOnStartup: boolean;      // 启动思源时自动打开新标签页(HOME 页)
     startTabTitle: string;           // 新标签页页签标题;空 = 默认「新标签页」
     deleteCleanup: boolean;          // 删除 Markdown 笔记后询问清理它独占的附件与变空的文件夹
+    /** 重命名/删除处理器作用范围：只处理命中包含规则（留空=全部）且未命中排除规则的路径，逗号或换行分隔 */
+    renameDeleteScopeInclude: string;
+    renameDeleteScopeExclude: string;
+    /** 删除清理时按「附件」特殊处理的 Markdown 结尾（默认 .excalidraw.md），逗号或换行分隔 */
+    deleteCleanupAttachmentEndings: string;
+    /** 删除清理时 frontmatter 含这些属性名的 Markdown 也按附件处理（默认 excalidraw-plugin），逗号或换行分隔 */
+    deleteCleanupAttachmentProperties: string;
     customMenuItems: CustomMenuItem[]; // 文件树右键菜单里追加的自定义命令项(Commander 核心子集)
     // 「脚本命令」右键子菜单读取的目录(相对工作空间根);空 = 默认 scripts/obsidian
     scriptMenuFolder: string;
@@ -573,6 +580,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     openHomeOnStartup: true,         // 启动自动打开 HOME 页:默认开
     startTabTitle: "",               // 新标签页页签标题:默认空 = 「新标签页」
     deleteCleanup: true,             // 删除后询问清理独占附件:默认开,永远是一次显式确认
+    renameDeleteScopeInclude: "",
+    renameDeleteScopeExclude: "",
+    deleteCleanupAttachmentEndings: ".excalidraw.md",
+    deleteCleanupAttachmentProperties: "excalidraw-plugin",
     customMenuItems: [],             // 右键菜单默认不追加任何项
     scriptMenuFolder: "scripts/obsidian", // 右键「脚本命令」默认扫描工作空间 scripts/obsidian
     snapshotAuto: false,             // 自动快照默认关:定时全库扫描有成本,由用户自己开

@@ -10,7 +10,7 @@
 import {readTextFile, readDir, querySQL} from "../api/file";
 import {basename, dirname, extname, isSiyuanPath, isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {TEXT_EXTENSIONS} from "../constants";
-import {isBacklinkScanAllTextEnabled, getBacklinkScanFilter} from "./config";
+import {isBacklinkScanAllTextEnabled, getBacklinkScanFilter, getDeleteCleanupAttachmentEndings, getDeleteCleanupAttachmentProperties, frontmatterHasAnyProperty} from "./config";
 import {isPathIndexable} from "./index-filter";
 import {
     MD_LINK_RE, WIKILINK_RE, ATTR_RE,
@@ -388,6 +388,9 @@ export async function findUnusedAttachments(opts?: {maxFiles?: number}): Promise
     const maxFiles = opts?.maxFiles ?? 5000;
 
     // 引用来源:Markdown 文本(与未链接文件同一套解析与缓存)
+    const specialEndings = getDeleteCleanupAttachmentEndings();
+    const specialProperties = getDeleteCleanupAttachmentProperties();
+    const propertyAttachments: {path: string; name: string; size: number; updated: string}[] = [];
     const sources: {path: string; name: string; size: number; updated: string}[] = [];
     for (const root of roots) {
         await walkFiles(root, sources, {
@@ -407,15 +410,27 @@ export async function findUnusedAttachments(opts?: {maxFiles?: number}): Promise
             await Promise.all(batch.map(async (f) => {
                 const key = `${f.size}:${f.updated}`;
                 let entry = refCache.get(f.path);
+                let content: string | null = null;
                 if (!entry || entry.key !== key) {
                     try {
-                        const content = await readTextFile(f.path);
+                        content = await readTextFile(f.path);
                         entry = {key, refs: extractRefs(dirname(f.path), content)};
                     } catch {
                         entry = {key, refs: []};
                     }
                     if (refCache.size > 5000) refCache.clear();
                     refCache.set(f.path, entry);
+                }
+                if (specialProperties.length) {
+                    if (entry.props === undefined) {
+                        try {
+                            const text = content !== null ? content : await readTextFile(f.path);
+                            entry.props = frontmatterHasAnyProperty(text, specialProperties);
+                        } catch {
+                            entry.props = false;
+                        }
+                    }
+                    if (entry.props) propertyAttachments.push(f);
                 }
                 for (const ref of entry.refs) {
                     if (ref.target) {
@@ -473,10 +488,12 @@ export async function findUnusedAttachments(opts?: {maxFiles?: number}): Promise
     for (const root of roots) {
         await walkFiles(root, files, {
             exts: ATTACHMENT_EXTS,
+            suffixes: specialEndings,
             maxFiles,
             maxDirs: 8000,
         }, isDataRootPath(root));
     }
+    files.push(...propertyAttachments);
     const seen = new Set<string>();
     return files
         .filter(f => {
@@ -585,7 +602,7 @@ const MAX_SCAN_BYTES = 2 * 1024 * 1024;
 const MD_ONLY_EXTS = new Set([".md", ".markdown"]);
 
 // 内容引用缓存:filePath → {key(size:updated), refs},避免重复读取解析
-const refCache = new Map<string, {key: string; refs: ExtractedRef[]}>();
+const refCache = new Map<string, {key: string; refs: ExtractedRef[]; props?: boolean}>();
 // 文件清单缓存:反链/出链/外链查询共用。遍历挂载根 + stat 全部文件在几千个
 // 文件时也要几百毫秒;15 秒内重复查同一库没必要重走目录。
 const REF_FILES_TTL = 15 * 1000;
