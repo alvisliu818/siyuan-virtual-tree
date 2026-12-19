@@ -26729,6 +26729,25 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-tpl__create { display: flex; align-items: center; gap: 6px; margin-top: 6px; padding-top: 6px; border-top: 1px dashed var(--b3-border-color); }
 .syfe-tpl__create > span { font-size: 12px; flex: none; color: var(--b3-theme-on-surface-variant, #807a75); }
 .syfe-tpl__create input.b3-text-field { height: 28px; padding: 2px 8px; font-size: 12px; }
+.syfe-tpl__create button.b3-button { flex: none; height: 28px; padding: 2px 8px; font-size: 12px; }
+.syfe-tpl__advanced { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
+.syfe-tpl__advanced > summary { cursor: pointer; color: var(--b3-theme-on-surface-variant, #807a75); user-select: none; }
+.syfe-tpl__adv-grid { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 6px; }
+.syfe-tpl__adv-grid label { display: inline-flex; align-items: center; gap: 5px; }
+.syfe-tpl__adv-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 6px; }
+.syfe-tpl__adv-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.syfe-tpl__adv-field > span { color: var(--b3-theme-on-surface-variant, #807a75); font-size: 11px; }
+.syfe-tpl__adv-field textarea.b3-text-field { min-height: 54px; max-height: 96px; padding: 4px 6px; font-size: 12px; font-family: var(--b3-font-family-code, monospace); resize: vertical; }
+.syfe-pdf-outline { display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; }
+.syfe-pdf-outline__filter { flex: none; height: 30px; }
+.syfe-pdf-outline__list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 4px; }
+.syfe-pdf-outline__item { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; border: 0; background: transparent; color: var(--b3-theme-on-background); text-align: left; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.syfe-pdf-outline__item:hover { background: var(--b3-list-hover); }
+.syfe-pdf-outline__item.is-disabled { opacity: .55; cursor: default; }
+.syfe-pdf-outline__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pdf-outline__page { flex: none; font-size: 11px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-pdf-outline__empty { padding: 16px; text-align: center; color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
+.syfe-pdf-outline__foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); }
 
 /* Hearth 便携包与向导 */
 .syfe-dash-wizard__list { max-height: 360px; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 8px 0; padding: 4px; border: 1px solid var(--b3-border-color); border-radius: 6px; }

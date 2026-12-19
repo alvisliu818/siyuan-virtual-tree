@@ -1338,6 +1338,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             else if (act === "delete-page") void deleteCurrentPage();
             else if (act === "fit-page") fitPage();
             else if (act === "cite") openAcademicCitationDialog();
+            else if (act === "outline") void openOutlineDialog();
             else if (act === "copy-deeplink") copyPageDeepLink();
             else if (act === "export-note") void exportAnnotationsNote();
             else if (act === "autosave") toggleAutoSave();
@@ -2144,6 +2145,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                     <option value="dark">夜间</option>
                 </select>
                 <span class="syfe-pdfview-toolbar__sep"></span>
+                <button class="b3-button b3-button--outline" data-pdf-action="outline" title="浏览 PDF 书签 / 大纲目录并跳转页码">大纲</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="cite" title="生成 APA / MLA / Chicago / BibTeX / Markdown 学术引用">引用</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="copy-deeplink" title="复制当前页深链接 [[file.pdf#page=N]]">本页深链</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="export-note" title="把当前 PDF 的所有标注导出为 Markdown 笔记">导出笔记</button>
@@ -2522,6 +2524,127 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         updateToolbarState();
         scheduleAutoSave();
         showMessage("已重做标注修改", 1400, "info");
+    };
+
+    // ===== PDF 大纲 / 书签目录（对应 pdf-plus outline）=====
+    const openOutlineDialog = async () => {
+        if (!pdfDoc) return;
+        let outline: any[] = [];
+        try {
+            outline = (await pdfDoc.getOutline()) || [];
+        } catch {
+            outline = [];
+        }
+        if (!Array.isArray(outline) || !outline.length) {
+            showMessage("当前 PDF 没有书签/大纲目录", 3000, "info");
+            return;
+        }
+        const resolveDestPage = async (dest: any): Promise<number | null> => {
+            try {
+                let explicit = dest;
+                if (typeof explicit === "string") explicit = await pdfDoc.getDestination(explicit);
+                if (!Array.isArray(explicit) || !explicit.length) return null;
+                const ref = explicit[0];
+                if (typeof ref === "number") return ref + 1;
+                if (ref && typeof ref === "object") {
+                    if (typeof ref.pageIndex === "number") return ref.pageIndex + 1;
+                    try {
+                        const idx = await pdfDoc.getPageIndex(ref);
+                        if (typeof idx === "number") return idx + 1;
+                    } catch { /* ignore */ }
+                }
+            } catch { /* ignore */ }
+            return null;
+        };
+        interface OutlineEntry {title: string; depth: number; page: number | null; url?: string; bold?: boolean; italic?: boolean}
+        const entries: OutlineEntry[] = [];
+        const walk = async (items: any[], depth: number) => {
+            for (const it of items || []) {
+                if (!it) continue;
+                const page = it.dest ? await resolveDestPage(it.dest) : null;
+                entries.push({
+                    title: String(it.title || "(无标题)").trim() || "(无标题)",
+                    depth,
+                    page,
+                    url: it.url ? String(it.url) : undefined,
+                    bold: !!it.bold,
+                    italic: !!it.italic,
+                });
+                if (Array.isArray(it.items) && it.items.length) await walk(it.items, depth + 1);
+            }
+        };
+        await walk(outline, 0);
+        if (!entries.length) {
+            showMessage("当前 PDF 大纲为空", 3000, "info");
+            return;
+        }
+        const dlg = new Dialog({
+            title: `PDF 大纲（${entries.length} 项）`,
+            width: "540px",
+            height: "620px",
+            content: `<div class="b3-dialog__content syfe-pdf-outline">
+                <input class="b3-text-field syfe-pdf-outline__filter" id="syfe-pdf-outline-filter" placeholder="筛选书签标题…" />
+                <div class="syfe-pdf-outline__list" id="syfe-pdf-outline-list"></div>
+                <div class="syfe-pdf-outline__foot">
+                    <span id="syfe-pdf-outline-status"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-pdf-outline-close">关闭</button>
+                </div>
+            </div>`,
+        });
+        const filterEl = dlg.element.querySelector("#syfe-pdf-outline-filter") as HTMLInputElement;
+        const listEl = dlg.element.querySelector("#syfe-pdf-outline-list") as HTMLElement;
+        const statusEl = dlg.element.querySelector("#syfe-pdf-outline-status") as HTMLElement;
+        const render = (keyword: string) => {
+            const kw = keyword.trim().toLowerCase();
+            listEl.innerHTML = "";
+            let shown = 0;
+            entries.forEach((entry, idx) => {
+                if (kw && !entry.title.toLowerCase().includes(kw)) return;
+                shown++;
+                const row = document.createElement("button");
+                row.type = "button";
+                row.className = "syfe-pdf-outline__item";
+                row.dataset.outlineIndex = String(idx);
+                if (entry.page != null) row.dataset.outlinePage = String(entry.page);
+                row.style.paddingLeft = `${10 + Math.min(entry.depth, 8) * 16}px`;
+                if (entry.bold) row.style.fontWeight = "600";
+                if (entry.italic) row.style.fontStyle = "italic";
+                const titleEl = document.createElement("span");
+                titleEl.className = "syfe-pdf-outline__title";
+                titleEl.textContent = entry.title;
+                const pageEl = document.createElement("span");
+                pageEl.className = "syfe-pdf-outline__page";
+                pageEl.textContent = entry.page != null ? `第 ${entry.page} 页` : (entry.url ? "链接" : "");
+                row.appendChild(titleEl);
+                row.appendChild(pageEl);
+                if (entry.page == null && !entry.url) {
+                    row.disabled = true;
+                    row.classList.add("is-disabled");
+                }
+                row.addEventListener("click", () => {
+                    if (entry.page != null) {
+                        goToPage(entry.page);
+                        dlg.destroy();
+                        return;
+                    }
+                    if (entry.url) {
+                        try { window.open(entry.url, "_blank"); } catch { showMessage("无法打开外部链接", 2500, "error"); }
+                    }
+                });
+                listEl.appendChild(row);
+            });
+            statusEl.textContent = kw ? `匹配 ${shown} / ${entries.length} 项` : `共 ${entries.length} 项`;
+            if (!shown) {
+                const empty = document.createElement("div");
+                empty.className = "syfe-pdf-outline__empty";
+                empty.textContent = "没有匹配的书签";
+                listEl.appendChild(empty);
+            }
+        };
+        filterEl.addEventListener("input", () => render(filterEl.value));
+        (dlg.element.querySelector("#syfe-pdf-outline-close") as HTMLButtonElement).addEventListener("click", () => dlg.destroy());
+        render("");
+        window.setTimeout(() => filterEl.focus(), 30);
     };
 
     const handle: PdfViewerHandle = {

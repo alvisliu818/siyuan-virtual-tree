@@ -10,17 +10,66 @@ import {walkFiles} from "../utils/wikilink";
 import {joinPath, basename, dirname, extname, normalizePath} from "../utils/path";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {showOpenDialog} from "../utils/open-dialog";
-import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, getVisibleMarkdownSelection} from "../tabs/markdown-tab";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, getVisibleMarkdownSelection, replaceVisibleMarkdown, jumpToNextTemplateCursor} from "../tabs/markdown-tab";
+import {getNativeRequire} from "../utils/native-require";
 
 interface FolderTemplateRule {
     folder: string;
     template: string;
 }
 
+interface FileTemplateRule {
+    regex: string;
+    template: string;
+}
+
+interface TemplateUserCommand {
+    name: string;
+    command: string;
+}
+
+interface TemplateHotkeyRule {
+    template: string;
+    insert: boolean;
+    create: boolean;
+}
+
 interface TemplateConfig {
     folder: string;
     scriptsFolder: string;
     folderTemplates: FolderTemplateRule[];
+    fileTemplates: FileTemplateRule[];
+    triggerOnFileCreation: boolean;
+    triggerOnCreationMode: "none" | "folder" | "regex";
+    onlyTriggerForMatchingFiles: boolean;
+    ignoreFolders: string[];
+    startupTemplates: string[];
+    userCommands: TemplateUserCommand[];
+    enableSystemCommands: boolean;
+    commandTimeout: number;
+    shellPath: string;
+    enableStartupTemplates: boolean;
+    templateHotkeys: TemplateHotkeyRule[];
+}
+
+function emptyConfig(): TemplateConfig {
+    return {
+        folder: "",
+        scriptsFolder: "",
+        folderTemplates: [],
+        fileTemplates: [],
+        triggerOnFileCreation: false,
+        triggerOnCreationMode: "none",
+        onlyTriggerForMatchingFiles: false,
+        ignoreFolders: [],
+        startupTemplates: [],
+        userCommands: [],
+        enableSystemCommands: false,
+        commandTimeout: 5,
+        shellPath: "",
+        enableStartupTemplates: false,
+        templateHotkeys: [],
+    };
 }
 
 interface TemplateItem {
@@ -29,11 +78,12 @@ interface TemplateItem {
 }
 
 const STORAGE_KEY = "templates.json";
-let config: TemplateConfig = {folder: "", scriptsFolder: "", folderTemplates: []};
+let config: TemplateConfig = emptyConfig();
 const AsyncFunction = (new Function("return (async function(){}).constructor")()) as new (...args: string[]) => (...args: any[]) => Promise<any>;
 
 function normalizeConfig(raw: any): TemplateConfig {
     const src = typeof raw === "string" && raw.trim() ? (() => { try { return JSON.parse(raw); } catch { return {}; } })() : (raw || {});
+    const base = emptyConfig();
     const rules: FolderTemplateRule[] = Array.isArray(src?.folderTemplates)
         ? src.folderTemplates
             .filter((r: any) => r && typeof r === "object")
@@ -43,20 +93,73 @@ function normalizeConfig(raw: any): TemplateConfig {
             }))
             .filter((r: FolderTemplateRule) => r.folder && r.template)
         : [];
+    const fileTemplates: FileTemplateRule[] = Array.isArray(src?.fileTemplates)
+        ? src.fileTemplates
+            .filter((r: any) => r && typeof r === "object")
+            .map((r: any) => ({regex: String(r.regex || "").trim(), template: String(r.template || "").trim()}))
+            .filter((r: FileTemplateRule) => r.regex && r.template)
+        : [];
+    const ignoreFolders = Array.isArray(src?.ignoreFolders)
+        ? src.ignoreFolders.map((f: any) => typeof f === "object" && f ? String(f.folder || "") : String(f || ""))
+            .map((f: string) => f.trim().replace(/[\\/]+$/, "")).filter(Boolean)
+        : [];
+    const startupTemplates = Array.isArray(src?.startupTemplates)
+        ? src.startupTemplates.map((t: any) => String(t || "").trim()).filter(Boolean)
+        : [];
+    const userCommands: TemplateUserCommand[] = Array.isArray(src?.userCommands)
+        ? src.userCommands
+            .filter((r: any) => r && typeof r === "object")
+            .map((r: any) => ({name: String(r.name || "").trim(), command: String(r.command || "").trim()}))
+            .filter((r: TemplateUserCommand) => r.name && r.command)
+        : Array.isArray(src?.templates_pairs)
+            ? src.templates_pairs
+                .filter((r: any) => Array.isArray(r) && r.length >= 2)
+                .map((r: any[]) => ({name: String(r[0] || "").trim(), command: String(r[1] || "").trim()}))
+                .filter((r: TemplateUserCommand) => r.name && r.command)
+            : [];
+    const templateHotkeys: TemplateHotkeyRule[] = Array.isArray(src?.templateHotkeys)
+        ? src.templateHotkeys
+            .filter((r: any) => r && typeof r === "object")
+            .map((r: any) => ({template: String(r.template || "").trim(), insert: r.insert !== false, create: r.create === true}))
+            .filter((r: TemplateHotkeyRule) => r.template)
+        : [];
+    const mode = src?.triggerOnCreationMode === "folder" || src?.triggerOnCreationMode === "regex" ? src.triggerOnCreationMode : "none";
+    const timeout = Number(src?.commandTimeout);
     return {
+        ...base,
         folder: String(src?.folder || "").trim().replace(/[\\/]+$/, ""),
         scriptsFolder: String(src?.scriptsFolder || "").trim().replace(/[\\/]+$/, ""),
         folderTemplates: rules,
+        fileTemplates,
+        triggerOnFileCreation: src?.triggerOnFileCreation === true,
+        triggerOnCreationMode: mode,
+        onlyTriggerForMatchingFiles: src?.onlyTriggerForMatchingFiles === true,
+        ignoreFolders,
+        startupTemplates,
+        userCommands,
+        enableSystemCommands: src?.enableSystemCommands === true,
+        commandTimeout: Number.isFinite(timeout) && timeout > 0 ? timeout : 5,
+        shellPath: String(src?.shellPath || "").trim(),
+        enableStartupTemplates: src?.enableStartupTemplates === true,
+        templateHotkeys,
     };
 }
 
 export async function initTemplates(plugin: Plugin): Promise<void> {
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
-        config = raw ? normalizeConfig(raw) : {folder: "", scriptsFolder: "", folderTemplates: []};
+        config = raw ? normalizeConfig(raw) : emptyConfig();
     } catch (e) {
         console.warn("[syfe-tpl] 读取模板设置失败:", e);
-        config = {folder: "", scriptsFolder: "", folderTemplates: []};
+        config = emptyConfig();
+    }
+    registerTemplateHotkeyCommands(plugin as any);
+    refreshTemplateWatcher(plugin as any);
+    if (config.enableStartupTemplates && config.startupTemplates.length) {
+        // 等插件 onload 与布局恢复完成后再执行启动模板（上游在 workspace 就绪后跑，常用于注册 hooks/初始化）。
+        window.setTimeout(() => {
+            void runStartupTemplates(plugin as any).catch(e => console.warn("[syfe-tpl] 启动模板执行失败:", e));
+        }, 1500);
     }
 }
 
@@ -153,6 +256,268 @@ async function resolveFolderTemplate(path: string): Promise<TemplateItem | null>
         || templates.find(t => t.name.toLowerCase() === cleanName.toLowerCase())
         || templates.find(t => t.path.endsWith("/" + cleanName + ".md"))
         || null;
+}
+
+/** 文件正则模板：对 /data 相对路径或完整路径任一处匹配即命中（对应上游 file_templates）。 */
+async function resolveFileTemplate(path: string): Promise<TemplateItem | null> {
+    if (!config.fileTemplates.length) return null;
+    const norm = String(path || "").replace(/\\/g, "/").replace(/\/+/g, "/");
+    const rel = toVaultRelative(norm);
+    const templates = await listTemplates();
+    for (const rule of config.fileTemplates) {
+        let re: RegExp;
+        try {
+            re = new RegExp(rule.regex);
+        } catch (e) {
+            console.warn(`[syfe-tpl] 文件模板正则无效：${rule.regex}`, e);
+            continue;
+        }
+        if (!re.test(norm) && !re.test(rel)) continue;
+        const rawName = rule.template.replace(/\\/g, "/");
+        const cleanName = rawName.replace(/\.md$/i, "");
+        const found = templates.find(t => t.path === rawName)
+            || templates.find(t => t.name === cleanName)
+            || templates.find(t => t.name.toLowerCase() === cleanName.toLowerCase())
+            || templates.find(t => t.path.endsWith("/" + cleanName + ".md"));
+        if (found) return found;
+        // 规则里允许直接写 /data/... 完整模板路径
+        if (rawName.startsWith("/") && await fileExists(rawName.endsWith(".md") ? rawName : `${rawName}.md`)) {
+            const p = normalizePath(rawName.endsWith(".md") ? rawName : `${rawName}.md`);
+            return {path: p, name: basename(p).replace(/\.md$/i, "")};
+        }
+    }
+    return null;
+}
+
+function isIgnoredForCreation(path: string): boolean {
+    const norm = String(path || "").replace(/\\/g, "/").replace(/\/+/g, "/");
+    const rel = toVaultRelative(norm);
+    for (const raw of config.ignoreFolders) {
+        const folder = raw.replace(/\\/g, "/").replace(/\/+/g, "/").replace(/\/+$/, "");
+        if (!folder) continue;
+        if (norm === folder || norm.startsWith(folder + "/")) return true;
+        const folderRel = folder.replace(/^\/?data\/?/i, "").replace(/^\/+/, "");
+        if (folderRel && (rel === folderRel || rel.startsWith(folderRel + "/"))) return true;
+    }
+    return false;
+}
+
+function activeTemplateFileAt(path: string, text: string, selection = ""): ActiveTemplateFile {
+    const fm = parseFrontmatter(text);
+    return {path, text, frontmatter: fm, tags: extractTagsFromText(text, fm), selection};
+}
+
+function resolveTemplateRefOrNameSync(name: string): string {
+    const raw = String(name || "").trim().replace(/\\/g, "/");
+    if (!raw) return "";
+    if (raw.startsWith("/")) return normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
+    if (config.folder) return normalizePath(joinPath(config.folder, raw.endsWith(".md") ? raw : `${raw}.md`));
+    return normalizePath(joinPath("/data", raw.endsWith(".md") ? raw : `${raw}.md`));
+}
+
+/** 在数据目录变化里监听新出现的 Markdown 文件（对应上游 trigger_on_file_creation + folder/regex/none 模式）。 */
+let templateWatcher: any = null;
+let templateWatcherRoot = "";
+const recentCreatedProcessing = new Map<string, number>();
+const pendingCreatedTimers = new Map<string, number>();
+
+export function refreshTemplateWatcher(plugin: any): void {
+    if (!config.triggerOnFileCreation) {
+        try {
+            templateWatcher?.close?.();
+        } catch { /* ignore */ }
+        templateWatcher = null;
+        templateWatcherRoot = "";
+        return;
+    }
+    const req = getNativeRequire();
+    const ws = getWorkspacePath();
+    if (!req || !ws) return;
+    try {
+        const root = toSystemPath("/data", ws);
+        // 已经是同一个根目录的活跃监听时直接复用：配置由回调读取最新值，
+        // 保存设置无需关闭重开（Windows 递归监听立即 close+重开可能丢事件）。
+        if (templateWatcher && templateWatcherRoot === root) return;
+        try {
+            templateWatcher?.close?.();
+        } catch { /* ignore */ }
+        templateWatcher = null;
+        templateWatcherRoot = "";
+        const fs = req("fs");
+        if (!fs?.watch || !fs?.existsSync?.(root)) return;
+        templateWatcher = fs.watch(root, {recursive: true}, (eventType: string, filename: any) => {
+            if (!config.triggerOnFileCreation) return;
+            const rawName = filename ? String(filename) : "";
+            if (!rawName || !/\.md$/i.test(rawName)) return;
+            const rel = rawName.replace(/\\/g, "/").replace(/^\/+/, "");
+            // 忽略插件自身、存储、回收站与内部目录
+            if (/^(data\/)?(plugins|storage|\.siyuan|temp|snippets|widgets|emojis|icons|appearance|conf|history)\//i.test(rel)) return;
+            if (/(^|\/)(\.siyuan|\.trash|\/\.git)\//i.test(rel) || rel.includes("/node_modules/")) return;
+            if (eventType !== "rename" && eventType !== "change") return;
+            const kernelPath = normalizePath(joinPath("/data", rel));
+            if (isIgnoredForCreation(kernelPath)) return;
+            const now = Date.now();
+            const prev = recentCreatedProcessing.get(kernelPath);
+            if (prev && now - prev < 3000) return;
+            const oldTimer = pendingCreatedTimers.get(kernelPath);
+            if (oldTimer) window.clearTimeout(oldTimer);
+            const timer = window.setTimeout(() => {
+                pendingCreatedTimers.delete(kernelPath);
+                void processCreatedMarkdownFile(plugin, kernelPath).catch(e => console.warn("[syfe-tpl] 新建文件触发模板失败:", e));
+            }, 320);
+            pendingCreatedTimers.set(kernelPath, timer);
+        });
+        templateWatcherRoot = root;
+        templateWatcher.on?.("error", (e: any) => console.warn("[syfe-tpl] 文件监听错误:", e));
+    } catch (e) {
+        console.warn("[syfe-tpl] 启动新建文件监听失败:", e);
+    }
+}
+
+async function processCreatedMarkdownFile(plugin: any, path: string): Promise<void> {
+    if (!config.triggerOnFileCreation) return;
+    if (isIgnoredForCreation(path)) return;
+    if (!(await fileExists(path))) return;
+    const st = nativeStat(path);
+    // 只处理刚创建/刚写入的文件，避免对旧文件的外部编辑重复套模板
+    if (st && typeof st.ctimeMs === "number" && Date.now() - st.ctimeMs > 8000) return;
+    let content = "";
+    try { content = await readTextFile(path); } catch { return; }
+    const fmMatch = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(content);
+    const bodyLength = (fmMatch ? content.slice(fmMatch[0].length) : content).length;
+    const mode = config.triggerOnCreationMode;
+    const applyTemplateAndWrite = async (tplPath: string) => {
+        recentCreatedProcessing.set(path, Date.now());
+        const raw = await readTextFile(tplPath);
+        const active = activeTemplateFileAt(path, "");
+        const rendered = (await expandTemplate(raw, plugin, active, {
+            templatePath: tplPath,
+            runMode: TEMPLATE_RUN_MODES.CreateNewFromTemplate,
+            activeFile: path,
+        })).split(CURSOR_MARKER).join("");
+        const finalPath = active.path || path;
+        try { await mkdir(dirname(finalPath)); } catch { /* ignore */ }
+        await writeFile(finalPath, rendered);
+        try { plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
+    };
+    if (bodyLength === 0 && mode === "folder") {
+        const tpl = await resolveFolderTemplate(path);
+        if (tpl) await applyTemplateAndWrite(tpl.path);
+        return;
+    }
+    if (bodyLength === 0 && mode === "regex") {
+        const tpl = await resolveFileTemplate(path);
+        if (tpl) await applyTemplateAndWrite(tpl.path);
+        return;
+    }
+    if (!/\.md$/i.test(path)) return;
+    if (config.onlyTriggerForMatchingFiles && mode !== "none") return;
+    if (content.length > 100000) return;
+    recentCreatedProcessing.set(path, Date.now());
+    const active = activeTemplateFileAt(path, content);
+    const output = await expandTemplate(content, plugin, active, {
+        templatePath: path,
+        runMode: TEMPLATE_RUN_MODES.OverwriteActiveFile,
+        activeFile: path,
+    });
+    const clean = output.split(CURSOR_MARKER).join("");
+    if (clean !== content) {
+        const finalPath = active.path || path;
+        await writeFile(finalPath, clean);
+        try { plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
+    }
+}
+
+/** 启动模板：逐个解析并丢弃输出（常用于注册 tp.hooks.on_all_templates_executed / 初始化用户环境）。 */
+export async function runStartupTemplates(plugin: any): Promise<void> {
+    if (!config.enableStartupTemplates || !config.startupTemplates.length) return;
+    for (const name of config.startupTemplates) {
+        if (!name) continue;
+        try {
+            const tplPath = await resolveTemplateFileRef(name, "启动模板");
+            const raw = await readTextFile(tplPath);
+            const active = activeTemplateFileAt(tplPath, raw);
+            await expandTemplate(raw, plugin, active, {
+                templatePath: tplPath,
+                runMode: TEMPLATE_RUN_MODES.StartupTemplate,
+                activeFile: active.path,
+            });
+        } catch (e) {
+            console.warn(`[syfe-tpl] 启动模板失败：${name}`, e);
+        }
+    }
+}
+
+/** 按模板热键配置动态注册「插入模板 / 用模板新建」命令（需重载插件后生效，与 Obsidian 命令注册一致）。 */
+export function registerTemplateHotkeyCommands(plugin: any): void {
+    if (!plugin?.addCommand || !config.templateHotkeys.length) return;
+    config.templateHotkeys.forEach((entry, idx) => {
+        const tplPath = resolveTemplateRefOrNameSync(entry.template);
+        if (!tplPath) return;
+        const shortName = basename(tplPath).replace(/\.md$/i, "");
+        if (entry.insert) {
+            plugin.addCommand({
+                langKey: `syfeTplHotkeyInsert_${idx}`,
+                langText: `模板：插入 ${shortName}`,
+                hotkey: "",
+                callback: () => void applyTemplateToActiveFile(plugin, tplPath),
+            });
+        }
+        if (entry.create) {
+            plugin.addCommand({
+                langKey: `syfeTplHotkeyCreate_${idx}`,
+                langText: `模板：用 ${shortName} 新建笔记`,
+                hotkey: "",
+                callback: () => void createNoteFromTemplateInteractive(plugin, tplPath),
+            });
+        }
+    });
+}
+
+/** 用户系统命令函数（对应上游 templates_pairs / tp.user.<name>(userArgs)）：执行 shell 并把 userArgs 并进环境变量。 */
+async function loadSystemFunctions(plugin: any): Promise<Record<string, (userArgs?: Record<string, unknown>) => Promise<string>>> {
+    const out: Record<string, (userArgs?: Record<string, unknown>) => Promise<string>> = {};
+    if (!config.enableSystemCommands || !config.userCommands.length) return out;
+    const pairs = config.userCommands.slice();
+    for (const pair of pairs) {
+        if (!pair.name || !pair.command) continue;
+        out[pair.name] = async (userArgs?: Record<string, unknown>): Promise<string> => {
+            const req = getNativeRequire();
+            if (!req) throw new Error(`当前环境不支持执行用户系统命令：${pair.name}`);
+            const cp = req("child_process");
+            if (!cp?.exec) throw new Error(`当前环境不支持执行用户系统命令：${pair.name}`);
+            let cmd = pair.command;
+            try {
+                cmd = await expandTemplate(cmd, plugin, undefined, {runMode: TEMPLATE_RUN_MODES.AppendActiveFile});
+            } catch {
+                // 命令里的模板语法解析失败时按原样执行
+            }
+            let procEnv: Record<string, any> = {};
+            try { procEnv = {...((window as any)?.process?.env || {})}; } catch { /* ignore */ }
+            if (userArgs && typeof userArgs === "object") {
+                for (const [k, v] of Object.entries(userArgs)) procEnv[k] = v == null ? "" : String(v);
+            }
+            const ws = getWorkspacePath();
+            const options: any = {
+                timeout: Math.max(1, Number(config.commandTimeout) || 5) * 1000,
+                cwd: ws || undefined,
+                env: procEnv,
+                maxBuffer: 4 * 1024 * 1024,
+            };
+            if (config.shellPath) options.shell = config.shellPath;
+            return await new Promise<string>((resolve, reject) => {
+                cp.exec(cmd, options, (err: any, stdout: any, stderr: any) => {
+                    if (err) {
+                        const detail = String(stderr || "").trim();
+                        reject(new Error(`Error with User Template ${pair.name}: ${err.message || String(err)}${detail ? ` (${detail})` : ""}`));
+                        return;
+                    }
+                    resolve(String(stdout ?? "").replace(/\s+$/, ""));
+                });
+            });
+        };
+    }
+    return out;
 }
 
 function pad(n: number): string {
@@ -1249,7 +1614,10 @@ async function expandTemplateCore(
     text = text.replace(/\{\{\s*title\s*\}\}/gi, title);
     text = text.replace(/\{\{\s*date(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "YYYY-MM-DD")));
     text = text.replace(/\{\{\s*time(?::([^}]+))?\s*\}\}/gi, (_m, fmt) => fmtDate(String(fmt || "HH:mm")));
-    const userScripts = await loadUserScripts();
+    const userScripts = {
+        ...(await loadUserScripts()),
+        ...(await loadSystemFunctions(ctx.plugin)),
+    };
     const tp = buildTp(active, userScripts, ctx);
     let output = "";
     let rendered: {out: string; getTail: () => string} | null = null;
@@ -1259,9 +1627,7 @@ async function expandTemplateCore(
     } catch (e) {
         output = templateError(e);
     }
-    // 多个 tp.file.cursor() 只保留第一个光标位，其余标记移除
-    let parts = output.split(CURSOR_MARKER);
-    if (parts.length > 2) output = parts[0] + CURSOR_MARKER + parts.slice(1).join("");
+    // 保留全部 tp.file.cursor() 光标位（支持多光标循环跳转）；不再折叠成只保留第一个
     if (ctx.cursorAppends.length) {
         const appended = ctx.cursorAppends.join("");
         const marker = output.indexOf(CURSOR_MARKER);
@@ -1305,13 +1671,156 @@ async function expandTemplate(
     return expandTemplateCore(raw, plugin, active, ctx, opts?.skipAfterHooks);
 }
 
+/** 用指定模板替换当前可见 Markdown 笔记里的全部模板语法（对应上游 replace-in-file-templater / overwrite_active_file_commands）。 */
+export async function replaceTemplatesInActiveFile(plugin: any): Promise<void> {
+    const info = getVisibleMarkdownContent(plugin);
+    if (!info || !info.path) {
+        showMessage("请先打开一篇 Markdown 笔记", 3200, "info");
+        return;
+    }
+    try {
+        const active = activeTemplateFileAt(info.path, info.text, getVisibleMarkdownSelection(plugin));
+        const output = await expandTemplate(info.text, plugin, active, {
+            templatePath: info.path,
+            runMode: TEMPLATE_RUN_MODES.OverwriteActiveFile,
+            activeFile: info.path,
+        });
+        const clean = output.split(CURSOR_MARKER).join("");
+        if (clean.includes("[模板脚本错误:")) {
+            showMessage("模板脚本执行出错，已保留原笔记内容", 4000, "error");
+            return;
+        }
+        if (clean === info.text) {
+            showMessage("当前笔记没有需要替换的模板内容", 3000, "info");
+            return;
+        }
+        const finalPath = active.path || info.path;
+        const applied = replaceVisibleMarkdown(plugin, clean);
+        try {
+            await writeFile(finalPath, clean);
+        } catch {
+            // 可见页签替换已生效时，落盘失败也不能吞掉提示
+        }
+        try { plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
+        showMessage(applied ? "已替换当前笔记中的模板内容" : "已把模板替换结果写入文件", 3200, "info");
+    } catch (e) {
+        showMessage(`替换模板失败：${(e as Error)?.message || e}`, 4000, "error");
+    }
+}
+
+/** 命令面板：跳转到当前笔记里下一个模板光标位置（支持 tp.file.cursor() 多光标循环）。 */
+export async function jumpToNextCursorLocation(plugin: any): Promise<void> {
+    if (!jumpToNextTemplateCursor(plugin)) {
+        showMessage("当前笔记没有待跳转的模板光标位置", 3000, "info");
+    }
+}
+
+/** 从指定模板新建笔记。targetPath 为空时弹窗询问（可留空自动命名）。 */
+export async function createNoteFromTemplate(
+    plugin: any,
+    templatePath: string,
+    targetPath?: string,
+): Promise<string> {
+    if (!templatePath) {
+        showMessage("缺少模板路径", 3000, "error");
+        return "";
+    }
+    const tplRaw = await readTextFile(templatePath).catch(() => "");
+    if (!tplRaw && !(await fileExists(templatePath))) {
+        showMessage(`模板不存在：${templatePath}`, 4000, "error");
+        return "";
+    }
+    const baseName = basename(templatePath).replace(/\.md$/i, "");
+    let target = targetPath;
+    if (target === undefined) {
+        const answer = await openTemplatePromptModal("新笔记路径（留空自动命名）", joinPath("/data", `${baseName}.md`), false);
+        if (answer === null) return "";
+        target = answer;
+    }
+    target = String(target || "").trim().replace(/\\/g, "/");
+    if (!target) target = joinPath("/data", `${baseName}-${Date.now().toString(36)}.md`);
+    if (!target.startsWith("/")) target = "/" + target;
+    if (!/\.md$/i.test(target)) target += ".md";
+    target = normalizePath(target);
+    let finalTarget = target;
+    let suffix = 2;
+    while (await fileExists(finalTarget)) {
+        finalTarget = target.replace(/\.md$/i, `-${suffix++}.md`);
+    }
+    try {
+        await mkdir(dirname(finalTarget));
+    } catch { /* 已存在 */ }
+    const active = activeTemplateFileAt(finalTarget, "");
+    const rendered = (await expandTemplate(tplRaw, plugin, active, {
+        templatePath,
+        runMode: TEMPLATE_RUN_MODES.CreateNewFromTemplate,
+        activeFile: finalTarget,
+    })).split(CURSOR_MARKER).join("");
+    const actualPath = active.path || finalTarget;
+    if (actualPath !== finalTarget) {
+        try { await mkdir(dirname(actualPath)); } catch { /* ignore */ }
+    }
+    await writeFile(actualPath, rendered);
+    try { plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
+    try {
+        (plugin?.openMarkdownTab || plugin?.openMarkdown || plugin?.openFile)?.call(plugin, actualPath);
+    } catch { /* ignore */ }
+    showMessage(`已用模板「${baseName}」新建：${actualPath}`, 3200, "info");
+    return actualPath;
+}
+
+/** 命令面板：选择模板后新建笔记（对应上游 create-new-note-from-template）。 */
+export async function createNoteFromTemplateInteractive(plugin: any, templatePath?: string): Promise<void> {
+    try {
+        let tplPath = templatePath || "";
+        if (!tplPath) {
+            const items = await listTemplates();
+            if (!items.length) {
+                showMessage(config.folder ? "模板文件夹里没有 .md 模板" : "请先在模板设置里选择模板文件夹", 3500, "info");
+                return;
+            }
+            const picked = await openSuggesterModal(items.map(i => i.name), items, false, "选择模板", undefined);
+            if (!picked) return;
+            tplPath = typeof picked === "string" ? picked : String((picked as any).path || "");
+            if (!tplPath) return;
+        }
+        await createNoteFromTemplate(plugin, tplPath);
+    } catch (e) {
+        if (String((e as Error)?.message || e).includes("取消")) return;
+        showMessage(`用模板新建失败：${(e as Error)?.message || e}`, 4000, "error");
+    }
+}
+
+/** 命令面板 / 模板热键：把模板追加到当前可编辑 Markdown 页签；失败时复制到剪贴板。 */
+export async function applyTemplateToActiveFile(plugin: any, templatePath: string): Promise<boolean> {
+    try {
+        const raw = await readTextFile(templatePath);
+        const text = await expandTemplate(raw, plugin, undefined, {
+            templatePath,
+            runMode: TEMPLATE_RUN_MODES.AppendActiveFile,
+        });
+        if (insertMarkdownIntoVisibleTab(plugin, text)) return true;
+        const cleanText = text.split(CURSOR_MARKER).join("");
+        try {
+            await navigator.clipboard?.writeText(cleanText);
+            showMessage("当前没有可编辑的 Markdown 页签，模板已复制到剪贴板", 4000, "info");
+        } catch {
+            showMessage("当前没有可编辑的 Markdown 页签，且复制失败", 4000, "error");
+        }
+        return false;
+    } catch (e) {
+        showMessage(`模板执行失败：${(e as Error)?.message || e}`, 4000, "error");
+        return false;
+    }
+}
+
 export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     let items: TemplateItem[] = [];
     let current: TemplateItem | null = null;
     const dialog = new Dialog({
         title: "模板（Templater）",
         content: `<div class="b3-dialog__content syfe-tpl">
-            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、tp.date.weekday、tp.file.title/folder/path/tags/include/frontmatter/exists、tp.frontmatter、tp.file.cursor()、tp.user.*（用户脚本）、tp.web.request/daily_quote/random_picture、tp.system.prompt/suggester/clipboard；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。文件夹模板可按路径前缀在新建笔记时自动套用。</div>
+            <div class="syfe-tpl__hint">模板是模板文件夹下的 Markdown 文件。支持 {{title}}、{{date}}、{{time}} 与 &lt;% tp.date.now("YYYY-MM-DD") %&gt;、tp.date.weekday、tp.file.title/folder/path/tags/include/frontmatter/exists、tp.frontmatter、tp.file.cursor()（可多处，命令「跳到下一个模板光标」循环）、tp.user.*（用户脚本 / 用户系统命令）、tp.web.request/daily_quote/random_picture、tp.system.prompt/suggester/clipboard；支持 &lt;%* %&gt; JS 语句块（可 await、tR 累积输出）与 &lt;%= %&gt; 表达式输出。文件夹模板 / 文件正则模板可在新建文件时自动套用，另有启动模板、模板热键与「替换当前文件模板」命令。</div>
             <div class="syfe-tpl__folder">
                 <span>模板文件夹</span>
                 <input class="b3-text-field fn__flex-1" id="syfe-tpl-folder" placeholder="选择一个存放 .md 模板的文件夹" />
@@ -1334,9 +1843,48 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
                     <span>新建笔记</span>
                     <input class="b3-text-field fn__flex-1" id="syfe-tpl-create-path" placeholder="目标路径，如 /data/notes/新笔记.md" />
                     <button class="b3-button b3-button--outline" id="syfe-tpl-create-btn">按规则新建</button>
+                    <button class="b3-button" id="syfe-tpl-create-selected" title="用左侧选中的模板新建到该路径，不看文件夹规则">用选中模板新建</button>
                 </div>
                 <datalist id="syfe-tpl-template-names"></datalist>
             </div>
+            <details class="syfe-tpl__advanced">
+                <summary>新建文件触发 / 文件正则模板 / 忽略目录 / 启动模板 / 用户系统命令 / 模板热键</summary>
+                <div class="syfe-tpl__adv-grid">
+                    <label><input type="checkbox" id="syfe-tpl-trigger-enable"> 新建文件时自动执行模板（trigger_on_file_creation）</label>
+                    <label>触发模式
+                        <select class="b3-select" id="syfe-tpl-trigger-mode">
+                            <option value="none">none：仅替换新 Markdown 里的模板命令</option>
+                            <option value="folder">folder：套用文件夹前缀模板</option>
+                            <option value="regex">regex：套用文件正则模板</option>
+                        </select>
+                    </label>
+                    <label><input type="checkbox" id="syfe-tpl-trigger-only"> 仅触发匹配规则的文件（only_trigger_for_matching_files）</label>
+                </div>
+                <div class="syfe-tpl__adv-cols">
+                    <label class="syfe-tpl__adv-field"><span>文件正则模板（每行：正则 =&gt; 模板名/路径）</span>
+                        <textarea class="b3-text-field" id="syfe-tpl-file-templates" spellcheck="false" placeholder="^journal/\\d{4}-\\d{2}-\\d{2}\\.md$ => 日记模板"></textarea>
+                    </label>
+                    <label class="syfe-tpl__adv-field"><span>忽略目录（每行一个，不触发新建模板）</span>
+                        <textarea class="b3-text-field" id="syfe-tpl-ignore-folders" spellcheck="false" placeholder="/data/templates&#10;/data/archive"></textarea>
+                    </label>
+                    <label class="syfe-tpl__adv-field"><span>启动模板（每行一个模板名/路径，启动后执行并丢弃输出）</span>
+                        <textarea class="b3-text-field" id="syfe-tpl-startup-templates" spellcheck="false" placeholder="init-hooks"></textarea>
+                    </label>
+                    <label class="syfe-tpl__adv-field"><span>用户系统命令（每行：函数名 =&gt; 命令，模板里用 tp.user.函数名(userArgs) 调用）</span>
+                        <textarea class="b3-text-field" id="syfe-tpl-user-commands" spellcheck="false" placeholder="git_status => git status --short"></textarea>
+                    </label>
+                    <label class="syfe-tpl__adv-field"><span>模板热键命令（每行：模板名 =&gt; insert,create；保存后重载插件生效）</span>
+                        <textarea class="b3-text-field" id="syfe-tpl-hotkeys" spellcheck="false" placeholder="日记模板 => insert&#10;会议模板 => insert,create"></textarea>
+                    </label>
+                    <div class="syfe-tpl__adv-grid">
+                        <label><input type="checkbox" id="syfe-tpl-enable-startup"> 启用启动模板（enable_startup_templates）</label>
+                        <label><input type="checkbox" id="syfe-tpl-enable-system"> 启用用户系统命令（enable_system_commands）</label>
+                        <label>命令超时（秒）<input class="b3-text-field" id="syfe-tpl-command-timeout" type="number" min="1" step="1" value="5" style="width:90px" /></label>
+                        <label>Shell 路径（留空使用系统默认）<input class="b3-text-field" id="syfe-tpl-shell-path" placeholder="如 C:\\Windows\\System32\\bash.exe" /></label>
+                        <button class="b3-button b3-button--outline" id="syfe-tpl-adv-save">保存高级设置</button>
+                    </div>
+                </div>
+            </details>
             <div class="syfe-tpl__body">
                 <div class="syfe-tpl__side">
                     <div class="syfe-tpl__side-actions">
@@ -1368,6 +1916,65 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
     const statusEl = dialog.element.querySelector("#syfe-tpl-status") as HTMLElement;
     folderEl.value = config.folder;
     scriptsFolderEl.value = config.scriptsFolder;
+    const triggerEnableEl = dialog.element.querySelector("#syfe-tpl-trigger-enable") as HTMLInputElement;
+    const triggerModeEl = dialog.element.querySelector("#syfe-tpl-trigger-mode") as HTMLSelectElement;
+    const triggerOnlyEl = dialog.element.querySelector("#syfe-tpl-trigger-only") as HTMLInputElement;
+    const fileTemplatesEl = dialog.element.querySelector("#syfe-tpl-file-templates") as HTMLTextAreaElement;
+    const ignoreFoldersEl = dialog.element.querySelector("#syfe-tpl-ignore-folders") as HTMLTextAreaElement;
+    const startupTemplatesEl = dialog.element.querySelector("#syfe-tpl-startup-templates") as HTMLTextAreaElement;
+    const userCommandsEl = dialog.element.querySelector("#syfe-tpl-user-commands") as HTMLTextAreaElement;
+    const hotkeysEl = dialog.element.querySelector("#syfe-tpl-hotkeys") as HTMLTextAreaElement;
+    const enableStartupEl = dialog.element.querySelector("#syfe-tpl-enable-startup") as HTMLInputElement;
+    const enableSystemEl = dialog.element.querySelector("#syfe-tpl-enable-system") as HTMLInputElement;
+    const commandTimeoutEl = dialog.element.querySelector("#syfe-tpl-command-timeout") as HTMLInputElement;
+    const shellPathEl = dialog.element.querySelector("#syfe-tpl-shell-path") as HTMLInputElement;
+    const fillAdvanced = () => {
+        triggerEnableEl.checked = config.triggerOnFileCreation;
+        triggerModeEl.value = config.triggerOnCreationMode;
+        triggerOnlyEl.checked = config.onlyTriggerForMatchingFiles;
+        fileTemplatesEl.value = config.fileTemplates.map(r => `${r.regex} => ${r.template}`).join("\n");
+        ignoreFoldersEl.value = config.ignoreFolders.join("\n");
+        startupTemplatesEl.value = config.startupTemplates.join("\n");
+        userCommandsEl.value = config.userCommands.map(r => `${r.name} => ${r.command}`).join("\n");
+        hotkeysEl.value = config.templateHotkeys.map(r => `${r.template} => ${[r.insert ? "insert" : "", r.create ? "create" : ""].filter(Boolean).join(",")}`).join("\n");
+        enableStartupEl.checked = config.enableStartupTemplates;
+        enableSystemEl.checked = config.enableSystemCommands;
+        commandTimeoutEl.value = String(config.commandTimeout || 5);
+        shellPathEl.value = config.shellPath || "";
+    };
+    fillAdvanced();
+    const splitPairs = (text: string, sep = "=>"): Array<[string, string]> => String(text || "")
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(line => {
+            const idx = line.indexOf(sep);
+            if (idx < 0) return [line.trim(), ""] as [string, string];
+            return [line.slice(0, idx).trim(), line.slice(idx + sep.length).trim()] as [string, string];
+        });
+    (dialog.element.querySelector("#syfe-tpl-adv-save") as HTMLButtonElement).addEventListener("click", async () => {
+        config.triggerOnFileCreation = triggerEnableEl.checked;
+        config.triggerOnCreationMode = (triggerModeEl.value === "folder" || triggerModeEl.value === "regex" ? triggerModeEl.value : "none");
+        config.onlyTriggerForMatchingFiles = triggerOnlyEl.checked;
+        config.fileTemplates = splitPairs(fileTemplatesEl.value).filter(([a, b]) => a && b).map(([regex, template]) => ({regex, template}));
+        config.ignoreFolders = ignoreFoldersEl.value.split(/\r?\n/).map(s => s.trim().replace(/[\\/]+$/, "")).filter(Boolean);
+        config.startupTemplates = startupTemplatesEl.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        config.userCommands = splitPairs(userCommandsEl.value).filter(([a, b]) => a && b).map(([name, command]) => ({name, command}));
+        config.templateHotkeys = splitPairs(hotkeysEl.value).map(([t, flags]) => {
+            const parts = flags.split(/[,\s]+/).map(s => s.toLowerCase()).filter(Boolean);
+            const insert = !parts.length || parts.includes("insert");
+            const create = parts.includes("create");
+            return {template: t, insert, create};
+        }).filter(r => r.template && (r.insert || r.create));
+        config.enableStartupTemplates = enableStartupEl.checked;
+        config.enableSystemCommands = enableSystemEl.checked;
+        config.commandTimeout = Math.max(1, Number(commandTimeoutEl.value) || 5);
+        config.shellPath = shellPathEl.value.trim();
+        await saveConfig(plugin as any);
+        refreshTemplateWatcher(plugin as any);
+        fillAdvanced();
+        statusEl.textContent = "高级设置已保存（模板热键命令需重载插件后生效）";
+    });
 
     const renderNames = () => {
         namesEl.innerHTML = items.map(it => `<option value="${it.name.replace(/"/g, "&quot;")}"></option>`).join("");
@@ -1599,6 +2206,26 @@ export async function openTemplatesDialog(plugin: Plugin): Promise<void> {
             }
         } catch (e) {
             showMessage(`按规则新建失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    });
+    (dialog.element.querySelector("#syfe-tpl-create-selected") as HTMLButtonElement).addEventListener("click", async () => {
+        if (!current) {
+            showMessage("先在左侧选择一个模板", 3000, "error");
+            return;
+        }
+        let path = createPathEl.value.trim().replace(/\\/g, "/");
+        if (!path) {
+            path = joinPath("/data", `${current.name}.md`);
+        }
+        if (!path.startsWith("/")) path = "/" + path;
+        if (!/\.md$/i.test(path)) path += ".md";
+        try {
+            const created = await createNoteFromTemplate(plugin as any, current.path, path);
+            if (!created) return;
+            statusEl.textContent = `已用模板「${current.name}」新建：${created}`;
+            createPathEl.value = "";
+        } catch (e) {
+            showMessage(`用模板新建失败：${(e as Error)?.message || e}`, 4000, "error");
         }
     });
     (dialog.element.querySelector("#syfe-tpl-close") as HTMLButtonElement).addEventListener("click", () => dialog.destroy());
