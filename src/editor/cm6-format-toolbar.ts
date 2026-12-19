@@ -3,12 +3,14 @@
 // 只在 CM6 实时预览的编辑面显示;阅读态/只读态不挂。按钮走 CM6 原生命令,
 // 不直接操作 DOM,选区/撤销栈与快捷键行为一致。工具条本身不抢焦点:
 // mousedown 先 preventDefault,点击后命令执行完再把焦点还给编辑器。
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {showPanel, type Command, type EditorView} from "@codemirror/view";
 import type {Extension} from "@codemirror/state";
 import {undo, redo} from "@codemirror/commands";
 import {makeToggleInlineCommand, insertLinkCommand} from "./cm6-inline";
 import {openMarkdownOutlineDialog} from "../components/markdown-outline-dialog";
+import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {chatCompletion} from "../api/ai";
 
 interface FormatAction {
     label: string;
@@ -21,6 +23,8 @@ interface FormatAction {
     palette?: "color" | "background";
     /** 按钮前插入分组分隔线 */
     dividerBefore?: boolean;
+    /** AI 改写/续写类型(不传为普通同步命令) */
+    ai?: "continue" | "polish" | "concise" | "expand" | "custom";
 }
 
 /** 对选中的每一行加/去前缀;已经在用该前缀的行再次点击会去掉。 */
@@ -306,6 +310,186 @@ function toggleFocusMode(): Command {
     };
 }
 
+// ===== Editing Toolbar:AI 续写 / 改写(按功能并入工具条,调用模型管理里的对话模型) =====
+const aiBusyViews = new WeakSet<EditorView>();
+
+function cleanAiOutput(raw: string): string {
+    let out = String(raw || "").trim();
+    const fence = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(out);
+    if (fence) out = fence[1].trim();
+    out = out.replace(/^(?:改写后(?:的文本|内容)?|润色后(?:的文本|内容)?|续写(?:内容)?)\s*[:：]\s*/i, "");
+    return out.trim();
+}
+
+async function generateAiText(plugin: any, system: string, user: string): Promise<string> {
+    if (!plugin) throw new Error("未找到插件实例，无法读取模型配置");
+    const state = await loadModelHub(plugin);
+    const model = chatModel(state);
+    if (!model) throw new Error("未配置可用的对话模型，请先在模型管理中配置");
+    const cfg = toAiConfig(model);
+    return cleanAiOutput(await chatCompletionText(cfg, system, user));
+}
+
+async function chatCompletionText(cfg: any, system: string, user: string): Promise<string> {
+    return chatCompletion(cfg, [
+        {role: "system", content: system},
+        {role: "user", content: user},
+    ], {temperature: 0.4});
+}
+
+/** 取改写范围:有选区用选区,否则扩展为光标所在段落(前后空行之间)。 */
+function rewriteRangeOf(view: EditorView): {from: number; to: number; text: string} {
+    const sel = view.state.selection.main;
+    if (!sel.empty) {
+        return {from: sel.from, to: sel.to, text: view.state.doc.sliceString(sel.from, sel.to)};
+    }
+    const doc = view.state.doc;
+    const head = sel.head;
+    let line = doc.lineAt(head);
+    let first = line;
+    while (first.number > 1) {
+        const prev = doc.line(first.number - 1);
+        if (!prev.text.trim()) break;
+        first = prev;
+    }
+    let last = line;
+    while (last.number < doc.lines) {
+        const next = doc.line(last.number + 1);
+        if (!next.text.trim()) break;
+        last = next;
+    }
+    return {from: first.from, to: last.to, text: doc.sliceString(first.from, last.to)};
+}
+
+function replaceRange(view: EditorView, from: number, to: number, insert: string): void {
+    if (!insert) return;
+    view.dispatch({
+        changes: {from, to, insert},
+        selection: {anchor: from + insert.length},
+        userEvent: "input",
+    });
+    view.focus();
+}
+
+function promptCustomRewrite(): Promise<string | null> {
+    return new Promise((resolve) => {
+        const dialog = new Dialog({
+            title: "AI 自定义改写",
+            content: `<div class="b3-dialog__content syfe-ai-rewrite-dialog">
+                <div class="syfe-orphan__hint">描述你想要的改写方式（例如：改成正式公文风格 / 转为要点清单 / 翻译成英文）。将作用于当前选区，未选中时作用于光标所在段落。</div>
+                <textarea class="b3-text-field fn__block" id="syfe-ai-rewrite-instruction" rows="4" placeholder="请把这段文字改写得更正式、条理更清晰"></textarea>
+                <div class="syfe-orphan__actions" style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
+                    <button class="b3-button b3-button--cancel" id="syfe-ai-rewrite-cancel" type="button">取消</button>
+                    <button class="b3-button b3-button--text" id="syfe-ai-rewrite-ok" type="button">开始改写</button>
+                </div>
+            </div>`,
+            width: "520px",
+            height: "300px",
+        });
+        const input = dialog.element.querySelector("#syfe-ai-rewrite-instruction") as HTMLTextAreaElement;
+        let settled = false;
+        const finish = (value: string | null) => {
+            if (settled) return;
+            settled = true;
+            try { dialog.destroy(); } catch { /* 已关闭 */ }
+            resolve(value);
+        };
+        (dialog.element.querySelector("#syfe-ai-rewrite-ok") as HTMLButtonElement).addEventListener("click", () => {
+            const v = input.value.trim();
+            if (!v) {
+                showMessage("请先输入改写要求", 2500, "info");
+                input.focus();
+                return;
+            }
+            finish(v);
+        });
+        (dialog.element.querySelector("#syfe-ai-rewrite-cancel") as HTMLButtonElement).addEventListener("click", () => finish(null));
+        setTimeout(() => input.focus(), 0);
+    });
+}
+
+async function runAiAction(view: EditorView, plugin: any, kind: NonNullable<FormatAction["ai"]>): Promise<void> {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法调用 AI", 3000, "error");
+        return;
+    }
+    if (aiBusyViews.has(view)) {
+        showMessage("AI 正在处理，请稍候…", 2000, "info");
+        return;
+    }
+    aiBusyViews.add(view);
+    try {
+        if (kind === "continue") {
+            const sel = view.state.selection.main;
+            const before = view.state.doc.sliceString(0, sel.to);
+            const context = before.length > 6000 ? before.slice(-6000) : before;
+            if (!context.trim()) {
+                showMessage("请先输入一些内容，再使用 AI 续写", 3000, "info");
+                return;
+            }
+            showMessage("AI 续写中…", 2000, "info");
+            const out = await generateAiText(
+                plugin,
+                "你是写作助手。根据上文自然续写一小段（约 1-3 句），沿用原文语言、语气和 Markdown 风格。只输出续写的新增内容，不要重复上文，不要解释。",
+                `上文：\n${context}`,
+            );
+            if (!out) {
+                showMessage("AI 未返回续写内容", 3000, "info");
+                return;
+            }
+            let insert = out;
+            const beforeChar = sel.to > 0 ? view.state.doc.sliceString(sel.to - 1, sel.to) : "";
+            if (/[A-Za-z0-9)]/.test(beforeChar) && /^[A-Za-z0-9(]/.test(insert)) insert = ` ${insert}`;
+            if (/[.!?。！？]$/.test(beforeChar) === false && beforeChar && !/\s/.test(beforeChar) && /^[A-Za-z]/.test(insert)) insert = ` ${insert}`;
+            replaceRange(view, sel.to, sel.to, insert);
+            showMessage("AI 续写已插入", 2500, "info");
+            return;
+        }
+
+        const range = rewriteRangeOf(view);
+        if (!range.text.trim()) {
+            showMessage("没有可改写的文本：请先选中文字或把光标放在段落中", 3000, "info");
+            return;
+        }
+        let system = "";
+        let user = `原文：\n${range.text}`;
+        if (kind === "polish") {
+            system = "你是中文写作编辑。请润色用户提供的 Markdown 文本：修正错别字与语病、提升清晰度和表达力，保留原意、Markdown 结构、链接与代码。只输出润色后的正文，不要解释。";
+            showMessage("AI 润色中…", 2000, "info");
+        } else if (kind === "concise") {
+            system = "你是中文写作编辑。请精简压缩用户提供的 Markdown 文本：删除冗余和重复表述，保留关键信息、Markdown 结构、链接与代码。只输出精简后的正文，不要解释。";
+            showMessage("AI 精简中…", 2000, "info");
+        } else if (kind === "expand") {
+            system = "你是中文写作助手。请扩写用户提供的 Markdown 文本：保持原意，补充必要的解释、细节或例子，沿用原有 Markdown 结构。只输出扩写后的正文，不要解释。";
+            showMessage("AI 扩写中…", 2000, "info");
+        } else {
+            const instruction = await promptCustomRewrite();
+            if (!instruction) return;
+            system = `你是 Markdown 写作助手。请严格按用户要求改写给定文本，只输出改写后的正文，不要解释。\n改写要求：${instruction}`;
+            user = `${user}\n\n改写要求：${instruction}`;
+            showMessage("AI 改写中…", 2000, "info");
+        }
+        const out = await generateAiText(plugin, system, user);
+        if (!out) {
+            showMessage("AI 未返回改写内容", 3000, "info");
+            return;
+        }
+        replaceRange(view, range.from, range.to, out);
+        showMessage("AI 改写已应用", 2500, "info");
+    } catch (e) {
+        showMessage(`AI 处理失败：${(e as Error)?.message || e}`, 5000, "error");
+    } finally {
+        aiBusyViews.delete(view);
+    }
+}
+
+function aiAction(kind: NonNullable<FormatAction["ai"]>, plugin: any): Command {
+    return (view: EditorView) => {
+        void runAiAction(view, plugin, kind);
+        return true;
+    };
+}
+
 const TEXT_COLORS = ["#e03131", "#f08c00", "#2f9e44", "#1971c2", "#6741d9", "#c2255c", "#495057", "#111111"];
 const BG_COLORS = ["#fff3bf", "#ffe3e3", "#d3f9d8", "#d0ebff", "#e5dbff", "#ffdeeb", "#f1f3f5", "transparent"];
 
@@ -354,8 +538,16 @@ const ACTIONS: FormatAction[] = [
  * 顶部格式工具条扩展。按钮的 mousedown 不抢编辑器焦点,
  * 命令执行后统一 view.focus(),连续点击不会丢选区。
  */
-export function cm6FormatToolbar(): Extension {
+export function cm6FormatToolbar(plugin?: any): Extension {
     return showPanel.of((view) => {
+        const actions: FormatAction[] = [
+            ...ACTIONS,
+            {label: "续写", title: "AI 续写：根据光标前文自然续写一段", ai: "continue", keepFocus: true, dividerBefore: true, run: aiAction("continue", plugin)},
+            {label: "润色", title: "AI 润色：作用于选区或光标所在段落", ai: "polish", keepFocus: true, run: aiAction("polish", plugin)},
+            {label: "精简", title: "AI 精简：压缩选区或段落", ai: "concise", keepFocus: true, run: aiAction("concise", plugin)},
+            {label: "扩写", title: "AI 扩写：补充细节与例子", ai: "expand", keepFocus: true, run: aiAction("expand", plugin)},
+            {label: "改写", title: "AI 自定义改写：输入要求后改写选区或段落", ai: "custom", keepFocus: true, run: aiAction("custom", plugin)},
+        ];
         const dom = document.createElement("div");
         dom.className = "syfe-cm-formatbar";
         dom.setAttribute("role", "toolbar");
@@ -397,7 +589,7 @@ export function cm6FormatToolbar(): Extension {
             document.addEventListener("mousedown", outsideHandler, true);
         };
 
-        for (const action of ACTIONS) {
+        for (const action of actions) {
             if (action.dividerBefore) {
                 const sep = document.createElement("span");
                 sep.className = "syfe-cm-formatbar__sep";

@@ -49,6 +49,7 @@ import {openFileDiffPicker} from "../diff/diff-dialog";
 import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
 import {indexFileTreePath} from "../utils/index-manager";
 import {speakFile, speakFileSummarized} from "../voice/tts-actions";
+import {currentViewLockBadgeHTML} from "../utils/current-view";
 
 // 文件树操作接口(由插件入口提供)
 export interface IFileTreeActions {
@@ -249,6 +250,7 @@ function createEntryHTML(entry: DirEntry, parentPath: string, isEmpty = false): 
                 ${toggle}
                 <span class="syfe-tree__icon">${icon}</span>
                 <span class="syfe-tree__label">${escapeHTML(entry.name)}</span>
+                ${currentViewLockBadgeHTML(fullPath)}
                 ${tagBadgesHTML(fullPath)}
             </div>
             <ul class="syfe-tree__children" style="display:none;"></ul>
@@ -259,6 +261,7 @@ function createEntryHTML(entry: DirEntry, parentPath: string, isEmpty = false): 
             <span class="syfe-tree__toggle"></span>
             <span class="syfe-tree__icon">${fileIconHTML(entry.name)}</span>
             <span class="syfe-tree__label">${escapeHTML(entry.name)}</span>
+            ${currentViewLockBadgeHTML(fullPath)}
             ${tagBadgesHTML(fullPath)}
         </div>
     </li>`;
@@ -1957,4 +1960,13 @@ function appendCustomCommands(menu: Menu, isDir: boolean): void {
     if (!entries.length) return;
     menu.addSeparator();
     for (const item of entries) menu.addItem(item);
+}
+
+// 视图锁定变化后刷新已挂载的文件树锁徽标(保留展开状态)
+if (typeof window !== "undefined") {
+    window.addEventListener("syfe:current-view-changed", () => {
+        document.querySelectorAll<HTMLElement>(".syfe-tree__root").forEach(rootEl => {
+            if (rootEl.dataset.path) void refreshAllExpanded(rootEl);
+        });
+    });
 }

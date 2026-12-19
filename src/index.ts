@@ -296,9 +296,17 @@ import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
+    addCurrentViewLock as addCurrentViewLockData,
+    clearCurrentViewLocks as clearCurrentViewLocksData,
+    getCurrentViewLocks as getCurrentViewLocksData,
     getCurrentViewRules as getCurrentViewRulesData,
+    getCurrentViewSettings as getCurrentViewSettingsData,
+    removeCurrentViewLock as removeCurrentViewLockData,
     resolveCurrentViewMode as resolveCurrentViewModeData,
     saveCurrentViewRules as saveCurrentViewRulesData,
+    saveCurrentViewSettings as saveCurrentViewSettingsData,
+    type CurrentViewMode,
+    type CurrentViewSettings,
     type ViewRule,
 } from "./utils/current-view";
 import {openCurrentViewDialog} from "./components/current-view-dialog";
@@ -4132,6 +4140,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async setCurrentViewRules(rules: ViewRule[]): Promise<void> {
         await saveCurrentViewRulesData(this, rules);
+    }
+
+    // current-view 完整能力:锁定 / 设置(脚本与测试可用)
+    getCurrentViewSettings(): CurrentViewSettings {
+        return getCurrentViewSettingsData();
+    }
+
+    async setCurrentViewSettings(patch: Partial<CurrentViewSettings>): Promise<CurrentViewSettings> {
+        return saveCurrentViewSettingsData(this, patch);
+    }
+
+    getCurrentViewLocks(): Array<{path: string; mode: CurrentViewMode; folder: boolean}> {
+        return getCurrentViewLocksData();
+    }
+
+    async addCurrentViewLock(path: string, mode: CurrentViewMode, folder = false): Promise<Array<{path: string; mode: CurrentViewMode; folder: boolean}>> {
+        return addCurrentViewLockData(this, path, mode, folder);
+    }
+
+    async removeCurrentViewLock(index: number): Promise<Array<{path: string; mode: CurrentViewMode; folder: boolean}>> {
+        return removeCurrentViewLockData(this, index);
+    }
+
+    async clearCurrentViewLocks(): Promise<void> {
+        await clearCurrentViewLocksData(this);
     }
 
     // 保存所有打开的插件 Markdown/代码页签(跳过未修改的)

@@ -99,6 +99,8 @@ export interface Cm6MarkdownOptions {
     chineseWordSelect?: boolean;
     /** 顶部格式工具条(editing-toolbar 最小版);只读态不挂 */
     formatToolbar?: boolean;
+    /** 插件实例(AI 续写/改写读取模型配置用) */
+    plugin?: any;
     /** 同步嵌入块（sync-embeds 按功能实现：可编辑实时同步/标题段/动态日期/选项） */
     syncEmbeds?: boolean;
     /** 同步嵌入显示与编辑设置（不传用内置默认值） */
@@ -1126,7 +1128,7 @@ export function createCm6MarkdownEditor(
             ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
-            ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar()] : []),
+            ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar(opts.plugin)] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
             ...(opts.scrollingButtons ? [cm6ScrollButtons(opts.scrollingButtons)] : []),
