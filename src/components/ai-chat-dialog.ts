@@ -4,7 +4,7 @@
 // 请求走 api/http 的 Node/内核代理，模型来自「AI 模型管理」v2。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, type AiConfig, type AiMessage} from "../api/ai";
+import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
 import {AI_CHAT_STYLE_OPTIONS, aiChatStylePrompt, normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {
     allModels,
@@ -21,6 +21,8 @@ import {mkdir, writeFile} from "../api/file";
 import {openModelManagerDialog} from "./model-manager-dialog";
 import {openAiWorkflowDialog} from "./ai-workflow-dialog";
 import {openAiSlashManagerDialog} from "./ai-slash-manager-dialog";
+import {openMcpServersDialog, confirmMcpApproval} from "./mcp-servers-dialog";
+import {renderMcpApp} from "./mcp-app";
 import {aiConfirm} from "./ai-ui";
 import {buildContextMessage, collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
@@ -41,6 +43,15 @@ import {
     type TriggerMatch,
 } from "../utils/ai-slash";
 import {executeVaultTool, vaultToolDefinitions, type VaultToolMode} from "../utils/ai-vault-tools";
+import {
+    createMcpToolset,
+    loadMcpServers,
+    rememberMcpToolApproval,
+    type McpAppUiResource,
+    type McpApprovalHandler,
+    type McpServerConfig,
+    type McpToolset,
+} from "../utils/mcp-client";
 import {buildSearchQuery, formatSearchContext, searchWeb, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
 import {loadAiEditStore, recordAiEdit} from "../utils/ai-edit-history";
 import {openAiEditHistoryDialog} from "./ai-edit-history-dialog";
@@ -55,6 +66,7 @@ import {
     titleFromPrompt,
     upsertAiChatSession,
     type AiChatEntry,
+    type AiChatMcpApp,
     type AiChatSession,
     type AiChatStore,
 } from "../utils/ai-chat-history";
@@ -63,12 +75,27 @@ function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
 
-function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx = -1): string {
+function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx = -1, mcpApps?: AiChatMcpApp[]): string {
     const label = role === "user" ? "你" : (role === "assistant" ? "AI" : "错误");
+    const appsHtml = role === "assistant" && idx >= 0 && mcpApps?.length
+        ? mcpApps.map((app, appIdx) => `<div class="syfe-ai__mcp-appslot" data-mcp-ref="${idx}:${appIdx}"></div>`).join("")
+        : "";
     return `<div class="syfe-ai__msg syfe-ai__msg--${role}${idx >= 0 ? ` syfe-ai__msg--live` : ""}"${idx >= 0 ? ` data-idx="${idx}"` : ""}>
         <div class="syfe-ai__role">${label}</div>
         <div class="syfe-ai__bubble">${escapeHTML(content)}</div>
+        ${appsHtml}
     </div>`;
+}
+
+function decodeMcpBlob(blob: string): string {
+    try {
+        const binary = atob(blob);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return new TextDecoder("utf-8").decode(bytes);
+    } catch {
+        return "";
+    }
 }
 
 function timeLabel(ts: number): string {
@@ -168,6 +195,26 @@ function writeVaultMode(mode: VaultToolMode): void {
     }
 }
 
+const MCP_SELECTION_KEY = "syfe-ai-mcp-servers";
+
+/** null 表示默认选中全部已启用服务器。 */
+function readMcpSelection(): string[] | null {
+    try {
+        const raw = window.localStorage.getItem(MCP_SELECTION_KEY);
+        if (raw === null) return null;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed.map(x => String(x)).filter(Boolean);
+    } catch { /* 忽略 */ }
+    return null;
+}
+
+function writeMcpSelection(ids: string[] | null): void {
+    try {
+        if (ids === null) window.localStorage.removeItem(MCP_SELECTION_KEY);
+        else window.localStorage.setItem(MCP_SELECTION_KEY, JSON.stringify(ids));
+    } catch { /* 忽略 */ }
+}
+
 export function openAiChatDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "AI 对话",
@@ -175,6 +222,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             <div class="syfe-ai__bar">
                 <select class="b3-select syfe-ai__model-select" id="syfe-ai-model-select"></select>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-ai-mcp-btn" title="选择本次对话可用的 MCP 工具服务器">MCP</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-workflow-btn">工作流</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-slash-btn">指令</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-edits-btn" title="查看 AI 写入笔记的修改历史、差异并撤销/重做">编辑历史 (0)</button>
@@ -182,6 +230,14 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <button class="b3-button b3-button--text" id="syfe-ai-new">新对话</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-save-note">保存为笔记</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-settings">模型管理</button>
+            </div>
+            <div class="syfe-ai__mcp-pop" id="syfe-ai-mcp-pop" hidden>
+                <div class="syfe-ai__mcp-pop-head">
+                    <span>本次对话可用的 MCP 服务器</span>
+                    <button class="b3-button b3-button--outline" id="syfe-ai-mcp-manage" type="button">管理 MCP 服务器…</button>
+                </div>
+                <div class="syfe-ai__mcp-list" id="syfe-ai-mcp-list"></div>
+                <div class="syfe-ai__mcp-pop-tip">未配置或需要新增 HTTP / stdio 服务器？点击「管理 MCP 服务器…」。</div>
             </div>
             <div class="syfe-ai__history" id="syfe-ai-history" hidden></div>
             <div class="syfe-ai__messages" id="syfe-ai-messages">
@@ -266,6 +322,10 @@ export function openAiChatDialog(plugin: Plugin): void {
     const newBtn = dialog.element.querySelector("#syfe-ai-new") as HTMLButtonElement;
     const saveNoteBtn = dialog.element.querySelector("#syfe-ai-save-note") as HTMLButtonElement;
     const suggestEl = dialog.element.querySelector("#syfe-ai-suggest") as HTMLElement;
+    const mcpBtn = dialog.element.querySelector("#syfe-ai-mcp-btn") as HTMLButtonElement;
+    const mcpPop = dialog.element.querySelector("#syfe-ai-mcp-pop") as HTMLElement;
+    const mcpListEl = dialog.element.querySelector("#syfe-ai-mcp-list") as HTMLElement;
+    const mcpManageBtn = dialog.element.querySelector("#syfe-ai-mcp-manage") as HTMLButtonElement;
 
     let hub: ModelHubState | null = null;
     let models: ResolvedModel[] = [];
@@ -283,6 +343,75 @@ export function openAiChatDialog(plugin: Plugin): void {
     let pendingSlash: AiSlashCommand | null = null;
     let vaultMode: VaultToolMode = readVaultMode();
     vaultSelect.value = vaultMode;
+    let mcpServers: McpServerConfig[] = [];
+    let mcpSelection: string[] | null = readMcpSelection();
+    const mcpApprovalHandler: McpApprovalHandler = {
+        request: confirmMcpApproval,
+        remember: (server, tool) => rememberMcpToolApproval(server, tool),
+    };
+
+    const activeMcpServers = (): McpServerConfig[] => {
+        const enabled = mcpServers.filter(s => s.enabled !== false);
+        if (mcpSelection === null) return enabled;
+        const picked = new Set(mcpSelection);
+        return enabled.filter(s => picked.has(s.id));
+    };
+
+    const renderMcpList = () => {
+        const enabled = mcpServers.filter(s => s.enabled !== false);
+        const active = activeMcpServers();
+        mcpBtn.textContent = active.length ? `MCP (${active.length})` : "MCP";
+        mcpBtn.classList.toggle("syfe-ai__mcp-on", active.length > 0);
+        if (!enabled.length) {
+            mcpListEl.innerHTML = `<div class="syfe-ai__mcp-empty">暂无已启用的 MCP 服务器</div>`;
+            return;
+        }
+        const picked = new Set(active.map(s => s.id));
+        mcpListEl.innerHTML = enabled.map(server => `<label class="syfe-ai__mcp-item">
+            <input type="checkbox" data-mcp-id="${escapeHTML(server.id)}" ${picked.has(server.id) ? "checked" : ""}>
+            <span class="syfe-ai__mcp-name">${escapeHTML(server.name)}</span>
+            <span class="syfe-ai__mcp-badge">${server.transport === "stdio" ? "stdio" : "HTTP"}</span>
+            ${server.toolHints?.length ? `<span class="syfe-ai__mcp-count">${server.toolHints.length} 工具</span>` : ""}
+        </label>`).join("");
+        mcpListEl.querySelectorAll("input[data-mcp-id]").forEach(input => {
+            input.addEventListener("change", () => {
+                const currentActive = new Set(activeMcpServers().map(s => s.id));
+                const id = (input as HTMLInputElement).dataset.mcpId || "";
+                if ((input as HTMLInputElement).checked) currentActive.add(id);
+                else currentActive.delete(id);
+                mcpSelection = enabled.filter(s => currentActive.has(s.id)).map(s => s.id);
+                writeMcpSelection(mcpSelection);
+                renderMcpList();
+            });
+        });
+    };
+
+    const reloadMcpServers = async () => {
+        try {
+            mcpServers = await loadMcpServers();
+        } catch {
+            mcpServers = [];
+        }
+        renderMcpList();
+    };
+    renderMcpList();
+    void reloadMcpServers();
+    mcpBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        mcpPop.hidden = !mcpPop.hidden;
+        if (!mcpPop.hidden) void reloadMcpServers();
+    });
+    mcpManageBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        mcpPop.hidden = true;
+        openMcpServersDialog(plugin, {onChanged: () => void reloadMcpServers()});
+    });
+    dialog.element.addEventListener("click", (e) => {
+        if (mcpPop.hidden) return;
+        const target = e.target as Node | null;
+        if (target && (mcpPop.contains(target) || mcpBtn.contains(target))) return;
+        mcpPop.hidden = true;
+    });
 
     // ---- 输入框 / @ 提示 ----
     let suggestOpen = false;
@@ -475,6 +604,38 @@ export function openAiChatDialog(plugin: Plugin): void {
         applySessionModel();
     };
 
+    const hydrateMcpApps = async () => {
+        const slots = Array.from(messagesEl.querySelectorAll(".syfe-ai__mcp-appslot")) as HTMLElement[];
+        for (const slot of slots) {
+            const ref = slot.dataset.mcpRef || "";
+            const [idxText, appIdxText] = ref.split(":");
+            const entry = history[Number(idxText)];
+            const app = entry?.mcpApps?.[Number(appIdxText)];
+            if (!entry || !app) continue;
+            const server = mcpServers.find(s => s.id === app.serverId) || {
+                id: app.serverId || `history-${app.serverName}`,
+                name: app.serverName || "MCP App",
+                transport: "http" as const,
+                url: "",
+                enabled: true,
+                autoApprove: false,
+                allowedTools: [],
+            };
+            const resource: McpAppUiResource = {
+                uri: app.uri,
+                mimeType: app.mimeType || "text/html;profile=mcp-app",
+                text: app.html,
+            };
+            await renderMcpApp(slot, {
+                server,
+                serverName: app.serverName || server.name,
+                toolName: app.toolName || "MCP App",
+                uri: app.uri,
+                resource,
+            }, {approvalHandler: mcpApprovalHandler, compact: true});
+        }
+    };
+
     const renderMessages = (preserveToolLogs = false) => {
         const logsHtml = preserveToolLogs ? (messagesEl.querySelector(".syfe-ai__toollogs")?.outerHTML || "") : "";
         if (!history.length) {
@@ -483,9 +644,10 @@ export function openAiChatDialog(plugin: Plugin): void {
                 : `<div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
             return;
         }
-        messagesEl.innerHTML = history.map((m, idx) => bubbleHTML(m.role, m.content, idx)).join("");
+        messagesEl.innerHTML = history.map((m, idx) => bubbleHTML(m.role, m.content, idx, m.mcpApps)).join("");
         if (logsHtml) messagesEl.insertAdjacentHTML("beforeend", logsHtml);
         messagesEl.scrollTop = messagesEl.scrollHeight;
+        if (history.some(m => m.mcpApps?.length)) void hydrateMcpApps();
     };
 
     const updateStreamingBubble = (idx: number, content: string) => {
@@ -768,13 +930,39 @@ export function openAiChatDialog(plugin: Plugin): void {
             if (entry.content.trim()) request.push({role: entry.role, content: entry.content});
         }
 
+        // MCP：连接本次对话选中的服务器并发现工具
+        let mcpToolset: McpToolset | null = null;
+        const mcpApps: AiChatMcpApp[] = [];
+        const selectedMcpServers = activeMcpServers();
+        if (selectedMcpServers.length) {
+            statusEl.textContent = "连接 MCP 服务器…";
+            try {
+                mcpToolset = await createMcpToolset(selectedMcpServers, {approvalHandler: mcpApprovalHandler});
+                if (mcpToolset) {
+                    contextNote = [contextNote, `MCP ${mcpToolset.tools.length} 个工具`].filter(Boolean).join("，");
+                } else if (!controller.signal.aborted) {
+                    contextNote = [contextNote, "MCP 服务器未提供可用工具"].filter(Boolean).join("，");
+                }
+            } catch (e) {
+                contextNote = [contextNote, `MCP 连接失败：${String((e as Error)?.message || e).slice(0, 80)}`].filter(Boolean).join("，");
+            }
+        }
+
         // 流式占位气泡
         history.push({role: "assistant", content: "", at: Date.now()});
         const placeholderIdx = history.length - 1;
         renderMessages();
         statusEl.textContent = contextNote ? `生成中…（${contextNote}）` : "生成中…";
         try {
-            const tools = vaultMode === "off" ? undefined : vaultToolDefinitions(vaultMode);
+            const vaultTools: AiToolDef[] = vaultMode === "off" ? [] : vaultToolDefinitions(vaultMode);
+            const mcpTools: AiToolDef[] = mcpToolset
+                ? mcpToolset.tools.map(t => ({
+                    type: "function" as const,
+                    function: {name: t.name, description: t.description, parameters: t.inputSchema},
+                }))
+                : [];
+            const allTools: AiToolDef[] = [...vaultTools, ...mcpTools];
+            const tools = allTools.length ? allTools : undefined;
             const conversation: AiMessage[] = [...request];
             let finalText = "";
             const maxRounds = tools ? 6 : 1;
@@ -800,38 +988,67 @@ export function openAiChatDialog(plugin: Plugin): void {
                 for (const call of result.toolCalls) {
                     const toolName = call.function.name;
                     appendToolLog(toolName, "调用中…", "info");
-                    const out = await executeVaultTool(toolName, call.function.arguments, {
-                        plugin: pluginAny,
-                        mode: vaultMode,
-                        activeInfo: () => {
-                            const ctx = collectActiveTabContext(pluginAny);
-                            return ctx ? {path: ctx.path, text: ctx.text} : null;
-                        },
-                        confirm: req => aiConfirm({
-                            title: req.title,
-                            path: req.path,
-                            detail: req.detail,
-                            okText: /删除/.test(req.title) ? "确认删除" : "应用",
-                            danger: /删除/.test(req.title),
-                        }),
-                        openPath: async (path: string) => {
-                            if (typeof pluginAny.openMarkdown === "function") await pluginAny.openMarkdown(path);
-                            else if (typeof pluginAny.openFile === "function") await pluginAny.openFile(path);
-                        },
-                        onEdit: async edit => {
-                            try {
-                                await recordAiEdit(plugin, {
-                                    ...edit,
-                                    model: requestModel?.model,
-                                    sessionTitle: session?.title,
+                    let out = "";
+                    if (mcpToolset?.has(toolName)) {
+                        let parsedArgs: Record<string, any> = {};
+                        try {
+                            const parsed = JSON.parse(call.function.arguments || "{}");
+                            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parsedArgs = parsed;
+                        } catch { parsedArgs = {}; }
+                        const res = await mcpToolset.execute(toolName, parsedArgs);
+                        if (res.mcpApp) {
+                            const server = res.mcpApp.serverConfig;
+                            const ui = res.mcpApp.uiResource;
+                            const uri = ui?.uri || res.mcpApp.toolResult?._meta?.ui?.resourceUri || res.mcpApp.toolResult?._meta?.["ui/resourceUri"] || "";
+                            const html = ui?.text || (ui?.blob ? decodeMcpBlob(ui.blob) : "");
+                            if (uri) {
+                                mcpApps.push({
+                                    serverId: server.id,
+                                    serverName: server.name,
+                                    toolName: res.mcpApp.usedToolName || toolName,
+                                    uri,
+                                    ...(ui?.mimeType ? {mimeType: ui.mimeType} : {}),
+                                    ...(html ? {html} : {}),
                                 });
-                            } catch {
-                                // 编辑历史记录失败不阻断工具调用结果返回
+                                appendToolLog("MCP Apps", `${server.name} 返回交互界面`, "info");
                             }
-                            void refreshEditCount();
-                        },
-                    });
-                    appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), out.startsWith("错误") || out.includes("取消了") ? "error" : "ok");
+                        }
+                        out = res.error ? `错误：${res.error}` : (res.result || "");
+                        appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), res.error ? "error" : "ok");
+                    } else {
+                        out = await executeVaultTool(toolName, call.function.arguments, {
+                            plugin: pluginAny,
+                            mode: vaultMode,
+                            activeInfo: () => {
+                                const ctx = collectActiveTabContext(pluginAny);
+                                return ctx ? {path: ctx.path, text: ctx.text} : null;
+                            },
+                            confirm: req => aiConfirm({
+                                title: req.title,
+                                path: req.path,
+                                detail: req.detail,
+                                okText: /删除/.test(req.title) ? "确认删除" : "应用",
+                                danger: /删除/.test(req.title),
+                            }),
+                            openPath: async (path: string) => {
+                                if (typeof pluginAny.openMarkdown === "function") await pluginAny.openMarkdown(path);
+                                else if (typeof pluginAny.openFile === "function") await pluginAny.openFile(path);
+                            },
+                            onEdit: async edit => {
+                                try {
+                                    await recordAiEdit(plugin, {
+                                        ...edit,
+                                        model: requestModel?.model,
+                                        sessionTitle: session?.title,
+                                    });
+                                } catch {
+                                    // 编辑历史记录失败不阻断工具调用结果返回
+                                }
+                                void refreshEditCount();
+                            },
+                        });
+                        appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), out.startsWith("错误") || out.includes("取消了") ? "error" : "ok");
+                    }
                     conversation.push({role: "tool", tool_call_id: call.id, content: out});
                 }
                 if (round === maxRounds - 1) {
@@ -845,6 +1062,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 if (!finalText.includes("参考来源")) finalText = `${finalText.trimEnd()}${footer}`;
             }
             history[placeholderIdx].content = finalText;
+            if (mcpApps.length) history[placeholderIdx].mcpApps = mcpApps;
             history[placeholderIdx].at = Date.now();
             session.messages = history;
             upsertAiChatSession(store, session);
@@ -860,6 +1078,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                 if (partial) {
                     history[placeholderIdx].content = partial;
                     history[placeholderIdx].at = Date.now();
+                } else if (mcpApps.length) {
+                    history[placeholderIdx].content = "（MCP App 结果）";
+                    history[placeholderIdx].mcpApps = mcpApps;
                 } else {
                     history.splice(placeholderIdx, 1);
                 }
@@ -872,7 +1093,11 @@ export function openAiChatDialog(plugin: Plugin): void {
                 const partial = String(history[placeholderIdx]?.content || "").trim();
                 if (partial) {
                     history[placeholderIdx].content = partial;
+                    if (mcpApps.length) history[placeholderIdx].mcpApps = mcpApps;
                     history[placeholderIdx].at = Date.now();
+                } else if (mcpApps.length) {
+                    history[placeholderIdx].content = "（MCP App 结果）";
+                    history[placeholderIdx].mcpApps = mcpApps;
                 } else {
                     history.splice(placeholderIdx, 1);
                 }
@@ -885,6 +1110,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 appendError(msg);
             }
         } finally {
+            if (mcpToolset) await mcpToolset.cleanup().catch(() => undefined);
             busy = false;
             abortController = null;
             sendBtn.textContent = "发送";

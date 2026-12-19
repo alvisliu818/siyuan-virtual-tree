@@ -335,6 +335,7 @@ import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/st
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiWorkflowDialog} from "./components/ai-workflow-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
+import {openMcpServersDialog} from "./components/mcp-servers-dialog";
 import {openVaultLogDialog} from "./components/vault-log-dialog";
 import {openMaintenanceCenterDialog} from "./components/maintenance-center-dialog";
 import {openMaintenanceOpsDialog, type MaintenanceOpsTab} from "./components/maintenance-ops-dialog";
@@ -2596,6 +2597,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openWorkflowManager",
             hotkey: "",
             callback: () => openAiWorkflowDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openMcpServers",
+            hotkey: "",
+            callback: () => openMcpServersDialog(this as any),
         });
         this.addCommand({
             langKey: "openVaultLog",
@@ -5803,6 +5809,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openAiWorkflowDialog(this as any);
     }
 
+    // 命令/脚本用:打开 MCP 服务器管理面板
+    openMcpServers(): void {
+        openMcpServersDialog(this as any);
+    }
+
     // 脚本/测试用:AI 对话的本地笔记关键词检索
     retrieveAiContext(query: string): Promise<Array<{path: string; score: number; snippet: string}>> {
         return retrieveRelevantNotes(query);
@@ -6890,6 +6901,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         modelBtn.textContent = "打开模型管理…";
         modelBtn.addEventListener("click", () => void openModelManagerDialog(this as any));
         addRow("openFiles", "AI 模型管理", "Provider（API 地址 + Key + 系统提示词）下挂多个模型：拉取模型目录、批量勾选启用、全选/全不选、按模型批量测试；可勾选「支持识图」并分别指定默认对话/识图模型。配置存 ai-models.json，旧的 ai-models v1 与 ai-hub.json 自动迁移", modelBtn);
+
+        const mcpBtn = document.createElement("button");
+        mcpBtn.className = "b3-button b3-button--outline";
+        mcpBtn.textContent = "打开 MCP 服务器…";
+        mcpBtn.addEventListener("click", () => void openMcpServersDialog(this as any));
+        addRow("openFiles", "MCP 服务器", "连接外部 MCP 工具服务器（Streamable HTTP / stdio）：管理服务器配置、测试连接、按服务器/工具审批调用、自动批准与始终允许列表；AI 对话按会话勾选工具，工作流支持 mcp 节点与 command 节点 mcpServers；支持 MCP Apps ui:// 交互界面。配置存 mcp-servers.json", mcpBtn);
 
         const vaultLogBtn = document.createElement("button");
         vaultLogBtn.className = "b3-button b3-button--outline";

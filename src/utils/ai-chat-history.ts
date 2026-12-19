@@ -3,10 +3,21 @@
 // 只在用户发送消息后才写入磁盘，不自动上传。
 import {loadLocalStateJson, saveLocalStateJson} from "./local-state";
 
+export interface AiChatMcpApp {
+    serverId: string;
+    serverName: string;
+    toolName: string;
+    uri: string;
+    mimeType?: string;
+    html?: string;
+}
+
 export interface AiChatEntry {
     role: "user" | "assistant";
     content: string;
     at: number;
+    /** 本条回复附带的 MCP Apps 界面（持久化资源 HTML，便于重开会话后继续展示） */
+    mcpApps?: AiChatMcpApp[];
 }
 
 export interface AiChatSession {
@@ -57,16 +68,35 @@ export function titleFromPrompt(text: string): string {
     return clean.length > 28 ? `${clean.slice(0, 28)}…` : clean;
 }
 
+function sanitizeMcpApps(raw: any): AiChatMcpApp[] {
+    if (!Array.isArray(raw)) return [];
+    const out: AiChatMcpApp[] = [];
+    for (const item of raw.slice(0, 6)) {
+        if (!item || typeof item !== "object") continue;
+        const serverId = String(item.serverId || "").trim().slice(0, 80);
+        const serverName = String(item.serverName || item.serverId || "").trim().slice(0, 80);
+        const toolName = String(item.toolName || "").trim().slice(0, 120);
+        const uri = String(item.uri || "").trim().slice(0, 500);
+        if (!uri) continue;
+        const html = typeof item.html === "string" ? item.html.slice(0, 600000) : undefined;
+        const mimeType = typeof item.mimeType === "string" ? item.mimeType.slice(0, 100) : undefined;
+        out.push({serverId, serverName, toolName, uri, ...(mimeType ? {mimeType} : {}), ...(html ? {html} : {})});
+    }
+    return out;
+}
+
 function sanitizeEntry(raw: any): AiChatEntry | null {
     if (!raw || typeof raw !== "object") return null;
     const role = raw.role === "user" || raw.role === "assistant" ? raw.role : null;
     if (!role) return null;
     const content = typeof raw.content === "string" ? raw.content : "";
-    if (!content.trim()) return null;
+    const mcpApps = sanitizeMcpApps(raw.mcpApps);
+    if (!content.trim() && !mcpApps.length) return null;
     return {
         role,
         content,
         at: Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.now(),
+        ...(mcpApps.length ? {mcpApps} : {}),
     };
 }
 

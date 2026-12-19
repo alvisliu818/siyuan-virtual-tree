@@ -183,6 +183,7 @@
   "openAiChat": "AI chat",
   "openModelManager": "AI model manager",
   "openWorkflowManager": "AI workflows",
+  "openMcpServers": "MCP servers",
   "openVaultLog": "Vault change log",
   "openCodeSymbols": "Code symbol search",
     "importCodeProject": "Import code project",
