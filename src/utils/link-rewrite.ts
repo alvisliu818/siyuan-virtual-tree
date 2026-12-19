@@ -120,7 +120,7 @@ function rewriteSelfDisplayText(text: string, oldPath: string, newPath: string, 
     return null;
 }
 
-function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string, bareIsOld: boolean, index: any): string | null {
+function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string, bareIsOld: boolean, index: any, destSourcePath = sourcePath): string | null {
     const bang = raw.startsWith("!") ? "!" : "";
     const body = raw.slice(bang.length + 2, -2);
     const pipe = body.indexOf("|");
@@ -142,7 +142,7 @@ function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: 
     const hadExt = /\.(md|markdown)$/i.test(target);
     let next: string;
     if (hadPath) {
-        next = relPath(dirname(sourcePath), newPath);
+        next = relPath(dirname(destSourcePath), newPath);
         if (!hadExt) next = stripMd(next);
     } else {
         next = hadExt ? basename(newPath) : stripMd(basename(newPath));
@@ -151,7 +151,7 @@ function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: 
     return `${bang}[[${next}${anchor}${alias}]]`;
 }
 
-function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string): string | null {
+function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, newPath: string, oldStem: string, destSourcePath = sourcePath): string | null {
     const m = /^(!?\[)([^\]]*)(\]\()([^)]+)(\))$/.exec(raw);
     if (!m) return null;
     const inner = m[4];
@@ -159,7 +159,7 @@ function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, n
     if (!target) return null;
     const resolved = resolveMarkdownTarget(sourcePath, target);
     if (!resolved || resolved !== normPath(oldPath)) return null;
-    let rel = relPath(dirname(sourcePath), newPath);
+    let rel = relPath(dirname(destSourcePath), newPath);
     rel = rel.replace(/ /g, "%20");
     const prefix = target.startsWith("./") ? "./" : "";
     let label = m[2];
@@ -170,12 +170,12 @@ function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, n
     return `${m[1]}${label}${m[3]}${prefix}${rel}${suffix}${m[5]}`;
 }
 
-function rewriteHtmlAttr(raw: string, sourcePath: string, oldPath: string, newPath: string): string | null {
+function rewriteHtmlAttr(raw: string, sourcePath: string, oldPath: string, newPath: string, destSourcePath = sourcePath): string | null {
     const m = /^(\b(?:src|href)=["'])([^"']+)(["'])$/i.exec(raw);
     if (!m) return null;
     const resolved = resolveMarkdownTarget(sourcePath, m[2]);
     if (!resolved || resolved !== normPath(oldPath)) return null;
-    return `${m[1]}${relPath(dirname(sourcePath), newPath).replace(/ /g, "%20")}${m[3]}`;
+    return `${m[1]}${relPath(dirname(destSourcePath), newPath).replace(/ /g, "%20")}${m[3]}`;
 }
 
 /** 改写单行中所有指向旧文件的链接;返回 null 表示无变化。 */
@@ -187,6 +187,7 @@ function rewriteLine(
     oldStem: string,
     bareIsOld: boolean,
     index: any,
+    destSourcePath = sourcePath,
 ): string | null {
     let changed = false;
     // 行内代码不碰;其余片段依次改写
@@ -195,17 +196,17 @@ function rewriteLine(
         if (i % 2 === 1) return part;
         let s = part;
         s = s.replace(/!?\[\[[^\]\n]+\]\]/g, (raw) => {
-            const next = rewriteWiki(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index);
+            const next = rewriteWiki(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index, destSourcePath);
             if (next !== null) changed = true;
             return next ?? raw;
         });
         s = s.replace(/!?\[[^\]\n]*\]\([^)]+\)/g, (raw) => {
-            const next = rewriteMarkdownLink(raw, sourcePath, oldPath, newPath, oldStem);
+            const next = rewriteMarkdownLink(raw, sourcePath, oldPath, newPath, oldStem, destSourcePath);
             if (next !== null) changed = true;
             return next ?? raw;
         });
         s = s.replace(/\b(?:src|href)=["'][^"']+["']/gi, (raw) => {
-            const next = rewriteHtmlAttr(raw, sourcePath, oldPath, newPath);
+            const next = rewriteHtmlAttr(raw, sourcePath, oldPath, newPath, destSourcePath);
             if (next !== null) changed = true;
             return next ?? raw;
         });
@@ -223,6 +224,7 @@ export function rewriteLinksInContent(
     oldStem: string,
     bareIsOld: boolean,
     index: any,
+    destSourcePath = sourcePath,
 ): RewriteSource | null {
     const lines = content.split(/\r?\n/);
     const hits: RewriteLine[] = [];
@@ -243,7 +245,7 @@ export function rewriteLinksInContent(
                 continue;
             }
             // frontmatter 里的双链/Markdown 链接同样跟随重命名（frontmatter-markdown-links）
-            const next = rewriteLine(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index);
+            const next = rewriteLine(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index, destSourcePath);
             if (next !== null) {
                 hits.push({line: i + 1, before: raw, after: next});
                 lines[i] = next;
@@ -261,7 +263,7 @@ export function rewriteLinksInContent(
             fenceChar = fence[1][0];
             continue;
         }
-        const next = rewriteLine(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index);
+        const next = rewriteLine(raw, sourcePath, oldPath, newPath, oldStem, bareIsOld, index, destSourcePath);
         if (next !== null) {
             hits.push({line: i + 1, before: raw, after: next});
             lines[i] = next;
@@ -271,11 +273,19 @@ export function rewriteLinksInContent(
     return {path: sourcePath, content: lines.join(content.includes("\r\n") ? "\r\n" : "\n"), lines: hits, count: hits.length};
 }
 
-/** 扫描所有挂载根下的 Markdown,返回需要改写的文件(不写盘)。 */
-export async function collectLinkRewrites(oldPath: string, newPath: string): Promise<RewriteSource[]> {
+export interface LinkPathMapping {
+    oldPath: string;
+    newPath: string;
+}
+
+/** 批量扫描所有挂载根下的 Markdown，返回需要改写的文件（不写盘；用于移动/重命名单文件或整个文件夹）。 */
+export async function collectLinkRewritesBatch(mappings: LinkPathMapping[]): Promise<RewriteSource[]> {
     const roots = collectScanRoots();
     if (roots.length === 0) return [];
-    if (isRenameDeletePathIgnored(oldPath) || isRenameDeletePathIgnored(newPath)) return [];
+    const valid = (mappings || []).filter(m => m && m.oldPath && m.newPath
+        && normPath(m.oldPath) !== normPath(m.newPath)
+        && !isRenameDeletePathIgnored(m.oldPath) && !isRenameDeletePathIgnored(m.newPath));
+    if (!valid.length) return [];
     const files: {path: string; name: string; size: number; updated: string}[] = [];
     for (const root of roots) {
         await walkFiles(root, files, {
@@ -287,15 +297,18 @@ export async function collectLinkRewrites(oldPath: string, newPath: string): Pro
         }, isDataRootPath(root));
     }
     const index = await getLinkIndex();
-    const oldStem = stripMd(basename(oldPath));
-    const bare = lookupInIndex(index, oldStem);
-    const bareIsOld = !!bare && !bare.ambiguous && normPath(bare.path) === normPath(oldPath);
-    const oldKey = normPath(oldPath);
+    const plans = valid.map(m => {
+        const oldStem = stripMd(basename(m.oldPath));
+        const bare = lookupInIndex(index, oldStem);
+        const bareIsOld = !!bare && !bare.ambiguous && normPath(bare.path) === normPath(m.oldPath);
+        return {oldPath: m.oldPath, newPath: m.newPath, oldStem, bareIsOld};
+    });
+    const newSourceByOld = new Map(plans.map(p => [normPath(p.oldPath), p.newPath]));
     const seen = new Set<string>();
     const out: RewriteSource[] = [];
     for (const f of files) {
         const key = normPath(f.path);
-        if (key === oldKey || seen.has(key)) continue;
+        if (seen.has(key)) continue;
         if (isRenameDeletePathIgnored(f.path)) continue;
         seen.add(key);
         let content: string;
@@ -304,10 +317,27 @@ export async function collectLinkRewrites(oldPath: string, newPath: string): Pro
         } catch {
             continue;
         }
-        const rewritten = rewriteLinksInContent(content, f.path, oldPath, newPath, oldStem, bareIsOld, index);
-        if (rewritten) out.push(rewritten);
+        // 文件本身也在移动/重命名时：旧内容按旧路径解析链接，新链接按新路径计算相对路径，
+        // 写回目标用新路径（apply 在 move 之后执行，新路径已存在）。
+        const destSourcePath = newSourceByOld.get(key);
+        const hits: {line: number; before: string; after: string}[] = [];
+        let changed = false;
+        for (const p of plans) {
+            const rewritten = rewriteLinksInContent(content, f.path, p.oldPath, p.newPath, p.oldStem, p.bareIsOld, index, destSourcePath || f.path);
+            if (rewritten) {
+                content = rewritten.content;
+                hits.push(...rewritten.lines);
+                changed = true;
+            }
+        }
+        if (changed) out.push({path: destSourcePath || f.path, content, lines: hits, count: hits.length});
     }
     return out;
+}
+
+/** 扫描所有挂载根下的 Markdown,返回需要改写的文件(不写盘)。 */
+export async function collectLinkRewrites(oldPath: string, newPath: string): Promise<RewriteSource[]> {
+    return collectLinkRewritesBatch([{oldPath, newPath}]);
 }
 
 /** 执行写盘;调用方已完成重命名与用户确认。 */

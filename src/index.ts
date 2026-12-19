@@ -119,7 +119,7 @@ import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
 import {loadConfig, saveConfig, getIndexFilterText, isRenameDeletePathIgnored, getRenameDeleteScopeFilter} from "./utils/config";
-import {rewriteLinksInContent} from "./utils/link-rewrite";
+import {rewriteLinksInContent, collectLinkRewritesBatch} from "./utils/link-rewrite";
 import {isCleanupAttachmentPath, planDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
 import {showOpenDialog} from "./utils/open-dialog";
@@ -5357,6 +5357,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         await saveConfig(this, this.config);
         const f = getRenameDeleteScopeFilter();
         return {white: f.white.map(r => r.label), black: f.black.map(r => r.label)};
+    }
+
+    moveRewritesForTest(mappings: {oldPath: string; newPath: string}[]): Promise<any[]> {
+        return collectLinkRewritesBatch(mappings);
     }
 
     // 测试/诊断用:终端配置档案、历史、查找与外观
