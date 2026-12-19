@@ -26,10 +26,19 @@ function paint(snap: TtsSnapshot): void {
     const progressEl = barEl.querySelector(".syfe-tts-bar__progress") as HTMLElement | null;
     const chunkEl = barEl.querySelector(".syfe-tts-bar__chunk") as HTMLElement | null;
     const toggleBtn = barEl.querySelector('[data-act="toggle"]') as HTMLButtonElement | null;
-    if (titleEl) titleEl.textContent = snap.title || "语音朗读";
-    if (progressEl) progressEl.textContent = snap.total > 0 ? `${Math.min(snap.index + 1, snap.total)} / ${snap.total}` : "";
-    if (chunkEl) chunkEl.textContent = snap.error || snap.chunk || "";
+    const prevItemBtn = barEl.querySelector('[data-act="prev-item"]') as HTMLButtonElement | null;
+    const nextItemBtn = barEl.querySelector('[data-act="next-item"]') as HTMLButtonElement | null;
+    const title = snap.itemTitle || snap.title || "语音朗读";
+    if (titleEl) titleEl.textContent = snap.itemCount > 1 ? `${title}（${snap.itemIndex + 1}/${snap.itemCount}）` : title;
+    if (progressEl) {
+        progressEl.textContent = snap.segmentCount > 0
+            ? `第 ${Math.min(snap.segmentIndex + 1, snap.segmentCount)} / ${snap.segmentCount} 段`
+            : "";
+    }
+    if (chunkEl) chunkEl.textContent = snap.error || snap.segmentText || snap.chunk || "";
     if (toggleBtn) toggleBtn.textContent = snap.state === "paused" ? "继续" : "暂停";
+    if (prevItemBtn) prevItemBtn.disabled = !snap.queueCount || snap.itemIndex <= 0;
+    if (nextItemBtn) nextItemBtn.disabled = !snap.queueCount || snap.itemIndex >= snap.queueCount - 1;
     barEl.classList.toggle("is-error", !!snap.error);
 }
 
@@ -55,6 +64,8 @@ export function ensureVoiceFloatingBar(plugin: any, openPanel?: () => void): voi
         </div>
         <div class="syfe-tts-bar__chunk"></div>
         <div class="syfe-tts-bar__btns">
+            <button class="b3-button b3-button--outline" data-act="prev-item" title="上一项">上一项</button>
+            <button class="b3-button b3-button--outline" data-act="next-item" title="下一项">下一项</button>
             <button class="b3-button b3-button--outline" data-act="prev" title="上一段">上一段</button>
             <button class="b3-button b3-button--outline" data-act="toggle">暂停</button>
             <button class="b3-button b3-button--outline" data-act="next" title="下一段">下一段</button>
@@ -68,7 +79,9 @@ export function ensureVoiceFloatingBar(plugin: any, openPanel?: () => void): voi
         const btn = (ev.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
         if (!btn) return;
         const act = btn.dataset.act;
-        if (act === "prev") tts.prev();
+        if (act === "prev-item") tts.previousItem();
+        else if (act === "next-item") tts.nextItem();
+        else if (act === "prev") tts.prev();
         else if (act === "toggle") tts.toggle();
         else if (act === "next") tts.next();
         else if (act === "stop") tts.stop();

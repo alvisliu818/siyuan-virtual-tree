@@ -356,8 +356,11 @@ import {
 import {openVoiceDialog} from "./components/voice-dialog";
 import {
     speakCurrentNote as voiceSpeakCurrentNote,
+    speakCurrentNoteFromCursor as voiceSpeakFromCursor,
     speakSelection as voiceSpeakSelection,
     speakCurrentNoteSummarized as voiceSpeakCurrentNoteSummarized,
+    enqueueCurrentNote as voiceEnqueueCurrentNote,
+    togglePauseVoice as voiceTogglePause,
     stopVoice as voiceStop,
 } from "./voice/tts-actions";
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
@@ -2608,6 +2611,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "speakCurrentNote",
             hotkey: "",
             callback: () => void voiceSpeakCurrentNote(this as any),
+        });
+        this.addCommand({
+            langKey: "speakFromCursor",
+            hotkey: "",
+            callback: () => void voiceSpeakFromCursor(this as any),
+        });
+        this.addCommand({
+            langKey: "enqueueCurrentNote",
+            hotkey: "",
+            callback: () => void voiceEnqueueCurrentNote(this as any),
+        });
+        this.addCommand({
+            langKey: "togglePauseSpeaking",
+            hotkey: "",
+            callback: () => voiceTogglePause(),
         });
         this.addCommand({
             langKey: "speakSelectedText",
@@ -5807,6 +5825,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     speakSelection(): void {
         void voiceSpeakSelection(this as any);
+    }
+
+    speakFromCursor(): void {
+        void voiceSpeakFromCursor(this as any);
+    }
+
+    enqueueCurrentNote(): void {
+        void voiceEnqueueCurrentNote(this as any);
+    }
+
+    togglePauseSpeaking(): void {
+        voiceTogglePause();
     }
 
     speakCurrentSummary(): void {

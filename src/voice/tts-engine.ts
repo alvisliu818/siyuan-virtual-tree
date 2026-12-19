@@ -1,10 +1,12 @@
 // 语音朗读引擎（Web Speech API / Edge TTS）。
-// 参考 Obsidian 的 obsidian-tts / apkcore-tts-plugin / obsidian-voice-notes：
+// 参考 Obsidian 的 obsidian-tts / apkcore-tts-plugin / obsidian-voice-notes / tts-reader：
 // 自动清洗 Markdown、按句子分段，避免 Chromium 长文本朗读被截断；支持暂停/继续/上一段/下一段/语速/音色。
-// 支持系统 Web Speech 与 Edge 在线语音（daemon 合成 MP3，可导出）两个引擎，以及顺序播放队列。
+// 支持系统 Web Speech 与 Edge 在线语音（daemon 合成 MP3，可导出）两个引擎，以及带项目明细/分段快照的朗读播放队列。
 import {bytesToBlobUrl, synthesizeEdgeChunk} from "./edge-client";
 
 export type VoiceEngine = "system" | "edge";
+
+export type TtsItemKind = "note" | "selection" | "summary" | "cursor" | "text";
 
 export interface VoiceSettings {
     engine: VoiceEngine;
@@ -272,32 +274,104 @@ export function pickVoice(voices: SpeechSynthesisVoice[], settings: VoiceSetting
 
 export type TtsState = "idle" | "playing" | "paused";
 
+export interface TtsQueueItem {
+    id: string;
+    title: string;
+    path?: string;
+    /** 经清洗后的待朗读文本 */
+    text: string;
+    /** 按单段最大字数切分后的朗读分段 */
+    segments: string[];
+    kind: TtsItemKind;
+    summaryRatio?: number;
+}
+
+export interface TtsItemOptions {
+    title?: string;
+    path?: string;
+    kind?: TtsItemKind;
+    id?: string;
+    summaryRatio?: number;
+    /** raw 已经过 prepareSpeakText 清洗（例如 AI 摘要） */
+    prepared?: boolean;
+}
+
+export interface TtsSpeakOptions extends TtsItemOptions {
+    settings?: VoiceSettings;
+    /** 从指定分段开始朗读（预览分段列表点击用） */
+    startSegment?: number;
+}
+
 export interface TtsSnapshot {
     state: TtsState;
+    /** 当前分段下标（兼容旧字段 index） */
     index: number;
+    /** 当前项分段总数（兼容旧字段 total） */
     total: number;
     chunk: string;
     title: string;
     error: string;
     engine: VoiceEngine;
+    /** 播放队列总项数（含当前项） */
     queueCount: number;
+    queue: TtsQueueItem[];
+    itemIndex: number;
+    itemCount: number;
+    itemId: string;
+    itemTitle: string;
+    kind: TtsItemKind;
+    segments: string[];
+    segmentIndex: number;
+    segmentCount: number;
+    segmentText: string;
+}
+
+function hashTtsText(text: string): string {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36);
+}
+
+/** 构建一个可入队的朗读项目（清洗 + 分段 + 稳定 id，供引擎与面板预览共用）。 */
+export function createTtsQueueItem(raw: string, settings: VoiceSettings, opts: TtsItemOptions = {}): TtsQueueItem {
+    const normalized = normalizeVoiceSettings(settings);
+    const title = opts.title || "";
+    const text = opts.prepared ? String(raw || "").trim() : prepareSpeakText(raw, normalized, title);
+    const segments = splitSpeakChunks(text, normalized.maxSegmentChars);
+    const kind: TtsItemKind = opts.kind || "text";
+    const id = opts.id || `${opts.path || title || "text"}|${kind}|${hashTtsText(text)}`;
+    return {
+        id,
+        title,
+        path: opts.path,
+        text,
+        segments,
+        kind,
+        summaryRatio: opts.summaryRatio,
+    };
 }
 
 const listeners = new Set<(s: TtsSnapshot) => void>();
 
 class TtsController {
-    private chunks: string[] = [];
-    private index = 0;
+    private queue: TtsQueueItem[] = [];
+    private itemIndex = 0;
+    private segmentIndex = 0;
     private state: TtsState = "idle";
-    private title = "";
     private error = "";
     private settings: VoiceSettings = {...DEFAULT_VOICE_SETTINGS};
     private voices: SpeechSynthesisVoice[] = [];
     private utterance: SpeechSynthesisUtterance | null = null;
     private edgeAudio: HTMLAudioElement | null = null;
     private edgeUrl: string | null = null;
-    private queue: Array<{raw: string; title: string; prepared?: boolean}> = [];
     private gen = 0;
+
+    private get currentItem(): TtsQueueItem | null {
+        return this.queue[this.itemIndex] || null;
+    }
 
     configure(settings: VoiceSettings): void {
         const prev = this.settings;
@@ -306,9 +380,9 @@ class TtsController {
         if (this.edgeAudio) this.edgeAudio.volume = clamp(this.settings.volume, 0, 1);
         const changed = prev.engine !== this.settings.engine || prev.rate !== this.settings.rate || prev.pitch !== this.settings.pitch
             || prev.voiceName !== this.settings.voiceName || prev.edgeVoice !== this.settings.edgeVoice || prev.lang !== this.settings.lang;
-        if (changed && this.state === "playing" && this.chunks.length > 0) {
+        if (changed && this.state === "playing" && this.currentItem && this.currentItem.segments.length > 0) {
             // 参数变化后从当前段重新朗读，立即生效
-            this.restartAt(this.index);
+            this.restartAt(this.segmentIndex);
         }
     }
 
@@ -323,15 +397,29 @@ class TtsController {
     }
 
     snapshot(): TtsSnapshot {
+        const item = this.currentItem;
+        const segments = item?.segments || [];
+        const segmentIndex = segments.length ? clamp(this.segmentIndex, 0, segments.length - 1) : 0;
+        const segmentText = segments[segmentIndex] || "";
         return {
             state: this.state,
-            index: this.index,
-            total: this.chunks.length,
-            chunk: this.chunks[this.index] || "",
-            title: this.title,
+            index: segmentIndex,
+            total: segments.length,
+            chunk: segmentText,
+            title: item?.title || "",
             error: this.error,
             engine: this.settings.engine,
             queueCount: this.queue.length,
+            queue: this.queue.slice(),
+            itemIndex: this.itemIndex,
+            itemCount: this.queue.length,
+            itemId: item?.id || "",
+            itemTitle: item?.title || "",
+            kind: item?.kind || "text",
+            segments: segments.slice(),
+            segmentIndex,
+            segmentCount: segments.length,
+            segmentText,
         };
     }
 
@@ -347,35 +435,54 @@ class TtsController {
         this.voices = await listVoices();
     }
 
-    async speak(raw: string, opts: {title?: string; settings?: VoiceSettings; prepared?: boolean} = {}): Promise<void> {
+    /** 朗读一段文本：替换整个队列并从第一段（或 startSegment）开始播放。 */
+    async speak(raw: string, opts: TtsSpeakOptions = {}): Promise<void> {
         if (opts.settings) this.configure(opts.settings);
         if (this.settings.engine !== "edge" && !ttsSupported()) {
             throw new Error("当前环境不支持系统语音朗读（Web Speech API 不可用）");
         }
-        const title = opts.title || "";
-        const text = opts.prepared ? String(raw || "") : prepareSpeakText(raw, this.settings, title);
-        const chunks = splitSpeakChunks(text, this.settings.maxSegmentChars);
-        if (!chunks.length) throw new Error("没有可朗读的文本");
+        const item = createTtsQueueItem(raw, this.settings, opts);
+        if (!item.segments.length) throw new Error("没有可朗读的文本");
         this.cancelInternal();
-        this.chunks = chunks;
-        this.index = 0;
-        this.title = title;
+        this.queue = [item];
+        this.itemIndex = 0;
+        this.segmentIndex = 0;
         this.error = "";
+        await this.playCurrent(Math.max(0, Number(opts.startSegment) || 0));
+    }
+
+    /** 开始播放当前队列项（调用前已设置好 itemIndex / 起始 segmentIndex）。 */
+    private async playCurrent(startSegment = 0): Promise<void> {
+        const item = this.currentItem;
+        if (!item || !item.segments.length) {
+            this.cancelInternal();
+            this.state = "idle";
+            this.emit();
+            return;
+        }
+        this.segmentIndex = clamp(Math.round(startSegment), 0, item.segments.length - 1);
+        this.cancelInternal();
         this.state = "playing";
+        this.error = "";
         const myGen = ++this.gen;
         this.emit();
         if (this.settings.engine === "edge") {
-            this.speakEdgeChunk(myGen);
+            void this.speakEdgeChunk(myGen);
             return;
         }
         await this.ensureVoices();
         if (myGen === this.gen && this.state === "playing") this.speakChunk(myGen);
     }
 
+    private dispatchSegment(gen: number): void {
+        if (this.settings.engine === "edge") void this.speakEdgeChunk(gen);
+        else this.speakChunk(gen);
+    }
+
     private speakChunk(gen: number): void {
         if (gen !== this.gen || this.state !== "playing") return;
-        const chunk = this.chunks[this.index];
-        if (!chunk) { this.finish(); return; }
+        const chunk = this.currentItem?.segments[this.segmentIndex] || "";
+        if (!chunk) { this.finishItem(); return; }
         try {
             const u = new SpeechSynthesisUtterance(chunk);
             const voice = pickVoice(this.voices, this.settings, chunk);
@@ -390,19 +497,7 @@ class TtsController {
             };
             u.onend = () => {
                 if (gen !== this.gen) return;
-                if (this.settings.loopItem) {
-                    this.index = 0;
-                    this.emit();
-                    if (this.state === "playing") this.speakChunk(gen);
-                    return;
-                }
-                this.index++;
-                if (this.index >= this.chunks.length) {
-                    this.finish();
-                    return;
-                }
-                this.emit();
-                if (this.state === "playing") this.speakChunk(gen);
+                this.handleSegmentEnd(gen);
             };
             u.onerror = (ev: any) => {
                 if (gen !== this.gen) return;
@@ -428,8 +523,8 @@ class TtsController {
 
     private async speakEdgeChunk(gen: number): Promise<void> {
         if (gen !== this.gen || this.state === "idle") return;
-        const chunk = this.chunks[this.index];
-        if (!chunk) { this.finish(); return; }
+        const chunk = this.currentItem?.segments[this.segmentIndex] || "";
+        if (!chunk) { this.finishItem(); return; }
         try {
             const bytes = await synthesizeEdgeChunk({
                 text: chunk,
@@ -446,19 +541,7 @@ class TtsController {
             audio.volume = clamp(this.settings.volume, 0, 1);
             audio.onended = () => {
                 if (gen !== this.gen) return;
-                if (this.settings.loopItem) {
-                    this.index = 0;
-                    this.emit();
-                    if (this.state === "playing") void this.speakEdgeChunk(gen);
-                    return;
-                }
-                this.index++;
-                if (this.index >= this.chunks.length) {
-                    this.finish();
-                    return;
-                }
-                this.emit();
-                if (this.state === "playing") void this.speakEdgeChunk(gen);
+                this.handleSegmentEnd(gen);
             };
             audio.onerror = () => {
                 if (gen !== this.gen) return;
@@ -481,6 +564,35 @@ class TtsController {
         }
     }
 
+    /** 当前分段播放结束：推进到下一段，或结束当前项（循环 / 自动下一项 / 停止）。 */
+    private handleSegmentEnd(gen: number): void {
+        if (gen !== this.gen) return;
+        const segments = this.currentItem?.segments || [];
+        if (!segments.length) { this.finishItem(); return; }
+        if (this.segmentIndex + 1 >= segments.length) {
+            this.segmentIndex = segments.length - 1;
+            this.finishItem();
+            return;
+        }
+        this.segmentIndex++;
+        this.emit();
+        if (this.state === "playing") this.dispatchSegment(gen);
+    }
+
+    private finishItem(): void {
+        if (this.settings.loopItem) {
+            void this.playSegment(0);
+            return;
+        }
+        if (this.settings.autoNext && this.itemIndex + 1 < this.queue.length) {
+            void this.playItem(this.itemIndex + 1, 0);
+            return;
+        }
+        this.cancelInternal();
+        this.state = "idle";
+        this.emit();
+    }
+
     private clearEdgeAudio(): void {
         if (this.edgeAudio) {
             try {
@@ -495,24 +607,6 @@ class TtsController {
         if (this.edgeUrl) {
             try { URL.revokeObjectURL(this.edgeUrl); } catch { /* ignore */ }
             this.edgeUrl = null;
-        }
-    }
-
-    private finish(): void {
-        this.gen++;
-        this.state = "idle";
-        this.utterance = null;
-        this.clearEdgeAudio();
-        this.chunks = [];
-        this.index = 0;
-        this.title = "";
-        const next = this.settings.autoNext ? this.queue.shift() : undefined;
-        this.emit();
-        if (next) {
-            void this.speak(next.raw, {title: next.title, prepared: next.prepared}).catch((e) => {
-                this.error = `队列朗读失败：${e instanceof Error ? e.message : String(e)}`;
-                this.emit();
-            });
         }
     }
 
@@ -543,7 +637,7 @@ class TtsController {
         this.emit();
         if (this.settings.engine === "edge") {
             if (this.edgeAudio) {
-                void this.edgeAudio.play().catch(() => this.restartAt(this.index));
+                void this.edgeAudio.play().catch(() => this.restartAt(this.segmentIndex));
             } else {
                 const myGen = this.gen;
                 void this.speakEdgeChunk(myGen);
@@ -555,81 +649,164 @@ class TtsController {
         // 某些 Electron/Chromium 版本 pause 后 resume 不再继续，检测未朗读时从当前段重启
         setTimeout(() => {
             if (this.state === "playing" && ttsSupported() && !window.speechSynthesis.speaking && !window.speechSynthesis.paused) {
-                this.restartAt(this.index);
+                this.restartAt(this.segmentIndex);
             }
         }, 120);
     }
 
     toggle(): void {
-        if (this.state === "playing") this.pause();
-        else if (this.state === "paused") this.resume();
-        else if (this.queue.length) {
-            const next = this.queue.shift()!;
-            void this.speak(next.raw, {title: next.title, prepared: next.prepared}).catch((e) => {
-                this.error = `队列朗读失败：${e instanceof Error ? e.message : String(e)}`;
-                this.emit();
-            });
+        if (this.state === "playing") { this.pause(); return; }
+        if (this.state === "paused") { this.resume(); return; }
+        const item = this.currentItem;
+        if (item && item.segments.length) {
+            const start = this.segmentIndex >= item.segments.length ? 0 : this.segmentIndex;
+            void this.playItem(this.itemIndex, start);
         }
     }
 
     stop(): void {
         this.cancelInternal();
         this.state = "idle";
-        this.chunks = [];
-        this.index = 0;
-        this.title = "";
         this.error = "";
-        this.queue = [];
         this.emit();
     }
 
-    /** 加入朗读队列；当前空闲则立即开始播放。 */
-    async enqueue(raw: string, opts: {title?: string; settings?: VoiceSettings; prepared?: boolean} = {}): Promise<void> {
+    /**
+     * 加入朗读队列（按 id 去重；不打断当前播放，也不在空闲时自动开始）。
+     * 返回 true 表示已加入，false 表示队列中已存在相同项目。
+     */
+    async enqueue(raw: string, opts: TtsItemOptions & {settings?: VoiceSettings} = {}): Promise<boolean> {
         if (opts.settings) this.configure(opts.settings);
-        if (this.state === "idle" && this.chunks.length === 0) {
-            await this.speak(raw, opts);
-            return;
+        const item = createTtsQueueItem(raw, this.settings, opts);
+        if (!item.segments.length) throw new Error("没有可朗读的文本");
+        if (this.queue.some(existing => existing.id === item.id)) return false;
+        this.queue.push(item);
+        if (this.queue.length === 1) {
+            this.itemIndex = 0;
+            this.segmentIndex = 0;
         }
-        this.queue.push({raw, title: opts.title || "", prepared: opts.prepared});
         this.emit();
+        return true;
     }
 
     clearQueue(): void {
+        this.cancelInternal();
         this.queue = [];
+        this.itemIndex = 0;
+        this.segmentIndex = 0;
+        this.state = "idle";
+        this.error = "";
         this.emit();
+    }
+
+    removeFromQueue(id: string): void {
+        const index = this.queue.findIndex(item => item.id === id);
+        if (index < 0) return;
+        const wasCurrent = index === this.itemIndex;
+        if (wasCurrent) this.cancelInternal();
+        this.queue.splice(index, 1);
+        if (this.queue.length === 0) {
+            this.itemIndex = 0;
+            this.segmentIndex = 0;
+            this.state = "idle";
+        } else if (index < this.itemIndex) {
+            this.itemIndex--;
+        } else if (wasCurrent) {
+            this.itemIndex = Math.min(index, this.queue.length - 1);
+            this.segmentIndex = 0;
+            this.state = "idle";
+        }
+        this.emit();
+    }
+
+    replaceQueue(items: TtsQueueItem[], autoplay = true): void {
+        this.cancelInternal();
+        this.queue = Array.isArray(items) ? items.slice() : [];
+        this.itemIndex = 0;
+        this.segmentIndex = 0;
+        this.error = "";
+        if (!this.queue.length) {
+            this.state = "idle";
+            this.emit();
+            return;
+        }
+        if (autoplay) void this.playItem(0, 0);
+        else {
+            this.state = "idle";
+            this.emit();
+        }
+    }
+
+    async playItem(index: number, startSegment = 0): Promise<void> {
+        if (!this.queue[index]) return;
+        this.itemIndex = index;
+        await this.playCurrent(startSegment);
+    }
+
+    async playSegment(index: number): Promise<void> {
+        const item = this.currentItem;
+        if (!item) {
+            this.stop();
+            return;
+        }
+        if (index >= item.segments.length) {
+            this.finishItem();
+            return;
+        }
+        await this.playCurrent(index);
+    }
+
+    nextItem(): void {
+        if (this.itemIndex + 1 >= this.queue.length) return;
+        void this.playItem(this.itemIndex + 1, 0);
+    }
+
+    previousItem(): void {
+        if (this.itemIndex <= 0) return;
+        void this.playItem(this.itemIndex - 1, 0);
+    }
+
+    prevItem(): void {
+        this.previousItem();
+    }
+
+    nextSegment(): void {
+        const item = this.currentItem;
+        if (!item) return;
+        if (this.segmentIndex + 1 >= item.segments.length) {
+            this.finishItem();
+            return;
+        }
+        void this.playSegment(this.segmentIndex + 1);
+    }
+
+    previousSegment(): void {
+        if (!this.currentItem) return;
+        void this.playSegment(Math.max(0, this.segmentIndex - 1));
+    }
+
+    seekSegment(index: number): void {
+        if (!this.currentItem) return;
+        void this.playSegment(index);
     }
 
     private restartAt(index: number): void {
-        if (!this.chunks.length) return;
-        this.index = clamp(Math.round(index), 0, this.chunks.length - 1);
-        this.error = "";
-        this.cancelInternal();
-        this.state = "playing";
-        const myGen = ++this.gen;
-        this.emit();
-        if (this.settings.engine === "edge") {
-            void this.speakEdgeChunk(myGen);
-            return;
-        }
-        void this.ensureVoices().then(() => {
-            if (myGen === this.gen && this.state === "playing") this.speakChunk(myGen);
-        });
+        const item = this.currentItem;
+        if (!item || !item.segments.length) return;
+        const target = clamp(Math.round(index), 0, item.segments.length - 1);
+        void this.playCurrent(target);
     }
 
     next(): void {
-        if (!this.chunks.length) return;
-        if (this.index >= this.chunks.length - 1) { this.stop(); return; }
-        this.restartAt(this.index + 1);
+        this.nextSegment();
     }
 
     prev(): void {
-        if (!this.chunks.length) return;
-        this.restartAt(Math.max(0, this.index - 1));
+        this.previousSegment();
     }
 
     seek(index: number): void {
-        if (!this.chunks.length) return;
-        this.restartAt(index);
+        this.seekSegment(index);
     }
 }
 
