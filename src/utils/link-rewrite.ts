@@ -278,8 +278,16 @@ export interface LinkPathMapping {
     newPath: string;
 }
 
+export interface CollectLinkRewritesOptions {
+    /**
+     * 外部重命名场景：旧路径已被移走，缓存索引里可能查不到旧文件。
+     * 若当前扫描结果里没有另一篇同 stem 的笔记，允许把裸链接 `[[旧名]]` 视为指向 oldPath。
+     */
+    assumeBareOld?: boolean;
+}
+
 /** 批量扫描所有挂载根下的 Markdown，返回需要改写的文件（不写盘；用于移动/重命名单文件或整个文件夹）。 */
-export async function collectLinkRewritesBatch(mappings: LinkPathMapping[]): Promise<RewriteSource[]> {
+export async function collectLinkRewritesBatch(mappings: LinkPathMapping[], options: CollectLinkRewritesOptions = {}): Promise<RewriteSource[]> {
     const roots = collectScanRoots();
     if (roots.length === 0) return [];
     const valid = (mappings || []).filter(m => m && m.oldPath && m.newPath
@@ -300,7 +308,14 @@ export async function collectLinkRewritesBatch(mappings: LinkPathMapping[]): Pro
     const plans = valid.map(m => {
         const oldStem = stripMd(basename(m.oldPath));
         const bare = lookupInIndex(index, oldStem);
-        const bareIsOld = !!bare && !bare.ambiguous && normPath(bare.path) === normPath(m.oldPath);
+        let bareIsOld = !!bare && !bare.ambiguous && normPath(bare.path) === normPath(m.oldPath);
+        if (!bareIsOld && options.assumeBareOld) {
+            const lower = oldStem.toLowerCase();
+            const otherSameStem = files.some(f => normPath(f.path) !== normPath(m.oldPath)
+                && normPath(f.path) !== normPath(m.newPath)
+                && stripMd(basename(f.path)).toLowerCase() === lower);
+            if (!otherSameStem) bareIsOld = true;
+        }
         return {oldPath: m.oldPath, newPath: m.newPath, oldStem, bareIsOld};
     });
     const newSourceByOld = new Map(plans.map(p => [normPath(p.oldPath), p.newPath]));
@@ -336,8 +351,8 @@ export async function collectLinkRewritesBatch(mappings: LinkPathMapping[]): Pro
 }
 
 /** 扫描所有挂载根下的 Markdown,返回需要改写的文件(不写盘)。 */
-export async function collectLinkRewrites(oldPath: string, newPath: string): Promise<RewriteSource[]> {
-    return collectLinkRewritesBatch([{oldPath, newPath}]);
+export async function collectLinkRewrites(oldPath: string, newPath: string, options: CollectLinkRewritesOptions = {}): Promise<RewriteSource[]> {
+    return collectLinkRewritesBatch([{oldPath, newPath}], options);
 }
 
 /** 执行写盘;调用方已完成重命名与用户确认。 */

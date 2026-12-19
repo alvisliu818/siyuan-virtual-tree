@@ -479,6 +479,8 @@ import {
 import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog} from "./components/quickadd-dialog";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
+import {openExternalRenameDialog} from "./components/external-rename-dialog";
+import {initExternalRenameHandler} from "./utils/external-rename";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
 import {openPdfAnnotationDialog, generatePdfAnnotationReport} from "./components/pdf-annotation-center-dialog";
 import {openPdfExtractDialog} from "./components/pdf-extract-dialog";
@@ -1623,6 +1625,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initTracetime(this);
         await initTracetimeBlocks(this);
             await initMessageCenter(this);
+            // 外部重命名处理：后台启动扫描/监听，不阻塞布局
+            void initExternalRenameHandler(this).then(ctrl => {
+                (this as any).externalRename = ctrl;
+            }).catch(e => console.warn("[siyuan-file-editor] 外部重命名监听初始化失败:", e));
             await initWordbook(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
@@ -3148,6 +3154,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openConfigProfilesDialog(this),
         });
         this.addCommand({
+            langKey: "openExternalRenameSettings",
+            hotkey: "",
+            callback: () => openExternalRenameDialog(this as any),
+        });
+        this.addCommand({
             langKey: "openNestedProperties",
             hotkey: "",
             callback: () => void openNestedPropertiesDialog(this),
@@ -4286,6 +4297,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // Shell 命令事件/URI 监听与定时器需要显式释放，避免插件重载后重复触发
         try {
             disposeShellCommands();
+        } catch {
+            // ignore
+        }
+        // 外部重命名监听：关闭 fs.watch / 轮询并落盘 inode 快照
+        try {
+            (this as any).externalRename?.dispose?.();
+            (this as any).externalRename = null;
         } catch {
             // ignore
         }
@@ -6629,6 +6647,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         emptyDirsBtn.textContent = "扫描空文件夹…";
         emptyDirsBtn.addEventListener("click", () => openEmptyDirsDialog(this as any));
         addRow("openFiles", "空文件夹", "扫描挂载根下没有任何文件、且子目录也为空的文件夹；父目录为空时只列父目录。删除走统一回收站规则，不会直接永久删除", emptyDirsBtn);
+
+        const extRenameBtn = document.createElement("button");
+        extRenameBtn.className = "b3-button b3-button--outline";
+        extRenameBtn.textContent = "外部重命名设置…";
+        extRenameBtn.addEventListener("click", () => openExternalRenameDialog(this as any));
+        addRow("openFiles", "外部重命名处理", "从 Obsidian external-rename-handler 完整迁移：监听思源之外发生的文件改名/移动（文件 inode + 创建时间识别），启动时识别关闭期间的重命名；识别后自动更新双链与 Markdown 链接（可关，改写前保存本地版本），并记录最近事件；可配置轮询间隔与删除/重命名判定延迟，支持立即扫描、重置快照与清空记录", extRenameBtn);
 
         this.deleteCleanupInput = document.createElement("input");
         this.deleteCleanupInput.type = "checkbox";
