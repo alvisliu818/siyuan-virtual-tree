@@ -77,6 +77,10 @@ export interface PropertyNote {
     fields: Record<string, string>;
     lists: Record<string, string[]>;
     tags: string[];
+    /** 仅 frontmatter 中的标签（不含正文标签，供“加载正文标签”开关使用）。 */
+    frontmatterTags: string[];
+    /** 正文原文（截断保存，供动态视图内容展示与封面来源解析）。 */
+    bodyText: string;
     cover: string;
     excerpt: string;
     tasks: PropertyTask[];
@@ -299,7 +303,7 @@ function extractBodyTags(source: string): string[] {
     return out;
 }
 
-function readTags(fields: Record<string, string>, lists: Record<string, string[]>, body = ""): string[] {
+function readTags(fields: Record<string, string>, lists: Record<string, string[]>, body = "", bodyTags = true): string[] {
     const merged: string[] = [];
     const add = (arr: string[]) => {
         for (const t of arr) {
@@ -310,7 +314,7 @@ function readTags(fields: Record<string, string>, lists: Record<string, string[]
     const raw = lists.tags || lists.tag || [];
     if (raw.length) add(raw);
     else add(String(fields.tags || fields.tag || "").split(/[,，;；\s]+/));
-    if (body) add(extractBodyTags(body));
+    if (body && bodyTags) add(extractBodyTags(body));
     return merged;
 }
 
@@ -361,12 +365,53 @@ function coverHref(path: string, rawInput: string): string {
     if (/^https?:\/\//i.test(raw) || /^data:image\//i.test(raw)) return raw;
     const unquoted = unquote(raw);
     if (/^https?:\/\//i.test(unquoted) || /^data:image\//i.test(unquoted)) return unquoted;
+    // 工作空间根相对路径：assets/foo.png 等价于 /assets/foo.png（思源资源目录）
+    if (/^assets\//i.test(unquoted.replace(/^\.\//, ""))) {
+        return "/" + unquoted.replace(/^\.\//, "").split("/").map(encodeURIComponent).join("/");
+    }
     const resolved = resolveNoteFile(path, unquoted);
     if (!resolved) return "";
     const p = resolved.replace(/\\/g, "/");
     if (/^\/assets\//i.test(p)) return p.split("/").map((seg, i) => i ? encodeURIComponent(seg) : seg).join("/");
     const asset = /(?:^|\/)data\/assets\/(.+)$/i.exec(p);
     if (asset) return `/assets/${asset[1].split("/").map(encodeURIComponent).join("/")}`;
+    return "";
+}
+
+export function coverHrefFromValue(path: string, rawInput: string): string {
+    return coverHref(path, rawInput);
+}
+
+/** 从正文第一张嵌入图片（![[...]] / ![](...)）解析封面。 */
+export function coverHrefFromBody(path: string, body: string): string {
+    const bodyText = String(body || "");
+    const wiki = /!\[\[([^\]]+)\]\]/.exec(bodyText);
+    const md = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+["'][^"']*["'])?\s*\)/.exec(bodyText);
+    const candidate = (wiki && wiki[1]) || (md && (md[1] || md[2])) || "";
+    const clean = String(candidate || "").split("|")[0].trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
+    if (!clean) return "";
+    const href = coverHref(path, clean);
+    if (href) return href;
+    // 裸图片文件名/相对路径也按笔记目录解析一次（不要求必须位于 /assets）。
+    if (/\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(clean) && !/^[a-z]+:\/\//i.test(clean)) {
+        const resolved = resolveNoteFile(path, clean);
+        if (resolved) return resolved;
+    }
+    return "";
+}
+
+/** 扫描 frontmatter 中任意可解析成图片/链接的值（跳过标签与标题字段）。 */
+export function coverHrefFromFrontmatter(path: string, fields: Record<string, string>): string {
+    for (const [key, value] of Object.entries(fields || {})) {
+        const k = key.toLowerCase();
+        if (k === "tags" || k === "tag" || k === "title") continue;
+        const raw = String(value || "").trim();
+        if (!raw) continue;
+        if (/^!?\[\[[^\]]+\]\]$/.test(raw) || /^(?:https?:\/\/|data:image\/)/i.test(raw) || /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(raw)) {
+            const href = coverHref(path, raw);
+            if (href) return href;
+        }
+    }
     return "";
 }
 
@@ -388,27 +433,11 @@ function pickCover(path: string, fields: Record<string, string>, body = ""): str
         }
     }
     if (!raw) {
-        for (const value of Object.values(fields)) {
-            const v = String(value || "").trim();
-            const clean = v.split("|")[0].trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
-            if (/^https?:\/\//i.test(v) || /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(clean)) {
-                raw = v;
-                break;
-            }
-        }
+        const href = coverHrefFromFrontmatter(path, fields);
+        if (href) return href;
     }
     let href = raw ? coverHref(path, raw) : "";
-    if (!href) {
-        // 正文第一张嵌入图片（![[...]] / ![](...)）兜底作为封面
-        const bodyText = String(body || "");
-        const wiki = /!\[\[([^\]]+)\]\]/.exec(bodyText);
-        const md = /!\[[^\]]*\]\(\s*(?:<([^>\n]+)>|([^)\s]+))(?:\s+["'][^"']*["'])?\s*\)/.exec(bodyText);
-        const candidate = (wiki && wiki[1]) || (md && (md[1] || md[2])) || "";
-        const cleanCandidate = String(candidate || "").split("|")[0].trim().replace(/^!?\[\[([^\]]+)\]\]$/, "$1").trim();
-        if (cleanCandidate && (/^https?:\/\//i.test(cleanCandidate) || /\.(?:png|jpe?g|gif|webp|svg|bmp|avif)(?:[?#].*)?$/i.test(cleanCandidate))) {
-            href = coverHref(path, cleanCandidate);
-        }
-    }
+    if (!href) href = coverHrefFromBody(path, body);
     return href;
 }
 
@@ -553,12 +582,15 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         const inline = extractInlineFields(source);
         const tasks = extractTasks(source, 0);
         const links = extractNoteLinks(source);
+        const fmTags = readTags(inline.fields, inline.lists, "", false);
         return {
             path,
             title: String(inline.fields.title || basename(path).replace(/\.md$/i, "")).trim() || basename(path),
             fields: inline.fields,
             lists: inline.lists,
             tags: readTags(inline.fields, inline.lists, source),
+            frontmatterTags: fmTags,
+            bodyText: source.slice(0, 4000),
             cover: pickCover(path, inline.fields, source),
             excerpt: excerptOf(source),
             tasks,
@@ -585,6 +617,8 @@ export function parsePropertyNote(path: string, text: string, updated = ""): Pro
         fields,
         lists,
         tags: readTags(fields, lists, body),
+        frontmatterTags: readTags(fields, lists, "", false),
+        bodyText: body.slice(0, 4000),
         cover: pickCover(path, fields, body),
         excerpt: excerptOf(body),
         tasks,

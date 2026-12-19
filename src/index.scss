@@ -26874,6 +26874,48 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     .syfe-pbrowser__rowdate { display: none; }
     .syfe-pbrowser__feedcover { height: 140px; }
 }
+.syfe-pbrowser__top { flex: none; display: flex; flex-direction: column; gap: 6px; }
+.syfe-pbrowser__top.is-sticky { position: sticky; top: 0; z-index: 6; background: var(--b3-theme-background, #fff); padding-bottom: 4px; }
+.syfe-pbrowser__filters { display: flex; flex-direction: column; gap: 6px; }
+.syfe-pbrowser.is-collapsed .syfe-pbrowser__filters { display: none; }
+.syfe-pbrowser__settings { border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface); padding: 10px 12px; max-height: 330px; overflow: auto; }
+.syfe-pbrowser__settings[hidden] { display: none !important; }
+.syfe-pbrowser__settings-head { display: flex; align-items: baseline; gap: 8px; font-size: 13px; margin-bottom: 8px; }
+.syfe-pbrowser__settings-tip { font-size: 11px; opacity: .55; }
+.syfe-pbrowser__settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; margin-bottom: 8px; }
+.syfe-pbrowser__settings-grid--3 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.syfe-pbrowser__settings-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; opacity: .88; }
+.syfe-pbrowser__settings-grid label.syfe-pbrowser__setcheck { flex-direction: row; align-items: center; gap: 5px; padding-top: 2px; }
+.syfe-pbrowser__settings-grid input.b3-text-field, .syfe-pbrowser__settings-grid select.b3-select { height: 26px; padding: 1px 6px; font-size: 11px; }
+.syfe-pbrowser__settings-sub { font-size: 12px; font-weight: 600; margin: 8px 0 5px; }
+.syfe-pbrowser__coversrc { display: flex; flex-direction: column; gap: 4px; }
+.syfe-pbrowser__coversrc-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.syfe-pbrowser__coversrc-row label { display: inline-flex; align-items: center; gap: 5px; flex: 1 1 auto; }
+.syfe-pbrowser__coversrc-row .b3-button { padding: 0 7px; height: 22px; line-height: 20px; font-size: 11px; }
+.syfe-pbrowser__settings-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 8px; }
+.syfe-pbrowser__cacheinfo { margin-right: auto; font-size: 11px; opacity: .6; }
+.syfe-pbrowser__groupbar { display: flex; align-items: center; gap: 5px; overflow-x: auto; padding: 2px 0; }
+.syfe-pbrowser__groupbar:empty { display: none; }
+.syfe-pbrowser__groupchip { display: inline-flex; align-items: center; flex: none; border: 1px solid var(--b3-border-color); border-radius: 99px; background: var(--b3-theme-background); overflow: hidden; }
+.syfe-pbrowser__groupchip.is-sticky { border-color: var(--b3-theme-primary); }
+.syfe-pbrowser__groupchip.is-active { background: var(--b3-theme-primary-lightest, #eef4ff); border-color: var(--b3-theme-primary); }
+.syfe-pbrowser__groupname { border: 0; background: transparent; color: inherit; padding: 2px 7px; font-size: 11px; cursor: pointer; }
+.syfe-pbrowser__groupname small { opacity: .55; }
+.syfe-pbrowser__grouppin, .syfe-pbrowser__groupmove { border: 0; border-left: 1px solid var(--b3-border-color); background: transparent; color: inherit; padding: 2px 5px; font-size: 10px; cursor: pointer; opacity: .66; }
+.syfe-pbrowser__grouppin:hover, .syfe-pbrowser__groupmove:hover { opacity: 1; background: var(--b3-theme-surface); }
+.syfe-pbrowser__tag { border: 0; cursor: pointer; font-family: inherit; }
+.syfe-pbrowser__tag:hover { filter: brightness(.94); text-decoration: underline; }
+.syfe-pbrowser__key { border: 0; background: transparent; color: inherit; padding: 0; font: inherit; cursor: pointer; text-decoration: none; }
+button.syfe-pbrowser__key:hover { color: var(--b3-theme-primary); text-decoration: underline; }
+.syfe-pbrowser__rmiss { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; opacity: .72; white-space: nowrap; }
+.syfe-pbrowser__rdup { flex: none; padding: 2px 6px; opacity: .65; }
+.syfe-pbrowser__fileicon { display: inline-block; margin-right: 4px; font-size: 12px; opacity: .62; }
+.syfe-pbrowser__customs { display: flex; flex-wrap: wrap; gap: 4px; }
+.syfe-pbrowser__custom { font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--b3-theme-surface); opacity: .82; }
+.syfe-pbrowser__coverimg.is-contain { object-fit: contain; background: var(--b3-theme-surface); }
+.syfe-pbrowser__feedexcerpt.is-compact { white-space: pre-wrap; }
+.syfe-pbrowser__feedexcerpt.is-single { white-space: normal; }
+.syfe-pbrowser__feedexcerpt { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 
 /* 间隔重复扩展：牌组 / cloze / 笔记复习 / Cram / 统计 */
 .syfe-srs__bar { flex-wrap: wrap; }
@@ -30212,3 +30254,35 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
     font-size: 12px;
     word-break: break-all;
 }
+
+/* 0.6.222 Vault Log：设置面板、触发方式、路径操作与行级差异对比 */
+.syfe-vlog__settings { flex: none; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface); padding: 9px 11px; max-height: 260px; overflow: auto; }
+.syfe-vlog__settings[hidden] { display: none !important; }
+.syfe-vlog__settings-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 12px; }
+.syfe-vlog__settings-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 10px; }
+.syfe-vlog__settings-grid label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+.syfe-vlog__settings-grid label.syfe-vlog__setcheck { flex-direction: row; align-items: center; gap: 5px; padding-top: 2px; }
+.syfe-vlog__settings-grid input.b3-text-field, .syfe-vlog__settings-grid select.b3-select { height: 26px; padding: 1px 6px; font-size: 11px; }
+.syfe-vlog__pathrow { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.syfe-vlog__pathrow .syfe-vlog__path { flex: 1 1 auto; min-width: 0; }
+.syfe-vlog__diffbtn, .syfe-vlog__openbtn { flex: none; border: 1px solid var(--b3-border-color); border-radius: 4px; background: var(--b3-theme-background); color: inherit; font-size: 10px; line-height: 18px; padding: 0 6px; cursor: pointer; opacity: .8; }
+.syfe-vlog__diffbtn:hover, .syfe-vlog__openbtn:hover { opacity: 1; border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-vlog__trigger.is-midnight, .syfe-vlog__trigger.is-quit { background: var(--b3-theme-secondary, #eef1f5); color: inherit; }
+.syfe-vlog__diffdlg { display: flex; flex-direction: column; gap: 7px; min-height: 0; height: 100%; box-sizing: border-box; }
+.syfe-vlog__diffhead { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.syfe-vlog__diffmeta { font-size: 12px; opacity: .78; }
+.syfe-vlog__diffacts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-vlog__diffpath { font-size: 11px; opacity: .58; word-break: break-all; }
+.syfe-vlog__diffwrap { flex: 1 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-background); font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.5; }
+.syfe-vlog__diffrow { display: flex; align-items: stretch; min-width: max-content; border-bottom: 1px solid rgba(128, 128, 128, .08); }
+.syfe-vlog__diffnum { flex: none; width: 38px; padding: 1px 5px; text-align: right; opacity: .45; user-select: none; border-right: 1px solid rgba(128, 128, 128, .12); font-size: 10px; }
+.syfe-vlog__diffsign { flex: none; width: 18px; text-align: center; user-select: none; opacity: .7; }
+.syfe-vlog__difftext { margin: 0; padding: 1px 8px 1px 2px; white-space: pre; font: inherit; }
+.syfe-vlog__diffrow.is-add { background: rgba(46, 160, 67, .14); }
+.syfe-vlog__diffrow.is-add .syfe-vlog__diffsign { color: #2e9e44; }
+.syfe-vlog__diffrow.is-del { background: rgba(248, 81, 73, .14); }
+.syfe-vlog__diffrow.is-del .syfe-vlog__diffsign { color: #e53935; }
+.syfe-vlog__diffrow.is-mod { background: rgba(56, 139, 253, .14); }
+.syfe-vlog__diffrow.is-mod .syfe-vlog__diffsign { color: #3575f0; }
+.syfe-vlog__diffrow.is-ctx { opacity: .8; }
+.syfe-vlog__difffoot { flex: none; font-size: 11px; opacity: .58; }
