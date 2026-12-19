@@ -9179,6 +9179,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             codeShowPathInEmbed: this.codeShowPathInEmbedInput?.checked ?? true,
             codeImportFolder: sanitizeCodeImportFolder(this.codeImportFolderInput?.value || this.config?.codeImportFolder) || "projects",
             codeImportRespectGitignore: this.codeImportRespectGitignoreInput?.checked ?? this.config?.codeImportRespectGitignore ?? true,
+            runOutputHeightMode: getResolved("codeBlockRun.outputHeightMode") === "auto" ? "auto" : "max",
+            runOutputMaxHeight: Math.min(4000, Math.max(80, Math.round(Number(getResolved("codeBlockRun.outputMaxHeight")) || 320))),
             tracetimeBlocks: this.tracetimeBlocksInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
             syncEmbedsEditable: this.syncEmbedsEditableInput?.checked ?? this.config?.syncEmbedsEditable ?? true,

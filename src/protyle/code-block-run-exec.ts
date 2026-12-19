@@ -17,6 +17,77 @@ import {getGlobalDefaultChoice, kernelPythonOf} from "../utils/kernel/registry";
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[a-zA-Z]|\x1b\][^\x07]*(\x07|\x1b\\)|\r/g;
 
+// ===== matplotlib 图形采集 =====
+// 子进程/内核运行时没有交互式 GUI:后端只能是 Agg,`plt.show()` 在 Agg 上只发
+// "FigureCanvasAgg is non-interactive" 警告,图不会出现在输出面板里。这里在用户
+// 代码前注入一小段引导:强制 Agg、把 `pyplot.show` 换成「把当前所有 figure 存成
+// PNG data URI 哨兵写到 stdout 并关闭」,脚本末尾再兜底收一次(忘了 show 也能看到图)。
+// 面板侧由 code-block-run-output.ts 解析哨兵渲染 <img>,复制输出时自动剥掉哨兵。
+export function needsPlotHook(code: string): boolean {
+    return /matplotlib|pyplot|plt\s*\./i.test(code);
+}
+
+export const PLOT_HOOK_PY = String.raw`
+# --- 代码块 matplotlib 图形采集（自动注入，用户代码无需改动）---
+try:
+    import sys as _lgp_sys
+    import io as _lgp_io
+    import base64 as _lgp_base64
+    import atexit as _lgp_atexit
+    import matplotlib as _lgp_mpl
+    _lgp_mpl.use('Agg', force=True)
+    import matplotlib.pyplot as _lgp_plt
+
+    def _lgp_emit_figures(*_args, **_kwargs):
+        try:
+            _nums = list(_lgp_plt.get_fignums())
+        except Exception:
+            return
+        for _num in _nums:
+            try:
+                _fig = _lgp_plt.figure(_num)
+                _buf = _lgp_io.BytesIO()
+                _fig.savefig(_buf, format='png', bbox_inches='tight')
+                _lgp_sys.stdout.write(
+                    '<<<LGP_IMAGE:data:image/png;base64,'
+                    + _lgp_base64.b64encode(_buf.getvalue()).decode('ascii')
+                    + '>>>\n'
+                )
+                _lgp_sys.stdout.flush()
+                _lgp_plt.close(_fig)
+            except Exception:
+                pass
+
+    _lgp_plt.show = _lgp_emit_figures
+    _lgp_atexit.register(_lgp_emit_figures)
+except Exception:
+    # 没装 matplotlib / 环境损坏：静默跳过，让用户代码按原样报错或运行。
+    pass
+# --- 注入结束 ---
+`;
+
+const PLOT_FLUSH_PY = `
+# --- 代码块 matplotlib 图形兜底采集（脚本执行完自动收图）---
+try:
+    _lgp_emit_figures()
+except Exception:
+    pass
+`;
+
+/** 需要时给 Python 代码加上 matplotlib 采集钩子与末尾兜底收图 */
+export function wrapPythonForRun(code: string): string {
+    const normalized = String(code || "").replace(/\r\n/g, "\n");
+    if (!needsPlotHook(normalized)) return normalized;
+    return `${PLOT_HOOK_PY}\n${normalized}\n${PLOT_FLUSH_PY}`;
+}
+
+/** Jupyter / 内核富结果里的 PNG base64 转成与 matplotlib 钩子一致的图片哨兵 */
+function pngMarker(base64: string): string {
+    const clean = String(base64 || "").replace(/\s+/g, "");
+    if (!clean) return "";
+    return `<<<LGP_IMAGE:data:image/png;base64,${clean}>>>\n`;
+}
+
 export function stripANSI(text: string): string {
     // Windows 上 Python 的输出全是 \r\n。这里只能删 \r **不能删整个 \r\n** ——
     // 之前用 /\r\n?/g 一起删,结果两行的输出粘成 "你好, AlicePython 3.12.7"。
@@ -67,7 +138,8 @@ export function runPythonCode(options: RunOptions): RunHandle {
     const fs = window.require("fs");
     // BOM 必须写:Windows 上 Python 3 默认按本地代码页读源文件,
     // 没有 BOM 会把 UTF-8 中文当 GBK 解,语法错误都是莫名其妙的那种
-    fs.writeFileSync(script, "\ufeff" + options.code.replace(/\r\n/g, "\n"), {encoding: "utf8"});
+    const source = wrapPythonForRun(options.code);
+    fs.writeFileSync(script, "\ufeff" + source, {encoding: "utf8"});
 
     const child = window.require("child_process").spawn(python.cmd, [...python.args, "-u", script], {
         cwd: options.cwd || undefined,
@@ -75,6 +147,7 @@ export function runPythonCode(options: RunOptions): RunHandle {
             ...window.process?.env,
             PYTHONIOENCODING: "utf-8",   // 双保险:输出固定 UTF-8
             PYTHONNOUSERSITE: "1",
+            MPLBACKEND: "Agg",           // 防止 GUI 后端弹窗/阻塞,图形由注入钩子采集
         },
         windowsHide: true,
         stdio: ["pipe", "pipe", "pipe"],
@@ -259,12 +332,19 @@ export async function runKernelCode(options: KernelRunOptions): Promise<RunHandl
     if (options.cwd) kernel.setCwd(options.cwd);
 
     let inputHinted = false;
+    let lastPng = "";
     const unsub = kernel.onEvent((ev) => {
         if (ev.type === "stream") {
             options.onOutput(ev.text);
         } else if (ev.type === "execute_result") {
+            const png = ev.data?.["image/png"];
             const text = ev.data?.["text/plain"];
-            if (typeof text === "string" && text.trim()) options.onOutput(text + "\n");
+            if (typeof png === "string" && png.trim()) {
+                lastPng = png.replace(/\s+/g, "");
+                options.onOutput(pngMarker(png));
+            } else if (typeof text === "string" && text.trim()) {
+                options.onOutput(text + "\n");
+            }
         }
     });
     // 启动/运行期的内核级错误(zeromq 加载失败、spawn 失败、握手超时…)带 detail,
@@ -277,13 +357,28 @@ export async function runKernelCode(options: KernelRunOptions): Promise<RunHandl
         try { unsubStatus(); } catch { /* 忽略 */ }
     };
 
-    void kernel.execute(options.code).then((outcome) => {
+    // 内核模式同样注入 matplotlib 钩子:Legacy 内核与未开启 inline 后端的 Jupyter
+    // 都能通过 stdout 哨兵把 figure 交给面板渲染;已经由 Jupyter 直接返回 image/png 的
+    // 情况由下方 richData 兜底处理,不会重复。
+    void kernel.execute(wrapPythonForRun(options.code)).then((outcome) => {
         cleanup();
         if (!outcome) {
             // execute 超时或内核没起来:与代码报错明确区分(Phase 3b 验收项 ④)
             options.onOutput("[内核未响应:可能启动失败,或执行超过了超时时间。可用「重置内核」后重试]\n");
             options.onExit(-1);
             return;
+        }
+        // Jupyter 的 display_data 不进事件流,只落在终态 richData;事件流没发过同一张图时补发。
+        const richPng = outcome.richData?.["image/png"];
+        if (typeof richPng === "string" && richPng.trim()) {
+            const clean = richPng.replace(/\s+/g, "");
+            if (clean !== lastPng) {
+                lastPng = clean;
+                options.onOutput(pngMarker(richPng));
+            }
+        } else if (!outcome.stdout && !outcome.stderr && typeof outcome.result === "string" && outcome.result.trim()) {
+            // 末表达式结果尚未经事件流发送时兜底(部分自定义内核只填 outcome)
+            options.onOutput(outcome.result.trimEnd() + "\n");
         }
         // 纯异常且没有任何流式输出时,把 traceback 补进输出(带 ANSI 色的先不管,面板自己不认色)
         if (outcome.error && !outcome.stdout && !outcome.stderr) {

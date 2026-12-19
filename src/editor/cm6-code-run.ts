@@ -14,7 +14,7 @@
 // 状态生命周期:states/handles 常驻(session);面板 DOM 随 widget 生灭,
 // 输出变化经 subscribeRun 通知在屏面板刷新(输入框聚焦时只刷 body,防打断打字)。
 
-import {ansiToHtml} from "../protyle/code-block-run";
+import {renderRunOutput, stripOutputForCopy} from "../protyle/code-block-run-output";
 import {runNodeCode, runPythonCode, type RunHandle} from "../protyle/code-block-run-exec";
 
 export type CodeRunLang = "python" | "node";
@@ -151,18 +151,8 @@ export function toggleFoldCodeRun(key: string): void {
 
 // ===== 面板渲染 =====
 
-function bodyHtml(st: RunState): string {
-    // 带 ANSI 颜色码的输出渲染成彩色(转义后上色);超长输出退回纯文本保性能
-    if (/\x1b\[/.test(st.output) && st.output.length <= 400000) return ansiToHtml(st.output);
-    return nullToEmpty(escapeHtmlOf(st.output));
-}
-
 function escapeHtmlOf(s: string): string {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function nullToEmpty(s: string): string {
-    return s;
 }
 
 /**
@@ -180,7 +170,7 @@ export function renderCodeRunPanel(container: HTMLElement, key: string): () => v
             const st = runStateOf(key);
             const body = container.querySelector(".syfe-cb-run__body") as HTMLElement | null;
             if (body) {
-                body.innerHTML = bodyHtml(st);
+                renderRunOutput(body, st.output);
                 body.scrollTop = body.scrollHeight;
             }
             return;
@@ -214,10 +204,11 @@ export function renderCodeRunPanel(container: HTMLElement, key: string): () => v
     const body = document.createElement("div");
     body.className = "syfe-cb-run__body";
     if (!collapsed) {
-        body.innerHTML = bodyHtml(st);
+        renderRunOutput(body, st.output);
         body.scrollTop = body.scrollHeight;
     } else {
         body.style.display = "none";
+        renderRunOutput(body, "");
     }
 
     container.innerHTML = "";
@@ -261,7 +252,7 @@ export function renderCodeRunPanel(container: HTMLElement, key: string): () => v
             const running = runStateOf(key).running;
             if (running) interruptCodeRun(key);
         } else if (act === "copy") {
-            const text = (runStateOf(key).output || "").replace(/\x1b\[[0-9;]*m/g, "");
+            const text = stripOutputForCopy(runStateOf(key).output || "");
             void navigator.clipboard.writeText(text);
         } else if (act === "fold") {
             toggleFoldCodeRun(key);

@@ -9,7 +9,6 @@
 // 组 DOM 只构建一次并缓存,父页与子页共享同一份(切换时 DOM 移动,不重复构建)。
 import {showMessage} from "siyuan";
 import {
-    EDITOR_DEFS,
     GROUP_ORDER,
     SettingDef,
     normalizeValue,
@@ -25,9 +24,14 @@ import {
     removeUserValue,
     setUserValue,
 } from "./user-settings";
+import {CODE_RUN_DEFS, EDITOR_DEFS} from "./setting-defs";
+import {refreshRunOutputStyles} from "../protyle/code-block-run-output";
 import {enumFontFamiliesViaFs} from "./fonts-enum";
 import {openPythonEnvPicker} from "../utils/python-envs";
 import {maybeRestartForInterpreterChange} from "../utils/python-lsp";
+
+/** 本页渲染的全部设置项:Monaco/编辑器项 + 代码块运行分组(归在代码编辑器页) */
+const UI_DEFS: SettingDef[] = [...EDITOR_DEFS, ...CODE_RUN_DEFS];
 
 // 每个控件的"从设置回读"函数,供外部(settings.json 保存后)统一刷新
 const syncFns: Array<() => void> = [];
@@ -336,8 +340,11 @@ function afterChange(d: SettingDef): void {
     if (d.key === "python.pythonPath") {
         void maybeRestartForInterpreterChange();
     }
+    // 代码块输出高度/最大高度:立即刷新所有已打开代码块运行面板
+    if (d.key.startsWith("codeBlockRun.")) {
+        refreshRunOutputStyles();
+    }
     // 只有影响布局/字体的项需要提醒重排,Monaco 的 updateOptions 自己会 layout
-    void d;
 }
 
 // ---------- 组与页 ----------
@@ -345,7 +352,7 @@ function afterChange(d: SettingDef): void {
 /** 编辑器子分类清单(组名 + 项数),供全局设置树生成二级树节点 */
 export function getEditorSubgroups(): Array<{name: string; count: number}> {
     const byGroup = new Map<string, number>();
-    EDITOR_DEFS.forEach(d => byGroup.set(d.group, (byGroup.get(d.group) || 0) + 1));
+    UI_DEFS.forEach(d => byGroup.set(d.group, (byGroup.get(d.group) || 0) + 1));
     const names = [...byGroup.keys()];
     const ordered = [...GROUP_ORDER.filter(g => byGroup.has(g)), ...names.filter(g => GROUP_ORDER.indexOf(g) < 0)];
     return ordered.map(name => ({name, count: byGroup.get(name) || 0}));
@@ -369,7 +376,7 @@ export function buildEditorGroupPanel(name: string): HTMLElement {
     group = h("div", "syfe-es__group");
     group.dataset.group = name;
     group.appendChild(h("div", "syfe-es__grouptitle", name));
-    for (const d of EDITOR_DEFS) {
+    for (const d of UI_DEFS) {
         if (d.group !== name) continue;
         group.appendChild(buildRow(d).row);
     }
@@ -408,9 +415,10 @@ export function buildEditorAllPanel(): HTMLElement {
     resetBtn.className = "b3-button b3-button--outline";
     resetBtn.textContent = "恢复默认";
     resetBtn.addEventListener("click", () => {
-        EDITOR_DEFS.forEach(d => removeUserValue(d.key));
+        UI_DEFS.forEach(d => removeUserValue(d.key));
         void flushUserSettings().then(() => {
             applyEditorOptions();
+            refreshRunOutputStyles();
             refreshEditorSettingsUi();
             showMessage("代码编辑器设置已恢复默认", 2500, "info");
         });
@@ -444,7 +452,7 @@ export function buildEditorAllPanel(): HTMLElement {
             const groupName = group.dataset.group || "";
             let visible = 0;
             rows.forEach(row => {
-                const def = EDITOR_DEFS.find(d => d.key === row.dataset.key);
+                const def = UI_DEFS.find(d => d.key === row.dataset.key);
                 const hay = `${row.dataset.key} ${def?.title || ""} ${def?.description || ""} ${groupName}`.toLowerCase();
                 const hit = !q || hay.indexOf(q) >= 0;
                 row.style.display = hit ? "" : "none";
