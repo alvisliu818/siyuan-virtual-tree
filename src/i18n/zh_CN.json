@@ -56,6 +56,7 @@
   "openBrokenLinks": "失效双链与修复",
   "openFileProps": "编辑文件属性",
   "openFilePropsBrowser": "文件属性浏览器",
+  "editingToolbarConfig": "编辑工具条配置（自定义命令 / 正则 / 导入导出）",
   "openTemplates": "模板管理",
   "openSpacedRepetition": "开始间隔重复复习",
   "srsCramAll": "间隔重复：Cram 自由复习全部卡片",

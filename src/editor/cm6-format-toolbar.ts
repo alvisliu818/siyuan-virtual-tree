@@ -4,13 +4,27 @@
 // 不直接操作 DOM,选区/撤销栈与快捷键行为一致。工具条本身不抢焦点:
 // mousedown 先 preventDefault,点击后命令执行完再把焦点还给编辑器。
 import {Dialog, showMessage} from "siyuan";
-import {showPanel, type Command, type EditorView} from "@codemirror/view";
-import type {Extension} from "@codemirror/state";
+import {showPanel, Decoration, EditorView, WidgetType, keymap, type Command} from "@codemirror/view";
+import {Prec, StateEffect, StateField, type Extension} from "@codemirror/state";
 import {undo, redo} from "@codemirror/commands";
 import {makeToggleInlineCommand, insertLinkCommand} from "./cm6-inline";
 import {openMarkdownOutlineDialog} from "../components/markdown-outline-dialog";
+import {openEditingToolbarConfigDialog} from "../components/editing-toolbar-dialog";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {chatCompletion} from "../api/ai";
+import {
+    applyToolbarCommandToText,
+    clearInlineFormatting,
+    getEditingToolbarConfig,
+    loadEditingToolbarConfig,
+    type EditingToolbarConfig,
+    type ToolbarCustomCommand,
+} from "../utils/editing-toolbar-config";
+
+type ExtraAiKind = "fix" | "simplify" | "professional" | "casual"
+    | "translate_en" | "translate_zh" | "translate_ja" | "translate_de" | "translate_fr" | "translate_es"
+    | "explain" | "summarize";
+type AiActionKind = "continue" | "polish" | "concise" | "expand" | "custom" | ExtraAiKind;
 
 interface FormatAction {
     label: string;
@@ -24,7 +38,7 @@ interface FormatAction {
     /** 按钮前插入分组分隔线 */
     dividerBefore?: boolean;
     /** AI 改写/续写类型(不传为普通同步命令) */
-    ai?: "continue" | "polish" | "concise" | "expand" | "custom";
+    ai?: AiActionKind;
 }
 
 /** 对选中的每一行加/去前缀;已经在用该前缀的行再次点击会去掉。 */
@@ -313,6 +327,84 @@ function toggleFocusMode(): Command {
 // ===== Editing Toolbar:AI 续写 / 改写(按功能并入工具条,调用模型管理里的对话模型) =====
 const aiBusyViews = new WeakSet<EditorView>();
 
+const AI_EXTRA_PRESETS: Record<ExtraAiKind, {label: string; toast: string; system: string}> = {
+    fix: {
+        label: "修正语法",
+        toast: "AI 修正语法中…",
+        system: "你是中文写作编辑。请修正用户提供的 Markdown 文本中的拼写、语法、标点与错别字，保留原意、Markdown 结构、链接与代码。只输出修正后的正文，不要解释。",
+    },
+    simplify: {
+        label: "简化表达",
+        toast: "AI 简化表达中…",
+        system: "你是中文写作编辑。请用更简单直白的语言改写用户提供的 Markdown 文本，保留关键信息、Markdown 结构、链接与代码。只输出改写后的正文，不要解释。",
+    },
+    professional: {
+        label: "专业语气",
+        toast: "AI 改为专业语气中…",
+        system: "你是中文写作编辑。请把用户提供的 Markdown 文本改写为专业、正式、条理清晰的表达，保留原意、Markdown 结构、链接与代码。只输出改写后的正文，不要解释。",
+    },
+    casual: {
+        label: "轻松语气",
+        toast: "AI 改为轻松语气中…",
+        system: "你是中文写作编辑。请把用户提供的 Markdown 文本改写为自然、口语化、轻松的表达，保留原意、Markdown 结构、链接与代码。只输出改写后的正文，不要解释。",
+    },
+    translate_en: {
+        label: "译为英文",
+        toast: "AI 翻译成英文中…",
+        system: "Translate the user's Markdown text into English. Preserve Markdown structure, links, and code. Output only the translation, without any explanation.",
+    },
+    translate_zh: {
+        label: "译为中文",
+        toast: "AI 翻译成中文中…",
+        system: "将用户提供的 Markdown 文本翻译成简体中文，保留 Markdown 结构、链接与代码。只输出译文，不要解释。",
+    },
+    translate_ja: {
+        label: "译为日文",
+        toast: "AI 翻译成日文中…",
+        system: "Translate the user's Markdown text into Japanese. Preserve Markdown structure, links, and code. Output only the translation, without any explanation.",
+    },
+    translate_de: {
+        label: "译为德文",
+        toast: "AI 翻译成德文中…",
+        system: "Translate the user's Markdown text into German. Preserve Markdown structure, links, and code. Output only the translation, without any explanation.",
+    },
+    translate_fr: {
+        label: "译为法文",
+        toast: "AI 翻译成法文中…",
+        system: "Translate the user's Markdown text into French. Preserve Markdown structure, links, and code. Output only the translation, without any explanation.",
+    },
+    translate_es: {
+        label: "译为西班牙文",
+        toast: "AI 翻译成西班牙文中…",
+        system: "Translate the user's Markdown text into Spanish. Preserve Markdown structure, links, and code. Output only the translation, without any explanation.",
+    },
+    explain: {
+        label: "解释文本",
+        toast: "AI 解释文本中…",
+        system: "你是学习助手。请用清晰、结构化的方式解释用户提供的 Markdown 文本的含义与要点，保留必要的 Markdown 结构。只输出解释内容，不要重复原文。",
+    },
+    summarize: {
+        label: "总结要点",
+        toast: "AI 总结要点中…",
+        system: "你是写作助手。请总结用户提供的 Markdown 文本，保留关键信息与 Markdown 结构。只输出摘要正文，不要解释。",
+    },
+};
+
+const AI_MORE_ITEMS: Array<{kind: ExtraAiKind; label: string; title: string}> = [
+    {kind: "fix", label: "修正语法", title: "修正拼写、语法与标点"},
+    {kind: "simplify", label: "简化表达", title: "用更简单直白的语言改写"},
+    {kind: "professional", label: "专业语气", title: "改写为专业正式的表达"},
+    {kind: "casual", label: "轻松语气", title: "改写为自然口语化的表达"},
+    {kind: "translate_en", label: "译为英文", title: "翻译成英文"},
+    {kind: "translate_zh", label: "译为中文", title: "翻译成简体中文"},
+    {kind: "translate_ja", label: "译为日文", title: "翻译成日文"},
+    {kind: "translate_de", label: "译为德文", title: "翻译成德文"},
+    {kind: "translate_fr", label: "译为法文", title: "翻译成法文"},
+    {kind: "translate_es", label: "译为西班牙文", title: "翻译成西班牙文"},
+    {kind: "explain", label: "解释文本", title: "用结构化要点解释文本"},
+    {kind: "summarize", label: "总结要点", title: "提炼摘要与关键要点"},
+];
+
 function cleanAiOutput(raw: string): string {
     let out = String(raw || "").trim();
     const fence = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(out);
@@ -408,7 +500,7 @@ function promptCustomRewrite(): Promise<string | null> {
     });
 }
 
-async function runAiAction(view: EditorView, plugin: any, kind: NonNullable<FormatAction["ai"]>): Promise<void> {
+async function runAiAction(view: EditorView, plugin: any, kind: AiActionKind): Promise<void> {
     if (!plugin) {
         showMessage("未找到插件实例，无法调用 AI", 3000, "error");
         return;
@@ -462,6 +554,10 @@ async function runAiAction(view: EditorView, plugin: any, kind: NonNullable<Form
         } else if (kind === "expand") {
             system = "你是中文写作助手。请扩写用户提供的 Markdown 文本：保持原意，补充必要的解释、细节或例子，沿用原有 Markdown 结构。只输出扩写后的正文，不要解释。";
             showMessage("AI 扩写中…", 2000, "info");
+        } else if (kind in AI_EXTRA_PRESETS) {
+            const preset = AI_EXTRA_PRESETS[kind as ExtraAiKind];
+            system = preset.system;
+            showMessage(preset.toast, 2000, "info");
         } else {
             const instruction = await promptCustomRewrite();
             if (!instruction) return;
@@ -483,9 +579,190 @@ async function runAiAction(view: EditorView, plugin: any, kind: NonNullable<Form
     }
 }
 
-function aiAction(kind: NonNullable<FormatAction["ai"]>, plugin: any): Command {
+function aiAction(kind: AiActionKind, plugin: any): Command {
     return (view: EditorView) => {
         void runAiAction(view, plugin, kind);
+        return true;
+    };
+}
+
+// ===== AI 内联补全 Ghost Text（对齐 editing-toolbar completion 扩展） =====
+interface AiGhostState {
+    pos: number;
+    text: string;
+}
+
+const setAiGhost = StateEffect.define<AiGhostState | null>();
+const aiGhostField = StateField.define<AiGhostState | null>({
+    create: () => null,
+    update(value, tr) {
+        for (const effect of tr.effects) {
+            if (effect.is(setAiGhost)) return effect.value;
+        }
+        if (tr.docChanged) return null;
+        if (value && tr.state.selection.main.head !== value.pos) return null;
+        return value;
+    },
+});
+
+class AiGhostWidget extends WidgetType {
+    constructor(readonly text: string) {
+        super();
+    }
+
+    eq(other: AiGhostWidget): boolean {
+        return this.text === other.text;
+    }
+
+    toDOM(): HTMLElement {
+        const wrap = document.createElement("span");
+        wrap.className = "syfe-ai-ghost";
+        wrap.setAttribute("aria-label", "AI 补全建议，按 Tab 接受");
+        const text = document.createElement("span");
+        text.className = "syfe-ai-ghost__text";
+        text.textContent = this.text;
+        wrap.appendChild(text);
+        const hint = document.createElement("span");
+        hint.className = "syfe-ai-ghost__hint";
+        hint.textContent = "Tab 接受";
+        wrap.appendChild(hint);
+        return wrap;
+    }
+
+    ignoreEvent(): boolean {
+        return true;
+    }
+}
+
+function acceptAiGhost(view: EditorView): boolean {
+    const ghost = view.state.field(aiGhostField, false);
+    if (!ghost) return false;
+    view.dispatch({
+        changes: {from: ghost.pos, to: ghost.pos, insert: ghost.text},
+        selection: {anchor: ghost.pos + ghost.text.length},
+        effects: setAiGhost.of(null),
+        userEvent: "input.ai",
+    });
+    view.focus();
+    return true;
+}
+
+function dismissAiGhost(view: EditorView): boolean {
+    const ghost = view.state.field(aiGhostField, false);
+    if (!ghost) return false;
+    view.dispatch({effects: setAiGhost.of(null)});
+    return true;
+}
+
+const aiGhostExtension: Extension = [
+    aiGhostField,
+    EditorView.decorations.compute([aiGhostField], (state) => {
+        const ghost = state.field(aiGhostField, false);
+        if (!ghost) return Decoration.none;
+        return Decoration.set([
+            Decoration.widget({widget: new AiGhostWidget(ghost.text), side: 1}).range(ghost.pos),
+        ]);
+    }),
+    Prec.highest(keymap.of([
+        {key: "Tab", run: acceptAiGhost},
+        {key: "Escape", run: dismissAiGhost},
+    ])),
+];
+
+const aiGhostBusy = new WeakSet<EditorView>();
+
+function sanitizeGhostSuggestion(raw: string): string {
+    let out = cleanAiOutput(raw);
+    out = out.replace(/^```[^\n]*\n([\s\S]*?)\n```$/i, "$1");
+    return out.replace(/^\n+/, "").trimEnd();
+}
+
+async function triggerAiCompletion(view: EditorView, plugin: any): Promise<void> {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法调用 AI", 3000, "error");
+        return;
+    }
+    if (aiGhostBusy.has(view)) {
+        showMessage("AI 正在生成补全建议，请稍候…", 2000, "info");
+        return;
+    }
+    const sel = view.state.selection.main;
+    const head = sel.head;
+    const docText = view.state.doc.toString();
+    const before = docText.slice(Math.max(0, head - 1800), head);
+    if (!before.trim()) {
+        showMessage("请先输入一些内容，再使用 AI 补全", 3000, "info");
+        return;
+    }
+    const after = docText.slice(head, Math.min(docText.length, head + 400));
+    aiGhostBusy.add(view);
+    try {
+        showMessage("AI 补全中…", 1800, "info");
+        const out = await generateAiText(
+            plugin,
+            "你是行内写作补全器。请根据光标前后的 Markdown 内容，只输出紧接 <光标> 处应插入的续写文本，沿用原文语言、语气与 Markdown 风格；不要重复光标前文，不要解释，不要输出代码围栏。",
+            `光标前文：\n${before}\n<光标>\n光标后文：\n${after}`,
+        );
+        if (view.state.doc.toString() !== docText || view.state.selection.main.head !== head) {
+            showMessage("文档或光标已变化，已忽略本次补全建议", 2500, "info");
+            return;
+        }
+        const suggestion = sanitizeGhostSuggestion(out);
+        if (!suggestion) {
+            showMessage("AI 未返回补全内容", 2500, "info");
+            return;
+        }
+        view.dispatch({effects: setAiGhost.of({pos: head, text: suggestion})});
+        showMessage("AI 补全建议已生成：按 Tab 接受，Esc 取消", 2600, "info");
+    } catch (e) {
+        showMessage(`AI 补全失败：${(e as Error)?.message || e}`, 5000, "error");
+    } finally {
+        aiGhostBusy.delete(view);
+    }
+}
+
+/** 仅替换文档差异片段，保留 CM6 撤销栈与滚动位置。 */
+function dispatchToolbarTextResult(view: EditorView, oldText: string, result: {text: string; selectionStart: number; selectionEnd: number; changed: boolean}): void {
+    if (!result.changed) return;
+    let start = 0;
+    const max = Math.min(oldText.length, result.text.length);
+    while (start < max && oldText.charCodeAt(start) === result.text.charCodeAt(start)) start++;
+    let oldEnd = oldText.length;
+    let newEnd = result.text.length;
+    while (oldEnd > start && newEnd > start && oldText.charCodeAt(oldEnd - 1) === result.text.charCodeAt(newEnd - 1)) {
+        oldEnd--;
+        newEnd--;
+    }
+    view.dispatch({
+        changes: {from: start, to: oldEnd, insert: result.text.slice(start, newEnd)},
+        selection: {anchor: result.selectionStart, head: result.selectionEnd},
+        userEvent: "input",
+    });
+    view.focus();
+}
+
+function customCommandAction(command: ToolbarCustomCommand, getConfig: () => EditingToolbarConfig): Command {
+    return (view: EditorView) => {
+        const sel = view.state.selection.main;
+        const oldText = view.state.doc.toString();
+        const result = applyToolbarCommandToText(oldText, sel.from, sel.to, command, {
+            useCurrentLineForRegex: getConfig().useCurrentLineForRegex,
+        });
+        if (result.notice) showMessage(result.notice, 2600, "info");
+        dispatchToolbarTextResult(view, oldText, result);
+        if (!result.changed) view.focus();
+        return true;
+    };
+}
+
+function clearFormattingAction(): Command {
+    return (view: EditorView) => {
+        const sel = view.state.selection.main;
+        const oldText = view.state.doc.toString();
+        const result = clearInlineFormatting(oldText, sel.from, sel.to);
+        if (result.notice) showMessage(result.notice, 2600, "info");
+        dispatchToolbarTextResult(view, oldText, result);
+        if (!result.changed) view.focus();
         return true;
     };
 }
@@ -531,71 +808,95 @@ const ACTIONS: FormatAction[] = [
     {label: "↶", title: "撤销 (Ctrl/Cmd+Z)", dividerBefore: true, run: (view) => undo(view)},
     {label: "↷", title: "重做 (Ctrl/Cmd+Shift+Z)", run: (view) => redo(view)},
     {label: "🖌", title: "格式刷：先复制当前行格式，再选目标行点击应用", run: formatPainter()},
+    {label: "⌫", title: "清除格式：移除选中文本（或当前行）的加粗/斜体/删除线/高亮/行内代码与内联 HTML 样式", run: clearFormattingAction()},
     {label: "⛶", title: "专注全屏模式（隐藏侧栏/停靠栏）", run: toggleFocusMode()},
 ];
 
 /**
  * 顶部格式工具条扩展。按钮的 mousedown 不抢编辑器焦点,
  * 命令执行后统一 view.focus(),连续点击不会丢选区。
+ * 配置来自 editing-toolbar.json，保存后通过 syfe-editing-toolbar-changed 事件即时重绘。
  */
 export function cm6FormatToolbar(plugin?: any): Extension {
-    return showPanel.of((view) => {
-        const actions: FormatAction[] = [
-            ...ACTIONS,
-            {label: "续写", title: "AI 续写：根据光标前文自然续写一段", ai: "continue", keepFocus: true, dividerBefore: true, run: aiAction("continue", plugin)},
-            {label: "润色", title: "AI 润色：作用于选区或光标所在段落", ai: "polish", keepFocus: true, run: aiAction("polish", plugin)},
-            {label: "精简", title: "AI 精简：压缩选区或段落", ai: "concise", keepFocus: true, run: aiAction("concise", plugin)},
-            {label: "扩写", title: "AI 扩写：补充细节与例子", ai: "expand", keepFocus: true, run: aiAction("expand", plugin)},
-            {label: "改写", title: "AI 自定义改写：输入要求后改写选区或段落", ai: "custom", keepFocus: true, run: aiAction("custom", plugin)},
-        ];
+    const panel = showPanel.of((view) => {
+        let config: EditingToolbarConfig = getEditingToolbarConfig(plugin);
+        let destroyed = false;
         const dom = document.createElement("div");
         dom.className = "syfe-cm-formatbar";
         dom.setAttribute("role", "toolbar");
         dom.setAttribute("aria-label", "Markdown 格式");
 
-        let palette: HTMLElement | null = null;
+        let popover: HTMLElement | null = null;
         let outsideHandler: ((e: MouseEvent) => void) | null = null;
-        const closePalette = () => {
-            if (palette) palette.remove();
-            palette = null;
+        const closePopover = () => {
+            if (popover) popover.remove();
+            popover = null;
             if (outsideHandler) document.removeEventListener("mousedown", outsideHandler, true);
             outsideHandler = null;
         };
-        const openPalette = (kind: "color" | "background", anchor: HTMLButtonElement) => {
-            closePalette();
-            palette = document.createElement("div");
-            palette.className = "syfe-cm-formatbar__palette";
-            palette.setAttribute("role", "menu");
-            const colors = kind === "color" ? TEXT_COLORS : BG_COLORS;
-            for (const color of colors) {
-                const swatch = document.createElement("button");
-                swatch.type = "button";
-                swatch.className = `syfe-cm-formatbar__swatch${color === "transparent" ? " is-none" : ""}`;
-                swatch.title = color === "transparent" ? "清除背景色" : color;
-                swatch.style.background = color === "transparent" ? "transparent" : color;
-                swatch.addEventListener("mousedown", (ev) => ev.preventDefault());
-                swatch.addEventListener("click", () => {
-                    applyInlineStyle(kind === "color" ? "color" : "background-color", color)(view);
-                    closePalette();
-                    view.focus();
-                });
-                palette.appendChild(swatch);
+        const openPopover = (anchor: HTMLElement, cls: string, build: (box: HTMLElement) => void) => {
+            if (popover && popover.dataset.anchor === String(anchor.offsetLeft)) {
+                closePopover();
+                return;
             }
-            dom.appendChild(palette);
-            palette.style.left = `${anchor.offsetLeft}px`;
+            closePopover();
+            popover = document.createElement("div");
+            popover.className = `syfe-cm-formatbar__palette ${cls}`;
+            popover.setAttribute("role", "menu");
+            popover.dataset.anchor = String(anchor.offsetLeft);
+            build(popover);
+            dom.appendChild(popover);
+            popover.style.left = `${Math.max(0, anchor.offsetLeft)}px`;
             outsideHandler = (ev: MouseEvent) => {
-                if (palette && !palette.contains(ev.target as Node) && ev.target !== anchor) closePalette();
+                if (popover && !popover.contains(ev.target as Node) && ev.target !== anchor) closePopover();
             };
             document.addEventListener("mousedown", outsideHandler, true);
         };
+        const openPalette = (kind: "color" | "background", anchor: HTMLButtonElement) => {
+            openPopover(anchor, "syfe-cm-formatbar__palette--colors", (box) => {
+                const colors = kind === "color" ? TEXT_COLORS : BG_COLORS;
+                for (const color of colors) {
+                    const swatch = document.createElement("button");
+                    swatch.type = "button";
+                    swatch.className = `syfe-cm-formatbar__swatch${color === "transparent" ? " is-none" : ""}`;
+                    swatch.title = color === "transparent" ? "清除背景色" : color;
+                    swatch.style.background = color === "transparent" ? "transparent" : color;
+                    swatch.addEventListener("mousedown", (ev) => ev.preventDefault());
+                    swatch.addEventListener("click", () => {
+                        applyInlineStyle(kind === "color" ? "color" : "background-color", color)(view);
+                        closePopover();
+                        view.focus();
+                    });
+                    box.appendChild(swatch);
+                }
+            });
+        };
+        const openAiMore = (anchor: HTMLButtonElement) => {
+            openPopover(anchor, "syfe-cm-formatbar__palette--menu", (box) => {
+                for (const item of AI_MORE_ITEMS) {
+                    const btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.className = "syfe-cm-formatbar__menu-item";
+                    btn.textContent = item.label;
+                    btn.title = item.title;
+                    btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+                    btn.addEventListener("click", () => {
+                        closePopover();
+                        void runAiAction(view, plugin, item.kind);
+                    });
+                    box.appendChild(btn);
+                }
+            });
+        };
 
-        for (const action of actions) {
-            if (action.dividerBefore) {
-                const sep = document.createElement("span");
-                sep.className = "syfe-cm-formatbar__sep";
-                sep.setAttribute("aria-hidden", "true");
-                dom.appendChild(sep);
-            }
+        const appendSeparator = () => {
+            const sep = document.createElement("span");
+            sep.className = "syfe-cm-formatbar__sep";
+            sep.setAttribute("aria-hidden", "true");
+            dom.appendChild(sep);
+        };
+        const appendButton = (action: FormatAction) => {
+            if (action.dividerBefore) appendSeparator();
             const button = document.createElement("button");
             button.type = "button";
             button.className = `syfe-cm-formatbar__btn${action.className ? ` ${action.className}` : ""}`;
@@ -607,13 +908,109 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                     openPalette(action.palette, button);
                     return;
                 }
-                closePalette();
+                closePopover();
                 action.run(view);
                 if (!action.keepFocus) view.focus();
             });
             dom.appendChild(button);
+            return button;
+        };
+
+        const render = () => {
+            if (destroyed) return;
+            closePopover();
+            dom.innerHTML = "";
+            dom.style.display = config.enabled === false ? "none" : "";
+            if (config.enabled === false) return;
+
+            for (const action of ACTIONS) appendButton(action);
+
+            if (config.customCommands.length) {
+                appendSeparator();
+                for (const cmd of config.customCommands) {
+                    const label = (cmd.icon || cmd.name || "★").trim().slice(0, 4) || "★";
+                    const kindText = cmd.useRegex ? `正则：${cmd.regexPattern}` : `${cmd.prefix || ""}…${cmd.suffix || ""}`;
+                    appendButton({
+                        label,
+                        title: `${cmd.name}（自定义命令${cmd.useRegex ? " · " + kindText : ""}）`,
+                        className: "is-customcmd",
+                        keepFocus: false,
+                        run: customCommandAction(cmd, () => config),
+                    });
+                }
+            }
+
+            if (config.showAi !== false) {
+                appendSeparator();
+                const baseAiActions: FormatAction[] = [
+                    {label: "续写", title: "AI 续写：根据光标前文自然续写一段", ai: "continue", keepFocus: true, run: aiAction("continue", plugin)},
+                    {label: "润色", title: "AI 润色：作用于选区或光标所在段落", ai: "polish", keepFocus: true, run: aiAction("polish", plugin)},
+                    {label: "精简", title: "AI 精简：压缩选区或段落", ai: "concise", keepFocus: true, run: aiAction("concise", plugin)},
+                    {label: "扩写", title: "AI 扩写：补充细节与例子", ai: "expand", keepFocus: true, run: aiAction("expand", plugin)},
+                    {label: "改写", title: "AI 自定义改写：输入要求后改写选区或段落", ai: "custom", keepFocus: true, run: aiAction("custom", plugin)},
+                ];
+                for (const action of baseAiActions) appendButton(action);
+                const moreBtn = document.createElement("button");
+                moreBtn.type = "button";
+                moreBtn.className = "syfe-cm-formatbar__btn is-aicmd";
+                moreBtn.title = "AI 更多改写预设：语法/简化/语气/多语言翻译/解释/总结";
+                moreBtn.textContent = "AI 更多 ▾";
+                moreBtn.addEventListener("mousedown", (e) => e.preventDefault());
+                moreBtn.addEventListener("click", () => openAiMore(moreBtn));
+                dom.appendChild(moreBtn);
+
+                const completeBtn = document.createElement("button");
+                completeBtn.type = "button";
+                completeBtn.className = "syfe-cm-formatbar__btn is-aicmd";
+                completeBtn.title = "AI 内联补全：生成 Ghost 建议，Tab 接受，Esc 取消";
+                completeBtn.textContent = "✨补全";
+                completeBtn.addEventListener("mousedown", (e) => e.preventDefault());
+                completeBtn.addEventListener("click", () => {
+                    closePopover();
+                    void triggerAiCompletion(view, plugin);
+                });
+                dom.appendChild(completeBtn);
+            }
+
+            appendSeparator();
+            appendButton({
+                label: "⚙",
+                title: "编辑工具条配置：自定义命令 / 正则命令 / 导入导出",
+                keepFocus: true,
+                run: () => {
+                    if (!plugin) {
+                        showMessage("未找到插件实例，无法打开工具条配置", 3000, "error");
+                        return true;
+                    }
+                    void openEditingToolbarConfigDialog(plugin);
+                    return true;
+                },
+            });
+        };
+
+        const onChanged = () => {
+            config = getEditingToolbarConfig(plugin);
+            render();
+        };
+        document.addEventListener("syfe-editing-toolbar-changed", onChanged);
+        render();
+        if (plugin) {
+            void loadEditingToolbarConfig(plugin).then((loaded) => {
+                if (destroyed) return;
+                config = loaded;
+                render();
+            });
         }
 
-        return {dom, top: true};
+        return {
+            dom,
+            top: true,
+            destroy: () => {
+                destroyed = true;
+                closePopover();
+                document.removeEventListener("syfe-editing-toolbar-changed", onChanged);
+            },
+        };
     });
+    return [panel, aiGhostExtension];
 }

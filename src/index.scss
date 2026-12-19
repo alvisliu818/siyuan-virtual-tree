@@ -26538,6 +26538,47 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-quickadd__macroselect { flex: 1 1 auto; min-width: 160px; }
 .syfe-quickadd__hint { font-size: 11px; opacity: .62; line-height: 1.6; margin-bottom: 8px; }
 .syfe-quickadd__macro-status { min-height: 18px; font-size: 12px; color: var(--b3-theme-primary); margin-bottom: 6px; word-break: break-word; }
+
+/* 0.6.209 editing-toolbar 完整配置：自定义/正则命令、AI 更多预设、内联补全与配置弹窗 */
+.syfe-cm-formatbar__btn.is-customcmd { border: 1px dashed var(--b3-border-color); font-size: 11px; min-width: 24px; }
+.syfe-cm-formatbar__btn.is-aicmd { font-size: 11px; padding: 0 5px; }
+.syfe-cm-formatbar__palette--menu { flex-direction: column; flex-wrap: nowrap; width: 186px; max-height: 330px; overflow: auto; }
+.syfe-cm-formatbar__menu-item { display: block; width: 100%; padding: 5px 8px; border: 0; border-radius: 5px; background: transparent; color: var(--b3-theme-on-background); font-size: 12px; text-align: left; cursor: pointer; white-space: nowrap; }
+.syfe-cm-formatbar__menu-item:hover { background: var(--b3-list-hover, rgba(128, 128, 128, .14)); }
+.syfe-ai-ghost { display: inline-flex; align-items: baseline; gap: 6px; opacity: .62; pointer-events: none; white-space: pre-wrap; color: var(--b3-theme-on-surface); }
+.syfe-ai-ghost__text { font-style: italic; border-bottom: 1px dashed currentColor; }
+.syfe-ai-ghost__hint { flex: none; padding: 0 4px; border: 1px solid currentColor; border-radius: 4px; font-size: 10px; font-style: normal; opacity: .78; }
+.syfe-editbar-config { max-height: 72vh; overflow: auto; }
+.syfe-editbar-config__hint { font-size: 12px; line-height: 1.65; opacity: .72; margin-bottom: 10px; }
+.syfe-editbar-config__options { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 10px; margin-bottom: 10px; border: 1px solid var(--b3-border-color); border-radius: 7px; font-size: 12px; }
+.syfe-editbar-config__options label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.syfe-editbar-config__cols { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: 12px; }
+.syfe-editbar-config__side { min-width: 0; border: 1px solid var(--b3-border-color); border-radius: 7px; padding: 8px; }
+.syfe-editbar-config__side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.syfe-editbar-config__list { display: flex; flex-direction: column; gap: 6px; max-height: 330px; overflow: auto; }
+.syfe-editbar-config__item { display: flex; align-items: center; gap: 7px; padding: 6px 7px; border: 1px solid transparent; border-radius: 6px; cursor: pointer; }
+.syfe-editbar-config__item:hover { background: var(--b3-list-hover, rgba(128, 128, 128, .1)); }
+.syfe-editbar-config__item.is-active { border-color: var(--b3-theme-primary); background: var(--b3-theme-primary-lightest, rgba(53, 120, 255, .08)); }
+.syfe-editbar-config__item-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 24px; padding: 0 4px; border-radius: 5px; background: var(--b3-theme-surface); font-size: 11px; }
+.syfe-editbar-config__item-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; }
+.syfe-editbar-config__item-main b { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-editbar-config__item-main small { font-size: 10px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-editbar-config__item-actions { flex: none; display: inline-flex; gap: 3px; }
+.syfe-editbar-config__item-actions .b3-button { padding: 1px 5px; font-size: 10px; min-height: 20px; }
+.syfe-editbar-config__form { min-width: 0; border: 1px solid var(--b3-border-color); border-radius: 7px; padding: 10px; }
+.syfe-editbar-config__form-title { font-weight: 700; font-size: 13px; margin-bottom: 8px; }
+.syfe-editbar-config__empty { padding: 18px 10px; text-align: center; font-size: 12px; opacity: .6; line-height: 1.7; }
+.syfe-editbar-config__field { display: flex; flex-direction: column; gap: 3px; margin-bottom: 8px; }
+.syfe-editbar-config__field label { font-size: 11px; opacity: .72; }
+.syfe-editbar-config__row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.syfe-editbar-config__check, .syfe-editbar-config__checks label { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.syfe-editbar-config__checks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
+.syfe-editbar-config__tip { font-size: 11px; opacity: .58; line-height: 1.6; margin: 4px 0 8px; }
+.syfe-editbar-config__form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+.syfe-editbar-config__io { margin-top: 12px; border: 1px solid var(--b3-border-color); border-radius: 7px; padding: 8px 10px; }
+.syfe-editbar-config__io summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.syfe-editbar-config__textarea { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
+.syfe-editbar-config__io-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 8px; }
 .syfe-quickadd__macro-editor { display: flex; flex-direction: column; gap: 8px; max-height: 46vh; overflow: auto; padding-right: 2px; }
 .syfe-quickadd__steps { display: flex; flex-direction: column; gap: 6px; }
 .syfe-quickadd__step { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; background: var(--b3-theme-surface); }
