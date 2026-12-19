@@ -28,7 +28,7 @@ import {
     runTextToolOnView,
     TEXT_TOOL_GROUPS,
 } from "./cm6-text-tools";
-import {writeFile} from "../api/file";
+import {uploadAsset, writeFile} from "../api/file";
 import {basename, dirname, joinPath} from "../utils/path";
 import {openCanvasTab} from "../tabs/canvas-tab";
 import {findActiveEditorPath} from "../version-control/version-actions";
@@ -315,6 +315,198 @@ function insertTagCommand(): Command {
                 userEvent: "input",
             });
         }
+        view.focus();
+        return true;
+    };
+}
+
+/** 切换任务清单勾选状态（[ ] ↔ [x]）；普通列表/文字会转成未勾选任务。 */
+function toggleChecklistStatus(): Command {
+    return (view: EditorView) => {
+        const {state} = view;
+        const changes: Array<{from: number; to: number; insert: string}> = [];
+        const seen = new Set<number>();
+        for (const range of state.selection.ranges) {
+            const first = state.doc.lineAt(range.from).number;
+            const last = state.doc.lineAt(range.to).number;
+            for (let n = first; n <= last; n++) {
+                if (seen.has(n)) continue;
+                seen.add(n);
+                const line = state.doc.line(n);
+                const task = /^(\s*(?:[-*+]|\d{1,9}[.)])\s+\[)([ xX])(\].*)$/.exec(line.text);
+                if (task) {
+                    const next = task[2] === " " ? "x" : " ";
+                    changes.push({from: line.from + task[1].length, to: line.from + task[1].length + 1, insert: next});
+                    continue;
+                }
+                const list = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+/.exec(line.text);
+                if (list) {
+                    const bulletEnd = list[0].length;
+                    changes.push({from: line.from + bulletEnd, to: line.from + bulletEnd, insert: "[ ] "});
+                    continue;
+                }
+                if (line.text.trim()) {
+                    changes.push({from: line.from, to: line.from, insert: "- [ ] "});
+                }
+            }
+        }
+        if (!changes.length) return false;
+        view.dispatch({changes, userEvent: "input"});
+        view.focus();
+        return true;
+    };
+}
+
+/** 用 <sup>/<sub> 包裹选区；再次点击同一选区会去掉包裹（复用 wrapSelection 的成对切换）。 */
+function toggleSupSub(tag: "sup" | "sub"): Command {
+    return wrapSelection(`<${tag}>`, `</${tag}>`, tag === "sup" ? "上标" : "下标");
+}
+
+/** 把 Markdown 附件链接组装为独立函数，便于测试与复用。 */
+export function buildAttachmentMarkdown(fileName: string, assetPath: string): string {
+    const safeName = String(fileName || "附件").replace(/[\[\]|]/g, "\\$&");
+    const cleanPath = String(assetPath || "").trim();
+    const isImage = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(safeName);
+    return `${isImage ? "!" : ""}[${safeName}](${cleanPath})`;
+}
+
+/** 选择本地文件 → 上传为思源资源 → 在光标/选区处插入 Markdown 链接（图片为嵌入语法）。 */
+function attachFileCommand(plugin?: any): Command {
+    return (view: EditorView) => {
+        const input = document.createElement("input");
+        input.type = "file";
+        input.style.display = "none";
+        input.setAttribute("data-role", "syfe-attach-input");
+        document.body.appendChild(input);
+        input.addEventListener("change", () => {
+            const file = input.files && input.files[0];
+            input.remove();
+            if (!file) return;
+            void (async () => {
+                try {
+                    showMessage(`正在上传附件：${file.name}`, 1800, "info");
+                    const runtimePlugin = plugin || (window as any)?.siyuan?.ws?.app?.plugins?.find((p: any) => p?.name === "siyuan-virtual-tree");
+                    const notePath = findActiveEditorPath(runtimePlugin) || "";
+                    const assetPath = await uploadAsset(file.name, file, undefined, notePath);
+                    const markdown = buildAttachmentMarkdown(file.name, assetPath);
+                    const sel = view.state.selection.main;
+                    view.dispatch({
+                        changes: {from: sel.from, to: sel.to, insert: markdown},
+                        selection: {anchor: sel.from + markdown.length},
+                        userEvent: "input",
+                    });
+                    view.focus();
+                    showMessage(`已插入附件：${file.name}`, 2400, "info");
+                } catch (e: any) {
+                    showMessage(`附件上传失败：${e?.message || e}`, 5000, "error");
+                }
+            })();
+        });
+        input.click();
+        return true;
+    };
+}
+
+const CALLOUT_TYPES: Array<{type: string; label: string}> = [
+    {type: "note", label: "Note · 备注"},
+    {type: "abstract", label: "Abstract · 摘要"},
+    {type: "info", label: "Info · 信息"},
+    {type: "todo", label: "Todo · 待办"},
+    {type: "tip", label: "Tip · 提示"},
+    {type: "success", label: "Success · 成功"},
+    {type: "question", label: "Question · 疑问"},
+    {type: "warning", label: "Warning · 警告"},
+    {type: "failure", label: "Failure · 失败"},
+    {type: "danger", label: "Danger · 危险"},
+    {type: "bug", label: "Bug · 缺陷"},
+    {type: "example", label: "Example · 示例"},
+    {type: "quote", label: "Quote · 引用"},
+];
+
+/** 插入 Callout 弹窗：选择类型、折叠状态、标题与内容（对齐参考 insertCalloutModal）。 */
+export function openInsertCalloutDialog(view: EditorView): void {
+    const sel = view.state.selection.main;
+    const selectedText = sel.from !== sel.to ? view.state.sliceDoc(sel.from, sel.to) : "";
+    const dialog = new Dialog({
+        title: "插入 Callout 提示块",
+        width: "520px",
+        content: `<div class="b3-dialog__content syfe-callout-dialog">
+            <div class="syfe-callout-dialog__row">
+                <div class="syfe-callout-dialog__field"><label>类型</label>
+                    <select class="b3-select" data-field="type">
+                        ${CALLOUT_TYPES.map(t => `<option value="${t.type}">${t.label}</option>`).join("")}
+                    </select>
+                </div>
+                <div class="syfe-callout-dialog__field"><label>折叠状态</label>
+                    <select class="b3-select" data-field="collapse">
+                        <option value="none">不折叠</option>
+                        <option value="open">默认展开（[!type]+）</option>
+                        <option value="closed">默认折叠（[!type]-）</option>
+                    </select>
+                </div>
+            </div>
+            <div class="syfe-callout-dialog__field"><label>标题（可选）</label>
+                <input class="b3-text-field" data-field="title" placeholder="留空则不写标题">
+            </div>
+            <div class="syfe-callout-dialog__field" style="margin-top:8px"><label>内容</label>
+                <textarea class="b3-text-field syfe-callout-dialog__content" data-field="content" placeholder="支持多行 Markdown，每行会自动加 &gt; 前缀">${escHtml(selectedText)}</textarea>
+            </div>
+            <div class="syfe-callout-dialog__hint">有选区时会用提示块替换所选整行；否则在光标处/当前行下方插入。</div>
+            <div class="syfe-callout-dialog__actions">
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+                <button class="b3-button" data-act="insert">插入</button>
+            </div>
+        </div>`,
+    });
+    const root = dialog.element;
+    const field = (name: string) => root.querySelector(`[data-field="${name}"]`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+    const close = () => dialog.destroy?.();
+    root.querySelector('[data-act="cancel"]')?.addEventListener("click", close);
+    root.querySelector('[data-act="insert"]')?.addEventListener("click", () => {
+        const type = (field("type") as HTMLSelectElement | null)?.value || "note";
+        const collapse = (field("collapse") as HTMLSelectElement | null)?.value || "none";
+        const title = String((field("title") as HTMLInputElement | null)?.value || "").trim().replace(/\s+/g, " ");
+        const content = String((field("content") as HTMLTextAreaElement | null)?.value || "").replace(/\r\n/g, "\n");
+        const suffix = collapse === "open" ? "+" : collapse === "closed" ? "-" : "";
+        let block = `> [!${type}]${suffix}${title ? ` ${title}` : ""}`;
+        if (content.trim()) {
+            block += "\n" + content.split("\n").map(line => `> ${line}`).join("\n");
+        } else {
+            block += "\n> ";
+        }
+        const range = view.state.selection.main;
+        const first = view.state.doc.lineAt(range.from);
+        const last = view.state.doc.lineAt(range.to);
+        const hasSelection = range.from !== range.to;
+        let from = hasSelection ? first.from : range.from;
+        let to = hasSelection ? last.to : range.to;
+        let insert = block;
+        if (!hasSelection && first.text.trim() && range.from > first.from) {
+            insert = `\n${insert}`;
+        } else if (!hasSelection && first.text.trim() && range.from === first.from) {
+            insert = `${insert}\n`;
+            to = from = first.to;
+        }
+        view.dispatch({
+            changes: {from, to, insert},
+            selection: {anchor: from + insert.length},
+            userEvent: "input",
+        });
+        view.focus();
+        dialog.destroy?.();
+        showMessage(`已插入 ${type} Callout`, 2200, "info");
+    });
+}
+
+function escHtml(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function toggleWorkplaceFocus(): Command {
+    return (view: EditorView) => {
+        document.body.classList.toggle("syfe-workplace-focus");
+        const on = document.body.classList.contains("syfe-workplace-focus");
+        showMessage(on ? "已进入工作区全屏专注（隐藏侧栏、页签栏、状态栏），再执行一次退出" : "已退出工作区全屏专注", 2400, "info");
         view.focus();
         return true;
     };
@@ -1067,8 +1259,15 @@ const ACTIONS: FormatAction[] = [
     {label: "•", title: "无序列表", dividerBefore: true, run: toggleLinePrefix("- ")},
     {label: "1.", title: "有序列表", run: toggleLinePrefix("1. ")},
     {label: "☑", title: "任务列表", run: toggleTaskList()},
+    {label: "☑↻", title: "切换任务勾选状态（[ ] ↔ [x]）", className: "is-textbtn", run: toggleChecklistStatus()},
     {label: "❝", title: "引用", run: toggleLinePrefix("> ")},
-    {label: "💡", title: "插入提示块 (callout)", run: insertBlock("> [!note]\n> ")},
+    {label: "💡", title: "插入 Callout 提示块（类型 / 标题 / 折叠 / 内容）", run: (view) => {
+        openInsertCalloutDialog(view);
+        return true;
+    }},
+    {label: "x²", title: "上标 <sup>（再点一次取消）", className: "is-textbtn", run: toggleSupSub("sup")},
+    {label: "x₂", title: "下标 <sub>（再点一次取消）", className: "is-textbtn", run: toggleSupSub("sub")},
+    {label: "📎", title: "上传并插入附件（本地文件 → 思源资源）", run: attachFileCommand()},
     {label: "{ }", title: "插入代码块", run: insertBlock("```\n\n```\n", 4)},
     {label: "∑", title: "插入公式块", run: insertBlock("$$\n\n$$\n", 3)},
     {label: "🖼", title: "插入图片语法", run: insertBlock("![]()", 4)},
@@ -1085,23 +1284,25 @@ const ACTIONS: FormatAction[] = [
     {label: "🖌", title: "格式刷：先复制当前行格式，再选目标行点击应用", run: formatPainter()},
     {label: "⌫", title: "清除格式：移除选中文本（或当前行）的加粗/斜体/删除线/高亮/行内代码与内联 HTML 样式", run: clearFormattingAction()},
     {label: "⛶", title: "专注全屏模式（隐藏侧栏/停靠栏）", run: toggleFocusMode()},
+    {label: "⛶+", title: "工作区全屏专注（隐藏侧栏、页签栏、状态栏）", run: toggleWorkplaceFocus()},
 ];
 
 export type EditorToolbarActionId =
     | "bold" | "italic" | "strikethrough" | "highlight" | "inlineCode" | "inlineMath"
-    | "bulletList" | "numberedList" | "taskList" | "cycleList"
+    | "bulletList" | "numberedList" | "taskList" | "cycleList" | "toggleChecklistStatus"
     | "quote" | "comments" | "callout" | "codeBlock" | "mathBlock" | "table" | "image"
     | "wikilink" | "embed" | "tag" | "link" | "divider"
+    | "superscript" | "subscript" | "attachFile"
     | "alignLeft" | "alignCenter" | "alignRight" | "alignJustify"
     | "indent" | "undent" | "undo" | "redo" | "copy" | "cut" | "paste"
-    | "swapLineUp" | "swapLineDown" | "formatBrush" | "clearFormat" | "outline" | "focus"
+    | "swapLineUp" | "swapLineDown" | "formatBrush" | "clearFormat" | "outline" | "focus" | "workplaceFocus"
     | `heading${1 | 2 | 3 | 4 | 5 | 6}`;
 
 /**
  * 命令面板入口：把工具条按钮上的编辑动作暴露成可绑定快捷键的独立动作。
  * 与点击工具条按钮走同一套 CM6 命令实现，不改 DOM 结构，不破坏撤销栈。
  */
-export function runEditingToolbarAction(view: EditorView, action: EditorToolbarActionId): boolean {
+export function runEditingToolbarAction(view: EditorView, action: EditorToolbarActionId, plugin?: any): boolean {
     const heading = /^heading([1-6])$/.exec(action);
     if (heading) return setHeadingLevel(Number(heading[1]))(view);
     switch (action) {
@@ -1115,9 +1316,16 @@ export function runEditingToolbarAction(view: EditorView, action: EditorToolbarA
         case "numberedList": return toggleLinePrefix("1. ")(view);
         case "taskList": return toggleTaskList()(view);
         case "cycleList": return runTextToolOnView(view, "cycleList");
+        case "toggleChecklistStatus": return toggleChecklistStatus()(view);
         case "quote": return toggleLinePrefix("> ")(view);
         case "comments": return wrapSelection("%%", "%%", "注释")(view);
-        case "callout": return insertBlock("> [!note]\n> ")(view);
+        case "callout": {
+            openInsertCalloutDialog(view);
+            return true;
+        }
+        case "superscript": return toggleSupSub("sup")(view);
+        case "subscript": return toggleSupSub("sub")(view);
+        case "attachFile": return attachFileCommand(plugin)(view);
         case "codeBlock": return insertBlock("```\n\n```\n", 4)(view);
         case "mathBlock": return insertBlock("$$\n\n$$\n", 3)(view);
         case "table": return insertBlock("\n| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n", 6)(view);
@@ -1147,6 +1355,7 @@ export function runEditingToolbarAction(view: EditorView, action: EditorToolbarA
             return true;
         }
         case "focus": return toggleFocusMode()(view);
+        case "workplaceFocus": return toggleWorkplaceFocus()(view);
         default: return false;
     }
 }
@@ -1175,6 +1384,21 @@ export async function toggleEditingToolbarVisibility(plugin?: any): Promise<bool
     return next.enabled;
 }
 
+/** 切换工具条位置模式（top / fixed / following），写入配置并即时刷新所有已打开编辑器。 */
+export async function setEditingToolbarPosition(plugin: any, position: "top" | "fixed" | "following"): Promise<boolean> {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法修改编辑工具条位置", 3000, "error");
+        return false;
+    }
+    const current = await loadEditingToolbarConfig(plugin);
+    const next = cloneEditingToolbarConfig(current);
+    next.positionStyle = position;
+    await saveEditingToolbarConfig(plugin, next);
+    const label = position === "following" ? "跟随光标" : position === "fixed" ? "吸顶固定" : "顶部";
+    showMessage(`编辑工具条位置：${label}`, 2200, "info");
+    return true;
+}
+
 /**
  * 顶部格式工具条扩展。按钮的 mousedown 不抢编辑器焦点,
  * 命令执行后统一 view.focus(),连续点击不会丢选区。
@@ -1184,6 +1408,7 @@ export function cm6FormatToolbar(plugin?: any): Extension {
     const panel = showPanel.of((view) => {
         let config: EditingToolbarConfig = getEditingToolbarConfig(plugin);
         let destroyed = false;
+        let positionBound = false;
         const dom = document.createElement("div");
         dom.className = "syfe-cm-formatbar";
         dom.setAttribute("role", "toolbar");
@@ -1312,12 +1537,97 @@ export function cm6FormatToolbar(plugin?: any): Extension {
             return button;
         };
 
+        const applyAppearance = () => {
+            dom.dataset.position = config.positionStyle || "top";
+            dom.dataset.aesthetic = config.aestheticStyle || "default";
+            const size = Math.max(12, Math.min(28, Number(config.toolbarIconSize) || 18));
+            dom.style.setProperty("--syfe-toolbar-icon-size", `${size}px`);
+            if (config.toolbarBackgroundColor) dom.style.setProperty("--syfe-toolbar-bg", config.toolbarBackgroundColor);
+            else dom.style.removeProperty("--syfe-toolbar-bg");
+            if (config.toolbarIconColor) dom.style.setProperty("--syfe-toolbar-fg", config.toolbarIconColor);
+            else dom.style.removeProperty("--syfe-toolbar-fg");
+            if ((config.positionStyle || "top") === "top") {
+                dom.style.left = "";
+                dom.style.top = "";
+                dom.style.width = "";
+                dom.style.visibility = "";
+            }
+        };
+
+        const clearFloatingPosition = () => {
+            dom.style.left = "";
+            dom.style.top = "";
+            dom.style.width = "";
+            dom.style.maxWidth = "";
+            dom.style.visibility = "";
+        };
+
+        const updatePosition = () => {
+            if (destroyed) return;
+            const position = config.positionStyle || "top";
+            const isEnabled = config.enabled !== false;
+            if (position === "top" || !isEnabled) {
+                clearFloatingPosition();
+                return;
+            }
+            const editorRect = view.dom.getBoundingClientRect();
+            if (!editorRect.width || editorRect.bottom <= 8 || editorRect.top >= window.innerHeight - 8) {
+                dom.style.visibility = "hidden";
+                return;
+            }
+            if (position === "fixed") {
+                const height = dom.offsetHeight || 36;
+                const visible = editorRect.bottom > height + 8;
+                dom.style.visibility = visible ? "visible" : "hidden";
+                dom.style.left = `${Math.max(0, editorRect.left)}px`;
+                dom.style.top = `${Math.max(0, Math.min(window.innerHeight - height, editorRect.top))}px`;
+                dom.style.width = `${Math.max(120, editorRect.right - editorRect.left)}px`;
+                dom.style.maxWidth = "calc(100vw - 8px)";
+                return;
+            }
+            // following：贴在当前光标/选区附近，空间不足时自动翻到选区上方
+            try {
+                const sel = view.state.selection.main;
+                const coords = view.coordsAtPos(sel.head);
+                if (!coords) {
+                    dom.style.visibility = "hidden";
+                    return;
+                }
+                dom.style.visibility = "hidden";
+                dom.style.left = "8px";
+                dom.style.top = "8px";
+                dom.style.width = "max-content";
+                dom.style.maxWidth = `${Math.min(960, window.innerWidth - 16)}px`;
+                const rect = dom.getBoundingClientRect();
+                const width = Math.min(rect.width || dom.offsetWidth || 480, window.innerWidth - 16);
+                const height = rect.height || dom.offsetHeight || 36;
+                const left = Math.max(8, Math.min(window.innerWidth - width - 8, coords.left));
+                let topY = coords.bottom + 8;
+                if (topY + height > window.innerHeight - 8) topY = Math.max(8, coords.top - height - 8);
+                dom.style.left = `${left}px`;
+                dom.style.top = `${topY}px`;
+                dom.style.visibility = "visible";
+            } catch {
+                dom.style.visibility = "hidden";
+            }
+        };
+
+        // 直接同步计算：后台/虚拟桌面里 requestAnimationFrame 会被暂停，工具条位置不能等下一帧
+        const schedulePosition = () => {
+            if (destroyed) return;
+            updatePosition();
+        };
+
         const render = () => {
             if (destroyed) return;
             closePopover();
             dom.innerHTML = "";
             dom.style.display = config.enabled === false ? "none" : "";
-            if (config.enabled === false) return;
+            if (config.enabled === false) {
+                clearFloatingPosition();
+                return;
+            }
+            applyAppearance();
 
             for (const action of ACTIONS) appendButton(action);
 
@@ -1392,11 +1702,25 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                     return true;
                 },
             });
+            schedulePosition();
         };
 
         const onChanged = () => {
             config = getEditingToolbarConfig(plugin);
             render();
+        };
+        const onViewportChange = () => schedulePosition();
+        const bindPositionEvents = () => {
+            if (positionBound) return;
+            positionBound = true;
+            view.dom.addEventListener("scroll", onViewportChange, true);
+            window.addEventListener("resize", onViewportChange);
+        };
+        const unbindPositionEvents = () => {
+            if (!positionBound) return;
+            positionBound = false;
+            view.dom.removeEventListener("scroll", onViewportChange, true);
+            window.removeEventListener("resize", onViewportChange);
         };
         document.addEventListener("syfe-editing-toolbar-changed", onChanged);
         render();
@@ -1411,9 +1735,24 @@ export function cm6FormatToolbar(plugin?: any): Extension {
         return {
             dom,
             top: true,
+            mount: () => {
+                bindPositionEvents();
+                applyAppearance();
+                schedulePosition();
+            },
+            update: (update) => {
+                if ((config.positionStyle || "top") !== "top"
+                    && (update.selectionSet || update.docChanged || update.viewportChanged || update.geometryChanged)) {
+                    // CM6 禁止在 update 回调同步读取布局，推迟到微任务里量光标坐标
+                    queueMicrotask(() => {
+                        if (!destroyed) updatePosition();
+                    });
+                }
+            },
             destroy: () => {
                 destroyed = true;
                 closePopover();
+                unbindPositionEvents();
                 document.removeEventListener("syfe-editing-toolbar-changed", onChanged);
             },
         };

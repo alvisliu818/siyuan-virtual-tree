@@ -78,6 +78,7 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
                 <input class="b3-text-field fn__flex-1" data-role="new-name" placeholder="新方案名称，例如：写作模式" />
                 <input class="b3-text-field fn__flex-1" data-role="new-desc" placeholder="方案描述（可选）" />
                 <button class="b3-button" data-act="save-new">保存当前配置为新方案</button>
+                <button class="b3-button b3-button--outline" data-act="import-clipboard">从剪贴板导入</button>
                 <button class="b3-button b3-button--outline" data-act="export">导出当前配置</button>
             </div>
             <div class="syfe-cfgprof__confirm" data-role="apply-preview" hidden>
@@ -333,6 +334,30 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
         if (active?.description) out.description = active.description;
         await copyText(JSON.stringify(out, null, 2));
         statusEl.textContent = "已复制当前配置 JSON（可直接粘贴到下方导入或保存到文件）";
+    });
+    q<HTMLButtonElement>('[data-act="import-clipboard"]').addEventListener("click", async () => {
+        let raw = "";
+        try {
+            raw = await navigator.clipboard.readText();
+        } catch (e: any) {
+            showMessage(`读取剪贴板失败：${e?.message || e}（请允许剪贴板权限，或粘贴到下方输入框导入）`, 4500, "error");
+            return;
+        }
+        raw = String(raw || "").trim();
+        if (!raw) {
+            showMessage("剪贴板为空：先复制一个方案 JSON 再点「从剪贴板导入」", 3500, "info");
+            return;
+        }
+        const parsed = parseImportedProfile(raw);
+        if (!parsed) {
+            showMessage("剪贴板内容不是合法的方案 JSON（需要 {name, description?, config} 或整份配置对象）", 4500, "error");
+            return;
+        }
+        const profile = addProfile(store, parsed.name, parsed.config, parsed.description || "");
+        await persist();
+        render();
+        statusEl.textContent = `已从剪贴板新建方案「${profile.name}」`;
+        showMessage(`已从剪贴板导入方案：${profile.name}`, 2600, "info");
     });
     q<HTMLButtonElement>('[data-act="import"]').addEventListener("click", async () => {
         const parsed = parseImportedProfile(importEl.value.trim());
