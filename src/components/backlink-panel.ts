@@ -107,16 +107,19 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
     // 初始类名跟随 opts.expanded(dock 常驻展开):collapsed 类控制 body/tabs 显隐
     el.className = "syfe-backlink" + (collapsed ? " syfe-backlink--collapsed" : "");
     el.innerHTML = `
-        <div class="syfe-backlink__header" title="展开/收起双链面板">
-            <svg class="syfe-backlink__icon"><use xlink:href="#iconLink"></use></svg>
+        <div class="syfe-backlink__header" title="展开/收起双链面板" role="button" tabindex="0" aria-expanded="${!collapsed}">
+            <svg class="syfe-backlink__chevron" aria-hidden="true"><use xlink:href="#iconRight"></use></svg>
+            <svg class="syfe-backlink__icon" aria-hidden="true"><use xlink:href="#iconLink"></use></svg>
             <span class="syfe-backlink__title">双链</span>
-            <span class="syfe-backlink__count"></span>
+            <span class="syfe-backlink__count is-empty" aria-live="polite"></span>
             <span class="fn__flex-1"></span>
-            <button class="b3-button b3-button--small" data-act="refresh" title="重新扫描">刷新</button>
+            <button type="button" class="syfe-backlink__refresh" data-act="refresh" title="重新扫描" aria-label="重新扫描">
+                <svg aria-hidden="true"><use xlink:href="#iconRefresh"></use></svg><span>刷新</span>
+            </button>
         </div>
-        <div class="syfe-backlink__tabs">
-            <span class="syfe-backlink__tab is-active" data-tab="in" title="引用了当前文件的位置">入链</span>
-            <span class="syfe-backlink__tab" data-tab="out" title="当前文件链接指向的位置">出链</span>
+        <div class="syfe-backlink__tabs" role="tablist" aria-label="双链视图">
+            <span class="syfe-backlink__tab is-active" data-tab="in" role="tab" aria-selected="true" tabindex="0" title="引用了当前文件的位置">入链</span>
+            <span class="syfe-backlink__tab" data-tab="out" role="tab" aria-selected="false" tabindex="-1" title="当前文件链接指向的位置">出链</span>
         </div>
         <div class="syfe-backlink__body"></div>`;
 
@@ -126,7 +129,25 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
     const body = el.querySelector(".syfe-backlink__body") as HTMLElement;
 
     const updateCount = () => {
-        countEl.textContent = counts[mode];
+        const n = counts[mode] || "";
+        countEl.textContent = n;
+        countEl.classList.toggle("is-empty", !n);
+        countEl.title = n ? `当前${mode === "in" ? "入链" : "出链"} ${n} 条` : "";
+    };
+
+    const syncTabs = (m: "in" | "out") => {
+        tabsEl.querySelectorAll<HTMLElement>(".syfe-backlink__tab").forEach((t) => {
+            const on = t.dataset.tab === m;
+            t.classList.toggle("is-active", on);
+            t.setAttribute("aria-selected", on ? "true" : "false");
+            t.tabIndex = on ? 0 : -1;
+        });
+    };
+
+    const setCollapsed = (next: boolean) => {
+        collapsed = next;
+        el.classList.toggle("syfe-backlink--collapsed", collapsed);
+        header.setAttribute("aria-expanded", collapsed ? "false" : "true");
     };
 
     const itemHTML = (item: BacklinkItem, idx: number): string => {
@@ -149,9 +170,9 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             : `${escapeHTML(basename(item.sourcePath))}${item.lineNo ? ` : ${item.lineNo}` : ""}`;
         const fullLoc = item.kind === "siyuan-doc" ? loc : escapeHTML(item.sourcePath) + (item.lineNo ? ` : ${item.lineNo}` : "");
         return `
-            <div class="syfe-backlink__item" data-idx="${idx}" title="${fullLoc}">
+            <div class="syfe-backlink__item" data-idx="${idx}" role="button" tabindex="0" title="${fullLoc}">
                 <div class="syfe-backlink__itemhead">
-                    <svg><use xlink:href="#${icon}"></use></svg>
+                    <svg aria-hidden="true"><use xlink:href="#${icon}"></use></svg>
                     <span class="syfe-backlink__itemtitle">${escapeHTML(item.title)}</span>
                     ${backlinkPosBadgeHTML(item)}
                     <span class="syfe-backlink__itemloc">${loc}</span>
@@ -160,20 +181,36 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             </div>`;
     };
 
+    const emptyHTML = (): string => {
+        const isIn = mode === "in";
+        return `<div class="syfe-backlink__empty">
+            <svg class="syfe-backlink__emptyicon" aria-hidden="true"><use xlink:href="#iconLink"></use></svg>
+            <div class="syfe-backlink__emptytitle">${isIn ? "没有找到引用" : "没有出链"}</div>
+            <div class="syfe-backlink__emptysub">${isIn ? "其他文件引用当前文件时会显示在这里" : "当前文件还没有链接到其他文件"}</div>
+        </div>`;
+    };
+
     const render = (items: BacklinkItem[]) => {
         if (items.length === 0) {
-            body.innerHTML = `<div class="syfe-backlink__hint">${mode === "in" ? "没有找到引用" : "没有出链(文件里没有链接指向其他文件)"}</div>`;
+            body.innerHTML = emptyHTML();
             return;
         }
         body.innerHTML = items.map((item, idx) => itemHTML(item, idx)).join("");
-        // 点击跳转
+        // 点击跳转(支持键盘 Enter / 空格)
         body.querySelectorAll<HTMLElement>(".syfe-backlink__item").forEach(node => {
             if (node.classList.contains("syfe-backlink__item--unresolved")) return;
-            node.addEventListener("click", () => {
+            const open = () => {
                 const item = items[Number(node.dataset.idx)];
                 if (!item) return;
                 if (mode === "out") navigateOutlink(plugin, item);
                 else navigateBacklink(plugin, item);
+            };
+            node.addEventListener("click", open);
+            node.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    open();
+                }
             });
         });
     };
@@ -183,8 +220,7 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         const data = modeData[m];
         if (!data) return false;
         mode = m;
-        tabsEl.querySelectorAll(".syfe-backlink__tab").forEach(t =>
-            t.classList.toggle("is-active", (t as HTMLElement).dataset.tab === m));
+        syncTabs(m);
         updateCount();
         render(data);
         bodyShows = m;
@@ -232,10 +268,11 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             return;
         }
         loading = true;
+        el.classList.add("is-loading");
         const t = ++token;
         const rev = revision;
         const loadMode = mode;
-        body.innerHTML = `<div class="syfe-backlink__hint">扫描引用中…</div>`;
+        body.innerHTML = `<div class="syfe-backlink__loading"><span class="syfe-backlink__spinner" aria-hidden="true"></span><span>扫描引用中…</span></div>`;
         bodyShows = null;
         let items: BacklinkItem[] | null = null;
         let failed: string | null = null;
@@ -247,6 +284,7 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
             failed = String(e);
         }
         loading = false;
+        el.classList.remove("is-loading");
         if (t !== token) {
             // 切目标/销毁导致旧扫描作废:把排队的新请求跑起来
             runPendingLoad();
@@ -260,7 +298,7 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         }
         if (failed !== null) {
             if (mode === loadMode) {
-                body.innerHTML = `<div class="syfe-backlink__hint">扫描失败: ${escapeHTML(failed)}</div>`;
+                body.innerHTML = `<div class="syfe-backlink__hint syfe-backlink__hint--error">扫描失败：${escapeHTML(failed)}</div>`;
             }
             runPendingLoad();
             return;
@@ -283,11 +321,8 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         runPendingLoad();
     };
 
-    header.addEventListener("click", (e) => {
-        // 刷新按钮不触发折叠
-        if ((e.target as HTMLElement).closest("[data-act='refresh']")) return;
-        collapsed = !collapsed;
-        el.classList.toggle("syfe-backlink--collapsed", collapsed);
+    const toggleCollapsed = () => {
+        setCollapsed(!collapsed);
         if (collapsed || bodyShows === mode) return;
         // 展开时 body 显示的不是当前模式:有干净数据秒切,否则(重)扫
         if (modeData[mode] && !dirty[mode]) {
@@ -297,10 +332,22 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         } else {
             dirty[mode] = true;
         }
+    };
+
+    header.addEventListener("click", (e) => {
+        // 刷新按钮不触发折叠
+        if ((e.target as HTMLElement).closest("[data-act='refresh']")) return;
+        toggleCollapsed();
+    });
+    header.addEventListener("keydown", (e) => {
+        if (e.target !== header) return;
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            toggleCollapsed();
+        }
     });
     el.querySelector("[data-act='refresh']")!.addEventListener("click", () => {
-        collapsed = false;
-        el.classList.remove("syfe-backlink--collapsed");
+        setCollapsed(false);
         void load(true);
     });
 
@@ -311,12 +358,9 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
         const next = tab.dataset.tab as "in" | "out";
         if (!next || next === mode) return;
         mode = next;
-        tabsEl.querySelectorAll(".syfe-backlink__tab").forEach(t => t.classList.toggle("is-active", t === tab));
+        syncTabs(next);
         updateCount();
-        if (collapsed) {
-            collapsed = false;
-            el.classList.remove("syfe-backlink--collapsed");
-        }
+        if (collapsed) setCollapsed(false);
         if (bodyShows !== next) {
             // body 显示的不是目标模式:有干净数据就秒切,否则(重)扫
             if (modeData[next] && !dirty[next]) {
@@ -329,6 +373,12 @@ export function createBacklinkPanel(plugin: IPluginForBacklink, targetPath: stri
                 void load(dirty[next]);
             }
         }
+    });
+    tabsEl.addEventListener("keydown", (e) => {
+        const tab = (e.target as HTMLElement).closest(".syfe-backlink__tab") as HTMLElement | null;
+        if (!tab || (e.key !== "Enter" && e.key !== " ")) return;
+        e.preventDefault();
+        tab.click();
     });
 
     // ===== 自动刷新 =====
