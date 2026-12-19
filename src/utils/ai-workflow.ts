@@ -6,12 +6,20 @@
 import {parse as parseYaml} from "yaml";
 import {mkdir, readDir, readTextFile, removeFile, renameFile, writeFile} from "../api/file";
 import {httpRequest} from "../api/http";
-import {chatCompletion, type AiConfig, type AiMessage} from "../api/ai";
+import {chatCompletion, chatCompletionStreamDetailed, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
 import {allModels, loadModelHub, parseRefKey, resolveModel, toAiConfig, type ModelHubState} from "../api/model-hub";
 import {collectActiveSelection, collectActiveTabContext} from "./ai-context";
 import {buildRagContext, clearRagCache, listMarkdownFiles, searchNotes} from "./ai-rag";
 import {isAllowedVaultPath, normalizeVaultPath} from "./ai-vault-tools";
 import {getNativeRequire} from "./native-require";
+import {
+    createMcpToolset,
+    executeMcpToolDirect,
+    loadMcpServers,
+    type McpAppInfo,
+    type McpApprovalHandler,
+    type McpServerConfig,
+} from "./mcp-client";
 
 export interface WorkflowNode {
     id: string;
@@ -40,6 +48,10 @@ export interface WorkflowRunOptions {
     activeFile?: () => string;
     activeSelection?: () => string;
     openPath?: (path: string) => Promise<void> | void;
+    /** MCP 工具审批回调（运行面板注入；未提供时按服务器 allowedTools/autoApprove 决定） */
+    mcpApproval?: McpApprovalHandler;
+    /** mcp 节点返回 MCP App 界面时的展示回调 */
+    onMcpApp?: (app: McpAppInfo) => Promise<void> | void;
     signal?: AbortSignal;
     maxSteps?: number;
     /** 内部使用：子工作流嵌套深度 */
@@ -374,6 +386,40 @@ async function runShellNode(node: WorkflowNode, vars: Record<string, any>, optio
     });
 }
 
+function interpolateDeep(value: any, vars: Record<string, any>): any {
+    if (typeof value === "string") return interpolate(value, vars);
+    if (Array.isArray(value)) return value.map(v => interpolateDeep(v, vars));
+    if (value && typeof value === "object") {
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(value)) out[k] = interpolateDeep(v, vars);
+        return out;
+    }
+    return value;
+}
+
+function parseMcpServerRefs(raw: any): string[] {
+    if (Array.isArray(raw)) return raw.map(v => String(v || "").trim()).filter(Boolean);
+    if (typeof raw === "string") return raw.split(/[\n,，]+/).map(v => v.trim()).filter(Boolean);
+    return [];
+}
+
+function parseMcpNodeArgs(raw: any, vars: Record<string, any>): Record<string, any> {
+    if (raw === undefined || raw === null || raw === "") return {};
+    if (typeof raw === "string") {
+        const text = interpolate(raw, vars).trim();
+        if (!text) return {};
+        try {
+            const parsed = JSON.parse(text);
+            if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("args 必须是 JSON 对象");
+            return parsed;
+        } catch (e: any) {
+            throw new Error(`mcp 节点参数不是合法 JSON 对象：${e?.message || e}`);
+        }
+    }
+    if (typeof raw === "object" && !Array.isArray(raw)) return interpolateDeep(raw, vars);
+    throw new Error("mcp 节点 args 必须是对象或 JSON 字符串");
+}
+
 async function executeAiCommand(node: WorkflowNode, vars: Record<string, any>, options: WorkflowRunOptions, log: (m: string, l?: "info" | "ok" | "error") => void): Promise<string> {
     const prompt = interpolate(String(node.prompt || node.message || ""), vars).trim();
     if (!prompt) throw new Error(`command 节点 ${node.id} 缺少 prompt`);
@@ -399,7 +445,70 @@ async function executeAiCommand(node: WorkflowNode, vars: Record<string, any>, o
     const messages: AiMessage[] = [];
     if (system) messages.push({role: "system", content: system});
     messages.push({role: "user", content: prompt});
-    const answer = await chatCompletion(cfg, messages, {temperature: typeof node.temperature === "number" ? node.temperature : undefined});
+    let answer = "";
+    const mcpRefs = parseMcpServerRefs(node.mcpServers);
+    let usedMcp = false;
+    if (mcpRefs.length) {
+        const allServers = await loadMcpServers();
+        const selected: McpServerConfig[] = [];
+        for (const ref of mcpRefs) {
+            const found = allServers.find(s => s.id === ref || s.name === ref || s.name.toLowerCase() === ref.toLowerCase());
+            if (!found) throw new Error(`command 节点找不到 MCP 服务器：${ref}`);
+            selected.push({...found, enabled: true});
+        }
+        const toolset = await createMcpToolset(selected, {
+            skipApproval: !yesNo(node.confirm, true),
+            approvalHandler: options.mcpApproval,
+        });
+        if (toolset) {
+            usedMcp = true;
+            const tools: AiToolDef[] = toolset.tools.map(t => ({
+                type: "function",
+                function: {name: t.name, description: t.description, parameters: t.inputSchema},
+            }));
+            log(`  已连接 ${selected.length} 个 MCP 服务器，可用工具 ${toolset.tools.length} 个`, "info");
+            try {
+                const maxRounds = Math.max(1, Math.min(8, Number(node.maxToolRounds) || 6));
+                for (let round = 0; round < maxRounds; round++) {
+                    abortCheck(options.signal);
+                    const res = await chatCompletionStreamDetailed(cfg, messages, {
+                        temperature: typeof node.temperature === "number" ? node.temperature : undefined,
+                        signal: options.signal,
+                        tools,
+                        toolChoice: "auto",
+                    });
+                    const content = res.content || "";
+                    if (!res.toolCalls.length) {
+                        answer = content;
+                        break;
+                    }
+                    messages.push({role: "assistant", content: content || null, tool_calls: res.toolCalls});
+                    for (const call of res.toolCalls) {
+                        let parsedArgs: Record<string, any> = {};
+                        try {
+                            const parsed = JSON.parse(call.function.arguments || "{}");
+                            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parsedArgs = parsed;
+                        } catch { parsedArgs = {}; }
+                        log(`  调用 MCP 工具 ${call.function.name}…`, "info");
+                        const exec = await toolset.execute(call.function.name, parsedArgs);
+                        if (exec.mcpApp) {
+                            try { await options.onMcpApp?.(exec.mcpApp); } catch { /* 界面展示失败不阻断 */ }
+                        }
+                        const outText = exec.error ? `错误：${exec.error}` : (exec.result || "");
+                        messages.push({role: "tool", tool_call_id: call.id, name: call.function.name, content: outText.slice(0, 20000)});
+                        log(`  MCP 工具 ${call.function.name} ${exec.error ? "失败" : "完成"}`, exec.error ? "error" : "ok");
+                    }
+                    answer = content;
+                }
+                if (!answer) throw new Error("MCP 工具调用轮次已用尽，模型没有返回最终回答");
+            } finally {
+                await toolset.cleanup().catch(() => undefined);
+            }
+        }
+    }
+    if (!usedMcp) {
+        answer = await chatCompletion(cfg, messages, {temperature: typeof node.temperature === "number" ? node.temperature : undefined});
+    }
     const saveTo = String(node.saveTo || "").trim();
     if (saveTo) {
         vars[saveTo] = answer;
@@ -820,8 +929,65 @@ async function runDefinition(def: WorkflowDef, options: WorkflowRunOptions, log:
             }
             case "file-explorer":
                 throw new Error("file-explorer 节点未接入工作流运行器，请改用 prompt-file 或 note-read");
-            case "mcp":
-                throw new Error("当前版本未接入 MCP 客户端，暂不支持 mcp 节点");
+            case "mcp": {
+                const toolName = interpolate(String(node.tool || node.toolName || ""), vars).trim();
+                if (!toolName) throw new Error(`mcp 节点 ${node.id} 缺少 tool`);
+                let server: McpServerConfig | undefined;
+                let storedServer = false;
+                if (node.server) {
+                    const ref = interpolate(String(node.server), vars).trim();
+                    const allServers = await loadMcpServers();
+                    server = allServers.find(s => s.id === ref || s.name === ref || s.name.toLowerCase() === ref.toLowerCase());
+                    if (!server) throw new Error(`mcp 节点找不到已配置的服务器：${ref}`);
+                    storedServer = true;
+                } else {
+                    const url = interpolate(String(node.url || ""), vars).trim();
+                    if (!url) throw new Error(`mcp 节点 ${node.id} 缺少 url 或 server`);
+                    const headers: Record<string, string> = {};
+                    if (node.headers && typeof node.headers === "object") {
+                        for (const [k, v] of Object.entries(node.headers)) headers[k] = interpolate(String(v), vars);
+                    }
+                    server = {
+                        id: `workflow-${node.id}`,
+                        name: interpolate(String(node.name || "workflow-mcp"), vars),
+                        transport: "http",
+                        url,
+                        headers,
+                        enabled: true,
+                        autoApprove: false,
+                        allowedTools: [],
+                    };
+                }
+                const args = parseMcpNodeArgs(node.args ?? node.arguments ?? {}, vars);
+                const skipApproval = !yesNo(node.confirm, true);
+                const approvalHandler: McpApprovalHandler | undefined = options.mcpApproval
+                    ? {
+                        request: req => options.mcpApproval!.request(storedServer ? req : {...req, canRemember: false}),
+                        remember: storedServer
+                            ? (srv, tool) => options.mcpApproval!.remember?.(srv, tool)
+                            : undefined,
+                    }
+                    : undefined;
+                log(`  调用 MCP ${server.name}/${toolName}…`, "info");
+                const result = await executeMcpToolDirect(server, toolName, args, {
+                    skipApproval,
+                    approvalHandler,
+                }, typeof node.appResourceUri === "string" ? node.appResourceUri : undefined);
+                if (result.error) throw new Error(result.error);
+                const text = result.result || "";
+                if (node.saveTo) vars[String(node.saveTo)] = text;
+                else vars.mcpResult = text;
+                if (node.saveTo && node.appendTo) {
+                    const key = String(node.appendTo);
+                    vars[key] = [vars[key] || "", text].filter(Boolean).join("\n\n");
+                }
+                if (result.mcpApp) {
+                    if (options.onMcpApp) await options.onMcpApp(result.mcpApp);
+                    else log("  已返回 MCP App 界面（当前运行环境未提供查看器）", "info");
+                }
+                log(`  MCP ${server.name}/${toolName} 返回 ${text.length} 字`, "ok");
+                break;
+            }
             default:
                 throw new Error(`不支持的节点类型：${node.type}`);
         }

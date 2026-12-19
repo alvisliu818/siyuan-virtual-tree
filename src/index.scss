@@ -31393,3 +31393,77 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-srs .syfe-srs__notestatrow:hover { background: var(--b3-theme-primary-lightest); }
 .syfe-srs .syfe-srs__notedeck { flex: none; color: var(--b3-theme-on-surface-light); }
 .syfe-srs .syfe-srs__dim { color: var(--b3-theme-on-surface-light); font-size: 12px; }
+
+/* ==================== MCP 服务器管理 / 审批 / Apps ==================== */
+.syfe-ai { position: relative; }
+.syfe-ai__mcp-pop { position: absolute; top: 40px; right: 12px; z-index: 30; width: 340px; max-height: 340px; overflow: auto; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--b3-border-color); background: var(--b3-theme-surface); box-shadow: var(--b3-shadow); }
+.syfe-ai__mcp-pop-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; font-weight: 600; margin-bottom: 8px; }
+.syfe-ai__mcp-pop-tip { margin-top: 8px; font-size: 11.5px; color: var(--b3-theme-on-surface-light); }
+.syfe-ai__mcp-list { display: flex; flex-direction: column; gap: 4px; }
+.syfe-ai__mcp-item { display: flex; align-items: center; gap: 6px; padding: 5px 6px; border-radius: 5px; cursor: pointer; font-size: 12.5px; }
+.syfe-ai__mcp-item:hover { background: var(--b3-theme-primary-lightest); }
+.syfe-ai__mcp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-ai__mcp-badge { font-size: 10.5px; padding: 1px 5px; border-radius: 999px; background: var(--b3-theme-background); border: 1px solid var(--b3-border-color); color: var(--b3-theme-on-surface); }
+.syfe-ai__mcp-count { font-size: 10.5px; color: var(--b3-theme-on-surface-light); }
+.syfe-ai__mcp-empty { font-size: 12px; color: var(--b3-theme-on-surface-light); padding: 6px 2px; }
+.syfe-ai__mcp-on { color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-ai__mcp-appslot { margin-top: 8px; }
+.syfe-mcp-app { border: 1px solid var(--b3-border-color); border-radius: 8px; overflow: hidden; background: var(--b3-theme-surface); }
+.syfe-mcp-app__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); background: var(--b3-theme-background); font-size: 12px; }
+.syfe-mcp-app__title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-mcp-app__actions { display: flex; gap: 4px; flex: none; }
+.syfe-mcp-app__btn { padding: 1px 7px; font-size: 12px; line-height: 1.5; }
+.syfe-mcp-app__body { min-height: 120px; }
+.syfe-mcp-app__iframe { display: block; width: 100%; height: 380px; border: 0; background: #fff; }
+.syfe-mcp-app--compact .syfe-mcp-app__iframe { height: 320px; }
+.syfe-mcp-app--dialog .syfe-mcp-app__iframe { height: calc(760px - 130px); }
+.syfe-mcp-app__status, .syfe-mcp-app__error { padding: 12px; font-size: 12.5px; color: var(--b3-theme-on-surface-light); }
+.syfe-mcp-app__error { color: var(--b3-theme-error); }
+.syfe-mcp-app-dialog { padding: 10px 12px; }
+.syfe-mcp { display: flex; flex-direction: column; gap: 10px; height: 100%; box-sizing: border-box; }
+.syfe-mcp__top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.syfe-mcp__hint { font-size: 12.5px; color: var(--b3-theme-on-surface); line-height: 1.5; }
+.syfe-mcp__meta { margin-top: 2px; font-size: 11.5px; color: var(--b3-theme-on-surface-light); }
+.syfe-mcp__top-actions { display: flex; gap: 6px; flex: none; }
+.syfe-mcp__layout { display: flex; gap: 10px; min-height: 0; flex: 1; }
+.syfe-mcp__list { flex: 0 0 260px; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.syfe-mcp__editor { flex: 1; min-width: 0; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface); padding: 10px 12px; }
+.syfe-mcp__empty { padding: 18px 10px; font-size: 12.5px; color: var(--b3-theme-on-surface-light); line-height: 1.7; text-align: center; }
+.syfe-mcp__card { border: 1px solid var(--b3-border-color); border-radius: 8px; padding: 8px 9px; background: var(--b3-theme-surface); display: flex; flex-direction: column; gap: 6px; cursor: pointer; }
+.syfe-mcp__card:hover { border-color: var(--b3-theme-primary); }
+.syfe-mcp__card.is-active { border-color: var(--b3-theme-primary); box-shadow: 0 0 0 1px var(--b3-theme-primary-light); }
+.syfe-mcp__card.is-disabled { opacity: .62; }
+.syfe-mcp__card-title { font-size: 13px; font-weight: 600; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.syfe-mcp__badge { font-size: 10px; font-weight: 500; padding: 0 5px; border-radius: 999px; border: 1px solid var(--b3-border-color); background: var(--b3-theme-background); color: var(--b3-theme-on-surface); }
+.syfe-mcp__badge--warn { color: var(--b3-theme-error); border-color: var(--b3-theme-error); }
+.syfe-mcp__card-target { font-size: 11.5px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-mcp__card-hints { font-size: 11px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-mcp__card-actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.syfe-mcp__card-actions .b3-button { padding: 2px 8px; font-size: 11.5px; line-height: 1.5; }
+.syfe-mcp__switch { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--b3-theme-on-surface); cursor: pointer; margin-right: auto; }
+.syfe-mcp__form { display: flex; flex-direction: column; gap: 9px; }
+.syfe-mcp__form-title { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.syfe-mcp__id { font-size: 11px; font-weight: 400; color: var(--b3-theme-on-surface-light); }
+.syfe-mcp__field { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--b3-theme-on-surface); flex: 1; min-width: 0; }
+.syfe-mcp__field input[type="text"], .syfe-mcp__field textarea, .syfe-mcp__field select { width: 100%; box-sizing: border-box; }
+.syfe-mcp__field textarea { font-family: var(--b3-font-family-code); font-size: 11.5px; resize: vertical; }
+.syfe-mcp__row { display: flex; gap: 10px; align-items: flex-end; }
+.syfe-mcp__row .syfe-mcp__field { flex: 1; }
+.syfe-mcp__checks { display: flex; flex-direction: column; gap: 3px; font-size: 12px; padding-bottom: 4px; white-space: nowrap; }
+.syfe-mcp__checks label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.syfe-mcp__form-msg { min-height: 16px; font-size: 12px; }
+.syfe-mcp__form-msg--error { color: var(--b3-theme-error); }
+.syfe-mcp__form-msg--ok { color: var(--b3-theme-primary); }
+.syfe-mcp__form-msg--info { color: var(--b3-theme-on-surface-light); }
+.syfe-mcp__test-result { font-size: 12px; }
+.syfe-mcp__test-ok { color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-mcp__test-err { color: var(--b3-theme-error); word-break: break-word; }
+.syfe-mcp__test-tools { margin-top: 4px; display: flex; flex-wrap: wrap; gap: 4px; }
+.syfe-mcp__test-tools code { font-size: 11px; padding: 1px 5px; border-radius: 4px; background: var(--b3-theme-background); border: 1px solid var(--b3-border-color); }
+.syfe-mcp__test-empty { color: var(--b3-theme-on-surface-light); margin-top: 3px; }
+.syfe-mcp__form-actions { display: flex; align-items: center; gap: 6px; padding-top: 4px; }
+.syfe-mcp-approval__server { display: flex; align-items: center; gap: 8px; font-size: 13.5px; }
+.syfe-mcp-approval__server span { font-size: 10.5px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--b3-border-color); color: var(--b3-theme-on-surface); }
+.syfe-mcp-approval__target { margin: 4px 0 8px; font-size: 12px; color: var(--b3-theme-on-surface-light); word-break: break-all; }
+.syfe-mcp-approval__tool { font-size: 12.5px; margin-bottom: 6px; }
+.syfe-mcp-approval__args { max-height: 260px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--b3-theme-background); border: 1px solid var(--b3-border-color); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; margin: 0; }

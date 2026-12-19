@@ -15,6 +15,9 @@ import {
     type WorkflowDef,
 } from "../utils/ai-workflow";
 import {collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
+import {rememberMcpToolApproval} from "../utils/mcp-client";
+import {openMcpAppDialog} from "./mcp-app";
+import {confirmMcpApproval} from "./mcp-servers-dialog";
 import {aiConfirm, aiPromptText} from "./ai-ui";
 
 function baseName(path: string): string {
@@ -300,6 +303,28 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
                     const p = plugin as any;
                     if (typeof p.openMarkdown === "function") await p.openMarkdown(path);
                     else if (typeof p.openFile === "function") await p.openFile(path);
+                },
+                mcpApproval: {
+                    request: confirmMcpApproval,
+                    remember: (server, tool) => rememberMcpToolApproval(server, tool),
+                },
+                onMcpApp: async (app) => {
+                    const resource = app.uiResource || null;
+                    const uri = resource?.uri || app.toolResult?._meta?.ui?.resourceUri || app.toolResult?._meta?.["ui/resourceUri"] || "";
+                    if (!uri) return;
+                    openMcpAppDialog({
+                        server: app.serverConfig,
+                        serverName: app.serverConfig.name,
+                        toolName: app.usedToolName || "MCP App",
+                        uri,
+                        resource,
+                        toolResult: app.toolResult,
+                    }, {
+                        approvalHandler: {
+                            request: confirmMcpApproval,
+                            remember: (server, tool) => rememberMcpToolApproval(server, tool),
+                        },
+                    });
                 },
                 onLog: (line, level) => appendLog(line, level || "info"),
             });
