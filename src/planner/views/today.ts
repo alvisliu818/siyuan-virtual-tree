@@ -32,6 +32,7 @@ import {getRecentEntries, type RecentEntry} from "../../recent-files";
 import {openEntry} from "../../components/entry-menu";
 import {basename, dirname} from "../../utils/path";
 import {fileIconHTML} from "../../utils/icons";
+import {openTaskLinkAction, taskLinkBadgesHTML} from "../task-links";
 
 export function renderToday(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -175,6 +176,7 @@ function buildDailyOverview(ctx: ViewCtx, today: string): HTMLElement {
         <div class="syfe-pl__do-task${tone ? " is-" + tone : ""}" data-do-task="${escapeHTML(t.id)}" title="点击编辑任务">
             <span class="syfe-pl__do-time">${escapeHTML(timeLabel)}</span>
             <span class="syfe-pl__do-title">${escapeHTML(t.title)}</span>
+            ${taskLinkBadgesHTML(t)}
             <span class="syfe-pl__do-status">${escapeHTML(statusLabel(t))}</span>
         </div>`;
     const panel = (key: string, title: string, rows: Task[], labelOf: (t: Task) => string, empty: string, tone = ""): string => `
@@ -248,7 +250,10 @@ function buildDailyOverview(ctx: ViewCtx, today: string): HTMLElement {
         const id = row?.dataset.doTask;
         if (!id) return;
         const task = getTask(id);
-        if (task) openTaskDialog(plugin, task, () => renderToday(ctx));
+        if (!task) return;
+        const badge = (ev.target as HTMLElement).closest(".syfe-pl__linkbadge[data-act]") as HTMLElement | null;
+        if (badge && openTaskLinkAction(plugin, task, badge.dataset.act || "", badge.dataset.linkId)) return;
+        openTaskDialog(plugin, task, () => renderToday(ctx));
     });
     return sec;
 }
@@ -349,6 +354,8 @@ function buildTaskSection(ctx: ViewCtx, today: string): HTMLElement {
         const row = target.closest(".syfe-pl__task") as HTMLElement | null;
         const id = row?.dataset.id;
         if (!id) return;
+        const badge = target.closest(".syfe-pl__linkbadge[data-act]") as HTMLElement | null;
+        if (badge && openTaskLinkAction(plugin, getTask(id), badge.dataset.act || "", badge.dataset.linkId)) return;
         if (target.matches("[data-act='check']")) {
             completeTask(plugin, id, getTask(id)?.status !== "done");
             renderRows();
@@ -376,6 +383,7 @@ function taskRowHTML(t: Task, tone: "overdue" | "today"): string {
         <span class="syfe-pl__taskcheck" data-act="check"></span>
         <span class="syfe-pl__taskbody">
             <span class="syfe-pl__tasktitle">${escapeHTML(t.title)}</span>
+            ${taskLinkBadgesHTML(t)}
             <span class="syfe-pl__taskmeta">
                 <span class="syfe-pl__tone syfe-pl__tone--${tone}">${tone === "overdue" ? daysLabel(t.due!) : "今天"}</span>
                 ${t.goalId ? `<span class="syfe-pl__metaitem" title="已关联目标">🎯</span>` : ""}

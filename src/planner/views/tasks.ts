@@ -57,6 +57,7 @@ import {renderMdTasksView} from "./md-tasks";
 import {extractTasksFromText, parseQuickTasksLocal, type ParsedQuickTask} from "../planner-ai";
 import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
 import {formatGoogleTasksSyncResult, syncGoogleTasks} from "../google-tasks-sync";
+import {openTaskMailLink, openTaskWebLink, taskLinkChipsHTML} from "../task-links";
 
 export type TasksMode = "tasks" | "todo";
 
@@ -596,6 +597,20 @@ export function renderTasks(ctx: ViewCtx, mode: TasksMode): void {
         const id = row?.dataset.id;
         if (!id) return;
         const act = target.dataset.act;
+        if (act === "open-mail" || act === "open-web") {
+            const t = getTaskSafe(id);
+            const linkId = target.dataset.linkId || (target.closest("[data-link-id]") as HTMLElement | null)?.dataset.linkId || "";
+            if (t && linkId) {
+                if (act === "open-mail") {
+                    const link = (t.mailLinks || []).find(x => x.id === linkId);
+                    if (link) openTaskMailLink(plugin, link);
+                } else {
+                    const link = (t.webLinks || []).find(x => x.id === linkId);
+                    if (link) openTaskWebLink(plugin, link);
+                }
+            }
+            return;
+        }
         if (act === "movecol") {
             const colId = target.dataset.colId || (target.closest("[data-col-id]") as HTMLElement | null)?.dataset.colId || "";
             if (colId) {
@@ -786,6 +801,7 @@ function taskCardHTML(t: Task, mode: TasksMode): string {
                 ${taskPayBadge(t)}
             </div>
             ${t.note ? `<div class="syfe-pl__cardnote">${escapeHTML(t.note)}</div>` : ""}
+            ${taskLinkChipsHTML(t)}
             ${sub.total && mode === "tasks" ? `<div class="syfe-pl__sublist">${(t.subtasks || []).map(s =>
         `<span class="syfe-pl__subpill${s.done ? " is-done" : ""}">${escapeHTML(s.title)}</span>`).join("")}</div>` : ""}
         </div>
@@ -901,6 +917,7 @@ function boardCardHTML(t: Task, cols: KanbanColumnDef[], currentColId: string | 
             ${t.priority >= 2 ? `<span class="syfe-pl__pri syfe-pl__pri--${t.priority}">${t.priority === 3 ? "高" : "中"}</span>` : ""}
             ${taskPayBadge(t)}
         </div>
+        ${taskLinkChipsHTML(t)}
         <div class="syfe-pl__boardacts">${others}
             <span class="syfe-pl__cardact${timing ? " is-active" : " syfe-pl__timerbtn"}" data-act="timer" title="${timing ? "停止计时" : "开始计时"}">${timing ? "⏹" : "▶"}</span>
             <span class="syfe-pl__cardact syfe-pl__danger" data-act="delete" title="删除">🗑</span>

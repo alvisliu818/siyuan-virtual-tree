@@ -71,7 +71,9 @@ import {
     Subtask,
     Task,
     TaskList,
+    TaskMailLink,
     TaskStatus,
+    TaskWebLink,
     TimeLog,
     WeightData,
     WeightEntry,
@@ -92,6 +94,7 @@ import {
 } from "./bank-cards";
 
 import {STORAGE_KEY} from "./constants";
+import {newTaskLinkId, sanitizeTaskMailLinks, sanitizeTaskWebLinks} from "./task-links";
 
 
 // 顺手把 Inbox 清单 id 透出去 —— 它是「待办」的同义词,视图层到处要用,
@@ -318,6 +321,8 @@ function sanitizeTask(t: any): Task | null {
         subtasks: Array.isArray(t.subtasks) ? t.subtasks
             .filter((s: any) => s && typeof s.id === "string")
             .map((s: any) => ({id: s.id, title: str(s.title, ""), done: bool(s.done)})) : [],
+        mailLinks: sanitizeTaskMailLinks(t.mailLinks),
+        webLinks: sanitizeTaskWebLinks(t.webLinks),
         estimatePomodoros: Number.isFinite(Number(t.estimatePomodoros)) ? Number(t.estimatePomodoros) : undefined,
         donePomodoros: Number.isFinite(Number(t.donePomodoros)) ? Number(t.donePomodoros) : undefined,
         spentSec: Math.max(0, num(t.spentSec, 0)),
@@ -1579,6 +1584,8 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
         habitId: input.habitId,
         tags: input.tags || [],
         subtasks: input.subtasks || [],
+        mailLinks: sanitizeTaskMailLinks(input.mailLinks),
+        webLinks: sanitizeTaskWebLinks(input.webLinks),
         estimatePomodoros: input.estimatePomodoros,
         donePomodoros: input.donePomodoros || 0,
         spentSec: input.spentSec || 0,
@@ -1610,11 +1617,83 @@ export function addTask(p: IPlannerPlugin, input: Partial<Task>): Task {
 }
 
 export function updateTask(p: IPlannerPlugin, id: string, patch: Partial<Task>): void {
+    // 关联邮件/网页统一清洗；传空数组或 undefined 表示清空
+    const safePatch: Partial<Task> = {...patch};
+    if ("mailLinks" in patch) safePatch.mailLinks = sanitizeTaskMailLinks(patch.mailLinks);
+    if ("webLinks" in patch) safePatch.webLinks = sanitizeTaskWebLinks(patch.webLinks);
     mutate(() => {
         const t = cached.tasks.find(x => x.id === id);
         if (!t) return;
-        Object.assign(t, patch, {updatedAt: Date.now()});
+        Object.assign(t, safePatch, {updatedAt: Date.now()});
     }, {kind: "task", id});
+}
+
+/** 给任务追加一封关联邮件（同一位置/主题+发件人重复时合并更新），返回写入后的条目 */
+export function addTaskMailLink(p: IPlannerPlugin, taskId: string, input: Partial<TaskMailLink>): TaskMailLink | null {
+    const t = getTask(taskId);
+    if (!t) return null;
+    const now = Date.now();
+    const raw: TaskMailLink = {
+        id: input.id || newTaskLinkId("ml"),
+        subject: input.subject || "",
+        from: input.from,
+        location: input.location,
+        date: input.date,
+        note: input.note,
+        addedAt: input.addedAt || now,
+    };
+    const one = sanitizeTaskMailLinks([raw])?.[0];
+    if (!one) return null;
+    const list = [...(t.mailLinks || [])];
+    const sameLoc = one.location ? list.findIndex(x => x.location === one.location) : -1;
+    if (sameLoc >= 0) {
+        list[sameLoc] = {...list[sameLoc], ...one, id: list[sameLoc].id, addedAt: list[sameLoc].addedAt || one.addedAt};
+    } else {
+        list.push(one);
+    }
+    updateTask(p, taskId, {mailLinks: list});
+    return list.find(x => x.location && x.location === one.location) || one;
+}
+
+/** 给任务追加一个关联网页（URL 规范化后重复则合并更新标题/备注），返回写入后的条目 */
+export function addTaskWebLink(p: IPlannerPlugin, taskId: string, input: Partial<TaskWebLink>): TaskWebLink | null {
+    const t = getTask(taskId);
+    if (!t) return null;
+    const now = Date.now();
+    const raw: TaskWebLink = {
+        id: input.id || newTaskLinkId("wl"),
+        title: input.title || "",
+        url: input.url || "",
+        note: input.note,
+        addedAt: input.addedAt || now,
+    };
+    const one = sanitizeTaskWebLinks([raw])?.[0];
+    if (!one) return null;
+    const list = [...(t.webLinks || [])];
+    const idx = list.findIndex(x => x.url === one.url);
+    if (idx >= 0) {
+        list[idx] = {...list[idx], ...one, id: list[idx].id, addedAt: list[idx].addedAt || one.addedAt};
+    } else {
+        list.push(one);
+    }
+    updateTask(p, taskId, {webLinks: list});
+    return list.find(x => x.url === one.url) || one;
+}
+
+/** 移除任务的一条关联邮件/网页 */
+export function removeTaskLink(p: IPlannerPlugin, taskId: string, kind: "mail" | "web", linkId: string): boolean {
+    const t = getTask(taskId);
+    if (!t || !linkId) return false;
+    if (kind === "mail") {
+        const next = (t.mailLinks || []).filter(x => x.id !== linkId);
+        if (next.length === (t.mailLinks || []).length) return false;
+        updateTask(p, taskId, {mailLinks: next.length ? next : undefined});
+        return true;
+    }
+    const next = (t.webLinks || []).filter(x => x.id !== linkId);
+    if (next.length === (t.webLinks || []).length) return false;
+    updateTask(p, taskId, {webLinks: next.length ? next : undefined});
+    return true;
 }
 
 export function deleteTask(p: IPlannerPlugin, id: string): void {
