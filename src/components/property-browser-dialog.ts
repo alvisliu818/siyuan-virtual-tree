@@ -3,8 +3,10 @@
 // - 搜索、属性值过滤、高级筛选规则（文件名/目录/摘要/标签/属性 + and/or）
 // - 排序（更新时间/创建时间/标题/路径/随机 + 升降序）、分页、仅含属性
 // - 筛选组保存/加载（localStorage）、来源封面（frontmatter 属性/正文首图）
+// - 封面来源顺序与开关、外部图片缓存、Feed 内容展示设置、文件图标、属性映射、
+//   筛选组固定/排序/折行、规则复制与缺失匹配、标签/属性点击搜索。
 // 纯只读，点击条目用插件自己的页签打开文件。
-import {Dialog} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {
     formatPropertyValue,
     propertyFieldEntries,
@@ -13,11 +15,13 @@ import {
     scanPropertyNotesCached,
     type PropertyNote,
 } from "../utils/property-browser";
+import {coverHrefFromBody, coverHrefFromFrontmatter, coverHrefFromValue} from "../utils/property-parse";
 import {promptDialog} from "./file-tree";
 
 type ViewMode = "grid" | "list" | "table" | "feed";
 type RuleType = "file" | "folder" | "content" | "tag" | "property";
 type RuleOp = "contains" | "equals" | "not-contains" | "exists" | "missing";
+type CoverSourceType = "image-property" | "url-property" | "frontmatter" | "body";
 
 interface FilterRule {
     id: string;
@@ -26,6 +30,13 @@ interface FilterRule {
     op: RuleOp;
     key: string;
     value: string;
+    matchMissing?: boolean;
+    sourceGroupId?: string;
+}
+
+interface CoverSource {
+    type: CoverSourceType;
+    isEnabled: boolean;
 }
 
 interface PbsPrefs {
@@ -36,17 +47,56 @@ interface PbsPrefs {
     logic: "and" | "or";
     rules: FilterRule[];
     onlyProps: boolean;
+    bodyTags: boolean;
+    fileIcons: boolean;
+    listShowTags: boolean;
+    coverSources: CoverSource[];
+    coverImageFit: "cover" | "contain";
+    loadSocialMediaImage: boolean;
+    feedRemoveH1: boolean;
+    feedRemoveMarkdown: boolean;
+    feedCollapse: "no-new-lines" | "no-extra-new-lines";
+    feedClampSmall: number;
+    feedClampMedium: number;
+    feedClampLarge: number;
+    filterGroupsWrap: boolean;
+    stickyToolbar: boolean;
+    collapseFilters: boolean;
+    urlProp: string;
+    imageProp: string;
+    coverFitProp: string;
+    createdProp: string;
+    modifiedProp: string;
+    custom1: string;
+    custom2: string;
+    custom3: string;
+    activeGroupId: string;
 }
 
 interface FilterGroup {
+    id: string;
     name: string;
     logic: "and" | "or";
     rules: FilterRule[];
+    sticky?: boolean;
 }
 
 const PREFS_KEY = "syfe-pbrowser-prefs-v1";
 const GROUPS_KEY = "syfe-pbrowser-groups-v1";
+const SMI_CACHE_KEY = "syfe-pbrowser-smi-cache-v1";
 const PAGE_SIZES = [24, 48, 96, 200];
+const DEFAULT_COVER_SOURCES: CoverSource[] = [
+    {type: "image-property", isEnabled: true},
+    {type: "url-property", isEnabled: true},
+    {type: "frontmatter", isEnabled: true},
+    {type: "body", isEnabled: true},
+];
+const COVER_SOURCE_LABELS: Record<CoverSourceType, string> = {
+    "image-property": "图片属性",
+    "url-property": "链接属性",
+    frontmatter: "frontmatter 链接",
+    body: "正文首图",
+};
 const DEFAULT_PREFS: PbsPrefs = {
     view: "grid",
     sort: "updated",
@@ -55,6 +105,30 @@ const DEFAULT_PREFS: PbsPrefs = {
     logic: "and",
     rules: [],
     onlyProps: false,
+    bodyTags: true,
+    fileIcons: false,
+    listShowTags: true,
+    coverSources: DEFAULT_COVER_SOURCES.map(s => ({...s})),
+    coverImageFit: "cover",
+    loadSocialMediaImage: true,
+    feedRemoveH1: true,
+    feedRemoveMarkdown: true,
+    feedCollapse: "no-new-lines",
+    feedClampSmall: 2,
+    feedClampMedium: 3,
+    feedClampLarge: 5,
+    filterGroupsWrap: true,
+    stickyToolbar: true,
+    collapseFilters: false,
+    urlProp: "url",
+    imageProp: "image",
+    coverFitProp: "image-fit",
+    createdProp: "",
+    modifiedProp: "",
+    custom1: "",
+    custom2: "",
+    custom3: "",
+    activeGroupId: "",
 };
 
 function esc(value: unknown): string {
@@ -87,9 +161,25 @@ function safeSave(key: string, value: unknown): void {
     }
 }
 
+function normalizeCoverSources(raw: unknown): CoverSource[] {
+    const out: CoverSource[] = [];
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            const type = item && typeof item === "object" ? (item as any).type : "";
+            if (!Object.prototype.hasOwnProperty.call(COVER_SOURCE_LABELS, type)) continue;
+            if (out.some(s => s.type === type)) continue;
+            out.push({type: type as CoverSourceType, isEnabled: (item as any).isEnabled !== false});
+        }
+    }
+    for (const def of DEFAULT_COVER_SOURCES) {
+        if (!out.some(s => s.type === def.type)) out.push({...def});
+    }
+    return out;
+}
+
 function loadPrefs(): PbsPrefs {
     const raw = safeLoad<any>(PREFS_KEY, null);
-    if (!raw || typeof raw !== "object") return {...DEFAULT_PREFS, rules: []};
+    if (!raw || typeof raw !== "object") return {...DEFAULT_PREFS, rules: [], coverSources: DEFAULT_COVER_SOURCES.map(s => ({...s}))};
     const rules = Array.isArray(raw.rules) ? raw.rules.filter((r: any) => r && typeof r === "object").map((r: any) => ({
         id: String(r.id || uid()),
         enabled: r.enabled !== false,
@@ -97,7 +187,14 @@ function loadPrefs(): PbsPrefs {
         op: (["contains", "equals", "not-contains", "exists", "missing"].includes(r.op) ? r.op : "contains") as RuleOp,
         key: String(r.key || ""),
         value: String(r.value || ""),
+        matchMissing: r.matchMissing === true,
+        sourceGroupId: typeof r.sourceGroupId === "string" ? r.sourceGroupId : undefined,
     })) : [];
+    const clampNum = (v: any, fallback: number) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n >= 1 ? Math.min(30, Math.round(n)) : fallback;
+    };
+    const str = (v: any, fallback: string) => typeof v === "string" ? v : fallback;
     return {
         view: (["grid", "list", "table", "feed"].includes(raw.view) ? raw.view : "grid") as ViewMode,
         sort: (["updated", "created", "title", "path", "random"].includes(raw.sort) ? raw.sort : "updated") as PbsPrefs["sort"],
@@ -106,7 +203,61 @@ function loadPrefs(): PbsPrefs {
         logic: raw.logic === "or" ? "or" : "and",
         rules,
         onlyProps: raw.onlyProps === true,
+        bodyTags: raw.bodyTags !== false,
+        fileIcons: raw.fileIcons === true,
+        listShowTags: raw.listShowTags !== false,
+        coverSources: normalizeCoverSources(raw.coverSources),
+        coverImageFit: raw.coverImageFit === "contain" ? "contain" : "cover",
+        loadSocialMediaImage: raw.loadSocialMediaImage !== false,
+        feedRemoveH1: raw.feedRemoveH1 !== false,
+        feedRemoveMarkdown: raw.feedRemoveMarkdown !== false,
+        feedCollapse: raw.feedCollapse === "no-extra-new-lines" ? "no-extra-new-lines" : "no-new-lines",
+        feedClampSmall: clampNum(raw.feedClampSmall, 2),
+        feedClampMedium: clampNum(raw.feedClampMedium, 3),
+        feedClampLarge: clampNum(raw.feedClampLarge, 5),
+        filterGroupsWrap: raw.filterGroupsWrap !== false,
+        stickyToolbar: raw.stickyToolbar !== false,
+        collapseFilters: raw.collapseFilters === true,
+        urlProp: str(raw.urlProp, "url"),
+        imageProp: str(raw.imageProp, "image"),
+        coverFitProp: str(raw.coverFitProp, "image-fit"),
+        createdProp: str(raw.createdProp, ""),
+        modifiedProp: str(raw.modifiedProp, ""),
+        custom1: str(raw.custom1, ""),
+        custom2: str(raw.custom2, ""),
+        custom3: str(raw.custom3, ""),
+        activeGroupId: str(raw.activeGroupId, ""),
     };
+}
+
+function normalizeGroups(raw: unknown): FilterGroup[] {
+    if (!Array.isArray(raw)) return [];
+    const out: FilterGroup[] = [];
+    const seen = new Set<string>();
+    for (const g of raw) {
+        if (!g || typeof g !== "object") continue;
+        const src = g as any;
+        let id = String(src.id || uid());
+        if (seen.has(id)) id = uid();
+        seen.add(id);
+        const rules = Array.isArray(src.rules) ? src.rules.filter((r: any) => r && typeof r === "object").map((r: any) => ({
+            id: String(r.id || uid()),
+            enabled: r.enabled !== false,
+            type: (["file", "folder", "content", "tag", "property"].includes(r.type) ? r.type : "file") as RuleType,
+            op: (["contains", "equals", "not-contains", "exists", "missing"].includes(r.op) ? r.op : "contains") as RuleOp,
+            key: String(r.key || ""),
+            value: String(r.value || ""),
+            matchMissing: r.matchMissing === true,
+        })) : [];
+        out.push({
+            id,
+            name: String(src.name || "未命名筛选组"),
+            logic: src.logic === "or" ? "or" : "and",
+            rules,
+            sticky: src.sticky === true,
+        });
+    }
+    return out;
 }
 
 function formatUpdated(ms: number): string {
@@ -128,9 +279,18 @@ function parseDateMs(value: string): number {
     return Number.isNaN(t) ? 0 : t;
 }
 
-function createdMs(note: PropertyNote): number {
-    for (const key of ["created", "ctime", "date", "datetime", "创建时间", "创建日期"]) {
+function createdMs(note: PropertyNote, prefs: PbsPrefs): number {
+    const keys = prefs.createdProp ? [prefs.createdProp] : ["created", "ctime", "date", "datetime", "创建时间", "创建日期"];
+    for (const key of keys) {
         const t = parseDateMs(note.fields[key] || "");
+        if (t) return t;
+    }
+    return note.updatedMs;
+}
+
+function modifiedMs(note: PropertyNote, prefs: PbsPrefs): number {
+    if (prefs.modifiedProp) {
+        const t = parseDateMs(note.fields[prefs.modifiedProp] || "");
         if (t) return t;
     }
     return note.updatedMs;
@@ -149,29 +309,106 @@ function coverLetter(note: PropertyNote): string {
     return esc((note.title || "?").slice(0, 1).toUpperCase());
 }
 
-function renderCover(note: PropertyNote, kind: "grid" | "list" | "feed"): string {
-    const cover = note.cover;
-    if (!cover) return `<span class="syfe-pbrowser__letter">${coverLetter(note)}</span>`;
-    return `<img class="syfe-pbrowser__coverimg" src="${esc(cover)}" alt="" data-letter="${coverLetter(note)}" data-cover-kind="${kind}">`;
+function tagsOf(note: PropertyNote, prefs: PbsPrefs): string[] {
+    return prefs.bodyTags ? note.tags : (note.frontmatterTags || []);
+}
+
+function customTexts(note: PropertyNote, prefs: PbsPrefs): Array<{key: string; value: string}> {
+    const out: Array<{key: string; value: string}> = [];
+    for (const key of [prefs.custom1, prefs.custom2, prefs.custom3]) {
+        if (!key) continue;
+        const value = String(note.fields[key] || "").trim();
+        if (value) out.push({key, value});
+    }
+    return out;
+}
+
+function coverFitOf(note: PropertyNote, prefs: PbsPrefs): "cover" | "contain" {
+    const raw = String(note.fields[prefs.coverFitProp || "image-fit"] || "").trim().toLowerCase();
+    if (raw === "contain" || raw === "cover") return raw;
+    return prefs.coverImageFit;
+}
+
+/** 按偏好里的封面来源顺序解析笔记封面（第一个命中的启用来源生效）。 */
+function resolveCover(note: PropertyNote, prefs: PbsPrefs): string {
+    for (const source of prefs.coverSources) {
+        if (!source.isEnabled) continue;
+        let href = "";
+        if (source.type === "image-property") {
+            const raw = String(note.fields[prefs.imageProp || "image"] || "").trim();
+            if (raw) href = coverHrefFromValue(note.path, raw);
+        } else if (source.type === "url-property") {
+            const raw = String(note.fields[prefs.urlProp || "url"] || "").trim();
+            if (raw && (/^(?:https?:\/\/|data:image\/)/i.test(raw) || /^!?\[\[[^\]]+\]\]$/.test(raw))) {
+                href = coverHrefFromValue(note.path, raw);
+            }
+        } else if (source.type === "frontmatter") {
+            href = coverHrefFromFrontmatter(note.path, note.fields);
+        } else if (source.type === "body") {
+            href = coverHrefFromBody(note.path, note.bodyText || "");
+        }
+        if (!href) continue;
+        if (/^(?:https?:\/\/)/i.test(href) && !prefs.loadSocialMediaImage) continue;
+        return href;
+    }
+    return "";
+}
+
+function stripMarkdownForFeed(text: string): string {
+    return String(text || "")
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/~~~[\s\S]*?~~~/g, " ")
+        .replace(/`([^`]*)`/g, "$1")
+        .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+        .replace(/!\[\[[^\]]+\]\]/g, " ")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => alias || target)
+        .replace(/^\s*\|.*\|\s*$/gm, " ")
+        .replace(/^\s*[-:| ]{3,}\s*$/gm, " ")
+        .replace(/==([^=]+)==/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/\*([^*]+)\*/g, "$1")
+        .replace(/^#{1,6}\s+/gm, "")
+        .replace(/^>\s?/gm, "");
+}
+
+function feedTextOf(note: PropertyNote, prefs: PbsPrefs): string {
+    let content = String(note.bodyText || "");
+    if (!content) return note.excerpt || "";
+    if (prefs.feedRemoveH1) content = content.replace(/^#\s.*$/gm, "");
+    if (prefs.feedRemoveMarkdown) content = stripMarkdownForFeed(content);
+    if (prefs.feedCollapse === "no-new-lines") {
+        content = content.replace(/\s*\n\s*/g, " ");
+    } else {
+        content = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean).join("\n");
+    }
+    content = content.replace(/[ \t]{2,}/g, " ").trim();
+    return content;
 }
 
 function ruleNeedsValue(op: RuleOp): boolean {
     return op === "contains" || op === "equals" || op === "not-contains";
 }
 
-function ruleValue(note: PropertyNote, rule: FilterRule): string {
+function ruleValue(note: PropertyNote, rule: FilterRule, prefs: PbsPrefs): string {
     switch (rule.type) {
         case "file": return propertyFileName(note);
         case "folder": return propertySubtitle(note);
-        case "content": return `${note.title}\n${note.excerpt}`;
-        case "tag": return note.tags.map(t => `#${t}`).join(" ");
+        case "content": return `${note.title}\n${note.excerpt}\n${note.bodyText || ""}`;
+        case "tag": return tagsOf(note, prefs).map(t => `#${t}`).join(" ");
         case "property": return rule.key ? formatPropertyValue(note, rule.key) : Object.values(note.fields).join("\n");
         default: return "";
     }
 }
 
-function matchOneRule(note: PropertyNote, rule: FilterRule): boolean {
+function matchOneRule(note: PropertyNote, rule: FilterRule, prefs: PbsPrefs): boolean {
     if (!rule.enabled) return true;
+    if (rule.type === "property" && rule.matchMissing) {
+        const exists = rule.key
+            ? Object.prototype.hasOwnProperty.call(note.fields, rule.key) && !!String(note.fields[rule.key] || "").trim()
+            : Object.values(note.fields).some(v => !!String(v || "").trim());
+        if (!exists) return true;
+    }
     if (rule.type === "property" && (rule.op === "exists" || rule.op === "missing")) {
         const has = rule.key
             ? !!String(note.fields[rule.key] || "").trim()
@@ -179,7 +416,7 @@ function matchOneRule(note: PropertyNote, rule: FilterRule): boolean {
         return rule.op === "exists" ? has : !has;
     }
     if (ruleNeedsValue(rule.op) && !rule.value.trim()) return true;
-    const hay = ruleValue(note, rule).toLowerCase();
+    const hay = ruleValue(note, rule, prefs).toLowerCase();
     const needle = rule.value.trim().toLowerCase();
     if (rule.op === "contains") return hay.includes(needle);
     if (rule.op === "not-contains") return !hay.includes(needle);
@@ -189,12 +426,12 @@ function matchOneRule(note: PropertyNote, rule: FilterRule): boolean {
     return true;
 }
 
-function matchRules(note: PropertyNote, rules: FilterRule[], logic: "and" | "or"): boolean {
-    const active = rules.filter(r => r.enabled && !(ruleNeedsValue(r.op) && !r.value.trim()));
+function matchRules(note: PropertyNote, rules: FilterRule[], logic: "and" | "or", prefs: PbsPrefs): boolean {
+    const active = rules.filter(r => r.enabled && !(ruleNeedsValue(r.op) && !r.value.trim() && !(r.type === "property" && r.matchMissing)));
     if (!active.length) return true;
     return logic === "or"
-        ? active.some(r => matchOneRule(note, r))
-        : active.every(r => matchOneRule(note, r));
+        ? active.some(r => matchOneRule(note, r, prefs))
+        : active.every(r => matchOneRule(note, r, prefs));
 }
 
 const RULE_TYPE_LABELS: Record<RuleType, string> = {
@@ -207,6 +444,55 @@ const VIEW_LABELS: Record<ViewMode, string> = {
     grid: "卡片", list: "列表", table: "表格", feed: "动态",
 };
 
+function settingsPanelHtml(prefs: PbsPrefs): string {
+    return `<div class="syfe-pbrowser__settings-head">
+            <b>属性画廊设置</b>
+            <span class="syfe-pbrowser__settings-tip">修改立即保存到本地偏好</span>
+        </div>
+        <div class="syfe-pbrowser__settings-grid">
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="bodyTags" ${prefs.bodyTags ? "checked" : ""}> 加载正文标签</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="fileIcons" ${prefs.fileIcons ? "checked" : ""}> 显示文件图标</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="listShowTags" ${prefs.listShowTags ? "checked" : ""}> 列表视图显示标签</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="loadSocialMediaImage" ${prefs.loadSocialMediaImage ? "checked" : ""}> 加载外部/社交媒体图片</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="feedRemoveH1" ${prefs.feedRemoveH1 ? "checked" : ""}> Feed 移除一级标题</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="feedRemoveMarkdown" ${prefs.feedRemoveMarkdown ? "checked" : ""}> Feed 移除 Markdown 标记</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="filterGroupsWrap" ${prefs.filterGroupsWrap ? "checked" : ""}> 筛选组折行显示</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="stickyToolbar" ${prefs.stickyToolbar ? "checked" : ""}> 固定顶部筛选工具区</label>
+            <label>Feed 折叠方式
+                <select class="b3-select" data-setting="feedCollapse">
+                    <option value="no-new-lines" ${prefs.feedCollapse === "no-new-lines" ? "selected" : ""}>折叠为单行</option>
+                    <option value="no-extra-new-lines" ${prefs.feedCollapse === "no-extra-new-lines" ? "selected" : ""}>仅移除多余空行</option>
+                </select>
+            </label>
+            <label>封面适配
+                <select class="b3-select" data-setting="coverImageFit">
+                    <option value="cover" ${prefs.coverImageFit === "cover" ? "selected" : ""}>裁剪填满 (cover)</option>
+                    <option value="contain" ${prefs.coverImageFit === "contain" ? "selected" : ""}>完整显示 (contain)</option>
+                </select>
+            </label>
+            <label>Feed 行数-小屏<input class="b3-text-field" type="number" min="1" max="30" data-setting="feedClampSmall" value="${prefs.feedClampSmall}"></label>
+            <label>Feed 行数-中屏<input class="b3-text-field" type="number" min="1" max="30" data-setting="feedClampMedium" value="${prefs.feedClampMedium}"></label>
+            <label>Feed 行数-大屏<input class="b3-text-field" type="number" min="1" max="30" data-setting="feedClampLarge" value="${prefs.feedClampLarge}"></label>
+        </div>
+        <div class="syfe-pbrowser__settings-sub">属性映射（frontmatter 字段名）</div>
+        <div class="syfe-pbrowser__settings-grid syfe-pbrowser__settings-grid--3">
+            <label>链接属性<input class="b3-text-field" data-setting="urlProp" value="${esc(prefs.urlProp)}" placeholder="url"></label>
+            <label>图片属性<input class="b3-text-field" data-setting="imageProp" value="${esc(prefs.imageProp)}" placeholder="image"></label>
+            <label>封面适配属性<input class="b3-text-field" data-setting="coverFitProp" value="${esc(prefs.coverFitProp)}" placeholder="image-fit"></label>
+            <label>创建日期属性<input class="b3-text-field" data-setting="createdProp" value="${esc(prefs.createdProp)}" placeholder="留空自动识别"></label>
+            <label>修改日期属性<input class="b3-text-field" data-setting="modifiedProp" value="${esc(prefs.modifiedProp)}" placeholder="留空用文件时间"></label>
+            <label>自定义文本 1<input class="b3-text-field" data-setting="custom1" value="${esc(prefs.custom1)}" placeholder="属性名"></label>
+            <label>自定义文本 2<input class="b3-text-field" data-setting="custom2" value="${esc(prefs.custom2)}" placeholder="属性名"></label>
+            <label>自定义文本 3<input class="b3-text-field" data-setting="custom3" value="${esc(prefs.custom3)}" placeholder="属性名"></label>
+        </div>
+        <div class="syfe-pbrowser__settings-sub">封面图片来源与优先级（从上到下）</div>
+        <div class="syfe-pbrowser__coversrc" id="syfe-pbrowser-coversrc"></div>
+        <div class="syfe-pbrowser__settings-actions">
+            <span class="syfe-pbrowser__cacheinfo" id="syfe-pbrowser-cacheinfo"></span>
+            <button class="b3-button b3-button--outline" id="syfe-pbrowser-clear-cache">清除图片缓存</button>
+        </div>`;
+}
+
 export function openPropertyBrowserDialog(plugin: any): void {
     let allNotes: PropertyNote[] = [];
     let properties: {key: string; count: number}[] = [];
@@ -218,46 +504,68 @@ export function openPropertyBrowserDialog(plugin: any): void {
     let page = 0;
     let randomSeed = Date.now();
     let prefs: PbsPrefs = loadPrefs();
-    let groups: FilterGroup[] = safeLoad<FilterGroup[]>(GROUPS_KEY, []);
-    if (!Array.isArray(groups)) groups = [];
+    let groups: FilterGroup[] = normalizeGroups(safeLoad<any>(GROUPS_KEY, []));
+    let smiCache: Record<string, string> = safeLoad<Record<string, string>>(SMI_CACHE_KEY, {});
+    if (!smiCache || typeof smiCache !== "object") smiCache = {};
+    const smiPending = new Map<string, Promise<void>>();
+    const smiFailed = new Set<string>();
+    let rerenderTimer: number | undefined;
+
+    const saveSmiCache = () => {
+        const keys = Object.keys(smiCache);
+        if (keys.length > 48) {
+            for (const k of keys.slice(0, keys.length - 48)) delete smiCache[k];
+        }
+        safeSave(SMI_CACHE_KEY, smiCache);
+    };
 
     const dialog = new Dialog({
         title: "属性画廊 · Vault Explorer",
-        width: "1120px",
-        height: "780px",
-        content: `<div class="b3-dialog__content syfe-pbrowser">
-            <div class="syfe-pbrowser__bar">
-                <input class="b3-text-field syfe-pbrowser__search" id="syfe-pbrowser-search" placeholder="搜索标题、路径、属性、标签、摘要…">
-                <div class="syfe-pbrowser__views" id="syfe-pbrowser-views">${(Object.keys(VIEW_LABELS) as ViewMode[]).map(v =>
-                    `<button class="b3-button b3-button--outline syfe-pbrowser__viewbtn" data-view="${v}" title="${VIEW_LABELS[v]}视图">${VIEW_LABELS[v]}</button>`).join("")}</div>
-                <select class="b3-select syfe-pbrowser__sort" id="syfe-pbrowser-sort">
-                    <option value="updated">按更新时间</option>
-                    <option value="created">按创建时间</option>
-                    <option value="title">按标题</option>
-                    <option value="path">按路径</option>
-                    <option value="random">随机</option>
-                </select>
-                <button class="b3-button b3-button--outline syfe-pbrowser__dir" id="syfe-pbrowser-dir" title="切换升序/降序">↓</button>
-                <select class="b3-select syfe-pbrowser__pagesize" id="syfe-pbrowser-pagesize">${PAGE_SIZES.map(n => `<option value="${n}">每页 ${n}</option>`).join("")}</select>
-                <label class="syfe-pbrowser__check"><input type="checkbox" id="syfe-pbrowser-onlyprops"> 仅含属性</label>
-                <button class="b3-button b3-button--outline" id="syfe-pbrowser-reload">重新扫描</button>
+        width: "1160px",
+        height: "800px",
+        content: `<div class="b3-dialog__content syfe-pbrowser${prefs.collapseFilters ? " is-collapsed" : ""}">
+            <div class="syfe-pbrowser__top${prefs.stickyToolbar ? " is-sticky" : ""}">
+                <div class="syfe-pbrowser__bar">
+                    <input class="b3-text-field syfe-pbrowser__search" id="syfe-pbrowser-search" placeholder="搜索标题、路径、属性、标签、摘要…">
+                    <div class="syfe-pbrowser__views" id="syfe-pbrowser-views">${(Object.keys(VIEW_LABELS) as ViewMode[]).map(v =>
+                        `<button class="b3-button b3-button--outline syfe-pbrowser__viewbtn" data-view="${v}" title="${VIEW_LABELS[v]}视图">${VIEW_LABELS[v]}</button>`).join("")}</div>
+                    <select class="b3-select syfe-pbrowser__sort" id="syfe-pbrowser-sort">
+                        <option value="updated">按更新时间</option>
+                        <option value="created">按创建时间</option>
+                        <option value="title">按标题</option>
+                        <option value="path">按路径</option>
+                        <option value="random">随机</option>
+                    </select>
+                    <button class="b3-button b3-button--outline syfe-pbrowser__dir" id="syfe-pbrowser-dir" title="切换升序/降序">↓</button>
+                    <select class="b3-select syfe-pbrowser__pagesize" id="syfe-pbrowser-pagesize">${PAGE_SIZES.map(n => `<option value="${n}">每页 ${n}</option>`).join("")}</select>
+                    <label class="syfe-pbrowser__check"><input type="checkbox" id="syfe-pbrowser-onlyprops"> 仅含属性</label>
+                    <button class="b3-button b3-button--outline" id="syfe-pbrowser-filter-toggle" title="收起/展开筛选规则">收起筛选</button>
+                    <button class="b3-button b3-button--outline" id="syfe-pbrowser-settings-btn">设置</button>
+                    <button class="b3-button b3-button--outline" id="syfe-pbrowser-reload">重新扫描</button>
+                </div>
+                <div class="syfe-pbrowser__filters">
+                    <div class="syfe-pbrowser__bar syfe-pbrowser__bar--filters">
+                        <select class="b3-select syfe-pbrowser__prop" id="syfe-pbrowser-prop"><option value="">全部属性</option></select>
+                        <input class="b3-text-field syfe-pbrowser__value" id="syfe-pbrowser-value" placeholder="任意属性值包含…">
+                        <span class="fn__flex-1"></span>
+                        <select class="b3-select syfe-pbrowser__group" id="syfe-pbrowser-group" title="加载已保存的筛选组"><option value="">筛选组…</option></select>
+                        <button class="b3-button b3-button--outline" id="syfe-pbrowser-save-group" title="把当前高级筛选规则保存为筛选组">保存筛选组</button>
+                        <button class="b3-button b3-button--outline" id="syfe-pbrowser-del-group">删除组</button>
+                        <button class="b3-button" id="syfe-pbrowser-add-rule">+ 筛选规则</button>
+                    </div>
+                    <div class="syfe-pbrowser__groupbar" id="syfe-pbrowser-groupbar"></div>
+                    <div class="syfe-pbrowser__rules" id="syfe-pbrowser-rules"></div>
+                </div>
+                <div class="syfe-pbrowser__settings" id="syfe-pbrowser-settings" hidden>${settingsPanelHtml(prefs)}</div>
             </div>
-            <div class="syfe-pbrowser__bar syfe-pbrowser__bar--filters">
-                <select class="b3-select syfe-pbrowser__prop" id="syfe-pbrowser-prop"><option value="">全部属性</option></select>
-                <input class="b3-text-field syfe-pbrowser__value" id="syfe-pbrowser-value" placeholder="任意属性值包含…">
-                <span class="fn__flex-1"></span>
-                <select class="b3-select syfe-pbrowser__group" id="syfe-pbrowser-group" title="加载已保存的筛选组"><option value="">筛选组…</option></select>
-                <button class="b3-button b3-button--outline" id="syfe-pbrowser-save-group" title="把当前高级筛选规则保存为筛选组">保存筛选组</button>
-                <button class="b3-button b3-button--outline" id="syfe-pbrowser-del-group">删除组</button>
-                <button class="b3-button" id="syfe-pbrowser-add-rule">+ 筛选规则</button>
-            </div>
-            <div class="syfe-pbrowser__rules" id="syfe-pbrowser-rules"></div>
             <div class="syfe-pbrowser__stats" id="syfe-pbrowser-stats">正在扫描 Markdown 属性…</div>
             <div class="syfe-pbrowser__content syfe-pbrowser__content--grid" id="syfe-pbrowser-content"></div>
             <div class="syfe-pbrowser__pager" id="syfe-pbrowser-pager"></div>
         </div>`,
     });
+    const rootEl = dialog.element.querySelector(".syfe-pbrowser") as HTMLElement;
     const q = <T extends HTMLElement>(sel: string): T => dialog.element.querySelector(sel) as T;
+    const topEl = q<HTMLElement>(".syfe-pbrowser__top");
     const searchEl = q<HTMLInputElement>("#syfe-pbrowser-search");
     const viewsEl = q<HTMLElement>("#syfe-pbrowser-views");
     const sortEl = q<HTMLSelectElement>("#syfe-pbrowser-sort");
@@ -265,9 +573,15 @@ export function openPropertyBrowserDialog(plugin: any): void {
     const pageSizeEl = q<HTMLSelectElement>("#syfe-pbrowser-pagesize");
     const onlyPropsEl = q<HTMLInputElement>("#syfe-pbrowser-onlyprops");
     const reloadBtn = q<HTMLButtonElement>("#syfe-pbrowser-reload");
+    const settingsBtn = q<HTMLButtonElement>("#syfe-pbrowser-settings-btn");
+    const filterToggleBtn = q<HTMLButtonElement>("#syfe-pbrowser-filter-toggle");
+    const settingsEl = q<HTMLElement>("#syfe-pbrowser-settings");
+    const coverSrcEl = q<HTMLElement>("#syfe-pbrowser-coversrc");
+    const cacheInfoEl = q<HTMLElement>("#syfe-pbrowser-cacheinfo");
     const propEl = q<HTMLSelectElement>("#syfe-pbrowser-prop");
     const valueEl = q<HTMLInputElement>("#syfe-pbrowser-value");
     const groupEl = q<HTMLSelectElement>("#syfe-pbrowser-group");
+    const groupBarEl = q<HTMLElement>("#syfe-pbrowser-groupbar");
     const saveGroupBtn = q<HTMLButtonElement>("#syfe-pbrowser-save-group");
     const delGroupBtn = q<HTMLButtonElement>("#syfe-pbrowser-del-group");
     const addRuleBtn = q<HTMLButtonElement>("#syfe-pbrowser-add-rule");
@@ -287,74 +601,216 @@ export function openPropertyBrowserDialog(plugin: any): void {
     });
 
     const persist = () => safeSave(PREFS_KEY, prefs);
+    const saveGroups = () => safeSave(GROUPS_KEY, groups);
+    const applyLayoutClasses = () => {
+        topEl.classList.toggle("is-sticky", prefs.stickyToolbar);
+        rootEl.classList.toggle("is-collapsed", prefs.collapseFilters);
+        filterToggleBtn.textContent = prefs.collapseFilters ? "展开筛选" : "收起筛选";
+        groupBarEl.style.flexWrap = prefs.filterGroupsWrap ? "wrap" : "nowrap";
+    };
+    const updateCacheInfo = () => {
+        const n = Object.keys(smiCache).length;
+        cacheInfoEl.textContent = n ? `已缓存 ${n} 张外部图片` : "尚未缓存外部图片";
+    };
+
+    const scheduleRerender = () => {
+        if (rerenderTimer !== undefined) window.clearTimeout(rerenderTimer);
+        rerenderTimer = window.setTimeout(() => {
+            rerenderTimer = undefined;
+            if (document.body.contains(dialog.element)) renderResults();
+        }, 100);
+    };
+
+    const prefetchSmi = (url: string): void => {
+        if (!prefs.loadSocialMediaImage || smiCache[url] || smiPending.has(url) || smiFailed.has(url)) return;
+        const task = (async () => {
+            try {
+                const resp = await fetch(url, {mode: "cors", credentials: "omit"});
+                if (!resp.ok) return;
+                const blob = await resp.blob();
+                if (!blob.type.startsWith("image/") || blob.size > 2 * 1024 * 1024) return;
+                const data = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => resolve(String(reader.result || ""));
+                    reader.onerror = () => reject(reader.error);
+                    reader.readAsDataURL(blob);
+                });
+                if (data.startsWith("data:image/")) {
+                    smiCache[url] = data;
+                    saveSmiCache();
+                    updateCacheInfo();
+                    scheduleRerender();
+                }
+            } catch {
+                smiFailed.add(url);
+            }
+        })();
+        smiPending.set(url, task);
+        void task.finally(() => smiPending.delete(url));
+    };
+
+    const coverDisplaySrc = (note: PropertyNote): string => {
+        const raw = resolveCover(note, prefs);
+        if (!raw) return "";
+        if (/^(?:https?:\/\/)/i.test(raw)) {
+            if (!prefs.loadSocialMediaImage) return "";
+            if (smiCache[raw]) return smiCache[raw];
+            prefetchSmi(raw);
+            return raw;
+        }
+        return raw;
+    };
+
+    const renderCover = (note: PropertyNote, kind: "grid" | "list" | "feed"): string => {
+        const cover = coverDisplaySrc(note);
+        if (!cover) return `<span class="syfe-pbrowser__letter">${coverLetter(note)}</span>`;
+        const fit = coverFitOf(note, prefs);
+        return `<img class="syfe-pbrowser__coverimg${fit === "contain" ? " is-contain" : ""}" src="${esc(cover)}" alt="" data-letter="${coverLetter(note)}" data-cover-kind="${kind}">`;
+    };
+
+    const fileIconHtml = (note: PropertyNote): string => {
+        if (!prefs.fileIcons) return "";
+        const ext = (/\.([a-z0-9]+)$/i.exec(note.path || "")?.[1] || "md").toLowerCase();
+        const icon = ext === "md" ? "📄" : ext === "canvas" ? "🗂" : ext === "pdf" ? "📕" : ext === "docx" || ext === "doc" ? "📘" : ext === "xlsx" || ext === "xls" ? "📗" : ext === "pptx" || ext === "ppt" ? "📙" : "📄";
+        return `<span class="syfe-pbrowser__fileicon" data-ext="${esc(ext)}" title=".${esc(ext)}">${icon}</span>`;
+    };
+
+    const tagsHtml = (note: PropertyNote, limit: number): string => tagsOf(note, prefs).slice(0, limit)
+        .map(t => `<button type="button" class="syfe-pbrowser__tag" data-filter-tag="${esc(t)}" title="按标签搜索">#${esc(t)}</button>`).join("");
+
+    const renderCoverSources = () => {
+        coverSrcEl.innerHTML = prefs.coverSources.map((src, idx) => `<div class="syfe-pbrowser__coversrc-row" data-cover-index="${idx}">
+            <label><input type="checkbox" data-cover-toggle="${src.type}" ${src.isEnabled ? "checked" : ""}> ${esc(COVER_SOURCE_LABELS[src.type])}</label>
+            <button type="button" class="b3-button b3-button--outline" data-cover-move="up" data-cover-index="${idx}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
+            <button type="button" class="b3-button b3-button--outline" data-cover-move="down" data-cover-index="${idx}" ${idx === prefs.coverSources.length - 1 ? "disabled" : ""} title="下移">↓</button>
+        </div>`).join("");
+        updateCacheInfo();
+    };
+    renderCoverSources();
+    applyLayoutClasses();
 
     const renderGroupSelect = () => {
-        const keep = groupEl.value;
-        groupEl.innerHTML = `<option value="">筛选组…</option>` + groups.map((g, i) => `<option value="${i}">${esc(g.name)} (${g.rules.length})</option>`).join("");
-        if (keep && groups[Number(keep)]) groupEl.value = keep;
+        const keep = prefs.activeGroupId || groupEl.value;
+        groupEl.innerHTML = `<option value="">筛选组…</option>` + groups.map(g =>
+            `<option value="${esc(g.id)}">${g.sticky ? "📌 " : ""}${esc(g.name)} (${g.rules.length})</option>`).join("");
+        if (keep && groups.some(g => g.id === keep)) groupEl.value = keep;
         else groupEl.value = "";
     };
 
+    const renderGroupBar = () => {
+        if (!groups.length) {
+            groupBarEl.innerHTML = "";
+            return;
+        }
+        groupBarEl.innerHTML = groups.map(g => {
+            const active = prefs.activeGroupId === g.id;
+            return `<div class="syfe-pbrowser__groupchip${active ? " is-active" : ""}${g.sticky ? " is-sticky" : ""}" draggable="true" data-group-id="${esc(g.id)}" title="拖拽排序；点击应用筛选组；📌 固定后切换其他组仍保持生效">
+                <button type="button" class="syfe-pbrowser__groupname" data-group-load="${esc(g.id)}">${esc(g.name)} <small>${g.rules.length}</small></button>
+                <button type="button" class="syfe-pbrowser__grouppin" data-group-pin="${esc(g.id)}" title="固定筛选组">📌</button>
+                <button type="button" class="syfe-pbrowser__groupmove" data-group-up="${esc(g.id)}" title="上移">↑</button>
+                <button type="button" class="syfe-pbrowser__groupmove" data-group-down="${esc(g.id)}" title="下移">↓</button>
+            </div>`;
+        }).join("");
+    };
+
+    const rulesOfGroupForSave = (activeId: string): FilterRule[] => {
+        const stickyOtherIds = new Set(groups.filter(g => g.sticky && g.id !== activeId).map(g => g.id));
+        return prefs.rules
+            .filter(r => !(r.sourceGroupId && stickyOtherIds.has(r.sourceGroupId)))
+            .map(r => ({...r, id: uid(), sourceGroupId: undefined}));
+    };
+
+    /** 按 activeGroup + 所有 sticky 组重算当前生效规则。 */
+    const recomputeRulesFromGroups = () => {
+        const active = groups.find(g => g.id === prefs.activeGroupId) || null;
+        if (!active && !groups.some(g => g.sticky)) {
+            prefs.rules = [];
+            prefs.activeGroupId = "";
+            return;
+        }
+        const combined: FilterRule[] = [];
+        for (const g of groups) {
+            if (g.sticky && g.id !== active?.id) {
+                for (const r of g.rules) combined.push({...r, id: uid(), sourceGroupId: g.id});
+            }
+        }
+        if (active) {
+            for (const r of active.rules) combined.push({...r, id: uid(), sourceGroupId: active.id});
+            prefs.logic = active.logic;
+        }
+        prefs.rules = combined;
+        if (!active) prefs.activeGroupId = "";
+    };
+
     const renderRules = () => {
-        const rows = prefs.rules.map(rule => {
+        const rows = prefs.rules.map((rule, idx) => {
             const keyInput = `<input class="b3-text-field syfe-pbrowser__rkey" data-rule-field="key" value="${esc(rule.key)}" placeholder="属性名（留空=任意）" ${rule.type === "property" ? "" : "disabled"} />`;
             const valueInput = `<input class="b3-text-field syfe-pbrowser__rval" data-rule-field="value" value="${esc(rule.value)}" placeholder="${ruleNeedsValue(rule.op) ? "筛选值…" : "（存在/缺失无需值）"}" ${ruleNeedsValue(rule.op) ? "" : "disabled"} />`;
+            const missing = rule.type === "property"
+                ? `<label class="syfe-pbrowser__rmiss" title="属性不存在或为空时也视为匹配该规则"><input type="checkbox" data-rule-field="matchMissing" ${rule.matchMissing ? "checked" : ""}> 缺失也匹配</label>`
+                : "";
             return `<div class="syfe-pbrowser__rule${rule.enabled ? "" : " is-off"}" data-rule-id="${rule.id}">
                 <input type="checkbox" data-rule-field="enabled" ${rule.enabled ? "checked" : ""} title="启用/停用规则" />
                 <select class="b3-select" data-rule-field="type">${(Object.keys(RULE_TYPE_LABELS) as RuleType[]).map(t => `<option value="${t}" ${rule.type === t ? "selected" : ""}>${RULE_TYPE_LABELS[t]}</option>`).join("")}</select>
                 <select class="b3-select" data-rule-field="op">${(Object.keys(RULE_OP_LABELS) as RuleOp[]).map(o => `<option value="${o}" ${rule.op === o ? "selected" : ""}>${RULE_OP_LABELS[o]}</option>`).join("")}</select>
-                ${keyInput}${valueInput}
-                <button class="b3-button b3-button--text syfe-pbrowser__rdel" data-rule-del="1" title="删除规则">×</button>
+                ${keyInput}${valueInput}${missing}
+                <button type="button" class="b3-button b3-button--text syfe-pbrowser__rdup" data-rule-dup="1" title="复制规则">⧉</button>
+                <button type="button" class="b3-button b3-button--text syfe-pbrowser__rdel" data-rule-del="1" title="删除规则">×</button>
             </div>`;
         }).join("");
+        const stickyCount = groups.filter(g => g.sticky && g.id !== prefs.activeGroupId).length;
         rulesEl.innerHTML = `<div class="syfe-pbrowser__ruleshead">
-            <span>高级筛选</span>
+            <span>高级筛选${stickyCount ? ` · 含 ${stickyCount} 个固定组` : ""}</span>
             <select class="b3-select" id="syfe-pbrowser-logic" title="多条规则的组合逻辑">
                 <option value="and" ${prefs.logic === "and" ? "selected" : ""}>全部满足 (AND)</option>
                 <option value="or" ${prefs.logic === "or" ? "selected" : ""}>任一满足 (OR)</option>
             </select>
             <span class="syfe-pbrowser__ruleshint">${prefs.rules.length ? `${prefs.rules.length} 条规则 · 按文件名/目录/摘要/标签/属性过滤` : "可添加按文件名、目录、摘要、标签或 frontmatter 属性的筛选规则，支持保存为筛选组。"}</span>
         </div>${rows ? `<div class="syfe-pbrowser__ruleslist">${rows}</div>` : ""}`;
+        const logicEl = rulesEl.querySelector("#syfe-pbrowser-logic") as HTMLSelectElement | null;
+        if (logicEl) logicEl.value = prefs.logic;
     };
 
     const renderGrid = (list: PropertyNote[]): string => {
         return `<div class="syfe-pbrowser__grid">${list.map(note => {
-            const cover = note.cover;
-            const tags = note.tags.slice(0, 4).map(t => `<span class="syfe-pbrowser__tag">#${esc(t)}</span>`).join("");
+            const cover = coverDisplaySrc(note);
+            const tags = tagsHtml(note, 4);
             const fields = propertyFieldEntries(note, 3).map(f =>
-                `<div class="syfe-pbrowser__field"><span class="syfe-pbrowser__key">${esc(f.key)}</span><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
+                `<div class="syfe-pbrowser__field"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
             ).join("");
-            const updated = formatUpdated(note.updatedMs);
-            return `<button class="syfe-pbrowser__card" data-path="${esc(note.path)}" title="${esc(note.path)}">
+            const customs = customTexts(note, prefs).map(c => `<span class="syfe-pbrowser__custom">${esc(c.value)}</span>`).join("");
+            const updated = formatUpdated(modifiedMs(note, prefs));
+            return `<div class="syfe-pbrowser__card" role="button" tabindex="0" data-path="${esc(note.path)}" title="${esc(note.path)}">
                 <div class="syfe-pbrowser__cover${cover ? "" : " is-empty"}">${renderCover(note, "grid")}</div>
                 <div class="syfe-pbrowser__body">
-                    <div class="syfe-pbrowser__title">${esc(note.title)}</div>
+                    <div class="syfe-pbrowser__title">${fileIconHtml(note)}${esc(note.title)}</div>
                     <div class="syfe-pbrowser__path">${esc(propertyFileName(note))}</div>
                     ${note.excerpt ? `<div class="syfe-pbrowser__excerpt">${esc(note.excerpt)}</div>` : ""}
+                    ${customs ? `<div class="syfe-pbrowser__customs">${customs}</div>` : ""}
                     <div class="syfe-pbrowser__tags">${tags}</div>
                     <div class="syfe-pbrowser__fields">${fields}</div>
                     <div class="syfe-pbrowser__meta">${esc(propertySubtitle(note))}${updated ? ` · ${esc(updated)}` : ""}</div>
                 </div>
-            </button>`;
+            </div>`;
         }).join("")}</div>`;
     };
 
     const renderList = (list: PropertyNote[]): string => {
         return `<div class="syfe-pbrowser__list">${list.map(note => {
-            const updated = formatUpdated(note.updatedMs);
-            const tags = note.tags.slice(0, 6).map(t => `<span class="syfe-pbrowser__tag">#${esc(t)}</span>`).join("");
+            const updated = formatUpdated(modifiedMs(note, prefs));
+            const tags = prefs.listShowTags ? tagsHtml(note, 6) : "";
             const fields = propertyFieldEntries(note, 4).map(f =>
-                `<span class="syfe-pbrowser__kv"><b>${esc(f.key)}</b> ${esc(f.value)}</span>`
+                `<span class="syfe-pbrowser__kv"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button> ${esc(f.value)}</span>`
             ).join("");
-            return `<button class="syfe-pbrowser__row" data-path="${esc(note.path)}" title="${esc(note.path)}">
-                <span class="syfe-pbrowser__rowthumb${note.cover ? "" : " is-empty"}">${renderCover(note, "list")}</span>
+            return `<div class="syfe-pbrowser__row" role="button" tabindex="0" data-path="${esc(note.path)}" title="${esc(note.path)}">
+                <span class="syfe-pbrowser__rowthumb${coverDisplaySrc(note) ? "" : " is-empty"}">${renderCover(note, "list")}</span>
                 <span class="syfe-pbrowser__rowmain">
-                    <span class="syfe-pbrowser__rowtitle">${esc(note.title)} <small>${esc(propertyFileName(note))}</small></span>
+                    <span class="syfe-pbrowser__rowtitle">${fileIconHtml(note)}${esc(note.title)} <small>${esc(propertyFileName(note))}</small></span>
                     <span class="syfe-pbrowser__rowexcerpt">${esc(note.excerpt || propertySubtitle(note))}</span>
                     <span class="syfe-pbrowser__rowmeta">${tags}${fields}</span>
                 </span>
                 <span class="syfe-pbrowser__rowdate">${esc(updated)}</span>
-            </button>`;
+            </div>`;
         }).join("")}</div>`;
     };
 
@@ -370,30 +826,42 @@ export function openPropertyBrowserDialog(plugin: any): void {
 
     const renderTable = (list: PropertyNote[]): string => {
         const cols = tableColumns();
-        const head = `<tr><th>标题</th><th>路径</th><th>标签</th>${cols.map(k => `<th>${esc(k)}</th>`).join("")}<th>更新时间</th></tr>`;
+        const customCols = [prefs.custom1, prefs.custom2, prefs.custom3].filter(Boolean);
+        const head = `<tr><th>标题</th><th>路径</th><th>标签</th>${cols.map(k => `<th>${esc(k)}</th>`).join("")}${customCols.map(k => `<th>${esc(k)}</th>`).join("")}<th>更新时间</th></tr>`;
         const rows = list.map(note => `<tr data-path="${esc(note.path)}" title="${esc(note.path)}">
-            <td class="syfe-pbrowser__ttl">${esc(note.title)}</td>
+            <td class="syfe-pbrowser__ttl">${fileIconHtml(note)}${esc(note.title)}</td>
             <td class="syfe-pbrowser__tpath">${esc(note.path)}</td>
-            <td>${note.tags.slice(0, 5).map(t => `#${esc(t)}`).join(" ")}</td>
+            <td>${tagsOf(note, prefs).slice(0, 5).map(t => `<button type="button" class="syfe-pbrowser__tag" data-filter-tag="${esc(t)}">#${esc(t)}</button>`).join(" ")}</td>
             ${cols.map(k => `<td>${esc(formatPropertyValue(note, k))}</td>`).join("")}
-            <td class="syfe-pbrowser__tdate">${esc(formatUpdated(note.updatedMs))}</td>
+            ${customCols.map(k => `<td>${esc(note.fields[k] || "")}</td>`).join("")}
+            <td class="syfe-pbrowser__tdate">${esc(formatUpdated(modifiedMs(note, prefs)))}</td>
         </tr>`).join("");
         return `<div class="syfe-pbrowser__tablewrap"><table class="syfe-pbrowser__table"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
     };
 
+    const currentFeedClamp = (): number => {
+        const w = contentEl.clientWidth || 760;
+        if (w < 520) return prefs.feedClampSmall;
+        if (w < 820) return prefs.feedClampMedium;
+        return prefs.feedClampLarge;
+    };
+
     const renderFeed = (list: PropertyNote[]): string => {
+        const clamp = currentFeedClamp();
+        const collapseClass = prefs.feedCollapse === "no-new-lines" ? "is-single" : "is-compact";
         return `<div class="syfe-pbrowser__feed">${list.map(note => {
-            const updated = formatUpdated(note.updatedMs);
-            const tags = note.tags.map(t => `<span class="syfe-pbrowser__tag">#${esc(t)}</span>`).join("");
+            const updated = formatUpdated(modifiedMs(note, prefs));
+            const tags = tagsHtml(note, 12);
             const fields = propertyFieldEntries(note, 6).map(f =>
-                `<div class="syfe-pbrowser__field"><span class="syfe-pbrowser__key">${esc(f.key)}</span><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
+                `<div class="syfe-pbrowser__field"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
             ).join("");
+            const feedContent = feedTextOf(note, prefs);
             return `<article class="syfe-pbrowser__feedcard" data-path="${esc(note.path)}">
-                ${note.cover ? `<div class="syfe-pbrowser__feedcover"><img class="syfe-pbrowser__coverimg" src="${esc(note.cover)}" alt="" data-letter="${coverLetter(note)}" data-cover-kind="feed"></div>` : ""}
+                ${coverDisplaySrc(note) ? `<div class="syfe-pbrowser__feedcover"><img class="syfe-pbrowser__coverimg${coverFitOf(note, prefs) === "contain" ? " is-contain" : ""}" src="${esc(coverDisplaySrc(note))}" alt="" data-letter="${coverLetter(note)}" data-cover-kind="feed"></div>` : ""}
                 <div class="syfe-pbrowser__feedbody">
-                    <button class="syfe-pbrowser__feedopen" data-path="${esc(note.path)}">${esc(note.title)}</button>
+                    <button type="button" class="syfe-pbrowser__feedopen" data-path="${esc(note.path)}">${fileIconHtml(note)}${esc(note.title)}</button>
                     <div class="syfe-pbrowser__feedmeta">${esc(propertySubtitle(note))} · ${esc(propertyFileName(note))}${updated ? ` · ${esc(updated)}` : ""}</div>
-                    <div class="syfe-pbrowser__feedexcerpt">${esc(note.excerpt || "（无正文摘要）")}</div>
+                    <div class="syfe-pbrowser__feedexcerpt ${collapseClass}" style="-webkit-line-clamp:${clamp};--syfe-feed-clamp:${clamp}">${esc(feedContent || "（无正文）")}</div>
                     <div class="syfe-pbrowser__tags">${tags}</div>
                     ${fields ? `<div class="syfe-pbrowser__fields syfe-pbrowser__fields--feed">${fields}</div>` : ""}
                 </div>
@@ -407,7 +875,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
         let list = allNotes.filter(note => {
             if (prefs.onlyProps && !Object.keys(note.fields).length) return false;
             if (needle) {
-                const hay = [note.title, note.path, note.excerpt, ...note.tags, ...Object.values(note.fields)].join("\n").toLowerCase();
+                const hay = [note.title, note.path, note.excerpt, note.bodyText || "", ...tagsOf(note, prefs), ...Object.keys(note.fields), ...Object.values(note.fields)].join("\n").toLowerCase();
                 if (!hay.includes(needle)) return false;
             }
             if (valueNeedle) {
@@ -418,16 +886,16 @@ export function openPropertyBrowserDialog(plugin: any): void {
                     if (!hay.includes(valueNeedle)) return false;
                 }
             }
-            return matchRules(note, prefs.rules, prefs.logic);
+            return matchRules(note, prefs.rules, prefs.logic, prefs);
         });
         const dir = prefs.dir === "asc" ? 1 : -1;
         list = [...list].sort((a, b) => {
             let cmp = 0;
             if (prefs.sort === "title") cmp = a.title.localeCompare(b.title, "zh-CN");
             else if (prefs.sort === "path") cmp = a.path.localeCompare(b.path, "zh-CN");
-            else if (prefs.sort === "created") cmp = createdMs(a) - createdMs(b);
+            else if (prefs.sort === "created") cmp = createdMs(a, prefs) - createdMs(b, prefs);
             else if (prefs.sort === "random") cmp = hashString(a.path, randomSeed) - hashString(b.path, randomSeed);
-            else cmp = a.updatedMs - b.updatedMs;
+            else cmp = modifiedMs(a, prefs) - modifiedMs(b, prefs);
             if (cmp === 0) cmp = a.path.localeCompare(b.path, "zh-CN");
             return prefs.sort === "random" ? cmp : cmp * dir;
         });
@@ -497,6 +965,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
             propEl.value = propertyKey;
             page = 0;
             renderGroupSelect();
+            renderGroupBar();
             renderResults();
         } catch (e) {
             statsEl.textContent = `扫描失败：${(e as Error)?.message || String(e)}`;
@@ -556,9 +1025,72 @@ export function openPropertyBrowserDialog(plugin: any): void {
     });
     reloadBtn.addEventListener("click", () => void reload());
 
+    // 设置面板
+    settingsBtn.addEventListener("click", () => {
+        settingsEl.hidden = !settingsEl.hidden;
+        settingsBtn.classList.toggle("is-active", !settingsEl.hidden);
+        if (!settingsEl.hidden) renderCoverSources();
+    });
+    filterToggleBtn.addEventListener("click", () => {
+        prefs.collapseFilters = !prefs.collapseFilters;
+        persist();
+        applyLayoutClasses();
+    });
+    settingsEl.addEventListener("change", (e) => {
+        const target = e.target as HTMLInputElement | HTMLSelectElement;
+        if (target.dataset.coverToggle !== undefined) {
+            const src = prefs.coverSources.find(s => s.type === target.dataset.coverToggle);
+            if (src) {
+                src.isEnabled = (target as HTMLInputElement).checked;
+                persist();
+                page = 0;
+                renderResults();
+            }
+            return;
+        }
+        const key = target.dataset.setting as keyof PbsPrefs | undefined;
+        if (!key) return;
+        if (target instanceof HTMLInputElement && target.type === "checkbox") {
+            (prefs as any)[key] = target.checked;
+        } else if (["feedClampSmall", "feedClampMedium", "feedClampLarge"].includes(String(key))) {
+            const n = Math.max(1, Math.min(30, Math.round(Number(target.value) || 1)));
+            (prefs as any)[key] = n;
+            target.value = String(n);
+        } else {
+            (prefs as any)[key] = target.value;
+        }
+        persist();
+        applyLayoutClasses();
+        if (key === "filterGroupsWrap") renderGroupBar();
+        page = 0;
+        renderResults();
+    });
+    coverSrcEl.addEventListener("click", (e) => {
+        const btn = (e.target as HTMLElement).closest("[data-cover-move]") as HTMLElement | null;
+        if (!btn) return;
+        const idx = Number(btn.dataset.coverIndex);
+        if (!Number.isFinite(idx) || !prefs.coverSources[idx]) return;
+        const to = btn.dataset.coverMove === "up" ? idx - 1 : idx + 1;
+        if (to < 0 || to >= prefs.coverSources.length) return;
+        const arr = prefs.coverSources;
+        [arr[idx], arr[to]] = [arr[to], arr[idx]];
+        persist();
+        renderCoverSources();
+        page = 0;
+        renderResults();
+    });
+    (settingsEl.querySelector("#syfe-pbrowser-clear-cache") as HTMLElement | null)?.addEventListener("click", () => {
+        smiCache = {};
+        smiFailed.clear();
+        try { localStorage.removeItem(SMI_CACHE_KEY); } catch { /* ignore */ }
+        updateCacheInfo();
+        statusText("已清除外部图片缓存");
+        renderResults();
+    });
+
     // 高级筛选规则
     addRuleBtn.addEventListener("click", () => {
-        prefs.rules.push({id: uid(), enabled: true, type: "property", op: "contains", key: "", value: ""});
+        prefs.rules.push({id: uid(), enabled: true, type: "property", op: "contains", key: "", value: "", matchMissing: false, sourceGroupId: prefs.activeGroupId || undefined});
         persist();
         renderRules();
         renderResults();
@@ -590,9 +1122,13 @@ export function openPropertyBrowserDialog(plugin: any): void {
         if (!rule) return;
         const field = target.dataset.ruleField;
         if (field === "enabled") rule.enabled = (target as HTMLInputElement).checked;
+        else if (field === "matchMissing") rule.matchMissing = (target as HTMLInputElement).checked;
         else if (field === "type") {
             rule.type = (target as HTMLSelectElement).value as RuleType;
-            if (rule.type !== "property") rule.key = "";
+            if (rule.type !== "property") {
+                rule.key = "";
+                rule.matchMissing = false;
+            }
             persist();
             renderRules();
         } else if (field === "op") {
@@ -609,6 +1145,21 @@ export function openPropertyBrowserDialog(plugin: any): void {
         renderResults();
     });
     rulesEl.addEventListener("click", (e) => {
+        const dup = (e.target as HTMLElement).closest("[data-rule-dup]") as HTMLElement | null;
+        if (dup) {
+            const row = dup.closest("[data-rule-id]") as HTMLElement | null;
+            const idx = prefs.rules.findIndex(r => r.id === row?.dataset.ruleId);
+            if (idx >= 0) {
+                const copy = {...prefs.rules[idx], id: uid()};
+                prefs.rules.splice(idx + 1, 0, copy);
+                persist();
+                renderRules();
+                page = 0;
+                renderResults();
+                statusText("已复制筛选规则");
+            }
+            return;
+        }
         const del = (e.target as HTMLElement).closest("[data-rule-del]") as HTMLElement | null;
         if (!del) return;
         const row = del.closest("[data-rule-id]") as HTMLElement | null;
@@ -621,54 +1172,168 @@ export function openPropertyBrowserDialog(plugin: any): void {
 
     // 筛选组
     groupEl.addEventListener("change", () => {
-        const idx = Number(groupEl.value);
-        const g = Number.isFinite(idx) && groupEl.value !== "" ? groups[idx] : null;
-        if (!g) return;
-        prefs.logic = g.logic === "or" ? "or" : "and";
-        prefs.rules = g.rules.map(r => ({...r, id: uid()}));
+        prefs.activeGroupId = groupEl.value;
+        recomputeRulesFromGroups();
         persist();
         renderRules();
+        renderGroupBar();
+        renderGroupSelect();
         page = 0;
         renderResults();
+    });
+    groupBarEl.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement;
+        const pin = target.closest("[data-group-pin]") as HTMLElement | null;
+        if (pin) {
+            const g = groups.find(x => x.id === pin.dataset.groupPin);
+            if (g) {
+                g.sticky = !g.sticky;
+                saveGroups();
+                recomputeRulesFromGroups();
+                persist();
+                renderRules();
+                renderGroupBar();
+                renderGroupSelect();
+                page = 0;
+                renderResults();
+                statusText(g.sticky ? `已固定筛选组「${g.name}」，切换其他组时仍保持生效` : `已取消固定「${g.name}」`);
+            }
+            return;
+        }
+        const up = target.closest("[data-group-up]") as HTMLElement | null;
+        const down = target.closest("[data-group-down]") as HTMLElement | null;
+        const moveId = up?.dataset.groupUp || down?.dataset.groupDown;
+        if (moveId) {
+            const idx = groups.findIndex(g => g.id === moveId);
+            const to = up ? idx - 1 : idx + 1;
+            if (idx >= 0 && to >= 0 && to < groups.length) {
+                [groups[idx], groups[to]] = [groups[to], groups[idx]];
+                saveGroups();
+                renderGroupBar();
+                renderGroupSelect();
+            }
+            return;
+        }
+        const load = target.closest("[data-group-load]") as HTMLElement | null;
+        if (load) {
+            const id = load.dataset.groupLoad || "";
+            prefs.activeGroupId = prefs.activeGroupId === id ? "" : id;
+            recomputeRulesFromGroups();
+            persist();
+            renderRules();
+            renderGroupBar();
+            renderGroupSelect();
+            page = 0;
+            renderResults();
+        }
+    });
+    let dragGroupId = "";
+    groupBarEl.addEventListener("dragstart", (e) => {
+        const chip = (e.target as HTMLElement).closest("[data-group-id]") as HTMLElement | null;
+        if (!chip) return;
+        dragGroupId = chip.dataset.groupId || "";
+        try { e.dataTransfer?.setData("text/plain", dragGroupId); } catch { /* ignore */ }
+    });
+    groupBarEl.addEventListener("dragover", (e) => {
+        if (!dragGroupId) return;
+        e.preventDefault();
+    });
+    groupBarEl.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const target = (e.target as HTMLElement).closest("[data-group-id]") as HTMLElement | null;
+        const targetId = target?.dataset.groupId || "";
+        if (!dragGroupId || !targetId || dragGroupId === targetId) {
+            dragGroupId = "";
+            return;
+        }
+        const from = groups.findIndex(g => g.id === dragGroupId);
+        const to = groups.findIndex(g => g.id === targetId);
+        if (from >= 0 && to >= 0) {
+            const [moved] = groups.splice(from, 1);
+            groups.splice(to, 0, moved);
+            saveGroups();
+            renderGroupBar();
+            renderGroupSelect();
+        }
+        dragGroupId = "";
     });
     saveGroupBtn.addEventListener("click", async () => {
         const name = await promptDialog("保存筛选组名称", "");
         const clean = name?.trim();
         if (!clean) return;
-        const group: FilterGroup = {
+        const activeId = prefs.activeGroupId;
+        const existing = (activeId ? groups.find(g => g.id === activeId) : null) || groups.find(g => g.name === clean);
+        const group: FilterGroup = existing || {
+            id: uid(),
             name: clean,
             logic: prefs.logic,
-            rules: prefs.rules.map(r => ({...r, id: uid()})),
+            rules: [],
+            sticky: false,
         };
-        const idx = groups.findIndex(g => g.name === clean);
-        if (idx >= 0) groups[idx] = group;
-        else groups.push(group);
-        safeSave(GROUPS_KEY, groups);
+        group.name = clean;
+        group.logic = prefs.logic;
+        group.rules = rulesOfGroupForSave(group.id);
+        if (!existing) groups.push(group);
+        prefs.activeGroupId = group.id;
+        saveGroups();
         renderGroupSelect();
-        groupEl.value = String(groups.findIndex(g => g.name === clean));
-        statsEl.textContent = `已保存筛选组：${clean}`;
+        renderGroupBar();
+        renderRules();
+        groupEl.value = group.id;
+        statusText(`已保存筛选组：${clean}`);
     });
     delGroupBtn.addEventListener("click", () => {
-        if (groupEl.value === "") return;
-        const idx = Number(groupEl.value);
+        const id = groupEl.value;
+        if (!id) return;
+        const idx = groups.findIndex(g => g.id === id);
         const g = groups[idx];
         if (!g || !window.confirm(`删除筛选组「${g.name}」？`)) return;
         groups.splice(idx, 1);
-        safeSave(GROUPS_KEY, groups);
+        if (prefs.activeGroupId === id) prefs.activeGroupId = "";
+        recomputeRulesFromGroups();
+        persist();
+        saveGroups();
         renderGroupSelect();
+        renderGroupBar();
+        renderRules();
         groupEl.value = "";
+        page = 0;
+        renderResults();
     });
 
-    // 内容点击打开 / 图片加载失败回退字母 / 左右方向键移动焦点
-    const openFromEvent = (e: MouseEvent) => {
+    // 内容点击打开 / 标签与属性点击搜索 / 图片加载失败回退字母
+    contentEl.addEventListener("click", (e) => {
+        const filterTag = (e.target as HTMLElement).closest("[data-filter-tag]") as HTMLElement | null;
+        if (filterTag) {
+            e.preventDefault();
+            e.stopPropagation();
+            const tag = filterTag.dataset.filterTag || "";
+            searchEl.value = tag;
+            page = 0;
+            renderResults();
+            searchEl.focus();
+            statusText(`已按标签「#${tag}」搜索`);
+            return;
+        }
+        const filterProp = (e.target as HTMLElement).closest("[data-filter-prop]") as HTMLElement | null;
+        if (filterProp) {
+            e.preventDefault();
+            e.stopPropagation();
+            const key = filterProp.dataset.filterProp || "";
+            searchEl.value = key;
+            page = 0;
+            renderResults();
+            searchEl.focus();
+            statusText(`已按属性「${key}」搜索`);
+            return;
+        }
         const el = (e.target as HTMLElement).closest("[data-path]") as HTMLElement | null;
         const path = el?.dataset.path;
         if (path && plugin?.openFile) {
             plugin.openFile(path);
             dialog.destroy();
         }
-    };
-    contentEl.addEventListener("click", openFromEvent);
+    });
     dialog.element.addEventListener("error", (e) => {
         const img = e.target as HTMLImageElement | null;
         if (!img || !img.classList?.contains("syfe-pbrowser__coverimg")) return;
@@ -699,7 +1364,16 @@ export function openPropertyBrowserDialog(plugin: any): void {
         }
     });
 
+    // 状态提示（底部统计临时覆盖）
+    const statusText = (text: string) => {
+        if (statusEl) statusEl.textContent = text;
+        showMessage(text, 1800, "info");
+    };
+    const statusEl = document.createElement("span");
+    statusEl.className = "syfe-pbrowser__status";
+
     renderRules();
     renderGroupSelect();
+    renderGroupBar();
     void reload();
 }

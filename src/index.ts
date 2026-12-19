@@ -347,7 +347,7 @@ import {
 import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
-import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
+import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
@@ -4051,9 +4051,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
-        // 库变更日志:停每小时自动打点
+        // 库变更日志:退出自动打点并停止 30 秒调度
         try {
             stopVaultLogTimer();
+            void quitVaultLog(this).catch(() => {});
         } catch {
             // ignore
         }
@@ -6227,7 +6228,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         vaultLogBtn.className = "b3-button b3-button--outline";
         vaultLogBtn.textContent = "打开库变更日志…";
         vaultLogBtn.addEventListener("click", () => void openVaultLogDialog(this as any));
-        addRow("openFiles", "库变更日志", "从 Obsidian vault-log 迁移的轻量版：扫描全库文件签名，记录新增/修改/删除/重命名；只保存最新快照与历史变更列表，支持手动打点和距上次 20 小时后的启动自动打点", vaultLogBtn);
+        addRow("openFiles", "库变更日志", "从 Obsidian vault-log 迁移：手动/启动/每日/零点/固定周期/退出自动打点；忽略 Office 锁文件；保存文本基线，支持行级差异对比与一键还原为变更前内容；支持每日提醒、设置面板与 JSON/Markdown 导出", vaultLogBtn);
 
         const codeSymbolsBtn = document.createElement("button");
         codeSymbolsBtn.className = "b3-button b3-button--outline";
