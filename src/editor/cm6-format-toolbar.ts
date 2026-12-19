@@ -15,15 +15,28 @@ import {chatCompletion} from "../api/ai";
 import {
     applyToolbarCommandToText,
     clearInlineFormatting,
+    cloneEditingToolbarConfig,
     getEditingToolbarConfig,
     loadEditingToolbarConfig,
+    saveEditingToolbarConfig,
     type EditingToolbarConfig,
     type ToolbarCustomCommand,
 } from "../utils/editing-toolbar-config";
+import {
+    isTextToolDialog,
+    openTextToolDialog,
+    runTextToolOnView,
+    TEXT_TOOL_GROUPS,
+} from "./cm6-text-tools";
+import {writeFile} from "../api/file";
+import {basename, dirname, joinPath} from "../utils/path";
+import {openCanvasTab} from "../tabs/canvas-tab";
+import {findActiveEditorPath} from "../version-control/version-actions";
 
 type ExtraAiKind = "fix" | "simplify" | "professional" | "casual"
     | "translate_en" | "translate_zh" | "translate_ja" | "translate_de" | "translate_fr" | "translate_es"
-    | "explain" | "summarize";
+    | "explain" | "summarize"
+    | "to_list" | "to_table" | "to_frontmatter" | "to_canvas";
 type AiActionKind = "continue" | "polish" | "concise" | "expand" | "custom" | ExtraAiKind;
 
 interface FormatAction {
@@ -388,6 +401,26 @@ const AI_EXTRA_PRESETS: Record<ExtraAiKind, {label: string; toast: string; syste
         toast: "AI 总结要点中…",
         system: "你是写作助手。请总结用户提供的 Markdown 文本，保留关键信息与 Markdown 结构。只输出摘要正文，不要解释。",
     },
+    to_list: {
+        label: "转为列表",
+        toast: "AI 转换为列表…",
+        system: "你是 Markdown 整理助手。把用户提供的文本转换为清晰、结构化的 Markdown 列表（有层级时使用嵌套有序/无序列表）。保留链接、强调、标签、任务框等重要 Markdown。只输出列表正文，不要解释，不要输出代码围栏。",
+    },
+    to_table: {
+        label: "转为表格",
+        toast: "AI 转换为表格…",
+        system: "你是 Markdown 整理助手。把用户提供的文本转换为规范、可直接使用的 Markdown 表格，选择简洁有意义的列标题，保留关键实体、链接、标签与内联格式。只输出表格正文，不要解释，不要输出代码围栏。",
+    },
+    to_frontmatter: {
+        label: "生成 Frontmatter",
+        toast: "AI 生成 Frontmatter…",
+        system: "你是知识管理助手。根据笔记内容生成简洁实用的 YAML frontmatter，用 --- 包裹。优先使用 tags、aliases、status、type、project、area、source、created、updated、date、author、owner、rating、priority、due、cssclasses 等实用字段；复用已有 frontmatter 字段；只输出 frontmatter，不要解释。",
+    },
+    to_canvas: {
+        label: "转为 Canvas 画布",
+        toast: "AI 生成 Canvas 画布…",
+        system: "你是知识可视化助手。将用户提供的文本整理为一份可用的 Obsidian JSON Canvas 1.0 文档。只输出合法 JSON 对象，不要解释，不要输出代码围栏。顶层必须包含 nodes 和 edges 数组；每个节点必须有唯一 16 位小写十六进制 id、type（text/file/link/group）、x、y、width、height；文本节点包含 Markdown 文本；边引用已存在的 fromNode/toNode。布局用整齐的从左到右或中心向外网格，避免重叠，内容充足时生成 5-12 个有意义的节点。",
+    },
 };
 
 const AI_MORE_ITEMS: Array<{kind: ExtraAiKind; label: string; title: string}> = [
@@ -403,14 +436,84 @@ const AI_MORE_ITEMS: Array<{kind: ExtraAiKind; label: string; title: string}> = 
     {kind: "translate_es", label: "译为西班牙文", title: "翻译成西班牙文"},
     {kind: "explain", label: "解释文本", title: "用结构化要点解释文本"},
     {kind: "summarize", label: "总结要点", title: "提炼摘要与关键要点"},
+    {kind: "to_list", label: "转为列表", title: "把选区或段落整理为层级 Markdown 列表"},
+    {kind: "to_table", label: "转为表格", title: "把选区或段落整理为 Markdown 表格"},
+    {kind: "to_frontmatter", label: "生成 Frontmatter", title: "根据当前笔记内容生成/更新 YAML frontmatter"},
+    {kind: "to_canvas", label: "转为 Canvas 画布", title: "把选区或段落整理为 JSON Canvas 并在同目录打开"},
 ];
 
 function cleanAiOutput(raw: string): string {
     let out = String(raw || "").trim();
-    const fence = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(out);
+    const fence = /^```(?:markdown|md|yaml|yml|json)?\s*\n([\s\S]*?)\n```\s*$/i.exec(out);
     if (fence) out = fence[1].trim();
     out = out.replace(/^(?:改写后(?:的文本|内容)?|润色后(?:的文本|内容)?|续写(?:内容)?)\s*[:：]\s*/i, "");
     return out.trim();
+}
+
+function normalizeFrontmatterOutput(raw: string): string {
+    let out = cleanAiOutput(raw);
+    out = out.replace(/^```(?:ya?ml)?\s*\n/i, "").replace(/\n```\s*$/i, "").trim();
+    if (out.startsWith("---")) {
+        const end = out.indexOf("\n---", 3);
+        if (end >= 0) return out.slice(0, end + 4).trimEnd();
+    }
+    const body = out.replace(/^---\s*\n?/, "").replace(/\n---\s*$/, "").trim();
+    return `---\n${body}\n---`;
+}
+
+function parseAiCanvasOutput(raw: string): string {
+    let out = cleanAiOutput(raw);
+    out = out.replace(/^```(?:json)?\s*\n/i, "").replace(/\n```\s*$/i, "").trim();
+    const start = out.indexOf("{");
+    const end = out.lastIndexOf("}");
+    if (start >= 0 && end > start) out = out.slice(start, end + 1);
+    let parsed: any;
+    try {
+        parsed = JSON.parse(out);
+    } catch (e: any) {
+        throw new Error(`AI 返回的画布 JSON 无法解析：${e?.message || e}`);
+    }
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.nodes)) {
+        throw new Error("AI 返回的画布 JSON 缺少 nodes 数组");
+    }
+    const nodes = parsed.nodes.filter((n: any) => n && typeof n === "object").map((n: any, index: number) => ({
+        ...n,
+        id: String(n.id || `node${index + 1}`).slice(0, 32),
+        type: ["text", "file", "link", "group"].includes(n.type) ? n.type : "text",
+        x: Number.isFinite(Number(n.x)) ? Number(n.x) : index * 320,
+        y: Number.isFinite(Number(n.y)) ? Number(n.y) : 0,
+        width: Number.isFinite(Number(n.width)) ? Number(n.width) : 320,
+        height: Number.isFinite(Number(n.height)) ? Number(n.height) : 180,
+    }));
+    if (!nodes.length) throw new Error("AI 返回的画布没有有效节点");
+    const nodeIds = new Set(nodes.map((n: any) => n.id));
+    const edges = (Array.isArray(parsed.edges) ? parsed.edges : []).filter((e: any) => (
+        e && typeof e === "object" && nodeIds.has(String(e.fromNode)) && nodeIds.has(String(e.toNode))
+    )).map((e: any, index: number) => ({
+        ...e,
+        id: String(e.id || `edge${index + 1}`).slice(0, 32),
+        fromNode: String(e.fromNode),
+        toNode: String(e.toNode),
+    }));
+    return JSON.stringify({...parsed, nodes, edges}, null, 2);
+}
+
+async function saveAiCanvas(plugin: any, raw: string): Promise<void> {
+    const json = parseAiCanvasOutput(raw);
+    const activePath = findActiveEditorPath(plugin) || "";
+    const root = String(plugin?.getFileTreeRoot?.() || plugin?.config?.fileTreeRoot || "").trim();
+    if (!activePath && !root) {
+        throw new Error("请先把当前笔记放在插件文件树根目录内，或先打开一篇笔记，再生成画布");
+    }
+    const baseDir = activePath ? dirname(activePath) : root;
+    const stem = activePath ? basename(activePath).replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_") : "AI画布";
+    const fullPath = joinPath(baseDir, `${stem || "AI画布"}-AI画布-${Date.now().toString(36)}.canvas`);
+    await writeFile(fullPath, json);
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:files-changed"));
+    } catch { /* ignore */ }
+    openCanvasTab(plugin, fullPath, {forceNewTab: true});
+    showMessage(`已生成 Canvas 画布：${basename(fullPath)}`, 3000, "info");
 }
 
 async function generateAiText(plugin: any, system: string, user: string): Promise<string> {
@@ -539,6 +642,51 @@ async function runAiAction(view: EditorView, plugin: any, kind: AiActionKind): P
         }
 
         const range = rewriteRangeOf(view);
+
+        if (kind === "to_frontmatter") {
+            const wholeDoc = view.state.doc.toString();
+            const existing = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(wholeDoc);
+            const body = existing ? wholeDoc.slice(existing[0].length) : wholeDoc;
+            if (!wholeDoc.trim()) {
+                showMessage("当前笔记为空，无法生成 Frontmatter", 3000, "info");
+                return;
+            }
+            showMessage("AI 生成 Frontmatter 中…", 2000, "info");
+            const out = await generateAiText(
+                plugin,
+                AI_EXTRA_PRESETS.to_frontmatter.system,
+                `当前 frontmatter：\n${existing ? existing[0].trim() : "（无）"}\n\n笔记正文：\n${body.slice(0, 12000)}`,
+            );
+            if (!out) {
+                showMessage("AI 未返回 Frontmatter", 3000, "info");
+                return;
+            }
+            const block = normalizeFrontmatterOutput(out);
+            if (existing) {
+                replaceRange(view, 0, existing[0].length, `${block}\n`);
+            } else {
+                replaceRange(view, 0, 0, `${block}\n\n`);
+            }
+            showMessage(existing ? "已更新 Frontmatter" : "已写入 Frontmatter", 2600, "info");
+            return;
+        }
+
+        if (kind === "to_canvas") {
+            const sourceText = range.text.trim() ? range.text : view.state.doc.toString();
+            if (!sourceText.trim()) {
+                showMessage("没有可转换为画布的内容：请先选中文字或把光标放在段落中", 3000, "info");
+                return;
+            }
+            showMessage("AI 生成 Canvas 画布中…", 2000, "info");
+            const out = await generateAiText(plugin, AI_EXTRA_PRESETS.to_canvas.system, `原文：\n${sourceText.slice(0, 12000)}`);
+            if (!out) {
+                showMessage("AI 未返回画布内容", 3000, "info");
+                return;
+            }
+            await saveAiCanvas(plugin, out);
+            return;
+        }
+
         if (!range.text.trim()) {
             showMessage("没有可改写的文本：请先选中文字或把光标放在段落中", 3000, "info");
             return;
@@ -812,6 +960,20 @@ const ACTIONS: FormatAction[] = [
     {label: "⛶", title: "专注全屏模式（隐藏侧栏/停靠栏）", run: toggleFocusMode()},
 ];
 
+/** 隐藏/显示编辑工具条（命令面板入口，写入 editing-toolbar.json 并即时刷新）。 */
+export async function toggleEditingToolbarVisibility(plugin?: any): Promise<boolean> {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法修改编辑工具条配置", 3000, "error");
+        return false;
+    }
+    const current = await loadEditingToolbarConfig(plugin);
+    const next = cloneEditingToolbarConfig(current);
+    next.enabled = current.enabled === false;
+    await saveEditingToolbarConfig(plugin, next);
+    showMessage(next.enabled ? "已显示编辑工具条" : "已隐藏编辑工具条（可再次执行命令或到配置中开启）", 2800, "info");
+    return next.enabled;
+}
+
 /**
  * 顶部格式工具条扩展。按钮的 mousedown 不抢编辑器焦点,
  * 命令执行后统一 view.focus(),连续点击不会丢选区。
@@ -888,6 +1050,39 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                 }
             });
         };
+        const openTextTools = (anchor: HTMLButtonElement) => {
+            openPopover(anchor, "syfe-cm-formatbar__palette--menu syfe-cm-formatbar__palette--tools", (box) => {
+                TEXT_TOOL_GROUPS.forEach((group, groupIndex) => {
+                    if (groupIndex > 0) {
+                        const sep = document.createElement("div");
+                        sep.className = "syfe-cm-formatbar__menu-sep";
+                        box.appendChild(sep);
+                    }
+                    const header = document.createElement("div");
+                    header.className = "syfe-cm-formatbar__menu-group";
+                    header.textContent = group.label;
+                    box.appendChild(header);
+                    for (const item of group.items) {
+                        const btn = document.createElement("button");
+                        btn.type = "button";
+                        btn.className = "syfe-cm-formatbar__menu-item";
+                        btn.textContent = item.label;
+                        btn.title = item.title;
+                        btn.dataset.textTool = item.id;
+                        btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+                        btn.addEventListener("click", () => {
+                            closePopover();
+                            if (isTextToolDialog(item.id)) {
+                                void openTextToolDialog(view, item.id);
+                            } else {
+                                runTextToolOnView(view, item.id);
+                            }
+                        });
+                        box.appendChild(btn);
+                    }
+                });
+            });
+        };
 
         const appendSeparator = () => {
             const sep = document.createElement("span");
@@ -924,6 +1119,16 @@ export function cm6FormatToolbar(plugin?: any): Extension {
             if (config.enabled === false) return;
 
             for (const action of ACTIONS) appendButton(action);
+
+            appendSeparator();
+            const textToolsBtn = document.createElement("button");
+            textToolsBtn.type = "button";
+            textToolsBtn.className = "syfe-cm-formatbar__btn is-texttool";
+            textToolsBtn.title = "文本工具：纯文本 / 去重 / 空行 / 拆分合并 / 表格互转 / 全半角标点";
+            textToolsBtn.textContent = "文 ▾";
+            textToolsBtn.addEventListener("mousedown", (e) => e.preventDefault());
+            textToolsBtn.addEventListener("click", () => openTextTools(textToolsBtn));
+            dom.appendChild(textToolsBtn);
 
             if (config.customCommands.length) {
                 appendSeparator();
