@@ -75,7 +75,7 @@ import {
     gitActionBackupAndClose,
     gitActionListChangedFiles,
 } from "./api/git-actions";
-import {createMediaTabConfig, getActiveMediaPath, openMediaTab} from "./tabs/media-tab";
+import {createMediaTabConfig, getActiveMediaPath, openMediaTab, runActiveMediaAction, getActiveMediaState} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab, getActivePdfTab, pdfPageLinkMarkdown} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
@@ -274,6 +274,10 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
+import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
+import {loadMediaPrefs, normalizeMediaPrefs, saveMediaPrefs, MEDIA_SHORTCUT_DEFS} from "./utils/media-prefs";
+import {parseKeyframes} from "./utils/media-keyframes";
+import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
 import {
     loadAudioTranscribeSettings,
     saveAudioTranscribeSettings,
@@ -2129,6 +2133,61 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioTools",
             hotkey: "",
             callback: () => this.openAudioTools(),
+        });
+        this.addCommand({
+            langKey: "openMediaShortcuts",
+            hotkey: "",
+            callback: () => openMediaShortcutDialog(),
+        });
+        this.addCommand({
+            langKey: "mediaPlayPause",
+            hotkey: "",
+            callback: () => this.runMediaAction("togglePlay"),
+        });
+        this.addCommand({
+            langKey: "mediaToggleMute",
+            hotkey: "",
+            callback: () => this.runMediaAction("toggleMute"),
+        });
+        this.addCommand({
+            langKey: "mediaToggleFullscreen",
+            hotkey: "",
+            callback: () => this.runMediaAction("toggleFullscreen"),
+        });
+        this.addCommand({
+            langKey: "mediaStepBackward",
+            hotkey: "",
+            callback: () => this.runMediaAction("stepBackward"),
+        });
+        this.addCommand({
+            langKey: "mediaStepForward",
+            hotkey: "",
+            callback: () => this.runMediaAction("stepForward"),
+        });
+        this.addCommand({
+            langKey: "mediaCycleStepForward",
+            hotkey: "",
+            callback: () => this.runMediaAction("cycleStepForward"),
+        });
+        this.addCommand({
+            langKey: "mediaToggleSubtitle",
+            hotkey: "",
+            callback: () => this.runMediaAction("toggleSubtitle"),
+        });
+        this.addCommand({
+            langKey: "mediaCopyFrame",
+            hotkey: "",
+            callback: () => this.runMediaAction("copyFrame"),
+        });
+        this.addCommand({
+            langKey: "mediaSaveFrame",
+            hotkey: "",
+            callback: () => this.runMediaAction("screenshot"),
+        });
+        this.addCommand({
+            langKey: "mediaQueueTimestamp",
+            hotkey: "",
+            callback: () => this.runMediaAction("queueTimestamp"),
         });
         this.addCommand({
             langKey: "openStyleSettings",
@@ -4950,6 +5009,55 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return target;
     }
 
+    // 命令/脚本用:打开媒体播放快捷键与切换策略设置
+    openMediaShortcuts(): void {
+        openMediaShortcutDialog();
+    }
+
+    // 命令/脚本用:对当前可见媒体页签执行播放动作
+    runMediaAction(action: string, arg?: any): any {
+        const res = runActiveMediaAction(this as any, action, arg);
+        if (res === false) {
+            showMessage("请先打开并聚焦一个音视频页签", 2400, "info");
+        }
+        return res;
+    }
+
+    // 测试/诊断用:读取当前媒体页签状态、播放偏好与核心工具
+    getMediaPlayerStateForTest(): Record<string, any> | null {
+        return getActiveMediaState(this as any);
+    }
+
+    getMediaPlayerPrefsForTest() {
+        return loadMediaPrefs();
+    }
+
+    saveMediaPlayerPrefsForTest(patch: any) {
+        const saved = saveMediaPrefs(normalizeMediaPrefs({...loadMediaPrefs(), ...patch}));
+        try {
+            window.dispatchEvent(new CustomEvent("syfe-media-prefs-changed"));
+        } catch {
+            // 忽略
+        }
+        return saved;
+    }
+
+    parseMediaKeyframesForTest(data: ArrayBuffer | Uint8Array): number[] {
+        return parseKeyframes(data);
+    }
+
+    insertMediaTimestampQueueForTest(text: string, mediaPath: string, seconds: number) {
+        return insertTimestampIntoMediaQueue(text, mediaPath, seconds);
+    }
+
+    extractMediaTimestampQueueForTest(text: string, mediaPath: string): number[] {
+        return extractTimestampQueue(text, mediaPath);
+    }
+
+    getMediaShortcutDefsForTest() {
+        return MEDIA_SHORTCUT_DEFS.map(d => ({...d}));
+    }
+
     // 测试/脚本用:执行音频转写并返回结果摘要
     async transcribeAudioForTest(audioPath: string, overrides: Partial<AudioTranscribeSettings> = {}) {
         const res = await runAudioTranscribeFile(this, audioPath, overrides, () => undefined);
@@ -7330,10 +7438,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const insertHotkey = makeHotkeyInput();
         this.mediaHotkeyInsertInput = insertHotkey.input;
         addRow("media", "时间戳插入笔记快捷键", "按此键把当前时间戳的 Markdown 链接插入旁边可见笔记页签的光标处(分屏记笔记),没有可编辑笔记页签时复制到剪贴板。带修饰键的组合在笔记里打字时也可用;纯字母键在编辑器里让位给打字", insertHotkey.wrap);
+        const mediaShortcutBtn = document.createElement("button");
+        mediaShortcutBtn.className = "b3-button b3-button--outline";
+        mediaShortcutBtn.textContent = "播放快捷键与切换策略…";
+        mediaShortcutBtn.addEventListener("click", () => openMediaShortcutDialog());
+        addRow("media", "播放器快捷键与切换策略", "配置播放/暂停、步进、音量、字幕、全屏、静音、画中画、悬浮、同目录切换等快捷键，以及切换/关闭页签时音频/视频是继续悬浮播放、暂停还是停止并归零；支持冲突检测与一键恢复默认。打点/插入笔记快捷键仍在下方单独设置", mediaShortcutBtn);
         const mediaFloatInfo = document.createElement("span");
         mediaFloatInfo.style.opacity = ".7";
         mediaFloatInfo.textContent = "默认启用";
-        addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动悬浮窗（切换或关闭页签继续播放、可回到播放器）；切到后台播放时自动显示迷你控制条。音频支持同名 .lrc/.srt/.vtt 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨、画面比例（自动/4:3/16:9）、横竖屏方向；循环模式与画面偏好会持久化，Shift+←/→ 步进 1 秒、Alt+←/→ 步进 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环", mediaFloatInfo);
+        addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动、视频可拖动右下角缩放的悬浮窗（悬浮视频尺寸会记忆，可回到播放器）；音频支持同名 .lrc/.srt/.vtt/.ass 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨；视频步进支持逐帧 / 关键帧（MP4/WebM 容器索引）/ 5 秒三档，步长按钮与 Shift+←/→ 切换；支持当前视频帧复制到剪贴板或保存为资源并插入笔记；「+ 队列」把当前时间按升序插入笔记里媒体嵌入行下方的时间戳队列；画面比例（自动/4:3/16:9）、横竖屏方向、循环模式与画面偏好会持久化，Alt+←/→ 粗调 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环", mediaFloatInfo);
 
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");

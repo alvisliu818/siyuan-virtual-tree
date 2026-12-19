@@ -29951,3 +29951,24 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 @media (max-width: 720px) {
   .syfe-audio-transcribe__grid { grid-template-columns: 1fr; }
 }
+
+/* 0.6.219 media player extras: floating video resize + shortcut settings */
+.syfe-media-float--resizable .syfe-media-float__stage { max-height: none; flex: 1; min-height: 100px; }
+.syfe-media-float--resizable .syfe-media-float__media { max-height: none; height: 100%; object-fit: contain; }
+.syfe-media-float__resize {
+    position: absolute; right: 0; bottom: 0; width: 18px; height: 18px;
+    cursor: nwse-resize; z-index: 3; touch-action: none;
+    background: linear-gradient(135deg, transparent 0 50%, var(--b3-theme-on-surface-light, #888) 50% 56%, transparent 56% 68%, var(--b3-theme-on-surface-light, #888) 68% 74%, transparent 74%);
+    opacity: .75;
+}
+.syfe-media-float__resize:hover { opacity: 1; }
+.syfe-media-shortcuts { display: flex; flex-direction: column; gap: 10px; overflow: auto; }
+.syfe-media-shortcuts__hint { opacity: .75; font-size: 12px; line-height: 1.55; }
+.syfe-media-shortcuts__grid { display: flex; flex-direction: column; gap: 6px; }
+.syfe-media-shortcuts__row { display: flex; align-items: center; gap: 8px; min-height: 30px; }
+.syfe-media-shortcuts__label { flex: 1; font-size: 13px; }
+.syfe-media-shortcuts__input { width: 150px !important; text-align: center; cursor: pointer; }
+.syfe-media-shortcuts__row--select select { width: 280px; max-width: 55%; }
+.syfe-media-shortcuts__section { margin-top: 8px; font-weight: 600; font-size: 13px; }
+.syfe-media-shortcuts__status { min-height: 18px; color: var(--b3-theme-error, #d32f2f); font-size: 12px; }
+.syfe-media-shortcuts__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; border-top: 1px solid var(--b3-border-color, rgba(127,127,127,.25)); }

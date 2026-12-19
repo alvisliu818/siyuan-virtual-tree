@@ -22,6 +22,9 @@ import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from ".
 import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../utils/media-marks";
 import {activeLyricIndex, LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
 import {parseAudioMetadata} from "../utils/audio-metadata";
+import {parseKeyframes} from "../utils/media-keyframes";
+import {copyVideoFrameToClipboard, saveVideoFrameAsAsset} from "../utils/media-screenshot";
+import {insertTimestampIntoMediaQueue} from "../utils/media-timestamp-queue";
 import {
     adoptMediaOnClose,
     floatMediaElement,
@@ -40,14 +43,16 @@ import {
     nextOrientation,
     nextVideoRatio,
     saveMediaPrefs,
+    MEDIA_SHORTCUT_DEFS,
     type MediaPrefs,
+    type MediaShortcutAction,
 } from "../utils/media-prefs";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
 import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 // 分屏记笔记:把当前时间戳链接插进可见的 Markdown 页签光标处(快捷键可在设置里改)
-import {insertMarkdownIntoVisibleTab} from "./markdown-tab";
+import {insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, replaceVisibleMarkdown} from "./markdown-tab";
 // 自定义快捷键组合的解析与匹配
 import {parseHotkey, hotkeyMatches, formatHotkey, HotkeyDef} from "../utils/hotkey";
 // 快捷键默认值的单一定义源(DEFAULT_CONFIG)
@@ -69,6 +74,35 @@ export function getActiveMediaPath(plugin: IPluginForMediaTab, audioOnly = false
     const path = visible?.dataset.syfePath || "";
     if (audioOnly && path && getMediaKind(path) !== "audio") return "";
     return path;
+}
+
+// 命令/脚本用:找到当前可见的媒体页签实例
+function getActiveMediaTabInstance(plugin: IPluginForMediaTab): MediaTabInstance | null {
+    const opened = plugin.getOpenedTab?.()[MEDIA_TAB_TYPE] || [];
+    for (const inst of opened as MediaTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        return inst;
+    }
+    return null;
+}
+
+/** 命令/脚本用:对当前媒体页签执行动作（播放/步进/截图/队列/倍速等） */
+export function runActiveMediaAction(plugin: IPluginForMediaTab, action: string, arg?: any): any {
+    const inst = getActiveMediaTabInstance(plugin);
+    if (!inst?._mediaActions) return false;
+    try {
+        return inst._mediaActions.run(action, arg);
+    } catch {
+        return false;
+    }
+}
+
+/** 测试/诊断用:读取当前媒体页签的播放器内部状态 */
+export function getActiveMediaState(plugin: IPluginForMediaTab): Record<string, any> | null {
+    const inst = getActiveMediaTabInstance(plugin);
+    if (!inst?._mediaActions) return null;
+    return inst._mediaActions.state?.() || null;
 }
 
 // 音视频播放器 Tab 所需的插件接口(结构化类型,避免循环依赖)
@@ -99,10 +133,11 @@ interface MediaTabInstance {
     _applyFileRef?: (ref: FileRef) => void; // 外部(链接点击)让已开的页签跳到某个时间点
     _floatOwned?: boolean; // 当前 media 已移入悬浮播放器
     _adoptForFloating?: () => boolean; // 关闭页签时若正在播放则交给悬浮播放器继续
+    _mediaActions?: {run(action: string, arg?: any): any; state?(): Record<string, any>};
 }
 
 // 可选倍速(循环切换)
-const PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 2];
+const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 5, 10];
 // 单次快进/快退秒数
 const SEEK_STEP = 5;
 
@@ -260,6 +295,12 @@ interface PlayerDOM {
     pipBtn: HTMLButtonElement;
     fullBtn: HTMLButtonElement;
     floatBtn: HTMLButtonElement;
+    stepBackBtn: HTMLButtonElement;
+    stepModeBtn: HTMLButtonElement;
+    stepFwdBtn: HTMLButtonElement;
+    screenshotBtn: HTMLButtonElement;
+    copyFrameBtn: HTMLButtonElement;
+    queueBtn: HTMLButtonElement;
     ratioBtn: HTMLButtonElement;
     orientBtn: HTMLButtonElement;
     infoLabel: HTMLElement;
@@ -292,12 +333,15 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text syfe-media__rate" data-action="rate" title="播放倍速">1.0x</button>
                 <button class="b3-button b3-button--text" data-action="loop" title="循环播放">循环</button>
-                <button class="b3-button b3-button--text" data-action="subtitle" title="同名 .srt/.vtt/.lrc 字幕" disabled>字幕</button>
+                <button class="b3-button b3-button--text" data-action="subtitle" title="同名 .srt/.vtt/.lrc/.ass 字幕" disabled>字幕</button>
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text" data-action="loop-a" title="把当前时间设为 A 点">A</button>
                 <button class="b3-button b3-button--text" data-action="loop-b" title="把当前时间设为 B 点">B</button>
                 <button class="b3-button b3-button--text" data-action="ab-loop" title="A-B 区间循环" disabled>A-B</button>
                 <button class="b3-button b3-button--text" data-action="ab-clear" title="清除 A-B 区间" disabled>×</button>
+                <button class="b3-button b3-button--text" data-action="step-back" title="后退一步（←）">«</button>
+                <button class="b3-button b3-button--text" data-action="step-mode" title="切换跳转步长：帧 / 关键帧 / 5 秒（Shift+←/→）">5秒</button>
+                <button class="b3-button b3-button--text" data-action="step-fwd" title="前进一步（→）">»</button>
                 <button class="b3-button b3-button--text" data-action="pip" title="画中画 (P)">画中画</button>
                 <button class="b3-button b3-button--text" data-action="fullscreen" title="全屏 (F)">全屏</button>
                 <button class="b3-button b3-button--text" data-action="float" title="悬浮播放（切换/关闭页签不中断）">悬浮</button>
@@ -307,6 +351,9 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="copy" title="复制文件链接 (file://)">复制链接</button>
                 <button class="b3-button b3-button--text syfe-media__mark-add" data-action="mark">+ 时间戳</button>
                 <button class="b3-button b3-button--text" data-action="note">插入笔记</button>
+                <button class="b3-button b3-button--text" data-action="queue" title="把当前时间按顺序插入媒体嵌入行下方的时间戳队列">+ 队列</button>
+                <button class="b3-button b3-button--text" data-action="screenshot" title="保存当前视频帧为图片并插入笔记（无笔记时复制 Markdown）">截图</button>
+                <button class="b3-button b3-button--text" data-action="copyframe" title="复制当前视频帧到剪贴板">复制帧</button>
                 <button class="b3-button b3-button--text" data-action="transcribe" title="调用音频转写服务生成文字/字幕/摘要">转写</button>
                 <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
@@ -334,6 +381,12 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         pipBtn: container.querySelector('[data-action="pip"]') as HTMLButtonElement,
         fullBtn: container.querySelector('[data-action="fullscreen"]') as HTMLButtonElement,
         floatBtn: container.querySelector('[data-action="float"]') as HTMLButtonElement,
+        stepBackBtn: container.querySelector('[data-action="step-back"]') as HTMLButtonElement,
+        stepModeBtn: container.querySelector('[data-action="step-mode"]') as HTMLButtonElement,
+        stepFwdBtn: container.querySelector('[data-action="step-fwd"]') as HTMLButtonElement,
+        screenshotBtn: container.querySelector('[data-action="screenshot"]') as HTMLButtonElement,
+        copyFrameBtn: container.querySelector('[data-action="copyframe"]') as HTMLButtonElement,
+        queueBtn: container.querySelector('[data-action="queue"]') as HTMLButtonElement,
         ratioBtn: container.querySelector('[data-action="ratio"]') as HTMLButtonElement,
         orientBtn: container.querySelector('[data-action="orient"]') as HTMLButtonElement,
         infoLabel: container.querySelector(".syfe-media__info") as HTMLElement,
@@ -382,6 +435,16 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     // 播放偏好：结束行为 / 画面比例 / 画面方向
     let prefs: MediaPrefs = loadMediaPrefs();
     let floatPlaceholder: HTMLElement | null = null;
+    // 视频步进：帧 / 关键帧 / 5 秒；关键帧表按需解析容器（MP4/WebM）
+    type MediaStepMode = "frame" | "keyframe" | "5s";
+    const STEP_ORDER: MediaStepMode[] = ["frame", "keyframe", "5s"];
+    let stepMode: MediaStepMode = "5s";
+    let videoBuffer: Uint8Array | null = null;
+    let keyframes: number[] | null = null;
+    let keyframesLoading = false;
+    let measuredFrameDuration: number | null = null;
+    let lastFrameTime: number | null = null;
+    let lastScreenshotUrl = "";
 
     const currentMedia = () => mediaEl;
 
@@ -419,8 +482,19 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const isVideo = kind === "video";
         dom.ratioBtn.style.display = isVideo ? "" : "none";
         dom.orientBtn.style.display = isVideo ? "" : "none";
+        dom.stepBackBtn.style.display = isVideo ? "" : "none";
+        dom.stepModeBtn.style.display = isVideo ? "" : "none";
+        dom.stepFwdBtn.style.display = isVideo ? "" : "none";
+        dom.screenshotBtn.style.display = isVideo ? "" : "none";
+        dom.copyFrameBtn.style.display = isVideo ? "" : "none";
         dom.transcribeBtn.style.display = isVideo ? "none" : "";
         dom.audioToolsBtn.style.display = isVideo ? "none" : "";
+        dom.stepModeBtn.textContent = stepMode === "frame" ? "帧" : stepMode === "keyframe" ? "关键帧" : "5秒";
+        dom.stepModeBtn.title = stepMode === "frame"
+            ? "当前步长：逐帧（点击切换为关键帧）"
+            : stepMode === "keyframe"
+                ? "当前步长：关键帧（点击切换为 5 秒）"
+                : "当前步长：5 秒（点击切换为逐帧）";
         dom.ratioBtn.textContent = `比例:${prefs.videoRatio === "auto" ? "自动" : prefs.videoRatio}`;
         dom.orientBtn.textContent = prefs.orientation === "portrait" ? "竖屏" : "横屏";
         dom.stage.classList.toggle("syfe-media__stage--portrait", isVideo && prefs.orientation === "portrait");
@@ -473,7 +547,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.subtitleBtn.textContent = label;
         dom.subtitleBtn.title = has
             ? `${subtitleOn ? "隐藏" : "显示"}${label}（${subtitleLyrics!.format.toUpperCase()}${subtitleLyrics!.source === "embedded" ? " · 内嵌" : ""}）`
-            : kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "没有同名 .lrc / .srt / .vtt 歌词，也未发现内嵌歌词";
+            : kind === "video" ? "没有同名 .srt / .vtt / .lrc / .ass 字幕" : "没有同名 .lrc / .srt / .vtt / .ass 歌词，也未发现内嵌歌词";
     }
 
     function releaseSubtitle(): void {
@@ -581,7 +655,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
     function toggleSubtitle(): void {
         if (!subtitleLyrics?.lines.length) {
-            showMessage(kind === "video" ? "没有同名 .srt / .vtt / .lrc 字幕" : "没有同名 .lrc / .srt / .vtt 歌词，也未发现内嵌歌词", 3000, "info");
+            showMessage(kind === "video" ? "没有同名 .srt / .vtt / .lrc / .ass 字幕" : "没有同名 .lrc / .srt / .vtt / .ass 歌词，也未发现内嵌歌词", 3000, "info");
             return;
         }
         subtitleOn = !subtitleOn;
@@ -670,27 +744,55 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         }
     }
 
+    const leaveBehavior = () => kind === "audio" ? prefs.leaveAudio : prefs.leaveVideo;
+    const stopForLeave = () => {
+        const media = currentMedia();
+        if (!media) return;
+        try {
+            media.pause();
+            if (leaveBehavior() === "stop") media.currentTime = 0;
+        } catch {
+            // 忽略
+        }
+        hideFloatingController(tab);
+    };
+
     // 关闭页签时把正在播放的媒体移入悬浮窗继续播放
     tab._adoptForFloating = () => {
         const media = mediaEl;
         if (!media) return false;
         if (isOwnedByFloating(media)) return true;
         if (media.paused) return false;
+        if (leaveBehavior() !== "keep") {
+            stopForLeave();
+            return false;
+        }
         return adoptMediaOnClose(media, makeFloatOwner());
     };
 
-    // 页签切到后台且仍在播放时，右上角显示迷你控制条（回到页签自动收起）
+    // 页签切到后台且仍在播放时，按偏好继续悬浮 / 暂停 / 停止（回到页签自动收起）
     const floatTimer = window.setInterval(() => {
         const media = mediaEl;
         if (!media || !media.isConnected) return;
         if (tab._floatOwned || isMediaFloated(media)) return;
         const visible = !!(dom.root.isConnected && dom.root.offsetParent !== null);
         if (!visible && !media.paused) {
+            const behavior = leaveBehavior();
+            if (behavior !== "keep") {
+                stopForLeave();
+                return;
+            }
             if (!hasFloatingForTab(tab)) showFloatingController(media, makeFloatOwner());
         } else if (visible || media.paused) {
             if (hasFloatingForTab(tab) && !isMediaFloated(media)) hideFloatingController(tab);
         }
     }, 500);
+
+    const onPrefsChanged = () => {
+        prefs = loadMediaPrefs();
+        if (mediaEl) syncToolbar();
+    };
+    window.addEventListener("syfe-media-prefs-changed", onPrefsChanged);
 
     // ---- 同目录切换 ----
     async function loadSiblings(target: string): Promise<void> {
@@ -773,6 +875,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         releaseObjectUrl(tab);
         subtitleOn = true;
         releaseSubtitle();
+        videoBuffer = null;
+        keyframes = null;
+        keyframesLoading = false;
+        measuredFrameDuration = null;
+        lastFrameTime = null;
+        stepMode = "5s";
 
         let buf: ArrayBuffer;
         try {
@@ -800,6 +908,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const url = URL.createObjectURL(blob);
         tab._objectUrl = url;
         byteLength = buf.byteLength;
+        if (kind === "video" && buf.byteLength <= 256 * 1024 * 1024) {
+            videoBuffer = new Uint8Array(buf);
+        }
         // 换文件后旧 A/B 点不再有意义
         loopA = null;
         loopB = null;
@@ -829,6 +940,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         }
         if (kind === "video") {
             (media as HTMLVideoElement).playsInline = true;
+            setupFrameTracking(media as HTMLVideoElement, loadSeq);
         }
         mediaEl = media;
         if (resume) {
@@ -945,6 +1057,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         syncToolbar();
     }
 
+    function setRate(rate: number): boolean {
+        const media = currentMedia();
+        if (!media || !isFinite(rate) || rate <= 0) return false;
+        const clamped = Math.max(0.05, Math.min(16, rate));
+        media.playbackRate = clamped;
+        syncToolbar();
+        return true;
+    }
+
     function toggleLoop(): void {
         const media = currentMedia();
         if (!media) return;
@@ -1042,6 +1163,96 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const media = currentMedia();
         if (!media || !isFinite(media.duration)) return;
         media.currentTime = Math.min(Math.max(media.currentTime + delta, 0), media.duration);
+    }
+
+    function seekFrame(dir: 1 | -1): void {
+        seek(dir * (measuredFrameDuration ?? 1 / 30));
+    }
+
+    function loadKeyframes(): void {
+        if (keyframes !== null || keyframesLoading || !videoBuffer) return;
+        keyframesLoading = true;
+        const buf = videoBuffer;
+        window.setTimeout(() => {
+            try {
+                keyframes = parseKeyframes(buf).sort((a, b) => a - b);
+            } catch {
+                keyframes = [];
+            } finally {
+                keyframesLoading = false;
+            }
+        }, 0);
+    }
+
+    function seekKeyframe(dir: 1 | -1): void {
+        const media = currentMedia();
+        if (!media || !isFinite(media.duration)) return;
+        const kf = keyframes;
+        if (kf === null) {
+            // 首次按关键帧：惰性解析容器索引，本次先按帧步进，解析完成后自动使用真实关键帧
+            loadKeyframes();
+            seekFrame(dir);
+            return;
+        }
+        if (kf.length === 0) {
+            seekFrame(dir);
+            return;
+        }
+        const t = media.currentTime;
+        let lo = 0, hi = kf.length;
+        if (dir > 0) {
+            const key = t + 0.05;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (kf[mid] > key) hi = mid; else lo = mid + 1;
+            }
+            if (lo < kf.length) media.currentTime = kf[lo];
+        } else {
+            const key = t - 0.05;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (kf[mid] < key) lo = mid + 1; else hi = mid;
+            }
+            if (lo > 0) media.currentTime = kf[lo - 1];
+        }
+    }
+
+    function seekByStep(dir: 1 | -1): void {
+        if (kind !== "video" || stepMode === "5s") {
+            seek(dir * SEEK_STEP);
+            return;
+        }
+        if (stepMode === "frame") seekFrame(dir);
+        else seekKeyframe(dir);
+    }
+
+    function cycleStep(dir: 1 | -1): void {
+        if (kind !== "video") return;
+        const idx = STEP_ORDER.indexOf(stepMode);
+        stepMode = STEP_ORDER[(idx + dir + STEP_ORDER.length) % STEP_ORDER.length];
+        syncToolbar();
+    }
+
+    function setupFrameTracking(video: HTMLVideoElement, seq: number): void {
+        const anyVideo = video as any;
+        if (typeof anyVideo.requestVideoFrameCallback !== "function") return;
+        const onFrame = () => {
+            if (seq !== loadEpoch) return;
+            const callback = (_now: number, meta: any) => {
+                if (seq !== loadEpoch) return;
+                const t = typeof meta?.presentationTime === "number" ? meta.presentationTime : meta?.mediaTime;
+                if (typeof t === "number") {
+                    if (lastFrameTime !== null) {
+                        const dur = t - lastFrameTime;
+                        if (dur > 0.001 && dur < 1) measuredFrameDuration = dur;
+                    }
+                    lastFrameTime = t;
+                }
+                if (!video.paused) anyVideo.requestVideoFrameCallback(callback);
+            };
+            anyVideo.requestVideoFrameCallback(callback);
+        };
+        video.addEventListener("play", onFrame);
     }
 
     function changeVolume(delta: number): void {
@@ -1242,6 +1453,71 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         );
     }
 
+    // 复制/保存当前视频帧（media-extended screenshot）
+    async function copyCurrentFrame(): Promise<boolean> {
+        const video = currentMedia() as HTMLVideoElement | null;
+        if (!video || kind !== "video") {
+            showMessage("当前不是视频页签", 2200, "info");
+            return false;
+        }
+        try {
+            await copyVideoFrameToClipboard(video);
+            showMessage("已复制当前视频帧到剪贴板", 2200, "info");
+            return true;
+        } catch (e: any) {
+            showMessage(`复制视频帧失败：${e?.message || e}`, 3500, "error");
+            return false;
+        }
+    }
+
+    async function saveCurrentFrame(): Promise<boolean> {
+        const video = currentMedia() as HTMLVideoElement | null;
+        if (!video || kind !== "video") {
+            showMessage("当前不是视频页签", 2200, "info");
+            return false;
+        }
+        try {
+            const url = await saveVideoFrameAsAsset(video, path);
+            lastScreenshotUrl = url;
+            const md = `![${basename(path)} ${formatDuration(video.currentTime || 0)}](${url})`;
+            if (insertMarkdownIntoVisibleTab(plugin, md)) {
+                showMessage(`已保存当前视频帧并插入笔记：${basename(url)}`, 2600, "info");
+            } else {
+                const ok = await copyText(md);
+                showMessage(
+                    ok ? `已保存视频帧：${basename(url)}；当前无笔记页签，Markdown 已复制` : `已保存视频帧：${basename(url)}`,
+                    3200, ok ? "info" : "error",
+                );
+            }
+            return true;
+        } catch (e: any) {
+            showMessage(`保存视频帧失败：${e?.message || e}`, 3500, "error");
+            return false;
+        }
+    }
+
+    // 把当前时间戳按升序插入可见笔记里媒体嵌入行下方的队列
+    function insertQueueTimestamp(): boolean {
+        const info = getVisibleMarkdownContent(plugin as any);
+        if (!info) {
+            showMessage("请先分屏打开包含当前媒体嵌入行的笔记页签", 2600, "info");
+            return false;
+        }
+        const t = currentMedia()?.currentTime || 0;
+        const res = insertTimestampIntoMediaQueue(info.text, path, t);
+        if (!res.foundMedia) {
+            showMessage("可见笔记里没有当前媒体的嵌入行（![[文件]] / ![](...) / <video>）", 3000, "info");
+            return false;
+        }
+        if (!res.changed) {
+            showMessage(res.duplicate ? `${res.timeText} 已在时间戳队列中` : "未插入时间戳", 2200, "info");
+            return false;
+        }
+        replaceVisibleMarkdown(plugin as any, res.text);
+        showMessage(`已按时间排序插入队列 ${res.timeText}`, 2200, "info");
+        return true;
+    }
+
     const onMarksClick = (e: MouseEvent) => {
         const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
         if (!el || el.dataset.act === "edit") return;   // 标签靠双击编辑
@@ -1305,6 +1581,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "ab-clear":
                 clearAbLoop();
                 break;
+            case "step-back":
+                seekByStep(-1);
+                break;
+            case "step-mode":
+                cycleStep(1);
+                break;
+            case "step-fwd":
+                seekByStep(1);
+                break;
             case "pip":
                 togglePip();
                 break;
@@ -1328,6 +1613,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "note":
                 void insertTimestampToNote();
+                break;
+            case "queue":
+                insertQueueTimestamp();
+                break;
+            case "screenshot":
+                void saveCurrentFrame();
+                break;
+            case "copyframe":
+                void copyCurrentFrame();
                 break;
             case "transcribe":
                 if (path) openAudioTranscribeDialog(plugin, path);
@@ -1385,50 +1679,75 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         }
         if (inTextField) return;
         if (monacoEl) return;
-        if (active?.closest?.(".syfe-media__stage")) return; // 播放器原生控制(空格/方向键)
-        switch (e.key) {
-            case " ":
-                e.preventDefault();
+        // 自定义播放器快捷键（设置页「媒体播放快捷键与切换策略」可改）
+        for (const def of MEDIA_SHORTCUT_DEFS) {
+            const hk = parseHotkey(prefs.shortcuts?.[def.id]);
+            if (!hk || !hotkeyMatches(e, hk)) continue;
+            const hasMods = hk.ctrl || hk.alt || hk.shift || hk.meta;
+            if (!hasMods && inEditor) continue;
+            e.preventDefault();
+            e.stopPropagation();
+            runShortcutAction(def.id);
+            return;
+        }
+        // 保留 Alt+←/→ 粗调 30 秒
+        if (e.altKey && e.key === "ArrowLeft") {
+            e.preventDefault();
+            e.stopPropagation();
+            seek(-30);
+            return;
+        }
+        if (e.altKey && e.key === "ArrowRight") {
+            e.preventDefault();
+            e.stopPropagation();
+            seek(30);
+        }
+    };
+
+    const runShortcutAction = (action: MediaShortcutAction): void => {
+        switch (action) {
+            case "togglePlay":
                 togglePlay();
                 break;
-            case "ArrowLeft":
-                e.preventDefault();
-                seek(-(e.shiftKey ? 1 : e.altKey ? 30 : SEEK_STEP));
+            case "seekBackward":
+                seekByStep(-1);
                 break;
-            case "ArrowRight":
-                e.preventDefault();
-                seek(e.shiftKey ? 1 : e.altKey ? 30 : SEEK_STEP);
+            case "seekForward":
+                seekByStep(1);
                 break;
-            case "ArrowUp":
-                e.preventDefault();
-                changeVolume(0.1);
+            case "cycleStepBackward":
+                cycleStep(-1);
                 break;
-            case "ArrowDown":
-                e.preventDefault();
-                changeVolume(-0.1);
+            case "cycleStepForward":
+                cycleStep(1);
                 break;
-            case "m":
-            case "M":
+            case "volumeUp":
+                changeVolume(0.05);
+                break;
+            case "volumeDown":
+                changeVolume(-0.05);
+                break;
+            case "toggleMute":
                 toggleMute();
                 break;
-            case "f":
-            case "F":
+            case "toggleSubtitle":
+                toggleSubtitle();
+                break;
+            case "toggleFullscreen":
                 toggleFullscreen();
                 break;
-            case "p":
-            case "P":
+            case "togglePip":
                 togglePip();
                 break;
-            case ",":
-            case "<":
+            case "toggleFloat":
+                startFloating();
+                break;
+            case "prevSibling":
                 if (siblingIndex > 0) goto(siblingIndex - 1);
                 break;
-            case ".":
-            case ">":
+            case "nextSibling":
                 if (siblingIndex >= 0 && siblingIndex < siblings.length - 1) goto(siblingIndex + 1);
                 break;
-            default:
-                return;
         }
     };
 
@@ -1439,11 +1758,65 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     refreshHotkeyTitles();
     // 供外部(思源正文里点时间戳链接)让已开的页签跳到指定时间
     tab._applyFileRef = (ref: FileRef) => applyRefT(ref);
+    tab._mediaActions = {
+        run(action: string, arg?: any): any {
+            switch (action) {
+                case "togglePlay": togglePlay(); return true;
+                case "toggleMute": toggleMute(); return true;
+                case "toggleFullscreen": toggleFullscreen(); return true;
+                case "togglePip": togglePip(); return true;
+                case "toggleSubtitle": toggleSubtitle(); return true;
+                case "toggleFloat": startFloating(); return true;
+                case "stepBackward":
+                case "seekBackward": seekByStep(-1); return true;
+                case "stepForward":
+                case "seekForward": seekByStep(1); return true;
+                case "cycleStepBackward": cycleStep(-1); return true;
+                case "cycleStepForward": cycleStep(1); return true;
+                case "setStepMode":
+                    if (arg === "frame" || arg === "keyframe" || arg === "5s") {
+                        stepMode = arg;
+                        syncToolbar();
+                        return true;
+                    }
+                    return false;
+                case "setRate": return setRate(Number(arg));
+                case "screenshot":
+                case "saveFrame": return saveCurrentFrame();
+                case "copyFrame": return copyCurrentFrame();
+                case "queueTimestamp": return insertQueueTimestamp();
+                case "seek": {
+                    const media = currentMedia();
+                    if (!media || !isFinite(Number(arg))) return false;
+                    seek(Number(arg));
+                    return true;
+                }
+                default: return false;
+            }
+        },
+        state() {
+            const media = currentMedia();
+            return {
+                path,
+                kind,
+                step: stepMode,
+                keyframesReady: keyframes !== null,
+                keyframesCount: keyframes ? keyframes.length : 0,
+                frameDuration: measuredFrameDuration,
+                currentTime: media && isFinite(media.currentTime) ? media.currentTime : 0,
+                duration: media && isFinite(media.duration) ? media.duration : 0,
+                paused: media ? media.paused : true,
+                rate: media ? media.playbackRate : 1,
+                lastScreenshotUrl,
+            };
+        },
+    };
 
     return {
         load,
         dispose() {
             window.clearInterval(floatTimer);
+            window.removeEventListener("syfe-media-prefs-changed", onPrefsChanged);
             hideFloatingController(tab);
             window.removeEventListener("keydown", onKeyDown, true);
             dom.toolbar.removeEventListener("click", onToolbarClick);
