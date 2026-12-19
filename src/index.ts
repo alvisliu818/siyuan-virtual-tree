@@ -432,11 +432,13 @@ import {initLanguage as initFdbLanguage, language as fdbLang} from "./fake-doc-b
 // 习惯与目标(并入自 siyuan-planner):打卡/目标/任务/番茄计时/倒数日
 import {applyPlannerEnabled, destroyPlanner, isPlannerActive} from "./planner";
 import {createPlannerDockConfig} from "./planner/dock";
+import {createPlannerContextDockConfig} from "./planner/context-dock";
 import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
 import {runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
+import {PLANNER_CONTEXT_DOCK_TYPE} from "./planner/context-dock";
 import "./index.scss";
 
 // 守卫必须在插件加载的第一时间生效 —— 早于任何 vditor 实例被创建。
@@ -1002,7 +1004,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private pruneStalePluginDocks(): void {
         // 当前代码会注册的 dock type;文件 dock 即使默认不注册也保留(设置里可开)
         const registered = [
-            DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
+            DOCK_TYPE, RECENT_DOCK_TYPE, TAG_DOCK_TYPE, MOUNT_TREE_DOCK_TYPE, TERMINAL_DOCK_TYPE, PLANNER_DOCK_TYPE, PLANNER_CONTEXT_DOCK_TYPE, BACKLINK_DOCK_TYPE, DOC_PROPERTIES_DOCK_TYPE,
             OD_SYNC_DOCK_TYPE, LAN_SYNC_DOCK_TYPE, JOURNALS_DOCK_TYPE, SHARE_INBOX_DOCK_TYPE, DASH_CARD_DOCK_TYPE,
         ];
         // OneDrive 同步面板移动端也注册(移动端同样能跑自动/手动同步)
@@ -3100,6 +3102,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private ensurePlannerDock(): void {
         if (this.config.plannerEnabled === false) return;
         this.addDockOnce(createPlannerDockConfig(this as any) as any);
+        this.addDockOnce(createPlannerContextDockConfig(this as any) as any);
     }
 
     // 顶栏「习惯与目标」图标显隐跟随配置(立即生效)
