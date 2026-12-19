@@ -469,6 +469,8 @@
   "openUnlinkedFilesBroken": "未链接文件：失效链接",
   "openUnlinkedFilesEmpty": "未链接文件：空文件",
   "openUnlinkedFilesEmptyDirs": "未链接文件：空目录",
+  "openUnlinkedFilesWithoutTags": "无标签文件",
+  "mdHeadingCrumbsSettings": "Markdown 标题面包屑设置",
   "createDrawioDiagram": "Draw.io：新建图表",
     "migrateDrawioSvg": "迁移旧版 Draw.io SVG…"
 }

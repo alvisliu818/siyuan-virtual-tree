@@ -57,6 +57,10 @@ export interface OrphanSettings {
     deleteExts: string;
     archiveExts: string;
     archiveFolder: string;
+    /** 无标签文件扫描：忽略文件/目录、输出文件名（不含 .md） */
+    withoutTagsIgnoreFiles: string;
+    withoutTagsIgnoreDirs: string;
+    withoutTagsOutputFile: string;
 }
 
 export interface OrphanFileItem {
@@ -86,6 +90,7 @@ export interface OrphanScanResult {
     broken: BrokenLinkItem[];
     emptyFiles: OrphanFileItem[];
     emptyFolders: EmptyFolderItem[];
+    withoutTags: OrphanFileItem[];
     scannedFiles: number;
     scannedDirs: number;
     truncated: boolean;
@@ -106,6 +111,9 @@ export const DEFAULT_ORPHAN_SETTINGS: OrphanSettings = {
     deleteExts: "",
     archiveExts: "",
     archiveFolder: "archive",
+    withoutTagsIgnoreFiles: "",
+    withoutTagsIgnoreDirs: "",
+    withoutTagsOutputFile: "files-without-tags",
 };
 
 function asText(v: any, fallback: string): string {
@@ -126,6 +134,9 @@ export function normalizeOrphanSettings(raw: any): OrphanSettings {
         deleteExts: asText(src.deleteExts, DEFAULT_ORPHAN_SETTINGS.deleteExts),
         archiveExts: asText(src.archiveExts, DEFAULT_ORPHAN_SETTINGS.archiveExts),
         archiveFolder: asText(src.archiveFolder, DEFAULT_ORPHAN_SETTINGS.archiveFolder) || DEFAULT_ORPHAN_SETTINGS.archiveFolder,
+        withoutTagsIgnoreFiles: asText(src.withoutTagsIgnoreFiles, DEFAULT_ORPHAN_SETTINGS.withoutTagsIgnoreFiles),
+        withoutTagsIgnoreDirs: asText(src.withoutTagsIgnoreDirs, DEFAULT_ORPHAN_SETTINGS.withoutTagsIgnoreDirs),
+        withoutTagsOutputFile: (asText(src.withoutTagsOutputFile, DEFAULT_ORPHAN_SETTINGS.withoutTagsOutputFile) || DEFAULT_ORPHAN_SETTINGS.withoutTagsOutputFile).replace(/\.md$/i, ""),
     };
 }
 
@@ -264,18 +275,46 @@ function frontmatterTags(content: string): string[] {
 
 function bodyTags(content: string): string[] {
     const out: string[] = [];
-    const body = content.startsWith("---")
-        ? content.replace(/^---[\s\S]*?\n---(?:\n|$)/, "")
-        : content;
+    const body = content.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "");
+    const lines = body.replace(/\r\n?/g, "\n").split("\n");
+    let fence = "";
     const re = /(^|[\s(（])#([\w\u4e00-\u9fa5][\w\u4e00-\u9fa5/_-]*)/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(body)) !== null) out.push(m[2]);
+    for (const rawLine of lines) {
+        const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(rawLine);
+        if (fenceMatch) {
+            const mark = fenceMatch[1][0];
+            if (!fence) fence = mark;
+            else if (fence === mark) fence = "";
+            continue;
+        }
+        if (fence) continue;
+        // 去除行内代码，避免把 `#注释` 当成标签
+        const line = rawLine.replace(/`[^`\n]*`/g, " ");
+        const reLine = new RegExp(re.source, "g");
+        let m: RegExpExecArray | null;
+        while ((m = reLine.exec(line)) !== null) out.push(m[2]);
+    }
+    return out;
+}
+
+/** 提取 Markdown 的 frontmatter tags 与正文 #标签（去重，不带 #；跳过代码围栏/行内代码）。 */
+export function extractMarkdownTags(content: string): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of [...frontmatterTags(content), ...bodyTags(content)]) {
+        const tag = String(raw || "").trim().replace(/^#/, "");
+        if (!tag) continue;
+        const key = tag.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(tag);
+    }
     return out;
 }
 
 function hasIgnoredTag(content: string, ignoreTags: string[]): boolean {
     if (!ignoreTags.length) return false;
-    const tags = [...frontmatterTags(content), ...bodyTags(content)].map(t => t.toLowerCase());
+    const tags = extractMarkdownTags(content).map(t => t.toLowerCase());
     return ignoreTags.some(raw => {
         const target = raw.replace(/^#/, "").toLowerCase();
         return tags.some(tag => tag === target || tag.startsWith(target + "/"));
@@ -317,6 +356,7 @@ async function walkRoot(
     const ignoreExts = normalizeExtList(settings.ignoreExts);
     const outputPath = resolveOutputPath(settings, [root]);
     const outputNorm = cleanPath(outputPath).toLowerCase();
+    const noTagsOutputNorm = cleanPath(resolveWithoutTagsOutputPath(settings, [root])).toLowerCase();
 
     const walk = async (dir: string, depth: number): Promise<void> => {
         if (truncated || depth > 20) {
@@ -354,6 +394,7 @@ async function walkRoot(
             if (ignoreExts.has(extname(entry.name).toLowerCase())) continue;
             if (!isPathIndexable(path, false, filter)) continue;
             if (cleanPath(path).toLowerCase() === outputNorm) continue;
+            if (cleanPath(path).toLowerCase() === noTagsOutputNorm) continue;
             if (/\.sy$/i.test(entry.name)) continue;
             budget.files++;
             const size = fileSize(path, Number(entry.size) || 0);
@@ -364,11 +405,21 @@ async function walkRoot(
     return truncated;
 }
 
-function resolveOutputPath(settings: OrphanSettings, roots: string[]): string {
-    const raw = String(settings.outputFile || DEFAULT_ORPHAN_SETTINGS.outputFile).trim().replace(/\\/g, "/");
+function resolveNamedOutputPath(fileName: string, roots: string[], defaultName: string): string {
+    let raw = String(fileName || defaultName).trim().replace(/\\/g, "/");
+    if (!raw) raw = defaultName;
+    if (!/\.md$/i.test(raw)) raw += ".md";
     if (raw.startsWith("/")) return raw;
     const base = roots[0] || "/data";
     return joinPath(base, raw);
+}
+
+function resolveOutputPath(settings: OrphanSettings, roots: string[]): string {
+    return resolveNamedOutputPath(settings.outputFile, roots, DEFAULT_ORPHAN_SETTINGS.outputFile);
+}
+
+function resolveWithoutTagsOutputPath(settings: OrphanSettings, roots: string[]): string {
+    return resolveNamedOutputPath(settings.withoutTagsOutputFile, roots, `${DEFAULT_ORPHAN_SETTINGS.withoutTagsOutputFile}.md`);
 }
 
 interface FileIndex {
@@ -568,12 +619,15 @@ export async function scanOrphanFiles(opts: {
     const index = buildFileIndex(walked.files);
     const ignoreLinkedTo = compilePatterns(settings.ignoreLinkedTo);
     const ignoreTags = linesOf(settings.ignoreTags).map(t => t.replace(/^#/, ""));
+    const noTagsIgnoreFiles = compilePatterns(settings.withoutTagsIgnoreFiles);
+    const noTagsIgnoreDirs = compilePatterns(settings.withoutTagsIgnoreDirs);
     const linkedByOther = new Set<string>();
     const hubLinkedSources = new Set<string>();
     const broken: BrokenLinkItem[] = [];
     const brokenSeen = new Set<string>();
     const markedNonEmpty = new Set<string>();
     const emptyFiles: OrphanFileItem[] = [];
+    const withoutTags: OrphanFileItem[] = [];
 
     const mdFiles = walked.files.filter(f => /\.(md|markdown)$/i.test(f.name));
     for (const file of mdFiles) {
@@ -585,6 +639,17 @@ export async function scanOrphanFiles(opts: {
             continue;
         }
         if (content.length > 2_000_000) continue;
+        const tags = extractMarkdownTags(content);
+        if (!tags.length
+            && !patternMatches(normSource, noTagsIgnoreFiles, false)
+            && !patternMatches(normSource, noTagsIgnoreDirs, false)) {
+            withoutTags.push({
+                path: normSource,
+                name: file.name,
+                size: file.size,
+                ext: extname(file.name).toLowerCase(),
+            });
+        }
         if (hasIgnoredTag(content, ignoreTags)) {
             hubLinkedSources.add(normSource); // 使用了忽略标签：不进入未链接列表
         } else if (isEmptyMarkdown(content)) {
@@ -700,6 +765,7 @@ export async function scanOrphanFiles(opts: {
         broken,
         emptyFiles: sortFiles(emptyFiles, settings.sortBy),
         emptyFolders,
+        withoutTags: sortFiles(withoutTags, "name"),
         scannedFiles: walked.files.length,
         scannedDirs: walked.dirs.length,
         truncated,
@@ -736,6 +802,18 @@ export function buildOrphanReport(result: OrphanScanResult, settings: OrphanSett
     return lines.join("\n");
 }
 
+export function buildWithoutTagsReport(result: OrphanScanResult): string {
+    const lines: string[] = [];
+    lines.push("# Files without tags", "");
+    lines.push(`- 生成时间：${new Date().toISOString()}`);
+    lines.push(`- 扫描文件：${result.scannedFiles} 个；无标签 Markdown：${result.withoutTags.length} 个`);
+    lines.push("");
+    for (const f of result.withoutTags) lines.push(`- [[${f.path}]]`);
+    if (!result.withoutTags.length) lines.push("（无）");
+    lines.push("");
+    return lines.join("\n");
+}
+
 export function formatSize(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
     if (bytes < 1024) return `${bytes} B`;
@@ -758,6 +836,24 @@ export async function writeOrphanReport(
         }
     }
     await writeFile(target, buildOrphanReport(result, settings));
+    return target;
+}
+
+export async function writeWithoutTagsReport(
+    result: OrphanScanResult,
+    settings: OrphanSettings,
+    outputPath?: string,
+): Promise<string> {
+    const target = outputPath || resolveWithoutTagsOutputPath(settings, result.roots);
+    const dir = dirname(target);
+    if (dir) {
+        try {
+            await mkdir(dir);
+        } catch {
+            // 目录已存在或无需创建
+        }
+    }
+    await writeFile(target, buildWithoutTagsReport(result));
     return target;
 }
 

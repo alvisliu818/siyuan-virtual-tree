@@ -469,6 +469,8 @@
   "openUnlinkedFilesBroken": "Unlinked Files: Broken Links",
   "openUnlinkedFilesEmpty": "Unlinked Files: Empty Files",
   "openUnlinkedFilesEmptyDirs": "Unlinked Files: Empty Folders",
+  "openUnlinkedFilesWithoutTags": "Files without Tags",
+  "mdHeadingCrumbsSettings": "Markdown Heading Breadcrumb Settings",
   "createDrawioDiagram": "Draw.io: New Diagram",
     "migrateDrawioSvg": "Migrate legacy Draw.io SVG…"
 }
