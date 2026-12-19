@@ -248,7 +248,19 @@ import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd} from "./extensions/templates";
 import {initSpacedRepetition, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
-import {initStyleSettings} from "./utils/style-settings";
+import {
+    initStyleSettings,
+    getCssStyleSettingSections,
+    getCssStyleSettingMeta,
+    getCssStyleSettingValue,
+    setCssStyleSettingValue,
+    resetCssStyleSettingValue,
+    resetCssStyleSettingSection,
+    refreshCssStyleSettings,
+    exportCssStyleSettings,
+    importCssStyleSettings,
+} from "./utils/style-settings";
+import {buildStyleSettingCss, generateColorVariables, parseStyleColor} from "./utils/style-settings-scan";
 import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
@@ -4530,6 +4542,65 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     parseCssStyleSettings(css: string, sourceName = "测试片段") {
         return parseStyleSettingsCss(css, sourceName);
+    }
+
+    styleSettingsSectionsForTest() {
+        return getCssStyleSettingSections();
+    }
+
+    styleSettingsMetaForTest() {
+        return getCssStyleSettingMeta();
+    }
+
+    refreshStyleSettingsForTest() {
+        return refreshCssStyleSettings();
+    }
+
+    styleSettingValueForTest(sectionId: string, settingId: string, modifier?: "light" | "dark") {
+        const def = getCssStyleSettingSections().flatMap(s => s.settings)
+            .find(d => d.sectionId === sectionId && d.id === settingId);
+        return def ? getCssStyleSettingValue(def, modifier) : undefined;
+    }
+
+    setStyleSettingValueForTest(sectionId: string, settingId: string, value: string | boolean, modifier?: "light" | "dark") {
+        const def = getCssStyleSettingSections().flatMap(s => s.settings)
+            .find(d => d.sectionId === sectionId && d.id === settingId);
+        if (!def) return false;
+        setCssStyleSettingValue(def, value, modifier);
+        return true;
+    }
+
+    resetStyleSettingValueForTest(sectionId: string, settingId: string, modifier?: "light" | "dark") {
+        const def = getCssStyleSettingSections().flatMap(s => s.settings)
+            .find(d => d.sectionId === sectionId && d.id === settingId);
+        if (!def) return false;
+        resetCssStyleSettingValue(def, modifier);
+        return true;
+    }
+
+    resetStyleSettingSectionForTest(sectionId: string) {
+        resetCssStyleSettingSection(sectionId);
+    }
+
+    exportStyleSettingsForTest() {
+        return exportCssStyleSettings();
+    }
+
+    importStyleSettingsForTest(config: unknown) {
+        return importCssStyleSettings(config);
+    }
+
+    buildStyleSettingCssForTest(sectionId?: string) {
+        const sections = getCssStyleSettingSections();
+        return buildStyleSettingCss(sectionId ? sections.filter(s => s.id === sectionId) : sections, exportCssStyleSettings());
+    }
+
+    styleColorForTest(key: string, format: any, color: string, opacity = false, altFormats: any[] = []) {
+        return generateColorVariables(key, format, color, opacity, altFormats);
+    }
+
+    parseStyleColorForTest(color: string) {
+        return parseStyleColor(color);
     }
 
     openBrokenLinks(): void {
