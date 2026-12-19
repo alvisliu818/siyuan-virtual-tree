@@ -28,6 +28,7 @@ import {
 } from "./pdf-studio";
 import {openPdfCitationDialog} from "../components/pdf-citation-dialog";
 import {openPdfColorSchemeDialog} from "../components/pdf-color-scheme-dialog";
+import {formatPdfOutlineMarkdown, type PdfOutlineEntry} from "./pdf-outline";
 import {insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {
@@ -2785,8 +2786,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             showMessage("当前 PDF 没有书签/大纲目录", 3000, "info");
             return;
         }
-        interface OutlineEntry {title: string; depth: number; page: number | null; url?: string; bold?: boolean; italic?: boolean}
-        const entries: OutlineEntry[] = [];
+        const entries: PdfOutlineEntry[] = [];
         const resolveDestPage = (dest: any) => resolvePdfDestPage(pdfDoc, dest);
         const walk = async (items: any[], depth: number) => {
             for (const it of items || []) {
@@ -2817,7 +2817,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <div class="syfe-pdf-outline__list" id="syfe-pdf-outline-list"></div>
                 <div class="syfe-pdf-outline__foot">
                     <span id="syfe-pdf-outline-status"></span>
-                    <button class="b3-button b3-button--outline" id="syfe-pdf-outline-close">关闭</button>
+                    <span class="syfe-pdf-outline__actions">
+                        <button class="b3-button b3-button--outline" id="syfe-pdf-outline-copy-list" title="把整份 PDF 大纲复制为带层级缩进的 Markdown 列表，每条含页码链接">复制为列表</button>
+                        <button class="b3-button b3-button--outline" id="syfe-pdf-outline-copy-headings" title="把整份 PDF 大纲复制为 Markdown 标题，标题下附页码链接">复制为标题</button>
+                        <button class="b3-button b3-button--outline" id="syfe-pdf-outline-close">关闭</button>
+                    </span>
                 </div>
             </div>`,
         });
@@ -2876,6 +2880,23 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             }
         };
         filterEl.addEventListener("input", () => render(filterEl.value));
+        const copyOutline = async (mode: "list" | "heading"): Promise<void> => {
+            const md = formatPdfOutlineMarkdown(entries, mode, path);
+            if (!md) {
+                showMessage("当前 PDF 大纲为空，无法复制", 2600, "info");
+                return;
+            }
+            try {
+                await navigator.clipboard.writeText(md);
+                const label = mode === "list" ? "Markdown 列表" : "Markdown 标题";
+                statusEl.textContent = `已复制${label}（${entries.length} 项）`;
+                showMessage(`已复制 PDF 大纲为${label}（${entries.length} 项）`, 2800, "info");
+            } catch {
+                showMessage("复制失败，请检查剪贴板权限后重试", 3200, "error");
+            }
+        };
+        (dlg.element.querySelector("#syfe-pdf-outline-copy-list") as HTMLButtonElement).addEventListener("click", () => void copyOutline("list"));
+        (dlg.element.querySelector("#syfe-pdf-outline-copy-headings") as HTMLButtonElement).addEventListener("click", () => void copyOutline("heading"));
         (dlg.element.querySelector("#syfe-pdf-outline-close") as HTMLButtonElement).addEventListener("click", () => dlg.destroy());
         render("");
         window.setTimeout(() => filterEl.focus(), 30);

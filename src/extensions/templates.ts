@@ -10,7 +10,7 @@ import {walkFiles} from "../utils/wikilink";
 import {joinPath, basename, dirname, extname, normalizePath} from "../utils/path";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {showOpenDialog} from "../utils/open-dialog";
-import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, getVisibleMarkdownSelection, replaceVisibleMarkdown, jumpToNextTemplateCursor} from "../tabs/markdown-tab";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab, saveVisibleMarkdownTab, getVisibleMarkdownSelection, replaceVisibleMarkdown, jumpToNextTemplateCursor} from "../tabs/markdown-tab";
 import {getNativeRequire} from "../utils/native-require";
 
 interface FolderTemplateRule {
@@ -1799,7 +1799,10 @@ export async function applyTemplateToActiveFile(plugin: any, templatePath: strin
             templatePath,
             runMode: TEMPLATE_RUN_MODES.AppendActiveFile,
         });
-        if (insertMarkdownIntoVisibleTab(plugin, text)) return true;
+        if (insertMarkdownIntoVisibleTab(plugin, text)) {
+            try { await saveVisibleMarkdownTab(plugin); } catch { /* 落盘失败时仍保留编辑器内插入结果 */ }
+            return true;
+        }
         const cleanText = text.split(CURSOR_MARKER).join("");
         try {
             await navigator.clipboard?.writeText(cleanText);
@@ -1811,6 +1814,32 @@ export async function applyTemplateToActiveFile(plugin: any, templatePath: strin
     } catch (e) {
         showMessage(`模板执行失败：${(e as Error)?.message || e}`, 4000, "error");
         return false;
+    }
+}
+
+/** 命令面板：选择模板后追加到当前可编辑 Markdown 笔记（对应上游 applyTemplateToActiveFile 交互入口）。 */
+export async function applyTemplateToActiveFileInteractive(plugin: any, templatePath?: string): Promise<void> {
+    try {
+        let tplPath = templatePath || "";
+        if (!tplPath) {
+            const items = await listTemplates();
+            if (!items.length) {
+                showMessage(config.folder ? "模板文件夹里没有 .md 模板" : "请先在模板设置里选择模板文件夹", 3500, "info");
+                return;
+            }
+            const picked = await openSuggesterModal(items.map(i => i.name), items, false, "选择要应用到当前笔记的模板", undefined);
+            if (!picked) return;
+            tplPath = typeof picked === "string" ? picked : String((picked as any).path || "");
+            if (!tplPath) return;
+        }
+        const applied = await applyTemplateToActiveFile(plugin, tplPath);
+        if (applied) {
+            const tplName = basename(tplPath).replace(/\.md$/i, "");
+            showMessage(`已把模板「${tplName}」应用到当前笔记`, 2600, "info");
+        }
+    } catch (e) {
+        if (String((e as Error)?.message || e).includes("取消")) return;
+        showMessage(`应用模板失败：${(e as Error)?.message || e}`, 4000, "error");
     }
 }
 

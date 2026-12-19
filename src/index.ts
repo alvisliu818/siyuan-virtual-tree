@@ -252,7 +252,7 @@ import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./comp
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
 import {getLastCssEditorApi} from "./utils/css-editor";
-import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive} from "./extensions/templates";
+import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive, applyTemplateToActiveFileInteractive, applyTemplateToActiveFile} from "./extensions/templates";
 import {initSpacedRepetition, openNextNoteReview, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
 import {initScrollPositions} from "./extensions/scroll-positions";
 import {
@@ -451,7 +451,34 @@ import {
     initTextExtractorSettings,
     isTextExtractable,
 } from "./utils/text-extractor";
-import {initWordbook, disposeWordbook} from "./utils/wordbook";
+import {initWordbook, disposeWordbook, flushWordbook, addWordbookEntry, findWordbookEntry, getWordbookEntries, updateWordbookEntry, removeWordbookEntry, reviewWordbookEntry, wordbookCategories, wordbookReviewQueue, wordbookPosTags, exportWordbookMarkdown, type WordbookReviewMode} from "./utils/wordbook";
+import {openLocalDictionaryManager as openLocalDictionaryManagerDialog} from "./components/local-dict-manager-dialog";
+import {
+    initLocalDictionary,
+    disposeLocalDictionary,
+    flushLocalDictionary,
+    reloadLocalDictionary,
+    getDictionarySettings,
+    updateDictionarySettings,
+    listLocalDictionaries,
+    importLocalDictionaryFromText,
+    removeLocalDictionary,
+    clearLocalDictionaries,
+    clearDictionaryLookupCounts,
+    resetDictionaryStoreForTest,
+    parseLocalDictionaryText,
+    lookupLocalDictionary,
+    getDictionaryLookupCount,
+    type DictionarySettings,
+    type LocalDictionaryFormat,
+} from "./utils/local-dictionary";
+import {
+    lookupDictionary as lookupDictionaryData,
+    clearDictionaryCache,
+    mergeDictionaryResults,
+    parseFreeDictionaryPayload,
+    parseYoudaoPayload,
+} from "./utils/dictionary";
 import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
@@ -503,7 +530,8 @@ import {
     toggleTableControls,
 } from "./editor/cm6-table";
 import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
-import {openQuickAddDialog} from "./components/quickadd-dialog";
+import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs} from "./components/quickadd-dialog";
+import {formatPdfOutlineMarkdown, type PdfOutlineCopyMode} from "./utils/pdf-outline";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openExternalRenameDialog} from "./components/external-rename-dialog";
 import {initExternalRenameHandler} from "./utils/external-rename";
@@ -1730,6 +1758,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 (this as any).externalRename = ctrl;
             }).catch(e => console.warn("[siyuan-file-editor] 外部重命名监听初始化失败:", e));
             await initWordbook(this);
+            await initLocalDictionary(this);
         void initTextExtractorSettings(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
@@ -3425,6 +3454,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openQuickAddDialog(this),
         });
         this.addCommand({
+            langKey: "quickAddRunSaved",
+            hotkey: "",
+            callback: () => void runQuickAddSavedChoice(this),
+        });
+        this.addCommand({
+            langKey: "quickAddTemplateFolder",
+            hotkey: "",
+            callback: () => void runQuickAddFromTemplateFolder(this),
+        });
+        this.addCommand({
+            langKey: "quickAddApplyTemplate",
+            hotkey: "",
+            callback: () => void applyTemplateToActiveFileInteractive(this),
+        });
+        this.addCommand({
             langKey: "openConfigProfiles",
             hotkey: "",
             callback: () => void openConfigProfilesDialog(this),
@@ -4716,6 +4760,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.messageBadgeUnsubscribe = undefined;
             disposeMessageCenter();
             disposeWordbook();
+            disposeLocalDictionary();
             disposeTopbarOrganizer();
         } catch {
             // ignore
@@ -5562,6 +5607,148 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openWordbook(): void {
         openWordbookDialog(this);
+    }
+
+    openLocalDictionaryManager(): void {
+        openLocalDictionaryManagerDialog();
+    }
+
+    // ===== 词典/生词本脚本与测试接口（0.6.257 本地词典、多源解析、分类闪卡） =====
+    getDictionarySettingsForTest() {
+        return getDictionarySettings();
+    }
+
+    setDictionarySettingsForTest(patch: Partial<DictionarySettings>) {
+        return updateDictionarySettings(patch);
+    }
+
+    flushLocalDictionaryForTest(): Promise<void> {
+        return flushLocalDictionary();
+    }
+
+    reloadLocalDictionaryForTest(): Promise<void> {
+        return reloadLocalDictionary();
+    }
+
+    listLocalDictionariesForTest() {
+        return listLocalDictionaries();
+    }
+
+    importLocalDictionaryForTest(name: string, text: string, format?: LocalDictionaryFormat) {
+        return importLocalDictionaryFromText(name, text, format);
+    }
+
+    removeLocalDictionaryForTest(id: string): boolean {
+        return removeLocalDictionary(id);
+    }
+
+    clearLocalDictionariesForTest(): void {
+        clearLocalDictionaries();
+    }
+
+    resetDictionaryStoreForTest(): void {
+        resetDictionaryStoreForTest();
+    }
+
+    clearDictionaryLookupCountsForTest(): void {
+        clearDictionaryLookupCounts();
+    }
+
+    lookupLocalDictionaryForTest(word: string) {
+        return lookupLocalDictionary(word);
+    }
+
+    lookupDictionaryForTest(word: string, context?: string) {
+        return lookupDictionaryData(word, context);
+    }
+
+    parseLocalDictionaryForTest(text: string, format?: LocalDictionaryFormat, name?: string) {
+        return parseLocalDictionaryText(text, format, name || "dictionary.txt");
+    }
+
+    parseYoudaoDictionaryForTest(raw: any, word = "") {
+        return parseYoudaoPayload(word, raw);
+    }
+
+    parseFreeDictionaryForTest(raw: any, word = "") {
+        return parseFreeDictionaryPayload(word, raw);
+    }
+
+    mergeDictionaryResultsForTest(primary: any, extra: any) {
+        return mergeDictionaryResults(primary, extra);
+    }
+
+    clearDictionaryCacheForTest(): void {
+        clearDictionaryCache();
+    }
+
+    getDictionaryLookupCountForTest(word: string): number {
+        return getDictionaryLookupCount(word);
+    }
+
+    getWordbookEntriesForTest() {
+        return getWordbookEntries();
+    }
+
+    findWordbookEntryForTest(word: string) {
+        return findWordbookEntry(word);
+    }
+
+    addWordbookEntryForTest(input: any) {
+        return addWordbookEntry(input);
+    }
+
+    updateWordbookEntryForTest(word: string, patch: any) {
+        return updateWordbookEntry(word, patch);
+    }
+
+    removeWordbookEntryForTest(word: string): boolean {
+        return removeWordbookEntry(word);
+    }
+
+    reviewWordbookEntryForTest(word: string, quality: number) {
+        return reviewWordbookEntry(word, quality);
+    }
+
+    wordbookCategoriesForTest() {
+        return wordbookCategories();
+    }
+
+    wordbookReviewQueueForTest(mode: WordbookReviewMode, opts: any = {}) {
+        return wordbookReviewQueue(mode, opts);
+    }
+
+    wordbookPosTagsForTest(definition: string) {
+        return wordbookPosTags(definition);
+    }
+
+    flushWordbookForTest(): Promise<void> {
+        return flushWordbook();
+    }
+
+    exportWordbookMarkdownForTest(): string {
+        return exportWordbookMarkdown();
+    }
+
+    // ===== QuickAdd 命令面板入口与 PDF 大纲格式化脚本/测试接口 =====
+    getQuickAddPrefsForTest() {
+        return loadQuickAddPrefs(this);
+    }
+
+    runQuickAddSavedChoiceForTest(): Promise<void> {
+        return runQuickAddSavedChoice(this);
+    }
+
+    runQuickAddFromTemplateFolderForTest(): Promise<void> {
+        return runQuickAddFromTemplateFolder(this);
+    }
+
+    applyTemplateToActiveFileForTest(templatePath: string): Promise<boolean> {
+        return applyTemplateToActiveFile(this, templatePath);
+    }
+
+    formatPdfOutlineForTest(entries: any[], mode: PdfOutlineCopyMode, pdfPath: string): string {
+        return formatPdfOutlineMarkdown(entries, mode, pdfPath);
     }
 
     // 命令/测试用:欧路词典生词本同步
@@ -8742,13 +8929,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         dictOpenBtn.className = "b3-button b3-button--outline";
         dictOpenBtn.textContent = "查词…";
         dictOpenBtn.addEventListener("click", () => openDictDialog());
-        addRow("dictionary", "查词", "从 Obsidian FleurDict 迁移：输入英文单词，使用 Free Dictionary API 查询音标、词性、释义与例句（需联网）；「AI 详解」只在点击时把词、词典释义与当前语境交给已配置的对话模型", dictOpenBtn);
+        addRow("dictionary", "查词", "从 Obsidian FleurDict 迁移：本地词典离线优先（可导入 JSON / CSV / TSV / TXT 多本词典并聚合释义，支持短语），未命中时按设置依次查询有道 / Free Dictionary（可回退）；在线结果可按天数持久化缓存，查词累计次数达阈值可自动收录生词本；「AI 详解」只在点击时把词、词典释义与当前语境交给已配置的对话模型", dictOpenBtn);
+
+        const dictManageBtn = document.createElement("button");
+        dictManageBtn.className = "b3-button b3-button--outline";
+        dictManageBtn.textContent = "本地词典与在线源…";
+        dictManageBtn.addEventListener("click", () => openLocalDictionaryManagerDialog());
+        addRow("dictionary", "本地词典与在线源", "导入/移除本地词典（JSON 对象或数组、CSV/TSV 表头 word/definition/phonetic/pos/example、TXT word<Tab>释义 或 word=释义；MDX 暂不支持），设置本地优先、在线源、缓存天数与自动收录阈值/默认分类，数据保存在 local-dictionary.json", dictManageBtn);
 
         const wordbookOpenBtn = document.createElement("button");
         wordbookOpenBtn.className = "b3-button b3-button--outline";
         wordbookOpenBtn.textContent = "打开生词本…";
         wordbookOpenBtn.addEventListener("click", () => openWordbookDialog());
-        addRow("dictionary", "生词本", "收录查过的单词，也可手动添加单词或短语；支持编辑释义/语境、搜索、导出 Markdown；按 SM-2 简化算法安排复习，忘记的词 10 分钟后再次出现，数据保存在 wordbook.json", wordbookOpenBtn);
+        addRow("dictionary", "生词本", "收录查过的单词或短语，也可手动添加；支持分类、词性标签、编辑释义/语境、搜索、导出 Markdown；闪卡复习支持到期复习、全部闪卡、随机闪卡与按分类筛选，按 SM-2 简化算法更新进度，忘记的词 10 分钟后再次出现，数据保存在 wordbook.json", wordbookOpenBtn);
 
         const cssSnippetsBtn = document.createElement("button");
         cssSnippetsBtn.className = "b3-button b3-button--outline";

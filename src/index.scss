@@ -17315,6 +17315,11 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     color: var(--b3-theme-on-surface-light);
     font-size: 13px;
 }
+.syfe-dict__source {
+    margin-top: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
 .syfe-dict__audio {
     flex: 0 0 auto;
     font-size: 20px;
@@ -17331,6 +17336,19 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     font-size: 12px;
     font-style: italic;
     font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-dict__pos-src {
+    padding: 0 5px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+    font-style: normal;
+    font-weight: 400;
+    line-height: 15px;
 }
 .syfe-dict__defs {
     margin: 6px 0 0;
@@ -17384,6 +17402,8 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
     color: var(--b3-theme-on-surface-light);
     font-size: 11px;
 }
@@ -17421,6 +17441,12 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 }
 .syfe-wordbook__search {
     display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-wordbook__search .b3-select {
+    flex: 0 0 auto;
+    max-width: 150px;
 }
 .syfe-wordbook__body {
     flex: 1;
@@ -17468,6 +17494,36 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-wordbook__phonetic {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
+}
+.syfe-wordbook__category {
+    padding: 0 5px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 10px;
+    line-height: 15px;
+    white-space: nowrap;
+}
+.syfe-wordbook__pos {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+    color: var(--b3-theme-primary);
+    font-size: 10px;
+    font-style: italic;
+    line-height: 15px;
+    white-space: nowrap;
+}
+.syfe-wordbook__cardmeta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-wordbook__row-fields {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
 }
 .syfe-wordbook__def {
     margin-top: 3px;
@@ -17586,6 +17642,130 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-wordbook__grades {
     display: flex;
     gap: 10px;
+}
+
+/* 本地词典管理（FleurDict 本地词典 / 多源 / 缓存 / 自动收录设置） */
+.syfe-ldm {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    height: 100%;
+    overflow: auto;
+    box-sizing: border-box;
+}
+.syfe-ldm__section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+}
+.syfe-ldm__title {
+    font-weight: 600;
+    font-size: 14px;
+}
+.syfe-ldm__sub {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    font-weight: 400;
+}
+.syfe-ldm__grid,
+.syfe-ldm__import-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 12px;
+    align-items: end;
+}
+.syfe-ldm__import-grid {
+    grid-template-columns: 1.2fr .7fr 1.1fr;
+}
+.syfe-ldm__field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-ldm__field .b3-text-field,
+.syfe-ldm__field .b3-select {
+    width: 100%;
+    box-sizing: border-box;
+}
+.syfe-ldm__check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 28px;
+}
+.syfe-ldm__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    line-height: 1.6;
+}
+.syfe-ldm__textarea {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 90px;
+    resize: vertical;
+    font-family: var(--b3-font-family-code, monospace);
+    font-size: 12px;
+}
+.syfe-ldm__actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.syfe-ldm__status {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+.syfe-ldm__list {
+    display: flex;
+    flex-direction: column;
+}
+.syfe-ldm__row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-ldm__row:last-child {
+    border-bottom: 0;
+}
+.syfe-ldm__row-main {
+    flex: 1;
+    min-width: 0;
+}
+.syfe-ldm__row-name {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-weight: 600;
+    font-size: 13px;
+}
+.syfe-ldm__badge {
+    padding: 0 5px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 999px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 10px;
+    font-weight: 400;
+    line-height: 15px;
+}
+.syfe-ldm__row-meta {
+    margin-top: 2px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}
+.syfe-ldm__empty {
+    padding: 16px 8px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
 }
 
 /* LMath 最小函数图：_graph / _system / _derivate */
@@ -27258,6 +27438,7 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-pdf-outline__page { flex: none; font-size: 11px; color: var(--b3-theme-on-surface-variant, #807a75); }
 .syfe-pdf-outline__empty { padding: 16px; text-align: center; color: var(--b3-theme-on-surface-variant, #807a75); font-size: 12px; }
 .syfe-pdf-outline__foot { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-pdf-outline__actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* Hearth 便携包与向导 */
 .syfe-dash-wizard__list { max-height: 360px; overflow: auto; display: flex; flex-direction: column; gap: 2px; margin: 8px 0; padding: 4px; border: 1px solid var(--b3-border-color); border-radius: 6px; }

@@ -6,12 +6,15 @@ import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "wordbook.json";
 const MAX_ENTRIES = 3000;
+export const DEFAULT_WORDBOOK_CATEGORY = "未分类";
 
 export interface WordbookEntry {
     word: string;
     phonetic?: string;
     definition: string;
     context?: string;
+    /** 分类（对应 FleurDict 的 wordbook category；老数据自动归入「未分类」） */
+    category: string;
     addedAt: number;
     due: number;
     interval: number;
@@ -99,6 +102,7 @@ function sanitize(raw: unknown): WordbookData {
                 phonetic: cleanText(e.phonetic, 80) || undefined,
                 definition: cleanText(e.definition) || "(没有保存释义)",
                 context: cleanText(e.context, 800) || undefined,
+                category: cleanText(e.category, 40) || DEFAULT_WORDBOOK_CATEGORY,
                 addedAt: typeof e.addedAt === "number" && Number.isFinite(e.addedAt) ? e.addedAt : now,
                 due: typeof e.due === "number" && Number.isFinite(e.due) ? e.due : now,
                 interval: typeof e.interval === "number" && Number.isFinite(e.interval) ? Math.max(0, Math.floor(e.interval)) : 0,
@@ -146,6 +150,15 @@ export function disposeWordbook(): void {
     plugin = null;
 }
 
+/** 测试/退出前立即落盘未保存的生词本修改。 */
+export async function flushWordbook(): Promise<void> {
+    if (saveTimer !== undefined) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+    }
+    if (plugin) await plugin.saveData(STORAGE_KEY, data);
+}
+
 export function getWordbookEntries(): WordbookEntry[] {
     return data.entries.slice().sort((a, b) => b.addedAt - a.addedAt);
 }
@@ -160,6 +173,7 @@ export interface NewWordbookEntry {
     phonetic?: string;
     definition: string;
     context?: string;
+    category?: string;
 }
 
 /** 加入生词本;已存在时更新释义/音标(不重置复习进度)。 */
@@ -171,6 +185,7 @@ export function addWordbookEntry(input: NewWordbookEntry): WordbookEntry | null 
         if (input.phonetic) existing.phonetic = cleanText(input.phonetic, 80) || undefined;
         if (input.definition) existing.definition = cleanText(input.definition) || existing.definition;
         if (input.context) existing.context = cleanText(input.context, 800) || undefined;
+        if (input.category) existing.category = cleanText(input.category, 40) || DEFAULT_WORDBOOK_CATEGORY;
         scheduleSave();
         notifyWordbookChange();
         return existing;
@@ -181,6 +196,7 @@ export function addWordbookEntry(input: NewWordbookEntry): WordbookEntry | null 
         phonetic: cleanText(input.phonetic, 80) || undefined,
         definition: cleanText(input.definition) || "(没有保存释义)",
         context: cleanText(input.context, 800) || undefined,
+        category: cleanText(input.category, 40) || DEFAULT_WORDBOOK_CATEGORY,
         addedAt: now,
         due: now,
         interval: 0,
@@ -241,11 +257,12 @@ export function wordbookStats(now = Date.now()): WordbookStats {
     return stats;
 }
 
-/** 编辑释义/音标/语境;单词本身不改名,复习进度保持不变。 */
+/** 编辑释义/音标/语境/分类;单词本身不改名,复习进度保持不变。 */
 export interface WordbookPatch {
     phonetic?: string;
     definition?: string;
     context?: string;
+    category?: string;
 }
 
 export function updateWordbookEntry(word: string, patch: WordbookPatch): WordbookEntry | null {
@@ -254,9 +271,96 @@ export function updateWordbookEntry(word: string, patch: WordbookPatch): Wordboo
     if (patch.phonetic !== undefined) entry.phonetic = cleanText(patch.phonetic, 80) || undefined;
     if (patch.definition !== undefined) entry.definition = cleanText(patch.definition) || "(没有保存释义)";
     if (patch.context !== undefined) entry.context = cleanText(patch.context, 800) || undefined;
+    if (patch.category !== undefined) entry.category = cleanText(patch.category, 40) || DEFAULT_WORDBOOK_CATEGORY;
     scheduleSave();
     notifyWordbookChange();
     return entry;
+}
+
+/** 分类及数量统计（未分类始终在前，其余按名称排序）。 */
+export function wordbookCategories(): {name: string; count: number}[] {
+    const counts = new Map<string, number>();
+    for (const entry of data.entries) {
+        const name = entry.category || DEFAULT_WORDBOOK_CATEGORY;
+        counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const names = Array.from(counts.keys()).sort((a, b) => {
+        if (a === DEFAULT_WORDBOOK_CATEGORY) return -1;
+        if (b === DEFAULT_WORDBOOK_CATEGORY) return 1;
+        return a.localeCompare(b, "zh-CN");
+    });
+    return names.map(name => ({name, count: counts.get(name) || 0}));
+}
+
+/** 从释义文本提取词性标签（如 [noun]、n.、adj.），供生词本可视化展示。 */
+export function wordbookPosTags(definition: string): string[] {
+    const fullToShort: Record<string, string> = {
+        noun: "n.", verb: "v.", adjective: "adj.", adverb: "adv.", preposition: "prep.",
+        conjunction: "conj.", pronoun: "pron.", interjection: "interj.", determiner: "det.",
+        article: "art.", auxiliary: "aux.", abbreviation: "abbr.", numeral: "num.",
+    };
+    const tags: string[] = [];
+    const push = (raw: string) => {
+        const clean = String(raw || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+        if (!clean) return;
+        let tag = fullToShort[clean] || clean;
+        if (!/[.]$/.test(tag) && /^[a-z]{1,6}$/.test(tag)) tag += ".";
+        if (tag.length > 10) return;
+        if (!tags.includes(tag)) tags.push(tag);
+    };
+    const text = String(definition || "");
+    for (const m of text.matchAll(/\[([A-Za-z]{1,10}\.?)\]/g)) push(m[1]);
+    const head = text.match(/^\s*([A-Za-z]{1,6}\.)\s+/);
+    if (head) push(head[1]);
+    const sep = text.match(/(?:^|[;；,，/]\s*)((?:n|v|vt|vi|adj|adv|prep|conj|pron|int|interj|det|art|aux|abbr|num)\.)\s+/gi);
+    if (sep) for (const m of sep) {
+        const token = m.match(/(?:n|v|vt|vi|adj|adv|prep|conj|pron|int|interj|det|art|aux|abbr|num)\./i);
+        if (token) push(token[0]);
+    }
+    return tags.slice(0, 4);
+}
+
+export type WordbookReviewMode = "due" | "all" | "random" | "category";
+
+export interface WordbookReviewOptions {
+    category?: string;
+    limit?: number;
+    now?: number;
+    /** 可注入洗牌函数，测试随机模式时保证可重复 */
+    random?: () => number;
+}
+
+function shuffleEntries(entries: WordbookEntry[], random = Math.random): WordbookEntry[] {
+    const out = entries.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+        const j = Math.max(0, Math.min(i, Math.floor(random() * (i + 1))));
+        [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+}
+
+/**
+ * 生成复习队列（对应 FleurDict 闪卡复习模式）：
+ * - due: 到期词（按到期时间升序）
+ * - all: 全部词（按到期时间升序，可配合分类过滤）
+ * - random: 全部词随机洗牌（可配合分类过滤）
+ * - category: 指定分类全部词（按到期时间升序）
+ */
+export function wordbookReviewQueue(mode: WordbookReviewMode, opts: WordbookReviewOptions = {}): WordbookEntry[] {
+    const now = typeof opts.now === "number" ? opts.now : Date.now();
+    let entries = getWordbookEntries();
+    const category = opts.category && opts.category !== "all" ? cleanText(opts.category, 40) : "";
+    if (mode === "category") {
+        const target = category || DEFAULT_WORDBOOK_CATEGORY;
+        entries = entries.filter(e => (e.category || DEFAULT_WORDBOOK_CATEGORY) === target);
+    } else if (category) {
+        entries = entries.filter(e => (e.category || DEFAULT_WORDBOOK_CATEGORY) === category);
+    }
+    if (mode === "due") entries = entries.filter(e => e.due <= now).sort((a, b) => a.due - b.due);
+    else if (mode === "random") entries = shuffleEntries(entries, opts.random);
+    else entries = entries.sort((a, b) => a.due - b.due);
+    if (typeof opts.limit === "number" && opts.limit > 0) entries = entries.slice(0, Math.floor(opts.limit));
+    return entries;
 }
 
 function exportCell(raw: unknown): string {
@@ -283,16 +387,16 @@ export function exportWordbookMarkdown(now = Date.now()): string {
         "",
     ];
     if (words.length) {
-        lines.push("## 单词", "", "| 单词 | 音标 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- | --- |");
+        lines.push("## 单词", "", "| 单词 | 分类 | 音标 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- | --- | --- |");
         for (const entry of words) {
-            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.phonetic)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
+            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.category)} | ${exportCell(entry.phonetic)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
         }
         lines.push("");
     }
     if (phrases.length) {
-        lines.push("## 短语", "", "| 短语 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- |");
+        lines.push("## 短语", "", "| 短语 | 分类 | 释义 | 语境 | 下次复习 | 复习次数 |", "| --- | --- | --- | --- | --- | --- |");
         for (const entry of phrases) {
-            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
+            lines.push(`| ${exportCell(entry.word)} | ${exportCell(entry.category)} | ${exportCell(entry.definition)} | ${exportCell(entry.context)} | ${formatDue(entry.due)} | ${entry.reps} |`);
         }
         lines.push("");
     }
