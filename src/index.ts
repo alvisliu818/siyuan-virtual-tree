@@ -232,6 +232,7 @@ import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {openPluginManagerDialog} from "./components/plugin-manager-dialog";
+import {openReferenceResourcesDialog} from "./components/reference-resources-dialog";
 import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
@@ -2141,6 +2142,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "pluginManager",
             hotkey: "",
             callback: () => openPluginManagerDialog(this as any),
+        });
+        // 命令:参考资源管理(Obsidian/思源参考插件与资料目录、状态/标签/备注/收藏、本地扫描与 JSON 导入导出)
+        this.addCommand({
+            langKey: "referenceResources",
+            hotkey: "",
+            callback: () => openReferenceResourcesDialog(this as any),
         });
                 // 命令:新建 Excalidraw 绘图（落到文件树根目录）
         this.addCommand({
@@ -5998,6 +6005,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         pmBtn.textContent = "打开插件管理器…";
         pmBtn.addEventListener("click", () => openPluginManagerDialog(this as any));
         addRow("tools", "插件管理器（已安装插件）", "从 obsidian-my-obsidian better-manager 按功能并入：读取思源已安装插件列表，支持按全部/已启用/已停用筛选、搜索名称/id/作者/备注，自定义分组与标签（新建/重命名/删除，按分组或标签筛选）、自定义显示名、备注、批量启用/停用（可选批量前确认），列表可切换是否显示插件描述；分组/标签/备注保存在本插件 plugin-manager.json，启停直接调用思源插件入口并由思源持久化，不读写其他插件的数据文件；当前插件自身不可被停用", pmBtn);
+
+        const rrBtn = document.createElement("button");
+        rrBtn.className = "b3-button b3-button--outline";
+        rrBtn.textContent = "打开参考资源管理…";
+        rrBtn.addEventListener("click", () => openReferenceResourcesDialog(this as any));
+        addRow("tools", "参考资源管理", "集中管理本插件开发中参考过的 Obsidian 插件、思源插件与其他资料：内置 obsidian-my-obsidian 98 个子功能模块与已参考思源插件目录，支持按全部/收藏/已并入/参考中/待参考/已排除、类型（Obsidian 插件/思源插件/其他资料）与标签筛选，按名称/来源 id/作者/说明/备注搜索；可新建、编辑、删除、收藏、批量改状态/加标签/收藏/删除，记录类型、来源标识、对应功能/并入位置、作者、版本、许可证、参考链接、本地路径、描述、备注；支持从 Obsidian 参考库与思源插件目录扫描同步（按来源 id 合并，只补全空字段、更新版本与本地路径，不覆盖状态/标签/备注/收藏/对应功能，新扫描资源按默认状态入库）、恢复内置目录、打开参考链接、打开本地目录、复制路径、JSON 导出下载/复制与按 id 合并导入；数据保存在本插件 reference-resources.json，不读写其他插件数据文件；桌面端可用本地扫描与打开目录", rrBtn);
 
         
         const newDrawingBtn = document.createElement("button");
