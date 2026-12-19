@@ -15,13 +15,19 @@ export interface DirEntry {
     subFileCount?: number;
 }
 
-// 文件树右键菜单里的自定义项(Commander 核心子集):
+// 自定义命令显示位置:文件树右键 / Markdown 编辑器右键 / Markdown 页签页头
+export type CustomMenuPlace = "file" | "editor" | "header";
+
+// 文件树右键、编辑器右键与页头按钮里的自定义项(Commander 核心子集):
 // 目标只指向本插件自己的命令(langKey),不碰思源内置命令,免得配置跨版本失效。
 export interface CustomMenuItem {
     id: string;      // 稳定 id,用于排序与删除
     command: string; // 插件命令的 langKey(见 index.ts 的 addCommand)
     label?: string;  // 自定义显示名;空 = 用命令自带名称
-    scope: "all" | "file" | "dir"; // 在文件 / 文件夹 / 两者上都显示
+    scope: "all" | "file" | "dir"; // 在文件 / 文件夹 / 两者上都显示(仅 place=file 生效)
+    place?: CustomMenuPlace;       // 显示位置;缺省 = file(兼容旧配置)
+    icon?: string;                 // 思源图标名,如 iconFunction;空 = 默认图标
+    color?: string;                // 图标/文字颜色,#rgb 或 #rrggbb;空 = 主题默认
 }
 
 // 全局搜索命中结果

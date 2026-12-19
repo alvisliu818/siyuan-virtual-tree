@@ -2198,7 +2198,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openVaultSnapshotDialog(this),
         });
-        // 命令面板与自定义右键菜单(Commander 核心子集):注册完毕后才有命令清单,
+        // 命令面板与自定义命令菜单(Commander 核心子集):注册完毕后才有命令清单,
         // 所以命令宿主在这里注入;清单是打开对话框时现查的,后注册的命令也不会漏
         setCommandHost(this);
         this.addCommand({
@@ -6925,9 +6925,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const customMenuBtn = document.createElement("button");
         customMenuBtn.className = "b3-button b3-button--outline";
-        customMenuBtn.textContent = "编辑右键菜单…";
+        customMenuBtn.textContent = "编辑命令菜单…";
         customMenuBtn.addEventListener("click", () => openCustomMenuEditor(this));
-        addRow("openFiles", "自定义右键菜单", "从 Obsidian commander 迁移的核心子集：从本插件命令里挑几条追加到文件树右键菜单末尾，可改名、排序、限定只对文件或文件夹显示；命令以后被删掉时该项自动隐藏。只动本插件自己的菜单，不改思源原生的右键项", customMenuBtn);
+        addRow("openFiles", "自定义命令菜单", "从 Obsidian commander 迁移的常用能力：从本插件命令里挑几条，追加到文件树右键、Markdown 编辑器右键或笔记页签页头，可改名、选位置、换图标与颜色、排序并限定文件/文件夹范围；命令以后被删掉时该项自动隐藏。只动本插件自己的入口，不改思源原生菜单", customMenuBtn);
 
         const dailyLogBtn = document.createElement("button");
         dailyLogBtn.className = "b3-button b3-button--outline";
@@ -9161,7 +9161,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             renameDeleteScopeExclude: (this.renameDeleteScopeExcludeInput?.value || "").trim(),
             deleteCleanupAttachmentEndings: (this.deleteCleanupAttachmentEndingsInput?.value || "").trim(),
             deleteCleanupAttachmentProperties: (this.deleteCleanupAttachmentPropertiesInput?.value || "").trim(),
-            // 自定义右键菜单由「编辑右键菜单」对话框维护,设置保存时原样保留
+            // 自定义命令菜单由「编辑命令菜单」对话框维护,设置保存时原样保留
             customMenuItems: this.config.customMenuItems || [],
             scriptMenuFolder: (this.scriptMenuFolderInput?.value || "").trim() || "scripts/obsidian",
             snapshotAuto: this.snapshotAutoInput?.checked ?? false,

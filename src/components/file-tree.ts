@@ -11,7 +11,7 @@ import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
 import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored, shouldDeleteEmptyNoteFolders} from "../utils/config";
 import {collectLinkRewritesBatch, applyLinkRewrites, type LinkPathMapping} from "../utils/link-rewrite";
 import {planAttachmentTravel, applyAttachmentTravelMoves, rollbackAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, type AttachmentTravelMove} from "../utils/delete-cleanup";
-import {buildCustomMenuEntries} from "../utils/custom-menu";
+import {appendCustomMenuItems} from "../utils/custom-menu";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath, normalizePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
@@ -2091,12 +2091,9 @@ export function showFileTreeMenu(
     menu.open({x: e.clientX, y: e.clientY});
 }
 
-// 用户自定义的命令项(Commander 核心子集):命令已被删时 buildCustomMenuEntries 会自带过滤
+// 用户自定义的命令项(Commander 核心子集):命令已被删时 appendCustomMenuItems 会自带过滤
 function appendCustomCommands(menu: Menu, isDir: boolean): void {
-    const entries = buildCustomMenuEntries(isDir);
-    if (!entries.length) return;
-    menu.addSeparator();
-    for (const item of entries) menu.addItem(item);
+    appendCustomMenuItems(menu, "file", isDir);
 }
 
 // 视图锁定变化后刷新已挂载的文件树锁徽标(保留展开状态)

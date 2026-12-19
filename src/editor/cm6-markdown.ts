@@ -30,6 +30,7 @@ import {mdParserExtensions} from "./cm6-inline";
 import {cm6LiveMarkdownExtensions} from "./cm6-live-markdown";
 import {cm6SelectionBubble} from "./cm6-selection-bubble";
 import {cm6DictSelectionMenu} from "./cm6-dict-actions";
+import {cm6CustomEditorMenu} from "./cm6-custom-menu";
 import {cm6WordHighlight} from "./cm6-word-highlight";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
 import {cm6TableControls, cm6TableKeymap} from "./cm6-table";
@@ -1251,6 +1252,8 @@ export function createCm6MarkdownEditor(
             cm6SelectionBubble(),
             // 选区右键菜单:查词 / 加入生词本
             cm6DictSelectionMenu(),
+            // 正文右键菜单:复制/剪切/粘贴 + 用户自定义「编辑器右键」命令(无配置时放行)
+            cm6CustomEditorMenu(() => readOnly),
             // 生词高亮:按生词本复习进度给可见范围内的单词/短语标色
             cm6WordHighlight(),
             // 行级菜单:gutter 悬浮 ⋮ 手柄 + 行上下文操作(只读态内部早退)

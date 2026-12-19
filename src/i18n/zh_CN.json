@@ -87,7 +87,7 @@
   "copyRuntimeSummary": "复制插件运行摘要",
   "openVaultSnapshot": "库快照",
   "openCommandPalette": "命令面板",
-  "openCustomMenu": "自定义右键菜单",
+  "openCustomMenu": "自定义命令菜单",
   "openMacroManager": "宏管理",
   "openDailyLog": "每日记录",
   "openCssSnippets": "CSS 片段",
