@@ -104,6 +104,34 @@ export interface RecurRule {
     from: "done" | "due";
 }
 
+/** 任务关联的邮件（只存摘要信息，不复制邮件正文） */
+export interface TaskMailLink {
+    id: string;
+    /** 邮件主题/显示名 */
+    subject: string;
+    /** 发件人（可含显示名与地址，如 张三 <a@b.com>） */
+    from?: string;
+    /** 邮件位置/链接：imap://、outlook://、mailto:、本地 .eml/.md、siyuan:// 或网页邮箱链接；仅填发件人邮箱时点击会打开写信 */
+    location?: string;
+    /** 邮件日期 YYYY-MM-DD */
+    date?: string;
+    /** 摘要/备注 */
+    note?: string;
+    addedAt: number;
+}
+
+/** 任务关联的网页 */
+export interface TaskWebLink {
+    id: string;
+    /** 网页标题 */
+    title: string;
+    /** 规范化后的 http/https URL */
+    url: string;
+    /** 备注/摘要 */
+    note?: string;
+    addedAt: number;
+}
+
 export interface Task {
     id: string;
     title: string;
@@ -121,6 +149,10 @@ export interface Task {
     habitId?: string;
     tags: string[];
     subtasks: Subtask[];
+    /** 关联邮件：任务上下文中的邮件主题/发件人/邮件位置（imap://、outlook://、mailto:、本地文件或网页邮箱链接） */
+    mailLinks?: TaskMailLink[];
+    /** 关联网页：网页标题/URL/备注 */
+    webLinks?: TaskWebLink[];
     /** 预估番茄数(番茄钟用) */
     estimatePomodoros?: number;
     /** 已完成番茄数 */

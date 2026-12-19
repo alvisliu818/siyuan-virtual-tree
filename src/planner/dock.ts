@@ -15,6 +15,7 @@ import {openPlannerSettingsDialog, openTaskDialog} from "./dialogs";
 import {openPlannerTab, IPluginForPlannerTab} from "./tab";
 import {formatDuration, todayKey} from "./dates";
 import {escapeHTML, ringHTML} from "./ui-common";
+import {openTaskLinkAction, taskLinkBadgesHTML} from "./task-links";
 
 export interface IPluginForPlannerDock extends IPluginForPlannerTab {
     app: any;
@@ -118,6 +119,7 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
         return `<div class="syfe-pl__taskrow" data-id="${escapeHTML(t.id)}" data-kind="task">
                                 <span class="syfe-pl__taskcheck" data-act="check"></span>
                                 <span class="syfe-pl__tasktitle" data-act="open">${escapeHTML(t.title)}</span>
+                                ${taskLinkBadgesHTML(t)}
                                 ${overdue ? `<span class="syfe-pl__tone syfe-pl__tone--overdue">逾期</span>` : ""}
                             </div>`;
     }).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">今天没有安排</div>`}
@@ -188,6 +190,8 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
                 const taskRow = target.closest("[data-kind='task']") as HTMLElement | null;
                 if (taskRow) {
                     const id = taskRow.dataset.id!;
+                    const badge = target.closest(".syfe-pl__linkbadge[data-act]") as HTMLElement | null;
+                    if (badge && openTaskLinkAction(plugin, getTask(id), badge.dataset.act || "", badge.dataset.linkId)) return;
                     if (target.dataset.act === "check") {
                         completeTask(plugin, id, getTask(id)?.status !== "done");
                         renderOverview();

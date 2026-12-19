@@ -13,6 +13,8 @@ import {
     Project,
     Task,
     TaskList,
+    TaskMailLink,
+    TaskWebLink,
 } from "./types";
 import {
     addCountdown,
@@ -78,6 +80,22 @@ import {
 } from "./ui-common";
 import {todayKey, addDays, isValidKey} from "./dates";
 import {createWorkoutScheduleTasks, suggestSplitWeekdays} from "./fitness-schedule";
+import {
+    extractFirstWebUrl,
+    fetchWebPageMeta,
+    mailSubjectFromLocation,
+    newTaskLinkId,
+    normalizeWebUrl,
+    openTaskMailLink,
+    openTaskWebLink,
+    parseClipboardEmail,
+    parseClipboardWeb,
+    readClipboardText,
+    sanitizeTaskMailLinks,
+    sanitizeTaskWebLinks,
+    webHostOf,
+} from "./task-links";
+import {openExternalUrl} from "../utils/link-mount";
 
 // ==== 通用表单外壳 ====
 
@@ -657,6 +675,11 @@ export function openTaskDialog(
         [{value: "", label: "（不关联）"}].concat(getGoals("active").map(g => ({value: g.id, label: g.title}))),
         t.goalId || "")));
 
+    // —— 关联邮件 / 网页：草稿态，点击任务保存时一起落库 ——
+    const linksEditor = buildTaskLinksEditor(plugin, t);
+    body.appendChild(formRow("关联邮件", linksEditor.mailNode, "把相关邮件挂到任务上：支持邮件头/剪贴板识别、imap://、outlook://、mailto:、本地邮件文件或网页邮箱；点击任务卡片上的邮件条可直接打开"));
+    body.appendChild(formRow("关联网页", linksEditor.webNode, "支持粘贴网址自动抓取标题与摘要；点击任务卡片上的网页条在内置浏览器打开"));
+
     body.appendChild(formRow("标签", textField("syfe-task-tags", t.tags.join(", "), "多个标签用逗号分隔")));
 
     // —— 子任务:可增删勾选,改动写进内存草稿,保存时才落库 ——
@@ -889,6 +912,8 @@ export function openTaskDialog(
                 estimatedMinutes: Math.max(0, Number(val(root, "syfe-task-est")) || 0) || undefined,
                 goalId: val(root, "syfe-task-goal") || undefined,
                 tags,
+                mailLinks: linksEditor.collect().mailLinks,
+                webLinks: linksEditor.collect().webLinks,
                 subtasks: draftSubtasks.filter(s => s.title.trim()),
                 recur: recurOn && isValidKey(dueRaw) ? {
                     every: Math.max(1, Number(val(root, "syfe-task-recur-every")) || 1),
@@ -920,6 +945,389 @@ export function openTaskDialog(
             onDone?.();
         },
     });
+}
+
+/** 任务对话框里的「关联邮件 / 关联网页」编辑器：草稿在内存，任务保存时统一落库 */
+function buildTaskLinksEditor(plugin: IPlannerPlugin, t: Task): {
+    mailNode: HTMLElement;
+    webNode: HTMLElement;
+    collect: () => {mailLinks?: TaskMailLink[]; webLinks?: TaskWebLink[]};
+} {
+    let draftMails: TaskMailLink[] = (t.mailLinks || []).map(x => ({...x}));
+    let draftWebs: TaskWebLink[] = (t.webLinks || []).map(x => ({...x}));
+    let editingMailId: string | null = null;
+    let editingWebId: string | null = null;
+
+    // ================= 关联邮件 =================
+    const mailNode = el("div", "syfe-pl__linkseditor");
+    const mailInputs = el("div", "syfe-pl__linkinputs");
+    const mailSubjectInput = el("input", "b3-text-field") as HTMLInputElement;
+    mailSubjectInput.type = "text";
+    mailSubjectInput.id = "syfe-task-mail-subject";
+    mailSubjectInput.placeholder = "邮件主题（留空可自动取名）";
+    const mailFromInput = el("input", "b3-text-field") as HTMLInputElement;
+    mailFromInput.type = "text";
+    mailFromInput.id = "syfe-task-mail-from";
+    mailFromInput.placeholder = "发件人 / 邮箱（如 张三 <a@b.com>）";
+    const mailDateInput = el("input", "b3-text-field") as HTMLInputElement;
+    mailDateInput.type = "date";
+    mailDateInput.id = "syfe-task-mail-date";
+    mailDateInput.title = "邮件日期（可选）";
+    const mailLocInput = el("input", "b3-text-field") as HTMLInputElement;
+    mailLocInput.type = "text";
+    mailLocInput.id = "syfe-task-mail-location";
+    mailLocInput.className = "b3-text-field syfe-pl__linkwide";
+    mailLocInput.placeholder = "邮件链接/位置（imap://、outlook://、mailto:、本地 .eml/.md、网页邮箱链接；留空则按发件人邮箱打开）";
+    const mailNoteInput = el("input", "b3-text-field") as HTMLInputElement;
+    mailNoteInput.type = "text";
+    mailNoteInput.id = "syfe-task-mail-note";
+    mailNoteInput.className = "b3-text-field syfe-pl__linkwide";
+    mailNoteInput.placeholder = "摘要 / 备注（可选）";
+    mailInputs.append(mailSubjectInput, mailFromInput, mailDateInput, mailLocInput, mailNoteInput);
+
+    const mailBtns = el("div", "syfe-pl__inline syfe-pl__linkbtns");
+    const addMailBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "＋ 添加邮件") as HTMLButtonElement;
+    const pasteMailBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "📋 从剪贴板识别") as HTMLButtonElement;
+    const cancelMailBtn = el("button", "b3-button b3-button--text syfe-pl__minibtn", "取消编辑") as HTMLButtonElement;
+    for (const b of [addMailBtn, pasteMailBtn, cancelMailBtn]) b.type = "button";
+    mailBtns.append(addMailBtn, pasteMailBtn, cancelMailBtn);
+    const mailList = el("div", "syfe-pl__linklist");
+    mailNode.append(mailInputs, mailBtns, mailList);
+
+    const resetMailInputs = () => {
+        mailSubjectInput.value = "";
+        mailFromInput.value = "";
+        mailDateInput.value = "";
+        mailLocInput.value = "";
+        mailNoteInput.value = "";
+        editingMailId = null;
+        renderMailList();
+    };
+    const mailRowHTML = (m: TaskMailLink) => {
+        const metaBits = [m.from, m.date, m.location].filter(Boolean).map(x => escapeHTML(String(x)));
+        return `<div class="syfe-pl__linkrow" data-link-id="${escapeHTML(m.id)}">
+            <span class="syfe-pl__linkicon">✉</span>
+            <div class="syfe-pl__linkbody">
+                <div class="syfe-pl__linktitle">${escapeHTML(m.subject || "未命名邮件")}</div>
+                ${metaBits.length ? `<div class="syfe-pl__linkmeta">${metaBits.join(" · ")}</div>` : ""}
+                ${m.note ? `<div class="syfe-pl__linknote">${escapeHTML(m.note)}</div>` : ""}
+            </div>
+            <div class="syfe-pl__linkacts">
+                <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-link-act="open">打开</button>
+                <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-link-act="edit">编辑</button>
+                <button type="button" class="b3-button b3-button--outline syfe-pl__iconbtn" data-link-act="del" title="移除关联">×</button>
+            </div>
+        </div>`;
+    };
+    const renderMailList = () => {
+        mailList.innerHTML = draftMails.map(mailRowHTML).join("")
+            || `<div class="syfe-pl__formhint">还没有关联邮件；可填邮件头、从剪贴板识别，或粘贴邮箱里的邮件路径</div>`;
+        addMailBtn.textContent = editingMailId ? "保存邮件修改" : "＋ 添加邮件";
+        cancelMailBtn.style.display = editingMailId ? "" : "none";
+    };
+    renderMailList();
+
+    const readMailForm = (): TaskMailLink | null => {
+        const subjectRaw = mailSubjectInput.value.trim();
+        const from = mailFromInput.value.trim();
+        const location = mailLocInput.value.trim();
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(mailDateInput.value) ? mailDateInput.value : undefined;
+        const note = mailNoteInput.value.trim();
+        if (!subjectRaw && !from && !location && !note) {
+            showMessage("请填写邮件主题、发件人或邮件链接/位置", 2200, "error");
+            return null;
+        }
+        const subject = subjectRaw || mailSubjectFromLocation(location) || from || note.slice(0, 60) || "未命名邮件";
+        const raw: TaskMailLink = {
+            id: editingMailId || newTaskLinkId("ml"),
+            subject,
+            from: from || undefined,
+            location: location || undefined,
+            date,
+            note: note || undefined,
+            addedAt: editingMailId ? (draftMails.find(x => x.id === editingMailId)?.addedAt || Date.now()) : Date.now(),
+        };
+        return sanitizeTaskMailLinks([raw])?.[0] || null;
+    };
+    const saveMailForm = (item: TaskMailLink) => {
+        const dup = draftMails.find(x => x.id !== editingMailId &&
+            ((item.location && x.location && x.location === item.location)
+                || (!item.location && !x.location && x.subject === item.subject && (x.from || "") === (item.from || ""))));
+        if (dup) {
+            showMessage("这封邮件已经在关联列表里了", 1800, "info");
+            return;
+        }
+        if (editingMailId) {
+            const idx = draftMails.findIndex(x => x.id === editingMailId);
+            if (idx >= 0) draftMails[idx] = item;
+            else draftMails.push(item);
+        } else {
+            if (draftMails.length >= 30) {
+                showMessage("每个任务最多关联 30 封邮件", 2000, "error");
+                return;
+            }
+            draftMails.push(item);
+        }
+        resetMailInputs();
+    };
+    addMailBtn.addEventListener("click", () => {
+        const item = readMailForm();
+        if (item) saveMailForm(item);
+    });
+    cancelMailBtn.addEventListener("click", resetMailInputs);
+    pasteMailBtn.addEventListener("click", async () => {
+        const text = await readClipboardText();
+        const parsed = parseClipboardEmail(text);
+        if (!parsed) {
+            showMessage("剪贴板里没有识别到邮件信息：支持 发件人/主题/日期 邮件头、mailto:、imap://、outlook:// 或邮箱地址", 3200, "info");
+            return;
+        }
+        mailSubjectInput.value = parsed.subject || "";
+        mailFromInput.value = parsed.from || "";
+        mailDateInput.value = parsed.date || "";
+        mailLocInput.value = parsed.location || "";
+        mailNoteInput.value = parsed.note || "";
+        // 剪贴板里如果只有邮箱地址/邮件路径，顺带用文件名或发件人作为默认主题提示
+        if (!mailSubjectInput.value) {
+            mailSubjectInput.value = mailSubjectFromLocation(mailLocInput.value) || "";
+        }
+        showMessage("已从剪贴板填入邮件信息，核对后点「＋ 添加邮件」", 2200, "info");
+    });
+    mailList.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest("[data-link-act]") as HTMLElement | null;
+        const row = (ev.target as HTMLElement).closest(".syfe-pl__linkrow") as HTMLElement | null;
+        if (!btn || !row) return;
+        const item = draftMails.find(x => x.id === row.dataset.linkId);
+        if (!item) return;
+        const act = btn.dataset.linkAct;
+        if (act === "open") {
+            openTaskMailLink(plugin, item);
+        } else if (act === "del") {
+            draftMails = draftMails.filter(x => x.id !== item.id);
+            if (editingMailId === item.id) editingMailId = null;
+            renderMailList();
+        } else if (act === "edit") {
+            editingMailId = item.id;
+            mailSubjectInput.value = item.subject || "";
+            mailFromInput.value = item.from || "";
+            mailDateInput.value = item.date || "";
+            mailLocInput.value = item.location || "";
+            mailNoteInput.value = item.note || "";
+            renderMailList();
+            mailSubjectInput.focus();
+        }
+    });
+
+    // ================= 关联网页 =================
+    const webNode = el("div", "syfe-pl__linkseditor");
+    const webInputs = el("div", "syfe-pl__linkinputs");
+    const webUrlInput = el("input", "b3-text-field") as HTMLInputElement;
+    webUrlInput.type = "text";
+    webUrlInput.id = "syfe-task-web-url";
+    webUrlInput.className = "b3-text-field syfe-pl__linkwide";
+    webUrlInput.placeholder = "网页地址（https://… 或直接粘贴域名）";
+    const webTitleInput = el("input", "b3-text-field") as HTMLInputElement;
+    webTitleInput.type = "text";
+    webTitleInput.id = "syfe-task-web-title";
+    webTitleInput.placeholder = "网页标题（留空自动抓取）";
+    const webNoteInput = el("input", "b3-text-field") as HTMLInputElement;
+    webNoteInput.type = "text";
+    webNoteInput.id = "syfe-task-web-note";
+    webNoteInput.className = "b3-text-field syfe-pl__linkwide";
+    webNoteInput.placeholder = "备注 / 摘要（留空自动用网页描述）";
+    webInputs.append(webUrlInput, webTitleInput, webNoteInput);
+
+    const webBtns = el("div", "syfe-pl__inline syfe-pl__linkbtns");
+    const addWebBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "＋ 添加网页") as HTMLButtonElement;
+    const fetchWebBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "🌐 抓取标题") as HTMLButtonElement;
+    const pasteWebBtn = el("button", "b3-button b3-button--outline syfe-pl__minibtn", "📋 粘贴网址") as HTMLButtonElement;
+    const cancelWebBtn = el("button", "b3-button b3-button--text syfe-pl__minibtn", "取消编辑") as HTMLButtonElement;
+    for (const b of [addWebBtn, fetchWebBtn, pasteWebBtn, cancelWebBtn]) b.type = "button";
+    webBtns.append(addWebBtn, fetchWebBtn, pasteWebBtn, cancelWebBtn);
+    const webList = el("div", "syfe-pl__linklist");
+    webNode.append(webInputs, webBtns, webList);
+
+    const resetWebInputs = () => {
+        webUrlInput.value = "";
+        webTitleInput.value = "";
+        webNoteInput.value = "";
+        editingWebId = null;
+        renderWebList();
+    };
+    const webRowHTML = (w: TaskWebLink) => `<div class="syfe-pl__linkrow" data-link-id="${escapeHTML(w.id)}">
+        <span class="syfe-pl__linkicon">🌐</span>
+        <div class="syfe-pl__linkbody">
+            <div class="syfe-pl__linktitle">${escapeHTML(w.title || webHostOf(w.url) || "未命名网页")}</div>
+            <div class="syfe-pl__linkmeta">${escapeHTML(w.url)}</div>
+            ${w.note ? `<div class="syfe-pl__linknote">${escapeHTML(w.note)}</div>` : ""}
+        </div>
+        <div class="syfe-pl__linkacts">
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-link-act="open">打开</button>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-link-act="external" title="用系统默认浏览器打开">↗</button>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-link-act="edit">编辑</button>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__iconbtn" data-link-act="del" title="移除关联">×</button>
+        </div>
+    </div>`;
+    const renderWebList = () => {
+        webList.innerHTML = draftWebs.map(webRowHTML).join("")
+            || `<div class="syfe-pl__formhint">还没有关联网页；粘贴网址后标题会自动抓取，也可直接用「📋 粘贴网址」</div>`;
+        addWebBtn.textContent = editingWebId ? "保存网页修改" : "＋ 添加网页";
+        cancelWebBtn.style.display = editingWebId ? "" : "none";
+    };
+    renderWebList();
+
+    const fillWebFromUrl = async (rawUrl: string): Promise<{url: string; title: string; description: string} | null> => {
+        const url = normalizeWebUrl(rawUrl);
+        if (!url) {
+            showMessage("请输入有效的网页链接（仅支持 http/https）", 2400, "error");
+            return null;
+        }
+        const meta = await fetchWebPageMeta(url);
+        return {url: meta.url || url, title: meta.title || webHostOf(url), description: meta.description || ""};
+    };
+    const saveWebForm = (item: TaskWebLink) => {
+        if (draftWebs.some(x => x.id !== editingWebId && x.url === item.url)) {
+            showMessage("这个网页已经在关联列表里了", 1800, "info");
+            return;
+        }
+        if (editingWebId) {
+            const idx = draftWebs.findIndex(x => x.id === editingWebId);
+            if (idx >= 0) draftWebs[idx] = item;
+            else draftWebs.push(item);
+        } else {
+            if (draftWebs.length >= 30) {
+                showMessage("每个任务最多关联 30 个网页", 2000, "error");
+                return;
+            }
+            draftWebs.push(item);
+        }
+        resetWebInputs();
+    };
+    fetchWebBtn.addEventListener("click", async () => {
+        if (!normalizeWebUrl(webUrlInput.value)) {
+            showMessage("请先填写有效的网页链接（仅支持 http/https）", 2400, "error");
+            webUrlInput.focus();
+            return;
+        }
+        fetchWebBtn.disabled = true;
+        const oldText = fetchWebBtn.textContent;
+        fetchWebBtn.textContent = "抓取中…";
+        try {
+            const meta = await fillWebFromUrl(webUrlInput.value);
+            if (meta) {
+                webUrlInput.value = meta.url;
+                if (meta.title) webTitleInput.value = meta.title;
+                if (!webNoteInput.value.trim() && meta.description) webNoteInput.value = meta.description;
+                showMessage(`已抓取标题：${meta.title}`, 2200, "info");
+            }
+        } catch (e) {
+            showMessage(`抓取失败：${(e as Error)?.message || e}（可直接填写标题后添加）`, 3000, "error");
+        } finally {
+            if (fetchWebBtn.isConnected) {
+                fetchWebBtn.disabled = false;
+                fetchWebBtn.textContent = oldText || "🌐 抓取标题";
+            }
+        }
+    });
+    addWebBtn.addEventListener("click", async () => {
+        const url = normalizeWebUrl(webUrlInput.value);
+        if (!url) {
+            showMessage("请输入有效的网页链接（仅支持 http/https）", 2400, "error");
+            webUrlInput.focus();
+            return;
+        }
+        let title = webTitleInput.value.trim();
+        let note = webNoteInput.value.trim();
+        if (!title) {
+            addWebBtn.disabled = true;
+            const oldText = addWebBtn.textContent;
+            addWebBtn.textContent = "抓取标题中…";
+            try {
+                const meta = await fetchWebPageMeta(url);
+                webUrlInput.value = meta.url || url;
+                title = meta.title || webHostOf(url);
+                if (!note && meta.description) {
+                    note = meta.description;
+                    webNoteInput.value = note;
+                }
+                webTitleInput.value = title;
+            } catch {
+                title = webHostOf(url) || "未命名网页";
+                webTitleInput.value = title;
+            } finally {
+                if (addWebBtn.isConnected) {
+                    addWebBtn.disabled = false;
+                    addWebBtn.textContent = oldText || "＋ 添加网页";
+                }
+            }
+        }
+        const raw: TaskWebLink = {
+            id: editingWebId || newTaskLinkId("wl"),
+            title: title || webHostOf(url) || "未命名网页",
+            url,
+            note: note || undefined,
+            addedAt: editingWebId ? (draftWebs.find(x => x.id === editingWebId)?.addedAt || Date.now()) : Date.now(),
+        };
+        const item = sanitizeTaskWebLinks([raw])?.[0];
+        if (item) saveWebForm(item);
+    });
+    cancelWebBtn.addEventListener("click", resetWebInputs);
+    pasteWebBtn.addEventListener("click", async () => {
+        const text = await readClipboardText();
+        const parsed = parseClipboardWeb(text);
+        if (!parsed) {
+            const rawUrl = extractFirstWebUrl(text);
+            if (rawUrl) {
+                webUrlInput.value = rawUrl;
+                showMessage("已粘贴网址，可点「🌐 抓取标题」", 2000, "info");
+            } else {
+                showMessage("剪贴板里没有识别到网址", 2200, "info");
+            }
+            return;
+        }
+        webUrlInput.value = parsed.url;
+        webTitleInput.value = parsed.title || "";
+        webNoteInput.value = "";
+        if (!parsed.title) {
+            // 没标题就顺手抓一下
+            fetchWebBtn.click();
+        }
+        showMessage("已粘贴网址，可点「🌐 抓取标题」或直接添加", 2200, "info");
+    });
+    webList.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement).closest("[data-link-act]") as HTMLElement | null;
+        const row = (ev.target as HTMLElement).closest(".syfe-pl__linkrow") as HTMLElement | null;
+        if (!btn || !row) return;
+        const item = draftWebs.find(x => x.id === row.dataset.linkId);
+        if (!item) return;
+        const act = btn.dataset.linkAct;
+        if (act === "open") {
+            openTaskWebLink(plugin, item);
+        } else if (act === "external") {
+            const u = normalizeWebUrl(item.url);
+            if (u) openExternalUrl(u);
+        } else if (act === "del") {
+            draftWebs = draftWebs.filter(x => x.id !== item.id);
+            if (editingWebId === item.id) editingWebId = null;
+            renderWebList();
+        } else if (act === "edit") {
+            editingWebId = item.id;
+            webUrlInput.value = item.url || "";
+            webTitleInput.value = item.title || "";
+            webNoteInput.value = item.note || "";
+            renderWebList();
+            webUrlInput.focus();
+        }
+    });
+
+    return {
+        mailNode,
+        webNode,
+        collect: () => ({
+            mailLinks: draftMails.length ? sanitizeTaskMailLinks(draftMails) : undefined,
+            webLinks: draftWebs.length ? sanitizeTaskWebLinks(draftWebs) : undefined,
+        }),
+    };
 }
 
 /** Dock / Tab 里的「快速添加任务」输入框:回车即建 */

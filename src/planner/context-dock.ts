@@ -14,6 +14,7 @@ import {openPlannerTab} from "./tab";
 import {formatGoogleTasksSyncResult, syncGoogleTasks} from "./google-tasks-sync";
 import {todayKey} from "./dates";
 import {escapeHTML} from "./ui-common";
+import {openTaskLinkAction, taskLinkBadgesHTML} from "./task-links";
 import {openOAuthBridgeDialog} from "./oauth-bridge";
 import type {IPlannerPlugin} from "./store";
 
@@ -155,6 +156,7 @@ function taskRow(t: any, today: string): string {
     return `<div class="syfe-pl-ctx__row${t.status === "done" ? " is-done" : ""}" data-ctx-task="${escapeHTML(t.id)}">
         <span class="syfe-pl-ctx__check" data-ctx-act="check">${t.status === "done" ? "✓" : ""}</span>
         <span class="syfe-pl-ctx__title" data-ctx-act="open">${escapeHTML(t.title)}</span>
+        ${taskLinkBadgesHTML(t)}
         ${overdue ? `<span class="syfe-pl__tone syfe-pl__tone--overdue">逾期</span>` : (t.due ? `<span class="syfe-pl-ctx__due">${escapeHTML(t.due.slice(5))}</span>` : "")}
     </div>`;
 }
@@ -349,6 +351,13 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
 
             this.element.addEventListener("click", (ev) => {
                 const target = ev.target as HTMLElement;
+                const linkBadge = target.closest(".syfe-pl__linkbadge[data-act]") as HTMLElement | null;
+                if (linkBadge) {
+                    const row = linkBadge.closest("[data-ctx-task]") as HTMLElement | null;
+                    const t = row ? getTasks().find((x: any) => x.id === row.dataset.ctxTask) : undefined;
+                    if (t) openTaskLinkAction(plugin as any, t, linkBadge.dataset.act || "", linkBadge.dataset.linkId);
+                    return;
+                }
                 const actEl = target.closest("[data-ctx-act]") as HTMLElement | null;
                 if (!actEl) return;
                 const act = actEl.dataset.ctxAct || "";
