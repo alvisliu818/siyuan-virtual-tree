@@ -40,6 +40,7 @@ import {cm6MediaTimestamps} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds, type SyncEmbedSettings} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
+import {cm6SmartConnectionsBlocks} from "./cm6-smart-connections";
 import {cm6TasksQueryBlocks} from "./cm6-tasks-query";
 import type {MdTaskSettings} from "../planner/md-tasks";
 import {cm6MetaBindInline} from "./cm6-metabind";
@@ -132,6 +133,8 @@ export interface Cm6MarkdownOptions {
     onOpenDataviewLink?: (path: string, line?: number) => void;
     /** Dataview 围栏块与内联表达式；需要 currentPath，缺省开启 */
     dataviewBlocks?: boolean;
+    /** smart-connections 围栏块（```smart-connections）；需要 currentPath，缺省开启 */
+    smartConnectionsBlocks?: boolean;
     /** Obsidian Tasks 查询围栏块（```tasks / ```task）；需要 currentPath，缺省开启 */
     tasksQueryBlocks?: boolean;
     /** 读取 md-tasks.json 设置（自定义状态 / 全局查询 / 预设） */
@@ -1170,6 +1173,13 @@ export function createCm6MarkdownEditor(
             // Dataview 围栏块 / 内联表达式同样先于通用代码块渲染接管
             ...(opts.dataviewBlocks !== false && opts.currentPath
                 ? [Prec.highest(cm6DataviewBlocks({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
+                }))]
+                : []),
+            // smart-connections 围栏块（相关笔记列表）先于通用代码块渲染接管
+            ...(opts.smartConnectionsBlocks !== false && opts.currentPath
+                ? [Prec.highest(cm6SmartConnectionsBlocks({
                     currentPath: opts.currentPath,
                     onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
                 }))]

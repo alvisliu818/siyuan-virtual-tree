@@ -7,7 +7,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {PDFDocument, degrees} from "pdf-lib";
 import {PLUGIN_NAME} from "../constants";
-import {mkdir, readBinaryFile, readTextFile, writeBinaryFile, writeFile} from "../api/file";
+import {mkdir, readBinaryFile, readDir, readTextFile, writeBinaryFile, writeFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
 import {chatCompletion} from "../api/ai";
@@ -1364,6 +1364,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             else if (act === "rotate") void rotateCurrentPage();
             else if (act === "duplicate-page") void duplicateCurrentPage();
             else if (act === "insert-page") void insertBlankPageAfterCurrent();
+            else if (act === "insert-page-before") void insertBlankPageBeforeCurrent();
+            else if (act === "add-page") void appendBlankPageAtEnd();
+            else if (act === "extract-page") void extractCurrentPageToFile();
+            else if (act === "divide") void dividePdfAtCurrentPage();
             else if (act === "delete-page") void deleteCurrentPage();
             else if (act === "fit-page") fitPage();
             else if (act === "cite") openAcademicCitationDialog();
@@ -2237,6 +2241,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--outline" data-pdf-action="rotate" title="顺时针旋转当前页 90°">旋转</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="duplicate-page" title="复制当前页并插入到其后">复制页</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="insert-page" title="在当前页后插入空白页">插空白页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="insert-page-before" title="在当前页前插入空白页">前插空白页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="add-page" title="在文档末尾追加空白页">末尾插页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="extract-page" title="把当前页另存为新的 PDF 文件">提取本页</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="divide" title="从当前页前拆分为两个 PDF 文件">拆分 PDF</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="delete-page" title="删除当前页">删当前页</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="fit-page" title="按窗口高度适配整页">适页</button>
                 <select class="b3-select" data-pdf-zoom-preset title="缩放预设">
@@ -2554,6 +2562,110 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         doc.insertPage(insertAt, [width, height]);
         return {targetPage: insertAt + 1, label: `已在第 ${pageIndex + 1} 页后插入空白页`};
     });
+
+    const insertBlankPageBeforeCurrent = () => runPageMutation("正在插入空白页…", async doc => {
+        const pageIndex = clamp(state.page - 1, 0, Math.max(0, doc.getPageCount() - 1));
+        const page = doc.getPage(pageIndex);
+        const width = page.getWidth();
+        const height = page.getHeight();
+        doc.insertPage(pageIndex, [width, height]);
+        return {targetPage: pageIndex + 1, label: `已在第 ${pageIndex + 1} 页前插入空白页`};
+    });
+
+    const appendBlankPageAtEnd = () => runPageMutation("正在追加空白页…", async doc => {
+        const count = doc.getPageCount();
+        const last = doc.getPage(Math.max(0, count - 1));
+        const width = last.getWidth();
+        const height = last.getHeight();
+        doc.insertPage(count, [width, height]);
+        return {targetPage: count + 1, label: `已在文档末尾追加空白页（第 ${count + 1} 页）`};
+    });
+
+    const uniquePdfSiblingPath = async (suffix: string): Promise<string> => {
+        const dir = dirname(path);
+        const stem = basename(path).replace(/\.pdf$/i, "");
+        const names = new Set<string>();
+        try {
+            const entries = await readDir(dir) as any[];
+            for (const entry of entries || []) {
+                const name = String(entry?.name || entry?.path || "").split("/").pop() || "";
+                if (name) names.add(name.toLowerCase());
+            }
+        } catch { /* 无法列目录时退回默认名称 */ }
+        let index = 1;
+        let candidate = joinPath(dir, `${stem}${suffix}.pdf`);
+        while (names.has(basename(candidate).toLowerCase())) {
+            index++;
+            candidate = joinPath(dir, `${stem}${suffix} (${index}).pdf`);
+        }
+        return candidate;
+    };
+
+    const extractCurrentPageToFile = async () => {
+        if (undoBusy || savingAnnotations) return;
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            showMessage("当前 PDF 无法提取页面（可能已加密或损坏）", 2800, "error");
+            return;
+        }
+        undoBusy = true;
+        updateToolbarState("正在提取当前页…");
+        try {
+            const pageIndex = clamp(state.page - 1, 0, Math.max(0, pdfLibDoc.getPageCount() - 1));
+            const outDoc = await PDFDocument.create();
+            const [copied] = await outDoc.copyPages(pdfLibDoc, [pageIndex]);
+            outDoc.addPage(copied);
+            const bytes = await savePdfDocument(outDoc);
+            const target = await uniquePdfSiblingPath(` 第 ${pageIndex + 1} 页`);
+            await writeBinaryFile(target, bytes);
+            showMessage(`已提取第 ${pageIndex + 1} 页到 ${basename(target)}`, 3200, "info");
+        } catch (err: any) {
+            showMessage(`提取页面失败：${err?.message || String(err)}`, 3400, "error");
+        } finally {
+            undoBusy = false;
+            updateToolbarState();
+        }
+    };
+
+    const dividePdfAtCurrentPage = async () => {
+        if (undoBusy || savingAnnotations) return;
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            showMessage("当前 PDF 无法拆分（可能已加密或损坏）", 2800, "error");
+            return;
+        }
+        const total = pdfLibDoc.getPageCount();
+        const pageIndex = clamp(state.page - 1, 0, Math.max(0, total - 1));
+        if (pageIndex <= 0) {
+            showMessage("当前位于第 1 页，无法从第 1 页前拆分；请先跳到拆分起始页", 3200, "info");
+            return;
+        }
+        let outputPath = "";
+        undoBusy = true;
+        updateToolbarState("正在生成拆分文件…");
+        try {
+            const second = await PDFDocument.create();
+            const indices = Array.from({length: total - pageIndex}, (_, i) => pageIndex + i);
+            const copied = await second.copyPages(pdfLibDoc, indices);
+            for (const page of copied) second.addPage(page);
+            const secondBytes = await savePdfDocument(second);
+            outputPath = await uniquePdfSiblingPath(` 第 ${pageIndex + 1} 页起`);
+            await writeBinaryFile(outputPath, secondBytes);
+        } catch (err: any) {
+            undoBusy = false;
+            updateToolbarState();
+            showMessage(`拆分 PDF 失败：${err?.message || String(err)}`, 3400, "error");
+            return;
+        }
+        undoBusy = false;
+        updateToolbarState();
+        await runPageMutation("正在拆分 PDF…", async doc => {
+            const count = doc.getPageCount();
+            for (let i = count - 1; i >= pageIndex; i--) doc.removePage(i);
+            return {
+                targetPage: Math.max(1, pageIndex),
+                label: `已从第 ${pageIndex + 1} 页前拆分：原文件保留前 ${pageIndex} 页，后半部分保存为 ${basename(outputPath)}`,
+            };
+        });
+    };
 
     const deleteCurrentPage = () => {
         if (pdfLibDoc && pdfLibDoc.getPageCount() <= 1) {

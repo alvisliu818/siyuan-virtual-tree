@@ -360,6 +360,17 @@
   background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); border: 1px solid var(--b3-border-color); border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.08); overflow: hidden; }
 .syfe-hoveredit.is-pinned { border-color: var(--b3-theme-primary); }
+.syfe-hoveredit.is-minimized { height: auto !important; min-height: 0; }
+.syfe-hoveredit.is-minimized .syfe-hoveredit__body,
+.syfe-hoveredit.is-minimized .syfe-hoveredit__resize { display: none; }
+.syfe-hoveredit.is-minimized .syfe-hoveredit__head { border-bottom: none; }
+.syfe-hoveredit.is-snapped { transition: left .12s ease, top .12s ease, width .12s ease, height .12s ease; }
+.syfe-hoveredit.is-bouncing { animation: syfe-hoveredit-bounce .55s ease-in-out 2; }
+@keyframes syfe-hoveredit-bounce {
+    0%, 100% { transform: translateY(0); }
+    30% { transform: translateY(-7px); }
+    60% { transform: translateY(3px); }
+}
 .syfe-hoveredit__head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); background: var(--b3-theme-background); flex: none; cursor: move; user-select: none; touch-action: none; }
 .syfe-hoveredit.is-dragging, .syfe-hoveredit.is-resizing { user-select: none; }
 .syfe-hoveredit__resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; opacity: .45; touch-action: none;
