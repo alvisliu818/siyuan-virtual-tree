@@ -7,8 +7,10 @@ import {openExternalUrl} from "../utils/link-mount";
 import {parseStoredData} from "../utils/stored-data";
 import {
     allReferenceTags,
+    allReferenceTaskTypes,
     countReferenceByStatus,
     countReferenceByTag,
+    countReferenceByTaskType,
     countReferenceByType,
     createReferenceResource,
     defaultReferenceResourceSettings,
@@ -16,14 +18,19 @@ import {
     ensureBuiltinReferenceResources,
     exportReferenceResources,
     filterReferenceResources,
+    formatLocalDateTime,
+    formatReferenceDateTime,
     importReferenceResources,
     isLocalPathAvailable,
     mergeScannedReferenceResources,
+    normalizeReferenceDateTime,
     parseReferenceTagInput,
     patchReferenceResource,
+    readReferenceUpstreamBaseline,
     REFERENCE_RESOURCES_STORAGE_FILE,
     REFERENCE_STATUS_LABELS,
     REFERENCE_STATUS_ORDER,
+    REFERENCE_TASK_TYPES,
     REFERENCE_TYPE_LABELS,
     REFERENCE_TYPE_ORDER,
     ReferenceResource,
@@ -31,9 +38,13 @@ import {
     ReferenceResourceSettings,
     ReferenceResourceStatus,
     ReferenceResourceType,
+    referenceResourceHasUpdates,
+    refreshAllReferenceResourceUpstream,
+    refreshReferenceResourceUpstream,
     restoreBuiltinReferenceResources,
     sanitizeReferenceResourceSettings,
     scanReferenceResources,
+    shortReferenceCommit,
 } from "../utils/reference-resources";
 
 function esc(s: string): string {
@@ -100,6 +111,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
     let settings: ReferenceResourceSettings = defaultReferenceResourceSettings();
     let loading = true;
     let busy = false;
+    let updatingUpstream = false;
     let currentId: string | null = null;
     const selected = new Set<string>();
     let filter: ReferenceResourceFilter = {
@@ -108,6 +120,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
         status: "all",
         tag: null,
         favoritesOnly: false,
+        taskType: null,
     };
 
     const dialog = new Dialog({
@@ -119,7 +132,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 <div class="syfe-rr__side" id="rr-side"></div>
                 <div class="syfe-rr__main">
                     <div class="syfe-rr__toolbar">
-                        <input class="b3-text-field syfe-rr__search" id="rr-search" type="search" placeholder="搜索名称、id、作者、说明、标签、备注…" autocomplete="off" />
+                        <input class="b3-text-field syfe-rr__search" id="rr-search" type="search" placeholder="搜索名称、来源、任务类型、参考版本/提交、功能、备注…" autocomplete="off" />
                         <span class="syfe-rr__count" id="rr-count"></span>
                         <button class="b3-button b3-button--text" data-rr-act="new" title="新建一条参考资源">＋ 新建</button>
                         <button class="b3-button b3-button--text" data-rr-act="select-all">全选可见</button>
@@ -131,7 +144,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 <div class="syfe-rr__detail" id="rr-detail"></div>
             </div>
             <div class="syfe-rr__statusbar">
-                <span class="syfe-rr__hint" id="rr-status">参考资源只保存在本插件 reference-resources.json；扫描不会覆盖你填写的状态、标签、备注、收藏与对应功能。</span>
+                <span class="syfe-rr__hint" id="rr-status">参考资源只保存在本插件 reference-resources.json；参考档案、上游基线与更新扫描只读取本地参考目录的版本清单和 Git 历史。</span>
                 <div class="syfe-rr__statusactions">
                     <button class="b3-button b3-button--text" data-rr-act="restore-builtin">恢复内置目录</button>
                     <button class="b3-button b3-button--text" data-rr-act="export">导出 JSON</button>
@@ -171,8 +184,27 @@ export function openReferenceResourcesDialog(plugin: any): void {
         return settings.resources.find((item) => item.id === id) || null;
     }
 
+    function applyFilter(patch: Partial<ReferenceResourceFilter> = {}): void {
+        filter = {
+            query: filter.query,
+            type: "all",
+            status: "all",
+            tag: null,
+            favoritesOnly: false,
+            taskType: null,
+            ...patch,
+        };
+    }
+
     function clearFilters(): void {
-        filter = {query: "", type: "all", status: "all", tag: null, favoritesOnly: false};
+        filter = {
+            query: "",
+            type: "all",
+            status: "all",
+            tag: null,
+            favoritesOnly: false,
+            taskType: null,
+        };
         if (searchEl) searchEl.value = "";
     }
 
@@ -203,10 +235,15 @@ export function openReferenceResourcesDialog(plugin: any): void {
         if (!sideEl) return;
         const statusCounts = countReferenceByStatus(settings.resources);
         const typeCounts = countReferenceByType(settings.resources);
+        const taskCounts = countReferenceByTaskType(settings.resources);
         const tagCounts = countReferenceByTag(settings.resources);
         const favoritesCount = settings.resources.filter((item) => item.favorite).length;
         const allActive =
-            filter.status === "all" && filter.type === "all" && !filter.tag && !filter.favoritesOnly;
+            filter.status === "all" &&
+            filter.type === "all" &&
+            !filter.tag &&
+            !filter.favoritesOnly &&
+            filter.taskType === null;
         const nav = (
             label: string,
             count: number,
@@ -220,7 +257,11 @@ export function openReferenceResourcesDialog(plugin: any): void {
             nav(
                 REFERENCE_STATUS_LABELS[status],
                 statusCounts[status],
-                filter.status === status && filter.type === "all" && !filter.tag && !filter.favoritesOnly,
+                filter.status === status &&
+                    filter.type === "all" &&
+                    !filter.tag &&
+                    !filter.favoritesOnly &&
+                    filter.taskType === null,
                 `data-rr-act="filter-status" data-status="${status}"`,
                 `<span class="syfe-rr__dot syfe-rr__dot--${status}"></span>`,
             ),
@@ -229,11 +270,31 @@ export function openReferenceResourcesDialog(plugin: any): void {
             nav(
                 REFERENCE_TYPE_LABELS[type],
                 typeCounts[type],
-                filter.type === type && filter.status === "all" && !filter.tag && !filter.favoritesOnly,
+                filter.type === type &&
+                    filter.status === "all" &&
+                    !filter.tag &&
+                    !filter.favoritesOnly &&
+                    filter.taskType === null,
                 `data-rr-act="filter-type" data-type="${type}"`,
                 `<span class="syfe-rr__typedot syfe-rr__typedot--${typeClass(type)}">${typeShort(type)}</span>`,
             ),
         ).join("");
+        const presentTaskTypes = allReferenceTaskTypes(settings.resources);
+        const taskTypes = [...REFERENCE_TASK_TYPES];
+        for (const taskType of presentTaskTypes) {
+            if (!taskTypes.includes(taskType)) taskTypes.push(taskType);
+        }
+        const taskRows = taskTypes
+            .map((taskType) =>
+                nav(
+                    taskType,
+                    taskCounts.get(taskType) || 0,
+                    filter.taskType === taskType,
+                    `data-rr-act="filter-task-type" data-tasktype="${esc(taskType)}" title="按任务类型筛选 / 再次点击清除"`,
+                    `<span class="syfe-rr__taskdot"></span>`,
+                ),
+            )
+            .join("");
         const tags = allReferenceTags(settings.resources);
         const tagRows = tags.length
             ? tags
@@ -252,8 +313,10 @@ export function openReferenceResourcesDialog(plugin: any): void {
         ).join("");
         sideEl.innerHTML = `<div class="syfe-rr__sidehead"><span>视图</span></div>
             ${nav("全部资源", settings.resources.length, allActive, `data-rr-act="filter-all"`)}
-            ${nav("★ 收藏", favoritesCount, filter.favoritesOnly, `data-rr-act="filter-favorites"`)}
+            ${nav("★ 收藏", favoritesCount, filter.favoritesOnly && filter.taskType === null, `data-rr-act="filter-favorites"`)}
             ${statusRows}
+            <div class="syfe-rr__sidehead"><span>任务类型</span>${filter.taskType ? `<button class="syfe-rr__minilink" data-rr-act="filter-task-type" data-tasktype="${esc(filter.taskType)}">清除</button>` : ""}</div>
+            <div class="syfe-rr__taglist syfe-rr__tasklist">${taskRows}</div>
             <div class="syfe-rr__sidehead"><span>类型</span></div>
             ${typeRows}
             <div class="syfe-rr__sidehead"><span>标签</span>${filter.tag ? `<button class="syfe-rr__minilink" data-rr-act="filter-tag" data-tag="${esc(filter.tag)}">清除</button>` : ""}</div>
@@ -272,7 +335,8 @@ export function openReferenceResourcesDialog(plugin: any): void {
                     <button class="b3-button b3-button--outline syfe-rr__rootbtn" data-rr-act="scan" data-kind="siyuan" ${busy ? "disabled" : ""}>扫描思源插件</button>
                     <button class="b3-button b3-button--text syfe-rr__rootbtn" data-rr-act="open-root" data-kind="siyuan">打开目录</button>
                 </div>
-                <div class="syfe-rr__rootdesc">扫描按来源 id 合并，只补全空字段、更新版本与本地路径，不覆盖已有状态、标签、备注、收藏与对应功能。</div>
+                <button class="b3-button b3-button--outline syfe-rr__rootbtn syfe-rr__scanupdatesbtn" data-rr-act="scan-updates-all" ${updatingUpstream ? "disabled" : ""}>${updatingUpstream ? "正在扫描上游更新…" : "扫描全部参考后更新"}</button>
+                <div class="syfe-rr__rootdesc">扫描按来源 id 合并，只补全空字段、更新版本与本地路径，不覆盖已有状态、标签、备注、收藏与参考档案。「扫描全部参考后更新」按参考提交或完成时间对比本地 Git 历史。</div>
             </div>
             <div class="syfe-rr__sidehead"><span>选项</span></div>
             <label class="syfe-rr__opt"><input type="checkbox" id="rr-opt-desc" ${settings.showDescriptions ? "checked" : ""} /><span>列表显示资源描述</span></label>
@@ -312,6 +376,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 const localBadge = item.localPath
                     ? `<span class="syfe-rr__locbadge ${pathOk(item.localPath) ? "is-ok" : "is-missing"}">${pathOk(item.localPath) ? "本地可用" : "本地未找到"}</span>`
                     : "";
+                const hasUpdates = referenceResourceHasUpdates(item);
                 return `<div class="syfe-rr__row${currentId === item.id ? " is-current" : ""}${item.status === "excluded" ? " is-excluded" : ""}" data-rr-row="${esc(item.id)}">
                     <input type="checkbox" class="syfe-rr__check" data-rr-check="${esc(item.id)}" ${selected.has(item.id) ? "checked" : ""} />
                     <span class="syfe-rr__typebadge syfe-rr__typebadge--${typeClass(item.type)}" title="${esc(REFERENCE_TYPE_LABELS[item.type])}">${typeShort(item.type)}</span>
@@ -324,12 +389,17 @@ export function openReferenceResourcesDialog(plugin: any): void {
                             <span>${esc(item.sourceId || "自定义")}</span>
                             ${item.author ? `<span>${esc(item.author)}</span>` : ""}
                             ${item.version ? `<span>v${esc(item.version)}</span>` : ""}
+                            ${item.referenceVersion ? `<span>参考 v${esc(item.referenceVersion)}</span>` : ""}
+                            ${item.referenceCommit ? `<span title="参考提交 ${esc(item.referenceCommit)}">@${esc(shortReferenceCommit(item.referenceCommit))}</span>` : ""}
                             ${item.license ? `<span>${esc(item.license)}</span>` : ""}
                         </div>
                         ${settings.showDescriptions && item.description ? `<div class="syfe-rr__rowdesc">${esc(item.description)}</div>` : ""}
                         ${item.feature ? `<div class="syfe-rr__rowfeature">对应功能：${esc(item.feature)}</div>` : ""}
+                        ${item.completedAt ? `<div class="syfe-rr__rowcompleted">参考完成：${esc(formatReferenceDateTime(item.completedAt))}</div>` : ""}
                         <div class="syfe-rr__badges">
                             <span class="syfe-rr__statuspill syfe-rr__statuspill--${item.status}">${esc(REFERENCE_STATUS_LABELS[item.status])}</span>
+                            <span class="syfe-rr__taskpill">${esc(item.taskType || "未分类")}</span>
+                            ${hasUpdates ? `<span class="syfe-rr__updatepill">参考后有更新${item.newVersion ? ` · ${esc(item.newVersion)}` : ""}</span>` : ""}
                             ${localBadge}
                             ${tagBadges}${moreTags}
                             ${item.note ? `<span class="syfe-rr__notehint">有备注</span>` : ""}
@@ -359,6 +429,15 @@ export function openReferenceResourcesDialog(plugin: any): void {
         const statusOptions = REFERENCE_STATUS_ORDER.map(
             (status) => `<option value="${status}" ${item.status === status ? "selected" : ""}>${REFERENCE_STATUS_LABELS[status]}</option>`,
         ).join("");
+        const taskTypeChoices = [...REFERENCE_TASK_TYPES];
+        for (const taskType of allReferenceTaskTypes(settings.resources)) {
+            if (taskType && !taskTypeChoices.includes(taskType)) taskTypeChoices.push(taskType);
+        }
+        if (item.taskType && !taskTypeChoices.includes(item.taskType)) taskTypeChoices.unshift(item.taskType);
+        const taskTypeDatalist = taskTypeChoices
+            .map((taskType) => `<option value="${esc(taskType)}"></option>`)
+            .join("");
+        const hasUpdates = referenceResourceHasUpdates(item);
         detailEl.innerHTML = `<div class="syfe-rr__detailhead">
                 <div class="syfe-rr__detailtitle">${esc(item.name)}</div>
                 <div class="syfe-rr__detailsub">${esc(item.id)}${item.sourceId ? ` · ${esc(item.sourceId)}` : ""}${item.builtin ? " · 内置目录" : " · 自定义"}</div>
@@ -367,6 +446,7 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 <button class="b3-button b3-button--outline" data-rr-act="toggle-favorite" data-id="${esc(item.id)}">${item.favorite ? "★ 已收藏" : "☆ 收藏"}</button>
                 ${item.url ? `<button class="b3-button b3-button--outline" data-rr-act="open-url" data-id="${esc(item.id)}">打开链接</button>` : ""}
                 ${item.localPath ? `<button class="b3-button b3-button--outline" data-rr-act="open-path" data-id="${esc(item.id)}">打开本地目录</button><button class="b3-button b3-button--outline" data-rr-act="copy-path" data-id="${esc(item.id)}">复制路径</button>` : ""}
+                ${item.localPath ? `<button class="b3-button b3-button--outline" data-rr-act="capture-baseline" data-id="${esc(item.id)}" ${updatingUpstream ? "disabled" : ""}>记录上游基线</button><button class="b3-button b3-button--outline" data-rr-act="scan-updates-current" data-id="${esc(item.id)}" ${updatingUpstream ? "disabled" : ""}>刷新参考后更新</button>` : ""}
             </div>
             <div class="syfe-rr__field">
                 <div class="syfe-rr__fieldlabel">名称</div>
@@ -382,6 +462,21 @@ export function openReferenceResourcesDialog(plugin: any): void {
                     <select class="b3-select syfe-rr__input" id="rr-f-status">${statusOptions}</select>
                 </div>
             </div>
+            <div class="syfe-rr__grid2">
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">任务类型</div>
+                    <input class="b3-text-field syfe-rr__input" id="rr-f-tasktype" type="text" list="rr-tasktype-list" value="${esc(item.taskType)}" placeholder="功能迁移 / 功能补齐 / 缺陷修复…" />
+                    <datalist id="rr-tasktype-list">${taskTypeDatalist}</datalist>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">参考完成时间</div>
+                    <div class="syfe-rr__inlinerow">
+                        <input class="b3-text-field syfe-rr__input" id="rr-f-completed" type="datetime-local" value="${esc(item.completedAt)}" />
+                        <button type="button" class="b3-button b3-button--outline syfe-rr__smallbtn" data-rr-act="completed-now" data-id="${esc(item.id)}">现在</button>
+                    </div>
+                    <div class="syfe-rr__fielddesc">设为「已并入」且未填写时会自动记录当前时间。</div>
+                </div>
+            </div>
             <div class="syfe-rr__field">
                 <div class="syfe-rr__fieldlabel">来源标识</div>
                 <div class="syfe-rr__fielddesc">上游插件 id、模块目录名或自定义标识；扫描时按类型 + 来源标识合并。</div>
@@ -392,13 +487,59 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 <div class="syfe-rr__fielddesc">记录该参考资源对应到本插件的哪项功能。</div>
                 <input class="b3-text-field syfe-rr__input" id="rr-f-feature" type="text" value="${esc(item.feature)}" placeholder="例如 编辑工具条 / 浏览器套件" />
             </div>
+            <div class="syfe-rr__archivecard">
+                <div class="syfe-rr__sectiontitle">参考档案</div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">参考时的上游版本与提交</div>
+                    <div class="syfe-rr__fielddesc">记录开始/完成参考时依据的上游版本与 Git 提交；「记录上游基线」读取本地参考目录当前 HEAD 与版本。</div>
+                    <div class="syfe-rr__grid2">
+                        <input class="b3-text-field syfe-rr__input" id="rr-f-refversion" type="text" value="${esc(item.referenceVersion)}" placeholder="参考版本，例如 4.1.15" />
+                        <div class="syfe-rr__inlinerow">
+                            <input class="b3-text-field syfe-rr__input" id="rr-f-refcommit" type="text" value="${esc(item.referenceCommit)}" placeholder="参考提交 hash" />
+                            <button type="button" class="b3-button b3-button--outline syfe-rr__smallbtn" data-rr-act="capture-baseline" data-id="${esc(item.id)}" ${updatingUpstream ? "disabled" : ""}>取当前基线</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">已参考的功能</div>
+                    <div class="syfe-rr__fielddesc">记录已从该参考资源迁入/补齐的功能，每行一项。</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea" id="rr-f-referenced" placeholder="例如：自定义命令前缀/后缀插入&#10;正则替换命令">${esc(item.referencedFeatures)}</textarea>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">还没参考的功能</div>
+                    <div class="syfe-rr__fielddesc">记录尚未迁入的功能或后续待办，每行一项。</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea" id="rr-f-unreferenced" placeholder="例如：多光标编辑&#10;移动端同步">${esc(item.unreferencedFeatures)}</textarea>
+                </div>
+            </div>
+            <div class="syfe-rr__upstream${hasUpdates ? " has-updates" : ""}">
+                <div class="syfe-rr__upstreamhead">
+                    <div>
+                        <div class="syfe-rr__sectiontitle">参考之后的上游更新</div>
+                        <div class="syfe-rr__fielddesc">按参考提交（无则按参考完成时间）对比本地参考目录的 Git 历史，自动列出新提交、新功能与新版本；字段可手动修正。</div>
+                    </div>
+                    <button type="button" class="b3-button b3-button--outline syfe-rr__smallbtn" data-rr-act="scan-updates-current" data-id="${esc(item.id)}" ${updatingUpstream ? "disabled" : ""}>${updatingUpstream ? "扫描中…" : "扫描上游更新"}</button>
+                </div>
+                ${hasUpdates ? `<div class="syfe-rr__updatebanner">参考之后发现上游更新，可对照下方内容决定是否继续迁移。</div>` : ""}
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">新版本</div>
+                    <input class="b3-text-field syfe-rr__input" id="rr-f-newversion" type="text" value="${esc(item.newVersion)}" placeholder="参考之后上游发布的新版本或 tag" />
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">新提交</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea syfe-rr__textarea--tall" id="rr-f-newcommits" placeholder="参考完成后上游新增的提交，每行一条（短 hash 日期 标题）">${esc(item.newCommits)}</textarea>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">新功能</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea" id="rr-f-newfeatures" placeholder="从上游新提交提取的新功能，每行一项">${esc(item.newFeatures)}</textarea>
+                </div>
+            </div>
             <div class="syfe-rr__grid2">
                 <div class="syfe-rr__field">
                     <div class="syfe-rr__fieldlabel">作者</div>
                     <input class="b3-text-field syfe-rr__input" id="rr-f-author" type="text" value="${esc(item.author)}" />
                 </div>
                 <div class="syfe-rr__field">
-                    <div class="syfe-rr__fieldlabel">版本</div>
+                    <div class="syfe-rr__fieldlabel">当前上游版本</div>
                     <input class="b3-text-field syfe-rr__input" id="rr-f-version" type="text" value="${esc(item.version)}" />
                 </div>
             </div>
@@ -527,6 +668,139 @@ export function openReferenceResourcesDialog(plugin: any): void {
         }
     }
 
+    async function captureBaselineFor(
+        item: ReferenceResource | null,
+        opts: {silent?: boolean} = {},
+    ): Promise<void> {
+        if (!item) return;
+        const p = item.localPath.trim();
+        if (!p) {
+            if (!opts.silent) showMessage("这条参考资源没有设置本地路径，无法读取上游基线", 3200, "info");
+            return;
+        }
+        if (!isLocalPathAvailable(p)) {
+            if (!opts.silent) showMessage(`本地目录不存在：${p}`, 4200, "error");
+            return;
+        }
+        if (updatingUpstream) return;
+        updatingUpstream = true;
+        try {
+            if (!opts.silent) setStatus(`正在读取「${item.name}」的上游版本与提交…`);
+            if (isAlive()) {
+                renderSidebar();
+                renderList();
+                if (currentId === item.id) renderDetail();
+            }
+            await delay(20);
+            const baseline = await readReferenceUpstreamBaseline(p);
+            if (!baseline) {
+                updatingUpstream = false;
+                if (isAlive()) renderAll();
+                if (!opts.silent) {
+                    const msg = "读取上游基线失败：本地目录里没有 Git 仓库，也没有找到 manifest/package 版本清单";
+                    setStatus(msg);
+                    showMessage(msg, 4200, "error");
+                }
+                return;
+            }
+            const patch: Partial<ReferenceResource> = {
+                newCommits: "",
+                newFeatures: "",
+                newVersion: "",
+            };
+            if (baseline.commit) patch.referenceCommit = baseline.commit;
+            if (baseline.version) patch.referenceVersion = baseline.version;
+            if (!patch.referenceCommit && !patch.referenceVersion) {
+                updatingUpstream = false;
+                if (isAlive()) renderAll();
+                if (!opts.silent) showMessage("没有读取到版本或提交；请确认本地目录是 Git 仓库或包含版本清单", 4200, "info");
+                return;
+            }
+            patchReferenceResource(item, patch);
+            saveSettings();
+            updatingUpstream = false;
+            if (isAlive()) {
+                renderSidebar();
+                renderList();
+                if (currentId === item.id) renderDetail();
+            }
+            const parts: string[] = [];
+            if (baseline.commit) parts.push(`提交 ${shortReferenceCommit(baseline.commit)}`);
+            if (baseline.version) parts.push(`版本 ${baseline.version}`);
+            const msg = `已记录「${item.name}」上游基线：${parts.join("，")}`;
+            if (!opts.silent) {
+                setStatus(msg);
+                showMessage(msg, 3200, "info");
+            } else {
+                setStatus(`已自动记录「${item.name}」参考基线：${parts.join("，")}`);
+            }
+        } catch (err: any) {
+            updatingUpstream = false;
+            if (isAlive()) renderAll();
+            if (!opts.silent) {
+                const msg = `读取上游基线失败：${String(err?.message || err)}`;
+                setStatus(msg);
+                showMessage(msg, 4600, "error");
+            }
+        }
+    }
+
+    async function runUpstreamScanCurrent(item: ReferenceResource | null): Promise<void> {
+        if (!item || updatingUpstream) return;
+        updatingUpstream = true;
+        try {
+            setStatus(`正在检查「${item.name}」参考之后的上游更新…`);
+            if (isAlive()) {
+                renderSidebar();
+                renderList();
+                renderDetail();
+            }
+            await delay(20);
+            const check = await refreshReferenceResourceUpstream(item);
+            saveSettings();
+            updatingUpstream = false;
+            if (isAlive()) renderAll();
+            const msg = check.ok
+                ? `上游检查：${item.name} · ${check.message}`
+                : `上游检查失败：${check.message}`;
+            setStatus(msg);
+            showMessage(msg, 4600, check.ok ? "info" : "error");
+        } catch (err: any) {
+            updatingUpstream = false;
+            if (isAlive()) renderAll();
+            const msg = `上游检查失败：${String(err?.message || err)}`;
+            setStatus(msg);
+            showMessage(msg, 4600, "error");
+        }
+    }
+
+    async function runUpstreamScanAll(): Promise<void> {
+        if (updatingUpstream) return;
+        updatingUpstream = true;
+        try {
+            setStatus("正在扫描已记录参考基线的本地资源，对照上游 Git 历史检查新提交、新功能与新版本…");
+            if (isAlive()) {
+                renderSidebar();
+                renderList();
+                renderDetail();
+            }
+            await delay(30);
+            const result = await refreshAllReferenceResourceUpstream(settings.resources);
+            saveSettings();
+            updatingUpstream = false;
+            if (isAlive()) renderAll();
+            const msg = `上游更新扫描完成：检查 ${result.checked} 个，更新 ${result.updated} 个，发现参考后更新 ${result.withUpdates} 个${result.failed ? `，检查失败/跳过 ${result.failed} 个` : ""}（仅扫描已记录参考版本/提交/完成时间且本地可用的目录）`;
+            setStatus(msg);
+            showMessage(msg, 5200, "info");
+        } catch (err: any) {
+            updatingUpstream = false;
+            if (isAlive()) renderAll();
+            const msg = `扫描上游更新失败：${String(err?.message || err)}`;
+            setStatus(msg);
+            showMessage(msg, 5000, "error");
+        }
+    }
+
     function handleImportText(raw: string): void {
         try {
             const result = importReferenceResources(settings, raw);
@@ -586,6 +860,52 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 return;
             case "feature":
                 patchReferenceResource(item, {feature: value.trim().slice(0, 240)});
+                saveSettings();
+                renderList();
+                return;
+            case "tasktype":
+                patchReferenceResource(item, {taskType: value.trim().slice(0, 80) || "未分类"});
+                saveSettings();
+                renderSidebar();
+                renderList();
+                return;
+            case "completed":
+                patchReferenceResource(item, {completedAt: normalizeReferenceDateTime(value)});
+                saveSettings();
+                renderList();
+                return;
+            case "refversion":
+                patchReferenceResource(item, {referenceVersion: value.trim().slice(0, 80)});
+                saveSettings();
+                renderList();
+                return;
+            case "refcommit":
+                patchReferenceResource(item, {referenceCommit: value.trim().slice(0, 80)});
+                saveSettings();
+                renderList();
+                return;
+            case "referenced":
+                patchReferenceResource(item, {referencedFeatures: value.slice(0, 4000)});
+                saveSettings();
+                renderList();
+                return;
+            case "unreferenced":
+                patchReferenceResource(item, {unreferencedFeatures: value.slice(0, 4000)});
+                saveSettings();
+                renderList();
+                return;
+            case "newversion":
+                patchReferenceResource(item, {newVersion: value.trim().slice(0, 80)});
+                saveSettings();
+                renderList();
+                return;
+            case "newcommits":
+                patchReferenceResource(item, {newCommits: value.slice(0, 12000)});
+                saveSettings();
+                renderList();
+                return;
+            case "newfeatures":
+                patchReferenceResource(item, {newFeatures: value.slice(0, 6000)});
                 saveSettings();
                 renderList();
                 return;
@@ -709,12 +1029,47 @@ export function openReferenceResourcesDialog(plugin: any): void {
             case "rr-f-status": {
                 const item = resourceById(currentId);
                 if (item) {
-                    patchReferenceResource(item, {status: target.value as ReferenceResourceStatus});
+                    const status = target.value as ReferenceResourceStatus;
+                    const patch: Partial<ReferenceResource> = {status};
+                    if (status === "included" && !item.completedAt) {
+                        patch.completedAt = formatLocalDateTime(new Date());
+                    }
+                    patchReferenceResource(item, patch);
                     saveSettings();
                     renderAll();
+                    if (status === "included" && (!item.referenceCommit || !item.referenceVersion)) {
+                        void captureBaselineFor(item, {silent: true});
+                    }
                 }
                 return;
             }
+            case "rr-f-tasktype":
+                updateDetailField("tasktype", target.value);
+                return;
+            case "rr-f-completed":
+                updateDetailField("completed", target.value);
+                return;
+            case "rr-f-refversion":
+                updateDetailField("refversion", target.value);
+                return;
+            case "rr-f-refcommit":
+                updateDetailField("refcommit", target.value);
+                return;
+            case "rr-f-referenced":
+                updateDetailField("referenced", target.value);
+                return;
+            case "rr-f-unreferenced":
+                updateDetailField("unreferenced", target.value);
+                return;
+            case "rr-f-newversion":
+                updateDetailField("newversion", target.value);
+                return;
+            case "rr-f-newcommits":
+                updateDetailField("newcommits", target.value);
+                return;
+            case "rr-f-newfeatures":
+                updateDetailField("newfeatures", target.value);
+                return;
             case "rr-f-source":
                 updateDetailField("source", target.value);
                 return;
@@ -794,33 +1149,34 @@ export function openReferenceResourcesDialog(plugin: any): void {
                     renderList();
                     return;
                 case "filter-favorites":
-                    filter = {query: filter.query, type: "all", status: "all", tag: null, favoritesOnly: true};
+                    applyFilter({favoritesOnly: true});
                     renderSidebar();
                     renderList();
                     return;
                 case "filter-status": {
                     const status = (actEl.getAttribute("data-status") || "all") as ReferenceResourceStatus;
-                    filter = {query: filter.query, type: "all", status, tag: null, favoritesOnly: false};
+                    applyFilter({status});
                     renderSidebar();
                     renderList();
                     return;
                 }
                 case "filter-type": {
                     const type = (actEl.getAttribute("data-type") || "all") as ReferenceResourceType;
-                    filter = {query: filter.query, type, status: "all", tag: null, favoritesOnly: false};
+                    applyFilter({type});
+                    renderSidebar();
+                    renderList();
+                    return;
+                }
+                case "filter-task-type": {
+                    const taskType = actEl.getAttribute("data-tasktype") || "";
+                    applyFilter({taskType: filter.taskType === taskType ? null : taskType});
                     renderSidebar();
                     renderList();
                     return;
                 }
                 case "filter-tag": {
                     const tag = actEl.getAttribute("data-tag") || "";
-                    filter = {
-                        query: filter.query,
-                        type: "all",
-                        status: "all",
-                        tag: filter.tag === tag ? null : tag,
-                        favoritesOnly: false,
-                    };
+                    applyFilter({tag: filter.tag === tag ? null : tag});
                     renderSidebar();
                     renderList();
                     return;
@@ -846,6 +1202,24 @@ export function openReferenceResourcesDialog(plugin: any): void {
                     return;
                 case "scan":
                     void runScan(actEl.getAttribute("data-kind") === "siyuan" ? "siyuan" : "obsidian");
+                    return;
+                case "capture-baseline":
+                    void captureBaselineFor(resourceById(id));
+                    return;
+                case "completed-now": {
+                    const item = resourceById(id);
+                    if (!item) return;
+                    patchReferenceResource(item, {completedAt: formatLocalDateTime(new Date())});
+                    saveSettings();
+                    renderAll();
+                    setStatus(`已将「${item.name}」的参考完成时间设为现在（${formatReferenceDateTime(item.completedAt)}）`);
+                    return;
+                }
+                case "scan-updates-current":
+                    void runUpstreamScanCurrent(resourceById(id));
+                    return;
+                case "scan-updates-all":
+                    void runUpstreamScanAll();
                     return;
                 case "open-root": {
                     const kind = actEl.getAttribute("data-kind") === "siyuan" ? "siyuan" : "obsidian";

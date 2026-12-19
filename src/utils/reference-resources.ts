@@ -4,6 +4,7 @@
 // - 支持从本地 Obsidian 参考库 / 思源插件目录扫描并同步元数据与本地路径；
 // - 状态、标签、备注、收藏、对应功能等信息保存在本插件 reference-resources.json。
 import {getNativeRequire, isNodeModulesAvailable} from "./native-require";
+import {gitLocalRead} from "../api/git-local";
 
 export type ReferenceResourceType = "obsidian" | "siyuan" | "other";
 export type ReferenceResourceStatus = "included" | "referenced" | "pending" | "excluded";
@@ -25,6 +26,24 @@ export interface ReferenceResource {
     note: string;
     /** 对应本插件功能 / 并入位置。 */
     feature: string;
+    /** 参考任务类型（功能迁移 / 功能补齐 / 缺陷修复 / 调研审计…）。 */
+    taskType: string;
+    /** 参考完成时间，本地时间 YYYY-MM-DDTHH:mm。 */
+    completedAt: string;
+    /** 已参考的上游功能清单（多行文本）。 */
+    referencedFeatures: string;
+    /** 参考时依据的上游版本。 */
+    referenceVersion: string;
+    /** 参考时依据的上游提交（Git hash）。 */
+    referenceCommit: string;
+    /** 还有哪些功能没参考（多行文本）。 */
+    unreferencedFeatures: string;
+    /** 参考完成之后上游新增的提交列表（多行文本）。 */
+    newCommits: string;
+    /** 参考完成之后上游新增的功能（多行文本）。 */
+    newFeatures: string;
+    /** 参考完成之后上游发布的新版本。 */
+    newVersion: string;
     favorite: boolean;
     /** 是否来自内置目录（恢复内置目录时用于重新补种）。 */
     builtin: boolean;
@@ -49,6 +68,7 @@ export interface ReferenceResourceFilter {
     status: ReferenceResourceStatus | "all";
     tag: string | null;
     favoritesOnly: boolean;
+    taskType: string | null;
 }
 
 export interface ScannedReferenceResource {
@@ -110,6 +130,18 @@ export const REFERENCE_STATUS_LABELS: Record<ReferenceResourceStatus, string> = 
 
 export const REFERENCE_STATUS_ORDER: ReferenceResourceStatus[] = ["included", "referenced", "pending", "excluded"];
 export const REFERENCE_TYPE_ORDER: ReferenceResourceType[] = ["obsidian", "siyuan", "other"];
+
+/** 任务类型建议项；界面输入框支持自由填写其他类型。 */
+export const REFERENCE_TASK_TYPES = [
+    "功能迁移",
+    "功能补齐",
+    "缺陷修复",
+    "界面优化",
+    "性能优化",
+    "调研审计",
+    "版本同步",
+    "其他",
+];
 
 // 口径：title|上游|说明|作者|版本|许可|链接|标签|对应功能
 // 由参考仓库 modules/*/manifest.json、package.json、README 与 LICENSE 汇编而成。
@@ -346,6 +378,56 @@ function text(value: unknown): string {
     return typeof value === "string" ? value.trim() : "";
 }
 
+function pad2(n: number): string {
+    return String(n).padStart(2, "0");
+}
+
+/** Date → datetime-local 输入框使用的本地时间 YYYY-MM-DDTHH:mm。 */
+export function formatLocalDateTime(date: Date): string {
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+/** 规范化参考完成时间：兼容日期、本地时间、ISO UTC/带时区时间，统一存为本地 YYYY-MM-DDTHH:mm。 */
+export function normalizeReferenceDateTime(raw: unknown): string {
+    const s = text(raw).slice(0, 80);
+    if (!s) return "";
+    const m = /^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?)?/.exec(s);
+    if (m) {
+        const y = m[1];
+        const mo = pad2(Math.min(12, Math.max(1, Number(m[2]))));
+        const d = pad2(Math.min(31, Math.max(1, Number(m[3]))));
+        const hh = pad2(Math.min(23, Math.max(0, Number(m[4] ?? 0))));
+        const mm = pad2(Math.min(59, Math.max(0, Number(m[5] ?? 0))));
+        // 带明确时区（Z / +08:00）的 ISO 时间按本地时区换算后再存。
+        if (/(?:[zZ]|[+-]\d{2}:?\d{2})$/.test(s) && /[T ]\d{1,2}:\d{2}/.test(s)) {
+            const parsed = new Date(s);
+            if (!Number.isNaN(parsed.getTime())) return formatLocalDateTime(parsed);
+        }
+        return `${y}-${mo}-${d}T${hh}:${mm}`;
+    }
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) return formatLocalDateTime(parsed);
+    return "";
+}
+
+/** 参考完成时间的展示格式 YYYY-MM-DD HH:mm。 */
+export function formatReferenceDateTime(value: unknown): string {
+    const normalized = normalizeReferenceDateTime(value);
+    if (!normalized) return text(value);
+    return normalized.replace("T", " ");
+}
+
+/** 提交 hash 缩略展示（最多 9 位）。 */
+export function shortReferenceCommit(value: unknown): string {
+    const s = text(value);
+    return s.length > 9 ? s.slice(0, 9) : s;
+}
+
+/** 判断参考完成之后上游是否有新提交 / 新功能 / 新版本。 */
+export function referenceResourceHasUpdates(resource: ReferenceResource): boolean {
+    return !!(resource.newCommits.trim() || resource.newFeatures.trim() || resource.newVersion.trim());
+}
+
 function localizedText(value: unknown): string {
     if (typeof value === "string") return value.trim();
     if (value && typeof value === "object") {
@@ -451,6 +533,15 @@ function seedToResource(seed: BuiltinReferenceSeed, settings: ReferenceResourceS
         tags: stringList(seed.tags),
         note: seed.note,
         feature: seed.feature,
+        taskType: "功能迁移",
+        completedAt: "",
+        referencedFeatures: "",
+        referenceVersion: "",
+        referenceCommit: "",
+        unreferencedFeatures: "",
+        newCommits: "",
+        newFeatures: "",
+        newVersion: "",
         favorite: false,
         builtin: true,
         createdAt: now,
@@ -515,6 +606,40 @@ function sanitizeResource(raw: unknown, index: number, idSeed?: string): Referen
         tags: stringList(obj.tags),
         note: typeof obj.note === "string" ? obj.note.slice(0, 4000) : "",
         feature: text(obj.feature).slice(0, 240),
+        taskType:
+            typeof obj.taskType === "string"
+                ? text(obj.taskType).slice(0, 80)
+                : typeof obj.task_type === "string"
+                  ? text(obj.task_type).slice(0, 80)
+                  : "功能迁移",
+        completedAt: normalizeReferenceDateTime(obj.completedAt ?? obj.completed_at ?? obj.completedTime),
+        referencedFeatures:
+            typeof obj.referencedFeatures === "string"
+                ? obj.referencedFeatures.slice(0, 4000)
+                : Array.isArray(obj.referencedFeatures)
+                  ? stringList(obj.referencedFeatures, 200).join("\n")
+                  : "",
+        referenceVersion: text(obj.referenceVersion ?? obj.reference_version).slice(0, 80),
+        referenceCommit: text(obj.referenceCommit ?? obj.reference_commit ?? obj.commit).slice(0, 80),
+        unreferencedFeatures:
+            typeof obj.unreferencedFeatures === "string"
+                ? obj.unreferencedFeatures.slice(0, 4000)
+                : Array.isArray(obj.unreferencedFeatures)
+                  ? stringList(obj.unreferencedFeatures, 200).join("\n")
+                  : "",
+        newCommits:
+            typeof obj.newCommits === "string"
+                ? obj.newCommits.slice(0, 12000)
+                : Array.isArray(obj.newCommits)
+                  ? stringList(obj.newCommits, 300).join("\n")
+                  : "",
+        newFeatures:
+            typeof obj.newFeatures === "string"
+                ? obj.newFeatures.slice(0, 6000)
+                : Array.isArray(obj.newFeatures)
+                  ? stringList(obj.newFeatures, 200).join("\n")
+                  : "",
+        newVersion: text(obj.newVersion ?? obj.new_version).slice(0, 80),
         favorite: obj.favorite === true,
         builtin: obj.builtin === true,
         createdAt,
@@ -602,6 +727,15 @@ export function createReferenceResource(settings: ReferenceResourceSettings, typ
         tags: ["自定义"],
         note: "",
         feature: "",
+        taskType: "功能迁移",
+        completedAt: "",
+        referencedFeatures: "",
+        referenceVersion: "",
+        referenceCommit: "",
+        unreferencedFeatures: "",
+        newCommits: "",
+        newFeatures: "",
+        newVersion: "",
         favorite: false,
         builtin: false,
         createdAt: now,
@@ -616,6 +750,7 @@ export function referenceResourceMatches(resource: ReferenceResource, filter: Re
     if (filter.status !== "all" && resource.status !== filter.status) return false;
     if (filter.favoritesOnly && !resource.favorite) return false;
     if (filter.tag !== null && !resource.tags.some((tag) => tag === filter.tag)) return false;
+    if (filter.taskType !== null && resource.taskType !== filter.taskType) return false;
     const q = filter.query.trim().toLowerCase();
     if (!q) return true;
     const haystack = [
@@ -631,6 +766,16 @@ export function referenceResourceMatches(resource: ReferenceResource, filter: Re
         resource.localPath,
         resource.feature,
         resource.note,
+        resource.taskType,
+        resource.completedAt,
+        formatReferenceDateTime(resource.completedAt),
+        resource.referencedFeatures,
+        resource.referenceVersion,
+        resource.referenceCommit,
+        resource.unreferencedFeatures,
+        resource.newCommits,
+        resource.newFeatures,
+        resource.newVersion,
         resource.tags.join(" "),
     ]
         .join("\n")
@@ -685,6 +830,22 @@ export function allReferenceTags(resources: ReferenceResource[]): string[] {
     return [...counts.entries()]
         .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
         .map(([tag]) => tag);
+}
+
+export function countReferenceByTaskType(resources: ReferenceResource[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const item of resources) {
+        const key = item.taskType || "未分类";
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+}
+
+export function allReferenceTaskTypes(resources: ReferenceResource[]): string[] {
+    const counts = countReferenceByTaskType(resources);
+    return [...counts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+        .map(([taskType]) => taskType);
 }
 
 export function updateReferenceResourceTags(resource: ReferenceResource, rawInput: string): void {
@@ -984,6 +1145,15 @@ function scannedToResource(
         tags: stringList(scan.tags),
         note: "",
         feature: "",
+        taskType: "功能迁移",
+        completedAt: "",
+        referencedFeatures: "",
+        referenceVersion: "",
+        referenceCommit: "",
+        unreferencedFeatures: "",
+        newCommits: "",
+        newFeatures: "",
+        newVersion: "",
         favorite: false,
         builtin: false,
         createdAt: now,
@@ -991,7 +1161,7 @@ function scannedToResource(
     };
 }
 
-/** 扫描结果合并进现有资源：保留用户的 status / tags / note / favorite / feature。 */
+/** 扫描结果合并进现有资源：保留用户的 status / tags / note / favorite / feature 与全部参考档案字段。 */
 export function mergeScannedReferenceResources(
     settings: ReferenceResourceSettings,
     scanned: ScannedReferenceResource[],
@@ -1035,6 +1205,13 @@ export function mergeScannedReferenceResources(
         if (scan.version && existing.version !== scan.version) {
             existing.version = scan.version;
             changed = true;
+            // 已记录参考版本时，扫描发现上游版本变化即同步「参考之后的新版本」。
+            if (existing.referenceVersion && scan.version !== existing.referenceVersion) {
+                if (existing.newVersion !== scan.version) {
+                    existing.newVersion = scan.version;
+                    changed = true;
+                }
+            }
         }
         if (scan.localPath && existing.localPath !== scan.localPath) {
             existing.localPath = scan.localPath;
@@ -1053,7 +1230,7 @@ export function mergeScannedReferenceResources(
 export function exportReferenceResources(settings: ReferenceResourceSettings): string {
     return JSON.stringify(
         {
-            version: 1,
+            version: 2,
             exportedAt: new Date().toISOString(),
             obsidianRoot: settings.obsidianRoot,
             siyuanRoot: settings.siyuanRoot,
@@ -1111,4 +1288,485 @@ export function patchReferenceResource(
 ): void {
     Object.assign(resource, patch);
     resource.updatedAt = Date.now();
+}
+
+// === 上游 Git 基线、参考后新提交与新版本检测（仅桌面端 Node + 本地参考源码可用） ===
+
+export interface ReferenceUpstreamSnapshot {
+    repoRoot: string;
+    relativePath: string;
+    commit: string;
+    version: string;
+    tag: string;
+}
+
+export interface ReferenceUpstreamUpdate {
+    ok: boolean;
+    message: string;
+    snapshot: ReferenceUpstreamSnapshot | null;
+    baselineCommit: string;
+    baselineVersion: string;
+    baselineSource: "commit" | "completedAt" | "none";
+    currentVersion: string;
+    newCommits: string;
+    newFeatures: string;
+    newVersion: string;
+    commitCount: number;
+}
+
+export interface ReferenceUpstreamBatchResult {
+    checked: number;
+    updated: number;
+    failed: number;
+    withUpdates: number;
+}
+
+function readLocalReferenceVersion(dir: string): string {
+    const nat = fsRequire();
+    if (!nat) return "";
+    for (const name of ["manifest.json", "package.json", "plugin.json"]) {
+        const json = readJsonFile(nat.fs, nat.path.join(dir, name));
+        const version = text(json?.version).slice(0, 80);
+        if (version) return version;
+    }
+    return "";
+}
+
+async function readReferenceGitSnapshot(localPath: string): Promise<ReferenceUpstreamSnapshot | null> {
+    const dir = text(localPath);
+    if (!dir || !isLocalPathAvailable(dir)) return null;
+    let repoRoot = "";
+    let relativePath = "";
+    let commit = "";
+    let tag = "";
+    try {
+        repoRoot = text(await gitLocalRead(dir, ["rev-parse", "--show-toplevel"])).trim();
+    } catch {
+        repoRoot = "";
+    }
+    if (repoRoot) {
+        try {
+            relativePath = text(await gitLocalRead(dir, ["rev-parse", "--show-prefix"]))
+                .trim()
+                .replace(/\\/g, "/")
+                .replace(/\/+$/, "");
+        } catch {
+            relativePath = "";
+        }
+        try {
+            commit = text(await gitLocalRead(dir, ["rev-parse", "--short=9", "HEAD"])).trim();
+        } catch {
+            commit = "";
+        }
+        try {
+            tag = text(await gitLocalRead(dir, ["describe", "--tags", "--abbrev=0"])).trim();
+        } catch {
+            tag = "";
+        }
+    }
+    const version = readLocalReferenceVersion(dir);
+    if (!repoRoot && !version) return null;
+    return {repoRoot, relativePath, commit, version, tag};
+}
+
+function cleanReferenceCommitValue(value: unknown): string {
+    return text(value).replace(/^["'`]+|["'`]+$/g, "").slice(0, 80);
+}
+
+/** 读取参考源当前上游版本和提交，用于「记录上游基线」。 */
+export async function readReferenceUpstreamBaseline(
+    localPath: string,
+): Promise<{commit: string; version: string; tag: string} | null> {
+    const snapshot = await readReferenceGitSnapshot(localPath);
+    if (!snapshot) return null;
+    return {
+        commit: snapshot.commit,
+        version: snapshot.version || snapshot.tag,
+        tag: snapshot.tag,
+    };
+}
+
+async function readVersionAtGitCommit(
+    repoRoot: string,
+    commit: string,
+    relativePath: string,
+): Promise<string> {
+    const base = relativePath ? `${relativePath.replace(/\/+$/, "")}/` : "";
+    for (const name of ["manifest.json", "package.json", "plugin.json"]) {
+        try {
+            const raw = await gitLocalRead(repoRoot, ["show", `${commit}:${base}${name}`]);
+            const json = JSON.parse(raw);
+            const version = text(json?.version).slice(0, 80);
+            if (version) return version;
+        } catch {
+            // 该提交下没有此文件，继续尝试下一个版本清单
+        }
+    }
+    return "";
+}
+
+async function collectPostBaselineTags(
+    repoRoot: string,
+    baselineCommit: string,
+    baselineIso: string,
+): Promise<string[]> {
+    const tags: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string): void => {
+        const tag = value.trim();
+        if (!tag || seen.has(tag)) return;
+        seen.add(tag);
+        tags.push(tag);
+    };
+    if (baselineCommit) {
+        try {
+            const raw = await gitLocalRead(repoRoot, [
+                "log",
+                `${baselineCommit}..HEAD`,
+                "--simplify-by-decoration",
+                "--decorate=short",
+                "--pretty=format:%D",
+                "-n",
+                "120",
+            ]);
+            for (const line of raw.split("\n")) {
+                const matches = line.matchAll(/tag:\s*([^,\)]+)/g);
+                for (const m of matches) add(m[1] || "");
+            }
+        } catch {
+            // 忽略标签读取失败
+        }
+        return tags;
+    }
+    if (baselineIso) {
+        const cutoff = new Date(baselineIso).getTime();
+        if (Number.isFinite(cutoff)) {
+            try {
+                const raw = await gitLocalRead(repoRoot, [
+                    "for-each-ref",
+                    "--sort=-creatordate",
+                    "--format=%(refname:short)%09%(creatordate:iso8601)",
+                    "refs/tags",
+                ]);
+                for (const line of raw.split("\n")) {
+                    const [tag, dateRaw] = line.split("\t");
+                    const time = new Date(dateRaw || "").getTime();
+                    if (tag && Number.isFinite(time) && time > cutoff) add(tag);
+                }
+            } catch {
+                // 忽略标签读取失败
+            }
+        }
+    }
+    return tags;
+}
+
+function extractNewFeaturesFromSubjects(subjects: string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const nonFeature = /^(fix|bugfix|docs?|chore|refactor|test|tests|style|ci|build|revert|修复|文档|重构|测试|样式|杂项)(\([^)]*\))?!?[:：]\s*/i;
+    const featureHead = /^(feat|feature|add|support|introduce|implement|新增|增加|支持|实现|添加)(\([^)]*\))?!?[:：]?\s*/i;
+    for (const raw of subjects) {
+        const subject = raw.trim();
+        if (!subject || nonFeature.test(subject)) continue;
+        const isFeature =
+            /^(feat|feature|add|support|introduce|implement)(\([^)]*\))?!?[:：]\s*/i.test(subject) ||
+            /(新增|增加|支持|实现|添加|新功能|feat|feature|add support|introduce)/i.test(subject);
+        if (!isFeature) continue;
+        const cleaned = subject.replace(featureHead, "").trim() || subject;
+        const key = cleaned.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(cleaned.slice(0, 180));
+        if (out.length >= 30) break;
+    }
+    return out;
+}
+
+interface ParsedGitCommitLine {
+    short: string;
+    date: string;
+    subject: string;
+}
+
+function parseGitLogCommitLines(raw: string): ParsedGitCommitLine[] {
+    const out: ParsedGitCommitLine[] = [];
+    for (const line of raw.split(/\r?\n/)) {
+        if (!line.trim()) continue;
+        const parts = line.split("\t");
+        if (parts.length < 3) continue;
+        const short = text(parts[0]);
+        const date = text(parts[1]).slice(0, 10);
+        const subject = parts.slice(2).join("\t").trim();
+        if (!short) continue;
+        out.push({short, date, subject});
+    }
+    return out;
+}
+
+/** 对照参考提交 / 完成时间，检测上游在参考之后的新提交、新功能与新版本（不修改资源）。 */
+export async function inspectReferenceUpstream(resource: ReferenceResource): Promise<ReferenceUpstreamUpdate> {
+    const empty: ReferenceUpstreamUpdate = {
+        ok: false,
+        message: "该资源没有可用的本地参考目录",
+        snapshot: null,
+        baselineCommit: "",
+        baselineVersion: "",
+        baselineSource: "none",
+        currentVersion: "",
+        newCommits: "",
+        newFeatures: "",
+        newVersion: "",
+        commitCount: 0,
+    };
+    const snapshot = await readReferenceGitSnapshot(resource.localPath);
+    if (!snapshot) {
+        return {...empty, message: "本地参考目录不存在，或未找到 manifest/package 版本信息"};
+    }
+    const currentVersion = snapshot.version || snapshot.tag;
+    if (!snapshot.repoRoot) {
+        const newVersion =
+            resource.referenceVersion && currentVersion && currentVersion !== resource.referenceVersion
+                ? currentVersion
+                : "";
+        return {
+            ok: true,
+            message: newVersion
+                ? `未找到 Git 仓库，仅按版本清单发现新版本 ${newVersion}`
+                : "未找到 Git 仓库，仅比较了版本清单",
+            snapshot,
+            baselineCommit: "",
+            baselineVersion: resource.referenceVersion || "",
+            baselineSource: "none",
+            currentVersion,
+            newCommits: "",
+            newFeatures: "",
+            newVersion,
+            commitCount: 0,
+        };
+    }
+
+    let baselineFull = "";
+    let baselineSource: "commit" | "completedAt" | "none" = "none";
+    const recordedCommit = cleanReferenceCommitValue(resource.referenceCommit);
+    if (recordedCommit) {
+        try {
+            baselineFull = text(
+                await gitLocalRead(snapshot.repoRoot, ["rev-parse", "--verify", `${recordedCommit}^{commit}`]),
+            ).trim();
+            if (baselineFull) baselineSource = "commit";
+        } catch {
+            baselineFull = "";
+        }
+    }
+    const completedDate = resource.completedAt ? new Date(resource.completedAt) : null;
+    const completedIso =
+        completedDate && !Number.isNaN(completedDate.getTime()) ? completedDate.toISOString() : "";
+    const pathArgs = snapshot.relativePath ? ["--", snapshot.relativePath] : [];
+    if (!baselineFull && completedIso) {
+        try {
+            const resolved = text(
+                await gitLocalRead(snapshot.repoRoot, [
+                    "rev-list",
+                    "-1",
+                    `--before=${completedIso}`,
+                    "HEAD",
+                    ...pathArgs,
+                ]),
+            ).trim();
+            if (resolved) {
+                baselineFull = resolved;
+                baselineSource = "completedAt";
+            }
+        } catch {
+            baselineFull = "";
+        }
+    }
+
+    let baselineCommit = "";
+    let baselineVersion = "";
+    if (baselineFull) {
+        try {
+            baselineCommit = text(
+                await gitLocalRead(snapshot.repoRoot, ["rev-parse", "--short=9", baselineFull]),
+            ).trim();
+        } catch {
+            baselineCommit = baselineFull.slice(0, 9);
+        }
+        baselineVersion = await readVersionAtGitCommit(snapshot.repoRoot, baselineFull, snapshot.relativePath);
+    }
+
+    let commits: ParsedGitCommitLine[] = [];
+    let commitCount = 0;
+    if (baselineFull) {
+        try {
+            const countRaw = await gitLocalRead(snapshot.repoRoot, [
+                "rev-list",
+                "--count",
+                `${baselineFull}..HEAD`,
+                ...pathArgs,
+            ]);
+            commitCount = Math.max(0, Number(countRaw.trim()) || 0);
+        } catch {
+            commitCount = 0;
+        }
+        try {
+            const logRaw = await gitLocalRead(snapshot.repoRoot, [
+                "log",
+                `${baselineFull}..HEAD`,
+                "--date=short",
+                "--pretty=format:%h%x09%ad%x09%s",
+                "-n",
+                "60",
+                ...pathArgs,
+            ]);
+            commits = parseGitLogCommitLines(logRaw);
+            if (commitCount < commits.length) commitCount = commits.length;
+        } catch {
+            commits = [];
+        }
+    } else if (completedIso) {
+        try {
+            const countRaw = await gitLocalRead(snapshot.repoRoot, [
+                "rev-list",
+                "--count",
+                `--since=${completedIso}`,
+                "HEAD",
+                ...pathArgs,
+            ]);
+            commitCount = Math.max(0, Number(countRaw.trim()) || 0);
+        } catch {
+            commitCount = 0;
+        }
+        try {
+            const logRaw = await gitLocalRead(snapshot.repoRoot, [
+                "log",
+                `--since=${completedIso}`,
+                "--date=short",
+                "--pretty=format:%h%x09%ad%x09%s",
+                "-n",
+                "60",
+                ...pathArgs,
+            ]);
+            commits = parseGitLogCommitLines(logRaw);
+            if (commitCount < commits.length) commitCount = commits.length;
+        } catch {
+            commits = [];
+        }
+    }
+
+    const commitLines = commits.map(
+        (item) => `${item.short}${item.date ? ` ${item.date}` : ""}${item.subject ? ` ${item.subject}` : ""}`.trim(),
+    );
+    if (commitCount > commitLines.length) {
+        commitLines.push(`… 共 ${commitCount} 个新提交，仅列出最近 ${commitLines.length} 条`);
+    }
+    const newCommits = commitLines.join("\n").slice(0, 12000);
+    const newFeatures = extractNewFeaturesFromSubjects(commits.map((item) => item.subject)).join("\n").slice(0, 6000);
+
+    let newVersion = "";
+    if (resource.referenceVersion && currentVersion && currentVersion !== resource.referenceVersion) {
+        newVersion = currentVersion;
+    } else if (!resource.referenceVersion && baselineVersion && currentVersion && currentVersion !== baselineVersion) {
+        newVersion = currentVersion;
+    } else {
+        const tags = await collectPostBaselineTags(snapshot.repoRoot, baselineFull, completedIso);
+        const newTag = tags.find((tag) => tag !== resource.referenceVersion);
+        if (newTag) newVersion = newTag;
+    }
+
+    let message = "";
+    if (!baselineFull && !completedIso) {
+        message = "尚未记录参考提交或参考完成时间，无法对比新提交；请先记录上游基线";
+    } else if (newCommits || newFeatures || newVersion) {
+        message = `发现参考后更新：${commitCount} 个新提交${newFeatures ? `、${newFeatures.split("\n").filter(Boolean).length} 条新功能` : ""}${newVersion ? `、新版本 ${newVersion}` : ""}`;
+    } else {
+        message = "参考之后上游暂无新提交或新版本";
+    }
+
+    return {
+        ok: true,
+        message,
+        snapshot,
+        baselineCommit,
+        baselineVersion,
+        baselineSource,
+        currentVersion,
+        newCommits,
+        newFeatures,
+        newVersion: newVersion.slice(0, 80),
+        commitCount,
+    };
+}
+
+/** 检测并把上游更新写入资源；若未记录参考提交/版本，会按完成时间对应的提交与版本自动补基线。 */
+export async function refreshReferenceResourceUpstream(
+    resource: ReferenceResource,
+): Promise<ReferenceUpstreamUpdate> {
+    const result = await inspectReferenceUpstream(resource);
+    if (!result.ok || !result.snapshot) return result;
+    const before = [
+        resource.version,
+        resource.referenceVersion,
+        resource.referenceCommit,
+        resource.newCommits,
+        resource.newFeatures,
+        resource.newVersion,
+    ].join("\u0000");
+    if (result.currentVersion && resource.version !== result.currentVersion) {
+        resource.version = result.currentVersion.slice(0, 80);
+    }
+    if (!resource.referenceCommit.trim() && result.baselineCommit) {
+        resource.referenceCommit = result.baselineCommit.slice(0, 80);
+    }
+    if (!resource.referenceVersion.trim() && result.baselineVersion) {
+        resource.referenceVersion = result.baselineVersion.slice(0, 80);
+    }
+    resource.newCommits = result.newCommits;
+    resource.newFeatures = result.newFeatures;
+    resource.newVersion = result.newVersion;
+    const after = [
+        resource.version,
+        resource.referenceVersion,
+        resource.referenceCommit,
+        resource.newCommits,
+        resource.newFeatures,
+        resource.newVersion,
+    ].join("\u0000");
+    if (before !== after) resource.updatedAt = Date.now();
+    return result;
+}
+
+/** 批量刷新多条资源的上游更新（并发 4，桌面端 git 只读调用）。 */
+export async function refreshAllReferenceResourceUpstream(
+    resources: ReferenceResource[],
+): Promise<ReferenceUpstreamBatchResult> {
+    const targets = resources.filter(
+        (item) =>
+            item.localPath &&
+            isLocalPathAvailable(item.localPath) &&
+            !!(item.referenceCommit.trim() || item.referenceVersion.trim() || item.completedAt.trim()),
+    );
+    const result: ReferenceUpstreamBatchResult = {checked: 0, updated: 0, failed: 0, withUpdates: 0};
+    let cursor = 0;
+    const worker = async (): Promise<void> => {
+        while (cursor < targets.length) {
+            const item = targets[cursor++];
+            const beforeUpdatedAt = item.updatedAt;
+            try {
+                const check = await refreshReferenceResourceUpstream(item);
+                if (check.ok) {
+                    result.checked++;
+                    if (item.updatedAt !== beforeUpdatedAt) result.updated++;
+                    if (referenceResourceHasUpdates(item)) result.withUpdates++;
+                } else {
+                    result.failed++;
+                }
+            } catch {
+                result.failed++;
+            }
+        }
+    };
+    await Promise.all(Array.from({length: Math.min(4, targets.length)}, () => worker()));
+    return result;
 }
