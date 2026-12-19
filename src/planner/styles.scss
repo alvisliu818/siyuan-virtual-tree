@@ -4516,7 +4516,7 @@
 .syfe-md-tabrows { display: flex; flex-direction: column; gap: 4px; margin: 0 0 8px; }
 .syfe-md-tabrow { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .syfe-md-tabrow__label { font-size: 11px; opacity: 0.6; min-width: 44px; }
-.syfe-md-tab {
+.syfe-md-tasks__tab {
     border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.25));
     background: transparent;
     color: var(--b3-theme-on-surface, inherit);
@@ -4527,9 +4527,9 @@
     cursor: pointer;
     opacity: 0.78;
 }
-.syfe-md-tab em { font-style: normal; font-size: 10px; opacity: 0.65; margin-left: 2px; }
-.syfe-md-tab:hover { opacity: 1; }
-.syfe-md-tab.is-active { background: var(--b3-theme-primary, #4c8bff); border-color: var(--b3-theme-primary, #4c8bff); color: #fff; opacity: 1; }
+.syfe-md-tasks__tab em { font-style: normal; font-size: 10px; opacity: 0.65; margin-left: 2px; }
+.syfe-md-tasks__tab:hover { opacity: 1; }
+.syfe-md-tasks__tab.is-active { background: var(--b3-theme-primary, #4c8bff); border-color: var(--b3-theme-primary, #4c8bff); color: #fff; opacity: 1; }
 .syfe-md-task__field.is-empty { opacity: 0.5; font-style: italic; }
 
 /* 0.6.151 今日视图：最近文件区（life HOME recentFiles） */
