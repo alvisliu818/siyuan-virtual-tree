@@ -2,7 +2,9 @@
 // 支持方案描述、复制/重命名/删除、覆盖、编辑方案 JSON、导出 JSON，
 // 应用前展示当前配置与目标方案的差异并二次确认。
 import {Dialog, showMessage} from "siyuan";
+import {readDir, readTextFile} from "../api/file";
 import {saveConfig} from "../utils/config";
+import {joinPath} from "../utils/path";
 import {
     addProfile,
     diffConfigs,
@@ -42,17 +44,36 @@ function configSize(config: Record<string, any>): number {
     }
 }
 
+const DATA_MAX_BYTES = 512 * 1024;
+
+function fmtBytes(n: number): string {
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
 export async function openConfigProfilesDialog(plugin: any): Promise<void> {
     let store: ConfigProfilesStore = await loadConfigProfiles(plugin);
     let editingId = "";
     let pendingApply: ConfigProfile | null = null;
+    const dataDir = `/data/storage/petal/${plugin?.manifest?.id || "siyuan-virtual-tree"}`;
+    let dataFiles: Array<{name: string; size: number; updated: string}> = [];
+    let dataSearch = "";
+    let selectedDataName = "";
+    let currentDataRaw = "";
+    let dataLoaded = false;
 
     const dialog = new Dialog({
-        title: "配置方案（多套插件配置快照）",
-        width: "800px",
-        height: "660px",
+        title: "配置方案与插件数据",
+        width: "880px",
+        height: "700px",
         content: `<div class="b3-dialog__content syfe-cfgprof">
-            <div class="syfe-cfgprof__hint">一套方案保存当前插件的整份主配置（编辑器、同步、planner、界面等设置）。应用前会自动把当前配置备份为「切换前备份」方案，并展示配置差异；不改动思源全局设置和其他插件。</div>
+            <div class="syfe-cfgprof__tabs">
+                <button class="syfe-cfgprof__tab syfe-cfgprof__tab--active" data-tab="profiles">配置方案</button>
+                <button class="syfe-cfgprof__tab" data-tab="data">插件数据</button>
+            </div>
+            <div data-pane="profiles">
+            <div class="syfe-cfgprof__hint">一套方案保存当前插件的整份主配置（编辑器、同步、planner、界面等设置）。应用其它方案前会自动把当前配置写回当前方案并备份为「切换前备份」方案，同时展示配置差异；不改动思源全局设置和其他插件。</div>
             <div class="syfe-cfgprof__bar">
                 <input class="b3-text-field fn__flex-1" data-role="new-name" placeholder="新方案名称，例如：写作模式" />
                 <input class="b3-text-field fn__flex-1" data-role="new-desc" placeholder="方案描述（可选）" />
@@ -74,6 +95,33 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
                 <div class="syfe-cfgprof__actions">
                     <button class="b3-button b3-button--outline" data-act="import">从 JSON 新建方案</button>
                     <span class="syfe-cfgprof__status" data-role="status"></span>
+                </div>
+            </div>
+            </div>
+            <div data-pane="data" hidden>
+                <div class="syfe-cfgprof__hint">直接编辑本插件数据目录 <code>${esc(dataDir)}</code> 下的 JSON 数据文件（只列出 ≤ 500 KB 的 .json；<code>config.json</code> 与 <code>config-profiles.json</code> 请在「配置方案」页管理）。保存前会校验 JSON，顶层必须是对象；超大文件（缓存、同步基线等）不会载入。</div>
+                <div class="syfe-cfgprof__databar">
+                    <input class="b3-text-field fn__flex-1" data-role="data-search" placeholder="搜索数据文件名…" />
+                    <button class="b3-button b3-button--outline" data-act="data-refresh">刷新文件列表</button>
+                    <span class="syfe-cfgprof__status" data-role="data-count"></span>
+                </div>
+                <div class="syfe-cfgprof__datagrid">
+                    <div class="syfe-cfgprof__datalist" data-role="data-list"></div>
+                    <div class="syfe-cfgprof__dataedit">
+                        <div class="syfe-cfgprof__datahead">
+                            <strong data-role="data-title">请选择数据文件</strong>
+                            <span class="syfe-cfgprof__data-meta" data-role="data-meta"></span>
+                        </div>
+                        <textarea class="b3-text-field syfe-cfgprof__textarea syfe-cfgprof__data-textarea" data-role="data-json" spellcheck="false" disabled placeholder="选择左侧 JSON 数据文件后进行编辑…"></textarea>
+                        <div class="syfe-cfgprof__actions syfe-cfgprof__data-actions">
+                            <button class="b3-button b3-button--outline" data-act="data-format" disabled>格式化</button>
+                            <button class="b3-button b3-button--outline" data-act="data-validate" disabled>校验</button>
+                            <button class="b3-button" data-act="data-apply" disabled>应用并写入</button>
+                            <button class="b3-button b3-button--outline" data-act="data-restore" disabled>恢复当前值</button>
+                            <button class="b3-button b3-button--outline" data-act="data-reset" disabled>重置为 {}</button>
+                        </div>
+                        <div class="syfe-cfgprof__status syfe-cfgprof__data-status" data-role="data-status">修改后点击「应用并写入」即时写回磁盘；多数缓存在重新打开页签后重新读取。</div>
+                    </div>
                 </div>
             </div>
         </div>`,
@@ -126,6 +174,12 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
         try {
             const backup = store.profiles.find(p => p.name === "切换前备份");
             const current = snapshotConfig(plugin);
+            // 切到其它方案前，把当前插件配置自动回写到当前 active 方案（与参考 applyProfile 一致）
+            const prevActive = store.profiles.find(p => p.id === store.activeId && p.id !== profile.id);
+            if (prevActive) {
+                prevActive.config = JSON.parse(JSON.stringify(current));
+                prevActive.updatedAt = Date.now();
+            }
             if (backup) {
                 backup.config = current;
                 backup.updatedAt = Date.now();
@@ -143,7 +197,9 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
             }
             hidePreview();
             render();
-            statusEl.textContent = `已应用方案「${profile.name}」；部分界面设置重新打开页签或刷新界面后生效`;
+            statusEl.textContent = prevActive
+                ? `已应用方案「${profile.name}」；原方案「${prevActive.name}」已回写当前配置`
+                : `已应用方案「${profile.name}」；部分界面设置重新打开页签或刷新界面后生效`;
             showMessage(`已切换到配置方案：${profile.name}`, 3500, "info");
         } catch (e) {
             showMessage(`应用失败：${(e as Error)?.message || e}`, 5000, "error");
@@ -289,6 +345,199 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
         importEl.value = "";
         render();
         statusEl.textContent = `已从 JSON 新建方案「${profile.name}」`;
+    });
+
+    // ---- 插件数据 JSON 页签（参考 config-profiles 的数据页） ----
+    const tabBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-tab]"));
+    const panes = Array.from(root.querySelectorAll<HTMLElement>("[data-pane]"));
+    const dataSearchEl = q<HTMLInputElement>('[data-role="data-search"]');
+    const dataListEl = q<HTMLElement>('[data-role="data-list"]');
+    const dataCountEl = q<HTMLElement>('[data-role="data-count"]');
+    const dataTitleEl = q<HTMLElement>('[data-role="data-title"]');
+    const dataMetaEl = q<HTMLElement>('[data-role="data-meta"]');
+    const dataJsonEl = q<HTMLTextAreaElement>('[data-role="data-json"]');
+    const dataStatusEl = q<HTMLElement>('[data-role="data-status"]');
+    const dataActionBtns = Array.from(root.querySelectorAll<HTMLButtonElement>(
+        '[data-act="data-format"],[data-act="data-validate"],[data-act="data-apply"],[data-act="data-restore"],[data-act="data-reset"]'
+    ));
+
+    const setDataButtonsEnabled = (enabled: boolean) => {
+        dataActionBtns.forEach(btn => { btn.disabled = !enabled; });
+    };
+
+    const prettyRaw = (raw: string): string => {
+        try {
+            return JSON.stringify(JSON.parse(raw), null, 2);
+        } catch {
+            return raw;
+        }
+    };
+
+    const parseDataObject = (text: string): {value?: Record<string, any>; error?: string} => {
+        let parsed: any;
+        try {
+            parsed = JSON.parse(text);
+        } catch (e) {
+            return {error: `JSON 解析失败：${(e as Error)?.message || e}`};
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return {error: "顶层必须是 JSON 对象（不能是数组或标量）"};
+        }
+        return {value: parsed};
+    };
+
+    const resetDataEditor = () => {
+        selectedDataName = "";
+        currentDataRaw = "";
+        dataJsonEl.value = "";
+        dataJsonEl.disabled = true;
+        setDataButtonsEnabled(false);
+        dataTitleEl.textContent = "请选择数据文件";
+        dataMetaEl.textContent = "";
+        dataStatusEl.textContent = "修改后点击「应用并写入」即时写回磁盘；多数缓存在重新打开页签后重新读取。";
+    };
+
+    const renderDataList = () => {
+        const kw = dataSearch.trim().toLowerCase();
+        const shown = dataFiles.filter(f => !kw || f.name.toLowerCase().includes(kw));
+        if (!shown.length) {
+            dataListEl.innerHTML = `<div class="syfe-cfgprof__dataempty">${dataFiles.length ? "没有匹配的文件名" : "没有可编辑的 JSON 数据文件"}</div>`;
+            return;
+        }
+        dataListEl.innerHTML = shown.map(f => `<button class="syfe-cfgprof__dataitem${f.name === selectedDataName ? " syfe-cfgprof__dataitem--active" : ""}" data-file="${esc(f.name)}" title="${esc(f.name)}">
+            <span class="syfe-cfgprof__dataitem-name">${esc(f.name)}</span>
+            <span class="syfe-cfgprof__dataitem-meta">${esc(fmtBytes(f.size))}</span>
+        </button>`).join("");
+        dataListEl.querySelectorAll<HTMLButtonElement>("[data-file]").forEach(btn => {
+            btn.addEventListener("click", () => void selectDataFile(btn.dataset.file || ""));
+        });
+    };
+
+    const loadDataFiles = async () => {
+        dataCountEl.textContent = "正在读取数据目录…";
+        try {
+            const entries = await readDir(dataDir);
+            const jsonEntries = (entries || []).filter(e =>
+                !e.isDir &&
+                e.name.toLowerCase().endsWith(".json") &&
+                e.name !== "config.json" &&
+                e.name !== "config-profiles.json"
+            );
+            const skippedLarge = jsonEntries.filter(e => (Number(e.size) || 0) > DATA_MAX_BYTES).length;
+            dataFiles = jsonEntries
+                .filter(e => (Number(e.size) || 0) <= DATA_MAX_BYTES)
+                .map(e => ({name: e.name, size: Number(e.size) || 0, updated: String(e.updated || "")}))
+                .sort((a, b) => a.name.localeCompare(b.name));
+            dataLoaded = true;
+            dataCountEl.textContent = `可编辑 ${dataFiles.length} 个${skippedLarge ? ` · 已跳过 ${skippedLarge} 个超 500KB 文件` : ""}`;
+        } catch (e) {
+            dataFiles = [];
+            dataCountEl.textContent = `读取失败：${(e as Error)?.message || e}`;
+        }
+        renderDataList();
+    };
+
+    const selectDataFile = async (name: string) => {
+        if (!name) return;
+        const file = dataFiles.find(f => f.name === name);
+        selectedDataName = name;
+        dataStatusEl.textContent = "正在读取当前值…";
+        renderDataList();
+        try {
+            const raw = await readTextFile(joinPath(dataDir, name));
+            if (selectedDataName !== name) return;
+            currentDataRaw = raw;
+            dataJsonEl.value = prettyRaw(raw);
+            dataJsonEl.disabled = false;
+            setDataButtonsEnabled(true);
+            dataTitleEl.textContent = name;
+            dataMetaEl.textContent = file ? `${fmtBytes(file.size)}${file.updated ? ` · 更新于 ${file.updated}` : ""}` : "";
+            try {
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    dataStatusEl.textContent = "警告：当前文件顶层不是对象，仅可查看或重置为 {} 后应用。";
+                } else {
+                    dataStatusEl.textContent = "已载入当前值；修改后点击「应用并写入」。";
+                }
+            } catch {
+                dataStatusEl.textContent = "警告：当前文件不是合法 JSON，可修正后应用或用「恢复当前值」还原。";
+            }
+        } catch (e) {
+            if (selectedDataName !== name) return;
+            dataJsonEl.value = "";
+            dataJsonEl.disabled = true;
+            setDataButtonsEnabled(false);
+            dataStatusEl.textContent = `读取失败：${(e as Error)?.message || e}`;
+        }
+    };
+
+    const switchTab = (tab: string) => {
+        tabBtns.forEach(btn => btn.classList.toggle("syfe-cfgprof__tab--active", btn.dataset.tab === tab));
+        panes.forEach(pane => { pane.hidden = pane.dataset.pane !== tab; });
+        if (tab === "data" && !dataLoaded) void loadDataFiles();
+    };
+    tabBtns.forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab || "profiles")));
+
+    dataSearchEl.addEventListener("input", () => {
+        dataSearch = dataSearchEl.value;
+        renderDataList();
+    });
+    q<HTMLButtonElement>('[data-act="data-refresh"]').addEventListener("click", async () => {
+        await loadDataFiles();
+        if (selectedDataName && dataFiles.some(f => f.name === selectedDataName)) {
+            await selectDataFile(selectedDataName);
+        } else if (selectedDataName) {
+            resetDataEditor();
+        }
+    });
+    q<HTMLButtonElement>('[data-act="data-format"]').addEventListener("click", () => {
+        if (!selectedDataName) return;
+        try {
+            dataJsonEl.value = JSON.stringify(JSON.parse(dataJsonEl.value), null, 2);
+            dataStatusEl.textContent = "已格式化（尚未写入，点击「应用并写入」生效）。";
+        } catch (e) {
+            dataStatusEl.textContent = `格式化失败：${(e as Error)?.message || e}`;
+        }
+    });
+    q<HTMLButtonElement>('[data-act="data-validate"]').addEventListener("click", () => {
+        if (!selectedDataName) return;
+        const parsed = parseDataObject(dataJsonEl.value);
+        dataStatusEl.textContent = parsed.value
+            ? `校验通过 · 顶层 ${Object.keys(parsed.value).length} 个键（尚未写入）`
+            : `校验失败：${parsed.error}`;
+    });
+    q<HTMLButtonElement>('[data-act="data-apply"]').addEventListener("click", async () => {
+        if (!selectedDataName) return;
+        const name = selectedDataName;
+        const parsed = parseDataObject(dataJsonEl.value);
+        if (!parsed.value) {
+            dataStatusEl.textContent = `无法应用：${parsed.error}`;
+            showMessage(`数据 JSON 无法应用：${parsed.error}`, 4000, "error");
+            return;
+        }
+        try {
+            await plugin.saveData(name, parsed.value);
+            currentDataRaw = JSON.stringify(parsed.value);
+            dataJsonEl.value = JSON.stringify(parsed.value, null, 2);
+            const file = dataFiles.find(f => f.name === name);
+            if (file) file.size = new Blob([dataJsonEl.value]).size;
+            dataMetaEl.textContent = file ? `${fmtBytes(file.size)} · 已写入` : "已写入";
+            dataStatusEl.textContent = `已写入 ${name}（${Object.keys(parsed.value).length} 个顶层键）；部分界面重新打开页签后生效。`;
+            showMessage(`已写入插件数据：${name}`, 3000, "info");
+        } catch (e) {
+            dataStatusEl.textContent = `写入失败：${(e as Error)?.message || e}`;
+            showMessage(`写入失败：${(e as Error)?.message || e}`, 4500, "error");
+        }
+    });
+    q<HTMLButtonElement>('[data-act="data-restore"]').addEventListener("click", () => {
+        if (!selectedDataName) return;
+        dataJsonEl.value = prettyRaw(currentDataRaw);
+        dataStatusEl.textContent = "已恢复为磁盘当前值（未修改文件）。";
+    });
+    q<HTMLButtonElement>('[data-act="data-reset"]').addEventListener("click", () => {
+        if (!selectedDataName) return;
+        dataJsonEl.value = "{}";
+        dataStatusEl.textContent = "已重置编辑区为 {}（尚未写入，点击「应用并写入」生效）。";
     });
 
     render();

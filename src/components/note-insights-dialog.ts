@@ -36,6 +36,22 @@ function esc(s: string): string {
 }
 
 const SETTINGS_KEY = "note-insights.json";
+const activeNoteInsightDialogs: Array<{el: HTMLElement; refresh: () => void}> = [];
+
+/** 刷新所有已打开的笔记速览（命令面板「刷新笔记速览」入口）。返回刷新数量。 */
+export function refreshOpenNoteInsights(): number {
+    let count = 0;
+    for (let i = activeNoteInsightDialogs.length - 1; i >= 0; i--) {
+        const item = activeNoteInsightDialogs[i];
+        if (!item.el.isConnected) {
+            activeNoteInsightDialogs.splice(i, 1);
+            continue;
+        }
+        item.refresh();
+        count++;
+    }
+    return count;
+}
 
 async function loadInsightsSettings(plugin: any): Promise<NoteInsightsSettings> {
     try {
@@ -59,6 +75,9 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
     let scanToken = 0;
     let lastFollowPath = visiblePath;
     let lastFollowText = firstVisible?.text || "";
+    let pinned = false;
+    let pinnedPath = "";
+    let pinnedText = "";
 
     const dialog = new Dialog({
         title: "笔记速览（高亮 / 加粗 / 代码 / 引述 / 标签）",
@@ -73,6 +92,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
                 </div>
                 <input class="b3-text-field syfe-insights__search" data-role="query" placeholder="搜索内容 / 标题 / 标签…" />
                 <button class="b3-button b3-button--text" data-act="settings" title="速览设置">设置</button>
+                <button class="b3-button b3-button--text" data-act="pin" title="固定当前笔记，不再跟随切换">📌 跟随中</button>
                 <button class="b3-button b3-button--text" data-act="refresh">重新扫描</button>
             </div>
             <div class="syfe-insights__settings" data-role="settings" hidden>
@@ -112,6 +132,16 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
     const queryEl = q<HTMLInputElement>('[data-role="query"]');
     const settingsEl = q<HTMLElement>('[data-role="settings"]');
     const scopeButtons = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-scope]"));
+    const pinBtn = root.querySelector<HTMLButtonElement>('[data-act="pin"]');
+    const anchorPath = (): string => pinned ? pinnedPath : visiblePath;
+    const syncPinUi = (): void => {
+        if (!pinBtn) return;
+        pinBtn.textContent = pinned ? "📌 已固定" : "📌 跟随中";
+        pinBtn.title = pinned
+            ? `已固定：${basename(pinnedPath)}（点击恢复跟随当前笔记）`
+            : "固定当前笔记，不再跟随切换";
+        pinBtn.classList.toggle("syfe-insights__pin--active", pinned);
+    };
 
     const persistSettings = async (): Promise<void> => {
         try {
@@ -205,7 +235,10 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
         if (query.trim()) {
             visibleItems = filterInsights(visibleItems, query) as ScopedInsight[];
         }
-        const scopeLabel = scope === "current" ? `当前笔记${visiblePath ? ` · ${basename(visiblePath)}` : ""}` : scope === "folder" ? "当前文件夹" : "全库";
+        const shownPath = pinned ? pinnedPath : visiblePath;
+        const scopeLabel = scope === "current"
+            ? `${pinned ? "已固定笔记" : "当前笔记"}${shownPath ? ` · ${basename(shownPath)}` : ""}`
+            : scope === "folder" ? "当前文件夹" : "全库";
         statusEl.textContent = scanning
             ? statusEl.textContent
             : `范围：${scopeLabel} · 共 ${items.length} 条，显示 ${visibleItems.length} 条${settings.includeFrontmatterTags && frontmatterTags.length ? ` · 属性标签 ${frontmatterTags.length} 个` : ""}`;
@@ -232,7 +265,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
                     <span class="syfe-insights__meta">${esc(item.fileName || basename(item.path))} · L${item.line}${item.heading ? ` · ${esc(item.heading)}` : ""}</span>
                 </span>`;
             row.addEventListener("click", () => {
-                if (item.path === visiblePath) {
+                if (!pinned && item.path === visiblePath) {
                     if (!revealVisibleMarkdownLine(plugin, item.line)) {
                         showMessage("当前页签不支持跳行，请切换到源码模式", 3000, "info");
                     }
@@ -303,17 +336,34 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
                 lastFollowText = latestVisible?.text || "";
             }
             if (scope === "current") {
-                if (!visiblePath) {
-                    statusEl.textContent = "当前没有可见 Markdown 页签";
-                    scanning = false;
-                    items = out;
-                    frontmatterTags = [];
-                    render();
-                    return;
+                if (pinned) {
+                    if (!pinnedPath) {
+                        statusEl.textContent = "已固定的笔记不存在";
+                        scanning = false;
+                        render();
+                        return;
+                    }
+                    try {
+                        pinnedText = await readTextFile(pinnedPath);
+                    } catch {
+                        // 文件暂时不可读时沿用上次固定内容
+                    }
+                    if (token !== scanToken) return;
+                    pushItems(pinnedPath, pinnedText, out, perKind, fmTags);
+                } else {
+                    if (!visiblePath) {
+                        statusEl.textContent = "当前没有可见 Markdown 页签";
+                        scanning = false;
+                        items = out;
+                        frontmatterTags = [];
+                        render();
+                        return;
+                    }
+                    pushItems(visiblePath, latestVisible?.text || "", out, perKind, fmTags);
                 }
-                pushItems(visiblePath, latestVisible?.text || "", out, perKind, fmTags);
             } else if (scope === "folder") {
-                if (!visiblePath) {
+                const folderAnchor = pinned ? pinnedPath : visiblePath;
+                if (!folderAnchor) {
                     statusEl.textContent = "请先打开一个 Markdown 笔记，再按所在文件夹扫描";
                     scanning = false;
                     items = out;
@@ -321,7 +371,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
                     render();
                     return;
                 }
-                const files = await listMarkdownInFolder(dirname(visiblePath), maxFiles, settings.folderRecursive);
+                const files = await listMarkdownInFolder(dirname(folderAnchor), maxFiles, settings.folderRecursive);
                 let done = 0;
                 for (let i = 0; i < files.length; i += 8) {
                     const chunk = files.slice(i, i + 8);
@@ -381,7 +431,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
         btn.addEventListener("click", () => {
             const next = btn.dataset.scope as Scope;
             const latest = getVisibleMarkdownContent(plugin);
-            const latestPath = latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : visiblePath;
+            const latestPath = (pinned ? pinnedPath : latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : visiblePath);
             if (next === "current" && !latestPath) {
                 showMessage("请先打开一个 Markdown 笔记", 3000, "info");
                 return;
@@ -395,6 +445,26 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
         render();
     });
     root.querySelector('[data-act="refresh"]')?.addEventListener("click", () => void scan({preserveFilters: true}));
+    pinBtn?.addEventListener("click", async () => {
+        if (pinned) {
+            pinned = false;
+            pinnedPath = "";
+            pinnedText = "";
+        } else {
+            const cur = getVisibleMarkdownContent(plugin);
+            const curPath = cur?.path && !/^[a-z]+:\/\//i.test(cur.path) ? cur.path : visiblePath;
+            if (!curPath) {
+                showMessage("请先打开一个 Markdown 笔记", 2600, "info");
+                return;
+            }
+            pinned = true;
+            pinnedPath = curPath;
+            pinnedText = cur?.text || "";
+            scope = "current";
+        }
+        syncPinUi();
+        await scan({preserveFilters: true});
+    });
     root.querySelector('[data-act="settings"]')?.addEventListener("click", () => {
         settingsEl.hidden = !settingsEl.hidden;
     });
@@ -412,7 +482,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
     const refreshScopeButtons = () => {
         scopeButtons.forEach(btn => {
             btn.classList.toggle("syfe-insights__scope--active", btn.dataset.scope === scope);
-            if (btn.dataset.scope === "current" || btn.dataset.scope === "folder") btn.disabled = !visiblePath;
+            if (btn.dataset.scope === "current" || btn.dataset.scope === "folder") btn.disabled = !anchorPath();
         });
     };
     const origRender = render;
@@ -427,7 +497,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
             clearInterval(followTimer);
             return;
         }
-        if (!settings.autoFollow || scope !== "current" || scanning) return;
+        if (!settings.autoFollow || pinned || scope !== "current" || scanning) return;
         const latest = getVisibleMarkdownContent(plugin);
         const path = latest?.path && !/^[a-z]+:\/\//i.test(latest.path) ? latest.path : "";
         const text = latest?.text || "";
@@ -440,6 +510,8 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
         }
     }, 1500);
 
+    activeNoteInsightDialogs.push({el: dialog.element, refresh: () => void scan({preserveFilters: true})});
+    syncPinUi();
     void (async () => {
         settings = await loadInsightsSettings(plugin);
         const latest = getVisibleMarkdownContent(plugin);
