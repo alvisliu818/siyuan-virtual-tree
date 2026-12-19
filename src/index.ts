@@ -359,7 +359,8 @@ import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/d
 import {openLinkFromEditor} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
-import {openFilePropsDialog} from "./components/file-props-dialog";
+import {openFilePropsDialog, openCustomFilePropsEditor, openFilePropsBrowserDialog, openCustomFileTagsEditor} from "./components/file-props-dialog";
+import {deleteFileProp, listFileProps, queryFilePropsFromStore, setFileProp} from "./utils/file-props-store";
 import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
@@ -1882,6 +1883,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openFileProps",
             hotkey: "",
             callback: () => openFilePropsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openFilePropsBrowser",
+            hotkey: "",
+            callback: () => openFilePropsBrowserDialog(this as any),
         });
         this.addCommand({
             langKey: "openTemplates",
@@ -4329,6 +4335,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openDiagnosticsDialog(this as any);
     }
 
+    /** 任意文件/文件夹的自定义属性编辑（对齐 Obsidian file-props）。 */
+    openFilePropsFor(path: string, isDir = false): void {
+        openCustomFilePropsEditor(this as any, path, isDir);
+    }
+
+    openFilePropsBrowser(initial?: any): void {
+        openFilePropsBrowserDialog(this as any, initial);
+    }
+
+    openFileTagsFor(path: string, isDir = false): void {
+        openCustomFileTagsEditor(this as any, path, isDir);
+    }
+
+    filePropsList(path: string) {
+        return listFileProps(this as any, path);
+    }
+
+    filePropsSet(path: string, key: string, value: string, isDir = false) {
+        return setFileProp(this as any, path, key, value, isDir);
+    }
+
+    filePropsDelete(path: string, key: string) {
+        return deleteFileProp(this as any, path, key);
+    }
+
+    filePropsQuery(filter: any) {
+        return queryFilePropsFromStore(this as any, filter || {});
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -5781,6 +5816,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         propsBtn.textContent = "编辑文件属性…";
         propsBtn.addEventListener("click", () => openFilePropsDialog(this as any));
         addRow("openFiles", "文件属性（YAML）", "从 Obsidian file-props 迁移：默认带出当前可见 Markdown 页签，按 key/value 行编辑顶部 YAML frontmatter；保存时重写 frontmatter 区块，注释和复杂嵌套结构会被简化", propsBtn);
+
+        const propsBrowserBtn = document.createElement("button");
+        propsBrowserBtn.className = "b3-button b3-button--outline";
+        propsBrowserBtn.textContent = "文件属性浏览器…";
+        propsBrowserBtn.addEventListener("click", () => openFilePropsBrowserDialog(this as any));
+        addRow("openFiles", "文件属性浏览器（任意文件/文件夹）", "从 Obsidian file-props 迁移：任意文件/文件夹的 key/value 自定义属性（存 file-props.json，不依赖目标文件可写），支持属性名精确/属性值子串/文件夹前缀/扩展名/路径子串 AND 筛选、按路径分组编辑/打开/删除，以及 tags 专用标签编辑与全库标签建议；右键文件/文件夹可直达编辑", propsBrowserBtn);
 
         const templatesBtn = document.createElement("button");
         templatesBtn.className = "b3-button b3-button--outline";

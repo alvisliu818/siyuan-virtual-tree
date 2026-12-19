@@ -29484,3 +29484,40 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-view-rules__key { width: 130px; height: 26px; padding: 2px 6px; font-size: 12px; }
 .syfe-tree__viewlock { display: inline-flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; padding: 0 3px; border-radius: 3px; color: var(--b3-theme-primary); background: var(--b3-theme-surface-lighter); flex-shrink: 0; cursor: help; }
 .syfe-ai-rewrite-dialog textarea { resize: vertical; }
+/* ===== 0.6.207 file-props 自定义属性编辑器/浏览器/标签 ===== */
+.syfe-fpb { display: flex; flex-direction: column; gap: 8px; }
+.syfe-fpb__hint, .syfe-fpb-tags .syfe-fpb__hint { font-size: 12px; color: var(--b3-theme-on-surface-light); line-height: 1.5; }
+.syfe-fpb__pathrow { display: flex; align-items: center; gap: 6px; }
+.syfe-fpb__path { flex: 1; min-width: 0; }
+.syfe-fpb__dir { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
+.syfe-fpb__rows { flex: 1; min-height: 120px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px; display: flex; flex-direction: column; gap: 6px; }
+.syfe-fpb__row { display: flex; align-items: center; gap: 6px; }
+.syfe-fpb__key { width: 128px; flex-shrink: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fpb__value { flex: 1; min-width: 0; height: 28px; font-size: 12px; }
+.syfe-fpb__btn { flex-shrink: 0; padding: 2px 8px; font-size: 12px; }
+.syfe-fpb__danger { color: var(--b3-theme-error); }
+.syfe-fpb__add { display: flex; align-items: center; gap: 6px; }
+.syfe-fpb__new-key { width: 170px; flex-shrink: 0; height: 30px; font-size: 12px; }
+.syfe-fpb__new-val { flex: 1; min-width: 0; height: 30px; font-size: 12px; }
+.syfe-fpb__bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-fpb__status { flex: 1; min-width: 80px; font-size: 12px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fpb__empty { padding: 18px 8px; text-align: center; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-fpb-tags { display: flex; flex-direction: column; gap: 6px; }
+.syfe-fpb-tags__label { font-size: 12px; font-weight: 600; margin-top: 4px; }
+.syfe-fpb-tags__chips { display: flex; flex-wrap: wrap; gap: 5px; min-height: 28px; }
+.syfe-fpb-tags__chip { border: 1px solid var(--b3-border-color); background: var(--b3-theme-surface-lighter); color: var(--b3-theme-on-background); border-radius: 999px; padding: 2px 9px; font-size: 12px; cursor: pointer; }
+.syfe-fpb-tags__chip:hover { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-fpb-tags__chip--selected { background: color-mix(in srgb, var(--b3-theme-primary) 16%, transparent); border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-fpb-tags__empty { font-size: 12px; color: var(--b3-theme-on-surface-light); padding: 4px 0; }
+.syfe-fpb-browser { display: flex; flex-direction: column; gap: 8px; }
+.syfe-fpb-filters { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
+.syfe-fpb-filter { height: 30px; font-size: 12px; min-width: 0; }
+.syfe-fpb-filter-btns { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.syfe-fpb-results { flex: 1; min-height: 220px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.syfe-fpb-group { border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; }
+.syfe-fpb-group__head { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: var(--b3-theme-surface-lighter); }
+.syfe-fpb-group__path { flex: 1; min-width: 0; font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-fpb-group__props { padding: 4px 8px; display: flex; flex-direction: column; gap: 3px; }
+.syfe-fpb-prop-row { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 2px 0; }
+.syfe-fpb__val { flex: 1; min-width: 0; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .syfe-fpb-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
