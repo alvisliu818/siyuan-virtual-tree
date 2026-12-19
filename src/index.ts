@@ -363,7 +363,7 @@ import {
     togglePauseVoice as voiceTogglePause,
     stopVoice as voiceStop,
 } from "./voice/tts-actions";
-import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog";
+import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImportFolder} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
@@ -947,6 +947,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private hoverEditorInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
     private codeEmbedsInput?: HTMLInputElement;
+    private codeTagSearchInput?: HTMLInputElement;
+    private codeHoverPreviewInput?: HTMLInputElement;
+    private codeShowPathInEmbedInput?: HTMLInputElement;
+    private codeImportFolderInput?: HTMLInputElement;
+    private codeImportRespectGitignoreInput?: HTMLInputElement;
     private tracetimeBlocksInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
     private syncEmbedsEditableInput?: HTMLInputElement;
@@ -2646,6 +2651,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openCodeSymbols",
             hotkey: "",
             callback: () => void openCodeSymbolSearchDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "importCodeProject",
+            hotkey: "",
+            callback: () => void openCodeProjectImportDialog(this as any),
         });
         this.addCommand({
             langKey: "saveAllOpenFiles",
@@ -5718,6 +5728,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void openCodeSymbolSearchDialog(this as any);
     }
 
+    // 命令/脚本用:打开代码项目导入对话框
+    importCodeProject(): void {
+        void openCodeProjectImportDialog(this as any);
+    }
+
     // 语音功能面板(悬浮播放条/命令/维护中心共用入口)
     openVoicePanel(): void {
         openVoiceDialog(this as any);
@@ -6397,6 +6412,38 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.codeEmbedsInput.type = "checkbox";
         this.codeEmbedsInput.className = "b3-switch";
         addRow("openFiles", "代码文件嵌入预览", "Markdown 里独占一行的 ![[demo.ts]] 渲染为只读代码卡片；支持 #Symbol 按符号收块、#L12 行窗口与 #L12-L30 行区间，带行号/复制/打开。默认开启", this.codeEmbedsInput);
+
+        this.codeTagSearchInput = document.createElement("input");
+        this.codeTagSearchInput.type = "checkbox";
+        this.codeTagSearchInput.className = "b3-switch";
+        addRow("openFiles", "代码链接符号补全（标签搜索）", "参考 Obsidian code-link：在代码链接后紧接输入（如 [[demo.ts]]foo 或 [x](demo.ts)foo）触发符号搜索，选中后重写为带符号路径的链接（如 [[demo.ts#class A>def foo]]）；支持函数/类/方法层级与模糊排序。默认开启", this.codeTagSearchInput);
+
+        this.codeHoverPreviewInput = document.createElement("input");
+        this.codeHoverPreviewInput.type = "checkbox";
+        this.codeHoverPreviewInput.className = "b3-switch";
+        addRow("openFiles", "代码链接悬停预览", "鼠标停留在 [[demo.ts#Symbol]] / [alias](demo.ts#Symbol) 等普通代码链接上约 0.35 秒，浮出只读代码预览（按符号或行号截取，带行号与打开按钮），不修改源文件。默认开启", this.codeHoverPreviewInput);
+
+        this.codeShowPathInEmbedInput = document.createElement("input");
+        this.codeShowPathInEmbedInput.type = "checkbox";
+        this.codeShowPathInEmbedInput.className = "b3-switch";
+        addRow("openFiles", "代码嵌入显示路径与符号层级", "代码嵌入卡片底部显示文件路径与可点击的符号层级面包屑（如 class A > def foo），点击祖先节点可就地切换预览块；关闭后只保留代码与头部按钮。默认开启", this.codeShowPathInEmbedInput);
+
+        this.codeImportFolderInput = document.createElement("input");
+        this.codeImportFolderInput.type = "text";
+        this.codeImportFolderInput.className = "b3-text-field";
+        this.codeImportFolderInput.placeholder = "projects";
+        addRow("openFiles", "代码项目导入目录", "「导入代码项目」在工作区 data 下创建的相对目录（默认 projects）；实际位置为 /data/<该目录>/<项目名>，可被代码嵌入与符号索引直接读取", this.codeImportFolderInput);
+
+        this.codeImportRespectGitignoreInput = document.createElement("input");
+        this.codeImportRespectGitignoreInput.type = "checkbox";
+        this.codeImportRespectGitignoreInput.className = "b3-switch";
+        addRow("openFiles", "代码项目导入遵循 .gitignore", "以「复制」模式导入项目时忽略项目根目录 .gitignore 中列出的文件/目录；始终跳过 .git、node_modules 等大目录。默认开启", this.codeImportRespectGitignoreInput);
+
+        const codeImportBtn = document.createElement("button");
+        codeImportBtn.className = "b3-button b3-button--outline";
+        codeImportBtn.textContent = "导入代码项目…";
+        codeImportBtn.addEventListener("click", () => void openCodeProjectImportDialog(this as any));
+        addRow("openFiles", "导入代码项目", "参考 Obsidian code-link：将本机代码项目导入工作区默认目录，支持目录联接/符号链接（不占空间，原目录改动实时可见）或复制（可选遵循 .gitignore），导入后可直接用 [[项目/文件.ts#符号]] 链接与嵌入", codeImportBtn);
 
         this.tracetimeBlocksInput = document.createElement("input");
         this.tracetimeBlocksInput.type = "checkbox";
@@ -8577,6 +8624,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
+        if (this.codeTagSearchInput) this.codeTagSearchInput.checked = this.config.codeTagSearch !== false;
+        if (this.codeHoverPreviewInput) this.codeHoverPreviewInput.checked = this.config.codeHoverPreview !== false;
+        if (this.codeShowPathInEmbedInput) this.codeShowPathInEmbedInput.checked = this.config.codeShowPathInEmbed !== false;
+        if (this.codeImportFolderInput) this.codeImportFolderInput.value = this.config.codeImportFolder || "projects";
+        if (this.codeImportRespectGitignoreInput) this.codeImportRespectGitignoreInput.checked = this.config.codeImportRespectGitignore !== false;
         if (this.tracetimeBlocksInput) this.tracetimeBlocksInput.checked = this.config.tracetimeBlocks !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
         if (this.syncEmbedsEditableInput) this.syncEmbedsEditableInput.checked = this.config.syncEmbedsEditable !== false;
@@ -9122,6 +9174,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             codeEmbeds: this.codeEmbedsInput?.checked ?? true,
+            codeTagSearch: this.codeTagSearchInput?.checked ?? true,
+            codeHoverPreview: this.codeHoverPreviewInput?.checked ?? true,
+            codeShowPathInEmbed: this.codeShowPathInEmbedInput?.checked ?? true,
+            codeImportFolder: sanitizeCodeImportFolder(this.codeImportFolderInput?.value || this.config?.codeImportFolder) || "projects",
+            codeImportRespectGitignore: this.codeImportRespectGitignoreInput?.checked ?? this.config?.codeImportRespectGitignore ?? true,
             tracetimeBlocks: this.tracetimeBlocksInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
             syncEmbedsEditable: this.syncEmbedsEditableInput?.checked ?? this.config?.syncEmbedsEditable ?? true,

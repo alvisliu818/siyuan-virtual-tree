@@ -52,7 +52,7 @@ import {cm6MediaEmbed} from "./cm6-media-embed";
 import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
 import {cm6DrawioEmbed} from "./cm6-drawio";
 import {cm6CanvasEmbed} from "./cm6-canvas-embed";
-import {cm6CodeEmbed} from "./cm6-code-embed";
+import {cm6CodeEmbed, cm6CodeLinkHover, codeTagCompletionSource} from "./cm6-code-embed";
 import {cm6TracetimeLabels} from "./cm6-tracetime";
 import {cm6MediaPlaylist} from "./cm6-media-playlist";
 import {cm6ChineseWordSelect} from "./cm6-chinese-word";
@@ -123,6 +123,14 @@ export interface Cm6MarkdownOptions {
     canvasEmbeds?: boolean;
     /** 代码/文本文件只读嵌入(`![[demo.ts]]` / `#Symbol` / `#L12-L30`)；需要 currentPath，缺省开启 */
     codeEmbeds?: boolean;
+    /** 代码链接后输入时触发符号（tag）补全（code-link），缺省开启 */
+    codeTagSearch?: boolean;
+    /** 普通代码链接悬停代码预览（code-link），缺省开启 */
+    codeHoverPreview?: boolean;
+    /** 代码嵌入底部显示文件路径与符号层级面包屑（code-link），缺省开启 */
+    codeShowPathInEmbed?: boolean;
+    /** 打开代码文件并定位行（代码嵌入/悬停预览用） */
+    onOpenCodeAtLine?: (path: string, line: number) => void;
     /** 块级最后编辑时间标签（tracetime）；需要 currentPath */
     tracetimeBlocks?: boolean;
     /** Logseq 风格 TODO / ((块引用)) / {{embed}}（md-editor 最小版） */
@@ -1214,7 +1222,20 @@ export function createCm6MarkdownEditor(
                 : []),
             // 代码/文本文件嵌入：![[demo.ts]] / ![[demo.ts#Symbol]] / ![[demo.ts#L12-L30]]
             ...(opts.codeEmbeds !== false && opts.currentPath
-                ? [Prec.highest(cm6CodeEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
+                ? [Prec.highest(cm6CodeEmbed({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenEmbed,
+                    onOpenAtLine: opts.onOpenCodeAtLine,
+                    showPath: opts.codeShowPathInEmbed !== false,
+                }))]
+                : []),
+            // 普通代码链接悬停预览（code-link）
+            ...(opts.codeHoverPreview !== false && opts.currentPath
+                ? [cm6CodeLinkHover({
+                    currentPath: opts.currentPath,
+                    onOpen: opts.onOpenEmbed,
+                    onOpenAtLine: opts.onOpenCodeAtLine,
+                })]
                 : []),
             // 块级最后编辑时间标签（右侧 gutter 式 overlay）
             ...(opts.tracetimeBlocks && opts.currentPath
@@ -1265,6 +1286,8 @@ export function createCm6MarkdownEditor(
             // [[ 混合补全(文件 + 思源块)+ (( 思源块引用补全(override = 本编辑器仅有的
             // 补全源;TTL 缓存索引/SQL 搜索,键入不重扫)——两态同挂,只读态无键入自然不触发
             autocompletion({override: [
+                // 代码链接后符号补全（`[[demo.ts]]query` / `[x](demo.ts)query`）
+                ...(opts.codeTagSearch !== false && opts.currentPath ? [codeTagCompletionSource(opts.currentPath)] : []),
                 // 单节点嵌入补全优先；普通 [[ 文件补全对 .canvas# 主动让位
                 canvasNodeRefCompletionSource(),
                 // 块检索始终可用;预览开关只管卡片渲染(关闭后仍只显示链接)
