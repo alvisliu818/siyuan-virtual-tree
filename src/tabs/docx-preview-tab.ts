@@ -6,7 +6,7 @@ import {DOCX_PREVIEW_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
 import {readBinaryFile} from "../api/file";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 
 // Word 排版预览:docx-preview 只读渲染,按 Word 保存的分页/页眉页脚显示。
@@ -49,7 +49,7 @@ export function openDocxPreviewTab(
         return;
     }
     const opened = plugin.getOpenedTab()[DOCX_PREVIEW_TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         const elsewhere = wantsSplitOpen(opts) ? pickTabOutsideActiveWnd(matches) : null;
         if (!wantsSplitOpen(opts) || elsewhere) {

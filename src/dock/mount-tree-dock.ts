@@ -2427,9 +2427,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const mod = e.ctrlKey || e.metaKey;
                         if (mod) {
                             const behavior = getModClickBehavior();
-                            if (behavior === "newTab") {
+                            if (behavior === "newTab" || behavior === "allowDuplicate" || behavior === "noPreview") {
                                 const prevHead = captureActiveHead();
-                                openFileTab(plugin as any, row.path, {forceNewTab: true});
+                                openFileTab(plugin as any, row.path, {
+                                    forceNewTab: true,
+                                    preview: behavior === "noPreview" ? false : isPreviewTabs(),
+                                });
                                 restoreActiveHead(prevHead);
                                 return;
                             }
@@ -2652,17 +2655,22 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 scrollEl.removeEventListener("scroll", previewHideOnLeave);
                 previewCard.remove();
             };
-            // 中键:Ctrl/Cmd 的另一种“显式新开”入口。默认新页签;设置可改为右侧分栏。
+            // 中键:Ctrl/Cmd 的另一种“显式新开”入口。默认新页签;设置可为右侧分栏、
+// 允许重复页签或普通页签(非预览),并遵循后台打开设置。
             const auxClickHandler = (e: MouseEvent) => {
                 if (e.button !== 1) return;
                 const row = rowOf((e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null);
                 if (!row || row.kind !== "file" || row.isDir) return;
+                if (/\.(url|sylink|syfe)$/i.test(row.path)) return;
                 e.preventDefault();
+                const behavior = getModClickBehavior();
                 const prevHead = captureActiveHead();
-                if (getModClickBehavior() === "splitRight") {
+                if (behavior === "splitRight") {
                     openFileTab(plugin as any, row.path, {position: "right"});
+                } else if (behavior === "noPreview") {
+                    openFileTab(plugin as any, row.path, {forceNewTab: true, preview: false});
                 } else {
-                    openFileTab(plugin as any, row.path, {forceNewTab: true});
+                    openFileTab(plugin as any, row.path, {forceNewTab: true, preview: isPreviewTabs()});
                 }
                 restoreActiveHead(prevHead);
             };
@@ -4154,6 +4162,7 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             self._scrollEl = undefined;
             self._clickHandler = undefined;
             self._dblClickHandler = undefined;
+            self._auxClickHandler = undefined;
             self._contextHandler = undefined;
             if (self._actionHandler) {
                 const tb = self.element.querySelector('.syfe-mtree__toolbar') as HTMLElement | null;

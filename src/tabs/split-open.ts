@@ -13,8 +13,28 @@
 // 「活动分屏」判定与思源同款(见 app/src/search/util.ts):Wnd 根元素挂
 // layout__wnd--active,custom model → .parent(Tab) → .parent(Wnd) → .element。
 
+import {isPreventDuplicateTabs, isDeduplicateAcrossTabGroups} from "../utils/open-tab-settings";
+
 export interface SplitOpenOptions {
     position?: "right" | "bottom";
+    forceNewTab?: boolean;
+}
+
+/**
+ * 从已打开的同类型页签中挑出可复用的同路径页签（open-tab-settings 的
+ * preventDuplicateTabs / deduplicateAcrossTabGroups 语义）：
+ * - forceNewTab 或关闭「避免重复页签」→ 不复用；
+ * - 开启跨标签组去重 → 在所有分屏里找；关闭 → 只在当前活动分屏里找；
+ *   当前活动分屏判定不出来时保守返回全部候选，避免重复堆叠。
+ */
+export function findReusableTabs(opened: unknown[], path: string, opts?: {forceNewTab?: boolean}): any[] {
+    if (!path || opts?.forceNewTab || !isPreventDuplicateTabs()) return [];
+    const matches = (opened || []).filter((c: any) => c?.data?.path === path);
+    if (!matches.length || isDeduplicateAcrossTabGroups()) return matches;
+    const activeId = currentWndId();
+    if (!activeId) return matches;
+    const sameWnd = matches.filter((c: any) => String((c as any)?.parent?.parent?.id || "") === activeId);
+    return sameWnd.length ? sameWnd : [];
 }
 
 // 本次打开是否要求分栏(right/bottom)

@@ -10,7 +10,7 @@ import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
 import {openImageInfoDialog} from "../components/image-info-dialog";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
@@ -48,7 +48,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
         return;
     }
     const opened = plugin.getOpenedTab()[IMAGE_TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏

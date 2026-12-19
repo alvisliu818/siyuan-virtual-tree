@@ -27,6 +27,15 @@ import {getWorkspacePath} from "../utils/system-path";
 import {openUnusedAttachmentsDialog} from "./unused-attachments-dialog";
 import {openDuplicateAttachmentsDialog} from "./duplicate-attachments-dialog";
 import {openAttachmentImportDialog} from "./attachment-import-dialog";
+import {
+    backfillAttachmentSidecars,
+    createSidecarForActiveAttachment,
+    createSidecarsForUnlinkedAttachments,
+    getAttachmentSidecarPath,
+    getAttachmentSidecarSettings,
+    rebuildAttachmentIndex,
+    saveAttachmentSidecarSettings,
+} from "../extensions/attachment-sidecar";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 
 const MAX_WALK_FILES = 20000;
@@ -171,9 +180,46 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                     <button class="b3-button b3-button--outline" id="syfe-attm-organize" title="按当前路径规则移动当前打开的本地 Markdown 文档附件并重写链接（不处理思源原生 .sy 文档）">整理当前 Markdown 附件</button>
                 </div>
             </div>
+            <div class="syfe-attm__section">元数据笔记（侧车）设置</div>
+            <div class="syfe-attm__rulesbox syfe-attm__sidecar">
+                <label class="syfe-attm__rulefield"><span>笔记位置</span>
+                    <select class="b3-select fn__size200" id="syfe-attm-sc-location">
+                        <option value="alongside">原文件旁边（foo.pdf.md）</option>
+                        <option value="folder">专门文件夹</option>
+                    </select>
+                </label>
+                <label class="syfe-attm__rulefield"><span>专门文件夹（data 下相对路径）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-folder" placeholder="附件元数据">
+                </label>
+                <label class="syfe-attm__rulefield"><span>笔记文件名模板</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-name" placeholder="{{FULLNAME}}">
+                </label>
+                <label class="syfe-attm__rulefield"><span>正文模板</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-body" placeholder="![[{{PATH}}]]">
+                </label>
+                <label class="syfe-attm__rulefield"><span>标签属性名</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-tags" placeholder="tags">
+                </label>
+                <label class="syfe-attm__rulefield"><span>关注扩展名（逗号/空格分隔）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-exts" placeholder="pdf,png,jpg,mp4,zip">
+                </label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-mirror"> 专门文件夹模式镜像原附件的子目录结构</label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-pdf"> 读取 PDF Title / Author / Subject 元数据</label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-exif"> 读取图片尺寸与 EXIF（有则写入）</label>
+                <div class="syfe-attm__hint">可用变量：{{NAME}}（去扩展名）、{{FULLNAME}}（含扩展名）、{{EXTENSION}}、{{PATH}}、{{CDATE:YYYY-MM-DD}}、{{NOW:HH-mm}}、{{LINK}}、{{EMBED}}；大小写变体 :UP / :LOW。侧车 YAML 记录 attachment/resource/title/author/subject/tags/source/type/size/created/updated/_filePath/_attachmentSidecar。</div>
+                <div class="syfe-attm__preview" id="syfe-attm-sc-preview"></div>
+                <div class="syfe-attm__ruleactions syfe-attm__sc-actions">
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-save">保存侧车设置</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-backfill">回填附件元数据笔记</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-active">为当前文件创建笔记</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-unlinked">为未链接二进制创建笔记</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-index">重建附件索引</button>
+                </div>
+                <div class="syfe-attm__hint" id="syfe-attm-sc-status">回填只处理尚未生成侧车笔记的附件，不覆盖已有笔记；索引生成在侧车笔记根目录的「附件索引.md / 附件索引.json」。</div>
+            </div>
             <div class="syfe-attm__hint">
                 未引用扫描逐篇 Markdown 检查引用，重复扫描按 SHA-256 比对字节；两者都是只读，不删除文件。
-                附件元数据笔记可在文件树右键附件 →「生成附件元数据笔记」。
+                附件元数据笔记可在文件树右键附件 →「生成附件元数据笔记」，也可在上方统一回填/创建。
             </div>
             <div class="syfe-attm__section">最大的 20 个附件</div>
             <div class="syfe-attm__list" id="syfe-attm-list"></div>
@@ -196,6 +242,22 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const ruleAddBtn = dialog.element.querySelector("#syfe-attm-rule-add") as HTMLButtonElement;
     const rulesSaveBtn = dialog.element.querySelector("#syfe-attm-rules-save") as HTMLButtonElement;
     const organizeBtn = dialog.element.querySelector("#syfe-attm-organize") as HTMLButtonElement;
+    const scLocation = dialog.element.querySelector("#syfe-attm-sc-location") as HTMLSelectElement;
+    const scFolder = dialog.element.querySelector("#syfe-attm-sc-folder") as HTMLInputElement;
+    const scName = dialog.element.querySelector("#syfe-attm-sc-name") as HTMLInputElement;
+    const scBody = dialog.element.querySelector("#syfe-attm-sc-body") as HTMLInputElement;
+    const scTags = dialog.element.querySelector("#syfe-attm-sc-tags") as HTMLInputElement;
+    const scExts = dialog.element.querySelector("#syfe-attm-sc-exts") as HTMLInputElement;
+    const scMirror = dialog.element.querySelector("#syfe-attm-sc-mirror") as HTMLInputElement;
+    const scPdf = dialog.element.querySelector("#syfe-attm-sc-pdf") as HTMLInputElement;
+    const scExif = dialog.element.querySelector("#syfe-attm-sc-exif") as HTMLInputElement;
+    const scPreviewEl = dialog.element.querySelector("#syfe-attm-sc-preview") as HTMLElement;
+    const scStatusEl = dialog.element.querySelector("#syfe-attm-sc-status") as HTMLElement;
+    const scSaveBtn = dialog.element.querySelector("#syfe-attm-sc-save") as HTMLButtonElement;
+    const scBackfillBtn = dialog.element.querySelector("#syfe-attm-sc-backfill") as HTMLButtonElement;
+    const scActiveBtn = dialog.element.querySelector("#syfe-attm-sc-active") as HTMLButtonElement;
+    const scUnlinkedBtn = dialog.element.querySelector("#syfe-attm-sc-unlinked") as HTMLButtonElement;
+    const scIndexBtn = dialog.element.querySelector("#syfe-attm-sc-index") as HTMLButtonElement;
     let rulesDirty = false;
 
     const collectRuleRows = (): AttachmentFolderRule[] => {
@@ -278,6 +340,43 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         for (const rule of s.folderRules) addRuleRow(rule);
         rulesDirty = false;
         updateRulesPreview();
+    };
+
+    const readSidecarUi = () => ({
+        noteLocation: scLocation.value === "folder" ? "folder" as const : "alongside" as const,
+        noteFolder: scFolder.value.trim(),
+        mirrorSubfolders: scMirror.checked,
+        sidecarNameFormat: scName.value.trim() || "{{FULLNAME}}",
+        bodyTemplate: scBody.value,
+        tagsProperty: scTags.value.trim() || "tags",
+        extractPdfMetadata: scPdf.checked,
+        extractExif: scExif.checked,
+        watchedExtensions: scExts.value.split(/[,，\s]+/).map(s => s.trim().replace(/^\./, "").toLowerCase()).filter(Boolean),
+    });
+
+    const updateSidecarPreview = () => {
+        try {
+            const cfg = {...getAttachmentSidecarSettings(), ...readSidecarUi()};
+            const sample = "/data/assets/notes/photo.png";
+            const target = getAttachmentSidecarPath(sample, cfg);
+            scPreviewEl.textContent = `示例 ${sample} → ${target}`;
+        } catch (e) {
+            scPreviewEl.textContent = `预览失败：${e instanceof Error ? e.message : String(e)}`;
+        }
+    };
+
+    const loadSidecarUi = () => {
+        const s = getAttachmentSidecarSettings();
+        scLocation.value = s.noteLocation;
+        scFolder.value = s.noteFolder;
+        scMirror.checked = s.mirrorSubfolders;
+        scName.value = s.sidecarNameFormat;
+        scBody.value = s.bodyTemplate;
+        scTags.value = s.tagsProperty;
+        scPdf.checked = s.extractPdfMetadata;
+        scExif.checked = s.extractExif;
+        scExts.value = s.watchedExtensions.join(",");
+        updateSidecarPreview();
     };
 
     const renderDir = () => {
@@ -454,6 +553,79 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         void refresh();
     });
 
+    for (const input of [scLocation, scFolder, scName, scBody, scTags, scExts, scMirror, scPdf, scExif]) {
+        input.addEventListener("input", updateSidecarPreview);
+        input.addEventListener("change", updateSidecarPreview);
+    }
+    scSaveBtn.addEventListener("click", async () => {
+        scSaveBtn.disabled = true;
+        try {
+            const saved = await saveAttachmentSidecarSettings(plugin, readSidecarUi());
+            loadSidecarUi();
+            showMessage(saved.noteLocation === "folder" ? `已保存侧车设置：${saved.noteFolder}` : "已保存侧车设置：原文件旁边", 3500, "info");
+        } catch (e) {
+            showMessage(`保存侧车设置失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+        } finally {
+            scSaveBtn.disabled = false;
+        }
+    });
+    scBackfillBtn.addEventListener("click", async () => {
+        scBackfillBtn.disabled = true;
+        scStatusEl.textContent = "正在回填附件元数据笔记…";
+        try {
+            const r = await backfillAttachmentSidecars(plugin, (done, total, created, skipped) => {
+                scStatusEl.textContent = `回填中 ${done}/${total}：新建 ${created}，跳过 ${skipped}`;
+            });
+            scStatusEl.textContent = `回填完成：共 ${r.total} 个附件，新建 ${r.created}，跳过 ${r.skipped}`;
+            showMessage(`附件回填完成：新建 ${r.created}，跳过 ${r.skipped}`, 5000, "info");
+        } catch (e) {
+            scStatusEl.textContent = `回填失败：${e instanceof Error ? e.message : String(e)}`;
+            showMessage(scStatusEl.textContent, 5000, "error");
+        } finally {
+            scBackfillBtn.disabled = false;
+        }
+    });
+    scActiveBtn.addEventListener("click", async () => {
+        scActiveBtn.disabled = true;
+        try {
+            const note = await createSidecarForActiveAttachment(plugin);
+            scStatusEl.textContent = note ? `当前文件元数据笔记：${note}` : "当前页签没有可生成元数据笔记的附件";
+        } catch (e) {
+            showMessage(`创建失败：${e instanceof Error ? e.message : String(e)}`, 5000, "error");
+        } finally {
+            scActiveBtn.disabled = false;
+        }
+    });
+    scUnlinkedBtn.addEventListener("click", async () => {
+        scUnlinkedBtn.disabled = true;
+        scStatusEl.textContent = "正在扫描未链接附件并补建元数据笔记…";
+        try {
+            const r = await createSidecarsForUnlinkedAttachments(plugin);
+            scStatusEl.textContent = r.total ? `未链接附件 ${r.total} 个：新建 ${r.created}，跳过 ${r.skipped}` : "没有发现未链接的附件文件";
+            showMessage(scStatusEl.textContent, 5000, "info");
+        } catch (e) {
+            scStatusEl.textContent = `未链接扫描失败：${e instanceof Error ? e.message : String(e)}`;
+            showMessage(scStatusEl.textContent, 5000, "error");
+        } finally {
+            scUnlinkedBtn.disabled = false;
+        }
+    });
+    scIndexBtn.addEventListener("click", async () => {
+        scIndexBtn.disabled = true;
+        scStatusEl.textContent = "正在重建附件索引…";
+        try {
+            const r = await rebuildAttachmentIndex(plugin);
+            scStatusEl.textContent = `附件索引已重建：${r.count} 条 → ${r.notePath}`;
+            showMessage(scStatusEl.textContent, 5000, "info");
+        } catch (e) {
+            scStatusEl.textContent = `重建索引失败：${e instanceof Error ? e.message : String(e)}`;
+            showMessage(scStatusEl.textContent, 5000, "error");
+        } finally {
+            scIndexBtn.disabled = false;
+        }
+    });
+
+    loadSidecarUi();
     loadRulesUi();
     renderDir();
     void refresh();

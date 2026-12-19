@@ -25,7 +25,7 @@ import {openPdfTab} from "./pdf-tab";
 import {openExcalidrawTab} from "./excalidraw-tab";
 import {openCanvasTab} from "./canvas-tab";
 import {openCodeOutlineDialog} from "../components/code-outline-dialog";
-import {wantsSplitOpen, pickTabOutsideActiveWnd} from "./split-open";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
 import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
@@ -275,7 +275,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
         return;
     }
     const opened = plugin.getOpenedTab()[TAB_TYPE] || [];
-    const matches = (isAlwaysNewTab() || opts?.forceNewTab) ? [] : opened.filter((c: any) => c?.data?.path === path);
+    const matches = findReusableTabs(opened, path, opts);
     if (matches.length) {
         // 分栏请求时优先聚焦「活动分屏之外」的已有页签(文档与文件已同屏,不堆页签);
         // 全在活动分屏(聚焦会盖住文档)且要求分栏 → 落到 openTab 新开分栏

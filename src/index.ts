@@ -233,7 +233,18 @@ import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/adva
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {openPluginManagerDialog} from "./components/plugin-manager-dialog";
 import {openReferenceResourcesDialog} from "./components/reference-resources-dialog";
-import {createAttachmentSidecar} from "./extensions/attachment-sidecar";
+import {
+    createAttachmentSidecar,
+    initAttachmentSidecar,
+    getAttachmentSidecarSettings as getAttachmentSidecarSettingsData,
+    saveAttachmentSidecarSettings as saveAttachmentSidecarSettingsData,
+    getAttachmentSidecarPath as getAttachmentSidecarPathData,
+    listAttachmentPaths,
+    backfillAttachmentSidecars as backfillAttachmentSidecarsData,
+    createSidecarForActiveAttachment,
+    createSidecarsForUnlinkedAttachments,
+    rebuildAttachmentIndex as rebuildAttachmentIndexData,
+} from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
 import {indexCurrentEditorFile} from "./utils/index-manager";
@@ -295,7 +306,7 @@ import {openCodeSymbolSearchDialog} from "./components/code-symbol-search-dialog
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     addCurrentViewLock as addCurrentViewLockData,
@@ -1514,6 +1525,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initOpenTabSettings(this);
             await initCurrentViewRules(this);
             await initAttachmentLocation(this);
+            await initAttachmentSidecar(this);
             await initTracetime(this);
         await initTracetimeBlocks(this);
             await initMessageCenter(this);
@@ -2377,6 +2389,56 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "organizeMarkdownAttachments",
             hotkey: "",
             callback: () => void this.runOrganizeActiveMarkdown(),
+        });
+        this.addCommand({
+            langKey: "toggleAlwaysNewTab",
+            hotkey: "",
+            callback: () => void setAlwaysNewTab(this, !isAlwaysNewTab()).then(() => showMessage(isAlwaysNewTab() ? "已开启总是新开页签" : "已关闭总是新开页签", 2000, "info")),
+        });
+        this.addCommand({
+            langKey: "togglePreventDuplicateTabs",
+            hotkey: "",
+            callback: () => void savePreventDuplicateTabs(this, !isPreventDuplicateTabs()).then(() => showMessage(isPreventDuplicateTabs() ? "已开启避免重复页签" : "已关闭避免重复页签（允许重复打开）", 2000, "info")),
+        });
+        this.addCommand({
+            langKey: "togglePreviewTabs",
+            hotkey: "",
+            callback: () => void savePreviewTabs(this, !isPreviewTabs()).then(() => showMessage(isPreviewTabs() ? "已开启预览页签" : "已关闭预览页签", 2000, "info")),
+        });
+        this.addCommand({
+            langKey: "toggleDeduplicateAcrossTabGroups",
+            hotkey: "",
+            callback: () => void saveDeduplicateAcrossTabGroups(this, !isDeduplicateAcrossTabGroups()).then(() => showMessage(isDeduplicateAcrossTabGroups() ? "已开启跨分屏去重" : "已关闭跨分屏去重（只复用当前分屏页签）", 2000, "info")),
+        });
+        this.addCommand({
+            langKey: "backfillAttachmentSidecars",
+            hotkey: "",
+            callback: () => void (async () => {
+                showMessage("开始回填附件元数据笔记…", 2500, "info");
+                const r = await backfillAttachmentSidecarsData(this as any);
+                showMessage(`附件回填完成：新建 ${r.created}，跳过 ${r.skipped}，共 ${r.total} 个附件`, 5000, "info");
+            })(),
+        });
+        this.addCommand({
+            langKey: "createSidecarForActive",
+            hotkey: "",
+            callback: () => void createSidecarForActiveAttachment(this as any),
+        });
+        this.addCommand({
+            langKey: "createSidecarsForUnlinked",
+            hotkey: "",
+            callback: () => void (async () => {
+                const r = await createSidecarsForUnlinkedAttachments(this as any);
+                showMessage(r.total ? `已为 ${r.total} 个未链接附件处理元数据笔记：新建 ${r.created}，跳过 ${r.skipped}` : "没有发现未链接的附件文件", 5000, "info");
+            })(),
+        });
+        this.addCommand({
+            langKey: "rebuildAttachmentIndex",
+            hotkey: "",
+            callback: () => void (async () => {
+                const r = await rebuildAttachmentIndexData(this as any);
+                showMessage(`附件索引已重建：${r.count} 条 → ${r.notePath}`, 5000, "info");
+            })(),
         });
         // 任意浮层 → 页签 / 分离窗口
         this.addCommand({
@@ -4478,6 +4540,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return isModClickBackground();
     }
 
+    // 脚本/测试用:总是新开页签 / 避免重复页签 / 跨分屏去重
+    async setAlwaysNewTabEnabled(enabled: boolean): Promise<void> {
+        await setAlwaysNewTab(this as any, enabled);
+    }
+
+    isAlwaysNewTabEnabled(): boolean {
+        return isAlwaysNewTab();
+    }
+
+    async setPreventDuplicateTabsEnabled(enabled: boolean): Promise<void> {
+        await savePreventDuplicateTabs(this as any, enabled);
+    }
+
+    isPreventDuplicateTabsEnabled(): boolean {
+        return isPreventDuplicateTabs();
+    }
+
+    async setDeduplicateAcrossTabGroupsEnabled(enabled: boolean): Promise<void> {
+        await saveDeduplicateAcrossTabGroups(this as any, enabled);
+    }
+
+    isDeduplicateAcrossTabGroupsEnabled(): boolean {
+        return isDeduplicateAcrossTabGroups();
+    }
+
     // 设置/命令用:打开「未引用附件」扫描面板
     openUnusedAttachments(): void {
         openUnusedAttachmentsDialog(this as any);
@@ -4690,9 +4777,41 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openSafeRenameDialog(path);
     }
 
-    // 附件元数据笔记:在附件旁生成「原文件名.ext.md」,已存在则直接打开
+    // 附件元数据笔记:按侧车设置生成/打开,已存在则直接打开
     createAttachmentNote(path: string): Promise<string | null> {
         return createAttachmentSidecar(this as any, path);
+    }
+
+    getAttachmentSidecarSettings(): any {
+        return getAttachmentSidecarSettingsData();
+    }
+
+    saveAttachmentSidecarSettings(patch: any): Promise<any> {
+        return saveAttachmentSidecarSettingsData(this as any, patch);
+    }
+
+    getAttachmentSidecarPath(path: string): string {
+        return getAttachmentSidecarPathData(path);
+    }
+
+    listAttachmentSidecarPaths(): Promise<string[]> {
+        return listAttachmentPaths();
+    }
+
+    backfillAttachmentNote(): Promise<{created: number; skipped: number; total: number}> {
+        return backfillAttachmentSidecarsData(this as any);
+    }
+
+    createAttachmentNoteForActive(): Promise<string | null> {
+        return createSidecarForActiveAttachment(this as any);
+    }
+
+    createAttachmentNotesForUnlinked(): Promise<{created: number; total: number; skipped: number}> {
+        return createSidecarsForUnlinkedAttachments(this as any);
+    }
+
+    rebuildAttachmentIndexFile(openNote = false): Promise<{notePath: string; jsonPath: string; count: number}> {
+        return rebuildAttachmentIndexData(this as any, {openNote});
     }
 
     // 供设置测试/脚本用:把一个本地文件上传到当前「附件保存目录」,返回资源路径
@@ -5764,6 +5883,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 previewCheck.checked = !previewCheck.checked;
             });
         });
+        const dedupeCheck = document.createElement("input");
+        dedupeCheck.type = "checkbox";
+        dedupeCheck.checked = isPreventDuplicateTabs();
+        dedupeCheck.addEventListener("change", () => {
+            void savePreventDuplicateTabs(this, dedupeCheck.checked).catch(() => {
+                dedupeCheck.checked = !dedupeCheck.checked;
+            });
+        });
+        const acrossGroupsCheck = document.createElement("input");
+        acrossGroupsCheck.type = "checkbox";
+        acrossGroupsCheck.checked = isDeduplicateAcrossTabGroups();
+        acrossGroupsCheck.addEventListener("change", () => {
+            void saveDeduplicateAcrossTabGroups(this, acrossGroupsCheck.checked).catch(() => {
+                acrossGroupsCheck.checked = !acrossGroupsCheck.checked;
+            });
+        });
         const placementSelect = document.createElement("select");
         placementSelect.className = "b3-select fn__size200";
         const placements: Array<[NewTabPlacement, string]> = [
@@ -5791,6 +5926,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["default", "默认（Ctrl/Cmd 同单击，中键新页签）"],
             ["newTab", "新页签"],
             ["splitRight", "右侧分栏"],
+            ["allowDuplicate", "允许重复页签"],
+            ["noPreview", "普通页签（非预览）"],
         ];
         for (const [value, label] of modOptions) {
             const option = document.createElement("option");
@@ -5836,13 +5973,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
         openTabLabel.append(
             settingLine(openTabCheck, " 总是新开页签"),
+            settingLine(dedupeCheck, " 避免重复页签（已有同路径页签时切过去，而不是再开一个）"),
+            settingLine(acrossGroupsCheck, " 跨分屏去重（在其它标签组/分屏里也查找已有页签）"),
             settingLine(previewCheck, " 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
             settingLine("新页签位置：", placementSelect),
             settingLine("Ctrl/Cmd/中键点击：", modSelect),
             settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
             settingLine("标签页最大宽度（px，0=不限）：", tabMaxWidthInput),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时不再聚焦已有同路径页签，而是新建页签；预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签或右侧分栏；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签、右侧分栏、允许重复页签或普通页签（非预览）；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";
