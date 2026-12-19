@@ -75,7 +75,7 @@ import {
     gitActionBackupAndClose,
     gitActionListChangedFiles,
 } from "./api/git-actions";
-import {createMediaTabConfig, openMediaTab} from "./tabs/media-tab";
+import {createMediaTabConfig, getActiveMediaPath, openMediaTab} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab, getActivePdfTab, pdfPageLinkMarkdown} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
 import {createExcalidrawTabConfig, createNewExcalidraw} from "./tabs/excalidraw-tab";
@@ -272,6 +272,20 @@ import {openDrawioDialog, openDrawioFilePreview} from "./components/drawio-dialo
 import {EMPTY_DRAWIO_XML, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
+import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
+import {openAudioToolsDialog} from "./components/audio-tools-dialog";
+import {
+    loadAudioTranscribeSettings,
+    saveAudioTranscribeSettings,
+    transcribeAudioFile as runAudioTranscribeFile,
+    type AudioTranscribeSettings,
+} from "./utils/audio-transcribe";
+import {
+    cleanupAudioFile as runAudioCleanupFile,
+    convertAudioFileToWav as runAudioConvertWav,
+    splitAudioFile as runAudioSplitFile,
+    type AudioCleanupOptions,
+} from "./utils/audio-tools";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiWorkflowDialog} from "./components/ai-workflow-dialog";
@@ -2105,6 +2119,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openRecorder",
             hotkey: "",
             callback: () => openMediaRecorderDialog(this),
+        });
+        this.addCommand({
+            langKey: "transcribeActiveAudio",
+            hotkey: "",
+            callback: () => this.openAudioTranscribe(),
+        });
+        this.addCommand({
+            langKey: "openAudioTools",
+            hotkey: "",
+            callback: () => this.openAudioTools(),
         });
         this.addCommand({
             langKey: "openStyleSettings",
@@ -4904,6 +4928,75 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openMediaRecorderDialog(this);
     }
 
+    // 命令/脚本用:转写当前音频页签(未指定路径时取当前可见音频页签)
+    openAudioTranscribe(path?: string): string {
+        const target = path || getActiveMediaPath(this as any, true);
+        if (!target) {
+            showMessage("请先打开一个音频页签，或从媒体页签工具栏点击「转写」", 3200, "info");
+            return "";
+        }
+        openAudioTranscribeDialog(this, target);
+        return target;
+    }
+
+    // 命令/脚本用:打开当前音频页签的音频工具(转 WAV/切分/清理)
+    openAudioTools(path?: string): string {
+        const target = path || getActiveMediaPath(this as any, true);
+        if (!target) {
+            showMessage("请先打开一个音频页签，或从媒体页签工具栏点击「音频工具」", 3200, "info");
+            return "";
+        }
+        openAudioToolsDialog(this, target);
+        return target;
+    }
+
+    // 测试/脚本用:执行音频转写并返回结果摘要
+    async transcribeAudioForTest(audioPath: string, overrides: Partial<AudioTranscribeSettings> = {}) {
+        const res = await runAudioTranscribeFile(this, audioPath, overrides, () => undefined);
+        return {
+            ok: true,
+            outputPath: res.outputPath,
+            text: res.result.text,
+            segments: res.result.segments.length,
+            speakerLabels: Array.from(new Set(res.result.segments.map(s => s.speaker).filter(Boolean))),
+            engine: res.result.engine,
+            model: res.result.model,
+            language: res.result.language,
+            summary: res.summary || "",
+            summaryError: res.summaryError || "",
+            format: res.settings.outputFormat,
+            content: res.content,
+            contentLength: res.content.length,
+        };
+    }
+
+    // 测试/脚本用:切分音频文件为 WAV
+    async splitAudioFileForTest(audioPath: string, partSeconds: number, outDir?: string) {
+        const paths = await runAudioSplitFile(audioPath, partSeconds, outDir);
+        return {ok: true, count: paths.length, paths};
+    }
+
+    // 测试/脚本用:清理音频文件并另存 WAV
+    async cleanupAudioFileForTest(audioPath: string, opts: Partial<AudioCleanupOptions> = {}, outDir?: string) {
+        const res = await runAudioCleanupFile(audioPath, opts, outDir);
+        return {ok: true, path: res.path, bytes: res.bytes.length, options: res.options};
+    }
+
+    // 测试/脚本用:转换音频为 WAV
+    async convertAudioToWavForTest(audioPath: string, outDir?: string) {
+        const res = await runAudioConvertWav(audioPath, outDir);
+        return {ok: true, path: res.path, bytes: res.bytes.length};
+    }
+
+    // 测试/脚本用:读取/写入转写设置
+    async getAudioTranscribeSettingsForTest(): Promise<AudioTranscribeSettings> {
+        return await loadAudioTranscribeSettings(this);
+    }
+
+    async saveAudioTranscribeSettingsForTest(settings: Partial<AudioTranscribeSettings>) {
+        return await saveAudioTranscribeSettings(this, settings as AudioTranscribeSettings);
+    }
+
     // 文件树/脚本用:在只读 PDF 页签中打开
     openPdf(path: string): void {
         openPdfTab(this as any, path);
@@ -5828,7 +5921,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
-        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除；屏幕录制走系统选择器", recorderBtn);
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；屏幕录制走系统选择器。音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
 
         const voicePanelBtn = document.createElement("button");
         voicePanelBtn.className = "b3-button b3-button--outline";
