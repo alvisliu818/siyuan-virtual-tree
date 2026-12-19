@@ -2240,6 +2240,9 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "taskchuteToday", title: "TaskChute 今日时间块", hint: "今日日程 · 时间块 · 进行中", wide: true, body: (p) => extraCardHTML("taskchuteToday", p)},
     {key: "taskchuteFuture", title: "TaskChute 未来总览", hint: "未来 7 天排期与逾期", body: (p) => extraCardHTML("taskchuteFuture", p)},
     {key: "taskchuteHeat", title: "TaskChute 时间热力图", hint: "近 10 周任务投入分钟数", body: (p) => extraCardHTML("taskchuteHeat", p)},
+    {key: "bases", title: "数据库视图（Bases）", hint: ".base YAML → 思源属性扫描 · filters/views/order/sort/limit", wide: true, body: (p) => extraCardHTML("bases", p)},
+    {key: "tasknotes", title: "TaskNotes 任务笔记", hint: "frontmatter 任务笔记 · 状态/截止/优先级", wide: true, body: (p) => extraCardHTML("tasknotes", p)},
+    {key: "recorder", title: "录音", hint: "浏览器录音 → 思源 assets", body: (p) => extraCardHTML("recorder", p)},
 ];
 
 /** 可嵌入到浮窗 / 右侧栏的卡片宿主表；卡片内重绘动作也会同步刷新它们。 */

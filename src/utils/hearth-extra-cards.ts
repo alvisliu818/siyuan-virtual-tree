@@ -1,7 +1,7 @@
 // Hearth 扩展卡片：文件夹 / 书签 / 搜索 / 今日笔记 / 周期笔记 / 双链 / 目标 / 专注 /
 // 日程 / 间隔重复 / Git / 词典 / 网页 / 文件预览 / 幻灯片 / 模板 / 宠物，以及外部数据源（天气/RSS/行情）。
 import {Dialog, Menu, showMessage} from "siyuan";
-import {mkdir, querySQL, readTextFile, writeFile} from "../api/file";
+import {mkdir, querySQL, readTextFile, writeFile, uploadAsset} from "../api/file";
 import {exportDocMarkdown} from "../api/block-io";
 import {openSiyuanDoc} from "../components/entry-menu";
 import {showDocMenu} from "../components/doc-menu";
@@ -41,6 +41,8 @@ import {bindTimerTarget, pauseTimer, resetTimer, startTimer, stopAndRecord, time
 import {runDatacoreQuery, runDatacoreScript, dcListHTML, type DatacoreLanguage} from "./datacore-query";
 import {runDataviewJs, queryResultHTML} from "./dataview-js";
 import {runPropertyQuery} from "./property-query";
+import {scanPropertyNotesCached, invalidatePropertyScan} from "./property-browser";
+import {parse as parseYaml} from "yaml";
 import {
     PET_ACHIEVEMENTS,
     PET_DAILY_GOALS,
@@ -244,6 +246,9 @@ const LS = {
     petCfg: "syfe-extra-pet-cfg-v1",
     petMeta: "syfe-extra-pet-meta-v1",
     petGrowth: "syfe-vault-pet-growth-v1",
+    basesPath: "syfe-extra-bases-path-v1",
+    basesView: "syfe-extra-bases-view-v1",
+    recordings: "syfe-extra-recordings-v1",
 };
 
 function defaultDailyPath(): string {
@@ -2363,6 +2368,335 @@ function openPetConfigDialog(): void {
 
 // —— Dataview 卡片（Hearth「Dataview query」卡：DQL / DataviewJS，用本插件 Dataview 运行时渲染） ——
 
+// —— 思源宿主桥接卡：Bases / TaskNotes / 录音 ——
+
+function kernelDataPath(raw: string): string {
+    const s = String(raw || "").trim().replace(/\\/g, "/");
+    if (!s) return "";
+    if (/^(?:\/data\/|\/conf\/|\/temp\/|\/storage\/)/.test(s)) return s;
+    if (s.startsWith("/")) return `/data${s}`;
+    return `/data/${s.replace(/^\.\/+/, "")}`;
+}
+
+function baseNoteValue(note: any, rawProp: string): any {
+    const prop = String(rawProp || "").trim();
+    const key = prop.replace(/^(?:note|formula)\./, "");
+    if (prop === "file.name") return basename(String(note?.path || ""));
+    if (prop === "file.basename") return basename(String(note?.path || "")).replace(/\.[^.]+$/, "");
+    if (prop === "file.ext") return (String(note?.path || "").match(/\.([^.]+)$/)?.[1] || "").toLowerCase();
+    if (prop === "file.folder") return dirname(String(note?.path || ""));
+    if (prop === "file.path") return String(note?.path || "");
+    if (prop === "file.tags" || prop === "tags") return Array.isArray(note?.tags) ? note.tags : [];
+    if (prop === "file.mtime" || prop === "file.ctime" || prop === "file.size") return Number(note?.updatedMs || 0);
+    const fields = note?.fields || {};
+    const hit = Object.keys(fields).find(k => k.toLowerCase() === key.toLowerCase());
+    if (hit) return fields[hit];
+    const lhit = Object.keys(note?.lists || {}).find(k => k.toLowerCase() === key.toLowerCase());
+    if (lhit) return note.lists[lhit];
+    return "";
+}
+
+function baseValueText(v: any): string {
+    if (v === null || v === undefined) return "";
+    if (Array.isArray(v)) return v.join(", ");
+    if (typeof v === "number" && v > 1e11) {
+        try { return new Date(v).toLocaleDateString(); } catch { return String(v); }
+    }
+    return String(v);
+}
+
+function baseCompareValue(lhs: any, op: string, rhs: any): boolean {
+    const arr = Array.isArray(lhs) ? lhs.map(String) : null;
+    const a = baseValueText(lhs);
+    const b = baseValueText(rhs);
+    const numA = Number(a);
+    const numB = Number(b);
+    const numeric = a.trim() !== "" && b.trim() !== "" && Number.isFinite(numA) && Number.isFinite(numB);
+    switch (op) {
+        case "contains": return arr ? arr.includes(b) : a.toLowerCase().includes(b.toLowerCase());
+        case "==": return numeric ? numA === numB : a.toLowerCase() === b.toLowerCase();
+        case "!=": return numeric ? numA !== numB : a.toLowerCase() !== b.toLowerCase();
+        case ">": return numeric ? numA > numB : a.localeCompare(b, "zh-CN") > 0;
+        case ">=": return numeric ? numA >= numB : a.localeCompare(b, "zh-CN") >= 0;
+        case "<": return numeric ? numA < numB : a.localeCompare(b, "zh-CN") < 0;
+        case "<=": return numeric ? numA <= numB : a.localeCompare(b, "zh-CN") <= 0;
+        default: return true;
+    }
+}
+
+function baseEvalFilter(expr: any, note: any): boolean {
+    if (expr === null || expr === undefined || expr === "") return true;
+    if (typeof expr === "boolean") return expr;
+    if (typeof expr === "string") {
+        const s = expr.trim();
+        const fnTag = /^file\.hasTag\(\s*["']?([^"')]+)["']?\s*\)$/i.exec(s);
+        if (fnTag) {
+            const want = fnTag[1].replace(/^#/, "").toLowerCase();
+            return (note.tags || []).some((t: string) => String(t).replace(/^#/, "").toLowerCase() === want);
+        }
+        const fnFolder = /^file\.inFolder\(\s*["']([^"']+)["']\s*\)$/i.exec(s);
+        if (fnFolder) return String(note.path || "").startsWith(fnFolder[1]);
+        const m = /^(.*?)\s*(contains|==|!=|>=|<=|>|<)\s*(.+)$/i.exec(s);
+        if (!m) return true;
+        const lhs = baseNoteValue(note, m[1].trim());
+        let rhs: string = m[3].trim();
+        if ((rhs.startsWith("\"") && rhs.endsWith("\"")) || (rhs.startsWith("'") && rhs.endsWith("'"))) rhs = rhs.slice(1, -1);
+        const op = m[2] === "contains" ? "contains" : m[2];
+        return baseCompareValue(lhs, op, rhs);
+    }
+    if (Array.isArray(expr)) return expr.every(item => baseEvalFilter(item, note));
+    if (typeof expr === "object") {
+        if (Array.isArray((expr as any).and)) return (expr as any).and.every((e: any) => baseEvalFilter(e, note));
+        if (Array.isArray((expr as any).or)) return (expr as any).or.some((e: any) => baseEvalFilter(e, note));
+        if ((expr as any).not !== undefined) {
+            const not = (expr as any).not;
+            return Array.isArray(not) ? not.every((e: any) => !baseEvalFilter(e, note)) : !baseEvalFilter(not, note);
+        }
+        const entries = Object.entries(expr);
+        return entries.length ? entries.every(([k, v]) => {
+            if (k.includes(".")) return baseCompareValue(baseNoteValue(note, k), "==", v);
+            const direct = baseNoteValue(note, k);
+            return baseCompareValue(direct, "==", v);
+        }) : true;
+    }
+    return true;
+}
+
+function baseColumnLabel(prop: string): string {
+    const map: Record<string, string> = {
+        "file.name": "文档", "file.basename": "名称", "file.ext": "类型", "file.folder": "目录",
+        "file.path": "路径", "file.tags": "标签", "file.mtime": "修改时间", "file.ctime": "创建时间",
+    };
+    return map[prop] || prop.replace(/^(?:note|formula)\./, "");
+}
+
+function basesInnerHTML(notes: any[], parsed: any, activeView: string, path: string): string {
+    const rawViews = parsed?.views;
+    const viewList: Array<{name: string; view: any}> = [];
+    if (Array.isArray(rawViews)) {
+        rawViews.forEach((v: any, i: number) => viewList.push({name: String(v?.name || `视图 ${i + 1}`), view: v || {}}));
+    } else if (rawViews && typeof rawViews === "object") {
+        Object.entries(rawViews).forEach(([name, v]: any) => viewList.push({name, view: v || {}}));
+    }
+    if (!viewList.length) viewList.push({name: "默认视图", view: {}});
+    const picked = viewList.find(v => v.name === activeView) || viewList[0];
+    const view = picked.view || {};
+    const filters = [parsed?.filters, view?.filters].filter(Boolean);
+    let rows = notes.filter(n => filters.every((f: any) => baseEvalFilter(f, n)));
+    const sortSpecs = Array.isArray(view?.sort) ? view.sort : [];
+    if (sortSpecs.length) {
+        rows = rows.slice().sort((a, b) => {
+            for (const s of sortSpecs) {
+                const prop = typeof s === "string" ? s : String(s?.property || "");
+                const desc = String(s?.direction || "").toLowerCase() === "desc";
+                const c = baseCompareValue(baseNoteValue(a, prop), "<", baseNoteValue(b, prop)) ? -1
+                    : baseCompareValue(baseNoteValue(a, prop), ">", baseNoteValue(b, prop)) ? 1 : 0;
+                if (c !== 0) return desc ? -c : c;
+            }
+            return String(a.path || "").localeCompare(String(b.path || ""), "zh-CN");
+        });
+    }
+    const limit = Math.max(1, Math.min(1000, Number(view?.limit) || 200));
+    rows = rows.slice(0, limit);
+    const order = Array.isArray(view?.order) && view.order.length ? view.order.map(String) : null;
+    let columns: string[] = order || ["file.name", "file.tags", "file.mtime"];
+    if (view?.type === "cards" && columns.length > 3) columns = columns.slice(0, 3);
+    const tabs = viewList.length > 1 ? `<div class="syfe-extra-base-tabs">${viewList.map(v =>
+        `<button type="button" class="syfe-extra-search__chip${v.name === picked.name ? " is-active" : ""}" data-extra-action="bases-view" data-view="${escAttr(v.name)}">${esc(v.name)}</button>`
+    ).join("")}</div>` : "";
+    const head = columns.map(c => `<th>${esc(baseColumnLabel(c))}</th>`).join("");
+    const body = rows.map(note => `<tr>${columns.map((c, ci) => {
+        const val = baseNoteValue(note, c);
+        if (ci === 0 || c === "file.name") {
+            return `<td><button type="button" class="syfe-extra-base-link" data-extra-action="open-doc-path" data-path="${escAttr(note.path || "")}">${esc(baseValueText(val) || note.title || "未命名")}</button></td>`;
+        }
+        return `<td>${esc(baseValueText(val))}</td>`;
+    }).join("")}</tr>`).join("");
+    const type = String(view?.type || "table");
+    return `${tabs}
+        <div class="syfe-extra-base-summary">${esc(path)} · ${esc(type)} · ${rows.length}/${notes.length} 条</div>
+        <div class="syfe-extra-base-wrap"><table class="syfe-extra-base-table"><thead><tr>${head}</tr></thead><tbody>${body || `<tr><td colspan="${columns.length}">没有匹配视图过滤条件的笔记</td></tr>`}</tbody></table></div>`;
+}
+
+function basesHTML(): string {
+    const path = readLS(LS.basesPath, "bases/任务.base") || "bases/任务.base";
+    return `<div class="syfe-extra-inline syfe-extra-bases__cfg">
+        <input class="b3-text-field fn__flex-1" data-extra-field="basesPath" placeholder="Bases 文件路径，例如 bases/任务.base" value="${escAttr(path)}">
+        <button type="button" class="b3-button b3-button--outline" data-extra-action="bases-run">刷新</button>
+    </div>
+    <div id="syfe-extra-bases" class="syfe-extra-bases"><div class="syfe-start__dash-empty">读取中…</div></div>`;
+}
+
+async function loadBases(): Promise<void> {
+    const host = document.getElementById("syfe-extra-bases");
+    if (!host) return;
+    const path = (readLS(LS.basesPath, "bases/任务.base") || "bases/任务.base").trim();
+    try {
+        const raw = await readTextFile(kernelDataPath(path));
+        if (!raw || !String(raw).trim()) throw new Error("文件为空");
+        const parsed = parseYaml(String(raw)) || {};
+        const scanned = await scanPropertyNotesCached();
+        const notes = scanned.notes.filter(n => Object.keys(n.fields || {}).length > 0);
+        host.innerHTML = basesInnerHTML(notes, parsed, readLS(LS.basesView, ""), path);
+    } catch (e) {
+        host.innerHTML = `<div class="syfe-start__dash-empty">Bases 读取失败：${esc((e as Error)?.message || e)}（路径 ${esc(path)}；支持 .base YAML 的 filters / views / order / sort / limit）</div>`;
+    }
+}
+
+function taskNoteInfo(note: any): {status: string; done: boolean; due: string; priority: string; tags: string[]} | null {
+    const f = note?.fields || {};
+    const lowerKeys = Object.keys(f);
+    const pick = (...names: string[]) => {
+        for (const name of names) {
+            const k = lowerKeys.find(x => x.toLowerCase() === name.toLowerCase());
+            if (k && String(f[k] ?? "").trim() !== "") return String(f[k]).trim();
+        }
+        return "";
+    };
+    const type = pick("type", "kind", "noteType", "taskType");
+    const explicitStatus = pick("task_status", "taskStatus", "task-status");
+    const status = pick("status", "state", "task_status", "taskStatus", "task-status");
+    const due = pick("due", "dueDate", "due_date", "deadline");
+    const priority = pick("priority", "pri");
+    const pathHint = String(note?.path || "");
+    const looksTask = /(?:^|\/)(?:TaskNotes|tasks?)\//i.test(pathHint);
+    if (!/task/i.test(type) && !explicitStatus && !looksTask && !(status && due && priority)) return null;
+    const s = status.toLowerCase();
+    const done = /(?:^|[-_ ])(?:done|complete|completed|x|cancelled|canceled|archived)(?:$|[-_ ])/.test(s) || /^(?:done|completed|x)$/i.test(s) || s === "true";
+    return {status: status || (done ? "done" : "todo"), done, due, priority, tags: note.tags || []};
+}
+
+function taskNotesInnerHTML(notes: any[]): string {
+    const rows = notes.map(note => ({note, info: taskNoteInfo(note)!}))
+        .filter(x => x.info)
+        .sort((a, b) => Number(a.info.done) - Number(b.info.done) || String(a.info.due || "9999").localeCompare(String(b.info.due || "9999")) || String(a.note.title || "").localeCompare(String(b.note.title || ""), "zh-CN"));
+    if (!rows.length) return `<div class="syfe-start__dash-empty">没有检测到任务笔记（frontmatter 可用 type: task 或 task_status / status + due + priority）</div>`;
+    return `${rows.slice(0, 60).map(({note, info}) => `<div class="syfe-extra-tasknote${info.done ? " is-done" : ""}">
+        <button type="button" class="syfe-extra-tasknote__check" title="切换完成状态" data-extra-action="tasknotes-toggle" data-path="${escAttr(note.path || "")}">${info.done ? "☑" : "☐"}</button>
+        <button type="button" class="syfe-start__dash-doc syfe-extra-tasknote__title" data-extra-action="open-doc-path" data-path="${escAttr(note.path || "")}">${esc(note.title || basename(String(note.path || "")))}</button>
+        <span class="syfe-start__dash-time">${esc([info.due, info.priority, info.status].filter(Boolean).join(" · "))}</span>
+    </div>`).join("")}${rows.length > 60 ? `<div class="syfe-start__dash-empty">共 ${rows.length} 条任务笔记</div>` : ""}`;
+}
+
+function taskNotesHTML(): string {
+    return `<div id="syfe-extra-tasknotes" class="syfe-extra-tasknotes"><div class="syfe-start__dash-empty">扫描任务笔记中…</div></div>`;
+}
+
+async function loadTaskNotes(): Promise<void> {
+    const host = document.getElementById("syfe-extra-tasknotes");
+    if (!host) return;
+    try {
+        const scanned = await scanPropertyNotesCached();
+        host.innerHTML = taskNotesInnerHTML(scanned.notes);
+    } catch (e) {
+        host.innerHTML = `<div class="syfe-start__dash-empty">任务笔记扫描失败：${esc((e as Error)?.message || e)}</div>`;
+    }
+}
+
+async function toggleTaskNote(path: string): Promise<boolean> {
+    const kp = kernelDataPath(path);
+    const text = await readTextFile(kp);
+    if (!text) return false;
+    const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text);
+    if (!fm) return false;
+    const body = fm[1];
+    const statusLine = /^(\s*(?:status|task_status|taskStatus|task-status)\s*:\s*)(["']?)([^\r\n"']*)(\2)\s*$/im.exec(body);
+    const current = (statusLine?.[3] || "").trim().toLowerCase();
+    const isDone = /^(?:done|complete|completed|x|cancelled|canceled)$/.test(current);
+    const nextVal = isDone ? "todo" : "done";
+    let nextBody = body;
+    if (statusLine) nextBody = body.replace(statusLine[0], `${statusLine[1]}${statusLine[2]}${nextVal}${statusLine[4]}`);
+    else nextBody = `status: ${nextVal}\n${body}`;
+    const nextText = text.replace(fm[0], `---\n${nextBody}\n---`);
+    await writeFile(kp, nextText);
+    invalidatePropertyScan();
+    return !isDone;
+}
+
+let recorderState: {recorder: MediaRecorder | null; stream: MediaStream | null; chunks: Blob[]; starting: boolean; startedAt: number} = {
+    recorder: null, stream: null, chunks: [], starting: false, startedAt: 0,
+};
+
+function readRecordings(): Array<{name: string; path: string; at: number; mime: string}> {
+    const raw = readJSON<any[]>(LS.recordings, []);
+    return Array.isArray(raw) ? raw.filter(r => r && r.path).slice(0, 20) : [];
+}
+
+function recorderInnerHTML(): string {
+    const items = readRecordings();
+    const recording = !!recorderState.recorder && recorderState.recorder.state === "recording";
+    const label = recorderState.starting ? "请求麦克风…" : recording ? "停止录音" : "开始录音";
+    const list = items.length ? items.map((r, idx) => `<div class="syfe-extra-recording">
+        <div class="syfe-extra-recording__head"><span>${esc(r.name || "录音")}</span><span class="syfe-start__dash-time">${esc(new Date(r.at || Date.now()).toLocaleString())}</span></div>
+        <audio controls preload="none" src="${escAttr(mediaSrcForPath(r.path))}"></audio>
+        <div class="syfe-extra-recording__ops">
+            <button type="button" class="b3-button b3-button--text" data-extra-action="recorder-open" data-path="${escAttr(r.path)}">打开资源</button>
+            <button type="button" class="b3-button b3-button--text" data-extra-action="recorder-delete" data-idx="${idx}">移除</button>
+        </div>
+    </div>`).join("") : `<div class="syfe-start__dash-empty">还没有录音，点击开始后会保存到思源 assets。</div>`;
+    return `<div class="syfe-extra-inline syfe-extra-recorder__bar">
+        <button type="button" class="b3-button ${recording ? "b3-button--cancel" : "b3-button--outline"}" data-extra-action="recorder-toggle">${label}</button>
+        <span class="syfe-start__dash-time">${recording ? `录音中 · ${Math.max(0, Math.round((Date.now() - recorderState.startedAt) / 1000))}s` : "MediaRecorder → 思源 assets"}</span>
+    </div>
+    <div class="syfe-extra-recording-list">${list}</div>`;
+}
+
+function recorderHTML(): string {
+    return `<div id="syfe-extra-recorder" class="syfe-extra-recorder">${recorderInnerHTML()}</div>`;
+}
+
+function paintRecorder(): void {
+    const host = document.getElementById("syfe-extra-recorder");
+    if (host) host.innerHTML = recorderInnerHTML();
+}
+
+async function toggleRecorder(): Promise<void> {
+    if (recorderState.recorder && recorderState.recorder.state === "recording") {
+        recorderState.recorder.stop();
+        return;
+    }
+    if (recorderState.starting || recorderState.recorder) return;
+    recorderState.starting = true;
+    paintRecorder();
+    try {
+        if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error("当前环境不支持麦克风录音");
+        const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+        const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"].find(m => MediaRecorder.isTypeSupported?.(m)) || "";
+        const rec = mime ? new MediaRecorder(stream, {mimeType: mime}) : new MediaRecorder(stream);
+        recorderState = {recorder: rec, stream, chunks: [], starting: false, startedAt: Date.now()};
+        rec.ondataavailable = ev => { if (ev.data && ev.data.size) recorderState.chunks.push(ev.data); };
+        rec.onstop = () => {
+            const chunks = recorderState.chunks.slice();
+            const mimeOut = rec.mimeType || mime || "audio/webm";
+            const startedAt = recorderState.startedAt || Date.now();
+            try { recorderState.stream?.getTracks().forEach(t => t.stop()); } catch { /* ignore */ }
+            recorderState = {recorder: null, stream: null, chunks: [], starting: false, startedAt: 0};
+            void (async () => {
+                try {
+                    if (!chunks.length) throw new Error("没有录到音频数据");
+                    const ext = /ogg/i.test(mimeOut) ? "ogg" : "webm";
+                    const name = `recording-${new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "")}.${ext}`;
+                    const blob = new Blob(chunks, {type: mimeOut.split(";")[0]});
+                    const uploaded = await uploadAsset(name, blob);
+                    const list = readRecordings();
+                    list.unshift({name, path: uploaded, at: Date.now(), mime: mimeOut});
+                    writeJSON(LS.recordings, list.slice(0, 20));
+                    showMessage(`录音已保存到思源资源：${uploaded}`, 2600, "info");
+                } catch (e) {
+                    showMessage(`录音保存失败：${(e as Error)?.message || e}`, 3600, "error");
+                }
+                paintRecorder();
+            })();
+            paintRecorder();
+        };
+        rec.start(1000);
+    } catch (e) {
+        recorderState = {recorder: null, stream: null, chunks: [], starting: false, startedAt: 0};
+        showMessage(`无法开始录音：${(e as Error)?.message || e}`, 3200, "error");
+    }
+    paintRecorder();
+}
+
 function dataviewCardHTML(): string {
     const lang = readLS(LS.dataviewLang, "query") === "js" ? "js" : "query";
     const query = readLS(LS.dataviewQuery, "");
@@ -2927,6 +3261,9 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "taskchuteToday": return taskchuteTodayHTML();
         case "taskchuteFuture": return taskchuteFutureHTML();
         case "taskchuteHeat": return taskchuteHeatHTML();
+        case "bases": return basesHTML();
+        case "tasknotes": return taskNotesHTML();
+        case "recorder": return recorderHTML();
         default: return "";
     }
 }
@@ -3646,6 +3983,9 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     if (document.querySelector("#syfe-extra-graph")) void loadGraphCard();
     if (document.querySelector("#syfe-extra-tc-today, #syfe-extra-tc-future, #syfe-extra-tc-heat")) loadTaskChuteCards();
     if (document.querySelector("#syfe-extra-recent-list")) void loadRecent();
+    if (document.querySelector("#syfe-extra-bases")) void loadBases();
+    if (document.querySelector("#syfe-extra-tasknotes")) void loadTaskNotes();
+    if (document.querySelector("#syfe-extra-recorder")) paintRecorder();
     if (document.querySelector("#syfe-extra-web")) syncWebRefreshTimer();
     if (document.querySelector("#syfe-extra-vaultstats")) void loadVaultStats(plugin);
     if (document.querySelector("#syfe-extra-heatadv")) void loadHeatAdv();
@@ -4701,6 +5041,52 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
     const el = (e.target as HTMLElement)?.closest?.("[data-extra-action]") as HTMLElement | null;
     if (!el) return false;
     const action = el.dataset.extraAction || "";
+    if (action === "bases-run") {
+        const card = el.closest(".syfe-start__dash-card, .syfe-dash-embed");
+        const input = card?.querySelector('[data-extra-field="basesPath"]') as HTMLInputElement | null;
+        if (input) writeLS(LS.basesPath, input.value.trim());
+        writeLS(LS.basesView, "");
+        void loadBases();
+        return true;
+    }
+    if (action === "bases-view") {
+        writeLS(LS.basesView, el.dataset.view || "");
+        void loadBases();
+        return true;
+    }
+    if (action === "open-doc-path") {
+        const path = el.dataset.path || "";
+        if (path) void plugin?.openFile?.(path);
+        return true;
+    }
+    if (action === "tasknotes-toggle") {
+        const path = el.dataset.path || "";
+        if (!path) return true;
+        void toggleTaskNote(path).then(done => {
+            showMessage(done ? "已标记完成" : "已恢复待办", 1600, "info");
+            void loadTaskNotes();
+        }).catch(e => showMessage(`更新任务笔记失败：${(e as Error)?.message || e}`, 3000, "error"));
+        return true;
+    }
+    if (action === "recorder-toggle") {
+        void toggleRecorder();
+        return true;
+    }
+    if (action === "recorder-open") {
+        const path = el.dataset.path || "";
+        if (path) void plugin?.openFile?.(path);
+        return true;
+    }
+    if (action === "recorder-delete") {
+        const idx = Number(el.dataset.idx);
+        const list = readRecordings();
+        if (Number.isFinite(idx) && idx >= 0 && idx < list.length) {
+            list.splice(idx, 1);
+            writeJSON(LS.recordings, list);
+            paintRecorder();
+        }
+        return true;
+    }
     if (action.startsWith("git-") && action !== "git-refresh") { void runGitAction(action, el); return true; }
     if (action === "open-url") {
         const url = el.dataset.url || "";

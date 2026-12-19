@@ -32,7 +32,8 @@ function escAttr(s: unknown): string {
 function resolveIoPath(path: string): string {
     const s = String(path || "").replace(/\\/g, "/").trim();
     if (!s) return "";
-    if (s.startsWith("/") || /^[A-Za-z]:\//.test(s) || s.startsWith("//")) return s;
+    if (/^(?:\/data\/|\/conf\/|\/temp\/|\/storage\/|\/backup\/|\/history\/)/.test(s) || /^[A-Za-z]:\//.test(s) || s.startsWith("//")) return s;
+    if (s.startsWith("/")) return `/data${s}`;
     return `/data/${s.replace(/^\.\/+/, "")}`;
 }
 
@@ -144,6 +145,18 @@ class DvArray<T = any> {
         } catch {
             return new DvArray<S>([arr as S]);
         }
+    }
+
+    static wrap<S>(arr: Iterable<S> | ArrayLike<S> | any): DvArray<S> {
+        return DvArray.from(arr);
+    }
+
+    static isDataArray(v: any): boolean {
+        return v instanceof DvArray;
+    }
+
+    toJSON(): T[] {
+        return this.items.slice();
     }
 
     get length(): number {
@@ -1389,11 +1402,28 @@ function parseDvLiteral(text: string): any {
     if (s === "false") return false;
     if (s === "null" || s === "undefined") return null;
     if (/^-?\d+(?:\.\d+)?$/.test(s)) return Number(s);
+    const wiki = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(s);
+    if (wiki) return makeDvLink(wiki[1].trim(), wiki[2]?.trim());
     if (/^\[[\s\S]*\]$|^\{[\s\S]*\}$/.test(s)) {
         try { return JSON.parse(s); } catch { /* 继续按普通字符串处理 */ }
     }
     if (/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?/.test(s)) return makeDvDate(s);
+    if (/^[+-]?\d+(?:\.\d+)?\s*(?:y|mo|w|d|h|m|s|ms)(?:\s*[+-]?\d+(?:\.\d+)?\s*(?:y|mo|w|d|h|m|s|ms))*$/i.test(s)) return makeDvDuration(s);
     return s;
+}
+
+/** 递归把字符串解析成 Dataview 字面量（数组 / 对象逐层处理）。 */
+function deepDvLiteral(value: any): any {
+    if (typeof value === "string") return parseDvLiteral(value);
+    if (value && typeof value === "object" && !isDvDateLike(value) && !isDvDurationLike(value) && !value.__dvLink) {
+        if (Array.isArray(value)) return value.map(v => deepDvLiteral(v));
+        if (value.constructor === Object) {
+            const out: Record<string, any> = {};
+            for (const [k, v] of Object.entries(value)) out[k] = deepDvLiteral(v);
+            return out;
+        }
+    }
+    return value;
 }
 
 function makeDvFuncsLegacy(): Record<string, (...args: any[]) => any> {
@@ -1930,7 +1960,7 @@ export async function runDataviewJs(
         },
         clone: (value: any) => cloneDvValue(value),
         parse: (value: string) => parseDvLiteral(value),
-        literal: (value: any) => value,
+        literal: (value: any) => deepDvLiteral(value),
         load: (path: any, originFile?: string) => dv.io.load(path && path.__dvLink ? path.path : path, originFile),
         csv: (path: any, originFile?: string) => dv.io.csv(path && path.__dvLink ? path.path : path, originFile),
         normalize: (path: any, originFile?: string) => dv.io.normalize(path && path.__dvLink ? path.path : path, originFile),
@@ -2010,7 +2040,7 @@ export async function runDataviewJs(
                     for (const k of Object.keys(dv.func || {})) if (/^[A-Za-z_$][\w$]*$/.test(k)) keys.add(k);
                     const vals = Array.from(keys).map(k => k === "dv" ? dv : (k in (dv.func || {}) ? dv.func[k] : ctx[k]));
                     const compiled = new Function(...Array.from(keys), `"use strict"; return (${expr});`);
-                    return {successful: true, value: compiled(...vals)};
+                    return {successful: true, value: compiled.call(ctx, ...vals)};
                 } catch (err2) {
                     return {successful: false, error: String((err2 as Error)?.message || (err as Error)?.message || err)};
                 }
@@ -2136,7 +2166,10 @@ export async function runDataviewJs(
             const d = makeDvDate(input);
             return d.isValid ? d : null;
         },
-        duration: (input?: any) => makeDvDuration(input),
+        duration: (input?: any) => {
+            const d = makeDvDuration(input);
+            return d && typeof d.isValid !== "undefined" ? (d.isValid ? d : null) : d;
+        },
         renderValue: (value: any, target?: HTMLElement | string, _component?: any, _filePath?: string, inline?: boolean) => {
             const html = renderValue(value);
             if (target instanceof HTMLElement) {
@@ -2182,7 +2215,26 @@ export async function runDataviewJs(
             try {
                 const res = runPropertyQuery(String(source || ""), scan as any);
                 const kind = String(res.query?.kind || "table");
-                return {successful: true, value: {type: kind, headers: res.headers, values: DvArray.from(res.rows.map(row => (kind === "list" || kind === "task") ? row.cells.join(" · ") : row.cells))}};
+                if (kind === "task") {
+                    const tasks = res.rows.map(row => {
+                        const n: any = row.note || {};
+                        const f = n.fields || {};
+                        const text = String(f.text || n.title || row.cells?.[0] || "");
+                        const lineNo = Number(row.line || f.__line) || 0;
+                        return makeTask({
+                            text,
+                            done: String(f.completed || f.done || "").toLowerCase() === "true" || row.cells?.[0] === "true",
+                            due: String(f.due || ""),
+                            scheduled: String(f.scheduled || ""),
+                            start: String(f.start || ""),
+                            priority: String(f.priority || ""),
+                            line: lineNo,
+                            tags: [],
+                        } as any, String(n.path || ""));
+                    });
+                    return {successful: true, value: {type: kind, headers: res.headers, values: DvArray.from(tasks)}};
+                }
+                return {successful: true, value: {type: kind, headers: res.headers, values: DvArray.from(res.rows.map(row => (kind === "list") ? row.cells.join(" · ") : row.cells))}};
             } catch (e) {
                 return {successful: false, error: String((e as Error)?.message || e)};
             }
@@ -2195,8 +2247,16 @@ export async function runDataviewJs(
             try {
                 const res = runPropertyQuery(String(source || ""), scan as any);
                 const kind = String(res.query?.kind || "table");
-                if (kind === "list" || kind === "task") {
+                if (kind === "list") {
                     const lines = res.rows.map(row => `- ${row.cells.join(" · ")}`);
+                    return {successful: true, value: lines.join("\n")};
+                }
+                if (kind === "task") {
+                    const lines = res.rows.map(row => {
+                        const f: any = (row.note as any)?.fields || {};
+                        const done = String(f.completed || f.done || "").toLowerCase() === "true";
+                        return `- [${done ? "x" : " "}] ${String(f.text || row.cells?.join(" · ") || "")}`;
+                    });
                     return {successful: true, value: lines.join("\n")};
                 }
                 const cellOf = (v: any) => String(v ?? "").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
@@ -2259,8 +2319,8 @@ export async function runDataviewJs(
             isDate: (v: any) => isDvDateLike(v) || v instanceof Date,
             isDuration: (v: any) => isDvDurationLike(v),
             isLink: (v: any) => !!(v && v.__dvLink),
-            isWidget: (v: any) => !!(v && (v.__dvExternalLink || v.__dvListPair || v.__dvHtml || v.__dvMarkdown || v.$widget)),
-            isHtml: (v: any) => !!(v && v.__dvHtml),
+            isHtml: (v: any) => !!(v && (v.__dvHtml || (typeof HTMLElement !== "undefined" && v instanceof HTMLElement))),
+            isWidget: (v: any) => !!(v && (v.__dvExternalLink || v.__dvListPair || v.__dvHtml || v.__dvMarkdown || v.$widget || (typeof HTMLElement !== "undefined" && v instanceof HTMLElement))),
             isFunction: (v: any) => typeof v === "function",
             isTruthy: (v: any) => {
                 if (v === null || v === undefined || v === false) return false;
@@ -2273,7 +2333,7 @@ export async function runDataviewJs(
             toString: (v: any) => dv.func.display(v),
             compareValue: (a: any, b: any) => compareVals(a, b),
             deepCopy: (v: any) => cloneDvValue(v),
-            wrapValue: (v: any) => v,
+            wrapValue: (v: any) => ({type: dv.value.typeOf(v), value: v}),
             mapLeaves: (value: any, fn: (v: any) => any): any => {
                 if (value instanceof DvArray) return DvArray.from(value.array().map(v => dv.value.mapLeaves(v, fn)));
                 if (Array.isArray(value)) return value.map(v => dv.value.mapLeaves(v, fn));
@@ -2380,6 +2440,9 @@ export async function runDataviewJs(
                 utc: (...args: any[]) => args.length ? dateFromParts(args, true) : makeDvDate(new Date()),
                 now: () => makeDvDate(new Date()),
                 invalid: (_reason?: string) => makeDvDate("invalid"),
+                isDateTime: (v: any) => isDvDateLike(v),
+                isLuxonDateTime: (v: any) => isDvDateLike(v),
+                fromFormatExplain: (s: string, fmt: string) => ({raw: String(s || ""), format: String(fmt || ""), regex: /.*/}),
                 min: (...dates: any[]) => {
                     const list = dates.map(d => isDvDateLike(d) ? d : makeDvDate(d)).filter(d => d.isValid);
                     return list.length ? list.reduce((a, b) => a.toMillis() <= b.toMillis() ? a : b) : makeDvDate("invalid");
@@ -2400,13 +2463,87 @@ export async function runDataviewJs(
                     return makeDvDuration(sign * (Number(m[2]) * 3600000 + Number(m[3]) * 60000 + Number(m[4] || 0) * 1000));
                 },
                 invalid: () => makeDvDuration(NaN),
+                isDuration: (v: any) => isDvDurationLike(v),
+                fromISODate: (s: string) => makeDvDuration(s),
+                fromISODateTime: (s: string) => makeDvDuration(s),
             };
             const Interval: any = {
                 fromDateTimes: (s: any, e: any) => makeDvInterval(s, e),
                 after: (dt: any, dur: any) => makeDvInterval(dt, makeDvDate(dt).plus(dur)),
                 before: (dt: any, dur: any) => makeDvInterval(makeDvDate(dt).minus(dur), dt),
+                fromISO: (s: string) => {
+                    const parts = String(s || "").split("/");
+                    return makeDvInterval(parts[0], parts[1] || parts[0]);
+                },
+                fromObject: (o: any) => makeDvInterval(o?.start, o?.end),
+                invalid: (_reason?: string) => makeDvInterval(makeDvDate("invalid"), makeDvDate("invalid")),
+                isInterval: (v: any) => !!(v && typeof v.start === "object" && typeof v.end === "object" && typeof v.length === "function"),
             };
-            return {DateTime, Duration, Interval};
+            class Zone {
+                static get type(): string { return "zone"; }
+                isValid = true;
+                offsetName() { return ""; }
+                formatOffset(_ts: number, _fmt?: string): string { return "+00:00"; }
+                offset(_ts: number): number { return 0; }
+                equals(other: any): boolean { return other === this; }
+            }
+            class FixedOffsetZone extends Zone {
+                static utcInstance = new FixedOffsetZone(0);
+                static instance(offset: number) { return offset === 0 ? FixedOffsetZone.utcInstance : new FixedOffsetZone(offset); }
+                private fixed: number;
+                constructor(offset: number) { super(); this.fixed = Number(offset) || 0; }
+                get name() { return this.fixed === 0 ? "UTC" : `UTC${this.fixed >= 0 ? "+" : ""}${this.fixed}`; }
+                offset(_ts: number) { return this.fixed; }
+                formatOffset() { const m = Math.abs(this.fixed); return `${this.fixed >= 0 ? "+" : "-"}${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; }
+            }
+            class IANAZone extends Zone {
+                static isValidZone(zone: string): boolean { try { new Intl.DateTimeFormat("en-US", {timeZone: zone}); return true; } catch { return false; } }
+                static resetCache() {}
+                private zoneName: string;
+                constructor(zone: string) { super(); this.zoneName = String(zone || "UTC"); }
+                get name() { return this.zoneName; }
+                hasDST() { return false; }
+                offset(_ts: number) { return -new Date().getTimezoneOffset(); }
+                formatOffset() { const off = -new Date().getTimezoneOffset(); return `${off >= 0 ? "+" : "-"}${String(Math.floor(Math.abs(off) / 60)).padStart(2, "0")}:${String(Math.abs(off) % 60).padStart(2, "0")}`; }
+            }
+            class SystemZone extends Zone {
+                static instance = new SystemZone();
+                get name() { return Intl.DateTimeFormat().resolvedOptions().timeZone || "local"; }
+                offset(ts: number) { return -new Date(ts).getTimezoneOffset(); }
+            }
+            const Settings = {
+                now: () => Date.now(),
+                defaultZone: SystemZone.instance,
+                defaultLocale: "zh-CN",
+                defaultNumberingSystem: "latn",
+                defaultOutputCalendar: "gregory",
+                defaultWeekSettings: null,
+                throwOnInvalid: false,
+                resetCaches() {},
+                setNow(fn: () => number) { this.now = fn; },
+                setDefaultZone(zone: any) { this.defaultZone = zone; },
+                setDefaultLocale(locale: string) { this.defaultLocale = String(locale || "zh-CN"); },
+            };
+            const Info = {
+                hasDST: (_zone?: string) => false,
+                isFormatToken: (_fmt: string, _token: string) => true,
+                normalizeUnit: (unit: string) => String(unit || "").toLowerCase().replace(/s$/, ""),
+                months: (length = "short", locale = "en-US") => Array.from({length: 12}, (_, i) => new Intl.DateTimeFormat(locale, {month: length as any}).format(new Date(2020, i, 1))),
+                weekdays: (length = "short", locale = "en-US") => Array.from({length: 7}, (_, i) => new Intl.DateTimeFormat(locale, {weekday: length as any}).format(new Date(2020, 5, 7 + i))),
+                getStartOfWeek: () => 1,
+                getMinimumDaysInFirstWeek: () => 4,
+                getWeekendDays: () => [5, 6],
+                getWeekdays: () => [0, 1, 2, 3, 4],
+            };
+            return {
+                DateTime, Duration, Interval, Settings, Info,
+                Zone, FixedOffsetZone, IANAZone, SystemZone,
+                InvalidZone: class InvalidZone extends Zone {
+                    get name() { return "Invalid Zone"; }
+                    isValid = false;
+                },
+                normalizeUnit: (unit: string, _defaultUnit?: string) => Info.normalizeUnit(unit),
+            };
         })(),
         fileLink: (path: string, embed?: boolean, display?: string) => makeDvLink(String(path || ""), display, {embed: !!embed}),
         io: {
@@ -2414,7 +2551,7 @@ export async function runDataviewJs(
                 try {
                     return await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
                 } catch {
-                    return "";
+                    return undefined;
                 }
             },
             exists: async (path: string, originFile?: string) => {
@@ -2430,9 +2567,9 @@ export async function runDataviewJs(
                 if (!raw) return "";
                 if (raw.startsWith("/") || /^[A-Za-z]:\//.test(raw)) return raw;
                 // 相对路径按来源文件所在目录解析（上游 normalizePath(path, originFile) 语义）。
-                if (originFile && (raw.startsWith("./") || raw.startsWith("../"))) {
-                    const base = dirname(String(originFile).replace(/\\/g, "/"));
-                    raw = `${base}/${raw}`;
+                if (originFile && !raw.startsWith("/") && !/^[A-Za-z]:\//.test(raw)) {
+                    const base = dirname(String(originFile).replace(/\\/g, "/")).replace(/\/+$/, "");
+                    raw = base ? `${base}/${raw}` : raw;
                 }
                 const out: string[] = [];
                 for (const part of raw.split("/")) {
@@ -2443,22 +2580,18 @@ export async function runDataviewJs(
                 return (raw.startsWith("/") ? "/" : "") + out.join("/");
             },
             csv: async (path: string, originFile?: string) => {
-                try {
-                    const text = await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
-                    const rows = parseCsvText(text);
-                    if (!rows.length) return DvArray.from([]);
-                    const headers = rows[0].map(h => h.trim());
-                    const objs = rows.slice(1).map(cols => {
-                        const obj: Record<string, string> = {};
-                        headers.forEach((h, idx) => {
-                            if (h) obj[h] = cols[idx] ?? "";
-                        });
-                        return obj;
+                const text = await readTextFile(resolveIoPath(dv.io.normalize(path, originFile)));
+                const rows = parseCsvText(text);
+                if (!rows.length) return DvArray.from([]);
+                const headers = rows[0].map(h => h.trim());
+                const objs = rows.slice(1).map(cols => {
+                    const obj: Record<string, string> = {};
+                    headers.forEach((h, idx) => {
+                        if (h) obj[h] = cols[idx] ?? "";
                     });
-                    return DvArray.from(objs);
-                } catch {
-                    return DvArray.from([]);
-                }
+                    return obj;
+                });
+                return DvArray.from(objs);
             },
             json: async (path: string, originFile?: string) => {
                 try {
@@ -2678,6 +2811,7 @@ export async function runDataviewJs(
         evaluate: (expr: string, ctx?: any) => dv.evaluate(expr, ctx),
         data: () => dv.current(),
     };
+    dv.api.evaluationContext = dv.evaluationContext;
 
     const consoleProxy = {
         log: (...args: any[]) => logs.push(args.map(a => typeof a === "string" ? a : renderValue(a).replace(/<[^>]+>/g, "")).join(" ")),
