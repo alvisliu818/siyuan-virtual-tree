@@ -13,7 +13,7 @@ const STORAGE_KEY = "code-block-run.json";
 const DATA_VERSION = 1;
 
 export interface CodeBlockOutput {
-    /** stdout + stderr 合并后的纯文本(ANSI 已剥离) */
+    /** stdout + stderr 合并后的输出(可能含 ANSI 颜色码与图片哨兵,渲染时解析) */
     output: string;
     /** 折叠状态:true = 只显示标题条 */
     collapsed: boolean;
@@ -21,6 +21,8 @@ export interface CodeBlockOutput {
     finishedAt: number;
     /** 退出码;非 0 表示出错 */
     exitCode: number;
+    /** 产生这份输出时的代码指纹;与当前代码不一致则旧输出失效(参考 code-editor runOutputCache) */
+    codeHash?: string;
 }
 
 type CodeBlockRunData = {
@@ -58,6 +60,7 @@ function sanitizeOutput(raw: any): CodeBlockOutput | null {
         collapsed: raw.collapsed === true,
         finishedAt: Number(raw.finishedAt) || 0,
         exitCode: Number.isFinite(raw.exitCode) ? Number(raw.exitCode) : 0,
+        ...(typeof raw.codeHash === "string" && raw.codeHash ? {codeHash: raw.codeHash} : {}),
     };
 }
 

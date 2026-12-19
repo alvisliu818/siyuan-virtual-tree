@@ -101,6 +101,10 @@ export interface EditorConfig {
     codeImportFolder: string;
     /** code-link：复制导入项目时遵循 .gitignore */
     codeImportRespectGitignore: boolean;
+    /** 代码块运行：输出面板高度模式，auto=随内容自适应不限高，max=超过上限后内部滚动（参考 code-editor） */
+    runOutputHeightMode: "auto" | "max";
+    /** 代码块运行：max 模式下的最大高度（px，80–4000） */
+    runOutputMaxHeight: number;
     /** 块级最后编辑时间标签（tracetime 按功能实现） */
     tracetimeBlocks: boolean;
     cm6CenteredCursor: boolean;
@@ -574,6 +578,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     codeShowPathInEmbed: true,    // 代码嵌入底部路径/符号层级默认开
     codeImportFolder: "projects", // 导入代码项目默认目录
     codeImportRespectGitignore: true,
+    runOutputHeightMode: "max",   // 代码块输出限高滚动(参考默认 max)
+    runOutputMaxHeight: 320,
     tracetimeBlocks: true,        // 块级编辑时间标签默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
     syncEmbedsEditable: true,

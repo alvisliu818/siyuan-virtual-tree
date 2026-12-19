@@ -27,7 +27,11 @@ import {
     CODE_BLOCK_RUN_LOADED_EVENT,
 } from "./code-block-run-store";
 import {runPythonCode, runKernelCode, resetDocKernel, extractCode, extractLang, type RunHandle} from "./code-block-run-exec";
+import {
+    ansiToHtml, renderRunOutput, stripOutputForCopy, textFingerprint,
+} from "./code-block-run-output";
 import {openKernelChoiceMenu, kernelChoiceLabel} from "../utils/kernel/kernel-choice-menu";
+export {ansiToHtml} from "./code-block-run-output";
 
 const PANEL_CLASS = "syfe-cb-run";
 const BTN_CLASS = "syfe-cb-run__btn";
@@ -37,66 +41,9 @@ function escHTML(s: string): string {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-// ===== ANSI 转义 → 彩色 HTML =====
-// Jupyter 的 traceback/部分库输出带 SGR 颜色码;纯 textContent 渲染会把
-// ←[0m 这种转义序列原样显示。这里转成带内联颜色的 span。
-// 颜色用 xterm 标准盘,亮度取中间值以兼顾明暗两套主题。
-const ANSI_FG: Record<number, string> = {
-    30: "#6e6e6e", 31: "#e35c5c", 32: "#4bbf7b", 33: "#d6b34a",
-    34: "#5c9ce3", 35: "#c07ec0", 36: "#4fb8c9", 37: "#c8c8c8",
-    90: "#8a8a8a", 91: "#ef8080", 92: "#72d98c", 93: "#e8cf6e",
-    94: "#7ba6ef", 95: "#cf92cf", 96: "#6cc9d8", 97: "#ececec",
-};
-const ANSI_BG: Record<number, string> = {
-    40: "#3a3a3a", 41: "#7a3b3b", 42: "#3b6e4b", 43: "#6e6134",
-    44: "#3b557a", 45: "#653b65", 46: "#33707a", 47: "#6e6e6e",
-    100: "#4a4a4a", 101: "#8f4a4a", 102: "#4a8f5a", 103: "#8f7d42",
-    104: "#4a658f", 105: "#7f4a7f", 106: "#42858f", 107: "#9a9a9a",
-};
-
-export function ansiToHtml(text: string): string {
-    // 先整体 HTML 转义再按 SGR 分段上色(转义不会动 \x1b,顺序安全)
-    const parts = escHTML(text).split(/(\x1b\[[0-9;]*m)/);
-    let fg = "";
-    let bg = "";
-    let bold = false;
-    const open: string[] = [];
-    const out: string[] = [];
-    const spanStyle = () => {
-        const st: string[] = [];
-        if (fg) st.push(`color:${fg}`);
-        if (bg) st.push(`background:${bg}`);
-        if (bold) st.push("font-weight:600");
-        return st.length ? ` style="${st.join(";")}"` : "";
-    };
-    for (const part of parts) {
-        const m = part.match(/^\x1b\[([0-9;]*)m$/);
-        if (m) {
-            const codes = (m[1] || "0").split(";").map(n => parseInt(n || "0", 10));
-            for (const code of codes) {
-                if (code === 0) { fg = ""; bg = ""; bold = false; }
-                else if (code === 1) bold = true;
-                else if (code === 22) bold = false;
-                else if (code === 39) fg = "";
-                else if (code === 49) bg = "";
-                else if (ANSI_FG[code]) fg = ANSI_FG[code];
-                else if (ANSI_BG[code]) bg = ANSI_BG[code];
-            }
-            // 关掉所有开着的 span,重开(简单正确,不追求最小标签)
-            while (open.length) out.push("</span>");
-            const st = spanStyle();
-            if (st) { out.push(`<span${st}>`); open.push("1"); }
-            continue;
-        }
-        if (part) {
-            const st = spanStyle();
-            if (st) { out.push(`<span${st}>${part}</span>`); }
-            else out.push(part);
-        }
-    }
-    while (open.length) out.push("</span>");
-    return out.join("");
-}
+// ===== ANSI 转义 / 图片哨兵 / 输出高度 / 灯箱 =====
+// 实现集中在 code-block-run-output.ts(与 CM6 运行卡片共用),这里只保留注释占位。
+// import 里的 ansiToHtml 也 re-export 给历史调用方。
 
 // blockId → 正在跑的进程(用于「停止」)
 const running = new Map<string, RunHandle>();
@@ -271,8 +218,14 @@ function renderPanel(block: HTMLElement): HTMLElement | null {
         panel.addEventListener("dblclick", (e) => e.stopPropagation());
     }
 
-    const record = getCodeBlockOutput(id);
+    let record = getCodeBlockOutput(id);
     const isRunning = running.has(id);
+    // 代码改动后旧输出立即失效:清掉存档(面板随之隐藏),下次运行重新产生。
+    // 无 codeHash 的历史存档按有效处理,避免升级后已保存的输出全部消失。
+    if (record && !isRunning && record.codeHash && record.codeHash !== textFingerprint(extractCode(block))) {
+        clearCodeBlockOutput(id);
+        record = null;
+    }
 
     // 已经有面板、状态没变、位置也对 → 什么都不用做。
     // decorate 会被 MutationObserver 频繁触发,每次都重绘的话
@@ -314,15 +267,12 @@ function renderPanel(block: HTMLElement): HTMLElement | null {
     body.className = "syfe-cb-run__body";
     if (!collapsed) {
         const text = record ? record.output : "";
-        // 带 ANSI 颜色码的输出渲染成彩色(转义后上色);超长输出退回纯文本保性能
-        if (/\x1b\[/.test(text) && text.length <= 400000) {
-            body.innerHTML = ansiToHtml(text);
-        } else {
-            body.textContent = text;   // textContent:输出里有尖括号/HTML 片段也不会被解析
-        }
+        // 统一走富文本渲染:ANSI 彩色、matplotlib 图片哨兵、按设置限高/自适应高度
+        renderRunOutput(body, text);
         body.scrollTop = body.scrollHeight;
     } else {
         body.style.display = "none";
+        renderRunOutput(body, "");   // 至少把高度样式挂好,展开时无需等下一次刷新
     }
 
     panel.innerHTML = "";
@@ -395,8 +345,8 @@ function renderPanel(block: HTMLElement): HTMLElement | null {
         } else if (act === "reset-kernel") {
             void resetDocKernel(docKeyOf(block)).then(() => showMessage("内核已重置,变量已清空", 2500, "info"));
         } else if (act === "copy") {
-            // 复制纯文本(去掉 ANSI 颜色码,剪贴板里是干净内容)
-            const text = (record?.output || "").replace(/\x1b\[[0-9;]*m/g, "");
+            // 复制纯文本(去掉 ANSI 颜色码与图片哨兵,剪贴板里是干净内容)
+            const text = stripOutputForCopy(record?.output || "");
             void navigator.clipboard.writeText(text).then(
                 () => showMessage("输出已复制", 2000, "info"),
                 () => showMessage("复制失败(剪贴板不可用)", 2500, "error"),
@@ -426,10 +376,11 @@ async function startRun(block: HTMLElement, clean = false): Promise<void> {
         showMessage("代码块是空的", 2000, "info");
         return;
     }
+    const codeHash = textFingerprint(code);
 
     // 新的一次运行 = 覆盖旧输出。
     // 塞一条空记录占位:没有记录时 renderPanel 会认为"没运行过"而把面板藏起来。
-    setCodeBlockOutput(id, {output: "", collapsed: false, finishedAt: 0, exitCode: 0});
+    setCodeBlockOutput(id, {output: "", collapsed: false, finishedAt: 0, exitCode: 0, codeHash});
 
     // 内核模式(默认):走文档绑定的持久内核,变量跨块保留;
     // 干净模式(逃生通道):独立子进程,有真 stdin,支持 input(),跑完即弃
@@ -450,11 +401,11 @@ async function startRun(block: HTMLElement, clean = false): Promise<void> {
                     running.delete(id);
                     const cur = getCodeBlockOutput(id);
                     if (cur && cur.output.length > 0) {
-                        setCodeBlockOutput(id, {...cur, exitCode, finishedAt: Date.now()});
+                        setCodeBlockOutput(id, {...cur, exitCode, finishedAt: Date.now(), codeHash});
                     } else {
                         setCodeBlockOutput(id, {
                             output: `（无输出，退出码 ${exitCode}）\n`,
-                            collapsed: false, finishedAt: Date.now(), exitCode,
+                            collapsed: false, finishedAt: Date.now(), exitCode, codeHash,
                         });
                     }
                     refreshPanel(block);
@@ -474,13 +425,13 @@ async function startRun(block: HTMLElement, clean = false): Promise<void> {
                     running.delete(id);
                     const cur = getCodeBlockOutput(id);
                     if (cur && cur.output.length > 0) {
-                        setCodeBlockOutput(id, {...cur, exitCode, finishedAt: Date.now()});
+                        setCodeBlockOutput(id, {...cur, exitCode, finishedAt: Date.now(), codeHash});
                     } else {
                         // 空输出也留一条记录(而且必须有非空文本,见 store 的 sanitize):
                         // 否则面板会自己消失,用户以为没跑;重载后存档也会被丢掉。
                         setCodeBlockOutput(id, {
                             output: `（无输出，退出码 ${exitCode}）\n`,
-                            collapsed: false, finishedAt: Date.now(), exitCode,
+                            collapsed: false, finishedAt: Date.now(), exitCode, codeHash,
                         });
                     }
                     refreshPanel(block);
@@ -490,7 +441,7 @@ async function startRun(block: HTMLElement, clean = false): Promise<void> {
     } catch (e: any) {
         setCodeBlockOutput(id, {
             output: String(e?.message || e) + "\n",
-            collapsed: false, finishedAt: Date.now(), exitCode: -1,
+            collapsed: false, finishedAt: Date.now(), exitCode: -1, codeHash,
         });
         refreshPanel(block);
         return;
@@ -518,6 +469,12 @@ function refreshPanel(block: HTMLElement): void {
     }
     const record = getCodeBlockOutput(id);
     const isRunning = running.has(id);
+    // 运行期间用户改了代码:结束后的这次刷新发现指纹不一致,旧输出直接失效
+    if (record && !isRunning && record.codeHash && record.codeHash !== textFingerprint(extractCode(block))) {
+        clearCodeBlockOutput(id);
+        renderPanel(block);
+        return;
+    }
 
     // 运行态翻转(刚开始 / 刚结束)必须整体重绘:
     // stdin 输入框的增删、头部「运行/停止」按钮的文案都在结构里,
@@ -543,15 +500,27 @@ function refreshPanel(block: HTMLElement): void {
     }
     const title = panel.querySelector(".syfe-cb-run__title");
     if (title) title.textContent = isRunning ? "运行中…" : (record && record.exitCode !== 0 ? "已结束(出错)" : "输出");
-    body.textContent = record ? record.output : "";
+    renderRunOutput(body, record ? record.output : "");
     body.scrollTop = body.scrollHeight;
+}
+
+/** 代码内容变了 → 把带旧指纹的输出清掉并重绘面板(隐藏);返回是否发生了失效 */
+function invalidateStaleOutput(block: HTMLElement): boolean {
+    const id = blockIdOf(block);
+    if (!id || running.has(id)) return false;
+    const rec = getCodeBlockOutput(id);
+    if (!rec || !rec.codeHash) return false;
+    if (rec.codeHash === textFingerprint(extractCode(block))) return false;
+    clearCodeBlockOutput(id);
+    renderPanel(block);
+    return true;
 }
 
 /** 给一批代码块补齐按钮与面板 */
 function decorate(root: ParentNode): void {
     eachPythonBlock(root, (block) => {
         ensureRunButton(block);
-        renderPanel(block);
+        if (!invalidateStaleOutput(block)) renderPanel(block);
     });
     // 顺序要紧:先补面板再清孤儿。反过来的话,刚被 update 重建、
     // 还没走到 decorate 的块对应的面板会被误判成孤儿删掉。
@@ -608,27 +577,52 @@ export function registerCodeBlockRun(plugin: Plugin): void {
     window.addEventListener(CODE_BLOCK_RUN_LOADED_EVENT, onRendered);
 
     // 兜底:update 事务替换块 DOM 时不会触发上面两个事件(那是"局部更新"),
-    // 只靠事件会漏。用 MutationObserver 盯着 protyle 容器,发现新的代码块再补。
+    // 只靠事件会漏。用 MutationObserver 盯着 protyle 容器,发现新的代码块再补;
+    // 同时监听代码块内文本变化,让旧输出在代码改动后立即失效。
     observer = new MutationObserver((records) => {
         let need = false;
+        const touched = new Set<HTMLElement>();
         for (const r of records) {
+            const targetEl = r.target.nodeType === 1 ? r.target as HTMLElement : r.target.parentElement;
+            const owner = targetEl?.closest?.('[data-type="NodeCodeBlock"]') as HTMLElement | null;
+            if (owner) touched.add(owner);
+            if (r.type === "characterData") continue;
             for (const n of Array.from(r.addedNodes)) {
                 if (n.nodeType !== 1) continue;
                 const el = n as HTMLElement;
                 // 自己挂的面板也会进 addedNodes,不排除的话
                 // decorate → 挂面板 → 触发 observer → decorate … 死循环
                 if (el.classList.contains(PANEL_CLASS)) continue;
+                const inBlock = el.closest?.('[data-type="NodeCodeBlock"]') as HTMLElement | null;
+                if (inBlock) touched.add(inBlock);
                 if (el.matches?.('[data-type="NodeCodeBlock"]') || el.querySelector?.('[data-type="NodeCodeBlock"]')) {
                     need = true;
-                    break;
                 }
             }
-            if (need) break;
         }
+        touched.forEach((block) => {
+            if (block.isConnected) invalidateStaleOutput(block);
+        });
         if (!need) return;
         document.querySelectorAll<HTMLElement>(".protyle-wysiwyg").forEach((w) => decorate(w));
     });
-    observer.observe(document.body, {childList: true, subtree: true});
+    observer.observe(document.body, {childList: true, subtree: true, characterData: true});
+
+    // contenteditable 输入事件比 MutationObserver 更早、更稳(有些编辑方式只改
+    // selection/文本节点不产生可观察的 addedNodes),补一层以确保代码一改旧输出失效。
+    const onInput = (ev: Event) => {
+        const t = ev.target as HTMLElement | null;
+        const block = t?.closest?.('[data-type="NodeCodeBlock"]') as HTMLElement | null;
+        if (!block) return;
+        const lang = extractLang(block);
+        if (lang !== "python" && lang !== "py") return;
+        setTimeout(() => {
+            if (!block.isConnected) return;
+            if (!invalidateStaleOutput(block)) renderPanel(block);
+        }, 0);
+    };
+    document.addEventListener("input", onInput, true);
+    detachInputListener = () => document.removeEventListener("input", onInput, true);
 
     // 启动时把已经打开的文档补一遍
     onRendered();
@@ -640,6 +634,7 @@ export function registerCodeBlockRun(plugin: Plugin): void {
 
 // dispose 时要解绑的存档加载监听(见 registerCodeBlockRun)
 let detachLoadedListener: null | (() => void) = null;
+let detachInputListener: null | (() => void) = null;
 
 /** 插件卸载时清理 */
 export function disposeCodeBlockRun(): void {
@@ -647,6 +642,8 @@ export function disposeCodeBlockRun(): void {
     observer = null;
     detachLoadedListener?.();
     detachLoadedListener = null;
+    detachInputListener?.();
+    detachInputListener = null;
     running.forEach((h) => h.interrupt());
     running.clear();
     document.querySelectorAll(`.${PANEL_CLASS}`).forEach((el) => el.remove());

@@ -818,6 +818,7 @@ const G_SEARCH = "搜索";
 const G_MD = "Markdown";
 const G_EXCALIDRAW = "Excalidraw";
 const G_TERM = "终端";
+const G_RUN = "代码块运行";
 const G_WORKBENCH = "工作台";
 const G_TREE = "虚拟文档树";
 const G_MEDIA = "音视频";
@@ -1550,7 +1551,41 @@ export const PLUGIN_DEFS: SettingDef[] = [
         get: (c) => c.mediaHotkeyInsert,
         set: (c, v) => { c.mediaHotkeyInsert = String(v ?? ""); },
     },
+    {
+        key: "codeBlockRun.outputHeightMode",
+        kind: "enum",
+        group: G_RUN,
+        title: "代码块输出高度模式",
+        description: "auto = 输出面板随内容自适应高度;max = 超过上限后面板内部滚动。对 Protyle 代码块与 CM6 代码卡片运行结果同时生效",
+        default: "max",
+        enum: ["auto", "max"],
+        enumLabels: {auto: "自适应高度", max: "超过上限滚动"},
+        get: (c) => (c.runOutputHeightMode === "auto" ? "auto" : "max"),
+        set: (c, v) => { c.runOutputHeightMode = v === "auto" ? "auto" : "max"; },
+    },
+    {
+        key: "codeBlockRun.outputMaxHeight",
+        kind: "number",
+        group: G_RUN,
+        title: "代码块输出最大高度",
+        description: "输出高度模式为「超过上限滚动」时输出面板的最大高度(px,80–4000)",
+        default: 320,
+        min: 80,
+        max: 4000,
+        step: 10,
+        get: (c) => {
+            const n = Number(c.runOutputMaxHeight);
+            return Number.isFinite(n) ? Math.min(4000, Math.max(80, Math.round(n))) : 320;
+        },
+        set: (c, v) => {
+            const n = Number(v);
+            c.runOutputMaxHeight = Number.isFinite(n) ? Math.min(4000, Math.max(80, Math.round(n))) : 320;
+        },
+    },
 ];
+
+/** 代码块运行分组(显示在「代码编辑器」设置页,与 EDITOR_DEFS 一起渲染;仍留在 PLUGIN_DEFS 里参与 config↔settings.json 同步) */
+export const CODE_RUN_DEFS: SettingDef[] = PLUGIN_DEFS.filter(d => d.group === G_RUN);
 
 export const ALL_DEFS: SettingDef[] = [...EDITOR_DEFS, ...PLUGIN_DEFS];
 
@@ -1563,7 +1598,7 @@ export function defByKey(key: string): SettingDef | undefined {
 /** 分组顺序(GUI 与生成的 settings.json 都按此顺序) */
 export const GROUP_ORDER: string[] = [
     G_FONT, G_WRAP, G_INDENT, G_CURSOR, G_GUIDE, G_FOLD, G_SCROLL, G_EDIT, G_SUGGEST, G_LOOK, G_DIAG,
-    G_FILES, G_SEARCH, G_MD, G_EXCALIDRAW, G_TERM, G_WORKBENCH, G_TREE, G_MEDIA,
+    G_FILES, G_SEARCH, G_MD, G_EXCALIDRAW, G_TERM, G_RUN, G_WORKBENCH, G_TREE, G_MEDIA,
 ];
 
 /** Monaco 里的键路径;返回 null 表示这一项不进 Monaco 选项 */
