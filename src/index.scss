@@ -31246,3 +31246,27 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-links-history__undo { height: 26px; line-height: 26px; padding: 0 10px; font-size: 12px; }
 .syfe-links-history__meta { font-size: 12px; color: var(--b3-theme-on-surface); margin-bottom: 4px; }
 .syfe-links-history__files { font-size: 12px; color: var(--b3-theme-on-surface-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* 外部重命名处理对话框 */
+.syfe-extrn { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.syfe-extrn__hint { font-size: 12.5px; line-height: 1.6; color: var(--b3-theme-on-surface-light); background: var(--b3-theme-surface); border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 8px 10px; }
+.syfe-extrn__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; align-items: center; }
+.syfe-extrn__check { display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.syfe-extrn__field { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--b3-theme-on-surface); }
+.syfe-extrn__field > span { flex: 1; }
+.syfe-extrn__field > input { width: 110px; }
+.syfe-extrn__bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-extrn__status { font-size: 12px; color: var(--b3-theme-primary); }
+.syfe-extrn__status.is-error { color: var(--b3-theme-error); }
+.syfe-extrn__meta { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-extrn__list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.syfe-extrn__empty { padding: 28px 12px; text-align: center; font-size: 13px; color: var(--b3-theme-on-surface-light); }
+.syfe-extrn__item { border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); padding: 8px 10px; }
+.syfe-extrn__item--failed { border-color: var(--b3-theme-error); }
+.syfe-extrn__item--updated { border-color: var(--b3-theme-primary); }
+.syfe-extrn__item-head { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; font-size: 12px; }
+.syfe-extrn__tag { padding: 1px 6px; border-radius: 999px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); font-size: 11px; }
+.syfe-extrn__time { color: var(--b3-theme-on-surface-light); }
+.syfe-extrn__result { margin-left: auto; color: var(--b3-theme-on-surface); }
+.syfe-extrn__item--failed .syfe-extrn__result { color: var(--b3-theme-error); }
+.syfe-extrn__paths { font-size: 12.5px; color: var(--b3-theme-on-background); word-break: break-all; line-height: 1.5; }

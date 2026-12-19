@@ -500,6 +500,7 @@
   "openNativeTagCenter": "Tag Center (tag pages / rename / merge / groups)",
   "openQuickAdd": "Quick Add",
   "openConfigProfiles": "Config Profiles",
+  "openExternalRenameSettings": "External Rename Handler",
   "openNestedProperties": "Nested Properties",
   "openPdfCenter": "PDF Annotations & Citations",
   "pdfCopySelectionRef": "PDF: Copy Selection Citation",
