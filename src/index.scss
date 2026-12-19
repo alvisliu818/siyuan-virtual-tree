@@ -1751,44 +1751,114 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-backlink__header {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 2px 12px;
+    gap: 5px;
+    min-height: 30px;
+    padding: 3px 8px 3px 9px;
     font-size: 12px;
     color: var(--b3-theme-on-surface);
     cursor: pointer;
     user-select: none;
+    outline: none;
+    transition: background-color 0.12s ease;
 }
 
-.syfe-backlink__header:hover {
+.syfe-backlink__header:hover,
+.syfe-backlink__header:focus-visible {
     background: var(--b3-list-hover);
+}
+
+.syfe-backlink__chevron {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    color: var(--b3-theme-on-surface-light);
+    transform-origin: center;
+    transition: transform 0.15s ease;
+}
+
+.syfe-backlink:not(.syfe-backlink--collapsed) .syfe-backlink__chevron {
+    transform: rotate(90deg);
 }
 
 .syfe-backlink__icon {
     width: 14px;
     height: 14px;
+    flex-shrink: 0;
     color: var(--b3-theme-on-surface-light);
 }
 
 .syfe-backlink__title {
     flex-shrink: 0;
+    font-weight: 500;
 }
 
+// 当前模式的条数徽章:仅在确实有数据时显示,空值不再占位成灰色块
 .syfe-backlink__count {
-    min-width: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
     height: 16px;
-    line-height: 16px;
-    padding: 0 4px;
+    padding: 0 5px;
     border-radius: 8px;
     text-align: center;
-    font-size: 11px;
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-lightest);
+}
+
+.syfe-backlink__count.is-empty,
+.syfe-backlink__count:empty {
+    display: none;
+}
+
+.syfe-backlink__refresh {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    flex-shrink: 0;
+    height: 22px;
+    padding: 0 7px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    box-shadow: none;
     color: var(--b3-theme-on-surface-light);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.syfe-backlink__refresh svg {
+    width: 12px;
+    height: 12px;
+}
+
+.syfe-backlink__refresh:hover {
     background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-backlink__refresh:focus-visible {
+    outline: 1px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+}
+
+.syfe-backlink.is-loading .syfe-backlink__refresh svg {
+    animation: syfe-bl-spin 0.8s linear infinite;
 }
 
 .syfe-backlink__body {
-    max-height: 200px;
+    max-height: 240px;
     overflow: auto;
-    border-top: 1px dashed var(--b3-border-color);
+    padding: 2px 0;
+    border-top: 1px solid var(--b3-border-color);
 }
 
 .syfe-backlink--collapsed .syfe-backlink__body {
@@ -1796,19 +1866,86 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-backlink__hint {
-    padding: 8px 16px;
+    padding: 9px 13px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-backlink__hint--error {
+    color: var(--b3-theme-error, #d23f31);
+}
+
+.syfe-backlink__loading {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 10px 13px;
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
 }
 
+.syfe-backlink__spinner {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    border: 1.5px solid var(--b3-theme-primary-lightest);
+    border-top-color: var(--b3-theme-primary);
+    animation: syfe-bl-spin 0.7s linear infinite;
+}
+
+@keyframes syfe-bl-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+.syfe-backlink__empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 18px 12px 20px;
+    text-align: center;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-backlink__emptyicon {
+    width: 20px;
+    height: 20px;
+    margin-bottom: 2px;
+    opacity: 0.55;
+}
+
+.syfe-backlink__emptytitle {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-backlink__emptysub {
+    font-size: 11px;
+    line-height: 1.45;
+    opacity: 0.8;
+}
+
 .syfe-backlink__item {
-    padding: 4px 16px;
+    padding: 5px 9px;
+    margin: 1px 4px;
+    border-radius: 5px;
     cursor: pointer;
     font-size: 12px;
+    transition: background-color 0.12s ease;
 }
 
 .syfe-backlink__item:hover {
     background: var(--b3-list-hover);
+}
+
+.syfe-backlink__item:focus-visible {
+    outline: 1px solid var(--b3-theme-primary);
+    outline-offset: -1px;
 }
 
 .syfe-backlink__itemhead {
@@ -1827,10 +1964,11 @@ button.syfe-editor__arrow--exp:hover {
 
 .syfe-backlink__itemtitle {
     flex-shrink: 0;
-    max-width: 40%;
+    max-width: 42%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    font-weight: 500;
     color: var(--b3-theme-on-surface);
 }
 
@@ -1869,9 +2007,12 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-backlink__snippet {
-    margin: 2px 0 0 20px;
+    margin: 3px 0 0 20px;
+    padding-left: 6px;
+    border-left: 2px solid var(--b3-border-color);
     font-family: var(--b3-font-family-code);
     font-size: 11px;
+    line-height: 1.45;
     color: var(--b3-theme-on-surface-light);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1881,9 +2022,9 @@ button.syfe-editor__arrow--exp:hover {
 // 双链面板的 入链/出链 小 tab(收起时一并隐藏)
 .syfe-backlink__tabs {
     display: flex;
-    gap: 2px;
-    padding: 2px 12px;
-    border-top: 1px dashed var(--b3-border-color);
+    align-items: center;
+    gap: 3px;
+    padding: 0 8px 5px;
 }
 
 .syfe-backlink--collapsed .syfe-backlink__tabs {
@@ -1891,12 +2032,19 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-backlink__tab {
-    padding: 1px 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 20px;
+    padding: 2px 10px;
+    border-radius: 4px;
     font-size: 11px;
-    border-radius: 3px;
+    line-height: 1.4;
     color: var(--b3-theme-on-surface-light);
     cursor: pointer;
     user-select: none;
+    outline: none;
+    transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .syfe-backlink__tab:hover {
@@ -1904,9 +2052,15 @@ button.syfe-editor__arrow--exp:hover {
     color: var(--b3-theme-on-surface);
 }
 
+.syfe-backlink__tab:focus-visible {
+    outline: 1px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+}
+
 .syfe-backlink__tab.is-active {
     background: var(--b3-theme-primary-lightest);
     color: var(--b3-theme-primary);
+    font-weight: 500;
 }
 
 // 未解析的出链(短名不存在或有歧义):灰显 + 不可点
@@ -1919,6 +2073,15 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-backlink__item--unresolved:hover,
 .syfe-bldlg__item--unresolved:hover {
     background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .syfe-backlink__chevron,
+    .syfe-backlink__spinner,
+    .syfe-backlink.is-loading .syfe-backlink__refresh svg {
+        animation: none;
+        transition: none;
+    }
 }
 
 // Vditor 阅读态渲染的 wikilink(渲染后处理注入的可点击链接)
@@ -1947,7 +2110,7 @@ button.syfe-editor__arrow--exp:hover {
     }
 
     .syfe-backlink__tabs {
-        border-top: 1px dashed var(--b3-border-color);
+        border-top: none;
     }
 
     // 条目保持纵向块级堆叠(body 不可设 flex,否则条目横排)
@@ -1957,6 +2120,11 @@ button.syfe-editor__arrow--exp:hover {
         max-height: none;
         overflow: auto;
         display: block;
+    }
+
+    // dock 规则的优先级高于通用折叠规则,折叠时需显式隐藏正文
+    .syfe-backlink--collapsed .syfe-backlink__body {
+        display: none;
     }
 }
 
