@@ -79,7 +79,7 @@ export function isNativeAvailable(): boolean {
 // 内核路径形式的回收站根(移动端 API 用)
 export const KERNEL_TRASH_ROOT = "/.siyuan/virtual-tree-trash";
 
-let trashPluginRef: {config?: {externalStorageRoot?: string}} | null = null;
+let trashPluginRef: any = null;
 let lastTrashConfigRoot: string | null = null;
 
 /** 主插件加载或保存配置后登记一次；回收站默认根目录实时跟随全局外部存储根。 */
@@ -510,6 +510,29 @@ export interface TrashListItem {
     origin: string;
     isDir: boolean;
     time: number;
+    sizeBytes: number;
+    fileCount: number;
+}
+
+function measureTrashPath(f: any, p: string, depth = 0): {size: number; count: number} {
+    if (depth > 30) return {size: 0, count: 1};
+    try {
+        const st = f.statSync(p);
+        if (st.isDirectory()) {
+            let size = 0;
+            let count = 0;
+            for (const name of f.readdirSync(p)) {
+                if (count > 5000) break;
+                const child = measureTrashPath(f, `${p}/${name}`, depth + 1);
+                size += child.size;
+                count += child.count;
+            }
+            return {size, count};
+        }
+        return {size: Number(st.size) || 0, count: 1};
+    } catch {
+        return {size: 0, count: 1};
+    }
 }
 
 // 列出仍在磁盘上的回收站条目(index 里记录但文件已被手动清理的跳过)
@@ -524,7 +547,8 @@ export async function listTrashItems(): Promise<TrashListItem[]> {
             } catch {
                 continue;
             }
-            out.push({id: e.id, origin: e.origin, isDir: e.isDir, time: e.time});
+            const m = measureTrashPath(f, e.trashPath);
+            out.push({id: e.id, origin: e.origin, isDir: e.isDir, time: e.time, sizeBytes: m.size, fileCount: m.count});
         }
         return out;
     }
@@ -542,9 +566,138 @@ export async function listTrashItems(): Promise<TrashListItem[]> {
         }
         const names = dirNames.get(parent);
         if (!names || !names.has(basename(e.trashPath))) continue;
-        out.push({id: e.id, origin: e.origin, isDir: e.isDir, time: e.time});
+        out.push({id: e.id, origin: e.origin, isDir: e.isDir, time: e.time, sizeBytes: 0, fileCount: 1});
     }
     return out;
+}
+
+// ===== 保留天数与过期清理（对齐 Obsidian trash 的 retentionDays） =====
+
+export interface TrashSettings {
+    retentionDays: number;
+}
+
+export function normalizeTrashRetentionDays(raw: any): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 30;
+    return Math.min(3650, Math.max(1, Math.round(n)));
+}
+
+export async function loadTrashSettings(): Promise<TrashSettings> {
+    try {
+        const raw = await trashPluginRef?.loadData?.("trash.json");
+        return {retentionDays: normalizeTrashRetentionDays(raw?.retentionDays ?? raw)};
+    } catch {
+        return {retentionDays: 30};
+    }
+}
+
+export async function saveTrashSettings(settings: TrashSettings): Promise<TrashSettings> {
+    const next = {retentionDays: normalizeTrashRetentionDays(settings.retentionDays)};
+    try {
+        await trashPluginRef?.saveData?.("trash.json", next);
+    } catch {
+        // 设置持久化失败不影响当前会话使用
+    }
+    return next;
+}
+
+export function isTrashItemExpired(item: Pick<TrashListItem, "time">, retentionDays: number, now = Date.now()): boolean {
+    const days = normalizeTrashRetentionDays(retentionDays);
+    return item.time > 0 && now - item.time > days * 86400000;
+}
+
+/** 清理超过保留天数的回收站条目。 */
+export async function purgeExpiredTrash(retentionDays: number): Promise<number> {
+    const items = await listTrashItems();
+    const expired = items.filter(it => isTrashItemExpired(it, retentionDays));
+    let removed = 0;
+    for (const item of expired) {
+        try {
+            await purgeTrashItem(item.id);
+            removed++;
+        } catch {
+            // 单条失败继续清理其余
+        }
+    }
+    return removed;
+}
+
+export interface TrashPreview {
+    text: string;
+    binary: boolean;
+    truncated: boolean;
+    files: Array<{path: string; size: number}>;
+}
+
+function truncatePreview(text: string, maxChars = 8000): {text: string; truncated: boolean} {
+    if (text.length <= maxChars) return {text, truncated: false};
+    return {text: text.slice(0, maxChars), truncated: true};
+}
+
+function looksBinary(text: string): boolean {
+    if (!text) return false;
+    const sample = text.slice(0, 2048);
+    let bad = 0;
+    for (let i = 0; i < sample.length; i++) {
+        const c = sample.charCodeAt(i);
+        if (c === 0 || (c < 7) || (c > 13 && c < 32)) bad++;
+    }
+    return bad / sample.length > 0.05;
+}
+
+/** 读取回收站条目的文本预览；文件夹列出内部文件清单。 */
+export async function readTrashPreview(id: string): Promise<TrashPreview> {
+    const idx = await loadIndex();
+    const e = idx.entries.find(x => x.id === id);
+    if (!e) throw new Error("条目不存在或已被清理");
+    const files: Array<{path: string; size: number}> = [];
+    if (isNativeAvailable()) {
+        const f = getFs();
+        if (!f.existsSync(e.trashPath)) throw new Error("回收站中的文件已不存在");
+        if (e.isDir) {
+            const walk = (dir: string, rel: string, depth: number) => {
+                if (files.length >= 200 || depth > 20) return;
+                let names: string[] = [];
+                try { names = f.readdirSync(dir); } catch { return; }
+                for (const name of names) {
+                    const p = `${dir}/${name}`;
+                    const r = rel ? `${rel}/${name}` : name;
+                    try {
+                        const st = f.statSync(p);
+                        if (st.isDirectory()) walk(p, r, depth + 1);
+                        else files.push({path: r, size: Number(st.size) || 0});
+                    } catch { /* 忽略瞬时变化 */ }
+                }
+            };
+            walk(e.trashPath, "", 0);
+            const lines = files.map(x => `${x.path}  (${x.size} B)`);
+            const t = truncatePreview(lines.join("\n") || "（空文件夹）");
+            return {text: t.text, truncated: t.truncated, binary: false, files};
+        }
+        try {
+            const st = f.statSync(e.trashPath);
+            if (Number(st.size) > 512 * 1024) {
+                return {text: `文件较大（${st.size} B），不加载文本预览`, truncated: true, binary: false, files: [{path: basename(e.origin), size: Number(st.size) || 0}]};
+            }
+            const text = f.readFileSync(e.trashPath, "utf-8") as string;
+            files.push({path: basename(e.origin), size: Number(st.size) || 0});
+            if (looksBinary(text)) return {text: "二进制文件，无法以文本预览", truncated: false, binary: true, files};
+            const t = truncatePreview(text);
+            return {text: t.text, truncated: t.truncated, binary: false, files};
+        } catch (err) {
+            return {text: `无法预览：${(err as Error)?.message || err}`, truncated: false, binary: false, files};
+        }
+    }
+    if (e.isDir) return {text: "移动端暂不支持文件夹内容预览", truncated: false, binary: false, files};
+    try {
+        const text = await readTextFile(e.trashPath);
+        if (looksBinary(text)) return {text: "二进制文件，无法以文本预览", truncated: false, binary: true, files};
+        const t = truncatePreview(text);
+        return {text: t.text, truncated: t.truncated, binary: false, files};
+    } catch (err) {
+        return {text: `无法预览：${(err as Error)?.message || err}`, truncated: false, binary: false, files};
+    }
 }
 
 // 恢复:移回原位;原位已存在同名时不覆盖,恢复为「xxx (恢复 yyyy-MM-dd HHmmss)」
