@@ -466,6 +466,7 @@ import {
     tableSortCommand,
     tableToCSV,
     tableTransposeCommand,
+    toggleTableControls,
 } from "./editor/cm6-table";
 import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog} from "./components/quickadd-dialog";
@@ -2435,6 +2436,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["canvasExportSvg", "export-svg"],
             ["canvasExportPng", "export-png"],
             ["canvasSettings", "open-settings"],
+            ["canvasGroupSelection", "group-selection"],
+            ["canvasUngroupSelection", "ungroup-selection"],
+            ["canvasWrapSlide", "wrap-slide"],
+            ["canvasNewSlide", "create-new-slide"],
+            ["canvasEncapsulate", "encapsulate-selection"],
+            ["canvasNodeTemplates", "node-templates"],
+            ["canvasSaveNodeTemplate", "save-node-template"],
+            ["canvasSetStartNode", "set-start-node"],
+            ["canvasStartPresentation", "start-presentation"],
+            ["canvasContinuePresentation", "continue-presentation"],
+            ["canvasEndPresentation", "end-presentation"],
+            ["canvasPresentPrev", "present-previous"],
+            ["canvasPresentNext", "present-next"],
+            ["canvasToggleCollapseGroup", "toggle-collapse-group"],
+            ["canvasFlipHorizontal", "flip-horizontal"],
+            ["canvasFlipVertical", "flip-vertical"],
+            ["canvasCopyWikilink", "copy-wikilink-to-node"],
+            ["canvasExportSelectionImage", "export-selected-image"],
+            ["canvasCloneNodeUp", "clone-node-up"],
+            ["canvasCloneNodeDown", "clone-node-down"],
+            ["canvasCloneNodeLeft", "clone-node-left"],
+            ["canvasCloneNodeRight", "clone-node-right"],
+            ["canvasExpandNodeUp", "expand-node-up"],
+            ["canvasExpandNodeDown", "expand-node-down"],
+            ["canvasExpandNodeLeft", "expand-node-left"],
+            ["canvasExpandNodeRight", "expand-node-right"],
+            ["canvasNavigateUp", "navigate-up"],
+            ["canvasNavigateDown", "navigate-down"],
+            ["canvasNavigateLeft", "navigate-left"],
+            ["canvasNavigateRight", "navigate-right"],
+            ["canvasSelectAllEdges", "select-all-edges"],
+            ["canvasSelectConnectedEdges", "select-connected-edges"],
+            ["canvasSelectIncomingEdges", "select-incoming-edges"],
+            ["canvasSelectOutgoingEdges", "select-outgoing-edges"],
         ];
         for (const [langKey, action] of canvasPaletteCommands) {
             this.addCommand({
@@ -2977,6 +3012,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "tableCopyCsv",
             hotkey: "",
             callback: () => copyTableCsvCommand(),
+        });
+        this.addCommand({
+            langKey: "tableControlBar",
+            hotkey: "",
+            callback: () => {
+                const enabled = toggleTableControls();
+                showMessage(enabled ? "已开启表格控制工具条：光标进入表格时显示" : "已关闭表格控制工具条", 2200, "info");
+            },
         });
         this.addCommand({
             langKey: "openNativeTagCenter",

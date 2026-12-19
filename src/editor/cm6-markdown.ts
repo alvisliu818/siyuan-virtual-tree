@@ -31,6 +31,7 @@ import {cm6SelectionBubble} from "./cm6-selection-bubble";
 import {cm6DictSelectionMenu} from "./cm6-dict-actions";
 import {cm6WordHighlight} from "./cm6-word-highlight";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
+import {cm6TableControls, cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
@@ -1237,6 +1238,10 @@ export function createCm6MarkdownEditor(
             cm6WordHighlight(),
             // 行级菜单:gutter 悬浮 ⋮ 手柄 + 行上下文操作(只读态内部早退)
             cm6LineMenu(),
+            // 表格可视化编辑键位（Tab/Shift-Tab/Enter/方向键单元格导航 + 粘贴转换）
+            cm6TableKeymap(),
+            // 悬浮表格控制工具条（命令面板开关，开启后光标位于表格时显示）
+            cm6TableControls(),
             // [[ 混合补全(文件 + 思源块)+ (( 思源块引用补全(override = 本编辑器仅有的
             // 补全源;TTL 缓存索引/SQL 搜索,键入不重扫)——两态同挂,只读态无键入自然不触发
             autocompletion({override: [

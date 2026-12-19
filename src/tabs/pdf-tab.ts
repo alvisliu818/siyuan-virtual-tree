@@ -165,8 +165,12 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             const zoomEl = this.element.querySelector("[data-pdf-zoom]") as HTMLElement;
             const syncState = (state: PdfViewerState) => {
                 totalEl.textContent = state.total ? String(state.total) : "–";
-                if (document.activeElement !== pageInput) pageInput.value = String(state.page || 1);
+                const displayLabel = state.pageLabel || String(state.page || 1);
+                if (document.activeElement !== pageInput) pageInput.value = displayLabel;
                 pageInput.max = String(state.total || 1);
+                pageInput.title = state.pageLabel && state.pageLabel !== String(state.page || 1)
+                    ? `第 ${state.page || 1} 页（页码标签 ${state.pageLabel}）；输入页码或标签后回车跳转`
+                    : "输入页码或页码标签后回车跳转";
                 zoomEl.textContent = `${Math.round((state.zoom || 1) * 100)}%`;
             };
             const viewer = mountPdfJsViewer({
@@ -198,12 +202,18 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             pageInput.addEventListener("keydown", (e: KeyboardEvent) => {
                 if (e.key !== "Enter") return;
                 e.preventDefault();
-                const n = parseInt(pageInput.value, 10);
-                if (Number.isFinite(n)) viewer.goToPage(n);
+                const raw = pageInput.value.trim();
+                if (/^\d+$/.test(raw)) {
+                    const n = parseInt(raw, 10);
+                    if (Number.isFinite(n)) viewer.goToPage(n);
+                } else if (raw && !viewer.goToPageByLabel(raw)) {
+                    showMessage(`未找到页码标签：${raw}`, 2200, "info");
+                }
                 pageInput.blur();
             });
             pageInput.addEventListener("blur", () => {
-                pageInput.value = String(viewer.getState().page || 1);
+                const st = viewer.getState();
+                pageInput.value = st.pageLabel || String(st.page || 1);
             });
 
             this.element.querySelector("[data-act='info']")?.addEventListener("click", () => {
