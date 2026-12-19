@@ -307,7 +307,7 @@ import {openSafeRenameDialog} from "./components/safe-rename-dialog";
 import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
-import {openLinkConvertDialog} from "./components/link-convert-dialog";
+import {openLinkConvertDialog, openLinksBulkHistoryDialog, undoLastLinkBulkOperation} from "./components/link-convert-dialog";
 import {findLegacyDrawioSvgFiles, migrateLegacyDrawioSvgFile, openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog} from "./components/drawio-dialog";
 import {EMPTY_DRAWIO_XML, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
@@ -1739,6 +1739,49 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "globalSearch",
             hotkey: "⇧⌘F",
             callback: () => this.openSearch(WORKSPACE_ROOT),
+        });
+        // 命令:链接格式转换（better-markdown-links 的当前文件/当前文件夹/全库命令 + 批量操作撤销）
+        this.addCommand({
+            langKey: "linksConvertCurrent",
+            hotkey: "",
+            callback: () => {
+                const visible = getVisibleMarkdownContent(this as any);
+                if (!visible?.path || !/\.md$/i.test(visible.path)) {
+                    showMessage("请先打开一个 Markdown（.md）文件，再执行链接格式转换", 3000, "info");
+                    return;
+                }
+                openLinkConvertDialog(visible.path, "file");
+            },
+        });
+        this.addCommand({
+            langKey: "linksConvertFolder",
+            hotkey: "",
+            callback: () => {
+                const visible = getVisibleMarkdownContent(this as any);
+                if (!visible?.path || !/\.md$/i.test(visible.path)) {
+                    showMessage("请先打开一个 Markdown（.md）文件，再转换其所在文件夹", 3000, "info");
+                    return;
+                }
+                openLinkConvertDialog(visible.path, "folder");
+            },
+        });
+        this.addCommand({
+            langKey: "linksConvertVault",
+            hotkey: "",
+            callback: () => {
+                const visible = getVisibleMarkdownContent(this as any);
+                openLinkConvertDialog(visible?.path || "/data", "vault");
+            },
+        });
+        this.addCommand({
+            langKey: "linksUndoLastBulk",
+            hotkey: "",
+            callback: () => { void undoLastLinkBulkOperation(); },
+        });
+        this.addCommand({
+            langKey: "linksBulkHistory",
+            hotkey: "",
+            callback: () => openLinksBulkHistoryDialog(),
         });
         // Git 行作者信息(obsidian-git Line Authoring):命令面板随时开关，即时刷新已打开编辑器
         this.addCommand({

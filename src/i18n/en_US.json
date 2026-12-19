@@ -535,5 +535,10 @@
   "openUnlinkedFilesWithoutTags": "Files without Tags",
   "mdHeadingCrumbsSettings": "Markdown Heading Breadcrumb Settings",
   "createDrawioDiagram": "Draw.io: New Diagram",
-    "migrateDrawioSvg": "Migrate legacy Draw.io SVG…"
+    "migrateDrawioSvg": "Migrate legacy Draw.io SVG…",
+  "linksConvertCurrent": "Link Convert: Current Markdown File…",
+  "linksConvertFolder": "Link Convert: Current Folder…",
+  "linksConvertVault": "Link Convert: Entire Vault…",
+  "linksUndoLastBulk": "Link Convert: Undo Last Bulk Conversion",
+  "linksBulkHistory": "Link Convert: Bulk Conversion History…"
 }

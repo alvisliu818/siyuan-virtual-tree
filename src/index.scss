@@ -30806,3 +30806,16 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-mfi__hint {
     line-height: 1.5;
 }
+
+/* 批量链接转换历史 */
+.syfe-links-history { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+#syfe-links-history-list { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.syfe-links-history__empty { padding: 28px 12px; text-align: center; color: var(--b3-theme-on-surface-light); font-size: 13px; }
+.syfe-links-history__row { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 10px 12px; background: var(--b3-theme-surface); }
+.syfe-links-history__row.is-undone { opacity: .72; }
+.syfe-links-history__head { display: flex; align-items: center; gap: 10px; margin-bottom: 5px; }
+.syfe-links-history__time { font-weight: 600; font-size: 13px; color: var(--b3-theme-on-background); }
+.syfe-links-history__status { flex: 1; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-links-history__undo { height: 26px; line-height: 26px; padding: 0 10px; font-size: 12px; }
+.syfe-links-history__meta { font-size: 12px; color: var(--b3-theme-on-surface); margin-bottom: 4px; }
+.syfe-links-history__files { font-size: 12px; color: var(--b3-theme-on-surface-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

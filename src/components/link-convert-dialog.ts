@@ -6,6 +6,15 @@ import {basename, dirname} from "../utils/path";
 import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
 import {buildRefIndex, convertLinks, parseExcludeTargets, populateAliasIndex, type LinkConvertMode} from "../utils/links-convert";
 import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig, type AutoLinkTrigger} from "../utils/links-auto";
+import {
+    contentHash,
+    flatBackupName,
+    getLastUndoableLinkBulkOperation,
+    loadLinkBulkOperations,
+    recordLinkBulkOperation,
+    undoLinkBulkOperation,
+    type LinkBulkOperation,
+} from "../utils/links-bulk-ops";
 
 function stamp(): string {
     return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 23);
@@ -70,11 +79,13 @@ async function collectScopeFiles(scope: ConvertScope, currentPath: string): Prom
     return out;
 }
 
-export function openLinkConvertDialog(path: string): void {
+export function openLinkConvertDialog(path: string, initialScope: ConvertScope = "file"): void {
+    let scope: ConvertScope = initialScope === "folder" || initialScope === "vault" ? initialScope : "file";
+    const dialogTitle = scope === "vault" ? "转换链接：整个库" : scope === "folder" ? `转换链接：${basename(dirname(path)) || dirname(path)} 文件夹` : `转换链接：${basename(path)}`;
     const dialog = new Dialog({
-        title: `转换链接：${basename(path)}`,
+        title: dialogTitle,
         content: `<div class="b3-dialog__content syfe-links">
-            <div class="syfe-orphan__hint">只转换链接目标/写法；围栏代码、行内代码保持原样。先在下方预览，确认后写回；批量转换会先逐个备份原文件。</div>
+            <div class="syfe-orphan__hint">只转换链接目标/写法；围栏代码、行内代码保持原样。先在下方预览，确认后写回；批量转换会先逐个备份原文件，可在「批量转换历史」里撤销。</div>
             <div class="syfe-links__scope">
                 <span class="syfe-orphan__status">范围</span>
                 <select class="b3-select" id="syfe-links-scope">
@@ -120,6 +131,7 @@ export function openLinkConvertDialog(path: string): void {
             <div class="syfe-orphan__status" id="syfe-links-status">正在建立文件索引…</div>
             <pre class="syfe-links__preview" id="syfe-links-preview"></pre>
             <div class="syfe-links__actions">
+                <button class="b3-button b3-button--text" id="syfe-links-history">批量转换历史</button>
                 <button class="b3-button b3-button--text" id="syfe-links-cancel">取消</button>
                 <button class="b3-button b3-button--outline" id="syfe-links-save" disabled>转换并保存</button>
             </div>
@@ -212,7 +224,6 @@ export function openLinkConvertDialog(path: string): void {
         strictResolution,
         leadingSlashAbsolute,
     });
-    let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
     let plannedNotes: string[] = [];
@@ -353,6 +364,7 @@ export function openLinkConvertDialog(path: string): void {
         modesEl.appendChild(label);
     }
 
+    scopeEl.value = scope;
     scopeEl.addEventListener("change", () => {
         scope = scopeEl.value === "folder" ? "folder" : scopeEl.value === "vault" ? "vault" : "file";
         void loadScope();
@@ -474,13 +486,13 @@ export function openLinkConvertDialog(path: string): void {
         if (!entries.length) return;
         saveBtn.disabled = true;
         try {
-            const backupDir = `/data/trash/links-convert/${stamp()}`;
+            const opId = stamp();
+            const backupDir = `/data/trash/links-convert/${opId}`;
             await ensureDir(backupDir);
             for (const entry of entries) {
-                const flat = entry.path.replace(/^\/+/, "").replace(/[:\\/*?"<>|]/g, "_");
-                await writeFile(`${backupDir}/${flat}`, entry.original);
+                await writeFile(`${backupDir}/${flatBackupName(entry.path)}`, entry.original);
             }
-            let createdNotes = 0;
+            const createdNotes: string[] = [];
             for (const notePath of plannedNotes) {
                 let exists = false;
                 try {
@@ -492,12 +504,31 @@ export function openLinkConvertDialog(path: string): void {
                 if (!exists) {
                     await ensureDir(dirname(notePath));
                     await writeFile(notePath, "");
-                    createdNotes++;
+                    createdNotes.push(notePath);
                 }
             }
+            const fileRecords: Array<{path: string; backupFile: string; changes: number; resultHash: string}> = [];
             for (const entry of entries) {
                 await writeFile(entry.path, entry.converted);
                 textCache.set(entry.path, entry.converted);
+                fileRecords.push({
+                    path: entry.path,
+                    backupFile: flatBackupName(entry.path),
+                    changes: entry.changes,
+                    resultHash: contentHash(entry.converted),
+                });
+            }
+            try {
+                recordLinkBulkOperation({
+                    id: opId,
+                    mode,
+                    scope,
+                    backupDir,
+                    files: fileRecords,
+                    createdNotes,
+                });
+            } catch {
+                // 历史记录失败不影响已完成写回
             }
             clearWikilinkIndex();
             clearAutoLinkIndexCache();
@@ -506,10 +537,11 @@ export function openLinkConvertDialog(path: string): void {
             } catch {
                 // ignore
             }
+            const createdCount = createdNotes.length;
             const summary = entries.length === 1
-                ? `已转换 ${changes} 处链接：${entries[0].path}${createdNotes ? `，新建 ${createdNotes} 篇笔记` : ""}`
-                : `已转换 ${entries.length} 个文件，共 ${changes} 处链接${createdNotes ? `，新建 ${createdNotes} 篇笔记` : ""}`;
-            showMessage(summary, 3500, "info");
+                ? `已转换 ${changes} 处链接：${entries[0].path}${createdCount ? `，新建 ${createdCount} 篇笔记` : ""}`
+                : `已转换 ${entries.length} 个文件，共 ${changes} 处链接${createdCount ? `，新建 ${createdCount} 篇笔记` : ""}`;
+            showMessage(`${summary}（可在「批量转换历史」中撤销）`, 4000, "info");
             dialog.destroy();
         } catch (e) {
             saveBtn.disabled = false;
@@ -517,10 +549,17 @@ export function openLinkConvertDialog(path: string): void {
         }
     });
 
+    dialog.element.querySelector("#syfe-links-history")?.addEventListener("click", () => {
+        dialog.destroy();
+        openLinksBulkHistoryDialog();
+    });
+
     void (async () => {
         try {
-            original = await readTextFile(path);
-            textCache.set(path, original);
+            if (scope === "file") {
+                original = await readTextFile(path);
+                textCache.set(path, original);
+            }
             index = await buildRefIndex();
             rememberLinkIndex(index);
             ready = true;
@@ -530,4 +569,129 @@ export function openLinkConvertDialog(path: string): void {
             statusEl.textContent = `读取失败：${(e as Error)?.message || e}`;
         }
     })();
+}
+
+// 历史记录里的中文标签
+const SCOPE_LABELS: Record<string, string> = {
+    file: "当前文件",
+    folder: "当前文件夹",
+    vault: "整个库",
+};
+const MODE_LABELS: Record<string, string> = Object.fromEntries(MODES.map(m => [m.value, m.label]));
+
+function escapeHistoryHTML(value: string): string {
+    return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function formatOpTime(ts: number): string {
+    if (!ts) return "—";
+    try {
+        return new Date(ts).toLocaleString("zh-CN", {hour12: false});
+    } catch {
+        return "—";
+    }
+}
+
+function refreshAfterBulkUndo(): void {
+    clearWikilinkIndex();
+    clearAutoLinkIndexCache();
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:files-changed"));
+    } catch {
+        // ignore
+    }
+}
+
+/** 执行撤销并显示结果摘要；返回是否真正恢复了文件/删除了新建笔记。 */
+export async function undoLinkBulkOperationWithNotice(op: LinkBulkOperation | null): Promise<boolean> {
+    if (!op) {
+        showMessage("没有可撤销的批量链接转换操作", 3000, "info");
+        return false;
+    }
+    try {
+        const res = await undoLinkBulkOperation(op);
+        const changed = res.restored > 0 || res.removedNotes > 0;
+        if (!changed) {
+            const detail = res.skippedPaths.slice(0, 3).join("；");
+            showMessage(`无法撤销：${res.skipped} 个文件在转换后已被修改或备份缺失${detail ? `（${detail}${res.skippedPaths.length > 3 ? "…" : ""}）` : ""}`, 5000, "error");
+            return false;
+        }
+        refreshAfterBulkUndo();
+        const parts = [`已恢复 ${res.restored} 个文件`];
+        if (res.removedNotes) parts.push(`移除 ${res.removedNotes} 篇新建笔记`);
+        if (res.keptNotes) parts.push(`${res.keptNotes} 篇新建笔记已有内容，已保留`);
+        if (res.skipped) parts.push(`跳过 ${res.skipped} 个已修改/缺失文件`);
+        showMessage(parts.join("；"), 4500, "info");
+        return true;
+    } catch (e) {
+        showMessage(`撤销失败：${(e as Error)?.message || e}`, 5000, "error");
+        return false;
+    }
+}
+
+/** 命令面板入口：撤销最近一次尚未撤销的批量转换。 */
+export async function undoLastLinkBulkOperation(): Promise<void> {
+    await undoLinkBulkOperationWithNotice(getLastUndoableLinkBulkOperation());
+}
+
+/** 批量转换历史对话框：查看每次操作的文件/链接数，并可逐条撤销。 */
+export function openLinksBulkHistoryDialog(): void {
+    const dialog = new Dialog({
+        title: "批量转换历史",
+        content: `<div class="b3-dialog__content syfe-links-history">
+            <div class="syfe-orphan__hint">每次「转换并保存」都会记录文件清单并备份原文件到 /data/trash/links-convert/。撤销仅恢复转换后未被再次修改的文件，不会覆盖之后的新编辑。</div>
+            <div id="syfe-links-history-list"></div>
+            <div class="syfe-links__actions">
+                <button class="b3-button b3-button--text" id="syfe-links-history-close">关闭</button>
+            </div>
+        </div>`,
+        width: "760px",
+        height: "620px",
+    });
+    const listEl = dialog.element.querySelector("#syfe-links-history-list") as HTMLElement;
+    dialog.element.querySelector("#syfe-links-history-close")?.addEventListener("click", () => dialog.destroy());
+
+    const render = (): void => {
+        const ops = loadLinkBulkOperations();
+        if (!ops.length) {
+            listEl.innerHTML = `<div class="syfe-links-history__empty">还没有批量转换记录。在链接格式转换面板里点「转换并保存」后会出现在这里。</div>`;
+            return;
+        }
+        listEl.innerHTML = "";
+        for (const op of ops) {
+            const row = document.createElement("div");
+            row.className = `syfe-links-history__row${op.undone ? " is-undone" : ""}`;
+            const linkCount = op.files.reduce((sum, f) => sum + (f.changes || 0), 0);
+            const metaParts = [
+                SCOPE_LABELS[op.scope] || op.scope || "—",
+                MODE_LABELS[op.mode] || op.mode || "—",
+                `${op.files.length} 个文件 / ${linkCount} 处链接`,
+            ];
+            if (op.createdNotes.length) metaParts.push(`新建 ${op.createdNotes.length} 篇笔记`);
+            const status = op.undone
+                ? `已于 ${formatOpTime(op.undoneAt || 0)} 撤销（恢复 ${op.restoredCount ?? 0} 个文件${op.skippedCount ? `，跳过 ${op.skippedCount} 个` : ""}）`
+                : "可撤销";
+            const filePreview = op.files.slice(0, 4).map(f => f.path).join("、") + (op.files.length > 4 ? ` 等 ${op.files.length} 个文件` : "");
+            row.innerHTML = `<div class="syfe-links-history__head">
+                    <span class="syfe-links-history__time">${escapeHistoryHTML(formatOpTime(op.createdAt))}</span>
+                    <span class="syfe-links-history__status">${escapeHistoryHTML(status)}</span>
+                </div>
+                <div class="syfe-links-history__meta">${escapeHistoryHTML(metaParts.join(" · "))}</div>
+                <div class="syfe-links-history__files" title="${escapeHistoryHTML(filePreview)}">${escapeHistoryHTML(filePreview)}</div>`;
+            if (!op.undone) {
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "b3-button b3-button--outline syfe-links-history__undo";
+                btn.textContent = "撤销此操作";
+                btn.addEventListener("click", async () => {
+                    btn.disabled = true;
+                    await undoLinkBulkOperationWithNotice(op);
+                    render();
+                });
+                row.querySelector(".syfe-links-history__head")?.appendChild(btn);
+            }
+            listEl.appendChild(row);
+        }
+    };
+    render();
 }
