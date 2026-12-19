@@ -535,5 +535,10 @@
   "openUnlinkedFilesWithoutTags": "无标签文件",
   "mdHeadingCrumbsSettings": "Markdown 标题面包屑设置",
   "createDrawioDiagram": "Draw.io：新建图表",
-    "migrateDrawioSvg": "迁移旧版 Draw.io SVG…"
+    "migrateDrawioSvg": "迁移旧版 Draw.io SVG…",
+  "linksConvertCurrent": "链接格式转换：当前 Markdown 文件…",
+  "linksConvertFolder": "链接格式转换：当前文件夹…",
+  "linksConvertVault": "链接格式转换：整个库…",
+  "linksUndoLastBulk": "链接格式转换：撤销最近一次批量转换",
+  "linksBulkHistory": "链接格式转换：批量转换历史…"
 }
