@@ -296,6 +296,7 @@ import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
+import {openMdHeadingCrumbSettingsDialog} from "./components/md-heading-crumbs";
 import {scanOrphanFiles, type OrphanSettings} from "./utils/unlinked-files";
 import {parseStyleSettingsCss} from "./utils/style-settings-scan";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
@@ -1957,6 +1958,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openUnlinkedFilesEmptyDirs",
             hotkey: "",
             callback: () => openUnlinkedFilesDialog(this as any, {initialTab: "emptyFolders"}),
+        });
+        this.addCommand({
+            langKey: "openUnlinkedFilesWithoutTags",
+            hotkey: "",
+            callback: () => openUnlinkedFilesDialog(this as any, {initialTab: "withoutTags"}),
+        });
+        this.addCommand({
+            langKey: "mdHeadingCrumbsSettings",
+            hotkey: "",
+            callback: () => openMdHeadingCrumbSettingsDialog(),
         });
         this.addCommand({
             langKey: "createDrawioDiagram",

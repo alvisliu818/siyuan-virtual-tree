@@ -12,6 +12,7 @@ import {
     saveOrphanSettings,
     scanOrphanFiles,
     writeOrphanReport,
+    writeWithoutTagsReport,
     type BrokenLinkItem,
     type EmptyFolderItem,
     type OrphanFileItem,
@@ -19,7 +20,7 @@ import {
     type OrphanSettings,
 } from "../utils/unlinked-files";
 
-export type UnlinkedFilesTab = "orphan" | "broken" | "emptyFiles" | "emptyFolders" | "settings";
+export type UnlinkedFilesTab = "orphan" | "broken" | "emptyFiles" | "emptyFolders" | "withoutTags" | "settings";
 type SelectTab = Exclude<UnlinkedFilesTab, "settings">;
 
 function esc(s: string): string {
@@ -36,6 +37,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         broken: new Set<string>(),
         emptyFiles: new Set<string>(),
         emptyFolders: new Set<string>(),
+        withoutTags: new Set<string>(),
     };
 
     const dialog = new Dialog({
@@ -46,6 +48,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
                 <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="broken">失效链接</button>
                 <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="emptyFiles">空文件</button>
                 <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="emptyFolders">空目录</button>
+                <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="withoutTags">无标签文件</button>
                 <button class="b3-button b3-button--text syfe-orphan__tab" data-tab="settings">设置</button>
             </div>
             <div class="syfe-orphan__hint" id="syfe-orphan-hint">扫描挂载根下没有被其他文件引用的文件、失效链接、空文件与空目录。可在「设置」配置忽略规则、输出文件名、归档目录与按类型删除/归档白名单。</div>
@@ -70,6 +73,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             broken: `失效链接${r ? ` (${r.broken.length})` : ""}`,
             emptyFiles: `空文件${r ? ` (${r.emptyFiles.length})` : ""}`,
             emptyFolders: `空目录${r ? ` (${r.emptyFolders.length})` : ""}`,
+            withoutTags: `无标签文件${r ? ` (${r.withoutTags.length})` : ""}`,
             settings: "设置",
         };
         tabsEl.querySelectorAll<HTMLButtonElement>(".syfe-orphan__tab").forEach(btn => {
@@ -93,6 +97,12 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             <div class="syfe-orphan__settings-grid">
                 <label class="syfe-orphan__field"><span>输出文件名（相对首个扫描根；或以 / 开头）</span>
                     <input class="b3-text-field" id="syfe-orphan-set-output" value="${esc(s.outputFile)}"></label>
+                <label class="syfe-orphan__field"><span>无标签文件输出文件名（不含 .md）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-notags-output" value="${esc(s.withoutTagsOutputFile)}"></label>
+                <label class="syfe-orphan__field syfe-orphan__field--wide"><span>无标签文件忽略文件（每行/逗号一条，支持 * 通配、/正则/）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-notags-files" rows="2" spellcheck="false">${esc(s.withoutTagsIgnoreFiles)}</textarea></label>
+                <label class="syfe-orphan__field syfe-orphan__field--wide"><span>无标签文件忽略目录（每行/逗号一条，支持相对路径、* 通配、/正则/）</span>
+                    <textarea class="b3-text-field fn__block" id="syfe-orphan-set-notags-dirs" rows="2" spellcheck="false">${esc(s.withoutTagsIgnoreDirs)}</textarea></label>
                 <label class="syfe-orphan__field"><span>未链接排序</span>
                     <select class="b3-select" id="syfe-orphan-set-sort">
                         <option value="name"${s.sortBy === "name" ? " selected" : ""}>按路径字母</option>
@@ -124,6 +134,9 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             settings = saveOrphanSettings({
                 ...settings,
                 outputFile: val("syfe-orphan-set-output"),
+                withoutTagsOutputFile: val("syfe-orphan-set-notags-output"),
+                withoutTagsIgnoreFiles: val("syfe-orphan-set-notags-files"),
+                withoutTagsIgnoreDirs: val("syfe-orphan-set-notags-dirs"),
                 sortBy: (val("syfe-orphan-set-sort") === "size" ? "size" : "name"),
                 ignoreFiles: val("syfe-orphan-set-files"),
                 ignoreDirs: val("syfe-orphan-set-dirs"),
@@ -152,7 +165,9 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         settingsEl.style.display = "none";
         listEl.style.display = "";
         actionsEl.style.display = "";
-        hintEl.textContent = "扫描挂载根下没有被其他文件用 wikilink/相对链接引用过的文件、失效链接、空文件与空目录；结果可直接勾选后处理。";
+        hintEl.textContent = activeTab === "withoutTags"
+            ? "列出没有任何 frontmatter tags 或正文 #标签 的 Markdown 文件；可写入列表文件（忽略规则与输出文件名在「设置」中配置）。"
+            : "扫描挂载根下没有被其他文件用 wikilink/相对链接引用过的文件、失效链接、空文件与空目录；结果可直接勾选后处理。";
 
         actionsEl.innerHTML = "";
         const scanBtn = button("syfe-orphan-scan", scanning ? "扫描中…" : "重新扫描");
@@ -193,6 +208,11 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             delBtn.disabled = !result || selected.emptyFolders.size === 0;
             delBtn.addEventListener("click", () => void deleteSelected("emptyFolders"));
             actionsEl.append(delBtn);
+        } else if (activeTab === "withoutTags") {
+            const reportBtn = button("syfe-orphan-notags-report", "写入无标签文件列表");
+            reportBtn.disabled = !result || !result.withoutTags.length;
+            reportBtn.addEventListener("click", () => void writeNoTagsReport());
+            actionsEl.append(reportBtn);
         }
 
         listEl.innerHTML = "";
@@ -292,6 +312,14 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
                 meta: d.path,
             }));
         }
+        if (tab === "withoutTags") {
+            return result.withoutTags.map((f: OrphanFileItem) => ({
+                key: f.path,
+                title: f.name,
+                meta: `${f.path} · ${formatSize(f.size)}`,
+                actions: [{label: "打开", run: () => { openFileTab(plugin as any, f.path); dialog.destroy(); }}],
+            }));
+        }
         return [];
     };
 
@@ -305,6 +333,16 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         }
     };
 
+    const writeNoTagsReport = async () => {
+        if (!result) return;
+        try {
+            const target = await writeWithoutTagsReport(result, settings);
+            showMessage(`无标签文件列表已写入：${target}`, 3200, "info");
+        } catch (e) {
+            showMessage(`写入无标签列表失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    };
+
     const scan = async () => {
         if (scanning) return;
         scanning = true;
@@ -312,6 +350,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         selected.broken.clear();
         selected.emptyFiles.clear();
         selected.emptyFolders.clear();
+        selected.withoutTags.clear();
         renderList();
         try {
             result = await scanOrphanFiles({

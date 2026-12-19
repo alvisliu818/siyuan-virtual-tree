@@ -18,7 +18,7 @@ import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../comp
 import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {guardUnsavedClose} from "../utils/close-guard";
 import {showFileTreeMenu, findTreeRootEl, buildFileTreeActions, copyText} from "../components/file-tree";
-import {enableHeadingCrumbs, flashHeading, scrollToTopOf, scrollParentOf, type HeadingCrumbsHandle, type HeadingCrumb} from "../components/md-heading-crumbs";
+import {enableHeadingCrumbs, flashHeading, scrollToTopOf, scrollParentOf, findRelatedPagesByTags, type HeadingCrumbsHandle, type HeadingCrumb} from "../components/md-heading-crumbs";
 // 带位置的文件链接:标题锚点 / 行号(详见 utils/file-ref.ts)
 import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, setPendingRef, type FileRef} from "../utils/file-ref";
 // 渲染态行号槽(实时预览/阅读),行级定位的块映射也在这里
@@ -1153,6 +1153,15 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         ? {path: p, line: crumb.line, label: crumb.text}
                         : {path: p, anchor: slugifyHeading(crumb.text), label: crumb.text};
                     copyLinkMd(buildFileRefMd(ref), "标题链接已复制,粘贴到思源文档点击可定位");
+                },
+                getRelatedPages: (limit) => {
+                    const p = self._path ?? path;
+                    const text = self._cm6?.getValue()
+                        ?? (self._vditor ? getVditorValue(self) : (self._model?.getValue() ?? ""));
+                    return findRelatedPagesByTags(p, text || "", limit);
+                },
+                openPath: (target) => {
+                    if (target) openMarkdownTab(plugin, target);
                 },
                 jumpDocStart: () => {
                     const content = self._contentEl;

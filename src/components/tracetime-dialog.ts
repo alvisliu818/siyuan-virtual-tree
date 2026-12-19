@@ -15,6 +15,21 @@ import {
 import {getActiveCm6View} from "../editor/cm6-markdown";
 import {refreshTracetimeLabels} from "../editor/cm6-tracetime";
 
+const DATE_FORMAT_PRESETS = [
+    "YYYY-MM-DD HH:mm",
+    "YY-MM-DD HH:mm",
+    "MM-DD HH:mm",
+    "M月D日 HH:mm",
+    "M月D日",
+    "M月第W周 HH:mm",
+    "M月第W周",
+    "HH:mm MM/DD YY",
+    "HH:mm MM-DD",
+    "HH:mm M/D",
+    "HH:mm M月D日",
+];
+const CUSTOM_FORMAT = "__custom__";
+
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
@@ -39,9 +54,28 @@ export function openTracetimeDialog(plugin: any): void {
             </div>
             <div class="syfe-tracetime__section">
                 <div class="syfe-tracetime__title">块级最后编辑时间</div>
-                <div class="syfe-tracetime__hint">按块（frontmatter / 标题 / 段落 / 代码块 / 引用 / 列表 / 表格）记录最后修改时间，显示在编辑器右侧；撤销回旧内容会按文本指纹恢复原时间。</div>
+                <div class="syfe-tracetime__hint">按块（frontmatter / 标题 / 段落 / 代码块 / 引用 / 每个列表项 / 表格）记录最后修改时间，显示在编辑器右侧；撤销回旧内容会按文本指纹恢复原时间。显示规则自上而下匹配，阈值填 0 表示关闭该档。</div>
+                <div class="syfe-tracetime__preview" id="syfe-trace-preview"></div>
+                <div class="syfe-tracetime__title">显示规则</div>
                 <div class="syfe-tracetime__form">
                     <label class="syfe-tracetime__field"><span>启用</span><input id="syfe-trace-enabled" type="checkbox" class="b3-switch" /></label>
+                    <label class="syfe-tracetime__field"><span>刚刚阈值（分钟）</span><input id="syfe-trace-justnow" type="number" min="0" max="1440" class="b3-text-field" /></label>
+                    <label class="syfe-tracetime__field"><span>分钟前阈值（分钟）</span><input id="syfe-trace-minutes" type="number" min="0" max="1440" class="b3-text-field" /></label>
+                    <label class="syfe-tracetime__field"><span>小时前阈值（小时）</span><input id="syfe-trace-hours" type="number" min="0" max="168" class="b3-text-field" /></label>
+                    <label class="syfe-tracetime__field"><span>今天只显示时间</span><input id="syfe-trace-today" type="checkbox" class="b3-switch" /></label>
+                    <label class="syfe-tracetime__field"><span>昨天显示「昨天 HH:mm」</span><input id="syfe-trace-yesterday" type="checkbox" class="b3-switch" /></label>
+                    <label class="syfe-tracetime__field"><span>天前阈值（天）</span><input id="syfe-trace-days" type="number" min="0" max="3650" class="b3-text-field" /></label>
+                    <label class="syfe-tracetime__field"><span>今年显示 MM-DD</span><input id="syfe-trace-thisyear" type="checkbox" class="b3-switch" /></label>
+                    <label class="syfe-tracetime__field"><span>完整日期格式</span>
+                        <select id="syfe-trace-datefmt" class="b3-select">
+                            ${DATE_FORMAT_PRESETS.map(p => `<option value="${escapeHTML(p)}">${escapeHTML(p)}</option>`).join("")}
+                            <option value="${CUSTOM_FORMAT}">自定义…</option>
+                        </select>
+                    </label>
+                    <label class="syfe-tracetime__field" id="syfe-trace-datecustom-row"><span>自定义格式</span><input id="syfe-trace-datecustom" class="b3-text-field" placeholder="YYYY-MM-DD HH:mm" /></label>
+                </div>
+                <div class="syfe-tracetime__title">标签外观</div>
+                <div class="syfe-tracetime__form">
                     <label class="syfe-tracetime__field"><span>位置</span>
                         <select id="syfe-trace-vertical" class="b3-select">
                             <option value="start">块首行</option>
@@ -51,7 +85,6 @@ export function openTracetimeDialog(plugin: any): void {
                     </label>
                     <label class="syfe-tracetime__field"><span>字号</span><input id="syfe-trace-font" type="number" min="8" max="24" class="b3-text-field" /></label>
                     <label class="syfe-tracetime__field"><span>紧凑（只显示圆点）</span><input id="syfe-trace-compact" type="checkbox" class="b3-switch" /></label>
-                    <label class="syfe-tracetime__field"><span>日期格式</span><input id="syfe-trace-datefmt" class="b3-text-field" placeholder="YYYY-MM-DD HH:mm" /></label>
                 </div>
                 <div class="syfe-tracetime__hint" id="syfe-trace-current"></div>
                 <div class="syfe-tracetime__actions">
@@ -71,16 +104,88 @@ export function openTracetimeDialog(plugin: any): void {
     const verticalEl = dialog.element.querySelector("#syfe-trace-vertical") as HTMLSelectElement;
     const fontEl = dialog.element.querySelector("#syfe-trace-font") as HTMLInputElement;
     const compactEl = dialog.element.querySelector("#syfe-trace-compact") as HTMLInputElement;
-    const dateFmtEl = dialog.element.querySelector("#syfe-trace-datefmt") as HTMLInputElement;
+    const dateFmtEl = dialog.element.querySelector("#syfe-trace-datefmt") as HTMLSelectElement;
+    const dateCustomEl = dialog.element.querySelector("#syfe-trace-datecustom") as HTMLInputElement;
+    const dateCustomRow = dialog.element.querySelector("#syfe-trace-datecustom-row") as HTMLElement;
+    const justNowEl = dialog.element.querySelector("#syfe-trace-justnow") as HTMLInputElement;
+    const minutesEl = dialog.element.querySelector("#syfe-trace-minutes") as HTMLInputElement;
+    const hoursEl = dialog.element.querySelector("#syfe-trace-hours") as HTMLInputElement;
+    const todayEl = dialog.element.querySelector("#syfe-trace-today") as HTMLInputElement;
+    const yesterdayEl = dialog.element.querySelector("#syfe-trace-yesterday") as HTMLInputElement;
+    const daysEl = dialog.element.querySelector("#syfe-trace-days") as HTMLInputElement;
+    const thisYearEl = dialog.element.querySelector("#syfe-trace-thisyear") as HTMLInputElement;
+    const previewEl = dialog.element.querySelector("#syfe-trace-preview") as HTMLElement;
     const currentEl = dialog.element.querySelector("#syfe-trace-current") as HTMLElement;
+
+    const readFormSettings = (): TraceBlockSettings => {
+        const formatValue = dateFmtEl.value === CUSTOM_FORMAT
+            ? (dateCustomEl.value.trim() || "YYYY-MM-DD HH:mm")
+            : dateFmtEl.value;
+        return normalizeTraceBlockSettings({
+            ...settings,
+            enabled: enabledEl.checked,
+            justNowMinutes: Number(justNowEl.value),
+            minutesAgoLimit: Number(minutesEl.value),
+            hoursAgoLimit: Number(hoursEl.value),
+            todayTimeOnly: todayEl.checked,
+            yesterdayWithTime: yesterdayEl.checked,
+            daysAgoLimit: Number(daysEl.value),
+            thisYearShort: thisYearEl.checked,
+            dateFormat: formatValue,
+            vertical: verticalEl.value,
+            fontSize: Number(fontEl.value),
+            compact: compactEl.checked,
+        });
+    };
+
+    const syncDateFormatUi = (value: string): void => {
+        const isPreset = DATE_FORMAT_PRESETS.includes(value);
+        dateFmtEl.value = isPreset ? value : CUSTOM_FORMAT;
+        if (!isPreset) dateCustomEl.value = value;
+        dateCustomRow.style.display = dateFmtEl.value === CUSTOM_FORMAT ? "" : "none";
+    };
 
     const renderSettings = () => {
         settings = getTraceBlockSettings();
         enabledEl.checked = settings.enabled;
+        justNowEl.value = String(settings.justNowMinutes);
+        minutesEl.value = String(settings.minutesAgoLimit);
+        hoursEl.value = String(settings.hoursAgoLimit);
+        todayEl.checked = settings.todayTimeOnly;
+        yesterdayEl.checked = settings.yesterdayWithTime;
+        daysEl.value = String(settings.daysAgoLimit);
+        thisYearEl.checked = settings.thisYearShort;
+        syncDateFormatUi(settings.dateFormat);
         verticalEl.value = settings.vertical;
         fontEl.value = String(settings.fontSize);
         compactEl.checked = settings.compact;
-        dateFmtEl.value = settings.dateFormat;
+    };
+
+    const renderPreview = () => {
+        const candidate = readFormSettings();
+        const now = new Date();
+        const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 18, 0);
+        const samples: Array<[string, Date]> = [
+            ["30 秒前编辑", new Date(now.getTime() - 30 * 1000)],
+            ["2 分钟前编辑", new Date(now.getTime() - 2 * 60000)],
+            ["45 分钟前编辑", new Date(now.getTime() - 45 * 60000)],
+            ["3 小时前编辑", new Date(now.getTime() - 3 * 3600000)],
+            ["10 小时前编辑", new Date(now.getTime() - 10 * 3600000)],
+            ["昨天 18:00 编辑", yesterday],
+            ["5 天前编辑", new Date(now.getTime() - 5 * 86400000)],
+            ["40 天前编辑", new Date(now.getTime() - 40 * 86400000)],
+            ["200 天前编辑", new Date(now.getTime() - 200 * 86400000)],
+        ];
+        previewEl.innerHTML = `<div class="syfe-tracetime__preview-title">实时预览</div>` + samples.map(([label, at]) => {
+            const out = formatTraceBlockTime(Math.floor(at.getTime() / 60000), candidate, now);
+            return `<div class="syfe-tracetime__preview-row"><span>${escapeHTML(label)}</span><span style="font-size:${candidate.fontSize}px">${escapeHTML(out)}</span></div>`;
+        }).join("");
+    };
+
+    const updatePreview = () => {
+        if (dateFmtEl.value === CUSTOM_FORMAT) dateCustomRow.style.display = "";
+        else dateCustomRow.style.display = "none";
+        renderPreview();
     };
 
     const renderCurrent = () => {
@@ -121,7 +226,17 @@ export function openTracetimeDialog(plugin: any): void {
     };
     render();
     renderSettings();
+    renderPreview();
     renderCurrent();
+
+    const formControls = [
+        enabledEl, justNowEl, minutesEl, hoursEl, todayEl, yesterdayEl, daysEl,
+        thisYearEl, dateFmtEl, dateCustomEl, verticalEl, fontEl, compactEl,
+    ];
+    for (const ctl of formControls) {
+        ctl.addEventListener("input", updatePreview);
+        ctl.addEventListener("change", updatePreview);
+    }
 
     (dialog.element.querySelector("#syfe-tracetime-clear") as HTMLButtonElement).addEventListener("click", () => {
         confirm("清空用时统计", "确定清空全部文件用时统计吗？此操作不可恢复。", async () => {
@@ -136,17 +251,11 @@ export function openTracetimeDialog(plugin: any): void {
     });
 
     (dialog.element.querySelector("#syfe-trace-save") as HTMLButtonElement).addEventListener("click", () => {
-        const next: TraceBlockSettings = normalizeTraceBlockSettings({
-            ...settings,
-            enabled: enabledEl.checked,
-            vertical: verticalEl.value,
-            fontSize: Number(fontEl.value),
-            compact: compactEl.checked,
-            dateFormat: dateFmtEl.value,
-        });
+        const next = readFormSettings();
         saveTraceBlockSettings(next);
         refreshTracetimeLabels();
         renderSettings();
+        renderPreview();
         renderCurrent();
         showMessage("块编辑时间设置已保存", 2000, "info");
     });

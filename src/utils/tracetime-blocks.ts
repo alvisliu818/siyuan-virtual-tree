@@ -147,7 +147,7 @@ export function saveTraceBlockSettings(next: TraceBlockSettings): TraceBlockSett
 const FENCE_RE = /^(```|~~~)/;
 const HEADING_RE = /^#{1,6}\s/;
 const HR_RE = /^\s{0,3}(?:-{3,}|\*{3,}|_{3,})\s*$/;
-const LIST_RE = /^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s/;
+const LIST_ANY_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s/;
 const CALLOUT_RE = /^>\s*\[![^\]]+\]/;
 
 type BlockKind = "frontmatter" | "heading" | "paragraph" | "code" | "quote" | "list" | "table" | "callout" | "hr";
@@ -239,13 +239,15 @@ export function parseMarkdownBlocks(text: string): RawBlock[] {
             kind = CALLOUT_RE.test(trimmed) ? "callout" : "quote";
             i++;
             while (i < lines.length && lines[i].trim() && !FENCE_RE.test(lines[i].trimStart()) && !HEADING_RE.test(lines[i].trimStart())) i++;
-        } else if (LIST_RE.test(lines[i])) {
+        } else if (LIST_ANY_RE.test(lines[i])) {
+            // 每个列表项单独成块（对齐上游 Logseq md 粒度）：
+            // 遇到下一个列表标记（含缩进子项）立即断开；缩进续行/缩进代码/缩进引用归属当前项。
             kind = "list";
             i++;
-            while (i < lines.length && lines[i].trim() && !LIST_RE.test(lines[i])) {
+            while (i < lines.length && lines[i].trim() && !LIST_ANY_RE.test(lines[i])) {
                 const t = lines[i].trimStart();
                 const atColumn0 = !/^\s/.test(lines[i]);
-                if (atColumn0 && (FENCE_RE.test(t) || HEADING_RE.test(t) || HR_RE.test(lines[i]) || t.startsWith(">"))) break;
+                if (atColumn0 && (FENCE_RE.test(t) || HEADING_RE.test(t) || HR_RE.test(lines[i]) || t.startsWith(">") || t.startsWith("|"))) break;
                 i++;
             }
         } else if (trimmed.startsWith("|")) {
@@ -256,7 +258,7 @@ export function parseMarkdownBlocks(text: string): RawBlock[] {
             i++;
             while (i < lines.length && lines[i].trim()) {
                 const t = lines[i].trimStart();
-                if (FENCE_RE.test(t) || HEADING_RE.test(t) || HR_RE.test(lines[i]) || LIST_RE.test(lines[i])) break;
+                if (FENCE_RE.test(t) || HEADING_RE.test(t) || HR_RE.test(lines[i]) || LIST_ANY_RE.test(lines[i])) break;
                 i++;
             }
         }

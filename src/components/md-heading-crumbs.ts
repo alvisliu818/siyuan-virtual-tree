@@ -10,7 +10,219 @@
 // 因此实时预览/阅读(Vditor)与源码(Monaco)两条路都能用,调用方只需给差别的两件事:
 // 怎么取光标、怎么滚动。
 
-import {Menu} from "siyuan";
+import {Dialog, Menu, showMessage} from "siyuan";
+import {readTextFile} from "../api/file";
+import {listMarkdownFiles} from "../utils/markdown-files";
+import {basename, dirname, isRemotePath, isSiyuanPath} from "../utils/path";
+import {collectScanRoots} from "../utils/wikilink";
+import {extractMarkdownTags} from "../utils/unlinked-files";
+
+export interface MdHeadingCrumbSettings {
+    /** 是否显示标题面包屑 */
+    enabled: boolean;
+    /** 每项最大字符数，0 = 不限制 */
+    maxLength: number;
+    /** 悬浮标题项显示同级标题 */
+    enableSiblingsMenu: boolean;
+    /** 显示「下一级」展开箭头 */
+    enableNextLevel: boolean;
+    /** 悬浮箭头/条目延时展开下级 */
+    hoverExpandChildren: boolean;
+    /** 悬浮条目本体也展开下级子菜单（由思源 Menu 子菜单承接） */
+    hoverExpandOnItem: boolean;
+    /** 悬浮文档图标显示同标签笔记 */
+    enableRelatedPages: boolean;
+    /** 面包屑包含当前所在标题最后一级 */
+    includeCurrentHeading: boolean;
+    /** 悬浮菜单最多显示条目 */
+    maxMenuItems: number;
+}
+
+export const DEFAULT_MD_HEADING_CRUMB_SETTINGS: MdHeadingCrumbSettings = {
+    enabled: true,
+    maxLength: 40,
+    enableSiblingsMenu: true,
+    enableNextLevel: true,
+    hoverExpandChildren: true,
+    hoverExpandOnItem: true,
+    enableRelatedPages: true,
+    includeCurrentHeading: true,
+    maxMenuItems: 20,
+};
+
+const MD_CRUMB_SETTINGS_KEY = "syfe-md-heading-crumbs-settings-v1";
+
+function crumbInt(v: any, fallback: number, min: number, max: number): number {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
+
+export function normalizeMdHeadingCrumbSettings(raw: any): MdHeadingCrumbSettings {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const bool = (v: any, fallback: boolean) => typeof v === "boolean" ? v : fallback;
+    return {
+        enabled: bool(src.enabled, true),
+        maxLength: crumbInt(src.maxLength, DEFAULT_MD_HEADING_CRUMB_SETTINGS.maxLength, 0, 300),
+        enableSiblingsMenu: bool(src.enableSiblingsMenu, true),
+        enableNextLevel: bool(src.enableNextLevel, true),
+        hoverExpandChildren: bool(src.hoverExpandChildren, true),
+        hoverExpandOnItem: bool(src.hoverExpandOnItem, true),
+        enableRelatedPages: bool(src.enableRelatedPages, true),
+        includeCurrentHeading: bool(src.includeCurrentHeading, true),
+        maxMenuItems: crumbInt(src.maxMenuItems, DEFAULT_MD_HEADING_CRUMB_SETTINGS.maxMenuItems, 1, 100),
+    };
+}
+
+export function getMdHeadingCrumbSettings(): MdHeadingCrumbSettings {
+    try {
+        const raw = localStorage.getItem(MD_CRUMB_SETTINGS_KEY);
+        return normalizeMdHeadingCrumbSettings(raw ? JSON.parse(raw) : null);
+    } catch {
+        return {...DEFAULT_MD_HEADING_CRUMB_SETTINGS};
+    }
+}
+
+export function saveMdHeadingCrumbSettings(next: MdHeadingCrumbSettings): MdHeadingCrumbSettings {
+    const normalized = normalizeMdHeadingCrumbSettings(next);
+    try {
+        localStorage.setItem(MD_CRUMB_SETTINGS_KEY, JSON.stringify(normalized));
+    } catch {
+        // 隐私模式/容量不足时不阻断
+    }
+    try {
+        window.dispatchEvent(new CustomEvent("syfe-md-crumbs-settings"));
+    } catch {
+        // 非浏览器环境忽略
+    }
+    return normalized;
+}
+
+export interface MdRelatedPage {
+    path: string;
+    title: string;
+    /** 与当前笔记共同的标签 */
+    tags: string[];
+    score?: number;
+}
+
+const relatedCache = new Map<string, {at: number; pages: MdRelatedPage[]}>();
+const relatedPending = new Map<string, Promise<MdRelatedPage[]>>();
+
+/** 按同标签查找其他笔记（对齐 Breadcrumb Nav 的「悬浮文件名显示同标签笔记」），缓存 10 秒。 */
+/** 只扫描与当前文件最相关的本地范围：优先它所在的挂载根，其次当前目录与 /data，
+ * 避免为了找同标签笔记遍历所有挂载盘（外部大目录会导致菜单迟迟不出现）。 */
+function relatedScanRoots(currentPath: string): string[] {
+    const norm = (p: string) => String(p || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const cur = norm(currentPath);
+    const curLower = cur.toLowerCase();
+    const containing = collectScanRoots()
+        .map(norm)
+        .filter(r => r && !isRemotePath(r) && (curLower === r.toLowerCase() || curLower.startsWith(r.toLowerCase() + "/")))
+        .sort((a, b) => b.length - a.length)[0];
+    if (containing) return [containing];
+    const out: string[] = [];
+    if (isSiyuanPath(currentPath)) out.push("/data");
+    const dir = norm(dirname(currentPath));
+    if (dir && !out.some(r => r.toLowerCase() === dir.toLowerCase())) out.push(dir);
+    if (!out.length) out.push("/data");
+    return out;
+}
+
+export async function findRelatedPagesByTags(currentPath: string, currentText: string, limit = 20): Promise<MdRelatedPage[]> {
+    const currentTags = extractMarkdownTags(currentText || "");
+    if (!currentTags.length) return [];
+    const currentLower = currentTags.map(t => t.toLowerCase());
+    const key = `${(currentPath || "").toLowerCase()}|${currentLower.slice().sort().join(",")}`;
+    const cached = relatedCache.get(key);
+    if (cached && Date.now() - cached.at < 10000) return cached.pages.slice(0, limit);
+    const pending = relatedPending.get(key);
+    if (pending) return (await pending).slice(0, limit);
+    const tagSet = new Set(currentLower);
+    const job = (async (): Promise<MdRelatedPage[]> => {
+        try {
+            const files = await listMarkdownFiles({maxFiles: 500, maxDirs: 3000, roots: relatedScanRoots(currentPath)});
+            const out: MdRelatedPage[] = [];
+            let next = 0;
+            const workers = Array.from({length: Math.min(8, files.length)}, async () => {
+                for (;;) {
+                    const i = next++;
+                    if (i >= files.length) return;
+                    const file = files[i];
+                    if (file.path.toLowerCase() === (currentPath || "").toLowerCase()) continue;
+                    let text = "";
+                    try {
+                        text = await readTextFile(file.path);
+                    } catch {
+                        continue;
+                    }
+                    const shared = extractMarkdownTags(text).filter(t => tagSet.has(t.toLowerCase()));
+                    if (!shared.length) continue;
+                    out.push({
+                        path: file.path,
+                        title: basename(file.path).replace(/\.md$/i, ""),
+                        tags: shared,
+                        score: shared.length,
+                    });
+                }
+            });
+            await Promise.all(workers);
+            out.sort((a, b) => (b.score || 0) - (a.score || 0) || a.title.localeCompare(b.title, "zh-CN"));
+            const pages = out.slice(0, 100);
+            relatedCache.set(key, {at: Date.now(), pages});
+            if (relatedCache.size > 40) relatedCache.clear();
+            return pages;
+        } finally {
+            relatedPending.delete(key);
+        }
+    })();
+    relatedPending.set(key, job);
+    return (await job).slice(0, limit);
+}
+
+export function openMdHeadingCrumbSettingsDialog(): void {
+    let s = getMdHeadingCrumbSettings();
+    const dialog = new Dialog({
+        title: "Markdown 标题面包屑设置",
+        width: "560px",
+        content: `<div class="b3-dialog__content syfe-mdcrumb-settings">
+            <div class="syfe-mdcrumb-settings__hint">控制 Markdown 页签内「H1 › H2 › …」面包屑：悬浮标题项看同级、悬浮箭头看下一级、悬浮文档图标看同标签笔记；设置保存在本机浏览器。</div>
+            <label class="syfe-mdcrumb-settings__row"><span>启用标题面包屑</span><input type="checkbox" class="b3-switch" data-set="enabled" ${s.enabled ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>每项最大字符数（0 = 不限制）</span><input type="number" class="b3-text-field" min="0" max="300" data-set="maxLength" value="${s.maxLength}"></label>
+            <label class="syfe-mdcrumb-settings__row"><span>悬浮标题项显示同级标题</span><input type="checkbox" class="b3-switch" data-set="enableSiblingsMenu" ${s.enableSiblingsMenu ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>显示「下一级」展开箭头</span><input type="checkbox" class="b3-switch" data-set="enableNextLevel" ${s.enableNextLevel ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>悬浮展开下级/同级（160ms 延时）</span><input type="checkbox" class="b3-switch" data-set="hoverExpandChildren" ${s.hoverExpandChildren ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>菜单项悬浮条目本体即展开下一级</span><input type="checkbox" class="b3-switch" data-set="hoverExpandOnItem" ${s.hoverExpandOnItem ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>悬浮文档图标显示同标签笔记</span><input type="checkbox" class="b3-switch" data-set="enableRelatedPages" ${s.enableRelatedPages ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>面包屑包含当前所在标题</span><input type="checkbox" class="b3-switch" data-set="includeCurrentHeading" ${s.includeCurrentHeading ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>悬浮菜单最多条目</span><input type="number" class="b3-text-field" min="1" max="100" data-set="maxMenuItems" value="${s.maxMenuItems}"></label>
+            <div class="syfe-mdcrumb-settings__actions">
+                <button class="b3-button b3-button--outline" data-act="reset">恢复默认</button>
+                <button class="b3-button" data-act="save">保存设置</button>
+                <button class="b3-button b3-button--cancel" data-act="cancel">取消</button>
+            </div>
+        </div>`,
+    });
+    const root = dialog.element;
+    const read = (): MdHeadingCrumbSettings => {
+        const next: any = {...s};
+        root.querySelectorAll<HTMLInputElement>("[data-set]").forEach(el => {
+            const key = el.dataset.set!;
+            next[key] = el.type === "checkbox" ? el.checked : el.value;
+        });
+        return normalizeMdHeadingCrumbSettings(next);
+    };
+    root.querySelector('[data-act="save"]')?.addEventListener("click", () => {
+        s = saveMdHeadingCrumbSettings(read());
+        showMessage("标题面包屑设置已保存", 2000, "info");
+        dialog.destroy();
+    });
+    root.querySelector('[data-act="reset"]')?.addEventListener("click", () => {
+        s = saveMdHeadingCrumbSettings({...DEFAULT_MD_HEADING_CRUMB_SETTINGS});
+        showMessage("已恢复默认设置", 2000, "info");
+        dialog.destroy();
+    });
+    root.querySelector('[data-act="cancel"]')?.addEventListener("click", () => dialog.destroy());
+}
 
 export interface HeadingCrumb {
     /** 1~6 */
@@ -32,15 +244,19 @@ export interface HeadingCrumb {
  * 可点按钮**,点开子级菜单 —— 即"展开子级"与"箭头"是同一个控件,不分开渲染。
  * 最后一级(当前所在标题)之后不加箭头;它有下级时仍保留可展开按钮。
  */
-export function renderHeadingSegments(crumbs: HeadingCrumb[], doc?: {icon: boolean; hasChildren: boolean}): string {
+export function renderHeadingSegments(crumbs: HeadingCrumb[], doc?: {icon: boolean; hasChildren: boolean; maxLength?: number; showArrows?: boolean}): string {
     const out: string[] = [];
-    // 可展开的箭头:按钮形态,点击列出子级(data-hexp/data-hdocexp 由调用方绑定)
-    const expArrow = (attrs: string) =>
-        `<button class="syfe-editor__arrow syfe-editor__arrow--exp" ${attrs} type="button" tabindex="-1">` +
-        `<svg><use xlink:href="#iconRight"></use></svg></button>`;
+    const maxLen = doc?.maxLength ?? 40;
+    const showArrows = doc?.showArrows !== false;
     // 纯装饰的箭头:仅分隔,不可点
     const sepArrow = () =>
         `<span class="syfe-editor__sep"><svg class="syfe-editor__arrow"><use xlink:href="#iconRight"></use></svg></span>`;
+    // 可展开的箭头:按钮形态,点击列出子级(data-hexp/data-hdocexp 由调用方绑定)
+    const expArrow = (attrs: string) =>
+        showArrows
+            ? `<button class="syfe-editor__arrow syfe-editor__arrow--exp" ${attrs} type="button" tabindex="-1">` +
+                `<svg><use xlink:href="#iconRight"></use></svg></button>`
+            : sepArrow();
     // 文档根(对齐思源原生面包屑的首项):点击回文档顶部
     if (doc?.icon) {
         out.push(
@@ -48,7 +264,7 @@ export function renderHeadingSegments(crumbs: HeadingCrumb[], doc?: {icon: boole
             `<svg class="syfe-md__docicon"><use xlink:href="#iconFile"></use></svg></span>`,
         );
         // 根与第一级之间:有子级渲染可展开按钮,否则纯装饰箭头;没有标题时连箭头都不要
-        if (crumbs.length > 0) {
+        if (crumbs.length > 0 || doc.hasChildren) {
             out.push(doc.hasChildren
                 ? expArrow(`data-hdocexp="1" title="展开一级标题" aria-label="展开一级标题"`)
                 : sepArrow());
@@ -56,7 +272,7 @@ export function renderHeadingSegments(crumbs: HeadingCrumb[], doc?: {icon: boole
     }
     crumbs.forEach((c, i) => {
         const isLast = i === crumbs.length - 1;
-        const label = c.text.length > 40 ? c.text.slice(0, 40) + "…" : c.text;
+        const label = maxLen > 0 && c.text.length > maxLen ? c.text.slice(0, maxLen) + "…" : c.text;
         out.push(
             `<span class="syfe-editor__seg" data-hidx="${i}" title="H${c.level} · 点击定位">${escapeHTML(label)}</span>`,
         );
@@ -198,6 +414,66 @@ export function childHeadingsOfText(text: string, crumb: HeadingCrumb): HeadingC
     return out;
 }
 
+/** 文档内全部标题（DOM 版），用于计算同级标题。 */
+export function allHeadingsOfDom(container: HTMLElement | null): HeadingCrumb[] {
+    if (!container) return [];
+    return Array.from(container.querySelectorAll<HTMLElement>("h1,h2,h3,h4,h5,h6")).map(h => ({
+        level: levelOf(h),
+        text: textOf(h),
+        element: h,
+    }));
+}
+
+/** 文档内全部标题（文本版，跳过代码围栏），用于计算同级标题。 */
+export function allHeadingsOfText(text: string): HeadingCrumb[] {
+    if (!text) return [];
+    const lines = text.split("\n");
+    const re = /^(#{1,6})\s+(.*)$/;
+    const out: HeadingCrumb[] = [];
+    let fence: string | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fenceMatch = /^\s{0,3}(```|~~~)/.exec(line);
+        if (fenceMatch) {
+            const mark = fenceMatch[1];
+            if (fence === null) fence = mark;
+            else if (fence === mark) fence = null;
+            continue;
+        }
+        if (fence !== null) continue;
+        const m = re.exec(line);
+        if (!m) continue;
+        out.push({level: m[1].length, text: m[2].trim() || `第 ${i + 1} 行`, line: i + 1});
+    }
+    return out;
+}
+
+function headingMatches(a: HeadingCrumb, b: HeadingCrumb): boolean {
+    if (a.element && b.element) return a.element === b.element;
+    if (a.line && b.line) return a.line === b.line && a.level === b.level;
+    return a.level === b.level && a.text === b.text;
+}
+
+/**
+ * 计算某个标题的同级标题：同一父标题下、同层级的全部标题（含自身）。
+ * 父标题按标题层级栈计算；没有父标题时归到文档根（parent = -1）。
+ */
+export function siblingHeadings(all: HeadingCrumb[], current: HeadingCrumb): HeadingCrumb[] {
+    if (!all.length) return [];
+    const parents: number[] = [];
+    const stack: number[] = [];
+    for (let i = 0; i < all.length; i++) {
+        const h = all[i];
+        while (stack.length && all[stack[stack.length - 1]].level >= h.level) stack.pop();
+        parents.push(stack.length ? stack[stack.length - 1] : -1);
+        stack.push(i);
+    }
+    let idx = all.findIndex(h => headingMatches(h, current));
+    if (idx < 0) return [current];
+    const p = parents[idx];
+    return all.filter((h, i) => parents[i] === p && h.level === current.level);
+}
+
 export interface HeadingCrumbsHost {
     /** 面包屑行容器 */
     bar: HTMLElement;
@@ -221,6 +497,10 @@ export interface HeadingCrumbsHost {
      * 不提供时不显示该项。
      */
     copyLink?: (crumb: HeadingCrumb | null) => void;
+    /** 悬浮文档图标：返回与当前笔记同标签的其他笔记（Breadcrumb Nav 同标签笔记菜单） */
+    getRelatedPages?: (limit: number) => Promise<MdRelatedPage[]>;
+    /** 点击同标签笔记条目 */
+    openPath?: (path: string) => void;
 }
 
 export interface HeadingCrumbsHandle {
@@ -232,6 +512,10 @@ export interface HeadingCrumbsHandle {
 /** 一键接线:内部管 selectionchange(防抖)+ 点击委托,返回 refresh/dispose */
 export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandle {
     let debounce: number | undefined;
+    let hoverTimer: number | undefined;
+    let closeTimer: number | undefined;
+    let hoverAnchor: Element | null = null;
+    let activeMenu: Menu | null = null;
 
     const crumbsNow = (): HeadingCrumb[] => host.isSource()
         ? headingPathFromText(host.sourceText(), host.sourceLine())
@@ -258,23 +542,99 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
         });
     };
 
+    const cancelClose = () => {
+        if (closeTimer) {
+            window.clearTimeout(closeTimer);
+            closeTimer = undefined;
+        }
+    };
+
+    const cancelHover = () => {
+        if (hoverTimer) {
+            window.clearTimeout(hoverTimer);
+            hoverTimer = undefined;
+        }
+        hoverAnchor = null;
+    };
+
+    const closeActiveMenu = () => {
+        if (activeMenu) {
+            try { activeMenu.close(); } catch { /* 已关闭 */ }
+            activeMenu = null;
+        }
+    };
+
+    const closeMenuSoon = () => {
+        cancelClose();
+        closeTimer = window.setTimeout(() => {
+            closeTimer = undefined;
+            closeActiveMenu();
+        }, 240);
+    };
+
+    const openHoverMenu = (anchor: Element, items: any[], emptyLabel: string) => {
+        cancelClose();
+        closeActiveMenu();
+        const menu = new Menu();
+        if (!items.length) menu.addItem({iconHTML: "", label: emptyLabel, click: () => {}});
+        else items.forEach(it => menu.addItem(it));
+        const rect = anchor.getBoundingClientRect();
+        menu.open({x: rect.left, y: rect.bottom + 4});
+        activeMenu = menu;
+        menu.element?.addEventListener("mouseenter", () => cancelClose());
+        menu.element?.addEventListener("mouseleave", () => closeMenuSoon());
+    };
+
+    const scheduleHover = (anchor: Element, fn: () => void | Promise<void>) => {
+        cancelHover();
+        hoverAnchor = anchor;
+        hoverTimer = window.setTimeout(() => {
+            hoverTimer = undefined;
+            const cur = hoverAnchor;
+            if (cur !== anchor) return;
+            const task = fn();
+            if (task && typeof (task as Promise<void>).then === "function") {
+                void (task as Promise<void>).catch(() => {});
+            }
+        }, 160);
+    };
+
     const refresh = () => {
         const bar = host.bar;
         if (!bar) return;
-        const crumbs = crumbsNow();
-        if (crumbs.length === 0) {
+        const settings = getMdHeadingCrumbSettings();
+        if (!settings.enabled) {
+            bar.innerHTML = "";
+            bar.style.display = "none";
+            return;
+        }
+        const fullCrumbs = crumbsNow();
+        if (fullCrumbs.length === 0) {
             bar.innerHTML = "";
             bar.style.display = "none";
             return;
         }
         // 标记每级有没有下级(决定要不要渲染展开箭头);
         // 中间的级必然有(下一级就是它的孩子),只有最后一级需要现查
-        for (let i = 0; i < crumbs.length; i++) {
-            crumbs[i].hasChildren = i < crumbs.length - 1 || childrenOf(crumbs[i]).length > 0;
+        for (let i = 0; i < fullCrumbs.length; i++) {
+            fullCrumbs[i].hasChildren = i < fullCrumbs.length - 1 || childrenOf(fullCrumbs[i]).length > 0;
+        }
+        const crumbs = settings.includeCurrentHeading ? fullCrumbs : fullCrumbs.slice(0, -1);
+        if (!crumbs.length) {
+            // 只要文档根时仍保留文件图标（若有标题则保留可展开的一级入口）
+            const docHasChildren = fullCrumbs.some(c => c.level === 1);
+            bar.innerHTML = renderHeadingSegments([], {icon: true, hasChildren: docHasChildren, maxLength: settings.maxLength, showArrows: settings.enableNextLevel});
+            bar.style.display = "";
+            return;
         }
         // 文档根图标:有一级标题才渲染展开箭头
-        const docHasChildren = crumbs.some(c => c.level === 1);
-        bar.innerHTML = renderHeadingSegments(crumbs, {icon: true, hasChildren: docHasChildren});
+        const docHasChildren = fullCrumbs.some(c => c.level === 1);
+        bar.innerHTML = renderHeadingSegments(crumbs, {
+            icon: true,
+            hasChildren: docHasChildren,
+            maxLength: settings.maxLength,
+            showArrows: settings.enableNextLevel,
+        });
         bar.style.display = "";
         // 滚动到最右,保证最后一级(当前所在标题)可见
         requestAnimationFrame(() => { bar.scrollLeft = bar.scrollWidth; });
@@ -348,6 +708,75 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
         host.jump(crumb);
     };
 
+    const onHover = (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (!target) return;
+        const settings = getMdHeadingCrumbSettings();
+        if (!settings.enabled || !settings.hoverExpandChildren) return;
+
+        const docIcon = target.closest("[data-hdoc]") as HTMLElement | null;
+        if (docIcon) {
+            if (!settings.enableRelatedPages || !host.getRelatedPages || !host.openPath) return;
+            scheduleHover(docIcon, async () => {
+                const pages = await host.getRelatedPages!(settings.maxMenuItems);
+                if (hoverAnchor !== docIcon) return;
+                const items = pages.slice(0, settings.maxMenuItems).map(p => ({
+                    iconHTML: "",
+                    label: `${p.title}${p.tags.length ? "  " + p.tags.slice(0, 4).map(t => `#${t}`).join(" ") : ""}`,
+                    click: () => host.openPath!(p.path),
+                }));
+                openHoverMenu(docIcon, items, "没有同标签的其他笔记");
+            });
+            return;
+        }
+
+        const exp = target.closest("[data-hexp],[data-hdocexp]") as HTMLElement | null;
+        if (exp) {
+            if (!settings.enableNextLevel) return;
+            scheduleHover(exp, () => {
+                if (hoverAnchor !== exp) return;
+                if (exp.dataset.hdocexp) {
+                    const items = buildChildItems({level: 0, text: "doc"}).slice(0, settings.maxMenuItems);
+                    openHoverMenu(exp, items, "无一级标题");
+                    return;
+                }
+                const idx = Number(exp.dataset.hexp);
+                const crumb = crumbsNow()[idx];
+                if (!crumb) return;
+                const items = buildChildItems(crumb).slice(0, settings.maxMenuItems);
+                openHoverMenu(exp, items, "无下级标题");
+            });
+            return;
+        }
+
+        const seg = target.closest("[data-hidx]") as HTMLElement | null;
+        if (!seg) return;
+        if (!settings.enableSiblingsMenu || !settings.hoverExpandOnItem) return;
+        scheduleHover(seg, () => {
+            if (hoverAnchor !== seg) return;
+            const idx = Number(seg.dataset.hidx);
+            const current = crumbsNow()[idx];
+            if (!current) return;
+            const all = host.isSource() ? allHeadingsOfText(host.sourceText()) : allHeadingsOfDom(host.contentEl());
+            const siblings = siblingHeadings(all, current).slice(0, settings.maxMenuItems);
+            const items = siblings.map(h => ({
+                iconHTML: "",
+                label: `H${h.level} ${h.text}${headingMatches(h, current) ? "  · 当前" : ""}`,
+                click: () => host.jump(h),
+            }));
+            openHoverMenu(seg, items, "无同级标题");
+        });
+    };
+
+    const onLeave = (e: MouseEvent) => {
+        const to = e.relatedTarget as Node | null;
+        if (to && host.bar.contains(to)) return;
+        cancelHover();
+        if (activeMenu) closeMenuSoon();
+    };
+
+    const onSettingsChanged = () => refresh();
+
     // 右键:复制「能定位到这里」的 Markdown 链接(详见 utils/file-ref.ts)
     // 文档图标 → 文件本身;某一级标题 → 带锚点/行号的链接
     const onContextMenu = (e: MouseEvent) => {
@@ -376,16 +805,25 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
 
     host.bar.addEventListener("click", onClick);
     host.bar.addEventListener("contextmenu", onContextMenu);
+    host.bar.addEventListener("mouseover", onHover);
+    host.bar.addEventListener("mouseout", onLeave);
     document.addEventListener("selectionchange", onSelection);
+    window.addEventListener("syfe-md-crumbs-settings", onSettingsChanged);
     refresh();
 
     return {
         refresh,
         dispose() {
             if (debounce) window.clearTimeout(debounce);
+            cancelHover();
+            cancelClose();
+            closeActiveMenu();
             host.bar.removeEventListener("click", onClick);
             host.bar.removeEventListener("contextmenu", onContextMenu);
+            host.bar.removeEventListener("mouseover", onHover);
+            host.bar.removeEventListener("mouseout", onLeave);
             document.removeEventListener("selectionchange", onSelection);
+            window.removeEventListener("syfe-md-crumbs-settings", onSettingsChanged);
         },
     };
 }
