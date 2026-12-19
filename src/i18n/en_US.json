@@ -56,6 +56,7 @@
   "openBrokenLinks": "Check Broken Links",
   "openFileProps": "Edit File Properties",
   "openFilePropsBrowser": "File Properties Browser",
+  "editingToolbarConfig": "Editing Toolbar Settings (Custom / Regex / Import & Export)",
   "openTemplates": "Templates",
   "openSpacedRepetition": "Start Spaced Repetition",
   "srsCramAll": "Spaced Repetition: Cram All Cards",

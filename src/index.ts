@@ -361,6 +361,18 @@ import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog, openCustomFilePropsEditor, openFilePropsBrowserDialog, openCustomFileTagsEditor} from "./components/file-props-dialog";
 import {deleteFileProp, listFileProps, queryFilePropsFromStore, setFileProp} from "./utils/file-props-store";
+import {openEditingToolbarConfigDialog} from "./components/editing-toolbar-dialog";
+import {
+    applyToolbarCommandToText,
+    clearInlineFormatting,
+    cloneEditingToolbarConfig,
+    exportEditingToolbarConfig,
+    getEditingToolbarConfig,
+    importEditingToolbarConfig,
+    loadEditingToolbarConfig,
+    normalizeToolbarCommand,
+    saveEditingToolbarConfig,
+} from "./utils/editing-toolbar-config";
 import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
 import {openNoteInsightsDialog} from "./components/note-insights-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
@@ -1248,6 +1260,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             this.config = {...DEFAULT_CONFIG};
         }
+        // editing-toolbar 扩展配置提前载入缓存，工具条与配置浮层共享同一份内存态
+        try {
+            await loadEditingToolbarConfig(this as any);
+        } catch { /* 首次运行无配置 */ }
         // 全局库外存储根目录接入运行态数据、版本历史、滚动位置与插件回收站
         configureLocalStateStorage(this);
         configureTrashStorage(this);
@@ -1389,6 +1405,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
+        registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
         registerDialogFactory("abstractFolder", (p: any) => openAbstractFolderDialog(p));
         // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
         installDialogHostDecorator(this);
@@ -1888,6 +1905,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openFilePropsBrowser",
             hotkey: "",
             callback: () => openFilePropsBrowserDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "editingToolbarConfig",
+            hotkey: "",
+            callback: () => openEditingToolbarConfigDialog(this as any),
         });
         this.addCommand({
             langKey: "openTemplates",
@@ -4364,6 +4386,37 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return queryFilePropsFromStore(this as any, filter || {});
     }
 
+    /** editing-toolbar 配置与命令执行入口（命令面板、托盘与测试探针共用）。 */
+    openEditingToolbarConfig(): any {
+        return openEditingToolbarConfigDialog(this as any);
+    }
+
+    getToolbarConfig(): any {
+        return cloneEditingToolbarConfig(getEditingToolbarConfig(this as any));
+    }
+
+    saveToolbarConfig(next: any): Promise<any> {
+        return saveEditingToolbarConfig(this as any, next);
+    }
+
+    exportToolbarConfigJson(): string {
+        return exportEditingToolbarConfig(getEditingToolbarConfig(this as any));
+    }
+
+    importToolbarConfigJson(json: string, mode: "update" | "overwrite" = "update"): any {
+        return importEditingToolbarConfig(getEditingToolbarConfig(this as any), json, mode);
+    }
+
+    applyToolbarCommand(command: any, text: string, from = 0, to = from, options: any = {}): any {
+        const normalized = normalizeToolbarCommand(command);
+        if (!normalized) return {changed: false, text, selectionStart: from, selectionEnd: to, notice: "无效命令"};
+        return applyToolbarCommandToText(text, from, to, normalized, options);
+    }
+
+    clearInlineFormat(text: string, from = 0, to = from): any {
+        return clearInlineFormatting(text, from, to);
+    }
+
     // 打开 Markdown 编辑 Tab(双模式:所见即所得/源码)
     openMarkdown(path: string, mode?: MarkdownMode): void {
         void addRecent(this as any, path);
@@ -5520,6 +5573,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6FormatToolbarInput.type = "checkbox";
         this.cm6FormatToolbarInput.className = "b3-switch";
         addRow("openFiles", "CM6 顶部格式工具条", "Markdown 编辑器 = cm6 时生效:编辑面顶部常驻一行格式按钮(加粗/斜体/删除线/行内码/高亮/链接/标题/列表/引用/表格/分隔线);按钮走 CM6 原生命令,保留选区与撤销栈,不抢编辑器焦点", this.cm6FormatToolbarInput);
+
+        // editing-toolbar 完整扩展：自定义命令 / 正则替换 / AI 更多预设 / 内联补全 / 导入导出
+        const editingToolbarConfigBtn = document.createElement("button");
+        editingToolbarConfigBtn.className = "b3-button b3-button--outline";
+        editingToolbarConfigBtn.textContent = "编辑工具条配置…";
+        editingToolbarConfigBtn.addEventListener("click", () => openEditingToolbarConfigDialog(this as any));
+        addRow("openFiles", "编辑工具条扩展配置", "对齐 Obsidian editing-toolbar：自定义前缀/后缀命令（行首/光标偏移/撤销包装）、正则替换命令（条件/忽略大小写/全局/多行/当前行或全文）、AI 更多改写预设（语法/简化/语气/多语言翻译/解释/总结）、AI 内联 Ghost 补全（Tab 接受 Esc 取消）、清除内联格式与配置 JSON 导入导出", editingToolbarConfigBtn);
 
         // CM6 行号不透明度(0-1,越小越浅)
         this.cm6GutterOpacityInput = document.createElement("input");
