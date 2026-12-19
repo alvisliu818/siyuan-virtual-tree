@@ -7,7 +7,7 @@ import {parseStoredData} from "../utils/stored-data";
 import {getVisibleMarkdownContent, getVisibleMarkdownSelection, insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
 import {sanitizeFilename} from "../utils/heading-tools";
 import {addTask, isLoaded as plannerLoaded} from "../planner/store";
-import {formatMomentDate, listTemplatesForQuickAdd, renderTemplateForQuickAdd} from "../extensions/templates";
+import {formatMomentDate, listTemplatesForQuickAdd, renderTemplateForQuickAdd, openSuggesterModal, createNoteFromTemplateInteractive} from "../extensions/templates";
 import {listPluginCommands, runPluginCommand} from "../utils/command-registry";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
@@ -747,6 +747,11 @@ async function loadPrefs(plugin: Plugin | any): Promise<QuickAddPrefs> {
     }
 }
 
+/** 命令面板等外部入口：读取快速添加已保存的宏 / 组合选择与配置。 */
+export async function loadQuickAddPrefs(plugin: Plugin | any): Promise<QuickAddPrefs> {
+    return loadPrefs(plugin);
+}
+
 async function savePrefs(plugin: Plugin | any, prefs: QuickAddPrefs): Promise<void> {
     try {
         await plugin.saveData(STORAGE_KEY, JSON.stringify(prefs));
@@ -1093,6 +1098,95 @@ async function runQuickAddSteps(
     onProgress?: (message: string) => void,
 ): Promise<QuickAddRunAllResult> {
     return runQuickAddStepsInternal(plugin, steps, prefs, onProgress);
+}
+
+/** 命令面板：选择已保存的宏 / 组合选择并直接运行（对应上游 runQuickAdd 的已配置 choice 入口）。 */
+export async function runQuickAddSavedChoice(plugin: Plugin | any): Promise<void> {
+    const prefs = await loadPrefs(plugin);
+    const macros = prefs.macros || [];
+    const multis = prefs.multiChoices || [];
+    interface SavedChoice { kind: "macro" | "multi"; id: string; name: string; }
+    const items: SavedChoice[] = [
+        ...macros.map(m => ({kind: "macro" as const, id: m.id, name: m.name || "未命名宏"})),
+        ...multis.map(m => ({kind: "multi" as const, id: m.id, name: m.name || "未命名组合"})),
+    ];
+    if (!items.length) {
+        showMessage("还没有保存的快速添加宏或组合选择；先在「快速添加 → 宏 / 组合选择」里创建", 3800, "info");
+        return;
+    }
+    const runSteps = async (steps: QuickAddStep[], label: string): Promise<void> => {
+        if (!steps.length) {
+            showMessage(`${label}：没有可执行的步骤`, 2800, "info");
+            return;
+        }
+        const res = await runQuickAddSteps(plugin, steps, prefs);
+        await savePrefs(plugin, prefs);
+        if (!res.ok) {
+            showMessage(res.error || `${label} 执行失败`, 4500, "error");
+            return;
+        }
+        if (res.createdPath) {
+            try { openMarkdownTab(plugin, res.createdPath); } catch { /* 新笔记已写入，打开失败不影响结果 */ }
+        }
+        showMessage(`${label} 执行完成（${res.summaries.length} 步：${res.summaries.join("；")}）`, 3600, "info");
+    };
+    try {
+        const labels = items.map(i => `${i.kind === "macro" ? "宏" : "组合"}：${i.name}`);
+        const picked = await openSuggesterModal(labels, items, false, "运行已保存的快速添加", undefined) as SavedChoice | null;
+        if (!picked) return;
+        if (picked.kind === "macro") {
+            const macro = macros.find(m => m.id === picked.id);
+            if (!macro) {
+                showMessage("找不到该宏，可能已被删除", 3000, "info");
+                return;
+            }
+            await runSteps(macro.steps, `宏「${macro.name}」`);
+            return;
+        }
+        const multi = multis.find(m => m.id === picked.id);
+        if (!multi) {
+            showMessage("找不到该组合选择，可能已被删除", 3000, "info");
+            return;
+        }
+        if (!multi.options.length) {
+            showMessage(`组合「${multi.name}」还没有配置选项`, 3000, "info");
+            return;
+        }
+        let option = multi.options[0];
+        if (multi.options.length > 1) {
+            const pickedOpt = await openSuggesterModal(
+                multi.options.map(o => o.label || "选项"),
+                multi.options,
+                false,
+                `组合：${multi.name}（选择要执行的动作）`,
+                undefined,
+            );
+            if (!pickedOpt) return;
+            option = pickedOpt;
+        }
+        await runSteps(option.steps, `组合「${multi.name}」/ ${option.label}`);
+    } catch (e: any) {
+        if (String(e?.message || e).includes("取消")) return;
+        showMessage(`快速添加执行失败：${e?.message || e}`, 4000, "error");
+    }
+}
+
+/** 命令面板：从已配置的模板文件夹选择模板并新建笔记（对应上游 runTemplateFromFolder）。 */
+export async function runQuickAddFromTemplateFolder(plugin: Plugin | any): Promise<void> {
+    try {
+        const items = await listTemplatesForQuickAdd();
+        if (!items.length) {
+            showMessage("先在「模板」设置里配置模板文件夹并添加 .md 模板", 3600, "info");
+            return;
+        }
+        const picked = await openSuggesterModal(items.map(t => t.name), items, false, "从模板文件夹新建笔记", undefined) as {path?: string} | null;
+        const tplPath = picked && typeof picked === "object" ? String(picked.path || "") : String(picked || "");
+        if (!tplPath) return;
+        await createNoteFromTemplateInteractive(plugin, tplPath);
+    } catch (e: any) {
+        if (String(e?.message || e).includes("取消")) return;
+        showMessage(`从模板新建失败：${e?.message || e}`, 4000, "error");
+    }
 }
 
 export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: QuickAddAction; title?: string}): Promise<void> {

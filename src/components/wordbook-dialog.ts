@@ -3,16 +3,20 @@ import {Dialog, confirm, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {openEudicSyncDialog} from "./eudic-sync-dialog";
 import {
+    DEFAULT_WORDBOOK_CATEGORY,
     addWordbookEntry,
-    dueWordbookEntries,
     exportWordbookMarkdown,
     findWordbookEntry,
     getWordbookEntries,
     removeWordbookEntry,
     reviewWordbookEntry,
     updateWordbookEntry,
+    wordbookCategories,
+    wordbookPosTags,
+    wordbookReviewQueue,
     wordbookStats,
     type WordbookEntry,
+    type WordbookReviewMode,
 } from "../utils/wordbook";
 
 function escapeHTML(s: string): string {
@@ -53,6 +57,7 @@ interface WordbookDraft {
     phonetic: string;
     definition: string;
     context: string;
+    category: string;
 }
 
 export function openWordbookDialog(plugin?: Plugin): void {
@@ -72,10 +77,19 @@ export function openWordbookDialog(plugin?: Plugin): void {
     </div>
     <div class="syfe-wordbook__search">
         <input class="b3-text-field fn__flex-1" id="syfe-wordbook-query" placeholder="搜索单词、短语或释义…" />
+        <select class="b3-select syfe-wordbook__category-filter" id="syfe-wordbook-category-filter" title="按分类筛选；开始复习时仅复习当前分类">
+            <option value="all">全部分类</option>
+        </select>
+        <select class="b3-select syfe-wordbook__review-mode" id="syfe-wordbook-review-mode" title="闪卡复习模式">
+            <option value="due">到期复习</option>
+            <option value="all">全部闪卡</option>
+            <option value="random">随机闪卡</option>
+            <option value="category">当前分类闪卡</option>
+        </select>
     </div>
     <div class="syfe-wordbook__body" id="syfe-wordbook-body"></div>
     <div class="syfe-wordbook__foot">
-        <span>SM-2 间隔复习（首次 1 天、第二次 6 天，之后按熟练度递增）；忘记的词 10 分钟后再次出现。</span>
+        <span>SM-2 间隔复习（首次 1 天、第二次 6 天，之后按熟练度递增；忘记 10 分钟后再出现）；支持按分类、全部或随机抽卡，复习均会更新 SM-2 进度。</span>
         <button class="b3-button b3-button--text" id="syfe-wordbook-clear">清空生词本</button>
     </div>
 </div>`,
@@ -85,49 +99,71 @@ export function openWordbookDialog(plugin?: Plugin): void {
     const headingEl = root.querySelector("#syfe-wordbook-heading") as HTMLElement;
     const countEl = root.querySelector("#syfe-wordbook-count") as HTMLElement;
     const queryEl = root.querySelector("#syfe-wordbook-query") as HTMLInputElement;
+    const categoryFilterEl = root.querySelector("#syfe-wordbook-category-filter") as HTMLSelectElement;
+    const reviewModeEl = root.querySelector("#syfe-wordbook-review-mode") as HTMLSelectElement;
     const reviewBtn = root.querySelector("#syfe-wordbook-review") as HTMLButtonElement;
     const addBtn = root.querySelector("#syfe-wordbook-add") as HTMLButtonElement;
     const exportBtn = root.querySelector("#syfe-wordbook-export") as HTMLButtonElement;
     const clearBtn = root.querySelector("#syfe-wordbook-clear") as HTMLButtonElement;
     let mode: "list" | "review" | "edit" = "list";
+    let selectedCategory = "all";
+    let reviewMode: WordbookReviewMode = "due";
     let reviewQueue: WordbookEntry[] = [];
     let reviewIndex = 0;
     let revealed = false;
     let editingWord: string | null = null;
-    let draft: WordbookDraft = {word: "", phonetic: "", definition: "", context: ""};
+    let draft: WordbookDraft = {word: "", phonetic: "", definition: "", context: "", category: DEFAULT_WORDBOOK_CATEGORY};
 
     const renderList = (): void => {
         const now = Date.now();
         const all = getWordbookEntries();
         const stats = wordbookStats(now);
+        const cats = wordbookCategories();
+        if (selectedCategory !== "all" && !cats.some(c => c.name === selectedCategory)) selectedCategory = "all";
+        categoryFilterEl.innerHTML = `<option value="all">全部分类（${stats.total}）</option>`
+            + cats.map(c => `<option value="${escapeHTML(c.name)}">${escapeHTML(c.name)}（${c.count}）</option>`).join("");
+        categoryFilterEl.value = selectedCategory;
+        reviewModeEl.value = reviewMode;
         const countParts = [`${stats.words} 个单词`];
         if (stats.phrases) countParts.push(`${stats.phrases} 个短语`);
+        if (cats.length > 1 || (cats.length === 1 && cats[0].name !== DEFAULT_WORDBOOK_CATEGORY)) countParts.push(`${cats.length} 个分类`);
         if (stats.due) countParts.push(`${stats.due} 个待复习`);
         if (stats.reviewedToday) countParts.push(`今日复习 ${stats.reviewedToday}`);
-        headingEl.textContent = "全部单词";
+        headingEl.textContent = selectedCategory === "all" ? "全部单词" : `分类：${selectedCategory}`;
         countEl.textContent = countParts.join(" · ");
         queryEl.disabled = false;
-        reviewBtn.disabled = stats.due === 0;
+        categoryFilterEl.disabled = false;
+        reviewModeEl.disabled = false;
+        const previewQueue = wordbookReviewQueue(reviewMode, {category: selectedCategory, now});
+        reviewBtn.disabled = previewQueue.length === 0;
+        reviewBtn.title = previewQueue.length ? `当前模式可复习 ${previewQueue.length} 个词` : "当前筛选下没有可复习的词";
         addBtn.disabled = false;
         exportBtn.disabled = stats.total === 0;
         clearBtn.disabled = stats.total === 0;
         const query = queryEl.value.trim().toLowerCase();
-        const entries = query
-            ? all.filter(e => e.word.toLowerCase().includes(query) || e.definition.toLowerCase().includes(query))
-            : all;
+        const entries = all.filter(e => {
+            if (selectedCategory !== "all" && e.category !== selectedCategory) return false;
+            if (!query) return true;
+            return e.word.toLowerCase().includes(query) || e.definition.toLowerCase().includes(query);
+        });
         if (!all.length) {
             body.innerHTML = `<div class="syfe-wordbook__empty">生词本为空。点「添加」手动收录，或用查词后点「加入生词本」。</div>`;
             return;
         }
         if (!entries.length) {
-            body.innerHTML = `<div class="syfe-wordbook__empty">没有匹配「${escapeHTML(queryEl.value.trim())}」的词。</div>`;
+            body.innerHTML = `<div class="syfe-wordbook__empty">当前分类/搜索下没有匹配「${escapeHTML(queryEl.value.trim() || selectedCategory)}」的词。</div>`;
             return;
         }
-        body.innerHTML = entries.map(entry => `<div class="syfe-wordbook__row" data-word="${escapeHTML(entry.word)}">
+        body.innerHTML = entries.map(entry => {
+            const posTags = wordbookPosTags(entry.definition);
+            const posHtml = posTags.map(t => `<span class="syfe-wordbook__pos">${escapeHTML(t)}</span>`).join("");
+            return `<div class="syfe-wordbook__row" data-word="${escapeHTML(entry.word)}">
     <div class="syfe-wordbook__main" data-edit="${escapeHTML(entry.word)}" title="点击编辑">
         <div class="syfe-wordbook__wordline">
             <span class="syfe-wordbook__word">${escapeHTML(entry.word)}</span>
             ${isPhrase(entry.word) ? `<span class="syfe-wordbook__kind">短语</span>` : ""}
+            <span class="syfe-wordbook__category">${escapeHTML(entry.category || DEFAULT_WORDBOOK_CATEGORY)}</span>
+            ${posHtml}
             <span class="syfe-wordbook__phonetic">${escapeHTML(entry.phonetic || "")}</span>
         </div>
         <div class="syfe-wordbook__def">${escapeHTML(entry.definition)}</div>
@@ -135,30 +171,41 @@ export function openWordbookDialog(plugin?: Plugin): void {
     </div>
     <button class="b3-button b3-button--text syfe-wordbook__edit" data-edit="${escapeHTML(entry.word)}" title="编辑">编辑</button>
     <button class="b3-button b3-button--text syfe-wordbook__del" data-del="${escapeHTML(entry.word)}" title="从生词本移除">×</button>
-</div>`).join("");
+</div>`;
+        }).join("");
     };
 
     const renderEditor = (): void => {
         headingEl.textContent = editingWord ? "编辑词条" : "添加词条";
         countEl.textContent = "";
         queryEl.disabled = true;
+        categoryFilterEl.disabled = true;
+        reviewModeEl.disabled = true;
         reviewBtn.disabled = true;
         addBtn.disabled = true;
         exportBtn.disabled = true;
         clearBtn.disabled = true;
         const wordReadonly = editingWord ? " readonly" : "";
+        const existingCategories = wordbookCategories().map(c => `<option value="${escapeHTML(c.name)}"></option>`).join("");
         body.innerHTML = `<div class="syfe-wordbook__editor">
     <div class="syfe-wordbook__field">
         <label for="syfe-wordbook-word">单词或短语</label>
         <input class="b3-text-field" id="syfe-wordbook-word" value="${escapeHTML(draft.word)}" placeholder="例如 example 或 give up"${wordReadonly} />
     </div>
-    <div class="syfe-wordbook__field">
-        <label for="syfe-wordbook-phonetic">音标（可选）</label>
-        <input class="b3-text-field" id="syfe-wordbook-phonetic" value="${escapeHTML(draft.phonetic)}" placeholder="/ɪɡˈzɑːmpl/" />
+    <div class="syfe-wordbook__row-fields">
+        <div class="syfe-wordbook__field">
+            <label for="syfe-wordbook-phonetic">音标（可选）</label>
+            <input class="b3-text-field" id="syfe-wordbook-phonetic" value="${escapeHTML(draft.phonetic)}" placeholder="/ɪɡˈzɑːmpl/" />
+        </div>
+        <div class="syfe-wordbook__field">
+            <label for="syfe-wordbook-category">分类</label>
+            <input class="b3-text-field" id="syfe-wordbook-category" list="syfe-wordbook-category-list" value="${escapeHTML(draft.category)}" placeholder="未分类" />
+            <datalist id="syfe-wordbook-category-list">${existingCategories}</datalist>
+        </div>
     </div>
     <div class="syfe-wordbook__field">
         <label for="syfe-wordbook-definition">释义</label>
-        <textarea class="b3-text-field fn__block" id="syfe-wordbook-definition" rows="4" placeholder="中文或英文释义">${escapeHTML(draft.definition)}</textarea>
+        <textarea class="b3-text-field fn__block" id="syfe-wordbook-definition" rows="4" placeholder="中文或英文释义，可带 [noun]/[verb] 等词性标签">${escapeHTML(draft.definition)}</textarea>
     </div>
     <div class="syfe-wordbook__field">
         <label for="syfe-wordbook-context">语境（可选）</label>
@@ -172,11 +219,13 @@ export function openWordbookDialog(plugin?: Plugin): void {
 </div>`;
         const wordEl = body.querySelector("#syfe-wordbook-word") as HTMLInputElement;
         const phoneticEl = body.querySelector("#syfe-wordbook-phonetic") as HTMLInputElement;
+        const categoryEl = body.querySelector("#syfe-wordbook-category") as HTMLInputElement;
         const definitionEl = body.querySelector("#syfe-wordbook-definition") as HTMLTextAreaElement;
         const contextEl = body.querySelector("#syfe-wordbook-context") as HTMLTextAreaElement;
         const save = (): void => {
             const word = wordEl.value.trim();
             const definition = definitionEl.value.trim();
+            const category = categoryEl.value.trim() || DEFAULT_WORDBOOK_CATEGORY;
             if (!word) {
                 showMessage("请填写单词或短语", 2000, "error");
                 wordEl.focus();
@@ -192,10 +241,11 @@ export function openWordbookDialog(plugin?: Plugin): void {
                     phonetic: phoneticEl.value,
                     definition,
                     context: contextEl.value,
+                    category,
                 });
                 showMessage(`已更新「${editingWord}」`, 1800, "info");
             } else if (findWordbookEntry(word)) {
-                const patch: {definition: string; phonetic?: string; context?: string} = {definition};
+                const patch: {definition: string; phonetic?: string; context?: string; category?: string} = {definition, category};
                 if (phoneticEl.value.trim()) patch.phonetic = phoneticEl.value;
                 if (contextEl.value.trim()) patch.context = contextEl.value;
                 updateWordbookEntry(word, patch);
@@ -206,6 +256,7 @@ export function openWordbookDialog(plugin?: Plugin): void {
                     phonetic: phoneticEl.value,
                     definition,
                     context: contextEl.value,
+                    category,
                 });
                 showMessage(`已添加「${word}」`, 1800, "info");
             }
@@ -238,6 +289,8 @@ export function openWordbookDialog(plugin?: Plugin): void {
         headingEl.textContent = "复习";
         countEl.textContent = `${reviewIndex + 1} / ${reviewQueue.length}`;
         queryEl.disabled = true;
+        categoryFilterEl.disabled = true;
+        reviewModeEl.disabled = true;
         reviewBtn.disabled = true;
         addBtn.disabled = true;
         exportBtn.disabled = true;
@@ -253,6 +306,10 @@ export function openWordbookDialog(plugin?: Plugin): void {
     <div class="syfe-wordbook__progress">${reviewIndex + 1} / ${reviewQueue.length}</div>
     <div class="syfe-wordbook__cardword">${escapeHTML(entry.word)}</div>
     <div class="syfe-wordbook__cardphonetic">${escapeHTML(entry.phonetic || "")}</div>
+    <div class="syfe-wordbook__cardmeta">
+        <span class="syfe-wordbook__category">${escapeHTML(entry.category || DEFAULT_WORDBOOK_CATEGORY)}</span>
+        ${wordbookPosTags(entry.definition).map(t => `<span class="syfe-wordbook__pos">${escapeHTML(t)}</span>`).join("")}
+    </div>
     ${revealed ? `<div class="syfe-wordbook__answer">
         <div class="syfe-wordbook__answerdef">${escapeHTML(entry.definition)}</div>
         ${entry.context ? `<div class="syfe-wordbook__context">语境：${escapeHTML(entry.context)}</div>` : ""}
@@ -293,9 +350,16 @@ export function openWordbookDialog(plugin?: Plugin): void {
                 phonetic: entry?.phonetic || "",
                 definition: entry?.definition || "",
                 context: entry?.context || "",
+                category: entry?.category || DEFAULT_WORDBOOK_CATEGORY,
             };
         } else {
-            draft = {word: "", phonetic: "", definition: "", context: ""};
+            draft = {
+                word: "",
+                phonetic: "",
+                definition: "",
+                context: "",
+                category: selectedCategory !== "all" ? selectedCategory : DEFAULT_WORDBOOK_CATEGORY,
+            };
         }
         mode = "edit";
         render();
@@ -322,6 +386,15 @@ export function openWordbookDialog(plugin?: Plugin): void {
     queryEl.addEventListener("input", () => {
         if (mode === "list") renderList();
     });
+    categoryFilterEl.addEventListener("change", () => {
+        selectedCategory = categoryFilterEl.value || "all";
+        if (mode === "list") renderList();
+    });
+    reviewModeEl.addEventListener("change", () => {
+        const next = reviewModeEl.value;
+        reviewMode = next === "all" || next === "random" || next === "category" ? next : "due";
+        if (mode === "list") renderList();
+    });
     addBtn.addEventListener("click", () => beginEdit(null));
     exportBtn.addEventListener("click", () => {
         const entries = getWordbookEntries();
@@ -339,11 +412,12 @@ export function openWordbookDialog(plugin?: Plugin): void {
         void openEudicSyncDialog(host);
     });
     reviewBtn.addEventListener("click", () => {
-        reviewQueue = dueWordbookEntries();
-        if (!reviewQueue.length) {
-            showMessage("当前没有到期生词", 2000, "info");
+        const queue = wordbookReviewQueue(reviewMode, {category: selectedCategory});
+        if (!queue.length) {
+            showMessage(reviewMode === "due" ? "当前筛选下没有到期生词" : "当前筛选下没有可复习的词", 2200, "info");
             return;
         }
+        reviewQueue = queue;
         reviewIndex = 0;
         revealed = false;
         mode = "review";

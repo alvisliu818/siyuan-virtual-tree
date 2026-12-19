@@ -190,6 +190,8 @@ export interface MarkdownTabInstance {
     _clipboard?: MdClipboardHandle;
     // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处；第二个参数是模板光标落点偏移，第三个是多个模板光标偏移
     _insertMarkdown?: (md: string, cursorOffset?: number, cursorOffsets?: number[]) => boolean;
+    /** 页签保存入口（挂在实例上，供外部插入内容后立即落盘） */
+    save?: (silent?: boolean) => Promise<void> | void;
     /** 在当前笔记的模板多光标位置之间循环跳转（Templater jump-to-next-cursor-location） */
     _jumpTemplateCursor?: () => boolean;
     // 外部(Shell 命令输出到当前笔记顶部/底部)整篇替换；结构化编辑面不支持时返回 false
@@ -996,6 +998,24 @@ export function insertMarkdownIntoVisibleTab(
             if (ok) return true;
         } catch {
             // 单个页签插入失败,继续尝试下一个可见页签
+        }
+    }
+    return false;
+}
+
+/** 让当前可见的 Markdown 页签立即保存脏内容（外部插入模板/片段后落盘用）。 */
+export async function saveVisibleMarkdownTab(plugin: {getOpenedTab(): { [key: string]: any[] }}): Promise<boolean> {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            if (typeof inst.save === "function") {
+                await inst.save(true);
+                return true;
+            }
+        } catch {
+            // 单个页签保存失败，继续尝试下一个可见页签
         }
     }
     return false;

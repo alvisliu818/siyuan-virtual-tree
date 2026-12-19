@@ -5,7 +5,9 @@ import type {Plugin} from "siyuan";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {lookupDictionary, normalizeWord, type DictionaryResult} from "../utils/dictionary";
+import {getDictionarySettings, listLocalDictionaries} from "../utils/local-dictionary";
 import {addWordbookEntry, findWordbookEntry, removeWordbookEntry, wordbookDueCount} from "../utils/wordbook";
+import {openLocalDictionaryManager} from "./local-dict-manager-dialog";
 import {openWordbookDialog} from "./wordbook-dialog";
 
 function escapeHTML(s: string): string {
@@ -38,15 +40,16 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
         height: "72vh",
         content: `<div class="syfe-dict">
     <div class="syfe-dict__search">
-        <input class="b3-text-field fn__flex-1" id="syfe-dict-input" placeholder="输入英文单词，例如 example" value="${escapeHTML(initial)}" />
+        <input class="b3-text-field fn__flex-1" id="syfe-dict-input" placeholder="输入英文单词或短语，例如 example / give up" value="${escapeHTML(initial)}" />
         <button class="b3-button b3-button--outline" id="syfe-dict-lookup">查词</button>
         <button class="b3-button b3-button--text" id="syfe-dict-speak" title="朗读当前单词">发音</button>
         <button class="b3-button b3-button--text" id="syfe-dict-clip" title="从剪贴板读取单词">剪贴板</button>
     </div>
-    <div class="syfe-dict__body" id="syfe-dict-body"><div class="syfe-dict__empty">输入单词后按回车或点「查词」。</div></div>
+    <div class="syfe-dict__body" id="syfe-dict-body"><div class="syfe-dict__empty">输入单词或短语后按回车或点「查词」。</div></div>
     <div class="syfe-dict__foot">
-        <span>词典源：Free Dictionary API（需联网）</span>
+        <span id="syfe-dict-source-tip"></span>
         <span id="syfe-dict-due"></span>
+        <button class="b3-button b3-button--text" id="syfe-dict-manage">词典管理</button>
         <button class="b3-button b3-button--text" id="syfe-dict-open-book">打开生词本</button>
     </div>
 </div>`,
@@ -54,7 +57,25 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
     const root = dlg.element;
     const input = root.querySelector("#syfe-dict-input") as HTMLInputElement;
     const body = root.querySelector("#syfe-dict-body") as HTMLElement;
+    const sourceTipEl = root.querySelector("#syfe-dict-source-tip") as HTMLElement | null;
     let current: DictionaryResult | null = null;
+
+    const updateSourceTip = (): void => {
+        if (!sourceTipEl) return;
+        try {
+            const settings = getDictionarySettings();
+            const localCount = listLocalDictionaries().length;
+            const onlineLabel = settings.onlineSource === "youdao"
+                ? "有道词典（需联网）"
+                : settings.onlineSource === "free-dict"
+                    ? "Free Dictionary API（需联网）"
+                    : "有道优先 + Free Dictionary 回退（需联网）";
+            sourceTipEl.textContent = `本地词典 ${localCount} 本${settings.preferLocal ? "（本地优先）" : "（未启用本地优先）"} · ${onlineLabel}`;
+        } catch {
+            sourceTipEl.textContent = "词典源由设置决定";
+        }
+    };
+    updateSourceTip();
 
     const explainWithAI = async (): Promise<void> => {
         if (!current) return;
@@ -102,7 +123,7 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
         if (existing) {
             const tip = document.createElement("span");
             tip.className = "syfe-dict__saved";
-            tip.textContent = "已在生词本";
+            tip.textContent = current!.autoAdded ? "已在生词本（自动收录）" : "已在生词本";
             actions.appendChild(tip);
             const remove = document.createElement("button");
             remove.className = "b3-button b3-button--text";
@@ -142,8 +163,9 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
         body.querySelector(".syfe-dict__ai")?.remove();
         const meanings = result.meanings.map((meaning) => {
             const list = meaning.definitions.map(d => `<li>${escapeHTML(d.definition)}${d.example ? `<div class="syfe-dict__example">例：${escapeHTML(d.example)}</div>` : ""}</li>`).join("");
+            const src = meaning.source ? `<span class="syfe-dict__pos-src">${escapeHTML(meaning.source)}</span>` : "";
             return `<div class="syfe-dict__meaning">
-    <div class="syfe-dict__pos">${escapeHTML(meaning.partOfSpeech)}</div>
+    <div class="syfe-dict__pos">${escapeHTML(meaning.partOfSpeech)}${src}</div>
     <ol class="syfe-dict__defs">${list}</ol>
 </div>`;
         }).join("");
@@ -154,6 +176,7 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
     <div>
         <div class="syfe-dict__word">${escapeHTML(result.word)}</div>
         <div class="syfe-dict__phonetic">${escapeHTML(result.phonetic || "")}</div>
+        <div class="syfe-dict__source">来源：${escapeHTML(result.source)}</div>
     </div>
     ${audio}
 </div>
@@ -168,14 +191,15 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
     const lookup = async (raw: string): Promise<void> => {
         const word = normalizeWord(raw);
         if (!word) {
-            body.innerHTML = `<div class="syfe-dict__empty">请输入要查询的单词。</div>`;
+            body.innerHTML = `<div class="syfe-dict__empty">请输入要查询的单词或短语。</div>`;
             return;
         }
         body.innerHTML = `<div class="syfe-dict__empty">查询中…</div>`;
         try {
-            const result = await lookupDictionary(word);
+            const result = await lookupDictionary(word, context);
             current = result;
             renderResult(result);
+            updateSourceTip();
         } catch (err: any) {
             current = null;
             body.innerHTML = `<div class="syfe-dict__empty syfe-dict__error">${escapeHTML(err?.message || String(err))}</div>`;
@@ -220,6 +244,7 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
         }
     });
     root.querySelector("#syfe-dict-open-book")?.addEventListener("click", () => openWordbookDialog());
+    root.querySelector("#syfe-dict-manage")?.addEventListener("click", () => openLocalDictionaryManager(updateSourceTip));
     const dueEl = root.querySelector("#syfe-dict-due");
     if (dueEl) {
         try {
