@@ -1036,6 +1036,30 @@ export function getVisibleMarkdownContent(
 }
 
 // 当前可见 Markdown 页签里选中的文本（QuickAdd 选区捕获 / Templater tp.file.selection）。
+// 当前可见 Markdown 页签的光标行号（0-based；Draw.io 代码块/嵌入转换命令用）。
+export function getVisibleMarkdownCursorLine(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): number | null {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        try {
+            if (typeof inst._cm6?.currentLine === "function") {
+                const line = Number(inst._cm6.currentLine());
+                if (Number.isFinite(line) && line > 0) return Math.max(0, Math.floor(line) - 1);
+            }
+            const pos = inst._editor?.getPosition?.();
+            if (pos && Number.isFinite(Number(pos.lineNumber))) {
+                return Math.max(0, Number(pos.lineNumber) - 1);
+            }
+        } catch {
+            // 单个页签取光标失败，继续尝试下一个
+        }
+    }
+    return null;
+}
+
 export function getVisibleMarkdownSelection(
     plugin: {getOpenedTab(): { [key: string]: any[] }},
 ): string {

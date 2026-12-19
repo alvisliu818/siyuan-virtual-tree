@@ -101,6 +101,12 @@ export function getRescueSharedAttachmentMode(): "prompt" | "skip" {
     return configCache?.rescueSharedAttachmentMode === "skip" ? "skip" : "prompt";
 }
 
+/** Draw.io 导出 PNG 的倍率（1–4，默认 2） */
+export function getDrawioPngExportScale(): number {
+    const raw = Number(configCache?.drawioPngExportScale ?? DEFAULT_CONFIG.drawioPngExportScale ?? 2);
+    return Math.max(1, Math.min(4, Math.round(Number.isFinite(raw) ? raw : 2)));
+}
+
 /** 共享附件转交用的笔记优先级条目（每行一条，去掉空行） */
 export function getNotePriorities(): string[] {
     const raw = configCache?.notePriorities ?? DEFAULT_CONFIG.notePriorities ?? "";

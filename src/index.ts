@@ -151,7 +151,7 @@ import {
 } from "./tabs/dialog-host-tab";
 // 自定义快捷键:录入(hotkeyFromEvent)+ 规范化/显示
 import {normalizeHotkeyText, formatHotkey, hotkeyFromEvent} from "./utils/hotkey";
-import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, createDocWithMd, mkdir} from "./api/file";
+import {querySQL, lsNotebooks, readBinaryFile, uploadAsset, readDir, readTextFile, writeFile, writeBinaryFile, createDocWithMd, mkdir} from "./api/file";
 import {basename, normalizePath, isSyFilePath} from "./utils/path";
 import {isMobileFrontend} from "./utils/platform";
 import {disposeScreenAwake, getScreenAwakeMode, initScreenAwake, setManualScreenAwake} from "./utils/screen-awake";
@@ -313,7 +313,22 @@ import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog, openLinksBulkHistoryDialog, undoLastLinkBulkOperation} from "./components/link-convert-dialog";
 import {findLegacyDrawioSvgFiles, migrateLegacyDrawioSvgFile, openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog} from "./components/drawio-dialog";
-import {EMPTY_DRAWIO_XML, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
+import {EMPTY_DRAWIO_XML, buildDrawioSvgFile, buildDrawioPngFile, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
+import {convertDrawioEmbedToCodeBlock, createAndInsertDrawioDiagram, editDrawioInCurrentImage, extractDrawioBlockToFile} from "./utils/drawio-actions";
+import {drawioExtensionForFormat, ensureDrawioFileName, resolveNewDrawioFolder} from "./utils/drawio-convert";
+import {
+    configureAttachmentOriginalNameStore,
+    lookupOriginalAttachmentName,
+    recordAttachmentOriginalName,
+    rememberAttachmentOriginalName,
+    forgetAttachmentOriginalName,
+    getAttachmentOriginalNameRecords,
+    pruneAttachmentOriginalNames,
+    clearAttachmentOriginalNames,
+    flushAttachmentOriginalNames,
+    reloadAttachmentOriginalNamesForTest,
+    waitAttachmentOriginalNamesLoaded,
+} from "./utils/attachment-original-names";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
@@ -978,6 +993,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private terminalScrollbackInput?: HTMLInputElement;
     private terminalThemeSelect?: HTMLSelectElement;
     private drawioPreviewClickSelect?: HTMLSelectElement;
+    private drawioNewLocationSelect?: HTMLSelectElement;
+    private drawioNewFormatSelect?: HTMLSelectElement;
+    private drawioFixedFolderInput?: HTMLInputElement;
+    private drawioPngScaleSelect?: HTMLSelectElement;
     private terminalRestoreHistoryInput?: HTMLInputElement;
     private colorThemeSelect?: HTMLSelectElement;
     private iconThemeSelect?: HTMLSelectElement;
@@ -1701,6 +1720,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initOpenTabSettings(this);
             await initCurrentViewRules(this);
             await initAttachmentLocation(this);
+            await configureAttachmentOriginalNameStore(this);
             await initAttachmentSidecar(this);
             await initTracetime(this);
         await initTracetimeBlocks(this);
@@ -2133,6 +2153,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "createDrawioDiagram",
             hotkey: "",
             callback: () => void this.createDrawioDiagram(),
+        });
+        this.addCommand({
+            langKey: "createAndInsertDrawioDiagram",
+            hotkey: "",
+            callback: () => void this.drawioCreateAndInsert(),
+        });
+        this.addCommand({
+            langKey: "drawioExtractCodeBlock",
+            hotkey: "",
+            callback: () => void this.drawioExtractCodeBlock(),
+        });
+        this.addCommand({
+            langKey: "drawioEmbedToCodeBlock",
+            hotkey: "",
+            callback: () => void this.drawioConvertEmbedToCodeBlock(),
+        });
+        this.addCommand({
+            langKey: "drawioEditCurrentImage",
+            hotkey: "",
+            callback: () => void this.drawioEditCurrentImage(),
         });
         this.addCommand({
             langKey: "migrateDrawioSvg",
@@ -4612,6 +4652,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        try { void flushAttachmentOriginalNames(); } catch { /* ignore */ }
         try {
             uninstallCommandHotkeys();
         } catch {
@@ -5716,17 +5757,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return exportDrawioPng(path, pageIndex);
     }
 
-    // 命令用:在 data 根目录新建 .drawio 并打开在线编辑器
+    // 命令用:新建 Draw.io 图表并打开在线编辑器（未指定名称时按设置的位置/格式创建）
     async createDrawioDiagram(rawName?: string): Promise<string | null> {
+        const prompted = rawName === undefined;
         let raw = rawName;
-        if (raw === undefined) {
-            raw = await promptDialog("新建 Draw.io 图表（文件名或相对路径）", "diagram.drawio") ?? undefined;
+        if (prompted) {
+            const formatLabel = this.config?.drawioNewFormat === "svg"
+                ? ".drawio.svg"
+                : this.config?.drawioNewFormat === "png" ? ".drawio.png" : ".drawio";
+            raw = await promptDialog(`新建 Draw.io 图表（文件名，${formatLabel}）`, "diagram") ?? undefined;
         }
         if (raw === undefined || raw === null) return null;
         let name = String(raw || "").trim().replace(/\\/g, "/").replace(/^\/+/, "");
-        if (!name) name = "diagram.drawio";
-        if (!/\.(drawio|dio)$/i.test(name)) name += ".drawio";
-        const path = `/data/${name}`;
+        if (!name) name = "diagram";
+        const format = prompted ? (this.config?.drawioNewFormat || "drawio") : "drawio";
+        const ext = drawioExtensionForFormat(format);
+        if (prompted) name = ensureDrawioFileName(name, format);
+        else if (!/\.(drawio|dio)$/i.test(name)) name += ext;
+        const folder = prompted
+            ? resolveNewDrawioFolder(this.config?.drawioNewLocation || "root", this.config?.drawioFixedFolder || "", "", "/data")
+            : "/data";
+        const path = `${folder.replace(/\/+$/, "")}/${name}`;
         const dir = path.slice(0, path.lastIndexOf("/"));
         if (dir) {
             try {
@@ -5735,7 +5786,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 // 目录已存在
             }
         }
-        await writeFile(path, EMPTY_DRAWIO_XML);
+        if (prompted && format === "svg") {
+            await writeFile(path, await buildDrawioSvgFile(EMPTY_DRAWIO_XML));
+        } else if (prompted && format === "png") {
+            await writeBinaryFile(path, await buildDrawioPngFile(EMPTY_DRAWIO_XML));
+        } else {
+            await writeFile(path, EMPTY_DRAWIO_XML);
+        }
         try {
             window.dispatchEvent(new CustomEvent("syfe-files-changed"));
         } catch {
@@ -5743,6 +5800,63 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         openDrawioDialog(path);
         return path;
+    }
+
+    // 命令/测试用:新建并插入 Draw.io 图表（按设置的目录/格式）
+    drawioCreateAndInsert(opts?: {name?: string; notePath?: string; cursorLine?: number; location?: "root" | "current" | "fixed"; format?: "drawio" | "svg" | "png"; fixedFolder?: string; openEditor?: boolean}) {
+        return createAndInsertDrawioDiagram(this as any, opts || {});
+    }
+
+    // 命令/测试用:提取 ```drawio 代码块为文件并替换为嵌入
+    drawioExtractCodeBlock(opts?: {notePath?: string; cursorLine?: number}) {
+        return extractDrawioBlockToFile(this as any, opts || {});
+    }
+
+    // 命令/测试用:把当前行的 Draw.io 嵌入转成 ```drawio 代码块
+    drawioConvertEmbedToCodeBlock(opts?: {notePath?: string; cursorLine?: number}) {
+        return convertDrawioEmbedToCodeBlock(this as any, opts || {});
+    }
+
+    // 命令用:编辑当前双格式图片里的 Draw.io 图表
+    drawioEditCurrentImage(): boolean {
+        return editDrawioInCurrentImage(this as any);
+    }
+
+    // 测试/诊断用:原始附件名注册表
+    getAttachmentOriginalNameForTest(path: string): string {
+        return lookupOriginalAttachmentName(path);
+    }
+
+    recordAttachmentOriginalNameForTest(path: string, originalFileName: string): void {
+        recordAttachmentOriginalName(path, originalFileName);
+    }
+
+    rememberAttachmentOriginalNameForTest(path: string, originalFileName: string): void {
+        rememberAttachmentOriginalName(path, originalFileName);
+    }
+
+    forgetAttachmentOriginalNameForTest(path: string): void {
+        forgetAttachmentOriginalName(path);
+    }
+
+    getAttachmentOriginalNameRecordsForTest(): {path: string; originalFileName: string}[] {
+        return getAttachmentOriginalNameRecords();
+    }
+
+    pruneAttachmentOriginalNamesForTest(existingPaths?: string[]): {removed: string[]; remaining: number} {
+        return pruneAttachmentOriginalNames(existingPaths);
+    }
+
+    flushAttachmentOriginalNamesForTest(): Promise<void> {
+        return flushAttachmentOriginalNames();
+    }
+
+    reloadAttachmentOriginalNamesForTest(): Promise<void> {
+        return waitAttachmentOriginalNamesLoaded().then(() => reloadAttachmentOriginalNamesForTest(this as any));
+    }
+
+    clearAttachmentOriginalNamesForTest(): Promise<void> {
+        return clearAttachmentOriginalNames();
     }
 
     // 命令/脚本用:打开内置网页浏览器,可带起始网址
@@ -8652,7 +8766,46 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         drawioClickSelect.value = this.config?.drawioPreviewClickAction || "editor";
         this.drawioPreviewClickSelect = drawioClickSelect;
-        addRow("appearance", "Draw.io 预览点击", "点击内嵌 Draw.io 预览图时的行为（.drawio / .dio / .drawio.svg 均适用）", drawioClickSelect);
+        addRow("appearance", "Draw.io 预览点击", "点击内嵌 Draw.io 预览图时的行为（.drawio / .dio / .drawio.svg / .drawio.png 均适用）", drawioClickSelect);
+        const drawioLocationSelect = document.createElement("select");
+        drawioLocationSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["root", "data 根目录"], ["current", "当前笔记所在目录"], ["fixed", "固定目录"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioLocationSelect.appendChild(option);
+        }
+        drawioLocationSelect.value = this.config?.drawioNewLocation || "root";
+        this.drawioNewLocationSelect = drawioLocationSelect;
+        addRow("appearance", "Draw.io 新建位置", "「新建图表」与「新建并插入图表」保存到哪个目录；固定目录相对 data 根目录，不存在会自动创建", drawioLocationSelect);
+        const drawioFixedFolderInput = document.createElement("input");
+        drawioFixedFolderInput.className = "b3-text-field fn__size200";
+        drawioFixedFolderInput.placeholder = "data 下相对路径，如 diagrams";
+        drawioFixedFolderInput.value = this.config?.drawioFixedFolder || "";
+        this.drawioFixedFolderInput = drawioFixedFolderInput;
+        addRow("appearance", "Draw.io 固定目录", "新建位置选择「固定目录」时使用；相对 data 根目录，不存在会自动创建", drawioFixedFolderInput);
+        const drawioFormatSelect = document.createElement("select");
+        drawioFormatSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["drawio", ".drawio（纯 XML，默认）"], ["svg", ".drawio.svg（可编辑 SVG 图片）"], ["png", ".drawio.png（可编辑 PNG 图片）"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioFormatSelect.appendChild(option);
+        }
+        drawioFormatSelect.value = this.config?.drawioNewFormat || "drawio";
+        this.drawioNewFormatSelect = drawioFormatSelect;
+        addRow("appearance", "Draw.io 新建格式", "新建图表的存储格式；双格式文件本身是普通 SVG/PNG，同时内嵌可再编辑的图 XML，可随时用「编辑当前双格式图片里的图表」修改", drawioFormatSelect);
+        const drawioPngScaleSelect = document.createElement("select");
+        drawioPngScaleSelect.className = "b3-select fn__size200";
+        for (const n of [1, 2, 3, 4]) {
+            const option = document.createElement("option");
+            option.value = String(n);
+            option.textContent = `${n}×`;
+            drawioPngScaleSelect.appendChild(option);
+        }
+        drawioPngScaleSelect.value = String(this.config?.drawioPngExportScale || 2);
+        this.drawioPngScaleSelect = drawioPngScaleSelect;
+        addRow("appearance", "Draw.io PNG 导出倍率", "预览器与文件树右键「导出为 PNG」的分辨率倍率（1×–4×，默认 2×）；倍率越高越清晰、体积越大", drawioPngScaleSelect);
         const drawioMigrateBtn = document.createElement("button");
         drawioMigrateBtn.className = "b3-button b3-button--outline";
         drawioMigrateBtn.textContent = "迁移旧版 Draw.io SVG…";
@@ -9681,6 +9834,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             excalidrawEmbeds: this.config?.excalidrawEmbeds !== false,
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
             drawioPreviewClickAction: (this.drawioPreviewClickSelect?.value as any) || this.config?.drawioPreviewClickAction || "editor",
+            drawioNewLocation: (() => {
+                const v = this.drawioNewLocationSelect?.value ?? this.config?.drawioNewLocation ?? "root";
+                return v === "current" || v === "fixed" ? v : "root";
+            })(),
+            drawioNewFormat: (() => {
+                const v = this.drawioNewFormatSelect?.value ?? this.config?.drawioNewFormat ?? "drawio";
+                return v === "svg" || v === "png" ? v : "drawio";
+            })(),
+            drawioFixedFolder: (this.drawioFixedFolderInput?.value ?? this.config?.drawioFixedFolder ?? "").trim(),
+            drawioPngExportScale: Math.max(1, Math.min(4, Math.round(Number(this.drawioPngScaleSelect?.value ?? this.config?.drawioPngExportScale ?? 2) || 2))),
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
             gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,

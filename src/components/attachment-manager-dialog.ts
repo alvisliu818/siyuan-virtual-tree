@@ -22,6 +22,13 @@ import {
     type AttachmentFolderRule,
 } from "../utils/attachment-location";
 import {organizeActiveMarkdown} from "../utils/attachment-organize-runner";
+import {
+    forgetAttachmentOriginalName,
+    getAttachmentOriginalNameRecords,
+    pruneAttachmentOriginalNames,
+    rememberAttachmentOriginalName,
+} from "../utils/attachment-original-names";
+import {getActiveAttachmentFilePath} from "../extensions/attachment-sidecar";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath} from "../utils/system-path";
 import {openUnusedAttachmentsDialog} from "./unused-attachments-dialog";
@@ -180,6 +187,16 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                     <button class="b3-button b3-button--outline" id="syfe-attm-organize" title="按当前路径规则移动当前打开的本地 Markdown 文档附件并重写链接（不处理思源原生 .sy 文档）">整理当前 Markdown 附件</button>
                 </div>
             </div>
+            <div class="syfe-attm__section">原始附件名注册表</div>
+            <div class="syfe-attm__rulesbox syfe-attm__original-names">
+                <div class="syfe-attm__hint" id="syfe-attm-orig-hint">正在读取原始附件名记录…</div>
+                <div class="syfe-attm__hint">从 custom-attachment-location 迁移：上传时自动记住附件首次进入工作区的文件名，供 {{originalAttachmentFileName}} 和收集命名模板使用；整理/随迁/共享转交时记录随文件移动，避免重复套模板层层改名。</div>
+                <div class="syfe-attm__ruleactions">
+                    <button class="b3-button b3-button--outline" id="syfe-attm-orig-list">查看/管理原始附件名…</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-orig-prune">清理失效记录</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-orig-remember" title="把指定附件的当前文件名写入/覆盖为它的原始名">把当前附件当前名记为原名…</button>
+                </div>
+            </div>
             <div class="syfe-attm__section">元数据笔记（侧车）设置</div>
             <div class="syfe-attm__rulesbox syfe-attm__sidecar">
                 <label class="syfe-attm__rulefield"><span>笔记位置</span>
@@ -258,7 +275,18 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const scActiveBtn = dialog.element.querySelector("#syfe-attm-sc-active") as HTMLButtonElement;
     const scUnlinkedBtn = dialog.element.querySelector("#syfe-attm-sc-unlinked") as HTMLButtonElement;
     const scIndexBtn = dialog.element.querySelector("#syfe-attm-sc-index") as HTMLButtonElement;
+    const origHintEl = dialog.element.querySelector("#syfe-attm-orig-hint") as HTMLElement;
+    const origListBtn = dialog.element.querySelector("#syfe-attm-orig-list") as HTMLButtonElement;
+    const origPruneBtn = dialog.element.querySelector("#syfe-attm-orig-prune") as HTMLButtonElement;
+    const origRememberBtn = dialog.element.querySelector("#syfe-attm-orig-remember") as HTMLButtonElement;
     let rulesDirty = false;
+
+    const refreshOriginalNamesHint = () => {
+        const count = getAttachmentOriginalNameRecords().length;
+        origHintEl.textContent = count
+            ? `已记录 ${count} 个附件的原始名（保存在插件存储 attachmentOriginalNames 中）`
+            : "还没有原始附件名记录；上传附件后会自动登记，也可手动把当前附件名记为原始名";
+    };
 
     const collectRuleRows = (): AttachmentFolderRule[] => {
         const rows: AttachmentFolderRule[] = [];
@@ -625,8 +653,67 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         }
     });
 
+    origListBtn.addEventListener("click", () => {
+        const records = getAttachmentOriginalNameRecords();
+        const listDialog = new Dialog({
+            title: "原始附件名记录",
+            content: `<div class="b3-dialog__content syfe-attm__orig-dialog">
+                <div class="syfe-attm__hint">当前文件路径 → 原始文件名（共 ${records.length} 条）。删除文件后可回到此处清理失效记录。</div>
+                <div class="syfe-attm__orig-list" id="syfe-attm-orig-list-body" style="max-height:420px;overflow:auto;margin-top:8px"></div>
+            </div>`,
+            width: "720px",
+            height: "560px",
+        });
+        const body = listDialog.element.querySelector("#syfe-attm-orig-list-body") as HTMLElement;
+        if (!records.length) {
+            body.innerHTML = `<div class="syfe-orphan__empty">还没有原始附件名记录</div>`;
+            return;
+        }
+        for (const rec of records) {
+            const row = document.createElement("div");
+            row.className = "syfe-attm__orig-row";
+            row.style.cssText = "display:flex;gap:8px;align-items:center;padding:4px 0;border-bottom:1px solid var(--b3-border-color)";
+            const text = document.createElement("span");
+            text.style.flex = "1";
+            text.style.minWidth = "0";
+            text.style.wordBreak = "break-all";
+            text.textContent = `${rec.path} → ${rec.originalFileName}`;
+            const delBtn = document.createElement("button");
+            delBtn.className = "b3-button b3-button--text";
+            delBtn.textContent = "移除记录";
+            delBtn.addEventListener("click", () => {
+                forgetAttachmentOriginalName(rec.path);
+                row.remove();
+                refreshOriginalNamesHint();
+            });
+            row.append(text, delBtn);
+            body.appendChild(row);
+        }
+    });
+    origPruneBtn.addEventListener("click", () => {
+        const r = pruneAttachmentOriginalNames();
+        refreshOriginalNamesHint();
+        showMessage(r.removed.length ? `已清理 ${r.removed.length} 条失效记录，剩余 ${r.remaining} 条` : `没有失效记录（共 ${r.remaining} 条）`, 3500, "info");
+    });
+    origRememberBtn.addEventListener("click", () => {
+        const active = getActiveAttachmentFilePath(plugin as any);
+        const pathAnswer = window.prompt("附件路径（当前文件或 /data/... 路径）", active || "/data/assets/");
+        if (pathAnswer === null) return;
+        const path = pathAnswer.trim();
+        if (!path) return;
+        const current = baseName(path);
+        const nameAnswer = window.prompt("原始文件名（写入后 {{originalAttachmentFileName}} 会使用它）", current);
+        if (nameAnswer === null) return;
+        const name = nameAnswer.trim();
+        if (!name) return;
+        rememberAttachmentOriginalName(path, name);
+        refreshOriginalNamesHint();
+        showMessage(`已把 ${baseName(path)} 的原始名记为 ${name}`, 3000, "info");
+    });
+
     loadSidecarUi();
     loadRulesUi();
+    refreshOriginalNamesHint();
     renderDir();
     void refresh();
     markDialogHost(dialog, "attachmentManager", "附件管理");
