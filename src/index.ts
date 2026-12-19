@@ -45,7 +45,7 @@ import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
-import {runEditingToolbarAction, runEditingToolbarAiAction, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
+import {runEditingToolbarAction, runEditingToolbarAiAction, setEditingToolbarPosition, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
     setGitSignsEnabled,
@@ -641,13 +641,13 @@ function runEditorTextToolCommand(tool: EditorTextToolId): void {
     runTextToolOnView(view, tool);
 }
 
-function runEditorToolbarActionCommand(action: EditorToolbarActionId): void {
+function runEditorToolbarActionCommand(action: EditorToolbarActionId, plugin?: any): void {
     const view = getActiveCm6View();
     if (!view) {
         showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
         return;
     }
-    if (!runEditingToolbarAction(view, action)) {
+    if (!runEditingToolbarAction(view, action, plugin)) {
         showMessage("当前选区不支持该编辑动作", 2600, "info");
     }
 }
@@ -2206,9 +2206,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["toolbarToggleNumberedList", "numberedList"],
             ["toolbarToggleTaskList", "taskList"],
             ["toolbarCycleList", "cycleList"],
+            ["toolbarToggleChecklistStatus", "toggleChecklistStatus"],
             ["toolbarToggleQuote", "quote"],
             ["toolbarToggleComments", "comments"],
             ["toolbarInsertCallout", "callout"],
+            ["toolbarSuperscript", "superscript"],
+            ["toolbarSubscript", "subscript"],
+            ["toolbarAttachFile", "attachFile"],
             ["toolbarInsertCodeBlock", "codeBlock"],
             ["toolbarInsertMathBlock", "mathBlock"],
             ["toolbarInsertTable", "table"],
@@ -2235,6 +2239,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["toolbarClearFormat", "clearFormat"],
             ["toolbarOutline", "outline"],
             ["toolbarFocusMode", "focus"],
+            ["toolbarWorkplaceFocus", "workplaceFocus"],
             ["toolbarHeading1", "heading1"],
             ["toolbarHeading2", "heading2"],
             ["toolbarHeading3", "heading3"],
@@ -2246,7 +2251,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.addCommand({
                 langKey,
                 hotkey: "",
-                callback: () => runEditorToolbarActionCommand(action),
+                callback: () => runEditorToolbarActionCommand(action, this as any),
+            });
+        }
+        const toolbarPositionCommands: Array<[string, "top" | "fixed" | "following"]> = [
+            ["toolbarPositionTop", "top"],
+            ["toolbarPositionFixed", "fixed"],
+            ["toolbarPositionFollowing", "following"],
+        ];
+        for (const [langKey, position] of toolbarPositionCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => void setEditingToolbarPosition(this as any, position),
             });
         }
         this.addCommand({

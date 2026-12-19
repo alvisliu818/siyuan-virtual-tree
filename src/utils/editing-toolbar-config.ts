@@ -26,11 +26,24 @@ export interface ToolbarCustomCommand {
     conditionPattern: string;
 }
 
+export type ToolbarPositionStyle = "top" | "following" | "fixed";
+export type ToolbarAestheticStyle = "default" | "compact" | "glass";
+
 export interface EditingToolbarConfig {
     version: 1;
     enabled: boolean;
     showAi: boolean;
     useCurrentLineForRegex: boolean;
+    /** 工具条位置：顶部（默认）/ 跟随光标浮动 / 吸顶固定 */
+    positionStyle: ToolbarPositionStyle;
+    /** 外观：默认 / 紧凑 / 玻璃 */
+    aestheticStyle: ToolbarAestheticStyle;
+    /** 图标/按钮文字基准大小（px） */
+    toolbarIconSize: number;
+    /** 自定义背景色，空字符串表示跟随主题 */
+    toolbarBackgroundColor: string;
+    /** 自定义图标/文字颜色，空字符串表示跟随主题 */
+    toolbarIconColor: string;
     customCommands: ToolbarCustomCommand[];
 }
 
@@ -51,6 +64,11 @@ export function defaultEditingToolbarConfig(): EditingToolbarConfig {
         enabled: true,
         showAi: true,
         useCurrentLineForRegex: true,
+        positionStyle: "top",
+        aestheticStyle: "default",
+        toolbarIconSize: 18,
+        toolbarBackgroundColor: "",
+        toolbarIconColor: "",
         customCommands: [],
     };
 }
@@ -123,6 +141,28 @@ function asInt(value: any, fallback = 0): number {
     return Math.trunc(n);
 }
 
+function asPosition(value: any): ToolbarPositionStyle {
+    return value === "following" || value === "fixed" ? value : "top";
+}
+
+function asAesthetic(value: any): ToolbarAestheticStyle {
+    return value === "compact" || value === "glass" ? value : "default";
+}
+
+function asColor(value: any): string {
+    const raw = String(value ?? "").trim();
+    if (!raw) return "";
+    if (raw.length > 80) return "";
+    // 只接受颜色字面量/主题变量，避免把任意文本注入样式
+    if (/^(#[0-9a-fA-F]{3,8}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%deg]+\)|var\(--[\w-]+\)|transparent|[a-zA-Z]{3,20})$/.test(raw)) return raw;
+    return "";
+}
+
+const SETTING_KEYS = [
+    "enabled", "showAi", "useCurrentLineForRegex",
+    "positionStyle", "aestheticStyle", "toolbarIconSize", "toolbarBackgroundColor", "toolbarIconColor",
+] as const;
+
 export function normalizeToolbarCommand(raw: any, index = 0): ToolbarCustomCommand | null {
     if (!raw || typeof raw !== "object") return null;
     const base = defaultToolbarCommand();
@@ -181,6 +221,11 @@ export function normalizeEditingToolbarConfig(raw: any): EditingToolbarConfig {
         enabled: asBool(settings.enabled, true),
         showAi: asBool(settings.showAi, true),
         useCurrentLineForRegex: asBool(settings.useCurrentLineForRegex, true),
+        positionStyle: asPosition(settings.positionStyle),
+        aestheticStyle: asAesthetic(settings.aestheticStyle ?? settings.style),
+        toolbarIconSize: clamp(asInt(settings.toolbarIconSize ?? settings.iconSize, 18), 12, 28),
+        toolbarBackgroundColor: asColor(settings.toolbarBackgroundColor),
+        toolbarIconColor: asColor(settings.toolbarIconColor),
         customCommands,
     };
 }
@@ -241,6 +286,11 @@ export function exportEditingToolbarConfig(config: EditingToolbarConfig): string
             enabled: clean.enabled,
             showAi: clean.showAi,
             useCurrentLineForRegex: clean.useCurrentLineForRegex,
+            positionStyle: clean.positionStyle,
+            aestheticStyle: clean.aestheticStyle,
+            toolbarIconSize: clean.toolbarIconSize,
+            toolbarBackgroundColor: clean.toolbarBackgroundColor,
+            toolbarIconColor: clean.toolbarIconColor,
         },
         customCommands: clean.customCommands,
     }, null, 2);
@@ -260,9 +310,11 @@ export function importEditingToolbarConfig(
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("配置必须是 JSON 对象");
     }
+    const rawSettings = parsed.settings && typeof parsed.settings === "object" ? parsed.settings : parsed;
     const hasCommands = Array.isArray(parsed.customCommands)
         || (parsed.settings && Array.isArray(parsed.settings.customCommands));
-    if (!hasCommands && !parsed.settings && !("useCurrentLineForRegex" in parsed) && !("showAi" in parsed) && !("enabled" in parsed)) {
+    const hasSettings = !!parsed.settings || SETTING_KEYS.some(key => key in rawSettings || key in parsed);
+    if (!hasCommands && !hasSettings) {
         throw new Error("未找到可导入的编辑工具条配置（需要 customCommands/settings 等字段）");
     }
     const incoming = normalizeEditingToolbarConfig(parsed);
@@ -276,6 +328,11 @@ export function importEditingToolbarConfig(
     if ("useCurrentLineForRegex" in settings || "useCurrentLineForRegex" in parsed) {
         next.useCurrentLineForRegex = incoming.useCurrentLineForRegex;
     }
+    if ("positionStyle" in settings) next.positionStyle = incoming.positionStyle;
+    if ("aestheticStyle" in settings || "style" in settings) next.aestheticStyle = incoming.aestheticStyle;
+    if ("toolbarIconSize" in settings || "iconSize" in settings) next.toolbarIconSize = incoming.toolbarIconSize;
+    if ("toolbarBackgroundColor" in settings) next.toolbarBackgroundColor = incoming.toolbarBackgroundColor;
+    if ("toolbarIconColor" in settings) next.toolbarIconColor = incoming.toolbarIconColor;
     const byId = new Map(next.customCommands.map(cmd => [cmd.id, cmd]));
     for (const cmd of incoming.customCommands) {
         byId.set(cmd.id, cmd);

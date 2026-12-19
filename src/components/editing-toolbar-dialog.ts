@@ -41,6 +41,34 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
                 <label><input type="checkbox" data-opt="showAi"> 显示 AI 操作</label>
                 <label><input type="checkbox" data-opt="useCurrentLineForRegex"> 正则无选区时仅作用于当前行（关闭则作用于全文）</label>
             </div>
+            <div class="syfe-editbar-config__appearance">
+                <div class="syfe-editbar-config__field"><label>工具条位置</label>
+                    <select class="b3-select" data-setting="positionStyle">
+                        <option value="top">顶部（编辑器上方）</option>
+                        <option value="fixed">吸顶固定（滚动时贴在视口顶部）</option>
+                        <option value="following">跟随光标（选区附近浮动）</option>
+                    </select>
+                </div>
+                <div class="syfe-editbar-config__field"><label>外观风格</label>
+                    <select class="b3-select" data-setting="aestheticStyle">
+                        <option value="default">默认</option>
+                        <option value="compact">紧凑</option>
+                        <option value="glass">玻璃</option>
+                    </select>
+                </div>
+                <div class="syfe-editbar-config__field"><label>图标大小（12–28 px）</label>
+                    <input class="b3-text-field" type="number" min="12" max="28" step="1" data-setting="toolbarIconSize">
+                </div>
+                <div class="syfe-editbar-config__field"><label>背景色（留空跟随主题）</label>
+                    <input class="b3-text-field" data-setting="toolbarBackgroundColor" placeholder="如 #ffffff 或 var(--b3-theme-background)">
+                </div>
+                <div class="syfe-editbar-config__field"><label>图标/文字颜色（留空跟随主题）</label>
+                    <input class="b3-text-field" data-setting="toolbarIconColor" placeholder="如 #333333 或 var(--b3-theme-on-surface)">
+                </div>
+                <div class="syfe-editbar-config__field syfe-editbar-config__field--btn"><label>&nbsp;</label>
+                    <button class="b3-button b3-button--outline" data-act="reset-appearance">恢复默认外观</button>
+                </div>
+            </div>
             <div class="syfe-editbar-config__cols">
                 <div class="syfe-editbar-config__side">
                     <div class="syfe-editbar-config__side-head">
@@ -75,10 +103,21 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
     const formEl = root.querySelector('[data-role="form"]') as HTMLElement;
     const ioEl = root.querySelector('[data-role="io"]') as HTMLTextAreaElement;
 
+    const settingEl = (name: string) => root.querySelector(`[data-setting="${name}"]`) as HTMLInputElement | HTMLSelectElement | null;
     const syncOptions = () => {
         (root.querySelector('[data-opt="enabled"]') as HTMLInputElement).checked = config.enabled;
         (root.querySelector('[data-opt="showAi"]') as HTMLInputElement).checked = config.showAi;
         (root.querySelector('[data-opt="useCurrentLineForRegex"]') as HTMLInputElement).checked = config.useCurrentLineForRegex;
+        const position = settingEl("positionStyle");
+        if (position) position.value = config.positionStyle;
+        const aesthetic = settingEl("aestheticStyle");
+        if (aesthetic) aesthetic.value = config.aestheticStyle;
+        const size = settingEl("toolbarIconSize");
+        if (size) size.value = String(config.toolbarIconSize);
+        const bg = settingEl("toolbarBackgroundColor");
+        if (bg) bg.value = config.toolbarBackgroundColor;
+        const fg = settingEl("toolbarIconColor");
+        if (fg) fg.value = config.toolbarIconColor;
     };
 
     const persist = async (message?: string) => {
@@ -278,6 +317,29 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
                 void persist("设置已保存");
             }
         });
+    });
+
+    // 位置 / 外观选项
+    root.querySelectorAll<HTMLElement>("[data-setting]").forEach(input => {
+        input.addEventListener("change", () => {
+            const key = input.getAttribute("data-setting") || "";
+            const value = (input as HTMLInputElement).value;
+            if (key === "positionStyle") config.positionStyle = value === "following" || value === "fixed" ? value : "top";
+            else if (key === "aestheticStyle") config.aestheticStyle = value === "compact" || value === "glass" ? value : "default";
+            else if (key === "toolbarIconSize") config.toolbarIconSize = Math.max(12, Math.min(28, Math.round(Number(value) || 18)));
+            else if (key === "toolbarBackgroundColor" || key === "toolbarIconColor") {
+                (config as any)[key] = value;
+            }
+            void persist("外观设置已保存").then(() => syncOptions());
+        });
+    });
+    root.querySelector('[data-act="reset-appearance"]')?.addEventListener("click", () => {
+        config.positionStyle = "top";
+        config.aestheticStyle = "default";
+        config.toolbarIconSize = 18;
+        config.toolbarBackgroundColor = "";
+        config.toolbarIconColor = "";
+        void persist("已恢复默认外观").then(() => syncOptions());
     });
 
     root.querySelector('[data-act="add"]')?.addEventListener("click", () => {
