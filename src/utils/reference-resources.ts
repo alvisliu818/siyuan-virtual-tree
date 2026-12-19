@@ -1,0 +1,1114 @@
+// 参考资源管理（按功能并入现有插件，不新增模块目录）。
+// 集中管理本插件在开发过程中参考过的 Obsidian 插件、思源插件与其他资料：
+// - 内置目录来自 obsidian-my-obsidian 的 98 个子功能模块 + 已参考的思源插件；
+// - 支持从本地 Obsidian 参考库 / 思源插件目录扫描并同步元数据与本地路径；
+// - 状态、标签、备注、收藏、对应功能等信息保存在本插件 reference-resources.json。
+import {getNativeRequire, isNodeModulesAvailable} from "./native-require";
+
+export type ReferenceResourceType = "obsidian" | "siyuan" | "other";
+export type ReferenceResourceStatus = "included" | "referenced" | "pending" | "excluded";
+
+export interface ReferenceResource {
+    id: string;
+    name: string;
+    type: ReferenceResourceType;
+    /** 上游插件 id / 模块目录名 / 资源标识。 */
+    sourceId: string;
+    description: string;
+    author: string;
+    version: string;
+    license: string;
+    url: string;
+    localPath: string;
+    status: ReferenceResourceStatus;
+    tags: string[];
+    note: string;
+    /** 对应本插件功能 / 并入位置。 */
+    feature: string;
+    favorite: boolean;
+    /** 是否来自内置目录（恢复内置目录时用于重新补种）。 */
+    builtin: boolean;
+    createdAt: number;
+    updatedAt: number;
+}
+
+export interface ReferenceResourceSettings {
+    version: 1;
+    /** 是否已经种过内置目录；用户清空后不会再次自动灌入。 */
+    seeded: boolean;
+    resources: ReferenceResource[];
+    obsidianRoot: string;
+    siyuanRoot: string;
+    showDescriptions: boolean;
+    defaultStatus: ReferenceResourceStatus;
+}
+
+export interface ReferenceResourceFilter {
+    query: string;
+    type: ReferenceResourceType | "all";
+    status: ReferenceResourceStatus | "all";
+    tag: string | null;
+    favoritesOnly: boolean;
+}
+
+export interface ScannedReferenceResource {
+    type: ReferenceResourceType;
+    sourceId: string;
+    name: string;
+    description: string;
+    author: string;
+    version: string;
+    license: string;
+    url: string;
+    localPath: string;
+    tags: string[];
+}
+
+export interface MergeScanResult {
+    added: number;
+    updated: number;
+    unchanged: number;
+}
+
+export interface ImportReferenceResult {
+    added: number;
+    updated: number;
+}
+
+export interface BuiltinReferenceSeed {
+    type: ReferenceResourceType;
+    sourceId: string;
+    name: string;
+    description: string;
+    author: string;
+    version: string;
+    license: string;
+    url: string;
+    tags: string[];
+    feature: string;
+    status: ReferenceResourceStatus;
+    note: string;
+}
+
+type BuiltinSeedTuple = [string, string, string, string, string, string, string, string[], string];
+
+export const REFERENCE_RESOURCES_STORAGE_FILE = "reference-resources.json";
+export const DEFAULT_OBSIDIAN_REFERENCE_ROOT = "E:\\HOME\\Code\\obsidian\\obsidian-my-obsidian";
+
+export const REFERENCE_TYPE_LABELS: Record<ReferenceResourceType, string> = {
+    obsidian: "Obsidian 插件",
+    siyuan: "思源插件",
+    other: "其他资料",
+};
+
+export const REFERENCE_STATUS_LABELS: Record<ReferenceResourceStatus, string> = {
+    included: "已并入",
+    referenced: "参考中",
+    pending: "待参考",
+    excluded: "已排除",
+};
+
+export const REFERENCE_STATUS_ORDER: ReferenceResourceStatus[] = ["included", "referenced", "pending", "excluded"];
+export const REFERENCE_TYPE_ORDER: ReferenceResourceType[] = ["obsidian", "siyuan", "other"];
+
+// 口径：title|上游|说明|作者|版本|许可|链接|标签|对应功能
+// 由参考仓库 modules/*/manifest.json、package.json、README 与 LICENSE 汇编而成。
+const BUILTIN_OBSIDIAN_SEEDS: BuiltinSeedTuple[] = [
+    ["abstract-folder","Abstract Folder","动态虚拟文件夹，按规则灵活组织笔记","Erfan Rahmani","1.14.0","GPL-3.0","",["工具","Obsidian 插件"],"虚拟文档树 / 虚拟分类"],
+    ["advanced-canvas","Advanced Canvas","Supercharge your canvas experience. Create presentations, flowcharts and more.","mika-dev","7.1.3","GPL-3.0","",["视觉","Obsidian 插件"],""],
+    ["advanced-rename-and-delete-handler","Advanced Rename and Delete Handler","Handles renames and deletes for the whole vault in one place: updates links, moves attachment files and folders, and cleans up what a deletion leaves behind.","mnaoumov","2.3.0","MIT","https://github.com/mnaoumov/obsidian-advanced-rename-and-delete-handler",["编辑","Obsidian 插件"],""],
+    ["advanced-tables","Advanced Tables","Improved table navigation, formatting, manipulation, and formulas.","Tony Grosinger","0.23.2","GPL-3.0","",["其他","Obsidian 插件"],""],
+    ["advanced-uri","Advanced Uri","Advanced URI v2.2.1 (Vinzent03, MIT) absorbed into obsidian-my-obsidian — see NOTICE.md. Dev deps only: the module is bundled by the ROOT esbuild.mjs via the require bridge and type-checked by its own tsconfig.","","2.2.1","MIT","",["工具","Obsidian 插件"],""],
+    ["ai-image-analyzer","AI Image Analyzer","用 AI 给图片生成关键词并反查（第三方）","Swaggeroo","1.2.1","GPL-3.0","",["AI","Obsidian 插件"],"图片 AI 索引"],
+    ["attachment-manager","Attachment Manager","监听二进制附件并生成 metadata note，支持 PDF/EXIF、回填、导入、未链接扫描与 Bases 索引","","","","https://github.com/compadrejunior/attachments-library",["文档","Obsidian 插件"],"附件管理"],
+    ["audio-player","Audio Player","Click timestamps in transcription documents to seek and play the embedded audio/video, with a fully custom player, sticky media, subtitles, keyboard shortcuts, explicit multi-recording bindings and a floating player that survives view switches.","Blontern","1.0.0","MIT","",["视觉","Obsidian 插件"],""],
+    ["audio-recorder","Advanced Audio Recorder","Record, play, and transcribe audio in your vault: multi-track recording, a waveform player with bookmarks, format conversion, cleanup, and speech-to-text (Whisper, Deepgram, Gemini, offline).","Anatol Khmialeuski","2.3.5","MIT","",["视觉","Obsidian 插件"],""],
+    ["better-manager","Better Manager","插件管理器：分组、标签、备注、自定义显示名、搜索筛选与批量启停","","","","",["系统","Obsidian 插件"],"插件管理器"],
+    ["better-markdown-links","Better Markdown Links","Adds support for angle bracket links, manages relative links properly, converts links in bulk, and demotes embeds to plain links.","mnaoumov","6.4.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["blue-topaz","Blue Topaz","Obsidian 主题与样式参考模块","WhyI & Pkmer","2026120101.0.2","MIT","",["其他","Obsidian 插件"],""],
+    ["breadcrumb","Breadcrumb Nav","笔记顶部面包屑（文件 › 标题/块层级）","","1.0.0","MIT","",["编辑","Obsidian 插件"],"文档面包屑"],
+    ["browser","Browser","多标签 webview 浏览器、书签、历史、下载、剪藏","alvisliu","0.1.0","MIT","",["工具","Obsidian 插件"],"浏览器套件"],
+    ["cm-chs-patch","Chs Patch","编辑器中文分词，兼作 Omnisearch 分词引擎（第三方）","AidenLx","1.14.0","MIT","https://github.com/AidenLx/cm-chs-patch",["编辑","Obsidian 插件"],"中文分词与排版"],
+    ["code-editor","Code Editor","代码文件编辑与外部代码视图（Monaco）","","","","",["编辑","Obsidian 插件"],"多标签 Monaco 代码编辑器"],
+    ["code-link","Code Link","笔记里链接代码文件：悬停/嵌入预览、按符号链接与标签搜索（第三方）","observerw","1.0.4","MIT","https://github.com/observerw/obsidian-code-link",["编辑","Obsidian 插件"],"代码文件链接与嵌入"],
+    ["commander","Commander","可视化整理 ribbon、编辑器/文件右键菜单、状态栏、页面头部、文件树与空状态（第三方，预构建产物接入）","jsmorabito & phibr0","0.7.1","MIT","https://github.com/phibr0/obsidian-commander",["工具","Obsidian 插件"],"命令面板 / 菜单整理"],
+    ["config-profiles","Config Profiles","配置方案管理、配置快照与恢复","","","","",["系统","Obsidian 插件"],"维护中心 / 配置快照"],
+    ["css-editor","CSS Editor","CSS 片段管理：创建、切换、删除、启停 .obsidian/snippets 下片段（第三方，预构建产物接入）","Zachatoo","1.15.0","MIT","https://github.com/Zachatoo/obsidian-css-editor",["外观","Obsidian 插件"],"CSS 片段"],
+    ["current-view","Current View","按文件夹/文件名/标签/frontmatter 自动切换阅读、实时预览、源码视图（第三方，源码直连）","Lucas Ostmann","1.6.4","MIT","https://github.com/luceast/obsidian-current-view",["编辑","Obsidian 插件"],"视图模式自动规则"],
+    ["custom-attachment-location","Custom Attachment Location","Customize attachment location with variables({{noteFileName}}, {{date:format}}, etc) like typora.","mnaoumov (created by RainCat1998)","16.0.0","MIT","https://github.com/mnaoumov/obsidian-custom-attachment-location",["其他","Obsidian 插件"],""],
+    ["dataview","Dataview","Complex data views for the data-obsessed.","Michael Brenan <blacksmithgu@gmail.com>","0.5.68","MIT","https://github.com/blacksmithgu/obsidian-dataview",["数据","Obsidian 插件"],""],
+    ["diagnostics","Diagnostics","汇总环境、索引、数据文件与最近错误生成可复制诊断报告","","","","",["系统","Obsidian 插件"],"插件诊断"],
+    ["doc-assist","Doc Assist","文档加工流水线：剪藏清洗、关键内容筛选、中英空格/标点、删区间","alvisliu","0.2.0","MIT","",["编辑","Obsidian 插件"],"文档要点 / 文档清洗"],
+    ["drawio","Drawio","代码块/嵌入/独立 .drawio 文件的 draw.io 图预览与编辑（第三方，预构建产物接入）","doge-liang","0.7.2","MIT","https://github.com/doge-liang/obsidian-drawio",["视觉","Obsidian 插件"],"Draw.io 集成"],
+    ["easy-sync","EasySync","双向 OneDrive 同步：冲突保护、移动端支持与设置/插件同步（第三方，源码快照收编）","Jiao Yingxing","1.7.1","MIT","https://github.com/jiaoyingxing/easy-sync",["同步","Obsidian 插件"],"OneDrive 同步"],
+    ["editing-toolbar","Editing Toolbar","Markdown 格式工具条、自定义命令、正则替换命令、AI 改写预设与内联补全","Cuman","4.1.15","MIT","https://github.com/cumany/obsidian-editing-toolbar",["编辑","Obsidian 插件"],"编辑工具条"],
+    ["excalidraw","Excalidraw","手绘白板与 Excalidraw 绘图：独立文件、.excalidraw.md、代码块/嵌入渲染、脚本引擎与库（第三方，预构建产物接入）","Zsolt Viczian","2.29.4","AGPL-3.0","https://github.com/zsviczian/obsidian-excalidraw-plugin",["视觉","Obsidian 插件"],"Excalidraw 绘图"],
+    ["external-rename-handler","External Rename Handler","Handles renames made outside of the app.","mnaoumov","4.1.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["file-props","File Props","任意文件/文件夹自定义属性、属性浏览器与标签编辑","","","","",["数据","Obsidian 插件"],"文件属性 / 自定义属性"],
+    ["find-unlinked-files","Find orphaned files and broken links","Find files that are not linked anywhere and would otherwise be lost in your vault. In other words: files with no backlinks.","Vinzent","1.11.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["fleurdict","FleurDict","划词/PDF 查词、AI 翻译与详解、生词本、SM-2 闪卡复习（第三方，预构建产物接入）","gibsonchan5","1.5.11","MIT","https://github.com/gibsonchan-5/fleurdict",["学习","Obsidian 插件"],"词典与生词本"],
+    ["fold-anywhere","Fold Anywhere","用成对标记或按行标记折叠任意文本，支持选区折叠与自动折叠（第三方，源码直连）","Boninall","2.1.1","","https://github.com/Quorafind/Obsidian-Fold-Anywhere",["编辑","Obsidian 插件"],"区域折叠"],
+    ["frontmatter-markdown-links","Frontmatter Markdown Links","Adds support for markdown links in frontmatter.","mnaoumov","3.1.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["heading-tools","Heading Tools","标题大纲、标题层级与编号等标题工具","","","","",["编辑","Obsidian 插件"],"文档面包屑 / 标题工具"],
+    ["hearth","Hearth","A beautiful, customizable home screen for your vault — search, dashboard, and launcher in one.","ondreu","3.4.0","MIT","",["其他","Obsidian 插件"],""],
+    ["hover-editor","Hover Editor","Transform the Page Preview hover popover into a floating tab.","NothingIsLost","0.11.31","MIT","",["编辑","Obsidian 插件"],""],
+    ["index-core","Index Core","统一索引内核：文件、属性与 Dataview 查询读面","","","","",["数据","Obsidian 插件"],"统一索引内核"],
+    ["jupyter","Jupyter Notebook","在库内查看/编辑/运行 .ipynb","alvisliu","0.1.0","MIT","",["数据","Obsidian 插件"],"Notebook 查看与编辑"],
+    ["kanban","Kanban","Create markdown-backed Kanban boards in Obsidian.","mgmeyers","2.0.51","GPL-3.0","",["效率","Obsidian 插件"],""],
+    ["lan-vault-sync","LAN Vault Sync","局域网库同步、冲突处理与未同步中心","","","MIT","",["同步","Obsidian 插件"],"局域网同步"],
+    ["latex-delimiter-renderer","LaTeX Delimiters","渲染 \\(…\\) / \\[…\\] 公式而不改源文件（第三方）","Andreas Burger","1.0.4","MIT","https://github.com/BurgerAndreas/latex-delimiter-renderer",["编辑","Obsidian 插件"],"公式分隔符渲染"],
+    ["life","Life","生活看板与个人生活管理","","","","",["效率","Obsidian 插件"],"习惯与目标 / 驾驶舱"],
+    ["linter","Linter","Formats and styles your notes. It can be used to format YAML tags, aliases, arrays, and metadata; footnotes; headings; spacing; math blocks; regular markdown contents like list, italics, and bold styles; and more with the use of custom rule options as well.","Victor Tao","1.35.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["livesync","Self-hosted LiveSync","Community implementation of self-hosted livesync. Reflect your vault changes to some other devices immediately. Please make sure to disable other synchronize solutions to avoid content corruption or duplication.","vorotamoroz","1.0.44","MIT","",["同步","Obsidian 插件"],""],
+    ["llm-hub","LLM Hub","AI assistant with chat, workflow automation, and semantic search (RAG). Supports Gemini, OpenAI, Anthropic, OpenRouter, Grok, local LLMs, and CLI backends.","takeshy","0.39.5","MIT","https://github.com/takeshy/obsidian-llm-hub",["AI","Obsidian 插件"],""],
+    ["lmath","LMath","Graph functions, systems, derivatives and integrals in interactive blocks, explore the unit circle, and typeset vector notation.","Lenin","2.0.1","MIT","",["视觉","Obsidian 插件"],""],
+    ["maintenance","Maintenance","维护中心运维面板：配置快照、空间体检、重复文件、挂载体检与保养计划","","","","",["系统","Obsidian 插件"],"维护中心"],
+    ["material-icon-theme","Material Icon Theme","文件浏览器 Material Design 图标（第三方）","GilbertzzzZZ","1.3.3","MIT","https://github.com/gilbertzzzzz/obsidian-material-icon-theme",["外观","Obsidian 插件"],"文件树图标"],
+    ["md-editor","Logseq Editor","Logseq 式块大纲编辑器（桌面端）","alvisliu","0.2.4","MIT","",["编辑","Obsidian 插件"],"Markdown 编辑器"],
+    ["media-extended","Media Extended","Media(Video/Audio) Playback Enhancement for Obsidian.md","AidenLx","3.2.6","MIT","",["视觉","Obsidian 插件"],""],
+    ["media-journal","Media Recorder","A dockable media recorder for capturing webcam, screen, and audio directly into your notes.","Jackshell","1.0.7","","",["视觉","Obsidian 插件"],""],
+    ["meta-bind","Meta Bind","Make your notes interactive with inline input fields, metadata displays, and buttons.","Moritz Jung","1.5.1","GPL-3.0","",["其他","Obsidian 插件"],""],
+    ["momentum","Momentum Life","All-in-one life dashboard for habits, tasks, fitness, nutrition and studies, plus calendar, schedule, kanban, finance and weather views — stored as plain Markdown notes in your vault.","Jaime Nagase","0.9.0","MIT","",["效率","Obsidian 插件"],""],
+    ["music-player","Music Player","Play local music files from the vault in the sidebar.","Kevin","1.3.8","MIT","https://github.com/TracingOrigins/obsidian-music-player-plugin",["视觉","Obsidian 插件"],""],
+    ["myst-reader","MyST Reader","原生 Markdown 阅读与实时预览渲染 MyST 指令，不改源文件（第三方，源码直连）","yoav-palti","1.0.5","MIT","https://github.com/yoav-palti/myst-reader",["编辑","Obsidian 插件"],"MyST Reader 语法渲染"],
+    ["nested-properties","Nested Properties","嵌套 YAML 属性结构化编辑","","","MIT","",["数据","Obsidian 插件"],"嵌套属性编辑器"],
+    ["note-insights","Note Insights","笔记统计与洞察：字数、编辑时间与文档概览","","","","",["数据","Obsidian 插件"],"笔记统计 / 洞察"],
+    ["obsidian-git","Git","库内 git 集成：自动备份、源管理视图、行作者标注（第三方，支持分离布局）","Vinzent","2.41.1","MIT","https://github.com/Vinzent03/obsidian-git",["同步","Obsidian 插件"],"Git 仓库集成"],
+    ["obsidian-messages","Obsidian Messages","消息中心：记录 Notice 与提示历史，按日期查看、删除与清空","","","","",["系统","Obsidian 插件"],"消息中心"],
+    ["office-suite","Office Suite","原生 WYSIWYG 编辑 DOCX/XLSX/PPTX/PDF 与 CSV/TSV：Word 富文本、表格公式、幻灯片放映、PDF 标注（第三方，预构建产物接入）","Vishal Rashmika","1.4.1","GPL-3.0-or-later","https://github.com/VishalRashmika/office-suite",["文档","Obsidian 插件"],"Office WYSIWYG 编辑"],
+    ["omnisearch","Omnisearch","库内全文搜索引擎（第三方）","Simon Cambier","1.31.0","GPL-3","https://github.com/scambier/obsidian-omnisearch",["数据","Obsidian 插件"],"Omnisearch 全文搜索"],
+    ["onlyoffice","OnlyOffice","用本机 Docker 中的 OnlyOffice Document Server 编辑 DOCX/XLSX/PPTX/PDF（第三方，预构建产物接入）","Jan Sandström","1.0.2","MIT","https://github.com/PixeroJan/obsidian-onlyoffice",["文档","Obsidian 插件"],"OnlyOffice 编辑器"],
+    ["open-tab-settings","Open Tab Settings","Adds options to customize how tabs are opened, including open in new tab by default, preventing duplicate tabs, and more.","jesse-r-s-hines","3.2.0","MIT","",["其他","Obsidian 插件"],""],
+    ["pdf-plus","PDF++","The most Obsidian-native PDF annotation tool ever.","Ryota Ushio","0.40.31","MIT","",["视觉","Obsidian 插件"],""],
+    ["pdf-studio","PDF Studio","PDF 阅读、标注、页面编辑、引用与导出笔记","","","","",["文档","Obsidian 插件"],"PDF.js 阅读器与标注"],
+    ["plugin-community","Plugin Community","Obsidian 社区插件市场与思源集市目录浏览、详情与 git clone 源码","","","","",["工具","Obsidian 插件"],"社区插件市场"],
+    ["quickadd","QuickAdd","Quickly add new pages or content to your vault.","Christian B. B. Houmann","2.35.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["ribbon-organizer","Ribbon and Status Bar Organizer","Organize the ribbon and status bar: group icons, hide clutter, reorder items, and launch commands from ribbon menus.","xooooooooox","0.19.0","MIT","",["其他","Obsidian 插件"],""],
+    ["save-control","Save Control","库外文件的自动保存、版本快照、未保存圆点与关闭提示（两 MIT 插件合并）","alvisliu","0.1.0","MIT","",["系统","Obsidian 插件"],"自动保存 / 快照保护"],
+    ["scrolling","Scrolling","Keep the cursor centered, disable code wrapping, remember scroll position and more.","omeyenburg","1.4.0","MIT","",["编辑","Obsidian 插件"],""],
+    ["shared","Shared","共享工具与公共基础能力","","","","",["系统","Obsidian 插件"],"公共基础能力"],
+    ["shellcommands","Shell commands","You can predefine system commands that you want to run frequently, and assign hotkeys for them. For example open external applications. Automatic execution is also supported, and execution via URI links.","Jarkko Linnanvirta","1.0.2","GPL-3.0","",["其他","Obsidian 插件"],""],
+    ["smart-connections","Smart Connections","Chat with your notes & see links to related content with Local or Remote models.","Brian Petro","3.0.80","GPL-3.0","",["AI","Obsidian 插件"],""],
+    ["spaced-repetition","Spaced Repetition","Fight the forgetting curve by reviewing flashcards & entire notes using spaced repetition. Organize your flashcards into decks and learn only the cards you need to recall.","Stephen Mwangi","1.15.4","MIT","",["效率","Obsidian 插件"],""],
+    ["style-settings","Style Settings","Offers controls for adjusting theme, plugin, and snippet CSS variables.","mgmeyers","1.0.9","MIT","",["其他","Obsidian 插件"],""],
+    ["super-useful-sql","Super Useful SQL","Query SQLite databases that live outside your vault and read the results in a side panel. Read-only by design, with cross-database joins, an optional data dictionary, and plain Markdown exports.","serena-sheng","0.2.1","MIT","",["数据","Obsidian 插件"],""],
+    ["sync-embeds","Sync Embeds","Turn static embeds into live synced blocks.","uthvah","2.0.3","MIT","",["同步","Obsidian 插件"],""],
+    ["sync-engine","Sync Engine","S3 / WebDAV / GDrive / Dropbox 同步，端到端加密、智能合并与冲突处理（第三方，预构建产物接入）","Hēsperus","3.4.3","MIT","https://github.com/hesprs/sync-engine",["同步","Obsidian 插件"],"云同步引擎"],
+    ["tag-pages","Tag Pages","标签页面：按标签聚合与浏览笔记","","","","",["数据","Obsidian 插件"],"标签系统"],
+    ["task-center","Task Center","任务中心：待办、查询、提醒、计划与复盘","","","","",["效率","Obsidian 插件"],"任务与待办 / 任务中心"],
+    ["tasks","Tasks","Track tasks across your vault. Supports due dates, recurring tasks, done dates, sub-set of checklist items, and filtering.","Clare Macrae and Ilyas Landikov (created by Martin Schenck)","8.7.0","MIT","https://github.com/obsidian-tasks-group/obsidian-tasks",["效率","Obsidian 插件"],""],
+    ["templater","Templater","模板引擎：类 Handlebars 语法、模板文件夹/热键、启动模板与用户脚本（第三方，预构建产物接入）","SilentVoid","2.27.0","AGPL-3.0-only","https://github.com/SilentVoid13/Templater",["编辑","Obsidian 插件"],"Templates 模板引擎"],
+    ["terminal","Terminal","Integrate consoles, shells, and terminals.","polyipseity","3.28.0","AGPL-3.0-or-later","https://github.com/polyipseity/obsidian-terminal",["其他","Obsidian 插件"],""],
+    ["text-extractor","Text Extractor","图片 OCR / PDF / Office 文本提取，兼作 Omnisearch 提取引擎（第三方）","Simon Cambier","0.7.0","GPL-3.0","https://github.com/scambier/obsidian-text-extractor",["数据","Obsidian 插件"],"文本提取"],
+    ["time-machine","Time Machine","版本快照、历史差异比较与恢复","","","","",["系统","Obsidian 插件"],"版本历史与快照"],
+    ["tine-kernel","Tine Kernel","Rust 常驻索引内核：HTTP RPC + SSE + SQLite 查询与文件属性读面","","","","",["系统","Obsidian 插件"],"未迁移（强依赖外部 Tine 运行时）"],
+    ["tine-outline-editor","Tine Outline Editor","A manually opened Logseq-style outline Markdown editor powered by the Tine SolidJS editor and graph engine.","alvisliu","0.1.3","AGPL-3.0","",["编辑","Obsidian 插件"],""],
+    ["tracetime","TraceTime","段落旁显示最后编辑时间（第三方，fork 维护）","QuincySx","0.2.0","MIT","https://github.com/QuincySx/obsidian-tracetime",["编辑","Obsidian 插件"],"块级最后编辑时间"],
+    ["trash","Trash","回收站与安全删除/恢复","","","","",["系统","Obsidian 插件"],"回收站"],
+    ["triage","Triage","待处理中心：收件箱、待分类笔记与处理流程","","","","",["效率","Obsidian 插件"],"待处理中心"],
+    ["tts-reader","TTS Reader","朗读笔记与文本转语音阅读器","","","AGPL-3.0","",["媒体","Obsidian 插件"],"TTS 朗读"],
+    ["unified-search","Unified Search","统一搜索：全库全文、文件名与属性检索","","","","",["数据","Obsidian 插件"],"全局搜索 / Omnisearch"],
+    ["vault-explorer","Vault Explorer","frontmatter 可视化库浏览器：网格/列表/表格/动态四种版式、属性过滤与自定义过滤器（第三方）","DecafDev","1.47.4","MIT","https://github.com/decaf-dev/obsidian-vault-explorer",["数据","Obsidian 插件"],"属性可视化浏览器"],
+    ["vault-lint","Vault Lint","库巡检：失效双链、空文件与问题修复","","","","",["系统","Obsidian 插件"],"失效双链与库巡检"],
+    ["vault-log","Vault Log","库操作日志与变更记录","","","","",["系统","Obsidian 插件"],"操作日志 / 变更记录"],
+    ["virtual-tree","Virtual Tree","虚拟文档树：挂载思源文档/笔记本与本地/网盘目录","","","","",["工具","Obsidian 插件"],"虚拟文档树"]
+];
+
+const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus; note?: string}> = {
+    "tine-kernel": {
+        status: "excluded",
+        note: "强依赖 Tine Rust 常驻索引内核（外部可执行、HTTP RPC/SSE/SQLite），按此前约定不迁移。",
+    },
+    "tine-outline-editor": {
+        status: "excluded",
+        note: "强依赖 Tine SolidJS 编辑器与图引擎，按此前约定不迁移。",
+    },
+    hearth: {
+        status: "included",
+        note: "已并入起始页卡片与第三方向导能力；外部 Gallery 数据卡不默认联网。",
+    },
+    "better-manager": {
+        status: "included",
+        note: "0.6.214 按功能并入为插件管理器（分组/标签/备注/批量启停）。",
+    },
+    "office-suite": {
+        status: "included",
+        note: "0.6.205 已补齐 Word/Excel/PPT WYSIWYG 与 PDF 标注能力。",
+    },
+    "plugin-community": {
+        status: "included",
+        note: "已并入社区插件市场（Obsidian 社区 / 思源集市）。",
+    },
+};
+
+const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [
+    {
+        type: "siyuan",
+        sourceId: "siyuan-plugin-browser",
+        name: "思源浏览器",
+        description: "思源浏览器插件，基于 Electron <webview>，支持多页签、书签、历史、下载；已按功能并入本插件浏览器套件。",
+        author: "alvisliu818",
+        version: "",
+        license: "",
+        url: "https://github.com/alvisliu818/siyuan-plugin-browser",
+        tags: ["思源插件", "浏览器", "工具"],
+        feature: "浏览器套件",
+        status: "included",
+        note: "并入浏览器套件；旧存储迁移与兼容逻辑见 src/browser-suite/index.ts。",
+    },
+    {
+        type: "siyuan",
+        sourceId: "siyuan-plugin-code-render",
+        name: "思源代码块渲染",
+        description: "思源代码块渲染插件；参考其代码块渲染能力并纳入本插件代码块编辑/渲染。",
+        author: "",
+        version: "",
+        license: "",
+        url: "",
+        tags: ["思源插件", "代码渲染", "编辑"],
+        feature: "代码块渲染 / calc 计算块",
+        status: "included",
+        note: "代码块渲染与 calc 计算块已并入现有 Markdown 编辑器。",
+    },
+    {
+        type: "siyuan",
+        sourceId: "siyuan-plugin-toolbar-plus",
+        name: "思源工具栏 Plus",
+        description: "思源工具栏增强插件；在 fake-doc-breadcrumb 等模块中作为兼容冲突项登记，避免命令/菜单重复。",
+        author: "",
+        version: "",
+        license: "",
+        url: "",
+        tags: ["思源插件", "兼容"],
+        feature: "兼容冲突检测",
+        status: "referenced",
+        note: "仅纳入兼容名单，未直接复制实现。",
+    },
+    {
+        type: "other",
+        sourceId: "obsidian-my-obsidian",
+        name: "obsidian-my-obsidian 参考仓库",
+        description: "自用 Obsidian 聚合插件参考仓库，包含 98 个子功能模块（modules/），是本插件按功能迁移的主要参考来源。",
+        author: "alvisliu",
+        version: "",
+        license: "GPL-3.0 / AGPL-3.0（聚合）",
+        url: "",
+        tags: ["参考仓库", "Obsidian 插件"],
+        feature: "全部 Obsidian 功能参考",
+        status: "referenced",
+        note: "左侧「参考源」可修改本地路径；扫描模块后会补全各模块本地路径与版本。",
+    },
+    {
+        type: "other",
+        sourceId: "logseq",
+        name: "Logseq",
+        description: "块大纲与双向链接笔记应用，参考其块编辑、大纲交互与行为级实现。",
+        author: "",
+        version: "",
+        license: "",
+        url: "https://github.com/logseq/logseq",
+        tags: ["其他参考", "大纲"],
+        feature: "Logseq 式块大纲 / calc 语法",
+        status: "referenced",
+        note: "仅作行为与交互参考，未复制源码。",
+    },
+    {
+        type: "other",
+        sourceId: "silverbullet",
+        name: "SilverBullet",
+        description: "Markdown 知识管理工具，参考其行为与交互实现。",
+        author: "",
+        version: "",
+        license: "",
+        url: "https://github.com/silverbulletmd/silverbullet",
+        tags: ["其他参考"],
+        feature: "行为级交互参考",
+        status: "referenced",
+        note: "仅作行为与交互参考，未复制源码。",
+    },
+    {
+        type: "other",
+        sourceId: "timelog-app",
+        name: "时间日志（Android）",
+        description: "安卓时间管理 App，参考其时间线、周期定义、时间块记录与无间隙流转设计。",
+        author: "",
+        version: "",
+        license: "",
+        url: "",
+        tags: ["其他参考", "时间管理"],
+        feature: "时间管理（日时间线 / 周计划 / 周期计划 / 流转）",
+        status: "included",
+        note: "0.6.213 已按功能并入规划器时间管理视图。",
+    },
+];
+
+function text(value: unknown): string {
+    return typeof value === "string" ? value.trim() : "";
+}
+
+function localizedText(value: unknown): string {
+    if (typeof value === "string") return value.trim();
+    if (value && typeof value === "object") {
+        const obj = value as Record<string, unknown>;
+        return text(obj["zh-CN"] ?? obj.zh_CN ?? obj["zh-CN"] ?? obj.default ?? Object.values(obj)[0]);
+    }
+    return "";
+}
+
+function stringList(value: unknown, max = 30): string[] {
+    if (!Array.isArray(value)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of value) {
+        const item = text(raw).replace(/\s+/g, " ").slice(0, 40);
+        if (!item) continue;
+        const key = item.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+        if (out.length >= max) break;
+    }
+    return out;
+}
+
+/** 把逗号/顿号/分号/换行分隔的输入规范为标签数组。 */
+export function parseReferenceTagInput(input: string): string[] {
+    return stringList(String(input ?? "").split(/[,，;；\n]/));
+}
+
+export function joinFsPath(root: string, ...parts: string[]): string {
+    const base = String(root ?? "").trim().replace(/[\\/]+$/, "");
+    if (!base) return "";
+    const sep = base.includes("\\") ? "\\" : "/";
+    const tail = parts
+        .map((part) => String(part ?? "").trim().replace(/^[\\/]+|[\\/]+$/g, ""))
+        .filter(Boolean)
+        .join(sep);
+    return tail ? `${base}${sep}${tail}` : base;
+}
+
+export function normalizeFsPathForCompare(pathValue: string): string {
+    let p = String(pathValue ?? "").trim().replace(/[\\/]+/g, "/");
+    if (p.length > 1) p = p.replace(/\/+$/, "");
+    return p.toLowerCase();
+}
+
+export function defaultSiyuanPluginsRoot(): string {
+    try {
+        const ws = text((window as any)?.siyuan?.config?.system?.workspaceDir);
+        return ws ? joinFsPath(ws, "data", "plugins") : "";
+    } catch {
+        return "";
+    }
+}
+
+function toBuiltinSeeds(settings: ReferenceResourceSettings): BuiltinReferenceSeed[] {
+    const seeds: BuiltinReferenceSeed[] = [];
+    for (const tuple of BUILTIN_OBSIDIAN_SEEDS) {
+        const [sourceId, name, description, author, version, license, url, tags, feature] = tuple;
+        if (!sourceId) continue;
+        const override = BUILTIN_STATUS_OVERRIDES[sourceId] || {};
+        seeds.push({
+            type: "obsidian",
+            sourceId,
+            name: name || sourceId,
+            description: description || `${name || sourceId} 参考模块`,
+            author,
+            version,
+            license,
+            url,
+            tags,
+            feature,
+            status: override.status || "included",
+            note: override.note || "",
+        });
+    }
+    seeds.push(...BUILTIN_EXTRA_RESOURCES.map((item) => ({...item, tags: [...item.tags]})));
+    return seeds;
+}
+
+function seedToResource(seed: BuiltinReferenceSeed, settings: ReferenceResourceSettings, now: number): ReferenceResource {
+    let localPath = "";
+    if (seed.type === "obsidian") {
+        localPath = settings.obsidianRoot ? joinFsPath(settings.obsidianRoot, "modules", seed.sourceId) : "";
+    } else if (seed.type === "siyuan") {
+        localPath = settings.siyuanRoot ? joinFsPath(settings.siyuanRoot, seed.sourceId) : "";
+    } else if (seed.sourceId === "obsidian-my-obsidian") {
+        localPath = settings.obsidianRoot;
+    }
+    return {
+        id: `${seed.type}:${seed.sourceId}`,
+        name: seed.name,
+        type: seed.type,
+        sourceId: seed.sourceId,
+        description: seed.description,
+        author: seed.author,
+        version: seed.version,
+        license: seed.license,
+        url: seed.url,
+        localPath,
+        status: seed.status,
+        tags: stringList(seed.tags),
+        note: seed.note,
+        feature: seed.feature,
+        favorite: false,
+        builtin: true,
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+
+export function buildBuiltinReferenceResources(settings: ReferenceResourceSettings): ReferenceResource[] {
+    const now = Date.now();
+    return toBuiltinSeeds(settings).map((seed) => seedToResource(seed, settings, now));
+}
+
+/** 恢复内置目录：只补回缺失的内置条目，不覆盖用户已有的修改。 */
+export function restoreBuiltinReferenceResources(settings: ReferenceResourceSettings): number {
+    const existing = new Set(settings.resources.map((item) => item.id));
+    const now = Date.now();
+    let added = 0;
+    for (const seed of toBuiltinSeeds(settings)) {
+        const id = `${seed.type}:${seed.sourceId}`;
+        if (existing.has(id)) continue;
+        settings.resources.push(seedToResource(seed, settings, now));
+        existing.add(id);
+        added++;
+    }
+    return added;
+}
+
+function validType(value: unknown): ReferenceResourceType {
+    return value === "obsidian" || value === "siyuan" || value === "other" ? value : "other";
+}
+
+function validStatus(value: unknown): ReferenceResourceStatus {
+    return value === "included" || value === "referenced" || value === "pending" || value === "excluded" ? value : "referenced";
+}
+
+function sanitizeResource(raw: unknown, index: number, idSeed?: string): ReferenceResource | null {
+    if (!raw || typeof raw !== "object") return null;
+    const obj = raw as Record<string, unknown>;
+    const type = validType(obj.type);
+    const sourceId = text(obj.sourceId).slice(0, 160);
+    let id = text(obj.id).slice(0, 200);
+    if (!id) {
+        const seed = sourceId || `item-${index}`;
+        id = idSeed ? `${idSeed}${seed}` : `${type}:${seed}`;
+    }
+    const name = text(obj.name).slice(0, 160) || sourceId || "未命名参考资源";
+    const now = Date.now();
+    const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : now;
+    const updatedAt = typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : createdAt;
+    return {
+        id,
+        name,
+        type,
+        sourceId,
+        description: text(obj.description).slice(0, 3000),
+        author: text(obj.author).slice(0, 160),
+        version: text(obj.version).slice(0, 80),
+        license: text(obj.license).slice(0, 160),
+        url: text(obj.url).slice(0, 1000),
+        localPath: text(obj.localPath).slice(0, 1000),
+        status: validStatus(obj.status),
+        tags: stringList(obj.tags),
+        note: typeof obj.note === "string" ? obj.note.slice(0, 4000) : "",
+        feature: text(obj.feature).slice(0, 240),
+        favorite: obj.favorite === true,
+        builtin: obj.builtin === true,
+        createdAt,
+        updatedAt,
+    };
+}
+
+export function sanitizeReferenceResourceSettings(raw: unknown): ReferenceResourceSettings {
+    const obj = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const resources: ReferenceResource[] = [];
+    const seenIds = new Set<string>();
+    const list = Array.isArray(obj.resources) ? obj.resources : [];
+    for (let i = 0; i < list.length && resources.length < 3000; i++) {
+        const item = sanitizeResource(list[i], i);
+        if (!item) continue;
+        let id = item.id;
+        let n = 2;
+        while (seenIds.has(id)) {
+            id = `${item.id}-${n++}`;
+        }
+        item.id = id;
+        seenIds.add(id);
+        resources.push(item);
+    }
+    const obsidianRoot =
+        typeof obj.obsidianRoot === "string" ? obj.obsidianRoot.trim() : DEFAULT_OBSIDIAN_REFERENCE_ROOT;
+    const siyuanRoot = typeof obj.siyuanRoot === "string" ? obj.siyuanRoot.trim() : defaultSiyuanPluginsRoot();
+    return {
+        version: 1,
+        seeded: obj.seeded === true,
+        resources,
+        obsidianRoot,
+        siyuanRoot,
+        showDescriptions: obj.showDescriptions !== false,
+        defaultStatus: validStatus(obj.defaultStatus ?? "referenced"),
+    };
+}
+
+export function defaultReferenceResourceSettings(): ReferenceResourceSettings {
+    return {
+        version: 1,
+        seeded: false,
+        resources: [],
+        obsidianRoot: DEFAULT_OBSIDIAN_REFERENCE_ROOT,
+        siyuanRoot: defaultSiyuanPluginsRoot(),
+        showDescriptions: true,
+        defaultStatus: "referenced",
+    };
+}
+
+/** 初始化时补种内置目录；返回是否发生了种子写入。 */
+export function ensureBuiltinReferenceResources(settings: ReferenceResourceSettings): boolean {
+    if (settings.seeded) return false;
+    if (!settings.resources.length) {
+        settings.resources.push(...buildBuiltinReferenceResources(settings));
+    }
+    settings.seeded = true;
+    return true;
+}
+
+function generateCustomId(settings: ReferenceResourceSettings, type: ReferenceResourceType, sourceId = ""): string {
+    const existing = new Set(settings.resources.map((item) => item.id));
+    const baseSource = sourceId || `custom-${Date.now().toString(36)}-${Math.floor(Math.random() * 1e4).toString(36)}`;
+    let id = `${type}:${baseSource}`;
+    let n = 2;
+    while (existing.has(id)) id = `${type}:${baseSource}-${n++}`;
+    return id;
+}
+
+export function createReferenceResource(settings: ReferenceResourceSettings, type: ReferenceResourceType = "other"): ReferenceResource {
+    const now = Date.now();
+    const id = generateCustomId(settings, type);
+    const resource: ReferenceResource = {
+        id,
+        name: "新参考资源",
+        type,
+        sourceId: "",
+        description: "",
+        author: "",
+        version: "",
+        license: "",
+        url: "",
+        localPath: "",
+        status: "pending",
+        tags: ["自定义"],
+        note: "",
+        feature: "",
+        favorite: false,
+        builtin: false,
+        createdAt: now,
+        updatedAt: now,
+    };
+    settings.resources.push(resource);
+    return resource;
+}
+
+export function referenceResourceMatches(resource: ReferenceResource, filter: ReferenceResourceFilter): boolean {
+    if (filter.type !== "all" && resource.type !== filter.type) return false;
+    if (filter.status !== "all" && resource.status !== filter.status) return false;
+    if (filter.favoritesOnly && !resource.favorite) return false;
+    if (filter.tag !== null && !resource.tags.some((tag) => tag === filter.tag)) return false;
+    const q = filter.query.trim().toLowerCase();
+    if (!q) return true;
+    const haystack = [
+        resource.name,
+        resource.sourceId,
+        REFERENCE_TYPE_LABELS[resource.type],
+        REFERENCE_STATUS_LABELS[resource.status],
+        resource.description,
+        resource.author,
+        resource.version,
+        resource.license,
+        resource.url,
+        resource.localPath,
+        resource.feature,
+        resource.note,
+        resource.tags.join(" "),
+    ]
+        .join("\n")
+        .toLowerCase();
+    return haystack.includes(q);
+}
+
+const STATUS_SORT_WEIGHT: Record<ReferenceResourceStatus, number> = {
+    included: 0,
+    referenced: 1,
+    pending: 2,
+    excluded: 3,
+};
+
+export function sortReferenceResources(resources: ReferenceResource[]): ReferenceResource[] {
+    return [...resources].sort((a, b) => {
+        if (a.favorite !== b.favorite) return a.favorite ? -1 : 1;
+        if (a.status !== b.status) return STATUS_SORT_WEIGHT[a.status] - STATUS_SORT_WEIGHT[b.status];
+        return a.name.localeCompare(b.name, "zh-CN");
+    });
+}
+
+export function filterReferenceResources(
+    resources: ReferenceResource[],
+    filter: ReferenceResourceFilter,
+): ReferenceResource[] {
+    return sortReferenceResources(resources.filter((item) => referenceResourceMatches(item, filter)));
+}
+
+export function countReferenceByStatus(resources: ReferenceResource[]): Record<ReferenceResourceStatus, number> {
+    const counts: Record<ReferenceResourceStatus, number> = {included: 0, referenced: 0, pending: 0, excluded: 0};
+    for (const item of resources) counts[item.status]++;
+    return counts;
+}
+
+export function countReferenceByType(resources: ReferenceResource[]): Record<ReferenceResourceType, number> {
+    const counts: Record<ReferenceResourceType, number> = {obsidian: 0, siyuan: 0, other: 0};
+    for (const item of resources) counts[item.type]++;
+    return counts;
+}
+
+export function countReferenceByTag(resources: ReferenceResource[]): Map<string, number> {
+    const counts = new Map<string, number>();
+    for (const item of resources) {
+        for (const tag of item.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
+    }
+    return counts;
+}
+
+export function allReferenceTags(resources: ReferenceResource[]): string[] {
+    const counts = countReferenceByTag(resources);
+    return [...counts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "zh-CN"))
+        .map(([tag]) => tag);
+}
+
+export function updateReferenceResourceTags(resource: ReferenceResource, rawInput: string): void {
+    resource.tags = parseReferenceTagInput(rawInput);
+}
+
+// === 本地文件系统扫描（仅桌面端 Node 可用） ===
+
+function fsRequire(): {fs: any; path: any} | null {
+    if (!isNodeModulesAvailable()) return null;
+    try {
+        const req = getNativeRequire()!;
+        return {fs: req("fs"), path: req("path")};
+    } catch {
+        return null;
+    }
+}
+
+export function isLocalPathAvailable(pathValue: string): boolean {
+    const p = String(pathValue ?? "").trim();
+    if (!p) return false;
+    const nat = fsRequire();
+    if (!nat) return false;
+    try {
+        return nat.fs.existsSync(p);
+    } catch {
+        return false;
+    }
+}
+
+function readJsonFile(fs: any, file: string): any {
+    try {
+        if (!fs.existsSync(file)) return null;
+        return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch {
+        return null;
+    }
+}
+
+function humanizeModuleName(raw: string): string {
+    return String(raw || "")
+        .split(/[-_]+/)
+        .filter(Boolean)
+        .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+        .join(" ");
+}
+
+function stripUrl(value: unknown): string {
+    let url = text(value);
+    if (!url) return "";
+    url = url.replace(/^git\+/, "").replace(/\.git$/i, "");
+    return url;
+}
+
+function firstNonEmpty(...values: unknown[]): string {
+    for (const value of values) {
+        const s = text(value);
+        if (s) return s;
+    }
+    return "";
+}
+
+function detectLicense(fs: any, pathMod: any, dir: string, pkgLicense: unknown): string {
+    const fromPkg = text(pkgLicense);
+    if (fromPkg) return fromPkg;
+    for (const name of ["LICENSE", "LICENSE.md", "LICENSE.txt", "NOTICE.md", "NOTICE"]) {
+        try {
+            const file = pathMod.join(dir, name);
+            if (!fs.existsSync(file)) continue;
+            const content = String(fs.readFileSync(file, "utf8")).slice(0, 4000);
+            if (/GNU AFFERO GENERAL PUBLIC LICENSE|AGPL/i.test(content)) return "AGPL-3.0";
+            if (/GNU GENERAL PUBLIC LICENSE/i.test(content)) return /Version 3/i.test(content) ? "GPL-3.0" : "GPL";
+            if (/MIT License|Permission is hereby granted, free of charge/i.test(content)) return "MIT";
+            if (/Apache License/i.test(content)) return "Apache-2.0";
+            if (/Mozilla Public License/i.test(content)) return "MPL-2.0";
+            if (/This is free and unencumbered software released into the public domain/i.test(content)) return "Unlicense";
+        } catch {
+            // 忽略单个文件读取错误
+        }
+    }
+    return "";
+}
+
+function readReadmeSummary(fs: any, pathMod: any, dir: string): string {
+    for (const name of ["README.md", "README.zh-CN.md", "README.zh_CN.md", "README.txt"]) {
+        try {
+            const file = pathMod.join(dir, name);
+            if (!fs.existsSync(file)) continue;
+            const lines = String(fs.readFileSync(file, "utf8")).slice(0, 12000).split(/\r?\n/);
+            let inCode = false;
+            for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (line.startsWith("```")) {
+                    inCode = !inCode;
+                    continue;
+                }
+                if (inCode || !line) continue;
+                if (/^#{1,6}\s/.test(line) || /^[![<>|]/.test(line) || /^---/.test(line)) continue;
+                if (/^[-*]\s+\[!/.test(line)) continue;
+                const clean = line
+                    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+                    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+                    .replace(/[*_`~]/g, "")
+                    .trim();
+                if (clean.length >= 8) return clean.slice(0, 300);
+            }
+        } catch {
+            // 忽略
+        }
+    }
+    return "";
+}
+
+interface ScanObsidianEntryOptions {
+    moduleMode: boolean;
+    sourceId?: string;
+}
+
+function scanObsidianEntry(fs: any, pathMod: any, dir: string, opts: ScanObsidianEntryOptions): ScannedReferenceResource | null {
+    try {
+        if (!fs.statSync(dir).isDirectory()) return null;
+    } catch {
+        return null;
+    }
+    const manifest = readJsonFile(fs, pathMod.join(dir, "manifest.json")) || {};
+    const pkg = readJsonFile(fs, pathMod.join(dir, "package.json")) || {};
+    const folderName = pathMod.basename(dir);
+    const sourceId = text(opts.sourceId) || (opts.moduleMode ? folderName : firstNonEmpty(manifest.id, pkg.name, folderName));
+    const manifestName = firstNonEmpty(manifest.name, localizedText(pkg.displayName));
+    const name = manifestName || humanizeModuleName(sourceId || folderName) || folderName;
+    const description =
+        firstNonEmpty(manifest.description, localizedText(pkg.description)) || readReadmeSummary(fs, pathMod, dir);
+    const author =
+        firstNonEmpty(
+            typeof manifest.author === "string" ? manifest.author : manifest.author?.name,
+            typeof pkg.author === "string" ? pkg.author : pkg.author?.name,
+        );
+    const version = firstNonEmpty(manifest.version, pkg.version);
+    const license = detectLicense(fs, pathMod, dir, pkg.license);
+    const repoRaw = pkg.repository?.url || pkg.repository || manifest.repository?.url || manifest.repository;
+    const url = stripUrl(firstNonEmpty(repoRaw, pkg.homepage, manifest.homepage, manifest.authorUrl));
+    return {
+        type: "obsidian",
+        sourceId,
+        name,
+        description,
+        author,
+        version,
+        license,
+        url,
+        localPath: dir,
+        tags: ["Obsidian 插件"],
+    };
+}
+
+function listSubdirs(fs: any, pathMod: any, dir: string): string[] {
+    try {
+        return fs
+            .readdirSync(dir, {withFileTypes: true})
+            .filter((entry: any) => entry && entry.isDirectory())
+            .map((entry: any) => pathMod.join(dir, String(entry.name)))
+            .sort((a: string, b: string) => a.localeCompare(b));
+    } catch {
+        return [];
+    }
+}
+
+export function scanObsidianReferenceRoot(rootInput: string): ScannedReferenceResource[] {
+    const nat = fsRequire();
+    if (!nat) throw new Error("当前环境不支持读取本地目录（Node 集成不可用）");
+    const {fs, path: pathMod} = nat;
+    const rawRoot = text(rootInput);
+    if (!rawRoot) throw new Error("请先填写 Obsidian 参考库目录");
+    const root = pathMod.resolve(rawRoot);
+    if (!fs.existsSync(root)) throw new Error(`Obsidian 参考库目录不存在：${root}`);
+    const out: ScannedReferenceResource[] = [];
+    const seen = new Set<string>();
+    const addModuleDir = (dir: string): void => {
+        const item = scanObsidianEntry(fs, pathMod, dir, {moduleMode: true, sourceId: pathMod.basename(dir)});
+        if (!item) return;
+        const key = `${item.sourceId}|${normalizeFsPathForCompare(item.localPath)}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push(item);
+    };
+    const addModulesDir = (modulesDir: string): void => {
+        for (const dir of listSubdirs(fs, pathMod, modulesDir)) addModuleDir(dir);
+    };
+    const directModules = pathMod.join(root, "modules");
+    if (fs.existsSync(directModules)) {
+        addModulesDir(directModules);
+    } else if (fs.existsSync(pathMod.join(root, "obsidian-my-obsidian", "modules"))) {
+        addModulesDir(pathMod.join(root, "obsidian-my-obsidian", "modules"));
+    } else {
+        const children = listSubdirs(fs, pathMod, root);
+        let found = 0;
+        for (const child of children) {
+            const childModules = pathMod.join(child, "modules");
+            if (fs.existsSync(childModules)) {
+                addModulesDir(childModules);
+                found++;
+                continue;
+            }
+            if (fs.existsSync(pathMod.join(child, "manifest.json")) || fs.existsSync(pathMod.join(child, "package.json"))) {
+                const item = scanObsidianEntry(fs, pathMod, child, {moduleMode: false});
+                if (item) {
+                    out.push(item);
+                    found++;
+                }
+            }
+        }
+        if (!found && (fs.existsSync(pathMod.join(root, "manifest.json")) || fs.existsSync(pathMod.join(root, "package.json")))) {
+            const item = scanObsidianEntry(fs, pathMod, root, {moduleMode: false});
+            if (item) out.push(item);
+        }
+    }
+    return out;
+}
+
+export function scanSiyuanPluginRoot(rootInput: string): ScannedReferenceResource[] {
+    const nat = fsRequire();
+    if (!nat) throw new Error("当前环境不支持读取本地目录（Node 集成不可用）");
+    const {fs, path: pathMod} = nat;
+    const rawRoot = text(rootInput);
+    if (!rawRoot) throw new Error("请先填写思源插件目录");
+    let root = pathMod.resolve(rawRoot);
+    if (!fs.existsSync(root)) throw new Error(`思源插件目录不存在：${root}`);
+    const nestedPlugins = pathMod.join(root, "data", "plugins");
+    if (fs.existsSync(nestedPlugins) && !fs.existsSync(pathMod.join(root, "plugin.json"))) {
+        const hasPluginChild = listSubdirs(fs, pathMod, root).some((dir: string) =>
+            fs.existsSync(pathMod.join(dir, "plugin.json")),
+        );
+        if (!hasPluginChild) root = nestedPlugins;
+    }
+    const out: ScannedReferenceResource[] = [];
+    for (const dir of listSubdirs(fs, pathMod, root)) {
+        const pluginFile = pathMod.join(dir, "plugin.json");
+        if (!fs.existsSync(pluginFile)) continue;
+        let info: any = {};
+        try {
+            info = JSON.parse(fs.readFileSync(pluginFile, "utf8")) || {};
+        } catch {
+            continue;
+        }
+        const sourceId = firstNonEmpty(info.name, pathMod.basename(dir));
+        if (!sourceId || sourceId === "siyuan-virtual-tree") continue;
+        const name = firstNonEmpty(localizedText(info.displayName), sourceId);
+        const description = localizedText(info.description);
+        const author = text(info.author);
+        const version = text(info.version);
+        const license = detectLicense(fs, pathMod, dir, info.license);
+        const url = stripUrl(firstNonEmpty(info.url, info.repoURL, info.homepage));
+        out.push({
+            type: "siyuan",
+            sourceId,
+            name,
+            description,
+            author,
+            version,
+            license,
+            url,
+            localPath: dir,
+            tags: ["思源插件"],
+        });
+    }
+    return out;
+}
+
+export function scanReferenceResources(
+    kind: "obsidian" | "siyuan",
+    rootInput: string,
+): ScannedReferenceResource[] {
+    return kind === "obsidian" ? scanObsidianReferenceRoot(rootInput) : scanSiyuanPluginRoot(rootInput);
+}
+
+function scannedToResource(
+    scan: ScannedReferenceResource,
+    settings: ReferenceResourceSettings,
+    now: number,
+): ReferenceResource {
+    let id = `${scan.type}:${scan.sourceId || scan.localPath || now}`;
+    const existing = new Set(settings.resources.map((item) => item.id));
+    let n = 2;
+    while (existing.has(id)) id = `${scan.type}:${scan.sourceId || scan.localPath}-${n++}`;
+    return {
+        id,
+        name: scan.name || scan.sourceId || "未命名参考资源",
+        type: scan.type,
+        sourceId: scan.sourceId,
+        description: scan.description,
+        author: scan.author,
+        version: scan.version,
+        license: scan.license,
+        url: scan.url,
+        localPath: scan.localPath,
+        status: settings.defaultStatus,
+        tags: stringList(scan.tags),
+        note: "",
+        feature: "",
+        favorite: false,
+        builtin: false,
+        createdAt: now,
+        updatedAt: now,
+    };
+}
+
+/** 扫描结果合并进现有资源：保留用户的 status / tags / note / favorite / feature。 */
+export function mergeScannedReferenceResources(
+    settings: ReferenceResourceSettings,
+    scanned: ScannedReferenceResource[],
+): MergeScanResult {
+    const result: MergeScanResult = {added: 0, updated: 0, unchanged: 0};
+    const now = Date.now();
+    for (const scan of scanned) {
+        const scanPath = normalizeFsPathForCompare(scan.localPath);
+        let existing = settings.resources.find(
+            (item) => item.type === scan.type && scan.sourceId && item.sourceId === scan.sourceId,
+        );
+        if (!existing && scanPath) {
+            existing = settings.resources.find(
+                (item) => item.type === scan.type && item.localPath && normalizeFsPathForCompare(item.localPath) === scanPath,
+            );
+        }
+        if (!existing) {
+            settings.resources.push(scannedToResource(scan, settings, now));
+            result.added++;
+            continue;
+        }
+        let changed = false;
+        const fillEmpty = (field: "name" | "description" | "author" | "license" | "url", value: string): void => {
+            if (value && !existing![field]) {
+                existing![field] = value;
+                changed = true;
+            }
+        };
+        if (scan.name && (!existing.name || existing.name === "新参考资源")) {
+            existing.name = scan.name;
+            changed = true;
+        }
+        fillEmpty("description", scan.description);
+        fillEmpty("author", scan.author);
+        fillEmpty("license", scan.license);
+        fillEmpty("url", scan.url);
+        if (scan.sourceId && !existing.sourceId) {
+            existing.sourceId = scan.sourceId;
+            changed = true;
+        }
+        if (scan.version && existing.version !== scan.version) {
+            existing.version = scan.version;
+            changed = true;
+        }
+        if (scan.localPath && existing.localPath !== scan.localPath) {
+            existing.localPath = scan.localPath;
+            changed = true;
+        }
+        if (changed) {
+            existing.updatedAt = now;
+            result.updated++;
+        } else {
+            result.unchanged++;
+        }
+    }
+    return result;
+}
+
+export function exportReferenceResources(settings: ReferenceResourceSettings): string {
+    return JSON.stringify(
+        {
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            obsidianRoot: settings.obsidianRoot,
+            siyuanRoot: settings.siyuanRoot,
+            resources: settings.resources,
+        },
+        null,
+        2,
+    );
+}
+
+/** 按 id 合并导入（同 id 覆盖，新 id 追加）。 */
+export function importReferenceResources(
+    settings: ReferenceResourceSettings,
+    raw: unknown,
+): ImportReferenceResult {
+    let source: unknown = raw;
+    if (typeof raw === "string") {
+        try {
+            source = JSON.parse(raw);
+        } catch {
+            throw new Error("导入内容不是合法的 JSON");
+        }
+    }
+    let items: unknown[] = [];
+    if (Array.isArray(source)) {
+        items = source;
+    } else if (source && typeof source === "object") {
+        const obj = source as Record<string, unknown>;
+        if (Array.isArray(obj.resources)) items = obj.resources;
+    }
+    if (!items.length) throw new Error("导入内容里没有 resources 数组");
+    const result: ImportReferenceResult = {added: 0, updated: 0};
+    const now = Date.now();
+    for (let i = 0; i < items.length && result.added + result.updated < 3000; i++) {
+        const item = sanitizeResource(items[i], i);
+        if (!item) continue;
+        item.updatedAt = now;
+        const idx = settings.resources.findIndex((row) => row.id === item.id);
+        if (idx >= 0) {
+            settings.resources[idx] = item;
+            result.updated++;
+        } else {
+            if (settings.resources.some((row) => row.id === item.id)) continue;
+            settings.resources.push(item);
+            result.added++;
+        }
+    }
+    return result;
+}
+
+/** 更新单条资源并自动刷新 updatedAt。 */
+export function patchReferenceResource(
+    resource: ReferenceResource,
+    patch: Partial<Omit<ReferenceResource, "id" | "createdAt">>,
+): void {
+    Object.assign(resource, patch);
+    resource.updatedAt = Date.now();
+}
