@@ -17095,6 +17095,34 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-messages__row:hover {
     background: var(--b3-list-hover);
 }
+.syfe-messages__dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    margin-top: 6px;
+    border-radius: 50%;
+    background: transparent;
+}
+.syfe-messages__row.is-unread {
+    border-color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+}
+.syfe-messages__row.is-unread .syfe-messages__dot {
+    background: var(--b3-theme-primary);
+}
+.syfe-messages__row.is-unread .syfe-messages__text {
+    font-weight: 600;
+}
+.syfe-messages__row.is-unread:hover {
+    background: var(--b3-list-hover);
+}
+.syfe-messages__state {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-messages__row.is-unread .syfe-messages__state {
+    color: var(--b3-theme-primary);
+}
 .syfe-messages__main {
     flex: 1;
     min-width: 0;

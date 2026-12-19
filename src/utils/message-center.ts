@@ -73,8 +73,8 @@ function sanitize(raw: unknown): MessageCenterData {
                 id: typeof e.id === "string" && e.id ? e.id : newId(),
                 at: typeof e.at === "number" && Number.isFinite(e.at) ? e.at : Date.now(),
                 text,
-                // 消息中心默认全部已读:这里只作为历史日志,不再维护未读状态。
-                read: true,
+                // 新记录默认未读；旧版强制写为已读的历史记录保持已读。
+                read: e.read === true,
             });
         }
     }
@@ -104,7 +104,7 @@ function scheduleSave(): void {
 function addMessage(text: string): boolean {
     const clean = cleanText(text);
     if (!clean || !data.settings.record) return false;
-    data.entries.unshift({id: newId(), at: Date.now(), text: clean, read: true});
+    data.entries.unshift({id: newId(), at: Date.now(), text: clean, read: false});
     if (data.entries.length > data.settings.maxEntries) {
         data.entries.length = data.settings.maxEntries;
     }
