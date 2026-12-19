@@ -30468,3 +30468,85 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-vlog__diffrow.is-mod .syfe-vlog__diffsign { color: #3575f0; }
 .syfe-vlog__diffrow.is-ctx { opacity: .8; }
 .syfe-vlog__difffoot { flex: none; font-size: 11px; opacity: .58; }
+
+/* 0.6.230 advanced-tables 悬浮表格控制工具条 */
+.syfe-table-controls {
+    position: fixed;
+    z-index: 950;
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 2px;
+    max-width: calc(100vw - 16px);
+    overflow-x: auto;
+    padding: 4px 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .18);
+    font-size: 12px;
+    user-select: none;
+}
+.syfe-table-controls__btn {
+    flex: none;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    padding: 2px 6px;
+    line-height: 20px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.syfe-table-controls__btn:hover {
+    border-color: var(--b3-border-color);
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-primary);
+}
+.syfe-table-controls__btn:active { transform: translateY(1px); }
+.syfe-table-controls__sep {
+    flex: none;
+    width: 1px;
+    height: 18px;
+    margin: 0 3px;
+    background: var(--b3-border-color);
+}
+.syfe-table-controls__status {
+    display: none;
+    flex: none;
+    margin-left: 4px;
+    padding-left: 6px;
+    border-left: 1px solid var(--b3-border-color);
+    font-size: 11px;
+    color: var(--b3-theme-primary);
+    white-space: nowrap;
+}
+.syfe-table-controls__status.is-visible { display: inline-block; }
+
+/* 0.6.230 PDF 内部/外部链接覆盖层与页码标签 */
+.syfe-pdf-link-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events: none;
+    overflow: hidden;
+}
+.syfe-pdf-link {
+    position: absolute;
+    pointer-events: auto;
+    cursor: pointer;
+    border-radius: 2px;
+    background: transparent;
+    text-decoration: none;
+    transition: background-color .12s ease, box-shadow .12s ease;
+}
+.syfe-pdf-link:hover {
+    background: rgba(0, 102, 255, .16);
+    box-shadow: inset 0 0 0 1px rgba(0, 102, 255, .55);
+}
+.syfe-pdf-link.is-external:hover {
+    background: rgba(255, 140, 0, .16);
+    box-shadow: inset 0 0 0 1px rgba(255, 140, 0, .55);
+}

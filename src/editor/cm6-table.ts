@@ -20,7 +20,7 @@
 // 键位命令不传(用当前光标)。
 
 import {EditorSelection, EditorState, Extension, Prec} from "@codemirror/state";
-import {EditorView, keymap} from "@codemirror/view";
+import {EditorView, ViewPlugin, keymap} from "@codemirror/view";
 
 const RE_TABLE_ROW = /^\s{0,3}\|.*\|\s*$/;
 
@@ -117,9 +117,21 @@ export function cellRanges(line: string): CellRange[] | null {
         const start = seps[k] + 1;
         const end = seps[k + 1];
         const raw = line.slice(start, end);
-        const cutL = raw.length - raw.trimStart().length;
-        const cutR = raw.length - raw.trimEnd().length;
-        out.push({start, end, cStart: start + cutL, cEnd: end - cutR, text: raw.trim()});
+        const text = raw.trim();
+        let cStart: number;
+        let cEnd: number;
+        if (!text) {
+            // 空单元格(常见于对齐填充的空白格):落点放在管道后的第一个空格处,
+            // 避免 trimStart/trimEnd 同时删光空白导致 cStart > cEnd。
+            cStart = start + Math.min(1, raw.length);
+            cEnd = cStart;
+        } else {
+            const cutL = raw.length - raw.trimStart().length;
+            const cutR = raw.length - raw.trimEnd().length;
+            cStart = start + cutL;
+            cEnd = end - cutR;
+        }
+        out.push({start, end, cStart, cEnd, text});
     }
     return out.length ? out : null;
 }
@@ -320,7 +332,7 @@ export function tableTabCommand(view: EditorView): boolean {
     const rowIdx = isSep ? 0 : logical.indexOf(line.number);
     // 同行右移
     if (!isSep && cur.col + 1 < cells.length) {
-        moveCursor(view, cells[cur.col + 1].cStart);
+        moveCursor(view, line.from + cells[cur.col + 1].cStart);
         return true;
     }
     // 下一行首格
@@ -330,7 +342,7 @@ export function tableTabCommand(view: EditorView): boolean {
         if (tc) { moveCursor(view, target.from + tc[0].cStart); return true; }
     }
     // 末行:追加一行并进入首格
-    return appendRow(view, state, tb, cur.col);
+    return appendRow(view, state, tb, 0);
 }
 
 /** Shift+Tab:上一单元格(内容尾);行首格 → 上一行末格;表头首格吞键 */
@@ -349,7 +361,7 @@ export function tableShiftTabCommand(view: EditorView): boolean {
     const logical = logicalRows(tb);
     const rowIdx = isSep ? 0 : logical.indexOf(line.number);
     if (!isSep && cur.col > 0) {
-        moveCursor(view, cells[cur.col - 1].cEnd);
+        moveCursor(view, line.from + cells[cur.col - 1].cEnd);
         return true;
     }
     if (rowIdx > 0) {
@@ -408,9 +420,13 @@ function appendRow(view: EditorView, state: EditorState, tb: TableBlock, col: nu
     const lines = serializeTable({...model, rows}, true);
     const newLineText = lines[lines.length - 1];
     const insertFrom = state.doc.line(tb.toLine).to;
+    const cells = cellRanges(newLineText);
+    const idx = Math.min(Math.max(0, col), (cells?.length ?? 1) - 1);
+    const newLineFrom = insertFrom + 1;
+    const anchor = newLineFrom + (cells?.[idx]?.cStart ?? newLineText.length);
     view.dispatch({
         changes: {from: insertFrom, insert: "\n" + newLineText},
-        selection: EditorSelection.single(insertFrom + 1 + newLineText.length - 2),
+        selection: EditorSelection.single(anchor),
         scrollIntoView: true,
         userEvent: "input",
     });
@@ -439,7 +455,7 @@ function tableArrowCommand(view: EditorView, dir: -1 | 1): boolean {
     const cell = tc[col];
     const curCells = cellRanges(line.text);
     const curCell = curCells?.[Math.min(cur.col, (curCells?.length ?? 1) - 1)];
-    const rel = curCell ? state.selection.main.head - curCell.cStart : 0;
+    const rel = curCell ? state.selection.main.head - (line.from + curCell.cStart) : 0;
     const offset = Math.max(cell.cStart, Math.min(cell.cEnd, cell.cStart + Math.max(0, rel)));
     moveCursor(view, target.from + offset);
     return true;
@@ -1268,9 +1284,9 @@ export function tableEvaluateFormulas(view: EditorView, at?: number): TableFormu
 }
 
 /** 把光标移出当前表格（含紧随其后的 TBLFM 公式行）。 */
-export function tableEscapeCommand(view: EditorView): boolean {
+export function tableEscapeCommand(view: EditorView, at?: number): boolean {
     const state = view.state;
-    const pos = state.selection.main.head;
+    const pos = cmdPos(state, at);
     const info = tableWithFormulaBlock(state, pos);
     if (!info) return false;
     if (!tableAt(state, pos) && !info.formulaLines.length) return false;
@@ -1389,4 +1405,335 @@ export function cm6TableKeymap(): Extension {
             paste: (event, view) => pasteAsTable(view, event),
         }),
     ];
+}
+
+// ===== advanced-tables 风格的悬浮表格控制工具条 =====
+
+const TABLE_CONTROLS_ENABLED_KEY = "syfe-table-controls-enabled-v1";
+
+/** 读取表格控制工具条开关（默认关闭，与 advanced-tables 的显式开启一致）。 */
+export function isTableControlsEnabled(): boolean {
+    try { return localStorage.getItem(TABLE_CONTROLS_ENABLED_KEY) === "1"; } catch { return false; }
+}
+
+/** 设置表格控制工具条开关并通知所有已挂载编辑器。 */
+export function setTableControlsEnabled(enabled: boolean): void {
+    try { localStorage.setItem(TABLE_CONTROLS_ENABLED_KEY, enabled ? "1" : "0"); } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent("syfe:table-controls-changed", {detail: {enabled}}));
+}
+
+/** 切换表格控制工具条，返回切换后的状态。 */
+export function toggleTableControls(): boolean {
+    const next = !isTableControlsEnabled();
+    setTableControlsEnabled(next);
+    return next;
+}
+
+async function copyTableControlText(text: string): Promise<boolean> {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        let ok = false;
+        try { ok = document.execCommand("copy"); } catch { /* ignore */ }
+        ta.remove();
+        return ok;
+    }
+}
+
+const TABLE_CONTROL_BUTTONS: Array<{act: string; label: string; title: string} | "sep"> = [
+    {act: "row-above", label: "↑+行", title: "在上方插入行"},
+    {act: "row-below", label: "↓+行", title: "在下方插入行"},
+    {act: "row-delete", label: "删行", title: "删除当前行"},
+    {act: "row-up", label: "行↑", title: "上移当前行"},
+    {act: "row-down", label: "行↓", title: "下移当前行"},
+    "sep",
+    {act: "col-left", label: "←+列", title: "在左侧插入列"},
+    {act: "col-right", label: "→+列", title: "在右侧插入列"},
+    {act: "col-delete", label: "删列", title: "删除当前列"},
+    {act: "col-move-left", label: "列←", title: "左移当前列"},
+    {act: "col-move-right", label: "列→", title: "右移当前列"},
+    "sep",
+    {act: "align-left", label: "左", title: "当前列左对齐"},
+    {act: "align-center", label: "中", title: "当前列居中对齐"},
+    {act: "align-right", label: "右", title: "当前列右对齐"},
+    {act: "align-clear", label: "清对齐", title: "清除当前列对齐"},
+    "sep",
+    {act: "sort-asc", label: "升序", title: "按当前列升序排序"},
+    {act: "sort-desc", label: "降序", title: "按当前列降序排序"},
+    {act: "transpose", label: "转置", title: "转置表格（行列互换）"},
+    {act: "format", label: "美化", title: "按列宽重新对齐表格管道"},
+    {act: "formula", label: "公式", title: "计算表格下方 TBLFM 公式行"},
+    {act: "csv", label: "CSV", title: "复制当前表格为 CSV"},
+    {act: "escape", label: "移出", title: "把光标移出表格"},
+];
+
+/** 渲染态表格 widget 上下文：@conql/codemirror-live-markdown 用 `.cm-table-editor`
+ *  替换表格块，光标/焦点落在可编辑单元格里时 CM6 自身 selection 不一定在表格源码内，
+ *  这里把当前焦点单元格映射回表格源码位置 (row 0=表头, col=列号)，供结构命令使用。 */
+interface RenderedTableContext {
+    widget: HTMLElement;
+    tb: TableBlock;
+    row: number;
+    col: number;
+    at: number;
+}
+
+function renderedTableContext(view: EditorView, active: Element | null): RenderedTableContext | null {
+    const widget = active?.closest?.(".cm-table-editor") as HTMLElement | null;
+    if (!widget || !view.dom.contains(widget)) return null;
+    const cellEl = active as HTMLElement | null;
+    if (!cellEl?.classList?.contains("cm-table-cell")) return null;
+    let pos: number;
+    try { pos = view.posAtDOM(widget); } catch { return null; }
+    const tb = tableAt(view.state, pos);
+    if (!tb) return null;
+    const td = cellEl.closest("th, td") as HTMLTableCellElement | null;
+    if (!td) return null;
+    const tr = td.parentElement as HTMLTableRowElement | null;
+    const maxRow = Math.max(0, tb.toLine - tb.fromLine - 1);
+    const row = Math.max(0, Math.min(tr?.rowIndex ?? 0, maxRow));
+    const col = Math.max(0, td.cellIndex ?? 0);
+    const at = cellSourcePos(view.state, tb, row, col);
+    if (at < 0) return null;
+    return {widget, tb, row, col, at};
+}
+
+/** 悬浮表格控制工具条（ViewPlugin）：开启后光标位于表格内时显示在表格附近。
+ *  同时兼容源码态光标与 live-markdown 渲染态可编辑表格单元格。
+ *  所有操作复用 cm6-table 的行列/排序/对齐/公式函数，单事务撤销。 */
+export function cm6TableControls(): Extension {
+    return ViewPlugin.fromClass(class {
+        readonly view: EditorView;
+        readonly bar: HTMLElement;
+        readonly statusEl: HTMLElement;
+        enabled: boolean;
+        raf = 0;
+        statusTimer = 0;
+        destroyed = false;
+        private readonly onScroll = () => this.schedule();
+        private readonly onResize = () => this.schedule();
+        private readonly onToggle = () => {
+            this.enabled = isTableControlsEnabled();
+            this.schedule();
+        };
+        private readonly onFocus = () => this.schedule();
+
+        constructor(view: EditorView) {
+            this.view = view;
+            this.enabled = isTableControlsEnabled();
+            const bar = document.createElement("div");
+            bar.className = "syfe-table-controls";
+            bar.setAttribute("role", "toolbar");
+            bar.setAttribute("aria-label", "表格控制工具条");
+            bar.tabIndex = -1;
+            for (const item of TABLE_CONTROL_BUTTONS) {
+                if (item === "sep") {
+                    const sep = document.createElement("span");
+                    sep.className = "syfe-table-controls__sep";
+                    bar.appendChild(sep);
+                    continue;
+                }
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "syfe-table-controls__btn";
+                btn.dataset.tableAct = item.act;
+                btn.textContent = item.label;
+                btn.title = item.title;
+                btn.tabIndex = -1;
+                btn.addEventListener("mousedown", (e) => e.preventDefault());
+                btn.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void this.run(item.act);
+                });
+                bar.appendChild(btn);
+            }
+            const status = document.createElement("span");
+            status.className = "syfe-table-controls__status";
+            bar.appendChild(status);
+            bar.addEventListener("mousedown", (e) => e.preventDefault());
+            bar.style.display = "none";
+            document.body.appendChild(bar);
+            this.bar = bar;
+            this.statusEl = status;
+            view.scrollDOM.addEventListener("scroll", this.onScroll, {passive: true});
+            window.addEventListener("resize", this.onResize);
+            window.addEventListener("syfe:table-controls-changed", this.onToggle as EventListener);
+            view.dom.addEventListener("focusin", this.onFocus);
+            view.dom.addEventListener("focusout", this.onFocus);
+            this.schedule();
+        }
+
+        update(u: any): void {
+            if (u.docChanged || u.selectionSet || u.viewportChanged || u.geometryChanged || u.focusChanged) this.schedule();
+        }
+
+        destroy(): void {
+            this.destroyed = true;
+            if (this.raf) cancelAnimationFrame(this.raf);
+            if (this.statusTimer) window.clearTimeout(this.statusTimer);
+            this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
+            window.removeEventListener("resize", this.onResize);
+            window.removeEventListener("syfe:table-controls-changed", this.onToggle as EventListener);
+            this.view.dom.removeEventListener("focusin", this.onFocus);
+            this.view.dom.removeEventListener("focusout", this.onFocus);
+            this.bar.remove();
+        }
+
+        schedule(): void {
+            if (this.destroyed || this.raf) return;
+            this.raf = requestAnimationFrame(() => {
+                this.raf = 0;
+                this.updatePosition();
+            });
+        }
+
+        showStatus(message: string): void {
+            this.statusEl.textContent = message;
+            this.statusEl.classList.toggle("is-visible", !!message);
+            if (this.statusTimer) window.clearTimeout(this.statusTimer);
+            if (message) {
+                this.statusTimer = window.setTimeout(() => {
+                    this.statusEl.textContent = "";
+                    this.statusEl.classList.remove("is-visible");
+                }, 2600);
+            }
+        }
+
+        private renderedContext(): RenderedTableContext | null {
+            return renderedTableContext(this.view, document.activeElement);
+        }
+
+        updatePosition(): void {
+            if (this.destroyed) return;
+            const view = this.view;
+            if (!this.enabled || view.state.readOnly) {
+                this.bar.style.display = "none";
+                return;
+            }
+            const rendered = this.renderedContext();
+            let info: TableWithFormula | null = null;
+            let coords: {left: number; top: number; bottom: number} | null = null;
+            if (rendered) {
+                info = tableWithFormulaBlock(view.state, rendered.tb.from);
+                const r = rendered.widget.getBoundingClientRect();
+                if (r.width > 0 || r.height > 0) coords = {left: r.left, top: r.top, bottom: r.bottom};
+            } else if (view.hasFocus) {
+                const head = view.state.selection.main.head;
+                info = tableWithFormulaBlock(view.state, head);
+                if (info) coords = view.coordsAtPos(info.tb.from);
+            }
+            if (!info || !coords) {
+                this.bar.style.display = "none";
+                return;
+            }
+            if (this.bar.style.display === "none") {
+                this.bar.style.display = "flex";
+            }
+            const rect = this.bar.getBoundingClientRect();
+            const width = rect.width || 720;
+            const height = rect.height || 36;
+            const margin = 8;
+            const maxLeft = Math.max(margin, window.innerWidth - width - margin);
+            const left = Math.max(margin, Math.min(maxLeft, coords.left));
+            let top = coords.top - height - 8;
+            if (top < margin) top = coords.bottom + 8;
+            const maxTop = Math.max(margin, window.innerHeight - height - margin);
+            top = Math.max(margin, Math.min(maxTop, top));
+            this.bar.style.left = `${Math.round(left)}px`;
+            this.bar.style.top = `${Math.round(top)}px`;
+        }
+
+        /** 渲染态表格操作后把焦点还回同位置单元格，保持工具条持续可用。 */
+        private refocusRendered(from: number | null, row: number, col: number): void {
+            requestAnimationFrame(() => {
+                if (this.destroyed) return;
+                const view = this.view;
+                for (const dom of Array.from(view.dom.querySelectorAll<HTMLElement>(".cm-table-editor"))) {
+                    let pos: number;
+                    try { pos = view.posAtDOM(dom); } catch { continue; }
+                    const tb = tableAt(view.state, pos);
+                    if (!tb || (from !== null && tb.from !== from)) continue;
+                    const rows = dom.querySelectorAll("tr");
+                    if (!rows.length) break;
+                    const tr = rows[Math.max(0, Math.min(row, rows.length - 1))];
+                    if (!tr.cells.length) break;
+                    const td = tr.cells[Math.max(0, Math.min(col, tr.cells.length - 1))];
+                    const editor = td.querySelector<HTMLElement>(".cm-table-cell");
+                    if (editor) {
+                        editor.focus();
+                        const range = editor.ownerDocument.createRange();
+                        range.selectNodeContents(editor);
+                        const sel = editor.ownerDocument.getSelection();
+                        sel?.removeAllRanges();
+                        sel?.addRange(range);
+                        return;
+                    }
+                    break;
+                }
+                view.focus();
+            });
+        }
+
+        async run(act: string): Promise<void> {
+            const view = this.view;
+            const rendered = this.renderedContext();
+            const at = rendered ? rendered.at : view.state.selection.main.head;
+            const keepRenderedFocus = !!rendered && act !== "escape";
+            const tableFrom = rendered?.tb.from ?? null;
+            const focusRow = rendered?.row ?? 0;
+            const focusCol = rendered?.col ?? 0;
+            let message = "";
+            try {
+                switch (act) {
+                    case "row-above": if (!tableInsertRowAbove(view, at)) message = "光标不在表格内"; break;
+                    case "row-below": if (!tableInsertRowBelow(view, at)) message = "光标不在表格内"; break;
+                    case "row-delete": if (!tableDeleteRow(view, at)) message = "无法删除当前行"; break;
+                    case "row-up": if (!tableMoveRowUp(view, at)) message = "当前行已到顶部"; break;
+                    case "row-down": if (!tableMoveRowDown(view, at)) message = "当前行已到底部"; break;
+                    case "col-left": if (!tableInsertColumnLeft(view, at)) message = "光标不在表格内"; break;
+                    case "col-right": if (!tableInsertColumnRight(view, at)) message = "光标不在表格内"; break;
+                    case "col-delete": if (!tableDeleteColumn(view, at)) message = "无法删除当前列"; break;
+                    case "col-move-left": if (!tableMoveColumnLeft(view, at)) message = "当前列已到最左侧"; break;
+                    case "col-move-right": if (!tableMoveColumnRight(view, at)) message = "当前列已到最右侧"; break;
+                    case "align-left": if (!tableAlignColumnCommand(view, "left", at)) message = "光标不在表格内"; break;
+                    case "align-center": if (!tableAlignColumnCommand(view, "center", at)) message = "光标不在表格内"; break;
+                    case "align-right": if (!tableAlignColumnCommand(view, "right", at)) message = "光标不在表格内"; break;
+                    case "align-clear": if (!tableAlignColumnCommand(view, null, at)) message = "光标不在表格内"; break;
+                    case "sort-asc": if (!tableSortCommand(view, 1, at)) message = "光标不在表格内"; break;
+                    case "sort-desc": if (!tableSortCommand(view, -1, at)) message = "光标不在表格内"; break;
+                    case "transpose": if (!tableTransposeCommand(view, at)) message = "无法转置当前表格"; break;
+                    case "format": tableFormatCommand(view, at); break;
+                    case "formula": {
+                        const res = tableEvaluateFormulas(view, at);
+                        message = res.message || (res.ok ? `已计算 ${res.applied} 项公式` : "公式计算失败");
+                        break;
+                    }
+                    case "csv": {
+                        const csv = tableToCSV(view, at);
+                        if (csv === null) message = "光标不在表格内";
+                        else {
+                            const ok = await copyTableControlText(csv);
+                            message = ok ? "已复制 CSV" : "复制 CSV 失败";
+                        }
+                        break;
+                    }
+                    case "escape": if (!tableEscapeCommand(view, at)) message = "当前不在表格内"; break;
+                }
+            } catch (err) {
+                message = `操作失败：${(err as Error)?.message || err}`;
+            }
+            this.showStatus(message);
+            if (act === "escape" && rendered) view.focus();
+            else if (keepRenderedFocus) this.refocusRendered(tableFrom, focusRow, focusCol);
+            this.schedule();
+        }
+    });
 }

@@ -51,6 +51,8 @@ export interface PdfViewerState {
     page: number;
     total: number;
     zoom: number;
+    /** PDF 自定义页码标签（如 i / A-1 / 封面；无标签时回退为页码字符串）。 */
+    pageLabel?: string;
 }
 
 export interface PdfViewerOptions {
@@ -67,6 +69,8 @@ export interface PdfViewerHandle {
     destroy(): void;
     reload(): void;
     goToPage(page: number): void;
+    /** 按 PDF 自定义页码标签或数字页码跳转；找不到返回 false。 */
+    goToPageByLabel(label: string): boolean;
     setZoom(zoom: number): void;
     fitWidth(): void;
     revealSelection(page: number, selection: string): void;
@@ -80,6 +84,7 @@ interface PageSlot {
     shell: HTMLElement;
     canvas: HTMLCanvasElement;
     textLayer: HTMLElement;
+    linkLayer: HTMLElement;
     annotLayer: HTMLElement;
     viewport?: any;
     baseWidth: number;
@@ -279,6 +284,24 @@ function openTranslateDialog(plugin: any, text: string, context: string): void {
     })();
 }
 
+async function resolvePdfDestPage(doc: any, dest: any): Promise<number | null> {
+    try {
+        let explicit = dest;
+        if (typeof explicit === "string") explicit = await doc.getDestination(explicit);
+        if (!Array.isArray(explicit) || !explicit.length) return null;
+        const ref = explicit[0];
+        if (typeof ref === "number") return ref + 1;
+        if (ref && typeof ref === "object") {
+            if (typeof ref.pageIndex === "number") return ref.pageIndex + 1;
+            try {
+                const idx = await doc.getPageIndex(ref);
+                if (typeof idx === "number") return idx + 1;
+            } catch { /* ignore */ }
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
 export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     const {plugin, path, container} = opts;
     let loadingTask: any = null;
@@ -289,6 +312,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let destroyed = false;
     let slots: PageSlot[] = [];
     let state: PdfViewerState = {page: 1, total: 0, zoom: 1};
+    let pageLabels: string[] = [];
     let selectionBar: HTMLElement | null = null;
     let scrollTimer = 0;
     let observer: ResizeObserver | null = null;
@@ -303,8 +327,13 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         }
     };
 
+    const pageLabelFor = (page: number): string => {
+        const label = pageLabels[Math.max(0, page - 1)];
+        return label && String(label).trim() ? String(label) : String(page);
+    };
+
     const emitState = () => {
-        opts.onState?.({...state});
+        opts.onState?.({...state, pageLabel: pageLabelFor(state.page)});
     };
 
     const hideSelectionBar = () => {
@@ -2084,6 +2113,81 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         updateToolbarState();
     };
 
+    const renderPageLinksForSlot = async (slot: PageSlot, doc: any, token: number) => {
+        try {
+            const page = await doc.getPage(slot.index);
+            if (token !== loadToken || destroyed) return;
+            const annots = await page.getAnnotations({intent: "display"});
+            if (token !== loadToken || destroyed) return;
+            const viewport = page.getViewport({scale: 1});
+            slot.linkLayer.innerHTML = "";
+            const vw = Math.max(1, Number(viewport?.width) || slot.baseWidth || 1);
+            const vh = Math.max(1, Number(viewport?.height) || slot.baseHeight || 1);
+            for (const annot of Array.isArray(annots) ? annots : []) {
+                if (!annot || annot.subtype !== "Link" || !Array.isArray(annot.rect)) continue;
+                const externalUrl = String(annot.url || annot.unsafeUrl || "").trim();
+                const dest = annot.dest;
+                if (!externalUrl && !dest) continue;
+                if (externalUrl && !/^(https?:|mailto:|tel:|file:)/i.test(externalUrl)) continue;
+                let coords: number[];
+                try {
+                    coords = viewport.convertToViewportRectangle(annot.rect);
+                } catch { continue; }
+                if (!coords || coords.length < 4) continue;
+                const x1 = Math.min(coords[0], coords[2]);
+                const x2 = Math.max(coords[0], coords[2]);
+                const y1 = Math.min(coords[1], coords[3]);
+                const y2 = Math.max(coords[1], coords[3]);
+                const widthPct = Math.max(0.2, ((x2 - x1) / vw) * 100);
+                const heightPct = Math.max(0.2, ((y2 - y1) / vh) * 100);
+                if (widthPct > 99.9 && heightPct > 99.9 && externalUrl) continue;
+                const link = document.createElement("a");
+                link.className = "syfe-pdf-link" + (externalUrl ? " is-external" : "");
+                link.href = externalUrl || "#";
+                link.tabIndex = -1;
+                link.style.left = `${(x1 / vw) * 100}%`;
+                link.style.top = `${(y1 / vh) * 100}%`;
+                link.style.width = `${widthPct}%`;
+                link.style.height = `${heightPct}%`;
+                link.dataset.pdfLinkKind = externalUrl ? "external" : "internal";
+                if (externalUrl) {
+                    link.title = `外部链接：${externalUrl}`;
+                    link.dataset.pdfLinkUrl = externalUrl;
+                    link.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        try { window.open(externalUrl, "_blank", "noopener,noreferrer"); }
+                        catch { showMessage("无法打开外部链接", 2200, "error"); }
+                    });
+                } else {
+                    link.title = "PDF 内部跳转";
+                    link.dataset.pdfLinkDest = typeof dest === "string" ? dest : "array";
+                    link.addEventListener("click", (ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        void (async () => {
+                            const targetPage = await resolvePdfDestPage(doc, dest);
+                            if (targetPage == null) {
+                                showMessage("无法解析该 PDF 内部链接目标", 2200, "error");
+                                return;
+                            }
+                            link.dataset.pdfLinkPage = String(targetPage);
+                            goToPage(targetPage);
+                        })();
+                    });
+                }
+                slot.linkLayer.appendChild(link);
+            }
+        } catch { /* 单页链接解析失败不影响页面阅读 */ }
+    };
+
+    const renderAllPageLinks = async (token: number, created: PageSlot[]) => {
+        for (const slot of created) {
+            if (token !== loadToken || destroyed) return;
+            await renderPageLinksForSlot(slot, pdfDoc, token);
+        }
+    };
+
     const setupDocument = async (
         doc: any,
         token: number,
@@ -2092,6 +2196,13 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         if (token !== loadToken || destroyed || !pdfjs) return;
         pdfDoc = doc;
         const total = doc.numPages || 0;
+        pageLabels = [];
+        try {
+            const rawLabels = typeof doc.getPageLabels === "function" ? await Promise.resolve(doc.getPageLabels()) : null;
+            if (Array.isArray(rawLabels) && rawLabels.length >= total) {
+                pageLabels = rawLabels.slice(0, total).map((label: any) => String(label ?? "").trim());
+            }
+        } catch { /* 无页码标签或解析失败时回退为数字页码 */ }
         const previousZoom = state.zoom || 1;
         state = {page: 1, total, zoom: setupOpts.preserveZoom ? previousZoom : previousZoom};
         container.innerHTML = `<div class="syfe-pdfview-shell">
@@ -2179,16 +2290,20 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             canvas.setAttribute("aria-label", `第 ${i} 页`);
             const textLayer = document.createElement("div");
             textLayer.className = "textLayer syfe-pdf-page__text";
+            const linkLayer = document.createElement("div");
+            linkLayer.className = "syfe-pdf-link-layer";
             const annotLayer = document.createElement("div");
             annotLayer.className = "syfe-pdf-annot-layer";
             shell.appendChild(canvas);
             shell.appendChild(textLayer);
+            shell.appendChild(linkLayer);
             shell.appendChild(annotLayer);
             const slot: PageSlot = {
                 index: i,
                 shell,
                 canvas,
                 textLayer,
+                linkLayer,
                 annotLayer,
                 baseWidth: baseViewport.width,
                 baseHeight: baseViewport.height,
@@ -2213,6 +2328,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         bindPdfToolbar();
         applyReaderThemeClass();
         updateToolbarState();
+        void renderAllPageLinks(token, created);
 
         viewerEl.addEventListener("scroll", onViewerScroll, {passive: true});
         // 首次打开优先铺满可用宽度；页面操作或撤销重做后保留当前缩放
@@ -2539,25 +2655,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             showMessage("当前 PDF 没有书签/大纲目录", 3000, "info");
             return;
         }
-        const resolveDestPage = async (dest: any): Promise<number | null> => {
-            try {
-                let explicit = dest;
-                if (typeof explicit === "string") explicit = await pdfDoc.getDestination(explicit);
-                if (!Array.isArray(explicit) || !explicit.length) return null;
-                const ref = explicit[0];
-                if (typeof ref === "number") return ref + 1;
-                if (ref && typeof ref === "object") {
-                    if (typeof ref.pageIndex === "number") return ref.pageIndex + 1;
-                    try {
-                        const idx = await pdfDoc.getPageIndex(ref);
-                        if (typeof idx === "number") return idx + 1;
-                    } catch { /* ignore */ }
-                }
-            } catch { /* ignore */ }
-            return null;
-        };
         interface OutlineEntry {title: string; depth: number; page: number | null; url?: string; bold?: boolean; italic?: boolean}
         const entries: OutlineEntry[] = [];
+        const resolveDestPage = (dest: any) => resolvePdfDestPage(pdfDoc, dest);
         const walk = async (items: any[], depth: number) => {
             for (const it of items || []) {
                 if (!it) continue;
@@ -2614,7 +2714,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 titleEl.textContent = entry.title;
                 const pageEl = document.createElement("span");
                 pageEl.className = "syfe-pdf-outline__page";
-                pageEl.textContent = entry.page != null ? `第 ${entry.page} 页` : (entry.url ? "链接" : "");
+                pageEl.textContent = entry.page != null
+                    ? (pageLabels[entry.page - 1] && String(pageLabels[entry.page - 1]).trim()
+                        ? `${String(pageLabels[entry.page - 1]).trim()} · 第 ${entry.page} 页`
+                        : `第 ${entry.page} 页`)
+                    : (entry.url ? "链接" : "");
                 row.appendChild(titleEl);
                 row.appendChild(pageEl);
                 if (entry.page == null && !entry.url) {
@@ -2665,6 +2769,27 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         goToPage(page: number) {
             goToPage(page);
         },
+        goToPageByLabel(label: string) {
+            const raw = String(label ?? "").trim();
+            if (!raw) return false;
+            const numeric = Number(raw);
+            if (Number.isFinite(numeric) && Math.round(numeric) === numeric) {
+                const n = Math.round(numeric);
+                if (n >= 1 && n <= (state.total || 0)) {
+                    goToPage(n);
+                    return true;
+                }
+            }
+            const lower = raw.toLowerCase();
+            let idx = pageLabels.findIndex((item) => String(item).trim().toLowerCase() === lower);
+            if (idx < 0) {
+                // 允许输入忽略大小写/部分前缀的标签（如 "p.5" 匹配 "P.5"）
+                idx = pageLabels.findIndex((item) => String(item).trim().toLowerCase().replace(/^p(?:age)?\.?\s*/, "") === lower.replace(/^p(?:age)?\.?\s*/, ""));
+            }
+            if (idx < 0) return false;
+            goToPage(idx + 1);
+            return true;
+        },
         setZoom(zoom: number) {
             applyZoom(zoom);
         },
@@ -2675,7 +2800,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             revealSelection(page, selection);
         },
         getState() {
-            return {...state};
+            return {...state, pageLabel: pageLabelFor(state.page)};
         },
         getSelection() {
             if (lastSelection.text) return {...lastSelection};

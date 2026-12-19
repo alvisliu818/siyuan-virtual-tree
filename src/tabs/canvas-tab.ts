@@ -2143,6 +2143,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let panY = 0;
             let selected = new Set<string>();
             let selectedEdge: string | null = null;
+            let selectedEdgeGroup: string[] = [];
+            /** 当前实际处于选中状态的连线 id 集合（支持 select all/connected/incoming/outgoing 多选）。 */
+            const activeSelectedEdgeIds = (): Set<string> => {
+                if (selected.size || !selectedEdge) return new Set<string>();
+                if (selectedEdgeGroup.length > 1 && selectedEdgeGroup.includes(selectedEdge)) return new Set(selectedEdgeGroup);
+                return new Set([selectedEdge]);
+            };
+            const isEdgeSelected = (id: string): boolean => activeSelectedEdgeIds().has(id);
             let connectMode = false;
             let connectFrom: string | null = null;
             let dirty = false;
@@ -2280,7 +2288,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         : edgeHighlightMode === "incoming" ? incoming
                         : edgeHighlightMode === "outgoing" ? outgoing
                         : false;
-                    const g = svgEl("g", {class: `syfe-canvas__edge${selectedEdge === edge.id ? " is-selected" : ""}${related ? " is-related" : ""}${incoming ? " is-incoming" : ""}${outgoing ? " is-outgoing" : ""}`, "data-edge-id": edge.id});
+                    const g = svgEl("g", {class: `syfe-canvas__edge${isEdgeSelected(edge.id) ? " is-selected" : ""}${related ? " is-related" : ""}${incoming ? " is-incoming" : ""}${outgoing ? " is-outgoing" : ""}`, "data-edge-id": edge.id});
                     applyStyleAttributesToElement(g, edge.styleAttributes);
                     const hit = svgEl("path", {d, class: "syfe-canvas__edge-hit"});
                     const fromStyle = arrowStyleOf(edge.fromEnd, "none");
@@ -2303,6 +2311,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         ev.stopPropagation();
                         if (connectMode || !canvasUiSettings.edgeSelectionEnabled) return;
                         selectedEdge = edge.id;
+                        selectedEdgeGroup = [edge.id];
                         selected.clear();
                         renderAll();
                     });
@@ -2324,6 +2333,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         ev.stopPropagation();
                         if (connectMode || !canvasUiSettings.edgeSelectionEnabled) return;
                         selectedEdge = edge.id;
+                        selectedEdgeGroup = [edge.id];
                         selected.clear();
                         renderAll();
                         if (readOnly) return;
@@ -3146,7 +3156,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const applyCustomStyleUpdates = (kind: "node" | "edge", attrs: CanvasCustomStyleAttribute[], values: Record<string, string | null>) => {
                 if (readOnly) return;
                 const nodes = kind === "node" ? (Array.from(selected).map((id) => nodeById(id)).filter(Boolean) as CanvasNode[]) : [];
-                const edges = kind === "edge" ? (selectedEdge ? data.edges.filter((e) => e.id === selectedEdge) : []) : [];
+                const edges = kind === "edge" ? (() => {
+                    const ids = activeSelectedEdgeIds();
+                    return ids.size ? data.edges.filter((e) => ids.has(e.id)) : [];
+                })() : [];
                 const targets: any[] = [...nodes, ...edges];
                 let changed = false;
                 for (const attr of attrs) {
@@ -3208,9 +3221,11 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
 
             const deleteSelection = () => {
                 if (readOnly) return;
-                if (selectedEdge) {
-                    data.edges = data.edges.filter((e) => e.id !== selectedEdge);
+                const edgeIds = activeSelectedEdgeIds();
+                if (edgeIds.size) {
+                    data.edges = data.edges.filter((e) => !edgeIds.has(e.id));
                     selectedEdge = null;
+                    selectedEdgeGroup = [];
                     markDirty();
                     renderAll();
                     return;
@@ -3474,6 +3489,61 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 markDirty();
                 renderAll();
                 showMessage(direction === "right" ? `节点宽度 +${step}px` : direction === "left" ? `节点宽度 -${step}px` : direction === "down" ? `节点高度 +${step}px` : `节点高度 -${step}px`, 1200, "info");
+            };
+
+            /** 按方向导航到最近的节点（参考 advanced-canvas navigate）：优先与当前节点在垂直方向有重叠的候选。 */
+            const navigateNodeDirection = (direction: "left" | "right" | "up" | "down") => {
+                if (!selected.size) {
+                    showMessage("请先选中一个节点后再按方向导航", 1600, "info");
+                    return;
+                }
+                const current = nodeById(Array.from(selected)[0]);
+                if (!current) return;
+                const hidden = hiddenCanvasNodeIds(data);
+                const candidates = data.nodes.filter((n) => n.id !== current.id && n.type !== "group" && !hidden.has(n.id));
+                if (!candidates.length) {
+                    showMessage("没有可导航的节点", 1400, "info");
+                    return;
+                }
+                const overlap = (a1: number, a2: number, b1: number, b2: number) => Math.max(0, Math.min(a2, b2) - Math.max(a1, b1));
+                let best: CanvasNode | null = null;
+                let bestScore = Infinity;
+                for (const cand of candidates) {
+                    let primary = 0;
+                    let cross = 0;
+                    let overlapSize = 0;
+                    if (direction === "right") {
+                        primary = cand.x - (current.x + current.width);
+                        overlapSize = overlap(current.y, current.y + current.height, cand.y, cand.y + cand.height);
+                        cross = Math.abs((cand.y + cand.height / 2) - (current.y + current.height / 2));
+                    } else if (direction === "left") {
+                        primary = current.x - (cand.x + cand.width);
+                        overlapSize = overlap(current.y, current.y + current.height, cand.y, cand.y + cand.height);
+                        cross = Math.abs((cand.y + cand.height / 2) - (current.y + current.height / 2));
+                    } else if (direction === "down") {
+                        primary = cand.y - (current.y + current.height);
+                        overlapSize = overlap(current.x, current.x + current.width, cand.x, cand.x + cand.width);
+                        cross = Math.abs((cand.x + cand.width / 2) - (current.x + current.width / 2));
+                    } else {
+                        primary = current.y - (cand.y + cand.height);
+                        overlapSize = overlap(current.x, current.x + current.width, cand.x, cand.x + cand.width);
+                        cross = Math.abs((cand.x + cand.width / 2) - (current.x + current.width / 2));
+                    }
+                    if (primary < -1) continue;
+                    const score = Math.max(0, primary) + cross * 0.6 + (overlapSize > 0 ? 0 : 2000);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = cand;
+                    }
+                }
+                if (!best) {
+                    showMessage(`该方向没有可导航的节点`, 1400, "info");
+                    return;
+                }
+                selected = new Set([best.id]);
+                selectedEdge = null;
+                focusNodeById(best.id);
+                showMessage(`已导航到节点：${staticNodeLabel(best)}`, 1300, "info");
             };
 
             const addSlideGroup = (wrapSelected: boolean) => {
@@ -4184,7 +4254,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             // ===== 演示模式 =====
-            const openPresentation = () => {
+            const openPresentation = (prefer: "default" | "start" | "selection" = "default") => {
                 const slides = buildCanvasSlides(data);
                 if (!slides.length) {
                     showMessage("画布为空，无法演示", 2200, "info");
@@ -4210,9 +4280,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const counterEl = overlay.querySelector("[data-present-counter]") as HTMLElement;
                 const viewport = overlay.querySelector(".syfe-canvas__present-viewport") as HTMLElement;
                 const fsBtn = overlay.querySelector('[data-present-nav="fullscreen"]') as HTMLElement | null;
-                const preferredNode = typeof rootObj.startSlideNodeId === "string" && rootObj.startSlideNodeId
-                    ? rootObj.startSlideNodeId
-                    : (selected.size ? Array.from(selected)[0] : "");
+                const startNodeId = typeof rootObj.startSlideNodeId === "string" && rootObj.startSlideNodeId ? rootObj.startSlideNodeId : "";
+                const selectedNodeId = selected.size ? Array.from(selected)[0] : "";
+                const preferredNode = prefer === "start"
+                    ? startNodeId
+                    : prefer === "selection"
+                        ? (selectedNodeId || startNodeId)
+                        : (startNodeId || selectedNodeId);
                 let index = 0;
                 if (preferredNode) {
                     const found = slides.findIndex((s) => s.nodeIds.includes(preferredNode));
@@ -4988,9 +5062,116 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
 
             let pullCommandBusy = false;
+            const singleSelectedNode = (): CanvasNode | null => {
+                if (selected.size !== 1) return null;
+                return nodeById(Array.from(selected)[0]) || null;
+            };
+            const requireSingleSelectedNode = (message: string): CanvasNode | null => {
+                const node = singleSelectedNode();
+                if (!node) {
+                    showMessage(message, 1600, "info");
+                    return null;
+                }
+                return node;
+            };
+            const clickPresentationControl = (nav: "prev" | "next" | "exit"): boolean => {
+                const btn = document.querySelector(`.syfe-canvas__present [data-present-nav="${nav}"]`) as HTMLElement | null;
+                if (!btn) return false;
+                btn.click();
+                return true;
+            };
+            const selectEdgesByMode = (mode: "all" | "connected" | "incoming" | "outgoing") => {
+                let list: CanvasEdge[] = [];
+                if (mode === "all") {
+                    list = data.edges.slice();
+                } else {
+                    if (!selected.size) {
+                        showMessage("请先选中至少一个节点", 1600, "info");
+                        return;
+                    }
+                    const nodeIds = collectSelectedSourceIds();
+                    list = data.edges.filter((e) => {
+                        if (mode === "incoming") return nodeIds.has(e.toNode);
+                        if (mode === "outgoing") return nodeIds.has(e.fromNode);
+                        return nodeIds.has(e.fromNode) || nodeIds.has(e.toNode);
+                    });
+                }
+                if (!list.length) {
+                    showMessage("没有符合条件的连线", 1500, "info");
+                    return;
+                }
+                const ids = list.map((e) => e.id).filter(Boolean);
+                if (!ids.length) {
+                    showMessage("没有符合条件的连线", 1500, "info");
+                    return;
+                }
+                selected = new Set();
+                selectedEdgeGroup = ids;
+                selectedEdge = ids[0];
+                renderAll();
+                showMessage(`已选中 ${ids.length} 条连线（Delete 可批量删除）`, 1800, "info");
+            };
             const DIRECT_CANVAS_COMMANDS: Record<string, () => void | Promise<void>> = {
                 "swap-nodes": swapSelectedNodes,
                 "zoom-to-selection": zoomToSelection,
+                "select-all-edges": () => selectEdgesByMode("all"),
+                "select-connected-edges": () => selectEdgesByMode("connected"),
+                "select-incoming-edges": () => selectEdgesByMode("incoming"),
+                "select-outgoing-edges": () => selectEdgesByMode("outgoing"),
+                "zoom-to-fit": fitView,
+                "group-selection": groupSelection,
+                "ungroup-selection": ungroupSelection,
+                "wrap-slide": () => addSlideGroup(true),
+                "create-new-slide": () => addSlideGroup(false),
+                "encapsulate-selection": () => { void encapsulateSelection(); },
+                "node-templates": openCanvasTemplatesMenu,
+                "save-node-template": () => { void saveSelectionAsTemplate(); },
+                "set-start-node": () => {
+                    const node = requireSingleSelectedNode("请先选中一个节点，再设为演示起始页");
+                    if (node) toggleStartSlide(node);
+                },
+                "start-presentation": () => openPresentation("start"),
+                "continue-presentation": () => openPresentation("selection"),
+                "end-presentation": () => {
+                    if (!clickPresentationControl("exit")) showMessage("当前未在演示模式", 1500, "info");
+                },
+                "present-previous": () => {
+                    if (!clickPresentationControl("prev")) showMessage("当前未在演示模式", 1500, "info");
+                },
+                "present-next": () => {
+                    if (!clickPresentationControl("next")) showMessage("当前未在演示模式", 1500, "info");
+                },
+                "toggle-collapse-group": () => {
+                    if (selected.size !== 1) {
+                        showMessage("请先选中一个分组节点", 1600, "info");
+                        return;
+                    }
+                    const node = nodeById(Array.from(selected)[0]);
+                    if (!node || node.type !== "group") {
+                        showMessage("请先选中一个分组节点", 1600, "info");
+                        return;
+                    }
+                    toggleGroupCollapsed(node.id);
+                },
+                "flip-horizontal": () => flipSelection("h"),
+                "flip-vertical": () => flipSelection("v"),
+                "copy-wikilink-to-node": () => {
+                    const node = requireSingleSelectedNode("请先选中一个节点后再复制双链");
+                    if (node) void copyNodeWikilink(node);
+                },
+                "export-selected-image": () => { void exportSelectionImage("png"); },
+                "clone-node-up": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") cloneNodeDirection(node, "up"); },
+                "clone-node-down": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") cloneNodeDirection(node, "down"); },
+                "clone-node-left": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") cloneNodeDirection(node, "left"); },
+                "clone-node-right": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") cloneNodeDirection(node, "right"); },
+                "expand-node-up": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") resizeNodeByDirection(node, "up"); },
+                "expand-node-down": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") resizeNodeByDirection(node, "down"); },
+                "expand-node-left": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") resizeNodeByDirection(node, "left"); },
+                "expand-node-right": () => { const node = requireSingleSelectedNode("请先选中一个非分组节点"); if (node && node.type !== "group") resizeNodeByDirection(node, "right"); },
+                "navigate-up": () => navigateNodeDirection("up"),
+                "navigate-down": () => navigateNodeDirection("down"),
+                "navigate-left": () => navigateNodeDirection("left"),
+                "navigate-right": () => navigateNodeDirection("right"),
                 "pull-outgoing-links": () => {
                     if (pullCommandBusy) {
                         showMessage("正在导入出链，请稍候…", 1600, "info");
