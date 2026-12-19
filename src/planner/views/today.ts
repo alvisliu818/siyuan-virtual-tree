@@ -2,6 +2,7 @@
 // 排序刻意按"当下要做什么"来:打卡 → 今天的任务 → 最近的倒数日 → 专注入口,
 // 而不是按功能模块排,每天打开第一眼看到的就该是还没做的那几件事。
 import {ViewCtx} from "../context";
+import {showMessage} from "siyuan";
 import {
     getData,
     getHabits,
@@ -33,6 +34,23 @@ import {openEntry} from "../../components/entry-menu";
 import {basename, dirname} from "../../utils/path";
 import {fileIconHTML} from "../../utils/icons";
 import {openTaskLinkAction, taskLinkBadgesHTML} from "../task-links";
+import {openVaultLogDialog} from "../../components/vault-log-dialog";
+import {openGitLocalHistoryDialog} from "../../components/git-local-dialogs";
+import {findRepoRoot, gitLocalCommitFiles, gitLocalLog} from "../../api/git-local";
+import {getWorkspacePath} from "../../utils/system-path";
+import {
+    dayKeyOf,
+    diffSnapshots,
+    formatVaultLogTime,
+    loadVaultLog,
+    recordVaultLog,
+    scanVaultSignatures,
+    triggerLabel,
+    type VaultLogData,
+    type VaultLogRecord,
+} from "../../utils/vault-log";
+import {getVersionedPaths, getVersions, getVersionStats} from "../../version-control/file-versions";
+import {openLocalVersionHistoryPanel, showVersionHistory} from "../../version-control/version-ui";
 
 export function renderToday(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -75,6 +93,10 @@ export function renderToday(ctx: ViewCtx): void {
     container.appendChild(buildCountdownSection(ctx));
     container.appendChild(buildQuickTimerSection(ctx));
     container.appendChild(buildRecentFilesSection(ctx));
+    container.appendChild(buildTodayChangesSection(ctx));
+    container.appendChild(buildVaultRecordsSection(ctx));
+    container.appendChild(buildGitHistorySection(ctx));
+    container.appendChild(buildSaveHistorySection(ctx));
 }
 
 // ==== 今日执行概览（对齐 Momentum DailyOverview） ====
@@ -519,6 +541,495 @@ function buildRecentFilesSection(ctx: ViewCtx): HTMLElement {
     btn.textContent = "刷新";
     btn.addEventListener("click", () => renderToday(ctx));
     sec.querySelector(".syfe-pl__sechead")!.appendChild(btn);
+    return sec;
+}
+
+// ==== 今日库变化 / 库记录 / Git 历史 / 保存历史（对齐 Obsidian life HOME 的其余区块） ====
+// 说明：今日视图此前只落了 recentFiles；这里把 life HOME 的 todayChanges、vaultLog、
+// gitHistory、saveHistory 也按功能接进来，复用现有 vault-log / git-local / file-versions 能力，
+// 不新增模块目录，也不修改 .sy 文件。
+
+interface TodayScanCache {
+    at: number;
+    files: Record<string, any>;
+    truncated: boolean;
+}
+
+let todayScanCache: TodayScanCache | null = null;
+let vlogFilterDate = "";
+let vlogExpandedId = "";
+let todayGitRoot = "";
+
+function pulseHeaderBtn(sec: HTMLElement, label: string, title: string, onClick: () => void): HTMLButtonElement {
+    const head = sec.querySelector(".syfe-pl__sechead") as HTMLElement | null;
+    let wrap = head?.querySelector(".syfe-pl__pulse-btns") as HTMLElement | null;
+    if (head && !wrap) {
+        wrap = document.createElement("div");
+        wrap.className = "syfe-pl__pulse-btns";
+        head.appendChild(wrap);
+    }
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "b3-button b3-button--outline syfe-pl__pulsebtn";
+    btn.textContent = label;
+    btn.title = title;
+    btn.addEventListener("click", onClick);
+    (wrap || head || sec).appendChild(btn);
+    return btn;
+}
+
+function pulseCountText(added: number, modified: number, deleted: number, renamed: number): string {
+    const parts: string[] = [];
+    if (added) parts.push(`新增 ${added}`);
+    if (modified) parts.push(`修改 ${modified}`);
+    if (deleted) parts.push(`删除 ${deleted}`);
+    if (renamed) parts.push(`重命名 ${renamed}`);
+    return parts.length ? parts.join(" · ") : "无变化";
+}
+
+function pulseFileListHTML(paths: string[], attr: string, clickable = true, limit = 6): string {
+    if (!paths.length) return "";
+    const shown = paths.slice(0, limit);
+    const rows = shown.map((p) => {
+        const cls = `syfe-pl__pulse-filerow${clickable ? "" : " is-static"}`;
+        const clickAttr = clickable ? ` data-${attr}="${escapeHTML(p)}"` : "";
+        return `<div class="${cls}"${clickAttr} title="${escapeHTML(p)}">
+            <span class="syfe-pl__pulse-filename">${escapeHTML(basename(p) || p)}</span>
+            <span class="syfe-pl__pulse-filepath">${escapeHTML(dirname(p) || "")}</span>
+        </div>`;
+    }).join("");
+    const more = paths.length > shown.length ? `<div class="syfe-pl__pulse-more">…还有 ${paths.length - shown.length} 个</div>` : "";
+    return `<div class="syfe-pl__pulse-files">${rows}${more}</div>`;
+}
+
+function pulseRenameListHTML(renamed: Array<{from: string; to: string}>, limit = 6): string {
+    if (!renamed.length) return "";
+    const shown = renamed.slice(0, limit);
+    const rows = shown.map((r) => `<div class="syfe-pl__pulse-filerow" data-renamed-to="${escapeHTML(r.to)}" title="${escapeHTML(r.from)} → ${escapeHTML(r.to)}">
+        <span class="syfe-pl__pulse-filename">${escapeHTML(basename(r.to) || r.to)}</span>
+        <span class="syfe-pl__pulse-filepath">${escapeHTML(basename(r.from) || r.from)} → ${escapeHTML(dirname(r.to) || "")}</span>
+    </div>`).join("");
+    const more = renamed.length > shown.length ? `<div class="syfe-pl__pulse-more">…还有 ${renamed.length - shown.length} 个</div>` : "";
+    return `<div class="syfe-pl__pulse-files">${rows}${more}</div>`;
+}
+
+function buildTodayChangesSection(ctx: ViewCtx): HTMLElement {
+    const sec = sectionShell("", "今日库变化", "");
+    const body = sec.querySelector(".syfe-pl__secbody") as HTMLElement;
+    let loading = false;
+
+    const load = async (forceScan: boolean): Promise<void> => {
+        if (loading) return;
+        loading = true;
+        if (sec.isConnected) {
+            setSectionBody(sec, `<div class="syfe-pl__hintline">正在对比当前库与上次打点…</div>`);
+        }
+        try {
+            const data = await loadVaultLog(ctx.plugin as any);
+            if (!sec.isConnected) return;
+            if (!data.latest || !Object.keys(data.latest.files || {}).length) {
+                setSectionBody(sec, emptyState("还没有库基线快照", "点击右上角「记录快照」建立基线，之后这里会显示新增 / 修改 / 删除 / 重命名"));
+                return;
+            }
+            let scan: TodayScanCache | null = (!forceScan && todayScanCache && Date.now() - todayScanCache.at < 12_000) ? todayScanCache : null;
+            if (!scan) {
+                const r = await scanVaultSignatures(data.settings.ignoreOfficeLocks !== false);
+                scan = {at: Date.now(), files: r.files as Record<string, any>, truncated: r.truncated};
+                todayScanCache = scan;
+            }
+            if (!sec.isConnected) return;
+            const diff = diffSnapshots(data.latest.files as any, scan.files);
+            const total = diff.added.length + diff.modified.length + diff.deleted.length + diff.renamed.length;
+            const baseAt = data.latest.at || 0;
+            const baseDay = baseAt ? dayKeyOf(baseAt) : "";
+            const today = dayKeyOf(Date.now());
+            const baseLabel = !baseAt
+                ? "上次打点"
+                : baseDay === today
+                    ? `今天 ${formatVaultLogTime(baseAt).slice(11)} 最后打点`
+                    : `${formatVaultLogTime(baseAt).slice(5)} 最后打点`;
+            const chips = `
+                <span class="syfe-pl__pulse-chip is-add">新增 <b>${diff.added.length}</b></span>
+                <span class="syfe-pl__pulse-chip is-mod">修改 <b>${diff.modified.length}</b></span>
+                <span class="syfe-pl__pulse-chip is-del">删除 <b>${diff.deleted.length}</b></span>
+                <span class="syfe-pl__pulse-chip is-ren">重命名 <b>${diff.renamed.length}</b></span>`;
+            let details = "";
+            if (total > 0) {
+                const blocks: string[] = [];
+                if (diff.added.length) blocks.push(`<details class="syfe-pl__pulse-detail"><summary>新增 ${diff.added.length}</summary>${pulseFileListHTML(diff.added, "vault-path", true)}</details>`);
+                if (diff.modified.length) blocks.push(`<details class="syfe-pl__pulse-detail"><summary>修改 ${diff.modified.length}</summary>${pulseFileListHTML(diff.modified, "vault-path", true)}</details>`);
+                if (diff.deleted.length) blocks.push(`<details class="syfe-pl__pulse-detail"><summary>删除 ${diff.deleted.length}</summary>${pulseFileListHTML(diff.deleted, "vault-path", false)}</details>`);
+                if (diff.renamed.length) blocks.push(`<details class="syfe-pl__pulse-detail"><summary>重命名 ${diff.renamed.length}</summary>${pulseRenameListHTML(diff.renamed)}</details>`);
+                details = `<div class="syfe-pl__pulse-detailgrid">${blocks.join("")}</div>`;
+            }
+            setSectionBody(sec, `
+                <div class="syfe-pl__pulse-summary">${chips}</div>
+                <div class="syfe-pl__pulse-meta">此刻 vs ${escapeHTML(baseLabel)}${scan.truncated ? " · 扫描已达上限" : ""}${total === 0 ? " · 与基线一致，还没有新变化" : " · 点击分类展开明细"}</div>
+                ${details}`);
+        } catch (e) {
+            if (sec.isConnected) {
+                setSectionBody(sec, emptyState("读取库变化失败", String((e as Error)?.message || e)));
+            }
+        } finally {
+            loading = false;
+        }
+    };
+
+    pulseHeaderBtn(sec, "刷新", "重新扫描当前库并与上次打点比较", () => {
+        todayScanCache = null;
+        void load(true);
+    });
+    const snapBtn = pulseHeaderBtn(sec, "记录快照", "记录一次库快照", () => {
+        void (async () => {
+            snapBtn.disabled = true;
+            snapBtn.textContent = "记录中…";
+            try {
+                const res = await recordVaultLog(ctx.plugin as any, "manual");
+                const n = res.record.added.length + res.record.modified.length + res.record.deleted.length + res.record.renamed.length;
+                showMessage(res.record.first ? "已建立库基线快照" : `已记录库快照：${n} 项变化`, 2600, "info");
+                todayScanCache = null;
+                if (sec.isConnected) renderToday(ctx);
+            } catch (e) {
+                showMessage(`记录库快照失败：${String((e as Error)?.message || e)}`, 3200, "error");
+            } finally {
+                snapBtn.disabled = false;
+                snapBtn.textContent = "记录快照";
+            }
+        })();
+    });
+
+    body.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        const fileEl = target.closest("[data-vault-path]") as HTMLElement | null;
+        if (fileEl) {
+            ev.preventDefault();
+            const path = fileEl.dataset.vaultPath || "";
+            if (path) openEntry(ctx.plugin as any, {kind: "file", path});
+            return;
+        }
+        const renamed = target.closest("[data-renamed-to]") as HTMLElement | null;
+        if (renamed) {
+            const path = renamed.dataset.renamedTo || "";
+            if (path) openEntry(ctx.plugin as any, {kind: "file", path});
+        }
+    });
+
+    void load(false);
+    return sec;
+}
+
+function vlogRecordRowHTML(r: VaultLogRecord, expanded: boolean): string {
+    const counts = r.first
+        ? "首次记录（仅建立基线）"
+        : pulseCountText(r.added?.length || 0, r.modified?.length || 0, r.deleted?.length || 0, r.renamed?.length || 0);
+    let expandedHTML = "";
+    if (expanded) {
+        const blocks: string[] = [];
+        if (r.added?.length) blocks.push(`<div class="syfe-pl__pulse-group"><div class="syfe-pl__pulse-grouptitle">新增 ${r.added.length}</div>${pulseFileListHTML(r.added, "vlog-file", true, 8)}</div>`);
+        if (r.modified?.length) blocks.push(`<div class="syfe-pl__pulse-group"><div class="syfe-pl__pulse-grouptitle">修改 ${r.modified.length}</div>${pulseFileListHTML(r.modified, "vlog-file", true, 8)}</div>`);
+        if (r.deleted?.length) blocks.push(`<div class="syfe-pl__pulse-group"><div class="syfe-pl__pulse-grouptitle">删除 ${r.deleted.length}</div>${pulseFileListHTML(r.deleted, "vlog-file", false, 8)}</div>`);
+        if (r.renamed?.length) blocks.push(`<div class="syfe-pl__pulse-group"><div class="syfe-pl__pulse-grouptitle">重命名 ${r.renamed.length}</div>${pulseRenameListHTML(r.renamed, 8)}</div>`);
+        expandedHTML = `<div class="syfe-pl__pulse-expand">
+            <div class="syfe-pl__pulse-meta">共扫描 ${r.total || 0} 个文件${r.trigger ? ` · ${triggerLabel(r.trigger)}` : ""}</div>
+            ${blocks.length ? blocks.join("") : `<div class="syfe-pl__pulse-more">本次记录没有文件变化。</div>`}
+        </div>`;
+    }
+    return `<div class="syfe-pl__pulse-item" data-vlog-id="${escapeHTML(r.id)}">
+        <div class="syfe-pl__pulse-row" data-vlog-toggle="${escapeHTML(r.id)}">
+            <span class="syfe-pl__pulse-chev">${expanded ? "▾" : "▸"}</span>
+            <span class="syfe-pl__pulse-main">
+                <span class="syfe-pl__pulse-name">${escapeHTML(formatVaultLogTime(r.at))} · ${escapeHTML(triggerLabel(r.trigger))}</span>
+                <span class="syfe-pl__pulse-sub">${escapeHTML(counts)}${r.total ? ` · 共 ${r.total} 个文件` : ""}</span>
+            </span>
+        </div>
+        ${expandedHTML}
+    </div>`;
+}
+
+function buildVaultRecordsSection(ctx: ViewCtx): HTMLElement {
+    const sec = sectionShell("", "库记录", "");
+    const body = sec.querySelector(".syfe-pl__secbody") as HTMLElement;
+    let data: VaultLogData | null = null;
+
+    const renderList = (): void => {
+        const listEl = body.querySelector("[data-role='vlog-list']") as HTMLElement | null;
+        const hintEl = body.querySelector("[data-role='vlog-hint']") as HTMLElement | null;
+        if (!listEl) return;
+        if (!data) return;
+        const all = (data.records || []).slice().sort((a, b) => b.at - a.at);
+        const shown = vlogFilterDate ? all.filter((r) => dayKeyOf(r.at) === vlogFilterDate) : all;
+        if (hintEl) {
+            hintEl.textContent = `${all.length} 条记录${vlogFilterDate ? ` · ${vlogFilterDate} 有 ${shown.length} 条` : ""}`;
+        }
+        if (!shown.length) {
+            listEl.innerHTML = vlogFilterDate
+                ? emptyState(`${vlogFilterDate} 当天没有记录`, "点「全部」清除日期筛选")
+                : emptyState("暂无库记录", "点击右上角「记录快照」生成第一条记录");
+            return;
+        }
+        const listHTML = shown.slice(0, 10).map((r) => vlogRecordRowHTML(r, vlogExpandedId === r.id)).join("");
+        const more = shown.length > 10 ? `<div class="syfe-pl__pulse-more">…还有 ${shown.length - 10} 条记录（点「全部记录」查看完整时间线）</div>` : "";
+        listEl.innerHTML = `<div class="syfe-pl__pulse-list-inner">${listHTML}${more}</div>`;
+    };
+
+    body.innerHTML = `
+        <div class="syfe-pl__pulse-toolbar">
+            <label class="syfe-pl__pulse-filter">日期
+                <input type="date" class="b3-text-field syfe-pl__pulse-date" data-role="vlog-date" value="${escapeHTML(vlogFilterDate)}" aria-label="按日期筛选库记录">
+            </label>
+            <button type="button" class="b3-button b3-button--text syfe-pl__pulseclearbtn" data-act="vlog-clear">全部</button>
+            <span class="syfe-pl__pulse-hint" data-role="vlog-hint">加载中…</span>
+        </div>
+        <div class="syfe-pl__pulse-list" data-role="vlog-list"><div class="syfe-pl__hintline">正在读取库记录…</div></div>`;
+
+    body.addEventListener("change", (ev) => {
+        const input = ev.target as HTMLInputElement;
+        if (input.dataset.role === "vlog-date") {
+            vlogFilterDate = input.value.trim();
+            renderList();
+        }
+    });
+    body.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        if (target.closest("[data-act='vlog-clear']")) {
+            vlogFilterDate = "";
+            const input = body.querySelector("[data-role='vlog-date']") as HTMLInputElement | null;
+            if (input) input.value = "";
+            renderList();
+            return;
+        }
+        const fileEl = target.closest("[data-vlog-file]") as HTMLElement | null;
+        if (fileEl) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const path = fileEl.dataset.vlogFile || "";
+            if (path) openEntry(ctx.plugin as any, {kind: "file", path});
+            return;
+        }
+        const renamed = target.closest("[data-renamed-to]") as HTMLElement | null;
+        if (renamed) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const path = renamed.dataset.renamedTo || "";
+            if (path) openEntry(ctx.plugin as any, {kind: "file", path});
+            return;
+        }
+        const toggle = target.closest("[data-vlog-toggle]") as HTMLElement | null;
+        if (toggle) {
+            const id = toggle.dataset.vlogToggle || "";
+            vlogExpandedId = vlogExpandedId === id ? "" : id;
+            renderList();
+        }
+    });
+
+    const load = async (): Promise<void> => {
+        try {
+            data = await loadVaultLog(ctx.plugin as any);
+            if (!sec.isConnected) return;
+            renderList();
+        } catch (e) {
+            if (!sec.isConnected) return;
+            const listEl = body.querySelector("[data-role='vlog-list']") as HTMLElement | null;
+            if (listEl) listEl.innerHTML = emptyState("读取库记录失败", String((e as Error)?.message || e));
+        }
+    };
+
+    pulseHeaderBtn(sec, "全部记录", "在库变更日志对话框查看完整时间线", () => {
+        void openVaultLogDialog(ctx.plugin as any);
+    });
+    const snapBtn = pulseHeaderBtn(sec, "记录快照", "记录一次库快照", () => {
+        void (async () => {
+            snapBtn.disabled = true;
+            snapBtn.textContent = "记录中…";
+            try {
+                const res = await recordVaultLog(ctx.plugin as any, "manual");
+                const n = res.record.added.length + res.record.modified.length + res.record.deleted.length + res.record.renamed.length;
+                showMessage(res.record.first ? "已建立库基线快照" : `已记录库快照：${n} 项变化`, 2600, "info");
+                todayScanCache = null;
+                data = res.data;
+                if (sec.isConnected) renderToday(ctx);
+            } catch (e) {
+                showMessage(`记录库快照失败：${String((e as Error)?.message || e)}`, 3200, "error");
+            } finally {
+                snapBtn.disabled = false;
+                snapBtn.textContent = "记录快照";
+            }
+        })();
+    });
+
+    void load();
+    return sec;
+}
+
+function fmtGitWhen(raw: string): string {
+    const t = Date.parse(raw);
+    if (!Number.isFinite(t)) return String(raw || "").slice(0, 16);
+    return fmtRecentTime(t);
+}
+
+function gitFilesHTML(files: string[]): string {
+    if (!files.length) return `<div class="syfe-pl__pulse-more">没有文件变更（合并 / 空提交）。</div>`;
+    const shown = files.slice(0, 20);
+    const rows = shown.map((f) => `<div class="syfe-pl__pulse-filerow" data-git-file="${escapeHTML(f)}" title="查看该文件历史：${escapeHTML(f)}">
+        <span class="syfe-pl__pulse-filename">${escapeHTML(basename(f) || f)}</span>
+        <span class="syfe-pl__pulse-filepath">${escapeHTML(dirname(f) || "")}</span>
+    </div>`).join("");
+    const more = files.length > shown.length ? `<div class="syfe-pl__pulse-more">…还有 ${files.length - shown.length} 个文件</div>` : "";
+    return `<div class="syfe-pl__pulse-files">${rows}${more}</div>`;
+}
+
+function buildGitHistorySection(ctx: ViewCtx): HTMLElement {
+    const sec = sectionShell("", "Git 历史", "");
+    const body = sec.querySelector(".syfe-pl__secbody") as HTMLElement;
+    let entries: any[] = [];
+    let root = "";
+    let loading = false;
+    const expanded = new Set<string>();
+    const fileCache = new Map<string, string[]>();
+
+    const render = (): void => {
+        if (!sec.isConnected) return;
+        if (!root) {
+            setSectionBody(sec, emptyState("当前工作空间不在 Git 仓库中", "把工作空间纳入 Git 后，这里会显示最近提交与文件变更"));
+            return;
+        }
+        if (!entries.length) {
+            setSectionBody(sec, emptyState("暂无提交", `仓库：${basename(root) || root}`));
+            return;
+        }
+        const rows = entries.map((c) => {
+            const sha = String(c.sha || "");
+            const open = expanded.has(sha);
+            let files = "";
+            if (open) {
+                const cached = fileCache.get(sha);
+                files = `<div class="syfe-pl__pulse-expand" data-git-files="${escapeHTML(sha)}">${cached ? gitFilesHTML(cached) : `<div class="syfe-pl__pulse-more">正在读取文件列表…</div>`}</div>`;
+            }
+            return `<div class="syfe-pl__pulse-item">
+                <div class="syfe-pl__pulse-row" data-git-sha="${escapeHTML(sha)}" title="${escapeHTML(String(c.subject || ""))}">
+                    <span class="syfe-pl__pulse-chev">${open ? "▾" : "▸"}</span>
+                    <code class="syfe-pl__pulse-code">${escapeHTML(String(c.short || sha.slice(0, 7)))}</code>
+                    <span class="syfe-pl__pulse-main">
+                        <span class="syfe-pl__pulse-name">${escapeHTML(String(c.subject || "(无提交信息)"))}</span>
+                        <span class="syfe-pl__pulse-sub">${escapeHTML(String(c.author || ""))} · ${escapeHTML(fmtGitWhen(String(c.date || "")))}</span>
+                    </span>
+                </div>
+                ${files}
+            </div>`;
+        }).join("");
+        setSectionBody(sec, `<div class="syfe-pl__pulse-meta">仓库：${escapeHTML(basename(root) || root)} · 最近 ${entries.length} 条提交 · 点击提交展开文件</div><div class="syfe-pl__pulse-list-inner">${rows}</div>`);
+    };
+
+    const loadFiles = async (sha: string): Promise<void> => {
+        if (!root || !sha || fileCache.has(sha)) return;
+        try {
+            const files = await gitLocalCommitFiles(root, sha);
+            fileCache.set(sha, files);
+            if (!sec.isConnected) return;
+            const box = body.querySelector(`[data-git-files="${sha}"]`) as HTMLElement | null;
+            if (box && expanded.has(sha)) box.innerHTML = gitFilesHTML(files);
+        } catch (e) {
+            if (!sec.isConnected) return;
+            const box = body.querySelector(`[data-git-files="${sha}"]`) as HTMLElement | null;
+            if (box) box.innerHTML = `<div class="syfe-pl__pulse-more">读取文件列表失败：${escapeHTML(String((e as Error)?.message || e))}</div>`;
+        }
+    };
+
+    const load = async (): Promise<void> => {
+        if (loading) return;
+        loading = true;
+        setSectionBody(sec, `<div class="syfe-pl__hintline">正在读取 Git 历史…</div>`);
+        try {
+            let ws = "";
+            try {
+                ws = getWorkspacePath();
+            } catch {
+                ws = "";
+            }
+            root = todayGitRoot || (ws ? (await findRepoRoot(ws) || "") : "");
+            if (root) todayGitRoot = root;
+            if (!root) {
+                render();
+                return;
+            }
+            entries = await gitLocalLog(root, {limit: 10}).catch(() => []);
+            if (sec.isConnected) render();
+        } catch (e) {
+            if (sec.isConnected) setSectionBody(sec, emptyState("读取 Git 历史失败", String((e as Error)?.message || e)));
+        } finally {
+            loading = false;
+        }
+    };
+
+    body.addEventListener("click", (ev) => {
+        const target = ev.target as HTMLElement;
+        const fileEl = target.closest("[data-git-file]") as HTMLElement | null;
+        if (fileEl) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (root) openGitLocalHistoryDialog(root, fileEl.dataset.gitFile || undefined);
+            return;
+        }
+        const row = target.closest("[data-git-sha]") as HTMLElement | null;
+        if (!row) return;
+        const sha = row.dataset.gitSha || "";
+        if (!sha) return;
+        if (expanded.has(sha)) expanded.delete(sha);
+        else expanded.add(sha);
+        render();
+        if (expanded.has(sha) && !fileCache.has(sha)) void loadFiles(sha);
+    });
+
+    pulseHeaderBtn(sec, "刷新", "重新读取 Git 历史", () => {
+        todayGitRoot = "";
+        void load();
+    });
+    pulseHeaderBtn(sec, "历史视图", "打开 Git 历史对话框", () => {
+        if (root) openGitLocalHistoryDialog(root);
+        else showMessage("当前工作空间不在 Git 仓库中", 2400, "info");
+    });
+
+    void load();
+    return sec;
+}
+
+function buildSaveHistorySection(ctx: ViewCtx): HTMLElement {
+    const stats = getVersionStats();
+    const sec = sectionShell("", "保存历史", stats.files ? `${stats.files} 个文件 · ${stats.versions} 个版本` : "");
+    const body = sec.querySelector(".syfe-pl__secbody") as HTMLElement;
+    const paths = getVersionedPaths();
+    if (!paths.length) {
+        setSectionBody(sec, emptyState("还没有保存历史", "编辑并保存文件后会自动生成版本；右键文件也可手动保存版本"));
+    } else {
+        const shown = paths.slice(0, 10);
+        const rows = shown.map((p) => {
+            const versions = getVersions(p);
+            const latest = versions[0];
+            const when = latest?.time ? fmtRecentTime(latest.time) : "";
+            return `<div class="syfe-pl__recentrow" data-save-path="${escapeHTML(p)}" title="${escapeHTML(p)}">
+                <span class="syfe-pl__pulse-saveicon">◷</span>
+                <span class="syfe-pl__recentbody">
+                    <span class="syfe-pl__recentname">${escapeHTML(basename(p) || p)}</span>
+                    <span class="syfe-pl__recentsub">${escapeHTML(dirname(p) || "")}${versions.length ? ` · ${versions.length} 个版本` : ""}</span>
+                </span>
+                <span class="syfe-pl__recenttime">${escapeHTML(when)}</span>
+            </div>`;
+        }).join("");
+        const more = paths.length > shown.length ? `<div class="syfe-pl__pulse-more">…还有 ${paths.length - shown.length} 个文件（点「全部历史」查看全部）</div>` : "";
+        setSectionBody(sec, `<div class="syfe-pl__recentlist">${rows}</div>${more}`);
+    }
+
+    body.addEventListener("click", (ev) => {
+        const row = (ev.target as HTMLElement).closest("[data-save-path]") as HTMLElement | null;
+        if (!row) return;
+        const path = row.dataset.savePath || "";
+        if (path) showVersionHistory(ctx.plugin as any, path);
+    });
+
+    pulseHeaderBtn(sec, "刷新", "重新读取本地保存历史", () => renderToday(ctx));
+    pulseHeaderBtn(sec, "全部历史", "打开本地版本历史（全部文件）", () => {
+        openLocalVersionHistoryPanel(ctx.plugin as any, "", true);
+    });
     return sec;
 }
 
