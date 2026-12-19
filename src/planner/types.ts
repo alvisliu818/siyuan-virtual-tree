@@ -851,6 +851,135 @@ export function createDefaultStudiesData(): StudiesData {
     };
 }
 
+// ==== 时间管理（时间线 / 日计划 / 周计划 / 周期计划 / 流转流动，参考「时间日志」行为链按功能并入） ====
+
+export type TimeBlockStatus = "pending" | "doing" | "done" | "skipped";
+export type TimeBlockOrigin = "manual" | "week" | "cycle";
+
+/** 某一天时间线上的一个时间段：每个时间做什么 */
+export interface TimeBlock {
+    id: string;
+    title: string;
+    note: string;
+    color: string;
+    /** 开始时间 HH:MM */
+    start: string;
+    /** 结束时间 HH:MM；小于等于开始时间时表示跨到次日（如 23:00–01:00） */
+    end: string;
+    /** 关联任务（可选） */
+    taskId?: string;
+    /** 行为链：本段完成后自动流转到下一个待开始时间段 */
+    flowNext: boolean;
+    origin: TimeBlockOrigin;
+    /** 模板来源 id（周计划/周期计划条目 id），用于重复套用时去重 */
+    originId?: string;
+    status: TimeBlockStatus;
+    startedAt?: number;
+    completedAt?: number;
+}
+
+export interface TimeDayPlan {
+    date: DateKey;
+    blocks: TimeBlock[];
+    note?: string;
+    updatedAt: number;
+}
+
+/** 周计划模板：定义一周里每个星期几做什么（weekdays: 0=周日 … 6=周六） */
+export interface TimeWeekBlock {
+    id: string;
+    weekdays: number[];
+    title: string;
+    note: string;
+    color: string;
+    start: string;
+    end: string;
+    taskId?: string;
+    flowNext: boolean;
+}
+
+/** 周期计划模板：定义一定周期内第几天、什么时间做什么 */
+export interface TimeCycleBlock {
+    id: string;
+    /** 周期内第几天（1..periodDays） */
+    dayIndex: number;
+    title: string;
+    note: string;
+    color: string;
+    start: string;
+    end: string;
+    taskId?: string;
+    flowNext: boolean;
+}
+
+export interface TimeCyclePlan {
+    id: string;
+    name: string;
+    icon: string;
+    color: string;
+    /** 周期长度（天），例如 7 / 30 / 90 */
+    periodDays: number;
+    /** 周期起始锚点：从这一天起每 periodDays 天一轮 */
+    startDate: DateKey;
+    blocks: TimeCycleBlock[];
+    note: string;
+    archived: boolean;
+    order: number;
+    createdAt: number;
+}
+
+/** 正在进行的流转（持久化，重启后仍可恢复已过时长） */
+export interface TimeFlowState {
+    date: DateKey;
+    blockId: string;
+    startedAt: number;
+    /** 是否由上一段完成自动流转而来 */
+    auto?: boolean;
+}
+
+export type TimeFlowResult = "done" | "skipped" | "stopped";
+
+/** 实际流动记录：一段时间的真实开始/结束，用于复盘与统计 */
+export interface TimeFlowLog {
+    id: string;
+    date: DateKey;
+    blockId?: string;
+    title: string;
+    color: string;
+    startedAt: number;
+    endedAt: number;
+    plannedSec: number;
+    durationSec: number;
+    result: TimeFlowResult;
+    auto?: boolean;
+}
+
+export interface TimeManagementData {
+    version: 1;
+    /** YYYY-MM-DD -> 当天时间线（只存已展开或有手动安排的日期） */
+    dayPlans: Record<DateKey, TimeDayPlan>;
+    /** 周计划模板（按星期几重复） */
+    weekBlocks: TimeWeekBlock[];
+    /** 周期计划（自定义周期长度 + 起始日） */
+    cycles: TimeCyclePlan[];
+    flow: TimeFlowState | null;
+    flowLogs: TimeFlowLog[];
+    /** 自动流转：完成一段后自动开始下一待开始段 */
+    autoFlow: boolean;
+}
+
+export function createDefaultTimeManagementData(): TimeManagementData {
+    return {
+        version: 1,
+        dayPlans: {},
+        weekBlocks: [],
+        cycles: [],
+        flow: null,
+        flowLogs: [],
+        autoFlow: true,
+    };
+}
+
 export interface NotificationLogEntry {
     id: string;
     /** 触发时间戳(ms) */
@@ -883,6 +1012,8 @@ export interface PlannerData {
     fitness: FitnessData;
     nutrition: NutritionData;
     studies: StudiesData;
+    /** 时间管理：时间线 / 日计划 / 周计划 / 周期计划 / 流转流动 */
+    timeManagement: TimeManagementData;
     timer: PersistedTimer;
     settings: PlannerSettings;
     /** 已发过的提醒:remindKey -> 触发日 YYYY-MM-DD(去重 + 重启后不重发) */
@@ -968,6 +1099,7 @@ export function createDefaultData(): PlannerData {
         fitness: createDefaultFitnessData(),
         nutrition: createDefaultNutritionData(),
         studies: createDefaultStudiesData(),
+        timeManagement: createDefaultTimeManagementData(),
         notified: {},
         notificationHistory: [],
         googleTasksSync: createDefaultGoogleTasksSyncState(),

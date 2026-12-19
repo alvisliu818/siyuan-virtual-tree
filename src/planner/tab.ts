@@ -17,6 +17,7 @@ import {renderTimerView, patchTimerView} from "./views/timer";
 import {renderStatsView} from "./views/stats";
 import {renderFiles} from "./views/files";
 import {renderCalendar} from "./views/calendar";
+import {renderTimeline} from "./views/timeline";
 import {renderFinance} from "./views/finance";
 import {renderFitness} from "./views/fitness";
 import {renderNutrition} from "./views/nutrition";
@@ -51,6 +52,7 @@ const VIEWS: {id: ViewId; label: string; icon: string}[] = [
     {id: "timer", label: "计时", icon: "⏱️"},
     {id: "countdowns", label: "倒数日", icon: "📅"},
     {id: "calendar", label: "日历", icon: "🗓️"},
+    {id: "timeline", label: "时间管理", icon: "🕰️"},
     {id: "stats", label: "统计", icon: "📊"},
     {id: "files", label: "文件", icon: "📁"},
     {id: "finance", label: "财务", icon: "💰"},
@@ -192,6 +194,9 @@ function render(plugin: IPluginForPlannerTab, host: HTMLElement, view: ViewId): 
             break;
         case "calendar":
             renderCalendar(ctx);
+            break;
+        case "timeline":
+            renderTimeline(ctx);
             break;
         case "stats":
             renderStatsView(ctx);
