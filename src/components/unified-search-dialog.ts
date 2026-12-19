@@ -46,6 +46,8 @@ interface UnifiedHit {
     source: "本地" | "Everything" | "AnyTXT";
     score: number;
     snippet: string;
+    /** 文件最后修改时间（毫秒；来自 SQLite 索引或目录列表，用于最近修改加权） */
+    mtimeMs?: number;
 }
 
 export interface ParsedQuery {
@@ -84,6 +86,132 @@ export function hasPositiveUnifiedQuery(q: ParsedQuery): boolean {
         || q.ext.length || q.tag.length || q.content.length || q.backlink.length);
 }
 
+/** 统一搜索行为（对应 Omnisearch 的行为/权重/界面选项）。 */
+export interface SearchBehavior {
+    downrankFolders: string[];
+    recencyBoost: "off" | "day" | "week" | "month";
+    fuzziness: "0" | "1" | "2";
+    ignoreDiacritics: boolean;
+    showPreviousResults: boolean;
+    vimNavigation: boolean;
+    highlightMatches: boolean;
+    showExcerpt: boolean;
+}
+
+export function readSearchBehavior(config: any): SearchBehavior {
+    const folders = String(config?.searchDownrankFolders ?? "")
+        .split(/[,，]/)
+        .map(s => s.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase())
+        .filter(Boolean);
+    const rec = config?.searchRecencyBoost;
+    const fuzzy = config?.searchFuzziness;
+    return {
+        downrankFolders: Array.from(new Set(folders)),
+        recencyBoost: rec === "day" || rec === "week" || rec === "month" ? rec : "off",
+        fuzziness: fuzzy === "0" || fuzzy === "2" ? fuzzy : "1",
+        ignoreDiacritics: config?.searchIgnoreDiacritics !== false,
+        showPreviousResults: config?.searchShowPreviousResults !== false,
+        vimNavigation: config?.searchVimNavigation === true,
+        highlightMatches: config?.searchHighlightMatches !== false,
+        showExcerpt: config?.searchShowExcerpt !== false,
+    };
+}
+
+/** 大小写折叠 + 可选去除拉丁变音符号。索引与查询两侧使用同一函数。 */
+export function foldSearchText(text: string, ignoreDiacritics = true): string {
+    let s = String(text ?? "");
+    if (ignoreDiacritics) {
+        try {
+            s = s.normalize("NFD").replace(/\p{M}+/gu, "");
+        } catch { /* 旧环境不支持 Unicode 属性时退回普通小写比较 */ }
+    }
+    return s.toLowerCase();
+}
+
+function levenshteinWithin(a: string, b: string, max: number): boolean {
+    if (Math.abs(a.length - b.length) > max) return false;
+    let prev = Array.from({length: b.length + 1}, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        let rowMin = i;
+        for (let j = 1; j <= b.length; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+            cur[j] = v;
+            if (v < rowMin) rowMin = v;
+        }
+        if (rowMin > max) return false;
+        prev = cur;
+    }
+    return prev[b.length] <= max;
+}
+
+/** 文件名/标题模糊匹配：仅对拉丁字母/数字词启用，按编辑距离阈值匹配单个词或去扩展名后的整名。 */
+export function fuzzyNameMatch(name: string, term: string, fuzziness: "0" | "1" | "2", ignoreDiacritics = true): boolean {
+    if (fuzziness === "0") return false;
+    const t = foldSearchText(term, ignoreDiacritics).trim();
+    if (t.length < 3 || !/^[a-z0-9._-]+$/.test(t)) return false;
+    const n = foldSearchText(name, ignoreDiacritics);
+    const max = fuzziness === "2" && t.length >= 6 ? 2 : 1;
+    const stem = n.replace(/\.[a-z0-9]{1,12}$/i, "");
+    const tokens = n.split(/[^a-z0-9]+/).filter(Boolean);
+    for (const cand of [...tokens, stem, n]) {
+        if (cand && cand !== t && Math.abs(cand.length - t.length) <= max && levenshteinWithin(cand, t, max)) return true;
+    }
+    return false;
+}
+
+function parseUpdatedMs(raw: unknown): number {
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    const s = String(raw ?? "").trim();
+    if (!s) return 0;
+    if (/^\d{10,}$/.test(s)) return Number(s);
+    let ms = Date.parse(s);
+    if (!Number.isFinite(ms)) {
+        const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);
+        if (m) {
+            const zone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(s) ? "" : "+08:00";
+            ms = Date.parse(`${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}T${m[4].padStart(2, "0")}:${m[5]}:${m[6] || "00"}${zone}`);
+        }
+    }
+    return Number.isFinite(ms) ? ms : 0;
+}
+
+function pathInDownrankedFolder(path: string, folders: string[]): boolean {
+    if (!folders.length) return false;
+    const normalized = String(path || "").replace(/\\/g, "/").toLowerCase();
+    const segments = normalized.split("/").filter(Boolean);
+    for (const folder of folders) {
+        if (folder.includes("/")) {
+            if (`/${normalized}/`.includes(`/${folder}/`)) return true;
+        } else if (segments.includes(folder)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** 对结果应用降权目录、最近修改加权并统一排序（导出便于检测与复用）。 */
+export function rankUnifiedHits(
+    hits: UnifiedHit[],
+    opts: {downrankFolders?: string[] | string; recencyBoost?: string; now?: number} = {},
+): UnifiedHit[] {
+    const folders = Array.isArray(opts.downrankFolders)
+        ? opts.downrankFolders
+        : readSearchBehavior({searchDownrankFolders: opts.downrankFolders}).downrankFolders;
+    const rec = opts.recencyBoost;
+    const days = rec === "day" ? 1 : rec === "week" ? 7 : rec === "month" ? 30 : 0;
+    const now = opts.now ?? Date.now();
+    return hits.map(hit => {
+        let score = Number(hit.score) || 0;
+        if (folders.length && pathInDownrankedFolder(hit.path, folders)) score *= 0.35;
+        if (days > 0 && hit.mtimeMs && hit.mtimeMs > 0 && now - hit.mtimeMs <= days * 86400000) {
+            score = score * 1.25 + 15;
+        }
+        return {...hit, score};
+    }).sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+}
+
 interface SearchPrefs {
     history: string[];
     pinned: string[];
@@ -92,6 +220,45 @@ interface SearchPrefs {
 
 function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+function escapeRegExp(s: string): string {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function queryHighlightTerms(q: ParsedQuery): string[] {
+    return Array.from(new Set(
+        [...q.textTerms, ...q.phrases, ...q.file, ...q.path, ...q.content, ...q.tag, ...q.backlink]
+            .map(t => String(t || "").trim())
+            .filter(t => t.length >= 1),
+    )).sort((a, b) => b.length - a.length);
+}
+
+/** 安全高亮：先切分明文片段再逐段转义，避免把 HTML 实体/标签包进 <mark>。 */
+function highlightUnifiedHtml(text: string, terms: string[], enabled: boolean): string {
+    const raw = String(text ?? "");
+    const usable = enabled ? terms.filter(Boolean) : [];
+    if (!usable.length) return esc(raw);
+    let re: RegExp;
+    try {
+        re = new RegExp(`(${usable.map(escapeRegExp).join("|")})`, "gi");
+    } catch {
+        return esc(raw);
+    }
+    let out = "";
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(raw))) {
+        if (!m[0]) {
+            re.lastIndex++;
+            continue;
+        }
+        out += esc(raw.slice(last, m.index));
+        out += `<mark class="syfe-unified__mark">${esc(m[0])}</mark>`;
+        last = m.index + m[0].length;
+    }
+    out += esc(raw.slice(last));
+    return out;
 }
 
 export function parseUnifiedQuery(input: string): ParsedQuery {
@@ -166,45 +333,51 @@ function hasBacklinkTo(content: string, target: string): boolean {
     return re.test(content);
 }
 
-function matchesQuery(hit: {name: string; path: string; ext?: string; tags?: string[]; content?: string}, q: ParsedQuery): boolean {
-    const name = hit.name.toLowerCase();
-    const path = hit.path.toLowerCase();
-    const content = (hit.content ?? "").toLowerCase();
-    const ext = (hit.ext ?? extname(hit.name)).toLowerCase();
-    const tags = (hit.tags ?? []).map(t => t.toLowerCase());
+function matchesQuery(hit: {name: string; path: string; ext?: string; tags?: string[]; content?: string}, q: ParsedQuery, behavior: SearchBehavior = readSearchBehavior({})): boolean {
+    const fold = (s: string) => foldSearchText(s, behavior.ignoreDiacritics);
+    const name = fold(hit.name);
+    const path = fold(hit.path);
+    const content = fold(hit.content ?? "");
+    const ext = fold(hit.ext ?? extname(hit.name));
+    const tags = (hit.tags ?? []).map(fold);
     const haystack = `${name}\n${path}\n${content}`;
-    for (const term of q.file) if (!name.includes(term)) return false;
-    for (const term of q.path) if (!path.includes(term)) return false;
-    for (const term of q.ext) if (ext !== `.${term.replace(/^\./, "")}`) return false;
-    for (const term of q.tag) if (!tags.some(t => t === term || t.startsWith(`${term}/`))) return false;
-    for (const term of q.content) if (!content.includes(term)) return false;
-    for (const term of q.backlink) if (!hasBacklinkTo(content, term)) return false;
-    for (const term of q.textTerms) if (!haystack.includes(term)) return false;
-    for (const phrase of q.phrases) if (!haystack.includes(phrase)) return false;
+    for (const term of q.file) if (!name.includes(fold(term))) return false;
+    for (const term of q.path) if (!path.includes(fold(term))) return false;
+    for (const term of q.ext) if (ext !== `.${fold(term).replace(/^\./, "")}`) return false;
+    for (const term of q.tag) if (!tags.some(t => t === fold(term) || t.startsWith(`${fold(term)}/`))) return false;
+    for (const term of q.content) if (!content.includes(fold(term))) return false;
+    for (const term of q.backlink) if (!hasBacklinkTo(content, fold(term))) return false;
+    for (const term of q.textTerms) {
+        const t = fold(term);
+        if (!haystack.includes(t) && !fuzzyNameMatch(name, term, behavior.fuzziness, behavior.ignoreDiacritics)) return false;
+    }
+    for (const phrase of q.phrases) if (!haystack.includes(fold(phrase))) return false;
     // 排除项：任意命中即淘汰
-    for (const term of q.notFile) if (name.includes(term)) return false;
-    for (const term of q.notPath) if (path.includes(term)) return false;
-    for (const term of q.notExt) if (ext === `.${term.replace(/^\./, "")}`) return false;
-    for (const term of q.notTag) if (tags.some(t => t === term || t.startsWith(`${term}/`))) return false;
-    for (const term of q.notContent) if (content.includes(term)) return false;
-    for (const term of q.notBacklink) if (hasBacklinkTo(content, term)) return false;
-    for (const term of q.notText) if (haystack.includes(term)) return false;
-    for (const phrase of q.notPhrases) if (haystack.includes(phrase)) return false;
+    for (const term of q.notFile) if (name.includes(fold(term))) return false;
+    for (const term of q.notPath) if (path.includes(fold(term))) return false;
+    for (const term of q.notExt) if (ext === `.${fold(term).replace(/^\./, "")}`) return false;
+    for (const term of q.notTag) if (tags.some(t => t === fold(term) || t.startsWith(`${fold(term)}/`))) return false;
+    for (const term of q.notContent) if (content.includes(fold(term))) return false;
+    for (const term of q.notBacklink) if (hasBacklinkTo(content, fold(term))) return false;
+    for (const term of q.notText) if (haystack.includes(fold(term))) return false;
+    for (const phrase of q.notPhrases) if (haystack.includes(fold(phrase))) return false;
     return true;
 }
 
-function scoreLocalHit(q: ParsedQuery, name: string, path: string, content: string): number {
+function scoreLocalHit(q: ParsedQuery, name: string, path: string, content: string, behavior: SearchBehavior = readSearchBehavior({})): number {
     let score = 0;
-    const lowerName = name.toLowerCase();
-    const lowerPath = path.toLowerCase();
-    const lowerContent = content.toLowerCase();
+    const fold = (s: string) => foldSearchText(s, behavior.ignoreDiacritics);
+    const lowerName = fold(name);
+    const lowerPath = fold(path);
+    const lowerContent = fold(content);
     const terms = [...q.textTerms, ...q.phrases];
     for (const rawTerm of terms) {
-        const text = rawTerm.toLowerCase();
+        const text = fold(rawTerm);
         if (!text) continue;
         const isPhrase = q.phrases.includes(rawTerm);
         if (lowerName === text) score += 120;
         else if (lowerName.includes(text)) score += 60 + (lowerName.startsWith(text) ? 25 : 0);
+        else if (fuzzyNameMatch(lowerName, rawTerm, behavior.fuzziness, behavior.ignoreDiacritics)) score += 22;
         if (lowerPath.includes(text)) score += 18;
         let count = 0;
         let at = 0;
@@ -301,10 +474,13 @@ async function savePrefs(plugin: any, prefs: SearchPrefs): Promise<void> {
 
 export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): Promise<void> {
     const prefs = await loadPrefs(plugin);
+    const behavior = readSearchBehavior(plugin?.config);
     let cancelToken = 0;
     let busy = false;
     let lastResults: UnifiedHit[] = [];
     let sourceStatus: string[] = [];
+    let activeIndex = -1;
+    let lastHighlightTerms: string[] = [];
 
     const dialog = new Dialog({
         title: "搜索面板 · 统一搜索",
@@ -333,6 +509,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
             <div class="syfe-unified__list" data-role="list"></div>
             <div class="syfe-unified__foot">
                 <button class="b3-button b3-button--text" data-act="copy-all">复制结果路径</button>
+                <span class="syfe-unified__keyhint" data-role="keyhint">↑↓ 选择 · Enter 打开${behavior.vimNavigation ? " · Ctrl+J/K 或 Ctrl+N/P" : ""} · 降权目录 ${behavior.downrankFolders.length || 0} · 模糊 ${behavior.fuzziness}</span>
                 <span data-role="footstatus"></span>
             </div>
         </div>`,
@@ -382,6 +559,25 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         }
     };
 
+    const syncActiveRow = (scroll = false) => {
+        const rows = Array.from(listEl.querySelectorAll<HTMLElement>(".syfe-unified__item"));
+        rows.forEach((row, idx) => row.classList.toggle("is-active", idx === activeIndex));
+        if (scroll && activeIndex >= 0 && rows[activeIndex]) {
+            rows[activeIndex].scrollIntoView({block: "nearest"});
+        }
+    };
+
+    const moveActive = (delta: number) => {
+        if (!lastResults.length) return;
+        if (activeIndex < 0) activeIndex = delta > 0 ? 0 : lastResults.length - 1;
+        else activeIndex = Math.max(0, Math.min(lastResults.length - 1, activeIndex + delta));
+        syncActiveRow(true);
+    };
+
+    const openActive = () => {
+        if (activeIndex >= 0 && activeIndex < lastResults.length) openHit(lastResults[activeIndex]);
+    };
+
     const renderResults = () => {
         listEl.innerHTML = "";
         statusEl.textContent = busy ? statusEl.textContent : sourceStatus.join(" · ") || "";
@@ -389,21 +585,29 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
             if (!busy) listEl.innerHTML = `<div class="syfe-unified__empty">没有结果。试试更短的关键词，或使用 file:/path:/ext:/tag:/content:/backlink:、-排除项、-"精确短语" 缩小范围。</div>`;
             return;
         }
-        for (const hit of lastResults) {
+        lastResults.forEach((hit, idx) => {
             const row = document.createElement("div");
-            row.className = "syfe-unified__item";
+            row.className = "syfe-unified__item" + (idx === activeIndex ? " is-active" : "");
+            const nameHtml = highlightUnifiedHtml(hit.name, lastHighlightTerms, behavior.highlightMatches);
+            const pathHtml = highlightUnifiedHtml(hit.path, lastHighlightTerms, behavior.highlightMatches);
+            const snippetHtml = hit.snippet && behavior.showExcerpt
+                ? `<span class="syfe-unified__snippet">${highlightUnifiedHtml(hit.snippet, lastHighlightTerms, behavior.highlightMatches)}</span>`
+                : "";
             row.innerHTML = `<button class="syfe-unified__hit" title="${esc(hit.path)}">
                     <span class="syfe-unified__source syfe-unified__source--${hit.source === "本地" ? "local" : hit.source.toLowerCase()}">${esc(hit.source)}</span>
                     <span class="syfe-unified__main">
-                        <span class="syfe-unified__name">${esc(hit.name)}</span>
-                        <span class="syfe-unified__path">${esc(hit.path)}</span>
-                        ${hit.snippet ? `<span class="syfe-unified__snippet">${esc(hit.snippet)}</span>` : ""}
+                        <span class="syfe-unified__name">${nameHtml}</span>
+                        <span class="syfe-unified__path">${pathHtml}</span>
+                        ${snippetHtml}
                     </span>
                     <span class="syfe-unified__score">${hit.score.toFixed(1)}</span>
                 </button>
                 <button class="b3-button b3-button--text syfe-unified__mini" data-act="copy-path">路径</button>
                 <button class="b3-button b3-button--text syfe-unified__mini" data-act="copy-link">双链</button>`;
-            row.querySelector(".syfe-unified__hit")?.addEventListener("click", () => openHit(hit));
+            row.querySelector(".syfe-unified__hit")?.addEventListener("click", () => {
+                activeIndex = idx;
+                openHit(hit);
+            });
             row.querySelector('[data-act="copy-path"]')?.addEventListener("click", async () => {
                 await copyText(hit.path);
                 footStatusEl.textContent = "已复制路径";
@@ -413,7 +617,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                 footStatusEl.textContent = "已复制双链";
             });
             listEl.appendChild(row);
-        }
+        });
     };
 
     const runSearch = async () => {
@@ -426,8 +630,10 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
         busy = true;
         lastResults = [];
         sourceStatus = [];
+        activeIndex = -1;
         footStatusEl.textContent = "";
         const qParsed = parseUnifiedQuery(raw);
+        lastHighlightTerms = queryHighlightTerms(qParsed);
         if (!hasPositiveUnifiedQuery(qParsed)) {
             showMessage("请至少输入一个关键词或正向字段条件（file:/path:/ext:/tag:/content:/backlink:）；排除项需配合正向条件使用", 3200, "info");
             busy = false;
@@ -484,6 +690,8 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         weightRules,
                         limit: 80,
                         snippetQuery,
+                        fuzziness: behavior.fuzziness,
+                        ignoreDiacritics: behavior.ignoreDiacritics,
                         query: qParsed,
                     };
                     try {
@@ -507,6 +715,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                             source: "本地" as const,
                             score: (Number(h.score) || 0) * localWeight,
                             snippet: String(h.snippet || ""),
+                            mtimeMs: Number(h.mtimeMs) || 0,
                         })).filter((h: UnifiedHit) => !!h.path);
                         return {
                             source: "本地",
@@ -565,7 +774,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         let text = contentIndexed ? freshEntry!.text : "";
                         let tags = contentIndexed ? freshEntry!.tags : [];
                         // 先用 file:/path:/ext: 预过滤,不合格的文件连正文都不读
-                        const passesMeta = matchesQuery({name, path: file.path, ext, tags: [], content: ""}, metaOnlyQuery);
+                        const passesMeta = matchesQuery({name, path: file.path, ext, tags: [], content: ""}, metaOnlyQuery, behavior);
                         let hitCache = false;
                         let extractedNow = false;
                         if (needContent) {
@@ -611,8 +820,8 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                         if (item.hitCache) cacheHits++;
                         if (item.extractedNow) indexedNow++;
                         const meta = {name, path: file.path, ext, tags, content: text};
-                        if (!matchesQuery(meta, qParsed)) continue;
-                        const score = (scoreLocalHit(qParsed, name, file.path, text) + weightForPath(file.path, rules)) * localWeight;
+                        if (!matchesQuery(meta, qParsed, behavior)) continue;
+                        const score = (scoreLocalHit(qParsed, name, file.path, text, behavior) + weightForPath(file.path, rules)) * localWeight;
                         if (score <= 0) continue;
                         const snippetQuery = qParsed.text || qParsed.phrases[0] || qParsed.content[0] || qParsed.tag[0] || qParsed.backlink[0] || plain;
                         hits.push({
@@ -621,6 +830,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                             source: "本地",
                             score,
                             snippet: needContent && text && snippetQuery ? snippetOf(text, snippetQuery) : "",
+                            mtimeMs: parseUpdatedMs(file.updated),
                         });
                     }
                     statusEl.textContent = `本地文件 ${Math.min(files.length, i + concurrency)}/${files.length}${truncated ? "（已达扫描上限）" : ""}…`;
@@ -650,7 +860,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                             score: (40 + weightForPath(path, rules)) * everythingWeight,
                             snippet: h.isDir ? "文件夹" : "",
                         };
-                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery));
+                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery, behavior));
                     return {source: "Everything", hits, note: `Everything ${hits.length}`};
                 } catch (e) {
                     return {source: "Everything", hits: [] as UnifiedHit[], note: `Everything 失败：${(e as Error)?.message || e}`};
@@ -670,7 +880,7 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                             score: (35 + weightForPath(path, rules)) * anytxtWeight,
                             snippet: "",
                         };
-                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery));
+                    }).filter(h => matchesQuery({name: h.name, path: h.path, ext: extname(h.path)}, externalMetaQuery, behavior));
                     return {source: "AnyTXT", hits, note: `AnyTXT ${hits.length}`};
                 } catch (e) {
                     return {source: "AnyTXT", hits: [] as UnifiedHit[], note: `AnyTXT 失败：${(e as Error)?.message || e}`};
@@ -696,8 +906,12 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
                     sourceStatus.push(`某来源失败：${(item.reason as Error)?.message || item.reason}`);
                 }
             }
-            merged.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-            lastResults = merged.slice(0, 100);
+            const ranked = rankUnifiedHits(merged, {
+                downrankFolders: behavior.downrankFolders,
+                recencyBoost: behavior.recencyBoost,
+            });
+            lastResults = ranked.slice(0, 100);
+            activeIndex = lastResults.length ? 0 : -1;
             prefs.history = [raw, ...prefs.history.filter(h => h !== raw)].slice(0, 20);
             await savePrefs(plugin, prefs);
             renderChips();
@@ -711,9 +925,33 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
 
     q<HTMLButtonElement>('[data-act="run"]').addEventListener("click", () => void runSearch());
     queryEl.addEventListener("keydown", ev => {
+        const key = ev.key.toLowerCase();
+        if (ev.key === "ArrowDown" && lastResults.length) {
+            ev.preventDefault();
+            moveActive(1);
+            return;
+        }
+        if (ev.key === "ArrowUp" && lastResults.length) {
+            ev.preventDefault();
+            moveActive(-1);
+            return;
+        }
+        if (behavior.vimNavigation && ev.ctrlKey && !ev.altKey && lastResults.length) {
+            if (key === "j" || key === "n") {
+                ev.preventDefault();
+                moveActive(1);
+                return;
+            }
+            if (key === "k" || key === "p") {
+                ev.preventDefault();
+                moveActive(-1);
+                return;
+            }
+        }
         if (ev.key === "Enter") {
             ev.preventDefault();
-            void runSearch();
+            if (activeIndex >= 0 && lastResults.length) openActive();
+            else void runSearch();
         }
     });
     q<HTMLButtonElement>('[data-act="pin"]').addEventListener("click", async () => {
@@ -737,6 +975,12 @@ export async function openUnifiedSearchDialog(plugin: any, initialQuery = ""): P
     });
 
     renderChips();
-    if (initialQuery.trim()) void runSearch();
-    else window.setTimeout(() => queryEl.focus(), 30);
+    if (initialQuery.trim()) {
+        void runSearch();
+    } else if (behavior.showPreviousResults && prefs.history[0]) {
+        queryEl.value = prefs.history[0];
+        void runSearch();
+    } else {
+        window.setTimeout(() => queryEl.focus(), 30);
+    }
 }

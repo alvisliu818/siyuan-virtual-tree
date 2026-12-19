@@ -118,6 +118,7 @@
 .syfe-unified__status { flex: 1; text-align: right; }
 .syfe-unified__item { display: flex; align-items: center; gap: 4px; border-radius: 6px; }
 .syfe-unified__item:hover { background: var(--b3-theme-surface-lighter); }
+.syfe-unified__item.is-active { background: var(--b3-theme-primary-lightest); box-shadow: inset 2px 0 0 var(--b3-theme-primary); }
 .syfe-unified__hit { display: flex; align-items: center; gap: 8px; flex: 1; padding: 6px; border: none; background: transparent; color: var(--b3-theme-on-background); text-align: left; cursor: pointer; min-width: 0; }
 .syfe-unified__source { flex: 0 0 auto; font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); }
 .syfe-unified__source--everything { background: #fff1d6; color: #9a6200; }
@@ -125,6 +126,8 @@
 .syfe-unified__name { font-size: 13px; font-weight: 600; }
 .syfe-unified__mini { padding: 2px 5px; min-height: 20px; height: auto; font-size: 11px; }
 .syfe-unified__foot { display: flex; align-items: center; gap: 8px; }
+.syfe-unified__keyhint { flex: 1; font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-unified__mark { background: rgba(255, 208, 64, .38); color: inherit; border-radius: 2px; padding: 0 1px; }
 
 .syfe-dict__foot #syfe-dict-due { color: var(--b3-theme-primary); font-size: 12px; }
 /* 相关笔记 AI 关联分析 */

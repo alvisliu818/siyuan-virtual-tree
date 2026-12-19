@@ -896,6 +896,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 全局搜索服务地址(Everything 文件名 / AnyTXT 全文)
     private searchEverythingUrlInput?: HTMLInputElement;
     private searchAnytxtUrlInput?: HTMLInputElement;
+    // 统一搜索行为（对齐 Omnisearch）
+    private searchDownrankFoldersInput?: HTMLInputElement;
+    private searchRecencyBoostSelect?: HTMLSelectElement;
+    private searchFuzzinessSelect?: HTMLSelectElement;
+    private searchIgnoreDiacriticsInput?: HTMLInputElement;
+    private searchShowPreviousResultsInput?: HTMLInputElement;
+    private searchVimNavigationInput?: HTMLInputElement;
+    private searchHighlightMatchesInput?: HTMLInputElement;
+    private searchShowExcerptInput?: HTMLInputElement;
     private terminalBackendSelect?: HTMLSelectElement;
     private terminalServerUrlInput?: HTMLInputElement;
     private siyuanWorkspacePathInput?: HTMLInputElement;
@@ -7972,6 +7981,45 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.searchAnytxtUrlInput.placeholder = "http://127.0.0.1:9920";
         addRow("fileTree", "AnyTXT 服务地址", "全局搜索范围「AnyTXT」连接的 AnyTXT Searcher 内建 SDK 服务(JSON-RPC),全盘全文搜索。桌面端保持 AnyTXT 运行即可;刚启动还在建索引时可能搜不到东西", this.searchAnytxtUrlInput);
 
+        // 统一搜索行为（对齐 Obsidian Omnisearch 的行为/索引/权重设置）
+        this.searchDownrankFoldersInput = document.createElement("input");
+        this.searchDownrankFoldersInput.className = "b3-text-field";
+        this.searchDownrankFoldersInput.type = "text";
+        this.searchDownrankFoldersInput.placeholder = "archive,templates/drafts";
+        addRow("fileTree", "降权目录", "逗号分隔的目录名或路径段(如 archive,templates/drafts)。命中的统一搜索结果仍会返回只是排序靠后;留空关闭", this.searchDownrankFoldersInput);
+
+        this.searchRecencyBoostSelect = document.createElement("select");
+        this.searchRecencyBoostSelect.className = "b3-select";
+        this.searchRecencyBoostSelect.innerHTML = `<option value="off">关闭</option><option value="day">24 小时内</option><option value="week">7 天内</option><option value="month">30 天内</option>`;
+        addRow("fileTree", "最近修改加权", "在选定时间窗内修改过的文件在统一搜索中加分(对齐 Omnisearch 的 Recency boost);off 关闭", this.searchRecencyBoostSelect);
+
+        this.searchFuzzinessSelect = document.createElement("select");
+        this.searchFuzzinessSelect.className = "b3-select";
+        this.searchFuzzinessSelect.innerHTML = `<option value="0">精确</option><option value="1">轻度(1 个编辑距离)</option><option value="2">宽松(最多 2 个)</option>`;
+        addRow("fileTree", "文件名模糊程度", "统一搜索中文件名/标题匹配允许的拼写误差;0 等价于精确子串,数值越大召回越多但噪音也更多", this.searchFuzzinessSelect);
+
+        const makeSearchCheck = (id: string): HTMLInputElement => {
+            const chk = document.createElement("input");
+            chk.type = "checkbox";
+            chk.className = "b3-switch fn__flex-center";
+            chk.id = id;
+            return chk;
+        };
+        this.searchIgnoreDiacriticsInput = makeSearchCheck("syfe-set-search-diacritics");
+        addRow("fileTree", "忽略变音符号", "搜索时把 café 与 cafe、naïve 与 naive 视为等价", this.searchIgnoreDiacriticsInput);
+
+        this.searchShowPreviousResultsInput = makeSearchCheck("syfe-set-search-prev");
+        addRow("fileTree", "打开时回填上次查询", "打开统一搜索面板且没有初始关键词时,自动填入最近一次查询并执行(对齐 Omnisearch 的 Show previous query results)", this.searchShowPreviousResultsInput);
+
+        this.searchVimNavigationInput = makeSearchCheck("syfe-set-search-vim");
+        addRow("fileTree", "Vim 风格结果导航", "统一搜索中除方向键外,可用 Ctrl+J/N 移到下一条、Ctrl+K/P 移到上一条;Enter 打开当前高亮结果", this.searchVimNavigationInput);
+
+        this.searchHighlightMatchesInput = makeSearchCheck("syfe-set-search-hl");
+        addRow("fileTree", "高亮匹配词", "在统一搜索结果的标题、路径与摘要中用高亮标出查询词", this.searchHighlightMatchesInput);
+
+        this.searchShowExcerptInput = makeSearchCheck("syfe-set-search-excerpt");
+        addRow("fileTree", "显示内容摘要", "在统一搜索结果中显示命中位置的正文摘要;关闭后只显示标题与路径", this.searchShowExcerptInput);
+
         const unifiedSearchBtn = document.createElement("button");
         unifiedSearchBtn.className = "b3-button b3-button--outline";
         unifiedSearchBtn.textContent = "打开统一搜索…";
@@ -8713,6 +8761,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.fileTreeRootInput) this.fileTreeRootInput.value = this.config.fileTreeRoot;
         if (this.searchEverythingUrlInput) this.searchEverythingUrlInput.value = this.config.searchEverythingUrl || DEFAULT_CONFIG.searchEverythingUrl;
         if (this.searchAnytxtUrlInput) this.searchAnytxtUrlInput.value = this.config.searchAnytxtUrl || DEFAULT_CONFIG.searchAnytxtUrl;
+        if (this.searchDownrankFoldersInput) this.searchDownrankFoldersInput.value = this.config.searchDownrankFolders || "";
+        if (this.searchRecencyBoostSelect) this.searchRecencyBoostSelect.value = this.config.searchRecencyBoost || "off";
+        if (this.searchFuzzinessSelect) this.searchFuzzinessSelect.value = this.config.searchFuzziness || "1";
+        if (this.searchIgnoreDiacriticsInput) this.searchIgnoreDiacriticsInput.checked = this.config.searchIgnoreDiacritics !== false;
+        if (this.searchShowPreviousResultsInput) this.searchShowPreviousResultsInput.checked = this.config.searchShowPreviousResults !== false;
+        if (this.searchVimNavigationInput) this.searchVimNavigationInput.checked = this.config.searchVimNavigation === true;
+        if (this.searchHighlightMatchesInput) this.searchHighlightMatchesInput.checked = this.config.searchHighlightMatches !== false;
+        if (this.searchShowExcerptInput) this.searchShowExcerptInput.checked = this.config.searchShowExcerpt !== false;
         if (this.externalStorageRootInput) this.externalStorageRootInput.value = this.config.externalStorageRoot || "";
         if (this.terminalBackendSelect) this.terminalBackendSelect.value = this.config.terminalBackend || "auto";
         if (this.terminalServerUrlInput) this.terminalServerUrlInput.value = this.config.terminalServerUrl;
@@ -9264,6 +9320,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             fileTreeRoot: (this.fileTreeRootInput?.value || "").trim() || "/data",
             searchEverythingUrl: (this.searchEverythingUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchEverythingUrl,
             searchAnytxtUrl: (this.searchAnytxtUrlInput?.value || "").trim() || DEFAULT_CONFIG.searchAnytxtUrl,
+            searchDownrankFolders: (this.searchDownrankFoldersInput?.value || "").trim(),
+            searchRecencyBoost: (this.searchRecencyBoostSelect?.value as EditorConfig["searchRecencyBoost"]) || "off",
+            searchFuzziness: (this.searchFuzzinessSelect?.value as EditorConfig["searchFuzziness"]) || "1",
+            searchIgnoreDiacritics: this.searchIgnoreDiacriticsInput?.checked ?? true,
+            searchShowPreviousResults: this.searchShowPreviousResultsInput?.checked ?? true,
+            searchVimNavigation: this.searchVimNavigationInput?.checked ?? false,
+            searchHighlightMatches: this.searchHighlightMatchesInput?.checked ?? true,
+            searchShowExcerpt: this.searchShowExcerptInput?.checked ?? true,
             externalStorageRoot: (this.externalStorageRootInput?.value || "").trim(),
             terminalBackend: (this.terminalBackendSelect?.value as "auto" | "builtin" | "server") || "auto",
             terminalShell: (this.terminalShellSelect?.value as string) || "auto",
