@@ -4551,6 +4551,72 @@
 .syfe-pl__recentsub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; opacity: 0.65; }
 .syfe-pl__recenttime { flex: none; font-size: 11px; opacity: 0.6; white-space: nowrap; }
 
+/* 0.6.226 今日视图：life HOME 其余区块（今日库变化 / 库记录 / Git 历史 / 保存历史） */
+.syfe-pl__pulse-btns { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex-wrap: wrap; }
+.syfe-pl__pulsebtn { padding: 1px 8px; font-size: 11px; line-height: 1.6; min-height: 0; height: auto; white-space: nowrap; }
+.syfe-pl__pulsebtn[disabled] { opacity: 0.5; cursor: default; }
+.syfe-pl__pulse-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 5px; }
+.syfe-pl__pulse-chip {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.25));
+    background: var(--b3-theme-surface, var(--b3-theme-background));
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-pl__pulse-chip b { font-variant-numeric: tabular-nums; }
+.syfe-pl__pulse-chip.is-add b { color: #2e9e5b; }
+.syfe-pl__pulse-chip.is-mod b { color: #2f7de1; }
+.syfe-pl__pulse-chip.is-del b { color: #d9534f; }
+.syfe-pl__pulse-chip.is-ren b { color: #b7791f; }
+.syfe-pl__pulse-meta, .syfe-pl__pulse-hint, .syfe-pl__pulse-more { font-size: 11px; opacity: 0.65; line-height: 1.6; }
+.syfe-pl__pulse-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+.syfe-pl__pulse-filter { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; opacity: 0.82; }
+.syfe-pl__pulse-date { height: auto; padding: 1px 6px; font-size: 12px; line-height: 1.5; }
+.syfe-pl__pulseclearbtn { padding: 0 6px; font-size: 11px; min-height: 0; height: auto; }
+.syfe-pl__pulse-list, .syfe-pl__pulse-list-inner { display: flex; flex-direction: column; gap: 2px; }
+.syfe-pl__pulse-item { min-width: 0; }
+.syfe-pl__pulse-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    min-width: 0;
+}
+.syfe-pl__pulse-row:hover { background: var(--b3-list-hover, rgba(128, 128, 128, 0.12)); }
+.syfe-pl__pulse-chev { flex: none; width: 12px; font-size: 11px; opacity: 0.6; text-align: center; }
+.syfe-pl__pulse-code {
+    flex: none;
+    font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface, rgba(128, 128, 128, 0.12));
+    opacity: 0.85;
+}
+.syfe-pl__pulse-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.syfe-pl__pulse-name { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__pulse-sub { font-size: 11px; opacity: 0.65; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__pulse-expand { padding: 2px 0 6px 18px; }
+.syfe-pl__pulse-group { margin-top: 4px; }
+.syfe-pl__pulse-grouptitle { margin: 4px 0 2px; font-size: 11px; font-weight: 600; opacity: 0.72; }
+.syfe-pl__pulse-detailgrid { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+.syfe-pl__pulse-detail { font-size: 12px; }
+.syfe-pl__pulse-detail > summary { cursor: pointer; opacity: 0.82; font-size: 12px; padding: 2px 0; }
+.syfe-pl__pulse-files { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 4px 6px; padding-left: 8px; border-left: 1px dashed var(--b3-border-color, rgba(128, 128, 128, 0.3)); }
+.syfe-pl__pulse-filerow { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 4px; border-radius: 3px; font-size: 12px; }
+.syfe-pl__pulse-filerow:not(.is-static) { cursor: pointer; }
+.syfe-pl__pulse-filerow:not(.is-static):hover { background: var(--b3-list-hover, rgba(128, 128, 128, 0.12)); }
+.syfe-pl__pulse-filerow.is-static { opacity: 0.68; }
+.syfe-pl__pulse-filename { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__pulse-filepath { margin-left: auto; flex: 0 1 45%; font-size: 11px; opacity: 0.55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: right; }
+.syfe-pl__pulse-saveicon { flex: none; width: 18px; text-align: center; opacity: 0.65; font-size: 13px; }
+
 /* 0.6.175 任务计费与财务 Excel 导出（Momentum worklife task-tracker / finance） */
 .syfe-pl__pay { color: #0b7a53; font-weight: 600; white-space: nowrap; }
 .syfe-pl__paypanel { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--b3-border-color); border-radius: 10px; background: var(--b3-theme-surface, var(--b3-theme-background)); }
