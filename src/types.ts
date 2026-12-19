@@ -343,6 +343,15 @@ export interface EditorConfig {
     // 全局搜索的「Everything」「AnyTXT」服务范围连接的本地服务地址
     searchEverythingUrl: string; // voidtools Everything HTTP 服务(需在 Everything 选项→HTTP 服务器 中启用)
     searchAnytxtUrl: string;     // AnyTXT Searcher 的 JSON-RPC SDK 服务(桌面端运行 AnyTXT 即有,默认 9920)
+    // 统一搜索行为（对齐 Omnisearch）：降权目录 / 最近修改加权 / 模糊匹配 / 历史回填 / Vim 导航 / 高亮与摘要
+    searchDownrankFolders: string; // 逗号分隔的目录名或路径段;命中的结果降权但不隐藏
+    searchRecencyBoost: "off" | "day" | "week" | "month"; // 最近修改加权时间窗
+    searchFuzziness: "0" | "1" | "2"; // 0 精确 / 1 轻度模糊(1 个编辑距离) / 2 更宽松(最多 2 个)
+    searchIgnoreDiacritics: boolean; // 忽略拉丁字母变音符号
+    searchShowPreviousResults: boolean; // 打开统一搜索时回填并执行上次查询
+    searchVimNavigation: boolean; // Ctrl+J/N 下移、Ctrl+K/P 上移（方向键始终可用）
+    searchHighlightMatches: boolean; // 结果中高亮匹配词
+    searchShowExcerpt: boolean; // 显示内容摘要片段
     // 「虚拟文档树」面板顶部的**引用关系树**(按文档首块引用链接自动构建,与手动挂载共存)。
     // 关系树结构是只读派生视图(不落盘,每次现查);这里只持久化用户的显式意图:
     // 开关、排序设置、折叠状态(collapsed)。拖拽顺序在挂载配置(virtual-tree.json 的 customOrder)。
@@ -755,6 +764,15 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 本地搜索服务默认地址:Everything HTTP 端口 80;AnyTXT SDK 端口 9920(实测本机版本)
     searchEverythingUrl: "http://127.0.0.1:80",
     searchAnytxtUrl: "http://127.0.0.1:9920",
+    // 统一搜索行为默认值（对齐 Omnisearch）
+    searchDownrankFolders: "",
+    searchRecencyBoost: "off",
+    searchFuzziness: "1",
+    searchIgnoreDiacritics: true,
+    searchShowPreviousResults: true,
+    searchVimNavigation: false,
+    searchHighlightMatches: true,
+    searchShowExcerpt: true,
     // 引用关系树默认关闭(按需在设置里开启)
     mountTreeRelation: {
         enabled: false,

@@ -131,6 +131,48 @@ function normalizeRoots(raw: any): UnifiedIndexRoot[] {
     return roots;
 }
 
+function foldIndexText(text: string, ignoreDiacritics = true): string {
+    let s = String(text ?? "");
+    if (ignoreDiacritics) {
+        try {
+            s = s.normalize("NFD").replace(/\p{M}+/gu, "");
+        } catch { /* 保留原文 */ }
+    }
+    return s.toLowerCase();
+}
+
+function levenshteinWithin(a: string, b: string, max: number): boolean {
+    if (Math.abs(a.length - b.length) > max) return false;
+    let prev = Array.from({length: b.length + 1}, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+        const cur = [i];
+        let rowMin = i;
+        for (let j = 1; j <= b.length; j++) {
+            const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+            const v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+            cur[j] = v;
+            if (v < rowMin) rowMin = v;
+        }
+        if (rowMin > max) return false;
+        prev = cur;
+    }
+    return prev[b.length] <= max;
+}
+
+function fuzzyNameMatchIndex(name: string, term: string, fuzziness: "0" | "1" | "2", ignoreDiacritics = true): boolean {
+    if (fuzziness === "0") return false;
+    const t = foldIndexText(term, ignoreDiacritics).trim();
+    if (t.length < 3 || !/^[a-z0-9._-]+$/.test(t)) return false;
+    const n = foldIndexText(name, ignoreDiacritics);
+    const max = fuzziness === "2" && t.length >= 6 ? 2 : 1;
+    const stem = n.replace(/\.[a-z0-9]{1,12}$/i, "");
+    const tokens = n.split(/[^a-z0-9]+/).filter(Boolean);
+    for (const cand of [...tokens, stem, n]) {
+        if (cand && cand !== t && Math.abs(cand.length - t.length) <= max && levenshteinWithin(cand, t, max)) return true;
+    }
+    return false;
+}
+
 export class UnifiedIndexService {
     private readonly log: (msg: string) => void;
     private readonly workspace: string;
@@ -413,6 +455,8 @@ export class UnifiedIndexService {
         }
 
         const q = req?.query || {};
+        const fuzziness: "0" | "1" | "2" = req?.fuzziness === "0" || req?.fuzziness === "2" ? req.fuzziness : "1";
+        const ignoreDiacritics = req?.ignoreDiacritics !== false;
         const qText = String(q.text || "").trim();
         const textTerms: string[] = (Array.isArray(q.textTerms) ? this.stringList(q.textTerms) : (qText ? [qText] : []))
             .map(s => s.toLowerCase()).filter(Boolean);
@@ -541,7 +585,7 @@ export class UnifiedIndexService {
         }
         const rankExpr = useFts ? "bm25(search_fts, 0.0, 10.0, 4.0, 1.0)" : "0";
         const order = useFts ? "rank ASC, f.path ASC" : "f.path ASC";
-        const sql = `SELECT f.path AS path, f.name AS name, f.ext AS ext, ${rankExpr} AS rank
+        const sql = `SELECT f.path AS path, f.name AS name, f.ext AS ext, f.mtime_ms AS mtimeMs, ${rankExpr} AS rank
             FROM ${from}
             WHERE ${where.length ? where.join(" AND ") : "1=1"}
             ORDER BY ${order}
@@ -564,11 +608,56 @@ export class UnifiedIndexService {
             return {
                 path: String(row.path),
                 name: String(row.name),
+                mtimeMs: Number(row.mtimeMs) || 0,
                 score: bm25Score + weightForPath(String(row.path), rules),
             };
         });
         ranked.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
         const limit = clampInt(req?.limit, 80, 1, 200);
+
+        // SQLite FTS 只做精确词；精确零命中时按文件名做一次拼写模糊补充（不读正文）。
+        if (!ranked.length && fuzziness !== "0" && textTerms.length > 0
+            && textTerms.every(t => /^[a-z0-9._-]{3,}$/.test(foldIndexText(t, ignoreDiacritics)))
+            && !phrases.length && !contentTerms.length && !backlinkTerms.length
+            && !notTextTerms.length && !notPhrases.length && !notFileTerms.length && !notPathTerms.length
+            && !notExtTerms.length && !notTagTerms.length && !notContentTerms.length && !notBacklinkTerms.length) {
+            const fw: string[] = [];
+            const fp: any[] = [];
+            for (const term of fileTerms) {
+                fw.push("LOWER(f.name) LIKE ? ESCAPE '\\'");
+                fp.push(`%${escapeLike(term)}%`);
+            }
+            for (const term of pathTerms) {
+                fw.push("LOWER(f.path) LIKE ? ESCAPE '\\'");
+                fp.push(`%${escapeLike(term)}%`);
+            }
+            for (const clean of extTerms) {
+                fw.push("f.ext = ?");
+                fp.push(clean);
+            }
+            for (const term of tagTerms) {
+                fw.push("EXISTS (SELECT 1 FROM file_tags ft WHERE ft.path = f.path AND (ft.tag = ? OR ft.tag LIKE ? ESCAPE '\\'))");
+                fp.push(term, `${escapeLike(term)}/%`);
+            }
+            try {
+                const fsql = `SELECT f.path AS path, f.name AS name, f.mtime_ms AS mtimeMs FROM files f
+                    WHERE ${fw.length ? fw.join(" AND ") : "1=1"} LIMIT 20000`;
+                const frows = this.db.prepare(fsql).all(...fp) as any[];
+                for (const row of frows) {
+                    const nm = String(row.name || "");
+                    const folded = foldIndexText(nm, ignoreDiacritics);
+                    if (!textTerms.every(term => folded.includes(foldIndexText(term, ignoreDiacritics))
+                        || fuzzyNameMatchIndex(nm, term, fuzziness, ignoreDiacritics))) continue;
+                    ranked.push({
+                        path: String(row.path),
+                        name: nm,
+                        mtimeMs: Number(row.mtimeMs) || 0,
+                        score: 60 + 25 * textTerms.length + weightForPath(String(row.path), rules),
+                    });
+                }
+                ranked.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+            } catch { /* 模糊补充失败时按无结果返回 */ }
+        }
         const top = ranked.slice(0, limit);
 
         const snippetQuery = String(req?.snippetQuery || qText || textTerms[0] || phrases[0] || contentTerms[0] || tagTerms[0] || backlinkTerms[0] || "");
@@ -589,6 +678,7 @@ export class UnifiedIndexService {
                 name: hit.name,
                 source: "本地" as const,
                 score: hit.score,
+                mtimeMs: hit.mtimeMs,
                 snippet,
             };
         });
