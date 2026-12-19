@@ -31362,3 +31362,34 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-extrn__result { margin-left: auto; color: var(--b3-theme-on-surface); }
 .syfe-extrn__item--failed .syfe-extrn__result { color: var(--b3-theme-error); }
 .syfe-extrn__paths { font-size: 12.5px; color: var(--b3-theme-on-background); word-break: break-all; line-height: 1.5; }
+
+/* 间隔重复：笔记队列、卡片编辑、牌组树与扩充设置 */
+.syfe-srs .syfe-srs__bar { flex-wrap: wrap; row-gap: 6px; }
+.syfe-srs .syfe-srs__panel { max-height: 45%; overflow: auto; }
+.syfe-srs .syfe-srs__editor { display: flex; flex-direction: column; gap: 10px; }
+.syfe-srs .syfe-srs__editortitle { font-size: 13px; font-weight: 600; color: var(--b3-theme-on-background); }
+.syfe-srs .syfe-srs__editfield { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-srs .syfe-srs__editfield textarea,
+.syfe-srs .syfe-srs__editfield input { font-size: 13px; color: var(--b3-theme-on-background); }
+.syfe-srs .syfe-srs__editrow { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.syfe-srs .syfe-srs__editactions { display: flex; gap: 8px; justify-content: flex-end; }
+.syfe-srs .syfe-srs__noteshead { font-size: 12px; color: var(--b3-theme-on-surface-light); margin-bottom: 6px; }
+.syfe-srs .syfe-srs__notedeckgroup { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 8px; margin-bottom: 8px; background: var(--b3-theme-surface); }
+.syfe-srs .syfe-srs__notedeckhead { font-size: 12.5px; font-weight: 600; color: var(--b3-theme-on-background); margin-bottom: 4px; display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.syfe-srs .syfe-srs__noterow { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 12.5px; color: var(--b3-theme-on-background); }
+.syfe-srs .syfe-srs__noterow:hover { background: var(--b3-theme-primary-lightest); }
+.syfe-srs .syfe-srs__notetag { flex: none; font-size: 11px; padding: 0 6px; border-radius: 999px; background: var(--b3-border-color); color: var(--b3-theme-on-surface); }
+.syfe-srs .syfe-srs__notetag.is-new { background: var(--b3-theme-primary-lightest); color: var(--b3-theme-primary); }
+.syfe-srs .syfe-srs__notetag.is-due { background: var(--b3-theme-error-lightest, #fde8e8); color: var(--b3-theme-error); }
+.syfe-srs .syfe-srs__notetag.is-upcoming { background: var(--b3-theme-surface); color: var(--b3-theme-on-surface-light); }
+.syfe-srs .syfe-srs__notetitle { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-srs .syfe-srs__notemeta { flex: none; font-size: 11.5px; color: var(--b3-theme-on-surface-light); white-space: nowrap; }
+.syfe-srs .syfe-srs__danger,
+.syfe-srs .syfe-srs__danger:hover { color: var(--b3-theme-error); border-color: var(--b3-theme-error); }
+.syfe-srs .syfe-srs__deckgroup { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 4px 8px; margin-bottom: 4px; background: var(--b3-theme-surface); }
+.syfe-srs .syfe-srs__decksummary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--b3-theme-on-background); }
+.syfe-srs .syfe-srs__subrow { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 14px; font-size: 12px; color: var(--b3-theme-on-surface); }
+.syfe-srs .syfe-srs__notestatrow { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 4px; cursor: pointer; font-size: 12px; color: var(--b3-theme-on-background); }
+.syfe-srs .syfe-srs__notestatrow:hover { background: var(--b3-theme-primary-lightest); }
+.syfe-srs .syfe-srs__notedeck { flex: none; color: var(--b3-theme-on-surface-light); }
+.syfe-srs .syfe-srs__dim { color: var(--b3-theme-on-surface-light); font-size: 12px; }

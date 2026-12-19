@@ -69,6 +69,7 @@
   "openSpacedRepetition": "开始间隔重复复习",
   "srsCramAll": "间隔重复：Cram 自由复习全部卡片",
   "srsReviewNotes": "间隔重复：复习到期笔记",
+  "srsNextNote": "间隔重复：打开下一篇待复习笔记",
   "srsStats": "间隔重复：查看统计",
   "srsSettings": "间隔重复：打开设置",
   "openPlanner": "打开习惯与目标面板",
