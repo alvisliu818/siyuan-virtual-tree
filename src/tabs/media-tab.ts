@@ -14,6 +14,8 @@ import {
 import {basename, dirname, extname, joinPath} from "../utils/path";
 import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
+import {openAudioTranscribeDialog} from "../components/audio-transcribe-dialog";
+import {openAudioToolsDialog} from "../components/audio-tools-dialog";
 import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
@@ -50,6 +52,24 @@ import {insertMarkdownIntoVisibleTab} from "./markdown-tab";
 import {parseHotkey, hotkeyMatches, formatHotkey, HotkeyDef} from "../utils/hotkey";
 // 快捷键默认值的单一定义源(DEFAULT_CONFIG)
 import {DEFAULT_CONFIG} from "../types";
+
+// 命令/脚本用:获取当前可见的媒体页签路径(audioOnly=true 时仅返回音频页签)
+export function getActiveMediaPath(plugin: IPluginForMediaTab, audioOnly = false): string {
+    const opened = plugin.getOpenedTab?.()[MEDIA_TAB_TYPE] || [];
+    for (const inst of opened) {
+        const el = inst?.element as HTMLElement | undefined;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        const path = el.dataset.syfePath || inst?.data?.path || "";
+        if (!path) continue;
+        if (audioOnly && getMediaKind(path) !== "audio") continue;
+        return path;
+    }
+    const visible = Array.from(document.querySelectorAll<HTMLElement>(".syfe-media-tab"))
+        .find(el => el.offsetParent !== null);
+    const path = visible?.dataset.syfePath || "";
+    if (audioOnly && path && getMediaKind(path) !== "audio") return "";
+    return path;
+}
 
 // 音视频播放器 Tab 所需的插件接口(结构化类型,避免循环依赖)
 export interface IPluginForMediaTab {
@@ -251,6 +271,8 @@ interface PlayerDOM {
     marksEl: HTMLElement;
     markAddBtn: HTMLButtonElement;
     noteBtn: HTMLButtonElement;
+    transcribeBtn: HTMLButtonElement;
+    audioToolsBtn: HTMLButtonElement;
 }
 
 // 构建播放器 DOM,返回关键节点引用
@@ -285,6 +307,8 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="copy" title="复制文件链接 (file://)">复制链接</button>
                 <button class="b3-button b3-button--text syfe-media__mark-add" data-action="mark">+ 时间戳</button>
                 <button class="b3-button b3-button--text" data-action="note">插入笔记</button>
+                <button class="b3-button b3-button--text" data-action="transcribe" title="调用音频转写服务生成文字/字幕/摘要">转写</button>
+                <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
                 <span class="syfe-media__info"></span>
             </div>
@@ -321,6 +345,8 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         marksEl: container.querySelector(".syfe-media__marks") as HTMLElement,
         markAddBtn: container.querySelector('[data-action="mark"]') as HTMLButtonElement,
         noteBtn: container.querySelector('[data-action="note"]') as HTMLButtonElement,
+        transcribeBtn: container.querySelector('[data-action="transcribe"]') as HTMLButtonElement,
+        audioToolsBtn: container.querySelector('[data-action="audiotools"]') as HTMLButtonElement,
     };
 }
 
@@ -393,6 +419,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const isVideo = kind === "video";
         dom.ratioBtn.style.display = isVideo ? "" : "none";
         dom.orientBtn.style.display = isVideo ? "" : "none";
+        dom.transcribeBtn.style.display = isVideo ? "none" : "";
+        dom.audioToolsBtn.style.display = isVideo ? "none" : "";
         dom.ratioBtn.textContent = `比例:${prefs.videoRatio === "auto" ? "自动" : prefs.videoRatio}`;
         dom.orientBtn.textContent = prefs.orientation === "portrait" ? "竖屏" : "横屏";
         dom.stage.classList.toggle("syfe-media__stage--portrait", isVideo && prefs.orientation === "portrait");
@@ -1300,6 +1328,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "note":
                 void insertTimestampToNote();
+                break;
+            case "transcribe":
+                if (path) openAudioTranscribeDialog(plugin, path);
+                break;
+            case "audiotools":
+                if (path) openAudioToolsDialog(plugin, path);
                 break;
             case "save":
                 saveAs();

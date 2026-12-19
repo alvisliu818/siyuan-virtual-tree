@@ -15,9 +15,10 @@ interface MediaJournalConfig {
     version: 1;
     saveDir: string;
     echoCancellation: boolean;
+    audioDeviceId: string;
 }
 
-const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {version: 1, saveDir: "", echoCancellation: true};
+const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {version: 1, saveDir: "", echoCancellation: true, audioDeviceId: ""};
 
 const QUALITY: Record<Quality, {
     label: string;
@@ -68,6 +69,7 @@ async function loadMediaConfig(plugin?: any): Promise<MediaJournalConfig> {
             version: 1,
             saveDir: typeof src?.saveDir === "string" ? src.saveDir : "",
             echoCancellation: src?.echoCancellation !== false,
+            audioDeviceId: typeof src?.audioDeviceId === "string" ? src.audioDeviceId : "",
         };
     } catch {
         return {...DEFAULT_MEDIA_CONFIG};
@@ -93,6 +95,11 @@ export function openMediaRecorderDialog(plugin?: any): void {
             <div class="syfe-recorder__options">
                 <label class="syfe-recorder__dir">保存目录
                     <input class="b3-text-field" id="syfe-recorder-dir" placeholder="留空=附件保存目录">
+                </label>
+                <label class="syfe-recorder__device">麦克风
+                    <select class="b3-select" id="syfe-recorder-device">
+                        <option value="">系统默认</option>
+                    </select>
                 </label>
                 <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-echo" checked> 麦克风回声消除</label>
             </div>
@@ -132,12 +139,14 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const saveBtn = dialog.element.querySelector("#syfe-recorder-save") as HTMLButtonElement;
     const copyBtn = dialog.element.querySelector("#syfe-recorder-copy") as HTMLButtonElement;
     const dirInput = dialog.element.querySelector("#syfe-recorder-dir") as HTMLInputElement;
+    const deviceSelect = dialog.element.querySelector("#syfe-recorder-device") as HTMLSelectElement;
     const echoInput = dialog.element.querySelector("#syfe-recorder-echo") as HTMLInputElement;
 
     let mode: MediaMode = "audio";
     let quality: Quality = "normal";
     let saveDir = "";
     let echoCancellation = true;
+    let audioDeviceId = "";
     let recorder: MediaRecorder | null = null;
     let stream: MediaStream | null = null;
     let chunks: BlobPart[] = [];
@@ -151,25 +160,54 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const persistConfig = async () => {
         if (!plugin?.saveData) return;
         try {
-            await plugin.saveData(MEDIA_CONFIG_KEY, {version: 1, saveDir, echoCancellation});
+            await plugin.saveData(MEDIA_CONFIG_KEY, {version: 1, saveDir, echoCancellation, audioDeviceId});
         } catch (e) {
             showMessage(`保存录制设置失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    };
+
+    const refreshAudioDevices = async () => {
+        try {
+            const devices = await navigator.mediaDevices?.enumerateDevices?.() || [];
+            const inputs = devices.filter(d => d.kind === "audioinput");
+            const current = audioDeviceId;
+            deviceSelect.innerHTML = `<option value="">系统默认</option>` + inputs.map((d, i) =>
+                `<option value="${String(d.deviceId).replace(/"/g, "&quot;")}">${String(d.label || `麦克风 ${i + 1}`).replace(/</g, "&lt;")}</option>`,
+            ).join("");
+            if (current && inputs.some(d => d.deviceId === current)) deviceSelect.value = current;
+            else if (current) {
+                // 已保存设备暂时不可用（如未授权）时保留选项，避免静默丢失用户选择
+                const opt = document.createElement("option");
+                opt.value = current;
+                opt.textContent = "已保存的麦克风（当前不可用）";
+                deviceSelect.appendChild(opt);
+                deviceSelect.value = current;
+            }
+        } catch {
+            // 无媒体设备 API 或权限时保持「系统默认」
         }
     };
 
     if (!plugin?.loadData) {
         dirInput.disabled = true;
         echoInput.disabled = true;
+        deviceSelect.disabled = true;
         dirInput.title = "当前入口没有插件实例，使用默认附件目录";
     } else {
         void loadMediaConfig(plugin).then(cfg => {
             saveDir = normalizeStoredDir(cfg.saveDir);
             echoCancellation = cfg.echoCancellation;
+            audioDeviceId = cfg.audioDeviceId || "";
             dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
             echoInput.checked = echoCancellation;
             dirInput.title = `当前附件目录: ${getAttachmentAssetsDirPath() || "assets/"}`;
+            void refreshAudioDevices();
         });
     }
+    deviceSelect.addEventListener("change", () => {
+        audioDeviceId = deviceSelect.value || "";
+        void persistConfig();
+    });
     dirInput.addEventListener("change", () => {
         const normalized = normalizeAttachmentDir(dirInput.value);
         if (normalized.error) {
@@ -272,9 +310,14 @@ export function openMediaRecorderDialog(plugin?: any): void {
         statusEl.textContent = mode === "screen" ? "选择要共享的屏幕/窗口…" : "请求设备权限…";
         const profile = QUALITY[quality];
         try {
+            const audioConstraints: MediaTrackConstraints = {
+                echoCancellation,
+                noiseSuppression: true,
+                ...(audioDeviceId ? {deviceId: {exact: audioDeviceId}} : {}),
+            };
             if (mode === "audio") {
                 stream = await navigator.mediaDevices.getUserMedia({
-                    audio: {echoCancellation, noiseSuppression: true},
+                    audio: audioConstraints,
                 });
             } else if (mode === "camera") {
                 stream = await navigator.mediaDevices.getUserMedia({
@@ -283,7 +326,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         height: {ideal: profile.height},
                         frameRate: {ideal: profile.fps},
                     },
-                    audio: {echoCancellation, noiseSuppression: true},
+                    audio: audioConstraints,
                 });
             } else {
                 stream = await navigator.mediaDevices.getDisplayMedia({

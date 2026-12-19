@@ -90,6 +90,8 @@
   "openTriage": "Triage",
   "openBrowser": "Open Browser",
   "openRecorder": "Media recorder",
+  "transcribeActiveAudio": "Transcribe current audio",
+  "openAudioTools": "Audio tools (WAV / split / cleanup)",
   "openStyleSettings": "Appearance variables",
   "runShellCommand": "Run shell command",
   "runLastShellCommand": "Re-run last shell command",
