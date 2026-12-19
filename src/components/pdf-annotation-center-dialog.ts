@@ -24,6 +24,28 @@ import {openDictDialog} from "./dict-dialog";
 
 const PDF_CENTER_SETTINGS_KEY = "pdf-center-settings.json";
 
+export interface PdfAnnotationDialogOptions {
+    /** 只显示引用该 PDF 的批注（「查看当前 PDF 标注」命令使用） */
+    pdfPath?: string;
+}
+
+const activePdfAnnotationDialogs: Array<{el: HTMLElement; refresh: () => void}> = [];
+
+/** 刷新所有已打开的 PDF 标注中心（命令面板「刷新标注中心」入口）。返回刷新数量。 */
+export function refreshOpenPdfAnnotationDialogs(): number {
+    let count = 0;
+    for (let i = activePdfAnnotationDialogs.length - 1; i >= 0; i--) {
+        const item = activePdfAnnotationDialogs[i];
+        if (!item.el.isConnected) {
+            activePdfAnnotationDialogs.splice(i, 1);
+            continue;
+        }
+        item.refresh();
+        count++;
+    }
+    return count;
+}
+
 interface PdfCenterSettings {
     maxFiles: number;
     maxAnnotations: number;
@@ -107,10 +129,12 @@ function esc(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
 
-export function openPdfAnnotationDialog(plugin: any): void {
+export function openPdfAnnotationDialog(plugin: any, options?: PdfAnnotationDialogOptions): void {
     const visible = getVisibleMarkdownContent(plugin);
     const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
     let scope: "current" | "folder" | "vault" = visiblePath ? "current" : "vault";
+    let pdfFilter = normalizePath(options?.pdfPath || "");
+    if (pdfFilter) scope = "vault";
     let groups: PdfLinkGroup[] = [];
     let totalLinks = 0;
     let scannedFiles = 0;
@@ -134,6 +158,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
                 <button class="b3-button b3-button--text" data-act="refresh">重新扫描</button>
                 <button class="b3-button b3-button--text" data-act="toggle-settings">扫描设置</button>
             </div>
+            <div class="syfe-pdfcenter__filterchip" data-role="pdf-filter" hidden></div>
             <div class="syfe-pdfcenter__settings" data-role="settings-panel" hidden>
                 <label class="syfe-pdfcenter__field"><span>扫描上限（篇，20–20000）</span><input type="number" min="20" max="20000" class="b3-text-field" data-setting="maxFiles" value="300" /></label>
                 <label class="syfe-pdfcenter__field"><span>收录批注上限（条，100–50000）</span><input type="number" min="100" max="50000" class="b3-text-field" data-setting="maxAnnotations" value="5000" /></label>
@@ -179,6 +204,19 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const listEl = q<HTMLElement>('[data-role="list"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const filterEl = q<HTMLInputElement>('[data-role="filter"]');
+    const pdfFilterEl = q<HTMLElement>('[data-role="pdf-filter"]');
+    if (pdfFilter) {
+        pdfFilterEl.hidden = false;
+        pdfFilterEl.innerHTML = `<span>已筛选当前 PDF：<code title="${esc(pdfFilter)}">${esc(basename(pdfFilter))}</code></span>
+            <button class="b3-button b3-button--text" data-act="clear-pdf-filter">查看全部 PDF</button>`;
+    }
+    pdfFilterEl.addEventListener("click", (ev) => {
+        if (!(ev.target as HTMLElement).closest('[data-act="clear-pdf-filter"]')) return;
+        pdfFilter = "";
+        pdfFilterEl.hidden = true;
+        pdfFilterEl.innerHTML = "";
+        void scan();
+    });
     const addStatusEl = q<HTMLElement>('[data-role="addstatus"]');
     const citeFormatEl = q<HTMLSelectElement>('[data-role="cite-format"]');
     try {
@@ -278,6 +316,20 @@ export function openPdfAnnotationDialog(plugin: any): void {
         });
     };
 
+    const groupMatchesPdfFilter = (group: PdfLinkGroup): boolean => {
+        if (!pdfFilter) return true;
+        const want = pdfFilter.toLowerCase();
+        if (normalizePath(group.target).toLowerCase() === want) return true;
+        return group.refs.some(ref => {
+            try {
+                const resolved = normalizePath(resolvePdfPath(ref.sourcePath || visiblePath || "", ref.target || group.target)).toLowerCase();
+                return resolved === want;
+            } catch {
+                return false;
+            }
+        });
+    };
+
     const itemMatches = (ref: PdfLinkRef, group: PdfLinkGroup): boolean => {
         const qv = query.trim().toLowerCase();
         if (!qv) return true;
@@ -288,7 +340,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
     const render = () => {
         refreshScopeUi();
         const label = scope === "current" ? "当前笔记" : scope === "folder" ? "当前文件夹" : "全库";
-        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${truncated ? `（达到上限：${settings.maxFiles} 篇 / ${settings.maxAnnotations} 条）` : ""}`;
+        statusEl.textContent = busy ? statusEl.textContent : `范围：${label} · 扫描 ${scannedFiles} 篇 · ${totalLinks} 条引用 / ${groups.length} 个 PDF${pdfFilter ? ` · 当前 PDF：${basename(pdfFilter)}` : ""}${truncated ? `（达到上限：${settings.maxFiles} 篇 / ${settings.maxAnnotations} 条）` : ""}`;
         listEl.innerHTML = "";
         if (!groups.length) {
             listEl.innerHTML = `<div class="syfe-pdfcenter__empty">${busy ? "正在扫描…" : "还没有 PDF 引用；可在下方填写 PDF 路径、页码和引用原文来生成链接，或使用 [[文件.pdf#page=3]] 语法。"}</div>`;
@@ -296,6 +348,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
         }
         let shown = 0;
         for (const group of groups) {
+            if (!groupMatchesPdfFilter(group)) continue;
             const refs = group.refs.filter(r => itemMatches(r, group));
             if (!refs.length) continue;
             shown += refs.length;
@@ -346,7 +399,7 @@ export function openPdfAnnotationDialog(plugin: any): void {
             listEl.appendChild(card);
         }
         if (!shown) {
-            listEl.innerHTML = `<div class="syfe-pdfcenter__empty">没有匹配当前筛选的引用</div>`;
+            listEl.innerHTML = `<div class="syfe-pdfcenter__empty">${pdfFilter ? `没有引用当前 PDF「${esc(basename(pdfFilter))}」的批注` : "没有匹配当前筛选的引用"}</div>`;
         }
     };
 
@@ -418,8 +471,15 @@ export function openPdfAnnotationDialog(plugin: any): void {
         }
     };
 
+    activePdfAnnotationDialogs.push({el: dialog.element, refresh: () => void scan()});
+
     scopeBtns.forEach(btn => btn.addEventListener("click", () => {
         scope = btn.dataset.scope as typeof scope;
+        if (pdfFilter) {
+            pdfFilter = "";
+            pdfFilterEl.hidden = true;
+            pdfFilterEl.innerHTML = "";
+        }
         void scan();
     }));
     filterEl.addEventListener("input", () => {

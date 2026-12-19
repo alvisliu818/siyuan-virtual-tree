@@ -825,7 +825,7 @@ function sanitizeGhostSuggestion(raw: string): string {
     return out.replace(/^\n+/, "").trimEnd();
 }
 
-async function triggerAiCompletion(view: EditorView, plugin: any): Promise<void> {
+export async function triggerAiCompletion(view: EditorView, plugin: any): Promise<void> {
     if (!plugin) {
         showMessage("未找到插件实例，无法调用 AI", 3000, "error");
         return;
@@ -959,6 +959,43 @@ const ACTIONS: FormatAction[] = [
     {label: "⌫", title: "清除格式：移除选中文本（或当前行）的加粗/斜体/删除线/高亮/行内代码与内联 HTML 样式", run: clearFormattingAction()},
     {label: "⛶", title: "专注全屏模式（隐藏侧栏/停靠栏）", run: toggleFocusMode()},
 ];
+
+export type EditorToolbarActionId =
+    | "bold" | "italic" | "strikethrough" | "highlight" | "inlineCode" | "inlineMath"
+    | "bulletList" | "numberedList" | "taskList" | "cycleList"
+    | "callout" | "link" | "indent" | "undent" | "undo" | "redo"
+    | "formatBrush" | "focus"
+    | `heading${1 | 2 | 3 | 4 | 5 | 6}`;
+
+/**
+ * 命令面板入口：把工具条按钮上的编辑动作暴露成可绑定快捷键的独立动作。
+ * 与点击工具条按钮走同一套 CM6 命令实现，不改 DOM 结构，不破坏撤销栈。
+ */
+export function runEditingToolbarAction(view: EditorView, action: EditorToolbarActionId): boolean {
+    const heading = /^heading([1-6])$/.exec(action);
+    if (heading) return setHeadingLevel(Number(heading[1]))(view);
+    switch (action) {
+        case "bold": return makeToggleInlineCommand("StrongEmphasis", "**", "**")(view);
+        case "italic": return makeToggleInlineCommand("Emphasis", "*", "*")(view);
+        case "strikethrough": return makeToggleInlineCommand("Strikethrough", "~~", "~~")(view);
+        case "highlight": return makeToggleInlineCommand("Highlight", "==", "==")(view);
+        case "inlineCode": return makeToggleInlineCommand("InlineCode", "`", "`")(view);
+        case "inlineMath": return runTextToolOnView(view, "toggleInlineMath");
+        case "bulletList": return toggleLinePrefix("- ")(view);
+        case "numberedList": return toggleLinePrefix("1. ")(view);
+        case "taskList": return toggleTaskList()(view);
+        case "cycleList": return runTextToolOnView(view, "cycleList");
+        case "callout": return insertBlock("> [!note]\n> ")(view);
+        case "link": return insertLinkCommand(view);
+        case "indent": return changeIndent(1)(view);
+        case "undent": return changeIndent(-1)(view);
+        case "undo": return undo(view);
+        case "redo": return redo(view);
+        case "formatBrush": return formatPainter()(view);
+        case "focus": return toggleFocusMode()(view);
+        default: return false;
+    }
+}
 
 /** 隐藏/显示编辑工具条（命令面板入口，写入 editing-toolbar.json 并即时刷新）。 */
 export async function toggleEditingToolbarVisibility(plugin?: any): Promise<boolean> {

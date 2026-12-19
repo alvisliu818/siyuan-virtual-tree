@@ -58,12 +58,15 @@ export interface FilePickerOptions {
     title?: string;
     // 是否允许选中文件夹(插入文件夹链接)
     allowDir?: boolean;
+    /** 仅显示满足条件的候选文件（例如 PDF 选择器传入 /\.pdf$/i.test(path)） */
+    filter?: (path: string) => boolean;
     onPick(path: string, isDir: boolean): void;
 }
 
 // 打开文件选择器
 export function openFilePicker(opts: FilePickerOptions): void {
     const {rootPath, allowDir = false, onPick} = opts;
+    const extraFilter = opts.filter;
     let entries: PickEntry[] = [];
     let loading = true;
 
@@ -104,13 +107,14 @@ export function openFilePicker(opts: FilePickerOptions): void {
             ? entries.filter(e => e.name.toLowerCase().includes(kw))
             : entries;
         if (!allowDir) matched = matched.filter(e => !e.isDir);
+        if (extraFilter) matched = matched.filter(e => extraFilter(e.path));
         // 文件夹优先,再按资源管理器式名称排序
         matched = sortFileEntries(matched);
         const shown = matched.slice(0, 200);
 
         // 无搜索词且扫描完成:顶部展示"最近打开",便于快速插入(去重后不再在"全部文件"重复)
         if (!kw && !loading) {
-            const recents = getRecents().slice(0, 10);
+            const recents = getRecents().filter(p => !extraFilter || extraFilter(p)).slice(0, 10);
             if (recents.length > 0) {
                 const recentSet = new Set(recents);
                 const recentHTML = recents.map(p => {

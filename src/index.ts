@@ -45,7 +45,7 @@ import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
 import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
-import {toggleEditingToolbarVisibility} from "./editor/cm6-format-toolbar";
+import {runEditingToolbarAction, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
 import {
     setGitSignsEnabled,
@@ -452,7 +452,7 @@ import {
     saveEditingToolbarConfig,
 } from "./utils/editing-toolbar-config";
 import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
-import {openNoteInsightsDialog} from "./components/note-insights-dialog";
+import {openNoteInsightsDialog, refreshOpenNoteInsights} from "./components/note-insights-dialog";
 import {openMaterialIconDialog} from "./components/material-icon-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
 import {buildSmartConnectionsCodeblock} from "./editor/cm6-smart-connections";
@@ -486,8 +486,9 @@ import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openExternalRenameDialog} from "./components/external-rename-dialog";
 import {initExternalRenameHandler} from "./utils/external-rename";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
-import {openPdfAnnotationDialog, generatePdfAnnotationReport} from "./components/pdf-annotation-center-dialog";
+import {openPdfAnnotationDialog, refreshOpenPdfAnnotationDialogs, generatePdfAnnotationReport} from "./components/pdf-annotation-center-dialog";
 import {openPdfExtractDialog} from "./components/pdf-extract-dialog";
+import {openFilePicker} from "./components/file-picker";
 import {extractPdfNativeAnnotations, renderPdfNativeAnnotationBlock} from "./utils/pdf-extract";
 import {buildPdfCitation, normalizePdfCitationFormat} from "./utils/pdf-studio";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
@@ -632,6 +633,26 @@ function runEditorTextToolCommand(tool: EditorTextToolId): void {
         return;
     }
     runTextToolOnView(view, tool);
+}
+
+function runEditorToolbarActionCommand(action: EditorToolbarActionId): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    if (!runEditingToolbarAction(view, action)) {
+        showMessage("当前选区不支持该编辑动作", 2600, "info");
+    }
+}
+
+async function runEditorAiCompletionCommand(plugin: any): Promise<void> {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    await triggerAiCompletion(view, plugin);
 }
 
 function runTableFormulaCommand(): void {
@@ -2150,6 +2171,44 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => toggleEditingToolbarVisibility(this as any),
         });
+        const editingToolbarCommands: Array<[string, EditorToolbarActionId]> = [
+            ["toolbarToggleBold", "bold"],
+            ["toolbarToggleItalic", "italic"],
+            ["toolbarToggleStrikethrough", "strikethrough"],
+            ["toolbarToggleHighlight", "highlight"],
+            ["toolbarToggleInlineCode", "inlineCode"],
+            ["toolbarToggleInlineMath", "inlineMath"],
+            ["toolbarToggleBulletList", "bulletList"],
+            ["toolbarToggleNumberedList", "numberedList"],
+            ["toolbarToggleTaskList", "taskList"],
+            ["toolbarCycleList", "cycleList"],
+            ["toolbarInsertCallout", "callout"],
+            ["toolbarInsertLink", "link"],
+            ["toolbarIndent", "indent"],
+            ["toolbarUndent", "undent"],
+            ["toolbarUndo", "undo"],
+            ["toolbarRedo", "redo"],
+            ["toolbarFormatBrush", "formatBrush"],
+            ["toolbarFocusMode", "focus"],
+            ["toolbarHeading1", "heading1"],
+            ["toolbarHeading2", "heading2"],
+            ["toolbarHeading3", "heading3"],
+            ["toolbarHeading4", "heading4"],
+            ["toolbarHeading5", "heading5"],
+            ["toolbarHeading6", "heading6"],
+        ];
+        for (const [langKey, action] of editingToolbarCommands) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => runEditorToolbarActionCommand(action),
+            });
+        }
+        this.addCommand({
+            langKey: "toolbarAiInlineCompletion",
+            hotkey: "",
+            callback: () => void runEditorAiCompletionCommand(this as any),
+        });
         this.addCommand({
             langKey: "openTemplates",
             hotkey: "",
@@ -3070,6 +3129,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openNoteInsightsDialog(this as any, "current"),
         });
         this.addCommand({
+            langKey: "noteInsightsRefresh",
+            hotkey: "",
+            callback: () => {
+                const count = refreshOpenNoteInsights();
+                if (!count) showMessage("没有打开的笔记速览窗口", 2600, "info");
+            },
+        });
+        this.addCommand({
             langKey: "openRelatedNotes",
             hotkey: "",
             callback: () => openRelatedNotesDialog(this as any),
@@ -3258,6 +3325,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openPdfCenter",
             hotkey: "",
             callback: () => openPdfAnnotationDialog(this),
+        });
+        this.addCommand({
+            langKey: "pdfOpenCurrentAnnotations",
+            hotkey: "",
+            callback: () => {
+                const info = activePdfTabOrToast(this);
+                if (info) openPdfAnnotationDialog(this, {pdfPath: info.path});
+            },
+        });
+        this.addCommand({
+            langKey: "pdfRefreshCenter",
+            hotkey: "",
+            callback: () => {
+                const count = refreshOpenPdfAnnotationDialogs();
+                if (!count) showMessage("没有打开的 PDF 标注中心", 2600, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "pdfExtractPick",
+            hotkey: "",
+            callback: () => {
+                openFilePicker({
+                    rootPath: this.getFileTreeRoot(),
+                    title: "选择 PDF 并提取文本",
+                    filter: (path) => /\.pdf$/i.test(path),
+                    onPick: (path) => openPdfExtractDialog(this as any, path, "text", 1),
+                });
+            },
         });
         this.addCommand({
             langKey: "pdfCopySelectionRef",

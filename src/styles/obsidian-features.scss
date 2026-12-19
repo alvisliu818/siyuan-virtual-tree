@@ -520,6 +520,73 @@
 .syfe-cfgprof__editor-tip { font-size: 11px; color: var(--b3-theme-on-surface-light); }
 .syfe-cfgprof__row { flex-wrap: wrap; }
 
+/* 0.6.250 配置方案页签 + 插件数据 JSON 编辑页 / PDF 当前筛选 / 笔记速览图钉 */
+.syfe-cfgprof__tabs { @include syfe-row; flex-wrap: wrap; }
+.syfe-cfgprof__tab {
+  padding: 4px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--b3-border-color);
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  font-size: 13px;
+  cursor: pointer;
+}
+.syfe-cfgprof__tab--active { @include syfe-active; }
+.syfe-cfgprof > [data-pane] { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; }
+.syfe-cfgprof > [data-pane][hidden] { display: none; }
+.syfe-cfgprof__databar { @include syfe-row; flex-wrap: wrap; }
+.syfe-cfgprof__datagrid { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 10px; flex: 1; min-height: 0; }
+.syfe-cfgprof__datalist {
+  overflow: auto;
+  min-height: 0;
+  border: 1px solid var(--b3-border-color);
+  border-radius: 6px;
+  background: var(--b3-theme-surface);
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  gap: 3px;
+}
+.syfe-cfgprof__dataitem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--b3-theme-on-background);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.syfe-cfgprof__dataitem:hover { background: var(--b3-theme-background); }
+.syfe-cfgprof__dataitem--active { @include syfe-active; }
+.syfe-cfgprof__dataitem-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-cfgprof__dataitem-meta { flex: 0 0 auto; font-size: 10px; color: var(--b3-theme-on-surface-light); }
+.syfe-cfgprof__dataempty { padding: 14px; text-align: center; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-cfgprof__dataedit { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.syfe-cfgprof__datahead { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.syfe-cfgprof__data-meta { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-cfgprof__data-textarea { flex: 1; min-height: 240px; resize: none; }
+.syfe-cfgprof__data-actions { flex: none; }
+.syfe-pdfcenter__filterchip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--b3-theme-primary);
+  border-radius: 6px;
+  background: var(--b3-theme-primary-lightest);
+  font-size: 12px;
+  color: var(--b3-theme-on-background);
+}
+.syfe-pdfcenter__filterchip[hidden] { display: none; }
+.syfe-pdfcenter__filterchip code { font-family: var(--b3-font-family-code); }
+.syfe-insights__pin--active { color: var(--b3-theme-primary); font-weight: 600; }
+
 /* 0.6.87 标签中心：快速打标签 */
 .syfe-quicktag { display: flex; flex-direction: column; gap: 8px; }
 .syfe-quicktag__label { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface-light); }
