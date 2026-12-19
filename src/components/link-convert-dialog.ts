@@ -4,8 +4,8 @@ import {Dialog, showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
 import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../utils/wikilink";
-import {buildRefIndex, convertLinks, parseExcludeTargets, type LinkConvertMode} from "../utils/links-convert";
-import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig} from "../utils/links-auto";
+import {buildRefIndex, convertLinks, parseExcludeTargets, populateAliasIndex, type LinkConvertMode} from "../utils/links-convert";
+import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig, type AutoLinkTrigger} from "../utils/links-auto";
 
 function stamp(): string {
     return new Date().toISOString().replace(/[:.]/g, "-").slice(0, 23);
@@ -37,9 +37,9 @@ const MODES: Array<{value: LinkConvertMode; label: string; hint: string}> = [
     {value: "toMarkdown", label: "Wikilink → Markdown", hint: "[[note|别名]] 转成 [别名](相对路径.md)"},
     {value: "toMarkdownGithub", label: "Markdown（GitHub 标题锚点）", hint: "链接转成 Markdown，并把 #标题 改成 GitHub 风格锚点（如 #my-heading）"},
     {value: "toWiki", label: "Markdown → Wikilink", hint: "[文字](note.md) 转成 [[note|文字]]"},
-    {value: "toRelative", label: "Markdown 改相对路径", hint: "只把链接目标改写成相对当前文件的路径，写法不变"},
-    {value: "toAbsolute", label: "Markdown 改绝对路径", hint: "链接目标改写成内核根路径 /data/…，不受当前文件位置影响"},
-    {value: "toShortest", label: "Markdown 改最短路径", hint: "同名文件全库唯一时只写文件名；否则退回相对路径"},
+    {value: "toRelative", label: "改相对路径（Markdown 与 Wikilink）", hint: "把链接目标改写成相对当前文件的路径，不改变链接写法"},
+    {value: "toAbsolute", label: "改绝对路径（Markdown 与 Wikilink）", hint: "链接目标改写成内核根路径 /data/…，不受当前文件位置影响"},
+    {value: "toShortest", label: "改最短路径（Markdown 与 Wikilink）", hint: "同名文件全库唯一时只写文件名；否则退回相对路径"},
     {value: "toAngleBrackets", label: "Markdown 加尖括号", hint: "把目标含空格或 %20 的链接改写为 [文字](<路径 含空格.md>)"},
     {value: "demoteEmbeds", label: "嵌入 → 普通链接", hint: "![[note]] → [[note]]，![alt](url) → [alt](url)"},
 ];
@@ -74,7 +74,7 @@ export function openLinkConvertDialog(path: string): void {
     const dialog = new Dialog({
         title: `转换链接：${basename(path)}`,
         content: `<div class="b3-dialog__content syfe-links">
-            <div class="syfe-orphan__hint">只转换正文中的链接；frontmatter、围栏代码、行内代码保持原样。先在下方预览，确认后写回；批量转换会先逐个备份原文件。</div>
+            <div class="syfe-orphan__hint">只转换链接目标/写法；围栏代码、行内代码保持原样。先在下方预览，确认后写回；批量转换会先逐个备份原文件。</div>
             <div class="syfe-links__scope">
                 <span class="syfe-orphan__status">范围</span>
                 <select class="b3-select" id="syfe-links-scope">
@@ -84,9 +84,23 @@ export function openLinkConvertDialog(path: string): void {
                 </select>
                 <span class="syfe-orphan__status" id="syfe-links-scopeinfo"></span>
             </div>
-            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm" /> 同时转换 frontmatter（YAML 属性）里的链接</label>
-            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-auto" /> 保存 Markdown 时自动按所选模式转换（Ctrl/Cmd+S，默认关闭）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm" /> 同时转换 frontmatter（YAML 属性）里的全部链接</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-fm-wiki" /> frontmatter 中仅把 Wikilink 转成 Markdown（未勾选上一项时生效）</label>
+            <label class="syfe-links__fm">自动转换时机
+                <select class="b3-select" id="syfe-links-trigger">
+                    <option value="off">关闭（仅显式命令）</option>
+                    <option value="save">手动保存时（Ctrl/Cmd+S）</option>
+                    <option value="autosave">手动保存与自动保存时</option>
+                </select>
+            </label>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-dot" /> 相对路径前加 ./（如 [x](./a.md)）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-angle" /> 含空格的 Markdown 目标用尖括号（[x](&lt;路径 含空格.md&gt;)）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-normalize-file" /> 规范化 file:// 链接（反斜杠转 /、补齐 file:///）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-github" /> 所有 Markdown 标题锚点改写为 GitHub 风格 slug</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-alias" /> 未解析 Wikilink 按笔记 aliases 做唯一别名解析（显式转换）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-create-missing" /> 仍未解析的 Wikilink 在源目录创建缺失笔记（显式转换）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-strict" /> 严格解析（仅源目录相对路径 / 库根精确路径，不全局同名兜底）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-leading-slash" /> 绝对路径保留前导 /（关闭则输出 data/…）</label>
             <div class="syfe-links__excl">
                 <span class="syfe-orphan__status">排除链接目标</span>
                 <textarea class="b3-text-field" id="syfe-links-exclude" rows="2" placeholder="每行一条：路径片段、glob 或 /正则/（如 attachments/、*.pdf 或 /\\.excalidraw\\.md$/），命中目标保持原样"></textarea>
@@ -111,14 +125,22 @@ export function openLinkConvertDialog(path: string): void {
             </div>
         </div>`,
         width: "900px",
-        height: "760px",
+        height: "780px",
     });
 
     const modesEl = dialog.element.querySelector(".syfe-links__modes") as HTMLElement;
     const scopeEl = dialog.element.querySelector("#syfe-links-scope") as HTMLSelectElement;
     const fmEl = dialog.element.querySelector("#syfe-links-fm") as HTMLInputElement;
-    const autoEl = dialog.element.querySelector("#syfe-links-auto") as HTMLInputElement;
+    const fmWikiEl = dialog.element.querySelector("#syfe-links-fm-wiki") as HTMLInputElement;
+    const triggerEl = dialog.element.querySelector("#syfe-links-trigger") as HTMLSelectElement;
     const dotEl = dialog.element.querySelector("#syfe-links-dot") as HTMLInputElement;
+    const angleEl = dialog.element.querySelector("#syfe-links-angle") as HTMLInputElement;
+    const normalizeFileEl = dialog.element.querySelector("#syfe-links-normalize-file") as HTMLInputElement;
+    const githubEl = dialog.element.querySelector("#syfe-links-github") as HTMLInputElement;
+    const aliasEl = dialog.element.querySelector("#syfe-links-alias") as HTMLInputElement;
+    const createMissingEl = dialog.element.querySelector("#syfe-links-create-missing") as HTMLInputElement;
+    const strictEl = dialog.element.querySelector("#syfe-links-strict") as HTMLInputElement;
+    const leadingSlashEl = dialog.element.querySelector("#syfe-links-leading-slash") as HTMLInputElement;
     const excludeEl = dialog.element.querySelector("#syfe-links-exclude") as HTMLTextAreaElement;
     const includePathEl = dialog.element.querySelector("#syfe-links-include-path") as HTMLTextAreaElement;
     const excludePathEl = dialog.element.querySelector("#syfe-links-exclude-path") as HTMLTextAreaElement;
@@ -134,7 +156,7 @@ export function openLinkConvertDialog(path: string): void {
     const autoCfg = loadAutoLinkConfig();
     let mode: LinkConvertMode = autoCfg.mode;
     let includeFrontmatter = autoCfg.includeFrontmatter;
-    let autoEnabled = autoCfg.enabled;
+    let trigger: AutoLinkTrigger = autoCfg.trigger || (autoCfg.enabled ? "save" : "off");
     let excludeText = autoCfg.excludeTargets || "";
     let leadingDot = autoCfg.leadingDot === true;
     let includePaths = autoCfg.includePaths || "";
@@ -142,9 +164,18 @@ export function openLinkConvertDialog(path: string): void {
     let embedAliasWithExtension = autoCfg.embedAliasWithExtension === true;
     let allowEmptyEmbedAlias = autoCfg.allowEmptyEmbedAlias !== false;
     let appendFileNameWhenDemotingEmbeds = autoCfg.appendFileNameWhenDemotingEmbeds === true;
+    let useAngleBrackets = autoCfg.useAngleBrackets === true;
+    let normalizeFileLinks = autoCfg.normalizeFileLinks === true;
+    let useGitHubHeadingAnchors = autoCfg.useGitHubHeadingAnchors === true;
+    let frontmatterWikilinkToMarkdown = autoCfg.frontmatterWikilinkToMarkdown === true;
+    let resolveViaAliases = autoCfg.resolveViaAliases === true;
+    let createMissingNotes = autoCfg.createMissingNotes === true;
+    let strictResolution = autoCfg.strictResolution === true;
+    let leadingSlashAbsolute = autoCfg.leadingSlashAbsolute !== false;
     const persistOptions = (): void => {
         saveAutoLinkConfig({
-            enabled: autoEnabled,
+            enabled: trigger !== "off",
+            trigger,
             mode,
             includeFrontmatter,
             excludeTargets: excludeText,
@@ -154,6 +185,14 @@ export function openLinkConvertDialog(path: string): void {
             embedAliasWithExtension,
             allowEmptyEmbedAlias,
             appendFileNameWhenDemotingEmbeds,
+            useAngleBrackets,
+            normalizeFileLinks,
+            useGitHubHeadingAnchors,
+            frontmatterWikilinkToMarkdown,
+            resolveViaAliases,
+            createMissingNotes,
+            strictResolution,
+            leadingSlashAbsolute,
         });
     };
     const convertOptions = () => ({
@@ -164,15 +203,32 @@ export function openLinkConvertDialog(path: string): void {
         embedAliasWithExtension,
         allowEmptyEmbedAlias,
         appendFileNameWhenDemotingEmbeds,
+        useAngleBrackets,
+        normalizeFileLinks,
+        useGitHubHeadingAnchors,
+        frontmatterWikilinkToMarkdown,
+        resolveViaAliases,
+        createMissingNotes,
+        strictResolution,
+        leadingSlashAbsolute,
     });
     let scope: ConvertScope = "file";
     let targets: string[] = [path];
     let entries: ConvertEntry[] = [];
+    let plannedNotes: string[] = [];
     let changes = 0;
     let ready = false;
     let loadSeq = 0;
+    let refreshSeq = 0;
     let index: Awaited<ReturnType<typeof buildRefIndex>> | null = null;
     const textCache = new Map<string, string>();
+
+    const missingSummary = (): string => {
+        if (!plannedNotes.length) return "";
+        const names = plannedNotes.slice(0, 3).map(p => basename(p)).join("、");
+        const more = plannedNotes.length > 3 ? "…" : "";
+        return `，并新建 ${plannedNotes.length} 篇缺失笔记（${names}${more}）`;
+    };
 
     const renderPreview = () => {
         if (!entries.length) {
@@ -186,17 +242,21 @@ export function openLinkConvertDialog(path: string): void {
         } else {
             const list = entries.slice(0, 300).map(e => `${e.path}  ·  ${e.changes} 处`).join("\n");
             const more = entries.length > 300 ? `\n…还有 ${entries.length - 300} 个文件未列出` : "";
-            previewEl.textContent = `${list}${more}\n\n—— 首个文件预览：${entries[0].path} ——\n${entries[0].converted.slice(0, 4000)}`;
+            const missingBlock = plannedNotes.length
+                ? `\n\n将新建缺失笔记：\n${plannedNotes.slice(0, 100).map(p => `  ${p}`).join("\n")}${plannedNotes.length > 100 ? "\n  …" : ""}`
+                : "";
+            previewEl.textContent = `${list}${more}${missingBlock}\n\n—— 首个文件预览：${entries[0].path} ——\n${entries[0].converted.slice(0, 4000)}`;
         }
         saveBtn.disabled = !ready;
         statusEl.textContent = scope === "file"
-            ? `预览：将修改 ${changes} 处链接`
-            : `预览：将修改 ${entries.length} 个文件，共 ${changes} 处链接`;
+            ? `预览：将修改 ${changes} 处链接${missingSummary()}`
+            : `预览：将修改 ${entries.length} 个文件，共 ${changes} 处链接${missingSummary()}`;
     };
 
     const convertLoaded = () => {
         if (!ready || !index) return;
         const found: ConvertEntry[] = [];
+        const missing = new Set<string>();
         let total = 0;
         for (const p of targets) {
             const orig = textCache.get(p);
@@ -204,14 +264,31 @@ export function openLinkConvertDialog(path: string): void {
             // 不含任何链接语法的文件直接跳过，批量时省一次正则扫描
             if (!orig.includes("[[") && !orig.includes("](")) continue;
             const r = convertLinks(orig, p, mode, index, includeFrontmatter, convertOptions());
+            r.missingNotes?.forEach(n => missing.add(n));
             if (r.changes > 0 && r.content !== orig) {
                 found.push({path: p, original: orig, converted: r.content, changes: r.changes});
                 total += r.changes;
             }
         }
         entries = found;
+        plannedNotes = [...missing].sort();
         changes = total;
         renderPreview();
+    };
+
+    const refresh = async () => {
+        if (!ready || !index) return;
+        const seq = ++refreshSeq;
+        if (resolveViaAliases && !index.aliases) {
+            statusEl.textContent = "正在读取 frontmatter aliases…";
+            try {
+                await populateAliasIndex(index);
+            } catch {
+                // 读取失败时继续按普通解析
+            }
+            if (seq !== refreshSeq) return;
+        }
+        convertLoaded();
     };
 
     const loadScope = async () => {
@@ -228,7 +305,7 @@ export function openLinkConvertDialog(path: string): void {
                 if (seq !== loadSeq) return;
                 original = textCache.get(path) || "";
                 scopeInfoEl.textContent = "";
-                convertLoaded();
+                await refresh();
                 return;
             }
             let done = 0;
@@ -249,7 +326,7 @@ export function openLinkConvertDialog(path: string): void {
             }
             if (seq !== loadSeq) return;
             scopeInfoEl.textContent = `共 ${targets.length} 篇 .md`;
-            convertLoaded();
+            await refresh();
         } catch (e) {
             if (seq !== loadSeq) return;
             scopeInfoEl.textContent = "";
@@ -268,7 +345,7 @@ export function openLinkConvertDialog(path: string): void {
         radio.addEventListener("change", () => {
             mode = m.value;
             persistOptions();
-            convertLoaded();
+            void refresh();
         });
         const text = document.createElement("span");
         text.innerHTML = `<b>${m.label}</b><br><span class="syfe-orphan__status">${m.hint}</span>`;
@@ -281,8 +358,16 @@ export function openLinkConvertDialog(path: string): void {
         void loadScope();
     });
     fmEl.checked = includeFrontmatter;
-    autoEl.checked = autoEnabled;
+    fmWikiEl.checked = frontmatterWikilinkToMarkdown;
+    triggerEl.value = trigger;
     dotEl.checked = leadingDot;
+    angleEl.checked = useAngleBrackets;
+    normalizeFileEl.checked = normalizeFileLinks;
+    githubEl.checked = useGitHubHeadingAnchors;
+    aliasEl.checked = resolveViaAliases;
+    createMissingEl.checked = createMissingNotes;
+    strictEl.checked = strictResolution;
+    leadingSlashEl.checked = leadingSlashAbsolute;
     excludeEl.value = excludeText;
     includePathEl.value = includePaths;
     excludePathEl.value = excludePaths;
@@ -292,51 +377,93 @@ export function openLinkConvertDialog(path: string): void {
     fmEl.addEventListener("change", () => {
         includeFrontmatter = fmEl.checked;
         persistOptions();
-        convertLoaded();
+        void refresh();
+    });
+    fmWikiEl.addEventListener("change", () => {
+        frontmatterWikilinkToMarkdown = fmWikiEl.checked;
+        persistOptions();
+        void refresh();
     });
     dotEl.addEventListener("change", () => {
         leadingDot = dotEl.checked;
         persistOptions();
-        convertLoaded();
+        void refresh();
+    });
+    angleEl.addEventListener("change", () => {
+        useAngleBrackets = angleEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    normalizeFileEl.addEventListener("change", () => {
+        normalizeFileLinks = normalizeFileEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    githubEl.addEventListener("change", () => {
+        useGitHubHeadingAnchors = githubEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    aliasEl.addEventListener("change", () => {
+        resolveViaAliases = aliasEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    createMissingEl.addEventListener("change", () => {
+        createMissingNotes = createMissingEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    strictEl.addEventListener("change", () => {
+        strictResolution = strictEl.checked;
+        persistOptions();
+        void refresh();
+    });
+    leadingSlashEl.addEventListener("change", () => {
+        leadingSlashAbsolute = leadingSlashEl.checked;
+        persistOptions();
+        void refresh();
     });
     excludeEl.addEventListener("change", () => {
         excludeText = excludeEl.value;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
     includePathEl.addEventListener("change", () => {
         includePaths = includePathEl.value;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
     excludePathEl.addEventListener("change", () => {
         excludePaths = excludePathEl.value;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
     embedExtEl.addEventListener("change", () => {
         embedAliasWithExtension = embedExtEl.checked;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
     emptyAliasEl.addEventListener("change", () => {
         allowEmptyEmbedAlias = emptyAliasEl.checked;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
     appendNameEl.addEventListener("change", () => {
         appendFileNameWhenDemotingEmbeds = appendNameEl.checked;
         persistOptions();
-        convertLoaded();
+        void refresh();
     });
-    autoEl.addEventListener("change", () => {
-        autoEnabled = autoEl.checked;
+    triggerEl.addEventListener("change", () => {
+        trigger = triggerEl.value === "autosave" ? "autosave" : triggerEl.value === "save" ? "save" : "off";
         persistOptions();
         const m = MODES.find(x => x.value === mode);
         showMessage(
-            autoEnabled
-                ? `已开启：保存 Markdown 时自动按「${m?.label || mode}」转换（首次会建立文件索引）`
-                : "已关闭保存 Markdown 时自动转换",
+            trigger === "off"
+                ? "已关闭自动转换（仅显式命令）"
+                : trigger === "autosave"
+                    ? `已开启：手动保存与自动保存时按「${m?.label || mode}」转换（首次会建立文件索引）`
+                    : `已开启：手动保存时按「${m?.label || mode}」转换（首次会建立文件索引）`,
             3000,
             "info",
         );
@@ -353,6 +480,21 @@ export function openLinkConvertDialog(path: string): void {
                 const flat = entry.path.replace(/^\/+/, "").replace(/[:\\/*?"<>|]/g, "_");
                 await writeFile(`${backupDir}/${flat}`, entry.original);
             }
+            let createdNotes = 0;
+            for (const notePath of plannedNotes) {
+                let exists = false;
+                try {
+                    await readTextFile(notePath);
+                    exists = true;
+                } catch {
+                    exists = false;
+                }
+                if (!exists) {
+                    await ensureDir(dirname(notePath));
+                    await writeFile(notePath, "");
+                    createdNotes++;
+                }
+            }
             for (const entry of entries) {
                 await writeFile(entry.path, entry.converted);
                 textCache.set(entry.path, entry.converted);
@@ -365,8 +507,8 @@ export function openLinkConvertDialog(path: string): void {
                 // ignore
             }
             const summary = entries.length === 1
-                ? `已转换 ${changes} 处链接：${entries[0].path}`
-                : `已转换 ${entries.length} 个文件，共 ${changes} 处链接`;
+                ? `已转换 ${changes} 处链接：${entries[0].path}${createdNotes ? `，新建 ${createdNotes} 篇笔记` : ""}`
+                : `已转换 ${entries.length} 个文件，共 ${changes} 处链接${createdNotes ? `，新建 ${createdNotes} 篇笔记` : ""}`;
             showMessage(summary, 3500, "info");
             dialog.destroy();
         } catch (e) {
@@ -382,7 +524,8 @@ export function openLinkConvertDialog(path: string): void {
             index = await buildRefIndex();
             rememberLinkIndex(index);
             ready = true;
-            convertLoaded();
+            if (scope === "file") await refresh();
+            else await loadScope();
         } catch (e) {
             statusEl.textContent = `读取失败：${(e as Error)?.message || e}`;
         }

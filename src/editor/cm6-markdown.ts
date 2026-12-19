@@ -25,6 +25,7 @@ import {languages} from "@codemirror/language-data";
 import {tags} from "@lezer/highlight";
 import {Menu} from "siyuan";
 import {cm6PropertiesField, preloadCm6Katex} from "./cm6-render";
+import {cm6FrontmatterLinks} from "./cm6-frontmatter-links";
 import {mdParserExtensions} from "./cm6-inline";
 import {cm6LiveMarkdownExtensions} from "./cm6-live-markdown";
 import {cm6SelectionBubble} from "./cm6-selection-bubble";
@@ -144,6 +145,8 @@ export interface Cm6MarkdownOptions {
     currentPath?: string;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现）；需要 currentPath，缺省开启 */
     hoverEditor?: boolean;
+    /** frontmatter 源码态可点击链接（Wikilink 与 Markdown 链接），缺省开启 */
+    frontmatterLinks?: boolean;
     onOpenEmbed?: (path: string) => void;
     /** 思源块只读预览:开 = [[ 混合候选(文件 + 思源块)+ siyuan://blocks 链接
      *  在行下渲染只读块卡片;关 = [[ 只补文件、不渲染卡片 */
@@ -1235,6 +1238,10 @@ export function createCm6MarkdownEditor(
             }))] : []),
             // 页面属性面板:复用自研 PropertiesWidget,与 conql frontmatter 交接
             cm6PropertiesField({onOpenLink: opts.onOpenLink}),
+            // frontmatter 源码态/属性面板展开时的可点击链接（Wikilink + Markdown 多链接）
+            ...(opts.frontmatterLinks !== false
+                ? [cm6FrontmatterLinks({currentPath: opts.currentPath, onOpen: opts.onOpenLink})]
+                : []),
             ...cm6LiveMarkdownExtensions({
                 readOnly,
                 resolveImageSrc: opts.resolveImageSrc,
