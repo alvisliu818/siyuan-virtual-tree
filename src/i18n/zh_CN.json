@@ -199,6 +199,8 @@
   "canvasSelectOutgoingEdges": "画布：选中选中节点的出边",
   "canvasPinPdfPage": "画布：固定选中 PDF 页面",
   "canvasAnnotatePdf": "画布：插入 PDF 页面用于批注",
+  "canvasAiExpandNode": "画布：AI 扩展当前节点",
+  "canvasAiGlobalPrompt": "画布：AI 全局指令",
   "openAiChat": "AI 对话",
   "openModelManager": "AI 模型管理",
   "openWorkflowManager": "AI 工作流",

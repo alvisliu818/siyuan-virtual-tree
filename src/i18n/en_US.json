@@ -199,6 +199,8 @@
   "canvasSelectOutgoingEdges": "Canvas: Select outgoing edges of selection",
   "canvasPinPdfPage": "Canvas: Pin Selected PDF Page",
   "canvasAnnotatePdf": "Canvas: Insert PDF Pages for Annotation",
+  "canvasAiExpandNode": "Canvas: AI Expand Current Node",
+  "canvasAiGlobalPrompt": "Canvas: AI Global Prompt",
   "openAiChat": "AI chat",
   "openModelManager": "AI model manager",
   "openWorkflowManager": "AI workflows",

@@ -8,6 +8,14 @@ function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function normalizeExtractFolder(raw: unknown, fallback = "PDF 文本"): string {
+    if (typeof raw !== "string") return fallback;
+    const segments = raw.trim().replace(/\\/g, "/").split("/")
+        .map(part => part.trim())
+        .filter(part => part && part !== "." && part !== "..");
+    return segments.join("/") || fallback;
+}
+
 export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "native-annotations", currentPage = 1): void {
     const title = mode === "text" ? "PDF 提取文本" : "PDF 原生批注";
     const dlg = new Dialog({
@@ -24,6 +32,11 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
                 <label class="syfe-pdf-extract__check"><input type="checkbox" id="syfe-pdf-extract-page-headings" checked /> 按页分节（## 第 N 页）</label>
             </div>` : ""}
             <textarea class="b3-text-field syfe-pdf-extract__out" id="syfe-pdf-extract-out" rows="14" placeholder="提取结果会显示在这里，可直接编辑后再保存或复制"></textarea>
+            <div class="syfe-pdf-extract__range">
+                <span>保存目录</span>
+                <input class="b3-text-field" id="syfe-pdf-extract-folder" placeholder="PDF 文本" value="PDF 文本" />
+                <span class="syfe-pdf-extract__hint">保存在所选笔记本内的该目录，默认读取 PDF 中心设置</span>
+            </div>
             <div class="syfe-pl-ask__bar">
                 <button class="b3-button b3-button--outline" id="syfe-pdf-extract-run">重新提取</button>
                 <button class="b3-button b3-button--outline" id="syfe-pdf-extract-copy">复制Markdown</button>
@@ -40,7 +53,29 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
     const saveBtn = q<HTMLButtonElement>("#syfe-pdf-extract-save")!;
     const notebookEl = q<HTMLSelectElement>("#syfe-pdf-extract-notebook")!;
     const pageHeadingsEl = q<HTMLInputElement>("#syfe-pdf-extract-page-headings");
+    const folderEl = q<HTMLInputElement>("#syfe-pdf-extract-folder");
     let ran = false;
+    let folderTouched = false;
+    folderEl?.addEventListener("input", () => { folderTouched = true; });
+    folderEl?.addEventListener("change", () => {
+        const folder = normalizeExtractFolder(folderEl.value);
+        folderEl.value = folder;
+        void (async () => {
+            try {
+                const raw = await plugin?.loadData?.("pdf-center-settings.json");
+                const cur = raw && typeof raw === "object" ? raw : {};
+                await plugin?.saveData?.("pdf-center-settings.json", {...cur, extractFolder: folder});
+            } catch { /* ignore */ }
+        })();
+    });
+    void (async () => {
+        try {
+            const raw = await plugin?.loadData?.("pdf-center-settings.json");
+            if (raw && typeof raw === "object" && !folderTouched && folderEl) {
+                folderEl.value = normalizeExtractFolder(raw.extractFolder);
+            }
+        } catch { /* ignore */ }
+    })();
     const PAGE_HEADINGS_KEY = "syfe-pdf-include-page-headings";
     try {
         if (pageHeadingsEl) pageHeadingsEl.checked = localStorage.getItem(PAGE_HEADINGS_KEY) !== "0";
@@ -129,12 +164,13 @@ export function openPdfExtractDialog(plugin: any, path: string, mode: "text" | "
         }
         saveBtn.disabled = true;
         try {
-            const docPath = `/${lastTitle}-${Date.now().toString(36)}`;
+            const folder = normalizeExtractFolder(folderEl?.value);
+            const docPath = `/${folder}/${lastTitle}-${Date.now().toString(36)}`;
             const header = mode === "text"
                 ? `# ${lastTitle}\n\n> 来源 PDF：${path}\n\n`
                 : "";
             const docId = await createDocWithMd(notebook, docPath, header + markdown);
-            statusEl.textContent = `已保存为思源笔记（文档 ID：${docId}）`;
+            statusEl.textContent = `已保存为思源笔记（目录：/${folder}，文档 ID：${docId}）`;
             showMessage("已保存为思源笔记", 3000, "info");
         } catch (e) {
             statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;

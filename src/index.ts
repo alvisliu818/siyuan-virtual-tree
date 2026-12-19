@@ -2756,6 +2756,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["canvasSelectOutgoingEdges", "select-outgoing-edges"],
             ["canvasPinPdfPage", "pin-pdf-page"],
             ["canvasAnnotatePdf", "annotate-pdf"],
+            ["canvasAiExpandNode", "ai-expand-node"],
+            ["canvasAiGlobalPrompt", "ai-global-prompt"],
         ];
         for (const [langKey, action] of canvasPaletteCommands) {
             this.addCommand({

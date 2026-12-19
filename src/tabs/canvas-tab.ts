@@ -12,6 +12,9 @@ import {applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {CANVAS_TAB_TYPE} from "../constants";
 import {basename, dirname, joinPath} from "../utils/path";
 import {readDir, readTextFile, writeFile} from "../api/file";
+import {chatCompletion} from "../api/ai";
+import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {aiPromptText} from "../components/ai-ui";
 import {findBacklinksCached} from "../utils/backlink";
 import {listMarkdownFiles} from "../utils/markdown-files";
 import {collectScanRoots, normPath, resolveWikilink} from "../utils/wikilink";
@@ -2776,6 +2779,10 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (canvasNodeClipboard?.nodes.length) {
                             menu.addItem({id: "paste-nodes", label: "粘贴节点（Ctrl/Cmd+V）", click: () => pasteFromClipboard()});
                         }
+                        menu.addSeparator();
+                        menu.addItem({id: "ai-expand-node", label: "AI 扩展当前节点…", click: () => void openCanvasAiExpand()});
+                        menu.addItem({id: "ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                        menu.addSeparator();
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
                         menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
@@ -5116,7 +5123,375 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
                 showMessage(`已选中 ${ids.length} 条连线（Delete 可批量删除）`, 1800, "info");
             };
+            // ===== Canvas AI：扩展当前节点 / 画布全局指令（按功能并入现有画布页签） =====
+            interface CanvasAiDraft {
+                text: string;
+                relation: string;
+                color: string;
+                rawId: string;
+                connectTo: string;
+            }
+            const CANVAS_AI_COLOR_ALIASES: Record<string, string> = {
+                red: "1", orange: "2", yellow: "3", green: "4", cyan: "5", blue: "5", purple: "6", pink: "1",
+            };
+            const normalizeCanvasAiColor = (raw: unknown): string => {
+                const value = String(raw ?? "").trim().toLowerCase();
+                if (["1", "2", "3", "4", "5", "6"].includes(value)) return value;
+                return CANVAS_AI_COLOR_ALIASES[value] || "";
+            };
+            const canvasAiString = (raw: unknown): string => typeof raw === "string" ? raw.trim() : "";
+            const extractCanvasAiJson = (raw: string): any => {
+                let out = String(raw || "").trim();
+                const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(out);
+                if (fence) out = fence[1].trim();
+                const objStart = out.indexOf("{");
+                const arrStart = out.indexOf("[");
+                let start = objStart;
+                if (start < 0 || (arrStart >= 0 && arrStart < start)) start = arrStart;
+                if (start >= 0) {
+                    const open = out[start];
+                    const end = out.lastIndexOf(open === "{" ? "}" : "]");
+                    if (end > start) out = out.slice(start, end + 1);
+                }
+                try {
+                    return JSON.parse(out);
+                } catch (e: any) {
+                    throw new Error(`AI 返回的画布 JSON 无法解析：${e?.message || e}`);
+                }
+            };
+            const normalizeCanvasAiDraft = (raw: any): CanvasAiDraft | null => {
+                if (typeof raw === "string") {
+                    const text = raw.trim();
+                    return text ? {text: text.slice(0, 4000), relation: "", color: "", rawId: "", connectTo: ""} : null;
+                }
+                if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+                const title = canvasAiString(raw.title ?? raw.name ?? raw.heading);
+                const body = canvasAiString(raw.body ?? raw.content ?? raw.text ?? raw.markdown);
+                const text = (title && body ? `${title}\n\n${body}` : (title || body)).trim();
+                if (!text) return null;
+                return {
+                    text: text.slice(0, 4000),
+                    relation: canvasAiString(raw.relation ?? raw.label ?? raw.edgeLabel).slice(0, 80),
+                    color: normalizeCanvasAiColor(raw.color),
+                    rawId: canvasAiString(raw.id ?? raw.key ?? raw.ref).slice(0, 64),
+                    connectTo: canvasAiString(raw.connectTo ?? raw.connect ?? raw.parent ?? raw.after).slice(0, 120),
+                };
+            };
+            const canvasNodeAiText = async (node: CanvasNode): Promise<string> => {
+                if (node.type === "text") return String(node.text || "").trim();
+                if (node.type === "link") return String(node.url || node.text || "").trim();
+                if (node.type === "file" && node.file) {
+                    const target = resolveCanvasFilePath(path, node.file);
+                    if (/\.(md|markdown|txt|canvas|json)$/i.test(target)) {
+                        try { return String(await readTextFile(target)).slice(0, 6000); } catch { /* 读取失败时回退为文件路径 */ }
+                    }
+                    return node.file;
+                }
+                if (node.type === "group") return String(node.label || "").trim();
+                return "";
+            };
+            const buildCanvasAiContext = async (maxNodes = 32, maxChars = 220): Promise<{nodes: string; edges: string}> => {
+                const lines: string[] = [];
+                for (const n of data.nodes.slice(0, maxNodes)) {
+                    const content = (await canvasNodeAiText(n)).replace(/\r/g, "").replace(/\s+/g, " ").trim().slice(0, maxChars);
+                    lines.push(`- id=${n.id} | type=${n.type} | label=${canvasNodeLabel(n)}${content ? ` | content=${content}` : ""}`);
+                }
+                const edgeLines = data.edges.slice(0, 100).map(e => {
+                    const from = nodeById(e.fromNode);
+                    const to = nodeById(e.toNode);
+                    return `- ${from ? canvasNodeLabel(from) : e.fromNode}(${e.fromNode}) -> ${to ? canvasNodeLabel(to) : e.toNode}(${e.toNode})${e.label ? ` [${e.label}]` : ""}`;
+                });
+                return {nodes: lines.join("\n") || "（无）", edges: edgeLines.join("\n") || "（无）"};
+            };
+            const callCanvasAi = async (system: string, user: string): Promise<any> => {
+                const state = await loadModelHub(plugin as any);
+                const model = chatModel(state);
+                if (!model) throw new Error("未配置可用的对话模型，请先在模型管理中配置");
+                const raw = await chatCompletion(toAiConfig(model), [
+                    {role: "system", content: system},
+                    {role: "user", content: user},
+                ], {temperature: 0.3});
+                return extractCanvasAiJson(raw);
+            };
+            const canvasAiNodeSize = (text: string): {width: number; height: number} => {
+                const width = Math.max(240, Math.min(360, Math.round(Number(canvasUiSettings.textWidth) || 260)));
+                const height = Math.max(96, Math.min(420, Math.ceil(estimateCanvasTextHeight({id: "", type: "text", x: 0, y: 0, width, height: 0, text} as CanvasNode))));
+                return {width, height};
+            };
+            const selectionBoundingAnchor = (): CanvasNode | null => {
+                const nodes = Array.from(selected).map(nodeById).filter((n): n is CanvasNode => !!n && n.type !== "group");
+                if (!nodes.length) return null;
+                const minX = Math.min(...nodes.map(n => n.x));
+                const minY = Math.min(...nodes.map(n => n.y));
+                const maxX = Math.max(...nodes.map(n => n.x + n.width));
+                const maxY = Math.max(...nodes.map(n => n.y + n.height));
+                return {id: "__selection__", type: "group", x: minX, y: minY, width: maxX - minX, height: maxY - minY};
+            };
+            const placeCanvasAiNodes = (anchor: CanvasNode | null, drafts: CanvasAiDraft[]): CanvasNode[] => {
+                if (!drafts.length) return [];
+                const gapX = 72;
+                const gapY = 26;
+                const sizes = drafts.map(d => canvasAiNodeSize(d.text));
+                const maxW = Math.max(...sizes.map(s => s.width));
+                const totalH = sizes.reduce((sum, s) => sum + s.height, 0) + gapY * (drafts.length - 1);
+                let x = 0;
+                let y = 0;
+                if (anchor) {
+                    x = anchor.x + anchor.width + gapX;
+                    y = Math.round(anchor.y + (anchor.height - totalH) / 2);
+                } else if (data.nodes.length) {
+                    x = Math.max(...data.nodes.map(n => n.x + n.width)) + gapX;
+                    y = Math.min(...data.nodes.map(n => n.y));
+                }
+                const overlaps = (px: number, py: number) => data.nodes.some(n =>
+                    px < n.x + n.width + 24 && px + maxW + 24 > n.x && py < n.y + n.height + 20 && py + totalH + 20 > n.y
+                );
+                for (let attempt = 0; attempt < 40 && overlaps(x, y); attempt++) {
+                    const blockers = data.nodes.filter(n =>
+                        x < n.x + n.width + 24 && x + maxW + 24 > n.x && y < n.y + n.height + 20 && y + totalH + 20 > n.y
+                    );
+                    if (!blockers.length) break;
+                    x = Math.max(...blockers.map(n => n.x + n.width + gapX));
+                }
+                const placed: CanvasNode[] = [];
+                let cy = y;
+                drafts.forEach((draft, index) => {
+                    const size = sizes[index];
+                    const node: CanvasNode = {
+                        id: newId("n"),
+                        type: "text",
+                        x: Math.round(x + (maxW - size.width) / 2),
+                        y: Math.round(cy),
+                        width: size.width,
+                        height: size.height,
+                        text: draft.text,
+                    };
+                    if (draft.color) node.color = draft.color;
+                    placed.push(node);
+                    cy += size.height + gapY;
+                });
+                return placed;
+            };
+            const canvasAiEdge = (fromNode: string, toNode: string, label = ""): CanvasEdge => {
+                const edge: CanvasEdge = {
+                    id: newId("e"),
+                    fromNode,
+                    fromSide: "right",
+                    toNode,
+                    toSide: "left",
+                    fromEnd: "none",
+                    toEnd: "arrow",
+                };
+                if (label.trim()) edge.label = label.trim().slice(0, 80);
+                if (canvasUiSettings.defaultEdgeColor) edge.color = canvasUiSettings.defaultEdgeColor;
+                return edge;
+            };
+            const resolveCanvasAiNodeRef = (ref: string, fallbackIds: string[], rawIdMap?: Map<string, string>): string | null => {
+                const value = ref.trim();
+                if (!value) return null;
+                if (/^(anchor|current|selected|selection|focus|main)$/i.test(value)) return fallbackIds[0] || null;
+                if (rawIdMap?.has(value)) return rawIdMap.get(value) || null;
+                if (nodeById(value)) return value;
+                const wanted = value.toLowerCase();
+                const hit = data.nodes.find(n =>
+                    canvasNodeLabel(n).toLowerCase() === wanted
+                    || String(n.text || "").trim().toLowerCase().startsWith(wanted)
+                    || (!!n.file && basename(n.file).toLowerCase() === wanted)
+                );
+                return hit?.id || null;
+            };
+            const openCanvasAiExpand = async (): Promise<void> => {
+                if (readOnly) {
+                    showMessage("只读模式下不能使用 AI 修改画布", 1800, "info");
+                    return;
+                }
+                const anchor = requireSingleSelectedNode("请先选中一个节点，再让 AI 扩展");
+                if (!anchor) return;
+                if (anchor.type === "group") {
+                    showMessage("请先选中一个非分组节点", 1800, "info");
+                    return;
+                }
+                const anchorText = await canvasNodeAiText(anchor);
+                if (!anchorText.trim()) {
+                    showMessage("当前节点没有可供 AI 扩展的内容", 2000, "info");
+                    return;
+                }
+                const input = await aiPromptText({
+                    title: "AI 扩展当前节点",
+                    message: `基于选中节点「${canvasNodeLabel(anchor)}」生成 2–5 个相邻节点，并自动连线。`,
+                    placeholder: "例如：拆成下一步行动、风险、依赖",
+                    suggestions: ["拆成下一步行动", "补充风险与依赖", "给出具体示例", "按主题分支展开"],
+                });
+                if (input === null) return;
+                const instruction = input.trim() || "把当前节点扩展为最有用的相邻节点。";
+                showMessage("AI 正在扩展当前节点…", 1800, "info");
+                try {
+                    const context = await buildCanvasAiContext(32, 220);
+                    const system = [
+                        "你是 Obsidian / 思源 JSON Canvas 画布助手。只输出一个 JSON 对象，不要解释，不要输出 Markdown 代码围栏。",
+                        "任务：把当前焦点节点扩展为同一画布上有用的相邻文本节点。",
+                        "输出 schema：",
+                        '{"nodes":[{"title":"简短标题","body":"简短正文","relation":"可选连线标签","color":"可选颜色 1-6"}]}',
+                        "规则：",
+                        "- 优先遵循用户指令；避免重复附近已有观点。",
+                        "- 通常返回 2 到 5 个具体节点，除非指令明确需要更少。",
+                        "- title 简短易扫读；body 简洁，使用要点或短段落。",
+                        "- 不要输出 id、x、y、width、height、edges 或额外说明。",
+                    ].join("\n");
+                    const user = [
+                        "画布现有节点（id / 类型 / 标签 / 摘要）：",
+                        context.nodes,
+                        "",
+                        "画布现有连线：",
+                        context.edges,
+                        "",
+                        `当前选中节点（id=${anchor.id}）：`,
+                        anchorText.slice(0, 6000),
+                        "",
+                        "用户指令：",
+                        instruction,
+                    ].join("\n");
+                    const parsed = await callCanvasAi(system, user);
+                    const rawList = Array.isArray(parsed)
+                        ? parsed
+                        : (Array.isArray(parsed?.nodes) ? parsed.nodes : (Array.isArray(parsed?.items) ? parsed.items : (Array.isArray(parsed?.children) ? parsed.children : [])));
+                    const drafts = rawList
+                        .map((item: any) => normalizeCanvasAiDraft(item))
+                        .filter((item: CanvasAiDraft | null): item is CanvasAiDraft => !!item)
+                        .slice(0, 6);
+                    if (!drafts.length) throw new Error("AI 没有返回可用的节点");
+                    const placed = placeCanvasAiNodes(anchor, drafts);
+                    placed.forEach((node, index) => {
+                        data.nodes.push(node);
+                        data.edges.push(canvasAiEdge(anchor.id, node.id, drafts[index].relation));
+                    });
+                    selected = new Set(placed.map(n => n.id));
+                    selectedEdge = null;
+                    markDirty();
+                    renderAll();
+                    await saveNow(false);
+                    showMessage(`AI 已扩展并添加 ${placed.length} 个节点`, 2800, "info");
+                } catch (e: any) {
+                    showMessage(`AI 扩展失败：${e?.message || e}`, 4200, "error");
+                }
+            };
+            const openCanvasAiGlobalPrompt = async (): Promise<void> => {
+                if (readOnly) {
+                    showMessage("只读模式下不能使用 AI 修改画布", 1800, "info");
+                    return;
+                }
+                const selectedIds = Array.from(selected).filter(id => !!nodeById(id));
+                const input = await aiPromptText({
+                    title: "AI 画布全局指令",
+                    message: selectedIds.length ? `将基于选中的 ${selectedIds.length} 个节点与整个画布执行指令。` : "将基于整个画布执行指令。",
+                    placeholder: "例如：整理画布结构、补充缺失分支、连接相关节点、生成下一步行动",
+                    suggestions: ["整理画布结构", "补充缺失分支", "连接相关节点", "生成下一步行动", "找出风险与依赖"],
+                });
+                if (input === null) return;
+                const instruction = input.trim();
+                if (!instruction) {
+                    showMessage("请输入要执行的画布指令", 1800, "info");
+                    return;
+                }
+                showMessage("AI 正在处理画布指令…", 1800, "info");
+                try {
+                    const context = await buildCanvasAiContext(40, 240);
+                    const system = [
+                        "你是 Obsidian / 思源 JSON Canvas 画布助手。只输出一个 JSON 对象，不要解释，不要输出 Markdown 代码围栏。",
+                        "你可以新增文本节点，也可以用连线连接画布上已有节点。",
+                        "输出 schema：",
+                        '{"addNodes":[{"id":"n_1","title":"简短标题","body":"简短正文","connectTo":"已有节点 id 或 anchor；留空表示自由放置","relation":"可选连线标签","color":"可选颜色 1-6"}],"addEdges":[{"fromNode":"已有节点 id / anchor / 新节点 id(如 n_1)","toNode":"...","label":"可选标签"}]}',
+                        "规则：",
+                        "- 引用已有节点时必须使用画布上下文中给出的精确 id；可用 anchor/current 指代选中焦点节点。",
+                        "- 没有选中节点时不要使用 anchor/current 占位符。",
+                        "- 新节点可提供临时 id（如 n_1）供 addEdges 引用，但不要输出 x、y、width、height。",
+                        "- 不需要新增节点时返回空 addNodes 数组；不需要新增连线时返回空 addEdges 数组。",
+                        "- 保持简洁、高价值，新增节点通常 1 到 6 个。",
+                    ].join("\n");
+                    const user = [
+                        "画布现有节点（id / 类型 / 标签 / 摘要）：",
+                        context.nodes,
+                        "",
+                        "画布现有连线：",
+                        context.edges,
+                        "",
+                        selectedIds.length ? `当前选中节点 id：${selectedIds.join(", ")}` : "当前没有选中节点。",
+                        "",
+                        "用户指令：",
+                        instruction,
+                    ].join("\n");
+                    const parsed = await callCanvasAi(system, user);
+                    let rawNodes: any[] = [];
+                    let rawEdges: any[] = [];
+                    if (Array.isArray(parsed)) {
+                        rawNodes = parsed.filter(item => !(item && typeof item === "object" && ("fromNode" in item || "from" in item) && ("toNode" in item || "to" in item)));
+                        rawEdges = parsed.filter(item => item && typeof item === "object" && ("fromNode" in item || "from" in item) && ("toNode" in item || "to" in item));
+                    } else if (parsed && typeof parsed === "object") {
+                        rawNodes = Array.isArray(parsed.addNodes) ? parsed.addNodes : (Array.isArray(parsed.nodes) ? parsed.nodes : (Array.isArray(parsed.items) ? parsed.items : []));
+                        rawEdges = Array.isArray(parsed.addEdges) ? parsed.addEdges : (Array.isArray(parsed.edges) ? parsed.edges : []);
+                    }
+                    const drafts = rawNodes
+                        .map(item => normalizeCanvasAiDraft(item))
+                        .filter((item: CanvasAiDraft | null): item is CanvasAiDraft => !!item)
+                        .slice(0, 10);
+                    if (!drafts.length && !rawEdges.length) throw new Error("AI 没有返回可应用的节点或连线");
+                    const rawIdMap = new Map<string, string>();
+                    const grouped = new Map<string, CanvasAiDraft[]>();
+                    for (const draft of drafts) {
+                        const targetId = draft.connectTo ? resolveCanvasAiNodeRef(draft.connectTo, selectedIds) : null;
+                        const key = targetId || "__floating__";
+                        const group = grouped.get(key) || [];
+                        group.push(draft);
+                        grouped.set(key, group);
+                    }
+                    const addedNodeIds: string[] = [];
+                    let addedEdges = 0;
+                    grouped.forEach((group, key) => {
+                        const targetNode = key !== "__floating__" ? nodeById(key) || null : null;
+                        const anchor = targetNode || selectionBoundingAnchor();
+                        const placed = placeCanvasAiNodes(anchor, group);
+                        placed.forEach((node, index) => {
+                            const draft = group[index];
+                            data.nodes.push(node);
+                            addedNodeIds.push(node.id);
+                            if (draft.rawId && !rawIdMap.has(draft.rawId)) rawIdMap.set(draft.rawId, node.id);
+                            if (targetNode) {
+                                const duplicate = data.edges.some(e => e.fromNode === targetNode.id && e.toNode === node.id && (e.label || "") === draft.relation);
+                                if (!duplicate) {
+                                    data.edges.push(canvasAiEdge(targetNode.id, node.id, draft.relation));
+                                    addedEdges++;
+                                }
+                            }
+                        });
+                    });
+                    for (const rawEdge of rawEdges) {
+                        if (!rawEdge || typeof rawEdge !== "object") continue;
+                        const fromRef = canvasAiString(rawEdge.fromNode ?? rawEdge.from ?? rawEdge.source);
+                        const toRef = canvasAiString(rawEdge.toNode ?? rawEdge.to ?? rawEdge.target);
+                        const from = resolveCanvasAiNodeRef(fromRef, selectedIds, rawIdMap);
+                        const to = resolveCanvasAiNodeRef(toRef, selectedIds, rawIdMap);
+                        if (!from || !to || from === to) continue;
+                        const label = canvasAiString(rawEdge.label ?? rawEdge.relation).slice(0, 80);
+                        if (data.edges.some(e => e.fromNode === from && e.toNode === to && (e.label || "") === label)) continue;
+                        data.edges.push(canvasAiEdge(from, to, label));
+                        addedEdges++;
+                    }
+                    if (!addedNodeIds.length && addedEdges === 0) throw new Error("AI 返回的节点或连线无法应用到当前画布");
+                    if (addedNodeIds.length) {
+                        selected = new Set(addedNodeIds);
+                        selectedEdge = null;
+                    }
+                    markDirty();
+                    renderAll();
+                    await saveNow(false);
+                    showMessage(`AI 已应用画布指令：新增 ${addedNodeIds.length} 个节点、${addedEdges} 条连线`, 3200, "info");
+                } catch (e: any) {
+                    showMessage(`AI 画布指令失败：${e?.message || e}`, 4200, "error");
+                }
+            };
             const DIRECT_CANVAS_COMMANDS: Record<string, () => void | Promise<void>> = {
+                "ai-expand-node": openCanvasAiExpand,
+                "ai-global-prompt": openCanvasAiGlobalPrompt,
                 "swap-nodes": swapSelectedNodes,
                 "zoom-to-selection": zoomToSelection,
                 "select-all-edges": () => selectEdgesByMode("all"),
@@ -5414,6 +5789,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 ev.preventDefault();
                 if (readOnly) return;
                 const menu = new Menu("syfe-canvas-stage-menu");
+                menu.addItem({id: "stage-ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                menu.addSeparator();
                 menu.addItem({
                     id: "stage-new-slide",
                     label: `新建幻灯片分组（${canvasUiSettings.slideWidth}×${canvasUiSettings.slideHeight}）`,

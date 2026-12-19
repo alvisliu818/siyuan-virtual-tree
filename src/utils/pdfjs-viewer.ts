@@ -227,9 +227,11 @@ function clearPdfTextHighlight(): void {
 
 function loadCitationFormat(): PdfCitationFormat {
     try {
-        return normalizePdfCitationFormat(localStorage.getItem("syfe-pdf-cite-format"));
+        const stored = localStorage.getItem("syfe-pdf-cite-format");
+        if (!stored) return "callout";
+        return normalizePdfCitationFormat(stored);
     } catch {
-        return "link";
+        return "callout";
     }
 }
 
@@ -319,6 +321,15 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let viewerEl: HTMLElement | null = null;
     let pagesEl: HTMLElement | null = null;
     let citationFormat: PdfCitationFormat = loadCitationFormat();
+    const onPdfSettingsChanged = (ev: Event) => {
+        const detail = (ev as CustomEvent)?.detail;
+        if (!detail?.selectionFormat) return;
+        citationFormat = normalizePdfCitationFormat(detail.selectionFormat);
+        document.querySelectorAll<HTMLSelectElement>(".syfe-pdfview-selbar [data-sel-format]").forEach(sel => {
+            sel.value = citationFormat;
+        });
+    };
+    window.addEventListener("syfe:pdf-settings-changed", onPdfSettingsChanged);
     let lastSelection: {page: number; text: string} = {page: 1, text: ""};
     const revealTimers: number[] = [];
     const clearRevealTimers = () => {
@@ -1903,6 +1914,13 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             if (!sel?.matches?.("[data-sel-format]")) return;
             citationFormat = normalizePdfCitationFormat(sel.value);
             try { localStorage.setItem("syfe-pdf-cite-format", citationFormat); } catch { /* ignore */ }
+            void (async () => {
+                try {
+                    const raw = await plugin?.loadData?.("pdf-center-settings.json");
+                    const cur = raw && typeof raw === "object" ? raw : {};
+                    await plugin?.saveData?.("pdf-center-settings.json", {...cur, selectionFormat: citationFormat});
+                } catch { /* ignore */ }
+            })();
         });
         bar.addEventListener("click", (e: MouseEvent) => {
             const targetEl = e.target as HTMLElement | null;
@@ -2874,6 +2892,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             document.removeEventListener("pointermove", onDocPointerMove, true);
             document.removeEventListener("pointerup", onDocPointerUp, true);
             document.removeEventListener("pointercancel", onDocPointerUp, true);
+            window.removeEventListener("syfe:pdf-settings-changed", onPdfSettingsChanged);
         },
         reload() {
             void load();
