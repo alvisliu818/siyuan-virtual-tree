@@ -1,7 +1,7 @@
 import {EditorConfig, DEFAULT_CONFIG, CustomMenuItem} from "../types";
 import {STORAGE_CONFIG} from "../constants";
 import type {Plugin} from "siyuan";
-import {compileFilter, IndexFilter} from "./index-filter";
+import {compileFilter, IndexFilter, isPathIndexable} from "./index-filter";
 import {normalizeSyncProfiles, normalizeSyncScope, resolveSyncProfile} from "./sync-scope";
 
 // 内存里的配置缓存:供**无 plugin 参数**的深层模块读取设置
@@ -15,6 +15,76 @@ export function isImportMdSourceAssetEnabled(): boolean {
 // 删除 Markdown 笔记后是否询问清理独占附件(默认开)
 export function isDeleteCleanupEnabled(): boolean {
     return configCache?.deleteCleanup !== false;
+}
+
+// 重命名/删除处理器的路径范围过滤(include 留空=全部，exclude 优先；支持子串 / 正则 / 逗号换行分隔)
+let renameDeleteScopeCache: {include: string; exclude: string; rules: IndexFilter} | null = null;
+
+function splitScopeRules(raw: string): string {
+    return String(raw || "").split(/[\n,，;；]+/).map(s => s.trim()).filter(Boolean).join("\n");
+}
+
+export function getRenameDeleteScopeFilter(): IndexFilter {
+    const include = configCache?.renameDeleteScopeInclude ?? DEFAULT_CONFIG.renameDeleteScopeInclude ?? "";
+    const exclude = configCache?.renameDeleteScopeExclude ?? DEFAULT_CONFIG.renameDeleteScopeExclude ?? "";
+    if (!renameDeleteScopeCache || renameDeleteScopeCache.include !== include || renameDeleteScopeCache.exclude !== exclude) {
+        renameDeleteScopeCache = {
+            include,
+            exclude,
+            rules: compileFilter(splitScopeRules(include), splitScopeRules(exclude)),
+        };
+    }
+    return renameDeleteScopeCache.rules;
+}
+
+/** 路径是否在重命名/删除处理器的范围之外（插件对范围内路径才更新引用/清理附件） */
+export function isRenameDeletePathIgnored(path: string): boolean {
+    const clean = String(path || "").replace(/\\/g, "/").trim();
+    if (!clean) return false;
+    return !isPathIndexable(clean, false, getRenameDeleteScopeFilter());
+}
+
+function splitConfigList(raw: string): string[] {
+    const out: string[] = [];
+    for (const part of String(raw || "").split(/[\n,，;；]+/)) {
+        const v = part.trim().toLowerCase();
+        if (v && !out.includes(v)) out.push(v);
+    }
+    return out;
+}
+
+/** 删除清理中按附件对待的 Markdown 结尾（默认 .excalidraw.md） */
+export function getDeleteCleanupAttachmentEndings(): string[] {
+    const raw = configCache?.deleteCleanupAttachmentEndings ?? DEFAULT_CONFIG.deleteCleanupAttachmentEndings ?? "";
+    return splitConfigList(raw).map(s => s.replace(/^\*+/, "")).map(s => (s.startsWith(".") ? s : "." + s));
+}
+
+/** 删除清理中 frontmatter 含这些属性名时按附件对待（默认 excalidraw-plugin） */
+export function getDeleteCleanupAttachmentProperties(): string[] {
+    const raw = configCache?.deleteCleanupAttachmentProperties ?? DEFAULT_CONFIG.deleteCleanupAttachmentProperties ?? "";
+    return splitConfigList(raw);
+}
+
+/** 判断 Markdown 文本的 YAML frontmatter 是否含给定属性名之一 */
+export function frontmatterHasAnyProperty(content: string, properties: string[]): boolean {
+    if (!content || !properties?.length) return false;
+    const lines = String(content).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n").split("\n");
+    if (lines[0]?.trim() !== "---") return false;
+    let end = -1;
+    for (let i = 1; i < Math.min(lines.length, 300); i++) {
+        if (lines[i]?.trim() === "---") { end = i; break; }
+    }
+    if (end < 0) return false;
+    const wanted = new Set(properties.map(p => p.toLowerCase()));
+    for (let i = 1; i < end; i++) {
+        const line = lines[i] || "";
+        if (/^\s/.test(line)) continue; // 只看顶层键，忽略嵌套字段
+        const m = /^\s*(?:"([^"]+)"|'([^']+)'|([^:#]+?))\s*:/.exec(line);
+        if (!m) continue;
+        const key = (m[1] || m[2] || m[3] || "").trim().toLowerCase();
+        if (key && wanted.has(key)) return true;
+    }
+    return false;
 }
 
 // 文件树右键菜单追加的自定义命令项(默认空)

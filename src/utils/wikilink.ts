@@ -81,6 +81,8 @@ export function collectScanRoots(): string[] {
 export interface WalkOptions {
     /** 允许的扩展名(含点小写);省略 = 全部文件 */
     exts?: Set<string>;
+    /** 额外允许的小写文件名结尾(如 .excalidraw.md，命中时即便扩展名为 .md 也收集) */
+    suffixes?: string[];
     /** 文件大小上限(字节);省略 = 不限 */
     maxBytes?: number;
     /** 单根收集文件上限(达到即止)——挂载了盘根/超大目录时防止扫描走不完 */
@@ -135,7 +137,9 @@ export async function walkFiles(
             if (!entry.name) continue;
             if (extname(entry.name) === ".sy") continue;
             if (!isPathIndexable(full, false, filter)) continue;
-            if (opts.exts && !opts.exts.has(extname(entry.name))) continue;
+            const extOk = !opts.exts || opts.exts.has(extname(entry.name));
+            const suffixOk = !!opts.suffixes?.length && opts.suffixes.some(sfx => entry.name.toLowerCase().endsWith(sfx));
+            if (!extOk && !suffixOk) continue;
             if (opts.maxBytes && entry.size > opts.maxBytes) continue;
             out.push({path: full, name: entry.name, size: entry.size, updated: entry.updated || ""});
         }

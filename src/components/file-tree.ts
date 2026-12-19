@@ -8,7 +8,7 @@ import {openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog
 import {exportDrawioPng, exportDrawioSvg} from "../utils/drawio";
 import {isAttachmentFile} from "../extensions/attachment-sidecar";
 import {deleteToTrash, getTrashMode, isNativeAvailable} from "../utils/trash";
-import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled} from "../utils/config";
+import {isImportMdSourceAssetEnabled, isDeleteCleanupEnabled, isRenameDeletePathIgnored} from "../utils/config";
 import {buildCustomMenuEntries} from "../utils/custom-menu";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath} from "../utils/path";
 import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
@@ -792,7 +792,7 @@ export function deleteEntry(path: string, isDir: boolean, rootEl: HTMLElement | 
             // 清理判定要在删除前算:笔记一没了,它里面的相对链接就失去基准目录。
             // 只对本地单篇 Markdown 生效(网盘/Git/文件夹都有各自的生命周期)。
             const cleanupWanted = isDeleteCleanupEnabled() && !isDir && !isBd && !isOd && !isGit
-                && /\.(md|markdown)$/i.test(path);
+                && /\.(md|markdown)$/i.test(path) && !isRenameDeletePathIgnored(path);
             const referenced = cleanupWanted ? await collectNoteAttachments(path) : [];
             try {
                 const r = await deleteToTrash(path, isDir);

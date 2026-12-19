@@ -12,10 +12,11 @@
 //  - 清理走统一 deleteToTrash，随时能从回收站找回。
 import {basename, dirname, extname, isRemotePath, normalizePath} from "./path";
 import {TEXT_EXTENSIONS} from "../constants";
-import {readDir} from "../api/file";
+import {readDir, readTextFile} from "../api/file";
 import {collectScanRoots, normPath} from "./wikilink";
 import {findOutlinks, findUnusedAttachments} from "./backlink";
 import {deleteToTrash} from "./trash";
+import {getDeleteCleanupAttachmentEndings, getDeleteCleanupAttachmentProperties, frontmatterHasAnyProperty, isRenameDeletePathIgnored} from "./config";
 
 export interface CleanupAttachment {
     path: string;
@@ -38,12 +39,26 @@ export interface CleanupResult {
     errors: string[];
 }
 
-// 附件判定：非文本类扩展名（文本文件是「引用来源」，不是被引用的附件）。
-// .md 自己不当附件（删笔记时它已经没了）。
-function isAttachmentPath(path: string): boolean {
+// 附件判定：命中配置的特殊结尾（默认 .excalidraw.md）或 frontmatter 属性
+// （默认 excalidraw-plugin）的 Markdown 按附件对待；其余非文本扩展名即附件。
+// .md 自己不当附件（删笔记时它已经没了），普通 Markdown 笔记也不当附件。
+export async function isCleanupAttachmentPath(path: string): Promise<boolean> {
+    if (isRenameDeletePathIgnored(path)) return false;
+    const lower = normPath(path).toLowerCase();
+    const endings = getDeleteCleanupAttachmentEndings();
+    if (endings.some(sfx => lower.endsWith(sfx))) return true;
     const ext = extname(path).toLowerCase();
     if (!ext) return false;
-    if (ext === ".md" || ext === ".markdown") return false;
+    if (ext === ".md" || ext === ".markdown") {
+        const props = getDeleteCleanupAttachmentProperties();
+        if (!props.length) return false;
+        try {
+            const text = await readTextFile(path);
+            return frontmatterHasAnyProperty(text, props);
+        } catch {
+            return false;
+        }
+    }
     return !TEXT_EXTENSIONS.has(ext);
 }
 
@@ -55,6 +70,7 @@ function isAttachmentPath(path: string): boolean {
  */
 export async function collectNoteAttachments(notePath: string): Promise<string[]> {
     if (isRemotePath(notePath)) return [];
+    if (isRenameDeletePathIgnored(notePath)) return [];
     try {
         const outlinks = await findOutlinks(notePath);
         const self = normalizePath(notePath);
@@ -65,7 +81,7 @@ export async function collectNoteAttachments(notePath: string): Promise<string[]
             if (!target || isRemotePath(target)) continue;
             const norm = normalizePath(target);
             if (norm === self || seen.has(norm)) continue;
-            if (!isAttachmentPath(norm)) continue;
+            if (!await isCleanupAttachmentPath(norm)) continue;
             seen.add(norm);
             result.push(target);
         }
@@ -84,6 +100,7 @@ export async function collectNoteAttachments(notePath: string): Promise<string[]
  */
 export async function planDeleteCleanup(notePath: string, referenced: string[]): Promise<DeleteCleanupPlan> {
     const plan: DeleteCleanupPlan = {attachments: [], folders: [], totalBytes: 0, shared: 0, truncated: false};
+    if (isRenameDeletePathIgnored(notePath)) return plan;
     if (!referenced.length) {
         plan.folders = await planEmptyFolders(notePath);
         return plan;
@@ -99,9 +116,11 @@ export async function planDeleteCleanup(notePath: string, referenced: string[]):
     }
     const unusedMap = new Map<string, number>();
     for (const item of unused) {
+        if (isRenameDeletePathIgnored(item.path)) continue;
         unusedMap.set(normalizePath(item.path), Number(item.size) || 0);
     }
     for (const path of referenced) {
+        if (isRenameDeletePathIgnored(path)) continue;
         const norm = normalizePath(path);
         const size = unusedMap.get(norm);
         if (size === undefined) {
@@ -124,7 +143,7 @@ async function planEmptyFolders(notePath: string): Promise<string[]> {
     const stopAt = new Set(collectScanRoots().map(r => normalizePath(r)));
     for (let depth = 0; depth < 12 && dir; depth++) {
         const norm = normalizePath(dir);
-        if (stopAt.has(norm)) break;
+        if (stopAt.has(norm) || isRenameDeletePathIgnored(dir)) break;
         try {
             const entries = await readDir(dir);
             // 只剩 .sy 块目录之类不算空；一律按「有任意条目」处理，宁可不删
