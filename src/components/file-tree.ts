@@ -78,6 +78,8 @@ export interface IFileTreeActions {
     createSiyuanDoc?(path: string, isDir: boolean): void;
     // 把本地文件/文件夹主动发送到局域网已配对设备
     sendToDevice?(path: string, isDir: boolean): void;
+    // 任意文件/文件夹的自定义 key/value 属性编辑（file-props.json）
+    openFileProps?(path: string, isDir: boolean): void;
 }
 
 // 统一构建 IFileTreeActions:全部委托给插件实例的同名方法。
@@ -107,6 +109,10 @@ export function buildFileTreeActions(plugin: any, onTagsChanged?: () => void): I
         },
         sendToDevice: (p, isDir) => {
             plugin.openLanSendDialog?.(p, isDir);
+        },
+        openFileProps: (p, isDir) => {
+            if (typeof plugin.openFilePropsFor === "function") plugin.openFilePropsFor(p, isDir);
+            else if (typeof plugin.openFilePropsDialog === "function") plugin.openFilePropsDialog(p, isDir);
         },
     };
 }
@@ -1261,6 +1267,13 @@ export function showFileTreeMenu(
                 submenu: openWith,
             });
         }
+        if (actions.openFileProps) {
+            menu.addItem({
+                icon: "iconFile",
+                label: isDir ? "文件夹属性…" : "文件属性…",
+                click: () => actions.openFileProps!(path, isDir),
+            });
+        }
         if (!isDir && isImageFile(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.openImageInfo) {
             menu.addItem({
                 icon: "iconImage",
@@ -1711,6 +1724,13 @@ export function showFileTreeMenu(
             }
         },
     });
+    if (actions.openFileProps) {
+        menu.addItem({
+            icon: "iconFile",
+            label: isDir ? "文件夹属性…" : "文件属性…",
+            click: () => actions.openFileProps!(path, isDir),
+        });
+    }
     // 新标签页:固定到页顶常驻区 / 收藏(数据存 start-page.json,与固定区互不干扰)
     if (actions.togglePin || actions.toggleFavorite) {
         if (actions.togglePin) {
