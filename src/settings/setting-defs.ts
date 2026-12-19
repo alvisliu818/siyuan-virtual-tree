@@ -1321,7 +1321,7 @@ export const PLUGIN_DEFS: SettingDef[] = [
         kind: "string",
         group: G_WORKBENCH,
         title: "图标主题",
-        description: "文件树与页签的图标主题(扩展 id);空 = 自动,__none__ = 思源内置图标",
+        description: "文件树与页签的图标主题（扩展 id 或 builtin:material-icon-theme）；空 = 自动，__none__ = 思源内置图标",
         default: "",
         get: (c) => c.iconTheme,
         set: (c, v) => { c.iconTheme = String(v ?? ""); },

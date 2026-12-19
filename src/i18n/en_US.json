@@ -461,6 +461,7 @@
   "openNoteInsights": "Note Insights (Highlights / Bold / Code / Quotes / Tags)",
   "openNoteInsightsCurrent": "Show Note Insights for Current Note",
   "openRelatedNotes": "Related Notes",
+  "openMaterialIconSettings": "Material File Icons: Configure Scope and Custom Rules…",
   "openRandomRelatedNote": "Open a Random Related Note",
   "tableFormat": "Table: Format Current Table",
   "tableFormatAll": "Table: Format All Tables in Document",

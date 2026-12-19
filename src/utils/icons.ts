@@ -69,13 +69,13 @@ export function getFileIcon(name: string): string {
 }
 
 // 生成文件图标的 HTML
-// 如果安装了 VSCode 图标主题扩展,优先使用其 SVG 图标,否则回退到思源内置图标
-export function fileIconHTML(name: string): string {
+// 如果激活了图标主题(扩展主题或内置 Material)，优先使用其 SVG 图标,否则回退到思源内置图标
+export function fileIconHTML(name: string, context: "default" | "tab" = "default"): string {
     // .sylink（兼容旧 .syfe）是自有文档链接格式,始终用专用图标,不让图标主题回退成通用空白文件
     if (/\.(sylink|syfe)$/i.test(String(name || ""))) {
         return `<img class="syfe-tree__ext-icon syfe-tree__ext-icon--syfe" src="${SYFE_LINK_ICON_SRC}" alt="" />`;
     }
-    const extIcon = getExtFileIcon(name);
+    const extIcon = getExtFileIcon(name, context);
     if (extIcon) {
         return `<img class="syfe-tree__ext-icon" src="${extIcon}" alt="" />`;
     }

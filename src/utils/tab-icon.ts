@@ -66,7 +66,7 @@ function identityOfHTML(html: string): string {
 export function replaceHeadIcon(head: HTMLElement, path: string): boolean {
     const cur = currentHeadIcon(head);
     if (!cur) return false;
-    const nextHTML = fileIconHTML(basename(path));
+    const nextHTML = fileIconHTML(basename(path), "tab");
     if (iconIdentity(cur) === identityOfHTML(nextHTML)) return false; // 已经是同一个
     const wrap = document.createElement("div");
     wrap.innerHTML = nextHTML;
@@ -86,7 +86,7 @@ export function applyFileTabHeadIcon(tabLike: any, path: string, iconId: string)
         const svg = target?.ownerSVGElement;
         if (!svg) return false;
         const wrap = document.createElement("span");
-        wrap.innerHTML = fileIconHTML(basename(path));
+        wrap.innerHTML = fileIconHTML(basename(path), "tab");
         const iconEl = wrap.firstElementChild as HTMLElement | null;
         if (!iconEl) return false;
         svg.replaceWith(iconEl);
