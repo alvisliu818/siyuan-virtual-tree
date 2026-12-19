@@ -5,8 +5,8 @@ import {loadMdTaskSettings} from "../planner/md-tasks";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import Vditor from "vditor";
-import {MARKDOWN_TAB_TYPE, getImageMime, getMediaMime} from "../constants";
-import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docIdOfSydoc} from "../utils/path";
+import {MARKDOWN_TAB_TYPE, getImageMime, getMediaMime, isMarkdownFile} from "../constants";
+import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docIdOfSydoc, isSyFilePath} from "../utils/path";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
@@ -48,6 +48,7 @@ import {createPropertiesElement} from "../editor/cm6-render";
 // vditor 与思源共用 window.Lute,且 vditor 那份缺 SetTabs —— 详见 utils/lute-guard 的说明
 import {ensureSiyuanLute} from "../utils/lute-guard";
 import {colorizeCached, flushActiveBlock, onMonacoThemeChanged, setEditingKey, unmountBlockEditor} from "../editor/monaco-block";
+import {openNativeSiyuanForSyPath} from "../components/siyuan-new-doc";
 
 // Markdown 编辑 Tab:对齐 Obsidian 的三态编辑器
 // - live    实时预览:Vditor ir(即时渲染)或 CM6 源码态富渲染,可编辑
@@ -832,6 +833,12 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
     // 同一文件两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
     const path = (rawPath || "").replace(/\\/g, "/");
+    // .sy 是思源原生文档(JSON 块树)：不进入本插件的 Markdown 编辑器，
+    // 原生文档交给思源编辑器打开；插件内需要编辑请使用 .md 文件。
+    if (isSyFilePath(path)) {
+        openNativeSiyuanForSyPath(plugin as any, path);
+        return;
+    }
     rememberCurrentViewPath(path);
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
@@ -1777,7 +1784,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
-                    formatToolbar: plugin.config.cm6FormatToolbar === true,
+                    formatToolbar: plugin.config.cm6FormatToolbar === true && isMarkdownFile(path),
                     plugin,
                     syncEmbeds: true,
                     syncEmbedSettings: {

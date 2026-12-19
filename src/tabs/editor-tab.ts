@@ -2,7 +2,7 @@ import {confirm, showMessage, Menu} from "siyuan";
 import {openTabWithPlacement} from "../utils/open-tab-placement";
 import {autoConvertLinksForSave} from "../utils/links-auto";
 import {TAB_TYPE, MARKDOWN_TAB_TYPE, MOUNT_TREE_DOCK_TYPE, isMarkdownFile, isExcalidrawFile, isCanvasFile} from "../constants";
-import {basename, extname, dirname, joinPath, isSydocPath} from "../utils/path";
+import {basename, extname, dirname, joinPath, isSydocPath, isSyFilePath} from "../utils/path";
 import {guardUnsavedClose} from "../utils/close-guard";
 import {applyFileTabHeadIcon, applyFileTabHeadIconWhenReady} from "../utils/tab-icon";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
@@ -58,6 +58,7 @@ import {revealInFileTree, showFileTreeMenu, findTreeRootEl, buildFileTreeActions
 import {dispatchMountTreeEvent} from "../utils/mount-locate";
 import {showVersionHistory} from "../version-control/version-ui";
 import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+import {openNativeSiyuanForSyPath} from "../components/siyuan-new-doc";
 import {openOdVersionDialog} from "../components/od-version-dialog";
 import {isOneDrivePath} from "../utils/onedrive-path";
 
@@ -199,6 +200,12 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
             try { nodePart = decodeURIComponent(nodePart); } catch { /* 保留原始锚点 */ }
             opts = {...opts, canvasNodeId: nodePart};
         }
+    }
+    // .sy 是思源原生文档(JSON 块树):禁止进入本插件的文本/代码编辑器，
+    // 交给思源原生编辑器打开；本地任意 .sy 文件也只提示改用 .md，不直接编辑。
+    if (isSyFilePath(path)) {
+        openNativeSiyuanForSyPath(plugin as any, path);
+        return;
     }
     // 链接挂载叶子(weblink://):打开链接本身(思源浏览器插件优先),不进页签
     if (isWeblinkPath(path)) {

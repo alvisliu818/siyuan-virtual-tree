@@ -1,6 +1,6 @@
 import {getAttachmentUploadDir} from "../utils/attachment-location";
 import {DirEntry} from "../types";
-import {isKernelPath, joinPath, basename} from "../utils/path";
+import {isKernelPath, joinPath, basename, isSyFilePath} from "../utils/path";
 import {isBaiduPath} from "../utils/baidu-path";
 import {isOneDrivePath} from "../utils/onedrive-path";
 import {isOutlookPath} from "../utils/outlook-path";
@@ -206,6 +206,7 @@ export async function writeFile(path: string, content: string): Promise<void> {
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
     path = redirectLibraryPath(path);
+    if (isSyFilePath(path)) throw new Error(".sy 是思源原生文档，不能由本插件直接写入；请使用思源自己的编辑器，或改用 .md 文件");
     // 百度网盘路径走 precreate/分片/create 上传(覆盖)
     if (isBaiduPath(path)) return bdUploadFile(path, new TextEncoder().encode(content));
     if (isOneDrivePath(path)) return odUploadFile(path, new TextEncoder().encode(content));
@@ -234,6 +235,7 @@ export async function writeBinaryFile(path: string, data: ArrayBuffer | Uint8Arr
     if (isWeblinkPath(path) || isBmarksPath(path)) throw new Error("链接/收藏挂载为只读");
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
     path = redirectLibraryPath(path);
+    if (isSyFilePath(path)) throw new Error(".sy 是思源原生文档，不能由本插件直接写入；请使用思源自己的编辑器，或改用 .md 文件");
     // 百度网盘路径走 precreate/分片/create 上传(覆盖)
     if (isOneDrivePath(path)) return odUploadFile(path, data instanceof Uint8Array ? data : new Uint8Array(data));
     if (isBaiduPath(path)) {

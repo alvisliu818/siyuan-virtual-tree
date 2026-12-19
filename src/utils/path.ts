@@ -94,6 +94,33 @@ export function docIdOfSydoc(path: string): string {
     return m ? m[1] : "";
 }
 
+/** 是否为思源原生文档存储文件(.sy)。它只能由思源自己的编辑器打开，本插件的文本编辑器不直接读写它。 */
+export function isSyFilePath(path: string): boolean {
+    const clean = String(path || "").trim().replace(/^file:\/\/+/i, "").split(/[?#]/)[0];
+    return /\.sy$/i.test(clean);
+}
+
+/** 从 <docId>.sy 取思源文档 id；文件名不是标准文档 id 时返回空。 */
+export function syDocIdFromPath(path: string): string {
+    const clean = String(path || "").trim().replace(/^file:\/\/+/i, "").replace(/\\/g, "/").split(/[?#]/)[0].replace(/\/+$/, "");
+    if (!/\.sy$/i.test(clean)) return "";
+    const b = clean.split("/").pop() || "";
+    const m = /^(\d{14}-[0-9a-z]+)\.sy$/i.exec(b);
+    return m ? m[1] : "";
+}
+
+/** 是否为当前思源工作空间 /data 下的 .sy 原生文档路径(而不是任意本地 .sy 文件)。 */
+export function isSiyuanSyFilePath(path: string): boolean {
+    if (!isSyFilePath(path)) return false;
+    const clean = String(path || "").trim().replace(/^file:\/\/+/i, "").replace(/\\/g, "/").split(/[?#]/)[0];
+    if (isSiyuanPath(clean)) return true;
+    try {
+        const ws = String((globalThis as any)?.window?.siyuan?.config?.system?.workspaceDir || "").replace(/\\/g, "/").replace(/\/+$/, "");
+        if (ws && clean.toLowerCase().startsWith((ws + "/data/").toLowerCase())) return true;
+    } catch { /* 非窗口环境忽略 */ }
+    return false;
+}
+
 // 是否为内核路径空间的路径(工作空间根相对路径):/data、/data/...、/conf、/temp、/ 等。
 // 内核 /api/file/* 的 path 参数按"工作空间根相对路径"解释,/data 只是其中的数据子目录,
 // /data 的父层(工作空间根:/conf、/temp、/ 等)同样可读写(实测内核 3.8.6 无限制)。
