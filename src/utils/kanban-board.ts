@@ -31,6 +31,7 @@ export interface KanbanCardItem {
 export interface KanbanLane {
     title: string;
     items: KanbanListItem[];
+    wipLimit?: number | null;
 }
 
 export interface KanbanBoard {
@@ -41,10 +42,93 @@ export interface KanbanBoard {
     trailing: string;
 }
 
+export interface KanbanMetadataKey {
+    key: string;
+    label?: string;
+    hideLabel?: boolean;
+}
+
+export interface KanbanBoardSettings {
+    laneWidth: number;
+    hideCardCount: boolean;
+    showCheckboxes: boolean;
+    newCardInsertionMethod: "append" | "prepend";
+    dateTrigger: string;
+    timeTrigger: string;
+    dateFormat: string;
+    timeFormat: string;
+    dateDisplayFormat: string;
+    linkDatesToDailyNote: boolean;
+    showRelativeDate: boolean;
+    archiveWithDate: boolean;
+    appendArchiveDate: boolean;
+    archiveDateFormat: string;
+    archiveDateSeparator: string;
+    maxArchiveSize: number;
+    newNoteFolder: string;
+    newNoteTemplate: string;
+    metadataKeys: KanbanMetadataKey[];
+}
+
+export const DEFAULT_KANBAN_SETTINGS: KanbanBoardSettings = {
+    laneWidth: 272,
+    hideCardCount: false,
+    showCheckboxes: true,
+    newCardInsertionMethod: "append",
+    dateTrigger: "@",
+    timeTrigger: "@@",
+    dateFormat: "YYYY-MM-DD",
+    timeFormat: "HH:mm",
+    dateDisplayFormat: "YYYY-MM-DD",
+    linkDatesToDailyNote: false,
+    showRelativeDate: false,
+    archiveWithDate: false,
+    appendArchiveDate: false,
+    archiveDateFormat: "YYYY-MM-DD",
+    archiveDateSeparator: " ",
+    maxArchiveSize: 0,
+    newNoteFolder: "",
+    newNoteTemplate: "",
+    metadataKeys: [],
+};
+
 const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const LANE_RE = /^##\s+(.+?)\s*#*\s*$/;
 const CARD_RE = /^(\s*)([-*+]|\d+[.)])\s+\[([ xX])\]\s?(.*)$/;
-const COMPLETE_RE = /^\s*\*\*complete\*\*\s*$/i;
+export const KANBAN_COMPLETE_RE = /^\s*\*\*complete\*\*\s*$/i;
+const THEMATIC_BREAK_RE = /^\s*(?:\*\s*){3,}\s*$/;
+
+function escapeRegExp(value: string): string {
+    return String(value ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 泳道标题后缀 `(N)` 即 Obsidian Kanban 的 WIP 上限。 */
+export function parseKanbanLaneTitle(raw: string): {title: string; wipLimit: number | null} {
+    const clean = String(raw ?? "").trim();
+    const m = clean.match(/^(.*?)\s*\((\d+)\)$/);
+    if (!m) return {title: clean, wipLimit: null};
+    const limit = parseInt(m[2], 10);
+    if (!Number.isFinite(limit) || limit <= 0) return {title: clean, wipLimit: null};
+    return {title: (m[1] || clean).trim(), wipLimit: limit};
+}
+
+export function formatKanbanLaneTitle(title: string, wipLimit?: number | null): string {
+    const clean = String(title ?? "").trim() || "未命名";
+    const limit = Number(wipLimit);
+    return Number.isFinite(limit) && limit > 0 ? `${clean} (${Math.round(limit)})` : clean;
+}
+
+export function isKanbanCompleteMarker(text: string): boolean {
+    return KANBAN_COMPLETE_RE.test(String(text ?? ""));
+}
+
+export function isKanbanArchiveLane(lane: Pick<KanbanLane, "title">): boolean {
+    return /^(archive|归档)$/i.test(String(lane?.title ?? "").trim());
+}
+
+export function isKanbanLaneComplete(lane: KanbanLane): boolean {
+    return lane.items.some(it => it.kind === "raw" && isKanbanCompleteMarker(it.text));
+}
 
 export function isKanbanMarkdown(text: string): boolean {
     const m = FRONTMATTER_RE.exec(String(text ?? "").replace(/\r\n?/g, "\n"));
@@ -108,7 +192,8 @@ export function parseKanbanBoard(input: string): KanbanBoard {
         }
         const laneMatch = LANE_RE.exec(rawLine);
         if (laneMatch && !/^\s/.test(rawLine)) {
-            currentLane = {title: laneMatch[1].trim(), items: []};
+            const parsed = parseKanbanLaneTitle(laneMatch[1]);
+            currentLane = {title: parsed.title, wipLimit: parsed.wipLimit, items: []};
             lanes.push(currentLane);
             currentCard = null;
             continue;
@@ -117,8 +202,8 @@ export function parseKanbanBoard(input: string): KanbanBoard {
             if (rawLine.trim()) preamble.push(rawLine);
             continue;
         }
-        const cardMatch = CARD_RE.exec(rawLine);
         // 只把顶格 checkbox 当看板卡片；缩进更深的 checkbox 保留为上一张卡片的子行
+        const cardMatch = CARD_RE.exec(rawLine);
         if (cardMatch && cardMatch[1].length <= 1) {
             const card: KanbanCard = {
                 text: cardMatch[4].trim(),
@@ -135,6 +220,11 @@ export function parseKanbanBoard(input: string): KanbanBoard {
         }
         if (!rawLine.trim()) {
             // 空行只用于可读分隔，序列化时会重建
+            continue;
+        }
+        if (THEMATIC_BREAK_RE.test(rawLine)) {
+            currentLane.items.push({kind: "raw", text: rawLine.replace(/\s+$/, "")});
+            currentCard = null;
             continue;
         }
         currentLane.items.push({kind: "raw", text: rawLine.replace(/\s+$/, "")});
@@ -161,7 +251,7 @@ export function serializeKanbanBoard(board: KanbanBoard): string {
         out.push("", ...board.preamble);
     }
     for (const lane of board.lanes) {
-        out.push("", `## ${String(lane.title || "").trim() || "未命名"}`, "");
+        out.push("", `## ${formatKanbanLaneTitle(lane.title, lane.wipLimit)}`, "");
         let prevWasRaw = false;
         for (let i = 0; i < lane.items.length; i++) {
             const item = lane.items[i];
@@ -205,6 +295,328 @@ export function ensureKanbanBoard(input: string): KanbanBoard {
     return board;
 }
 
+/** 解析 settings 块里的原始 JSON（保留未知字段）。 */
+export function parseKanbanSettingsRaw(trailing: string): Record<string, any> {
+    const raw = String(trailing ?? "");
+    if (!raw.trim()) return {};
+    const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    const candidate = fenced ? fenced[1].trim() : "";
+    if (!candidate) return {};
+    try {
+        const parsed = JSON.parse(candidate);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function boolSetting(raw: Record<string, any>, key: string, fallback: boolean): boolean {
+    if (typeof raw[key] === "boolean") return raw[key];
+    return fallback;
+}
+
+function stringSetting(raw: Record<string, any>, key: string, fallback: string): string {
+    if (typeof raw[key] === "string") return raw[key];
+    return fallback;
+}
+
+function numberSetting(raw: Record<string, any>, key: string, fallback: number, min: number, max: number): number {
+    const n = Number(raw[key]);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+export function normalizeKanbanSettings(rawInput: Record<string, any>): KanbanBoardSettings {
+    const raw = rawInput && typeof rawInput === "object" ? rawInput : {};
+    const def = DEFAULT_KANBAN_SETTINGS;
+    let insertion: "append" | "prepend" = raw["new-card-insertion-method"] === "prepend" ? "prepend" : "append";
+    if (raw["new-card-insertion-method"] === "prepend-compact") insertion = "prepend";
+    const metadataKeys: KanbanMetadataKey[] = [];
+    if (Array.isArray(raw["metadata-keys"])) {
+        for (const item of raw["metadata-keys"]) {
+            if (!item) continue;
+            if (typeof item === "string") {
+                const key = item.trim();
+                if (key) metadataKeys.push({key});
+                continue;
+            }
+            const key = String(item.metadataKey || item.key || "").trim();
+            if (!key) continue;
+            metadataKeys.push({
+                key,
+                label: String(item.label || "").trim() || undefined,
+                hideLabel: item.hideLabel === true,
+            });
+        }
+    }
+    return {
+        laneWidth: numberSetting(raw, "lane-width", def.laneWidth, 180, 600),
+        hideCardCount: boolSetting(raw, "hide-card-count", def.hideCardCount),
+        showCheckboxes: boolSetting(raw, "show-checkboxes", def.showCheckboxes),
+        newCardInsertionMethod: insertion,
+        dateTrigger: stringSetting(raw, "date-trigger", def.dateTrigger) || def.dateTrigger,
+        timeTrigger: stringSetting(raw, "time-trigger", def.timeTrigger) || def.timeTrigger,
+        dateFormat: stringSetting(raw, "date-format", def.dateFormat) || def.dateFormat,
+        timeFormat: stringSetting(raw, "time-format", def.timeFormat) || def.timeFormat,
+        dateDisplayFormat: stringSetting(raw, "date-display-format", def.dateDisplayFormat) || def.dateDisplayFormat,
+        linkDatesToDailyNote: boolSetting(raw, "link-date-to-daily-note", def.linkDatesToDailyNote),
+        showRelativeDate: boolSetting(raw, "show-relative-date", def.showRelativeDate),
+        archiveWithDate: boolSetting(raw, "archive-with-date", def.archiveWithDate),
+        appendArchiveDate: boolSetting(raw, "append-archive-date", def.appendArchiveDate),
+        archiveDateFormat: stringSetting(raw, "archive-date-format", def.archiveDateFormat) || def.archiveDateFormat,
+        archiveDateSeparator: stringSetting(raw, "archive-date-separator", def.archiveDateSeparator),
+        maxArchiveSize: numberSetting(raw, "max-archive-size", def.maxArchiveSize, 0, 100000),
+        newNoteFolder: stringSetting(raw, "new-note-folder", def.newNoteFolder),
+        newNoteTemplate: stringSetting(raw, "new-note-template", def.newNoteTemplate),
+        metadataKeys,
+    };
+}
+
+/** 兼容旧版/prepend-archive-date 字段名。 */
+export function normalizeKanbanSettingsCompat(rawInput: Record<string, any>): KanbanBoardSettings {
+    const out = normalizeKanbanSettings(rawInput);
+    if (typeof rawInput?.["append-archive-date"] !== "boolean" && typeof rawInput?.["prepend-archive-date"] === "boolean") {
+        out.appendArchiveDate = !rawInput["prepend-archive-date"];
+    }
+    return out;
+}
+
+export function getKanbanSettings(board: KanbanBoard): KanbanBoardSettings {
+    return normalizeKanbanSettingsCompat(parseKanbanSettingsRaw(board.trailing));
+}
+
+export function setKanbanSettings(board: KanbanBoard, patch: Record<string, any>): KanbanBoard {
+    const current = parseKanbanSettingsRaw(board.trailing);
+    const merged = {...current, ...patch};
+    if (!merged["kanban-plugin"]) merged["kanban-plugin"] = "board";
+    board.trailing = `%% kanban:settings\n\`\`\`\n${JSON.stringify(merged)}\n\`\`\`\n%%`;
+    return board;
+}
+
+function formatTwo(n: number): string {
+    return String(n).padStart(2, "0");
+}
+
+/** 轻量 moment 风格格式化（YYYY/YY/MM/M/DD/D/HH/H/mm/m/ss/s）。 */
+export function formatKanbanDate(pattern: string, date: Date = new Date()): string {
+    const d = date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+    const map: Record<string, string> = {
+        YYYY: String(d.getFullYear()),
+        YY: String(d.getFullYear()).slice(-2),
+        MM: formatTwo(d.getMonth() + 1),
+        M: String(d.getMonth() + 1),
+        DD: formatTwo(d.getDate()),
+        D: String(d.getDate()),
+        HH: formatTwo(d.getHours()),
+        H: String(d.getHours()),
+        mm: formatTwo(d.getMinutes()),
+        m: String(d.getMinutes()),
+        ss: formatTwo(d.getSeconds()),
+        s: String(d.getSeconds()),
+    };
+    return String(pattern || "YYYY-MM-DD").replace(/YYYY|YY|MM|M|DD|D|HH|H|mm|m|ss|s/g, token => map[token] ?? token);
+}
+
+function normalizeDateInput(value: string): string | null {
+    const clean = String(value ?? "").trim();
+    if (!clean) return null;
+    const rel = clean.toLowerCase();
+    if (rel === "today" || rel === "今天") return formatKanbanDate("YYYY-MM-DD", new Date());
+    if (rel === "tomorrow" || rel === "明天") {
+        const d = new Date();
+        d.setDate(d.getDate() + 1);
+        return formatKanbanDate("YYYY-MM-DD", d);
+    }
+    if (rel === "yesterday" || rel === "昨天") {
+        const d = new Date();
+        d.setDate(d.getDate() - 1);
+        return formatKanbanDate("YYYY-MM-DD", d);
+    }
+    const plus = rel.match(/^([+-])\s*(\d+)\s*d?$/);
+    if (plus) {
+        const d = new Date();
+        d.setDate(d.getDate() + (plus[1] === "-" ? -1 : 1) * parseInt(plus[2], 10));
+        return formatKanbanDate("YYYY-MM-DD", d);
+    }
+    const iso = clean.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$/);
+    if (iso) return `${iso[1]}-${formatTwo(parseInt(iso[2], 10))}-${formatTwo(parseInt(iso[3], 10))}`;
+    return null;
+}
+
+function normalizeTimeInput(value: string): string | null {
+    const clean = String(value ?? "").trim();
+    const m = clean.match(/^(\d{1,2})(?::(\d{1,2}))?$/);
+    if (!m) return null;
+    const h = parseInt(m[1], 10);
+    const min = parseInt(m[2] || "0", 10);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return `${formatTwo(h)}:${formatTwo(min)}`;
+}
+
+export interface KanbanCardDates {
+    due: string | null;
+    time: string | null;
+}
+
+export function parseKanbanCardDates(text: string, settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger"> = DEFAULT_KANBAN_SETTINGS): KanbanCardDates {
+    const raw = String(text ?? "");
+    let due: string | null = null;
+    let time: string | null = null;
+    const timeTrigger = settings.timeTrigger || "@@";
+    const dateTrigger = settings.dateTrigger || "@";
+    const timePatterns = [
+        new RegExp(`${escapeRegExp(timeTrigger)}\\{([^}]+)\\}`, "i"),
+        new RegExp(`${escapeRegExp(timeTrigger)}\\[\\[([^\\]]+)\\]\\]`, "i"),
+    ];
+    for (const re of timePatterns) {
+        const m = raw.match(re);
+        if (m) { time = normalizeTimeInput(m[1]) || m[1].trim(); break; }
+    }
+    if (!time) {
+        const emojiTime = raw.match(/[⏰🕒🕘]\s*(\d{1,2}:\d{2})/);
+        if (emojiTime) time = normalizeTimeInput(emojiTime[1]);
+    }
+    const datePatterns = [
+        new RegExp(`${escapeRegExp(dateTrigger)}\\{([^}]+)\\}`, "i"),
+        new RegExp(`${escapeRegExp(dateTrigger)}\\[\\[([^\\]]+)\\]\\]`, "i"),
+    ];
+    for (const re of datePatterns) {
+        const m = raw.match(re);
+        if (m) { due = normalizeDateInput(m[1]) || m[1].trim(); break; }
+    }
+    if (!due) {
+        const emojiDate = raw.match(/[📅📆🗓]\s*(\d{4}-\d{2}-\d{2})/);
+        if (emojiDate) due = emojiDate[1];
+    }
+    return {due, time};
+}
+
+function removeDateTokens(text: string, settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger">): string {
+    const dateTrigger = escapeRegExp(settings.dateTrigger || "@");
+    const timeTrigger = escapeRegExp(settings.timeTrigger || "@@");
+    return String(text ?? "")
+        .replace(new RegExp(`\\s*${timeTrigger}\\{[^}]+\\}`, "gi"), "")
+        .replace(new RegExp(`\\s*${timeTrigger}\\[\\[[^\\]]+\\]\\]`, "gi"), "")
+        .replace(new RegExp(`\\s*${dateTrigger}\\{[^}]+\\}`, "gi"), "")
+        .replace(new RegExp(`\\s*${dateTrigger}\\[\\[[^\\]]+\\]\\]`, "gi"), "")
+        .replace(/[ \t]{2,}/g, " ")
+        .trim();
+}
+
+export function setKanbanCardDate(
+    text: string,
+    dateValue: string | null,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger" | "dateFormat" | "linkDatesToDailyNote">,
+): string {
+    let next = removeDateTokens(text, settings);
+    const raw = String(dateValue ?? "").trim();
+    if (!raw) return next;
+    const iso = normalizeDateInput(raw) || raw;
+    const formatted = /^\d{4}-\d{2}-\d{2}$/.test(iso)
+        ? formatKanbanDate(settings.dateFormat || "YYYY-MM-DD", new Date(`${iso}T00:00:00`))
+        : iso;
+    const token = settings.linkDatesToDailyNote
+        ? `${settings.dateTrigger}[[${formatted}]]`
+        : `${settings.dateTrigger}{${formatted}}`;
+    next = next ? `${next} ${token}` : token;
+    return next;
+}
+
+export function setKanbanCardTime(
+    text: string,
+    timeValue: string | null,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger" | "timeFormat">,
+): string {
+    let next = removeDateTokens(text, settings);
+    const raw = String(timeValue ?? "").trim();
+    if (!raw) return next;
+    const norm = normalizeTimeInput(raw) || raw;
+    const [h, m] = norm.split(":");
+    const formatted = /^\d{1,2}:\d{2}$/.test(norm)
+        ? formatKanbanDate(settings.timeFormat || "HH:mm", new Date(2020, 0, 1, parseInt(h || "0", 10), parseInt(m || "0", 10)))
+        : norm;
+    const token = `${settings.timeTrigger}{${formatted}}`;
+    next = next ? `${next} ${token}` : token;
+    return next;
+}
+
+/** 把输入框里的 @today / @2026-12-31 / @@14:30 等简写解析为看板规范令牌。 */
+export function resolveKanbanCardTriggers(
+    text: string,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger" | "dateFormat" | "timeFormat" | "linkDatesToDailyNote">,
+    now: Date = new Date(),
+): string {
+    let out = String(text ?? "");
+    const dTrigger = settings.dateTrigger || "@";
+    const tTrigger = settings.timeTrigger || "@@";
+    const timeRe = new RegExp(`(^|[\\s(])${escapeRegExp(tTrigger)}\\s*(\\d{1,2}:\\d{1,2})(?![}\\w])`, "g");
+    out = out.replace(timeRe, (_m, prefix: string, hm: string) => {
+        const norm = normalizeTimeInput(hm) || hm;
+        return `${prefix}${tTrigger}{${norm}}`;
+    });
+    const relPattern = "(today|tomorrow|yesterday|今天|明天|昨天|[+-]\\d+d?|\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2})";
+    const afterGuard = tTrigger.startsWith(dTrigger) && tTrigger.length > dTrigger.length
+        ? `(?!${escapeRegExp(tTrigger.charAt(dTrigger.length))})`
+        : "";
+    const dateRe = new RegExp(`(^|[\\s(，,；;。])${escapeRegExp(dTrigger)}${afterGuard}${relPattern}(?!\\{|[\\w])`, "gi");
+    out = out.replace(dateRe, (_m, prefix: string, value: string) => {
+        const iso = normalizeDateInput(value);
+        if (!iso) return `${prefix}${dTrigger}${value}`;
+        const target = /^\d{4}-\d{2}-\d{2}$/.test(iso) ? new Date(`${iso}T00:00:00`) : now;
+        const formatted = formatKanbanDate(settings.dateFormat || "YYYY-MM-DD", target);
+        const token = settings.linkDatesToDailyNote
+            ? `${dTrigger}[[${formatted}]]`
+            : `${dTrigger}{${formatted}}`;
+        return `${prefix}${token}`;
+    });
+    return out;
+}
+
+export function kanbanCardRelativeDateLabel(due: string, now: Date = new Date()): string {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(due || ""));
+    if (!m) return "";
+    const target = new Date(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diff = Math.round((target.getTime() - today.getTime()) / 86400000);
+    if (diff === 0) return "今天";
+    if (diff === 1) return "明天";
+    if (diff === -1) return "昨天";
+    if (diff < -1) return `逾期 ${Math.abs(diff)} 天`;
+    return `${diff} 天后`;
+}
+
+/** 卡片在 UI 中的展示文本：日期/时间令牌替换为可读的徽章文本。 */
+export function formatKanbanCardDisplay(
+    text: string,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger" | "dateDisplayFormat" | "timeFormat" | "showRelativeDate">,
+    now: Date = new Date(),
+): string {
+    let out = String(text ?? "");
+    const dates = parseKanbanCardDates(out, settings);
+    const tTrigger = settings.timeTrigger || "@@";
+    const dTrigger = settings.dateTrigger || "@";
+    if (dates.time) {
+        out = out
+            .replace(new RegExp(`${escapeRegExp(tTrigger)}\\{[^}]+\\}`, "gi"), `⏱ ${dates.time}`)
+            .replace(new RegExp(`${escapeRegExp(tTrigger)}\\[\\[[^\\]]+\\]\\]`, "gi"), `⏱ ${dates.time}`);
+    }
+    if (dates.due) {
+        let shown = dates.due;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dates.due)) {
+            shown = formatKanbanDate(settings.dateDisplayFormat || "YYYY-MM-DD", new Date(`${dates.due}T00:00:00`));
+        }
+        let label = `📅 ${shown}`;
+        if (settings.showRelativeDate && /^\d{4}-\d{2}-\d{2}$/.test(dates.due)) {
+            const rel = kanbanCardRelativeDateLabel(dates.due, now);
+            if (rel) label += `（${rel}）`;
+        }
+        out = out
+            .replace(new RegExp(`${escapeRegExp(dTrigger)}\\{[^}]+\\}`, "gi"), label)
+            .replace(new RegExp(`${escapeRegExp(dTrigger)}\\[\\[[^\\]]+\\]\\]`, "gi"), label);
+    }
+    return out;
+}
+
 export function countKanbanCards(board: KanbanBoard, done?: boolean): number {
     let n = 0;
     for (const lane of board.lanes) {
@@ -216,27 +628,172 @@ export function countKanbanCards(board: KanbanBoard, done?: boolean): number {
     return n;
 }
 
+export interface KanbanCardLocation {
+    laneIndex: number;
+    itemIndex: number;
+    lane: KanbanLane;
+    item: KanbanCardItem;
+}
+
+export function collectKanbanCards(board: KanbanBoard): KanbanCardLocation[] {
+    const out: KanbanCardLocation[] = [];
+    for (let li = 0; li < board.lanes.length; li++) {
+        const lane = board.lanes[li];
+        for (let ii = 0; ii < lane.items.length; ii++) {
+            const item = lane.items[ii];
+            if (item.kind === "card") out.push({laneIndex: li, itemIndex: ii, lane, item});
+        }
+    }
+    return out;
+}
+
+export interface KanbanInsertOptions {
+    beforeItemIndex?: number;
+    prepend?: boolean;
+    complete?: boolean;
+}
+
 /** 在指定泳道插入卡片；默认插在 **Complete** 标记之前，避免新卡片掉进已完成区。 */
-export function insertKanbanCard(board: KanbanBoard, laneIndex: number, text: string, beforeItemIndex?: number): KanbanCardItem | null {
+export function insertKanbanCard(
+    board: KanbanBoard,
+    laneIndex: number,
+    text: string,
+    beforeItemIndex?: number | KanbanInsertOptions,
+): KanbanCardItem | null {
     const lane = board.lanes[laneIndex];
     const clean = String(text ?? "").replace(/\s+/g, " ").trim();
     if (!lane || !clean) return null;
-    const item: KanbanCardItem = {kind: "card", card: {text: clean, done: false, sublines: []}};
-    let idx = beforeItemIndex;
+    const opts: KanbanInsertOptions = typeof beforeItemIndex === "object" && beforeItemIndex !== null
+        ? beforeItemIndex
+        : {beforeItemIndex};
+    const complete = opts.complete ?? isKanbanLaneComplete(lane);
+    const item: KanbanCardItem = {kind: "card", card: {text: clean, done: complete, sublines: []}};
+    let idx = opts.beforeItemIndex;
     if (idx === undefined || idx < 0 || idx > lane.items.length) {
-        const completeIdx = lane.items.findIndex(it => it.kind === "raw" && COMPLETE_RE.test(it.text));
-        idx = completeIdx >= 0 ? completeIdx : lane.items.length;
+        if (opts.prepend) {
+            idx = 0;
+        } else {
+            const completeIdx = lane.items.findIndex(it => it.kind === "raw" && isKanbanCompleteMarker(it.text));
+            idx = completeIdx >= 0 ? completeIdx : lane.items.length;
+        }
     }
     lane.items.splice(idx, 0, item);
     return item;
 }
 
+/** 切换泳道 Complete 标记；返回新状态。 */
+export function setKanbanLaneComplete(board: KanbanBoard, laneIndex: number, complete: boolean): boolean {
+    const lane = board.lanes[laneIndex];
+    if (!lane) return false;
+    const existing = lane.items.filter(it => it.kind === "raw" && isKanbanCompleteMarker(it.text));
+    if (complete && !existing.length) {
+        lane.items.push({kind: "raw", text: "**Complete**"});
+    } else if (!complete && existing.length) {
+        lane.items = lane.items.filter(it => !(it.kind === "raw" && isKanbanCompleteMarker(it.text)));
+    }
+    return complete;
+}
+
+export function moveKanbanLane(board: KanbanBoard, fromIndex: number, toIndex: number): boolean {
+    if (fromIndex < 0 || fromIndex >= board.lanes.length) return false;
+    if (toIndex < 0 || toIndex >= board.lanes.length || fromIndex === toIndex) return false;
+    const [lane] = board.lanes.splice(fromIndex, 1);
+    board.lanes.splice(toIndex, 0, lane);
+    return true;
+}
+
+export function duplicateKanbanCard(board: KanbanBoard, laneIndex: number, itemIndex: number): KanbanCardItem | null {
+    const lane = board.lanes[laneIndex];
+    const item = lane?.items[itemIndex];
+    if (!lane || !item || item.kind !== "card") return null;
+    const copy: KanbanCardItem = {
+        kind: "card",
+        card: {
+            text: item.card.text,
+            done: item.card.done,
+            sublines: [...item.card.sublines],
+        },
+    };
+    lane.items.splice(itemIndex + 1, 0, copy);
+    return copy;
+}
+
+function archiveTargetLane(board: KanbanBoard): KanbanLane {
+    let archive = board.lanes.find(l => isKanbanArchiveLane(l));
+    if (!archive) {
+        archive = {title: "Archive", items: []};
+        board.lanes.push(archive);
+    }
+    return archive;
+}
+
+function decorateArchivedText(text: string, settings: KanbanBoardSettings, now: Date): string {
+    const raw = String(text ?? "").trim();
+    if (!settings.archiveWithDate) return raw;
+    const stamp = formatKanbanDate(settings.archiveDateFormat || "YYYY-MM-DD", now);
+    const sep = settings.archiveDateSeparator ?? " ";
+    return settings.appendArchiveDate ? `${raw}${sep}${stamp}` : `${stamp}${sep}${raw}`;
+}
+
+function trimArchiveLane(archive: KanbanLane, maxSize: number): void {
+    if (!maxSize || maxSize <= 0) return;
+    const cardIndexes: number[] = [];
+    for (let i = 0; i < archive.items.length; i++) {
+        if (archive.items[i].kind === "card") cardIndexes.push(i);
+    }
+    const remove = cardIndexes.length - maxSize;
+    if (remove <= 0) return;
+    const removeSet = new Set(cardIndexes.slice(0, remove));
+    archive.items = archive.items.filter((_it, idx) => !removeSet.has(idx));
+}
+
+function pushArchivedItem(archive: KanbanLane, item: KanbanCardItem, settings: KanbanBoardSettings, now: Date): void {
+    const card: KanbanCard = {
+        text: decorateArchivedText(item.card.text, settings, now),
+        done: true,
+        sublines: [...item.card.sublines],
+    };
+    archive.items.push({kind: "card", card});
+}
+
+/** 归档单张卡片到 Archive 泳道（支持归档日期与最大归档数量）。 */
+export function archiveKanbanCard(board: KanbanBoard, laneIndex: number, itemIndex: number, now: Date = new Date()): boolean {
+    const lane = board.lanes[laneIndex];
+    const item = lane?.items[itemIndex];
+    if (!lane || !item || item.kind !== "card" || isKanbanArchiveLane(lane)) return false;
+    const settings = getKanbanSettings(board);
+    lane.items.splice(itemIndex, 1);
+    const archive = archiveTargetLane(board);
+    pushArchivedItem(archive, item, settings, now);
+    trimArchiveLane(archive, settings.maxArchiveSize);
+    return true;
+}
+
+/** 归档某泳道的全部卡片（保留泳道本身）。 */
+export function archiveKanbanLaneItems(board: KanbanBoard, laneIndex: number, now: Date = new Date()): number {
+    const lane = board.lanes[laneIndex];
+    if (!lane || isKanbanArchiveLane(lane)) return 0;
+    const settings = getKanbanSettings(board);
+    const moved: KanbanCardItem[] = [];
+    const remain: KanbanListItem[] = [];
+    for (const item of lane.items) {
+        if (item.kind === "card") moved.push(item);
+        else remain.push(item);
+    }
+    if (!moved.length) return 0;
+    lane.items = remain;
+    const archive = archiveTargetLane(board);
+    for (const item of moved) pushArchivedItem(archive, item, settings, now);
+    trimArchiveLane(archive, settings.maxArchiveSize);
+    return moved.length;
+}
+
 /** 把全部已完成卡片移到 Archive 泳道（没有该泳道时创建）。 */
-export function archiveDoneKanbanCards(board: KanbanBoard): number {
-    let archive = board.lanes.find(l => /^(archive|归档)$/i.test(l.title.trim()));
+export function archiveDoneKanbanCards(board: KanbanBoard, now: Date = new Date()): number {
+    const existingArchive = board.lanes.find(l => isKanbanArchiveLane(l));
     const moved: KanbanCardItem[] = [];
     for (const lane of board.lanes) {
-        if (lane === archive) continue;
+        if (lane === existingArchive || isKanbanArchiveLane(lane)) continue;
         const remain: KanbanListItem[] = [];
         for (const item of lane.items) {
             if (item.kind === "card" && item.card.done) moved.push(item);
@@ -245,12 +802,67 @@ export function archiveDoneKanbanCards(board: KanbanBoard): number {
         lane.items = remain;
     }
     if (!moved.length) return 0;
-    if (!archive) {
-        archive = {title: "Archive", items: []};
-        board.lanes.push(archive);
-    }
-    for (const item of moved) {
-        if (!archive.items.includes(item)) archive.items.push(item);
-    }
+    const settings = getKanbanSettings(board);
+    const archive = archiveTargetLane(board);
+    for (const item of moved) pushArchivedItem(archive, item, settings, now);
+    trimArchiveLane(archive, settings.maxArchiveSize);
     return moved.length;
+}
+
+export interface KanbanFilterContext {
+    today?: Date;
+}
+
+/** 支持 `#标签`、`is:done`、`is:open`、`has:date`、`no:date`、`due:today|overdue|upcoming`、`-排除词` 的看板筛选。 */
+export function matchesKanbanCardFilter(
+    card: Pick<KanbanCard, "text" | "done" | "sublines">,
+    laneTitle: string,
+    query: string,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger"> = DEFAULT_KANBAN_SETTINGS,
+    ctx: KanbanFilterContext = {},
+): boolean {
+    const rawQuery = String(query ?? "").trim();
+    if (!rawQuery) return true;
+    const haystack = `${laneTitle} ${card.text} ${(card.sublines || []).join(" ")}`.toLowerCase();
+    const dates = parseKanbanCardDates(card.text, settings);
+    const now = ctx.today || new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const terms = rawQuery.match(/(?:[^\s"]+|"[^"]*")+/g) || [];
+    for (const tokenRaw of terms) {
+        let token = tokenRaw.replace(/^"|"$/g, "");
+        if (!token) continue;
+        let negate = false;
+        if (token.startsWith("-") && token.length > 1) {
+            negate = true;
+            token = token.slice(1);
+        }
+        const lower = token.toLowerCase();
+        let matched = true;
+        if (lower === "is:done" || lower === "done") {
+            matched = card.done === true;
+        } else if (lower === "is:open" || lower === "is:todo" || lower === "open") {
+            matched = card.done !== true;
+        } else if (lower === "has:date") {
+            matched = !!dates.due;
+        } else if (lower === "no:date") {
+            matched = !dates.due;
+        } else if (lower.startsWith("due:")) {
+            const target = lower.slice(4);
+            if (!dates.due || !/^\d{4}-\d{2}-\d{2}$/.test(dates.due)) {
+                matched = false;
+            } else {
+                const dueDate = new Date(`${dates.due}T00:00:00`);
+                const diff = Math.round((dueDate.getTime() - today.getTime()) / 86400000);
+                if (target === "today") matched = diff === 0;
+                else if (target === "overdue") matched = diff < 0 && !card.done;
+                else if (target === "upcoming") matched = diff > 0 && diff <= 7;
+                else matched = dates.due.includes(target);
+            }
+        } else {
+            matched = haystack.includes(lower);
+        }
+        if (negate) matched = !matched;
+        if (!matched) return false;
+    }
+    return true;
 }

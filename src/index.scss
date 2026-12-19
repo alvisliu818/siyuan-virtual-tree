@@ -26745,7 +26745,7 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-kanban__path { flex: 1; min-width: 180px; height: 30px; padding: 2px 8px; font-size: 12px; }
 .syfe-kanban__status { font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); min-height: 18px; }
 .syfe-kanban__lanewrap { display: flex; gap: 10px; flex: 1; min-height: 0; overflow: auto; align-items: flex-start; padding-bottom: 8px; }
-.syfe-kanban__lane { flex: none; width: 260px; max-height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface, #f6f7f9); }
+.syfe-kanban__lane { flex: none; width: var(--syfe-kanban-lane-width, 272px); max-height: 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface, #f6f7f9); }
 .syfe-kanban__lane.is-drag-over { border-color: var(--b3-theme-primary, #3575f0); box-shadow: 0 0 0 1px var(--b3-theme-primary, #3575f0); }
 .syfe-kanban__lanehead { display: flex; align-items: center; gap: 5px; }
 .syfe-kanban__lanetitle { flex: 1; min-width: 0; height: 26px; padding: 2px 6px; font-size: 13px; font-weight: 600; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--b3-theme-on-background); }
@@ -26768,6 +26768,39 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-kanban__add { display: flex; align-items: center; gap: 4px; }
 .syfe-kanban__addinput { flex: 1; min-width: 0; height: 28px; padding: 2px 6px; font-size: 12px; }
 .syfe-kanban__empty { padding: 10px 4px; text-align: center; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-kanban__view { height: 30px; padding: 2px 6px; font-size: 12px; flex: none; }
+.syfe-kanban__filter { width: 190px; flex: none; height: 30px; padding: 2px 8px; font-size: 12px; }
+.syfe-kanban__lanewrap.is-list { flex-direction: column; align-items: stretch; }
+.syfe-kanban__lanewrap.is-list .syfe-kanban__lane { width: 100%; max-height: none; }
+.syfe-kanban__lanewrap.is-list .syfe-kanban__cards { max-height: none; }
+.syfe-kanban__lanewrap.is-table { display: block; overflow: auto; }
+.syfe-kanban__lane.is-wip-exceeded { border-color: var(--b3-theme-error, #e03131); }
+.syfe-kanban__lane.is-archive-lane { opacity: .86; border-style: dashed; }
+.syfe-kanban__lane.is-complete-lane { border-style: dashed; }
+.syfe-kanban__lanecount.is-over { color: var(--b3-theme-error, #e03131); font-weight: 600; }
+.syfe-kanban__wip { width: 44px; height: 22px; padding: 1px 3px; font-size: 11px; flex: none; text-align: center; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; }
+.syfe-kanban__wip:focus { border-color: var(--b3-border-color); background: var(--b3-theme-background, #fff); outline: none; }
+.syfe-kanban__laneact { flex: none; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; line-height: 20px; opacity: .62; }
+.syfe-kanban__laneact:hover:not(:disabled) { border-color: var(--b3-border-color); background: var(--b3-theme-background, #fff); opacity: 1; }
+.syfe-kanban__laneact.is-active { color: var(--b3-theme-primary, #3575f0); border-color: var(--b3-theme-primary, #3575f0); opacity: 1; }
+.syfe-kanban__laneact:disabled { opacity: .22; cursor: default; }
+.syfe-kanban__cardacts { display: flex; align-items: center; gap: 2px; margin-top: 4px; flex-wrap: wrap; }
+.syfe-kanban__mini { border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; cursor: pointer; font-size: 12px; line-height: 18px; padding: 0 4px; opacity: .55; }
+.syfe-kanban__mini:hover { opacity: 1; border-color: var(--b3-border-color); background: var(--b3-theme-surface, #f6f7f9); }
+.syfe-kanban__meta { margin-top: 3px; font-size: 11px; line-height: 1.45; color: var(--b3-theme-on-surface-variant, #807a75); background: var(--b3-theme-surface, #f6f7f9); border-radius: 4px; padding: 1px 4px; display: inline-block; max-width: 100%; word-break: break-word; }
+.syfe-kanban__table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.syfe-kanban__table th, .syfe-kanban__table td { padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); text-align: left; vertical-align: top; }
+.syfe-kanban__table th { position: sticky; top: 0; background: var(--b3-theme-surface, #f6f7f9); z-index: 1; font-weight: 600; }
+.syfe-kanban__table tr.is-done .syfe-kanban__tablecard > span { text-decoration: line-through; opacity: .68; }
+.syfe-kanban__tableacts { white-space: nowrap; }
+.syfe-kanban__settings { display: flex; flex-direction: column; gap: 10px; max-height: 70vh; overflow: auto; }
+.syfe-kanban__settings-hint { font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); }
+.syfe-kanban__settings-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+.syfe-kanban__settings-grid label, .syfe-kanban__settings-wide { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.syfe-kanban__settings-grid label.syfe-kanban__check { flex-direction: row; align-items: center; gap: 6px; padding-top: 6px; }
+.syfe-kanban__settings-grid input.b3-text-field, .syfe-kanban__settings-grid select.b3-select { height: 28px; padding: 2px 6px; font-size: 12px; }
+.syfe-kanban__settings-wide textarea { font-size: 12px; line-height: 1.5; min-height: 60px; resize: vertical; }
+.syfe-kanban__settings-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Advanced Canvas：节点形状 */
 .syfe-canvas__node[data-shape="round"] { border-radius: 24px; }

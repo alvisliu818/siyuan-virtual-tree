@@ -360,7 +360,12 @@
   background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); border: 1px solid var(--b3-border-color); border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.08); overflow: hidden; }
 .syfe-hoveredit.is-pinned { border-color: var(--b3-theme-primary); }
-.syfe-hoveredit__head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); background: var(--b3-theme-background); flex: none; }
+.syfe-hoveredit__head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); background: var(--b3-theme-background); flex: none; cursor: move; user-select: none; touch-action: none; }
+.syfe-hoveredit.is-dragging, .syfe-hoveredit.is-resizing { user-select: none; }
+.syfe-hoveredit__resize { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; cursor: nwse-resize; opacity: .45; touch-action: none;
+  background: linear-gradient(135deg, transparent 50%, var(--b3-border-color) 50%, var(--b3-border-color) 60%, transparent 60%, transparent 72%, var(--b3-border-color) 72%, var(--b3-border-color) 82%, transparent 82%); }
+.syfe-hoveredit__resize:hover { opacity: .9; }
+.syfe-hoveredit.has-custom-size .syfe-hoveredit__textarea, .syfe-hoveredit.has-custom-size .syfe-hoveredit__preview { max-height: none; }
 .syfe-hoveredit__dot { width: 8px; height: 8px; border-radius: 50%; background: var(--b3-theme-primary); flex: none; }
 .syfe-hoveredit__title { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 .syfe-hoveredit__status { font-size: 11px; opacity: .6; white-space: nowrap; flex: none; }
@@ -384,8 +389,10 @@
 .syfe-hoveredit__preview a { color: var(--b3-theme-primary); }
 .syfe-hoveredit__preview mark { background: var(--b3-theme-primary-lightest, rgba(255,220,0,.35)); color: inherit; padding: 0 2px; }
 .syfe-hoveredit__wikilink { color: var(--b3-theme-primary); text-decoration: underline dotted; }
-.syfe-hoveredit__image { padding: 10px; overflow: auto; text-align: center; }
-.syfe-hoveredit__image img { max-width: 100%; max-height: 52vh; border-radius: 6px; }
+.syfe-hoveredit__image { padding: 10px; overflow: auto; text-align: center; cursor: zoom-in; }
+.syfe-hoveredit__image img { max-width: 100%; max-height: 52vh; border-radius: 6px; cursor: zoom-in; }
+.syfe-hoveredit__image.is-zoomed { text-align: left; cursor: zoom-out; }
+.syfe-hoveredit__image.is-zoomed img { max-width: none; max-height: none; cursor: zoom-out; }
 .syfe-hoveredit__raw { margin: 0; padding: 10px 12px; overflow: auto; font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; max-height: 56vh; }
 
 /* 相关笔记：与笔记对话 */

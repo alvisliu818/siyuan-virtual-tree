@@ -8,7 +8,7 @@
 import {readBinaryFile, readTextFile, writeFile} from "../api/file";
 import {parseFileRef, stripFileRef} from "../utils/file-ref";
 import {resolveWikilink} from "../utils/wikilink";
-import {basename, dirname, extname} from "../utils/path";
+import {basename, dirname, extname, joinPath} from "../utils/path";
 
 export interface HoverEditorOptions {
     container: HTMLElement;
@@ -24,6 +24,76 @@ interface HoverCard {
 
 function esc(value: string): string {
     return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+interface HoverGeometry {
+    left?: number;
+    top?: number;
+    width?: number;
+    height?: number;
+}
+
+const HOVER_GEOMETRY_KEY = "syfe-hoveredit-geometry-v1";
+
+function loadHoverGeometry(): HoverGeometry | null {
+    try {
+        const raw = JSON.parse(localStorage.getItem(HOVER_GEOMETRY_KEY) || "null");
+        if (!raw || typeof raw !== "object") return null;
+        const out: HoverGeometry = {};
+        for (const key of ["left", "top", "width", "height"] as const) {
+            const n = Number((raw as any)[key]);
+            if (Number.isFinite(n)) out[key] = n;
+        }
+        return out;
+    } catch {
+        return null;
+    }
+}
+
+function saveHoverGeometry(el: HTMLElement): void {
+    try {
+        const rect = el.getBoundingClientRect();
+        const data: HoverGeometry = {
+            left: Math.round(rect.left),
+            top: Math.round(rect.top),
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+        };
+        localStorage.setItem(HOVER_GEOMETRY_KEY, JSON.stringify(data));
+    } catch { /* ignore */ }
+}
+
+function clampValue(value: number, min: number, max: number): number {
+    return Math.min(Math.max(min, value), Math.max(min, max));
+}
+
+function normalizeAnchorText(value: string): string {
+    return String(value || "")
+        .replace(/^#+/, "")
+        .replace(/[*_`~#]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toLowerCase();
+}
+
+function findAnchorLine(content: string, anchor: string): number {
+    const lines = String(content || "").replace(/\r\n?/g, "\n").split("\n");
+    const clean = String(anchor || "").trim();
+    if (!clean) return -1;
+    if (clean.startsWith("^")) {
+        const blockId = clean.slice(1).trim();
+        return lines.findIndex(line => new RegExp(`\\^${blockId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`).test(line));
+    }
+    const target = normalizeAnchorText(clean);
+    let partial = -1;
+    for (let i = 0; i < lines.length; i++) {
+        const m = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i]);
+        if (!m) continue;
+        const heading = normalizeAnchorText(m[2]);
+        if (heading === target) return i;
+        if (partial < 0 && (heading.includes(target) || target.includes(heading))) partial = i;
+    }
+    return partial;
 }
 
 function inlineMd(text: string): string {
@@ -130,8 +200,30 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             <button class="syfe-hoveredit__btn" data-act="open" title="在完整页签中打开">打开</button>
             <button class="syfe-hoveredit__btn syfe-hoveredit__btn--close" data-act="close" title="关闭 (Esc)">×</button>
         </div>
-        <div class="syfe-hoveredit__body" data-role="body"><div class="syfe-hoveredit__loading">正在加载…</div></div>`;
+        <div class="syfe-hoveredit__body" data-role="body"><div class="syfe-hoveredit__loading">正在加载…</div></div>
+        <div class="syfe-hoveredit__resize" data-role="resize" title="拖动调整大小"></div>`;
         document.body.appendChild(cardEl);
+
+        const savedGeom = loadHoverGeometry();
+        let hasCustomGeometry = false;
+        if (savedGeom && (savedGeom.width || savedGeom.height || savedGeom.left !== undefined || savedGeom.top !== undefined)) {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            const width = clampValue(Number.isFinite(savedGeom.width) ? savedGeom.width! : Math.min(560, vw - 24), 320, vw - 16);
+            cardEl.style.width = `${Math.round(width)}px`;
+            if (Number.isFinite(savedGeom.height)) {
+                cardEl.style.height = `${Math.round(clampValue(savedGeom.height!, 220, vh - 16))}px`;
+            }
+            cardEl.classList.add("has-custom-size");
+            const rect0 = cardEl.getBoundingClientRect();
+            const h0 = rect0.height || Math.min(420, vh - 24);
+            const anchorRect = anchor.getBoundingClientRect();
+            const left0 = Number.isFinite(savedGeom.left) ? savedGeom.left! : Math.max(8, anchorRect.left);
+            const top0 = Number.isFinite(savedGeom.top) ? savedGeom.top! : anchorRect.bottom + 8;
+            cardEl.style.left = `${Math.round(clampValue(left0, 8, vw - width - 8))}px`;
+            cardEl.style.top = `${Math.round(clampValue(top0, 8, vh - h0 - 8))}px`;
+            hasCustomGeometry = true;
+        }
 
         let pinned = false;
         let closed = false;
@@ -144,6 +236,8 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         let saveTimer: number | undefined;
         let saving = false;
         let lastValue = "";
+        let anchorText = "";
+        let pointerCleanup: (() => void) | null = null;
 
         const card: HoverCard = {
             el: cardEl,
@@ -152,6 +246,9 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             close: () => {
                 if (closed) return;
                 closed = true;
+                if (hasCustomGeometry) saveHoverGeometry(cardEl);
+                pointerCleanup?.();
+                pointerCleanup = null;
                 if (saveTimer) window.clearTimeout(saveTimer);
                 if (objectUrl) { try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ } }
                 cardEl.remove();
@@ -174,16 +271,91 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         };
 
         const position = () => {
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            if (hasCustomGeometry) {
+                const rect = cardEl.getBoundingClientRect();
+                const w = Math.min(rect.width || 560, vw - 16);
+                const h = Math.min(rect.height || cardEl.offsetHeight || 420, vh - 16);
+                cardEl.style.width = `${Math.round(Math.max(320, w))}px`;
+                if (cardEl.style.height) cardEl.style.height = `${Math.round(Math.max(220, h))}px`;
+                cardEl.style.left = `${Math.round(clampValue(rect.left, 8, vw - Math.max(320, w) - 8))}px`;
+                cardEl.style.top = `${Math.round(clampValue(rect.top, 8, vh - Math.max(220, h) - 8))}px`;
+                return;
+            }
             const rect = anchor.getBoundingClientRect();
-            const w = Math.min(560, window.innerWidth - 24);
+            const w = Math.min(560, vw - 24);
             cardEl.style.width = `${w}px`;
-            const h = Math.min(cardEl.offsetHeight || 420, window.innerHeight - 24);
-            let left = Math.min(Math.max(8, rect.left), window.innerWidth - w - 8);
+            const h = Math.min(cardEl.offsetHeight || 420, vh - 24);
+            const left = Math.min(Math.max(8, rect.left), vw - w - 8);
             let top = rect.bottom + 8;
-            if (top + h > window.innerHeight - 8) top = Math.max(8, rect.top - h - 8);
+            if (top + h > vh - 8) top = Math.max(8, rect.top - h - 8);
             cardEl.style.left = `${Math.round(left)}px`;
             cardEl.style.top = `${Math.round(top)}px`;
         };
+
+        const startPointer = (ev: PointerEvent, mode: "move" | "resize") => {
+            if (closed || ev.button !== 0) return;
+            if (mode === "move" && (ev.target as Element | null)?.closest?.("button,input,select,textarea,a")) return;
+            ev.preventDefault();
+            const startX = ev.clientX;
+            const startY = ev.clientY;
+            const rect = cardEl.getBoundingClientRect();
+            const vw = window.innerWidth;
+            const vh = window.innerHeight;
+            cardEl.classList.add(mode === "move" ? "is-dragging" : "is-resizing");
+            const onMove = (e: PointerEvent) => {
+                if (closed) return;
+                const dx = e.clientX - startX;
+                const dy = e.clientY - startY;
+                if (mode === "move") {
+                    const left = clampValue(rect.left + dx, 8, vw - rect.width - 8);
+                    const top = clampValue(rect.top + dy, 8, vh - rect.height - 8);
+                    cardEl.style.left = `${Math.round(left)}px`;
+                    cardEl.style.top = `${Math.round(top)}px`;
+                } else {
+                    const width = clampValue(rect.width + dx, 320, vw - rect.left - 8);
+                    const height = clampValue(rect.height + dy, 220, vh - rect.top - 8);
+                    cardEl.style.width = `${Math.round(width)}px`;
+                    cardEl.style.height = `${Math.round(height)}px`;
+                    cardEl.classList.add("has-custom-size");
+                }
+                hasCustomGeometry = true;
+            };
+            const onUp = () => {
+                cardEl.classList.remove("is-dragging", "is-resizing");
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                pointerCleanup = null;
+                if (!closed && hasCustomGeometry) saveHoverGeometry(cardEl);
+            };
+            pointerCleanup?.();
+            pointerCleanup = () => {
+                window.removeEventListener("pointermove", onMove);
+                window.removeEventListener("pointerup", onUp);
+                window.removeEventListener("pointercancel", onUp);
+                cardEl.classList.remove("is-dragging", "is-resizing");
+            };
+            window.addEventListener("pointermove", onMove);
+            window.addEventListener("pointerup", onUp);
+            window.addEventListener("pointercancel", onUp);
+        };
+        const headEl = q<HTMLElement>(".syfe-hoveredit__head");
+        const resizeEl = q<HTMLElement>('[data-role="resize"]');
+        headEl.addEventListener("pointerdown", (ev) => startPointer(ev, "move"));
+        resizeEl.addEventListener("pointerdown", (ev) => startPointer(ev, "resize"));
+        titleEl.addEventListener("dblclick", () => {
+            try { localStorage.removeItem(HOVER_GEOMETRY_KEY); } catch { /* ignore */ }
+            hasCustomGeometry = false;
+            cardEl.style.width = "";
+            cardEl.style.height = "";
+            cardEl.style.left = "";
+            cardEl.style.top = "";
+            cardEl.classList.remove("has-custom-size");
+            position();
+            setStatus("已重置悬浮窗位置");
+        });
 
         const scheduleHide = () => {
             cancelHide();
@@ -256,6 +428,35 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             }
         };
 
+        const scrollToAnchor = () => {
+            const anchorNeedle = normalizeAnchorText(anchorText);
+            if (!anchorNeedle || closed) return;
+            if (previewEl && !previewEl.hidden) {
+                const headings = Array.from(previewEl.querySelectorAll("h1,h2,h3,h4,h5,h6")) as HTMLElement[];
+                const target = headings.find(el => normalizeAnchorText(el.textContent || "") === anchorNeedle)
+                    || headings.find(el => normalizeAnchorText(el.textContent || "").includes(anchorNeedle));
+                if (target) {
+                    target.scrollIntoView({block: "start"});
+                    setStatus(`已定位 #${anchorText}`);
+                }
+                return;
+            }
+            if (!textarea) return;
+            const line = findAnchorLine(textarea.value, anchorText);
+            if (line < 0) {
+                setStatus(`未找到标题 #${anchorText}`, true);
+                return;
+            }
+            const lines = textarea.value.replace(/\r\n?/g, "\n").split("\n");
+            let start = 0;
+            for (let i = 0; i < line; i++) start += (lines[i]?.length || 0) + 1;
+            const lineText = lines[line] || "";
+            try { textarea.focus({preventScroll: true}); } catch { textarea.focus(); }
+            textarea.setSelectionRange(start, start + lineText.length);
+            const lineHeight = parseFloat(getComputedStyle(textarea).lineHeight || "20") || 20;
+            textarea.scrollTop = Math.max(0, line * lineHeight - lineHeight * 2);
+        };
+
         const setMode = (preview: boolean) => {
             previewMode = preview;
             modeBtn.textContent = previewMode ? "编辑" : "预览";
@@ -264,10 +465,12 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 previewEl.innerHTML = renderHoverMarkdown(textarea.value);
                 previewEl.hidden = false;
                 textarea.hidden = true;
+                if (anchorText) window.setTimeout(scrollToAnchor, 0);
             } else {
                 previewEl.hidden = true;
                 textarea.hidden = false;
                 textarea.focus();
+                if (anchorText) window.setTimeout(scrollToAnchor, 0);
             }
         };
 
@@ -282,6 +485,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 textarea.classList.add("is-readonly");
                 modeBtn.hidden = false;
                 setMode(false);
+                if (anchorText) window.setTimeout(scrollToAnchor, 0);
                 return;
             }
             modeBtn.hidden = false;
@@ -303,15 +507,43 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             if (/^https?:\/\//i.test(rawUrl)) return {external: rawUrl};
             if (/^(mailto:|tel:|siyuan:|javascript:|data:|blob:)/i.test(rawUrl)) return {external: rawUrl};
             const ref = parseFileRef(rawUrl);
-            const core = (ref ? stripFileRef(rawUrl) : rawUrl).trim();
+            if (ref?.anchor) anchorText = String(ref.anchor).replace(/^#+/g, "").trim();
+            let core = (ref ? stripFileRef(rawUrl) : rawUrl).trim();
             if (!core) return {};
+            try { const dec = decodeURIComponent(core); if (dec) core = dec; } catch { /* ignore */ }
+            const hashIndex = core.indexOf("#");
+            if (hashIndex >= 0) {
+                if (!anchorText) anchorText = core.slice(hashIndex + 1).replace(/^#+/g, "").trim();
+                core = core.slice(0, hashIndex).trim();
+            }
+            if (!core) return anchorText ? {path: fromPath} : {};
+            // 带路径分隔符/绝对路径：直接拼接解析，避免为了校验存在性去列目录而拖慢悬停打开
+            if (core.includes("/") || core.includes("\\") || /^[A-Za-z]:/.test(core)) {
+                const rawJoined = core.startsWith("/") || /^[A-Za-z]:[\\/]/.test(core)
+                    ? core
+                    : joinPath(dirname(fromPath), core);
+                const norm = rawJoined.replace(/\\/g, "/");
+                const drive = /^([A-Za-z]:)\//.exec(norm);
+                const prefix = drive ? `${drive[1]}/` : (norm.startsWith("/") ? "/" : "");
+                const segs: string[] = [];
+                for (const seg of norm.slice(prefix.length).split("/")) {
+                    if (!seg || seg === ".") continue;
+                    if (seg === "..") { segs.pop(); continue; }
+                    segs.push(seg);
+                }
+                let candidate = `${prefix}${segs.join("/")}`;
+                if (!extname(candidate)) candidate += ".md";
+                return {path: candidate};
+            }
             const resolved = await resolveWikilink(core, dirname(fromPath));
             return resolved?.path ? {path: resolved.path} : {};
         };
 
-        // 先摆到链接附近，加载完再按真实高度修正位置
-        cardEl.style.left = `${Math.min(Math.max(8, anchor.getBoundingClientRect().left), window.innerWidth - 580)}px`;
-        cardEl.style.top = `${anchor.getBoundingClientRect().bottom + 8}px`;
+        // 先摆到链接附近，加载完再按真实高度修正位置；已保存过位置则保留自定义几何
+        if (!hasCustomGeometry) {
+            cardEl.style.left = `${Math.min(Math.max(8, anchor.getBoundingClientRect().left), window.innerWidth - 580)}px`;
+            cardEl.style.top = `${anchor.getBoundingClientRect().bottom + 8}px`;
+        }
 
         try {
             const target = await resolveTarget();
@@ -332,9 +564,10 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             }
             targetPath = target.path;
             const name = basename(targetPath);
-            titleEl.textContent = name;
-            titleEl.title = targetPath;
+            titleEl.textContent = anchorText ? `${name} #${anchorText}` : name;
+            titleEl.title = anchorText ? `${targetPath}#${anchorText}` : targetPath;
             cardEl.dataset.targetPath = targetPath;
+            if (anchorText) cardEl.dataset.anchor = anchorText;
             const ext = extname(targetPath).toLowerCase();
             const mdLike = ext === ".md" || ext === ".markdown" || ext === ".mdown" || ext === ".mkd";
             isMd = mdLike;
@@ -344,13 +577,16 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 if (closed) return;
                 setStatus("悬停编辑 · 自动保存");
                 setupMarkdownEditor(text, true);
+                if (anchorText) window.setTimeout(scrollToAnchor, 0);
             } else if ([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"].includes(ext)) {
                 const buf = await readBinaryFile(targetPath);
                 if (closed) return;
                 const blob = new Blob([buf], {type: ext === ".svg" ? "image/svg+xml" : `image/${ext.slice(1)}`});
                 objectUrl = URL.createObjectURL(blob);
-                setStatus("图片预览");
-                bodyEl.innerHTML = `<div class="syfe-hoveredit__image"><img src="${objectUrl}" alt="${esc(name)}"></div>`;
+                setStatus("图片预览 · 点击放大/还原");
+                bodyEl.innerHTML = `<div class="syfe-hoveredit__image" title="点击放大/还原"><img src="${objectUrl}" alt="${esc(name)}"></div>`;
+                const imgWrap = bodyEl.querySelector(".syfe-hoveredit__image") as HTMLElement | null;
+                imgWrap?.addEventListener("click", () => imgWrap.classList.toggle("is-zoomed"));
             } else if ([".txt", ".json", ".js", ".ts", ".css", ".html", ".xml", ".yml", ".yaml", ".csv", ".log", ".canvas"].includes(ext)) {
                 let text = "";
                 try { text = await readTextFile(targetPath); } catch { /* ignore */ }
@@ -358,6 +594,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 if (text.length > 0 && text.length < 300000 && ext !== ".canvas") {
                     setStatus("文本预览（只读）");
                     setupMarkdownEditor(text, false);
+                    if (anchorText) window.setTimeout(scrollToAnchor, 0);
                 } else if (text.length > 0) {
                     setStatus("预览");
                     bodyEl.innerHTML = `<pre class="syfe-hoveredit__raw">${esc(text.slice(0, 6000))}</pre>`;
