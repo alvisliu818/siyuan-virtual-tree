@@ -7,6 +7,7 @@
 //     <video>/<audio> 节点移动到悬浮窗里继续播放；可返回原页签、在新页签续播或关闭。
 import {showMessage} from "siyuan";
 import type {MediaKind} from "../constants";
+import {loadMediaPrefs, saveMediaPrefs} from "../utils/media-prefs";
 
 export interface FloatingOwner {
     /** 媒体页签实例（可选；关闭页签后被移出文档时仍会保留引用） */
@@ -361,6 +362,73 @@ function buildOverlay(mode: "owned" | "controller", owner: FloatingOwner): Float
         window.removeEventListener("pointermove", onPointerMove);
         window.removeEventListener("pointerup", onPointerUp);
     });
+
+    // 独占视频悬浮窗支持拖动右下角缩放，并记住尺寸（audio-player Floating Player）
+    if (mode === "owned" && owner.kind === "video") {
+        root.classList.add("syfe-media-float--resizable");
+        const savedSize = loadMediaPrefs();
+        if (savedSize.floatVideoWidth) root.style.width = `${savedSize.floatVideoWidth}px`;
+        if (savedSize.floatVideoHeight) {
+            entry.stage.style.height = `${savedSize.floatVideoHeight}px`;
+            entry.stage.style.maxHeight = "none";
+        }
+        const resizeHandle = document.createElement("div");
+        resizeHandle.className = "syfe-media-float__resize";
+        resizeHandle.dataset.floatResize = "1";
+        resizeHandle.title = "拖动调整悬浮视频大小";
+        root.appendChild(resizeHandle);
+        let resizing = false;
+        let rx = 0, ry = 0, startW = 0, startH = 0;
+        const onResizeDown = (e: PointerEvent) => {
+            resizing = true;
+            rx = e.clientX;
+            ry = e.clientY;
+            const rect = root.getBoundingClientRect();
+            const stageRect = entry.stage.getBoundingClientRect();
+            startW = rect.width;
+            startH = stageRect.height || 240;
+            resizeHandle.setPointerCapture?.(e.pointerId);
+            e.preventDefault();
+            e.stopPropagation();
+        };
+        const onResizeMove = (e: PointerEvent) => {
+            if (!resizing) return;
+            const w = Math.max(200, Math.min(window.innerWidth - 16, startW + e.clientX - rx));
+            const h = Math.max(100, Math.min(window.innerHeight - 140, startH + e.clientY - ry));
+            root.style.width = `${Math.round(w)}px`;
+            entry.stage.style.height = `${Math.round(h)}px`;
+            entry.stage.style.maxHeight = "none";
+        };
+        const onResizeUp = () => {
+            if (!resizing) return;
+            resizing = false;
+            try {
+                // 优先保存写回的样式尺寸：getBoundingClientRect 会受缩放/边框影响，
+                // 若存回会导致每次重新打开或再缩放时尺寸累积漂移。
+                const rect = root.getBoundingClientRect();
+                const stageRect = entry.stage.getBoundingClientRect();
+                const styledW = parseFloat(root.style.width);
+                const styledH = parseFloat(entry.stage.style.height);
+                saveMediaPrefs({
+                    ...loadMediaPrefs(),
+                    floatVideoWidth: Math.round(Number.isFinite(styledW) ? styledW : rect.width),
+                    floatVideoHeight: Math.round(Number.isFinite(styledH) ? styledH : stageRect.height),
+                });
+            } catch {
+                // 忽略存储失败
+            }
+        };
+        resizeHandle.addEventListener("pointerdown", onResizeDown);
+        window.addEventListener("pointermove", onResizeMove);
+        window.addEventListener("pointerup", onResizeUp);
+        window.addEventListener("pointercancel", onResizeUp);
+        entry.cleanups.push(() => {
+            resizeHandle.removeEventListener("pointerdown", onResizeDown);
+            window.removeEventListener("pointermove", onResizeMove);
+            window.removeEventListener("pointerup", onResizeUp);
+            window.removeEventListener("pointercancel", onResizeUp);
+        });
+    }
     return entry;
 }
 

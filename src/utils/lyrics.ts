@@ -1,8 +1,9 @@
 // 音频歌词/字幕读取(audio-player 的 lyrics 最小版)。
 //
-// 支持同名 .lrc / .srt / .vtt:
+// 支持同名 .lrc / .srt / .vtt / .ass:
 //   - LRC: [mm:ss.xx]歌词,可一行多时间标签,支持 [offset:500]
 //   - SRT/VTT: 取每条 cue 的开始时间,正文去掉 HTML 标签
+//   - ASS/SSA: 取 [Events] 的 Dialogue 轨,去掉 {\...} 样式标签与 \N 换行
 // 只读、不联网、不改文件;找不到歌词返回 null。
 import {readDir, readTextFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
@@ -21,7 +22,7 @@ export interface LyricLine {
 
 export interface LoadedLyrics {
     path: string;
-    format: "lrc" | "srt" | "vtt";
+    format: "lrc" | "srt" | "vtt" | "ass";
     lines: LyricLine[];
     /** file = 同名外部歌词; embedded = 音频内嵌歌词标签。 */
     source?: "file" | "embedded";
@@ -149,15 +150,67 @@ export function parseVtt(text: string): LyricLine[] {
     return parseCueBlocks(text, "vtt");
 }
 
+/** ASS/SSA:[Events] 段内的 Dialogue: Layer,Start,End,Style,Name,MarginL,MarginR,MarginV,Effect,Text */
+export function parseAss(text: string): LyricLine[] {
+    const out: LyricLine[] = [];
+    const body = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    let inEvents = false;
+    let startIdx = 1;
+    let textIdx = 9;
+    let fieldCount = 10;
+    for (const rawLine of body.split("\n")) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith(";")) continue;
+        if (/^\[.*\]$/.test(line)) {
+            inEvents = /^\[events\]$/i.test(line);
+            continue;
+        }
+        if (!inEvents) continue;
+        if (/^Format\s*:/i.test(line)) {
+            const fields = line.slice(line.indexOf(":") + 1).split(",").map(s => s.trim().toLowerCase());
+            const si = fields.indexOf("start");
+            const ti = fields.indexOf("text");
+            if (si >= 0) startIdx = si;
+            if (ti >= 0) textIdx = ti;
+            fieldCount = Math.max(fields.length, textIdx + 1);
+            continue;
+        }
+        if (!/^Dialogue\s*:/i.test(line)) continue;
+        const rest = line.slice(line.indexOf(":") + 1).trimStart();
+        const fields: string[] = [];
+        let pos = 0;
+        for (let i = 0; i < fieldCount - 1; i++) {
+            const comma = rest.indexOf(",", pos);
+            if (comma < 0) break;
+            fields.push(rest.slice(pos, comma));
+            pos = comma + 1;
+        }
+        fields.push(rest.slice(pos));
+        if (fields.length <= Math.max(startIdx, textIdx)) continue;
+        const tm = /(\d+):(\d{1,2}):(\d{1,2})(?:[.:](\d{1,3}))?/.exec(fields[startIdx] || "");
+        if (!tm) continue;
+        const time = stampToSeconds(tm[1], tm[2], tm[3], tm[4]);
+        const textBody = (fields[textIdx] || "")
+            .replace(/\\[Nn]/g, " ")
+            .replace(/\\h/g, " ")
+            .replace(/\{[^}]*\}/g, "");
+        const clean = cleanText(textBody);
+        if (clean) out.push({time, text: clean});
+    }
+    return out.sort((a, b) => a.time - b.time);
+}
+
 function parseByFormat(text: string, format: LoadedLyrics["format"]): LyricLine[] {
     if (format === "lrc") return parseLrc(text);
     if (format === "srt") return parseSrt(text);
+    if (format === "ass") return parseAss(text);
     return parseVtt(text);
 }
 
 export function detectLyricsFormat(text: string): LoadedLyrics["format"] {
     const head = text.replace(/^\uFEFF/, "").trimStart().slice(0, 64);
     if (/^WEBVTT\b/i.test(head)) return "vtt";
+    if (/^\[Script Info\]|^\[Events\]|Dialogue\s*:/im.test(text)) return "ass";
     if (/^\d{1,2}:\d{2}(?::\d{2})?[,.]\d{1,3}\s*-->/.test(head) || /\n\d{1,2}:\d{2}:\d{2}[,.]\d{1,3}\s*-->/.test(text)) return "srt";
     return "lrc";
 }
@@ -174,7 +227,8 @@ export async function loadLyricsForAudio(path: string, embeddedText?: string): P
     const stem = basename(path).replace(/\.[^.]+$/, "");
     const dir = dirname(path);
     const candidates: string[] = [];
-    for (const ext of ["lrc", "srt", "vtt"]) {
+    const exts: Array<LoadedLyrics["format"]> = ["lrc", "srt", "vtt", "ass"];
+    for (const ext of exts) {
         candidates.push(`${dir}/${stem}.${ext}`);
     }
     for (const p of candidates) {
@@ -191,14 +245,14 @@ export async function loadLyricsForAudio(path: string, embeddedText?: string): P
     try {
         const entries = await readDir(dir);
         const lowerStem = stem.toLowerCase();
-        for (const ext of ["lrc", "srt", "vtt"]) {
+        for (const ext of exts) {
             const hit = entries.find(e => !e.isDir && e.name.toLowerCase() === `${lowerStem}.${ext}`);
             if (!hit) continue;
             const p = `${dir}/${hit.name}`;
             const text = await readTextFile(p);
             if (!text || text.length > MAX_LYRICS_BYTES) continue;
-            const lines = parseByFormat(text, ext as LoadedLyrics["format"]);
-            if (lines.length) return {path: p, format: ext as LoadedLyrics["format"], lines, source: "file"};
+            const lines = parseByFormat(text, ext);
+            if (lines.length) return {path: p, format: ext, lines, source: "file"};
         }
     } catch {
         // 目录读不到就当作没有外部歌词
