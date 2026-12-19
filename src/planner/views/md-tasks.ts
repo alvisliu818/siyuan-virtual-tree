@@ -80,6 +80,7 @@ interface MdState {
     statusFilter: string;
     stale: boolean;
     busy: boolean;
+    viewInitialized: boolean;
 }
 
 function loadSortPref(): MdSort {
@@ -109,10 +110,93 @@ const state: MdState = {
     statusFilter: "",
     stale: true,
     busy: false,
+    viewInitialized: false,
 };
 
 export function invalidateMdTasks(): void {
     state.stale = true;
+}
+
+/** 命令「任务中心：刷新」：让下一次扫描失效，若任务页正打开则立即重新扫描。 */
+export function refreshMdTasksNow(): void {
+    state.stale = true;
+    const btn = document.querySelector('.syfe-planner-tab .syfe-md-tasks [data-md-act="refresh"]') as HTMLElement | null;
+    if (btn) btn.click();
+}
+
+/** 命令「任务中心：新建任务」：支持指定内容、到期日、优先级、目标文件与收集箱标题。 */
+export function openNewMdTaskDialog(plugin: any): void {
+    void (async () => {
+        const s = await loadSettings(plugin);
+        const dialog = new Dialog({
+            title: "新建 Markdown 任务",
+            width: "460px",
+            content: `<div class="b3-dialog__content">
+                <div class="b3-form__label" style="display:block;margin-bottom:4px;">任务内容</div>
+                <input class="b3-text-field fn__block" id="syfe-md-new-text" placeholder="任务内容（支持 #标签）" />
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">到期日（可选）</div>
+                <input class="b3-text-field fn__block" id="syfe-md-new-due" type="date" />
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">优先级（可选）</div>
+                <select class="b3-select fn__block" id="syfe-md-new-priority">
+                    <option value="">无优先级</option>
+                    <option value="highest">最高 🔺</option>
+                    <option value="high">高 ⏫</option>
+                    <option value="medium">中 🔼</option>
+                    <option value="low">低 🔽</option>
+                    <option value="lowest">最低 ⏬</option>
+                </select>
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">目标文件</div>
+                <input class="b3-text-field fn__block" id="syfe-md-new-path" value="${escapeHTML(s.inboxPath)}" placeholder="/data/任务收件箱.md" />
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">收集箱标题</div>
+                <input class="b3-text-field fn__block" id="syfe-md-new-heading" value="${escapeHTML(s.quickAddHeading || "## Tasks")}" placeholder="## Tasks" />
+                <div class="syfe-pl__hintline syfe-pl__hintline--tiny">任务写成 Tasks 兼容的 Markdown checkbox；到期日与优先级使用 Tasks 的 emoji 语法。</div>
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" data-new-act="cancel">取消</button>
+                <button class="b3-button" data-new-act="create">添加</button>
+            </div>`,
+        });
+        const submit = async () => {
+            const text = (dialog.element.querySelector("#syfe-md-new-text") as HTMLInputElement).value.trim();
+            if (!text) {
+                showMessage("任务内容不能为空", 1800, "info");
+                return;
+            }
+            const due = (dialog.element.querySelector("#syfe-md-new-due") as HTMLInputElement).value;
+            const priority = (dialog.element.querySelector("#syfe-md-new-priority") as HTMLSelectElement).value;
+            const path = (dialog.element.querySelector("#syfe-md-new-path") as HTMLInputElement).value.trim();
+            const heading = (dialog.element.querySelector("#syfe-md-new-heading") as HTMLInputElement).value.trim();
+            const priEmoji: Record<string, string> = {highest: "🔺", high: "⏫", medium: "🔼", low: "🔽", lowest: "⏬"};
+            let line = `- [ ] ${text}`;
+            if (due) line += ` 📅 ${due}`;
+            if (priority && priEmoji[priority]) line += ` ${priEmoji[priority]}`;
+            try {
+                await appendMdTask(s, line, {path, heading});
+                dialog.destroy();
+                showMessage("任务已添加", 1800, "info");
+                invalidateMdTasks();
+                const btn = document.querySelector('.syfe-planner-tab .syfe-md-tasks [data-md-act="refresh"]') as HTMLElement | null;
+                if (btn) btn.click();
+            } catch (e) {
+                showMessage(`新建任务失败：${e instanceof Error ? e.message : e}`, 4000, "error");
+            }
+        };
+        dialog.element.addEventListener("click", (ev) => {
+            const act = (ev.target as HTMLElement).closest("[data-new-act]")?.getAttribute("data-new-act");
+            if (act === "cancel") dialog.destroy();
+            else if (act === "create") void submit();
+        });
+        dialog.element.addEventListener("keydown", (ev) => {
+            const ke = ev as KeyboardEvent;
+            if (ke.key !== "Enter") return;
+            const tag = (ke.target as HTMLElement)?.tagName;
+            if (tag === "INPUT") {
+                ke.preventDefault();
+                void submit();
+            }
+        });
+        window.setTimeout(() => (dialog.element.querySelector("#syfe-md-new-text") as HTMLInputElement | null)?.focus(), 0);
+    })();
 }
 
 function normalizeDateKey(key: string): string {
@@ -550,7 +634,8 @@ function filterTasks(view: MdView, today: string): MdTask[] {
     const wantClosed = state.statusFilter === "done" || state.statusFilter === "cancelled";
     const isOpen = (t: MdTask) => t.status === "todo" || t.status === "doing";
     if (view === "inbox") {
-        return tasks.filter(t => t.path === state.settings.inboxPath);
+        return tasks.filter(t => t.path === state.settings.inboxPath
+            && (state.settings.includeCompleted || isOpen(t) || wantClosed));
     }
     if (view === "today") {
         return tasks.filter(t => (wantClosed ? !isOpen(t) : isOpen(t)) && !!t.due && t.due <= today);
@@ -636,6 +721,15 @@ function openSettingsDialog(ctx: ViewCtx): void {
         content: `<div class="b3-dialog__content">
             <div class="b3-form__label" style="display:block;margin-bottom:4px;">收件箱文件（快速新建写入这里）</div>
             <input class="b3-text-field fn__block" id="syfe-md-inbox" value="${escapeHTML(s.inboxPath)}" placeholder="/data/任务收件箱.md" />
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">收集箱标题（快速新建插入到该标题下；找不到标题则追加到文件末尾）</div>
+            <input class="b3-text-field fn__block" id="syfe-md-heading" value="${escapeHTML(s.quickAddHeading || "")}" placeholder="## Tasks" />
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">默认视图（打开 Markdown 任务页时展示）</div>
+            <select class="b3-select fn__block" id="syfe-md-defaultview">${VIEWS.map(v =>
+                `<option value="${v.id}"${s.defaultView === v.id ? " selected" : ""}>${v.label}</option>`).join("")}</select>
+            <div class="syfe-md-tasks__settings-row">
+                <label class="syfe-md-tasks__check"><input type="checkbox" id="syfe-md-include-completed" ${s.includeCompleted ? "checked" : ""}/> 收件箱包含已完成</label>
+                <label class="syfe-md-tasks__check"><input type="checkbox" id="syfe-md-donedate" ${s.doneDate !== false ? "checked" : ""}/> 完成时写入日期（✅ YYYY-MM-DD）</label>
+            </div>
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">扫描目录（留空=整库；每行一个路径）</div>
             <textarea class="b3-text-field fn__block" id="syfe-md-folders" rows="4" placeholder="/data">${escapeHTML(s.folders.join("\n"))}</textarea>
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">最多扫描文件数</div>
@@ -673,6 +767,10 @@ function openSettingsDialog(ctx: ViewCtx): void {
         if (act === "cancel") { dialog.destroy(); return; }
         if (act !== "save") return;
         const inbox = (dialog.element.querySelector("#syfe-md-inbox") as HTMLInputElement).value.trim();
+        const quickAddHeading = (dialog.element.querySelector("#syfe-md-heading") as HTMLInputElement).value.trim();
+        const defaultView = ((dialog.element.querySelector("#syfe-md-defaultview") as HTMLSelectElement).value || "today") as MdView;
+        const includeCompleted = (dialog.element.querySelector("#syfe-md-include-completed") as HTMLInputElement).checked;
+        const doneDate = (dialog.element.querySelector("#syfe-md-donedate") as HTMLInputElement).checked;
         const folders = (dialog.element.querySelector("#syfe-md-folders") as HTMLTextAreaElement).value.split(/\n+/).map(x => x.trim()).filter(Boolean);
         const max = Number((dialog.element.querySelector("#syfe-md-max") as HTMLInputElement).value) || DEFAULT_MD_TASK_SETTINGS.maxFiles;
         const globalFilter = (dialog.element.querySelector("#syfe-md-filter") as HTMLInputElement).value.trim();
@@ -684,8 +782,13 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const customStatuses = parseCustomStatusLines((dialog.element.querySelector("#syfe-md-statuses") as HTMLTextAreaElement).value);
         const globalQuery = (dialog.element.querySelector("#syfe-md-globalq") as HTMLTextAreaElement).value.trim();
         const queryPresets = parseQueryPresetLines((dialog.element.querySelector("#syfe-md-presets") as HTMLTextAreaElement).value);
+        const prevDefaultView = state.settings.defaultView;
         state.settings = normalizeMdTaskSettings({
             inboxPath: inbox,
+            quickAddHeading,
+            defaultView,
+            includeCompleted,
+            doneDate,
             folders,
             maxFiles: max,
             globalFilter,
@@ -698,6 +801,10 @@ function openSettingsDialog(ctx: ViewCtx): void {
             globalQuery,
             queryPresets,
         });
+        if (prevDefaultView !== state.settings.defaultView || !state.viewInitialized) {
+            state.view = state.settings.defaultView as MdView;
+            state.viewInitialized = true;
+        }
         try {
             await plugin.saveData(STORAGE_KEY, state.settings);
         } catch {
@@ -846,7 +953,7 @@ function openMdQuick(
         if (act === "toggle") {
             const nextDone = task.status !== "done";
             closeMdQuick();
-            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, today), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
+            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, state.settings.doneDate ? today : ""), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
         } else if (act === "due-today") {
             closeMdQuick();
             await mutate(task, raw => setMdTaskDue(raw, today), "已设为今天");
@@ -873,6 +980,10 @@ export function renderMdTasksView(ctx: ViewCtx): void {
     if (!state.loaded && !state.loading) {
         void (async () => {
             state.settings = await loadSettings(plugin);
+            if (!state.viewInitialized) {
+                state.view = state.settings.defaultView as MdView;
+                state.viewInitialized = true;
+            }
             await refresh(ctx);
         })();
     } else if (state.stale && !state.loading) {
@@ -1130,7 +1241,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         const act = (t.closest("[data-md-act]") as HTMLElement | null)?.dataset.mdAct;
         if (act === "toggle") {
             const nextDone = task.status !== "done";
-            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, todayKey()), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
+            await mutate(task, raw => toggleMdTaskComplete(raw, nextDone, state.settings.doneDate ? todayKey() : ""), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone});
         } else if (act === "due-today") {
             await mutate(task, raw => setMdTaskDue(raw, todayKey()), "已设为今天");
         } else if (act === "due-tomorrow") {
@@ -1159,13 +1270,13 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         const nextDone = task.status !== "done";
         menu.addItem({
             label: nextDone ? "标记完成" : "标记未完成",
-            click: () => void mutate(task, raw => toggleMdTaskComplete(raw, nextDone, today), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone}),
+            click: () => void mutate(task, raw => toggleMdTaskComplete(raw, nextDone, state.settings.doneDate ? today : ""), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone}),
         });
         const statusItems: Array<[MdTaskStatus, string]> = [["todo", "待办"], ["doing", "进行中"], ["done", "已完成"], ["cancelled", "已取消"]];
         for (const [status, label] of statusItems) {
             menu.addItem({
                 label: `状态：${label}`,
-                click: () => void mutate(task, raw => setMdTaskStatus(raw, status, today), `已设为${label}`, {spawnRecurring: status === "done"}),
+                click: () => void mutate(task, raw => setMdTaskStatus(raw, status, state.settings.doneDate ? today : ""), `已设为${label}`, {spawnRecurring: status === "done"}),
             });
         }
         menu.addSeparator();
@@ -1259,7 +1370,7 @@ export function renderMdTasksView(ctx: ViewCtx): void {
             if (!status || !id) return;
             const task = state.tasks.find(t => t.id === id);
             if (!task || task.status === status) return;
-            void mutate(task, raw => setMdTaskStatus(raw, status, todayKey()), "已移动", {spawnRecurring: status === "done"});
+            void mutate(task, raw => setMdTaskStatus(raw, status, state.settings.doneDate ? todayKey() : ""), "已移动", {spawnRecurring: status === "done"});
         });
     }
 }
@@ -1332,13 +1443,13 @@ export async function runMdTaskLineCommand(
     let msg = "";
     if (op === "toggle") {
         const nextDone = task.status !== "done";
-        next = toggleMdTaskComplete(raw, nextDone, today);
+        next = toggleMdTaskComplete(raw, nextDone, taskSettings.doneDate ? today : "");
         msg = nextDone ? "已完成当前任务" : "已恢复当前任务";
     } else if (op === "cycle") {
         const order: MdTaskStatus[] = ["todo", "doing", "done", "cancelled"];
         const idx = order.indexOf(task.status);
         const nextStatus = order[(idx + 1) % order.length];
-        next = setMdTaskStatus(raw, nextStatus, today);
+        next = setMdTaskStatus(raw, nextStatus, taskSettings.doneDate ? today : "");
         msg = `当前任务已设为${nextStatus === "todo" ? "待办" : nextStatus === "doing" ? "进行中" : nextStatus === "done" ? "已完成" : "已取消"}`;
     } else if (op === "due-today") {
         next = setMdTaskDue(raw, today);

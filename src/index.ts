@@ -523,7 +523,7 @@ import {createPlannerDockConfig} from "./planner/dock";
 import {createPlannerContextDockConfig} from "./planner/context-dock";
 import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
-import {runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
+import {openNewMdTaskDialog, refreshMdTasksNow, runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
 import {PLANNER_CONTEXT_DOCK_TYPE} from "./planner/context-dock";
@@ -3096,7 +3096,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             },
         });
 
-        // 命令:Markdown 任务当前行操作（task-center 命令面板子集）
+        // 命令:Markdown 任务当前行操作（task-center 命令面板）
+        this.addCommand({
+            langKey: "taskNew",
+            hotkey: "",
+            callback: () => {
+                if (!isPlannerActive()) {
+                    showMessage("「习惯与目标」已在设置中停用", 3000, "info");
+                    return;
+                }
+                openNewMdTaskDialog(this as any);
+            },
+        });
+        this.addCommand({
+            langKey: "taskRefresh",
+            hotkey: "",
+            callback: () => refreshMdTasksNow(),
+        });
         this.addCommand({
             langKey: "taskToggleCurrent",
             hotkey: "",

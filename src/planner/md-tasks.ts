@@ -4,11 +4,14 @@
 // 兼容 Obsidian Tasks 常用 emoji 元数据（due/scheduled/start/created/done/cancelled/
 // recurrence/priority/tags/taskId/dependsOn），供 planner 的「任务」视图直接展示、
 // 勾选、改期、改优先级、看板拖拽。所有写操作都只改动命中行，不动文件其余内容。
-import {readTextFile, writeFile} from "../api/file";
+import {mkdir, readTextFile, writeFile} from "../api/file";
 import {listMarkdownFiles} from "../utils/markdown-files";
 import {basename} from "../utils/path";
 
 export const MD_TASK_STORAGE_KEY = "md-tasks.json";
+
+export type MdTaskDefaultView = "inbox" | "today" | "upcoming" | "eisenhower" | "board" | "calendar" | "done";
+const MD_TASK_VIEWS: MdTaskDefaultView[] = ["inbox", "today", "upcoming", "eisenhower", "board", "calendar", "done"];
 
 export interface MdTaskStatusDef {
     symbol: string;
@@ -23,6 +26,14 @@ export interface TasksQueryPreset {
 
 export interface MdTaskSettings {
     inboxPath: string;
+    /** 快速新建任务插入到收件箱的哪个标题下（默认 `## Tasks`，找不到该标题时追加到文件末尾）。 */
+    quickAddHeading: string;
+    /** 打开「Markdown 任务」视图时默认展示的视图。 */
+    defaultView: MdTaskDefaultView;
+    /** 收件箱视图是否也显示已完成 / 已取消任务。 */
+    includeCompleted: boolean;
+    /** 勾选完成时是否追加 `✅ YYYY-MM-DD`。 */
+    doneDate: boolean;
     folders: string[];
     maxFiles: number;
     globalFilter: string;
@@ -43,6 +54,10 @@ export interface MdTaskSettings {
 
 export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     inboxPath: "/data/任务收件箱.md",
+    quickAddHeading: "## Tasks",
+    defaultView: "today",
+    includeCompleted: false,
+    doneDate: true,
     folders: [],
     maxFiles: 2000,
     globalFilter: "",
@@ -194,8 +209,18 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         if (!v.startsWith("/") && !/^[A-Za-z]:\//.test(v)) v = `/data/${v.replace(/^\.?\/*/, "")}`;
         return v;
     };
+    const quickAddHeading = typeof src.quickAddHeading === "string" && src.quickAddHeading.trim()
+        ? src.quickAddHeading.trim()
+        : DEFAULT_MD_TASK_SETTINGS.quickAddHeading;
+    const defaultView = MD_TASK_VIEWS.includes(src.defaultView as MdTaskDefaultView)
+        ? src.defaultView as MdTaskDefaultView
+        : DEFAULT_MD_TASK_SETTINGS.defaultView;
     return {
         inboxPath: inbox.startsWith("/") ? inbox : `/${inbox}`,
+        quickAddHeading,
+        defaultView,
+        includeCompleted: src.includeCompleted === true,
+        doneDate: src.doneDate !== false,
         folders: folders.map((f: string) => (f.startsWith("/") ? f : `/${f}`)),
         maxFiles,
         globalFilter: String(src.globalFilter || "").trim(),
@@ -536,7 +561,7 @@ export function toggleMdTaskComplete(rawLine: string, complete: boolean, date: s
     const m = RE_TASK_LINE.exec(rawLine)!;
     let body = m[4];
     if (complete) {
-        body = replaceBodyMetadata(body, "✅", date);
+        body = replaceBodyMetadata(body, "✅", date ? date : null);
         return `${m[1]}${m[2]} [x] ${body}`;
     }
     body = replaceBodyMetadata(body, "✅", null);
@@ -549,11 +574,11 @@ export function setMdTaskStatus(rawLine: string, status: MdTaskStatus, date: str
     const m = RE_TASK_LINE.exec(rawLine)!;
     let body = m[4];
     if (status === "done") {
-        body = replaceBodyMetadata(body, "✅", date);
+        body = replaceBodyMetadata(body, "✅", date ? date : null);
         return `${m[1]}${m[2]} [x] ${body}`;
     }
     if (status === "cancelled") {
-        body = replaceBodyMetadata(body, "❌", date);
+        body = replaceBodyMetadata(body, "❌", date ? date : null);
         return `${m[1]}${m[2]} [-] ${body}`;
     }
     body = replaceBodyMetadata(body, "✅", null);
@@ -765,19 +790,54 @@ export async function updateMdTaskLineEx(
     return {raw: next, spawnedLine};
 }
 
-export async function appendMdTask(settings: MdTaskSettings, line: string): Promise<void> {
+export interface AppendMdTaskOptions {
+    /** 覆盖目标文件（留空使用设置里的收件箱文件）。 */
+    path?: string;
+    /** 覆盖插入标题（留空使用设置里的收集箱标题）。 */
+    heading?: string;
+}
+
+export async function appendMdTask(settings: MdTaskSettings, line: string, options?: AppendMdTaskOptions): Promise<void> {
     const s = normalizeMdTaskSettings(settings);
-    let content = "";
-    try {
-        content = await readTextFile(s.inboxPath);
-    } catch {
-        content = "# 任务收件箱\n\n";
-    }
-    const clean = content.replace(/\r\n/g, "\n").replace(/\s*$/, "");
     const title = String(line || "").trim();
     if (!title) throw new Error("任务内容不能为空");
-    const taskLine = /^- \[[^\]]\]\s/.test(title) ? title : `- [ ] ${title}`;
-    await writeFile(s.inboxPath, `${clean}\n${taskLine}\n`);
+    const taskLine = /^[-*+] \[[^\]]\]\s/.test(title) ? title : `- [ ] ${title}`;
+    let targetPath = String(options?.path || "").trim().replace(/\\/g, "/");
+    if (!targetPath) {
+        targetPath = s.inboxPath;
+    } else {
+        if (!targetPath.startsWith("/") && !/^[A-Za-z]:\//.test(targetPath)) targetPath = `/data/${targetPath.replace(/^\.?\/*/, "")}`;
+        if (!/\.md$/i.test(targetPath)) targetPath = `${targetPath}.md`;
+    }
+    const heading = String(options?.heading || "").trim() || s.quickAddHeading || DEFAULT_MD_TASK_SETTINGS.quickAddHeading;
+    let content = "";
+    let exists = true;
+    try {
+        content = await readTextFile(targetPath);
+    } catch {
+        exists = false;
+        content = `${heading}\n\n`;
+    }
+    const parent = targetPath.slice(0, targetPath.lastIndexOf("/"));
+    if (!exists && parent && parent.startsWith("/data/")) {
+        try {
+            await mkdir(parent);
+        } catch {
+            // 目录已存在或无权限时继续尝试写入
+        }
+    }
+    const lines = content.replace(/\r\n/g, "\n").split("\n");
+    while (lines.length && lines[lines.length - 1].trim() === "") lines.pop();
+    const headingIndex = lines.findIndex(value => value.trim() === heading.trim());
+    if (headingIndex >= 0) {
+        let insert = headingIndex + 1;
+        while (insert < lines.length && lines[insert].trim() === "") insert++;
+        lines.splice(insert, 0, taskLine);
+    } else {
+        if (lines.length && lines[lines.length - 1].trim() !== "") lines.push("");
+        lines.push(heading.trim(), "", taskLine);
+    }
+    await writeFile(targetPath, `${lines.join("\n")}\n`);
 }
 
 export function mdTaskOverdue(task: MdTask, today: string): boolean {
