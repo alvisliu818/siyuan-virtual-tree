@@ -409,6 +409,7 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog, openQuickNoteDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
+import {openMarkerSearchDialog} from "./components/marker-search-dialog";
 import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
 import {openMediaSwitcherDialog} from "./components/media-switcher-dialog";
 import {buildPlaylistM3U8, parseMediaPlaylistBlock} from "./utils/media-playlist";
@@ -2783,6 +2784,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openMediaSwitcher",
             hotkey: "",
             callback: () => this.openMediaSwitcher(),
+        });
+        this.addCommand({
+            langKey: "searchMediaMarkers",
+            hotkey: "",
+            callback: () => this.openMediaMarkerSearch(),
         });
         this.addCommand({
             langKey: "analyzeImageToClipboard",
@@ -6880,6 +6886,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:打开媒体切换器（路径 / URL / 视频 ID / 拖入本地文件）
     openMediaSwitcher(): void {
         openMediaSwitcherDialog(this as any);
+    }
+
+    // 命令/脚本用:跨录音搜索全部书签与章节，点击结果跳转到对应时间点
+    openMediaMarkerSearch(): void {
+        openMarkerSearchDialog(this as any);
     }
 
     // 测试/诊断用:解析媒体切换器输入与生成播放列表 M3U8（不触发 UI/下载）

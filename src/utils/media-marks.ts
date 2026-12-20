@@ -48,7 +48,33 @@ export interface MarkerRowInfo {
     active: boolean;
 }
 
-type MarkStore = Record<string, MediaMark[]>;
+export type MarkStore = Record<string, MediaMark[]>;
+
+export interface MarkerHit {
+    /** 录音/媒体文件路径 */
+    path: string;
+    /** 文件名(去目录与扩展名) */
+    recordingName: string;
+    /** 时间点(秒) */
+    time: number;
+    /** 标签 */
+    label: string;
+    /** 书签或章节 */
+    kind: MarkerKind;
+    /** 备注(没有为空串) */
+    note: string;
+    /** 颜色 */
+    color?: MarkerColor;
+}
+
+export interface CueSheetMeta {
+    /** 音频文件名(写入 FILE 行) */
+    fileName: string;
+    /** 标题(写入 TITLE 行) */
+    title: string;
+    /** 演出者/作者(可选) */
+    performer?: string;
+}
 
 function normPath(p: string): string {
     return String(p || "").replace(/\\/g, "/");
@@ -170,6 +196,160 @@ export function formatMarkerTime(seconds: number): string {
     const sec = total % 60;
     const p = (n: number) => String(n).padStart(2, "0");
     return h > 0 ? `${h}:${p(m)}:${p(sec)}` : `${p(m)}:${p(sec)}`;
+}
+
+// ---- 章节导出（参考 audio-recorder chapterExport：时间码列表 / CUE / 可点击 Markdown 大纲） ----
+
+/** 导出用时间码：同一导出以最长标记决定是否显示小时，分钟不补零（0:08 / 1:02:03） */
+export function formatExportTimecode(seconds: number, referenceSeconds: number = seconds): string {
+    const reference = Number.isFinite(referenceSeconds) ? referenceSeconds : seconds;
+    const showHours = Number.isFinite(reference) && reference >= 3600;
+    if (!Number.isFinite(seconds) || seconds < 0) return showHours ? "0:00:00" : "0:00";
+    const rounded = Math.floor(seconds);
+    const hours = Math.floor(rounded / 3600);
+    const minutes = Math.floor((rounded % 3600) / 60);
+    const secs = rounded % 60;
+    const p = (n: number) => String(n).padStart(2, "0");
+    return hours > 0 || showHours ? `${hours}:${p(minutes)}:${p(secs)}` : `${minutes}:${p(secs)}`;
+}
+
+/** 时间码列表（视频简介/播客节目单）：所有标记按时间排序，备注附在短横线后 */
+export function formatChapterList(markers: readonly MediaMark[]): string {
+    const sorted = sortMarkers(markers);
+    const reference = sorted.reduce((max, m) => Math.max(max, m.t), 0);
+    return sorted.map(m => {
+        const line = `${formatExportTimecode(m.t, reference)} ${m.label}`.trimEnd();
+        return m.note ? `${line} - ${m.note}` : line;
+    }).join("\n");
+}
+
+const CUE_FILE_TYPES: Readonly<Record<string, string>> = {
+    wav: "WAVE",
+    wave: "WAVE",
+    mp3: "MP3",
+    aiff: "AIFF",
+    aif: "AIFF",
+};
+
+function cueFileType(fileName: string): string {
+    const dot = fileName.lastIndexOf(".");
+    const ext = dot < 0 ? "" : fileName.slice(dot + 1).toLowerCase();
+    return CUE_FILE_TYPES[ext] || "BINARY";
+}
+
+function cueTime(seconds: number): string {
+    const safe = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
+    const minutes = Math.floor(safe / 60);
+    const remainder = safe - minutes * 60;
+    const wholeSeconds = Math.floor(remainder);
+    let frames = Math.round((remainder - wholeSeconds) * 75);
+    const carry = frames === 75 ? 1 : 0;
+    if (carry) frames = 0;
+    const totalSeconds = wholeSeconds + carry;
+    const m = minutes + Math.floor(totalSeconds / 60);
+    const s = totalSeconds % 60;
+    return [m, s, frames].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+function cueQuoted(value: string): string {
+    return `"${String(value || "").replace(/"/g, "")}"`;
+}
+
+/** CUE 章节表：只有章节进入 TRACK，书签只是打点不切分音轨 */
+export function formatCueSheet(markers: readonly MediaMark[], meta: CueSheetMeta): string {
+    const lines: string[] = [];
+    if (meta.performer) lines.push(`PERFORMER ${cueQuoted(meta.performer)}`);
+    lines.push(`TITLE ${cueQuoted(meta.title)}`);
+    lines.push(`FILE ${cueQuoted(meta.fileName)} ${cueFileType(meta.fileName)}`);
+    sortMarkers(chapters(markers)).forEach((chapter, index) => {
+        lines.push(`  TRACK ${String(index + 1).padStart(2, "0")} AUDIO`);
+        lines.push(`    TITLE ${cueQuoted(chapter.label)}`);
+        lines.push(`    INDEX 01 ${cueTime(chapter.t)}`);
+    });
+    return `${lines.join("\n")}\n`;
+}
+
+/** Markdown 大纲：每行一个标记，时间码本身是指向媒体时间点的可点击链接，书签带后缀标识 */
+export function formatChapterOutline(
+    markers: readonly MediaMark[],
+    buildLink: (seconds: number, label: string) => string,
+): string {
+    const sorted = sortMarkers(markers);
+    const reference = sorted.reduce((max, m) => Math.max(max, m.t), 0);
+    return sorted.map(m => {
+        const stamp = formatExportTimecode(m.t, reference);
+        const link = buildLink(m.t, stamp);
+        const title = (m.kind || MARKER_KIND.bookmark) === MARKER_KIND.chapter
+            ? m.label
+            : `${m.label}（书签）`;
+        const line = `- ${link} ${title}`.trimEnd();
+        return m.note ? `${line} - ${m.note}` : line;
+    }).join("\n");
+}
+
+/** 把媒体标记存储摊平成全局搜索索引条目（按路径、时间排序） */
+export function collectMarkerHits(store: MarkStore): MarkerHit[] {
+    const hits: MarkerHit[] = [];
+    for (const [key, list] of Object.entries(store || {})) {
+        const path = normPath(key);
+        const base = path.split("/").pop() || path;
+        const recordingName = base.replace(/\.[^.]+$/, "");
+        for (const mark of sortMarkers(list || [])) {
+            const kind = mark.kind || MARKER_KIND.bookmark;
+            hits.push({
+                path,
+                recordingName,
+                time: mark.t,
+                label: mark.label || "",
+                kind,
+                note: mark.note || "",
+                ...(mark.color ? {color: mark.color} : {}),
+            });
+        }
+    }
+    return hits.sort((a, b) => a.path.localeCompare(b.path) || a.time - b.time);
+}
+
+function isSubsequence(needle: string, haystack: string): boolean {
+    if (!needle) return true;
+    let i = 0;
+    for (let j = 0; j < haystack.length && i < needle.length; j++) {
+        if (haystack[j] === needle[i]) i++;
+    }
+    return i === needle.length;
+}
+
+/** 跨录音搜索标记：按标签、录音名、备注匹配；空白分隔的每个词都要命中（支持子序列模糊） */
+export function searchMarkerHits(hits: readonly MarkerHit[], query: string): MarkerHit[] {
+    const tokens = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return [...hits].sort((a, b) => a.path.localeCompare(b.path) || a.time - b.time);
+    const scored: Array<{hit: MarkerHit; score: number}> = [];
+    for (const hit of hits) {
+        const label = hit.label.toLowerCase();
+        const recording = hit.recordingName.toLowerCase();
+        const note = hit.note.toLowerCase();
+        const all = `${label} ${recording} ${note}`;
+        let score = 0;
+        let ok = true;
+        for (const token of tokens) {
+            let s = 0;
+            if (label === token) s += 100;
+            else if (label.startsWith(token)) s += 55;
+            else if (label.includes(token)) s += 35;
+            if (recording.includes(token)) s += 20;
+            if (note.includes(token)) s += 12;
+            if (!s && isSubsequence(token, all)) s += 5;
+            if (!s) {
+                ok = false;
+                break;
+            }
+            score += s;
+        }
+        if (ok) scored.push({hit, score});
+    }
+    return scored
+        .sort((a, b) => b.score - a.score || a.hit.path.localeCompare(b.hit.path) || a.hit.time - b.hit.time)
+        .map(s => s.hit);
 }
 
 // 读取全部(失败时退化为空表,不让存储问题影响播放器)

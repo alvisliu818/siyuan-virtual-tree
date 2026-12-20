@@ -141,6 +141,7 @@
   "openAudioTools": "Audio tools (WAV / split / cleanup)",
   "openMediaShortcuts": "Media shortcuts & leave behavior",
   "openMediaSwitcher": "Media Switcher (path / URL / video ID)",
+  "searchMediaMarkers": "Search media markers & chapters (all recordings)",
   "analyzeImageToClipboard": "AI image: Analyze active image and copy keywords",
   "aiReanalyzeActiveImage": "AI image: Re-analyze active image (clear old cache)",
   "clearActiveImageAiCache": "AI image: Clear cache of active image",

@@ -12,10 +12,11 @@ import {
     isMediaFile,
 } from "../constants";
 import {basename, dirname, extname, joinPath} from "../utils/path";
-import {readBinaryFile, readDir} from "../api/file";
+import {readBinaryFile, readDir, readTextFile, writeFile} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAudioTranscribeDialog} from "../components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "../components/audio-tools-dialog";
+import {openMarkerSearchDialog} from "../components/marker-search-dialog";
 import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
@@ -33,6 +34,9 @@ import {
     markerRows,
     defaultMarkerLabel,
     formatMarkerTime,
+    formatChapterList,
+    formatCueSheet,
+    formatChapterOutline,
     MARKER_KIND,
     type MediaMark,
     type MarkerKind,
@@ -370,6 +374,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="chapter" title="在当前时间添加章节边界">+ 章节</button>
                 <button class="b3-button b3-button--text" data-action="prev-chapter" title="跳到上一章">上一章</button>
                 <button class="b3-button b3-button--text" data-action="next-chapter" title="跳到下一章">下一章</button>
+                <button class="b3-button b3-button--text" data-action="marker-search" title="跨录音搜索所有书签与章节">标记搜索</button>
                 <button class="b3-button b3-button--text" data-action="note">插入笔记</button>
                 <button class="b3-button b3-button--text" data-action="queue" title="把当前时间按顺序插入媒体嵌入行下方的时间戳队列">+ 队列</button>
                 <button class="b3-button b3-button--text" data-action="screenshot" title="保存当前视频帧为图片并插入笔记（无笔记时复制 Markdown）">截图</button>
@@ -1390,7 +1395,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const dur = media && Number.isFinite(media.duration) ? media.duration : null;
         const rows = markerRows(marks, now, dur);
         const chapterCount = chapters(marks).length;
-        dom.marksEl.innerHTML = `<div class="syfe-media__markstitle"><span>标记 (${marks.length}) · 书签 ${marks.length - chapterCount} / 章节 ${chapterCount}</span><button class="b3-button b3-button--text" data-act="copy-chapters" title="复制全部章节的 Markdown 链接目录">复制章节目录</button></div>`;
+        dom.marksEl.innerHTML = `<div class="syfe-media__markstitle"><span>标记 (${marks.length}) · 书签 ${marks.length - chapterCount} / 章节 ${chapterCount}</span><span class="syfe-media__markstitle-actions"><button class="b3-button b3-button--text" data-act="copy-chapters" title="复制全部章节的 Markdown 链接目录">复制章节目录</button><button class="b3-button b3-button--text" data-act="export-list" title="导出时间码列表到同目录 .chapters.txt">导出 TXT</button><button class="b3-button b3-button--text" data-act="export-cue" title="导出 CUE 章节表到同目录 .cue（仅章节）">导出 CUE</button><button class="b3-button b3-button--text" data-act="export-outline" title="导出可点击 Markdown 大纲到同目录 .chapters.md">导出 MD</button></span></div>`;
         for (const info of rows) dom.marksEl.appendChild(marksRow(info.mark, info.segmentSeconds));
     }
 
@@ -1499,6 +1504,61 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         });
         const ok = await copyText(lines.join("\n"));
         showMessage(ok ? `已复制 ${cs.length} 个章节链接` : "复制失败", 2800, ok ? "info" : "error");
+    }
+
+    // 章节导出到录音同目录：list=.chapters.txt，cue=.cue（仅章节），outline=.chapters.md（时间码可点击）
+    async function exportChapterFile(view: "list" | "cue" | "outline"): Promise<string | null> {
+        if (!path || /^https?:\/\//i.test(path)) {
+            showMessage("远程媒体没有本地目录，无法导出章节文件", 2800, "info");
+            return null;
+        }
+        if (marks.length === 0) {
+            showMessage("还没有标记或章节可导出", 2200, "info");
+            return null;
+        }
+        if (view === "cue" && chapters(marks).length === 0) {
+            showMessage("还没有章节，CUE 章节表只导出章节边界", 2600, "info");
+            return null;
+        }
+        const fileName = basename(path);
+        const stem = fileName.replace(/\.[^.]+$/, "");
+        let text: string;
+        let suffix: string;
+        if (view === "cue") {
+            suffix = ".cue";
+            text = formatCueSheet(marks, {fileName, title: stem});
+        } else if (view === "outline") {
+            suffix = ".chapters.md";
+            text = formatChapterOutline(marks, (seconds, label) => buildFileRefMd({path, t: seconds, label}));
+        } else {
+            suffix = ".chapters.txt";
+            text = formatChapterList(marks);
+        }
+        const dir = dirname(path);
+        // /data/assets 的 readDir 走 SQL 索引(刚写出的导出文件不在索引里),用读文件探针判断是否已存在
+        const pathExists = async (p: string): Promise<boolean> => {
+            try {
+                await readTextFile(p);
+                return true;
+            } catch {
+                return false;
+            }
+        };
+        let dest = dir ? joinPath(dir, `${stem}${suffix}`) : `${stem}${suffix}`;
+        for (let i = 2; i < 1000; i++) {
+            if (!(await pathExists(dest))) break;
+            const nextName = `${stem}-${i}${suffix}`;
+            dest = dir ? joinPath(dir, nextName) : nextName;
+        }
+        try {
+            await writeFile(dest, text);
+        } catch (e: any) {
+            showMessage(`导出章节失败：${e?.message || e}`, 3600, "error");
+            return null;
+        }
+        const label = view === "cue" ? "CUE" : view === "outline" ? "Markdown 大纲" : "时间码列表";
+        showMessage(`已导出${label}：${dest}`, 3200, "info");
+        return dest;
     }
 
     function gotoChapter(dir: -1 | 1): void {
@@ -1669,6 +1729,18 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             void copyChapterOutline();
             return;
         }
+        if (el.dataset.act === "export-list") {
+            void exportChapterFile("list");
+            return;
+        }
+        if (el.dataset.act === "export-cue") {
+            void exportChapterFile("cue");
+            return;
+        }
+        if (el.dataset.act === "export-outline") {
+            void exportChapterFile("outline");
+            return;
+        }
         const row = el.closest(".syfe-media__mark") as HTMLElement | null;
         const t = Number(row?.dataset.t);
         if (!isFinite(t)) return;
@@ -1813,6 +1885,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "next-chapter":
                 gotoChapter(1);
+                break;
+            case "marker-search":
+                openMarkerSearchDialog(plugin as any);
                 break;
             case "note":
                 void insertTimestampToNote();
@@ -1988,6 +2063,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 case "saveFrame": return saveCurrentFrame();
                 case "copyFrame": return copyCurrentFrame();
                 case "queueTimestamp": return insertQueueTimestamp();
+                case "searchMarkers": openMarkerSearchDialog(plugin as any); return true;
+                case "exportChapters": return exportChapterFile(arg === "cue" || arg === "outline" || arg === "list" ? arg : "list");
                 case "seek": {
                     const media = currentMedia();
                     if (!media || !isFinite(Number(arg))) return false;
@@ -2011,6 +2088,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 paused: media ? media.paused : true,
                 rate: media ? media.playbackRate : 1,
                 lastScreenshotUrl,
+                marks: marks.map(m => ({...m})),
             };
         },
     };
