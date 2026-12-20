@@ -39,8 +39,21 @@ import {
     type TranscriptSplitTexts,
     type TranscriptSplitTimes,
 } from "../utils/audio-transcript-edit";
-import {enqueueAutoChapterGeneration} from "../utils/audio-chapters";
+import {enqueueAutoChapterGeneration, loadAudioChapterSettings, resolveChapterModel} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
+import {chatModel, loadModelHub} from "../api/model-hub";
+import {
+    buildCostEstimate,
+    formatCostEstimate,
+    formatSessionCostSummary,
+    formatUsd,
+    sharedTranscriptionCostTracker,
+} from "../utils/audio-transcribe-costs";
+import {
+    describeDictionaryOmission,
+    parseDictionary,
+    planDictionaryBias,
+} from "../utils/audio-transcribe-advanced";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -113,17 +126,29 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                     分片大小上限（MB，1–24）
                     <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
                 </label>
+                <label class="syfe-audio-transcribe__wide" title="每行一个专有名词/术语，也可直接粘贴 Markdown 列表；按引擎限额注入（Whisper 224 token 提示窗口、Deepgram Nova-3 keyterm / 旧模型 keywords、Gemini 指令上下文）">
+                    自定义词典（每行一个词，支持 Markdown 列表）
+                    <textarea class="b3-text-field" id="syfe-transcribe-dictionary" rows="2" placeholder="Kubernetes&#10;思源笔记"></textarea>
+                    <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-hint"></span>
+                </label>
             </div>
             <div class="syfe-audio-transcribe__opts">
                 <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini 支持）</label>
                 <label><input type="checkbox" id="syfe-transcribe-summary"> 使用默认 AI 对话模型生成摘要</label>
                 <label title="转写完成后在后台调用章节模型，并把结果合并进媒体标记；沿用「AI 生成章节」弹窗中保存的指引配置与章节模型"><input type="checkbox" id="syfe-transcribe-autochapters"> 转写完成后自动生成 AI 章节（沿用章节指引配置与章节模型）</label>
+                <label title="先按初稿用默认 AI 对话模型提取专名/术语，再用上下文偏置重转一次；第二遍文本过短或语言变化时保留第一遍"><input type="checkbox" id="syfe-transcribe-advanced"> 两遍转写（上下文偏置，需默认对话模型）</label>
+                <label title="第二遍文本长度不得低于第一遍的该比例（0.5–1），否则回退第一遍">长度保护
+                    <input class="b3-text-field syfe-audio-transcribe__ratio" id="syfe-transcribe-ratio" type="number" min="0.5" max="1" step="0.05" value="0.8">
+                </label>
+                <label title="按内置单价估算当前设置花费，并累计本次插件会话的转写/LLM 费用"><input type="checkbox" id="syfe-transcribe-showcost"> 显示费用估算与会话累计</label>
             </div>
             <div class="syfe-audio-transcribe__actions">
                 <button class="b3-button b3-button--outline" id="syfe-transcribe-save">保存设置</button>
                 <button class="b3-button b3-button--cta" id="syfe-transcribe-start">开始转写</button>
                 <button class="b3-button b3-button--text" id="syfe-transcribe-copy" disabled>复制文本</button>
             </div>
+            <div class="syfe-audio-transcribe__cost" id="syfe-transcribe-cost">费用估算：待探测时长</div>
+            <div class="syfe-audio-transcribe__session-cost" id="syfe-transcribe-session-cost">本次会话累计：暂无已计费记录</div>
             <div class="syfe-audio-transcribe__status" id="syfe-transcribe-status">准备就绪；API Key 只保存在本插件数据中</div>
             <div class="syfe-transcript-editor" id="syfe-transcript-editor">
                 <div class="syfe-transcript-editor__head">
@@ -181,9 +206,16 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const formatSel = el.querySelector("#syfe-transcribe-format") as HTMLSelectElement;
     const outDirInput = el.querySelector("#syfe-transcribe-outdir") as HTMLInputElement;
     const chunkMbInput = el.querySelector("#syfe-transcribe-chunkmb") as HTMLInputElement;
+    const dictionaryInput = el.querySelector("#syfe-transcribe-dictionary") as HTMLTextAreaElement;
+    const dictHintEl = el.querySelector("#syfe-transcribe-dict-hint") as HTMLElement;
     const diarizeInput = el.querySelector("#syfe-transcribe-diarize") as HTMLInputElement;
     const summaryInput = el.querySelector("#syfe-transcribe-summary") as HTMLInputElement;
     const autoChaptersInput = el.querySelector("#syfe-transcribe-autochapters") as HTMLInputElement;
+    const advancedInput = el.querySelector("#syfe-transcribe-advanced") as HTMLInputElement;
+    const ratioInput = el.querySelector("#syfe-transcribe-ratio") as HTMLInputElement;
+    const showCostInput = el.querySelector("#syfe-transcribe-showcost") as HTMLInputElement;
+    const costEl = el.querySelector("#syfe-transcribe-cost") as HTMLElement;
+    const sessionCostEl = el.querySelector("#syfe-transcribe-session-cost") as HTMLElement;
     const saveBtn = el.querySelector("#syfe-transcribe-save") as HTMLButtonElement;
     const startBtn = el.querySelector("#syfe-transcribe-start") as HTMLButtonElement;
     const copyBtn = el.querySelector("#syfe-transcribe-copy") as HTMLButtonElement;
@@ -229,6 +261,9 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     let previewObjectUrl: string | null = null;
     let previewLoading: Promise<HTMLAudioElement> | null = null;
     let previewStopAt: number | null = null;
+    let probedDuration: number | null = null;
+    let probedDurationPromise: Promise<number | null> | null = null;
+    const costModels = {summaryModel: "", chapterModel: ""};
 
     const readForm = (): AudioTranscribeSettings => ({
         version: 1,
@@ -243,6 +278,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         llmSummary: summaryInput.checked,
         autoChapters: autoChaptersInput.checked,
         chunkMb: Number(chunkMbInput.value),
+        dictionary: dictionaryInput.value,
+        advancedEnabled: advancedInput.checked,
+        advancedMinRatio: Number(ratioInput.value),
+        showCostEstimates: showCostInput.checked,
     });
 
     const fillForm = (s: AudioTranscribeSettings) => {
@@ -257,6 +296,82 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         summaryInput.checked = s.llmSummary;
         autoChaptersInput.checked = s.autoChapters;
         chunkMbInput.value = String(s.chunkMb || 24);
+        dictionaryInput.value = s.dictionary || "";
+        advancedInput.checked = s.advancedEnabled === true;
+        ratioInput.value = String(s.advancedMinRatio || 0.8);
+        showCostInput.checked = s.showCostEstimates !== false;
+    };
+
+    const probeAudioDuration = (): Promise<number | null> => {
+        if (probedDuration !== null) return Promise.resolve(probedDuration);
+        if (!probedDurationPromise) {
+            probedDurationPromise = (async () => {
+                try {
+                    const data = await readBinaryFile(audioPath);
+                    const blob = new Blob([data], {type: audioMimeOf(audioPath)});
+                    const url = URL.createObjectURL(blob);
+                    const value = await new Promise<number | null>(resolve => {
+                        const audio = new Audio();
+                        const done = (v: number | null) => {
+                            audio.onloadedmetadata = null;
+                            audio.onerror = null;
+                            URL.revokeObjectURL(url);
+                            resolve(v);
+                        };
+                        audio.onloadedmetadata = () => done(Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : null);
+                        audio.onerror = () => done(null);
+                        audio.src = url;
+                    });
+                    probedDuration = value;
+                    return value;
+                } catch {
+                    return null;
+                }
+            })();
+        }
+        return probedDurationPromise;
+    };
+
+    const refreshCostModels = async () => {
+        try {
+            const state = await loadModelHub(plugin);
+            const model = chatModel(state);
+            costModels.summaryModel = String((model as any)?.model || (model as any)?.name || "");
+            const chapterSettings = await loadAudioChapterSettings(plugin);
+            const chapterModel = resolveChapterModel(state, chapterSettings.modelRef);
+            costModels.chapterModel = String((chapterModel as any)?.model || (chapterModel as any)?.name || "");
+        } catch {
+            costModels.summaryModel = "";
+            costModels.chapterModel = "";
+        }
+    };
+
+    let costInfoSeq = 0;
+    const updateCostInfo = async () => {
+        const seq = ++costInfoSeq;
+        const form = readForm();
+        const glossary = parseDictionary(form.dictionary);
+        const plan = planDictionaryBias(form.engine, form.model, glossary);
+        const warning = describeDictionaryOmission(plan);
+        dictHintEl.textContent = glossary.length
+            ? (warning || `自定义词典：${glossary.length} 个词，当前模型将应用 ${plan.applied.length} 个`)
+            : "";
+        costEl.hidden = !form.showCostEstimates;
+        sessionCostEl.hidden = !form.showCostEstimates;
+        if (!form.showCostEstimates) {
+            costEl.textContent = "";
+            sessionCostEl.textContent = "";
+            return;
+        }
+        const duration = await probeAudioDuration();
+        if (seq !== costInfoSeq || !el.isConnected) return;
+        const current = readForm();
+        const estimate = buildCostEstimate(current, duration, {
+            summaryModel: costModels.summaryModel,
+            chapterModel: costModels.chapterModel,
+        });
+        costEl.textContent = formatCostEstimate(estimate);
+        sessionCostEl.textContent = formatSessionCostSummary(sharedTranscriptionCostTracker.summary());
     };
 
     const cloneRows = (list: readonly EditorRow[]): EditorRow[] => list.map(row => ({...row}));
@@ -791,6 +906,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     void loadAudioTranscribeSettings(plugin).then(s => {
         loaded = s;
         fillForm(s);
+        void refreshCostModels().then(() => updateCostInfo());
+        void updateCostInfo();
     });
 
     engineSel.addEventListener("change", () => {
@@ -803,11 +920,19 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         if (!modelNow || modelNow === prev.model) modelInput.value = nextDef.model;
         loaded = {...loaded, engine: next};
         statusEl.textContent = `已切换为 ${nextDef.label}`;
+        void updateCostInfo();
     });
 
     formatSel.addEventListener("change", () => {
         renderPreview();
     });
+    modelInput.addEventListener("change", () => void updateCostInfo());
+    dictionaryInput.addEventListener("input", () => void updateCostInfo());
+    summaryInput.addEventListener("change", () => void updateCostInfo());
+    autoChaptersInput.addEventListener("change", () => void updateCostInfo());
+    advancedInput.addEventListener("change", () => void updateCostInfo());
+    ratioInput.addEventListener("change", () => void updateCostInfo());
+    showCostInput.addEventListener("change", () => void updateCostInfo());
 
     saveBtn.addEventListener("click", async () => {
         try {
@@ -815,6 +940,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             loaded = saved;
             statusEl.textContent = "设置已保存到 audio-transcribe.json";
             showMessage("转写设置已保存", 2000, "info");
+            void updateCostInfo();
         } catch (e: any) {
             statusEl.textContent = `保存失败：${e?.message || e}`;
         }
@@ -879,8 +1005,16 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             const missingInfo = missingParts.length
                 ? ` · 缺失 ${missingParts.length} 片（${missingParts.map(part => part.label).join("、")}）`
                 : "";
-            const baseStatus = `转写完成${segInfo}${summaryInfo}${splitInfo}${missingInfo} · 已保存：${res.outputPath}`;
+            const advancedInfo = res.advanced ? ` · ${res.advanced.message}` : "";
+            const dictionaryInfo = res.dictionary?.warning ? ` · ${res.dictionary.warning}` : "";
+            const costInfo = res.cost
+                ? res.cost.usd === null
+                    ? " · 本次费用未定价（未知模型）"
+                    : ` · 本次费用${res.cost.estimated ? "估算" : ""} ${formatUsd(res.cost.usd)}`
+                : "";
+            const baseStatus = `转写完成${segInfo}${summaryInfo}${splitInfo}${missingInfo}${advancedInfo}${dictionaryInfo}${costInfo} · 已保存：${res.outputPath}`;
             statusEl.textContent = baseStatus;
+            void updateCostInfo();
             if (missingParts.length > 0) {
                 showMessage(`转写不完整：${missingParts.length} 个片段失败，可在录音面板「重试失败片段」补齐`, 5200, "error");
             } else {
@@ -926,6 +1060,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             showMessage(`转写失败：${e?.message || e}`, 5000, "error");
         } finally {
             startBtn.disabled = false;
+            void updateCostInfo();
         }
     });
 
