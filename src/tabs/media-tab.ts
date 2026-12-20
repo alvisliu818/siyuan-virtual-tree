@@ -19,7 +19,24 @@ import {openAudioToolsDialog} from "../components/audio-tools-dialog";
 import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
-import {loadMarks, upsertMark, removeMark, saveMarks, type MediaMark} from "../utils/media-marks";
+import {
+    loadMarks,
+    saveMarks,
+    removeMark,
+    addMark,
+    updateMark,
+    cycleMarkerColor,
+    chapters,
+    nextChapterTime,
+    previousChapterTime,
+    activeMarkerIndex,
+    markerRows,
+    defaultMarkerLabel,
+    formatMarkerTime,
+    MARKER_KIND,
+    type MediaMark,
+    type MarkerKind,
+} from "../utils/media-marks";
 import {activeLyricIndex, LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
 import {parseAudioMetadata} from "../utils/audio-metadata";
 import {parseKeyframes} from "../utils/media-keyframes";
@@ -349,6 +366,10 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text" data-action="copy" title="复制文件链接 (file://)">复制链接</button>
                 <button class="b3-button b3-button--text syfe-media__mark-add" data-action="mark">+ 时间戳</button>
+                <button class="b3-button b3-button--text" data-action="bookmark" title="在当前时间添加书签">+ 书签</button>
+                <button class="b3-button b3-button--text" data-action="chapter" title="在当前时间添加章节边界">+ 章节</button>
+                <button class="b3-button b3-button--text" data-action="prev-chapter" title="跳到上一章">上一章</button>
+                <button class="b3-button b3-button--text" data-action="next-chapter" title="跳到下一章">下一章</button>
                 <button class="b3-button b3-button--text" data-action="note">插入笔记</button>
                 <button class="b3-button b3-button--text" data-action="queue" title="把当前时间按顺序插入媒体嵌入行下方的时间戳队列">+ 队列</button>
                 <button class="b3-button b3-button--text" data-action="screenshot" title="保存当前视频帧为图片并插入笔记（无笔记时复制 Markdown）">截图</button>
@@ -986,9 +1007,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         media.addEventListener("loadedmetadata", () => {
             if (loadSeq !== loadEpoch) return;
             updateInfo();
+            if (marks.length > 0) renderMarks();
         });
         media.addEventListener("timeupdate", () => {
-            if (loadSeq !== loadEpoch || kind !== "audio") return;
+            if (loadSeq !== loadEpoch) return;
+            updateActiveMarker();
+            if (kind !== "audio") return;
             updateLyricsHighlight(media.currentTime || 0);
         });
         media.addEventListener("error", () => {
@@ -1328,21 +1352,29 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         showMessage(ok ? "已复制文件链接" : "复制失败", 2000, ok ? "info" : "error");
     }
 
-    // ---- 时间戳标记 ----
-    // 给当前时间点打点、写标签;点击跳回去播放;复制成 Markdown 链接粘进思源,
-    // 在思源里点链接会打开本文件并从这个时间点开始播(见 utils/file-ref.ts 的 ?t=)
+    // ---- 标记:书签 / 章节 / 时间戳 ----
+    // 给当前时间点打书签或章节边界、写标签/备注/颜色;点击跳回去播放;
+    // 支持上一章/下一章、复制章节目录、复制 Markdown 时间链接。
     let marks: MediaMark[] = [];
 
-    function marksRow(m: MediaMark): HTMLElement {
+    function marksRow(m: MediaMark, segmentSeconds: number | null): HTMLElement {
         const row = document.createElement("div");
-        row.className = "syfe-media__mark";
+        const kind = m.kind || MARKER_KIND.bookmark;
+        row.className = `syfe-media__mark syfe-media__mark--${kind}` + (m.color ? ` syfe-media__mark--${m.color}` : "");
         row.dataset.t = String(m.t);
+        row.dataset.kind = kind;
+        row.dataset.color = m.color || "";
+        const segText = segmentSeconds !== null ? formatDuration(segmentSeconds) : "";
         row.innerHTML =
             `<button class="b3-button b3-button--text syfe-media__marktime" data-act="goto" title="跳到这里并播放">${formatDuration(m.t)}</button>` +
-            `<span class="syfe-media__marklabel${m.label ? "" : " syfe-media__marklabel--empty"}" data-act="edit" ` +
-            `title="双击改标签">${m.label ? escapeHTML(m.label) : "(未命名)"}</span>` +
+            `<button class="b3-button b3-button--text syfe-media__markbadge" data-act="toggle-kind" title="点击切换书签/章节">${kind === "chapter" ? "章节" : "书签"}</button>` +
+            `<span class="syfe-media__marklabel${m.label ? "" : " syfe-media__marklabel--empty"}" data-act="edit" title="双击改标签">${m.label ? escapeHTML(m.label) : "(未命名)"}</span>` +
+            (segText ? `<span class="syfe-media__markseg" title="到下一个标记的时长">${segText}</span>` : "") +
+            `<span class="syfe-media__marknote${m.note ? "" : " syfe-media__marknote--empty"}" data-act="edit-note" title="双击编辑备注">${m.note ? escapeHTML(m.note) : "＋备注"}</span>` +
+            `<button class="b3-button b3-button--text syfe-media__markcolor${m.color ? ` is-${m.color}` : ""}" data-act="color" title="切换标记颜色">●</button>` +
+            `<button class="b3-button b3-button--text" data-act="retime" title="把标记时间改为当前播放位置">⇆</button>` +
             `<button class="b3-button b3-button--text" data-act="copy" title="复制这个时间点的 Markdown 链接">⧉</button>` +
-            `<button class="b3-button b3-button--text" data-act="del" title="删除这个时间戳">×</button>`;
+            `<button class="b3-button b3-button--text" data-act="del" title="删除这个标记">×</button>`;
         return row;
     }
 
@@ -1353,23 +1385,37 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             return;
         }
         dom.marksEl.style.display = "";
-        dom.marksEl.innerHTML = `<div class="syfe-media__markstitle">时间戳 (${marks.length})</div>`;
-        for (const m of marks) dom.marksEl.appendChild(marksRow(m));
+        const media = currentMedia();
+        const now = media?.currentTime || 0;
+        const dur = media && Number.isFinite(media.duration) ? media.duration : null;
+        const rows = markerRows(marks, now, dur);
+        const chapterCount = chapters(marks).length;
+        dom.marksEl.innerHTML = `<div class="syfe-media__markstitle"><span>标记 (${marks.length}) · 书签 ${marks.length - chapterCount} / 章节 ${chapterCount}</span><button class="b3-button b3-button--text" data-act="copy-chapters" title="复制全部章节的 Markdown 链接目录">复制章节目录</button></div>`;
+        for (const info of rows) dom.marksEl.appendChild(marksRow(info.mark, info.segmentSeconds));
+    }
+
+    function updateActiveMarker(): void {
+        if (!dom.marksEl || marks.length === 0) return;
+        const idx = activeMarkerIndex(marks, currentMedia()?.currentTime || 0);
+        const rows = Array.from(dom.marksEl.querySelectorAll<HTMLElement>(".syfe-media__mark"));
+        rows.forEach((row, i) => row.classList.toggle("is-active", i === idx));
     }
 
     const findMark = (t: number): MediaMark | undefined =>
         marks.find(m => Math.abs(m.t - t) < 0.05);
 
-    async function addMarkAt(t: number): Promise<void> {
+    async function addMarkAt(t: number, kind: MarkerKind = MARKER_KIND.bookmark): Promise<void> {
         const media = currentMedia();
         if (!media) return;
         const at = isFinite(media.duration) ? Math.min(t, media.duration) : t;
-        marks = await upsertMark(plugin, path, {t: at, label: ""});
+        const res = await addMark(plugin, path, at, kind);
+        marks = res.marks;
         renderMarks();
         // 打完点直接进入标签编辑,省一步
+        const targetT = Number(res.mark?.t ?? at);
         const row = Array.from(dom.marksEl.querySelectorAll<HTMLElement>(".syfe-media__mark"))
-            .find(el => Math.abs(Number(el.dataset.t) - at) < 0.05);
-        if (row) startEditLabel(row, at);
+            .find(el => Math.abs(Number(el.dataset.t) - targetT) < 0.05);
+        if (row) startEditLabel(row, targetT);
     }
 
     function startEditLabel(row: HTMLElement, t: number): void {
@@ -1387,7 +1433,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             if (done) return;
             done = true;
             const v = input.value.trim();
-            void saveMarks(plugin, path, marks.map(m => Math.abs(m.t - t) < 0.05 ? {t: m.t, label: v} : m))
+            void saveMarks(plugin, path, marks.map(m => Math.abs(m.t - t) < 0.05 ? {...m, label: v} : m))
                 .then(list => {
                     marks = list;
                     renderMarks();
@@ -1405,6 +1451,73 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             }
         });
         input.addEventListener("blur", commit);
+    }
+
+    function startEditNote(row: HTMLElement, t: number): void {
+        const span = row.querySelector(".syfe-media__marknote") as HTMLElement | null;
+        if (!span) return;
+        const input = document.createElement("input");
+        input.className = "b3-text-field syfe-media__markinput syfe-media__marknoteinput";
+        input.value = findMark(t)?.note || "";
+        input.placeholder = "备注(可留空)";
+        span.replaceWith(input);
+        input.focus();
+        input.select();
+        let done = false;
+        const commit = () => {
+            if (done) return;
+            done = true;
+            const v = input.value.trim();
+            void updateMark(plugin, path, t, {note: v}).then(list => {
+                marks = list;
+                renderMarks();
+            });
+        };
+        input.addEventListener("keydown", (e: KeyboardEvent) => {
+            e.stopPropagation();
+            if (e.key === "Enter") {
+                e.preventDefault();
+                commit();
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                done = true;
+                renderMarks();
+            }
+        });
+        input.addEventListener("blur", commit);
+    }
+
+    async function copyChapterOutline(): Promise<void> {
+        const cs = chapters(marks);
+        if (cs.length === 0) {
+            showMessage("还没有章节，点击「+ 章节」在当前位置添加章节边界", 2600, "info");
+            return;
+        }
+        const lines = cs.map((c, i) => {
+            const label = `${i + 1}. ${c.label || formatDuration(c.t)}`;
+            return `- ${buildFileRefMd({path, t: c.t, label})}`;
+        });
+        const ok = await copyText(lines.join("\n"));
+        showMessage(ok ? `已复制 ${cs.length} 个章节链接` : "复制失败", 2800, ok ? "info" : "error");
+    }
+
+    function gotoChapter(dir: -1 | 1): void {
+        const media = currentMedia();
+        if (!media) return;
+        const cs = chapters(marks);
+        if (cs.length === 0) {
+            showMessage("还没有章节，点击「+ 章节」在当前位置添加章节边界", 2600, "info");
+            return;
+        }
+        const t = media.currentTime || 0;
+        const target = dir < 0 ? previousChapterTime(marks, t) : nextChapterTime(marks, t);
+        if (target === null) {
+            showMessage(dir < 0 ? "已在第一章开头" : "已是最后一章", 2200, "info");
+            return;
+        }
+        seekTo(target, true);
+        const hit = cs.find(c => Math.abs(c.t - target) < 0.05);
+        showMessage(`${dir < 0 ? "上一章" : "下一章"}：${formatDuration(target)}${hit?.label ? ` ${hit.label}` : ""}`, 2200, "info");
     }
 
     /** 跳到时间点;play=true 时顺带开始播放 */
@@ -1550,7 +1663,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
     const onMarksClick = (e: MouseEvent) => {
         const el = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
-        if (!el || el.dataset.act === "edit") return;   // 标签靠双击编辑
+        if (!el) return;
+        if (el.dataset.act === "edit") return;   // 标签靠双击编辑
+        if (el.dataset.act === "copy-chapters") {
+            void copyChapterOutline();
+            return;
+        }
         const row = el.closest(".syfe-media__mark") as HTMLElement | null;
         const t = Number(row?.dataset.t);
         if (!isFinite(t)) return;
@@ -1558,6 +1676,48 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "goto":
                 seekTo(t, true);
                 break;
+            case "toggle-kind": {
+                const cur = findMark(t);
+                if (!cur) return;
+                const nextKind: MarkerKind = (cur.kind || MARKER_KIND.bookmark) === MARKER_KIND.chapter ? MARKER_KIND.bookmark : MARKER_KIND.chapter;
+                const patch: Partial<MediaMark> = {kind: nextKind};
+                if (!cur.label || /^(书签|章节)\s*\d+$/.test(cur.label)) {
+                    patch.label = defaultMarkerLabel(marks.filter(m => m !== cur), nextKind);
+                }
+                void updateMark(plugin, path, t, patch).then(list => {
+                    marks = list;
+                    renderMarks();
+                });
+                break;
+            }
+            case "edit-note":
+                if (row) startEditNote(row, t);
+                break;
+            case "color": {
+                const cur = findMark(t);
+                if (!cur) return;
+                void updateMark(plugin, path, t, {color: cycleMarkerColor(cur.color)}).then(list => {
+                    marks = list;
+                    renderMarks();
+                });
+                break;
+            }
+            case "retime": {
+                const media = currentMedia();
+                const cur = findMark(t);
+                if (!media || !cur) return;
+                const now = Math.min(media.currentTime || 0, Number.isFinite(media.duration) ? media.duration : Infinity);
+                if (marks.some(m => m !== cur && Math.abs(m.t - now) < 0.05)) {
+                    showMessage("当前时间位置已存在标记", 2200, "info");
+                    return;
+                }
+                void updateMark(plugin, path, t, {t: now}).then(list => {
+                    marks = list;
+                    renderMarks();
+                    showMessage(`标记时间已改为 ${formatDuration(now)}`, 2000, "info");
+                });
+                break;
+            }
             case "copy":
                 void copyMarkLink(findMark(t) || {t, label: ""});
                 break;
@@ -1571,12 +1731,13 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     };
 
     const onMarksDblClick = (e: MouseEvent) => {
-        const span = (e.target as HTMLElement).closest("[data-act='edit']") as HTMLElement | null;
+        const span = (e.target as HTMLElement).closest("[data-act='edit'], [data-act='edit-note']") as HTMLElement | null;
         if (!span) return;
         const row = span.closest(".syfe-media__mark") as HTMLElement | null;
         const t = Number(row?.dataset.t);
         if (!isFinite(t) || !row) return;
-        startEditLabel(row, t);
+        if (span.dataset.act === "edit-note") startEditNote(row, t);
+        else startEditLabel(row, t);
     };
 
     // ---- 交互:工具栏 ----
@@ -1639,7 +1800,19 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 void copyLink();
                 break;
             case "mark":
-                void addMarkAt(currentMedia()?.currentTime ?? 0);
+                void addMarkAt(currentMedia()?.currentTime ?? 0, MARKER_KIND.bookmark);
+                break;
+            case "bookmark":
+                void addMarkAt(currentMedia()?.currentTime ?? 0, MARKER_KIND.bookmark);
+                break;
+            case "chapter":
+                void addMarkAt(currentMedia()?.currentTime ?? 0, MARKER_KIND.chapter);
+                break;
+            case "prev-chapter":
+                gotoChapter(-1);
+                break;
+            case "next-chapter":
+                gotoChapter(1);
                 break;
             case "note":
                 void insertTimestampToNote();
