@@ -1967,6 +1967,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 const cm = createCm6MarkdownEditor(self._contentEl!, {
                     value: self._model?.getValue() ?? "",
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    foldAnywhereConfig: {
+                        startMarker: plugin.config.cm6FoldStartMarker,
+                        endMarker: plugin.config.cm6FoldEndMarker,
+                        lineFoldMarker: plugin.config.cm6FoldLineStartMarker,
+                        lineFoldEndMarker: plugin.config.cm6FoldLineEndMarker,
+                        autoFoldOnLoad: plugin.config.cm6FoldAutoFold !== false,
+                    },
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     formatToolbar: plugin.config.cm6FormatToolbar === true && isMarkdownFile(path),
@@ -2195,6 +2202,13 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     hoverEditor: plugin.config.hoverEditor !== false,
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
+                    foldAnywhereConfig: {
+                        startMarker: plugin.config.cm6FoldStartMarker,
+                        endMarker: plugin.config.cm6FoldEndMarker,
+                        lineFoldMarker: plugin.config.cm6FoldLineStartMarker,
+                        lineFoldEndMarker: plugin.config.cm6FoldLineEndMarker,
+                        autoFoldOnLoad: plugin.config.cm6FoldAutoFold !== false,
+                    },
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: plugin.config.cm6CenteredCursor === true,
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,

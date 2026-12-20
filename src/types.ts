@@ -93,6 +93,14 @@ export interface EditorConfig {
     drawioPngExportScale?: number;
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
+    /** fold-anywhere 区域起止标记（默认 %% REGION %% / %% ENDREGION %%） */
+    cm6FoldStartMarker: string;
+    cm6FoldEndMarker: string;
+    /** fold-anywhere 按行标记（行尾起止，默认 %% LINEFOLDSTART %% / %% LINEFOLDEND %%） */
+    cm6FoldLineStartMarker: string;
+    cm6FoldLineEndMarker: string;
+    /** 打开含标记的文档时自动折叠全部标记区间 */
+    cm6FoldAutoFold: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
     hoverEditor: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
@@ -279,6 +287,15 @@ export interface EditorConfig {
     abstractFolderExcludedPaths: string; // 每行一个路径前缀
     abstractFolderMaxDocs: number;
     abstractFolderGroups: string;        // 分组 JSON 数组
+    abstractFolderBarHoverDelayMs: number; // 工具栏悬浮展开延迟（ms）
+    abstractFolderBarAutoHide: boolean;    // 工具栏自动隐藏
+    abstractFolderAutoReveal: boolean;     // 切换文档时自动定位当前文档
+    abstractFolderRememberExpanded: boolean; // 记住展开/折叠状态
+    abstractFolderRainbowPalette: "classic" | "pastel" | "neon"; // 彩虹缩进调色板
+    abstractFolderPerItemColors: boolean;  // 同条目轮换缩进颜色
+    abstractFolderStartupOpen: boolean;    // 启动时打开虚拟文件夹侧栏
+    abstractFolderOpenSide: "left" | "right"; // 侧栏停靠位置
+    abstractFolderAnonymizeDebugExport: boolean; // 诊断导出匿名化
     // 导入 Markdown 到思源时,是否把源文件作为资源插入到文档顶部的引述块(保留出处,便于回溯原文件)
     importMdSourceAsset: boolean;
     // 「文件」面板是否显示。文件浏览/重命名/删除等能力已由「虚拟文档树」面板承接,
@@ -603,6 +620,11 @@ export const DEFAULT_CONFIG: EditorConfig = {
     drawioPngExportScale: 2,
     excalidrawNewFolder: "",
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
+    cm6FoldStartMarker: "%% REGION %%",
+    cm6FoldEndMarker: "%% ENDREGION %%",
+    cm6FoldLineStartMarker: "%% LINEFOLDSTART %%",
+    cm6FoldLineEndMarker: "%% LINEFOLDEND %%",
+    cm6FoldAutoFold: true,
     hoverEditor: true,            // 链接悬停编辑窗默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     codeEmbeds: true,             // 代码文件嵌入预览默认开
@@ -732,6 +754,15 @@ export const DEFAULT_CONFIG: EditorConfig = {
     abstractFolderExcludedPaths: "",
     abstractFolderMaxDocs: 5000,
     abstractFolderGroups: "",
+    abstractFolderBarHoverDelayMs: 500,
+    abstractFolderBarAutoHide: true,
+    abstractFolderAutoReveal: true,
+    abstractFolderRememberExpanded: true,
+    abstractFolderRainbowPalette: "classic",
+    abstractFolderPerItemColors: false,
+    abstractFolderStartupOpen: false,
+    abstractFolderOpenSide: "left",
+    abstractFolderAnonymizeDebugExport: true,
     importMdSourceAsset: false,      // 默认不插入源文件资源引述块
     showFileTreeDock: false,         // 默认不显示「文件」面板(功能已由虚拟文档树承接)
     // 默认不接管文档内文件打开(保持思源原生行为);开启后按扩展名或全部交给本插件

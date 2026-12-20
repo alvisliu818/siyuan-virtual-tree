@@ -22,6 +22,9 @@ import {
     scanSiYuanVirtualFolderGraph,
     setNodeParents,
     sortOrderFor,
+    buildVirtualFolderDiagnostics,
+    resetVirtualFolderSettings,
+    virtualFolderPaletteColor,
     sortVirtualIds,
     type VirtualFolderGraph,
     type VirtualFolderGroup,
@@ -239,6 +242,7 @@ function panelInnerHtml(): string {
 export interface AbstractFolderPanelHandle {
     reload: () => Promise<void>;
     destroy: () => void;
+    openSettings: () => void;
 }
 
 /**
@@ -400,9 +404,10 @@ export function mountAbstractFolderPanel(
     const saveUi = () => {
         if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
         uiSaveTimer = window.setTimeout(() => {
+            const currentSettings = readVirtualFolderSettings(plugin);
             const data = {
                 viewStyle, sortKey, sortOrder, activeGroupId,
-                collapsed: [...collapsed].slice(0, 2000),
+                collapsed: currentSettings.rememberExpanded ? [...collapsed].slice(0, 2000) : [],
             };
             try {
                 const result = plugin?.saveData?.(UI_KEY, data);
@@ -422,7 +427,9 @@ export function mountAbstractFolderPanel(
             if (["name", "updated", "created", "thermal", "rot", "gravity"].includes(data.sortKey)) sortKey = data.sortKey;
             if (data.sortOrder === "asc" || data.sortOrder === "desc") sortOrder = data.sortOrder;
             if (typeof data.activeGroupId === "string") activeGroupId = data.activeGroupId;
-            if (Array.isArray(data.collapsed)) collapsed = new Set(data.collapsed.map((v: unknown) => String(v)));
+            if (readVirtualFolderSettings(plugin).rememberExpanded && Array.isArray(data.collapsed)) {
+                collapsed = new Set(data.collapsed.map((v: unknown) => String(v)));
+            }
         } catch {
             // 忽略损坏的 UI 记忆
         }
@@ -519,7 +526,7 @@ export function mountAbstractFolderPanel(
         return sortVirtualIds(out, graph, sortKey, sortOrder, settings.foldersFirst);
     };
 
-    const rowHtml = (id: string, depth: number, parentId: string, ancestors: Set<string>): string => {
+    const rowHtml = (id: string, depth: number, parentId: string, ancestors: Set<string>, siblingIndex = 0): string => {
         if (!graph || renderedCount >= MAX_TREE_RENDER) {
             renderLimitHit = true;
             return "";
@@ -540,8 +547,10 @@ export function mountAbstractFolderPanel(
         const caret = hasChildren
             ? `<button class="syfe-afolder__caret" data-toggle="${esc(id)}" title="${isCollapsed ? "展开" : "折叠"}">${isCollapsed ? "▸" : "▾"}</button>`
             : `<span class="syfe-afolder__caret is-empty"></span>`;
+        const paletteIndex = settings.perItemColors ? siblingIndex : depth;
+        const railColor = virtualFolderPaletteColor(settings.rainbowPalette, paletteIndex);
         let html = `<div class="syfe-afolder__node${active}${hidden}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-depth="${depth}" draggable="true" style="padding-left:${depth * 15 + 4}px" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
-            <span class="syfe-afolder__rail" aria-hidden="true"></span>
+            <span class="syfe-afolder__rail" aria-hidden="true" style="background:${railColor}"></span>
             ${caret}
             ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, hasChildren)}</span>` : ""}
             <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node, parentId))}</button>
@@ -551,10 +560,10 @@ export function mountAbstractFolderPanel(
         if (hasChildren && !isCollapsed) {
             const next = new Set(ancestors);
             next.add(id);
-            for (const child of sortVirtualIds(node.children, graph, sortKey, sortOrder, settings.foldersFirst)) {
-                html += rowHtml(child, depth + 1, id, next);
-                if (renderLimitHit) break;
-            }
+            const children = sortVirtualIds(node.children, graph, sortKey, sortOrder, settings.foldersFirst);
+            children.forEach((child, childIndex) => {
+                html += rowHtml(child, depth + 1, id, next, childIndex);
+            });
         }
         return html;
     };
@@ -570,6 +579,8 @@ export function mountAbstractFolderPanel(
         renderLimitHit = false;
         positionColumnState();
         mainEl.classList.toggle("is-rainbow", settings.rainbowIndents);
+        mainEl.dataset.rainbowPalette = settings.rainbowPalette;
+        mainEl.classList.toggle("is-per-item-colors", settings.perItemColors);
         if (query) {
             const hits = searchHits();
             mainEl.innerHTML = hits.length
@@ -596,7 +607,7 @@ export function mountAbstractFolderPanel(
             return;
         }
         let html = rootDropHtml();
-        html += roots.map(id => rowHtml(id, 0, "", new Set())).join("");
+        html += roots.map((id, index) => rowHtml(id, 0, "", new Set(), index)).join("");
         if (settings.showHidden && !activeGroup() && graph.hiddenRoots.length) {
             html += `<div class="syfe-afolder__sectionhead">隐藏节点</div>` +
                 graph.hiddenRoots.map(id => rowHtml(id, 0, "__hidden__", new Set())).join("");
@@ -841,6 +852,7 @@ export function mountAbstractFolderPanel(
         try {
             settings = readVirtualFolderSettings(plugin);
             graph = await scanSiYuanVirtualFolderGraph(plugin);
+            try { (plugin as any).__syfeAfGraph = graph; } catch { /* 仅诊断缓存 */ }
             const group = activeGroup();
             if (group?.viewStyle) viewStyle = group.viewStyle;
             if (group?.sortKey) sortKey = group.sortKey;
@@ -1299,6 +1311,17 @@ export function mountAbstractFolderPanel(
         const rect = moreEl.getBoundingClientRect();
         const menu = new Menu();
         menu.addItem({icon: "iconSettings", label: "虚拟文件夹设置…", click: () => void openSettingsDialog()});
+        menu.addItem({
+            icon: "iconCopy",
+            label: "复制诊断信息",
+            click: () => {
+                void (async () => {
+                    const payload = buildVirtualFolderDiagnostics(plugin, graph, settings);
+                    const ok = await copyText(JSON.stringify(payload, null, 2));
+                    showMessage(ok ? "已复制虚拟文件夹诊断信息" : "复制失败", 2400, ok ? "info" : "error");
+                })();
+            },
+        });
         menu.addItem({icon: "iconList", label: "管理分组…", click: () => void openGroupsDialog()});
         menu.addSeparator();
         menu.addItem({icon: "iconAdd", label: "新建根文档…", click: () => void createRootDoc()});
@@ -1361,6 +1384,19 @@ export function mountAbstractFolderPanel(
         }
     };
 
+    const onFactoryReset = async () => {
+        settings = readVirtualFolderSettings(plugin);
+        viewStyle = settings.viewStyle;
+        sortKey = settings.sortKey;
+        sortOrder = settings.sortOrder;
+        activeGroupId = "";
+        collapsed.clear();
+        relatedEl.checked = settings.relatedOnly;
+        sortEl.value = sortKey;
+        renderGroupSelect();
+        await load();
+    };
+
     const openSettingsDialog = () => {
         const dialogSettings = new Dialog({
             title: "虚拟文件夹设置",
@@ -1399,6 +1435,20 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-related"> 默认只显示有关系的文档</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-folders"> 文件夹优先排序</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-rainbow"> 彩虹缩进</label>
+                    <label class="syfe-afolder-settings__row"><span>彩虹缩进调色板</span>
+                        <select class="b3-select" id="af-settings-palette">
+                            <option value="classic">经典（默认）</option><option value="pastel">柔和</option><option value="neon">霓虹</option>
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-peritem"> 同级条目轮换缩进颜色</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-autoreveal"> 切换文档时自动定位并展开当前文档</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-remember"> 记住展开/折叠状态</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-startup"> 启动时自动打开虚拟文件夹面板</label>
+                    <label class="syfe-afolder-settings__row"><span>侧栏打开位置（重载后生效）</span>
+                        <select class="b3-select" id="af-settings-openside">
+                            <option value="left">左侧栏</option><option value="right">右侧栏</option>
+                        </select>
+                    </label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-icons"> 显示文档图标</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-hidden"> 显示隐藏节点</label>
                     <label class="syfe-afolder-settings__row"><span>重名处理</span>
@@ -1420,6 +1470,7 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__row"><span>扫描上限</span>
                         <input class="b3-text-field" type="number" min="100" max="50000" step="100" id="af-settings-maxdocs" value="${esc(settings.maxDocs)}">
                     </label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-anonymize"> 诊断导出匿名化标题、路径与别名</label>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>分组</h4>
@@ -1430,6 +1481,7 @@ export function mountAbstractFolderPanel(
                 </div>
             </div>
             <div class="b3-dialog__action">
+                <button class="b3-button b3-button--outline" id="af-settings-reset">恢复默认设置</button>
                 <button class="b3-button b3-button--cancel" id="af-settings-cancel">取消</button>
                 <button class="b3-button b3-button--text" id="af-settings-save">保存并重新扫描</button>
             </div>`,
@@ -1444,6 +1496,13 @@ export function mountAbstractFolderPanel(
         const related = el.querySelector("#af-settings-related") as HTMLInputElement;
         const folders = el.querySelector("#af-settings-folders") as HTMLInputElement;
         const rainbow = el.querySelector("#af-settings-rainbow") as HTMLInputElement;
+        const palette = el.querySelector("#af-settings-palette") as HTMLSelectElement;
+        const perItem = el.querySelector("#af-settings-peritem") as HTMLInputElement;
+        const autoReveal = el.querySelector("#af-settings-autoreveal") as HTMLInputElement;
+        const remember = el.querySelector("#af-settings-remember") as HTMLInputElement;
+        const startup = el.querySelector("#af-settings-startup") as HTMLInputElement;
+        const openSide = el.querySelector("#af-settings-openside") as HTMLSelectElement;
+        const anonymize = el.querySelector("#af-settings-anonymize") as HTMLInputElement;
         const icons = el.querySelector("#af-settings-icons") as HTMLInputElement;
         const hidden = el.querySelector("#af-settings-hidden") as HTMLInputElement;
         const conflict = el.querySelector("#af-settings-conflict") as HTMLSelectElement;
@@ -1458,6 +1517,13 @@ export function mountAbstractFolderPanel(
         related.checked = settings.relatedOnly;
         folders.checked = settings.foldersFirst;
         rainbow.checked = settings.rainbowIndents;
+        palette.value = settings.rainbowPalette;
+        perItem.checked = settings.perItemColors;
+        autoReveal.checked = settings.autoRevealActive;
+        remember.checked = settings.rememberExpanded;
+        startup.checked = settings.startupOpen;
+        openSide.value = settings.openSide;
+        anonymize.checked = settings.anonymizeDebugExport;
         icons.checked = settings.showIcons;
         hidden.checked = settings.showHidden;
         barAutoHide.checked = settings.barAutoHide;
@@ -1468,6 +1534,28 @@ export function mountAbstractFolderPanel(
         conflict.value = settings.conflictStyle;
         excluded.value = settings.excludedPaths.join("\n");
         el.querySelector("#af-settings-cancel")?.addEventListener("click", () => dialogSettings.destroy());
+        el.querySelector("#af-settings-reset")?.addEventListener("click", () => {
+            void (async () => {
+                const ok = await confirmAction(
+                    "恢复默认设置",
+                    "将所有虚拟文件夹设置恢复为默认值（包含属性名、显示、排序、分组、排除路径等）。只影响插件设置，不会修改任何文档、正文或属性。",
+                    "恢复默认",
+                );
+                if (!ok) return;
+                try {
+                    await resetVirtualFolderSettings(plugin);
+                    try {
+                        const res = plugin?.saveData?.(UI_KEY, {});
+                        if (res && typeof res.catch === "function") res.catch(() => undefined);
+                    } catch { /* 忽略 */ }
+                    dialogSettings.destroy();
+                    await onFactoryReset?.();
+                    showMessage("已恢复虚拟文件夹默认设置", 2600, "info");
+                } catch (error) {
+                    showMessage(`恢复默认失败：${(error as Error)?.message || error}`, 5000, "error");
+                }
+            })();
+        });
         el.querySelector("#af-settings-groups")?.addEventListener("click", () => void openGroupsDialog());
         el.querySelector("#af-settings-save")?.addEventListener("click", () => {
             void (async () => {
@@ -1490,6 +1578,13 @@ export function mountAbstractFolderPanel(
                     barHoverDelayMs: Number.isFinite(Number(hoverDelay.value))
                         ? Math.max(0, Math.min(5000, Math.floor(Number(hoverDelay.value))))
                         : 500,
+                    rainbowPalette: palette.value === "pastel" || palette.value === "neon" ? palette.value : "classic",
+                    perItemColors: perItem.checked,
+                    autoRevealActive: autoReveal.checked,
+                    rememberExpanded: remember.checked,
+                    startupOpen: startup.checked,
+                    openSide: openSide.value === "right" ? "right" : "left",
+                    anonymizeDebugExport: anonymize.checked,
                 };
                 try {
                     settings = await saveVirtualFolderSettings(plugin, patch);
@@ -1670,6 +1765,25 @@ export function mountAbstractFolderPanel(
         render();
     };
 
+    const onSwitchProtyle = () => {
+        if (!settings.autoRevealActive) return;
+        window.setTimeout(() => {
+            const id = getCurrentDocId();
+            if (!id || !graph?.nodes.has(id)) return;
+            if (id !== selected) {
+                selected = id;
+                selectedParent = "";
+            }
+            expandAncestors(id);
+            if (settings.rememberExpanded) saveUi();
+            renderAll();
+            requestAnimationFrame(revealSelected);
+        }, 80);
+    };
+    try {
+        plugin?.eventBus?.on?.("switch-protyle", onSwitchProtyle);
+    } catch { /* 非思源宿主或事件总线不可用时忽略 */ }
+
     // 初始化
     relatedEl.checked = settings.relatedOnly;
     sortEl.value = sortKey;
@@ -1683,11 +1797,15 @@ export function mountAbstractFolderPanel(
     })();
     return {
         reload: () => load(),
+        openSettings: () => void openSettingsDialog(),
         destroy: () => {
             if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
             if (barTimer) window.clearTimeout(barTimer);
             if (barHoverTimer) window.clearTimeout(barHoverTimer);
             barAuto = false;
+            try {
+                plugin?.eventBus?.off?.("switch-protyle", onSwitchProtyle);
+            } catch { /* 忽略 */ }
         },
     };
 }
@@ -1702,6 +1820,7 @@ export function openAbstractFolderDialog(plugin: any): Dialog {
     });
     const panelRoot = dialog.element.querySelector(".syfe-afolder") as HTMLElement;
     const panel = mountAbstractFolderPanel(plugin, panelRoot, {variant: "dialog"});
+    (dialog.element as any).__syfeAfPanel = panel;
     markDialogHost(dialog, "abstractFolder", "虚拟文件夹");
     decorateDialogHost(plugin, dialog, {title: "虚拟文件夹", factoryId: "abstractFolder"});
     const disposeDialog = dialog.destroy.bind(dialog);
@@ -1712,14 +1831,23 @@ export function openAbstractFolderDialog(plugin: any): Dialog {
     return dialog;
 }
 
+/** 直接打开「虚拟文件夹」浮层并弹出其设置对话框。 */
+export function openAbstractFolderSettingsDialog(plugin: any): Dialog {
+    const dialog = openAbstractFolderDialog(plugin);
+    const panel = (dialog.element as any).__syfeAfPanel as AbstractFolderPanelHandle | undefined;
+    if (panel) panel.openSettings();
+    return dialog;
+}
+
 export const ABSTRACT_FOLDER_DOCK_TYPE = "siyuan-file-editor-abstract-folder-dock";
 
 /** 侧边功能栏（dock）配置：和「文档属性」「日志流」一样可拖到左右侧栏。 */
 export function createAbstractFolderDockConfig(plugin: any) {
+    const side = plugin?.config?.abstractFolderOpenSide === "right" ? "RightBottom" : "LeftBottom";
     return {
         type: ABSTRACT_FOLDER_DOCK_TYPE,
         config: {
-            position: "LeftBottom" as const,
+            position: side as "LeftBottom" | "RightBottom",
             size: {width: 340, height: 0},
             icon: "iconFolder",
             title: "虚拟文件夹",
@@ -1741,6 +1869,24 @@ export function createAbstractFolderDockConfig(plugin: any) {
             this._afPanel = undefined;
         },
     };
+}
+
+/** 启动时打开虚拟文件夹：优先展开已注册的侧栏 dock，找不到则退回浮层。 */
+export function openAbstractFolderDock(plugin: any): void {
+    try {
+        const type = ABSTRACT_FOLDER_DOCK_TYPE;
+        const name = String(plugin?.name || "");
+        const selectors = [
+            `.dock__item[data-type="${type}"]`,
+            name ? `.dock__item[data-type="${name}${type}"]` : "",
+        ].filter(Boolean);
+        const item = document.querySelector(selectors.join(",")) as HTMLElement | null;
+        if (item) {
+            if (!item.classList.contains("dock__item--active")) item.click();
+            return;
+        }
+    } catch { /* 忽略查找异常 */ }
+    openAbstractFolderDialog(plugin);
 }
 
 /** 思源原生文档树右键菜单加一条「虚拟文件夹…」入口。 */
