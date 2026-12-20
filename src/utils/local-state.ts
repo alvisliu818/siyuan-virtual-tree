@@ -23,6 +23,7 @@ import {
     currentWorkspaceDir,
     EXTERNAL_FOLDER_COMMAND_PALETTE,
     EXTERNAL_FOLDER_LAN_SYNC,
+    EXTERNAL_FOLDER_LIVESYNC,
     EXTERNAL_FOLDER_ONEDRIVE,
     EXTERNAL_FOLDER_RUNTIME,
     EXTERNAL_FOLDER_SAVE_CONTROL,
@@ -49,6 +50,7 @@ export function localStateModuleFolder(name: string): string {
     if (base === "file-versions.json" || base === "file-version-settings.json") return EXTERNAL_FOLDER_SAVE_CONTROL;
     if (base === "scroll-positions.json") return EXTERNAL_FOLDER_SCROLLING;
     if (base.startsWith("lan-")) return EXTERNAL_FOLDER_LAN_SYNC;
+    if (base.startsWith("livesync-")) return EXTERNAL_FOLDER_LIVESYNC;
     if (base.startsWith("od-")) return EXTERNAL_FOLDER_ONEDRIVE;
     if (base.startsWith("command-palette")) return EXTERNAL_FOLDER_COMMAND_PALETTE;
     return EXTERNAL_FOLDER_RUNTIME;
