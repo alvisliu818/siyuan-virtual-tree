@@ -8,7 +8,7 @@ import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
 import {decodeAudioToBuffer} from "./audio-pcm";
-import {writeSidecarFailedParts} from "./media-sidecar";
+import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptOutput} from "./media-sidecar";
 import {
     normalizeTranscribeChunkMb,
     transcribeDecodedAudioInParts,
@@ -39,6 +39,26 @@ import {
     trackLlmTokenEstimate,
     type TranscribeRunCost,
 } from "./audio-transcribe-costs";
+import {
+    applyTranslationToSegments,
+    buildPostProcessPrompt,
+    DEFAULT_LLM_MAX_TOKENS,
+    DEFAULT_LLM_CUSTOM_INSTRUCTION,
+    DEFAULT_LLM_SUMMARY_PROMPT,
+    DEFAULT_LLM_TRANSLATE_PROMPT,
+    DEFAULT_TRANSLATE_TARGET_LANGUAGE,
+    effectivePostProcessTask,
+    estimatePostProcessTokens,
+    missingTranslationIndexes,
+    normalizeLlmMaxTokens,
+    normalizeLlmPostProcessTask,
+    normalizeTranslateTargetLanguage,
+    parseTranslationReply,
+    planTranslationChunks,
+    postProcessTaskLabel,
+    translationOutputFileName,
+    type LlmPostProcessTask,
+} from "./audio-transcribe-postprocess";
 
 export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini";
 export type AudioTranscriptFormat = "md" | "txt" | "srt" | "vtt" | "json";
@@ -66,6 +86,22 @@ export interface AudioTranscribeSettings {
     advancedMinRatio: number;
     /** 是否显示费用估算并累计会话花费 */
     showCostEstimates: boolean;
+    /** 是否启用转写完成后的 LLM 后处理（cleanup/summary/custom/translate） */
+    postProcessEnabled: boolean;
+    /** LLM 后处理任务（postProcessEnabled=true 时生效；llmSummary=true 仍兼容为 summary） */
+    postProcessTask: LlmPostProcessTask;
+    /** 翻译任务的目标语言（默认 English） */
+    postProcessTargetLanguage: string;
+    /** 自定义 cleanup 提示词（留空使用默认） */
+    llmCleanupPrompt: string;
+    /** 自定义 summary 提示词（留空使用默认） */
+    llmSummaryPrompt: string;
+    /** 自定义 translate 提示词（留空使用默认） */
+    llmTranslatePrompt: string;
+    /** 自定义 custom 后处理指令（留空使用默认） */
+    llmCustomPrompt: string;
+    /** LLM 输出 token 上限（512–200000，默认 4096；翻译分块预算为其 40%） */
+    llmMaxTokens: number;
 }
 
 export interface AudioTranscribeBias {
@@ -117,6 +153,37 @@ export interface AudioTranscriptMeta {
     summaryError?: string;
     created?: string;
     missingParts?: readonly TranscribePartFailure[];
+    /** cleanup/custom 后处理结果（Markdown/TXT/JSON 写入，原始转写仍保留对照） */
+    postProcessedText?: string;
+    postProcessTask?: "cleanup" | "custom";
+    postProcessError?: string;
+    /** 译文文件标题中标注目标语言 */
+    translatedLanguage?: string;
+}
+
+export interface PostProcessOutcome {
+    task: LlmPostProcessTask;
+    status: "applied" | "failed" | "skipped";
+    message: string;
+    detail?: string;
+    model?: string;
+    chunks?: number;
+    totalSegments?: number;
+    translatedSegments?: number;
+    missingSegments?: number;
+}
+
+export interface TranslationRunInfo {
+    language: string;
+    outputPath: string;
+    content: string;
+    text: string;
+    segments: AudioTranscriptSegment[];
+    chunks: number;
+    totalSegments: number;
+    translatedSegments: number;
+    missingSegments: number;
+    model: string;
 }
 
 export const AUDIO_TRANSCRIBE_KEY = "audio-transcribe.json";
@@ -144,6 +211,14 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     advancedEnabled: false,
     advancedMinRatio: 0.8,
     showCostEstimates: true,
+    postProcessEnabled: false,
+    postProcessTask: "cleanup",
+    postProcessTargetLanguage: DEFAULT_TRANSLATE_TARGET_LANGUAGE,
+    llmCleanupPrompt: "",
+    llmSummaryPrompt: "",
+    llmTranslatePrompt: "",
+    llmCustomPrompt: "",
+    llmMaxTokens: DEFAULT_LLM_MAX_TOKENS,
 };
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
@@ -184,6 +259,14 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         advancedEnabled: raw?.advancedEnabled === true,
         advancedMinRatio: normalizeAdvancedMinRatio(raw?.advancedMinRatio),
         showCostEstimates: raw?.showCostEstimates !== false,
+        postProcessEnabled: raw?.postProcessEnabled === true,
+        postProcessTask: normalizeLlmPostProcessTask(raw?.postProcessTask),
+        postProcessTargetLanguage: normalizeTranslateTargetLanguage(raw?.postProcessTargetLanguage),
+        llmCleanupPrompt: typeof raw?.llmCleanupPrompt === "string" ? raw.llmCleanupPrompt.trim() : "",
+        llmSummaryPrompt: typeof raw?.llmSummaryPrompt === "string" ? raw.llmSummaryPrompt.trim() : "",
+        llmTranslatePrompt: typeof raw?.llmTranslatePrompt === "string" ? raw.llmTranslatePrompt.trim() : "",
+        llmCustomPrompt: typeof raw?.llmCustomPrompt === "string" ? raw.llmCustomPrompt.trim() : "",
+        llmMaxTokens: normalizeLlmMaxTokens(raw?.llmMaxTokens),
     };
 }
 
@@ -235,6 +318,18 @@ export function resolveTranscriptOutputPath(audioPath: string, settings: AudioTr
     }
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     return `${dir}/${base}.transcript.${transcriptFormatExt(settings.outputFormat)}`;
+}
+
+/** 译文另存为同目录的 `<base>.<语言>.transcript.<ext>`，与原转写及编辑候选区分。 */
+export function resolveTranslatedTranscriptOutputPath(
+    audioPath: string,
+    settings: AudioTranscribeSettings,
+    language: string,
+): string {
+    const primary = resolveTranscriptOutputPath(audioPath, settings);
+    const dir = dirname(primary);
+    const base = basename(audioPath).replace(/\.[^.]+$/, "");
+    return `${dir}/${translationOutputFileName(base, language, transcriptFormatExt(settings.outputFormat))}`;
 }
 
 function encoder(): TextEncoder {
@@ -658,6 +753,11 @@ export function formatTranscript(
             segments,
             ...(meta.summary ? {summary: meta.summary} : {}),
             ...(meta.summaryError ? {summaryError: meta.summaryError} : {}),
+            ...(meta.postProcessedText ? {
+                postProcessedText: meta.postProcessedText,
+                postProcessTask: meta.postProcessTask || "cleanup",
+            } : {}),
+            ...(meta.postProcessError ? {postProcessError: meta.postProcessError} : {}),
         }, null, 2);
     }
     const summaryBlock = meta.summary
@@ -667,9 +767,11 @@ export function formatTranscript(
             : "";
     if (format === "txt") {
         const lines = segments.map(seg => `${formatClockTime(seg.start)} ${speakerPrefix(seg)}${seg.text}`).join("\n");
-        const body = settings.diarize || segments.some(s => s.speaker) || segments.some(s => s.start > 0)
-            ? lines || result.text
-            : result.text;
+        const body = meta.postProcessedText
+            ? meta.postProcessedText.trim()
+            : settings.diarize || segments.some(s => s.speaker) || segments.some(s => s.start > 0)
+                ? lines || result.text
+                : result.text;
         const summary = meta.summary ? `\n\n摘要\n${meta.summary.trim()}\n` : "";
         return `${body}${summary}`;
     }
@@ -684,9 +786,15 @@ export function formatTranscript(
     const missingWarning = meta.missingParts && meta.missingParts.length > 0
         ? `> [!warning] 转写不完整：${missingLabels} 未能转写，以下内容缺少这些片段；可在录音面板点击「重试失败片段」补齐。`
         : "";
+    const postTitle = meta.postProcessTask === "custom" ? "自定义后处理" : "AI 整理";
+    const postProcessBlock = meta.postProcessedText
+        ? `\n## ${postTitle}\n\n${meta.postProcessedText.trim()}\n`
+        : meta.postProcessError
+            ? `\n> LLM 后处理失败：${meta.postProcessError}\n`
+            : "";
     return [
         "---",
-        `title: ${yamlQuote(`转写：${titleBase}`)}`,
+        `title: ${yamlQuote(`转写：${titleBase}${meta.translatedLanguage ? `（${meta.translatedLanguage}）` : ""}`)}`,
         `audio: ${yamlQuote(`[[${meta.audioPath}]]`)}`,
         `engine: ${result.engine}`,
         `model: ${yamlQuote(result.model || settings.model)}`,
@@ -694,11 +802,12 @@ export function formatTranscript(
         `created: ${yamlQuote(created)}`,
         "---",
         "",
-        `# ${titleBase} 转写`,
+        `# ${titleBase} 转写${meta.translatedLanguage ? `（${meta.translatedLanguage}）` : ""}`,
         "",
         `> 音频：[\`${audioName}\`](${meta.audioPath})`,
         ...(missingWarning ? ["", missingWarning] : []),
         summaryBlock,
+        postProcessBlock,
         "## 转写全文",
         "",
         result.text.trim(),
@@ -726,6 +835,154 @@ export async function summarizeTranscriptText(plugin: any, transcript: string): 
         },
     ], {temperature: 0.2});
     return String(text || "").trim();
+}
+
+interface PostProcessModelContext {
+    cfg: any;
+    modelName: string;
+}
+
+async function loadPostProcessModel(plugin: any): Promise<PostProcessModelContext> {
+    const state = await loadModelHub(plugin);
+    const model = chatModel(state);
+    if (!model) throw new Error("未配置默认对话模型，无法执行 LLM 后处理");
+    return {
+        cfg: toAiConfig(model),
+        modelName: String((model as any)?.model || (model as any)?.name || "default"),
+    };
+}
+
+interface PostProcessTextRun {
+    kind: "text";
+    task: "cleanup" | "summary" | "custom";
+    text: string;
+    model: string;
+    calls: number;
+}
+
+interface PostProcessTranslationRun {
+    kind: "translation";
+    language: string;
+    segments: AudioTranscriptSegment[];
+    text: string;
+    chunks: number;
+    requests: number;
+    retries: number;
+    totalSegments: number;
+    translatedSegments: number;
+    missingSegments: number;
+    model: string;
+    calls: number;
+}
+
+type PostProcessRun = PostProcessTextRun | PostProcessTranslationRun;
+
+async function postProcessChat(
+    ctx: PostProcessModelContext,
+    settings: AudioTranscribeSettings,
+    system: string,
+    user: string,
+    temperature: number,
+): Promise<string> {
+    const reply = await chatCompletion(ctx.cfg, [
+        {role: "system", content: system},
+        {role: "user", content: user},
+    ], {temperature, maxTokens: settings.llmMaxTokens});
+    const text = String(reply || "").trim();
+    if (!text) throw new Error("模型没有返回内容");
+    if (settings.showCostEstimates && ctx.modelName) {
+        trackLlmTokenEstimate(
+            ctx.modelName,
+            estimatePostProcessTokens(system) + estimatePostProcessTokens(user),
+            estimatePostProcessTokens(text),
+        );
+    }
+    return text;
+}
+
+/** 执行选定的 LLM 后处理任务：cleanup/summary/custom 单次调用，translate 按段分块+缺失重试。 */
+async function runTranscriptPostProcess(
+    plugin: any,
+    result: AudioTranscriptResult,
+    settings: AudioTranscribeSettings,
+    task: LlmPostProcessTask,
+    glossary: readonly string[],
+    onProgress?: (message: string) => void,
+): Promise<PostProcessRun> {
+    const ctx = await loadPostProcessModel(plugin);
+    const language = result.language || settings.language || "";
+    if (task !== "translate") {
+        const prompt = buildPostProcessPrompt(result.text.trim(), {
+            task,
+            language,
+            glossary,
+            cleanupPrompt: settings.llmCleanupPrompt,
+            summaryPrompt: settings.llmSummaryPrompt || DEFAULT_LLM_SUMMARY_PROMPT,
+            customInstruction: settings.llmCustomPrompt || DEFAULT_LLM_CUSTOM_INSTRUCTION,
+        });
+        const text = await postProcessChat(ctx, settings, prompt.system, prompt.user, task === "summary" ? 0.2 : 0);
+        return {kind: "text", task, text, model: ctx.modelName, calls: 1};
+    }
+    const targetLanguage = normalizeTranslateTargetLanguage(settings.postProcessTargetLanguage);
+    const rawSegments = result.segments.length
+        ? result.segments.map(seg => ({...seg}))
+        : normalizeSegments([], result.text, result.duration);
+    const systemPrompt = buildPostProcessPrompt("", {
+        task: "translate",
+        targetLanguage,
+        translatePrompt: settings.llmTranslatePrompt || DEFAULT_LLM_TRANSLATE_PROMPT,
+    }).system;
+    const chunks = planTranslationChunks(rawSegments, settings.llmMaxTokens);
+    const translations: Record<number, string> = {};
+    let requests = 0;
+    let retries = 0;
+    let successfulCalls = 0;
+    let lastError = "";
+    for (const chunk of chunks) {
+        requests += 1;
+        try {
+            const reply = await postProcessChat(ctx, settings, systemPrompt, chunk.text, 0);
+            successfulCalls += 1;
+            Object.assign(translations, parseTranslationReply(reply, chunk.indexes));
+        } catch (error) {
+            lastError = error instanceof Error ? error.message : String(error);
+        }
+    }
+    let missing = missingTranslationIndexes(rawSegments, translations);
+    if (missing.length) {
+        onProgress?.(`翻译有 ${missing.length} 段缺失，正在重试…`);
+        for (const chunk of planTranslationChunks(rawSegments, settings.llmMaxTokens, missing)) {
+            requests += 1;
+            retries += 1;
+            try {
+                const reply = await postProcessChat(ctx, settings, systemPrompt, chunk.text, 0);
+                successfulCalls += 1;
+                Object.assign(translations, parseTranslationReply(reply, chunk.indexes));
+            } catch (error) {
+                lastError = error instanceof Error ? error.message : String(error);
+            }
+        }
+        missing = missingTranslationIndexes(rawSegments, translations);
+    }
+    if (!Object.keys(translations).length) {
+        throw new Error(lastError || "翻译没有返回可用内容");
+    }
+    const translatedSegments = applyTranslationToSegments(rawSegments, translations);
+    const translatedText = translatedSegments.map(seg => seg.text.trim()).filter(Boolean).join(" ");
+    return {
+        kind: "translation",
+        language: targetLanguage,
+        segments: translatedSegments,
+        text: translatedText,
+        chunks: chunks.length,
+        requests,
+        retries,
+        totalSegments: rawSegments.length,
+        translatedSegments: rawSegments.length - missing.length,
+        missingSegments: missing.length,
+        model: ctx.modelName,
+        calls: successfulCalls,
+    };
 }
 
 interface AdvancedContextCall {
@@ -860,6 +1117,10 @@ export interface TranscribeFileResult {
     advanced?: AdvancedTranscriptionOutcome;
     /** 本次转写费用（上报用量或按估算），showCostEstimates=false 时不写入会话累计 */
     cost?: TranscribeRunCost;
+    /** LLM 后处理结果（cleanup/summary/custom/translate 或跳过/失败说明） */
+    postProcess?: PostProcessOutcome;
+    /** 翻译任务写出译文文件后的信息（路径/内容/段落/缺失段数） */
+    translation?: TranslationRunInfo;
 }
 
 interface SinglePassOutcome {
@@ -1121,28 +1382,73 @@ export async function transcribeAudioFile(
             }
         }
     }
+    const postTask = effectivePostProcessTask(settings);
     let summary = "";
     let summaryError = "";
-    if (settings.llmSummary && result.text.trim()) {
-        onProgress?.("正在生成 AI 摘要…");
-        let summaryModel = "";
-        try {
-            const state = await loadModelHub(plugin);
-            const model = chatModel(state);
-            summaryModel = String((model as any)?.model || (model as any)?.name || "");
-        } catch {
-            summaryModel = "";
-        }
-        try {
-            summary = await summarizeTranscriptText(plugin, result.text);
-            if (settings.showCostEstimates && summaryModel) {
-                const inputTokens = result.duration && result.duration > 0
-                    ? Math.ceil(result.duration * 8)
-                    : Math.max(1, Math.ceil(result.text.length / 4));
-                trackLlmTokenEstimate(summaryModel, inputTokens, Math.max(1, Math.ceil(inputTokens * 0.25)));
+    let postProcessOutcome: PostProcessOutcome | undefined;
+    let postProcessedText = "";
+    let postProcessTaskUsed: "cleanup" | "custom" | undefined;
+    let translationDraft: PostProcessTranslationRun | undefined;
+    if (postTask) {
+        if (!result.text.trim()) {
+            postProcessOutcome = {task: postTask, status: "skipped", message: "转写结果为空，已跳过 LLM 后处理"};
+        } else if ((postTask === "cleanup" || postTask === "custom") &&
+            (settings.outputFormat === "srt" || settings.outputFormat === "vtt")) {
+            postProcessOutcome = {
+                task: postTask,
+                status: "skipped",
+                message: `当前输出格式 ${settings.outputFormat.toUpperCase()} 保留时间轴，已跳过 ${postProcessTaskLabel(postTask)}（仅 Markdown/TXT/JSON 应用）`,
+            };
+            onProgress?.(postProcessOutcome.message);
+        } else {
+            onProgress?.(`正在执行${postProcessTaskLabel(postTask)}…`);
+            try {
+                const run = await runTranscriptPostProcess(plugin, result, settings, postTask, glossary, onProgress);
+                if (run.kind === "text") {
+                    if (postTask === "summary") {
+                        summary = run.text;
+                        postProcessOutcome = {
+                            task: postTask,
+                            status: "applied",
+                            message: "AI 摘要已生成",
+                            model: run.model,
+                        };
+                    } else {
+                        postProcessedText = run.text;
+                        postProcessTaskUsed = postTask === "custom" ? "custom" : "cleanup";
+                        const preserveNote = settings.outputFormat === "md" ? "（保留原始转写对照）" : "";
+                        postProcessOutcome = {
+                            task: postTask,
+                            status: "applied",
+                            message: `${postProcessTaskLabel(postTask)}已完成${preserveNote}`,
+                            model: run.model,
+                        };
+                    }
+                } else {
+                    translationDraft = run;
+                    const partial = run.missingSegments > 0 ? `，${run.missingSegments} 段保留原文` : "";
+                    postProcessOutcome = {
+                        task: postTask,
+                        status: "applied",
+                        message: `${postProcessTaskLabel(postTask)}已完成：${run.translatedSegments}/${run.totalSegments} 段（${run.language}${partial}）`,
+                        model: run.model,
+                        chunks: run.chunks,
+                        totalSegments: run.totalSegments,
+                        translatedSegments: run.translatedSegments,
+                        missingSegments: run.missingSegments,
+                    };
+                }
+            } catch (e: any) {
+                const detail = String(e?.message || e);
+                if (postTask === "summary") summaryError = detail;
+                postProcessOutcome = {
+                    task: postTask,
+                    status: "failed",
+                    message: `${postProcessTaskLabel(postTask)}失败：${detail}，已保留原始转写`,
+                    detail,
+                };
             }
-        } catch (e: any) {
-            summaryError = String(e?.message || e);
+            if (postProcessOutcome) onProgress?.(postProcessOutcome.message);
         }
     }
     const rawCost = costFromTranscriptResults(
@@ -1160,6 +1466,10 @@ export async function transcribeAudioFile(
         audioPath,
         ...(summary ? {summary} : {}),
         ...(summaryError ? {summaryError} : {}),
+        ...(postProcessedText ? {postProcessedText, postProcessTask: postProcessTaskUsed || "cleanup"} : {}),
+        ...(postProcessOutcome?.status === "failed" && postTask && postTask !== "summary"
+            ? {postProcessError: postProcessOutcome.detail || postProcessOutcome.message}
+            : {}),
         ...(missingParts.length > 0 ? {missingParts} : {}),
     });
     const outputPath = await uniquePath(resolveTranscriptOutputPath(audioPath, settings));
@@ -1172,7 +1482,69 @@ export async function transcribeAudioFile(
         }
     }
     await writeFile(outputPath, content);
+    let translation: TranslationRunInfo | undefined;
+    if (translationDraft) {
+        const translatedResult: AudioTranscriptResult = {
+            ...result,
+            language: translationDraft.language,
+            text: translationDraft.text,
+            segments: translationDraft.segments,
+        };
+        const translatedContent = formatTranscript(translatedResult, settings, {
+            audioPath,
+            ...(missingParts.length > 0 ? {missingParts} : {}),
+            translatedLanguage: translationDraft.language,
+        });
+        const translatedPath = await uniquePath(
+            resolveTranslatedTranscriptOutputPath(audioPath, settings, translationDraft.language),
+        );
+        const translatedDir = dirname(translatedPath);
+        if (translatedDir) {
+            try {
+                await mkdir(translatedDir);
+            } catch {
+                // 目录已存在
+            }
+        }
+        await writeFile(translatedPath, translatedContent);
+        translation = {
+            language: translationDraft.language,
+            outputPath: translatedPath,
+            content: translatedContent,
+            text: translationDraft.text,
+            segments: translationDraft.segments,
+            chunks: translationDraft.chunks,
+            totalSegments: translationDraft.totalSegments,
+            translatedSegments: translationDraft.translatedSegments,
+            missingSegments: translationDraft.missingSegments,
+            model: translationDraft.model,
+        };
+    }
     await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
+    try {
+        const writtenAt = new Date().toISOString();
+        const outputs: SidecarTranscriptOutput[] = [{
+            path: outputPath,
+            format: settings.outputFormat,
+            writtenAt,
+        }];
+        if (translation) {
+            outputs.push({
+                path: translation.outputPath,
+                format: settings.outputFormat,
+                writtenAt,
+                language: translation.language,
+            });
+        }
+        const provenanceLanguage = result.language || settings.language || "";
+        await recordTranscriptOutputs(audioPath, outputs, {
+            ...(provenanceLanguage ? {language: provenanceLanguage} : {}),
+            model: result.model || settings.model,
+            createdAt: writtenAt,
+        });
+    } catch {
+        // sidecar 输出记录失败不影响转写交付
+    }
     return {
         result,
         settings,
@@ -1185,5 +1557,7 @@ export async function transcribeAudioFile(
         dictionary,
         ...(advanced ? {advanced} : {}),
         cost,
+        ...(postProcessOutcome ? {postProcess: postProcessOutcome} : {}),
+        ...(translation ? {translation} : {}),
     };
 }
