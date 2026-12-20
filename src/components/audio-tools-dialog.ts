@@ -1,13 +1,19 @@
-// 音频工具对话框：转换为 WAV、按秒切分、清理（高通/噪声门/响度归一化）。
+// 音频工具对话框：离线格式转换（MP3/FLAC/Opus/AAC）、转换为 WAV、按秒切分、清理（高通/噪声门/响度归一化）。
 import {Dialog, showMessage} from "siyuan";
 import {
+    AUDIO_ENCODE_BITRATES_KBPS,
+    AUDIO_ENCODING_FORMATS,
     DEFAULT_AUDIO_CLEANUP,
     ChannelMode,
     cleanupAudioFile,
+    convertAudioFileToFormat,
     convertAudioFileToWav,
+    getAudioEncodingDescriptor,
     mergeAudioFiles,
     normalizeChannelMode,
+    probeAudioEncodingSupport,
     splitAudioFile,
+    takesAudioEncodeBitrate,
 } from "../utils/audio-tools";
 import {copyText} from "./file-tree";
 
@@ -16,6 +22,13 @@ function esc(s: string): string {
 }
 
 export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
+    const encodeFormats = AUDIO_ENCODING_FORMATS.filter(item => item.id !== "wav");
+    const encodeFormatOptions = encodeFormats
+        .map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`)
+        .join("");
+    const bitrateOptions = AUDIO_ENCODE_BITRATES_KBPS
+        .map(kbps => `<option value="${kbps}"${kbps === 128 ? " selected" : ""}>${kbps} kbps</option>`)
+        .join("");
     const dialog = new Dialog({
         title: "音频工具",
         content: `<div class="b3-dialog__content syfe-audio-tools">
@@ -32,6 +45,20 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                         <option value="${ChannelMode.MonoRight}">仅右声道（保留第 2 声道，单声道输入自动退化）</option>
                     </select>
                 </label>
+            </div>
+            <div class="syfe-audio-tools__card">
+                <div class="syfe-audio-tools__title">转换音频格式（离线编码）</div>
+                <div class="syfe-audio-tools__row">
+                    <label>目标格式
+                        <select class="b3-select" id="syfe-audiotools-format">${encodeFormatOptions}</select>
+                    </label>
+                    <label id="syfe-audiotools-bitrate-wrap">码率
+                        <select class="b3-select" id="syfe-audiotools-bitrate">${bitrateOptions}</select>
+                    </label>
+                    <button class="b3-button b3-button--outline" id="syfe-audiotools-encode" disabled>转换格式</button>
+                </div>
+                <div class="syfe-audio-tools__hint" id="syfe-audiotools-encode-cap">正在探测编码能力…</div>
+                <div class="syfe-audio-tools__hint">离线使用 Mediabunny + WebCodecs 编码，不依赖 ffmpeg；MP3/FLAC 使用内置扩展编码器，Opus/AAC 需要当前内核支持 WebCodecs AudioEncoder。WAV 请使用下方专用按钮；不修改原文件。</div>
             </div>
             <div class="syfe-audio-tools__card">
                 <div class="syfe-audio-tools__title">转换为 WAV</div>
@@ -77,11 +104,16 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
             <div class="syfe-audio-tools__outputs" id="syfe-audiotools-outputs"></div>
         </div>`,
         width: "760px",
-        height: "720px",
+        height: "800px",
     });
     const el = dialog.element;
     const outDirInput = el.querySelector("#syfe-audiotools-outdir") as HTMLInputElement;
     const channelSelect = el.querySelector("#syfe-audiotools-channel") as HTMLSelectElement;
+    const formatSelect = el.querySelector("#syfe-audiotools-format") as HTMLSelectElement;
+    const bitrateSelect = el.querySelector("#syfe-audiotools-bitrate") as HTMLSelectElement;
+    const bitrateWrap = el.querySelector("#syfe-audiotools-bitrate-wrap") as HTMLElement;
+    const encodeCapEl = el.querySelector("#syfe-audiotools-encode-cap") as HTMLElement;
+    const encodeBtn = el.querySelector("#syfe-audiotools-encode") as HTMLButtonElement;
     const partInput = el.querySelector("#syfe-audiotools-part") as HTMLInputElement;
     const hpInput = el.querySelector("#syfe-audiotools-hp") as HTMLInputElement;
     const gateInput = el.querySelector("#syfe-audiotools-gate") as HTMLInputElement;
@@ -94,12 +126,47 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     const mergeBtn = el.querySelector("#syfe-audiotools-merge") as HTMLButtonElement;
     const statusEl = el.querySelector("#syfe-audiotools-status") as HTMLElement;
     const outputsEl = el.querySelector("#syfe-audiotools-outputs") as HTMLElement;
-    const buttons = [convertBtn, splitBtn, cleanBtn, mergeBtn];
+    const buttons = [convertBtn, splitBtn, cleanBtn, mergeBtn, encodeBtn];
 
-    const setBusy = (busy: boolean) => {
+    let busy = false;
+    let encodeCapSupported = false;
+    let probeSeq = 0;
+
+    const refreshEncodeState = () => {
+        const lossless = !takesAudioEncodeBitrate(formatSelect.value);
+        bitrateWrap.style.display = lossless ? "none" : "";
+        bitrateSelect.disabled = busy || lossless;
+        encodeBtn.disabled = busy || !encodeCapSupported;
+    };
+    const setBusy = (value: boolean) => {
+        busy = value;
         buttons.forEach(btn => {
-            btn.disabled = busy;
+            btn.disabled = value;
         });
+        refreshEncodeState();
+    };
+
+    const runEncodeProbe = async () => {
+        const seq = ++probeSeq;
+        const fmt = formatSelect.value;
+        encodeCapSupported = false;
+        encodeCapEl.textContent = "正在探测编码能力…";
+        refreshEncodeState();
+        try {
+            const res = await probeAudioEncodingSupport(fmt, {
+                numberOfChannels: channelMode() === ChannelMode.Source ? 2 : 1,
+                bitrate: Number(bitrateSelect.value) * 1000,
+            });
+            if (seq !== probeSeq) return;
+            encodeCapSupported = res.supported;
+            encodeCapEl.textContent = res.supported
+                ? `编码器可用：${res.encoder}`
+                : `当前环境不可用：${res.reason || "该格式无法编码"}`;
+        } catch (e: any) {
+            if (seq !== probeSeq) return;
+            encodeCapEl.textContent = `当前环境不可用：${e?.message || e}`;
+        }
+        refreshEncodeState();
     };
     const addOutputs = (paths: string[]) => {
         for (const path of paths) {
@@ -132,6 +199,44 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     };
     const outDir = () => outDirInput.value.trim();
     const channelMode = () => normalizeChannelMode(channelSelect?.value);
+
+    formatSelect?.addEventListener("change", () => {
+        refreshEncodeState();
+        void runEncodeProbe();
+    });
+    bitrateSelect?.addEventListener("change", () => {
+        void runEncodeProbe();
+    });
+    channelSelect?.addEventListener("change", () => {
+        void runEncodeProbe();
+    });
+    refreshEncodeState();
+    void runEncodeProbe();
+
+    encodeBtn.addEventListener("click", async () => {
+        const fmt = formatSelect.value;
+        const desc = getAudioEncodingDescriptor(fmt);
+        const label = desc ? desc.id.toUpperCase() : fmt.toUpperCase();
+        setBusy(true);
+        statusEl.textContent = `正在解码并编码为 ${label}…`;
+        try {
+            const res = await convertAudioFileToFormat(audioPath, fmt, outDir(), {
+                bitrate: Number(bitrateSelect.value) * 1000,
+                channelMode: channelMode(),
+                onProgress: percent => {
+                    statusEl.textContent = `正在编码为 ${label}… ${Math.round(percent)}%`;
+                },
+            });
+            statusEl.textContent = `转换完成：${res.path}（${label}，${res.bytes.length} 字节）`;
+            addOutputs([res.path]);
+            showMessage(`已转换为 ${label}`, 2500, "info");
+        } catch (e: any) {
+            statusEl.textContent = `转换失败：${e?.message || e}`;
+            showMessage(`转换失败：${e?.message || e}`, 4000, "error");
+        } finally {
+            setBusy(false);
+        }
+    });
 
     convertBtn.addEventListener("click", async () => {
         setBusy(true);

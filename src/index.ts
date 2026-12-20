@@ -533,8 +533,14 @@ import {
     type MediaChapterOutcome,
 } from "./utils/audio-chapters";
 import {
+    AUDIO_ENCODE_BITRATES_KBPS,
     cleanupAudioFile as runAudioCleanupFile,
+    convertAudioFileToFormat as runAudioConvertFormat,
     convertAudioFileToWav as runAudioConvertWav,
+    listAudioEncodingFormats as runAudioEncodeFormats,
+    normalizeAudioEncodeBitrate as runAudioEncodeBitrate,
+    probeAudioEncodingSupport as runAudioEncodeProbe,
+    takesAudioEncodeBitrate as runAudioTakesBitrate,
     mergeAudioFiles as runAudioMergeFiles,
     splitAudioFile as runAudioSplitFile,
     clampTrackGainDb,
@@ -7714,6 +7720,56 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async convertAudioToWavForTest(audioPath: string, outDir?: string, channelMode: ChannelMode | string = "source") {
         const res = await runAudioConvertWav(audioPath, outDir, channelMode);
         return {ok: true, path: res.path, bytes: res.bytes.length};
+    }
+
+    // 测试/脚本用:离线转换为 MP3/FLAC/WebM/OGG/M4A/MP4/AAC/WAV(Mediabunny + WebCodecs)
+    async convertAudioFormatForTest(
+        audioPath: string,
+        format: string,
+        outDir?: string,
+        opts: {channelMode?: ChannelMode | string; bitrate?: number} = {},
+    ) {
+        const progress: number[] = [];
+        const res = await runAudioConvertFormat(audioPath, format, outDir, {
+            channelMode: opts.channelMode,
+            bitrate: opts.bitrate,
+            onProgress: percent => {
+                progress.push(percent);
+            },
+        });
+        return {
+            ok: true,
+            path: res.path,
+            bytes: res.bytes.length,
+            format: res.format,
+            mime: res.mime,
+            bitrate: res.bitrate,
+            progress,
+        };
+    }
+
+    // 测试/脚本用:探测离线音频编码能力
+    async probeAudioFormatForTest(
+        format: string,
+        opts: {numberOfChannels?: number; sampleRate?: number; bitrate?: number} = {},
+    ) {
+        return await runAudioEncodeProbe(format, opts);
+    }
+
+    // 测试/脚本用:列出离线音频格式注册表与码率策略
+    audioEncodeFormatsForTest() {
+        return {
+            formats: runAudioEncodeFormats(),
+            bitratesKbps: [...AUDIO_ENCODE_BITRATES_KBPS],
+            takesBitrate: {
+                mp3: runAudioTakesBitrate("mp3"),
+                flac: runAudioTakesBitrate("flac"),
+                wav: runAudioTakesBitrate("wav"),
+                aac: runAudioTakesBitrate("aac"),
+            },
+            normalizedBitrateMp3: runAudioEncodeBitrate(131400, "mp3"),
+            normalizedBitrateFlac: runAudioEncodeBitrate(128000, "flac"),
+        };
     }
 
     // 测试/脚本用:多轨合并音频为 WAV
