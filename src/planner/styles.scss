@@ -774,6 +774,15 @@
         min-width: 0;
     }
 
+    &__milestone {
+        color: var(--b3-theme-primary, #4c8bff);
+        opacity: 0.92;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
     &__habitfoot {
         display: flex;
         align-items: center;

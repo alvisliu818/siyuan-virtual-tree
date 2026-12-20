@@ -18,7 +18,7 @@ import {
     INBOX_LIST_ID,
     toggleCheckin,
 } from "../store";
-import {habitStreak, isHabitDoneOn, isHabitScheduled} from "../stats";
+import {habitMilestoneCrossed, habitPeriod, habitStreak, habitWeekMet, habitWeeklyTarget, isHabitDoneOn, isHabitSatisfiedOn, isHabitScheduled, isHabitSkipped} from "../stats";
 import {openPlannerAskDialog, openTaskDialog} from "../dialogs";
 import {addDays, addMonths, dateKey, formatCNFull, todayKey, weekdayCN, yearMonthOf} from "../dates";
 import {escapeHTML} from "../ui-common";
@@ -131,7 +131,7 @@ export function renderCockpit(ctx: ViewCtx): void {
         color: studyColors[i % studyColors.length],
     }));
 
-    const habitDoneToday = habits.filter(h => isHabitDoneOn(h.id, today)).length;
+    const habitDoneToday = habits.filter(h => isHabitScheduled(h, today) && isHabitSatisfiedOn(h, today)).length;
     const habitSegs = [
         {label: "已完成", value: habitDoneToday, color: "#2f9e44"},
         {label: "未完成", value: Math.max(0, habits.length - habitDoneToday), color: "#adb5bd"},
@@ -158,7 +158,7 @@ export function renderCockpit(ctx: ViewCtx): void {
     // 今日习惯 + 最近 7 天一致性
     const habitWeek = last7.map(d => {
         const scheduled = habits.filter(h => isHabitScheduled(h, d));
-        const done = scheduled.filter(h => isHabitDoneOn(h.id, d)).length;
+        const done = scheduled.filter(h => isHabitSatisfiedOn(h, d)).length;
         return {d, scheduled: scheduled.length, done};
     });
 
@@ -274,13 +274,16 @@ export function renderCockpit(ctx: ViewCtx): void {
                     <div class="syfe-cockpit__panelhead"><span>今日习惯</span><span class="syfe-pl__small">点击圆点打卡 / 取消（戒除习惯为记录破戒）</span></div>
                     <div class="syfe-cockpit__rows">
                         ${habits.length ? habits.slice(0, 8).map(h => {
-        const done = isHabitDoneOn(h.id, today);
+        const done = !isHabitSkipped(h, today) && isHabitSatisfiedOn(h, today);
         const quit = h.kind === "quit";
-        const tip = quit ? (done ? "撤销今日破戒记录" : "记录今日破戒") : (done ? "取消今日打卡" : "今日打卡");
+        const weekly = habitPeriod(h) === "week";
+        const tip = weekly && done && !isHabitDoneOn(h.id, today)
+            ? `本周 ${habitWeeklyTarget(h)} 次目标已完成`
+            : quit ? (done ? "撤销今日破戒记录" : "记录今日破戒") : (done ? "取消今日打卡" : "今日打卡");
         return `<div class="syfe-cockpit__row">
                             <span class="syfe-cockpit__check${done ? " is-done" : ""}" data-cockpit-habit="${escapeHTML(h.id)}" title="${tip}">${done ? "●" : "○"}</span>
                             <span class="syfe-cockpit__rowtitle">${escapeHTML(h.icon)} ${escapeHTML(h.name)}</span>
-                            <span class="syfe-pl__small">${quit ? `🚫 无破戒 ${habitStreak(h)} 天` : `🔥 ${habitStreak(h)} 天`}</span>
+                            <span class="syfe-pl__small">${quit ? `🚫 无破戒 ${habitStreak(h)} 天` : weekly ? `📅 每周 ${habitWeeklyTarget(h)} 次 · 🔥 ${habitStreak(h)} 周` : `🔥 ${habitStreak(h)} 天`}</span>
                         </div>`;
     }).join("") : `<div class="syfe-cockpit__empty">还没有习惯，可在「习惯」视图创建</div>`}
                     </div>
@@ -520,7 +523,20 @@ function bindCockpitEvents(ctx: ViewCtx, today: string): void {
         const habit = target.closest("[data-cockpit-habit]") as HTMLElement | null;
         if (habit) {
             const id = habit.dataset.cockpitHabit || "";
-            if (id) toggleCheckin(plugin, id, today);
+            const h = id ? getHabits(true).find(x => x.id === id) : undefined;
+            if (h) {
+                const period = habitPeriod(h);
+                if (period === "week" && habitWeekMet(h, today) && !isHabitDoneOn(id, today)) {
+                    showMessage(`「${h.name}」本周 ${habitWeeklyTarget(h)} 次目标已完成`);
+                    return;
+                }
+                const beforeStreak = habitStreak(h, today);
+                toggleCheckin(plugin, id, today);
+                const milestone = habitMilestoneCrossed(beforeStreak, habitStreak(h, today), period);
+                if (milestone) {
+                    showMessage(`🔥「${h.name}」连续 ${milestone} ${period === "week" ? "周" : "天"}了`);
+                }
+            }
             refresh();
         }
     });

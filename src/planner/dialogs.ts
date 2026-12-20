@@ -254,23 +254,43 @@ export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: 
     const freqSel = selectField<HabitFreq>("syfe-habit-freq", [
         {value: "daily", label: "每天"},
         {value: "weekly", label: "每周的某几天"},
+        {value: "perweek", label: "每周 N 次（不限具体哪几天）"},
         {value: "monthly", label: "每月的某几天"},
     ], h.freq) as HTMLSelectElement;
     freqRow.appendChild(freqSel);
     const dayHost = weekdayRow(h.days);
     freqRow.appendChild(dayHost);
+    const perWeekHost = el("div", "syfe-pl__formctrl syfe-pl__inline syfe-habit-perweek");
+    perWeekHost.id = "syfe-habit-perweek-host";
+    const perWeekLabel = el("span", "syfe-pl__formhint", "每周");
+    const perWeekInput = el("input", "b3-text-field") as HTMLInputElement;
+    perWeekInput.type = "number";
+    perWeekInput.min = "1";
+    perWeekInput.max = "7";
+    perWeekInput.step = "1";
+    perWeekInput.id = "syfe-habit-perweek";
+    perWeekInput.style.width = "72px";
+    perWeekInput.value = String(h.perWeek ?? 3);
+    perWeekHost.appendChild(perWeekLabel);
+    perWeekHost.appendChild(perWeekInput);
+    perWeekHost.appendChild(el("span", "syfe-pl__formhint", "次（周期内任意 N 天达标即可）"));
+    freqRow.appendChild(perWeekHost);
     const syncDays = () => {
-        const show = freqSel.value !== "daily";
-        dayHost.style.display = show ? "" : "none";
+        const freq = freqSel.value as HabitFreq;
+        dayHost.style.display = freq === "weekly" || freq === "monthly" ? "" : "none";
+        perWeekHost.style.display = freq === "perweek" ? "" : "none";
+        if (freq === "perweek" && (!perWeekInput.value || Number(perWeekInput.value) < 1)) {
+            perWeekInput.value = "3";
+        }
     };
     freqSel.addEventListener("change", () => {
         const freq = freqSel.value as HabitFreq;
-        renderDayChips(dayHost, [], freq);
+        if (freq === "weekly" || freq === "monthly") renderDayChips(dayHost, [], freq);
         syncDays();
     });
-    renderDayChips(dayHost, h.days, h.freq);
+    renderDayChips(dayHost, h.days, h.freq === "monthly" ? "monthly" : "weekly");
     syncDays();
-    const freqRowEl = formRow("频率", freqRow, "「每周/每月」时点选具体生效的日子,不打卡的日子不会打断连续记录");
+    const freqRowEl = formRow("频率", freqRow, "「每周 N 次」一周内任意 N 天达标即可，达标后剩余天数不再催打卡；「每周/每月」按具体星期/日期排班");
     body.appendChild(freqRowEl);
 
     const targetRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
@@ -349,7 +369,10 @@ export function openHabitDialog(plugin: IPlannerPlugin, habit?: Habit, onDone?: 
                 icon: hiddenVal(root, "icon") || "⭐",
                 color: hiddenVal(root, "color") || HABIT_COLORS[0],
                 freq: kind === "quit" ? "daily" : freq,
-                days: kind === "quit" || freq === "daily" ? [] : collectDays(dayHost),
+                days: kind === "quit" || freq === "daily" || freq === "perweek" ? [] : collectDays(dayHost),
+                perWeek: kind === "quit" || freq !== "perweek"
+                    ? undefined
+                    : Math.max(1, Math.min(7, Math.round(Number(val(root, "syfe-habit-perweek")) || 3))),
                 target: kind === "quit" ? 1 : Math.max(1, Number(val(root, "syfe-habit-target")) || 1),
                 unit: kind === "quit" ? "次" : (val(root, "syfe-habit-unit").trim() || "次"),
                 startDate,

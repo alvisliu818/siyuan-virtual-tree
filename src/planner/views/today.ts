@@ -13,12 +13,22 @@ import {
     addTask,
     completeTask,
     INBOX_LIST_ID,
+    setHabitSkip,
     toggleCheckin,
 } from "../store";
 import {
     habitDay,
+    habitMilestoneCrossed,
+    habitPeriod,
     habitStreak,
+    habitWeekDoneCount,
+    habitWeekMet,
+    habitWeekStartKey,
+    habitWeekTarget,
+    habitWeeklyTarget,
+    isHabitDoneOn,
     isHabitScheduled,
+    isHabitSkipped,
     sortedCountdownInfos,
     todaySummary,
     weekFocusSec,
@@ -299,7 +309,20 @@ function buildHabitSection(ctx: ViewCtx, today: string, summary: {habitsDone: nu
             const host = target.closest("[data-habit]") as HTMLElement | null;
             const id = host?.dataset.habit;
             if (!id) return;
+            const habit = getHabits(true).find(h => h.id === id);
+            if (!habit) return;
+            const period = habitPeriod(habit);
+            if (period === "week" && habitWeekMet(habit, today) && !isHabitDoneOn(id, today)) {
+                showMessage(`「${habit.name}」本周 ${habitWeeklyTarget(habit)} 次目标已完成`);
+                return;
+            }
+            const beforeStreak = habitStreak(habit, today);
+            if (isHabitSkipped(habit, today)) setHabitSkip(plugin, id, today, false);
             toggleCheckin(plugin, id, today);
+            const milestone = habitMilestoneCrossed(beforeStreak, habitStreak(habit, today), period);
+            if (milestone) {
+                showMessage(`🔥「${habit.name}」连续 ${milestone} ${period === "week" ? "周" : "天"}了`);
+            }
             renderToday(ctx);
         });
         // 右键 = 编辑(面板空间紧张,编辑入口藏在这里)
@@ -324,15 +347,26 @@ function buildHabitSection(ctx: ViewCtx, today: string, summary: {habitsDone: nu
 /** 今日视图里的一个习惯方块:点圆形按钮 +1,点满了再点一次取消 */
 function todayHabitHTML(habit: Habit, today: string): string {
     const d = habitDay(habit.id, today);
+    const period = habitPeriod(habit);
+    const weekly = period === "week";
+    const weekStart = habitWeekStartKey(today);
+    const weekMet = weekly && habitWeekMet(habit, today);
+    const weekDone = weekly ? habitWeekDoneCount(habit, weekStart) : 0;
+    const weekTarget = weekly ? (habitWeekTarget(habit, weekStart) || habitWeeklyTarget(habit)) : 0;
+    const done = !isHabitSkipped(habit, today) && (d.done || weekMet);
     const streak = habitStreak(habit);
-    return `<div class="syfe-pl__todayhabit${d.done ? " is-done" : ""}" data-habit="${escapeHTML(habit.id)}"
-        title="${escapeHTML(habit.name)} · 右键编辑">
+    const subLabel = weekly
+        ? `连续 ${streak} 周 · 本周 ${weekDone}/${weekTarget}`
+        : (streak > 0 ? `连续 ${streak} 天` : escapeHTML(habit.unit));
+    const numHTML = weekly && weekMet && !d.done ? `✓` : `${d.count}<small>/${d.target}</small>`;
+    return `<div class="syfe-pl__todayhabit${done ? " is-done" : ""}" data-habit="${escapeHTML(habit.id)}"
+        title="${escapeHTML(habit.name)}${weekly ? ` · 每周 ${habitWeeklyTarget(habit)} 次` : ""} · 右键编辑">
         <div class="syfe-pl__checkcircle" style="--pl-color:${escapeHTML(habit.color)}">
-            <span class="syfe-pl__checknum">${d.count}<small>/${d.target}</small></span>
+            <span class="syfe-pl__checknum">${numHTML}</span>
             ${d.done ? "<span class=\"syfe-pl__checkok\">✓</span>" : ""}
         </div>
         <div class="syfe-pl__todayname">${escapeHTML(habit.icon)} ${escapeHTML(habit.name)}</div>
-        <div class="syfe-pl__todaysub">${streak > 0 ? `连续 ${streak} 天` : escapeHTML(habit.unit)}</div>
+        <div class="syfe-pl__todaysub">${subLabel}</div>
     </div>`;
 }
 
