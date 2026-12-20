@@ -2206,6 +2206,7 @@ const DASH_CARD_DEFS: DashCardDef[] = [
     {key: "vaultstats", title: "库统计", hint: "笔记 · 附件 · 文件夹 · 标签 · 连续记录", body: (p) => extraCardHTML("vaultstats", p)},
     {key: "bookmarks", title: "书签", hint: "网页书签快速打开", body: (p) => extraCardHTML("bookmarks", p)},
     {key: "search", title: "搜索", hint: "文档 / 附件 · #标签 · key:value · >命令", wide: true, body: (p) => extraCardHTML("search", p)},
+    {key: "searchbar", title: "搜索栏", hint: "单行即时搜索 · 占位符 / 筛选芯片 / 快捷按钮", wide: true, body: (p) => extraCardHTML("searchbar", p)},
     {key: "daily", title: "今日笔记", hint: "打开 / 创建今日日记", body: (p) => extraCardHTML("daily", p)},
     {key: "periodic", title: "周期笔记", hint: "本周 / 本月 / 本季 / 本年笔记", body: (p) => extraCardHTML("periodic", p)},
     {key: "links", title: "双链", hint: "引用与反链统计", body: (p) => extraCardHTML("links", p)},

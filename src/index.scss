@@ -34215,3 +34215,53 @@ body.syfe-statusbar-max #status {
     line-height: 1.5;
     color: var(--b3-theme-on-surface-light);
 }
+
+/* ===== 0.6.299 Hearth 独立搜索栏卡 ===== */
+.syfe-extra-searchbar [hidden] { display: none !important; }
+.syfe-extra-searchbar { display: flex; flex-direction: column; gap: 6px; }
+.syfe-extra-searchbar-row { display: flex; gap: 6px; align-items: center; }
+.syfe-extra-searchbar-row .b3-text-field { height: 34px; font-size: 13px; }
+.syfe-extra-searchbar-btn { flex: 0 0 auto; min-width: 34px; height: 34px; padding: 0 8px; }
+.syfe-extra-searchbar.is-seamless .syfe-extra-searchbar-row .b3-text-field {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+    padding-left: 0;
+}
+.syfe-extra-searchbar.is-seamless .syfe-extra-searchbar-row .b3-text-field:focus {
+    box-shadow: inset 0 -1px 0 var(--b3-theme-primary);
+}
+.syfe-extra-searchbar-results {
+    max-height: 300px;
+    overflow: auto;
+    border-top: 1px dashed var(--b3-border-color);
+    padding-top: 4px;
+}
+.syfe-extra-searchbar-results:empty { display: none; }
+.syfe-extra-searchbar .syfe-extra-search__chips { margin-bottom: 0; }
+.syfe-extra-searchbar-cfg {
+    border-top: 1px dashed var(--b3-border-color);
+    padding-top: 4px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-extra-searchbar-cfg summary { cursor: pointer; user-select: none; }
+.syfe-extra-searchbar-cfg__grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    align-items: center;
+    margin-top: 6px;
+}
+.syfe-extra-searchbar__field { display: inline-flex; align-items: center; gap: 4px; }
+.syfe-extra-searchbar-cfg input.b3-text-field { height: 24px; font-size: 11px; padding: 0 6px; width: 140px; }
+.syfe-extra-searchbar-cfg select.b3-select { height: 24px; font-size: 11px; padding: 0 6px; }
+.syfe-extra-searchbar__group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: center;
+    margin-top: 6px;
+}
+.syfe-extra-searchbar__group > span { opacity: .75; }
+.syfe-extra-searchbar__group label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }

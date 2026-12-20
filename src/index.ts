@@ -6623,6 +6623,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return getPropertyBrowserPrefs();
     }
 
+    openDashboardCardFloatingForTest(cardKey: string): any {
+        return openDashboardCardFloating(this, cardKey);
+    }
+
     setPropertyBrowserPrefsForTest(patch: any): any {
         return savePropertyBrowserPrefs(patch);
     }
