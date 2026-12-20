@@ -8,6 +8,7 @@
 // 不做的两件事:
 //  - 不做跨窗口实时同步(思源多窗口各自加载插件实例,最后写入者胜;这是个人面板可接受的行为)
 //  - 不做向思源文档的导出/导入(2026-10-19 决策:数据留在插件侧)
+import {normalizeTodaySectionOrder} from "./today-sections";
 import {
     ActiveTaskTimer,
     ActiveWorkoutTimer,
@@ -1420,6 +1421,7 @@ function sanitize(raw: any): PlannerData {
             calStartHour: Math.min(23, Math.max(0, Math.round(num(settings.calStartHour, def.settings.calStartHour)))),
             calEndHour: Math.min(24, Math.max(1, Math.round(num(settings.calEndHour, def.settings.calEndHour)))),
             calHourHeight: Math.min(120, Math.max(28, Math.round(num(settings.calHourHeight, def.settings.calHourHeight)))),
+            todaySectionOrder: normalizeTodaySectionOrder(settings.todaySectionOrder),
             ntfyEnabled: bool(settings.ntfyEnabled, def.settings.ntfyEnabled),
             ntfyTopic: String(settings.ntfyTopic || "").trim().slice(0, 80),
             ntfyServer: /^https?:\/\//i.test(String(settings.ntfyServer || "").trim())

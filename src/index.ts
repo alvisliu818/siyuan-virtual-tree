@@ -833,6 +833,7 @@ import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
 import {openNewMdTaskDialog, refreshMdTasksNow, runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
+import {normalizeTodaySectionOrder} from "./planner/today-sections";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
 import {PLANNER_CONTEXT_DOCK_TYPE} from "./planner/context-dock";
 import "./index.scss";
@@ -6050,6 +6051,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 测试/诊断用:读取当前状态栏整理快照（含模式与规则）
     getStatusOrganizerItemsForTest(): any[] {
         return listStatusItems().map(item => ({...item}));
+    }
+
+    // 测试/诊断用:今日页区块顺序（参考 life homeSections.homeSectionOrder）
+    getPlannerTodaySectionOrderForTest(): string[] {
+        return normalizeTodaySectionOrder(getPlannerSettings().todaySectionOrder).slice();
+    }
+
+    setPlannerTodaySectionOrderForTest(raw: unknown): string[] {
+        const order = normalizeTodaySectionOrder(raw);
+        updatePlannerSettings(this as any, {todaySectionOrder: order});
+        return order.slice();
+    }
+
+    openPlannerForTest(view: "today" | "calendar" | "tasks" | "habits" = "today"): void {
+        openPlannerTab(this as any, {view});
+    }
+
+    openPlannerTodaySettingsForTest(): void {
+        openPlannerSettingsDialog(this as any);
     }
 
     // 测试/诊断用：直接操作当前 CM6 视图的 fold-anywhere 标记折叠

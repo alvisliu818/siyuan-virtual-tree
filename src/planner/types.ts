@@ -9,6 +9,8 @@
 // - 目标是任务的**聚合视角**:source=manual/tasks/habits 决定进度怎么算,
 //   任务与习惯反向持有 goalId,两边改动任意一侧进度自动跟着变。
 
+import {DEFAULT_TODAY_SECTION_ORDER, type TodaySectionId} from "./today-sections";
+
 /** 本地日期键 YYYY-MM-DD(一律按本地时区,不用 toISOString —— 那会落到 UTC 上错位一天) */
 export type DateKey = string;
 
@@ -416,6 +418,8 @@ export interface PlannerSettings {
     calEndHour: number;
     /** 日历时间块每小时像素高度（28–120） */
     calHourHeight: number;
+    /** 今日页区块展示顺序（参考 life homeSections.homeSectionOrder，id 见 today-sections.ts） */
+    todaySectionOrder: TodaySectionId[];
     /** Momentum ntfy.sh 推送通知（手机/其它设备即使思源关闭也能收到延时推送与每日摘要） */
     ntfyEnabled: boolean;
     /** ntfy 主题（相当于频道名；留空时开启开关自动生成） */
@@ -1073,6 +1077,7 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     calStartHour: 8,
     calEndHour: 22,
     calHourHeight: 46,
+    todaySectionOrder: DEFAULT_TODAY_SECTION_ORDER.slice(),
     ntfyEnabled: false,
     ntfyTopic: "",
     ntfyServer: "https://ntfy.sh",
