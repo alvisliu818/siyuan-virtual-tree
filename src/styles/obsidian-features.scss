@@ -363,6 +363,8 @@
   background: var(--b3-theme-surface); color: var(--b3-theme-on-surface); border: 1px solid var(--b3-border-color); border-radius: 10px;
   box-shadow: 0 10px 30px rgba(0,0,0,.18), 0 2px 8px rgba(0,0,0,.08); overflow: hidden; }
 .syfe-hoveredit.is-pinned { border-color: var(--b3-theme-primary); }
+.syfe-hoveredit--blank { border-style: dashed; }
+.syfe-hoveredit--blank .syfe-hoveredit__dot { background: #f59e0b; }
 .syfe-hoveredit.is-minimized { height: auto !important; min-height: 0; }
 .syfe-hoveredit.is-minimized .syfe-hoveredit__body,
 .syfe-hoveredit.is-minimized .syfe-hoveredit__resize { display: none; }

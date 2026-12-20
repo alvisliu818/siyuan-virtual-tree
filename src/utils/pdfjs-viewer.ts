@@ -29,6 +29,15 @@ import {
 import {openPdfCitationDialog} from "../components/pdf-citation-dialog";
 import {openPdfColorSchemeDialog} from "../components/pdf-color-scheme-dialog";
 import {formatPdfOutlineMarkdown, type PdfOutlineEntry} from "./pdf-outline";
+import {
+    appendPdfOutlineBookmark,
+    buildPdfAnnotationsLinksMarkdown,
+    buildPdfRectEmbedLink,
+    buildPdfViewLink,
+    loadPdfPageLabelOverrides,
+    mergePdfPageLabels,
+    savePdfPageLabelOverrides,
+} from "./pdf-plus-extras";
 import {insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {
@@ -78,6 +87,20 @@ export interface PdfViewerHandle {
     getState(): PdfViewerState;
     /** 最近一次在 PDF 文本层中选中的内容与页码，供命令面板复制引用。 */
     getSelection(): {page: number; text: string};
+    /** 复制当前页与滚动/缩放视图链接（pdf-plus copy-link-to-page-view）。 */
+    copyViewLink(): Promise<boolean>;
+    /** 复制当前 PDF 全部标注（含标注链接，pdf-plus extract-annotation-and-copy-links）。 */
+    copyAnnotationsMarkdown(): Promise<number>;
+    /** 开关“选择即复制”（pdf-plus toggle-auto-copy），返回新状态。 */
+    toggleAutoCopy(): boolean;
+    /** 开关矩形选区嵌入模式（pdf-plus rectangular-selection）。 */
+    toggleRectSelection(): boolean;
+    /** 打开添加书签弹窗（pdf-plus add-outline-item）。 */
+    openAddOutlineDialog(): void;
+    /** 打开编辑页码标签弹窗（pdf-plus edit-page-labels）。 */
+    openPageLabelsDialog(): void;
+    /** 当前生效的页码标签（含用户覆盖，测试/命令用）。 */
+    getPageLabels(): string[];
 }
 
 interface PageSlot {
@@ -316,6 +339,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let slots: PageSlot[] = [];
     let state: PdfViewerState = {page: 1, total: 0, zoom: 1};
     let pageLabels: string[] = [];
+    let rawPageLabels: string[] = [];
     let selectionBar: HTMLElement | null = null;
     let scrollTimer = 0;
     let observer: ResizeObserver | null = null;
@@ -363,6 +387,19 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let currentTool: PdfTool = "select";
     let currentColor = "#ffd400";
     let currentWidth = 2;
+    let rectSelectArmed = false;
+    let activeRectSelect: {
+        slot: PageSlot;
+        pointerId: number;
+        startX: number;
+        startY: number;
+        lastX: number;
+        lastY: number;
+        preview: HTMLElement;
+    } | null = null;
+    let autoCopyEnabled = (() => {
+        try { return localStorage.getItem("syfe-pdf-autocopy") === "1"; } catch { return false; }
+    })();
     let toolbarEl: HTMLElement | null = null;
     let statusEl: HTMLElement | null = null;
     let savingAnnotations = false;
@@ -501,6 +538,14 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             autoBtn.textContent = `自动保存: ${autoSaveEnabled ? "开" : "关"}`;
             autoBtn.classList.toggle("is-active", autoSaveEnabled);
         }
+        const autoCopyBtn = toolbarEl.querySelector("[data-pdf-action='auto-copy']") as HTMLElement | null;
+        if (autoCopyBtn) {
+            autoCopyBtn.textContent = `选择即复制: ${autoCopyEnabled ? "开" : "关"}`;
+            autoCopyBtn.classList.toggle("is-active", autoCopyEnabled);
+        }
+        const rectSelBtn = toolbarEl.querySelector("[data-pdf-action='rect-select']") as HTMLElement | null;
+        if (rectSelBtn) rectSelBtn.classList.toggle("is-active", rectSelectArmed);
+        if (toolbarEl) toolbarEl.classList.toggle("is-rect-selecting", rectSelectArmed);
         if (statusEl) {
             if (customStatus) {
                 statusEl.textContent = customStatus;
@@ -1207,6 +1252,150 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             () => showMessage("复制失败", 2200, "error"),
         );
     };
+
+    // ===== PDF++ 剩余能力：视图链接 / 矩形选区 / 添加书签 / 页码标签 / 标注链接 / 选择即复制 =====
+    const copyViewLink = async (): Promise<boolean> => {
+        if (!viewerEl || !slots.length) {
+            showMessage("当前没有可复制的 PDF 视图", 2400, "info");
+            return false;
+        }
+        const slot = slots[clamp((state.page || 1) - 1, 0, slots.length - 1)];
+        if (!slot) return false;
+        const viewerRect = viewerEl.getBoundingClientRect();
+        const slotRect = slot.shell.getBoundingClientRect();
+        const left = Math.max(0, Math.round(viewerRect.left - slotRect.left));
+        const top = Math.max(0, Math.round((viewerRect.top - slotRect.top) * 10) / 10);
+        const link = buildPdfViewLink(path, {
+            page: slot.index,
+            left,
+            top,
+            zoom: Number.isFinite(state.zoom) ? state.zoom : 1,
+        });
+        try {
+            await navigator.clipboard.writeText(link);
+            updateToolbarState(`已复制第 ${slot.index} 页视图链接`);
+            showMessage(`已复制第 ${slot.index} 页视图链接（含滚动与缩放）`, 2400, "info");
+            return true;
+        } catch {
+            showMessage("复制视图链接失败，请检查剪贴板权限", 2800, "error");
+            return false;
+        }
+    };
+
+    const copyAnnotationsMarkdown = async (): Promise<number> => {
+        if (!annotations.length) {
+            showMessage("当前 PDF 没有标注可提取", 2600, "info");
+            return 0;
+        }
+        const md = buildPdfAnnotationsLinksMarkdown(path, annotations);
+        if (!md) {
+            showMessage("当前 PDF 没有可复制的标注链接", 2600, "info");
+            return 0;
+        }
+        try {
+            await navigator.clipboard.writeText(md);
+            updateToolbarState(`已复制 ${annotations.length} 条标注及链接`);
+            showMessage(`已提取并复制当前 PDF 的 ${annotations.length} 条标注（含跳转链接）`, 2800, "info");
+            return annotations.length;
+        } catch {
+            showMessage("复制标注失败，请检查剪贴板权限", 2800, "error");
+            return 0;
+        }
+    };
+
+    const toggleAutoCopy = (): boolean => {
+        autoCopyEnabled = !autoCopyEnabled;
+        try { localStorage.setItem("syfe-pdf-autocopy", autoCopyEnabled ? "1" : "0"); } catch { /* ignore */ }
+        updateToolbarState(`选择即复制：${autoCopyEnabled ? "已开启" : "已关闭"}`);
+        showMessage(autoCopyEnabled ? "已开启：在 PDF 中选中文字即自动复制" : "已关闭：选择即复制", 2200, "info");
+        return autoCopyEnabled;
+    };
+
+    const openAddOutlineDialog = () => {
+        if (!pdfLibAvailable || !pdfLibDoc) {
+            showMessage("当前 PDF 无法写入书签（可能已加密或损坏）", 2800, "error");
+            return;
+        }
+        const total = pdfLibDoc.getPageCount();
+        const pageIndex = clamp((state.page || 1) - 1, 0, Math.max(0, total - 1));
+        const label = pageLabelFor(pageIndex + 1);
+        const defaultTitle = label && label !== String(pageIndex + 1) ? `第 ${label} 页` : `第 ${pageIndex + 1} 页`;
+        const dlg = new Dialog({
+            title: "添加 PDF 书签",
+            width: "420px",
+            content: `<div class="b3-dialog__content syfe-pdf-plus-dialog">
+                <div class="syfe-pdf-plus-dialog__hint">将当前第 ${pageIndex + 1} 页加入 PDF 大纲书签，保存后写回 PDF 文件。</div>
+                <input class="b3-text-field syfe-pdf-plus-dialog__input" id="syfe-pdf-outline-title" value="${escapeHTML(defaultTitle)}" placeholder="书签标题" />
+                <div class="syfe-pdf-plus-dialog__foot">
+                    <button class="b3-button b3-button--outline" id="syfe-pdf-outline-cancel">取消</button>
+                    <button class="b3-button" id="syfe-pdf-outline-confirm">添加书签</button>
+                </div>
+            </div>`,
+        });
+        const input = dlg.element.querySelector("#syfe-pdf-outline-title") as HTMLInputElement;
+        const close = () => dlg.destroy();
+        const submit = () => {
+            const title = String(input.value || "").trim() || defaultTitle;
+            dlg.destroy();
+            void runPageMutation("正在写入 PDF 书签…", async doc => {
+                const idx = clamp(pageIndex, 0, Math.max(0, doc.getPageCount() - 1));
+                appendPdfOutlineBookmark(doc, title, idx);
+                return {targetPage: idx + 1, label: `已添加书签「${title}」到第 ${idx + 1} 页`};
+            });
+        };
+        dlg.element.querySelector("#syfe-pdf-outline-cancel")?.addEventListener("click", close);
+        dlg.element.querySelector("#syfe-pdf-outline-confirm")?.addEventListener("click", submit);
+        input?.addEventListener("keydown", (ev) => {
+            if (ev.key === "Enter") { ev.preventDefault(); submit(); }
+            else if (ev.key === "Escape") { ev.preventDefault(); close(); }
+        });
+        window.setTimeout(() => { try { input?.focus(); input?.select(); } catch { /* ignore */ } }, 30);
+    };
+
+    const openPageLabelsDialog = () => {
+        const total = state.total || slots.length || 0;
+        if (!total) {
+            showMessage("当前 PDF 尚未加载完成", 2200, "info");
+            return;
+        }
+        const lines = Array.from({length: total}, (_, i) => pageLabels[i] || "");
+        const dlg = new Dialog({
+            title: `编辑页码标签（${total} 页）`,
+            width: "480px",
+            height: "520px",
+            content: `<div class="b3-dialog__content syfe-pdf-plus-dialog">
+                <div class="syfe-pdf-plus-dialog__hint">每行对应一页，可填写 i、A-1、封面等自定义标签；留空沿用 PDF 原标签。保存后立即用于页码显示、跳转和大纲。</div>
+                <textarea class="b3-text-field syfe-pdf-plus-dialog__textarea" id="syfe-pdf-labels-input" spellcheck="false" placeholder="每行一个页码标签…">${escapeHTML(lines.join("\n"))}</textarea>
+                <div class="syfe-pdf-plus-dialog__foot">
+                    <button class="b3-button b3-button--outline" id="syfe-pdf-labels-reset">恢复 PDF 原标签</button>
+                    <span class="syfe-pdf-plus-dialog__spacer"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-pdf-labels-cancel">取消</button>
+                    <button class="b3-button" id="syfe-pdf-labels-save">保存标签</button>
+                </div>
+            </div>`,
+        });
+        const textarea = dlg.element.querySelector("#syfe-pdf-labels-input") as HTMLTextAreaElement;
+        const apply = (stored: string[] | null, message: string) => {
+            savePdfPageLabelOverrides(path, stored);
+            pageLabels = mergePdfPageLabels(rawPageLabels, stored, total);
+            emitState();
+            updateToolbarState(message);
+            showMessage(message, 2400, "info");
+        };
+        dlg.element.querySelector("#syfe-pdf-labels-cancel")?.addEventListener("click", () => dlg.destroy());
+        dlg.element.querySelector("#syfe-pdf-labels-reset")?.addEventListener("click", () => {
+            dlg.destroy();
+            apply(null, "已恢复 PDF 原生页码标签");
+        });
+        dlg.element.querySelector("#syfe-pdf-labels-save")?.addEventListener("click", () => {
+            const rawLines = String(textarea.value || "").replace(/\r\n?/g, "\n").split("\n");
+            const next = Array.from({length: total}, (_, i) => String(rawLines[i] ?? "").trim());
+            dlg.destroy();
+            apply(next.some(Boolean) ? next : null, next.some(Boolean) ? `已保存 ${total} 页页码标签` : "已清除自定义页码标签，恢复 PDF 原标签");
+        });
+        window.setTimeout(() => { try { textarea?.focus(); } catch { /* ignore */ } }, 30);
+    };
+
     const exportAnnotationsNote = async () => {
         if (!annotations.length) {
             showMessage("当前 PDF 还没有标注可导出", 2200, "info");
@@ -1327,7 +1516,32 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         return true;
     };
 
+    const clearRectSelectPreview = () => {
+        const active = activeRectSelect;
+        activeRectSelect = null;
+        if (active) {
+            active.preview.remove();
+            try {
+                if (active.slot.annotLayer.hasPointerCapture?.(active.pointerId)) {
+                    active.slot.annotLayer.releasePointerCapture(active.pointerId);
+                }
+            } catch { /* ignore */ }
+        }
+        document.querySelectorAll(".syfe-pdf-rectsel").forEach(el => el.remove());
+    };
+
+    const setRectSelectionArmed = (on: boolean) => {
+        rectSelectArmed = !!on;
+        if (!rectSelectArmed) clearRectSelectPreview();
+        pagesEl?.classList.toggle("is-rect-selecting", rectSelectArmed);
+        updateToolbarState(rectSelectArmed ? "矩形选区：在页面上拖拽框选要嵌入的区域" : undefined);
+    };
+
     const setTool = (tool: PdfTool) => {
+        if (rectSelectArmed) {
+            rectSelectArmed = false;
+            pagesEl?.classList.remove("is-rect-selecting");
+        }
         currentTool = tool;
         if (tool === "select") {
             // 保留当前选中项，便于直接编辑/删除
@@ -1388,6 +1602,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             else if (act === "export-note") void exportAnnotationsNote();
             else if (act === "autosave") toggleAutoSave();
             else if (act === "scheme-edit") openSchemeEditor();
+            else if (act === "rect-select") setRectSelectionArmed(!rectSelectArmed);
+            else if (act === "auto-copy") toggleAutoCopy();
+            else if (act === "copy-view-link") void copyViewLink();
+            else if (act === "copy-annotations") void copyAnnotationsMarkdown();
+            else if (act === "add-outline") openAddOutlineDialog();
+            else if (act === "page-labels") openPageLabelsDialog();
         });
         toolbarEl.addEventListener("change", (e: Event) => {
             const target = e.target as HTMLInputElement | HTMLSelectElement | null;
@@ -1615,11 +1835,38 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const onPagesPointerDown = (e: PointerEvent) => {
-        if (e.button !== 0 || !pagesEl || !isDrawTool(currentTool)) return;
+        if (e.button !== 0 || !pagesEl) return;
         const target = e.target as HTMLElement | null;
         const pageEl = target?.closest(".syfe-pdf-page") as HTMLElement | null;
         if (!pageEl) return;
         const slot = slots.find(s => s.shell === pageEl);
+        if (rectSelectArmed) {
+            if (!slot || !slot.viewport) return;
+            const rect = slot.shell.getBoundingClientRect();
+            const x = clamp(e.clientX - rect.left, 0, rect.width);
+            const y = clamp(e.clientY - rect.top, 0, rect.height);
+            e.preventDefault();
+            hideSelectionBar();
+            try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+            clearRectSelectPreview();
+            const preview = document.createElement("div");
+            preview.className = "syfe-pdf-rectsel";
+            preview.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:1px;height:1px;`;
+            slot.annotLayer.appendChild(preview);
+            activeRectSelect = {
+                slot,
+                pointerId: e.pointerId,
+                startX: x,
+                startY: y,
+                lastX: x,
+                lastY: y,
+                preview,
+            };
+            try { slot.annotLayer.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+            updateToolbarState(`矩形选区：正在选择第 ${slot.index} 页区域…`);
+            return;
+        }
+        if (!isDrawTool(currentTool)) return;
         if (!slot || !slot.viewport) return;
         const rect = slot.shell.getBoundingClientRect();
         const x = clamp(e.clientX - rect.left, 0, rect.width);
@@ -1641,7 +1888,72 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         updateDrawPreview(activeDraw);
     };
 
+    const updateRectSelectPreview = (rs: NonNullable<typeof activeRectSelect>) => {
+        const rect = rs.slot.shell.getBoundingClientRect();
+        const x = clamp(rs.lastX, 0, rect.width);
+        const y = clamp(rs.lastY, 0, rect.height);
+        const left = Math.min(rs.startX, x);
+        const top = Math.min(rs.startY, y);
+        const width = Math.max(1, Math.abs(x - rs.startX));
+        const height = Math.max(1, Math.abs(y - rs.startY));
+        rs.preview.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:${height}px;`;
+    };
+
+    const finishRectSelect = (clientX: number, clientY: number) => {
+        const rs = activeRectSelect;
+        if (!rs) return;
+        const {slot} = rs;
+        const viewport = slot.viewport;
+        const rect = slot.shell.getBoundingClientRect();
+        const endX = clamp(clientX - rect.left, 0, rect.width);
+        const endY = clamp(clientY - rect.top, 0, rect.height);
+        rs.lastX = endX;
+        rs.lastY = endY;
+        activeRectSelect = null;
+        rs.preview.remove();
+        try {
+            if (slot.annotLayer.hasPointerCapture?.(rs.pointerId)) slot.annotLayer.releasePointerCapture(rs.pointerId);
+        } catch { /* ignore */ }
+        if (!viewport) {
+            setRectSelectionArmed(false);
+            return;
+        }
+        const leftPx = Math.min(rs.startX, endX);
+        const topPx = Math.min(rs.startY, endY);
+        const widthPx = Math.abs(endX - rs.startX);
+        const heightPx = Math.abs(endY - rs.startY);
+        if (widthPx < 5 || heightPx < 5) {
+            updateToolbarState("矩形选区过小：请拖拽框选更大的区域");
+            return;
+        }
+        const p1 = viewport.convertToPdfPoint(leftPx, topPx);
+        const p2 = viewport.convertToPdfPoint(leftPx + widthPx, topPx + heightPx);
+        const x1 = Math.round(Number(p1[0]) || 0);
+        const y1 = Math.round(Number(p1[1]) || 0);
+        const x2 = Math.round(Number(p2[0]) || 0);
+        const y2 = Math.round(Number(p2[1]) || 0);
+        const pdfRect: [number, number, number, number] = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+        const link = buildPdfRectEmbedLink(path, slot.index, pdfRect, normalizeHexColor(currentColor));
+        rectSelectArmed = false;
+        pagesEl?.classList.remove("is-rect-selecting");
+        void navigator.clipboard.writeText(link).then(() => {
+            updateToolbarState(`已复制第 ${slot.index} 页矩形选区嵌入链接`);
+            showMessage(`已复制第 ${slot.index} 页矩形选区嵌入链接`, 2400, "info");
+        }, () => {
+            updateToolbarState();
+            showMessage("复制矩形选区链接失败，请检查剪贴板权限", 2800, "error");
+        });
+    };
+
     const onDocPointerMove = (e: PointerEvent) => {
+        const rs = activeRectSelect;
+        if (rs && e.pointerId === rs.pointerId) {
+            const rect = rs.slot.shell.getBoundingClientRect();
+            rs.lastX = clamp(e.clientX - rect.left, 0, rect.width);
+            rs.lastY = clamp(e.clientY - rect.top, 0, rect.height);
+            updateRectSelectPreview(rs);
+            return;
+        }
         const draw = activeDraw;
         if (!draw || e.pointerId !== draw.pointerId) return;
         const rect = draw.slot.shell.getBoundingClientRect();
@@ -1657,6 +1969,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     };
 
     const onDocPointerUp = (e: PointerEvent) => {
+        const rs = activeRectSelect;
+        if (rs && e.pointerId === rs.pointerId) {
+            finishRectSelect(e.clientX, e.clientY);
+            return;
+        }
         const draw = activeDraw;
         if (!draw || e.pointerId !== draw.pointerId) return;
         finishDraw(e.clientX, e.clientY);
@@ -1687,6 +2004,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             autoSaveTimer = 0;
         }
         activeDraw = null;
+        clearRectSelectPreview();
+        rectSelectArmed = false;
         pdfLibDoc = null;
         pdfLibAvailable = false;
         annotations = [];
@@ -2048,6 +2367,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             hideSelectionBar();
             return;
         }
+        if (autoCopyEnabled) {
+            void navigator.clipboard.writeText(text).then(() => {
+                updateToolbarState(`已自动复制选中文本（第 ${state.page || 1} 页）`);
+            }, () => { /* 剪贴板不可用时仍显示下方选择工具条 */ });
+        }
         const pageText = (pageEl?.querySelector(".textLayer")?.textContent || "").replace(/\s+/g, " ").trim();
         let context = text;
         if (pageText) {
@@ -2220,12 +2544,14 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         pdfDoc = doc;
         const total = doc.numPages || 0;
         pageLabels = [];
+        rawPageLabels = [];
         try {
             const rawLabels = typeof doc.getPageLabels === "function" ? await Promise.resolve(doc.getPageLabels()) : null;
             if (Array.isArray(rawLabels) && rawLabels.length >= total) {
-                pageLabels = rawLabels.slice(0, total).map((label: any) => String(label ?? "").trim());
+                rawPageLabels = rawLabels.slice(0, total).map((label: any) => String(label ?? "").trim());
             }
         } catch { /* 无页码标签或解析失败时回退为数字页码 */ }
+        pageLabels = mergePdfPageLabels(rawPageLabels, loadPdfPageLabelOverrides(path), total);
         const previousZoom = state.zoom || 1;
         state = {page: 1, total, zoom: setupOpts.preserveZoom ? previousZoom : previousZoom};
         container.innerHTML = `<div class="syfe-pdfview-shell">
@@ -2240,6 +2566,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--text" data-pdf-tool="square" title="拖拽绘制矩形">矩形</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="circle" title="拖拽绘制椭圆">椭圆</button>
                 <button class="b3-button b3-button--text" data-pdf-tool="line" title="拖拽绘制直线">直线</button>
+                <button class="b3-button b3-button--text" data-pdf-action="rect-select" title="矩形选区：拖拽框选页面区域并复制嵌入链接 ![[file.pdf#page=N&rect=...]]">矩形选区</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
                 <span class="syfe-pdfview-swatches" data-pdf-swatches title="语义配色方案色板"></span>
                 <input type="color" data-pdf-color value="#ffd400" title="标注颜色">
@@ -2286,7 +2613,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--outline" data-pdf-action="outline" title="浏览 PDF 书签 / 大纲目录并跳转页码">大纲</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="cite" title="生成 APA / MLA / Chicago / BibTeX / Markdown 学术引用">引用</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="copy-deeplink" title="复制当前页深链接 [[file.pdf#page=N]]">本页深链</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="copy-view-link" title="复制指向当前页与滚动/缩放位置的视图链接 [[file.pdf#page=N&offset=...]]">视图链接</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="add-outline" title="把当前页添加为 PDF 书签，并写回 PDF 大纲">加书签</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="page-labels" title="编辑当前 PDF 的页码标签（每行一页，留空沿用原标签）">页码标签</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="copy-annotations" title="把当前 PDF 的标注提取为 Markdown 列表并复制，每条带标注跳转链接">复制标注</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="export-note" title="把当前 PDF 的所有标注导出为 Markdown 笔记">导出笔记</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="auto-copy" title="开启后，在页面上选中文字即自动复制到剪贴板">选择即复制: 关</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="autosave" title="修改后自动写回 PDF">自动保存: 开</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
                 <button class="b3-button" data-pdf-action="save" title="把标注与页面修改写回原 PDF 文件">保存到 PDF</button>
@@ -2963,6 +3295,29 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 }
             } catch { /* ignore */ }
             return {page: state.page || 1, text: ""};
+        },
+        copyViewLink() {
+            return copyViewLink();
+        },
+        copyAnnotationsMarkdown() {
+            return copyAnnotationsMarkdown();
+        },
+        toggleAutoCopy() {
+            return toggleAutoCopy();
+        },
+        toggleRectSelection() {
+            if (!pagesEl) return false;
+            setRectSelectionArmed(!rectSelectArmed);
+            return rectSelectArmed;
+        },
+        openAddOutlineDialog() {
+            openAddOutlineDialog();
+        },
+        openPageLabelsDialog() {
+            openPageLabelsDialog();
+        },
+        getPageLabels() {
+            return pageLabels.slice();
         },
     };
 
