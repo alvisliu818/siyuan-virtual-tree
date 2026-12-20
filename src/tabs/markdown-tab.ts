@@ -11,7 +11,8 @@ import {applyPasteRules} from "../utils/linter";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
-import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel, setLiveContentProvider} from "../editor/model-manager";
+import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel, setLiveContentProvider, revertModelToSessionBaseline} from "../editor/model-manager";
+import {cancelPendingSave} from "../editor/pending-save-queue";
 import {readBinaryFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
 import {createBacklinkPanel, navigateBacklink, BacklinkPanel} from "../components/backlink-panel";
@@ -191,7 +192,6 @@ export interface MarkdownTabInstance {
     // 整篇替换(文档清洗用);仅源码模式支持,替换后立即保存
     _applyDocumentText?: (text: string) => Promise<boolean>;
     _closing?: boolean;
-    _autoSaveTimer?: number;
     _themeObserver?: MutationObserver;
     _keydownHandler?: (e: KeyboardEvent) => void;
     // 自定义命令菜单变化后刷新页头按钮;页签关闭时摘除
@@ -1553,18 +1553,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 } catch {
                     // 忽略
                 }
-                // 自动保存:每次编辑重置计时,停顿达到配置秒数后静默保存
-                if (self._autoSaveTimer) {
-                    window.clearTimeout(self._autoSaveTimer);
-                    self._autoSaveTimer = undefined;
-                }
-                const seconds = Number(plugin.config.markdownAutoSaveSeconds) || 0;
-                if (dirty && seconds > 0) {
-                    self._autoSaveTimer = window.setTimeout(() => {
-                        self._autoSaveTimer = undefined;
-                        if (!self._closing && isDirty(path)) void (self as any).save?.(true);
-                    }, seconds * 1000);
-                }
+                // 自动保存统一由 pending-save-queue 按 markDirty(path,true) 的逐路径事件排程,
+                // 这里只负责脏点/标题显示;不再为单个 Markdown 页签维护计时器
             };
 
             // 当前 Markdown 编辑器引擎(每次进入模式时**现读**,设置改完点模式按钮即生效)
@@ -1658,8 +1648,9 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 }
             };
 
-            // 保存:live 模式先同步当前编辑面内容到 model,再统一落盘
-            const save = async (silent = false) => {
+            // 保存:live 模式先同步当前编辑面内容到 model,再统一落盘。
+            // opts.autosave=true 来自 pending-save-queue(保留会话基线,供放弃更改回滚磁盘)。
+            const save = async (silent = false, opts?: {autosave?: boolean}) => {
                 if (self._saving) return;
                 self._saving = true;
                 try {
@@ -1705,7 +1696,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                             // 自动转换失败不阻断保存
                         }
                     }
-                    await saveModel(path);
+                    await saveModel(path, opts);
                     updateDirtyUI(false);
                     // current-view:frontmatter/规则变化检测(off=不处理 / notify=提示 / auto=自动切换)
                     if (self._model && !self.data?.mode) {
@@ -2798,13 +2789,17 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             }
             const self = this;
             const discardThenClose = () => {
-                markDirty(path, false);
+                // 放弃更改:回滚到会话基线(含自动保存已写盘的修改);先置 _closing 防止重入提示
                 self._closing = true;
-                try {
-                    self.parent?.close?.();
-                } catch {
-                    // 已关闭
-                }
+                void revertModelToSessionBaseline(path)
+                    .catch(() => markDirty(path, false))
+                    .finally(() => {
+                        try {
+                            self.parent?.close?.();
+                        } catch {
+                            // 已关闭
+                        }
+                    });
             };
         const saveThenClose = () => {
             // 保存后关闭(仅 live 模式需把编辑面内容同步到 model;syncLiveToModel
@@ -2843,10 +2838,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     if (value.length > 0) recordVersion(this._path, value, {kind: "auto", label: "关闭页签时快照"});
                 }
             } catch { /* 快照失败不影响关闭 */ }
-            if (this._autoSaveTimer) {
-                window.clearTimeout(this._autoSaveTimer);
-                this._autoSaveTimer = undefined;
-            }
+            cancelPendingSave(this._path || "");
             this._modelReloadOff?.();
             this._modelReloadOff = undefined;
             this._monacoThemeOff?.dispose();
