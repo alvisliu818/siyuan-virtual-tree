@@ -7,7 +7,8 @@
 // AI 请求本身仍走 api/ai.ts,这里只负责目录、选择与测活。
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, normalizeAiProtocol, type AiConfig, type AiProtocol} from "./ai";
-import {httpRequest} from "./http";
+import {httpRequest, type HttpRequestOptions} from "./http";
+import {normalizeProxyBypass, normalizeProxyUrl} from "./http-proxy";
 import {fetchCliModels, isCliProtocol} from "./cli-provider";
 import {getKnownModels} from "../utils/model-pricing";
 
@@ -54,12 +55,18 @@ export interface ModelHubState {
     chat: ModelRef | null;
     /** 默认识图模型 */
     vision: ModelRef | null;
+    /** 全局 HTTP(S) 代理 URL（桌面端生效；留空直连） */
+    proxyUrl: string;
+    /** 逗号分隔的代理排除主机列表 */
+    proxyBypass: string;
 }
 
 export interface ResolvedModel {
     provider: ModelProvider;
     model: string;
     vision: boolean;
+    proxyUrl?: string;
+    proxyBypass?: string;
 }
 
 function str(v: unknown, fallback = ""): string {
@@ -183,7 +190,7 @@ function normalizeRef(raw: any): ModelRef | null {
 }
 
 function emptyState(): ModelHubState {
-    return {version: 2, providers: [], chat: null, vision: null};
+    return {version: 2, providers: [], chat: null, vision: null, proxyUrl: "", proxyBypass: ""};
 }
 
 /** v1: profiles[] 每份配置只对应一个模型 */
@@ -231,6 +238,8 @@ function normalizeState(raw: any): ModelHubState {
                 : [],
             chat: normalizeRef(raw.chat),
             vision: normalizeRef(raw.vision),
+            proxyUrl: normalizeProxyUrl(raw.proxyUrl),
+            proxyBypass: normalizeProxyBypass(raw.proxyBypass),
         };
     }
     return migrateV1(raw);
@@ -334,6 +343,8 @@ export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promis
         })),
         chat: state.chat,
         vision: state.vision,
+        proxyUrl: normalizeProxyUrl(state.proxyUrl),
+        proxyBypass: normalizeProxyBypass(state.proxyBypass),
     });
 }
 
@@ -358,7 +369,13 @@ export function resolveModel(state: ModelHubState, ref: ModelRef | null): Resolv
     const provider = providerById(state, ref.providerId);
     if (!provider || !provider.enabled) return null;
     if (!provider.enabledModels.includes(ref.model)) return null;
-    return {provider, model: ref.model, vision: provider.visionModels.includes(ref.model)};
+    return {
+        provider,
+        model: ref.model,
+        vision: provider.visionModels.includes(ref.model),
+        proxyUrl: state.proxyUrl,
+        proxyBypass: state.proxyBypass,
+    };
 }
 
 /** 所有已启用 Provider 下的已勾选模型,按 Provider / 模型目录顺序 */
@@ -367,7 +384,13 @@ export function allModels(state: ModelHubState): ResolvedModel[] {
     for (const provider of state.providers) {
         if (!provider.enabled) continue;
         for (const model of provider.enabledModels) {
-            out.push({provider, model, vision: provider.visionModels.includes(model)});
+            out.push({
+                provider,
+                model,
+                vision: provider.visionModels.includes(model),
+                proxyUrl: state.proxyUrl,
+                proxyBypass: state.proxyBypass,
+            });
         }
     }
     return out;
@@ -397,6 +420,8 @@ export function toAiConfig(resolved: ResolvedModel): AiConfig {
         protocol: normalizeAiProtocol(resolved.provider.protocol),
         cliPath: resolved.provider.cliPath || "",
         cliReasoningEffort: resolved.provider.cliReasoningEffort || "low",
+        proxyUrl: normalizeProxyUrl(resolved.proxyUrl),
+        proxyBypass: normalizeProxyBypass(resolved.proxyBypass),
     };
 }
 
@@ -408,9 +433,16 @@ function modelsEndpoint(baseUrl: string): {url: string; ollama: boolean} {
 }
 
 /** 拉取模型目录：OpenAI 兼容 /models、Ollama /api/tags、Anthropic /models 或 Gemini /models。 */
-export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string; cliPath?: string; cliReasoningEffort?: string}): Promise<string[]> {
+export async function fetchProviderModels(
+    provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string; cliPath?: string; cliReasoningEffort?: string},
+    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass">,
+): Promise<string[]> {
     const protocol = normalizeAiProtocol(provider.protocol);
     if (isCliProtocol(protocol)) return fetchCliModels(protocol, provider.cliPath);
+    const proxyOpts: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass"> = {
+        proxyUrl: normalizeProxyUrl(proxy?.proxyUrl),
+        proxyBypass: normalizeProxyBypass(proxy?.proxyBypass),
+    };
     const baseUrl = str(provider.baseUrl);
     if (!baseUrl) throw new Error("请先填写 API 地址");
     if (protocol === "anthropic") {
@@ -418,7 +450,7 @@ export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl
         const url = /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
         const headers: Record<string, string> = {"Accept": "application/json", "anthropic-version": "2023-06-01"};
         if (provider.apiKey) headers["x-api-key"] = provider.apiKey;
-        const resp = await httpRequest(url, {method: "GET", headers});
+        const resp = await httpRequest(url, {method: "GET", headers, ...proxyOpts});
         const text = new TextDecoder().decode(resp.bytes);
         let json: any = null;
         try { json = JSON.parse(text); } catch { /* 非 JSON */ }
@@ -434,7 +466,7 @@ export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl
         const url = `${base}/models?pageSize=1000` + (provider.apiKey ? `&key=${encodeURIComponent(provider.apiKey)}` : "");
         const headers: Record<string, string> = {"Accept": "application/json"};
         if (provider.apiKey) headers["x-goog-api-key"] = provider.apiKey;
-        const resp = await httpRequest(url, {method: "GET", headers});
+        const resp = await httpRequest(url, {method: "GET", headers, ...proxyOpts});
         const text = new TextDecoder().decode(resp.bytes);
         let json: any = null;
         try { json = JSON.parse(text); } catch { /* 非 JSON */ }
@@ -470,7 +502,7 @@ export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl
     let lastError = "";
     for (const url of attempts) {
         try {
-            const resp = await httpRequest(url, {method: "GET", headers});
+            const resp = await httpRequest(url, {method: "GET", headers, ...proxyOpts});
             const text = new TextDecoder().decode(resp.bytes);
             let json: any = null;
             try { json = JSON.parse(text); } catch { /* 非 JSON */ }
@@ -493,11 +525,21 @@ export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl
 }
 
 /** 对单个模型做一次极短对话,用于批量测试 */
-export async function testModel(provider: ModelProvider, model: string): Promise<{ok: boolean; note: string; latencyMs: number}> {
+export async function testModel(
+    provider: ModelProvider,
+    model: string,
+    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass">,
+): Promise<{ok: boolean; note: string; latencyMs: number}> {
     if (!model) return {ok: false, note: "模型名为空", latencyMs: 0};
     const started = Date.now();
     try {
-        await chatCompletion(toAiConfig({provider, model, vision: provider.visionModels.includes(model)}), [
+        await chatCompletion(toAiConfig({
+            provider,
+            model,
+            vision: provider.visionModels.includes(model),
+            proxyUrl: normalizeProxyUrl(proxy?.proxyUrl),
+            proxyBypass: normalizeProxyBypass(proxy?.proxyBypass),
+        }), [
             {role: "user", content: "回复 pong"},
         ]);
         return {ok: true, note: `连接正常 (${Date.now() - started}ms)`, latencyMs: Date.now() - started};

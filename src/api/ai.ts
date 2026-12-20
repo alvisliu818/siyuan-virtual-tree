@@ -1,6 +1,7 @@
 // OpenAI 兼容 Chat Completions 客户端(llm-hub 的最小可用版)
 // 支持普通与流式对话；模型配置由 api/model-hub.ts 提供。
 import {httpRequest, httpStreamRequest} from "./http";
+import {normalizeProxyBypass, normalizeProxyUrl} from "./http-proxy";
 import {cliChatStream, isCliProtocol, type CliProtocol} from "./cli-provider";
 import {makeAiUsage, type AiUsage} from "../utils/model-pricing";
 
@@ -17,6 +18,10 @@ export interface AiConfig {
     cliPath?: string;
     /** Codex CLI 推理强度：low / medium / high / xhigh */
     cliReasoningEffort?: string;
+    /** 全局 HTTP(S) 代理 URL（桌面端生效，如 http://127.0.0.1:7890）；留空直连 */
+    proxyUrl?: string;
+    /** 逗号分隔的代理排除主机列表（如 api.openai.com, localhost） */
+    proxyBypass?: string;
 }
 
 export function normalizeAiProtocol(raw: unknown): AiProtocol {
@@ -85,7 +90,16 @@ export function normalizeAiConfig(raw: any): AiConfig {
         protocol: normalizeAiProtocol(raw?.protocol),
         cliPath: String(raw?.cliPath || "").trim(),
         cliReasoningEffort: String(raw?.cliReasoningEffort || "low").trim() || "low",
+        proxyUrl: normalizeProxyUrl(raw?.proxyUrl),
+        proxyBypass: normalizeProxyBypass(raw?.proxyBypass),
     };
+}
+
+/** 仅当配置了合法代理 URL 时才附带代理参数，避免无意义字段干扰请求选项。 */
+function httpProxyOptions(cfg: AiConfig): {proxyUrl?: string; proxyBypass?: string} {
+    const proxyUrl = normalizeProxyUrl(cfg.proxyUrl);
+    if (!proxyUrl) return {};
+    return {proxyUrl, proxyBypass: normalizeProxyBypass(cfg.proxyBypass)};
 }
 
 function endpointOf(baseUrl: string): string {
@@ -120,7 +134,7 @@ export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], optio
         temperature: options.temperature ?? 0.7,
         stream: false,
     });
-    const resp = await httpRequest(url, {method: "POST", headers, body});
+    const resp = await httpRequest(url, {method: "POST", headers, body, ...httpProxyOptions(cfg)});
     const text = new TextDecoder().decode(resp.bytes);
     let json: any = null;
     try {
@@ -286,6 +300,7 @@ async function openaiStreamDetailed(
         headers,
         body,
         signal: options.signal,
+        ...httpProxyOptions(cfg),
     }, chunk => {
         const text = decoder.decode(chunk, {stream: true});
         if (!text) return;
@@ -592,7 +607,7 @@ async function anthropicStreamDetailed(
         }
     };
 
-    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal}, chunk => {
+    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal, ...httpProxyOptions(cfg)}, chunk => {
         const text = decoder.decode(chunk, {stream: true});
         if (!text) return;
         rawText += text;
@@ -815,7 +830,7 @@ async function geminiStreamDetailed(
         try { handleJson(JSON.parse(data)); } catch { /* ignore */ }
     };
 
-    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal}, chunk => {
+    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal, ...httpProxyOptions(cfg)}, chunk => {
         const text = decoder.decode(chunk, {stream: true});
         if (!text) return;
         rawText += text;

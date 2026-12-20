@@ -5,6 +5,7 @@ import {Dialog, confirm, openTab, openWindow, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {isDetachedSiYuanWindow} from "../utils/window-role";
 import {normalizeAiProtocol, type AiProtocol} from "../api/ai";
+import {normalizeProxyBypass, normalizeProxyUrl} from "../api/http-proxy";
 import {cliProtocolLabel, isCliProtocol, verifyCliProvider, type CliProtocol} from "../api/cli-provider";
 import {
     catalogModels,
@@ -213,6 +214,13 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                     <button class="b3-button b3-button--text" id="syfe-mm-add">新增</button>
                 </div>
                 <div class="syfe-mm__list" id="syfe-mm-list"></div>
+                <div class="syfe-mm__proxy">
+                    <div class="syfe-mm__proxy-title"><span>网络代理</span><span class="syfe-mm__proxy-tag">全局</span></div>
+                    <input class="b3-text-field fn__block" id="syfe-mm-proxy-url" value="${escapeHTML(state.proxyUrl)}" placeholder="http://127.0.0.1:7890" title="桌面端 AI 请求走此 HTTP(S) 代理；留空直连" />
+                    <input class="b3-text-field fn__block" id="syfe-mm-proxy-bypass" value="${escapeHTML(state.proxyBypass)}" placeholder="排除主机：api.openai.com, localhost" title="逗号分隔；支持 .example.com / *.example.com 后缀匹配" />
+                    <button class="b3-button b3-button--outline syfe-mm__proxy-save" id="syfe-mm-proxy-save">保存代理</button>
+                    <div class="syfe-mm__proxy-status" id="syfe-mm-proxy-status">仅桌面端生效；留空直连</div>
+                </div>
                 <div class="syfe-mm__hint">一个 Provider 下可挂多个模型；勾选启用的模型会出现在 AI 对话/识图里。识图只显示勾选了「识图」的模型。</div>
             </div>
             <div class="syfe-mm__main" id="syfe-mm-main"></div>
@@ -228,6 +236,32 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
 
     const listEl = dialog.element.querySelector("#syfe-mm-list") as HTMLElement;
     const mainEl = dialog.element.querySelector("#syfe-mm-main") as HTMLElement;
+    const proxyUrlInput = dialog.element.querySelector("#syfe-mm-proxy-url") as HTMLInputElement | null;
+    const proxyBypassInput = dialog.element.querySelector("#syfe-mm-proxy-bypass") as HTMLInputElement | null;
+    const proxyStatusEl = dialog.element.querySelector("#syfe-mm-proxy-status") as HTMLElement | null;
+
+    const setProxyStatus = (text: string, isError = false): void => {
+        if (!proxyStatusEl) return;
+        proxyStatusEl.textContent = text;
+        proxyStatusEl.classList.toggle("syfe-mm__proxy-status--error", isError);
+    };
+
+    // 把侧栏代理输入写回 state；strict=true 时拒绝非法代理 URL
+    const commitProxyInputs = (strict: boolean): boolean => {
+        if (!proxyUrlInput && !proxyBypassInput) return true;
+        const rawUrl = (proxyUrlInput?.value ?? state.proxyUrl).trim();
+        const rawBypass = (proxyBypassInput?.value ?? state.proxyBypass).trim();
+        const url = rawUrl ? normalizeProxyUrl(rawUrl) : "";
+        if (strict && rawUrl && !url) {
+            setProxyStatus("代理 URL 无效，请填写 http://主机:端口", true);
+            return false;
+        }
+        state.proxyUrl = url;
+        state.proxyBypass = normalizeProxyBypass(rawBypass);
+        if (proxyUrlInput) proxyUrlInput.value = url;
+        if (proxyBypassInput) proxyBypassInput.value = state.proxyBypass;
+        return true;
+    };
 
     const currentProvider = (): ModelProvider | null => providerById(state, selectedProviderId);
     const keyOf = (providerId: string, model: string): string => `${providerId}::${model}`;
@@ -302,6 +336,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
     };
 
     const persist = async (note?: string): Promise<boolean> => {
+        if (!commitProxyInputs(true)) return false;
         try {
             await saveModelHub(plugin, state);
             if (note) showMessage(note, 1600, "info");
@@ -595,13 +630,15 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 setStatus(statusText);
                 return;
             }
+            if (!commitProxyInputs(true)) return;
             const snapshot = currentProvider();
             if (!snapshot) return;
             const btn = mainEl.querySelector("#syfe-mm-pull") as HTMLButtonElement;
             btn.disabled = true;
             setStatus("拉取模型目录中…");
+            setProxyStatus(state.proxyUrl ? (state.proxyBypass ? `代理 ${state.proxyUrl} · 排除 ${state.proxyBypass}` : `经代理 ${state.proxyUrl}`) : "直连（未配置代理）");
             try {
-                const list = await fetchProviderModels(snapshot);
+                const list = await fetchProviderModels(snapshot, {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass});
                 snapshot.availableModels = list;
                 snapshot.verified = true;
                 renderMain();
@@ -632,6 +669,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
 
         mainEl.querySelector("#syfe-mm-test")!.addEventListener("click", async () => {
             if (!commitForm(false) || testing) return;
+            if (!commitProxyInputs(true)) return;
             const models = [...p.enabledModels];
             if (!models.length) {
                 setStatus("先勾选要测试的模型");
@@ -647,7 +685,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             setStatus(`批量测试 ${models.length} 个模型…`);
             let ok = 0;
             for (const model of models) {
-                const result = await testModel(p, model);
+                const result = await testModel(p, model, {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass});
                 if (result.ok) ok++;
                 statuses.set(keyOf(p.id, model), {
                     kind: result.ok ? "ok" : "fail",
@@ -738,6 +776,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                 setStatus(statusText);
                 return;
             }
+            if (!commitProxyInputs(true)) return;
             void persist("模型配置已保存").then(() => {
                 render();
                 const st = mainEl.querySelector("#syfe-mm-status") as HTMLElement | null;
@@ -750,6 +789,14 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         renderList();
         renderMain();
     };
+
+    dialog.element.querySelector("#syfe-mm-proxy-save")?.addEventListener("click", () => {
+        if (!commitProxyInputs(true)) return;
+        const note = state.proxyUrl ? `代理已保存：${state.proxyUrl}` : "已关闭代理，恢复直连";
+        void persist(note).then(ok => {
+            if (ok) setProxyStatus(state.proxyUrl ? (state.proxyBypass ? `已保存 · 代理 ${state.proxyUrl}（排除 ${state.proxyBypass}）` : `已保存 · 经代理 ${state.proxyUrl}`) : "已保存 · 直连");
+        });
+    });
 
     dialog.element.querySelector("#syfe-mm-add")!.addEventListener("click", () => {
         // 已有选中项时先收集未保存的编辑;列表为空时 current() 为 null,不能因此拦住新增
