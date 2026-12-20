@@ -41,6 +41,75 @@ export function aiConfirm(options: AiConfirmOptions): Promise<boolean> {
     });
 }
 
+export interface AiSelectItem {
+    id: string;
+    label: string;
+    detail?: string;
+}
+
+export interface AiSelectOptions {
+    title: string;
+    message?: string;
+    items: AiSelectItem[];
+    okText?: string;
+    cancelText?: string;
+    danger?: boolean;
+}
+
+/** 多项选择确认（AI 批量编辑/删除/重命名）：返回勾选的 id 列表；取消返回 null。 */
+export function aiSelectItems(options: AiSelectOptions): Promise<string[] | null> {
+    return new Promise(resolve => {
+        let settled = false;
+        const done = (value: string[] | null) => {
+            if (settled) return;
+            settled = true;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(value);
+        };
+        const items = options.items || [];
+        const listHTML = items.map(item => `<label class="syfe-ai-select__item">
+    <input type="checkbox" data-select-id="${escapeHTML(item.id)}" checked>
+    <span class="syfe-ai-select__body">
+        <span class="syfe-ai-select__label">${escapeHTML(item.label)}</span>
+        ${item.detail ? `<span class="syfe-ai-select__detail">${escapeHTML(item.detail)}</span>` : ""}
+    </span>
+</label>`).join("");
+        const dlg = new Dialog({
+            title: options.title || "确认操作",
+            width: "680px",
+            content: `<div class="b3-dialog__content syfe-ai-select">
+    ${options.message ? `<div class="syfe-ai-select__msg">${escapeHTML(options.message)}</div>` : ""}
+    <label class="syfe-ai-select__all"><input type="checkbox" id="syfe-ai-select-all" checked> 全选（${items.length} 项）</label>
+    <div class="syfe-ai-select__list" id="syfe-ai-select-list">${listHTML}</div>
+</div>
+<div class="b3-dialog__action">
+    <button class="b3-button b3-button--cancel" id="syfe-ai-select-cancel" type="button">${escapeHTML(options.cancelText || "放弃")}</button>
+    <button class="b3-button ${options.danger ? "b3-button--remove" : "b3-button--text"}" id="syfe-ai-select-ok" type="button">${escapeHTML(options.okText || "应用勾选项")}</button>
+</div>`,
+        });
+        const boxes = Array.from(dlg.element.querySelectorAll<HTMLInputElement>("input[data-select-id]"));
+        const selectAll = dlg.element.querySelector("#syfe-ai-select-all") as HTMLInputElement | null;
+        const okBtn = dlg.element.querySelector("#syfe-ai-select-ok") as HTMLButtonElement | null;
+        const syncState = () => {
+            const checked = boxes.filter(b => b.checked).length;
+            if (selectAll) {
+                selectAll.checked = checked === boxes.length && boxes.length > 0;
+                selectAll.indeterminate = checked > 0 && checked < boxes.length;
+            }
+            if (okBtn) okBtn.disabled = checked === 0;
+        };
+        selectAll?.addEventListener("change", () => {
+            boxes.forEach(b => { b.checked = !!selectAll.checked; });
+            syncState();
+        });
+        boxes.forEach(b => b.addEventListener("change", syncState));
+        syncState();
+        okBtn?.addEventListener("click", () => done(boxes.filter(b => b.checked).map(b => b.dataset.selectId || "").filter(Boolean)));
+        dlg.element.querySelector("#syfe-ai-select-cancel")?.addEventListener("click", () => done(null));
+        dlg.element.querySelector(".b3-dialog__close")?.addEventListener("click", () => done(null));
+    });
+}
+
 export interface AiPromptOptions {
     title: string;
     message?: string;

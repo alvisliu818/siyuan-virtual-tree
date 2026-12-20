@@ -45,6 +45,14 @@ export const AI_CHAT_HISTORY_FILE = "ai-chat-history.json";
 export const MAX_AI_SESSIONS = 40;
 export const MAX_AI_MESSAGES = 200;
 export const MAX_AI_PROMPTS = 100;
+export const MAX_PREVIOUS_MESSAGES_LIMIT = 99;
+
+/** 仅保留当前消息及之前最多 maxPreviousMessages 条历史（对齐参考 limitConversationHistory）。 */
+export function limitConversationHistory<T>(messages: T[], maxPreviousMessages: number): T[] {
+    if (!Array.isArray(messages) || messages.length === 0) return [];
+    const limit = Math.max(0, Math.min(MAX_PREVIOUS_MESSAGES_LIMIT, Math.trunc(Number(maxPreviousMessages)) || 0));
+    return messages.slice(-(limit + 1));
+}
 
 let chatStoreLocked = false;
 let lastChatStoreError = "";
