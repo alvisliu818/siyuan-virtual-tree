@@ -1,4 +1,30 @@
-/* AI Agent Skills / 日志安全 / 工作流历史 / 回答朗读 扩展样式 */
+/* AI Agent Skills / 日志安全 / 工作流历史 / 回答朗读 / 语音对话 扩展样式 */
+.syfe-ai__sendrow {
+    flex-wrap: wrap;
+}
+
+.syfe-ai__voice-btn {
+    flex: none;
+    font-size: 12px;
+    padding: 2px 8px;
+    line-height: 1.4;
+}
+
+.syfe-ai__voice-btn--active {
+    color: var(--b3-theme-on-error, #fff);
+    background: var(--b3-theme-error, #d64545);
+    border-color: var(--b3-theme-error, #d64545);
+}
+
+.syfe-ai__voice-phrase {
+    flex: none;
+    width: 112px;
+    min-height: 24px;
+    height: 24px;
+    padding: 2px 6px;
+    font-size: 12px;
+}
+
 .syfe-ai__role {
     display: inline-flex;
     align-items: center;

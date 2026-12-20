@@ -42,6 +42,15 @@ import {aiConfirm} from "./ai-ui";
 import {buildContextMessage, collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
 import {
+    buildReadAloudSystemPrompt,
+    insertDictationAtCaret,
+    resolveConversationPaste,
+    resolveVoiceSubmitPaste,
+    resolveVoiceSubmitText,
+    speechRecognitionCtor,
+    VOICE_CHAT_MARKER,
+} from "../utils/ai-voice-chat";
+import {
     buildReferencesContext,
     emptyAiSlashStore,
     expandPromptVariables,
@@ -298,6 +307,11 @@ export function openAiChatDialog(plugin: Plugin): void {
                     <label class="syfe-ai__context" title="回答完成后自动用语音面板的朗读引擎读出来">
                         <input type="checkbox" id="syfe-ai-readaloud"> 朗读回答
                     </label>
+                    <button class="b3-button b3-button--outline syfe-ai__voice-btn" id="syfe-ai-voice-btn" type="button" title="连续语音听写：开启后自动朗读回答，说话停顿后再说话，末尾说发送口令即可发送（需浏览器支持语音识别）">语音对话</button>
+                    <label class="syfe-ai__context" title="粘贴或语音听写文本末尾出现发送口令时自动发送">
+                        <input type="checkbox" id="syfe-ai-voice-submit"> 口令发送
+                    </label>
+                    <input class="b3-text-field syfe-ai__voice-phrase" id="syfe-ai-voice-phrase" type="text" placeholder="口令：发送" title="粘贴/语音听写自动发送口令；留空使用默认「发送」">
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -372,6 +386,194 @@ export function openAiChatDialog(plugin: Plugin): void {
     readAloudEl.addEventListener("change", () => {
         try { window.localStorage.setItem(READ_ALOUD_KEY, readAloudEl.checked ? "1" : "0"); } catch { /* ignore */ }
     });
+    const voiceBtn = dialog.element.querySelector("#syfe-ai-voice-btn") as HTMLButtonElement;
+    const voiceSubmitEl = dialog.element.querySelector("#syfe-ai-voice-submit") as HTMLInputElement;
+    const voicePhraseEl = dialog.element.querySelector("#syfe-ai-voice-phrase") as HTMLInputElement;
+    const VOICE_SUBMIT_KEY = "syfe-ai-voice-submit";
+    const VOICE_PHRASE_KEY = "syfe-ai-voice-phrase";
+    try {
+        voiceSubmitEl.checked = window.localStorage.getItem(VOICE_SUBMIT_KEY) === "1";
+        voicePhraseEl.value = window.localStorage.getItem(VOICE_PHRASE_KEY) || "";
+    } catch { /* ignore */ }
+    voiceSubmitEl.addEventListener("change", () => {
+        try { window.localStorage.setItem(VOICE_SUBMIT_KEY, voiceSubmitEl.checked ? "1" : "0"); } catch { /* ignore */ }
+    });
+    voicePhraseEl.addEventListener("input", () => {
+        try { window.localStorage.setItem(VOICE_PHRASE_KEY, voicePhraseEl.value); } catch { /* ignore */ }
+    });
+
+    const voiceSR = speechRecognitionCtor();
+    let voiceActive = false;
+    let voicePaused = false;
+    let voiceDisposed = false;
+    let voiceRecognition: any = null;
+    let voiceRestartTimer: number | null = null;
+    let voicePrefix = "";
+    let voiceTranscript = "";
+
+    const updateVoiceButton = () => {
+        voiceBtn.disabled = !voiceSR;
+        voiceBtn.textContent = voiceActive ? "结束语音" : "语音对话";
+        voiceBtn.classList.toggle("syfe-ai__voice-btn--active", voiceActive);
+        voiceBtn.title = voiceSR
+            ? "连续语音听写：开启后自动朗读回答，说话停顿后再说话，末尾说发送口令即可发送"
+            : "当前环境不支持 Web Speech 语音识别；可用系统听写粘贴配合「口令发送」";
+    };
+    const clearVoiceRestartTimer = () => {
+        if (voiceRestartTimer !== null) {
+            window.clearTimeout(voiceRestartTimer);
+            voiceRestartTimer = null;
+        }
+    };
+    const resetVoiceDictationBuffer = () => {
+        voicePrefix = "";
+        voiceTranscript = "";
+    };
+    const composeVoiceInput = (prefix: string, transcript: string): string => {
+        if (!transcript) return prefix;
+        return insertDictationAtCaret(prefix, transcript, prefix.length, prefix.length).value;
+    };
+    const pauseVoiceRecognition = () => {
+        if (!voiceActive) return;
+        voicePaused = true;
+        clearVoiceRestartTimer();
+        const rec = voiceRecognition;
+        voiceRecognition = null;
+        if (rec) {
+            try { rec.onresult = null; rec.onerror = null; rec.onend = null; } catch { /* ignore */ }
+            try { rec.abort ? rec.abort() : rec.stop(); } catch { /* ignore */ }
+        }
+    };
+    function endVoiceSession(notice = false) {
+        if (!voiceActive && !voiceRecognition) return;
+        voiceActive = false;
+        voicePaused = true;
+        clearVoiceRestartTimer();
+        const rec = voiceRecognition;
+        voiceRecognition = null;
+        if (rec) {
+            try { rec.onresult = null; rec.onerror = null; rec.onend = null; } catch { /* ignore */ }
+            try { rec.stop ? rec.stop() : rec.abort(); } catch { /* ignore */ }
+        }
+        resetVoiceDictationBuffer();
+        updateVoiceButton();
+        if (notice) statusEl.textContent = "语音对话已结束";
+    }
+    const voiceErrorLabel = (err: string): string => {
+        const labels: Record<string, string> = {
+            "not-allowed": "麦克风权限被拒绝",
+            "service-not-allowed": "系统语音识别服务不可用",
+            "network": "语音识别需要网络连接",
+            "audio-capture": "没有检测到麦克风",
+            "aborted": "听写被中断",
+        };
+        return labels[err] || err;
+    };
+    const scheduleVoiceRestart = (delay = 250) => {
+        clearVoiceRestartTimer();
+        if (!voiceActive || voiceDisposed || busy) return;
+        voiceRestartTimer = window.setTimeout(() => {
+            voiceRestartTimer = null;
+            if (!voiceActive || voiceDisposed || busy) return;
+            startVoiceRecognition();
+        }, delay);
+    };
+    function startVoiceRecognition() {
+        if (!voiceSR || !voiceActive || voiceDisposed || busy || voiceRecognition) return;
+        let rec: any;
+        try {
+            rec = new voiceSR();
+        } catch (e) {
+            showMessage(`无法开始语音对话：${(e as Error)?.message || e}`, 4000, "error");
+            endVoiceSession();
+            return;
+        }
+        rec.lang = "zh-CN";
+        rec.continuous = true;
+        rec.interimResults = true;
+        voiceRecognition = rec;
+        let instanceFinal = "";
+        let interim = "";
+        rec.onresult = (ev: any) => {
+            if (voiceRecognition !== rec || !voiceActive || busy) return;
+            let finalPart = "";
+            let interimPart = "";
+            for (let i = ev.resultIndex || 0; i < ev.results.length; i++) {
+                const res = ev.results[i];
+                const text = res?.[0]?.transcript || "";
+                if (res?.isFinal) finalPart += text;
+                else interimPart += text;
+            }
+            if (finalPart) instanceFinal += finalPart;
+            interim = interimPart;
+            const full = composeVoiceInput(voicePrefix, voiceTranscript + instanceFinal + interim);
+            inputEl.value = full;
+            updateSuggest();
+            if (finalPart && voiceSubmitEl.checked) {
+                const resolved = resolveVoiceSubmitText(full, voicePhraseEl.value);
+                if (resolved && resolved.text.trim()) {
+                    inputEl.value = resolved.text;
+                    updateSuggest();
+                    void send();
+                }
+            }
+        };
+        rec.onerror = (ev: any) => {
+            if (voiceRecognition !== rec) return;
+            const err = String(ev?.error || "unknown");
+            if (err === "no-speech" || err === "aborted") return;
+            const label = voiceErrorLabel(err);
+            statusEl.textContent = `语音识别错误：${label}`;
+            if (err === "not-allowed" || err === "service-not-allowed" || err === "audio-capture") {
+                showMessage(`语音对话失败：${label}`, 4500, "error");
+                endVoiceSession();
+            }
+        };
+        rec.onend = () => {
+            if (voiceRecognition !== rec) return;
+            voiceRecognition = null;
+            if (instanceFinal) voiceTranscript += instanceFinal;
+            if (voiceActive && !busy && !voicePaused && !voiceDisposed) scheduleVoiceRestart(250);
+        };
+        try {
+            rec.start();
+        } catch (e) {
+            voiceRecognition = null;
+            showMessage(`无法开始语音听写：${(e as Error)?.message || e}`, 4000, "error");
+            endVoiceSession();
+        }
+    }
+    function startVoiceSession() {
+        if (!voiceSR) return;
+        voiceActive = true;
+        voicePaused = false;
+        resetVoiceDictationBuffer();
+        voicePrefix = inputEl.value;
+        // 与参考语音会话一致：开启连续语音时自动打开回答朗读。
+        if (!readAloudEl.checked) {
+            readAloudEl.checked = true;
+            try { window.localStorage.setItem(READ_ALOUD_KEY, "1"); } catch { /* ignore */ }
+        }
+        updateVoiceButton();
+        statusEl.textContent = "语音对话已开启：说完停顿，末尾说发送口令即可发送";
+        startVoiceRecognition();
+    }
+    updateVoiceButton();
+    voiceBtn.addEventListener("click", () => {
+        if (voiceActive) endVoiceSession(true);
+        else startVoiceSession();
+    });
+    const pauseVoiceForSend = () => {
+        if (!voiceActive) return;
+        pauseVoiceRecognition();
+        resetVoiceDictationBuffer();
+    };
+    const originalDialogDestroy = dialog.destroy.bind(dialog);
+    (dialog as any).destroy = () => {
+        voiceDisposed = true;
+        try { endVoiceSession(); } catch { /* ignore */ }
+        originalDialogDestroy();
+    };
 
     let skillCatalog: AgentSkill[] = [];
     let activeSkillIds: string[] = [];
@@ -859,6 +1061,7 @@ export function openAiChatDialog(plugin: Plugin): void {
 
     const loadSession = async (target: AiChatSession) => {
         if (busy) return;
+        endVoiceSession(true);
         session = target;
         history = target.messages;
         store.activeId = target.id;
@@ -877,6 +1080,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             abortController?.abort();
             return;
         }
+        endVoiceSession(true);
         session = null;
         history = [];
         store.activeId = "";
@@ -991,6 +1195,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         sendBtn.textContent = "停止";
         statusEl.textContent = "请求中…";
         inputEl.value = "";
+        pauseVoiceForSend();
         promptIdx = -1;
         promptDraft = "";
         if (!session) {
@@ -1056,6 +1261,10 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(styleEl?.value) as AiChatStyle);
         if (stylePrompt) systemContent = systemContent ? `${systemContent}\n\n${stylePrompt}` : stylePrompt;
+        if (readAloudEl.checked) {
+            const readPrompt = buildReadAloudSystemPrompt();
+            systemContent = systemContent ? `${systemContent}\n\n${readPrompt}` : readPrompt;
+        }
         let activeSkills: AgentSkill[] = [];
         try {
             const wantedSkills = new Set(activeSkillIds);
@@ -1303,6 +1512,10 @@ export function openAiChatDialog(plugin: Plugin): void {
             abortController = null;
             sendBtn.textContent = "发送";
             sendBtn.disabled = false;
+            if (voiceActive && !voiceDisposed) {
+                voicePaused = false;
+                scheduleVoiceRestart(1500);
+            }
             try {
                 inputEl.focus();
             } catch { /* ignore */ }
@@ -1420,12 +1633,54 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         void send();
     });
-    inputEl.addEventListener("input", () => {
+    inputEl.addEventListener("input", (event) => {
+        if (voiceSubmitEl.checked && !busy && !(event as InputEvent).isComposing) {
+            const resolved = resolveVoiceSubmitText(inputEl.value, voicePhraseEl.value);
+            if (resolved && resolved.text.trim()) {
+                inputEl.value = resolved.text;
+                updateSuggest();
+                void send();
+                return;
+            }
+        }
         if (!inputEl.value.trim()) {
             pendingSlash = null;
             pendingSkill = null;
         }
         updateSuggest();
+    });
+    inputEl.addEventListener("paste", (event: ClipboardEvent) => {
+        const pasted = event.clipboardData?.getData("text/plain") || "";
+        if (!pasted) return;
+        const start = inputEl.selectionStart ?? inputEl.value.length;
+        const end = inputEl.selectionEnd ?? start;
+        const conversation = resolveConversationPaste(inputEl.value, pasted, start, end);
+        if (conversation) {
+            event.preventDefault();
+            if (!voiceActive || busy) {
+                const transcript = pasted.split(VOICE_CHAT_MARKER).join("").trim();
+                const inserted = insertDictationAtCaret(inputEl.value, transcript, start, end);
+                inputEl.value = inserted.value;
+                try { inputEl.setSelectionRange(inserted.caret, inserted.caret); } catch { /* ignore */ }
+                updateSuggest();
+            } else if (conversation.end) {
+                endVoiceSession(true);
+            } else if (conversation.text.trim()) {
+                inputEl.value = conversation.text;
+                updateSuggest();
+                void send();
+            }
+            return;
+        }
+        if (voiceSubmitEl.checked) {
+            const resolved = resolveVoiceSubmitPaste(inputEl.value, pasted, start, end, voicePhraseEl.value);
+            if (resolved && resolved.text.trim()) {
+                event.preventDefault();
+                inputEl.value = resolved.text;
+                updateSuggest();
+                void send();
+            }
+        }
     });
     inputEl.addEventListener("click", () => updateSuggest());
     inputEl.addEventListener("keyup", e => {
