@@ -474,3 +474,22 @@ export function audioDurationOf(buffer: AudioBuffer | AudioChannelData): number 
         : (buffer.channels[0]?.length || 0);
     return frames / sr;
 }
+
+// ===== 录音逐轨增益（参考 audio-recorder recording/mixMath.ts）=====
+
+export const MIN_TRACK_GAIN_DB = -24;
+export const MAX_TRACK_GAIN_DB = 24;
+
+/** 把增益（dB）夹紧到参考实现范围 [-24, +24]；非数字/空值回退 0 dB。 */
+export function clampTrackGainDb(raw: unknown): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 0;
+    const clamped = Math.max(MIN_TRACK_GAIN_DB, Math.min(MAX_TRACK_GAIN_DB, n));
+    return Math.round(clamped * 10) / 10;
+}
+
+/** dB → 线性增益因子：gainFactor(db) = 10^(db/20)，0 dB 为 1。 */
+export function trackGainFactor(db: unknown): number {
+    const d = clampTrackGainDb(db);
+    return d === 0 ? 1 : Math.pow(10, d / 20);
+}

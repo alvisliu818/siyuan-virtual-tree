@@ -358,7 +358,7 @@ import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShell
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
-import {openAdvancedUriDialog, installAdvancedUriLinkHandler} from "./utils/advanced-uri";
+import {openAdvancedUriDialog, installAdvancedUriLinkHandler, runAdvancedUri} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {openPluginManagerDialog} from "./components/plugin-manager-dialog";
 import {openReferenceResourcesDialog} from "./components/reference-resources-dialog";
@@ -464,6 +464,8 @@ import {
     convertAudioFileToWav as runAudioConvertWav,
     mergeAudioFiles as runAudioMergeFiles,
     splitAudioFile as runAudioSplitFile,
+    clampTrackGainDb,
+    trackGainFactor,
     type AudioCleanupOptions,
     type ChannelMode,
 } from "./utils/audio-tools";
@@ -5783,6 +5785,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return writeFile(path, content);
     }
 
+    runAdvancedUriForTest(raw: string): Promise<{action: string; message: string; path?: string}> {
+        return runAdvancedUri(this as any, raw);
+    }
+
     flushTracetime(): Promise<void> {
         return flushTracetimeData();
     }
@@ -7310,6 +7316,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {ok: true, path: res.path, bytes: res.bytes.length, tracks: res.tracks, sampleRate: res.sampleRate, channels: res.channels};
     }
 
+    // 测试/脚本用:录音增益换算与录制配置读取
+    trackGainForTest(db: unknown): {db: number; factor: number} {
+        return {db: clampTrackGainDb(db), factor: trackGainFactor(db)};
+    }
+
+    async getMediaJournalConfigForTest(): Promise<any> {
+        return await (this as any).loadData("media-journal.json");
+    }
+
     // 测试/脚本用:读取/写入转写设置
     async getAudioTranscribeSettingsForTest(): Promise<AudioTranscribeSettings> {
         return await loadAudioTranscribeSettings(this);
@@ -8787,7 +8802,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
-        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；参考 audio-recorder 新增多轨录音（最多 8 路，可合并或每轨单独保存）、系统音频混录（Windows，与麦克风混合）、IndexedDB 分块崩溃恢复（未保存关闭下次打开可恢复）与快速口述；音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；参考 audio-recorder 新增多轨录音（最多 8 路，可合并或每轨单独保存）、系统音频混录（Windows，与麦克风混合）、录制中实时打点（保存时写入媒体标记 media-marks.json）、逐轨/单轨/系统音频独立增益（-24 ~ +24 dB，WebAudio GainNode 应用）、IndexedDB 分块崩溃恢复（未保存关闭下次打开可恢复）与快速口述；音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
 
         const quickNoteBtn = document.createElement("button");
         quickNoteBtn.className = "b3-button b3-button--outline";
@@ -9118,7 +9133,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         advUriBtn.className = "b3-button b3-button--outline";
         advUriBtn.textContent = "执行高级 URI…";
         advUriBtn.addEventListener("click", () => openAdvancedUriDialog(this as any));
-        addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令，daily=true 按日记配置定位/创建今日日记，frontmatterkey 读/写 YAML 字段并支持 [key1,key2,0] 嵌套路径；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；Obsidian 专属 workspace/canvas 等明确报错", advUriBtn);
+        addRow("tools", "高级 URI", "从 Obsidian advanced-uri 迁移的思源等价版：命令面板或本行打开执行框，支持 obsidian://advanced-uri?… 与 adv-uri；可按 filepath/filename 打开，append/prepend/overwrite/new 写入，heading/block/line 定位插入，search/searchregex 替换，exists/reveal，执行插件命令，daily=true 按日记配置定位/创建今日日记，frontmatterkey 读/写 YAML 字段并支持 [key1,key2,0] 嵌套路径；文档内的高级 URI 链接点击也会被插件捕获（写操作/命令先确认）；支持 uid 按 frontmatter 查找/写入、canvasnodes 选中节点并缩放、canvasviewport 设置画布平移/缩放；Obsidian 专属 workspace/saveworkspace/settingid/updateplugins/bookmark/eval 明确报错", advUriBtn);
 
         const occBtn = document.createElement("button");
         occBtn.className = "b3-button b3-button--outline";

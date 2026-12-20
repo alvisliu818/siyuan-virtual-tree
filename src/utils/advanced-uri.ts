@@ -13,8 +13,10 @@
 //   exists、reveal、commandname / commandid、clipboard、openmode/newpane、
 //   daily=true（按思源日记配置定位/创建今日日记并打开或追加）、
 //   frontmatterkey（读写 YAML frontmatter，支持 [key1,key2,0] 嵌套路径）、
-//   data + separator。Obsidian 专属的 workspace / canvas / settingid /
-//   updateplugins 等宿主能力不在这里硬编，遇到时给出明确提示。
+//   uid（按 frontmatter uid 查找/写入）、canvasnodes（选中节点并缩放）、
+//   canvasviewport（设置画布平移/缩放，支持 - 不改与 --N/++N 相对调整）、
+//   data + separator。Obsidian 专属的 workspace / saveworkspace / settingid /
+//   updateplugins / bookmark / eval 等宿主能力不在这里硬编，遇到时给出明确提示。
 import {Dialog, showMessage} from "siyuan";
 import {postJSON, readDir, readTextFile, writeFile, mkdir} from "../api/file";
 import {openFileTab, type OpenTabOptions} from "../tabs/editor-tab";
@@ -22,6 +24,7 @@ import {setPendingRef} from "./file-ref";
 import {basename, dirname, normalizePath} from "./path";
 import {revealInFileTree} from "../components/file-tree";
 import {openSiyuanDoc} from "../components/entry-menu";
+import {openCanvasTab} from "../tabs/canvas-tab";
 import {localDateKey, resolveJournalTarget, findJournalDoc, ensureJournalDoc} from "../journals/core";
 import {parseYamlSubset, stringifyYamlSubset} from "./nested-yaml";
 import {splitFrontmatter} from "./property-parse";
@@ -57,7 +60,7 @@ function queryOf(raw: string): string {
     }
     if (s.startsWith("?")) return s.slice(1);
     // 允许直接粘贴 filepath=...&mode=append&data=...
-    if (/(^|&)(filepath|filename|daily|frontmatterkey|exists|reveal|commandname|commandid)=/.test(s)) return s;
+    if (/(^|&)(filepath|filename|daily|frontmatterkey|uid|canvasnodes|canvasviewport|exists|reveal|commandname|commandid)=/.test(s)) return s;
     return "";
 }
 
@@ -65,7 +68,15 @@ export function parseAdvancedUri(raw: string): AdvancedUriParams | null {
     const q = queryOf(raw);
     if (!q) return null;
     const params: AdvancedUriParams = {};
-    for (const [k, v] of new URLSearchParams(q)) params[k] = v;
+    // 不用 URLSearchParams：它会把 "+" 当空格，导致 canvasviewport 的 ++N 相对调整与 base64 data 中的 "+" 被破坏。
+    for (const part of q.split("&")) {
+        if (!part) continue;
+        const eq = part.indexOf("=");
+        const rawKey = eq >= 0 ? part.slice(0, eq) : part;
+        const rawVal = eq >= 0 ? part.slice(eq + 1) : "";
+        if (!rawKey) continue;
+        params[decodeMaybe(rawKey)] = decodeMaybe(rawVal);
+    }
     return params;
 }
 
@@ -242,6 +253,146 @@ async function findFileByName(filename: string): Promise<string | null> {
         }
     }
     return null;
+}
+
+const UID_SCAN_SKIP_DIRS = new Set(["storage", "plugins", "widgets", "assets", "emojis", "snippets", "themes", "appearance", "av"]);
+
+let uidCache: {at: number; map: Map<string, string>} | null = null;
+const UID_CACHE_TTL_MS = 3000;
+
+function rememberResolvedUid(uid: string, path: string): void {
+    if (uid && path && uidCache) uidCache.map.set(uid, path);
+}
+
+async function buildUidMap(): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const stack: string[] = ["/data"];
+    let seen = 0;
+    while (stack.length && seen < MAX_FIND_FILES) {
+        const dir = stack.pop()!;
+        let entries;
+        try {
+            entries = await readDir(dir);
+        } catch {
+            continue;
+        }
+        for (const e of entries) {
+            const name = String(e.name || "");
+            if (!name || name.startsWith(".")) continue;
+            const p = `${dir}/${name}`;
+            if (e.isDir) {
+                if (dir === "/data" && UID_SCAN_SKIP_DIRS.has(name.toLowerCase())) continue;
+                stack.push(p);
+                continue;
+            }
+            if (!/\.md$/i.test(name)) continue;
+            seen++;
+            try {
+                const text = await readTextFile(p);
+                const split = splitFrontmatter(text);
+                if (!split || !split.raw) continue;
+                const parsed = parseYamlSubset(split.raw);
+                if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) continue;
+                const rawUid = (parsed.value as Record<string, unknown>).uid;
+                if (rawUid === undefined || rawUid === null) continue;
+                if (typeof rawUid === "object") {
+                    map.set(JSON.stringify(rawUid), p);
+                } else {
+                    const key = String(rawUid);
+                    if (!map.has(key)) map.set(key, p);
+                }
+            } catch {
+                // 忽略无法读取或解析的文件，继续查找
+            }
+            if (seen >= MAX_FIND_FILES) break;
+        }
+    }
+    return map;
+}
+
+/** /data 下按 Markdown frontmatter 的 uid 字段查找文件；与参考仓库 getFrontmatterUIDs 语义一致（短 TTL 缓存）。 */
+async function findFileByUid(uid: string): Promise<string | null> {
+    const want = String(uid || "").trim();
+    if (!want) return null;
+    if (!uidCache || Date.now() - uidCache.at > UID_CACHE_TTL_MS) {
+        uidCache = {at: Date.now(), map: await buildUidMap()};
+    }
+    return uidCache.map.get(want) || null;
+}
+
+/** 把 uid 写入/更新到 Markdown frontmatter 的顶层 uid 字段，正文与其余字段保持不变。 */
+function withFrontmatterUid(content: string, uid: string): string {
+    const want = String(uid || "").trim();
+    if (!want) return content;
+    const split = splitFrontmatter(content);
+    const rawYaml = split ? split.raw : "";
+    const parsed = rawYaml ? parseYamlSubset(rawYaml) : {ok: true, value: {} as Record<string, unknown>};
+    if (!parsed.ok) throw new Error(`frontmatter 解析失败: ${(parsed as {error?: string}).error || "格式错误"}`);
+    const parsedValue = parsed.ok ? parsed.value : undefined;
+    let root: Record<string, unknown> = parsedValue && typeof parsedValue === "object" && !Array.isArray(parsedValue)
+        ? {...(parsedValue as Record<string, unknown>)}
+        : {};
+    if (root.uid !== undefined && root.uid !== null && String(root.uid) === want) return content;
+    root.uid = want;
+    const yaml = stringifyYamlSubset(root);
+    const body = split ? split.body : content.replace(/^\uFEFF/, "");
+    return yaml ? `---\n${yaml}\n---\n${body}` : body;
+}
+
+async function waitForCanvasDom(path: string, tries = 40): Promise<boolean> {
+    for (let i = 0; i < tries; i++) {
+        const found = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab"))
+            .some(el => el.dataset.syfePath === path);
+        if (found) return true;
+        await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return false;
+}
+
+const CANVAS_URI_EVENT = "syfe:canvas-uri";
+
+async function runCanvasUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    let path = params.filepath ? normalizeTargetPath(params.filepath) : "";
+    if (!path) {
+        const els = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab[data-syfe-path]"))
+            .filter(el => el.getBoundingClientRect().width > 0);
+        path = els[els.length - 1]?.dataset.syfePath || "";
+    }
+    if (!path) throw new Error("canvasnodes/canvasviewport 需要 filepath 指向 .canvas 或先打开一个 Canvas 页签");
+    if (!/\.canvas$/i.test(path)) throw new Error(`canvasnodes/canvasviewport 的 filepath 必须是 .canvas 文件: ${path}`);
+    if (!(await pathExists(path))) throw new Error(`Canvas 文件不存在: ${path}`);
+    const detail: {path: string; selectNodes?: string[]; viewport?: {x: string; y: string; zoom: string}} = {path};
+    const parts: string[] = [];
+    if (params.canvasnodes !== undefined) {
+        const ids = String(params.canvasnodes).split(",").map(s => s.trim()).filter(Boolean);
+        if (!ids.length) throw new Error("canvasnodes 需要逗号分隔的节点 id");
+        let nodes: any[] = [];
+        try {
+            const parsed = JSON.parse(await readTextFile(path));
+            nodes = Array.isArray(parsed?.nodes) ? parsed.nodes : [];
+        } catch (e) {
+            throw new Error(`读取 Canvas 失败: ${(e as Error)?.message || e}`);
+        }
+        const existing = new Set(nodes.map(n => String(n?.id || "")).filter(Boolean));
+        const valid = ids.filter(id => existing.has(id));
+        if (!valid.length) throw new Error(`Canvas 中找不到节点: ${ids.join(", ")}`);
+        detail.selectNodes = valid;
+        parts.push(`选中 ${valid.length} 个节点`);
+    }
+    if (params.canvasviewport !== undefined) {
+        const vals = String(params.canvasviewport).split(",").map(s => s.trim());
+        if (vals.length !== 3) throw new Error("canvasviewport 需要 x,y,zoom 三个值（未知维度用 -）");
+        detail.viewport = {x: vals[0], y: vals[1], zoom: vals[2]};
+        parts.push(`视口 ${params.canvasviewport}`);
+    }
+    const alreadyOpen = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab"))
+        .some(el => el.dataset.syfePath === path);
+    if (!alreadyOpen) {
+        openCanvasTab(plugin, path, {forceNewTab: params.newpane === "true" || String(params.openmode || "").toLowerCase() === "new"});
+        await waitForCanvasDom(path);
+    }
+    window.dispatchEvent(new CustomEvent(CANVAS_URI_EVENT, {detail}));
+    return {action: "canvas", message: `已${parts.join("，")}: ${path}`, path};
 }
 
 function activePath(): string {
@@ -489,7 +640,7 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
     const params = parseAdvancedUri(raw);
     if (!params) throw new Error("不是 advanced-uri：需要 obsidian://advanced-uri?… 或 filepath=…&…");
 
-    const unsupported = ["workspace", "saveworkspace", "canvasnodes", "canvasviewport", "settingid", "updateplugins", "bookmark", "uid", "eval"];
+    const unsupported = ["workspace", "saveworkspace", "settingid", "updateplugins", "bookmark", "eval"];
     const hit = unsupported.find(k => params[k] !== undefined);
     if (hit) {
         throw new Error(`参数 ${hit} 是 Obsidian 宿主专属能力，思源侧未迁移；请使用对应思源功能`);
@@ -502,6 +653,26 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
         return {action: "command", message: `已执行命令: ${command.name || command.langKey || params.commandname || params.commandid}`};
     }
 
+    if (params.canvasnodes !== undefined || params.canvasviewport !== undefined) {
+        return await runCanvasUri(plugin, params);
+    }
+
+    // uid：参考 onUriCall —— 先按 frontmatter uid 查文件并覆盖 filepath；查不到时若有 filepath 则稍后写入 uid。
+    const uidParam = String(params.uid || "").trim();
+    let uidNeedsWrite = false;
+    let resolvedPath = "";
+    if (uidParam) {
+        const found = await findFileByUid(uidParam);
+        if (found) {
+            resolvedPath = found;
+            params.filepath = found;
+        } else if (!params.filepath && !params.filename) {
+            throw new Error(`找不到 uid=${uidParam} 的文件`);
+        } else {
+            uidNeedsWrite = true;
+        }
+    }
+
     if (params.frontmatterkey !== undefined) {
         return await runFrontmatterKey(plugin, params);
     }
@@ -509,8 +680,10 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
         return await runDailyUri(plugin, params);
     }
 
-    let path = "";
-    if (params.filepath) path = normalizeTargetPath(params.filepath);
+    let path = resolvedPath;
+    if (path) {
+        // 已由 uid 解析
+    } else if (params.filepath) path = normalizeTargetPath(params.filepath);
     else if (params.filename) path = await findFileByName(params.filename) || "";
     else path = activePath();
 
@@ -569,7 +742,13 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
         const exists = await pathExists(path);
         const mode = String(params.mode || "").toLowerCase();
         if (!mode && exists) {
-            const line = searchLineOf(await readTextFile(path), params.search || "", !!params.searchregex);
+            const existingText = await readTextFile(path);
+            if (uidNeedsWrite) {
+                const withUid = withFrontmatterUid(existingText, uidParam);
+                if (withUid !== existingText) await writeTarget(path, withUid);
+                rememberResolvedUid(uidParam, path);
+            }
+            const line = searchLineOf(existingText, params.search || "", !!params.searchregex);
             if (line) params.__line = String(line);
             if (params.openmode !== "silent") openPath(plugin, path, params);
             return {action: "open", message: `文件已存在，未写入（需要覆盖请加 mode=overwrite）: ${path}`, path};
@@ -598,7 +777,9 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
             if (params.openmode !== "silent") openPath(plugin, target, params);
             return {action: "open", message: `未知 mode=${mode}，按打开处理: ${target}`, path: target};
         }
+        if (uidNeedsWrite) next = withFrontmatterUid(next, uidParam);
         await writeTarget(target, next);
+        if (uidNeedsWrite) rememberResolvedUid(uidParam, target);
         if (params.openmode !== "silent") openPath(plugin, target, params);
         return {action: "write", message: `已写入 ${target}${mode ? `（${mode}）` : ""}`, path: target};
     }
@@ -615,7 +796,15 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
 
     if (path) {
         if (!(await pathExists(path))) throw new Error(`文件不存在: ${path}`);
-        const content = await readTextFile(path);
+        let content = await readTextFile(path);
+        if (uidNeedsWrite) {
+            const withUid = withFrontmatterUid(content, uidParam);
+            if (withUid !== content) {
+                await writeTarget(path, withUid);
+                content = withUid;
+            }
+            rememberResolvedUid(uidParam, path);
+        }
         if (params.heading) {
             const h = findHeading(content.split(/\r?\n/), params.heading);
             if (!h) throw new Error(`找不到标题: ${params.heading}`);
@@ -712,7 +901,9 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
                 <code>filepath=…&amp;mode=append&amp;data=…</code>。路径相对思源 /data；
                 动作：打开、写入（append/prepend/overwrite/new）、按 heading/block/line 插入、
                 搜索替换、exists、reveal、执行插件命令、daily=true 按日记配置定位/创建今日日记、
-                frontmatterkey 读写 YAML 字段（支持 [key1,key2,0] 嵌套路径）。写操作会立即落盘。
+                frontmatterkey 读写 YAML 字段（支持 [key1,key2,0] 嵌套路径）、
+                uid 按 frontmatter uid 查找文件或写入 uid、canvasnodes 选中节点并缩放、
+                canvasviewport 设置画布平移/缩放（x,y,zoom，- 表示不改，--N/++N 相对调整）。写操作会立即落盘。
             </div>
             <textarea class="b3-text-field syfe-advuri__input" id="syfe-advuri-input" spellcheck="false" placeholder="${escapeHtml(sample)}"></textarea>
             <div class="fn__flex syfe-advuri__actions">
@@ -723,8 +914,8 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
             </div>
             <pre class="syfe-advuri__result" id="syfe-advuri-result"></pre>
             <div class="syfe-advuri__hint">
-                未迁移的 Obsidian 宿主能力：workspace / canvas / settingid / updateplugins /
-                bookmark / uid / eval；这些会直接报错，不会静默改文件。
+                未迁移的 Obsidian 宿主能力：workspace / saveworkspace / settingid / updateplugins /
+                bookmark / eval；这些会直接报错，不会静默改文件。
             </div>
         </div>`,
     });
