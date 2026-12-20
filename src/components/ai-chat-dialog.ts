@@ -4,7 +4,8 @@
 // 请求走 api/http 的 Node/内核代理，模型来自「AI 模型管理」v2。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
+import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, normalizeAiProtocol, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
+import {isCliProtocol} from "../api/cli-provider";
 import {AI_CHAT_STYLE_OPTIONS, aiChatStylePrompt, normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {
     allModels,
@@ -797,7 +798,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         if (busy) return;
         const rawText = inputEl.value.trim();
         if (!rawText) return;
-        if (!current || !cfg.baseUrl || !cfg.model) {
+        if (!current || !cfg.model || (!isCliProtocol(normalizeAiProtocol(cfg.protocol)) && !cfg.baseUrl)) {
             statusEl.textContent = "先打开「模型管理」建立 Provider 并勾选模型";
             return;
         }
