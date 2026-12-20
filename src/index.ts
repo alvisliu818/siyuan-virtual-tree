@@ -526,6 +526,7 @@ import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
 import {openAiWebSearchDialog} from "./components/ai-web-search-dialog";
 import {chatCompletionStreamDetailed} from "./api/ai";
+import {httpRequest, httpStreamRequest} from "./api/http";
 import {catalogModels} from "./api/model-hub";
 import {
     calculateCost,
@@ -6625,6 +6626,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openDashboardCardFloatingForTest(cardKey: string): any {
         return openDashboardCardFloating(this, cardKey);
+    }
+
+    /** 测试钩子：验证 Node 传输层显式代理（非流式 + 流式）。 */
+    async testHttpProxyForTest(
+        url: string,
+        opts: {proxyUrl?: string; proxyBypass?: string} = {},
+    ): Promise<{status: number; text: string; streamStatus: number; streamText: string; streamChunkBytes: number}> {
+        const resp = await httpRequest(url, {method: "GET", ...opts});
+        let streamChunkBytes = 0;
+        const streamResp = await httpStreamRequest(url, {method: "GET", ...opts}, chunk => {
+            streamChunkBytes += chunk.length;
+        });
+        return {
+            status: resp.status,
+            text: new TextDecoder().decode(resp.bytes),
+            streamStatus: streamResp.status,
+            streamText: new TextDecoder().decode(streamResp.bytes),
+            streamChunkBytes,
+        };
     }
 
     setPropertyBrowserPrefsForTest(patch: any): any {

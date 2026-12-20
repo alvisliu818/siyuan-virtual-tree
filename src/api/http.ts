@@ -3,6 +3,7 @@
 // 支持二进制请求体、自动跟随 30x 跳转,无响应大小限制;
 // 浏览器端(无 Node 集成)回退思源内核代理,响应上限 32MB、不支持二进制请求体。
 import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require";
+import {openProxyTunnel, type HttpProxyOptions} from "./http-proxy";
 
 export interface HttpResponse {
     status: number;
@@ -41,6 +42,10 @@ export interface HttpRequestOptions {
     timeoutMs?: number;
     /** 取消信号:暂停同步/页面退出时中止正在等待的请求。 */
     signal?: AbortSignal;
+    /** 显式 HTTP(S) 代理 URL（桌面端生效，如 http://127.0.0.1:7890）；留空则直连。 */
+    proxyUrl?: string;
+    /** 逗号分隔的排除主机（如 api.openai.com, localhost），命中后直连。 */
+    proxyBypass?: string;
 }
 
 // 内核鉴权头(与 api/file.ts 一致;本地桌面端无需 token,此处防御性补充)
@@ -213,46 +218,84 @@ function getKeepAliveAgent(mod: any, key: string): any {
     return agent;
 }
 
-function nodeRequest(
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+    const lower = name.toLowerCase();
+    return Object.keys(headers).some(k => k.toLowerCase() === lower);
+}
+
+// 桌面端 Node 请求（非流式/流式共用）：支持显式代理 CONNECT 隧道、自动跟随 30x 跳转。
+// 直连复用 keep-alive 连接；代理隧道每次新建 socket（由自定义 Agent 注入）。
+async function sendNodeRequest(
     url: string,
     method: string,
     headers: Record<string, string>,
     body: string | Uint8Array | null,
-    redirects = 0,
-    signal?: AbortSignal,
+    redirects: number,
+    signal: AbortSignal | undefined,
+    proxy: HttpProxyOptions | undefined,
+    onChunk?: (chunk: Uint8Array) => void,
 ): Promise<HttpResponse> {
-    return new Promise((resolve, reject) => {
-        const req = getNativeRequire()!;
-        let mod: any;
+    const req = getNativeRequire();
+    if (!req) throw new Error("当前环境不支持 Node http(s) 请求");
+    if (signal?.aborted) throw abortError();
+    let u: URL;
+    try {
+        u = new URL(url);
+    } catch {
+        throw new Error(`URL 无效: ${url}`);
+    }
+    let tunnel: Awaited<ReturnType<typeof openProxyTunnel>> = null;
+    try {
+        tunnel = await openProxyTunnel(url, proxy?.proxyUrl, proxy?.proxyBypass, {timeoutMs: 60_000, signal});
+    } catch (e) {
+        if (signal?.aborted) throw abortError();
+        throw e;
+    }
+    if (signal?.aborted) {
         try {
-            mod = req(url.startsWith("http://") ? "http" : "https");
-        } catch (e) {
-            reject(new Error(`无法加载 Node http(s) 模块: ${e}`));
-            return;
-        }
-        let u: URL;
-        try {
-            u = new URL(url);
+            tunnel?.socket.destroy();
         } catch {
-            reject(new Error(`URL 无效: ${url}`));
-            return;
+            // ignore
         }
-        const r = mod.request(u, {
-            method,
-            headers,
-            timeout: 60000,
-            agent: getKeepAliveAgent(mod, url.startsWith("http://") ? "http" : "https"),
-        }, (res: any) => {
+        throw abortError();
+    }
+    return await new Promise<HttpResponse>((resolve, reject) => {
+        let r: any;
+        const onResponse = (res: any): void => {
             const status = res.statusCode || 0;
             const loc = res.headers?.location;
             if (status >= 300 && status < 400 && loc && redirects < 5) {
                 res.resume(); // 丢弃跳转响应体
-                const nextUrl = new URL(loc, u);
-                nodeRequest(nextUrl.toString(), method, redirectHeaders(headers, u, nextUrl), body, redirects + 1, signal).then(resolve, reject);
+                let nextUrl: URL;
+                try {
+                    nextUrl = new URL(loc, u);
+                } catch (e) {
+                    reject(e);
+                    return;
+                }
+                sendNodeRequest(
+                    nextUrl.toString(),
+                    method,
+                    redirectHeaders(headers, u, nextUrl),
+                    body,
+                    redirects + 1,
+                    signal,
+                    proxy,
+                    onChunk,
+                ).then(resolve, reject);
                 return;
             }
             const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("data", (c: Buffer) => {
+                chunks.push(c);
+                if (onChunk) {
+                    try {
+                        onChunk(new Uint8Array(c));
+                    } catch {
+                        // 消费回调异常不影响响应收尾
+                    }
+                }
+            });
             res.on("end", () => {
                 const buf = Buffer.concat(chunks);
                 const out = new Uint8Array(buf.length);
@@ -260,8 +303,59 @@ function nodeRequest(
                 resolve({status, bytes: out.buffer, contentType: String(res.headers?.["content-type"] || ""), headers: headerRecord(res.headers)});
             });
             res.on("error", reject);
-        });
-        const onAbort = (): void => r.destroy(abortError());
+        };
+        try {
+            if (tunnel) {
+                // HTTPS 目标已在 openProxyTunnel 内完成 TLS 包装，这里统一用 http 模块
+                // 在隧道 socket 上发送 HTTP 请求（与 llm-hub proxyFetch 一致）。
+                const httpMod = req("http");
+                const agent = new httpMod.Agent({keepAlive: false});
+                agent.createConnection = () => tunnel!.socket;
+                const reqHeaders = hasHeader(headers, "host") ? headers : {...headers, Host: u.host};
+                r = httpMod.request({
+                    method,
+                    path: u.pathname + u.search,
+                    headers: reqHeaders,
+                    timeout: 60000,
+                    agent,
+                    setHost: false,
+                }, onResponse);
+            } else {
+                let mod: any;
+                try {
+                    mod = req(url.startsWith("http://") ? "http" : "https");
+                } catch (e) {
+                    reject(new Error(`无法加载 Node http(s) 模块: ${e}`));
+                    return;
+                }
+                r = mod.request(u, {
+                    method,
+                    headers,
+                    timeout: 60000,
+                    agent: getKeepAliveAgent(mod, url.startsWith("http://") ? "http" : "https"),
+                }, onResponse);
+            }
+        } catch (e) {
+            try {
+                tunnel?.socket.destroy();
+            } catch {
+                // ignore
+            }
+            reject(e);
+            return;
+        }
+        const onAbort = (): void => {
+            try {
+                r.destroy(abortError());
+            } catch {
+                // ignore
+            }
+            try {
+                tunnel?.socket.destroy();
+            } catch {
+                // ignore
+            }
+        };
         if (signal) {
             if (signal.aborted) onAbort();
             else signal.addEventListener("abort", onAbort, {once: true});
@@ -276,6 +370,18 @@ function nodeRequest(
         }
         r.end();
     });
+}
+
+function nodeRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string | Uint8Array | null,
+    redirects = 0,
+    signal?: AbortSignal,
+    proxy?: HttpProxyOptions,
+): Promise<HttpResponse> {
+    return sendNodeRequest(url, method, headers, body, redirects, signal, proxy);
 }
 
 // 内核代理端点探测结果(浏览器端;"" = 未探测)
@@ -402,7 +508,7 @@ async function directRequest(
 }
 
 // 流式请求的 Node 实现：每收到一块响应数据就回调 onChunk，同时累积完整响应。
-// 与 nodeRequest 保持相同的重定向/取消/超时语义，供 AI 对话 SSE 使用。
+// 与 nodeRequest 共享同一套代理/重定向/取消/超时语义，供 AI 对话 SSE 使用。
 function nodeStreamRequest(
     url: string,
     method: string,
@@ -411,84 +517,9 @@ function nodeStreamRequest(
     onChunk: ((chunk: Uint8Array) => void) | undefined,
     redirects = 0,
     signal?: AbortSignal,
+    proxy?: HttpProxyOptions,
 ): Promise<HttpResponse> {
-    return new Promise((resolve, reject) => {
-        const req = getNativeRequire()!;
-        let mod: any;
-        try {
-            mod = req(url.startsWith("http://") ? "http" : "https");
-        } catch (e) {
-            reject(new Error(`无法加载 Node http(s) 模块: ${e}`));
-            return;
-        }
-        let u: URL;
-        try {
-            u = new URL(url);
-        } catch {
-            reject(new Error(`URL 无效: ${url}`));
-            return;
-        }
-        const r = mod.request(u, {
-            method,
-            headers,
-            timeout: 60000,
-            agent: getKeepAliveAgent(mod, url.startsWith("http://") ? "http" : "https"),
-        }, (res: any) => {
-            const status = res.statusCode || 0;
-            const loc = res.headers?.location;
-            if (status >= 300 && status < 400 && loc && redirects < 5) {
-                res.resume();
-                const nextUrl = new URL(loc, u);
-                nodeStreamRequest(
-                    nextUrl.toString(),
-                    method,
-                    redirectHeaders(headers, u, nextUrl),
-                    body,
-                    onChunk,
-                    redirects + 1,
-                    signal,
-                ).then(resolve, reject);
-                return;
-            }
-            const chunks: Buffer[] = [];
-            res.on("data", (c: Buffer) => {
-                chunks.push(c);
-                if (onChunk) {
-                    try {
-                        onChunk(new Uint8Array(c));
-                    } catch {
-                        // 消费回调异常不影响响应收尾
-                    }
-                }
-            });
-            res.on("end", () => {
-                const buf = Buffer.concat(chunks);
-                const out = new Uint8Array(buf.length);
-                out.set(buf);
-                resolve({
-                    status,
-                    bytes: out.buffer,
-                    contentType: String(res.headers?.["content-type"] || ""),
-                    headers: headerRecord(res.headers),
-                });
-            });
-            res.on("error", reject);
-        });
-        const onAbort = (): void => r.destroy(abortError());
-        if (signal) {
-            if (signal.aborted) onAbort();
-            else signal.addEventListener("abort", onAbort, {once: true});
-        }
-        r.on("close", () => signal?.removeEventListener("abort", onAbort));
-        r.on("timeout", () => r.destroy(new Error("请求超时(60s)")));
-        r.on("error", reject);
-        if (body !== null) {
-            const payload = typeof body === "string" ? Buffer.from(body, "utf8") : Buffer.from(body);
-            r.setHeader("Content-Length", payload.length);
-            r.write(payload);
-        }
-        r.end();
-    });
+    return sendNodeRequest(url, method, headers, body, redirects, signal, proxy, onChunk);
 }
 
 // 浏览器/移动端 fetch 流式读取；返回前累积全部字节。
@@ -558,7 +589,10 @@ export async function httpStreamRequest(
     const headers = opts.headers || {};
     const body = opts.body === undefined ? null : opts.body;
     if (isNodeModulesAvailable()) {
-        return await nodeStreamRequest(url, method, headers, body, onChunk, 0, opts.signal);
+        return await nodeStreamRequest(url, method, headers, body, onChunk, 0, opts.signal, {
+            proxyUrl: opts.proxyUrl,
+            proxyBypass: opts.proxyBypass,
+        });
     }
     let emitted = false;
     const wrapped = (chunk: Uint8Array): void => {
@@ -593,7 +627,10 @@ export async function httpRequest(url: string, opts: HttpRequestOptions = {}): P
     const headers = opts.headers || {};
     const body = opts.body === undefined ? null : opts.body;
     if (isNodeModulesAvailable()) {
-        return await nodeRequest(url, method, headers, body, 0, opts.signal);
+        return await nodeRequest(url, method, headers, body, 0, opts.signal, {
+            proxyUrl: opts.proxyUrl,
+            proxyBypass: opts.proxyBypass,
+        });
     }
     // 移动端明确离线时不要先等 45s 直连超时再回退内核代理;直接给可重试的结论。
     if (typeof navigator !== "undefined" && navigator.onLine === false) {

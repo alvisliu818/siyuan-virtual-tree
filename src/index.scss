@@ -21401,6 +21401,55 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
         color: var(--b3-theme-on-surface-light, #888);
     }
 
+    &__proxy {
+        flex: 0 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px 0 10px;
+        margin-top: 6px;
+        border-top: 1px solid var(--b3-border-color, #ddd);
+
+        input {
+            width: 100%;
+            box-sizing: border-box;
+            font-size: 12px;
+        }
+    }
+
+    &__proxy-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12px;
+        font-weight: 600;
+    }
+
+    &__proxy-tag {
+        font-size: 10px;
+        font-weight: 400;
+        line-height: 15px;
+        padding: 0 4px;
+        border: 1px solid var(--b3-border-color, #ddd);
+        border-radius: 3px;
+        color: var(--b3-theme-on-surface-light, #888);
+    }
+
+    &__proxy-save {
+        align-self: flex-start;
+    }
+
+    &__proxy-status {
+        font-size: 11px;
+        line-height: 1.5;
+        color: var(--b3-theme-on-surface-light, #888);
+        word-break: break-all;
+
+        &--error {
+            color: #dc2626;
+        }
+    }
+
     &__item--disabled {
         opacity: .55;
     }
