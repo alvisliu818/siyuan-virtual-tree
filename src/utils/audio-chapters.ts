@@ -10,8 +10,19 @@
 
 import {readTextFile} from "../api/file";
 import {chatCompletion} from "../api/ai";
-import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {
+    allModels,
+    chatModel,
+    loadModelHub,
+    parseRefKey,
+    refKey,
+    resolveModel,
+    toAiConfig,
+    type ModelHubState,
+    type ResolvedModel,
+} from "../api/model-hub";
 import {basename, dirname} from "./path";
+import {applyGeneratedChapters, updateMarks} from "./media-marks";
 import {
     AudioTranscriptFormat,
     loadAudioTranscribeSettings,
@@ -49,7 +60,38 @@ export interface LoadedTranscript {
     format: "json" | "srt" | "vtt" | "md" | "txt" | "text";
     lines: TimedLine[];
     language?: string;
+    /** 转写文件携带的录音时长（秒），没有则为空 */
+    duration?: number;
 }
+
+export interface ChapterGuidanceProfile {
+    id: string;
+    name: string;
+    guidance: string;
+}
+
+/**
+ * AI 章节设置（audio-chapters.json）：
+ * - profiles：命名章节指引配置（相当于参考仓库的 ChapterPrompt profiles）
+ * - selectedProfileId：当前默认指引，供自动生成与下次打开弹窗使用
+ * - modelRef："providerId::model"，为空时回退模型中心的默认对话模型
+ * 转写后是否自动生成保存在 audio-transcribe.json 的 autoChapters。
+ */
+export interface AudioChapterSettings {
+    version: 1;
+    profiles: ChapterGuidanceProfile[];
+    selectedProfileId: string;
+    modelRef: string;
+}
+
+export const AUDIO_CHAPTERS_KEY = "audio-chapters.json";
+
+export const DEFAULT_AUDIO_CHAPTER_SETTINGS: AudioChapterSettings = {
+    version: 1,
+    profiles: [],
+    selectedProfileId: "",
+    modelRef: "",
+};
 
 const TRANSCRIPT_FORMATS: AudioTranscriptFormat[] = ["json", "srt", "vtt", "md", "txt"];
 const MAX_AUTO_SUFFIX = 9;
@@ -58,6 +100,154 @@ const CHAPTER_MERGE_TOLERANCE_SECONDS = 1;
 
 function pad2(n: number): string {
     return String(n).padStart(2, "0");
+}
+
+function trimText(v: unknown): string {
+    return typeof v === "string" ? v.trim() : "";
+}
+
+function newChapterProfileId(existing: readonly ChapterGuidanceProfile[]): string {
+    for (let i = 0; i < 20; i++) {
+        const id = `chp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        if (!existing.some(p => p.id === id)) return id;
+    }
+    return `chp_${Date.now().toString(36)}_${existing.length + 1}`;
+}
+
+export function normalizeAudioChapterSettings(raw: any): AudioChapterSettings {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const profiles: ChapterGuidanceProfile[] = [];
+    const seenNames = new Set<string>();
+    if (Array.isArray(src.profiles)) {
+        for (const item of src.profiles) {
+            if (!item || typeof item !== "object") continue;
+            const name = trimText(item.name);
+            if (!name) continue;
+            const key = name.toLowerCase();
+            if (seenNames.has(key)) continue;
+            seenNames.add(key);
+            let id = trimText(item.id);
+            if (!id || profiles.some(p => p.id === id)) id = newChapterProfileId(profiles);
+            profiles.push({
+                id,
+                name,
+                guidance: trimText(item.guidance),
+            });
+        }
+    }
+    const wantedSelected = trimText(src.selectedProfileId);
+    const selectedProfileId = profiles.some(p => p.id === wantedSelected) ? wantedSelected : "";
+    return {
+        version: 1,
+        profiles,
+        selectedProfileId,
+        modelRef: trimText(src.modelRef),
+    };
+}
+
+export async function loadAudioChapterSettings(plugin?: any): Promise<AudioChapterSettings> {
+    if (!plugin?.loadData) return {...DEFAULT_AUDIO_CHAPTER_SETTINGS, profiles: []};
+    try {
+        const raw = await plugin.loadData(AUDIO_CHAPTERS_KEY);
+        const src = typeof raw === "string" ? JSON.parse(raw) : raw;
+        return normalizeAudioChapterSettings(src || {});
+    } catch {
+        return {...DEFAULT_AUDIO_CHAPTER_SETTINGS, profiles: []};
+    }
+}
+
+export async function saveAudioChapterSettings(plugin: any, settings: AudioChapterSettings): Promise<AudioChapterSettings> {
+    const normalized = normalizeAudioChapterSettings(settings);
+    if (plugin?.saveData) await plugin.saveData(AUDIO_CHAPTERS_KEY, normalized);
+    return normalized;
+}
+
+export function selectedChapterProfile(settings: AudioChapterSettings | null | undefined): ChapterGuidanceProfile | null {
+    if (!settings || !settings.selectedProfileId) return null;
+    return (settings.profiles || []).find(p => p.id === settings.selectedProfileId) || null;
+}
+
+/** 当前默认章节指引文本；未选配置或配置为空时返回空串（只用基础提示词） */
+export function resolveChapterGuidance(settings: AudioChapterSettings | null | undefined): string {
+    return selectedChapterProfile(settings)?.guidance || "";
+}
+
+/**
+ * 新增或更新一个章节指引配置；名称为空或与其它配置重名时抛错。
+ * 不改变当前选中项（由调用方决定是否选中新配置）。
+ */
+export function upsertChapterProfile(
+    settings: AudioChapterSettings,
+    input: {id?: string; name: string; guidance: string},
+): {settings: AudioChapterSettings; profile: ChapterGuidanceProfile} {
+    const base = normalizeAudioChapterSettings(settings);
+    const name = trimText(input?.name);
+    if (!name) throw new Error("请填写章节指引配置名称");
+    const guidance = typeof input?.guidance === "string" ? input.guidance.trim() : "";
+    const id = trimText(input?.id);
+    const existingIndex = id ? base.profiles.findIndex(p => p.id === id) : -1;
+    const duplicate = base.profiles.some((p, index) => index !== existingIndex && p.name.toLowerCase() === name.toLowerCase());
+    if (duplicate) throw new Error(`已存在同名章节指引配置：${name}`);
+    let profile: ChapterGuidanceProfile;
+    if (existingIndex >= 0) {
+        profile = {id: base.profiles[existingIndex].id, name, guidance};
+        base.profiles[existingIndex] = profile;
+    } else {
+        profile = {id: newChapterProfileId(base.profiles), name, guidance};
+        base.profiles.push(profile);
+    }
+    return {settings: base, profile};
+}
+
+export function removeChapterProfile(settings: AudioChapterSettings, id: string): AudioChapterSettings {
+    const base = normalizeAudioChapterSettings(settings);
+    const target = trimText(id);
+    if (!target) return base;
+    base.profiles = base.profiles.filter(p => p.id !== target);
+    if (base.selectedProfileId === target || !base.profiles.some(p => p.id === base.selectedProfileId)) {
+        base.selectedProfileId = "";
+    }
+    return base;
+}
+
+/** 解析某次章节生成使用的模型：优先指定/记住的模型，失效时回退默认对话模型 */
+export function resolveChapterModel(state: ModelHubState, modelRef?: string | null): ResolvedModel | null {
+    const parsed = parseRefKey(trimText(modelRef));
+    if (parsed) {
+        const resolved = resolveModel(state, parsed);
+        if (resolved) return resolved;
+    }
+    return chatModel(state);
+}
+
+export function chapterModelRefOf(model: ResolvedModel | null | undefined): string {
+    if (!model) return "";
+    return refKey({providerId: model.provider.id, model: model.model});
+}
+
+export interface ChapterModelOption {
+    key: string;
+    label: string;
+    providerId: string;
+    model: string;
+}
+
+/** 弹窗模型下拉框候选：全部已启用模型，去重保序 */
+export function listChapterModelOptions(state: ModelHubState): ChapterModelOption[] {
+    const out: ChapterModelOption[] = [];
+    const seen = new Set<string>();
+    for (const item of allModels(state)) {
+        const key = chapterModelRefOf(item);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push({
+            key,
+            label: `${item.provider.name || item.provider.id} / ${item.model}`,
+            providerId: item.provider.id,
+            model: item.model,
+        });
+    }
+    return out;
 }
 
 /** 把时间码字符串（h:mm:ss / m:ss / 纯秒数）解析为秒；最后一段可带小数 */
@@ -193,7 +383,12 @@ function parseTimestampedLines(content: string): TimedLine[] {
  * - 目标 .transcript.md（- **MM:SS** **说话人**：text）
  * - 目标 .transcript.txt / 通用 [m:ss] / [h:mm:ss] 文本
  */
-export function parseTimedTranscript(content: string): {lines: TimedLine[]; language?: string; format: "json" | "srt" | "vtt" | "md" | "txt" | "text"} {
+export function parseTimedTranscript(content: string): {
+    lines: TimedLine[];
+    language?: string;
+    duration?: number;
+    format: "json" | "srt" | "vtt" | "md" | "txt" | "text";
+} {
     const raw = String(content ?? "").replace(/^\uFEFF/, "").trim();
     if (!raw) return {lines: [], format: "text"};
 
@@ -205,17 +400,29 @@ export function parseTimedTranscript(content: string): {lines: TimedLine[]; lang
                 : (Array.isArray(parsed?.segments) ? parsed.segments : (Array.isArray(parsed?.lines) ? parsed.lines : null));
             if (segs) {
                 const lines: TimedLine[] = [];
+                let maxEnd = 0;
                 for (const seg of segs) {
                     if (!seg || typeof seg !== "object") continue;
                     const t = Number(seg.start ?? seg.time ?? seg.t);
                     const text = String(seg.text ?? seg.content ?? "").trim();
                     if (!Number.isFinite(t) || t < 0 || !text) continue;
+                    const endRaw = Number(seg.end ?? seg.stop);
+                    if (Number.isFinite(endRaw) && endRaw > maxEnd) maxEnd = endRaw;
                     const speaker = typeof seg.speaker === "string" && seg.speaker.trim() ? seg.speaker.trim() : undefined;
                     lines.push({time: t, text, ...(speaker ? {speaker} : {})});
                 }
                 lines.sort((a, b) => a.time - b.time);
                 const language = typeof parsed?.language === "string" && parsed.language.trim() ? parsed.language.trim() : undefined;
-                return {lines, ...(language ? {language} : {}), format: "json"};
+                const durationRaw = Number(parsed?.duration);
+                const duration = Number.isFinite(durationRaw) && durationRaw > 0
+                    ? durationRaw
+                    : (maxEnd > 0 ? maxEnd : undefined);
+                return {
+                    lines,
+                    ...(language ? {language} : {}),
+                    ...(duration ? {duration} : {}),
+                    format: "json",
+                };
             }
         } catch {
             // 非 JSON，继续按其它格式解析
@@ -421,6 +628,7 @@ export async function loadTranscriptForMedia(plugin: any, audioPath: string): Pr
             format: parsed.format,
             lines: parsed.lines,
             ...(parsed.language ? {language: parsed.language} : {}),
+            ...(parsed.duration ? {duration: parsed.duration} : {}),
         };
     }
     return null;
@@ -431,15 +639,18 @@ export interface GenerateAudioChaptersInput {
     language?: string;
     guidance?: string;
     duration?: number | null;
+    /** "providerId::model"；为空/失效时使用默认对话模型 */
+    modelRef?: string | null;
 }
 
 export interface GenerateAudioChaptersResult {
     chapters: GeneratedChapter[];
     raw: string;
     model: string;
+    modelRef: string;
 }
 
-/** 用默认对话模型根据带时间戳转写生成章节（只负责调用与解析，不写存储） */
+/** 用默认对话模型（或指定的章节模型）根据带时间戳转写生成章节（只负责调用与解析，不写存储） */
 export async function generateAudioChapters(plugin: any, input: GenerateAudioChaptersInput): Promise<GenerateAudioChaptersResult> {
     const lines = (input.lines || [])
         .filter(l => l && Number.isFinite(Number(l.time)) && Number(l.time) >= 0 && String(l.text || "").trim())
@@ -448,7 +659,7 @@ export async function generateAudioChapters(plugin: any, input: GenerateAudioCha
     if (!lines.length) throw new Error("转写文本中没有可用的时间戳行");
 
     const state = await loadModelHub(plugin);
-    const model = chatModel(state);
+    const model = resolveChapterModel(state, input.modelRef);
     if (!model) throw new Error("未配置默认对话模型，无法生成 AI 章节");
     const cfg = toAiConfig(model);
     const duration = input.duration !== null && input.duration !== undefined && Number.isFinite(Number(input.duration)) && Number(input.duration) > 0
@@ -470,7 +681,193 @@ export async function generateAudioChapters(plugin: any, input: GenerateAudioCha
         minChapterSecondsFor(duration ?? maxTime),
         lines.map(l => l.time),
     );
-    return {chapters, raw, model: model.model};
+    return {chapters, raw, model: model.model, modelRef: chapterModelRefOf(model)};
 }
 
 export const AI_CHAPTER_MERGE_TOLERANCE = CHAPTER_MERGE_TOLERANCE_SECONDS;
+
+// ---- 自动章节服务（参考 audio-recorder AutoChapterService / chapterRunSettings） ----
+
+export interface ChapterTranscriptInput {
+    lines: TimedLine[];
+    language?: string;
+    duration?: number | null;
+}
+
+export interface MediaChapterJob {
+    plugin: any;
+    audioPath: string;
+    /** 刚完成的转写（内存中）；缺省时读取同目录已落盘的转写文件 */
+    transcript?: ChapterTranscriptInput;
+    /** 媒体总时长（秒）；缺省用转写里的时长或最后一行时间 */
+    duration?: number | null;
+    /** 显式指引；缺省读取 audio-chapters.json 的默认指引配置 */
+    guidance?: string;
+    /** 显式模型；缺省读取 audio-chapters.json 记住的章节模型 */
+    modelRef?: string | null;
+    /** 进度/结果通知（自动生成时接到 Notice 或弹窗状态栏） */
+    notify?: (message: string) => void;
+}
+
+export interface MediaChapterOutcome {
+    ok: boolean;
+    status: "applied" | "empty" | "no-transcript" | "error";
+    chapters: GeneratedChapter[];
+    /** 写回后的标记总数 */
+    totalMarks: number;
+    transcriptPath?: string;
+    model?: string;
+    guidance?: string;
+    error?: string;
+}
+
+/**
+ * 面向一次媒体文件的完整章节生成：解析/接受转写 → 调 LLM → 原子合并标记。
+ * 永不抛出，所有结果通过返回值与 notify 报告；书签与手工章节会被保留。
+ */
+export async function generateChaptersForMedia(plugin: any, job: Omit<MediaChapterJob, "plugin">): Promise<MediaChapterOutcome> {
+    const audioPath = String(job?.audioPath || "");
+    const baseName = basename(audioPath) || audioPath;
+    const notify = (message: string) => {
+        try {
+            job?.notify?.(message);
+        } catch {
+            // 通知失败不影响生成
+        }
+    };
+    let settings: AudioChapterSettings = {...DEFAULT_AUDIO_CHAPTER_SETTINGS, profiles: []};
+    try {
+        settings = await loadAudioChapterSettings(plugin);
+    } catch {
+        // 使用默认设置
+    }
+    try {
+        if (!audioPath) {
+            const error = "未指定媒体文件";
+            notify(`AI 章节生成失败：${error}`);
+            return {ok: false, status: "error", chapters: [], totalMarks: 0, error};
+        }
+        let lines: TimedLine[] = Array.isArray(job.transcript?.lines) ? job.transcript!.lines.slice() : [];
+        let language = job.transcript?.language;
+        let transcriptPath = "";
+        let duration = job.transcript?.duration ?? job.duration ?? null;
+        if (!lines.length) {
+            const found = await loadTranscriptForMedia(plugin, audioPath);
+            if (found) {
+                lines = found.lines;
+                language = found.language;
+                transcriptPath = found.path;
+                if (!duration || !Number.isFinite(Number(duration)) || Number(duration) <= 0) {
+                    duration = found.duration ?? null;
+                }
+            }
+        }
+        if (!lines.length) {
+            const error = `未找到 ${baseName} 的转写文件，请先转写音频`;
+            notify(error);
+            return {ok: false, status: "no-transcript", chapters: [], totalMarks: 0, error};
+        }
+        if (!duration || !Number.isFinite(Number(duration)) || Number(duration) <= 0) {
+            duration = Math.max(0, ...lines.map(l => Number(l.time) || 0)) || null;
+        }
+        const guidance = job.guidance !== undefined ? String(job.guidance || "").trim() : resolveChapterGuidance(settings);
+        const modelRef = job.modelRef !== undefined ? job.modelRef : settings.modelRef;
+        notify(`正在为 ${baseName} 生成 AI 章节…`);
+        const res = await generateAudioChapters(plugin, {
+            lines,
+            language,
+            guidance: guidance || undefined,
+            duration,
+            modelRef,
+        });
+        if (!res.chapters.length) {
+            notify("模型未返回可用章节，标记未修改");
+            return {
+                ok: false,
+                status: "empty",
+                chapters: [],
+                totalMarks: 0,
+                ...(transcriptPath ? {transcriptPath} : {}),
+                model: res.model,
+                guidance,
+            };
+        }
+        const saved = await updateMarks(plugin, audioPath, existing => applyGeneratedChapters(existing, res.chapters));
+        notify(`已为 ${baseName} 生成 ${res.chapters.length} 个 AI 章节`);
+        return {
+            ok: true,
+            status: "applied",
+            chapters: res.chapters,
+            totalMarks: saved.length,
+            ...(transcriptPath ? {transcriptPath} : {}),
+            model: res.model,
+            guidance,
+        };
+    } catch (e: any) {
+        const error = String(e?.message || e);
+        console.warn("[siyuan-virtual-tree] AI 章节生成失败:", audioPath, e);
+        notify(`AI 章节生成失败：${error}`);
+        return {ok: false, status: "error", chapters: [], totalMarks: 0, error};
+    }
+}
+
+interface QueuedChapterJob extends MediaChapterJob {
+    resolve: (outcome: MediaChapterOutcome) => void;
+}
+
+const autoChapterQueue: QueuedChapterJob[] = [];
+let autoChapterQueueRunning = false;
+
+async function drainAutoChapterQueue(): Promise<void> {
+    if (autoChapterQueueRunning) return;
+    autoChapterQueueRunning = true;
+    try {
+        while (autoChapterQueue.length > 0) {
+            const job = autoChapterQueue.shift() as QueuedChapterJob;
+            let outcome: MediaChapterOutcome;
+            try {
+                outcome = await generateChaptersForMedia(job.plugin, job);
+            } catch (e: any) {
+                outcome = {
+                    ok: false,
+                    status: "error",
+                    chapters: [],
+                    totalMarks: 0,
+                    error: String(e?.message || e),
+                };
+            }
+            job.resolve(outcome);
+        }
+    } finally {
+        autoChapterQueueRunning = false;
+        // 若在收尾瞬间又有新任务入队，继续消费
+        if (autoChapterQueue.length > 0) void drainAutoChapterQueue();
+    }
+}
+
+/** 入队后台自动生成章节；同一时间只跑一个 LLM 作业，按入队顺序执行（参考 AutoChapterService 的 fire-and-forget 调用） */
+export function enqueueAutoChapterGeneration(plugin: any, job: Omit<MediaChapterJob, "plugin">): Promise<MediaChapterOutcome> {
+    return new Promise(resolve => {
+        autoChapterQueue.push({...job, plugin, resolve});
+        void drainAutoChapterQueue();
+    });
+}
+
+export function getAutoChapterQueueStatus(): {pending: number; running: boolean} {
+    return {pending: autoChapterQueue.length, running: autoChapterQueueRunning};
+}
+
+/** 等待自动章节队列清空（测试/脚本用） */
+export async function waitForAutoChapterQueueIdle(timeoutMs = 30_000): Promise<boolean> {
+    const deadline = Date.now() + Math.max(100, Number(timeoutMs) || 30_000);
+    while (autoChapterQueueRunning || autoChapterQueue.length > 0) {
+        if (Date.now() > deadline) return false;
+        await new Promise(r => setTimeout(r, 50));
+    }
+    return true;
+}
+
+/** 是否已有 AI 自动章节（用于提示重新生成会替换旧 AI 章节） */
+export function hasGeneratedAutoChapters(marks: ReadonlyArray<{auto?: boolean; kind?: string}>): boolean {
+    return (marks || []).some(m => m && m.auto === true && (m.kind || "bookmark") === "chapter");
+}
