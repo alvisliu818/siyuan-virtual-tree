@@ -33,6 +33,7 @@ import {Menu, showMessage} from "siyuan";
 import type Vditor from "vditor";
 import {dirname, extname, joinPath} from "../utils/path";
 import {readDir, writeBinaryFile, mkdir} from "../api/file";
+import {applyPasteRules} from "../utils/linter";
 
 // 当前编辑模式(与 tabs/markdown-tab.ts 的 MarkdownMode 同构,刻意不引入那边以避免循环依赖)
 export type MdClipboardMode = "live" | "source" | "reading";
@@ -60,6 +61,8 @@ export interface MdClipboardHost {
     nativeCopy?(): boolean;
     /** 结构化内核等自管模型:直接把当前选区序列化为 Markdown(返回 null 时走 DOM/lute 路径) */
     selectionMarkdown?(): string | null;
+    /** Linter 配置(粘贴清理规则);未配置或所有粘贴规则关闭时返回 null/undefined */
+    linterConfig?(): any;
 }
 
 export interface MdClipboardHandle {
@@ -169,7 +172,34 @@ export function installMarkdownClipboard(host: MdClipboardHost): MdClipboardHand
         const target = ev.target;
         if (!target || !(target instanceof Node) || !content.contains(target)) return;
         const files = imageFilesOf(ev.clipboardData);
-        if (files.length === 0) return;             // 富文本/纯文本交给 Vditor 原生粘贴
+        if (files.length === 0) {
+            if (mode === "reading") return;          // 阅读态只读,文本交给原生(不会改动内容)
+            const cfg = host.linterConfig?.();
+            const rawText = ev.clipboardData?.getData("text/plain") ?? "";
+            if (!cfg || !rawText || typeof host.insertMarkdown !== "function") return;
+            // 取光标前当前行文本与选区文本,供引用块缩进 / 重复列表标记等粘贴规则判断
+            let lineContent = "";
+            let selectedText = "";
+            const sel = window.getSelection();
+            if (sel && sel.rangeCount > 0) {
+                const range = sel.getRangeAt(0);
+                selectedText = range.toString();
+                const start: Node = range.startContainer;
+                if (start.nodeType === Node.TEXT_NODE) {
+                    const before = (start.textContent || "").slice(0, range.startOffset);
+                    lineContent = before.split(/\r?\n/).pop() || "";
+                } else if (start.nodeType === Node.ELEMENT_NODE) {
+                    const before = (start.textContent || "").slice(0, range.startOffset);
+                    lineContent = before.split(/\r?\n/).pop() || "";
+                }
+            }
+            const nextText = applyPasteRules(rawText, cfg, {lineContent, selectedText});
+            if (nextText === rawText) return;
+            ev.preventDefault();
+            ev.stopPropagation();
+            if (host.insertMarkdown(nextText)) host.didEdit();
+            return;
+        }
         ev.preventDefault();
         ev.stopPropagation();
         if (mode === "reading") {

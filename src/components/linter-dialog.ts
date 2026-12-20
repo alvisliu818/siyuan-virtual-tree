@@ -39,8 +39,20 @@ export function openLinterDialog(plugin: any): void {
     const dialog = new Dialog({
         title: `笔记格式化（Linter） · ${basename(info.path)}`,
         content: `<div class="b3-dialog__content syfe-docclean syfe-linter">
-            <div class="syfe-docclean__hint">参考 Obsidian Linter 的规则化格式化：覆盖 YAML / 标题 / 列表 / 链接引用 / 脚注 / 空白共 ${LINTER_RULES.length} 条规则。勾选后即时预览，点击「应用」才会写回并保存当前源码页签；代码块内部不处理。</div>
+            <div class="syfe-docclean__hint">参考 Obsidian Linter 的规则化格式化：覆盖 YAML / 标题 / 列表 / 链接引用 / 脚注 / 空白 / 拼写 / 粘贴清理共 ${LINTER_RULES.length} 条规则。勾选后即时预览，点击「应用」才会写回并保存当前源码页签；代码块内部不处理。「粘贴清理」组规则不参与整篇预览，在源码/实时编辑面粘贴时自动生效。</div>
             <div class="syfe-linter__rules" id="syfe-linter-rules"></div>
+            <div class="syfe-linter__options" id="syfe-linter-options">
+                <div class="syfe-linter__custom-title">规则参数（仅影响已启用的对应规则）</div>
+                <div class="syfe-linter__opt-grid">
+                    <label class="syfe-linter__opt-item"><span>移除 YAML 键</span><input class="b3-text-field" id="syfe-opt-yaml-remove" placeholder="date created, aliases"></label>
+                    <label class="syfe-linter__opt-item"><span>强制加引号的 YAML 键</span><input class="b3-text-field" id="syfe-opt-yaml-escape-keys" placeholder="title, cssclasses"></label>
+                    <label class="syfe-linter__opt-item"><span>强制引号样式</span><select class="b3-select" id="syfe-opt-yaml-escape-char"><option value='"'>双引号 "…"</option><option value="'">单引号 '…'</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 数组默认样式</span><select class="b3-select" id="syfe-opt-yaml-array-style"><option value="preserve">保持原写法</option><option value="single-line">单行 [a, b]</option><option value="multi-line">多行 - a</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>强制单行的数组键</span><input class="b3-text-field" id="syfe-opt-yaml-array-single" placeholder="tags, aliases"></label>
+                    <label class="syfe-linter__opt-item"><span>强制多行的数组键</span><input class="b3-text-field" id="syfe-opt-yaml-array-multi" placeholder="cssclasses"></label>
+                </div>
+                <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>自定义拼写纠错（每行 错误=正确）</span><textarea class="b3-text-field" id="syfe-opt-misspellings" rows="2" placeholder="obsidain=Obsidian"></textarea></label>
+            </div>
             <div class="syfe-linter__custom" data-role="custom-panel">
                 <div class="syfe-linter__custom-head">
                     <span class="syfe-linter__custom-title">自定义正则替换（按顺序应用，支持 $1 捕获组）</span>
@@ -78,6 +90,47 @@ export function openLinterDialog(plugin: any): void {
     const applyBtn = dialog.element.querySelector("#syfe-linter-apply") as HTMLButtonElement;
     const customListEl = dialog.element.querySelector('[data-role="custom-list"]') as HTMLElement;
     const customPanelEl = dialog.element.querySelector('[data-role="custom-panel"]') as HTMLElement;
+    const optYamlRemove = dialog.element.querySelector("#syfe-opt-yaml-remove") as HTMLInputElement;
+    const optYamlEscapeKeys = dialog.element.querySelector("#syfe-opt-yaml-escape-keys") as HTMLInputElement;
+    const optYamlEscapeChar = dialog.element.querySelector("#syfe-opt-yaml-escape-char") as HTMLSelectElement;
+    const optYamlArrayStyle = dialog.element.querySelector("#syfe-opt-yaml-array-style") as HTMLSelectElement;
+    const optYamlArraySingle = dialog.element.querySelector("#syfe-opt-yaml-array-single") as HTMLInputElement;
+    const optYamlArrayMulti = dialog.element.querySelector("#syfe-opt-yaml-array-multi") as HTMLInputElement;
+    const optMisspellings = dialog.element.querySelector("#syfe-opt-misspellings") as HTMLTextAreaElement;
+    const splitOptList = (value: string) => Array.from(new Set(value.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean)));
+    const renderOptions = () => {
+        const opt = cfg.options!;
+        optYamlRemove.value = opt.yamlKeysToRemove.join(", ");
+        optYamlEscapeKeys.value = opt.forceYamlEscapeKeys.join(", ");
+        optYamlEscapeChar.value = opt.forceYamlEscapeChar;
+        optYamlArrayStyle.value = opt.yamlArrayDefaultStyle;
+        optYamlArraySingle.value = opt.yamlArraySingleKeys.join(", ");
+        optYamlArrayMulti.value = opt.yamlArrayMultiKeys.join(", ");
+        optMisspellings.value = opt.customMisspellings.join("\n");
+    };
+    const bindOptInput = (el: HTMLInputElement | HTMLTextAreaElement, apply: (value: string) => void) => {
+        el.addEventListener("input", () => {
+            apply(el.value);
+            refresh();
+        });
+        el.addEventListener("change", () => persist());
+    };
+    bindOptInput(optYamlRemove, v => { cfg.options!.yamlKeysToRemove = splitOptList(v); });
+    bindOptInput(optYamlEscapeKeys, v => { cfg.options!.forceYamlEscapeKeys = splitOptList(v); });
+    bindOptInput(optYamlArraySingle, v => { cfg.options!.yamlArraySingleKeys = splitOptList(v); });
+    bindOptInput(optYamlArrayMulti, v => { cfg.options!.yamlArrayMultiKeys = splitOptList(v); });
+    bindOptInput(optMisspellings, v => { cfg.options!.customMisspellings = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); });
+    optYamlEscapeChar.addEventListener("change", () => {
+        cfg.options!.forceYamlEscapeChar = optYamlEscapeChar.value === "'" ? "'" : "\"";
+        persist();
+        refresh();
+    });
+    optYamlArrayStyle.addEventListener("change", () => {
+        const v = optYamlArrayStyle.value;
+        cfg.options!.yamlArrayDefaultStyle = v === "single-line" || v === "multi-line" ? v : "preserve";
+        persist();
+        refresh();
+    });
 
     const renderCustom = () => {
         const rules = cfg.customRules || [];
@@ -230,7 +283,8 @@ export function openLinterDialog(plugin: any): void {
 
     const persist = () => {
         try {
-            void plugin?.saveData?.(CONFIG_KEY, cfg);
+            if (typeof plugin?.saveLinterConfig === "function") void plugin.saveLinterConfig(cfg);
+            else void plugin?.saveData?.(CONFIG_KEY, cfg);
         } catch {
             // 保存失败不影响本次格式化
         }
@@ -256,12 +310,13 @@ export function openLinterDialog(plugin: any): void {
 
     void (async () => {
         try {
-            const raw = await plugin?.loadData?.(CONFIG_KEY);
+            const raw = typeof plugin?.loadLinterConfig === "function" ? await plugin.loadLinterConfig() : await plugin?.loadData?.(CONFIG_KEY);
             if (raw && typeof raw === "object") {
                 cfg = normalizeLinterConfig(raw);
                 rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {
                     input.checked = !!cfg[input.dataset.rule as LinterRuleId];
                 });
+                renderOptions();
                 renderCustom();
                 refresh();
             }
@@ -285,6 +340,7 @@ export function openLinterDialog(plugin: any): void {
         rulesEl.querySelectorAll<HTMLInputElement>("input[data-rule]").forEach(input => {
             input.checked = !!cfg[input.dataset.rule as LinterRuleId];
         });
+        renderOptions();
         renderCustom();
         persist();
         refresh();
