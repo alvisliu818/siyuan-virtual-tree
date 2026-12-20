@@ -505,6 +505,8 @@ import {
     readSidecarMarkers,
     readSidecarPlayback,
     readSidecarRaw,
+    readSidecarTranscriptSection,
+    recordSidecarSpeakers,
     rememberPlaybackPosition,
     resetPlaybackMemoryForTest,
     serializeSidecarMarkers,
@@ -569,6 +571,21 @@ import {
     normalizeTranscriptDestination,
     normalizeTranscriptMarkdownOptions,
 } from "./utils/audio-transcribe-note";
+import {
+    audioTimecodeLineIndices,
+    noteShowsAnySpeaker,
+    planSpeakerRename,
+    renameAudioTranscriptSpeakers,
+    renameSpeakersInMarkdown,
+    renameSpeakersInNoteLines,
+    renameSpeakersInPlainText,
+    renameSpeakersInSubtitles,
+    renameSpeakersInTranscriptJson,
+    renameSpeakersInTranscriptMarkdown,
+    speakerLabelCollisions,
+    speakerMerges,
+    undoLastSpeakerRename,
+} from "./utils/audio-speaker-rename";
 import {
     parseTranscriptDocument as parseTranscriptDocumentImpl,
     validateTranscriptSegments as validateTranscriptSegmentsImpl,
@@ -8088,6 +8105,53 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 ...(input.linkMarkdown ? {linkMarkdown: String(input.linkMarkdown)} : {}),
             }),
         };
+    }
+
+    // 测试/脚本用:验证说话人重命名的纯函数（计划、笔记/字幕/纯文本/JSON 同步改写、时间链接行定位）
+    audioSpeakerRenamePureForTest(input: any = {}) {
+        const renames = Array.isArray(input.renames) ? input.renames : [];
+        const speakerFormat = String(input.speakerFormat || "**{speaker}**");
+        const content = String(input.content || "");
+        const audioPath = String(input.audioPath || "");
+        const lineIndices = audioPath ? Array.from(audioTimecodeLineIndices(content, audioPath)) : [];
+        const roster = Array.isArray(input.roster) ? input.roster : [];
+        const targets = input.targets && typeof input.targets === "object" ? input.targets : {};
+        const plan = roster.length
+            ? planSpeakerRename(roster, (label: string) => (Object.prototype.hasOwnProperty.call(targets, label) ? String(targets[label] ?? "") : label))
+            : null;
+        const entries = Array.isArray(input.entries) ? input.entries : [];
+        const scopedLines = new Set<number>(Array.isArray(input.audioLines) ? input.audioLines : lineIndices);
+        return {
+            lineIndices,
+            plan,
+            collisions: speakerLabelCollisions(entries),
+            merges: speakerMerges(entries),
+            noteScoped: renameSpeakersInNoteLines(content, speakerFormat, renames, scopedLines),
+            noteBroad: renameSpeakersInMarkdown(content, speakerFormat, renames),
+            subtitles: renameSpeakersInSubtitles(content, renames),
+            plainText: renameSpeakersInPlainText(content, renames),
+            json: renameSpeakersInTranscriptJson(content, renames),
+            markdownTranscript: renameSpeakersInTranscriptMarkdown(content, renames),
+            showsTarget: input.speakers
+                ? noteShowsAnySpeaker(content, speakerFormat, input.speakers, input.audioLines ? new Set<number>(input.audioLines) : null)
+                : false,
+        };
+    }
+
+    audioSpeakerRenameForTest(audioPath: string, entries: any[], options: any = {}) {
+        return renameAudioTranscriptSpeakers(this as any, audioPath, entries, options);
+    }
+
+    audioSpeakerUndoForTest(audioPath: string, options: any = {}) {
+        return undoLastSpeakerRename(this as any, audioPath, options);
+    }
+
+    audioSpeakerSidecarForTest(audioPath: string) {
+        return readSidecarTranscriptSection(audioPath);
+    }
+
+    audioSpeakerRecordRosterForTest(audioPath: string, entries: any[]) {
+        return recordSidecarSpeakers(audioPath, entries);
     }
 
     // 测试/脚本用:切分音频文件为 WAV

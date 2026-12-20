@@ -42,6 +42,8 @@ import {
 import {enqueueAutoChapterGeneration, loadAudioChapterSettings, resolveChapterModel} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
 import {normalizeTranscriptDestination} from "../utils/audio-transcribe-note";
+import {deriveSpeakerRoster, renameAudioTranscriptSpeakers, undoLastSpeakerRename} from "../utils/audio-speaker-rename";
+import {addSidecarSpeakers, buildSidecarSpeakerRoster} from "../utils/media-sidecar";
 import {chatModel, loadModelHub} from "../api/model-hub";
 import {
     buildCostEstimate,
@@ -244,6 +246,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                             <span class="syfe-transcript-section-title">说话人</span>
                             <span class="syfe-transcript-hint">留空保留原标签；两位改成同一名字会合并</span>
                             <button class="b3-button b3-button--outline" id="syfe-transcript-apply-speakers">应用说话人名称</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-undo-speakers" title="撤销最近一次说话人重命名（同步改写已输出的转写文件与笔记）">撤销上次重命名</button>
+                            <label class="syfe-transcript-speakers__broad" title="笔记中没有该音频的时间链接时，允许重命名整篇笔记中的说话人片段"><input type="checkbox" id="syfe-transcript-allow-broad"> 无时间链接时改写整篇笔记</label>
                         </div>
                         <div class="syfe-transcript-speakers__list" id="syfe-transcript-speakers-list"></div>
                         <div class="syfe-transcript-speaker-status" id="syfe-transcript-speaker-status"></div>
@@ -328,6 +332,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const speakersListEl = el.querySelector("#syfe-transcript-speakers-list") as HTMLElement;
     const speakerStatusEl = el.querySelector("#syfe-transcript-speaker-status") as HTMLElement;
     const applySpeakersBtn = el.querySelector("#syfe-transcript-apply-speakers") as HTMLButtonElement;
+    const undoSpeakersBtn = el.querySelector("#syfe-transcript-undo-speakers") as HTMLButtonElement;
+    const allowBroadChk = el.querySelector("#syfe-transcript-allow-broad") as HTMLInputElement;
     const addBtn = el.querySelector("#syfe-transcript-add") as HTMLButtonElement;
     const mergeBtn = el.querySelector("#syfe-transcript-merge") as HTMLButtonElement;
     const deleteBtn = el.querySelector("#syfe-transcript-delete") as HTMLButtonElement;
@@ -902,8 +908,23 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         return {label: summary.label, name: input ? input.value : (speakerDraft[summary.label] || "")};
     });
 
-    const applySpeakerRename = () => {
-        if (!transcriptDoc || !speakerListCache.length) return;
+    const rowsWithRenames = (renames: ReadonlyArray<{from: string; to: string}>): {next: EditorRow[]; changed: boolean} => {
+        const map = new Map(renames.map(r => [r.from, r.to]));
+        let changed = false;
+        const next = rows.map(row => {
+            const label = row.speaker.trim();
+            const target = label ? map.get(label) : undefined;
+            if (target && target !== label) {
+                changed = true;
+                return {...row, speaker: target};
+            }
+            return {...row};
+        });
+        return {next, changed};
+    };
+
+    const applySpeakerRename = async () => {
+        if (!transcriptDoc || !speakerListCache.length || applySpeakersBtn.disabled) return;
         const entries = readSpeakerEntries();
         const check = validateSpeakerRename(entries);
         if (!check.ok) {
@@ -912,32 +933,95 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             showMessage(check.error || "说话人名称无效", 3200, "error");
             return;
         }
-        const mapping = new Map<string, string>();
-        for (const entry of entries) {
-            const target = (entry.name.trim() || entry.label).trim();
-            mapping.set(entry.label, target || entry.label);
-        }
-        let changedCount = 0;
-        const nextRows = rows.map(row => {
-            const label = row.speaker.trim();
-            const target = label ? mapping.get(label) : undefined;
-            if (target && target !== label) {
-                changedCount += 1;
-                return {...row, speaker: target};
+        const audioPath = transcriptDoc.audioPath;
+        const roster = deriveSpeakerRoster(rowsToSegments());
+        const allowBroad = !!allowBroadChk?.checked;
+        applySpeakersBtn.disabled = true;
+        try {
+            let outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad});
+            if (outcome.kind === "needs-confirm") {
+                const ok = typeof window !== "undefined" && typeof window.confirm === "function"
+                    ? window.confirm(`${outcome.message}\n合并后无法通过撤销恢复被合并的标签，是否继续？`)
+                    : false;
+                if (!ok) {
+                    speakerStatusEl.textContent = "已取消合并";
+                    speakerStatusEl.className = "syfe-transcript-speaker-status";
+                    return;
+                }
+                outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad, allowMerges: true});
             }
-            return {...row};
-        });
-        if (!changedCount) {
-            transcriptStatusEl.textContent = "说话人名称没有变化";
-            transcriptStatusEl.className = "syfe-transcript-status";
-            return;
+            if (outcome.kind === "refused") {
+                speakerStatusEl.textContent = outcome.message;
+                speakerStatusEl.className = "syfe-transcript-speaker-status is-error";
+                showMessage(outcome.message, 3600, "error");
+                return;
+            }
+            if (outcome.kind === "unchanged") {
+                speakerStatusEl.textContent = outcome.message;
+                speakerStatusEl.className = "syfe-transcript-speaker-status";
+                return;
+            }
+            if (outcome.kind !== "applied") return;
+            const applied = rowsWithRenames(outcome.plan.renames);
+            if (applied.changed) {
+                rows = applied.next;
+                speakerDraft = {};
+                savedSignature = rowsSignature();
+                renderAll();
+            } else {
+                speakerDraft = {};
+                renderSpeakers();
+            }
+            speakerStatusEl.textContent = outcome.message;
+            speakerStatusEl.className = `syfe-transcript-speaker-status${outcome.result.failed ? " is-error" : ""}`;
+            transcriptStatusEl.textContent = outcome.message;
+            transcriptStatusEl.className = `syfe-transcript-status${outcome.result.failed ? " is-error" : ""}`;
+            showMessage(outcome.result.failed ? "说话人名称已应用（部分输出写入失败）" : "说话人名称已应用", 3000, outcome.result.failed ? "error" : "info");
+        } catch (e: any) {
+            const message = `说话人重命名失败：${e?.message || e}`;
+            speakerStatusEl.textContent = message;
+            speakerStatusEl.className = "syfe-transcript-speaker-status is-error";
+            showMessage(message, 4200, "error");
+        } finally {
+            applySpeakersBtn.disabled = false;
         }
-        speakerDraft = {};
-        const mergeText = check.merges.length
-            ? `，并合并 ${check.merges.map(m => `${m.labels.join(" + ")} → ${m.name}`).join("；")}`
-            : "";
-        applyRows(nextRows, `已重命名说话人${mergeText}`);
-        updateSpeakerStatus();
+    };
+
+    const undoSpeakerRename = async () => {
+        if (!transcriptDoc || undoSpeakersBtn.disabled) return;
+        const audioPath = transcriptDoc.audioPath;
+        undoSpeakersBtn.disabled = true;
+        try {
+            const outcome = await undoLastSpeakerRename(plugin, audioPath, {allowBroad: !!allowBroadChk?.checked});
+            if (outcome.kind === "refused" || outcome.kind === "unchanged") {
+                speakerStatusEl.textContent = outcome.message;
+                speakerStatusEl.className = `syfe-transcript-speaker-status${outcome.kind === "refused" ? " is-error" : ""}`;
+                return;
+            }
+            if (outcome.kind !== "applied") return;
+            const applied = rowsWithRenames(outcome.plan.renames);
+            if (applied.changed) {
+                rows = applied.next;
+                speakerDraft = {};
+                savedSignature = rowsSignature();
+                renderAll();
+            } else {
+                speakerDraft = {};
+                renderSpeakers();
+            }
+            speakerStatusEl.textContent = outcome.message;
+            speakerStatusEl.className = `syfe-transcript-speaker-status${outcome.result.failed ? " is-error" : ""}`;
+            transcriptStatusEl.textContent = outcome.message;
+            transcriptStatusEl.className = `syfe-transcript-status${outcome.result.failed ? " is-error" : ""}`;
+            showMessage("已撤销上次说话人重命名", 3000, outcome.result.failed ? "error" : "info");
+        } catch (e: any) {
+            const message = `撤销失败：${e?.message || e}`;
+            speakerStatusEl.textContent = message;
+            speakerStatusEl.className = "syfe-transcript-speaker-status is-error";
+            showMessage(message, 4200, "error");
+        } finally {
+            undoSpeakersBtn.disabled = false;
+        }
     };
 
     const beginSplit = (rowKey: number) => {
@@ -1352,7 +1436,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         transcriptStatusEl.className = "syfe-transcript-status";
     });
 
-    applySpeakersBtn.addEventListener("click", () => applySpeakerRename());
+    applySpeakersBtn.addEventListener("click", () => { void applySpeakerRename(); });
+    undoSpeakersBtn.addEventListener("click", () => { void undoSpeakerRename(); });
 
     speakersListEl.addEventListener("input", (event) => {
         const target = event.target as HTMLInputElement | null;
@@ -1473,6 +1558,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             const outcome = await saveTranscriptDocument(plugin, {...transcriptDoc, segments}, {
                 format: (formatSel.value as AudioTranscriptFormat) || transcriptDoc.format,
             });
+            await addSidecarSpeakers(transcriptDoc.audioPath, buildSidecarSpeakerRoster(segments)).catch(() => false);
             transcriptDoc = outcome.document;
             savedSignature = rowsSignature();
             updateSourceLabel();
