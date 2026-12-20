@@ -4275,11 +4275,11 @@ button.syfe-editor__arrow--exp:hover {
     white-space: nowrap;
 }
 
-// ===== 音视频时间戳标记 =====
+// ===== 音视频标记（书签 / 章节） =====
 // 打点列表放在工具栏与反向链接之间;没有标记时整块不占空间(display:none 由 JS 切换)
 .syfe-media__marks {
     flex-shrink: 0;
-    max-height: 168px;
+    max-height: 220px;
     overflow: auto;
     padding: 4px 8px;
     border-bottom: 1px solid var(--b3-border-color);
@@ -4287,20 +4287,44 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 .syfe-media__markstitle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
     font-size: 12px;
-    opacity: 0.6;
+    opacity: 0.7;
     padding: 2px 4px;
+
+    .b3-button {
+        padding: 0 6px;
+        font-size: 12px;
+        line-height: 18px;
+    }
 }
 
 .syfe-media__mark {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 4px;
-    padding: 1px 0;
+    gap: 2px 4px;
+    padding: 1px 0 1px 4px;
+    border-left: 3px solid transparent;
+    border-radius: 2px;
 
     &:hover {
         background: var(--b3-theme-background);
     }
+
+    &.is-active {
+        background: color-mix(in srgb, var(--b3-theme-primary) 10%, transparent);
+    }
+
+    &--red { border-left-color: #e45649; }
+    &--orange { border-left-color: #e08a3c; }
+    &--yellow { border-left-color: #d8b43c; }
+    &--green { border-left-color: #4caf6d; }
+    &--blue { border-left-color: #3f8cff; }
+    &--purple { border-left-color: #9a6bff; }
 }
 
 // 时间点按钮:等宽字体,时间对齐好看
@@ -4311,9 +4335,31 @@ button.syfe-editor__arrow--exp:hover {
     font-variant-numeric: tabular-nums;
 }
 
+// 类型徽标:点击切换书签/章节
+.syfe-media__markbadge {
+    flex-shrink: 0;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 11px;
+    line-height: 18px;
+    border-radius: 3px;
+    opacity: 0.85;
+
+    .syfe-media__mark--bookmark & {
+        background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.12));
+    }
+
+    .syfe-media__mark--chapter & {
+        background: color-mix(in srgb, var(--b3-theme-primary) 16%, transparent);
+        color: var(--b3-theme-primary);
+        font-weight: 600;
+        opacity: 1;
+    }
+}
+
 // 标签:可双击编辑,占满剩余宽度
 .syfe-media__marklabel {
-    flex: 1;
+    flex: 1 1 80px;
     min-width: 0;
     padding: 2px 4px;
     font-size: 13px;
@@ -4327,11 +4373,60 @@ button.syfe-editor__arrow--exp:hover {
     opacity: 0.45;
 }
 
+.syfe-media__markseg {
+    flex-shrink: 0;
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.45;
+}
+
+// 备注:双击或单击编辑
+.syfe-media__marknote {
+    flex: 0 1 auto;
+    min-width: 48px;
+    max-width: 180px;
+    padding: 2px 4px;
+    font-size: 12px;
+    opacity: 0.72;
+    cursor: text;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-media__marknote--empty {
+    opacity: 0.35;
+}
+
 .syfe-media__markinput {
-    flex: 1;
+    flex: 1 1 80px;
     min-width: 0;
     padding: 2px 4px;
     font-size: 13px;
+}
+
+.syfe-media__marknoteinput {
+    flex: 0 1 180px;
+    min-width: 80px;
+    font-size: 12px;
+}
+
+// 颜色圆点:点击循环切换 无→红→橙→黄→绿→蓝→紫→无
+.syfe-media__markcolor {
+    flex-shrink: 0;
+    padding: 0 4px;
+    font-size: 14px;
+    line-height: 1;
+    color: var(--b3-theme-on-surface);
+    opacity: 0.4;
+
+    &.is-red { color: #e45649; opacity: 1; }
+    &.is-orange { color: #e08a3c; opacity: 1; }
+    &.is-yellow { color: #d8b43c; opacity: 1; }
+    &.is-green { color: #4caf6d; opacity: 1; }
+    &.is-blue { color: #3f8cff; opacity: 1; }
+    &.is-purple { color: #9a6bff; opacity: 1; }
 }
 
 .syfe-media__viewport {

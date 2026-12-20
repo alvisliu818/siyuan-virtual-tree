@@ -279,6 +279,10 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus
         status: "included",
         note: "0.6.276 补齐数据治理：模块数据文件清单与 Top 8 / 异常项体检、导出全部模块数据备份（模块数据 / 缓存 / 日志 / 备份残留 / 超大文件分类并列出跳过项）、从备份导入恢复（覆盖前自动 .bak-preimport）、单文件导出/导入/归档重置、生成工作空间 data/Diagnostics/插件体检-<时间>.md；参考完成 2026-12-20，参考时上游 obsidian-my-obsidian@0.2.52 / 4adcee447。",
     },
+    "audio-recorder": {
+        status: "included",
+        note: "0.6.217–0.6.266 按功能并入多轨/系统音频录制、崩溃恢复、转写与音频工具等；0.6.277 补齐书签/章节模型（bookmark/chapter 类型、标签/备注/颜色、默认「书签 N」/「章节 N」标签、相邻标记分段时长、当前标记高亮、上一章/下一章 2 秒 lead-in 导航、标记改时间、复制章节目录与 Markdown 时间链接）；参考完成 2026-12-20，任务类型：功能补齐/功能迁移，参考时上游版本与提交 obsidian-my-obsidian@0.2.52 / 4adcee447；未参考：离线 whisper.cpp、WAV 之外多格式转码/单声道 downmix、逐轨独立增益与通道处理链、增强波形/逐帧渲染、录音面板与多窗口 CLI、移动端专属能力、录音同目录 sidecar 文件（本插件标记统一存插件存储 media-marks.json）；参考后上游新提交/新功能/新版本：无（HEAD 仍为 4adcee447、0.2.52）。",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [
