@@ -22,6 +22,20 @@ import {mkdir, writeFile} from "../api/file";
 import {openModelManagerDialog} from "./model-manager-dialog";
 import {openAiWorkflowDialog} from "./ai-workflow-dialog";
 import {openAiSlashManagerDialog} from "./ai-slash-manager-dialog";
+import {openAiAgentSkillsDialog} from "./ai-agent-skills-dialog";
+import {openAiLogSecurityDialog, promptAiLogPassword} from "./ai-log-security-dialog";
+import {unlockAiLogSecurity, isAiLogUnlocked} from "../utils/ai-log-security";
+import {
+    buildAgentSkillsPrompt,
+    createAgentSkillToolset,
+    listAgentSkills,
+    loadActiveAgentSkills,
+    loadActiveSkillIds,
+    saveActiveSkillIds,
+    type AgentSkill,
+    type AgentSkillToolset,
+} from "../utils/ai-agent-skills";
+import {speakText} from "../voice/tts-actions";
 import {openMcpServersDialog, confirmMcpApproval} from "./mcp-servers-dialog";
 import {renderMcpApp} from "./mcp-app";
 import {aiConfirm} from "./ai-ui";
@@ -60,6 +74,8 @@ import {
     createAiChatSession,
     deleteAiChatSession,
     emptyAiChatStore,
+    getLastAiChatStoreError,
+    isAiChatStoreLocked,
     loadAiChatStore,
     rememberAiPrompt,
     saveAiChatStore,
@@ -81,8 +97,11 @@ function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx =
     const appsHtml = role === "assistant" && idx >= 0 && mcpApps?.length
         ? mcpApps.map((app, appIdx) => `<div class="syfe-ai__mcp-appslot" data-mcp-ref="${idx}:${appIdx}"></div>`).join("")
         : "";
+    const speakHtml = role === "assistant" && idx >= 0 && content.trim()
+        ? `<button class="syfe-ai__speak" data-speak-idx="${idx}" type="button" title="朗读这条回答">朗读</button>`
+        : "";
     return `<div class="syfe-ai__msg syfe-ai__msg--${role}${idx >= 0 ? ` syfe-ai__msg--live` : ""}"${idx >= 0 ? ` data-idx="${idx}"` : ""}>
-        <div class="syfe-ai__role">${label}</div>
+        <div class="syfe-ai__role">${label}${speakHtml}</div>
         <div class="syfe-ai__bubble">${escapeHTML(content)}</div>
         ${appsHtml}
     </div>`;
@@ -174,6 +193,7 @@ interface SuggestionItem {
     hint: string;
     insert: string;
     command?: AiSlashCommand;
+    skillId?: string;
 }
 
 const VAULT_MODE_KEY = "syfe-ai-vault-mode";
@@ -224,8 +244,10 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <select class="b3-select syfe-ai__model-select" id="syfe-ai-model-select"></select>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-ai-mcp-btn" title="选择本次对话可用的 MCP 工具服务器">MCP</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-skills-btn" title="选择本次对话启用的 Agent Skills">技能</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-workflow-btn">工作流</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-slash-btn">指令</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-security-btn" title="设置 AI 对话历史与工作流日志加密">安全</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-edits-btn" title="查看 AI 写入笔记的修改历史、差异并撤销/重做">编辑历史 (0)</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-history-btn">历史 (0)</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-new">新对话</button>
@@ -239,6 +261,14 @@ export function openAiChatDialog(plugin: Plugin): void {
                 </div>
                 <div class="syfe-ai__mcp-list" id="syfe-ai-mcp-list"></div>
                 <div class="syfe-ai__mcp-pop-tip">未配置或需要新增 HTTP / stdio 服务器？点击「管理 MCP 服务器…」。</div>
+            </div>
+            <div class="syfe-ai__skills-pop" id="syfe-ai-skills-pop" hidden>
+                <div class="syfe-ai__mcp-pop-head">
+                    <span>本次对话启用的 Agent Skills</span>
+                    <button class="b3-button b3-button--outline" id="syfe-ai-skills-manage" type="button">管理技能…</button>
+                </div>
+                <div class="syfe-ai__skills-list" id="syfe-ai-skills-list"></div>
+                <div class="syfe-ai__mcp-pop-tip">内置写作/白板/检索技能默认启用；可用 /技能id 临时调用；自定义技能保存在 /data/ai-skills/。</div>
             </div>
             <div class="syfe-ai__history" id="syfe-ai-history" hidden></div>
             <div class="syfe-ai__messages" id="syfe-ai-messages">
@@ -265,6 +295,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                     <select class="b3-select syfe-ai__style-select" id="syfe-ai-style" title="对话风格（参考 Momentum AiAskChat）">
                         ${AI_CHAT_STYLE_OPTIONS.map(o => `<option value="${o.value}">风格：${o.label}</option>`).join("")}
                     </select>
+                    <label class="syfe-ai__context" title="回答完成后自动用语音面板的朗读引擎读出来">
+                        <input type="checkbox" id="syfe-ai-readaloud"> 朗读回答
+                    </label>
                     <span class="syfe-orphan__status" id="syfe-ai-status"></span>
                     <button class="b3-button" id="syfe-ai-send">发送</button>
                 </div>
@@ -327,6 +360,22 @@ export function openAiChatDialog(plugin: Plugin): void {
     const mcpPop = dialog.element.querySelector("#syfe-ai-mcp-pop") as HTMLElement;
     const mcpListEl = dialog.element.querySelector("#syfe-ai-mcp-list") as HTMLElement;
     const mcpManageBtn = dialog.element.querySelector("#syfe-ai-mcp-manage") as HTMLButtonElement;
+    const skillsBtn = dialog.element.querySelector("#syfe-ai-skills-btn") as HTMLButtonElement;
+    const skillsPop = dialog.element.querySelector("#syfe-ai-skills-pop") as HTMLElement;
+    const skillsListEl = dialog.element.querySelector("#syfe-ai-skills-list") as HTMLElement;
+    const skillsManageBtn = dialog.element.querySelector("#syfe-ai-skills-manage") as HTMLButtonElement;
+    const readAloudEl = dialog.element.querySelector("#syfe-ai-readaloud") as HTMLInputElement;
+    const READ_ALOUD_KEY = "syfe-ai-readaloud";
+    try {
+        readAloudEl.checked = window.localStorage.getItem(READ_ALOUD_KEY) === "1";
+    } catch { /* ignore */ }
+    readAloudEl.addEventListener("change", () => {
+        try { window.localStorage.setItem(READ_ALOUD_KEY, readAloudEl.checked ? "1" : "0"); } catch { /* ignore */ }
+    });
+
+    let skillCatalog: AgentSkill[] = [];
+    let activeSkillIds: string[] = [];
+    let pendingSkill: string | null = null;
 
     let hub: ModelHubState | null = null;
     let models: ResolvedModel[] = [];
@@ -414,6 +463,76 @@ export function openAiChatDialog(plugin: Plugin): void {
         mcpPop.hidden = true;
     });
 
+    const renderSkillButton = () => {
+        const count = activeSkillIds.filter(id => skillCatalog.some(s => s.id === id)).length;
+        skillsBtn.textContent = count ? `技能 (${count})` : "技能";
+        skillsBtn.classList.toggle("syfe-ai__mcp-on", count > 0);
+        skillsBtn.title = count ? `已启用 ${count} 个 Agent Skills` : "选择本次对话启用的 Agent Skills";
+    };
+
+    const renderSkillList = () => {
+        const active = new Set(activeSkillIds);
+        if (!skillCatalog.length) {
+            skillsListEl.innerHTML = `<div class="syfe-ai__mcp-empty">暂无可用技能</div>`;
+            return;
+        }
+        skillsListEl.innerHTML = skillCatalog.map(skill => `<label class="syfe-ai__mcp-item syfe-ai__skill-item">
+            <input type="checkbox" data-skill-id="${escapeHTML(skill.id)}" ${active.has(skill.id) ? "checked" : ""}>
+            <span class="syfe-ai__mcp-name">${escapeHTML(skill.name)}</span>
+            <span class="syfe-ai__mcp-badge">${skill.builtin ? "内置" : "自定义"}</span>
+            ${skill.references.length || skill.scripts.length || skill.workflows.length
+                ? `<span class="syfe-ai__mcp-count">${skill.references.length + skill.scripts.length + skill.workflows.length} 附件</span>` : ""}
+        </label>`).join("");
+        skillsListEl.querySelectorAll("input[data-skill-id]").forEach(input => {
+            input.addEventListener("change", () => {
+                const next = new Set(activeSkillIds);
+                const id = (input as HTMLInputElement).dataset.skillId || "";
+                if ((input as HTMLInputElement).checked) next.add(id);
+                else next.delete(id);
+                activeSkillIds = skillCatalog.filter(s => next.has(s.id)).map(s => s.id);
+                saveActiveSkillIds(activeSkillIds);
+                renderSkillButton();
+            });
+        });
+    };
+
+    const reloadSkills = async () => {
+        try {
+            skillCatalog = await listAgentSkills();
+        } catch {
+            skillCatalog = [];
+        }
+        activeSkillIds = loadActiveSkillIds(skillCatalog.map(s => s.id));
+        if (pendingSkill && !skillCatalog.some(s => s.id === pendingSkill)) pendingSkill = null;
+        renderSkillList();
+        renderSkillButton();
+    };
+    renderSkillList();
+    renderSkillButton();
+    void reloadSkills();
+    skillsBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        mcpPop.hidden = true;
+        skillsPop.hidden = !skillsPop.hidden;
+        if (!skillsPop.hidden) void reloadSkills();
+    });
+    skillsManageBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        skillsPop.hidden = true;
+        openAiAgentSkillsDialog(updated => {
+            skillCatalog = updated;
+            activeSkillIds = loadActiveSkillIds(skillCatalog.map(s => s.id));
+            renderSkillList();
+            renderSkillButton();
+        });
+    });
+    dialog.element.addEventListener("click", (e) => {
+        if (skillsPop.hidden) return;
+        const target = e.target as Node | null;
+        if (target && (skillsPop.contains(target) || skillsBtn.contains(target))) return;
+        skillsPop.hidden = true;
+    });
+
     // ---- 输入框 / @ 提示 ----
     let suggestOpen = false;
     let suggestMode: "slash" | "mention" | null = null;
@@ -482,6 +601,9 @@ export function openAiChatDialog(plugin: Plugin): void {
                 caretInInsert = idx;
             }
             pendingSlash = item.command;
+            pendingSkill = null;
+        } else if (item.skillId) {
+            pendingSkill = item.skillId;
         }
         const before = value.slice(0, trigger.start);
         const after = value.slice(trigger.end);
@@ -504,13 +626,26 @@ export function openAiChatDialog(plugin: Plugin): void {
         const slash = findSlashTrigger(inputEl.value, caret);
         if (slash) {
             const matched = filterSlashCommands(slashStore.commands, slash.query);
-            suggestIndex = 0;
-            openSuggest("slash", slash, matched.map(cmd => ({
+            const commandItems: SuggestionItem[] = matched.map(cmd => ({
                 label: `/${cmd.name}`,
                 hint: [cmd.description || "（无说明）", cmd.model ? `模型：${cmd.model}` : "", cmd.rag === "off" ? "不检索" : (cmd.rag === "on" ? "强制检索" : "")].filter(Boolean).join(" · "),
                 insert: cmd.template,
                 command: cmd,
-            })));
+            }));
+            const q = slash.query.trim().toLowerCase();
+            const usedLabels = new Set(commandItems.map(x => x.label.toLowerCase()));
+            const skillItems: SuggestionItem[] = skillCatalog
+                .filter(s => !q || s.id.toLowerCase().includes(q) || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+                .filter(s => !usedLabels.has(`/${s.id}`.toLowerCase()))
+                .slice(0, 8)
+                .map(s => ({
+                    label: `/${s.id}`,
+                    hint: `技能：${s.description || s.name}${activeSkillIds.includes(s.id) ? " · 已启用" : " · 临时调用"}`,
+                    insert: `请使用技能「${s.name}」：`,
+                    skillId: s.id,
+                }));
+            suggestIndex = 0;
+            openSuggest("slash", slash, [...commandItems, ...skillItems].slice(0, 14));
             return;
         }
         const mention = findMentionTrigger(inputEl.value, caret);
@@ -687,7 +822,12 @@ export function openAiChatDialog(plugin: Plugin): void {
 
     const persistStore = async () => {
         if (session) upsertAiChatSession(store, session);
-        await saveAiChatStore(store);
+        const ok = await saveAiChatStore(store);
+        if (!ok) {
+            const err = getLastAiChatStoreError();
+            if (err) statusEl.textContent = `历史保存失败：${err}`;
+        }
+        return ok;
     };
 
     const renderHistoryCount = () => {
@@ -724,6 +864,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         store.activeId = target.id;
         showHistory = false;
         pendingSlash = null;
+        pendingSkill = null;
         applySessionModel();
         renderHistoryPanel();
         renderMessages();
@@ -743,6 +884,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         promptIdx = -1;
         promptDraft = "";
         pendingSlash = null;
+        pendingSkill = null;
         hideSuggest();
         renderHistoryPanel();
         renderMessages();
@@ -802,9 +944,15 @@ export function openAiChatDialog(plugin: Plugin): void {
             statusEl.textContent = "先打开「模型管理」建立 Provider 并勾选模型";
             return;
         }
+        if (isAiChatStoreLocked()) {
+            statusEl.textContent = "AI 对话历史已加密，请先点「安全」解锁后再发送";
+            return;
+        }
         hideSuggest();
         const activeSlash = pendingSlash;
         pendingSlash = null;
+        const temporarySkillId = pendingSkill;
+        pendingSkill = null;
         const pluginAny = plugin as any;
 
         // 展开 {content}/{selection} 变量：发送的消息里直接显示展开后的内容，历史更可读
@@ -908,6 +1056,21 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(styleEl?.value) as AiChatStyle);
         if (stylePrompt) systemContent = systemContent ? `${systemContent}\n\n${stylePrompt}` : stylePrompt;
+        let activeSkills: AgentSkill[] = [];
+        try {
+            const wantedSkills = new Set(activeSkillIds);
+            if (temporarySkillId) wantedSkills.add(temporarySkillId);
+            if (wantedSkills.size) {
+                activeSkills = await loadActiveAgentSkills(Array.from(wantedSkills));
+                const skillPrompt = buildAgentSkillsPrompt(activeSkills);
+                if (skillPrompt) {
+                    systemContent = systemContent ? `${systemContent}\n\n${skillPrompt}` : skillPrompt;
+                    contextNote = [contextNote, `技能 ${activeSkills.map(s => s.name).join("、")}`].filter(Boolean).join("，");
+                }
+            }
+        } catch {
+            activeSkills = [];
+        }
         let webSearchInfo: {query: string; results: WebSearchResult[]} | null = null;
         if (webEl.checked) {
             statusEl.textContent = "联网搜索…";
@@ -948,6 +1111,19 @@ export function openAiChatDialog(plugin: Plugin): void {
                 contextNote = [contextNote, `MCP 连接失败：${String((e as Error)?.message || e).slice(0, 80)}`].filter(Boolean).join("，");
             }
         }
+        let skillToolset: AgentSkillToolset | null = null;
+        if (activeSkills.length) {
+            skillToolset = createAgentSkillToolset(activeSkills, {
+                plugin: pluginAny,
+                confirm: req => aiConfirm({
+                    title: req.title,
+                    path: req.path,
+                    detail: req.detail,
+                    okText: "运行脚本",
+                }),
+            });
+            contextNote = [contextNote, `技能工具 ${skillToolset.tools.length} 个`].filter(Boolean).join("，");
+        }
 
         // 流式占位气泡
         history.push({role: "assistant", content: "", at: Date.now()});
@@ -962,7 +1138,8 @@ export function openAiChatDialog(plugin: Plugin): void {
                     function: {name: t.name, description: t.description, parameters: t.inputSchema},
                 }))
                 : [];
-            const allTools: AiToolDef[] = [...vaultTools, ...mcpTools];
+            const skillTools: AiToolDef[] = skillToolset ? skillToolset.tools : [];
+            const allTools: AiToolDef[] = [...skillTools, ...vaultTools, ...mcpTools];
             const tools = allTools.length ? allTools : undefined;
             const conversation: AiMessage[] = [...request];
             let finalText = "";
@@ -990,6 +1167,13 @@ export function openAiChatDialog(plugin: Plugin): void {
                     const toolName = call.function.name;
                     appendToolLog(toolName, "调用中…", "info");
                     let out = "";
+                    if (skillToolset?.has(toolName)) {
+                        out = await skillToolset.execute(toolName, call.function.arguments || "{}");
+                        const failed = /^错误/.test(out) || /^脚本执行失败/.test(out) || out.includes("已取消");
+                        appendToolLog(toolName, out.slice(0, 260).replace(/\n/g, " "), failed ? "error" : "ok");
+                        conversation.push({role: "tool", tool_call_id: call.id, content: out});
+                        continue;
+                    }
                     if (mcpToolset?.has(toolName)) {
                         let parsedArgs: Record<string, any> = {};
                         try {
@@ -1071,6 +1255,9 @@ export function openAiChatDialog(plugin: Plugin): void {
             renderMessages(true);
             renderHistoryPanel();
             statusEl.textContent = contextNote ? `完成，${contextNote}` : "完成";
+            if (readAloudEl.checked && finalText.trim()) {
+                void speakText(pluginAny, finalText, "AI 回答", {kind: "text"});
+            }
         } catch (e) {
             const err = e as Error;
             const aborted = err?.name === "AbortError" || controller.signal.aborted;
@@ -1144,6 +1331,33 @@ export function openAiChatDialog(plugin: Plugin): void {
     dialog.element.querySelector("#syfe-ai-workflow-btn")?.addEventListener("click", () => {
         openAiWorkflowDialog(plugin);
     });
+    dialog.element.querySelector("#syfe-ai-security-btn")?.addEventListener("click", () => {
+        openAiLogSecurityDialog(() => {
+            void (async () => {
+                if (!isAiChatStoreLocked() || !isAiLogUnlocked()) return;
+                store = await loadAiChatStore();
+                if (isAiChatStoreLocked()) return;
+                const initial = store.activeId
+                    ? store.sessions.find(item => item.id === store.activeId)
+                    : sortedSessions(store)[0];
+                session = initial || null;
+                history = initial?.messages || [];
+                applySessionModel();
+                renderHistoryPanel();
+                renderMessages();
+                statusEl.textContent = "已解锁对话历史";
+            })();
+        });
+    });
+    messagesEl.addEventListener("click", (e: MouseEvent) => {
+        const target = e.target as HTMLElement | null;
+        const btn = target?.closest("[data-speak-idx]") as HTMLElement | null;
+        if (!btn) return;
+        const idx = Number(btn.dataset.speakIdx);
+        const entry = history[idx];
+        if (!entry?.content.trim()) return;
+        void speakText(plugin as any, entry.content, "AI 回答", {kind: "text"});
+    });
     dialog.element.querySelector("#syfe-ai-slash-btn")?.addEventListener("click", () => {
         openAiSlashManagerDialog(updated => {
             slashStore = updated;
@@ -1207,7 +1421,10 @@ export function openAiChatDialog(plugin: Plugin): void {
         void send();
     });
     inputEl.addEventListener("input", () => {
-        if (!inputEl.value.trim()) pendingSlash = null;
+        if (!inputEl.value.trim()) {
+            pendingSlash = null;
+            pendingSkill = null;
+        }
         updateSuggest();
     });
     inputEl.addEventListener("click", () => updateSuggest());
@@ -1281,7 +1498,19 @@ export function openAiChatDialog(plugin: Plugin): void {
 
     void (async () => {
         store = await loadAiChatStore();
+        if (isAiChatStoreLocked()) {
+            const pwd = await promptAiLogPassword("解锁 AI 对话历史", "AI 对话历史已加密，请输入日志加密密码。");
+            if (pwd) {
+                const ok = await unlockAiLogSecurity(pwd);
+                if (ok) {
+                    store = await loadAiChatStore();
+                } else {
+                    showMessage("密码错误，无法读取加密的 AI 对话历史", 3500, "error");
+                }
+            }
+        }
         slashStore = await loadAiSlashStore();
+        await reloadSkills();
         await reloadModels();
         const initial = store.activeId
             ? store.sessions.find(item => item.id === store.activeId)

@@ -1,7 +1,8 @@
 // AI 对话的本地会话历史与提示词回放记录。
 // 存到本机库外运行态目录的 ai-chat-history.json（经 local-state 统一管理），
 // 只在用户发送消息后才写入磁盘，不自动上传。
-import {loadLocalStateJson, saveLocalStateJson} from "./local-state";
+import {loadLocalStateText, saveLocalStateText} from "./local-state";
+import {decryptAiLogFileText, encryptAiLogFileText} from "./ai-log-security";
 
 export interface AiChatMcpApp {
     serverId: string;
@@ -41,6 +42,17 @@ export const AI_CHAT_HISTORY_FILE = "ai-chat-history.json";
 export const MAX_AI_SESSIONS = 40;
 export const MAX_AI_MESSAGES = 200;
 export const MAX_AI_PROMPTS = 100;
+
+let chatStoreLocked = false;
+let lastChatStoreError = "";
+
+export function isAiChatStoreLocked(): boolean {
+    return chatStoreLocked;
+}
+
+export function getLastAiChatStoreError(): string {
+    return lastChatStoreError;
+}
 
 export function emptyAiChatStore(): AiChatStore {
     return {version: 1, activeId: "", sessions: [], prompts: []};
@@ -142,19 +154,46 @@ export function sanitizeAiChatStore(raw: any): AiChatStore {
 
 export async function loadAiChatStore(): Promise<AiChatStore> {
     try {
-        const raw = await loadLocalStateJson<AiChatStore>(AI_CHAT_HISTORY_FILE);
-        return sanitizeAiChatStore(raw);
+        const text = await loadLocalStateText(AI_CHAT_HISTORY_FILE);
+        if (!text) {
+            chatStoreLocked = false;
+            return emptyAiChatStore();
+        }
+        let plain: string;
+        try {
+            plain = await decryptAiLogFileText(text);
+        } catch (e) {
+            if ((e as any)?.code === "AI_LOG_LOCKED") {
+                chatStoreLocked = true;
+                lastChatStoreError = "AI 对话历史已加密，请先输入密码解锁";
+                return emptyAiChatStore();
+            }
+            throw e;
+        }
+        chatStoreLocked = false;
+        try {
+            return sanitizeAiChatStore(JSON.parse(plain));
+        } catch {
+            return emptyAiChatStore();
+        }
     } catch {
         return emptyAiChatStore();
     }
 }
 
-export async function saveAiChatStore(store: AiChatStore): Promise<void> {
+export async function saveAiChatStore(store: AiChatStore): Promise<boolean> {
     const sanitized = sanitizeAiChatStore(store);
     try {
-        await saveLocalStateJson(AI_CHAT_HISTORY_FILE, sanitized);
-    } catch {
-        // 历史记录写失败不阻断对话
+        const json = JSON.stringify(sanitized);
+        const data = await encryptAiLogFileText(json, "chat");
+        await saveLocalStateText(AI_CHAT_HISTORY_FILE, data);
+        chatStoreLocked = false;
+        lastChatStoreError = "";
+        return true;
+    } catch (e) {
+        lastChatStoreError = (e as Error)?.message || String(e);
+        if ((e as any)?.code === "AI_LOG_LOCKED") chatStoreLocked = true;
+        return false;
     }
 }
 

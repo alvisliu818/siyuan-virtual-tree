@@ -8661,7 +8661,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         aiBtn.className = "b3-button b3-button--outline";
         aiBtn.textContent = "打开 AI 对话…";
         aiBtn.addEventListener("click", () => openAiChatDialog(this as any));
-        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话、顶部切换模型与「引用相关笔记」关键词检索（非向量库）；配置来自「AI 模型管理」，请求走 Node/内核代理避免 CORS", aiBtn);
+        addRow("openFiles", "AI 对话", "OpenAI 兼容 Chat Completions（OpenAI / Ollama / LM Studio / vLLM），支持多轮对话、顶部切换模型与「引用相关笔记」关键词检索（非向量库）；支持 Agent Skills（/data/ai-skills 的 SKILL.md、references/、scripts/、workflows/，按会话启用或 /技能id 临时调用，并向模型暴露 skill_* 工具）、AI 日志安全（PBKDF2-SHA256 + AES-256-GCM 加密对话历史与工作流执行日志，可分项开关/改密/解锁）与回答朗读（逐条朗读按钮与自动朗读开关）；配置来自「AI 模型管理」，请求走 Node/内核代理避免 CORS", aiBtn);
 
         const modelBtn = document.createElement("button");
         modelBtn.className = "b3-button b3-button--outline";

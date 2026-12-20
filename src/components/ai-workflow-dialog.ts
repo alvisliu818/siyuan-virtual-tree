@@ -19,6 +19,16 @@ import {rememberMcpToolApproval} from "../utils/mcp-client";
 import {openMcpAppDialog} from "./mcp-app";
 import {confirmMcpApproval} from "./mcp-servers-dialog";
 import {aiConfirm, aiPromptText} from "./ai-ui";
+import {openAiLogSecurityDialog, promptAiLogPassword} from "./ai-log-security-dialog";
+import {
+    appendAiWorkflowRun,
+    clearAiWorkflowHistory,
+    getLastAiWorkflowHistoryError,
+    isAiWorkflowHistoryLocked,
+    loadAiWorkflowHistory,
+    type AiWorkflowRunEntry,
+} from "../utils/ai-workflow-history";
+import {unlockAiLogSecurity} from "../utils/ai-log-security";
 
 function baseName(path: string): string {
     const file = path.split("/").pop() || "workflow.md";
@@ -38,6 +48,8 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
             <div class="syfe-wf__top">
                 <span class="syfe-wf__hint">工作流保存在 ${WORKFLOW_FOLDER}，在 Markdown 的 \`hub-workflow\` 代码块中编写 YAML；写笔记节点默认先确认。</span>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-wf-history-btn" type="button">历史 (0)</button>
+                <button class="b3-button b3-button--text" id="syfe-wf-security-btn" type="button">安全</button>
                 <button class="b3-button b3-button--text" id="syfe-wf-template" type="button">插入示例</button>
                 <button class="b3-button b3-button--text" id="syfe-wf-new" type="button">新建</button>
                 <button class="b3-button b3-button--text" id="syfe-wf-refresh" type="button">刷新</button>
@@ -66,6 +78,18 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
                     </div>
                 </div>
             </div>
+            <div class="syfe-wf__history" id="syfe-wf-history" hidden>
+                <div class="syfe-wf__history-head">
+                    <span>最近执行记录（最多 40 条，可加密）</span>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--text" id="syfe-wf-history-clear" type="button">清空</button>
+                    <button class="b3-button b3-button--text" id="syfe-wf-history-close" type="button">收起</button>
+                </div>
+                <div class="syfe-wf__history-body">
+                    <div class="syfe-wf__history-list" id="syfe-wf-history-list"></div>
+                    <pre class="syfe-wf__history-detail" id="syfe-wf-history-detail"></pre>
+                </div>
+            </div>
         </div>`,
     });
 
@@ -79,12 +103,20 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
     const stopBtn = dialog.element.querySelector("#syfe-wf-stop") as HTMLButtonElement;
     const resultEl = dialog.element.querySelector("#syfe-wf-result") as HTMLDetailsElement;
     const resultPre = dialog.element.querySelector("#syfe-wf-result-pre") as HTMLElement;
+    const historyBtn = dialog.element.querySelector("#syfe-wf-history-btn") as HTMLButtonElement;
+    const historyEl = dialog.element.querySelector("#syfe-wf-history") as HTMLElement;
+    const historyListEl = dialog.element.querySelector("#syfe-wf-history-list") as HTMLElement;
+    const historyDetailEl = dialog.element.querySelector("#syfe-wf-history-detail") as HTMLElement;
 
     let files: string[] = [];
     let currentPath = "";
     let running = false;
     let abortController: AbortController | null = null;
     let lastVars: Record<string, string> = {};
+    let runLogs: string[] = [];
+    let historyEntries: AiWorkflowRunEntry[] = [];
+    let selectedRunId = "";
+    let showHistory = false;
 
     const setStatus = (text: string) => {
         statusEl.textContent = text;
@@ -96,6 +128,87 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
         row.textContent = line;
         logEl.appendChild(row);
         logEl.scrollTop = logEl.scrollHeight;
+        runLogs.push(level === "error" ? `[错误] ${line}` : (level === "ok" ? `[完成] ${line}` : line));
+        if (runLogs.length > 260) runLogs = runLogs.slice(-260);
+    };
+
+    const formatRunTime = (ts: number): string => {
+        const d = new Date(ts);
+        const pad = (n: number) => String(n).padStart(2, "0");
+        return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    };
+
+    const saveHistoryButton = () => {
+        historyBtn.textContent = `历史 (${historyEntries.length})`;
+    };
+
+    const renderHistoryList = () => {
+        historyEl.hidden = !showHistory;
+        saveHistoryButton();
+        if (!showHistory) return;
+        if (isAiWorkflowHistoryLocked()) {
+            historyListEl.innerHTML = `<div class="syfe-wf__empty">工作流历史已加密，请先点「安全」解锁或输入密码。</div>`;
+            historyDetailEl.textContent = "";
+            return;
+        }
+        if (!historyEntries.length) {
+            historyListEl.innerHTML = `<div class="syfe-wf__empty">还没有执行记录；运行一次工作流后会显示在这里。</div>`;
+            historyDetailEl.textContent = "";
+            return;
+        }
+        if (!selectedRunId || !historyEntries.some(e => e.id === selectedRunId)) {
+            selectedRunId = historyEntries[0].id;
+        }
+        historyListEl.innerHTML = "";
+        for (const entry of historyEntries) {
+            const row = document.createElement("div");
+            row.className = `syfe-wf__history-row${entry.id === selectedRunId ? " is-active" : ""}${entry.ok ? "" : " is-failed"}`;
+            row.dataset.id = entry.id;
+            const title = document.createElement("div");
+            title.className = "syfe-wf__history-title";
+            title.textContent = `${entry.ok ? "✓" : "✗"} ${entry.name}`;
+            const meta = document.createElement("div");
+            meta.className = "syfe-wf__history-meta";
+            meta.textContent = `${formatRunTime(entry.startedAt)} · ${(entry.durationMs / 1000).toFixed(1)}s${entry.error ? ` · ${entry.error.slice(0, 48)}` : ""}`;
+            row.append(title, meta);
+            row.addEventListener("click", () => {
+                selectedRunId = entry.id;
+                renderHistoryList();
+            });
+            historyListEl.appendChild(row);
+        }
+        const selected = historyEntries.find(e => e.id === selectedRunId) || historyEntries[0];
+        const parts: string[] = [];
+        if (selected.path) parts.push(`工作流：${selected.name}（${selected.path}）`);
+        else parts.push(`工作流：${selected.name}`);
+        parts.push(`开始：${new Date(selected.startedAt).toLocaleString()} · 耗时：${selected.durationMs}ms · 结果：${selected.ok ? "成功" : "失败"}`);
+        if (selected.error) parts.push(`错误：${selected.error}`);
+        parts.push("");
+        parts.push(selected.logs.length ? selected.logs.join("\n") : "（没有日志）");
+        if (selected.vars && Object.keys(selected.vars).length) {
+            parts.push("", "结果变量：", JSON.stringify(selected.vars, null, 2));
+        }
+        historyDetailEl.textContent = parts.join("\n");
+    };
+
+    const refreshHistory = async (forceReload = true) => {
+        if (forceReload) {
+            const store = await loadAiWorkflowHistory();
+            historyEntries = store.entries;
+        }
+        renderHistoryList();
+    };
+
+    const toggleHistory = async () => {
+        showHistory = !showHistory;
+        if (showHistory && isAiWorkflowHistoryLocked()) {
+            const pwd = await promptAiLogPassword("解锁工作流执行日志", "工作流执行日志已加密，请输入日志加密密码。");
+            if (pwd) {
+                const ok = await unlockAiLogSecurity(pwd);
+                if (!ok) showMessage("密码错误，无法读取工作流历史", 3000, "error");
+            }
+        }
+        await refreshHistory(true);
     };
 
     const getVarInputs = (): Record<string, string> => {
@@ -272,6 +385,8 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
             appendLog(`解析失败：${(e as Error)?.message || e}`, "error");
             return;
         }
+        let defName = nameEl.value.trim() || baseName(currentPath);
+        try { defName = parseWorkflow(markdown).name || defName; } catch { /* already validated above */ }
         running = true;
         abortController = new AbortController();
         runBtn.disabled = true;
@@ -282,6 +397,11 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
         setStatus("运行中…");
         const inputs = getVarInputs();
         lastVars = {...lastVars, ...inputs};
+        runLogs = [];
+        const startedAt = Date.now();
+        let runOk = false;
+        let runError = "";
+        let runVars: Record<string, any> = {};
         try {
             const result = await runWorkflowMarkdown(markdown, {
                 plugin: plugin as any,
@@ -329,6 +449,8 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
                 onLog: (line, level) => appendLog(line, level || "info"),
             });
             if (result.ok) {
+                runOk = true;
+                runVars = result.vars || {};
                 setStatus("完成");
                 const summary: Record<string, any> = {};
                 for (const [k, v] of Object.entries(result.vars || {})) {
@@ -339,16 +461,39 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
                 resultPre.textContent = JSON.stringify(summary, null, 2);
                 resultEl.hidden = false;
             } else {
+                runOk = false;
+                runError = result.error || "未知错误";
+                runVars = result.vars || {};
                 setStatus(`失败：${result.error || "未知错误"}`);
             }
         } catch (e) {
-            setStatus(`失败：${(e as Error)?.message || e}`);
-            appendLog(`错误：${(e as Error)?.message || e}`, "error");
+            runOk = false;
+            runError = (e as Error)?.message || String(e);
+            setStatus(`失败：${runError}`);
+            appendLog(`错误：${runError}`, "error");
         } finally {
             running = false;
             abortController = null;
             runBtn.disabled = false;
             stopBtn.disabled = true;
+            const entry = await appendAiWorkflowRun({
+                name: defName,
+                path: currentPath || undefined,
+                startedAt,
+                durationMs: Date.now() - startedAt,
+                ok: runOk,
+                error: runError || undefined,
+                logs: runLogs.slice(),
+                vars: runVars,
+            });
+            if (!entry) {
+                const reason = getLastAiWorkflowHistoryError();
+                if (reason) {
+                    showMessage(`工作流历史未保存：${reason}`, 3500, "error");
+                    if (showHistory) setStatus(`完成（历史未保存：${reason}）`);
+                }
+            }
+            await refreshHistory(true);
         }
     };
 
@@ -361,6 +506,33 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
     });
     dialog.element.querySelector("#syfe-wf-new")?.addEventListener("click", () => void newWorkflow());
     dialog.element.querySelector("#syfe-wf-refresh")?.addEventListener("click", () => void reloadFiles());
+    historyBtn.addEventListener("click", () => void toggleHistory());
+    dialog.element.querySelector("#syfe-wf-history-close")?.addEventListener("click", () => {
+        showHistory = false;
+        renderHistoryList();
+    });
+    dialog.element.querySelector("#syfe-wf-history-clear")?.addEventListener("click", () => {
+        void aiConfirm({
+            title: "清空工作流执行日志",
+            detail: "将删除所有已保存的工作流执行记录（不影响工作流文件本身），无法恢复。",
+            okText: "清空",
+            danger: true,
+        }).then(async ok => {
+            if (!ok) return;
+            const cleared = await clearAiWorkflowHistory();
+            if (!cleared) {
+                showMessage(`清空失败：${getLastAiWorkflowHistoryError() || "请先解锁加密"}`, 3500, "error");
+                return;
+            }
+            historyEntries = [];
+            selectedRunId = "";
+            renderHistoryList();
+            showMessage("已清空工作流执行日志", 2500, "info");
+        });
+    });
+    dialog.element.querySelector("#syfe-wf-security-btn")?.addEventListener("click", () => {
+        openAiLogSecurityDialog(() => void refreshHistory(true));
+    });
     dialog.element.querySelector("#syfe-wf-template")?.addEventListener("click", () => {
         editorEl.value = DEFAULT_WORKFLOW_TEMPLATE;
         if (!nameEl.value.trim()) nameEl.value = "总结当前笔记";
@@ -401,6 +573,7 @@ export function openAiWorkflowDialog(plugin: Plugin): void {
 
     void (async () => {
         await mkdir(WORKFLOW_FOLDER).catch(() => undefined);
+        await refreshHistory(true);
         await reloadFiles();
         if (!files.length) {
             // 首次打开自动生成一个示例，降低上手成本
