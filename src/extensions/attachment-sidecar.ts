@@ -6,9 +6,11 @@
 // 当前文件创建与 Markdown 索引重建。不修改原附件。
 import {showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {querySQL, readDir, readTextFile, mkdir, writeFile} from "../api/file";
+import {querySQL, readDir, readTextFile, mkdir, writeFile, renameFile} from "../api/file";
 import {basename, dirname, extname, isSiyuanPath, joinPath} from "../utils/path";
-import {toSystemPath} from "../utils/system-path";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {getNativeRequire} from "../utils/native-require";
+import {deleteToTrash} from "../utils/trash";
 import {getOfficeKind, getMediaKind, isImageFile} from "../constants";
 import {readImageMetadata} from "../utils/image-metadata";
 import {readPdfMetadata} from "../utils/pdf-metadata";
@@ -31,9 +33,17 @@ const DEFAULT_WATCHED_EXTS = [
     "mp4", "mov", "webm", "mkv", "mp3", "wav", "m4a", "flac", "ogg", "zip", "7z", "rar",
 ];
 
+/** /data 顶层不参与附件监控与遍历的目录。 */
+const AUTO_SKIP_TOP = new Set([
+    "plugins", "widgets", "themes", "icons", "snippets", "remnants", "history", "temp",
+    "push", "storage", "conf", "emojis", "system", "trash", "node_modules", ".siyuan",
+]);
+
 export type AttachmentSidecarLocation = "alongside" | "folder";
 
 export interface AttachmentSidecarSettings {
+    /** 监控目录（data 下相对路径，默认 assets；留空表示整个 /data）。 */
+    watchFolder: string;
     noteLocation: AttachmentSidecarLocation;
     /** noteLocation=folder 时的笔记根目录（data 下相对路径）。 */
     noteFolder: string;
@@ -41,6 +51,12 @@ export interface AttachmentSidecarSettings {
     mirrorSubfolders: boolean;
     /** 侧车笔记文件名模板，默认 {{FULLNAME}} → foo.pdf.md。 */
     sidecarNameFormat: string;
+    /** 运行期新出现的关注附件自动生成侧车笔记。 */
+    autoCreate: boolean;
+    /** 原附件删除时把对应侧车笔记移入插件回收站。 */
+    autoDelete: boolean;
+    /** 原附件修改时更新侧车 frontmatter 的 updated 日期。 */
+    updateDatesOnModify: boolean;
     /** 标签属性名，默认 tags。 */
     tagsProperty: string;
     /** 自动解析 PDF Title/Author/Subject 等元数据。 */
@@ -56,10 +72,14 @@ export interface AttachmentSidecarSettings {
 export type AttachmentSidecarSettingsPatch = Partial<AttachmentSidecarSettings>;
 
 const DEFAULT_SETTINGS: AttachmentSidecarSettings = {
+    watchFolder: "assets",
     noteLocation: "alongside",
     noteFolder: "附件元数据",
     mirrorSubfolders: true,
     sidecarNameFormat: "{{FULLNAME}}",
+    autoCreate: true,
+    autoDelete: true,
+    updateDatesOnModify: true,
     tagsProperty: "tags",
     extractPdfMetadata: true,
     extractExif: true,
@@ -83,6 +103,14 @@ function normalizeFolder(raw: unknown): string {
     return s.replace(/^\/+|\/+$/g, "");
 }
 
+/** 监控目录：允许显式留空（整个 /data），未配置时用默认值。 */
+function normalizeWatchFolder(raw: unknown): string {
+    let s = String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (s.startsWith("data/")) s = s.slice(5);
+    if (s === "data" || s === ".") s = "";
+    return s.replace(/^\/+|\/+$/g, "");
+}
+
 function normalizeSettings(raw: any): AttachmentSidecarSettings {
     const src = raw && typeof raw === "object" ? raw : {};
     const exts: any[] = Array.isArray(src.watchedExtensions) && src.watchedExtensions.length
@@ -94,10 +122,16 @@ function normalizeSettings(raw: any): AttachmentSidecarSettings {
             .filter(Boolean),
     ));
     return {
+        watchFolder: src.watchFolder === undefined
+            ? (normalizeWatchFolder(getAttachmentAssetsDirPath()) || DEFAULT_SETTINGS.watchFolder)
+            : normalizeWatchFolder(src.watchFolder),
         noteLocation: src.noteLocation === "folder" ? "folder" : "alongside",
         noteFolder: normalizeFolder(src.noteFolder) || DEFAULT_SETTINGS.noteFolder,
         mirrorSubfolders: src.mirrorSubfolders !== false,
         sidecarNameFormat: String(src.sidecarNameFormat || "").trim() || DEFAULT_SETTINGS.sidecarNameFormat,
+        autoCreate: src.autoCreate !== false,
+        autoDelete: src.autoDelete !== false,
+        updateDatesOnModify: src.updateDatesOnModify !== false,
         tagsProperty: String(src.tagsProperty || "").trim() || "tags",
         extractPdfMetadata: src.extractPdfMetadata !== false,
         extractExif: src.extractExif !== false,
@@ -118,6 +152,7 @@ export async function initAttachmentSidecar(plugin: Plugin): Promise<void> {
         currentSettings = cloneSettings(DEFAULT_SETTINGS);
     }
     settingsLoaded = true;
+    restartAttachmentSidecarAutoSync();
 }
 
 async function ensureSettings(plugin?: Plugin): Promise<AttachmentSidecarSettings> {
@@ -142,6 +177,7 @@ export async function saveAttachmentSidecarSettings(
     await plugin.saveData(STORAGE_KEY, {version: 1, ...next});
     currentSettings = cloneSettings(next);
     settingsLoaded = true;
+    restartAttachmentSidecarAutoSync();
     return cloneSettings(next);
 }
 
@@ -149,10 +185,28 @@ export function isAttachmentFile(path: string): boolean {
     return ATTACHMENT_EXTS.has(extname(path).toLowerCase());
 }
 
+function isUnderKernelFolder(path: string, folder: string): boolean {
+    const p = normalizeFsPath(path).toLowerCase();
+    const f = normalizeFolder(folder).toLowerCase();
+    if (!f) return false;
+    const prefix = `/data/${f}/`;
+    return p.startsWith(prefix);
+}
+
+/** 监控目录过滤：watchFolder 为空时监控整个 /data；专门文件夹模式排除笔记目录本身。 */
+function inWatchedFolder(path: string, settings: AttachmentSidecarSettings): boolean {
+    const watch = normalizeWatchFolder(settings.watchFolder);
+    if (watch && !isUnderKernelFolder(path, watch)) return false;
+    if (settings.noteLocation === "folder" && settings.noteFolder && isUnderKernelFolder(path, settings.noteFolder)) return false;
+    return true;
+}
+
 function isIndexableAttachmentPath(path: string, settings: AttachmentSidecarSettings): boolean {
     const ext = extname(path).replace(/^\./, "").toLowerCase();
     if (!ext || ext === "md" || ext === "json" || ext === "sy") return false;
-    return settings.watchedExtensions.includes(ext);
+    if (!settings.watchedExtensions.includes(ext)) return false;
+    if (!inWatchedFolder(path, settings)) return false;
+    return true;
 }
 
 function attachmentKind(path: string): string {
@@ -256,6 +310,21 @@ function relativeDirUnderAssets(path: string): string {
     return "";
 }
 
+/** 专门文件夹镜像子目录：有监控目录时相对监控目录，否则回退到 assets / data 相对路径。 */
+function relativeDirForMirror(path: string, settings: AttachmentSidecarSettings): string {
+    const p = normalizeFsPath(path);
+    const watch = normalizeWatchFolder(settings.watchFolder);
+    if (watch) {
+        const base = `/data/${watch}/`;
+        if (p.toLowerCase().startsWith(base.toLowerCase())) {
+            const rel = p.slice(base.length);
+            const idx = rel.lastIndexOf("/");
+            return idx > 0 ? rel.slice(0, idx) : "";
+        }
+    }
+    return relativeDirUnderAssets(p);
+}
+
 /** 计算附件的侧车笔记路径（不创建文件）。 */
 export function getAttachmentSidecarPath(path: string, settings?: AttachmentSidecarSettings, ctime = Date.now(), mtime = ctime): string {
     const cfg = settings ? normalizeSettings(settings) : currentSettings;
@@ -265,7 +334,7 @@ export function getAttachmentSidecarPath(path: string, settings?: AttachmentSide
         return joinPath(dirname(p), name);
     }
     const root = normalizeFolder(cfg.noteFolder) || DEFAULT_SETTINGS.noteFolder;
-    const relDir = cfg.mirrorSubfolders ? relativeDirUnderAssets(p) : "";
+    const relDir = cfg.mirrorSubfolders ? relativeDirForMirror(p, cfg) : "";
     return `/data/${[root, relDir].filter(Boolean).join("/")}/${name}`.replace(/\/+/g, "/");
 }
 
@@ -368,7 +437,8 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
     if (pending) return pending;
 
     const task = (async (): Promise<string | null> => {
-        const desired = options.sidecarPath || getAttachmentSidecarPath(sourcePath, settings);
+        const times = readNativeFileTimes(sourcePath);
+        const desired = options.sidecarPath || getAttachmentSidecarPath(sourcePath, settings, times.ctime, times.mtime);
         let sidecar = desired;
         const existingText = await readIfExists(sidecar);
         if (existingText !== null) {
@@ -426,7 +496,7 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         const created = dateLabel(now);
         const updated = created;
         const tagsKey = settings.tagsProperty.replace(/[^A-Za-z0-9_-]/g, "") || "tags";
-        const info = templateInfo(sourcePath, now, now);
+        const info = templateInfo(sourcePath, times.ctime, times.mtime);
         const bodyTemplate = settings.bodyTemplate.trim() || DEFAULT_SETTINGS.bodyTemplate;
         const bodyEmbed = formatSidecarTemplate(bodyTemplate, info).trim();
         const bodyLines: string[] = [];
@@ -480,6 +550,601 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
     }
 }
 
+// ===== 侧车自动同步（attachment-manager 的 autoCreate / autoDelete / updateDatesOnModify / watchFolder）=====
+
+interface AutoAttachmentEntry {
+    path: string;
+    ino: number;
+    birthtimeMs: number;
+    ctimeMs: number;
+    mtimeMs: number;
+    size: number;
+}
+
+export interface AttachmentSidecarSyncEvent {
+    at: number;
+    action: "create" | "delete" | "rename" | "update";
+    path: string;
+    oldPath?: string;
+    sidecarPath?: string;
+    ok: boolean;
+    error?: string;
+}
+
+export interface AttachmentSidecarSyncSummary {
+    baseline?: boolean;
+    scanned: number;
+    created: number;
+    deleted: number;
+    renamed: number;
+    updated: number;
+    skipped: number;
+    errors: number;
+    truncated?: boolean;
+}
+
+export interface AttachmentSidecarSyncStatus {
+    nativeAvailable: boolean;
+    active: boolean;
+    watcherActive: boolean;
+    pollingActive: boolean;
+    baselineReady: boolean;
+    trackedCount: number;
+    lastScanAt: number;
+    lastSummary: AttachmentSidecarSyncSummary | null;
+    events: AttachmentSidecarSyncEvent[];
+}
+
+interface NodeFsDeps {
+    fs: any;
+    path: any;
+}
+
+function loadNodeFsDeps(): NodeFsDeps | null {
+    try {
+        const req = getNativeRequire();
+        if (!req) return null;
+        const fs = req("fs");
+        const pathMod = req("path");
+        if (!fs?.readdirSync || !fs?.statSync || !fs?.existsSync || !fs?.watch || !pathMod?.join) return null;
+        return {fs, path: pathMod};
+    } catch {
+        return null;
+    }
+}
+
+function watchRootKernel(settings: AttachmentSidecarSettings): string {
+    const watch = normalizeWatchFolder(settings.watchFolder);
+    return watch ? `/data/${watch}` : "/data";
+}
+
+function readNativeFileTimes(path: string): {ctime: number; mtime: number} {
+    const fallback = {ctime: Date.now(), mtime: Date.now()};
+    try {
+        const mods = loadNodeFsDeps();
+        if (!mods) return fallback;
+        const ws = getWorkspacePath();
+        if (!ws) return fallback;
+        const st = mods.fs.statSync(toSystemPath(normalizeFsPath(path), ws));
+        const ctime = Number(st.birthtimeMs) || Number(st.ctimeMs) || fallback.ctime;
+        const mtime = Number(st.mtimeMs) || ctime;
+        return {ctime, mtime};
+    } catch {
+        return fallback;
+    }
+}
+
+function collectAttachmentSnapshot(settings: AttachmentSidecarSettings): {entries: Map<string, AutoAttachmentEntry>; truncated: boolean} | null {
+    const mods = loadNodeFsDeps();
+    if (!mods) return null;
+    const {fs, path: pathMod} = mods;
+    const ws = getWorkspacePath();
+    if (!ws) return {entries: new Map(), truncated: false};
+    const rootKernel = watchRootKernel(settings);
+    const rootAbs = toSystemPath(rootKernel, ws);
+    const entries = new Map<string, AutoAttachmentEntry>();
+    let dirs = 0;
+    let truncated = false;
+    const notePrefix = settings.noteLocation === "folder" && normalizeFolder(settings.noteFolder)
+        ? `/data/${normalizeFolder(settings.noteFolder)}`.toLowerCase()
+        : "";
+    const stack: Array<{abs: string; kernel: string}> = [{abs: rootAbs, kernel: rootKernel}];
+    while (stack.length) {
+        if (entries.size >= 10000) { truncated = true; break; }
+        const cur = stack.pop()!;
+        dirs++;
+        if (dirs > 4000) { truncated = true; break; }
+        let items: any[];
+        try {
+            items = fs.readdirSync(cur.abs, {withFileTypes: true});
+        } catch {
+            continue;
+        }
+        for (const de of items || []) {
+            const name = String(de?.name || "");
+            if (!name) continue;
+            const abs = pathMod.join(cur.abs, name);
+            const kernel = `${cur.kernel}/${name}`;
+            if (de?.isSymbolicLink?.()) continue;
+            if (de?.isDirectory?.()) {
+                if (name.startsWith(".") || name === "node_modules") continue;
+                if (cur.kernel === "/data" && AUTO_SKIP_TOP.has(name)) continue;
+                if (notePrefix && (kernel.toLowerCase() === notePrefix || kernel.toLowerCase().startsWith(`${notePrefix}/`))) continue;
+                stack.push({abs, kernel});
+                continue;
+            }
+            if (!de?.isFile?.()) continue;
+            if (!isIndexableAttachmentPath(kernel, settings)) continue;
+            try {
+                const st = fs.statSync(abs);
+                if (!st.isFile()) continue;
+                entries.set(kernel, {
+                    path: kernel,
+                    ino: Number(st.ino) || 0,
+                    birthtimeMs: Math.floor(Number(st.birthtimeMs) || 0),
+                    ctimeMs: Number(st.birthtimeMs) || Number(st.ctimeMs) || 0,
+                    mtimeMs: Math.round(Number(st.mtimeMs) || 0),
+                    size: Number(st.size) || 0,
+                });
+            } catch {
+                // 文件可能在扫描期间再次变化，下一轮再处理
+            }
+        }
+    }
+    return {entries, truncated};
+}
+
+function splitFrontmatterParts(text: string): {lines: string[]; body: string} | null {
+    const m = /^---\r?\n([\s\S]*?)\r?\n---(?=\r?\n|$)/.exec(text);
+    if (!m) return null;
+    return {lines: m[1].split(/\r?\n/), body: text.slice(m[0].length)};
+}
+
+function joinFrontmatterParts(parts: {lines: string[]; body: string}): string {
+    return `---\n${parts.lines.join("\n")}\n---${parts.body}`;
+}
+
+function setFrontmatterLine(lines: string[], key: string, value: string): void {
+    const prefix = `${key}:`;
+    const idx = lines.findIndex(line => line.startsWith(prefix));
+    if (idx >= 0) lines[idx] = `${key}: ${value}`;
+    else lines.push(`${key}: ${value}`);
+}
+
+function dateOnly(ms: number): string {
+    return formatAttachmentDate(new Date(ms || Date.now()), "YYYY-MM-DD");
+}
+
+/** 原附件修改时更新对应侧车的 updated 日期（仅当侧车确实指向该附件）。 */
+export async function updateAttachmentSidecarDatesForPath(
+    path: string,
+    ctimeMs?: number,
+    mtimeMs?: number,
+): Promise<{changed: boolean; sidecarPath?: string}> {
+    const settings = await ensureSettings();
+    const sourcePath = normalizeFsPath(path);
+    if (!isIndexableAttachmentPath(sourcePath, settings)) return {changed: false};
+    const ctm = ctimeMs || mtimeMs || Date.now();
+    const mtm = mtimeMs || ctm;
+    const sidecarPath = getAttachmentSidecarPath(sourcePath, settings, ctm, mtm);
+    const text = await readIfExists(sidecarPath);
+    if (text === null || !sidecarPointsTo(text, sourcePath)) return {changed: false};
+    const parts = splitFrontmatterParts(text);
+    if (!parts) return {changed: false};
+    setFrontmatterLine(parts.lines, "updated", yamlString(dateOnly(mtm)));
+    const next = joinFrontmatterParts(parts);
+    if (next === text) return {changed: false, sidecarPath};
+    await writeFile(sidecarPath, next);
+    return {changed: true, sidecarPath};
+}
+
+/** 原附件重命名/移动：同步更新并迁移对应侧车笔记。 */
+export async function renameAttachmentSidecarForPath(
+    oldPath: string,
+    newPath: string,
+    oldCtimeMs?: number,
+    oldMtimeMs?: number,
+    newCtimeMs?: number,
+    newMtimeMs?: number,
+): Promise<{changed: boolean; action: "rename" | "create" | "none"; sidecarPath?: string}> {
+    const settings = await ensureSettings();
+    const from = normalizeFsPath(oldPath);
+    const to = normalizeFsPath(newPath);
+    if (!from || !to || from === to) return {changed: false, action: "none"};
+    const oldCtm = oldCtimeMs || oldMtimeMs || Date.now();
+    const oldMtm = oldMtimeMs || oldCtm;
+    const newMtm = newMtimeMs || newCtimeMs || Date.now();
+    const newCtm = newCtimeMs || newMtm;
+    const oldSidecarPath = getAttachmentSidecarPath(from, settings, oldCtm, oldMtm);
+    const oldText = await readIfExists(oldSidecarPath);
+    if (oldText === null || !sidecarPointsTo(oldText, from)) {
+        if (settings.autoCreate && isIndexableAttachmentPath(to, settings)) {
+            const created = await createAttachmentSidecar(initPlugin as Plugin, to, {openNote: false, silent: true});
+            if (created) return {changed: true, action: "create", sidecarPath: created};
+        }
+        return {changed: false, action: "none"};
+    }
+    const parts = splitFrontmatterParts(oldText);
+    if (!parts) return {changed: false, action: "none"};
+    const fmBefore = parseFrontmatter(oldText);
+    const ext = extname(to).replace(/^\./, "").toLowerCase();
+    setFrontmatterLine(parts.lines, "attachment", yamlString(`[[${to}]]`));
+    setFrontmatterLine(parts.lines, "resource", yamlString(`[[${to}]]`));
+    setFrontmatterLine(parts.lines, "_filePath", yamlString(to));
+    setFrontmatterLine(parts.lines, "_fileType", yamlString(ext));
+    setFrontmatterLine(parts.lines, "updated", yamlString(dateOnly(newMtm)));
+    const oldBase = basename(from);
+    const oldName = oldBase.replace(/\.[^.]+$/, "");
+    const newBase = basename(to);
+    const newName = newBase.replace(/\.[^.]+$/, "");
+    if (typeof fmBefore.title === "string") {
+        const oldTitle = fmBefore.title.trim();
+        if (oldTitle && oldTitle === oldName && newName && newName !== oldName) {
+            setFrontmatterLine(parts.lines, "title", yamlString(newName));
+        } else if (oldTitle === oldBase && newBase !== oldBase) {
+            setFrontmatterLine(parts.lines, "title", yamlString(newBase));
+        }
+    }
+    if (parts.body.includes(from)) parts.body = parts.body.split(from).join(to);
+    const nextText = joinFrontmatterParts(parts);
+    const desiredPath = getAttachmentSidecarPath(to, settings, newCtm, newMtm);
+    if (desiredPath === oldSidecarPath) {
+        await writeFile(oldSidecarPath, nextText);
+        return {changed: true, action: "rename", sidecarPath: oldSidecarPath};
+    }
+    let targetPath = desiredPath;
+    if ((await readIfExists(targetPath)) !== null) targetPath = await uniqueSidecarPath(targetPath);
+    await ensureParentDir(targetPath);
+    try {
+        await renameFile(oldSidecarPath, targetPath);
+        await writeFile(targetPath, nextText);
+    } catch {
+        await writeFile(targetPath, nextText);
+        try { await deleteToTrash(oldSidecarPath, false); } catch { /* ignore */ }
+    }
+    return {changed: true, action: "rename", sidecarPath: targetPath};
+}
+
+/** 原附件删除：把确实指向它的侧车笔记移入插件回收站（可恢复）。 */
+export async function removeAttachmentSidecarForPath(
+    path: string,
+    ctimeMs?: number,
+    mtimeMs?: number,
+): Promise<{deleted: boolean; sidecarPath?: string}> {
+    const settings = await ensureSettings();
+    const sourcePath = normalizeFsPath(path);
+    if (!isIndexableAttachmentPath(sourcePath, settings)) return {deleted: false};
+    const ctm = ctimeMs || mtimeMs || Date.now();
+    const mtm = mtimeMs || ctm;
+    const sidecarPath = getAttachmentSidecarPath(sourcePath, settings, ctm, mtm);
+    const text = await readIfExists(sidecarPath);
+    if (text === null || !sidecarPointsTo(text, sourcePath)) return {deleted: false};
+    await deleteToTrash(sidecarPath, false);
+    return {deleted: true, sidecarPath};
+}
+
+const autoSuppressedUntil = new Map<string, number>();
+let autoBaseline: Map<string, AutoAttachmentEntry> | null = null;
+let autoSyncGeneration = 0;
+let autoSyncRunning = false;
+let autoScanChain: Promise<any> = Promise.resolve();
+let autoEvents: AttachmentSidecarSyncEvent[] = [];
+let autoLastScanAt = 0;
+let autoLastSummary: AttachmentSidecarSyncSummary | null = null;
+let autoWatcher: any = null;
+let autoWatcherActive = false;
+let autoPollTimer: any = null;
+let autoPollingActive = false;
+let autoScanTimer: any = null;
+let autoRetryTimer: any = null;
+let autoFilesListener: (() => void) | null = null;
+let autoWindowListenerBound = false;
+
+/** 导入流程刚上传文件时抑制自动建侧车，避免和带标签/描述的手动创建抢跑。 */
+export function suppressAttachmentSidecarAuto(path: string, ms = 5000): void {
+    const key = normalizeFsPath(path);
+    if (!key) return;
+    autoSuppressedUntil.set(key, Date.now() + Math.max(0, ms));
+    if (autoSuppressedUntil.size > 200) {
+        const now = Date.now();
+        for (const [p, until] of autoSuppressedUntil) if (until <= now) autoSuppressedUntil.delete(p);
+    }
+}
+
+function isAutoSuppressed(path: string): boolean {
+    const until = autoSuppressedUntil.get(path);
+    if (!until) return false;
+    if (until <= Date.now()) {
+        autoSuppressedUntil.delete(path);
+        return false;
+    }
+    return true;
+}
+
+function emptySyncSummary(patch: Partial<AttachmentSidecarSyncSummary> = {}): AttachmentSidecarSyncSummary {
+    return {scanned: 0, created: 0, deleted: 0, renamed: 0, updated: 0, skipped: 0, errors: 0, ...patch};
+}
+
+function pushAutoEvent(ev: Omit<AttachmentSidecarSyncEvent, "at">): void {
+    autoEvents.unshift({...ev, at: Date.now()});
+    if (autoEvents.length > 40) autoEvents.length = 40;
+}
+
+function sameFileIdentity(a: AutoAttachmentEntry, b: AutoAttachmentEntry): boolean {
+    if (!a.ino || a.ino !== b.ino) return false;
+    if (a.birthtimeMs && b.birthtimeMs) return Math.abs(a.birthtimeMs - b.birthtimeMs) <= 2;
+    return true;
+}
+
+async function runAutoScan(options: {baseline?: boolean; trigger?: string} = {}): Promise<AttachmentSidecarSyncSummary> {
+    const gen = autoSyncGeneration;
+    const settings = await ensureSettings(initPlugin || undefined);
+    if (!autoSyncRunning || gen !== autoSyncGeneration) return emptySyncSummary();
+    if (!settings.autoCreate && !settings.autoDelete && !settings.updateDatesOnModify) return emptySyncSummary();
+    const snapshot = collectAttachmentSnapshot(settings);
+    if (!snapshot) return emptySyncSummary();
+    autoLastScanAt = Date.now();
+    if (options.baseline || autoBaseline === null) {
+        autoBaseline = snapshot.entries;
+        const summary = emptySyncSummary({baseline: true, scanned: snapshot.entries.size, truncated: snapshot.truncated});
+        autoLastSummary = summary;
+        return summary;
+    }
+    if (gen !== autoSyncGeneration) return emptySyncSummary();
+    const prev = autoBaseline;
+    const current = snapshot.entries;
+    const summary = emptySyncSummary({scanned: current.size, truncated: snapshot.truncated});
+    const added: Array<[string, AutoAttachmentEntry]> = [];
+    const removed: Array<[string, AutoAttachmentEntry]> = [];
+    for (const [p, entry] of current) if (!prev.has(p)) added.push([p, entry]);
+    for (const [p, entry] of prev) if (!current.has(p)) removed.push([p, entry]);
+    const claimedAdded = new Set<string>();
+    const plugin = initPlugin as Plugin;
+
+    for (const [oldPath, oldEntry] of removed) {
+        if (gen !== autoSyncGeneration) return summary;
+        const renamed = added.find(([newPath, newEntry]) =>
+            !claimedAdded.has(newPath) && sameFileIdentity(oldEntry, newEntry));
+        if (renamed) {
+            claimedAdded.add(renamed[0]);
+            try {
+                const res = await renameAttachmentSidecarForPath(
+                    oldPath, renamed[0], oldEntry.ctimeMs, oldEntry.mtimeMs, renamed[1].ctimeMs, renamed[1].mtimeMs);
+                if (res.changed) {
+                    summary.renamed++;
+                    pushAutoEvent({action: "rename", path: renamed[0], oldPath, sidecarPath: res.sidecarPath, ok: true});
+                } else {
+                    summary.skipped++;
+                }
+            } catch (e) {
+                summary.errors++;
+                pushAutoEvent({action: "rename", path: renamed[0], oldPath, ok: false, error: (e as Error)?.message || String(e)});
+            }
+            continue;
+        }
+        if (!settings.autoDelete) {
+            summary.skipped++;
+            continue;
+        }
+        try {
+            const res = await removeAttachmentSidecarForPath(oldPath, oldEntry.ctimeMs, oldEntry.mtimeMs);
+            if (res.deleted) {
+                summary.deleted++;
+                pushAutoEvent({action: "delete", path: oldPath, sidecarPath: res.sidecarPath, ok: true});
+            } else {
+                summary.skipped++;
+            }
+        } catch (e) {
+            summary.errors++;
+            pushAutoEvent({action: "delete", path: oldPath, ok: false, error: (e as Error)?.message || String(e)});
+        }
+    }
+
+    for (const [newPath, entry] of added) {
+        if (gen !== autoSyncGeneration) return summary;
+        if (claimedAdded.has(newPath)) continue;
+        if (!settings.autoCreate) {
+            summary.skipped++;
+            continue;
+        }
+        if (isAutoSuppressed(newPath)) {
+            summary.skipped++;
+            continue;
+        }
+        try {
+            const desired = getAttachmentSidecarPath(newPath, settings, entry.ctimeMs, entry.mtimeMs);
+            const existed = (await readIfExists(desired)) !== null;
+            const sidecar = await createAttachmentSidecar(plugin, newPath, {openNote: false, silent: true});
+            if (sidecar && !existed) {
+                summary.created++;
+                pushAutoEvent({action: "create", path: newPath, sidecarPath: sidecar, ok: true});
+            } else {
+                summary.skipped++;
+            }
+        } catch (e) {
+            summary.errors++;
+            pushAutoEvent({action: "create", path: newPath, ok: false, error: (e as Error)?.message || String(e)});
+        }
+    }
+
+    if (settings.updateDatesOnModify) {
+        for (const [p, entry] of current) {
+            if (gen !== autoSyncGeneration) return summary;
+            const old = prev.get(p);
+            if (!old || Math.abs(entry.mtimeMs - old.mtimeMs) <= 1) continue;
+            try {
+                const res = await updateAttachmentSidecarDatesForPath(p, entry.ctimeMs, entry.mtimeMs);
+                if (res.changed) {
+                    summary.updated++;
+                    pushAutoEvent({action: "update", path: p, sidecarPath: res.sidecarPath, ok: true});
+                }
+            } catch (e) {
+                summary.errors++;
+                pushAutoEvent({action: "update", path: p, ok: false, error: (e as Error)?.message || String(e)});
+            }
+        }
+    }
+
+    if (gen !== autoSyncGeneration) return summary;
+    // 被导入流程抑制的新增附件暂不纳入基线，抑制过期后的下一轮扫描仍按新增处理，
+    // 避免自动同步抢跑后永远漏建侧车。
+    const nextBaseline = new Map(current);
+    for (const [p] of added) {
+        if (isAutoSuppressed(p)) nextBaseline.delete(p);
+    }
+    autoBaseline = nextBaseline;
+    autoLastScanAt = Date.now();
+    autoLastSummary = summary;
+    return summary;
+}
+
+/** 立即执行一次自动同步扫描（测试或手动触发用）。 */
+export function scanAttachmentSidecarChangesNow(options: {baseline?: boolean; trigger?: string} = {}): Promise<AttachmentSidecarSyncSummary> {
+    const job = autoScanChain.then(() => runAutoScan(options), () => runAutoScan(options));
+    autoScanChain = job.catch(() => undefined);
+    return job;
+}
+
+export function getAttachmentSidecarSyncStatus(): AttachmentSidecarSyncStatus {
+    return {
+        nativeAvailable: !!loadNodeFsDeps(),
+        active: autoSyncRunning && !!(currentSettings.autoCreate || currentSettings.autoDelete || currentSettings.updateDatesOnModify),
+        watcherActive: autoWatcherActive,
+        pollingActive: autoPollingActive,
+        baselineReady: autoBaseline !== null,
+        trackedCount: autoBaseline ? autoBaseline.size : 0,
+        lastScanAt: autoLastScanAt,
+        lastSummary: autoLastSummary ? {...autoLastSummary} : null,
+        events: autoEvents.map(e => ({...e})),
+    };
+}
+
+function scheduleAutoScan(trigger = "watch"): void {
+    if (!autoSyncRunning) return;
+    if (autoScanTimer) clearTimeout(autoScanTimer);
+    autoScanTimer = setTimeout(() => {
+        autoScanTimer = null;
+        void scanAttachmentSidecarChangesNow({trigger});
+    }, 550);
+}
+
+function shouldIgnoreWatchEvent(rel: string): boolean {
+    const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!norm) return false;
+    const parts = norm.split("/").filter(Boolean);
+    if (!parts.length) return false;
+    if (parts.some(part => part.startsWith(".") || part === "node_modules")) return true;
+    if (parts[0] && AUTO_SKIP_TOP.has(parts[0])) return true;
+    const base = (parts[parts.length - 1] || "").toLowerCase();
+    if (base.endsWith(".sy") || base.endsWith(".sy.tmp") || base.endsWith(".tmp") || base.endsWith(".md")) return true;
+    return false;
+}
+
+function bindAutoFilesListener(): void {
+    if (autoWindowListenerBound) return;
+    autoFilesListener = () => scheduleAutoScan("files-changed");
+    window.addEventListener("syfe:files-changed", autoFilesListener);
+    autoWindowListenerBound = true;
+}
+
+function unbindAutoFilesListener(): void {
+    if (autoFilesListener) {
+        window.removeEventListener("syfe:files-changed", autoFilesListener);
+        autoFilesListener = null;
+    }
+    autoWindowListenerBound = false;
+}
+
+function stopAutoWatcher(): void {
+    if (autoWatcher) {
+        try { autoWatcher.close(); } catch { /* ignore */ }
+        autoWatcher = null;
+    }
+    autoWatcherActive = false;
+    if (autoPollTimer) {
+        clearInterval(autoPollTimer);
+        autoPollTimer = null;
+    }
+    autoPollingActive = false;
+}
+
+function startAutoPollFallback(gen: number): void {
+    if (autoPollTimer || gen !== autoSyncGeneration) return;
+    autoPollTimer = setInterval(() => {
+        if (gen !== autoSyncGeneration) return;
+        scheduleAutoScan("poll");
+    }, 3000);
+    autoPollingActive = true;
+}
+
+function startAutoWatcher(attempt = 0): void {
+    const gen = autoSyncGeneration;
+    if (!autoSyncRunning || gen !== autoSyncGeneration) return;
+    const settings = currentSettings;
+    if (!settings.autoCreate && !settings.autoDelete && !settings.updateDatesOnModify) return;
+    bindAutoFilesListener();
+    if (autoBaseline === null) void scanAttachmentSidecarChangesNow({baseline: true, trigger: "init"});
+    const mods = loadNodeFsDeps();
+    if (!mods) return;
+    const ws = getWorkspacePath();
+    if (!ws) {
+        if (attempt < 20 && gen === autoSyncGeneration) {
+            autoRetryTimer = setTimeout(() => startAutoWatcher(attempt + 1), 500);
+        }
+        return;
+    }
+    if (autoWatcher || autoPollTimer) return;
+    const dataRoot = toSystemPath("/data", ws);
+    if (!mods.fs.existsSync(dataRoot)) {
+        if (attempt < 20 && gen === autoSyncGeneration) {
+            autoRetryTimer = setTimeout(() => startAutoWatcher(attempt + 1), 500);
+        }
+        return;
+    }
+    try {
+        const watcher = mods.fs.watch(dataRoot, {recursive: true, persistent: false}, (_event: string, filename: any) => {
+            if (gen !== autoSyncGeneration) return;
+            if (filename && shouldIgnoreWatchEvent(String(filename))) return;
+            scheduleAutoScan("watch");
+        });
+        autoWatcher = watcher;
+        autoWatcherActive = true;
+        watcher?.on?.("error", () => {
+            if (gen !== autoSyncGeneration) return;
+            stopAutoWatcher();
+            startAutoPollFallback(gen);
+        });
+    } catch {
+        startAutoPollFallback(gen);
+    }
+}
+
+export function stopAttachmentSidecarAutoSync(): void {
+    autoSyncGeneration++;
+    autoSyncRunning = false;
+    if (autoScanTimer) { clearTimeout(autoScanTimer); autoScanTimer = null; }
+    if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+    stopAutoWatcher();
+    unbindAutoFilesListener();
+    autoBaseline = null;
+    autoSuppressedUntil.clear();
+}
+
+/** 设置变化或插件加载后重启自动同步，并以当前附件作为新基线（不自动回填旧文件）。 */
+export function restartAttachmentSidecarAutoSync(): void {
+    autoSyncGeneration++;
+    stopAutoWatcher();
+    if (autoScanTimer) { clearTimeout(autoScanTimer); autoScanTimer = null; }
+    if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+    autoBaseline = null;
+    autoEvents = [];
+    autoLastSummary = null;
+    autoLastScanAt = 0;
+    autoSyncRunning = true;
+    bindAutoFilesListener();
+    startAutoWatcher(0);
+}
+
 /** 收集所有附件路径（内核 assets 表 + 实际附件目录遍历，保证未引用/新上传附件也能回填）。 */
 export async function listAttachmentPaths(settings?: AttachmentSidecarSettings): Promise<string[]> {
     const cfg = settings || await ensureSettings();
@@ -502,6 +1167,9 @@ export async function listAttachmentPaths(settings?: AttachmentSidecarSettings):
     const roots = new Set<string>(["/data/assets"]);
     const custom = normalizeFolder(getAttachmentAssetsDirPath());
     if (custom && custom !== "assets") roots.add(`/data/${custom}`);
+    const watchRoot = normalizeWatchFolder(cfg.watchFolder);
+    if (watchRoot) roots.add(`/data/${watchRoot}`);
+    else roots.add("/data");
     const maxDepth = 4;
     const maxFiles = 5000;
 
@@ -520,6 +1188,8 @@ export async function listAttachmentPaths(settings?: AttachmentSidecarSettings):
             if (out.size >= maxFiles) return;
             const name = String(entry?.name || "");
             if (!name) continue;
+            if (entry?.isDir && name.startsWith(".")) continue;
+            if (entry?.isDir && kernelDir === "/data" && AUTO_SKIP_TOP.has(name)) continue;
             const fullKernel = joinPath(kernelDir, name);
             const fullDir = joinPath(dir, name);
             if (entry?.isDir) {

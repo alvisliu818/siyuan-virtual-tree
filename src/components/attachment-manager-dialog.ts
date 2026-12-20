@@ -217,13 +217,19 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                 <label class="syfe-attm__rulefield"><span>标签属性名</span>
                     <input class="b3-text-field" id="syfe-attm-sc-tags" placeholder="tags">
                 </label>
+                <label class="syfe-attm__rulefield"><span>监控目录（data 下相对路径，留空 = 整个 /data）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-watch" placeholder="assets">
+                </label>
                 <label class="syfe-attm__rulefield"><span>关注扩展名（逗号/空格分隔）</span>
                     <input class="b3-text-field" id="syfe-attm-sc-exts" placeholder="pdf,png,jpg,mp4,zip">
                 </label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-autocreate"> 新出现的关注附件自动生成侧车笔记</label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-autodelete"> 原附件删除时把对应侧车笔记移入插件回收站</label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-updatedates"> 原附件修改时更新侧车 updated 日期</label>
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-mirror"> 专门文件夹模式镜像原附件的子目录结构</label>
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-pdf"> 读取 PDF Title / Author / Subject 元数据</label>
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-exif"> 读取图片尺寸与 EXIF（有则写入）</label>
-                <div class="syfe-attm__hint">可用变量：{{NAME}}（去扩展名）、{{FULLNAME}}（含扩展名）、{{EXTENSION}}、{{PATH}}、{{CDATE:YYYY-MM-DD}}、{{NOW:HH-mm}}、{{LINK}}、{{EMBED}}；大小写变体 :UP / :LOW。侧车 YAML 记录 attachment/resource/title/author/subject/tags/source/type/size/created/updated/_filePath/_attachmentSidecar。</div>
+                <div class="syfe-attm__hint">可用变量：{{NAME}}（去扩展名）、{{FULLNAME}}（含扩展名）、{{EXTENSION}}、{{PATH}}、{{CDATE:YYYY-MM-DD}}、{{NOW:HH-mm}}、{{LINK}}、{{EMBED}}；大小写变体 :UP / :LOW。侧车 YAML 记录 attachment/resource/title/author/subject/tags/source/type/size/created/updated/_filePath/_attachmentSidecar。监控目录用于自动建/删/改名/修改日期与回填扫描；启动时已存在的附件不会自动回填，原附件改名会同步更新并迁移侧车，删除只回收确实指向该附件的侧车。</div>
                 <div class="syfe-attm__preview" id="syfe-attm-sc-preview"></div>
                 <div class="syfe-attm__ruleactions syfe-attm__sc-actions">
                     <button class="b3-button b3-button--outline" id="syfe-attm-sc-save">保存侧车设置</button>
@@ -265,6 +271,10 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const scBody = dialog.element.querySelector("#syfe-attm-sc-body") as HTMLInputElement;
     const scTags = dialog.element.querySelector("#syfe-attm-sc-tags") as HTMLInputElement;
     const scExts = dialog.element.querySelector("#syfe-attm-sc-exts") as HTMLInputElement;
+    const scWatch = dialog.element.querySelector("#syfe-attm-sc-watch") as HTMLInputElement;
+    const scAutoCreate = dialog.element.querySelector("#syfe-attm-sc-autocreate") as HTMLInputElement;
+    const scAutoDelete = dialog.element.querySelector("#syfe-attm-sc-autodelete") as HTMLInputElement;
+    const scUpdateDates = dialog.element.querySelector("#syfe-attm-sc-updatedates") as HTMLInputElement;
     const scMirror = dialog.element.querySelector("#syfe-attm-sc-mirror") as HTMLInputElement;
     const scPdf = dialog.element.querySelector("#syfe-attm-sc-pdf") as HTMLInputElement;
     const scExif = dialog.element.querySelector("#syfe-attm-sc-exif") as HTMLInputElement;
@@ -371,10 +381,14 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     };
 
     const readSidecarUi = () => ({
+        watchFolder: scWatch.value.trim(),
         noteLocation: scLocation.value === "folder" ? "folder" as const : "alongside" as const,
         noteFolder: scFolder.value.trim(),
         mirrorSubfolders: scMirror.checked,
         sidecarNameFormat: scName.value.trim() || "{{FULLNAME}}",
+        autoCreate: scAutoCreate.checked,
+        autoDelete: scAutoDelete.checked,
+        updateDatesOnModify: scUpdateDates.checked,
         bodyTemplate: scBody.value,
         tagsProperty: scTags.value.trim() || "tags",
         extractPdfMetadata: scPdf.checked,
@@ -385,7 +399,7 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const updateSidecarPreview = () => {
         try {
             const cfg = {...getAttachmentSidecarSettings(), ...readSidecarUi()};
-            const sample = "/data/assets/notes/photo.png";
+            const sample = cfg.watchFolder ? `/data/${cfg.watchFolder.replace(/^\/+|\/+$/g, "")}/notes/photo.png` : "/data/assets/notes/photo.png";
             const target = getAttachmentSidecarPath(sample, cfg);
             scPreviewEl.textContent = `示例 ${sample} → ${target}`;
         } catch (e) {
@@ -397,6 +411,10 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         const s = getAttachmentSidecarSettings();
         scLocation.value = s.noteLocation;
         scFolder.value = s.noteFolder;
+        scWatch.value = s.watchFolder;
+        scAutoCreate.checked = s.autoCreate;
+        scAutoDelete.checked = s.autoDelete;
+        scUpdateDates.checked = s.updateDatesOnModify;
         scMirror.checked = s.mirrorSubfolders;
         scName.value = s.sidecarNameFormat;
         scBody.value = s.bodyTemplate;
@@ -581,7 +599,7 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         void refresh();
     });
 
-    for (const input of [scLocation, scFolder, scName, scBody, scTags, scExts, scMirror, scPdf, scExif]) {
+    for (const input of [scLocation, scFolder, scName, scBody, scTags, scExts, scWatch, scAutoCreate, scAutoDelete, scUpdateDates, scMirror, scPdf, scExif]) {
         input.addEventListener("input", updateSidecarPreview);
         input.addEventListener("change", updateSidecarPreview);
     }

@@ -373,6 +373,10 @@ import {
     createSidecarForActiveAttachment,
     createSidecarsForUnlinkedAttachments,
     rebuildAttachmentIndex as rebuildAttachmentIndexData,
+    scanAttachmentSidecarChangesNow,
+    getAttachmentSidecarSyncStatus,
+    suppressAttachmentSidecarAuto,
+    stopAttachmentSidecarAutoSync,
 } from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
 import {
@@ -5281,6 +5285,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     onunload(): void {
         try { void flushAttachmentOriginalNames(); } catch { /* ignore */ }
+        try { stopAttachmentSidecarAutoSync(); } catch { /* ignore */ }
         try { void this.flushFoldState(); } catch { /* ignore */ }
         try {
             uninstallCommandHotkeys();
@@ -6851,6 +6856,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     rebuildAttachmentIndexFile(openNote = false): Promise<{notePath: string; jsonPath: string; count: number}> {
         return rebuildAttachmentIndexData(this as any, {openNote});
+    }
+
+    syncAttachmentSidecarAutoNowForTest(trigger = "test"): Promise<any> {
+        return scanAttachmentSidecarChangesNow({trigger});
+    }
+
+    baselineAttachmentSidecarSyncForTest(): Promise<any> {
+        return scanAttachmentSidecarChangesNow({baseline: true, trigger: "test"});
+    }
+
+    getAttachmentSidecarSyncStatusForTest(): any {
+        return getAttachmentSidecarSyncStatus();
+    }
+
+    suppressAttachmentSidecarAutoForTest(path: string, ms = 5000): void {
+        suppressAttachmentSidecarAuto(path, ms);
     }
 
     // 供设置测试/脚本用:把一个本地文件上传到当前「附件保存目录」,返回资源路径
@@ -9192,7 +9213,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         attachManagerBtn.className = "b3-button b3-button--outline";
         attachManagerBtn.textContent = "打开附件管理…";
         attachManagerBtn.addEventListener("click", () => openAttachmentManagerDialog(this));
-        addRow("openFiles", "附件管理", "统一入口：一处查看当前附件保存目录、附件总数与占用体积、重复组可回收体积，以及最大的 20 个附件（直接查思源 assets 表，秒出）；并把导入附件、未引用扫描、重复扫描、修改目录收在一起。扫描与统计都是只读，不会删除任何文件", attachManagerBtn);
+        addRow("openFiles", "附件管理", "统一入口：一处查看当前附件保存目录、附件总数与占用体积、重复组可回收体积，以及最大的 20 个附件（直接查思源 assets 表，秒出）；并把导入附件、未引用扫描、重复扫描、修改目录收在一起。侧车设置支持监控目录与扩展名、自动为运行期新增附件建元数据笔记、原附件改名迁移侧车、删除时把侧车移入插件回收站、修改附件时更新 updated 日期（启动时已有附件不自动回填）。扫描与统计都是只读，不会删除任何文件", attachManagerBtn);
 
         const tracetimeBtn = document.createElement("button");
         tracetimeBtn.className = "b3-button b3-button--outline";
