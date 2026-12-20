@@ -10,6 +10,12 @@ import {
     startDropboxAutoSync,
 } from "../api/dropbox-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {
+    collectSyncEngineExtrasFields,
+    fillSyncEngineExtrasFields,
+    renderSyncEngineExtrasFields,
+    validateSyncEngineExtrasFields,
+} from "./sync-engine-extras-ui";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -69,6 +75,7 @@ export function openDropboxSyncDialog(plugin: any): void {
                                 <b>桌面端</b>可用；长期使用建议填 Refresh Token + App Key/Secret，避免短期令牌过期。
                             </div>
                         </div>
+                        ${renderSyncEngineExtrasFields({prefix: "syfe-db"})}
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-db-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-db-preview">预览差异</button>
@@ -115,6 +122,7 @@ export function openDropboxSyncDialog(plugin: any): void {
         inputOf("#syfe-db-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-db-include").value = t?.includeRules || "";
         taOf("#syfe-db-exclude").value = t?.excludeRules || "";
+        fillSyncEngineExtrasFields(dialog.element, {prefix: "syfe-db"}, t);
     };
 
     const setReport = (text: string): void => {
@@ -139,6 +147,7 @@ export function openDropboxSyncDialog(plugin: any): void {
             includeRules: taOf("#syfe-db-include").value,
             excludeRules: taOf("#syfe-db-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-db-auto").value) || 0)),
+            ...collectSyncEngineExtrasFields(dialog.element, {prefix: "syfe-db"}),
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -156,6 +165,11 @@ export function openDropboxSyncDialog(plugin: any): void {
                     return null;
                 }
             }
+        }
+        const extrasError = validateSyncEngineExtrasFields(t);
+        if (extrasError) {
+            showMessage(extrasError, 4500, "error");
+            return null;
         }
         if (!t.localRoot) {
             showMessage("请填写本端目录", 3000, "error");

@@ -27939,6 +27939,8 @@ button.syfe-pbrowser__key:hover { color: var(--b3-theme-primary); text-decoratio
 
 /* CM6 格式工具栏扩展：分组 / 调色板 / 专注模式 */
 .syfe-cm-formatbar { position: relative; }
+/* 工具栏所在 CM6 面板默认 z-index:300，会盖住思源弹窗（z-index 11+）；压到弹窗之下、编辑器内容之上 */
+.cm-panels:has(> .syfe-cm-formatbar) { z-index: 5; }
 .syfe-cm-formatbar__sep { display: inline-block; width: 1px; height: 15px; margin: 0 3px; background: var(--b3-border-color); flex: none; }
 .syfe-cm-formatbar__btn.is-color { color: #e03131; font-weight: 700; }
 .syfe-cm-formatbar__btn.is-bgcolor { font-size: 13px; }
@@ -27988,7 +27990,7 @@ body.syfe-editor-focus .layout__dock { display: none !important; }
 .syfe-cm-formatbar[data-position="fixed"],
 .syfe-cm-formatbar[data-position="following"] {
     position: fixed !important;
-    z-index: 120;
+    z-index: 8;
     border: 1px solid var(--b3-border-color);
     border-radius: 8px;
     box-shadow: 0 6px 22px rgba(0, 0, 0, .18);
@@ -32942,4 +32944,46 @@ body.syfe-statusbar-max #status {
 }
 .syfe-livesync__status--error {
     color: var(--b3-theme-error);
+}
+.syfe-sync-extras {
+    border-top: 1px dashed var(--b3-border-color);
+    padding-top: 8px;
+}
+.syfe-sync-extras__title {
+    font-weight: 600;
+    font-size: 12px;
+    margin-bottom: 6px;
+}
+.syfe-sync-extras__grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    align-items: center;
+    margin: 6px 0;
+}
+.syfe-sync-extras__check {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.syfe-sync-extras__num {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.syfe-sync-extras__num input {
+    width: 68px;
+    min-width: 0;
+    padding: 2px 6px;
+    height: 24px;
+}
+.syfe-sync-extras__hint {
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+    margin: 4px 0 6px;
 }

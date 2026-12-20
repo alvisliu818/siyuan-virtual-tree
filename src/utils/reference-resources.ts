@@ -271,6 +271,10 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus
         status: "included",
         note: "已并入社区插件市场（Obsidian 社区 / 思源集市）。",
     },
+    "sync-engine": {
+        status: "included",
+        note: "0.6.275 按功能并入 S3 / WebDAV / GDrive / Dropbox 同步增强：Glob 逐路径策略、客户端端到端加密、智能合并/跳过冲突策略、启动/焦点/文件变化触发同步、修改时间同步、限流/并发/内存预算与自定义请求头；参考完成 2026-12-20，参考时上游 obsidian-my-obsidian@0.2.52 / 4adcee447。",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

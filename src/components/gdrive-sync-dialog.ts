@@ -13,6 +13,12 @@ import {
     startGdriveAutoSync,
 } from "../api/gdrive-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {
+    collectSyncEngineExtrasFields,
+    fillSyncEngineExtrasFields,
+    renderSyncEngineExtrasFields,
+    validateSyncEngineExtrasFields,
+} from "./sync-engine-extras-ui";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -64,15 +70,6 @@ export function openGdriveSyncDialog(plugin: any): void {
                                     <option value="pull">仅拉取</option>
                                 </select>
                             </div>
-                            <div class="syfe-gitrepo__field">
-                                <span>冲突策略</span>
-                                <select class="b3-select" id="syfe-gd-conflict">
-                                    <option value="keep-both">保留两者（冲突留副本）</option>
-                                    <option value="local-wins">本机优先（远端旧版留副本）</option>
-                                    <option value="remote-wins">云端优先（本机旧版留副本）</option>
-                                    <option value="newer-wins">较新者优先（按修改时间）</option>
-                                </select>
-                            </div>
                             <div class="syfe-gitrepo__field"><span>自动同步</span><input class="b3-text-field" id="syfe-gd-auto" type="number" min="0" step="1" placeholder="0 = 关闭；单位分钟" /></div>
                         </div>
                         <div class="syfe-gitrepo__sec">
@@ -91,6 +88,7 @@ export function openGdriveSyncDialog(plugin: any): void {
                                 <b>桌面端</b>可用；长期使用建议填 Refresh Token + Client ID/Secret，避免短期令牌过期。
                             </div>
                         </div>
+                        ${renderSyncEngineExtrasFields({prefix: "syfe-gd"})}
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-gd-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-gd-preview">预览差异</button>
@@ -134,10 +132,10 @@ export function openGdriveSyncDialog(plugin: any): void {
         inputOf("#syfe-gd-client").value = t?.clientId || "";
         inputOf("#syfe-gd-secret").value = t?.clientSecret || "";
         (q("#syfe-gd-dir") as HTMLSelectElement).value = t?.direction || "both";
-        (q("#syfe-gd-conflict") as HTMLSelectElement).value = t?.conflictStrategy || "keep-both";
         inputOf("#syfe-gd-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-gd-include").value = t?.includeRules || "";
         taOf("#syfe-gd-exclude").value = t?.excludeRules || "";
+        fillSyncEngineExtrasFields(dialog.element, {prefix: "syfe-gd"}, t);
     };
 
     const setReport = (text: string): void => {
@@ -156,7 +154,7 @@ export function openGdriveSyncDialog(plugin: any): void {
             clientId: inputOf("#syfe-gd-client").value.trim() || undefined,
             clientSecret: inputOf("#syfe-gd-secret").value.trim() || undefined,
             direction: ((q("#syfe-gd-dir") as HTMLSelectElement).value || "both") as GdriveSyncTask["direction"],
-            conflictStrategy: ((q("#syfe-gd-conflict") as HTMLSelectElement).value || "keep-both") as GdriveSyncTask["conflictStrategy"],
+            ...collectSyncEngineExtrasFields(dialog.element, {prefix: "syfe-gd"}),
             includeRules: taOf("#syfe-gd-include").value,
             excludeRules: taOf("#syfe-gd-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-gd-auto").value) || 0)),
@@ -180,6 +178,11 @@ export function openGdriveSyncDialog(plugin: any): void {
                     return null;
                 }
             }
+        }
+        const extrasError = validateSyncEngineExtrasFields(t);
+        if (extrasError) {
+            showMessage(extrasError, 4500, "error");
+            return null;
         }
         if (!t.localRoot) {
             showMessage("请填写本端目录", 3000, "error");

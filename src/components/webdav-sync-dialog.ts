@@ -11,6 +11,12 @@ import {
     startWebdavAutoSync,
 } from "../api/webdav-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {
+    collectSyncEngineExtrasFields,
+    fillSyncEngineExtrasFields,
+    renderSyncEngineExtrasFields,
+    validateSyncEngineExtrasFields,
+} from "./sync-engine-extras-ui";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -71,6 +77,7 @@ export function openWebdavSyncDialog(plugin: any): void {
                                 <b>桌面端</b>可直接使用；移动端需要内核支持非 GET/PUT 代理，暂不开放。
                             </div>
                         </div>
+                        ${renderSyncEngineExtrasFields({prefix: "syfe-wd"})}
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-wd-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-wd-preview">预览差异</button>
@@ -115,6 +122,7 @@ export function openWebdavSyncDialog(plugin: any): void {
         inputOf("#syfe-wd-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-wd-include").value = t?.includeRules || "";
         taOf("#syfe-wd-exclude").value = t?.excludeRules || "";
+        fillSyncEngineExtrasFields(dialog.element, {prefix: "syfe-wd"}, t);
     };
 
     const setReport = (text: string): void => {
@@ -134,6 +142,7 @@ export function openWebdavSyncDialog(plugin: any): void {
             includeRules: taOf("#syfe-wd-include").value,
             excludeRules: taOf("#syfe-wd-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-wd-auto").value) || 0)),
+            ...collectSyncEngineExtrasFields(dialog.element, {prefix: "syfe-wd"}),
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -151,6 +160,11 @@ export function openWebdavSyncDialog(plugin: any): void {
                     return null;
                 }
             }
+        }
+        const extrasError = validateSyncEngineExtrasFields(t);
+        if (extrasError) {
+            showMessage(extrasError, 4500, "error");
+            return null;
         }
         if (!t.localRoot || !t.remoteUrl) {
             showMessage("请填写本端目录与 WebDAV 地址", 3000, "error");

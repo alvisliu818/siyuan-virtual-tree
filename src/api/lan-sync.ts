@@ -3130,6 +3130,8 @@ export interface SyncContentHooks {
     autoMergeText?: {
         maxBytes?: number;
         loadBase: (rel: string) => Promise<string | undefined>;
+        /** 可选自定义合并实现（如 smart-merge 冲突标记合并）；未提供时走默认严格三方合并 */
+        merge?: (base: string, local: string, remote: string) => {ok: boolean; text?: string};
         onMerged?: (rel: string, text: string) => void | Promise<void>;
     };
     /** 成功推送/拉取后,记录这一版的同步内容 */
@@ -3170,7 +3172,9 @@ export interface ThreeWaySyncOptions {
      * remote-wins = 云端胜；newer-wins = mtime 较新一侧胜。无论胜负，输的一侧仍会留冲突副本。
      * 两侧改到不同行时仍先尝试自动三方合并，失败后才按策略裁决。
      */
-    conflictStrategy?: "keep-both" | "local-wins" | "remote-wins" | "newer-wins";
+    conflictStrategy?: "keep-both" | "smart-merge" | "local-wins" | "remote-wins" | "newer-wins" | "skip";
+    /** 逐路径同步策略（sync-engine Glob 规则）：双向 / 镜像远端 / 镜像本机 / 不同步 */
+    pathStrategy?: (rel: string) => "both" | "mirror-remote" | "mirror-local" | "none";
     /** 取消信号:每个条目开始前检查,已开始的单个文件传输会跑完 */
     signal?: AbortSignal;
     /** 云端删除成功后回调(rel, 远端对象 id):OneDrive 用来记录回收站恢复线索 */
@@ -3256,7 +3260,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, allowBulkDeletes = false, baselineFlushMs = 800} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -3304,7 +3308,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
     try {
     onProgress?.("扫描本地与远端...");
-    const allowPath = (rel: string): boolean => forcedPath(rel) || (relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel)));
+    const allowPath = (rel: string): boolean => {
+        if (pathStrategy?.(rel) === "none") return false;
+        return forcedPath(rel) || (relPathAllowed(rules, rel) && (!pathFilter || pathFilter(rel)));
+    };
     // 基线提前读:扫描时拿它跳过“size/mtime 未变”的重复哈希,
     // 而不是每个小文件都读一遍再算 SHA-256。
     const baselineAll = await loadBaseline(plugin);
@@ -3983,7 +3990,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const localText = decodeText(localBytes);
         const remoteText = decodeText(remoteBytes);
         if (localText === undefined || remoteText === undefined) return false;
-        const merged = mergeTextThreeWay(baseText, localText, remoteText);
+        const merged = hook.merge ? hook.merge(baseText, localText, remoteText) : mergeTextThreeWay(baseText, localText, remoteText);
         if (!merged.ok || merged.text === undefined) return false;
         const bytes = new TextEncoder().encode(merged.text);
         await localFs.write(localRoot, rel, bytesToBase64(bytes), Date.now());
@@ -4117,6 +4124,95 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!l && !r) {
             // 两侧都已删除(或规则把两侧都排除了):基线退役,别让它永远挂着
             commit(rel, null);
+            continue;
+        }
+        // Glob 逐路径策略：none 不触碰；mirror-local 以本机为准；mirror-remote 以远端为准
+        const pathMode = pathStrategy?.(rel) || "both";
+        if (pathMode === "none") continue;
+        if (pathMode === "mirror-local") {
+            if (!l) {
+                if (!r) { commit(rel, null); continue; }
+                plan(rel, "deleteRemote", undefined, r, "镜像本机：远端多出的文件");
+                if (!preview) {
+                    try {
+                        await remote.remove(rel);
+                        await addLanTombstone(plugin, taskId, rel, Date.now(), "remote-delete");
+                        report.deletedRemote.push(rel);
+                        commit(rel, null);
+                    } catch (e) {
+                        if (isTransientSyncError(e)) throw e;
+                        skipRel(rel, `镜像本机删除远端失败: ${(e as Error)?.message || e}`);
+                        if (b) commit(rel, refresh(b));
+                    }
+                } else {
+                    report.deletedRemote.push(rel);
+                    commit(rel, null);
+                }
+                continue;
+            }
+            if (b && r && !localChangedOf(l, b) && !remoteChangedOf(r, b)) {
+                commit(rel, refresh(b, l, r));
+                continue;
+            }
+            if (l.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                continue;
+            }
+            plan(rel, "push", l, r, "镜像本机：以本机版本覆盖远端");
+            if (!preview) {
+                queuePush(rel, l, () => commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r?.size || 0, remoteMtime: r?.mtimeMs || 0}, l, r)));
+                await waitPushSlot();
+            } else {
+                report.pushed.push(rel);
+                commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r?.size || 0, remoteMtime: r?.mtimeMs || 0}, l, r));
+            }
+            continue;
+        }
+        if (pathMode === "mirror-remote") {
+            if (!r) {
+                if (l) {
+                    plan(rel, "remoteDeleted", l, undefined, "镜像远端：本机多出的文件");
+                    if (!preview) {
+                        if (!localFs.remove) {
+                            skipRel(rel, "当前文件后端不支持删除本机文件");
+                        } else {
+                            try {
+                                await localFs.remove(localRoot, rel);
+                                report.deletedLocal.push(rel);
+                                commit(rel, null);
+                            } catch (e) {
+                                skipRel(rel, `镜像远端删除本机失败: ${(e as Error)?.message || e}`);
+                            }
+                        }
+                    } else {
+                        report.deletedLocal.push(rel);
+                        commit(rel, null);
+                    }
+                } else {
+                    commit(rel, null);
+                }
+                continue;
+            }
+            if (b && l && !localChangedOf(l, b) && !remoteChangedOf(r, b)) {
+                commit(rel, refresh(b, l, r));
+                continue;
+            }
+            if (r.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                continue;
+            }
+            plan(rel, "pull", l, r, "镜像远端：以远端版本覆盖本机");
+            if (!preview) {
+                try {
+                    await doPull(rel, r);
+                } catch (e) {
+                    if (isTransientSyncError(e)) throw e;
+                    skipRel(rel, `镜像远端拉取失败: ${(e as Error)?.message || e}`);
+                }
+            } else {
+                report.pulled.push(rel);
+                commit(rel, refresh(b || {size: l?.size || 0, localMtime: l?.mtimeMs || 0, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
+            }
             continue;
         }
         if (l && !r) {
@@ -4442,7 +4538,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             : strategy === "local-wins" ? "keepLocal"
                 : strategy === "remote-wins" ? "keepRemote"
                     : strategy === "newer-wins" ? ((l.mtimeMs || 0) >= (r.mtimeMs || 0) ? "keepLocal" : "keepRemote")
-                        : undefined;
+                        : strategy === "skip" ? "skip"
+                            : undefined;
         const conflictChoice = explicitChoice ?? strategyChoice;
         // 首次同步(没有基线)且两侧都有这个文件:先证一遍是不是同一份内容。
         // 能证明一致就只补基线、不搬文件也不报冲突——真实场景里绝大多数是

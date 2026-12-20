@@ -10,6 +10,12 @@ import {
     startS3AutoSync,
 } from "../api/s3-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {
+    collectSyncEngineExtrasFields,
+    fillSyncEngineExtrasFields,
+    renderSyncEngineExtrasFields,
+    validateSyncEngineExtrasFields,
+} from "./sync-engine-extras-ui";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -75,6 +81,7 @@ export function openS3SyncDialog(plugin: any): void {
                                 <b>桌面端</b>可用；S3 兼容端点需支持 Path-style 或虚拟主机寻址。
                             </div>
                         </div>
+                        ${renderSyncEngineExtrasFields({prefix: "syfe-s3"})}
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-s3-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-s3-preview">预览差异</button>
@@ -124,6 +131,7 @@ export function openS3SyncDialog(plugin: any): void {
         inputOf("#syfe-s3-auto").value = t ? String(t.autoMinutes || 0) : "";
         taOf("#syfe-s3-include").value = t?.includeRules || "";
         taOf("#syfe-s3-exclude").value = t?.excludeRules || "";
+        fillSyncEngineExtrasFields(dialog.element, {prefix: "syfe-s3"}, t);
     };
 
     const setReport = (text: string): void => {
@@ -148,6 +156,7 @@ export function openS3SyncDialog(plugin: any): void {
             includeRules: taOf("#syfe-s3-include").value,
             excludeRules: taOf("#syfe-s3-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-s3-auto").value) || 0)),
+            ...collectSyncEngineExtrasFields(dialog.element, {prefix: "syfe-s3"}),
             lastSyncTs: existing?.lastSyncTs,
         };
     };
@@ -165,6 +174,11 @@ export function openS3SyncDialog(plugin: any): void {
                     return null;
                 }
             }
+        }
+        const extrasError = validateSyncEngineExtrasFields(t);
+        if (extrasError) {
+            showMessage(extrasError, 4500, "error");
+            return null;
         }
         if (!t.localRoot || !t.endpoint || !t.bucket) {
             showMessage("请填写本端目录、S3 Endpoint 与 Bucket", 3000, "error");
