@@ -6,11 +6,11 @@
 //
 // 刷新策略:数据变更事件 → 重绘列表区;timer tick(500ms)→ 只改时间文本,不碰列表 DOM,
 // 否则每半秒重绘一次会让正在拖选/聚焦的输入框被掀掉。
-import {Menu} from "siyuan";
+import {Menu, showMessage} from "siyuan";
 import {PLANNER_DOCK_TYPE} from "./constants";
 import {PLANNER_CHANGED_EVENT, addTask, getHabits, getData, getTask, INBOX_LIST_ID, completeTask, toggleCheckin} from "./store";
 import {TIMER_TICK_EVENT, pauseTimer, startTimer, timerSnapshot, TimerSnapshot} from "./timer";
-import {habitDay, habitStreak, isHabitScheduled, sortedCountdownInfos, todaySummary} from "./stats";
+import {habitDay, habitMilestoneCrossed, habitPeriod, habitStreak, habitWeekDoneCount, habitWeekMet, habitWeekStartKey, habitWeekTarget, habitWeeklyTarget, isHabitDoneOn, isHabitScheduled, isHabitSatisfiedOn, sortedCountdownInfos, todaySummary} from "./stats";
 import {openPlannerSettingsDialog, openTaskDialog} from "./dialogs";
 import {openPlannerTab, IPluginForPlannerTab} from "./tab";
 import {formatDuration, todayKey} from "./dates";
@@ -101,11 +101,16 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
                         <div class="syfe-pl__docksechead">今日打卡</div>
                         ${habits.map(h => {
         const d = habitDay(h.id, today);
-        return `<div class="syfe-pl__habrow${d.done ? " is-done" : ""}" data-habit="${escapeHTML(h.id)}" data-kind="habit">
-                            <span class="syfe-pl__habdot" style="--pl-color:${escapeHTML(h.color)}" data-act="check">${d.done ? "✓" : d.count || ""}</span>
+        const weekly = habitPeriod(h) === "week";
+        const done = weekly ? isHabitScheduled(h, today) && isHabitSatisfiedOn(h, today) : d.done;
+        const weekStart = habitWeekStartKey(today);
+        const weekDone = weekly ? habitWeekDoneCount(h, weekStart) : 0;
+        const weekTarget = weekly ? (habitWeekTarget(h, weekStart) || habitWeeklyTarget(h)) : 0;
+        return `<div class="syfe-pl__habrow${done ? " is-done" : ""}" data-habit="${escapeHTML(h.id)}" data-kind="habit">
+                            <span class="syfe-pl__habdot" style="--pl-color:${escapeHTML(h.color)}" data-act="check">${done ? "✓" : d.count || ""}</span>
                             <span class="syfe-pl__habname">${escapeHTML(h.icon)} ${escapeHTML(h.name)}</span>
                             <span class="fn__flex-1"></span>
-                            <span class="syfe-pl__habnum">${d.count}/${d.target}</span>
+                            <span class="syfe-pl__habnum">${weekly ? `本周 ${weekDone}/${weekTarget}` : `${d.count}/${d.target}`}</span>
                         </div>`;
     }).join("")}
                     </div>` : ""}
@@ -181,7 +186,20 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
                 if (habitRow) {
                     const id = habitRow.dataset.habit!;
                     if (target.dataset.act === "check") {
-                        toggleCheckin(plugin, id, todayKey());
+                        const habit = getHabits(true).find(h => h.id === id);
+                        if (!habit) return;
+                        const day = todayKey();
+                        const period = habitPeriod(habit);
+                        if (period === "week" && habitWeekMet(habit, day) && !isHabitDoneOn(id, day)) {
+                            showMessage(`「${habit.name}」本周 ${habitWeeklyTarget(habit)} 次目标已完成`);
+                            return;
+                        }
+                        const beforeStreak = habitStreak(habit, day);
+                        toggleCheckin(plugin, id, day);
+                        const milestone = habitMilestoneCrossed(beforeStreak, habitStreak(habit, day), period);
+                        if (milestone) {
+                            showMessage(`🔥「${habit.name}」连续 ${milestone} ${period === "week" ? "周" : "天"}了`);
+                        }
                         renderOverview();
                         renderLists();
                     }
@@ -234,9 +252,10 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
                 const habit = getHabits(true).find(h => h.id === id);
                 if (!habit) return;
                 const menu = new Menu();
+                const unit = habitPeriod(habit) === "week" ? "周" : "天";
                 menu.addItem({
                     iconHTML: "🔥",
-                    label: `连续 ${habitStreak(habit)} 天`,
+                    label: `连续 ${habitStreak(habit)} ${unit}`,
                     type: "readonly",
                 });
                 menu.addItem({

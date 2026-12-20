@@ -41,7 +41,7 @@ export function isHabitScheduled(habit: Habit, key: DateKey): boolean {
     if (key < habit.startDate) return false;
     if (habit.endDate && key > habit.endDate) return false;
     if (isQuitHabit(habit)) return true;
-    if (habit.freq === "daily") return true;
+    if (habit.freq === "daily" || habit.freq === "perweek") return true;
     if (!habit.days || habit.days.length === 0) return true;   // 空表按每天处理(避免习惯凭空消失)
     if (habit.freq === "weekly") return habit.days.includes(weekdayOf(key));
     // monthly:1…31;当月不足 31 天时按月末那天生效
@@ -80,6 +80,88 @@ export function isHabitDoneOn(habitId: string, key: DateKey): boolean {
     if (!h || !isHabitScheduled(h, key)) return false;
     if (isQuitHabit(h)) return checkinCount(habitId, key) === 0;
     return checkinCount(habitId, key) >= Math.max(1, h.target);
+}
+
+/** 习惯的统计周期：普通习惯按天，每周 N 次按周。 */
+export function habitPeriod(habit: Habit): "day" | "week" {
+    return !isQuitHabit(habit) && habit.freq === "perweek" ? "week" : "day";
+}
+
+/** 每周 N 次的目标次数（1…7，默认 3）。 */
+export function habitWeeklyTarget(habit: Habit): number {
+    const n = Math.round(Number(habit.perWeek ?? 3));
+    if (!Number.isFinite(n) || n < 1) return 1;
+    return Math.min(7, n);
+}
+
+/** 所在周的周一（周目标按自然周统计，不受设置里的 weekStart 显示偏好影响）。 */
+export function habitWeekStartKey(key: DateKey): DateKey {
+    return addDays(key, -((weekdayOf(key) + 6) % 7));
+}
+
+/** 某自然周内已达标的天数（跳过日与非安排日不计）。 */
+export function habitWeekDoneCount(habit: Habit, weekStart: DateKey): number {
+    let n = 0;
+    for (let i = 0; i < 7; i++) {
+        const key = addDays(weekStart, i);
+        if (!isHabitScheduled(habit, key)) continue;
+        if (isHabitDoneOn(habit.id, key)) n++;
+    }
+    return n;
+}
+
+/**
+ * 该自然周的目标次数：min(每周次数, 本周可用天数)。
+ * 整周都在建立日之前或全部跳过时返回 0（不计入分母、不算连续）。
+ * ignoreAfter 用于只统计到今天（目标进度等场景）。
+ */
+export function habitWeekTarget(habit: Habit, weekStart: DateKey, ignoreAfter?: DateKey): number {
+    let available = 0;
+    for (let i = 0; i < 7; i++) {
+        const key = addDays(weekStart, i);
+        if (ignoreAfter && key > ignoreAfter) continue;
+        if (isHabitScheduled(habit, key)) available++;
+    }
+    if (available <= 0) return 0;
+    return Math.min(habitWeeklyTarget(habit), available);
+}
+
+/** 每周 N 次：本周是否已达标（达标后剩余天数不再催打卡）。 */
+export function habitWeekMet(habit: Habit, day: DateKey = todayKey()): boolean {
+    if (habitPeriod(habit) !== "week") return false;
+    if (day < habit.startDate) return false;
+    const target = habitWeekTarget(habit, habitWeekStartKey(day));
+    if (target <= 0) return false;
+    return habitWeekDoneCount(habit, habitWeekStartKey(day)) >= target;
+}
+
+/** 今天是否已满足习惯要求（周目标型：今天打卡或本周已达标）。 */
+export function isHabitSatisfiedOn(habit: Habit, key: DateKey): boolean {
+    return isHabitDoneOn(habit.id, key) || habitWeekMet(habit, key);
+}
+
+/** 里程碑：天连续（弹提示/展示下个目标用）。 */
+export const HABIT_DAY_MILESTONES = [3, 7, 14, 21, 30, 60, 100, 180, 365];
+/** 里程碑：周连续（每周 N 次习惯）。 */
+export const HABIT_WEEK_MILESTONES = [2, 4, 8, 12, 26, 52];
+
+/** before → after 跨过的最高里程碑；没跨过返回 null。 */
+export function habitMilestoneCrossed(before: number, after: number, period: "day" | "week"): number | null {
+    const list = period === "week" ? HABIT_WEEK_MILESTONES : HABIT_DAY_MILESTONES;
+    let hit: number | null = null;
+    for (const m of list) {
+        if (before < m && after >= m) hit = m;
+    }
+    return hit;
+}
+
+/** 下一个还没达到的里程碑（已到最高返回 null）。 */
+export function habitNextMilestone(current: number, period: "day" | "week"): number | null {
+    const list = period === "week" ? HABIT_WEEK_MILESTONES : HABIT_DAY_MILESTONES;
+    for (const m of list) {
+        if (current < m) return m;
+    }
+    return null;
 }
 
 /** 戒除型习惯：某天是否记录了破戒 */
@@ -131,6 +213,7 @@ export function habitRelapseCount(habitId: string): number {
  */
 export function habitStreak(habit: Habit, from?: DateKey): number {
     if (isQuitHabit(habit)) return habitQuitStreak(habit, from);
+    if (habitPeriod(habit) === "week") return habitWeekStreak(habit, from || todayKey());
     const today = todayKey();
     let cursor = addDays(from || today, -1);
     // 今天/锚点日已经完成 → 从它本身开始算;否则从昨天开始
@@ -151,9 +234,52 @@ export function habitStreak(habit: Habit, from?: DateKey): number {
     return streak;
 }
 
+/** 每周 N 次：当前连续达标周数（本周未达标不算断签，跳过周不计入）。 */
+function habitWeekStreak(habit: Habit, from: DateKey): number {
+    const startWeek = habitWeekStartKey(habit.startDate);
+    const thisWeek = habitWeekStartKey(from);
+    if (thisWeek < startWeek) return 0;
+    let cursor = thisWeek;
+    let streak = 0;
+    for (let guard = 0; guard < 520 && cursor >= startWeek; guard++) {
+        const target = habitWeekTarget(habit, cursor);
+        if (target > 0) {
+            const done = habitWeekDoneCount(habit, cursor);
+            if (done >= target) streak++;
+            else if (cursor !== thisWeek) break;
+        }
+        cursor = addDays(cursor, -7);
+    }
+    return streak;
+}
+
+/** 每周 N 次：历史最佳连续达标周数。 */
+function habitWeekBestStreak(habit: Habit): number {
+    const startWeek = habitWeekStartKey(habit.startDate);
+    const thisWeek = habitWeekStartKey(todayKey());
+    let cursor = startWeek;
+    let run = 0;
+    let best = 0;
+    for (let guard = 0; guard < 520 && cursor <= thisWeek; guard++) {
+        const target = habitWeekTarget(habit, cursor);
+        if (target > 0) {
+            const done = habitWeekDoneCount(habit, cursor);
+            if (done >= target) {
+                run++;
+                if (run > best) best = run;
+            } else if (cursor !== thisWeek) {
+                run = 0;
+            }
+        }
+        cursor = addDays(cursor, 7);
+    }
+    return best;
+}
+
 /** 历史最佳连续天数(在已有的打卡范围内全量扫一遍) */
 export function habitBestStreak(habit: Habit): number {
     if (isQuitHabit(habit)) return habitQuitBestStreak(habit);
+    if (habitPeriod(habit) === "week") return habitWeekBestStreak(habit);
     const map = getData().checkins[habit.id] || {};
     const keys = Object.keys(map).filter(k => isHabitDoneOn(habit.id, k)).sort();
     if (keys.length === 0) return 0;
@@ -184,6 +310,19 @@ export function habitBestStreak(habit: Habit): number {
 /** 近 N 天的完成率(只统计排班日) */
 export function habitCompletionRate(habit: Habit, days: number): number {
     const today = todayKey();
+    if (habitPeriod(habit) === "week") {
+        const weeks = Math.max(1, Math.min(52, Math.round(days / 7)));
+        const thisWeek = habitWeekStartKey(today);
+        let due = 0;
+        let done = 0;
+        for (let w = weeks - 1; w >= 0; w--) {
+            const start = addDays(thisWeek, -7 * w);
+            const target = habitWeekTarget(habit, start);
+            due += target;
+            done += Math.min(habitWeekDoneCount(habit, start), target);
+        }
+        return due > 0 ? done / due : 0;
+    }
     let scheduled = 0;
     let done = 0;
     for (let i = 0; i < days; i++) {
@@ -252,7 +391,7 @@ export interface TodaySummary {
 export function todaySummary(): TodaySummary {
     const today = todayKey();
     const habits = getData().habits.filter(h => !h.archived && isHabitScheduled(h, today));
-    const habitsDone = habits.filter(h => isHabitDoneOn(h.id, today)).length;
+    const habitsDone = habits.filter(h => isHabitSatisfiedOn(h, today)).length;
     const tasks = getTasks();
     const open = tasks.filter(t => t.status !== "done");
     const dueToday = open.filter(t => t.due === today).length;
@@ -293,6 +432,18 @@ export function goalHabits(goalId: string): Habit[] {
 function expectedUnits(habit: Habit): number {
     const today = todayKey();
     let total = 0;
+    if (habitPeriod(habit) === "week") {
+        const perDay = Math.max(1, habit.target);
+        const thisWeek = habitWeekStartKey(today);
+        let cursor = habitWeekStartKey(habit.startDate);
+        // 上限 520 周,防御异常数据
+        for (let i = 0; i < 520 && cursor <= today; i++) {
+            const target = habitWeekTarget(habit, cursor, cursor === thisWeek ? today : undefined);
+            total += target * perDay;
+            cursor = addDays(cursor, 7);
+        }
+        return Math.max(1, total);
+    }
     let cursor = habit.startDate;
     // 上限 2000 天,防御异常数据
     for (let i = 0; i < 2000 && cursor <= today; i++) {
@@ -419,7 +570,7 @@ export function dailyStats(days: number, today?: DateKey): DayStat[] {
         const scheduled = habits.filter(h => isHabitScheduled(h, key));
         out.push({
             key,
-            habitsDone: scheduled.filter(h => isHabitDoneOn(h.id, key)).length,
+            habitsDone: scheduled.filter(h => isHabitSatisfiedOn(h, key)).length,
             habitsTotal: scheduled.length,
             tasksDone: tasks.filter(t => dateKey(t.doneAt!) === key).length,
             focusSec: sessions.filter(s => s.dateKey === key).reduce((s, x) => s + x.seconds, 0),

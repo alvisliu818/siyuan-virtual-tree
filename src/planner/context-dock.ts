@@ -8,7 +8,7 @@ import {showMessage} from "siyuan";
 import {getBlockAttrs, getBlockInfo} from "../api/file";
 import {activeNativeDocId} from "../utils/active-doc";
 import {PLANNER_CHANGED_EVENT, addTask, completeTask, getData, getGoals, getHabits, getSettings, getTasks, toggleCheckin} from "./store";
-import {habitDay, isHabitScheduled, todaySummary} from "./stats";
+import {habitDay, habitMilestoneCrossed, habitPeriod, habitStreak, habitWeekDoneCount, habitWeekMet, habitWeekStartKey, habitWeekTarget, habitWeeklyTarget, isHabitDoneOn, isHabitScheduled, isHabitSatisfiedOn, todaySummary} from "./stats";
 import {openPlannerSettingsDialog, openTaskDialog} from "./dialogs";
 import {openPlannerTab} from "./tab";
 import {formatGoogleTasksSyncResult, syncGoogleTasks} from "./google-tasks-sync";
@@ -190,10 +190,16 @@ function summarySections(type: string, data: any, today: string): Array<{id: str
             body: `<div class="syfe-pl-ctx__stats"><span>${s.habitsDone}/${s.habitsTotal} 已完成</span></div>` +
                 habits.map(h => {
                     const d = habitDay(h.id, today);
-                    return `<div class="syfe-pl-ctx__row${d.done ? " is-done" : ""}" data-ctx-habit="${escapeHTML(h.id)}">
-                        <span class="syfe-pl-ctx__check" data-ctx-act="habit">${d.done ? "✓" : ""}</span>
+                    const weekly = habitPeriod(h) === "week";
+                    const done = weekly ? isHabitScheduled(h, today) && isHabitSatisfiedOn(h, today) : d.done;
+                    const weekStart = habitWeekStartKey(today);
+                    const weekDone = weekly ? habitWeekDoneCount(h, weekStart) : 0;
+                    const weekTarget = weekly ? (habitWeekTarget(h, weekStart) || habitWeeklyTarget(h)) : 0;
+                    const dueText = weekly ? `本周 ${weekDone}/${weekTarget}` : `${d.count}/${d.target}`;
+                    return `<div class="syfe-pl-ctx__row${done ? " is-done" : ""}" data-ctx-habit="${escapeHTML(h.id)}">
+                        <span class="syfe-pl-ctx__check" data-ctx-act="habit">${done ? "✓" : ""}</span>
                         <span class="syfe-pl-ctx__title">${escapeHTML(h.icon)} ${escapeHTML(h.name)}</span>
-                        <span class="syfe-pl-ctx__due">${d.count}/${d.target}</span>
+                        <span class="syfe-pl-ctx__due">${dueText}</span>
                     </div>`;
                 }).join("") || `<div class="syfe-pl__hintline syfe-pl__hintline--tiny">今日无安排的习惯</div>`,
         });
@@ -404,7 +410,21 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
                 }
                 const habitRow = target.closest("[data-ctx-habit]") as HTMLElement | null;
                 if (habitRow && act === "habit") {
-                    toggleCheckin(plugin as any, habitRow.dataset.ctxHabit || "", todayKey());
+                    const habitId = habitRow.dataset.ctxHabit || "";
+                    const habit = getHabits(true).find((x: any) => x.id === habitId);
+                    if (!habit) return;
+                    const day = todayKey();
+                    const period = habitPeriod(habit);
+                    if (period === "week" && habitWeekMet(habit, day) && !isHabitDoneOn(habitId, day)) {
+                        showMessage(`「${habit.name}」本周 ${habitWeeklyTarget(habit)} 次目标已完成`);
+                        return;
+                    }
+                    const beforeStreak = habitStreak(habit, day);
+                    toggleCheckin(plugin as any, habitId, day);
+                    const milestone = habitMilestoneCrossed(beforeStreak, habitStreak(habit, day), period);
+                    if (milestone) {
+                        showMessage(`🔥「${habit.name}」连续 ${milestone} ${period === "week" ? "周" : "天"}了`);
+                    }
                     void render();
                 }
             });

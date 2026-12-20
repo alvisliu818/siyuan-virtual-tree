@@ -281,14 +281,19 @@ function sanitizeHabit(h: any): Habit | null {
     const id = str(h.id);
     if (!id) return null;
     const startDate = isValidKey(h.startDate) ? h.startDate : todayKey();
+    const freq: Habit["freq"] = h.kind === "quit"
+        ? "daily"
+        : (h.freq === "weekly" || h.freq === "perweek" || h.freq === "monthly" ? h.freq : "daily");
+    const perWeekRaw = Math.round(num(h.perWeek, 3));
     return {
         id,
         name: str(h.name, "未命名习惯"),
         kind: h.kind === "quit" ? "quit" : "do",
         icon: str(h.icon, "⭐"),
         color: str(h.color, "#4c8bff"),
-        freq: h.freq === "weekly" || h.freq === "monthly" ? h.freq : "daily",
+        freq,
         days: Array.isArray(h.days) ? h.days.filter((x: any) => Number.isFinite(Number(x))).map(Number) : [],
+        perWeek: freq === "perweek" ? Math.max(1, Math.min(7, Number.isFinite(perWeekRaw) ? perWeekRaw : 3)) : undefined,
         target: Math.max(1, Math.round(num(h.target, 1))),
         unit: str(h.unit, "次"),
         startDate,
@@ -1571,6 +1576,7 @@ export function addHabit(p: IPlannerPlugin, input: Partial<Habit>): Habit {
         color: input.color || "#4c8bff",
         freq: input.freq || "daily",
         days: input.days || [],
+        perWeek: input.freq === "perweek" ? Math.max(1, Math.min(7, Math.round(input.perWeek || 3))) : undefined,
         target: Math.max(1, input.target || 1),
         unit: input.unit || "次",
         startDate: input.startDate || todayKey(),
@@ -1592,6 +1598,13 @@ export function updateHabit(p: IPlannerPlugin, id: string, patch: Partial<Habit>
         const h = cached.habits.find(x => x.id === id);
         if (!h) return;
         Object.assign(h, patch, {target: patch.target ? Math.max(1, patch.target) : h.target});
+        if (patch.perWeek !== undefined) {
+            h.perWeek = Math.max(1, Math.min(7, Math.round(Number(patch.perWeek) || 3)));
+        } else if (patch.freq === "perweek") {
+            h.perWeek = 3;
+        } else if (patch.freq) {
+            h.perWeek = undefined;
+        }
     }, {kind: "habit", id});
 }
 

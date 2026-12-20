@@ -13,7 +13,7 @@
 export type DateKey = string;
 
 /** 习惯重复频率 */
-export type HabitFreq = "daily" | "weekly" | "monthly";
+export type HabitFreq = "daily" | "weekly" | "perweek" | "monthly";
 
 export interface Habit {
     id: string;
@@ -29,9 +29,12 @@ export interface Habit {
      * 生效的日子,freq 决定其含义:
      *  - daily  :忽略(每天都生效)
      *  - weekly :0=周日 … 6=周六
+     *  - perweek:忽略(任意一天都可打卡,按每周 N 次计目标与连续)
      *  - monthly:1…31(遇到当月不足 31 天时按最后一天)
      */
     days: number[];
+    /** freq=perweek 时的每周目标次数（1…7，默认 3） */
+    perWeek?: number;
     /** 每日目标次数(喝水 8 杯 = 8),>=1 */
     target: number;
     /** 单位:次/杯/页/分钟 */

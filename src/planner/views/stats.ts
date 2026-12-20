@@ -8,6 +8,7 @@ import {
     goalProgress,
     habitBestStreak,
     habitCompletionRate,
+    habitPeriod,
     habitStreak,
     habitTotalCheckins,
     weekFocusSec,
@@ -445,12 +446,13 @@ export function renderStatsView(ctx: ViewCtx): void {
                         style="background:${count >= h.target ? h.color : "transparent"}"
                         title="${escapeHTML(key)} ${count}/${h.target}"></span>`;
         }).join("");
+        const unit = habitPeriod(h) === "week" ? "周" : "天";
         return `<div class="syfe-pl__habitrow">
                     <div class="syfe-pl__habitrowhead">
                         <span>${escapeHTML(h.icon)} ${escapeHTML(h.name)}</span>
                         <span class="fn__flex-1"></span>
                         <span class="syfe-pl__small">完成率 <b>${Math.round(rate * 100)}%</b></span>
-                        <span class="syfe-pl__small">连续 ${streak} / 最佳 ${best} 天</span>
+                        <span class="syfe-pl__small">连续 ${streak} / 最佳 ${best} ${unit}</span>
                     </div>
                     <div class="syfe-pl__ministrip">${strip}</div>
                 </div>`;

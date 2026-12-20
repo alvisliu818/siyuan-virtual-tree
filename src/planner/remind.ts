@@ -7,7 +7,7 @@
 // 去重:每个 remindKey(实体+日期)一天只发一次,状态记在 planner.json 的 notified
 // 段 —— 重启后也不会对同一天的同一实体重发。
 import {getCheckin, getCountdowns, getData, getFinance, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks, recordNotificationHistory} from "./store";
-import {isHabitScheduled} from "./stats";
+import {habitPeriod, habitWeekDoneCount, habitWeekMet, habitWeekStartKey, habitWeekTarget, habitWeeklyTarget, isHabitScheduled} from "./stats";
 import {diffDays, todayKey} from "./dates";
 import {isTaskSlotOverdue, parseHHMM} from "./task-time";
 import {openPlannerTab} from "./tab";
@@ -167,6 +167,7 @@ function tick(): void {
         for (const h of getHabits()) {
             if (h.archived || h.kind === "quit" || !h.remindAt || hm < h.remindAt) continue;
             if (!isHabitScheduled(h, day)) continue;
+            if (habitWeekMet(h, day)) continue;   // 每周 N 次本周已达标：剩余天数不再催打卡
             if ((getCheckin(h.id, day)?.count ?? 0) >= h.target) continue;
             fireOnce(`habit:${h.id}:${day}`, "习惯提醒", `${h.icon || "⭐"} ${h.name} 今天还没完成`);
         }
@@ -405,6 +406,11 @@ export function buildNtfyDigestBody(dateKey: string = todayKey()): string {
     const habits = getHabits().filter(h => !h.archived && h.kind !== "quit" && isHabitScheduled(h, dateKey));
     if (habits.length) {
         const items = habits.slice(0, 12).map(h => {
+            if (habitPeriod(h) === "week") {
+                const ws = habitWeekStartKey(dateKey);
+                const target = habitWeekTarget(h, ws) || habitWeeklyTarget(h);
+                return `${h.icon || "⭐"}${h.name} 本周 ${habitWeekDoneCount(h, ws)}/${target}`;
+            }
             const done = getCheckin(h.id, dateKey)?.count ?? 0;
             return `${h.icon || "⭐"}${h.name} ${done}/${h.target}`;
         });

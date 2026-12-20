@@ -19,15 +19,25 @@ import {
     setCheckin,
     setHabitSkip,
     updateHabit,
+    type IPlannerPlugin,
 } from "../store";
 import {
     habitBestStreak,
     habitCompletionRate,
     habitHeatmap,
+    habitMilestoneCrossed,
+    habitNextMilestone,
+    habitPeriod,
     habitRelapseCount,
     habitStreak,
     habitTotalCheckins,
+    habitWeekDoneCount,
+    habitWeekMet,
+    habitWeekStartKey,
+    habitWeekTarget,
+    habitWeeklyTarget,
     isHabitDoneOn,
+    isHabitSatisfiedOn,
     isHabitScheduled,
     isHabitSkipped,
     isQuitHabit,
@@ -38,6 +48,38 @@ import {addDays, addMonths, dateKey, monthEnd, todayKey} from "../dates";
 import {escapeHTML, emptyState, ringHTML} from "../ui-common";
 import {Habit} from "../types";
 import {lineChartSVG, ringProgressSVG} from "../../utils/charts";
+
+/** 每周 N 次习惯本周已达标后，不再允许额外补卡（已打卡日仍可撤销）。 */
+function allowWeeklyExtra(habit: Habit, day: string): boolean {
+    if (habitPeriod(habit) !== "week") return true;
+    if (!habitWeekMet(habit, day)) return true;
+    if (isHabitDoneOn(habit.id, day)) return true;
+    showMessage(`「${habit.name}」本周 ${habitWeeklyTarget(habit)} 次目标已完成`);
+    return false;
+}
+
+/** 统一变更入口：保存 + 里程碑 / 全部完成提示 + 重绘由调用方负责。 */
+function runHabitMutation(plugin: IPlannerPlugin, habit: Habit, fn: () => void, extraToast?: string): void {
+    const today = todayKey();
+    const period = habitPeriod(habit);
+    const beforeStreak = habitStreak(habit, today);
+    const beforeAll = allDueHabitsDone(today);
+    fn();
+    const afterStreak = habitStreak(habit, today);
+    if (extraToast) showMessage(extraToast);
+    const milestone = habitMilestoneCrossed(beforeStreak, afterStreak, period);
+    if (milestone) {
+        showMessage(`🔥「${habit.name}」连续 ${milestone} ${period === "week" ? "周" : "天"}了`);
+    }
+    if (!beforeAll && allDueHabitsDone(today)) {
+        showMessage("🎉 今天的习惯全部完成");
+    }
+}
+
+function allDueHabitsDone(today: string): boolean {
+    const due = getHabits(false).filter(h => !h.archived && isHabitScheduled(h, today));
+    return due.length > 0 && due.every(h => isHabitSatisfiedOn(h, today));
+}
 
 export function renderHabits(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -141,13 +183,13 @@ export function renderHabits(ctx: ViewCtx): void {
             const habit = getHabits(true).find(h => h.id === id);
             if (!habit) return;
             if (cell.dataset.skip === "1") {
-                setHabitSkip(plugin, id, day, false);
-                showMessage("已取消跳过");
+                runHabitMutation(plugin, habit, () => setHabitSkip(plugin, id, day, false), "已取消跳过");
                 renderHabits(ctx);
                 return;
             }
             const cur = getData().checkins[id]?.[day]?.count || 0;
-            setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+            if (!allowWeeklyExtra(habit, day)) return;
+            runHabitMutation(plugin, habit, () => setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target));
             renderHabits(ctx);
         });
         return;
@@ -189,19 +231,24 @@ export function renderHabits(ctx: ViewCtx): void {
             // 日历格点击 = 补卡/撤销/取消跳过。只给过去 60 天开这个口子,未来日期不许提前打卡
             const day = target.dataset.day!;
             if (target.dataset.skip === "1" || isHabitSkipped(habit, day)) {
-                setHabitSkip(plugin, id, day, false);
                 if (target.dataset.skip === "1") {
-                    showMessage("已取消跳过");
+                    runHabitMutation(plugin, habit, () => setHabitSkip(plugin, id, day, false), "已取消跳过");
                     renderHabits(ctx);
                     return;
                 }
+                runHabitMutation(plugin, habit, () => setHabitSkip(plugin, id, day, false));
             }
+            if (!allowWeeklyExtra(habit, day)) return;
             const cur = getData().checkins[id]?.[day]?.count || 0;
-            setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+            runHabitMutation(plugin, habit, () => setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target));
             renderHabits(ctx);
         } else if (act === "skip") {
             const day = target.dataset.day || todayKey();
             const skipped = isHabitSkipped(habit, day);
+            if (!skipped && habitPeriod(habit) === "week" && habitWeekMet(habit, day) && !isHabitDoneOn(id, day)) {
+                showMessage(`「${habit.name}」本周目标已完成，无需跳过`);
+                return;
+            }
             if (!skipped && day === todayKey() && !isQuitHabit(habit)) {
                 const count = getData().checkins[id]?.[day]?.count || 0;
                 if (count >= habit.target) {
@@ -209,8 +256,7 @@ export function renderHabits(ctx: ViewCtx): void {
                     return;
                 }
             }
-            setHabitSkip(plugin, id, day, !skipped);
-            showMessage(skipped ? "已取消跳过" : "今日已跳过，连续记录不会中断");
+            runHabitMutation(plugin, habit, () => setHabitSkip(plugin, id, day, !skipped), skipped ? "已取消跳过" : "今日已跳过，连续记录不会中断");
             renderHabits(ctx);
         }
     });
@@ -253,12 +299,16 @@ function habitMonthHTML(habit: Habit, monthKey: string): string {
         cells.push(`<span class="syfe-pl__mday syfe-pl__mday--${cls}${(canCheck || canUnskip) ? " is-clickable" : ""}" data-month-day="${escapeHTML(key)}"${skipped ? ' data-skip="1"' : ""} title="${escapeHTML(title)}" style="--pl-cell:${escapeHTML(habit.color)}">${d}</span>`);
     }
     const rate = scheduledCount ? Math.round((doneCount / scheduledCount) * 100) : 0;
+    const weekly = habitPeriod(habit) === "week";
+    const headStat = weekly
+        ? `本月打卡 ${doneCount} 天 · 每周 ${habitWeeklyTarget(habit)} 次`
+        : `${doneCount}/${scheduledCount} · ${rate}%`;
     return `<div class="syfe-pl__monthcard${habit.archived ? " is-archived" : ""}" data-month-habit="${escapeHTML(habit.id)}">
         <div class="syfe-pl__monthhead">
             <span class="syfe-pl__habiticon" style="background:${escapeHTML(habit.color)}22;color:${escapeHTML(habit.color)}">${escapeHTML(habit.icon)}</span>
             <span class="syfe-pl__habitname">${escapeHTML(habit.name)}</span>
             <span class="fn__flex-1"></span>
-            <span class="syfe-pl__small">${doneCount}/${scheduledCount} · ${rate}%</span>
+            <span class="syfe-pl__small">${headStat}</span>
         </div>
         <div class="syfe-pl__mweek">${labels.map(l => `<span>${l}</span>`).join("")}</div>
         <div class="syfe-pl__mdays">${cells.join("")}</div>
@@ -268,6 +318,8 @@ function habitMonthHTML(habit: Habit, monthKey: string): string {
 function habitCardHTML(habit: Habit, list: Habit[]): string {
     const idx = list.findIndex(h => h.id === habit.id);
     const quit = isQuitHabit(habit);
+    const period = habitPeriod(habit);
+    const weekly = period === "week";
     const streak = habitStreak(habit);
     const best = habitBestStreak(habit);
     const rate30 = habitCompletionRate(habit, 30);
@@ -275,8 +327,20 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
     const relapses = habitRelapseCount(habit.id);
     const today = todayKey();
     const todayCount = getData().checkins[habit.id]?.[today]?.count || 0;
-    const doneToday = quit ? todayCount === 0 : todayCount >= habit.target;
+    const rawDoneToday = quit ? todayCount === 0 : todayCount >= habit.target;
+    const weekStart = habitWeekStartKey(today);
+    const weekDone = weekly ? habitWeekDoneCount(habit, weekStart) : 0;
+    const weekTargetRaw = weekly ? habitWeekTarget(habit, weekStart) : 0;
+    const weekTarget = weekTargetRaw || (weekly ? habitWeeklyTarget(habit) : 0);
+    const weekMet = weekly && habitWeekMet(habit, today);
+    const doneToday = quit ? rawDoneToday : weekly ? (rawDoneToday || weekMet) : rawDoneToday;
     const skippedToday = isHabitSkipped(habit, today);
+    const unitLabel = weekly ? "周" : "天";
+    const rateWindow = weekly ? `近 ${Math.max(1, Math.min(52, Math.round(30 / 7)))} 周` : "近 30 天";
+    const nextMilestone = habitNextMilestone(streak, period);
+    const milestoneText = nextMilestone
+        ? `下个里程碑 ${nextMilestone} ${unitLabel} · 还差 ${nextMilestone - streak} ${unitLabel}`
+        : `已到最高里程碑 ${streak} ${unitLabel}`;
     const weeks = getSettings().heatmapWeeks;
     const cells = habitHeatmap(habit, weeks);
     // 最近 7 天的小圆点条(比整块热力图更省空间,一眼看当天状态)
@@ -292,12 +356,29 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
             : quit ? `${key} ${count > 0 ? "已破戒" : "无破戒"}` : `${key} ${count}/${habit.target}`;
         return `<span class="syfe-pl__dot syfe-pl__dot--${cls}" title="${escapeHTML(dayTitle)}"></span>`;
     }).join("");
+    const todayBtnText = skippedToday
+        ? "今日已跳过"
+        : quit
+            ? (todayCount > 0 ? "撤销今日破戒" : "记录破戒")
+            : rawDoneToday
+                ? "今日已达标"
+                : weekly && weekMet
+                    ? "本周已达标"
+                    : "今日打卡";
+    const hideSkip = weekly && weekMet && !rawDoneToday && !skippedToday;
+    const freqDailyPart = quit
+        ? "每日无破戒"
+        : weekly
+            ? `单日 ${habit.target} ${escapeHTML(habit.unit)} · 本周 ${weekDone}/${weekTarget}`
+            : `每天 ${habit.target} ${escapeHTML(habit.unit)}`;
 
     return `<div class="syfe-pl__habitcard${habit.archived ? " is-archived" : ""}" data-habit="${escapeHTML(habit.id)}">
         <div class="syfe-pl__habithead">
             <span class="syfe-pl__habiticon" style="background:${escapeHTML(habit.color)}22;color:${escapeHTML(habit.color)}">${escapeHTML(habit.icon)}</span>
             <span class="syfe-pl__habitname">${escapeHTML(habit.name)}</span>
             ${quit ? `<span class="syfe-pl__badge" title="戒除习惯：未破戒的日子自动计连续">🚫 戒除</span>` : ""}
+            ${weekly ? `<span class="syfe-pl__badge" title="每周 N 次：任意 N 天达标即算本周完成，达标后剩余天数不再催打卡">📅 每周 ${habitWeeklyTarget(habit)} 次</span>` : ""}
+            ${weekly && weekMet ? `<span class="syfe-pl__badge" title="本周目标已完成">✅ 本周达标</span>` : ""}
             ${skippedToday ? `<span class="syfe-pl__badge" title="今天已跳过：不算断签，也不进完成率分母">⏭ 今日跳过</span>` : ""}
             ${habit.goalId ? `<span class="syfe-pl__badge" title="已关联目标">🎯 目标</span>` : ""}
             <span class="fn__flex-1"></span>
@@ -320,26 +401,27 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
         sub: quit || skippedToday ? "" : `/${habit.target}`,
     })}
                 <div class="syfe-pl__habitringtext">
-                    <div class="syfe-pl__bignum">${streak}<small>天</small></div>
-                    <div class="syfe-pl__small">${quit ? "已坚持" : "连续"}</div>
+                    <div class="syfe-pl__bignum">${streak}<small>${unitLabel}</small></div>
+                    <div class="syfe-pl__small">${quit ? "已坚持" : weekly ? "连续周" : "连续"}</div>
                 </div>
             </div>
             <div class="syfe-pl__habitstats">
-                <div><b>${quit ? "戒除习惯" : freqLabel(habit)}</b> · ${quit ? "每日无破戒" : `每天 ${habit.target} ${escapeHTML(habit.unit)}`}</div>
+                <div><b>${quit ? "戒除习惯" : freqLabel(habit)}</b> · ${freqDailyPart}</div>
                 <div>${quit
         ? `最佳连续 <b>${best}</b> 天 · 破戒 <b>${relapses}</b> 次`
-        : `最佳连续 <b>${best}</b> 天 · 累计 <b>${total}</b> ${escapeHTML(habit.unit)}`}</div>
-                <div>近 30 天${quit ? "无破戒率" : "完成率"} <b>${Math.round(rate30 * 100)}%</b></div>
+        : `最佳连续 <b>${best}</b> ${unitLabel} · 累计 <b>${total}</b> ${escapeHTML(habit.unit)}`}</div>
+                <div>${rateWindow}${quit ? "无破戒率" : "完成率"} <b>${Math.round(rate30 * 100)}%</b></div>
+                <div class="syfe-pl__milestone">🔥 ${milestoneText}</div>
                 <div class="syfe-pl__weekstrip">${weekStrip}</div>
             </div>
         </div>
         <div class="syfe-pl__habitfoot">
             <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__habitcheck" data-act="today" data-day="${escapeHTML(today)}">
-                ${skippedToday ? "今日已跳过" : quit ? (todayCount > 0 ? "撤销今日破戒" : "记录破戒") : (doneToday ? "今日已达标" : "今日打卡")}
+                ${todayBtnText}
             </button>
-            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__habitskip" data-act="skip" data-day="${escapeHTML(today)}">
+            ${hideSkip ? "" : `<button type="button" class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__habitskip" data-act="skip" data-day="${escapeHTML(today)}">
                 ${skippedToday ? "取消跳过" : "今日跳过"}
-            </button>
+            </button>`}
             <span class="syfe-pl__linkish" data-act="heat">${cells.length ? "热力图" : ""}</span>
             <span class="syfe-pl__small">${escapeHTML(habit.startDate)}${habit.endDate ? " → " + escapeHTML(habit.endDate) : " 起"}</span>
         </div>
@@ -350,6 +432,7 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
 function freqLabel(habit: Habit): string {
     if (habit.freq === "daily") return "每天";
     const names = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    if (habit.freq === "perweek") return `每周 ${habitWeeklyTarget(habit)} 次`;
     if (habit.freq === "weekly") {
         if (!habit.days.length) return "每周";
         // 展示时按周一开头排序,和存储顺序无关
@@ -547,7 +630,9 @@ function renderHabitAnalytics(container: HTMLElement, ctx: ViewCtx, monthKey: st
                 <b class="syfe-pl__habitname">${escapeHTML(def.name)}</b>
                 ${def.habit?.archived ? `<span class="syfe-pl__badge">已归档</span>` : ""}
                 <span class="fn__flex-1"></span>
-                <span class="syfe-pl__small">🔥 连续 ${streakOf(def.doneOn)} 天</span>
+                <span class="syfe-pl__small">${def.habit && habitPeriod(def.habit) === "week"
+                    ? `🔥 连续 ${habitStreak(def.habit)} 周 · 每周 ${habitWeeklyTarget(def.habit)} 次`
+                    : `🔥 连续 ${streakOf(def.doneOn)} 天`}</span>
             </div>
             <div class="syfe-pl__adots">${dots}</div>
             <div class="syfe-pl__acharts">
@@ -596,8 +681,9 @@ function renderHabitAnalytics(container: HTMLElement, ctx: ViewCtx, monthKey: st
         if (!id || !day || day > today) return;
         const habit = getHabits(true).find(h => h.id === id);
         if (!habit || habit.archived) return;
+        if (!allowWeeklyExtra(habit, day)) return;
         const cur = getData().checkins[id]?.[day]?.count || 0;
-        setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+        runHabitMutation(plugin, habit, () => setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target));
         renderHabits(ctx);
     });
 }
