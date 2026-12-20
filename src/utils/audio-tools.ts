@@ -1,5 +1,5 @@
 // 音频文件工具（参考 audio-recorder 的格式转换 / 切分 / 清理能力，按功能并入现有媒体工具）
-// 浏览器内使用 WebAudio 解码，再以 WAV 输出；不依赖 ffmpeg 或第三方库。
+// 浏览器内使用 WebAudio 解码；WAV 直接写 PCM，压缩格式走 Mediabunny + WebCodecs（参考 audio-recorder AudioEncoder / formatRegistry）。
 import {mkdir, readBinaryFile, writeBinaryFile} from "../api/file";
 import {basename, dirname, extname} from "./path";
 
@@ -72,6 +72,259 @@ function downmixChannels(channels: Float32Array[], mode: ChannelMode | string | 
     const normalized = normalizeChannelMode(mode);
     if (!isMonoChannelMode(normalized) || channels.length <= 1) return channels;
     return [downmixChannelData(channels, normalized)];
+}
+
+// ===== 离线格式转换（参考 audio-recorder formatRegistry / AudioEncoder） =====
+
+export const AudioEncodeFormat = {
+    Wav: "wav",
+    WebM: "webm",
+    Ogg: "ogg",
+    Mp3: "mp3",
+    M4a: "m4a",
+    Mp4: "mp4",
+    Flac: "flac",
+    Aac: "aac",
+} as const;
+
+export type AudioEncodeFormat = (typeof AudioEncodeFormat)[keyof typeof AudioEncodeFormat];
+
+export interface AudioEncodingFormatDescriptor {
+    id: AudioEncodeFormat;
+    label: string;
+    extension: string;
+    mime: string;
+    codec: string;
+    /** 无损或 PCM：不提供码率选项 */
+    lossless: boolean;
+    isPcm: boolean;
+    /** 依赖内核 WebCodecs AudioEncoder（AAC/Opus） */
+    requiresWebCodecs: boolean;
+    /** 只能通过离线编码产出（MP3/FLAC/AAC） */
+    offlineOnly: boolean;
+    encoderLabel: string;
+}
+
+export const AUDIO_ENCODING_FORMATS: readonly AudioEncodingFormatDescriptor[] = [
+    {id: AudioEncodeFormat.Mp3, label: "MP3（MPEG 音频）", extension: "mp3", mime: "audio/mpeg", codec: "mp3", lossless: false, isPcm: false, requiresWebCodecs: false, offlineOnly: true, encoderLabel: "Mediabunny MP3 编码器（LAME）"},
+    {id: AudioEncodeFormat.Flac, label: "FLAC（无损压缩）", extension: "flac", mime: "audio/flac", codec: "flac", lossless: true, isPcm: false, requiresWebCodecs: false, offlineOnly: true, encoderLabel: "Mediabunny FLAC 编码器"},
+    {id: AudioEncodeFormat.WebM, label: "WebM（Opus）", extension: "webm", mime: "audio/webm", codec: "opus", lossless: false, isPcm: false, requiresWebCodecs: true, offlineOnly: false, encoderLabel: "WebCodecs AudioEncoder（Opus）+ Mediabunny"},
+    {id: AudioEncodeFormat.Ogg, label: "OGG（Opus）", extension: "ogg", mime: "audio/ogg", codec: "opus", lossless: false, isPcm: false, requiresWebCodecs: true, offlineOnly: false, encoderLabel: "WebCodecs AudioEncoder（Opus）+ Mediabunny"},
+    {id: AudioEncodeFormat.M4a, label: "M4A（AAC / MP4）", extension: "m4a", mime: "audio/mp4", codec: "aac", lossless: false, isPcm: false, requiresWebCodecs: true, offlineOnly: false, encoderLabel: "WebCodecs AudioEncoder（AAC）+ Mediabunny"},
+    {id: AudioEncodeFormat.Mp4, label: "MP4（AAC / MP4）", extension: "mp4", mime: "audio/mp4", codec: "aac", lossless: false, isPcm: false, requiresWebCodecs: true, offlineOnly: false, encoderLabel: "WebCodecs AudioEncoder（AAC）+ Mediabunny"},
+    {id: AudioEncodeFormat.Aac, label: "AAC（ADTS 裸流）", extension: "aac", mime: "audio/aac", codec: "aac", lossless: false, isPcm: false, requiresWebCodecs: true, offlineOnly: true, encoderLabel: "WebCodecs AudioEncoder（AAC）+ Mediabunny"},
+    {id: AudioEncodeFormat.Wav, label: "WAV（PCM 无损）", extension: "wav", mime: "audio/wav", codec: "pcm-s16", lossless: true, isPcm: true, requiresWebCodecs: false, offlineOnly: false, encoderLabel: "PCM（内置 WAV 封装）"},
+];
+
+/** 常见可选码率（kbps，参考 audio-recorder 码率档位）。 */
+export const AUDIO_ENCODE_BITRATES_KBPS: readonly number[] = [32, 48, 64, 96, 128, 160, 192, 256, 320];
+
+export function listAudioEncodingFormats(): AudioEncodingFormatDescriptor[] {
+    return AUDIO_ENCODING_FORMATS.map(item => ({...item}));
+}
+
+export function normalizeAudioEncodeFormat(value: unknown): AudioEncodeFormat | null {
+    const raw = String(value || "").trim().toLowerCase().replace(/^\./, "");
+    if (raw === "mpeg" || raw === "mpga") return AudioEncodeFormat.Mp3;
+    return AUDIO_ENCODING_FORMATS.some(item => item.id === raw) ? raw as AudioEncodeFormat : null;
+}
+
+export function getAudioEncodingDescriptor(format: unknown): AudioEncodingFormatDescriptor | undefined {
+    const normalized = normalizeAudioEncodeFormat(format);
+    return normalized ? AUDIO_ENCODING_FORMATS.find(item => item.id === normalized) : undefined;
+}
+
+/** 有损格式才接受码率；无损/PCM 固定忽略码率选项。 */
+export function takesAudioEncodeBitrate(format: unknown): boolean {
+    const desc = getAudioEncodingDescriptor(format);
+    return !!desc && !desc.lossless;
+}
+
+/** 规范化码率（输入单位为 bit/s），按 1000 取整并限制在 8–512 kbps；非法值回退 128 kbps；无损/PCM 返回 0。 */
+export function normalizeAudioEncodeBitrate(value: unknown, format?: unknown): number {
+    const desc = getAudioEncodingDescriptor(format);
+    if (desc?.lossless) return 0;
+    const bps = Number(value);
+    const safe = Number.isFinite(bps) && bps > 0 ? bps : 128000;
+    const roundedKbps = Math.round(Math.max(8000, Math.min(512000, safe)) / 1000);
+    return roundedKbps * 1000;
+}
+
+/** 同步能力预估（参考 isOfflineEncodingSupported）：仅看全局 AudioEncoder 是否存在，最终以 probe 为准。 */
+export function isAudioEncodeFormatPlausible(format: unknown): boolean {
+    const desc = getAudioEncodingDescriptor(format);
+    if (!desc) return false;
+    if (desc.requiresWebCodecs) return typeof (globalThis as any).AudioEncoder !== "undefined";
+    return true;
+}
+
+async function loadMediaBunny(): Promise<any> {
+    return await import(/* webpackChunkName: "syfe-mediabunny" */ "mediabunny");
+}
+
+async function ensureAudioEncoderRegistered(mb: any, format: AudioEncodeFormat): Promise<void> {
+    if (format === AudioEncodeFormat.Flac && !(await mb.canEncodeAudio("flac"))) {
+        const mod: any = await import(/* webpackChunkName: "syfe-flac-encoder" */ "@mediabunny/flac-encoder");
+        mod.registerFlacEncoder?.();
+    }
+    if (format === AudioEncodeFormat.Mp3 && !(await mb.canEncodeAudio("mp3"))) {
+        const mod: any = await import(/* webpackChunkName: "syfe-mp3-encoder" */ "@mediabunny/mp3-encoder");
+        mod.registerMp3Encoder?.();
+    }
+}
+
+const AAC_LC_CODEC_STRING = "mp4a.40.2";
+
+async function audioEncodingConfigFor(
+    mb: any,
+    desc: AudioEncodingFormatDescriptor,
+    bitrate: number,
+    layout: {numberOfChannels: number; sampleRate: number},
+): Promise<any> {
+    if (desc.isPcm) return {codec: desc.codec};
+    const quality = new mb.Quality({bitrate: Math.max(1000, bitrate || 128000)});
+    const base: any = {codec: desc.codec, quality};
+    if (desc.codec === "aac") {
+        const aacLc = {...base, fullCodecString: AAC_LC_CODEC_STRING};
+        const ok = await mb.canEncodeAudio("aac", {...layout, quality, fullCodecString: AAC_LC_CODEC_STRING});
+        return ok ? aacLc : base;
+    }
+    return base;
+}
+
+function createAudioOutputFormat(mb: any, format: AudioEncodeFormat): any {
+    switch (format) {
+        case AudioEncodeFormat.Wav:
+            return new mb.WavOutputFormat();
+        case AudioEncodeFormat.WebM:
+            return new mb.WebMOutputFormat();
+        case AudioEncodeFormat.Ogg:
+            return new mb.OggOutputFormat();
+        case AudioEncodeFormat.Mp3:
+            return new mb.Mp3OutputFormat();
+        case AudioEncodeFormat.Flac:
+            return new mb.FlacOutputFormat();
+        case AudioEncodeFormat.M4a:
+        case AudioEncodeFormat.Mp4:
+            return new mb.Mp4OutputFormat();
+        case AudioEncodeFormat.Aac:
+            return new mb.AdtsOutputFormat();
+        default:
+            throw new Error(`不支持的音频输出格式：${String(format)}`);
+    }
+}
+
+export interface AudioEncodeSupport {
+    format: AudioEncodeFormat;
+    supported: boolean;
+    codec: string;
+    mime: string;
+    encoder: string;
+    reason?: string;
+}
+
+/**
+ * 真实能力探测（参考 AudioCapabilityDetector / probeOfflineEncodingSupport）：
+ * 注册 MP3/FLAC 扩展编码器后向 Mediabunny canEncodeAudio 询问当前布局与码率是否可编码。
+ */
+export async function probeAudioEncodingSupport(
+    format: unknown,
+    options: {numberOfChannels?: number; sampleRate?: number; bitrate?: number} = {},
+): Promise<AudioEncodeSupport> {
+    const desc = getAudioEncodingDescriptor(format);
+    if (!desc) {
+        return {format: String(format || "") as AudioEncodeFormat, supported: false, codec: "", mime: "", encoder: "", reason: "未知的音频格式"};
+    }
+    const base: AudioEncodeSupport = {format: desc.id, supported: false, codec: desc.codec, mime: desc.mime, encoder: desc.encoderLabel};
+    if (desc.requiresWebCodecs && typeof (globalThis as any).AudioEncoder === "undefined") {
+        return {...base, reason: "当前内核不支持 WebCodecs AudioEncoder"};
+    }
+    try {
+        const mb = await loadMediaBunny();
+        await ensureAudioEncoderRegistered(mb, desc.id);
+        const numberOfChannels = Math.max(1, Math.min(8, Number(options.numberOfChannels) || 2));
+        const sampleRate = Math.max(8000, Math.min(96000, Number(options.sampleRate) || 44100));
+        const question: any = {numberOfChannels, sampleRate};
+        if (!desc.isPcm) question.quality = new mb.Quality({bitrate: Math.max(1000, Number(options.bitrate) || 128000)});
+        let ok = false;
+        if (desc.codec === "aac") {
+            ok = await mb.canEncodeAudio("aac", {...question, fullCodecString: AAC_LC_CODEC_STRING});
+        }
+        if (!ok) ok = await mb.canEncodeAudio(desc.codec, question);
+        return ok ? {...base, supported: true} : {...base, reason: `当前内核缺少 ${desc.codec} 音频编码器`};
+    } catch (e: any) {
+        return {...base, reason: `能力探测失败：${e?.message || e}`};
+    }
+}
+
+export interface AudioEncodeOptions {
+    bitrate?: number;
+    channelMode?: ChannelMode | string;
+    onProgress?: (percent: number) => void;
+}
+
+/** 把已解码的 AudioBuffer 离线编码成目标格式（参考 AudioEncoder.encodeWithMediabunny）。 */
+export async function encodeAudioBufferToFormat(
+    buffer: AudioBuffer,
+    format: unknown,
+    options: AudioEncodeOptions = {},
+): Promise<{bytes: Uint8Array; format: AudioEncodeFormat; mime: string; bitrate: number}> {
+    const desc = getAudioEncodingDescriptor(format);
+    if (!desc) throw new Error(`不支持的音频输出格式：${String(format)}`);
+    const bitrate = normalizeAudioEncodeBitrate(options.bitrate, desc.id);
+    if (desc.requiresWebCodecs && typeof (globalThis as any).AudioEncoder === "undefined") {
+        throw new Error(`当前内核不支持 WebCodecs AudioEncoder，无法输出 ${desc.id.toUpperCase()}`);
+    }
+    const mb = await loadMediaBunny();
+    await ensureAudioEncoderRegistered(mb, desc.id);
+    const outputFormat = createAudioOutputFormat(mb, desc.id);
+    const target = new mb.BufferTarget();
+    const output = new mb.Output({format: outputFormat, target});
+    const config = await audioEncodingConfigFor(mb, desc, bitrate, {
+        numberOfChannels: buffer.numberOfChannels,
+        sampleRate: buffer.sampleRate,
+    });
+    const audioSource = new mb.AudioBufferSource(config);
+    output.addAudioTrack(audioSource);
+    await output.start();
+    options.onProgress?.(10);
+    try {
+        await audioSource.add(buffer);
+        options.onProgress?.(80);
+        await output.finalize();
+    } catch (e: any) {
+        try {
+            await output.cancel?.();
+        } catch {
+            // ignore
+        }
+        throw new Error(`音频编码为 ${desc.id.toUpperCase()} 失败：${e?.message || e}`);
+    }
+    options.onProgress?.(100);
+    const encoded = target.buffer;
+    if (!encoded) throw new Error(`音频编码为 ${desc.id.toUpperCase()} 没有产出数据`);
+    const bytes = encoded instanceof Uint8Array ? encoded : new Uint8Array(encoded);
+    return {bytes, format: desc.id, mime: desc.mime, bitrate};
+}
+
+/** 读取音频文件，按声道模式降混后离线转码为目标格式并写入输出目录。 */
+export async function convertAudioFileToFormat(
+    audioPath: string,
+    format: unknown,
+    outDir?: string,
+    options: AudioEncodeOptions = {},
+): Promise<{path: string; bytes: Uint8Array; format: AudioEncodeFormat; mime: string; bitrate: number}> {
+    const desc = getAudioEncodingDescriptor(format);
+    if (!desc) throw new Error(`不支持的音频输出格式：${String(format)}`);
+    const data = await readBinaryFile(audioPath);
+    const decoded = await decodeAudioBuffer(data);
+    const mode = normalizeChannelMode(options.channelMode);
+    const buffer = downmixAudioBuffer(decoded, mode);
+    const encoded = await encodeAudioBufferToFormat(buffer, desc.id, options);
+    const base = basename(audioPath).replace(/\.[^.]+$/, "");
+    const target = `${resolveOutputDir(audioPath, outDir)}/${base}-${desc.id}.${desc.extension}`;
+    const path = await writeAudioBytes(target, encoded.bytes);
+    return {path, ...encoded};
 }
 
 export interface AudioCleanupOptions {
