@@ -353,6 +353,10 @@ export interface EditorConfig {
     versionAllowedExtensions: string;
     // 关闭文本页签时是否把当前内容存为一条快照
     versionSnapshotOnClose: boolean;
+    // 写盘自动版本(参考 save-control autoVersion):成功落盘后记「写盘」，首次写盘前补记「写盘前」基线
+    versionOnWriteEnabled: boolean;
+    // 「写盘」「写盘前」各自最多保留条数(1-50,默认 10)
+    versionMaxOnWriteVersions: number;
     // 删除方式(没有"直接删除"选项 —— 删除必须可恢复):
     //   plugin = 移入插件回收站(工作空间 .siyuan/virtual-tree-trash,按原路径镜像,可一键恢复,默认)
     //   system = 移入操作系统回收站
@@ -825,6 +829,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     versionMaxAutoVersions: 0,
     versionAllowedExtensions: "",
     versionSnapshotOnClose: false,
+    versionOnWriteEnabled: true,
+    versionMaxOnWriteVersions: 10,
     // 删除默认走插件回收站(可一键恢复)
     deleteMode: "plugin",
     // 双链扫描默认包含所有文本文件(关=仅 Markdown)
