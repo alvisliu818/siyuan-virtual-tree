@@ -557,6 +557,14 @@ import {
 import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImportFolder} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
+import {
+    buildReadAloudSystemPrompt,
+    effectiveVoiceSubmitPhrase,
+    insertDictationAtCaret,
+    resolveConversationPaste,
+    resolveVoiceSubmitPaste,
+    resolveVoiceSubmitText,
+} from "./utils/ai-voice-chat";
 import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
 import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
@@ -12222,6 +12230,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openAiAgentSkillsDialogForTest() {
         openAiAgentSkillsDialog();
+    }
+
+    // 语音对话 / 语音口令（llm-hub voiceChat / speechPopup 按功能并入）
+    openAiChatDialogForTest() {
+        openAiChatDialog(this as any);
+    }
+
+    resolveVoiceSubmitTextForTest(value: string, customPhrase = "") {
+        return resolveVoiceSubmitText(value, customPhrase);
+    }
+
+    resolveVoiceSubmitPasteForTest(value: string, pastedText: string, selectionStart: number, selectionEnd: number, customPhrase = "") {
+        return resolveVoiceSubmitPaste(value, pastedText, selectionStart, selectionEnd, customPhrase);
+    }
+
+    resolveConversationPasteForTest(value: string, pastedText: string, selectionStart: number, selectionEnd: number) {
+        return resolveConversationPaste(value, pastedText, selectionStart, selectionEnd);
+    }
+
+    insertDictationAtCaretForTest(value: string, inserted: string, selectionStart: number, selectionEnd: number) {
+        return insertDictationAtCaret(value, inserted, selectionStart, selectionEnd);
+    }
+
+    buildReadAloudSystemPromptForTest() {
+        return buildReadAloudSystemPrompt();
+    }
+
+    effectiveVoiceSubmitPhraseForTest(customPhrase = "") {
+        return effectiveVoiceSubmitPhrase(customPhrase);
     }
 }
 
