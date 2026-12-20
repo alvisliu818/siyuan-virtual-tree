@@ -7,6 +7,7 @@ import type {Extension} from "@codemirror/state";
 import {EditorView} from "@codemirror/view";
 import {Menu, showMessage} from "siyuan";
 import {appendCustomMenuItems, buildCustomCommandEntries} from "../utils/custom-menu";
+import {foldAnywhereMenuItems} from "./cm6-fold";
 
 async function writeClipboard(text: string): Promise<boolean> {
     try {
@@ -33,7 +34,8 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
     return EditorView.domEventHandlers({
         contextmenu(event, view) {
             const entries = buildCustomCommandEntries("editor");
-            if (!entries.length) return false;
+            const foldItems = foldAnywhereMenuItems(view);
+            if (!entries.length && !foldItems) return false;
             event.preventDefault();
             event.stopPropagation();
             const menu = new Menu();
@@ -91,6 +93,10 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
                 });
             }
             appendCustomMenuItems(menu, "editor");
+            if (foldItems) {
+                menu.addSeparator();
+                menu.addItem({label: "任意位置折叠", submenu: foldItems as any});
+            }
             menu.open({x: event.clientX, y: event.clientY});
             return true;
         },

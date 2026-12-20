@@ -2719,15 +2719,16 @@ export function openPlannerGistDialog(plugin: IPlannerPlugin): void {
 
 // ==== 时钟 / 倒计时快捷预设（参考 life 按功能并入） ====
 
-/** 添加世界时钟城市：从内置预设选择，可覆盖显示名称；最多 12 个且按 IANA 时区去重 */
+/** 添加世界时钟城市：从内置预设选择，可覆盖显示名称；最多 12 个，允许同一时区的多个城市并存（同名同区去重） */
 export function openWorldClockDialog(plugin: IPlannerPlugin, onDone?: () => void): void {
     const current = getSettings().clockCities;
-    const used = new Set(current.map(c => c.tz));
-    const available = CLOCK_CITY_PRESETS.filter(c => !used.has(c.tz));
-    if (!available.length) {
-        showMessage("已添加全部预设城市，可先从时钟页移除后再添加");
+    if (current.length >= 12) {
+        showMessage("最多添加 12 个世界时钟城市");
         return;
     }
+    // 已添加过的预设排在后面但仍可选：同一时区可换个显示名再加入另一个城市（如上海也用 Asia/Shanghai）
+    const isAdded = (c: {name: string; tz: string}) => current.some(x => x.tz === c.tz && x.name === c.name);
+    const available = CLOCK_CITY_PRESETS.slice().sort((a, b) => Number(isAdded(a)) - Number(isAdded(b)));
     const body = el("div");
     body.appendChild(formRow(
         "选择城市",
@@ -2748,13 +2749,13 @@ export function openWorldClockDialog(plugin: IPlannerPlugin, onDone?: () => void
                 showMessage("时区无效，请重新选择");
                 return false;
             }
-            if (getSettings().clockCities.some(c => c.tz === tz)) {
-                showMessage("该城市已在世界时钟中");
-                return false;
-            }
             const preset = CLOCK_CITY_PRESETS.find(c => c.tz === tz);
             const custom = val(root, "syfe-pl-city-name").trim();
             const name = (custom || preset?.name || tz).slice(0, 24);
+            if (getSettings().clockCities.some(c => c.tz === tz && c.name === name)) {
+                showMessage("该城市已在世界时钟中（同一时区可添加不同城市）");
+                return false;
+            }
             if (current.length >= 12) {
                 showMessage("最多添加 12 个世界时钟城市");
                 return false;

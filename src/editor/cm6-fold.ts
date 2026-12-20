@@ -38,6 +38,46 @@ export interface FoldAnywhereConfig {
     autoFoldOnLoad: boolean;
 }
 
+/** 跨会话语义化保存的单条折叠区间：行列 + 首尾行原文锚点（文档增删后按原文重新定位）。 */
+export interface FoldStateEntry {
+    fromLine: number;
+    fromCol: number;
+    toLine: number;
+    toCol: number;
+    fromText: string;
+    toText: string;
+}
+
+/** 每文件折叠状态持久化钩子（由 markdown-tab 注入插件存储）。 */
+export interface FoldPersistenceHooks {
+    /** 返回已保存折叠；null/undefined 表示该文件尚无记录（此时走自动折叠）。 */
+    getInitial?: () => FoldStateEntry[] | null | undefined | Promise<FoldStateEntry[] | null | undefined>;
+    onChange?: (entries: FoldStateEntry[]) => void;
+}
+
+/** 清洗持久化的折叠记录：限制最多 500 条，非法条目丢弃。 */
+export function normalizeFoldEntries(raw: unknown): FoldStateEntry[] | null {
+    if (raw == null) return null;
+    if (!Array.isArray(raw)) return [];
+    const out: FoldStateEntry[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const o = item as Record<string, unknown>;
+        const fromLine = Math.round(Number(o.fromLine));
+        const toLine = Math.round(Number(o.toLine));
+        const fromCol = Math.round(Number(o.fromCol));
+        const toCol = Math.round(Number(o.toCol));
+        if (!Number.isFinite(fromLine) || !Number.isFinite(toLine)) continue;
+        if (!Number.isFinite(fromCol) || !Number.isFinite(toCol)) continue;
+        if (fromLine < 1 || toLine < 1 || fromCol < 0 || toCol < 0) continue;
+        const fromText = typeof o.fromText === "string" ? o.fromText : "";
+        const toText = typeof o.toText === "string" ? o.toText : "";
+        out.push({fromLine, fromCol, toLine, toCol, fromText, toText});
+        if (out.length >= 500) break;
+    }
+    return out;
+}
+
 export const DEFAULT_FOLD_ANYWHERE_CONFIG: FoldAnywhereConfig = {
     startMarker: "%% REGION %%",
     endMarker: "%% ENDREGION %%",
@@ -73,6 +113,13 @@ const foldAnywhereConfigFacet = Facet.define<Partial<FoldAnywhereConfig>, FoldAn
 function foldConfigOf(state: EditorState): FoldAnywhereConfig {
     return state.facet(foldAnywhereConfigFacet);
 }
+
+/** 标记当前编辑器启用了 fold-anywhere 扩展（供右键菜单判断是否展示子菜单）。 */
+const foldAnywhereActiveFacet = Facet.define<boolean, boolean>({
+    combine(values) {
+        return values.some(Boolean);
+    },
+});
 
 function escapeRegExp(raw: string): string {
     return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -363,6 +410,108 @@ export function getFoldAnywhereRangesForTest(state: EditorState, cfg?: Partial<F
     return getMarkerRanges(state, cfg);
 }
 
+/** 当前已折叠区间快照（含标题/列表等结构折叠与标记区间折叠）。 */
+export function captureFoldStateForTest(state: EditorState): FoldStateEntry[] {
+    const entries: FoldStateEntry[] = [];
+    const iter = foldedRanges(state).iter();
+    while (iter.value) {
+        if (iter.to > iter.from) {
+            const fromLine = state.doc.lineAt(iter.from);
+            const toLine = state.doc.lineAt(iter.to);
+            entries.push({
+                fromLine: fromLine.number,
+                fromCol: iter.from - fromLine.from,
+                toLine: toLine.number,
+                toCol: iter.to - toLine.from,
+                fromText: fromLine.text,
+                toText: toLine.text,
+            });
+        }
+        iter.next();
+    }
+    entries.sort((a, b) => a.fromLine - b.fromLine || a.fromCol - b.fromCol || a.toLine - b.toLine || a.toCol - b.toCol);
+    return entries;
+}
+
+function findFoldAnchorLine(state: EditorState, savedLine: number, savedText: string): {from: number; to: number; number: number; text: string} | null {
+    const lines = state.doc.lines;
+    if (!lines) return null;
+    const inRange = Math.max(1, Math.min(lines, savedLine));
+    if (state.doc.line(inRange).text === savedText) return state.doc.line(inRange);
+    let best: {from: number; to: number; number: number; text: string} | null = null;
+    let bestDist = Infinity;
+    for (let i = 1; i <= lines; i++) {
+        const line = state.doc.line(i);
+        if (line.text !== savedText) continue;
+        const dist = Math.abs(i - savedLine);
+        if (dist < bestDist) {
+            best = line;
+            bestDist = dist;
+            if (dist === 0) break;
+        }
+    }
+    return best;
+}
+
+/** 把保存的折叠记录按当前文档重新定位成 foldEffect 区间（找不到锚点行则跳过）。 */
+export function resolveFoldStateForTest(state: EditorState, entries: FoldStateEntry[] | null | undefined): FoldRange[] {
+    if (!entries || !entries.length) return [];
+    const out: FoldRange[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+        const fromLine = findFoldAnchorLine(state, entry.fromLine, entry.fromText);
+        const toLine = findFoldAnchorLine(state, entry.toLine, entry.toText);
+        if (!fromLine || !toLine) continue;
+        const from = fromLine.from + Math.max(0, Math.min(fromLine.text.length, entry.fromCol));
+        const to = toLine.from + Math.max(0, Math.min(toLine.text.length, entry.toCol));
+        if (to <= from) continue;
+        const key = `${from}:${to}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({from, to});
+    }
+    out.sort((a, b) => a.from - b.from || a.to - b.to);
+    return out;
+}
+
+/** 折叠编辑器右键菜单的「任意位置折叠」子菜单项；未启用折叠扩展时返回 null。 */
+export function foldAnywhereMenuItems(view: EditorView): any[] | null {
+    if (!view.state.facet(foldAnywhereActiveFacet)) return null;
+    const cfg = foldConfigOf(view.state);
+    const readOnly = view.state.readOnly;
+    const sel = view.state.selection.main;
+    const items: any[] = [];
+    if (!readOnly && !sel.empty) {
+        items.push({label: "折叠所选文本", click: () => foldAnywhereSelection(view)});
+    }
+    const atCursor = rangesAtCursor(view);
+    if (atCursor.length) {
+        items.push({
+            label: atCursor.some(r => isFolded(view, r)) ? "展开光标所在标记区域" : "折叠光标所在标记区域",
+            click: () => {
+                if (atCursor.some(r => isFolded(view, r))) unfoldAnywhereAtCursor(view);
+                else foldAnywhereAtCursor(view);
+            },
+        });
+    }
+    if (!readOnly) {
+        items.push({label: "标记为起点", click: () => void insertFoldAnywhereMarker(view, cfg.startMarker)});
+        items.push({label: "标记为终点", click: () => void insertFoldAnywhereMarker(view, cfg.endMarker)});
+    }
+    const ranges = getMarkerRanges(view.state);
+    if (ranges.length) {
+        items.push({label: "折叠全部标记区域", click: () => void foldAnywhereAllMarkerRegions(view)});
+    }
+    if (!readOnly) {
+        const text = view.state.doc.toString();
+        const markers = [cfg.startMarker, cfg.endMarker, cfg.lineFoldMarker, cfg.lineFoldEndMarker].filter(Boolean);
+        if (markers.some(m => text.includes(m))) {
+            items.push({label: "移除全部标记", click: () => void removeFoldAnywhereMarkers(view)});
+        }
+    }
+    return items.length ? items : null;
+}
+
 class FoldMarkerWidget extends WidgetType {
     constructor(
         readonly markText: string,
@@ -496,35 +645,107 @@ function buildMarkerDecorations(view: EditorView): DecorationSet {
     return Decoration.set(decos, true);
 }
 
-function foldAnywhereViewPlugin(autoFold: boolean) {
+function foldAnywhereViewPlugin(autoFold: boolean, persistence?: FoldPersistenceHooks) {
     return ViewPlugin.fromClass(class {
         decorations: DecorationSet;
-        private autoFoldDone = false;
-        private autoFoldPending = false;
+        private initialDone = false;
+        private initScheduled = false;
+        private restoring = false;
+        private lastSavedKey = "";
 
         constructor(private readonly view: EditorView) {
             this.decorations = buildMarkerDecorations(view);
-            if (autoFold) this.scheduleAutoFold(0, 0);
+            this.scheduleInit(0, 0);
         }
 
-        private scheduleAutoFold(delay: number, attempt: number): void {
-            if (this.autoFoldDone || this.autoFoldPending) return;
-            this.autoFoldPending = true;
+        private snapshot(): FoldStateEntry[] {
+            return captureFoldStateForTest(this.view.state);
+        }
+
+        private persist(force = false): void {
+            if (!persistence?.onChange) return;
+            let snap: FoldStateEntry[];
+            try {
+                snap = this.snapshot();
+            } catch {
+                return;
+            }
+            const key = JSON.stringify(snap);
+            if (!force && key === this.lastSavedKey) return;
+            this.lastSavedKey = key;
+            try {
+                persistence.onChange(snap);
+            } catch { /* 持久化失败不影响编辑 */ }
+        }
+
+        private scheduleInit(delay: number, attempt: number): void {
+            if (this.initialDone || this.initScheduled) return;
+            this.initScheduled = true;
             window.setTimeout(() => {
-                this.autoFoldPending = false;
-                if (this.autoFoldDone) return;
+                this.initScheduled = false;
+                if (this.initialDone) return;
                 const view = this.view;
                 if (!view.dom.isConnected && attempt < 60) {
-                    this.scheduleAutoFold(60, attempt + 1);
+                    this.scheduleInit(60, attempt + 1);
                     return;
                 }
-                const ranges = getMarkerRanges(view.state);
-                if (ranges.length) {
-                    this.autoFoldDone = true;
-                    view.dispatch({effects: ranges.map(r => foldEffect.of({from: r.from, to: r.to}))});
-                } else if (attempt < 25) {
-                    // 页签内容可能在下一拍才通过外部文本 setter 注入
-                    this.scheduleAutoFold(80, attempt + 1);
+                const finish = (savedRaw: FoldStateEntry[] | null): void => {
+                    if (this.initialDone) return;
+                    const saved = savedRaw && savedRaw.length ? savedRaw : (savedRaw ? [] : null);
+                    if (saved && saved.length) {
+                        const ranges = resolveFoldStateForTest(view.state, saved);
+                        if (!ranges.length && attempt < 25 && (view.state.doc.length === 0 || view.state.doc.lines <= 1)) {
+                            // 文档文本可能稍后才由外部 setter 注入，再等等
+                            this.scheduleInit(80, attempt + 1);
+                            return;
+                        }
+                        this.initialDone = true;
+                        if (ranges.length) {
+                            this.restoring = true;
+                            view.dispatch({effects: ranges.map(r => foldEffect.of({from: r.from, to: r.to}))});
+                            this.restoring = false;
+                        }
+                        this.lastSavedKey = JSON.stringify(this.snapshot());
+                        return;
+                    }
+                    if (saved) {
+                        // 用户曾把所有折叠展开并保存为空数组：尊重状态，不再自动折叠标记
+                        this.initialDone = true;
+                        this.lastSavedKey = JSON.stringify(this.snapshot());
+                        return;
+                    }
+                    const ranges = autoFold ? getMarkerRanges(view.state) : [];
+                    if (autoFold && ranges.length) {
+                        this.initialDone = true;
+                        this.restoring = true;
+                        view.dispatch({effects: ranges.map(r => foldEffect.of({from: r.from, to: r.to}))});
+                        this.restoring = false;
+                        this.persist(true);
+                    } else if (autoFold && attempt < 25) {
+                        // 页签内容可能在下一拍才通过外部文本 setter 注入
+                        this.scheduleInit(80, attempt + 1);
+                    } else {
+                        this.initialDone = true;
+                        this.lastSavedKey = JSON.stringify(this.snapshot());
+                    }
+                };
+                if (persistence?.getInitial) {
+                    let result: FoldStateEntry[] | null | undefined | Promise<FoldStateEntry[] | null | undefined>;
+                    try {
+                        result = persistence.getInitial();
+                    } catch {
+                        result = null;
+                    }
+                    if (result && typeof (result as Promise<FoldStateEntry[] | null | undefined>).then === "function") {
+                        (result as Promise<FoldStateEntry[] | null | undefined>).then(
+                            value => finish(normalizeFoldEntries(value)),
+                            () => finish(null),
+                        );
+                    } else {
+                        finish(normalizeFoldEntries(result));
+                    }
+                } else {
+                    finish(null);
                 }
             }, delay);
         }
@@ -533,10 +754,13 @@ function foldAnywhereViewPlugin(autoFold: boolean) {
             if (update.docChanged || update.viewportChanged) {
                 this.decorations = buildMarkerDecorations(update.view);
             }
-            // 文档内容后来加载/替换时补一次自动折叠（延后到 update 之外 dispatch）
-            if (autoFold && update.docChanged && !this.autoFoldDone) {
-                this.scheduleAutoFold(0, 0);
+            const foldChanged = update.transactions.some(tr =>
+                tr.effects.some(e => e.is(foldEffect) || e.is(unfoldEffect)));
+            if (!this.initialDone) {
+                if (autoFold && update.docChanged && !this.initScheduled) this.scheduleInit(0, 0);
+                return;
             }
+            if (!this.restoring && (foldChanged || update.docChanged)) this.persist();
         }
     }, {
         decorations: (v) => v.decorations,
@@ -553,13 +777,14 @@ function foldServiceFunc(state: EditorState, lineStart: number): FoldRange | nul
 }
 
 /** 折叠扩展：标题、列表、围栏代码、frontmatter 与成对标记；仅在设置开启时调用。 */
-export function cm6FoldAnywhere(config?: Partial<FoldAnywhereConfig>): Extension {
+export function cm6FoldAnywhere(config?: Partial<FoldAnywhereConfig>, persistence?: FoldPersistenceHooks): Extension {
     const normalized = normalizeFoldAnywhereConfig(config);
     return [
+        foldAnywhereActiveFacet.of(true),
         foldAnywhereConfigFacet.of(normalized),
         foldService.of(foldServiceFunc),
         codeFolding(),
-        foldAnywhereViewPlugin(normalized.autoFoldOnLoad),
+        foldAnywhereViewPlugin(normalized.autoFoldOnLoad, persistence),
         foldGutter({
             markerDOM: (open) => {
                 const span = document.createElement("span");

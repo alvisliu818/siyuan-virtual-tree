@@ -101,6 +101,8 @@ export interface EditorConfig {
     cm6FoldLineEndMarker: string;
     /** 打开含标记的文档时自动折叠全部标记区间 */
     cm6FoldAutoFold: boolean;
+    /** 每文件记住折叠状态（重新打开/切换回来恢复折叠区间） */
+    cm6FoldRememberState: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
     hoverEditor: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
@@ -649,6 +651,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cm6FoldLineStartMarker: "%% LINEFOLDSTART %%",
     cm6FoldLineEndMarker: "%% LINEFOLDEND %%",
     cm6FoldAutoFold: true,
+    cm6FoldRememberState: true,
     hoverEditor: true,            // 链接悬停编辑窗默认开
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     codeEmbeds: true,             // 代码文件嵌入预览默认开

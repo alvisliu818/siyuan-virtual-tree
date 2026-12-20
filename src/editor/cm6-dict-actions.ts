@@ -8,6 +8,7 @@ import {lookupDictionary, normalizeWord} from "../utils/dictionary";
 import {addWordbookEntry, findWordbookEntry} from "../utils/wordbook";
 import {openDictDialog} from "../components/dict-dialog";
 import {appendCustomMenuItems} from "../utils/custom-menu";
+import {foldAnywhereMenuItems} from "./cm6-fold";
 
 /** 选区里是否含英文字母(用于决定是否展示划词快捷条/菜单)。 */
 export function selectionHasEnglish(text: string): boolean {
@@ -84,8 +85,13 @@ export function cm6DictSelectionMenu(): Extension {
                 label: "加入生词本",
                 click: () => void addTermToWordbook(word, line),
             });
-            // 划词查词菜单里同样追加用户自定义的「编辑器右键」命令
+            // 划词查词菜单里同样追加用户自定义的「编辑器右键」命令与任意位置折叠子菜单
             appendCustomMenuItems(menu, "editor");
+            const foldItems = foldAnywhereMenuItems(view);
+            if (foldItems) {
+                menu.addSeparator();
+                menu.addItem({label: "任意位置折叠", submenu: foldItems as any});
+            }
             menu.open({x: event.clientX, y: event.clientY});
             return true;
         },

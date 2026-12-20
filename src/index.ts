@@ -53,6 +53,8 @@ import {
     insertFoldAnywhereMarker,
     removeFoldAnywhereMarkers,
     getMarkerRanges,
+    normalizeFoldEntries,
+    type FoldStateEntry,
 } from "./editor/cm6-fold";
 import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
 import {runEditingToolbarAction, runEditingToolbarAiAction, setEditingToolbarPosition, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
@@ -1189,6 +1191,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private cm6FoldLineStartMarkerInput?: HTMLInputElement;
     private cm6FoldLineEndMarkerInput?: HTMLInputElement;
     private cm6FoldAutoFoldInput?: HTMLInputElement;
+    private cm6FoldRememberStateInput?: HTMLInputElement;
     private gitLineAuthoringInput?: HTMLInputElement;
     private gitEditorSignsInput?: HTMLInputElement;
     private gitAutoBackupMinutesInput?: HTMLInputElement;
@@ -1779,6 +1782,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.releaseDeferredTabs("early");
         // 预热 Linter 配置缓存：Markdown 编辑器粘贴事件需要同步读取粘贴清理规则开关。
         void this.loadLinterConfig();
+        // 预热每文件折叠状态缓存：Markdown CM6 编辑页签打开时需要恢复上次折叠区间
+        void this.ensureFoldStateLoaded();
         // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
@@ -5046,6 +5051,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     onunload(): void {
         try { void flushAttachmentOriginalNames(); } catch { /* ignore */ }
+        try { void this.flushFoldState(); } catch { /* ignore */ }
         try {
             uninstallCommandHotkeys();
         } catch {
@@ -6048,6 +6054,80 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async saveLinterConfig(cfg: Partial<LinterConfig> | null | undefined): Promise<void> {
         this._linterCfgCache = normalizeLinterConfig(cfg);
         await this.saveData("linter.json", this._linterCfgCache);
+    }
+
+    // ==== 每文件折叠状态（fold-anywhere 持久化）====
+    private _foldStateCache: Record<string, FoldStateEntry[]> = {};
+    private _foldStateLoaded = false;
+    private _foldStateLoading: Promise<void> | null = null;
+    private _foldStateSaveTimer?: number;
+
+    async ensureFoldStateLoaded(): Promise<void> {
+        if (this._foldStateLoaded) return;
+        if (!this._foldStateLoading) {
+            this._foldStateLoading = (async () => {
+                try {
+                    const raw = await this.loadData("fold-anywhere.json");
+                    const files = raw && typeof raw === "object" && (raw as any).files && typeof (raw as any).files === "object"
+                        ? (raw as any).files as Record<string, unknown>
+                        : {};
+                    const next: Record<string, FoldStateEntry[]> = {};
+                    for (const [p, entries] of Object.entries(files)) {
+                        if (!Array.isArray(entries)) continue;
+                        next[p] = normalizeFoldEntries(entries) || [];
+                    }
+                    this._foldStateCache = next;
+                } catch {
+                    this._foldStateCache = {};
+                } finally {
+                    this._foldStateLoaded = true;
+                    this._foldStateLoading = null;
+                }
+            })();
+        }
+        return this._foldStateLoading;
+    }
+
+    /** 读取某文件保存的折叠状态；返回 null 表示尚无记录（由编辑器走自动折叠）。 */
+    async getFoldStateForPath(path: string): Promise<FoldStateEntry[] | null> {
+        await this.ensureFoldStateLoaded();
+        const entries = this._foldStateCache[path];
+        return entries ? entries.map(x => ({...x})) : null;
+    }
+
+    getFoldStateSync(path: string): FoldStateEntry[] | null {
+        if (!this._foldStateLoaded) return null;
+        const entries = this._foldStateCache[path];
+        return entries ? entries.map(x => ({...x})) : null;
+    }
+
+    /** 更新某文件折叠状态并防抖落盘；空数组表示已明确展开全部折叠（同时不再自动折叠标记）。 */
+    setFoldStateForPath(path: string, entries: FoldStateEntry[] | null | undefined): void {
+        if (!path) return;
+        const normalized = normalizeFoldEntries(entries) || [];
+        const prev = this._foldStateCache[path] || [];
+        if (JSON.stringify(prev) === JSON.stringify(normalized)) return;
+        this._foldStateCache[path] = normalized;
+        this.scheduleFoldStateSave();
+    }
+
+    private scheduleFoldStateSave(): void {
+        if (this._foldStateSaveTimer) window.clearTimeout(this._foldStateSaveTimer);
+        this._foldStateSaveTimer = window.setTimeout(() => {
+            this._foldStateSaveTimer = undefined;
+            void this.flushFoldState();
+        }, 250);
+    }
+
+    async flushFoldState(): Promise<void> {
+        if (this._foldStateSaveTimer) {
+            window.clearTimeout(this._foldStateSaveTimer);
+            this._foldStateSaveTimer = undefined;
+        }
+        if (!this._foldStateLoaded) return; // 尚未读出旧数据前不覆盖磁盘
+        try {
+            await this.saveData("fold-anywhere.json", {version: 1, files: this._foldStateCache});
+        } catch { /* 忽略磁盘写入失败，不影响编辑 */ }
     }
 
     openLinter(): void {
@@ -7752,6 +7832,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6FoldAutoFoldInput.type = "checkbox";
         this.cm6FoldAutoFoldInput.className = "b3-switch";
         addRow("openFiles", "折叠：打开文档时自动折叠标记区间", "打开或切换含成对标记的文档时自动折叠全部区域与按行区间；关闭后仍可手动点击标记芯片或使用命令折叠", this.cm6FoldAutoFoldInput);
+        this.cm6FoldRememberStateInput = document.createElement("input");
+        this.cm6FoldRememberStateInput.type = "checkbox";
+        this.cm6FoldRememberStateInput.className = "b3-switch";
+        addRow("openFiles", "折叠：记住每个文件的折叠状态", "重新打开或切回文档时恢复上次折叠的标题/列表/标记区间（按行文本锚点定位，文档增删行后仍能匹配）；若上次已全部展开则不再自动折叠标记", this.cm6FoldRememberStateInput);
 
         // Git 行作者信息(obsidian-git Line Authoring 等价):行尾显示作者首字母 + 提交日期，点击复制提交 hash
         this.gitLineAuthoringInput = document.createElement("input");
@@ -10198,6 +10282,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 if (this.cm6FoldLineStartMarkerInput) this.cm6FoldLineStartMarkerInput.value = this.config.cm6FoldLineStartMarker || DEFAULT_CONFIG.cm6FoldLineStartMarker;
                 if (this.cm6FoldLineEndMarkerInput) this.cm6FoldLineEndMarkerInput.value = this.config.cm6FoldLineEndMarker || DEFAULT_CONFIG.cm6FoldLineEndMarker;
                 if (this.cm6FoldAutoFoldInput) this.cm6FoldAutoFoldInput.checked = this.config.cm6FoldAutoFold !== false;
+        if (this.cm6FoldRememberStateInput) this.cm6FoldRememberStateInput.checked = this.config.cm6FoldRememberState !== false;
                 if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = this.config.gitLineAuthoring === true;
         if (this.gitEditorSignsInput) this.gitEditorSignsInput.checked = this.config.gitEditorSigns === true;
         if (this.gitAutoBackupMinutesInput) this.gitAutoBackupMinutesInput.value = String(Math.max(0, Number(this.config.gitAutoBackupMinutes) || 0));
@@ -10783,6 +10868,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             cm6FoldLineStartMarker: (this.cm6FoldLineStartMarkerInput?.value ?? this.config?.cm6FoldLineStartMarker ?? DEFAULT_CONFIG.cm6FoldLineStartMarker).trim() || DEFAULT_CONFIG.cm6FoldLineStartMarker,
             cm6FoldLineEndMarker: (this.cm6FoldLineEndMarkerInput?.value ?? this.config?.cm6FoldLineEndMarker ?? DEFAULT_CONFIG.cm6FoldLineEndMarker).trim() || DEFAULT_CONFIG.cm6FoldLineEndMarker,
             cm6FoldAutoFold: this.cm6FoldAutoFoldInput?.checked ?? this.config?.cm6FoldAutoFold !== false,
+            cm6FoldRememberState: this.cm6FoldRememberStateInput?.checked ?? this.config?.cm6FoldRememberState !== false,
             gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,
             gitEditorSigns: this.gitEditorSignsInput?.checked ?? this.config?.gitEditorSigns ?? false,
             gitAutoBackupMinutes: Math.max(0, Math.floor(parseInt(this.gitAutoBackupMinutesInput?.value ?? String(this.config?.gitAutoBackupMinutes ?? 0), 10) || 0)),

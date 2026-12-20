@@ -162,6 +162,9 @@ export interface IPluginForMarkdownTab {
     runMediaAction?(action: string, arg?: any): any;
     /** Linter 配置同步缓存（用于 Markdown 粘贴清理规则） */
     getLinterConfigSync?(): any;
+    /** fold-anywhere 每文件折叠状态读取/保存（CM6 编辑态持久化） */
+    getFoldStateForPath?(path: string): Promise<any[] | null>;
+    setFoldStateForPath?(path: string, entries: any[]): void;
 }
 
 // Tab 实例上附加的字段
@@ -2091,6 +2094,12 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         lineFoldEndMarker: plugin.config.cm6FoldLineEndMarker,
                         autoFoldOnLoad: plugin.config.cm6FoldAutoFold !== false,
                     },
+                    foldPersistence: plugin.config.cm6FoldRememberState !== false && plugin.getFoldStateForPath
+                        ? {
+                            getInitial: () => plugin.getFoldStateForPath!(path),
+                            onChange: (entries: any[]) => plugin.setFoldStateForPath?.(path, entries),
+                        }
+                        : undefined,
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
                     centeredCursor: buildCenteredCursorOptions(plugin.config),
                     formatToolbar: plugin.config.cm6FormatToolbar === true && isMarkdownFile(path),
