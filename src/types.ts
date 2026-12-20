@@ -400,6 +400,13 @@ export interface EditorConfig {
     // 音视频播放器自定义快捷键(规范串见 utils/hotkey.ts;空 = 禁用)
     mediaHotkeyMark: string;   // 在当前时间打点
     mediaHotkeyInsert: string; // 时间戳链接插入可见笔记页签的光标处
+    // 音频清理默认阶段配置（参考 audio-recorder cleanup 设置；各次清理可在对话框覆盖）
+    cleanupHighPassEnabled: boolean;
+    cleanupHighPassHz: number;
+    cleanupNoiseGateEnabled: boolean;
+    cleanupNoiseGateThresholdDb: number;
+    cleanupLevelingEnabled: boolean;
+    cleanupLevelingMakeupDb: number;
     // 全局搜索的「Everything」「AnyTXT」服务范围连接的本地服务地址
     searchEverythingUrl: string; // voidtools Everything HTTP 服务(需在 Everything 选项→HTTP 服务器 中启用)
     searchAnytxtUrl: string;     // AnyTXT Searcher 的 JSON-RPC SDK 服务(桌面端运行 AnyTXT 即有,默认 9920)
@@ -858,6 +865,13 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 音视频播放器快捷键默认值(K 打点;Shift+K 把时间戳链接插入可见笔记)
     mediaHotkeyMark: "K",
     mediaHotkeyInsert: "Shift+K",
+    // 音频清理默认值（参考默认：高通开 80Hz；噪声门关 -50dB；电平关 +6dB）
+    cleanupHighPassEnabled: true,
+    cleanupHighPassHz: 80,
+    cleanupNoiseGateEnabled: false,
+    cleanupNoiseGateThresholdDb: -50,
+    cleanupLevelingEnabled: false,
+    cleanupLevelingMakeupDb: 6,
     // 本地搜索服务默认地址:Everything HTTP 端口 80;AnyTXT SDK 端口 9920(实测本机版本)
     searchEverythingUrl: "http://127.0.0.1:80",
     searchAnytxtUrl: "http://127.0.0.1:9920",

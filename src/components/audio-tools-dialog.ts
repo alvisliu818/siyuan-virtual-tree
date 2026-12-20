@@ -3,9 +3,7 @@ import {Dialog, showMessage} from "siyuan";
 import {
     AUDIO_ENCODE_BITRATES_KBPS,
     AUDIO_ENCODING_FORMATS,
-    DEFAULT_AUDIO_CLEANUP,
     ChannelMode,
-    cleanupAudioFile,
     convertAudioFileToFormat,
     convertAudioFileToWav,
     getAudioEncodingDescriptor,
@@ -15,6 +13,22 @@ import {
     splitAudioFile,
     takesAudioEncodeBitrate,
 } from "../utils/audio-tools";
+import {
+    CLEANUP_GATE_STEP_DB,
+    CLEANUP_HIGHPASS_STEP_HZ,
+    CLEANUP_LEVELING_STEP_DB,
+    MAX_CLEANUP_GATE_THRESHOLD_DB,
+    MAX_CLEANUP_HIGHPASS_HZ,
+    MAX_CLEANUP_LEVELING_MAKEUP_DB,
+    MIN_CLEANUP_GATE_THRESHOLD_DB,
+    MIN_CLEANUP_HIGHPASS_HZ,
+    MIN_CLEANUP_LEVELING_MAKEUP_DB,
+    describeAudioCleanupResult,
+    hasActiveChange,
+    normalizeAudioDspConfig,
+    resolveAudioDspConfig,
+    runAudioCleanupFlow,
+} from "../utils/audio-cleanup";
 import {copyText} from "./file-tree";
 
 function esc(s: string): string {
@@ -22,6 +36,7 @@ function esc(s: string): string {
 }
 
 export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
+    const cleanupDefaults = resolveAudioDspConfig(plugin?.config || {});
     const encodeFormats = AUDIO_ENCODING_FORMATS.filter(item => item.id !== "wav");
     const encodeFormatOptions = encodeFormats
         .map(item => `<option value="${esc(item.id)}">${esc(item.label)}</option>`)
@@ -39,10 +54,10 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                 </label>
                 <label>声道处理（转换/清理/合并）
                     <select class="b3-select" id="syfe-audiotools-channel">
-                        <option value="${ChannelMode.Source}">保留原声道</option>
-                        <option value="${ChannelMode.MonoMix}">混合为单声道（全部声道平均）</option>
-                        <option value="${ChannelMode.MonoLeft}">仅左声道（保留第 1 声道）</option>
-                        <option value="${ChannelMode.MonoRight}">仅右声道（保留第 2 声道，单声道输入自动退化）</option>
+                        <option value="${ChannelMode.Source}"${cleanupDefaults.channelMode === ChannelMode.Source ? " selected" : ""}>保留原声道</option>
+                        <option value="${ChannelMode.MonoMix}"${cleanupDefaults.channelMode === ChannelMode.MonoMix ? " selected" : ""}>混合为单声道（全部声道平均）</option>
+                        <option value="${ChannelMode.MonoLeft}"${cleanupDefaults.channelMode === ChannelMode.MonoLeft ? " selected" : ""}>仅左声道（保留第 1 声道）</option>
+                        <option value="${ChannelMode.MonoRight}"${cleanupDefaults.channelMode === ChannelMode.MonoRight ? " selected" : ""}>仅右声道（保留第 2 声道，单声道输入自动退化）</option>
                     </select>
                 </label>
             </div>
@@ -85,20 +100,26 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                 <div class="syfe-audio-tools__hint">按固定秒数切成 <code>原名-part1.wav</code>、<code>原名-part2.wav</code>…，适合长录音、会议与课程录音。</div>
             </div>
             <div class="syfe-audio-tools__card">
-                <div class="syfe-audio-tools__title">清理音频（另存 WAV 副本）</div>
-                <div class="syfe-audio-tools__row">
-                    <label>高通滤波 Hz
-                        <input class="b3-text-field" id="syfe-audiotools-hp" type="number" step="10" value="${DEFAULT_AUDIO_CLEANUP.highPassHz}">
+                <div class="syfe-audio-tools__title">清理音频（另存处理后 WAV 副本）</div>
+                <div class="syfe-audio-tools__row syfe-audio-tools__stages">
+                    <label class="syfe-audio-tools__stage">
+                        <span><input type="checkbox" id="syfe-audiotools-hp-enabled"${cleanupDefaults.highPass.enabled ? " checked" : ""}> 高通滤波</span>
+                        <input class="b3-text-field" id="syfe-audiotools-hp" type="number" min="${MIN_CLEANUP_HIGHPASS_HZ}" max="${MAX_CLEANUP_HIGHPASS_HZ}" step="${CLEANUP_HIGHPASS_STEP_HZ}" value="${cleanupDefaults.highPass.hz}" title="截止频率 Hz">
                     </label>
-                    <label>噪声门 dBFS
-                        <input class="b3-text-field" id="syfe-audiotools-gate" type="number" step="1" value="${DEFAULT_AUDIO_CLEANUP.noiseGateDb}">
+                    <label class="syfe-audio-tools__stage">
+                        <span><input type="checkbox" id="syfe-audiotools-gate-enabled"${cleanupDefaults.gate.enabled ? " checked" : ""}> 噪声门</span>
+                        <input class="b3-text-field" id="syfe-audiotools-gate" type="number" min="${MIN_CLEANUP_GATE_THRESHOLD_DB}" max="${MAX_CLEANUP_GATE_THRESHOLD_DB}" step="${CLEANUP_GATE_STEP_DB}" value="${cleanupDefaults.gate.thresholdDb}" title="阈值 dBFS">
                     </label>
-                    <label>响度归一化 dBFS
-                        <input class="b3-text-field" id="syfe-audiotools-norm" type="number" step="1" value="${DEFAULT_AUDIO_CLEANUP.normalizeDb}">
+                    <label class="syfe-audio-tools__stage">
+                        <span><input type="checkbox" id="syfe-audiotools-level-enabled"${cleanupDefaults.leveling.enabled ? " checked" : ""}> 响度电平</span>
+                        <input class="b3-text-field" id="syfe-audiotools-norm" type="number" min="${MIN_CLEANUP_LEVELING_MAKEUP_DB}" max="${MAX_CLEANUP_LEVELING_MAKEUP_DB}" step="${CLEANUP_LEVELING_STEP_DB}" value="${cleanupDefaults.leveling.makeupDb}" title="补偿增益 dB">
                     </label>
                 </div>
-                <button class="b3-button b3-button--outline" id="syfe-audiotools-clean">清理并另存 WAV</button>
-                <div class="syfe-audio-tools__hint">高通滤除低频轰鸣（设 0 关闭），噪声门压低静音段底噪（设 0 关闭），响度归一化统一音量（设 -100 关闭）。</div>
+                <div class="syfe-audio-tools__row">
+                    <label style="display:flex;flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="syfe-audiotools-delete-source"> 处理后删除源文件（先在当前笔记中替换源嵌入；删除失败保留源文件）</label>
+                </div>
+                <button class="b3-button b3-button--outline" id="syfe-audiotools-clean">清理并另存处理后 WAV</button>
+                <div class="syfe-audio-tools__hint">高通滤波去除低频轰鸣（20–300 Hz）；噪声门压低阈值以下底噪（-80–-20 dBFS，带滞回和平滑）；响度电平使用动态压缩并加补偿增益（0–24 dB）；至少启用一个阶段或选择单声道选项。处理后若当前笔记嵌入源音频：删源时替换所有源嵌入，不删源时把新嵌入插到首个源嵌入后。</div>
             </div>
             <div class="syfe-audio-tools__status" id="syfe-audiotools-status">准备就绪</div>
             <div class="syfe-audio-tools__outputs" id="syfe-audiotools-outputs"></div>
@@ -116,8 +137,12 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     const encodeBtn = el.querySelector("#syfe-audiotools-encode") as HTMLButtonElement;
     const partInput = el.querySelector("#syfe-audiotools-part") as HTMLInputElement;
     const hpInput = el.querySelector("#syfe-audiotools-hp") as HTMLInputElement;
+    const hpEnabledInput = el.querySelector("#syfe-audiotools-hp-enabled") as HTMLInputElement;
     const gateInput = el.querySelector("#syfe-audiotools-gate") as HTMLInputElement;
-    const normInput = el.querySelector("#syfe-audiotools-norm") as HTMLInputElement;
+    const gateEnabledInput = el.querySelector("#syfe-audiotools-gate-enabled") as HTMLInputElement;
+    const levelInput = el.querySelector("#syfe-audiotools-norm") as HTMLInputElement;
+    const levelEnabledInput = el.querySelector("#syfe-audiotools-level-enabled") as HTMLInputElement;
+    const deleteSourceInput = el.querySelector("#syfe-audiotools-delete-source") as HTMLInputElement;
     const mergePathsInput = el.querySelector("#syfe-audiotools-merge-paths") as HTMLTextAreaElement;
     const mergeNormInput = el.querySelector("#syfe-audiotools-merge-norm") as HTMLInputElement;
     const convertBtn = el.querySelector("#syfe-audiotools-convert") as HTMLButtonElement;
@@ -275,21 +300,32 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     });
 
     cleanBtn.addEventListener("click", async () => {
-        const hp = Number(hpInput.value);
-        const gate = Number(gateInput.value);
-        const norm = Number(normInput.value);
+        const config = normalizeAudioDspConfig({
+            highPass: {enabled: hpEnabledInput.checked, hz: Number(hpInput.value)},
+            gate: {enabled: gateEnabledInput.checked, thresholdDb: Number(gateInput.value)},
+            leveling: {enabled: levelEnabledInput.checked, makeupDb: Number(levelInput.value)},
+            channelMode: channelMode(),
+        });
+        if (!hasActiveChange(config)) {
+            statusEl.textContent = "请至少启用一个处理阶段，或选择单声道声道选项";
+            showMessage("请至少启用一个处理阶段，或选择单声道选项", 3000, "info");
+            return;
+        }
         setBusy(true);
-        statusEl.textContent = "正在应用高通滤波、噪声门与响度归一化…";
+        statusEl.textContent = "正在应用高通滤波、噪声门与响度电平…";
         try {
-            const res = await cleanupAudioFile(audioPath, {
-                highPassHz: isFinite(hp) ? hp : DEFAULT_AUDIO_CLEANUP.highPassHz,
-                noiseGateDb: isFinite(gate) ? gate : DEFAULT_AUDIO_CLEANUP.noiseGateDb,
-                normalizeDb: isFinite(norm) ? norm : DEFAULT_AUDIO_CLEANUP.normalizeDb,
-                channelMode: channelMode(),
-            }, outDir());
-            statusEl.textContent = `清理完成：${res.path}`;
-            addOutputs([res.path]);
-            showMessage("已生成清理后的 WAV 副本", 2500, "info");
+            const deleteSource = deleteSourceInput?.checked === true;
+            const res = await runAudioCleanupFlow(plugin, audioPath, config, {
+                outDir: outDir(),
+                deleteSource,
+                linkNote: true,
+            });
+            const notes: string[] = [];
+            if (res.linkedNotePath) notes.push(`已更新笔记嵌入：${res.linkedNotePath}`);
+            if (deleteSource) notes.push(res.sourceKept ? "源文件删除失败，已保留" : "已删除源文件");
+            statusEl.textContent = `清理完成：${res.outputPath}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
+            addOutputs([res.outputPath]);
+            showMessage(describeAudioCleanupResult(res), 3000, res.sourceKept ? "error" : "info");
         } catch (e: any) {
             statusEl.textContent = `清理失败：${e?.message || e}`;
             showMessage(`清理失败：${e?.message || e}`, 4000, "error");
