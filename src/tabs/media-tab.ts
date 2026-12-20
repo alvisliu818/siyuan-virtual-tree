@@ -17,6 +17,7 @@ import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAudioTranscribeDialog} from "../components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "../components/audio-tools-dialog";
 import {openMarkerSearchDialog} from "../components/marker-search-dialog";
+import {openAudioChapterDialog} from "../components/audio-chapter-dialog";
 import {copyText} from "../components/file-tree";
 import {toPasteableUrl} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from "../utils/file-ref";
@@ -26,6 +27,7 @@ import {
     removeMark,
     addMark,
     updateMark,
+    applyGeneratedChapters,
     cycleMarkerColor,
     chapters,
     nextChapterTime,
@@ -375,6 +377,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="prev-chapter" title="跳到上一章">上一章</button>
                 <button class="b3-button b3-button--text" data-action="next-chapter" title="跳到下一章">下一章</button>
                 <button class="b3-button b3-button--text" data-action="marker-search" title="跨录音搜索所有书签与章节">标记搜索</button>
+                <button class="b3-button b3-button--text" data-action="ai-chapters" title="根据带时间戳转写调用默认对话模型生成章节">AI 章节</button>
                 <button class="b3-button b3-button--text" data-action="note">插入笔记</button>
                 <button class="b3-button b3-button--text" data-action="queue" title="把当前时间按顺序插入媒体嵌入行下方的时间戳队列">+ 队列</button>
                 <button class="b3-button b3-button--text" data-action="screenshot" title="保存当前视频帧为图片并插入笔记（无笔记时复制 Markdown）">截图</button>
@@ -1373,6 +1376,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         row.innerHTML =
             `<button class="b3-button b3-button--text syfe-media__marktime" data-act="goto" title="跳到这里并播放">${formatDuration(m.t)}</button>` +
             `<button class="b3-button b3-button--text syfe-media__markbadge" data-act="toggle-kind" title="点击切换书签/章节">${kind === "chapter" ? "章节" : "书签"}</button>` +
+            (m.auto && kind === "chapter" ? `<span class="syfe-media__markauto" title="AI 生成的章节（重新生成时会替换）">AI</span>` : "") +
             `<span class="syfe-media__marklabel${m.label ? "" : " syfe-media__marklabel--empty"}" data-act="edit" title="双击改标签">${m.label ? escapeHTML(m.label) : "(未命名)"}</span>` +
             (segText ? `<span class="syfe-media__markseg" title="到下一个标记的时长">${segText}</span>` : "") +
             `<span class="syfe-media__marknote${m.note ? "" : " syfe-media__marknote--empty"}" data-act="edit-note" title="双击编辑备注">${m.note ? escapeHTML(m.note) : "＋备注"}</span>` +
@@ -1812,6 +1816,25 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         else startEditLabel(row, t);
     };
 
+    // ---- 交互:AI 章节生成（基于带时间戳转写） ----
+    function openAiChapterDialog(): void {
+        if (!path) return;
+        const media = currentMedia();
+        const dur = media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null;
+        openAudioChapterDialog({
+            plugin,
+            path,
+            duration: dur,
+            applyChapters: async (generated) => {
+                const merged = applyGeneratedChapters(marks, generated);
+                const saved = await saveMarks(plugin, path, merged);
+                marks = saved;
+                renderMarks();
+                return saved;
+            },
+        });
+    }
+
     // ---- 交互:工具栏 ----
     const onToolbarClick = (e: MouseEvent) => {
         const el = (e.target as HTMLElement).closest("[data-action]") as HTMLElement | null;
@@ -1888,6 +1911,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "marker-search":
                 openMarkerSearchDialog(plugin as any);
+                break;
+            case "ai-chapters":
+                openAiChapterDialog();
                 break;
             case "note":
                 void insertTimestampToNote();
@@ -2064,6 +2090,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 case "copyFrame": return copyCurrentFrame();
                 case "queueTimestamp": return insertQueueTimestamp();
                 case "searchMarkers": openMarkerSearchDialog(plugin as any); return true;
+                case "openAiChapters": openAiChapterDialog(); return true;
                 case "exportChapters": return exportChapterFile(arg === "cue" || arg === "outline" || arg === "list" ? arg : "list");
                 case "seek": {
                     const media = currentMedia();

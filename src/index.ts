@@ -2791,6 +2791,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => this.openMediaMarkerSearch(),
         });
         this.addCommand({
+            langKey: "generateMediaChapters",
+            hotkey: "",
+            callback: () => this.openMediaChapterGeneration(),
+        });
+        this.addCommand({
             langKey: "analyzeImageToClipboard",
             hotkey: "",
             callback: () => void this.aiImageAnalyzeToClipboard(),
@@ -6891,6 +6896,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:跨录音搜索全部书签与章节，点击结果跳转到对应时间点
     openMediaMarkerSearch(): void {
         openMarkerSearchDialog(this as any);
+    }
+
+    // 命令/脚本用:为当前可见媒体页签打开「AI 生成章节」弹窗（基于同名转写/带时间戳文本）
+    openMediaChapterGeneration(): string {
+        const target = getActiveMediaPath(this as any);
+        if (!target) {
+            showMessage("请先打开一个音频/视频页签，再使用 AI 章节生成", 3000, "info");
+            return "";
+        }
+        const res = runActiveMediaAction(this as any, "openAiChapters");
+        if (res === false) {
+            showMessage("请先打开并聚焦对应媒体页签，再使用 AI 章节生成", 3000, "info");
+            return "";
+        }
+        return target;
     }
 
     // 测试/诊断用:解析媒体切换器输入与生成播放列表 M3U8（不触发 UI/下载）
