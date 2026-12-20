@@ -259,7 +259,7 @@ interface QuickTagTarget {
     hpath?: string;
 }
 
-function openQuickTagDialog(plugin: any, onChanged?: () => void): void {
+export function openQuickTagDialog(plugin: any, onChanged?: () => void): void {
     const visible = getVisibleMarkdownContent(plugin);
     const visiblePath = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
     const visibleName = String(visiblePath || "").split("/").pop()?.replace(/\.[^.]+$/, "") || "";
@@ -744,4 +744,73 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
     queryEl.addEventListener("input", () => { query = queryEl.value; renderList(); });
 
     void load();
+}
+
+async function loadTagMeta(plugin: any): Promise<MetaStore> {
+    try {
+        return normalizeMeta(await plugin?.loadData?.(META_KEY));
+    } catch {
+        return {tags: {}};
+    }
+}
+
+// ===== tag-pages 独立命令入口（对齐参考仓库 5 条 addCommand 中的其余 4 条） =====
+
+/** 打开标签页…（可输入已有或全新标签；不存在时自动创建真实标签页文档并打开） */
+export function openTagPageDialog(plugin: any, onChanged?: () => void): void {
+    promptInput("打开标签页", "标签名（可带 #；不存在的标签会自动创建标签页文档）", "", value => {
+        const tag = normalizeTag(value);
+        if (!tag) { showMessage("标签名不能为空", 2400, "error"); return; }
+        void (async () => {
+            const meta = await loadTagMeta(plugin);
+            const folder = meta.settings?.pageFolder || undefined;
+            let docId = "";
+            if (meta.settings?.autoRefresh) {
+                const res = await syncNativeTagPage(tag, {folder});
+                docId = res.docId;
+            } else {
+                docId = await openOrCreateNativeTagPage(tag, {folder});
+            }
+            openTagPage(docId);
+            showMessage(`已打开标签页 #${tag}`, 2400, "info");
+            onChanged?.();
+        })().catch(e => showMessage(`打开标签页失败：${(e as Error)?.message || e}`, 5000, "error"));
+    }, false);
+}
+
+/** 重命名或合并标签…（两步输入：源标签 → 目标标签，可选包含子标签） */
+export function openTagRenameDialog(_plugin: any, onChanged?: () => void): void {
+    promptInput("重命名或合并标签", "源标签名（可带 #）", "", value => {
+        const from = normalizeTag(value);
+        if (!from) { showMessage("标签名不能为空", 2400, "error"); return; }
+        promptInput(`重命名或合并 #${from}`, "目标标签名（已存在则合并，不存在则创建）", "", (targetValue, withChildren) => {
+            const to = normalizeTag(targetValue);
+            if (!to) { showMessage("目标标签名不能为空", 2400, "error"); return; }
+            if (to === from) { showMessage("目标标签与源标签相同", 2400, "info"); return; }
+            void renameNativeTag(from, to, withChildren).then(n => {
+                showMessage(`已把 #${from} 重命名/合并到 #${to}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3400, "info");
+                onChanged?.();
+            }).catch(e => showMessage(`重命名/合并失败：${(e as Error)?.message || e}`, 5000, "error"));
+        }, false, {checkboxLabel: `同时处理子标签（#${from}/…）`});
+    }, false);
+}
+
+/** 快速给当前/指定笔记打标签…（打开快速打标签对话框） */
+export function openTagQuickDialog(plugin: any, onChanged?: () => void): void {
+    openQuickTagDialog(plugin, onChanged);
+}
+
+/** 为标签新建页面…（创建一篇带该标签的笔记并打开） */
+export function openTagCreateNoteDialog(plugin: any, onChanged?: () => void): void {
+    promptInput("为标签新建页面", "标签名（可带 #；新笔记会写入该标签并打开）", "", value => {
+        const tag = normalizeTag(value);
+        if (!tag) { showMessage("标签名不能为空", 2400, "error"); return; }
+        void (async () => {
+            const meta = await loadTagMeta(plugin);
+            const docId = await createNativeNoteWithTag(tag, {folder: meta.settings?.newNoteFolder || undefined});
+            openTagPage(docId);
+            showMessage(`已为 #${tag} 新建笔记并打开`, 2600, "info");
+            onChanged?.();
+        })().catch(e => showMessage(`新建标签笔记失败：${(e as Error)?.message || e}`, 5000, "error"));
+    }, false);
 }

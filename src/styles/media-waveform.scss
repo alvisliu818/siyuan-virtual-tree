@@ -33,6 +33,24 @@
     height: 100%;
 }
 
+.syfe-media__wavezoom {
+    position: absolute;
+    top: 3px;
+    right: 5px;
+    max-width: calc(100% - 10px);
+    padding: 1px 5px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--b3-theme-background, #fff) 78%, transparent);
+    color: var(--b3-theme-on-surface);
+    font-size: 10px;
+    line-height: 1.4;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    pointer-events: none;
+    opacity: 0.85;
+}
+
 .syfe-media__wavestatus {
     position: absolute;
     inset: 0;

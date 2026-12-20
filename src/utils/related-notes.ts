@@ -6,6 +6,7 @@
 import {readTextFile} from "../api/file";
 import {basename} from "./path";
 import {listMarkdownFiles, defaultScanRoots, type MarkdownFileInfo} from "./markdown-files";
+import {buildVectorCorpus, vectorQueryHits, type VectorCorpus} from "./vector-search";
 
 export interface RelatedNoteHit {
     path: string;
@@ -13,6 +14,8 @@ export interface RelatedNoteHit {
     score: number;
     snippet: string;
     sharedTerms: string[];
+    /** 本地语义向量余弦相似度（仅 semantic=true 时计算） */
+    semanticScore?: number;
 }
 
 export interface RelatedNotesResult {
@@ -29,6 +32,7 @@ interface CachedDoc extends MarkdownFileInfo {
 const CACHE_TTL = 60_000;
 let cacheDocs: CachedDoc[] | null = null;
 let cacheAt = 0;
+let cacheCorpus: VectorCorpus | null = null;
 
 const STOP_WORDS = new Set([
     "the", "and", "for", "with", "that", "this", "from", "are", "was", "were", "have", "has", "had",
@@ -94,7 +98,10 @@ function snippetAround(text: string, terms: string[]): string {
 }
 
 async function loadCorpus(maxFiles: number, force: boolean): Promise<CachedDoc[]> {
-    if (!force && cacheDocs && Date.now() - cacheAt < CACHE_TTL) return cacheDocs;
+    if (!force && cacheDocs && Date.now() - cacheAt < CACHE_TTL) {
+        if (!cacheCorpus) cacheCorpus = buildVectorCorpus(cacheDocs.map(doc => ({path: doc.path, text: `${doc.title}\n${doc.text}`})));
+        return cacheDocs;
+    }
     const files = await listMarkdownFiles({roots: defaultScanRoots(), maxFiles});
     const docs: CachedDoc[] = [];
     const concurrency = 8;
@@ -113,13 +120,14 @@ async function loadCorpus(maxFiles: number, force: boolean): Promise<CachedDoc[]
     }
     cacheDocs = docs;
     cacheAt = Date.now();
+    cacheCorpus = buildVectorCorpus(docs.map(doc => ({path: doc.path, text: `${doc.title}\n${doc.text}`})));
     return docs;
 }
 
 export async function findRelatedNotes(
     sourcePath: string,
     sourceText: string,
-    opts: {maxFiles?: number; limit?: number; force?: boolean; excludePaths?: string[]} = {},
+    opts: {maxFiles?: number; limit?: number; force?: boolean; excludePaths?: string[]; semantic?: boolean} = {},
 ): Promise<RelatedNotesResult> {
     const maxFiles = opts.maxFiles ?? 400;
     const limit = opts.limit ?? 12;
@@ -130,6 +138,15 @@ export async function findRelatedNotes(
     if (!terms.length) return {hits: [], scanned: 0, truncated: false};
 
     const docs = await loadCorpus(maxFiles, opts.force === true);
+    const semantic = opts.semantic === true;
+    let semanticScores = new Map<string, number>();
+    if (semantic) {
+        if (!cacheCorpus) cacheCorpus = buildVectorCorpus(docs.map(doc => ({path: doc.path, text: `${doc.title}\n${doc.text}`})));
+        // 本地语义向量：512 维特征哈希余弦相似度，作为词面 TF-IDF 的互补召回与加权
+        for (const hit of vectorQueryHits(cacheCorpus, queryText, Math.max(limit * 12, 120))) {
+            semanticScores.set(hit.path, hit.score);
+        }
+    }
     const exclude = new Set<string>([sourcePath, ...(opts.excludePaths ?? [])].filter(Boolean));
     const df = new Map<string, number>();
     for (const term of terms) {
@@ -153,14 +170,21 @@ export async function findRelatedNotes(
             score += (tf > 0 ? (1 + Math.log(tf)) : 0) * idf + (inTitle ? 1.5 : 0);
             shared.push(term);
         }
-        if (score <= 0) continue;
+        const semanticScore = semantic ? (semanticScores.get(doc.path) ?? 0) : 0;
+        if (score <= 0 && semanticScore <= 0) continue;
+        if (semantic) {
+            // 语义相似度按余弦尺度放大后叠加到词面得分；仅语义命中的笔记也会进入结果
+            score += semanticScore * 12;
+        }
         shared.sort((a, b) => b.length - a.length);
+        const snippetTerms = shared.length ? shared.slice(0, 8) : terms.slice(0, 8);
         hits.push({
             path: doc.path,
             title: doc.title,
             score: Math.round(score * 100) / 100,
-            snippet: snippetAround(doc.text, shared.slice(0, 8)),
+            snippet: snippetAround(doc.text, snippetTerms),
             sharedTerms: shared.slice(0, 6),
+            ...(semantic ? {semanticScore: Math.round(semanticScore * 1000) / 1000} : {}),
         });
     }
     hits.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
@@ -172,11 +196,12 @@ export async function findRelatedNotes(
 }
 
 /** 手动查询词的相关笔记（给「按关键词找相关笔记」用）。 */
-export async function searchRelatedNotesByQuery(query: string, opts: {maxFiles?: number; limit?: number; force?: boolean} = {}): Promise<RelatedNotesResult> {
+export async function searchRelatedNotesByQuery(query: string, opts: {maxFiles?: number; limit?: number; force?: boolean; semantic?: boolean} = {}): Promise<RelatedNotesResult> {
     return findRelatedNotes("", query, opts);
 }
 
 export function invalidateRelatedNotesCache(): void {
     cacheDocs = null;
     cacheAt = 0;
+    cacheCorpus = null;
 }

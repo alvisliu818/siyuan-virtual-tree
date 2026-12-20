@@ -466,6 +466,8 @@ import {
     splitAudioFile as runAudioSplitFile,
     clampTrackGainDb,
     trackGainFactor,
+    clampTrackPan,
+    panGains,
     type AudioCleanupOptions,
     type ChannelMode,
 } from "./utils/audio-tools";
@@ -663,7 +665,13 @@ import {
     tableTransposeCommand,
     toggleTableControls,
 } from "./editor/cm6-table";
-import {openNativeTagCenterDialog} from "./components/native-tag-center-dialog";
+import {
+    openNativeTagCenterDialog,
+    openTagPageDialog,
+    openTagRenameDialog,
+    openTagQuickDialog,
+    openTagCreateNoteDialog,
+} from "./components/native-tag-center-dialog";
 import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs} from "./components/quickadd-dialog";
 import {formatPdfOutlineMarkdown, type PdfOutlineCopyMode} from "./utils/pdf-outline";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
@@ -3832,6 +3840,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openNativeTagCenter",
             hotkey: "",
             callback: () => openNativeTagCenterDialog(this, () => this.refreshFileTrees()),
+        });
+        this.addCommand({
+            langKey: "tagPagesOpenPage",
+            hotkey: "",
+            callback: () => openTagPageDialog(this, () => this.refreshFileTrees()),
+        });
+        this.addCommand({
+            langKey: "tagPagesRename",
+            hotkey: "",
+            callback: () => openTagRenameDialog(this, () => this.refreshFileTrees()),
+        });
+        this.addCommand({
+            langKey: "tagPagesQuickTag",
+            hotkey: "",
+            callback: () => openTagQuickDialog(this, () => this.refreshFileTrees()),
+        });
+        this.addCommand({
+            langKey: "tagPagesCreatePage",
+            hotkey: "",
+            callback: () => openTagCreateNoteDialog(this, () => this.refreshFileTrees()),
         });
         this.addCommand({
             langKey: "openQuickAdd",
@@ -7311,14 +7339,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 测试/脚本用:多轨合并音频为 WAV
-    async mergeAudioFilesForTest(audioPaths: string[], outDir?: string, opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string} = {}) {
+    async mergeAudioFilesForTest(audioPaths: string[], outDir?: string, opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string; pans?: number[]; gainsDb?: number[]; stereo?: boolean} = {}) {
         const res = await runAudioMergeFiles(audioPaths, outDir, opts);
         return {ok: true, path: res.path, bytes: res.bytes.length, tracks: res.tracks, sampleRate: res.sampleRate, channels: res.channels};
     }
 
-    // 测试/脚本用:录音增益换算与录制配置读取
+    // 测试/脚本用:录音增益/声像换算与录制配置读取
     trackGainForTest(db: unknown): {db: number; factor: number} {
         return {db: clampTrackGainDb(db), factor: trackGainFactor(db)};
+    }
+
+    trackPanForTest(pan: unknown): {pan: number; left: number; right: number} {
+        return {pan: clampTrackPan(pan), ...panGains(pan)};
     }
 
     async getMediaJournalConfigForTest(): Promise<any> {

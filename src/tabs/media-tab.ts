@@ -341,6 +341,12 @@ interface PlayerDOM {
     transcribeBtn: HTMLButtonElement;
     audioToolsBtn: HTMLButtonElement;
     waveformBtn: HTMLButtonElement;
+    zoomInBtn: HTMLButtonElement;
+    zoomOutBtn: HTMLButtonElement;
+    zoomResetBtn: HTMLButtonElement;
+    selFocusBtn: HTMLButtonElement;
+    selLoopBtn: HTMLButtonElement;
+    selClearBtn: HTMLButtonElement;
     voiceBoostBtn: HTMLButtonElement;
 }
 
@@ -362,6 +368,12 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text syfe-media__rate" data-action="rate" title="播放倍速">1.0x</button>
                 <button class="b3-button b3-button--text" data-action="loop" title="循环播放">循环</button>
                 <button class="b3-button b3-button--text" data-action="waveform" title="显示/隐藏音频波形，点击或拖动波形定位">波形</button>
+                <button class="b3-button b3-button--text" data-action="zoom-out" title="缩小波形视图（波形上滚轮向下 / - 键）" disabled>缩小</button>
+                <button class="b3-button b3-button--text" data-action="zoom-in" title="放大波形视图（波形上滚轮向上 / + 键）" disabled>放大</button>
+                <button class="b3-button b3-button--text" data-action="zoom-reset" title="重置波形缩放（0 键）" disabled>重置缩放</button>
+                <button class="b3-button b3-button--text" data-action="sel-focus" title="缩放并聚焦到当前选区（F 键）" disabled>聚焦选区</button>
+                <button class="b3-button b3-button--text" data-action="sel-loop" title="把波形选区设为 A-B 循环区间" disabled>选区→A-B</button>
+                <button class="b3-button b3-button--text" data-action="sel-clear" title="清除波形选区（Esc 键）" disabled>清除选区</button>
                 <button class="b3-button b3-button--text" data-action="voiceboost" title="语音增强：80Hz 高通滤波 + 动态压缩（仅音频）">语音增强</button>
                 <button class="b3-button b3-button--text" data-action="subtitle" title="同名 .srt/.vtt/.lrc/.ass 字幕" disabled>字幕</button>
                 <span class="syfe-media__sep"></span>
@@ -410,6 +422,12 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         rateBtn: container.querySelector('[data-action="rate"]') as HTMLButtonElement,
         loopBtn: container.querySelector('[data-action="loop"]') as HTMLButtonElement,
         waveformBtn: container.querySelector('[data-action="waveform"]') as HTMLButtonElement,
+        zoomInBtn: container.querySelector('[data-action="zoom-in"]') as HTMLButtonElement,
+        zoomOutBtn: container.querySelector('[data-action="zoom-out"]') as HTMLButtonElement,
+        zoomResetBtn: container.querySelector('[data-action="zoom-reset"]') as HTMLButtonElement,
+        selFocusBtn: container.querySelector('[data-action="sel-focus"]') as HTMLButtonElement,
+        selLoopBtn: container.querySelector('[data-action="sel-loop"]') as HTMLButtonElement,
+        selClearBtn: container.querySelector('[data-action="sel-clear"]') as HTMLButtonElement,
         voiceBoostBtn: container.querySelector('[data-action="voiceboost"]') as HTMLButtonElement,
         subtitleBtn: container.querySelector('[data-action="subtitle"]') as HTMLButtonElement,
         loopABtn: container.querySelector('[data-action="loop-a"]') as HTMLButtonElement,
@@ -540,6 +558,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.transcribeBtn.style.display = isVideo ? "none" : "";
         dom.audioToolsBtn.style.display = isVideo ? "none" : "";
         dom.waveformBtn.style.display = isVideo ? "none" : "";
+        for (const btn of [dom.zoomOutBtn, dom.zoomInBtn, dom.zoomResetBtn, dom.selFocusBtn, dom.selLoopBtn, dom.selClearBtn]) {
+            btn.style.display = isVideo ? "none" : "";
+        }
         dom.voiceBoostBtn.style.display = isVideo ? "none" : "";
         dom.stepModeBtn.textContent = stepMode === "frame" ? "帧" : stepMode === "keyframe" ? "关键帧" : "5秒";
         dom.stepModeBtn.title = stepMode === "frame"
@@ -596,6 +617,19 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             : remoteAudio
                 ? "远程音频不生成本地波形"
                 : prefs.showWaveform ? "隐藏音频波形" : "显示音频波形（点击或拖动波形定位）";
+        const waveControls = kind === "audio" && !!waveformView && prefs.showWaveform;
+        const hasSel = waveControls && !!waveformView?.hasSelection();
+        const zoom = waveformView?.getZoom?.() ?? 1;
+        dom.zoomInBtn.disabled = !waveControls;
+        dom.zoomOutBtn.disabled = !waveControls;
+        dom.zoomResetBtn.disabled = !waveControls || zoom <= 1.001;
+        dom.selFocusBtn.disabled = !hasSel;
+        dom.selLoopBtn.disabled = !hasSel;
+        dom.selClearBtn.disabled = !hasSel;
+        dom.zoomResetBtn.title = `重置波形缩放（当前 ${zoom.toFixed(1)}×，0 键）`;
+        dom.selFocusBtn.title = hasSel ? "缩放并聚焦到当前选区（F 键）" : "先在波形上按住 Shift 拖动选择片段";
+        dom.selLoopBtn.title = hasSel ? "把波形选区设为 A-B 循环区间" : "先在波形上按住 Shift 拖动选择片段";
+        dom.selClearBtn.title = hasSel ? "清除波形选区（Esc 键）" : "当前没有波形选区";
         dom.voiceBoostBtn.classList.toggle("syfe-media__btn--active", kind === "audio" && voiceBoostEnabled);
         dom.voiceBoostBtn.disabled = kind !== "audio" || !voiceBoostSupported;
         dom.voiceBoostBtn.title = kind !== "audio"
@@ -1327,6 +1361,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                         }
                         waveformView?.setProgress(fraction);
                     },
+                    onSelectionChange: () => {
+                        syncToolbar();
+                    },
+                    onViewChange: () => {
+                        syncToolbar();
+                    },
                 });
                 box.appendChild(waveformView.element);
                 box.style.display = prefs.showWaveform ? "" : "none";
@@ -1444,6 +1484,68 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         loopB = null;
         abLoop = false;
         syncToolbar();
+    }
+
+    // ---- 波形缩放与选区（参考 audio-recorder 波形交互补齐） ----
+    function ensureWaveformVisible(): boolean {
+        if (kind !== "audio" || /^https?:\/\//i.test(path) || !waveformView) {
+            showMessage("当前音频没有可用的本地波形", 2400, "info");
+            return false;
+        }
+        if (!prefs.showWaveform) {
+            prefs.showWaveform = true;
+            saveMediaPrefs(prefs);
+            if (waveformBox) waveformBox.style.display = "";
+            const media = currentMedia();
+            if (!waveformReady && !waveformPending) startWaveform(media);
+        }
+        return true;
+    }
+
+    function zoomWaveform(factor: number): void {
+        if (!ensureWaveformVisible() || !waveformView) return;
+        waveformView.zoomBy(factor);
+        syncToolbar();
+    }
+
+    function resetWaveformZoom(): void {
+        if (!ensureWaveformVisible() || !waveformView) return;
+        waveformView.resetZoom();
+        syncToolbar();
+    }
+
+    function focusWaveformSelection(): void {
+        if (!ensureWaveformVisible() || !waveformView) return;
+        if (!waveformView.focusSelection()) {
+            showMessage("先在波形上按住 Shift 拖动选择片段，再点「聚焦选区」", 2600, "info");
+            return;
+        }
+        waveformView.draw();
+        syncToolbar();
+    }
+
+    function clearWaveformSelection(): void {
+        if (!waveformView) return;
+        waveformView.clearSelection();
+        syncToolbar();
+    }
+
+    function selectionAsAbLoop(): void {
+        const media = currentMedia();
+        const sel = waveformView?.getSelection();
+        const dur = media?.duration;
+        if (!sel || !media || !Number.isFinite(dur) || !dur || dur <= 0) {
+            showMessage("先在波形上按住 Shift 拖动选择片段", 2600, "info");
+            return;
+        }
+        loopA = sel.start * dur;
+        loopB = sel.end * dur;
+        abLoop = true;
+        if (media.currentTime < loopA || media.currentTime >= loopB) {
+            try { media.currentTime = loopA; } catch { /* 忽略 */ }
+        }
+        syncToolbar();
+        showMessage(`已将选区设为 A-B 循环：${formatDuration(loopA)} – ${formatDuration(loopB)}`, 2600, "info");
     }
 
     function togglePip(): void {
@@ -2112,6 +2214,24 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "waveform":
                 toggleWaveform();
                 break;
+            case "zoom-in":
+                zoomWaveform(1.25);
+                break;
+            case "zoom-out":
+                zoomWaveform(1 / 1.25);
+                break;
+            case "zoom-reset":
+                resetWaveformZoom();
+                break;
+            case "sel-focus":
+                focusWaveformSelection();
+                break;
+            case "sel-loop":
+                selectionAsAbLoop();
+                break;
+            case "sel-clear":
+                clearWaveformSelection();
+                break;
             case "voiceboost":
                 void toggleVoiceBoost();
                 break;
@@ -2208,9 +2328,14 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     // Chromium 原生 k=暂停,必须先拦下来改成打点。
     const isActive = () => dom.root.isConnected && dom.root.offsetParent !== null;
 
+    const WAVEFORM_HANDLED_KEYS = new Set(["ArrowLeft", "ArrowRight", "Home", "End", "+", "=", "-", "_", "0", "f", "F", "Escape"]);
     const onKeyDown = (e: KeyboardEvent) => {
         if (!isActive()) return;
         if (e.isComposing) return; // 中文输入法组字过程不抢键
+        // 波形获得焦点时，其自身快捷键优先（例如 F 用于聚焦选区，而不是全屏）。
+        const waveHost = (e.target as Element | null)?.closest?.(".syfe-media__waveform")
+            || (document.activeElement as Element | null)?.closest?.(".syfe-media__waveform");
+        if (waveHost && WAVEFORM_HANDLED_KEYS.has(e.key)) return;
         const active = document.activeElement as HTMLElement | null;
         // Monaco 聚焦时 activeElement 是它的隐藏 textarea,算编辑器不算文本框
         const monacoEl = active?.closest?.(".monaco-editor") as HTMLElement | null;

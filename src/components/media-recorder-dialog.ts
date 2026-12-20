@@ -14,7 +14,7 @@ import {
     transcribeAudioBlob,
     type AudioTranscribeSettings,
 } from "../utils/audio-transcribe";
-import {clampTrackGainDb, trackGainFactor} from "../utils/audio-tools";
+import {clampTrackGainDb, clampTrackPan, panGains, trackGainFactor} from "../utils/audio-tools";
 import {updateMarks} from "../utils/media-marks";
 import {
     appendRecoveryChunk,
@@ -49,6 +49,9 @@ interface MediaJournalConfig {
     inputGainDb: number;
     systemGainDb: number;
     trackGains: Record<string, number>;
+    inputPan: number;
+    systemPan: number;
+    trackPans: Record<string, number>;
 }
 
 const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
@@ -64,6 +67,9 @@ const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
     inputGainDb: 0,
     systemGainDb: 0,
     trackGains: {},
+    inputPan: 0,
+    systemPan: 0,
+    trackPans: {},
 };
 
 const QUALITY: Record<Quality, {
@@ -118,6 +124,14 @@ function normalizeConfig(src: any): MediaJournalConfig {
             if (db !== 0) trackGains[id] = db;
         }
     }
+    const trackPans: Record<string, number> = {};
+    if (src?.trackPans && typeof src.trackPans === "object" && !Array.isArray(src.trackPans)) {
+        for (const [id, raw] of Object.entries(src.trackPans)) {
+            if (!id) continue;
+            const pan = clampTrackPan(raw);
+            if (pan !== 0) trackPans[id] = pan;
+        }
+    }
     return {
         version: 2,
         saveDir: normalizeStoredDir(typeof src?.saveDir === "string" ? src.saveDir : ""),
@@ -131,6 +145,9 @@ function normalizeConfig(src: any): MediaJournalConfig {
         inputGainDb: clampTrackGainDb(src?.inputGainDb),
         systemGainDb: clampTrackGainDb(src?.systemGainDb),
         trackGains,
+        inputPan: clampTrackPan(src?.inputPan),
+        systemPan: clampTrackPan(src?.systemPan),
+        trackPans,
     };
 }
 
@@ -168,6 +185,7 @@ interface AudioSource {
     stream: MediaStream;
     owned: MediaStream[];
     gainDb: number;
+    pan: number;
 }
 
 export function openMediaRecorderDialog(plugin?: any): void {
@@ -203,6 +221,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <label class="syfe-recorder__quality">麦克风增益 dB
                     <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-input-gain" min="-24" max="24" step="1" value="0" title="单轨麦克风增益（-24 ~ +24 dB）">
                 </label>
+                <label class="syfe-recorder__quality">麦克风声像
+                    <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-input-pan" min="-1" max="1" step="0.05" value="0" title="单轨麦克风声像：-1 最左，0 居中，+1 最右（平衡法）">
+                </label>
                 <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-echo" checked> 麦克风回声消除</label>
             </div>
             <div class="syfe-recorder__options syfe-recorder__audio-extra" id="syfe-recorder-audio-extra">
@@ -210,6 +231,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-system"> 录制系统音频（Windows，与麦克风混合）</label>
                 <label class="syfe-recorder__quality">系统音频增益 dB
                     <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-system-gain" min="-24" max="24" step="1" value="0" title="系统音频轨增益（-24 ~ +24 dB）">
+                </label>
+                <label class="syfe-recorder__quality">系统音频声像
+                    <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-system-pan" min="-1" max="1" step="0.05" value="0" title="系统音频轨声像：-1 最左，0 居中，+1 最右（平衡法）">
                 </label>
                 <label class="syfe-recorder__quality">多轨输出
                     <select class="b3-select" id="syfe-recorder-mtout">
@@ -263,7 +287,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const markBtn = dialog.element.querySelector("#syfe-recorder-mark") as HTMLButtonElement;
     const markersEl = dialog.element.querySelector("#syfe-recorder-markers") as HTMLElement;
     const inputGainInput = dialog.element.querySelector("#syfe-recorder-input-gain") as HTMLInputElement;
+    const inputPanInput = dialog.element.querySelector("#syfe-recorder-input-pan") as HTMLInputElement;
     const systemGainInput = dialog.element.querySelector("#syfe-recorder-system-gain") as HTMLInputElement;
+    const systemPanInput = dialog.element.querySelector("#syfe-recorder-system-pan") as HTMLInputElement;
     const pipBtn = dialog.element.querySelector("#syfe-recorder-pip") as HTMLButtonElement;
     const autoInsert = dialog.element.querySelector("#syfe-recorder-auto") as HTMLInputElement;
     const timeEl = dialog.element.querySelector("#syfe-recorder-time") as HTMLElement;
@@ -300,6 +326,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
     let inputGainDb = 0;
     let systemGainDb = 0;
     let trackGains: Record<string, number> = {};
+    let inputPan = 0;
+    let systemPan = 0;
+    let trackPans: Record<string, number> = {};
     let liveMarkers: Array<{t: number; label: string}> = [];
 
     let captureTracks: CaptureTrack[] = [];
@@ -332,6 +361,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 inputGainDb,
                 systemGainDb,
                 trackGains: {...trackGains},
+                inputPan,
+                systemPan,
+                trackPans: {...trackPans},
             };
             await plugin.saveData(MEDIA_CONFIG_KEY, cfg);
         } catch (e) {
@@ -357,7 +389,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         systemCheck.disabled = locked || !hasPlugin;
         mtoutSelect.disabled = locked || !hasPlugin;
         inputGainInput.disabled = locked || !hasPlugin;
+        inputPanInput.disabled = locked || !hasPlugin;
         systemGainInput.disabled = locked || !hasPlugin;
+        systemPanInput.disabled = locked || !hasPlugin;
         mtDevicesEl.querySelectorAll<HTMLInputElement>("input").forEach(i => { i.disabled = locked || !hasPlugin; });
     };
 
@@ -424,10 +458,29 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 else trackGains[row.id] = db;
                 void persistConfig();
             });
+            const panInput = document.createElement("input");
+            panInput.type = "number";
+            panInput.className = "b3-text-field syfe-recorder__gain syfe-recorder__mt-pan";
+            panInput.min = "-1";
+            panInput.max = "1";
+            panInput.step = "0.05";
+            panInput.value = String(trackPans[row.id] ?? 0);
+            panInput.title = "该轨声像（-1 最左 ~ +1 最右，平衡法）";
+            panInput.disabled = !hasPlugin || captureTracks.length > 0;
+            panInput.addEventListener("change", () => {
+                const pan = clampTrackPan(panInput.value);
+                panInput.value = String(pan);
+                if (pan === 0) delete trackPans[row.id];
+                else trackPans[row.id] = pan;
+                void persistConfig();
+            });
             const unit = document.createElement("span");
             unit.className = "syfe-recorder__mt-unit";
             unit.textContent = "dB";
-            rowEl.append(input, span, gainInput, unit);
+            const panUnit = document.createElement("span");
+            panUnit.className = "syfe-recorder__mt-unit";
+            panUnit.textContent = "声像";
+            rowEl.append(input, span, gainInput, unit, panInput, panUnit);
             mtDevicesEl.appendChild(rowEl);
         }
     };
@@ -460,7 +513,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         echoInput.disabled = true;
         deviceSelect.disabled = true;
         inputGainInput.disabled = true;
+        inputPanInput.disabled = true;
         systemGainInput.disabled = true;
+        systemPanInput.disabled = true;
         multiCheck.disabled = true;
         systemCheck.disabled = true;
         mtoutSelect.disabled = true;
@@ -478,10 +533,15 @@ export function openMediaRecorderDialog(plugin?: any): void {
             inputGainDb = cfg.inputGainDb;
             systemGainDb = cfg.systemGainDb;
             trackGains = {...cfg.trackGains};
+            inputPan = cfg.inputPan;
+            systemPan = cfg.systemPan;
+            trackPans = {...cfg.trackPans};
             dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
             echoInput.checked = echoCancellation;
             inputGainInput.value = String(inputGainDb);
             systemGainInput.value = String(systemGainDb);
+            inputPanInput.value = String(inputPan);
+            systemPanInput.value = String(systemPan);
             dirInput.title = `当前附件目录: ${getAttachmentAssetsDirPath() || "assets/"}`;
             syncAudioExtra();
             void refreshAudioDevices();
@@ -516,6 +576,16 @@ export function openMediaRecorderDialog(plugin?: any): void {
     systemGainInput.addEventListener("change", () => {
         systemGainDb = clampTrackGainDb(systemGainInput.value);
         systemGainInput.value = String(systemGainDb);
+        void persistConfig();
+    });
+    inputPanInput.addEventListener("change", () => {
+        inputPan = clampTrackPan(inputPanInput.value);
+        inputPanInput.value = String(inputPan);
+        void persistConfig();
+    });
+    systemPanInput.addEventListener("change", () => {
+        systemPan = clampTrackPan(systemPanInput.value);
+        systemPanInput.value = String(systemPan);
         void persistConfig();
     });
     multiCheck.addEventListener("change", () => {
@@ -803,11 +873,12 @@ export function openMediaRecorderDialog(plugin?: any): void {
                             stream: st,
                             owned: [st],
                             gainDb: trackGains[id] ?? 0,
+                            pan: trackPans[id] ?? 0,
                         });
                     }
                 } else {
                     const st = await navigator.mediaDevices.getUserMedia({audio: audioConstraints});
-                    acquired.push({label: "麦克风", stream: st, owned: [st], gainDb: inputGainDb});
+                    acquired.push({label: "麦克风", stream: st, owned: [st], gainDb: inputGainDb, pan: inputPan});
                 }
                 if (captureSystemAudio) {
                     if (!navigator.mediaDevices?.getDisplayMedia) {
@@ -824,6 +895,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         stream: new MediaStream(audioTracks),
                         owned: [displayStream],
                         gainDb: systemGainDb,
+                        pan: systemPan,
                     });
                 }
             } else if (mode === "camera") {
@@ -835,7 +907,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     },
                     audio: audioConstraints,
                 });
-                acquired.push({label: "摄像头", stream: live, owned: [live], gainDb: 0});
+                acquired.push({label: "摄像头", stream: live, owned: [live], gainDb: 0, pan: 0});
             } else {
                 live = await navigator.mediaDevices.getDisplayMedia({
                     video: {
@@ -845,7 +917,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     },
                     audio: true,
                 });
-                acquired.push({label: "屏幕", stream: live, owned: [live], gainDb: 0});
+                acquired.push({label: "屏幕", stream: live, owned: [live], gainDb: 0, pan: 0});
             }
         } catch (e) {
             acquired.forEach(src => src.owned.forEach(stopStreamTracks));
@@ -883,26 +955,49 @@ export function openMediaRecorderDialog(plugin?: any): void {
             const connectSource = (ctx: AudioContext, src: AudioSource, destination: AudioNode) => {
                 const node = ctx.createMediaStreamSource(src.stream);
                 const db = clampTrackGainDb(src.gainDb);
-                if (db === 0) {
+                const pan = clampTrackPan(src.pan);
+                if (db === 0 && pan === 0) {
                     node.connect(destination);
                     return;
                 }
-                const gain = ctx.createGain();
-                gain.gain.value = trackGainFactor(db);
-                node.connect(gain);
-                gain.connect(destination);
+                // 先显式升混到双声道（单声道按扬声器规则复制到左右，立体声保持左右分离），
+                // 再拆分为左右两路分别施加平衡法 panGains 的左右增益，最后合并回立体声。
+                const input = ctx.createGain();
+                input.channelCount = 2;
+                input.channelCountMode = "explicit";
+                input.channelInterpretation = "speakers";
+                input.gain.value = trackGainFactor(db);
+                node.connect(input);
+                if (pan === 0) {
+                    input.connect(destination);
+                    return;
+                }
+                const splitter = ctx.createChannelSplitter(2);
+                const merger = ctx.createChannelMerger(2);
+                const gains = panGains(pan);
+                const left = ctx.createGain();
+                const right = ctx.createGain();
+                left.gain.value = gains.left;
+                right.gain.value = gains.right;
+                input.connect(splitter);
+                splitter.connect(left, 0);
+                splitter.connect(right, 1);
+                left.connect(merger, 0, 0);
+                right.connect(merger, 0, 1);
+                merger.connect(destination);
             };
-            const anyGain = acquired.some(src => clampTrackGainDb(src.gainDb) !== 0);
+            const anyGain = acquired.some(src => clampTrackGainDb(src.gainDb) !== 0 || clampTrackPan(src.pan) !== 0);
             if (separateTracks) {
                 acquired.forEach(src => {
                     const db = clampTrackGainDb(src.gainDb);
-                    if (db === 0) {
+                    const pan = clampTrackPan(src.pan);
+                    if (db === 0 && pan === 0) {
                         createTrackCapture(gen, sessionId, src.label, src.stream, src.owned, recordMime, baseOptions);
                         return;
                     }
                     const ctx = createCtx();
                     const destination = ctx.createMediaStreamDestination();
-                    connectSource(ctx, {...src, gainDb: db}, destination);
+                    connectSource(ctx, {...src, gainDb: db, pan}, destination);
                     createTrackCapture(
                         gen,
                         sessionId,

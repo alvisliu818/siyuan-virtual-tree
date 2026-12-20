@@ -357,20 +357,57 @@ function resampleChannel(src: Float32Array, srcRate: number, dstRate: number, ds
     return out;
 }
 
+export const MIN_TRACK_PAN = -1;
+export const MAX_TRACK_PAN = 1;
+
+/** 把声像夹紧到 [-1, 1]（-1 最左，0 居中，+1 最右）；非数字回退 0，按 0.01 取整便于 UI 持久化。 */
+export function clampTrackPan(raw: unknown): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 0;
+    const clamped = Math.max(MIN_TRACK_PAN, Math.min(MAX_TRACK_PAN, n));
+    const rounded = Math.round(clamped * 100) / 100;
+    return rounded === 0 ? 0 : rounded;
+}
+
+/**
+ * 声像平衡法（参考 audio-recorder mixMath.ts panGains）：
+ * 居中时左右均为 1（不衰减原混音），-1 只留左声道，+1 只留右声道；
+ * 与 constant-power 声像不同，语音混音不需要居中 -3 dB 的补偿。
+ */
+export function panGains(raw: unknown): {left: number; right: number} {
+    const n = Number(raw);
+    const pan = Number.isFinite(n) ? Math.max(-1, Math.min(1, n)) : 0;
+    return {
+        left: Math.min(1, 1 - pan),
+        right: Math.min(1, 1 + pan),
+    };
+}
+
 /**
  * 多轨合成:所有轨道从 0 秒对齐叠加(参考 audio-recorder mergeAudioTracks),
  * 不同采样率线性重采样到最高采样率,声道数取最大(单声道轨复制到各声道)。
+ * 提供 pans/gainsDb（按输入轨下标）时按参考实现放置：先乘逐轨线性增益，
+ * 输出立体声时再按平衡法 panGains 分配到左右声道；输出单声道时 pan 不改变音量。
+ * 立体声输出下：单声道轨按左右增益复制到双声道，立体声轨左右声道分别乘左右增益。
  * normalize=true 时仅在峰值超过 0.98 时整体缩放防削波。
  */
 export function mergeAudioChannels(
     buffers: Array<AudioBuffer | AudioChannelData>,
-    opts: {normalize?: boolean; channelMode?: ChannelMode | string} = {},
+    opts: {
+        normalize?: boolean;
+        channelMode?: ChannelMode | string;
+        pans?: number[];
+        gainsDb?: number[];
+        stereo?: boolean;
+    } = {},
 ): AudioChannelData {
     if (!buffers.length) throw new Error("合并音频需要至少一个音频文件");
     const sampleRate = Math.max(...buffers.map(sampleRateOf)) || 44100;
     let targetChannels = Math.max(...buffers.map(b => isAudioBuffer(b) ? b.numberOfChannels : b.channels.length));
     const mode = normalizeChannelMode(opts.channelMode);
     if (isMonoChannelMode(mode)) targetChannels = 1;
+    const hasPan = Array.isArray(opts.pans) && opts.pans.some(p => clampTrackPan(p) !== 0);
+    if (!isMonoChannelMode(mode) && targetChannels === 1 && (opts.stereo === true || hasPan)) targetChannels = 2;
     let frames = 0;
     for (const b of buffers) {
         const sr = sampleRateOf(b);
@@ -380,17 +417,45 @@ export function mergeAudioChannels(
     if (!(frames > 0)) throw new Error("合并音频没有可用的音频内容");
     const mixed: Float32Array[] = [];
     for (let c = 0; c < targetChannels; c++) mixed.push(new Float32Array(frames));
-    for (const b of buffers) {
+    for (let trackIndex = 0; trackIndex < buffers.length; trackIndex++) {
+        const b = buffers[trackIndex];
         const sr = sampleRateOf(b);
         const srcChannels = isAudioBuffer(b)
             ? Array.from({length: b.numberOfChannels}, (_, i) => b.getChannelData(i))
             : b.channels;
         if (!srcChannels.length) continue;
+        const gain = trackGainFactor(opts.gainsDb?.[trackIndex] ?? 0);
+        const pan = targetChannels === 2 ? panGains(opts.pans?.[trackIndex] ?? 0) : {left: 1, right: 1};
+        const leftGain = gain * pan.left;
+        const rightGain = gain * pan.right;
+        if (targetChannels === 2 && srcChannels.length >= 2) {
+            const left = resampleChannel(srcChannels[0], sr, sampleRate, frames);
+            const right = resampleChannel(srcChannels[1], sr, sampleRate, frames);
+            const dstL = mixed[0];
+            const dstR = mixed[1];
+            for (let i = 0; i < frames; i++) {
+                dstL[i] += left[i] * leftGain;
+                dstR[i] += right[i] * rightGain;
+            }
+            continue;
+        }
+        if (targetChannels === 2) {
+            // 单声道轨进立体声：同一样本按左右声像比例分别进入左右声道
+            const mono = resampleChannel(srcChannels[0], sr, sampleRate, frames);
+            const dstL = mixed[0];
+            const dstR = mixed[1];
+            for (let i = 0; i < frames; i++) {
+                const sample = mono[i];
+                dstL[i] += sample * leftGain;
+                dstR[i] += sample * rightGain;
+            }
+            continue;
+        }
         for (let c = 0; c < targetChannels; c++) {
             const src = srcChannels[Math.min(c, srcChannels.length - 1)];
             const resampled = resampleChannel(src, sr, sampleRate, frames);
             const dst = mixed[c];
-            for (let i = 0; i < frames; i++) dst[i] += resampled[i];
+            for (let i = 0; i < frames; i++) dst[i] += resampled[i] * gain;
         }
     }
     let channels = downmixChannels(mixed, mode);
@@ -415,7 +480,14 @@ export function mergeAudioChannels(
 export async function mergeAudioFiles(
     audioPaths: string[],
     outDir?: string,
-    opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string} = {},
+    opts: {
+        normalize?: boolean;
+        channelMode?: ChannelMode | string;
+        outputName?: string;
+        pans?: number[];
+        gainsDb?: number[];
+        stereo?: boolean;
+    } = {},
 ): Promise<{path: string; bytes: Uint8Array; tracks: number; sampleRate: number; channels: number}> {
     const paths = audioPaths.map(p => String(p || "").trim()).filter(Boolean);
     if (!paths.length) throw new Error("合并音频需要至少一个音频路径");

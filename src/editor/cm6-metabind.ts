@@ -5,7 +5,7 @@ import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirro
 import {showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
 import {getCommandHost} from "../utils/command-registry";
-import {basename, joinPath, normalizePath} from "../utils/path";
+import {basename, dirname, joinPath, normalizePath} from "../utils/path";
 import {
     defaultValueForField,
     getMetaBindValue,
@@ -33,7 +33,7 @@ export interface MetaBindInlineOptions {
 interface InlineMetaItem {
     from: number;
     to: number;
-    kind: "input" | "view" | "button" | "button-block";
+    kind: "input" | "view" | "button" | "button-block" | "embed-block";
     field?: MetaBindField;
     display?: MetaBindDisplay;
     value?: any;
@@ -41,6 +41,7 @@ interface InlineMetaItem {
     buttons?: {id: string; config: MetaBindButtonConfig | null}[];
     blockLineStart?: number;
     blockLineEnd?: number;
+    embedContent?: string;
 }
 
 function insideInlineCode(text: string, pos: number): boolean {
@@ -67,6 +68,7 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
     const root = readMetaBindFrontmatter(doc.toString());
     const defs = new Map<string, MetaBindButtonConfig>();
     const blockDefs: {fromLine: number; toLine: number; config: MetaBindButtonConfig}[] = [];
+    const embedDefs: {fromLine: number; toLine: number; content: string}[] = [];
     const fencedLines = new Set<number>();
     let fenceMarker = "";
     let fenceStart = 0;
@@ -96,6 +98,8 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
                         if (config.id) defs.set(config.id, config);
                         blockDefs.push({fromLine: fenceStart, toLine: n, config});
                     }
+                } else if (fenceInfo === "meta-bind-embed") {
+                    embedDefs.push({fromLine: fenceStart, toLine: n, content: fenceContent.join("\n")});
                 }
                 fenceMarker = "";
                 fenceStart = 0;
@@ -117,20 +121,34 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
         const line = doc.line(n);
         const text = line.text;
         if (fencedLines.has(n)) {
-            if (!inButtonBlock(n)) continue;
-            const block = blockDefs.find(b => b.fromLine === n);
-            if (!block) continue;
-            if (emittedBlocks.has(block.fromLine)) continue;
-            emittedBlocks.add(block.fromLine);
-            if (!block.config.hidden) {
-                out.push({
-                    from: doc.line(block.fromLine).from,
-                    to: doc.line(block.toLine).to,
-                    kind: "button-block",
-                    button: block.config,
-                    blockLineStart: block.fromLine,
-                    blockLineEnd: block.toLine,
-                });
+            if (inButtonBlock(n)) {
+                const block = blockDefs.find(b => b.fromLine === n);
+                if (!block) continue;
+                if (emittedBlocks.has(block.fromLine)) continue;
+                emittedBlocks.add(block.fromLine);
+                if (!block.config.hidden) {
+                    out.push({
+                        from: doc.line(block.fromLine).from,
+                        to: doc.line(block.toLine).to,
+                        kind: "button-block",
+                        button: block.config,
+                        blockLineStart: block.fromLine,
+                        blockLineEnd: block.toLine,
+                    });
+                }
+            } else {
+                const embed = embedDefs.find(b => b.fromLine === n);
+                if (embed && !emittedBlocks.has(embed.fromLine)) {
+                    emittedBlocks.add(embed.fromLine);
+                    out.push({
+                        from: doc.line(embed.fromLine).from,
+                        to: doc.line(embed.toLine).to,
+                        kind: "embed-block",
+                        embedContent: embed.content,
+                        blockLineStart: embed.fromLine,
+                        blockLineEnd: embed.toLine,
+                    });
+                }
             }
             continue;
         }
@@ -908,8 +926,225 @@ class MetaBindButtonWidget extends WidgetType {
     }
 }
 
+// ===== meta-bind-embed 代码块（参考 meta-bind Embed 组件） =====
+// 块内 trim 后必须且只能包含一个内部 wikilink；解析目标后只读渲染目标笔记内容，
+// 嵌套 embed 最多 8 层，错误文案与参考实现保持一致。
+const MAX_META_BIND_EMBED_DEPTH = 8;
+
+interface MetaBindEmbedResolved {
+    ok: boolean;
+    error?: string;
+    target?: string;
+    path?: string;
+    content?: string;
+    empty?: boolean;
+}
+
+function parseMetaBindEmbedContent(content: string): MetaBindEmbedResolved {
+    const lines = String(content ?? "").split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    if (!lines.length) return {ok: true, target: "", empty: true, content: ""};
+    if (lines.length > 1) return {ok: false, error: "Embed may only contain one link"};
+    const raw = lines[0];
+    const m = /^!?\[\[([^\]]+)\]\]$/.exec(raw);
+    if (!m) return {ok: false, error: `${raw} is not an internal link`};
+    let inner = m[1];
+    const pipe = inner.indexOf("|");
+    if (pipe >= 0) inner = inner.slice(0, pipe);
+    const target = inner.split("#")[0].split("^")[0].trim();
+    if (!target) return {ok: false, error: `${raw} is not an internal link`};
+    return {ok: true, target};
+}
+
+async function tryReadMetaBindEmbedFile(path: string): Promise<string | null> {
+    try {
+        const raw = await readTextFile(path);
+        if (typeof raw !== "string") return null;
+        if (/^\s*\{\s*"code"\s*:\s*404\b/.test(raw)) return null;
+        return raw;
+    } catch {
+        return null;
+    }
+}
+
+function metaBindEmbedCandidates(target: string, currentPath?: string): string[] {
+    const clean = target.replace(/\\/g, "/").replace(/^\/+/, "");
+    const looksAbsolute = /^[A-Za-z]:\//.test(clean);
+    const hasExt = /\.[A-Za-z0-9]{1,8}$/.test(basename(clean));
+    const rels = hasExt ? [clean] : [`${clean}.md`, `${clean}.markdown`, clean];
+    const out: string[] = [];
+    const add = (p: string) => {
+        if (!p) return;
+        const normalized = normalizePath(p);
+        if (normalized && !out.includes(normalized)) out.push(normalized);
+    };
+    const currentDir = currentPath ? dirname(normalizePath(currentPath)) : "";
+    for (const rel of rels) {
+        if (looksAbsolute) {
+            add(rel);
+            continue;
+        }
+        if (currentDir) add(joinPath(currentDir, rel));
+        add(rel);
+        add(joinPath("/data", rel));
+    }
+    return out;
+}
+
+async function resolveMetaBindEmbed(content: string, currentPath: string | undefined, depth: number): Promise<MetaBindEmbedResolved> {
+    if (depth > MAX_META_BIND_EMBED_DEPTH) return {ok: false, error: "Max embed depth exceeded"};
+    const parsed = parseMetaBindEmbedContent(content);
+    if (!parsed.ok || parsed.empty) return parsed;
+    const target = parsed.target || "";
+    const candidates = metaBindEmbedCandidates(target, currentPath);
+    for (const candidate of candidates) {
+        const text = await tryReadMetaBindEmbedFile(candidate);
+        if (text !== null) return {ok: true, target, path: candidate, content: text};
+    }
+    return {ok: false, error: `"${target}" is not created yet`, target};
+}
+
+async function expandMetaBindEmbedsDeep(text: string, currentPath: string | undefined, depth: number): Promise<string> {
+    if (depth > MAX_META_BIND_EMBED_DEPTH) return "Max embed depth exceeded";
+    const lines = String(text ?? "").split(/\r?\n/);
+    const out: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fence = ANY_FENCE.exec(line);
+        if (!fence) { out.push(line); continue; }
+        const info = line.slice(fence[0].length).trim().split(/\s+/)[0]?.toLowerCase() || "";
+        if (info !== "meta-bind-embed") { out.push(line); continue; }
+        const ch = fence[1][0];
+        const inner: string[] = [];
+        let j = i + 1;
+        let closed = false;
+        for (; j < lines.length; j++) {
+            const close = CLOSE_FENCE.exec(lines[j]);
+            if (close && close[1][0] === ch) { closed = true; break; }
+            inner.push(lines[j]);
+        }
+        if (!closed) { out.push(line); continue; }
+        const nested = await resolveMetaBindEmbed(inner.join("\n"), currentPath, depth + 1);
+        if (!nested.ok) {
+            out.push(nested.error || "Embed content not found");
+        } else if (nested.content) {
+            out.push(await expandMetaBindEmbedsDeep(nested.content, nested.path || currentPath, depth + 1));
+        }
+        i = j;
+    }
+    return out.join("\n");
+}
+
+class MetaBindEmbedWidget extends WidgetType {
+    constructor(
+        readonly content: string,
+        readonly ctx: {from: number; to: number; lineStart?: number; lineEnd?: number},
+        readonly path?: string,
+    ) {
+        super();
+    }
+
+    eq(other: MetaBindEmbedWidget): boolean {
+        return this.content === other.content
+            && this.path === other.path
+            && this.ctx.from === other.ctx.from
+            && this.ctx.to === other.ctx.to;
+    }
+
+    ignoreEvent(): boolean {
+        return false;
+    }
+
+    toDOM(_view: EditorView): HTMLElement {
+        const wrap = document.createElement("div");
+        wrap.className = "syfe-mb-embed";
+        wrap.contentEditable = "false";
+        wrap.dataset.mbEmbed = this.content.trim();
+        wrap.dataset.mbEmbedState = "loading";
+        stopEditorEvents(wrap);
+        const head = document.createElement("div");
+        head.className = "syfe-mb-embed__head";
+        head.textContent = "meta-bind-embed";
+        const body = document.createElement("div");
+        body.className = "syfe-mb-embed__body";
+        body.textContent = "正在读取嵌入笔记…";
+        wrap.append(head, body);
+        void this.render(head, body, wrap);
+        return wrap;
+    }
+
+    private async render(head: HTMLElement, body: HTMLElement, wrap: HTMLElement): Promise<void> {
+        try {
+            const resolved = await resolveMetaBindEmbed(this.content, this.path, 1);
+            if (!resolved.ok) {
+                wrap.dataset.mbEmbedState = "error";
+                body.innerHTML = "";
+                const msg = document.createElement("span");
+                msg.className = "syfe-mb-embed__message";
+                msg.textContent = resolved.error || "Embed content not found";
+                body.appendChild(msg);
+                return;
+            }
+            if (resolved.target) wrap.dataset.mbEmbedTarget = resolved.target;
+            if (resolved.path) wrap.dataset.mbEmbedPath = resolved.path;
+            head.innerHTML = "";
+            const title = document.createElement("span");
+            title.className = "syfe-mb-embed__title";
+            title.textContent = resolved.target ? `meta-bind-embed · [[${resolved.target}]]` : "meta-bind-embed";
+            head.appendChild(title);
+            if (resolved.path) {
+                const openBtn = document.createElement("button");
+                openBtn.type = "button";
+                openBtn.className = "syfe-mb-embed__open";
+                openBtn.textContent = "打开";
+                openBtn.title = `打开被嵌入的笔记：${resolved.path}`;
+                openBtn.addEventListener("click", (ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    void callMetaBindHost("open", {path: resolved.path}).then(res => {
+                        if (!res.ok) showMessage(res.error || `无法打开：${resolved.path}`, 3500, "error");
+                    });
+                });
+                head.appendChild(openBtn);
+            }
+            if (resolved.empty || resolved.content === undefined) {
+                wrap.dataset.mbEmbedState = "empty";
+                body.innerHTML = "";
+                return;
+            }
+            if (!resolved.content.trim()) {
+                wrap.dataset.mbEmbedState = "empty";
+                body.innerHTML = "";
+                return;
+            }
+            const expanded = await expandMetaBindEmbedsDeep(resolved.content, resolved.path || this.path, 1);
+            wrap.dataset.mbEmbedState = "ready";
+            body.innerHTML = "";
+            const pre = document.createElement("pre");
+            pre.className = "syfe-mb-embed__content";
+            pre.textContent = expanded;
+            body.appendChild(pre);
+        } catch (e) {
+            wrap.dataset.mbEmbedState = "error";
+            body.innerHTML = "";
+            const msg = document.createElement("span");
+            msg.className = "syfe-mb-embed__message";
+            msg.textContent = `Embed 读取失败：${(e as Error)?.message || String(e)}`;
+            body.appendChild(msg);
+        }
+    }
+}
+
 function buildMetaBindDecorations(state: EditorView["state"], path?: string): DecorationSet {
     const decos = scanInlineMetaFields(state).map(item => {
+        if (item.kind === "embed-block") {
+            const widget = new MetaBindEmbedWidget(item.embedContent || "", {
+                from: item.from,
+                to: item.to,
+                lineStart: item.blockLineStart,
+                lineEnd: item.blockLineEnd,
+            }, path);
+            return Decoration.replace({widget, block: true}).range(item.from, item.to);
+        }
         if (item.kind === "button" || item.kind === "button-block") {
             const buttons = item.kind === "button-block"
                 ? [{id: item.button?.id || "", config: item.button || null}]

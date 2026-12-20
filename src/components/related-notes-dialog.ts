@@ -27,17 +27,20 @@ export function openRelatedNotesDialog(plugin: any): void {
     let aiText = "";
 
     const dialog = new Dialog({
-        title: "相关笔记（本地关键词相似度）",
+        title: "相关笔记（本地关键词 + 语义混合相似度）",
         width: "760px",
         height: "760px",
         content: `<div class="b3-dialog__content syfe-related">
-            <div class="syfe-related__hint">按当前笔记正文或手动输入的关键词，用全库 Markdown 的 TF-IDF 词项重合度排序；不联网、不上传内容。</div>
+            <div class="syfe-related__hint">按当前笔记正文或手动输入的关键词，用全库 Markdown 的 TF-IDF 词项重合度排序；勾选「语义混合排序」后叠加本地 512 维特征哈希向量余弦相似度（可召回没有相同词但主题相近的笔记）；不联网、不上传内容。</div>
             <div class="syfe-related__bar">
                 <button class="b3-button b3-button--outline" data-act="use-note">用当前笔记</button>
                 <input class="b3-text-field fn__flex-1" data-role="query" placeholder="输入关键词，例如：读书笔记 复盘" />
                 <button class="b3-button" data-act="run-query">按关键词找</button>
                 <button class="b3-button b3-button--text" data-act="refresh">刷新</button>
             </div>
+            <label class="syfe-related__semantic" style="display:flex;align-items:center;gap:6px;font-size:12px;margin:4px 0 2px;">
+                <input type="checkbox" data-role="semantic" /> 语义混合排序（本地向量特征哈希，无需联网或模型）
+            </label>
             <div class="syfe-related__status" data-role="status"></div>
             <div class="syfe-related__list" data-role="list"></div>
             <div class="syfe-related__actions">
@@ -66,6 +69,7 @@ export function openRelatedNotesDialog(plugin: any): void {
     const listEl = q<HTMLElement>('[data-role="list"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const queryEl = q<HTMLInputElement>('[data-role="query"]');
+    const semanticEl = q<HTMLInputElement>('[data-role="semantic"]');
     const useNoteBtn = q<HTMLButtonElement>('[data-act="use-note"]');
     if (!visiblePath) useNoteBtn.disabled = true;
     if (visible?.text) {
@@ -75,7 +79,7 @@ export function openRelatedNotesDialog(plugin: any): void {
     const render = () => {
         statusEl.textContent = busy
             ? statusEl.textContent
-            : `${lastLabel} · 扫描 ${scanned} 篇${truncated ? "（达到上限）" : ""} · 找到 ${hits.length} 篇`;
+            : `${lastLabel}${semanticEl.checked ? " · 语义混合" : ""} · 扫描 ${scanned} 篇${truncated ? "（达到上限）" : ""} · 找到 ${hits.length} 篇`;
         listEl.innerHTML = "";
         if (!hits.length) {
             if (!busy) listEl.innerHTML = `<div class="syfe-related__empty">没有找到足够相关的笔记；可以打开一篇内容更丰富的笔记，或换几个关键词。</div>`;
@@ -93,7 +97,7 @@ export function openRelatedNotesDialog(plugin: any): void {
                     <span class="syfe-related__barfill" style="width:${Math.max(4, Math.round((hit.score / maxScore) * 100))}%"></span>
                 </span>
                 <span class="syfe-related__snippet">${esc(hit.snippet)}</span>
-                <span class="syfe-related__meta">${esc(hit.path)}${hit.sharedTerms.length ? ` · 共同词：${esc(hit.sharedTerms.join("、"))}` : ""}</span>`;
+                <span class="syfe-related__meta">${esc(hit.path)}${hit.sharedTerms.length ? ` · 共同词：${esc(hit.sharedTerms.join("、"))}` : ""}${hit.semanticScore !== undefined ? ` · 语义 ${hit.semanticScore.toFixed(3)}` : ""}</span>`;
             row.title = hit.path;
             row.addEventListener("click", () => {
                 setPendingRef(hit.path, {path: hit.path, line: 1});
@@ -111,6 +115,7 @@ export function openRelatedNotesDialog(plugin: any): void {
         listEl.innerHTML = `<div class="syfe-related__empty">正在扫描 Markdown 并计算相似度…</div>`;
         try {
             let result;
+            const semantic = semanticEl.checked;
             if (which === "note") {
                 const latest = getVisibleMarkdownContent(plugin);
                 if (!latest?.path || !latest.text.trim()) {
@@ -120,7 +125,7 @@ export function openRelatedNotesDialog(plugin: any): void {
                     return;
                 }
                 lastLabel = `来源：${basename(latest.path)}`;
-                result = await findRelatedNotes(latest.path, latest.text);
+                result = await findRelatedNotes(latest.path, latest.text, {semantic, force});
             } else {
                 const query = queryEl.value.trim() || visible?.text || "";
                 if (!query) {
@@ -130,7 +135,7 @@ export function openRelatedNotesDialog(plugin: any): void {
                     return;
                 }
                 lastLabel = `关键词：${query.slice(0, 40)}`;
-                result = await searchRelatedNotesByQuery(query);
+                result = await searchRelatedNotesByQuery(query, {semantic, force});
             }
             hits = result.hits;
             scanned = result.scanned;
@@ -153,6 +158,9 @@ export function openRelatedNotesDialog(plugin: any): void {
         void run("query");
     });
     q<HTMLButtonElement>('[data-act="refresh"]').addEventListener("click", () => void run(mode, true));
+    semanticEl.addEventListener("change", () => {
+        void run(mode, false);
+    });
     queryEl.addEventListener("keydown", event => {
         if (event.key === "Enter") {
             event.preventDefault();
