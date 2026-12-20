@@ -32187,7 +32187,12 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-recorder__mt { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: var(--b3-border-radius); background: var(--b3-theme-surface); }
 .syfe-recorder__mt-title { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface); }
 .syfe-recorder__mt-devices { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 96px; overflow: auto; }
-.syfe-recorder__mt-device { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface); cursor: pointer; }
+.syfe-recorder__mt-device { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface); }
+.syfe-recorder__gain { width: 64px; min-width: 64px; padding: 2px 4px; font-size: 12px; }
+.syfe-recorder__mt-gain { width: 54px; min-width: 54px; }
+.syfe-recorder__mt-unit { font-size: 11px; color: var(--b3-theme-on-surface-light); }
+.syfe-recorder__markers { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0; max-height: 64px; overflow: auto; }
+.syfe-recorder__marker-chip { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 10px; font-size: 11px; color: var(--b3-theme-primary); background: var(--b3-theme-surface); border: 1px solid var(--b3-theme-primary); }
 .syfe-recorder__hint { font-size: 11px; color: var(--b3-theme-on-surface-light); line-height: 1.4; }
 .syfe-recorder__recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--b3-theme-primary); border-radius: var(--b3-border-radius); background: var(--b3-theme-surface); }
 .syfe-recorder__recovery-text { flex: 1; min-width: 180px; font-size: 12px; color: var(--b3-theme-on-surface); }

@@ -4747,14 +4747,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const maxX = Math.max(...list.map((n) => n.x + n.width));
                 const maxY = Math.max(...list.map((n) => n.y + n.height));
                 const rect = stage.getBoundingClientRect();
+                const viewW = rect.width || 1000;
+                const viewH = rect.height || 700;
                 const pad = 60;
                 const z = Math.max(0.2, Math.min(3, Math.min(
-                    (rect.width - pad * 2) / Math.max(1, maxX - minX),
-                    (rect.height - pad * 2) / Math.max(1, maxY - minY),
+                    (viewW - pad * 2) / Math.max(1, maxX - minX),
+                    (viewH - pad * 2) / Math.max(1, maxY - minY),
                 )));
                 zoom = z;
-                panX = (rect.width - (maxX - minX) * z) / 2 - minX * z;
-                panY = (rect.height - (maxY - minY) * z) / 2 - minY * z;
+                panX = (viewW - (maxX - minX) * z) / 2 - minX * z;
+                panY = (viewH - (maxY - minY) * z) / 2 - minY * z;
                 applyTransform();
             };
 
@@ -5871,6 +5873,41 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             };
             window.addEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
 
+            /** advanced-uri 的 canvasviewport 数字解析：- 不改，--N/++N 相对当前值调整。 */
+            const resolveCanvasViewportValue = (raw: unknown, current: number): number | null => {
+                const s = String(raw ?? "").trim();
+                if (!s || s === "-") return null;
+                if (s.startsWith("--") || s.startsWith("++")) {
+                    const delta = Number(s.slice(1));
+                    return Number.isFinite(delta) ? current + delta : null;
+                }
+                const n = Number(s);
+                return Number.isFinite(n) ? n : null;
+            };
+            const onCanvasUriEvent = (ev: Event) => {
+                const detail = (ev as CustomEvent).detail;
+                if (!detail || detail.path !== path) return;
+                if (Array.isArray(detail.selectNodes)) {
+                    const valid = detail.selectNodes.map((id: any) => String(id)).filter((id: string) => !!nodeById(id));
+                    if (valid.length) {
+                        selected = new Set(valid);
+                        selectedEdge = null;
+                        renderAll();
+                        zoomToSelection();
+                    }
+                }
+                if (detail.viewport && typeof detail.viewport === "object") {
+                    const nx = resolveCanvasViewportValue(detail.viewport.x, panX);
+                    if (nx !== null) panX = nx;
+                    const ny = resolveCanvasViewportValue(detail.viewport.y, panY);
+                    if (ny !== null) panY = ny;
+                    const nz = resolveCanvasViewportValue(detail.viewport.zoom, zoom);
+                    if (nz !== null) zoom = Math.max(0.2, Math.min(3, nz));
+                    applyTransform();
+                }
+            };
+            window.addEventListener("syfe:canvas-uri", onCanvasUriEvent);
+
             const onKeyDown = (ev: KeyboardEvent) => {
                 if (presentCleanup) return;
                 if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "s") {
@@ -5981,6 +6018,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 this.element.removeEventListener("keydown", onKeyDown, true);
                 commandRoot.removeEventListener("syfe:canvas-command", onCanvasCommandEvent);
                 window.removeEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
+                window.removeEventListener("syfe:canvas-uri", onCanvasUriEvent);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);
                 if (dirty) {
