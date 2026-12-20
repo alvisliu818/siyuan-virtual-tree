@@ -30851,6 +30851,62 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-mb-button__icon { display: inline-flex; align-items: center; line-height: 1; }
 .syfe-mb-button__label { line-height: 1.3; }
 
+/* --- meta-bind-embed 只读嵌入块（参考 meta-bind Embed） --- */
+.syfe-mb-embed {
+    margin: 6px 0;
+    border: 1px solid var(--b3-border-color);
+    border-left: 3px solid var(--b3-theme-primary, #4a8af4);
+    border-radius: var(--b3-border-radius, 4px);
+    background: var(--b3-theme-surface, rgba(127,127,127,.04));
+    overflow: hidden;
+}
+.syfe-mb-embed__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px;
+    font-size: 11.5px;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface-lighter, rgba(127,127,127,.08));
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-mb-embed__title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .85; }
+.syfe-mb-embed__open {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 3px;
+    background: transparent;
+    color: var(--b3-theme-primary, #4a8af4);
+    font-size: 11px;
+    line-height: 1.4;
+    padding: 0 6px;
+    cursor: pointer;
+}
+.syfe-mb-embed__open:hover { background: var(--b3-list-hover, rgba(127,127,127,.12)); }
+.syfe-mb-embed__body { padding: 6px 9px; }
+.syfe-mb-embed__content {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-background);
+    white-space: pre-wrap;
+    word-break: break-word;
+    overflow-x: auto;
+}
+.syfe-mb-embed__message {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 12px;
+    color: #d9534f;
+    background: rgba(217, 83, 79, .08);
+}
+.syfe-mb-embed[data-mb-embed-state="loading"] .syfe-mb-embed__body { font-size: 12px; opacity: .65; }
+.syfe-mb-embed[data-mb-embed-state="empty"] .syfe-mb-embed__body { display: none; }
+
 .syfe-mb-view {
     display: inline-flex; align-items: baseline; gap: 5px; vertical-align: middle;
     padding: 1px 7px; border-radius: 5px; font-size: 12.5px;
