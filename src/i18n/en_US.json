@@ -119,6 +119,7 @@
   "saveVersionNow": "Versions: Save Current Version",
   "saveVersionWithLabel": "Versions: Save Current Version with Label…",
   "openCurrentFileVersionHistory": "Versions: Open Current File History",
+  "openOneDriveHistory": "Open OneDrive History (Browse File Versions)",
   "restoreLastPreRestoreVersion": "Versions: Restore Pre-Restore Unsaved Content",
   "copyRuntimeSummary": "Copy Plugin Runtime Summary",
     "exportAllModuleData": "Export All Plugin Data",

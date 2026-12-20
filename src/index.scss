@@ -22916,6 +22916,257 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     color: var(--b3-theme-on-surface-light);
 }
 
+/* ===== 云端历史版本统一入口(OneDrive / 百度同步空间) ===== */
+.syfe-cloudhist {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-cloudhist__path {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+    user-select: text;
+}
+
+.syfe-cloudhist__muted {
+    flex: none;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-cloudhist__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-cloudhist__list-inner {
+    display: flex;
+    flex-direction: column;
+}
+
+.syfe-cloudhist__row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+    font-size: 12px;
+
+    &:last-child {
+        border-bottom: 0;
+    }
+
+    &.is-current {
+        color: var(--b3-theme-on-surface-light);
+    }
+}
+
+.syfe-cloudhist__time {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+}
+
+.syfe-cloudhist__size {
+    flex: none;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-cloudhist__badge {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 3px;
+    font-size: 10px;
+    background: var(--b3-theme-primary-lightest);
+    color: var(--b3-theme-primary);
+}
+
+.syfe-cloudhist__btns {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.syfe-cloudhist__btn {
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
+.syfe-cloudhist__previews {
+    flex: none;
+    max-height: 42%;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-cloudhist__preview {
+    flex: none;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    overflow: hidden;
+
+    > pre {
+        margin: 0;
+        padding: 8px 10px;
+        max-height: 220px;
+        overflow: auto;
+        font-family: var(--b3-font-family-code);
+        font-size: 12px;
+        line-height: 1.55;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: var(--b3-theme-background);
+    }
+}
+
+.syfe-cloudhist__preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 5px 10px;
+    font-size: 11px;
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-cloudhist__preview-close {
+    flex: none;
+    height: 22px;
+    padding: 0 6px;
+    font-size: 11px;
+}
+
+.syfe-cloudhist__error {
+    padding: 10px;
+    font-size: 11px;
+    line-height: 1.5;
+    color: var(--b3-card-error-color);
+    word-break: break-word;
+}
+
+/* ===== OneDrive 文件夹 / 总历史浏览 ===== */
+.syfe-cloudbrowse {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    padding: 12px 16px;
+    box-sizing: border-box;
+}
+
+.syfe-cloudbrowse__heading {
+    flex: none;
+    margin: 0;
+    font-size: 15px;
+}
+
+.syfe-cloudbrowse__toolbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.syfe-cloudbrowse__search {
+    flex: 1;
+    min-width: 0;
+    height: 28px;
+    font-size: 12px;
+}
+
+.syfe-cloudbrowse__refresh {
+    flex: none;
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+}
+
+.syfe-cloudbrowse__status {
+    flex: none;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.5;
+
+    .syfe-cloudhist__error {
+        padding: 0 0 6px;
+    }
+}
+
+.syfe-cloudbrowse__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+}
+
+.syfe-cloudbrowse__row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+
+    &:last-child {
+        border-bottom: 0;
+    }
+}
+
+.syfe-cloudbrowse__main {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-cloudbrowse__name {
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.syfe-cloudbrowse__path {
+    margin-top: 2px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-cloudbrowse__meta {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+    font-size: 10px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-cloudbrowse__btn {
+    flex: none;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 11px;
+}
+
 /* ===== 任务级云端历史版本文件选择 ===== */
 .syfe-odhist {
     display: flex;

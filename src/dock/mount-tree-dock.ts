@@ -45,6 +45,7 @@ import {openWithExternalApp, revealInSystemExplorer} from "../utils/external-app
 import {openSiyuanDoc, openSiyuanNotebook} from "../components/entry-menu";
 import {openTrashDialog} from "../components/trash-dialog";
 import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
+import {cloudProviderOf, openCloudHistoryDialog, openOneDriveHistoryBrowser} from "../components/od-version-dialog";
 // 顶栏横向滚动(悬停滚轮转横向),复用面包屑同款
 import {enableCrumbScroll} from "../components/path-crumbs";
 import {showBacklinkDialog} from "../components/backlink-dialog";
@@ -3227,6 +3228,24 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             icon: "iconFile",
                             label: "导入为思源文档并挂载",
                             click: () => void importAsDocAndMount(),
+                        });
+                    }
+                    // 云端历史版本:OneDrive / 百度同步空间文件走统一弹窗;
+                    // OneDrive 文件夹/根没有文件夹级版本接口,进入文件列表后再点单文件版本。
+                    const cloudProv = cloudProviderOf(fPath);
+                    if (!fIsDir && cloudProv) {
+                        fileExtra.push({
+                            icon: "iconHistory",
+                            label: "云端历史版本…",
+                            click: () => openCloudHistoryDialog(plugin, fPath),
+                        });
+                    }
+                    if (fIsDir && cloudProv === "onedrive") {
+                        const isDriveRoot = fPath.replace(/\/+$/, "") === "onedrive:";
+                        fileExtra.push({
+                            icon: "iconHistory",
+                            label: isDriveRoot ? "OneDrive 总历史…" : "OneDrive 文件夹历史…",
+                            click: () => openOneDriveHistoryBrowser(plugin, fPath, isDriveRoot),
                         });
                     }
                     showFileTreeMenu(e, fPath, fIsDir, rootEl, rootEl?.dataset.path || "", {
