@@ -206,6 +206,11 @@ export interface EditorConfig {
     closeUnsavedAction: "ask" | "discard" | "save";
     // Markdown 编辑停顿后自动保存的秒数;0 = 关闭。默认关闭，避免对远程/同步目录产生意外写入
     markdownAutoSaveSeconds: number;
+    // 底部状态栏保存状态指示器(参考 Obsidian save-control)
+    statusIndicatorEnabled: boolean;
+    savedStatusColor: string;
+    pendingStatusColor: string;
+    statusIconSizePx: number;
     rememberScrollPosition: boolean;
     // 思源文档内点击链接被接管打开文件时,用右侧分栏打开(文档与文件同屏);默认在当前页签区打开
     takeoverSplitOpen: boolean;
@@ -710,6 +715,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     newTabShowRecent: true,
     closeUnsavedAction: "ask",      // 关闭未保存页签:默认每次询问
     markdownAutoSaveSeconds: 0,      // Markdown 自动保存:默认关闭
+    statusIndicatorEnabled: true,    // 状态栏保存状态指示器:默认显示
+    savedStatusColor: "#32cd32",     // 已保存状态颜色
+    pendingStatusColor: "#00bfff",   // 待保存状态颜色
+    statusIconSizePx: 16,            // 状态图标字号(px)
     rememberScrollPosition: true,    // 记住 Markdown 光标行:默认开启
     takeoverSplitOpen: false,       // 接管打开默认在当前页签区打开
     treeBacklinkIcon: true,         // 虚拟文档树行末默认显示「查看引用」图标
