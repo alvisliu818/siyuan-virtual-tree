@@ -5404,3 +5404,12 @@
 .syfe-pl__dot--skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .5) 0 2px, transparent 2px 4px) !important; border-color: var(--b3-border-color) !important; }
 .syfe-pl__cell--is-skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .45) 0 2px, transparent 2px 4px) !important; border: 1px solid var(--b3-border-color); }
 .syfe-pl__mday--is-skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .32) 0 2px, transparent 2px 4px) !important; color: var(--b3-theme-on-surface); opacity: .78; }
+
+/* 今日页区块排序（参考 life HOME 组件排序） */
+.syfe-pl__todayorder { display: flex; flex-direction: column; gap: 7px; width: 100%; min-width: 0; }
+.syfe-pl__todayorderlist { display: flex; flex-direction: column; gap: 4px; }
+.syfe-pl__todayorderrow { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--b3-border-color); border-radius: 7px; background: var(--b3-theme-surface, rgba(128, 128, 128, .035)); }
+.syfe-pl__todayordername { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.syfe-pl__todayorderrow .syfe-pl__minibtn { min-width: 28px; padding: 2px 8px; line-height: 1.4; }
+.syfe-pl__todayorderrow .syfe-pl__minibtn:disabled { opacity: .35; cursor: default; }
+.syfe-pl__todayorder > .syfe-pl__minibtn { align-self: flex-start; }

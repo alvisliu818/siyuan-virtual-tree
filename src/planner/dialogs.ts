@@ -66,6 +66,7 @@ import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText
 import {refreshNtfySchedules, sendNtfyDigestNow, systemNotify, testNtfyImmediate} from "./remind";
 import {normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {webSearchSourceLabel} from "./web-search";
+import {DEFAULT_TODAY_SECTION_ORDER, TODAY_SECTIONS, normalizeTodaySectionOrder, type TodaySectionId} from "./today-sections";
 import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
 import {
     formatGoogleTasksSyncResult,
@@ -1948,6 +1949,73 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     heatRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "周"));
     body.appendChild(formRow("热力图跨度", heatRow));
 
+    // —— 今日页区块排序（参考 life HOME 组件排序：↑/↓ 调整，保存后写 todaySectionOrder） ——
+    const todayOrderWrap = el("div", "syfe-pl__todayorder");
+    todayOrderWrap.appendChild(el("div", "syfe-pl__formhint",
+        "「今日」页各区块的展示顺序。用 ↑/↓ 调整，点击底部保存后生效；旧配置缺少新字段时自动补齐默认顺序。"));
+    const todayOrderList = el("div", "syfe-pl__todayorderlist");
+    const todayOrderInput = document.createElement("input");
+    todayOrderInput.type = "hidden";
+    todayOrderInput.id = "syfe-pl-today-order";
+    let todayOrder: TodaySectionId[] = normalizeTodaySectionOrder(s.todaySectionOrder);
+    const syncTodayOrderInput = (): void => {
+        todayOrderInput.value = todayOrder.join(",");
+    };
+    const renderTodayOrderRows = (): void => {
+        todayOrderList.innerHTML = "";
+        todayOrder.forEach((id, i) => {
+            const def = TODAY_SECTIONS.find(x => x.id === id);
+            const row = el("div", "syfe-pl__todayorderrow");
+            row.dataset.todaySection = id;
+            row.appendChild(el("span", "syfe-pl__todayordername", def?.name ?? id));
+            const up = document.createElement("button");
+            up.type = "button";
+            up.className = "b3-button b3-button--outline syfe-pl__minibtn";
+            up.id = `syfe-pl-today-up-${id}`;
+            up.textContent = "↑";
+            up.title = "上移";
+            up.disabled = i === 0;
+            up.addEventListener("click", () => {
+                if (i <= 0) return;
+                [todayOrder[i - 1], todayOrder[i]] = [todayOrder[i], todayOrder[i - 1]];
+                syncTodayOrderInput();
+                renderTodayOrderRows();
+            });
+            const down = document.createElement("button");
+            down.type = "button";
+            down.className = "b3-button b3-button--outline syfe-pl__minibtn";
+            down.id = `syfe-pl-today-down-${id}`;
+            down.textContent = "↓";
+            down.title = "下移";
+            down.disabled = i === todayOrder.length - 1;
+            down.addEventListener("click", () => {
+                if (i >= todayOrder.length - 1) return;
+                [todayOrder[i + 1], todayOrder[i]] = [todayOrder[i], todayOrder[i + 1]];
+                syncTodayOrderInput();
+                renderTodayOrderRows();
+            });
+            row.appendChild(up);
+            row.appendChild(down);
+            todayOrderList.appendChild(row);
+        });
+    };
+    renderTodayOrderRows();
+    syncTodayOrderInput();
+    const todayOrderResetBtn = document.createElement("button");
+    todayOrderResetBtn.type = "button";
+    todayOrderResetBtn.className = "b3-button b3-button--outline syfe-pl__minibtn";
+    todayOrderResetBtn.id = "syfe-pl-today-order-reset";
+    todayOrderResetBtn.textContent = "恢复默认顺序";
+    todayOrderResetBtn.addEventListener("click", () => {
+        todayOrder = DEFAULT_TODAY_SECTION_ORDER.slice();
+        syncTodayOrderInput();
+        renderTodayOrderRows();
+    });
+    todayOrderWrap.appendChild(todayOrderList);
+    todayOrderWrap.appendChild(todayOrderInput);
+    todayOrderWrap.appendChild(todayOrderResetBtn);
+    body.appendChild(formRow("今日页区块排序", todayOrderWrap));
+
     body.appendChild(formRow("日历周号", checkboxRow("syfe-pl-calweeknum", "显示 ISO 周号", s.calShowWeekNumbers)));
     body.appendChild(formRow("隐藏周末", checkboxRow("syfe-pl-calhideweekend", "日历隐藏周六 / 周日", s.calHideWeekends)));
     const calHourRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
@@ -2176,6 +2244,7 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 reminderLeadMinutes: Math.min(120, Math.max(0, Number(val(root, "syfe-pl-lead")) || 0)),
                 weekStart: val(root, "syfe-pl-weekstart") === "0" ? 0 : 1,
                 heatmapWeeks: Math.min(53, Math.max(4, Number(val(root, "syfe-pl-heat")) || 15)),
+                todaySectionOrder: normalizeTodaySectionOrder(val(root, "syfe-pl-today-order").split(",")),
                 calShowWeekNumbers: checked(root, "syfe-pl-calweeknum"),
                 calHideWeekends: checked(root, "syfe-pl-calhideweekend"),
                 calStartHour: Math.min(23, Math.max(0, Number(val(root, "syfe-pl-calstarthour")) || 0)),

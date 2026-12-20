@@ -5,6 +5,7 @@ import {ViewCtx} from "../context";
 import {showMessage} from "siyuan";
 import {
     getData,
+    getSettings,
     getHabits,
     getTask,
     getTasks,
@@ -61,6 +62,7 @@ import {
 } from "../../utils/vault-log";
 import {getVersionedPaths, getVersions, getVersionStats} from "../../version-control/file-versions";
 import {openLocalVersionHistoryPanel, showVersionHistory} from "../../version-control/version-ui";
+import {normalizeTodaySectionOrder, type TodaySectionId} from "../today-sections";
 
 export function renderToday(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -96,17 +98,23 @@ export function renderToday(ctx: ViewCtx): void {
             </div>
         </div>`;
     container.appendChild(hero);
-    container.appendChild(buildDailyOverview(ctx, today));
-
-    container.appendChild(buildHabitSection(ctx, today, summary));
-    container.appendChild(buildTaskSection(ctx, today));
-    container.appendChild(buildCountdownSection(ctx));
-    container.appendChild(buildQuickTimerSection(ctx));
-    container.appendChild(buildRecentFilesSection(ctx));
-    container.appendChild(buildTodayChangesSection(ctx));
-    container.appendChild(buildVaultRecordsSection(ctx));
-    container.appendChild(buildGitHistorySection(ctx));
-    container.appendChild(buildSaveHistorySection(ctx));
+    // 区块顺序取自 planner 设置 todaySectionOrder（参考 life HOME 组件排序）；
+    // hero（环形概览）固定在顶部，不参与排序。
+    const sectionBuilders: Record<TodaySectionId, () => HTMLElement> = {
+        overview: () => buildDailyOverview(ctx, today),
+        habits: () => buildHabitSection(ctx, today, summary),
+        tasks: () => buildTaskSection(ctx, today),
+        countdowns: () => buildCountdownSection(ctx),
+        timer: () => buildQuickTimerSection(ctx),
+        recentFiles: () => buildRecentFilesSection(ctx),
+        todayChanges: () => buildTodayChangesSection(ctx),
+        vaultRecords: () => buildVaultRecordsSection(ctx),
+        gitHistory: () => buildGitHistorySection(ctx),
+        saveHistory: () => buildSaveHistorySection(ctx),
+    };
+    for (const id of normalizeTodaySectionOrder(getSettings().todaySectionOrder)) {
+        container.appendChild(sectionBuilders[id]());
+    }
 }
 
 // ==== 今日执行概览（对齐 Momentum DailyOverview） ====
