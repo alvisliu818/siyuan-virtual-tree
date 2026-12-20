@@ -2,6 +2,11 @@
 // 依次尝试 DuckDuckGo HTML / Lite / POST，最后回退 Wikipedia OpenSearch。
 // 网络请求复用全局 httpRequest（桌面端直连 Node https，浏览器端回退思源内核代理）。
 import {httpRequest} from "../api/http";
+import {
+    normalizeProxyBypass as normalizeExplicitProxyBypass,
+    normalizeProxyUrl as normalizeExplicitProxyUrl,
+    shouldBypassProxy,
+} from "../api/http-proxy";
 import {getNativeRequire} from "../utils/native-require";
 import {loadLocalStateJson, saveLocalStateJson} from "../utils/local-state";
 
@@ -192,7 +197,9 @@ function errText(e: unknown): string {
     return e instanceof Error ? e.message : String(e || "unknown");
 }
 
-// ==== 桌面端网络请求：优先走系统 / 思源 / 环境变量配置的 HTTP 代理 ====
+// ==== 桌面端网络请求：显式模型代理 > 系统 / 思源 / 环境变量 HTTP 代理 ====
+// 对齐 llm-hub externalWebSearch：模型管理里配置的显式代理（含排除列表与 Basic 认证）
+// 优先用于内置搜索 / Tavily / Brave；未配置时沿用系统、思源、环境变量代理探测。
 // 国内网络直连 DuckDuckGo / Wikipedia 常被阻断，而思源设置或系统代理通常已可用；
 // 这里用 Node 原生 http/tls 通过 HTTP CONNECT 隧道请求，失败再退回通用 httpRequest。
 
@@ -338,21 +345,60 @@ function rawSocketRequest(socket: any, u: URL, method: string, headers: Record<s
     });
 }
 
-async function requestViaHttpProxy(req: (m: string) => any, proxyUrl: string, targetUrl: string, method: string, headers: Record<string, string>, body: string | null, timeoutMs: number): Promise<{status: number; body: any; headers: Record<string, string>}> {
+function webSearchProxyAuthHeader(proxy: URL): string {
+    if (!proxy.username && !proxy.password) return "";
+    const user = decodeURIComponent(proxy.username || "");
+    const pass = decodeURIComponent(proxy.password || "");
+    return "Basic " + Buffer.from(`${user}:${pass}`, "utf8").toString("base64");
+}
+
+function destroyRequestOnAbort(req: any, signal?: AbortSignal): void {
+    if (!signal) return;
+    if (signal.aborted) {
+        try { req.destroy(); } catch { /* ignore */ }
+        return;
+    }
+    signal.addEventListener("abort", () => {
+        try { req.destroy(); } catch { /* ignore */ }
+    }, {once: true});
+}
+
+async function requestViaHttpProxy(
+    req: (m: string) => any,
+    proxyUrl: string,
+    targetUrl: string,
+    method: string,
+    headers: Record<string, string>,
+    body: string | null,
+    timeoutMs: number,
+    signal?: AbortSignal,
+): Promise<{status: number; body: any; headers: Record<string, string>}> {
     const http = req("http");
+    const https = req("https");
     const tls = req("tls");
     const u = new URL(targetUrl);
     const p = new URL(proxyUrl);
-    const proxyPort = Number(p.port) || 8080;
+    const isHttpsProxy = p.protocol === "https:";
+    const proxyPort = Number(p.port) || (isHttpsProxy ? 443 : 80);
+    const proxyMod = isHttpsProxy ? https : http;
+    const auth = webSearchProxyAuthHeader(p);
 
     if (u.protocol === "http:") {
         const r = await new Promise<{status: number; headers: Record<string, string>; body: any}>((resolve, reject) => {
-            const cr = http.request({
+            const reqHeaders: Record<string, string> = {
+                ...headers,
+                Host: u.host,
+                "Accept-Encoding": "identity",
+                "Proxy-Connection": "close",
+                Connection: "close",
+            };
+            if (auth) reqHeaders["Proxy-Authorization"] = auth;
+            const cr = proxyMod.request({
                 host: p.hostname,
                 port: proxyPort,
                 method,
                 path: targetUrl,
-                headers: {...headers, Host: u.host, "Accept-Encoding": "identity", "Proxy-Connection": "close", Connection: "close"},
+                headers: reqHeaders,
                 timeout: timeoutMs,
             }, (res: any) => {
                 const chunks: any[] = [];
@@ -360,6 +406,7 @@ async function requestViaHttpProxy(req: (m: string) => any, proxyUrl: string, ta
                 res.on("end", () => resolve({status: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks)}));
                 res.on("error", reject);
             });
+            destroyRequestOnAbort(cr, signal);
             cr.on("timeout", () => cr.destroy(timedOutError("请求超时")));
             cr.on("error", reject);
             if (body) cr.write(Buffer.from(body, "utf8"));
@@ -368,15 +415,20 @@ async function requestViaHttpProxy(req: (m: string) => any, proxyUrl: string, ta
         return r;
     }
 
+    const targetHost = u.hostname.replace(/^\[|\]$/g, "");
+    const targetPort = Number(u.port) || 443;
     const tunnel = await new Promise<any>((resolve, reject) => {
-        const cr = http.request({
+        const connectHeaders: Record<string, string> = {Host: `${targetHost}:${targetPort}`};
+        if (auth) connectHeaders["Proxy-Authorization"] = auth;
+        const cr = proxyMod.request({
             host: p.hostname,
             port: proxyPort,
             method: "CONNECT",
-            path: `${u.hostname}:${u.port || 443}`,
-            headers: {Host: `${u.hostname}:${u.port || 443}`},
+            path: `${targetHost}:${targetPort}`,
+            headers: connectHeaders,
             timeout: timeoutMs,
         });
+        destroyRequestOnAbort(cr, signal);
         cr.on("connect", (res: any, socket: any) => {
             if (res.statusCode !== 200) {
                 try { socket.destroy(); } catch { /* ignore */ }
@@ -389,7 +441,7 @@ async function requestViaHttpProxy(req: (m: string) => any, proxyUrl: string, ta
         cr.on("error", reject);
         cr.end();
     });
-    const tlsSock = tls.connect({socket: tunnel, servername: u.hostname, ALPNProtocols: ["http/1.1"]});
+    const tlsSock = tls.connect({socket: tunnel, servername: targetHost, ALPNProtocols: ["http/1.1"]});
     await new Promise<void>((resolve, reject) => {
         tlsSock.once("secureConnect", () => resolve());
         tlsSock.once("error", reject);
@@ -398,25 +450,75 @@ async function requestViaHttpProxy(req: (m: string) => any, proxyUrl: string, ta
     return await rawSocketRequest(tlsSock, u, method, headers, body, timeoutMs);
 }
 
-async function requestText(url: string, opts: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number} = {}): Promise<{status: number; text: string}> {
+export interface WebSearchProxyConfig {
+    proxyUrl: string;
+    proxyBypass?: string;
+}
+
+export type WebSearchProxyResolver = () => Promise<WebSearchProxyConfig | null> | WebSearchProxyConfig | null;
+
+let configuredProxyResolver: WebSearchProxyResolver | null = null;
+let proxyOverrideForTest: WebSearchProxyConfig | null | undefined;
+
+/** 插件启动时注入：读取模型管理中的全局 HTTP(S) 代理（URL + 排除主机）。 */
+export function configureWebSearchProxyResolver(resolver: WebSearchProxyResolver | null): void {
+    configuredProxyResolver = resolver;
+}
+
+/** 测试用：固定/清空联网搜索使用的显式代理；传空 proxyUrl 恢复未配置。 */
+export function setWebSearchProxyOverrideForTest(proxyUrl: string, proxyBypass = ""): void {
+    const normalized = normalizeExplicitProxyUrl(proxyUrl);
+    proxyOverrideForTest = normalized
+        ? {proxyUrl: normalized, proxyBypass: normalizeExplicitProxyBypass(proxyBypass)}
+        : null;
+}
+
+/** 解析当前生效的显式联网搜索代理；未配置/非法返回 null（回退系统/环境/思源代理探测）。 */
+export async function resolveWebSearchProxy(): Promise<WebSearchProxyConfig | null> {
+    if (proxyOverrideForTest !== undefined) return proxyOverrideForTest;
+    if (!configuredProxyResolver) return null;
+    try {
+        const raw = await configuredProxyResolver();
+        const proxyUrl = normalizeExplicitProxyUrl(raw?.proxyUrl || "");
+        if (!proxyUrl) return null;
+        return {proxyUrl, proxyBypass: normalizeExplicitProxyBypass(raw?.proxyBypass || "")};
+    } catch {
+        return null;
+    }
+}
+
+async function requestText(url: string, opts: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; signal?: AbortSignal} = {}): Promise<{status: number; text: string}> {
     const method = opts.method || "GET";
     const headers = opts.headers || {};
     const body = opts.body ?? null;
     const timeoutMs = opts.timeoutMs ?? 9000;
     const req = getNativeRequire();
     if (req) {
-        const proxy = resolveNodeProxy(req);
-        if (proxy) {
-            try {
-                const r = await requestViaHttpProxy(req, proxy, url, method, headers, body, timeoutMs);
+        const explicit = await resolveWebSearchProxy();
+        if (explicit) {
+            let bypass = false;
+            try { bypass = shouldBypassProxy(new URL(url).hostname, explicit.proxyBypass); } catch { /* ignore */ }
+            if (!bypass) {
+                const r = await requestViaHttpProxy(req, explicit.proxyUrl, url, method, headers, body, timeoutMs, opts.signal);
                 return {status: r.status, text: r.body.toString("utf8")};
-            } catch {
-                // 代理不可用/失败时回退通用 httpRequest 直连（带超时）
+            }
+        } else {
+            const proxy = resolveNodeProxy(req);
+            if (proxy) {
+                try {
+                    const r = await requestViaHttpProxy(req, proxy, url, method, headers, body, timeoutMs, opts.signal);
+                    return {status: r.status, text: r.body.toString("utf8")};
+                } catch {
+                    // 系统代理不可用/失败时回退直连（显式模型代理失败不回退，避免绕过用户配置）
+                }
             }
         }
     }
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    const onAbort = () => ctrl.abort();
+    if (opts.signal?.aborted) ctrl.abort();
+    else opts.signal?.addEventListener("abort", onAbort, {once: true});
     try {
         const resp = await httpRequest(url, {method, headers, body, timeoutMs, signal: ctrl.signal});
         return {status: resp.status, text: new TextDecoder("utf-8").decode(resp.bytes)};
@@ -425,13 +527,14 @@ async function requestText(url: string, opts: {method?: string; headers?: Record
         throw e;
     } finally {
         clearTimeout(timer);
+        opts.signal?.removeEventListener("abort", onAbort);
     }
 }
 
 /** 复用搜索的代理/直连通道发任意文本 HTTP 请求（ntfy 推送等外网请求共用） */
 export async function requestTextSmart(
     url: string,
-    opts: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number} = {},
+    opts: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number; signal?: AbortSignal} = {},
 ): Promise<{status: number; text: string}> {
     return requestText(url, opts);
 }

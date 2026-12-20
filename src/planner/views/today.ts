@@ -63,6 +63,7 @@ import {
 import {getVersionedPaths, getVersions, getVersionStats, type FileVersion} from "../../version-control/file-versions";
 import {openLocalVersionHistoryPanel, showVersionHistory} from "../../version-control/version-ui";
 import {normalizeTodaySectionOrder, type TodaySectionId} from "../today-sections";
+import {MOUNT_TREE_DOCK_TYPE} from "../../constants";
 
 export function renderToday(ctx: ViewCtx): void {
     const {plugin, container} = ctx;
@@ -1241,10 +1242,28 @@ function buildSaveHistorySection(ctx: ViewCtx): HTMLElement {
     pulseHeaderBtn(sec, "全部历史", "打开本地版本历史（全部文件）", () => {
         openLocalVersionHistoryPanel(ctx.plugin as any, "", true);
     });
-    pulseHeaderBtn(sec, "云端历史", "查看 OneDrive 云端历史版本", () => {
-        showMessage("OneDrive 文件可在挂载面板打开后，点击编辑器顶部「☁ 云端版本」查看云端历史；同步任务的云端历史见 OneDrive 同步面板。", 4200, "info");
+    pulseHeaderBtn(sec, "云端历史", "OneDrive / 百度同步空间：在挂载面板右键文件 →「云端历史版本」", () => {
+        const revealed = revealMountTreePanelForCloudHistory();
+        showMessage(
+            revealed
+                ? "在挂载面板右键 OneDrive / 百度网盘文件 →「云端历史版本」。"
+                : "请先打开「虚拟文档树」挂载面板，再右键 OneDrive / 百度网盘文件 →「云端历史版本」。",
+            4200,
+            "info",
+        );
     });
     return sec;
+}
+
+/** 参考 life HOME「云端历史」按钮：切到 virtual-tree 的挂载面板（不可见则点 dock 图标）。 */
+function revealMountTreePanelForCloudHistory(): boolean {
+    const panel = document.querySelector(".syfe-mtree-dock") as HTMLElement | null;
+    const visible = !!panel && panel.getClientRects().length > 0;
+    if (visible) return true;
+    const dockItem = document.querySelector(`.dock__item[data-type$="${MOUNT_TREE_DOCK_TYPE}"]`) as HTMLElement | null;
+    if (!dockItem) return false;
+    dockItem.click();
+    return true;
 }
 /** Dock 用:只要今天习惯那一小片 */
 export function renderTodayHabitsOnly(ctx: ViewCtx): void {

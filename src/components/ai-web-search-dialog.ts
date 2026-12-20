@@ -17,7 +17,7 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
         title: "联网搜索设置",
         width: "620px",
         content: `<div class="b3-dialog__content syfe-websearch">
-            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的服务。内置搜索无需 API Key（DuckDuckGo → Wikipedia）；Tavily / Brave 使用各自 API Key，失败时不会自动回退。</div>
+            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的服务。内置搜索无需 API Key（DuckDuckGo → Wikipedia）；Tavily / Brave 使用各自 API Key，失败时不会自动回退。桌面端会优先复用「AI 模型管理 → 网络代理」中的显式代理与排除列表；未配置时沿用系统 / 环境 / 思源代理。</div>
             <label class="syfe-websearch__field">搜索服务
                 <select class="b3-select fn__block" id="syfe-websearch-provider">
                     <option value="auto">内置免 Key（DuckDuckGo / Wikipedia）</option>

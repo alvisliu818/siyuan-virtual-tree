@@ -740,7 +740,8 @@ export function openPropertyBrowserDialog(plugin: any): void {
         });
     };
     const renderViewOrder = () => {
-        viewOrderEl.innerHTML = prefs.viewOrder.map((v, idx) => `<div class="syfe-pbrowser__vieworder-row" data-view-index="${idx}">
+        viewOrderEl.innerHTML = prefs.viewOrder.map((v, idx) => `<div class="syfe-pbrowser__vieworder-row" data-view-index="${idx}" data-view-row="${v}">
+            <span class="syfe-pbrowser__viewdrag" draggable="true" data-view-drag="${v}" title="拖拽排序">⠿</span>
             <label><input type="checkbox" data-view-enabled="${v}" ${prefs.disabledViews.includes(v) ? "" : "checked"}> ${VIEW_LABELS[v]}视图</label>
             <button type="button" class="b3-button b3-button--outline" data-view-move="up" data-view-key="${v}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
             <button type="button" class="b3-button b3-button--outline" data-view-move="down" data-view-key="${v}" ${idx === prefs.viewOrder.length - 1 ? "disabled" : ""} title="下移">↓</button>
@@ -1282,6 +1283,63 @@ export function openPropertyBrowserDialog(plugin: any): void {
         renderViewButtons();
         page = 0;
         renderResults();
+    });
+    // 视图顺序拖拽排序（参考 vault-explorer 设置页拖拽手柄；↑/↓ 按钮保留可用）
+    let dragViewKey: ViewMode | null = null;
+    const clearViewDragMarks = () => {
+        viewOrderEl.querySelectorAll(".is-dragging, .is-drag-over").forEach(el => el.classList.remove("is-dragging", "is-drag-over"));
+    };
+    viewOrderEl.addEventListener("dragstart", (e) => {
+        const handle = (e.target as HTMLElement).closest("[data-view-drag]") as HTMLElement | null;
+        if (!handle) return;
+        const key = handle.dataset.viewDrag as ViewMode | undefined;
+        if (!key || !VIEW_KEYS.includes(key)) return;
+        dragViewKey = key;
+        const row = handle.closest("[data-view-row]") as HTMLElement | null;
+        row?.classList.add("is-dragging");
+        if (e.dataTransfer) {
+            e.dataTransfer.effectAllowed = "move";
+            e.dataTransfer.setData("text/plain", key);
+        }
+    });
+    viewOrderEl.addEventListener("dragover", (e) => {
+        if (!dragViewKey) return;
+        const row = (e.target as HTMLElement).closest("[data-view-row]") as HTMLElement | null;
+        if (!row) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+        viewOrderEl.querySelectorAll(".is-drag-over").forEach(el => { if (el !== row) el.classList.remove("is-drag-over"); });
+        row.classList.add("is-drag-over");
+    });
+    viewOrderEl.addEventListener("dragleave", (e) => {
+        const row = (e.target as HTMLElement).closest("[data-view-row]") as HTMLElement | null;
+        if (row && !row.contains(e.relatedTarget as Node | null)) row.classList.remove("is-drag-over");
+    });
+    viewOrderEl.addEventListener("drop", (e) => {
+        const row = (e.target as HTMLElement).closest("[data-view-row]") as HTMLElement | null;
+        if (!row || !dragViewKey) return;
+        e.preventDefault();
+        const from = dragViewKey;
+        const to = row.dataset.viewRow as ViewMode | undefined;
+        dragViewKey = null;
+        clearViewDragMarks();
+        if (!to || from === to) return;
+        const arr = prefs.viewOrder;
+        const fromIdx = arr.indexOf(from);
+        const toIdx = arr.indexOf(to);
+        if (fromIdx < 0 || toIdx < 0) return;
+        const [moved] = arr.splice(fromIdx, 1);
+        arr.splice(toIdx, 0, moved);
+        persist();
+        renderViewOrder();
+        renderViewButtons();
+        page = 0;
+        renderResults();
+        statusText(`已调整视图顺序：${VIEW_LABELS[from]} → ${VIEW_LABELS[to]} 位置`);
+    });
+    viewOrderEl.addEventListener("dragend", () => {
+        dragViewKey = null;
+        clearViewDragMarks();
     });
     coverSrcEl.addEventListener("click", (e) => {
         const btn = (e.target as HTMLElement).closest("[data-cover-move]") as HTMLElement | null;
