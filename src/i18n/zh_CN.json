@@ -121,6 +121,8 @@
   "openCurrentFileVersionHistory": "版本：打开当前文件版本历史",
   "restoreLastPreRestoreVersion": "版本：恢复上次恢复前的未保存内容",
   "copyRuntimeSummary": "复制插件运行摘要",
+    "exportAllModuleData": "导出全部模块数据",
+    "generateModuleHealthReport": "生成插件体检报告",
   "openVaultSnapshot": "库快照",
   "openCommandPalette": "命令面板",
   "openCustomMenu": "自定义命令菜单",

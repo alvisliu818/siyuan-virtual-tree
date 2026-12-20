@@ -3,7 +3,8 @@
 // - 采集 JS 堆内存、运行时长、本地版本历史、最近使用与错误/警告计数；
 // - 底部状态栏常驻显示内存占用（可被状态栏整理隐藏），点击打开「运行情况」；
 // - 收集运行期 console.error / 未捕获异常（环形缓冲，最多 50 条）；
-// - 生成 Markdown 报告 / 纯文本运行摘要，可复制反馈问题。全程只读。
+// - 生成 Markdown 报告 / 纯文本运行摘要，可复制反馈问题；
+// - 数据治理：模块数据文件清单、导出全部数据备份、导入恢复、单文件导出/导入/归档重置、生成体检报告。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {readDir} from "../api/file";
@@ -17,6 +18,19 @@ import {
     syncUnifiedIndex,
     indexCurrentEditorFile,
 } from "../utils/index-manager";
+import {
+    readPluginDataInventory,
+    buildDataGovernanceMarkdown,
+    exportPluginDataBackup,
+    importPluginDataBackup,
+    exportPluginDataFile,
+    importPluginDataFile,
+    resetPluginDataFile,
+    writeDiagnosticWorkspaceFile,
+    dataStamp,
+    validatePluginDataBackup,
+    type PluginDataInventory,
+} from "../utils/data-governance";
 
 interface LogEntry {
     time: number;
@@ -334,6 +348,13 @@ export async function collectDiagnostics(plugin: Plugin): Promise<string> {
         lines.push("");
     }
 
+    try {
+        const inv = await readPluginDataInventory(plugin);
+        lines.push(buildDataGovernanceMarkdown(inv));
+    } catch (e) {
+        lines.push(`## 数据治理\n- 暂不可用：${(e as Error)?.message || e}\n`);
+    }
+
     lines.push("## 最近的错误 / 警告");
     if (!logs.length) {
         lines.push("- 本次运行没有捕获到错误或警告");
@@ -344,6 +365,26 @@ export async function collectDiagnostics(plugin: Plugin): Promise<string> {
     }
     return lines.join("\n");
 }
+
+/** 导出全部模块数据到 `<workspace>/data/Diagnostics/模块数据-<时间>.json`。 */
+export function exportAllModuleData(plugin: Plugin): {path: string; included: number; skipped: number; bytes: number} {
+    const res = exportPluginDataBackup(plugin);
+    return {
+        path: res.path,
+        included: res.backup.stats.included,
+        skipped: res.backup.stats.skipped,
+        bytes: res.backup.stats.includedBytes,
+    };
+}
+
+/** 生成插件体检 Markdown 并写入 `<workspace>/data/Diagnostics/插件体检-<时间>.md`。 */
+export async function generateModuleHealthReport(plugin: Plugin): Promise<string> {
+    const report = await collectDiagnostics(plugin);
+    const text = report.replace(/^# 插件诊断报告/m, "# 插件体检报告");
+    return writeDiagnosticWorkspaceFile(plugin, `插件体检-${dataStamp()}.md`, text);
+}
+
+export {validatePluginDataBackup, importPluginDataBackup, exportPluginDataFile, importPluginDataFile, resetPluginDataFile};
 
 function escapeHtml(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -413,7 +454,7 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
     const dialog = new Dialog({
         title: "运行情况 · 插件诊断",
         content: `<div class="b3-dialog__content syfe-diag">
-            <div class="syfe-diag__hint">汇总运行时长、内存、错误/警告、挂载树、双链索引、本地版本与最近使用；下方可管理统一搜索索引（状态、增量补索引、重建、索引当前文件）。可复制运行摘要或完整 Markdown 报告反馈问题。</div>
+            <div class="syfe-diag__hint">汇总运行时长、内存、错误/警告、挂载树、双链索引、本地版本与最近使用；下方可管理统一搜索索引（状态、增量补索引、重建、索引当前文件）并治理插件数据（导出全部备份、导入恢复、单文件导出/重置、生成体检报告）。可复制运行摘要或完整 Markdown 报告反馈问题。</div>
             <div class="syfe-diag__rtgrid" id="syfe-diag-rtgrid"></div>
             <div class="syfe-diag__section-title">统一搜索索引管理</div>
             <div class="syfe-diag__rtgrid" id="syfe-diag-idxgrid"></div>
@@ -424,6 +465,16 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
                 <button class="b3-button b3-button--outline" id="syfe-idx-current">索引当前文件</button>
                 <span class="syfe-diag__status" id="syfe-diag-idxstatus"></span>
             </div>
+            <div class="syfe-diag__section-title">插件数据治理</div>
+            <div class="syfe-diag__rtgrid" id="syfe-diag-datacards"></div>
+            <div class="syfe-diag__actions">
+                <button class="b3-button b3-button--outline" id="syfe-diag-export-all">导出全部数据</button>
+                <button class="b3-button b3-button--outline" id="syfe-diag-import">导入恢复</button>
+                <button class="b3-button b3-button--outline" id="syfe-diag-health">生成体检报告</button>
+                <input type="file" id="syfe-diag-import-file" accept=".json,application/json" hidden>
+                <span class="syfe-diag__status" id="syfe-diag-datastatus"></span>
+            </div>
+            <div class="syfe-diag__datalist" id="syfe-diag-datafiles"></div>
             <div class="syfe-diag__actions">
                 <button class="b3-button b3-button--outline" id="syfe-diag-refresh">刷新状态</button>
                 <button class="b3-button b3-button--text" id="syfe-diag-summary">复制运行摘要</button>
@@ -439,9 +490,15 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
     const gridEl = dialog.element.querySelector("#syfe-diag-rtgrid") as HTMLElement;
     const idxGridEl = dialog.element.querySelector("#syfe-diag-idxgrid") as HTMLElement;
     const idxStatusEl = dialog.element.querySelector("#syfe-diag-idxstatus") as HTMLElement;
+    const dataCardsEl = dialog.element.querySelector("#syfe-diag-datacards") as HTMLElement;
+    const dataFilesEl = dialog.element.querySelector("#syfe-diag-datafiles") as HTMLElement;
+    const dataStatusEl = dialog.element.querySelector("#syfe-diag-datastatus") as HTMLElement;
+    const importInput = dialog.element.querySelector("#syfe-diag-import-file") as HTMLInputElement;
     const textEl = dialog.element.querySelector("#syfe-diag-text") as HTMLTextAreaElement;
     const statusEl = dialog.element.querySelector("#syfe-diag-status") as HTMLElement;
     let idxPollTimer: number | undefined;
+    let pendingImportFile: string | null = null;
+    let dataInventory: PluginDataInventory | null = null;
     const dialogAlive = (): boolean => {
         try { return !!dialog.element && dialog.element.isConnected; } catch { return false; }
     };
@@ -514,6 +571,68 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
             idxStatusEl.textContent = `读取索引状态失败：${(e as Error)?.message || e}`;
         }
     };
+    const dataKindLabels: Record<string, string> = {data: "模块数据", cache: "缓存", log: "日志", backup: "备份残留", other: "其他"};
+    const renderDataGovernance = (inv: PluginDataInventory): void => {
+        const skippedCount = inv.files.length - inv.exportableCount;
+        const cards: Array<{label: string; value: string; meta: string; level?: "ok" | "warn" | "bad"}> = [
+            {
+                label: "顶层数据文件",
+                value: `${inv.files.length} 个`,
+                meta: `合计 ${formatRuntimeBytes(inv.totalBytes)} · 子目录 ${inv.directories.length} 个`,
+            },
+            {
+                label: "模块数据",
+                value: `${inv.dataCount} 个`,
+                meta: `合计 ${formatRuntimeBytes(inv.dataBytes)}`,
+            },
+            {
+                label: "可打包备份",
+                value: `${inv.exportableCount} 个`,
+                meta: `预计 ${formatRuntimeBytes(inv.exportableBytes)} · 跳过 ${skippedCount} 个`,
+                level: inv.exportableCount ? "ok" : "warn",
+            },
+            {
+                label: "缓存 / 日志 / 备份残留 / 超大",
+                value: `${inv.cacheCount} / ${inv.logCount} / ${inv.backupCount} / ${inv.oversizedCount}`,
+                meta: inv.backupCount > 0 ? "备份残留可在下方归档清理" : "无备份残留",
+                level: inv.backupCount > 0 ? "warn" : "ok",
+            },
+        ];
+        dataCardsEl.innerHTML = cards.map(c => `
+            <div class="syfe-diag__rtcard is-${c.level || "ok"}">
+                <div class="syfe-diag__rtlabel">${escapeHtml(c.label)}</div>
+                <div class="syfe-diag__rtvalue">${escapeHtml(c.value)}</div>
+                <div class="syfe-diag__rtmeta">${escapeHtml(c.meta)}</div>
+            </div>`).join("");
+        const rows = inv.files.slice(0, 100);
+        dataFilesEl.innerHTML = rows.length ? rows.map(f => {
+            const meta = `${formatRuntimeBytes(f.size)} · ${dataKindLabels[f.kind] || f.kind}${f.keys !== null ? ` · ${f.keys} 键` : ""}${f.exportable ? "" : ` · ${f.reason || "跳过导出"}`}`;
+            return `<div class="syfe-diag__datarow" data-name="${escapeAttr(f.name)}">
+                <span class="syfe-diag__dataname" title="${escapeAttr(f.name)}">${escapeHtml(f.name)}</span>
+                <span class="syfe-diag__datameta">${escapeHtml(meta)}</span>
+                <span class="syfe-diag__dataops">
+                    <button class="b3-button b3-button--text" data-op="export">导出</button>
+                    <button class="b3-button b3-button--text" data-op="import">导入</button>
+                    <button class="b3-button b3-button--text" data-op="reset">重置</button>
+                </span>
+            </div>`;
+        }).join("") + (inv.files.length > 100 ? `<div class="syfe-diag__datamore">…另有 ${inv.files.length - 100} 个数据文件，完整清单见诊断报告</div>` : "")
+            : `<div class="syfe-diag__datamore">插件数据目录为空或尚不可用</div>`;
+    };
+    const refreshData = async (): Promise<void> => {
+        if (!dialogAlive()) return;
+        try {
+            dataInventory = await readPluginDataInventory(plugin);
+            if (!dialogAlive()) return;
+            renderDataGovernance(dataInventory);
+            dataStatusEl.textContent = `已扫描 ${dataInventory.files.length} 个文件`;
+        } catch (e) {
+            if (!dialogAlive()) return;
+            dataCardsEl.innerHTML = `<div class="syfe-diag__rtcard is-warn"><div class="syfe-diag__rtlabel">插件数据治理</div><div class="syfe-diag__rtvalue">不可用</div><div class="syfe-diag__rtmeta">${escapeHtml((e as Error)?.message || String(e))}</div></div>`;
+            dataFilesEl.innerHTML = "";
+            dataStatusEl.textContent = `扫描数据目录失败：${(e as Error)?.message || e}`;
+        }
+    };
     const collect = async (includeReport = true) => {
         statusEl.textContent = "收集中…";
         try {
@@ -573,8 +692,106 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
             showMessage(`索引当前文件失败：${(e as Error)?.message || e}`, 3200, "error");
         }
     });
+    (dialog.element.querySelector("#syfe-diag-export-all") as HTMLButtonElement).addEventListener("click", () => {
+        dataStatusEl.textContent = "正在打包全部模块数据…";
+        try {
+            const res = exportAllModuleData(plugin);
+            dataStatusEl.textContent = `已导出 ${res.included} 个数据文件（跳过 ${res.skipped} 个）：${res.path}`;
+            showMessage(`已导出全部模块数据：${res.path}`, 3500, "info");
+        } catch (e) {
+            dataStatusEl.textContent = `导出失败：${(e as Error)?.message || e}`;
+            showMessage(`导出全部模块数据失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    });
+    (dialog.element.querySelector("#syfe-diag-import") as HTMLButtonElement).addEventListener("click", () => {
+        pendingImportFile = null;
+        importInput.value = "";
+        importInput.click();
+    });
+    (dialog.element.querySelector("#syfe-diag-health") as HTMLButtonElement).addEventListener("click", async () => {
+        dataStatusEl.textContent = "正在生成插件体检报告…";
+        try {
+            const p = await generateModuleHealthReport(plugin);
+            dataStatusEl.textContent = `体检报告已写入：${p}`;
+            showMessage(`插件体检报告已生成：${p}`, 3500, "info");
+            await collect(true);
+        } catch (e) {
+            dataStatusEl.textContent = `生成体检报告失败：${(e as Error)?.message || e}`;
+            showMessage(`生成体检报告失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    });
+    dataFilesEl.addEventListener("click", (ev) => {
+        const btn = (ev.target as HTMLElement)?.closest?.("button[data-op]") as HTMLButtonElement | null;
+        if (!btn) return;
+        const row = btn.closest(".syfe-diag__datarow") as HTMLElement | null;
+        const name = row?.dataset.name || "";
+        if (!name) return;
+        const op = btn.dataset.op;
+        if (op === "export") {
+            try {
+                const res = exportPluginDataFile(plugin, name);
+                dataStatusEl.textContent = `已导出 ${name}（${formatRuntimeBytes(res.size)}）：${res.path}`;
+                showMessage(`已导出数据文件：${res.path}`, 3000, "info");
+            } catch (e) {
+                dataStatusEl.textContent = `导出 ${name} 失败：${(e as Error)?.message || e}`;
+                showMessage(`导出失败：${(e as Error)?.message || e}`, 3500, "error");
+            }
+        } else if (op === "import") {
+            pendingImportFile = name;
+            importInput.value = "";
+            importInput.click();
+        } else if (op === "reset") {
+            if (typeof window.confirm === "function" && !window.confirm(`归档重置数据文件「${name}」？原文件会移动到 data/Diagnostics/reset-backups，不会直接删除。`)) return;
+            try {
+                const res = resetPluginDataFile(plugin, name);
+                dataStatusEl.textContent = `已归档重置 ${name}：${res.archivedPath || "已完成"}`;
+                showMessage(`已归档重置：${name}（刷新界面后生效）`, 3200, "info");
+                void refreshData();
+                void collect(true);
+            } catch (e) {
+                dataStatusEl.textContent = `重置 ${name} 失败：${(e as Error)?.message || e}`;
+                showMessage(`重置失败：${(e as Error)?.message || e}`, 3500, "error");
+            }
+        }
+    });
+    importInput.addEventListener("change", async () => {
+        const file = importInput.files && importInput.files[0];
+        if (!file) return;
+        dataStatusEl.textContent = `读取备份 ${file.name}…`;
+        try {
+            const text = await file.text();
+            if (pendingImportFile) {
+                const target = pendingImportFile;
+                if (typeof window.confirm === "function" && !window.confirm(`用备份文件「${file.name}」覆盖数据文件「${target}」？当前文件会先保存为 .bak-preimport 备份。`)) {
+                    dataStatusEl.textContent = "已取消导入";
+                    return;
+                }
+                const res = importPluginDataFile(plugin, target, text);
+                dataStatusEl.textContent = `已恢复单文件 ${res.restored}${res.preImportBackup ? `（原文件备份：${res.preImportBackup}）` : ""}`;
+                showMessage(`已恢复数据文件：${res.restored}`, 3200, "info");
+            } else {
+                const backup = validatePluginDataBackup(text);
+                if (typeof window.confirm === "function" && !window.confirm(`从备份恢复 ${Object.keys(backup.files).length} 个数据文件？同名文件会先保存为 .bak-preimport 备份，备份之后新增的文件保持不变。`)) {
+                    dataStatusEl.textContent = "已取消导入";
+                    return;
+                }
+                const res = importPluginDataBackup(plugin, text);
+                dataStatusEl.textContent = `已恢复 ${res.restored.length} 个数据文件（原文件自动备份 ${res.preImportBackups.length} 个），请重载界面使配置生效`;
+                showMessage(`已恢复 ${res.restored.length} 个数据文件，请重载界面`, 3800, "info");
+            }
+            await refreshData();
+            await collect(true);
+        } catch (e) {
+            dataStatusEl.textContent = `导入失败：${(e as Error)?.message || e}`;
+            showMessage(`导入失败：${(e as Error)?.message || e}`, 4000, "error");
+        } finally {
+            pendingImportFile = null;
+            importInput.value = "";
+        }
+    });
     void collect(true);
     void refreshIndexStatus();
+    void refreshData();
 }
 
 function updateRuntimeStatus(): void {
