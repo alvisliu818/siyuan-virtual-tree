@@ -661,6 +661,22 @@ import {
     type AudioProcessingConstraints,
     type ChannelMode,
 } from "./utils/audio-tools";
+import {
+    applyNoiseGateToChannel as runAudioCleanupGateSamples,
+    describeAudioCleanupResult,
+    findAudioEmbeds as findAudioEmbedsInNote,
+    gateShouldOpen as audioCleanupGateShouldOpen,
+    hasActiveChange as audioCleanupHasActiveChange,
+    normalizeAudioDspConfig as normalizeAudioCleanupConfig,
+    planProcessedAudioNoteEdit,
+    processAudioCleanupFile as runAudioCleanupProcessedFile,
+    resolveAudioDspConfig as resolveAudioCleanupConfig,
+    resolveVoiceBoostStages,
+    runAudioCleanupFlow as runAudioCleanupFlowTask,
+    type AudioCleanupConfigInput,
+    type AudioCleanupFlowOptions,
+    type ProcessedAudioNoteEditOptions,
+} from "./utils/audio-cleanup";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
@@ -8225,6 +8241,67 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {ok: true, path: res.path, bytes: res.bytes.length, options: res.options};
     }
 
+    // 测试/脚本用:参考 audio-recorder 清理链（高通/噪声门/电平 + 声道降混）另存处理后 WAV
+    async cleanupAudioProcessedForTest(audioPath: string, config: AudioCleanupConfigInput = {}, outDir?: string) {
+        const res = await runAudioCleanupProcessedFile(audioPath, config, outDir);
+        return {
+            ok: true,
+            path: res.path,
+            bytes: res.bytes.length,
+            config: res.config,
+            sampleRate: res.sampleRate,
+            channels: res.channels,
+            duration: res.duration,
+        };
+    }
+
+    // 测试/脚本用:完整清理流程（写副本 → 替换/插入可见笔记嵌入 → 可选删源）
+    async cleanupAudioFlowForTest(
+        audioPath: string,
+        config: AudioCleanupConfigInput = {},
+        options: AudioCleanupFlowOptions = {},
+    ) {
+        const res = await runAudioCleanupFlowTask(this, audioPath, config, options);
+        return {
+            ok: true,
+            ...res,
+            message: describeAudioCleanupResult(res),
+        };
+    }
+
+    // 测试/脚本用:音频清理纯函数（默认配置、归一化、阶段启用判断、门限决策/采样处理、笔记嵌入计划）
+    resolveAudioCleanupConfigForTest(settings: any = {}) {
+        return resolveAudioCleanupConfig(settings || {});
+    }
+
+    audioCleanupStagesForTest(settings: any = {}) {
+        return resolveVoiceBoostStages(settings || {});
+    }
+
+    audioCleanupNormalizeForTest(config: AudioCleanupConfigInput = {}) {
+        return normalizeAudioCleanupConfig(config || {});
+    }
+
+    audioCleanupHasActiveChangeForTest(config: AudioCleanupConfigInput = {}) {
+        return audioCleanupHasActiveChange(normalizeAudioCleanupConfig(config || {}));
+    }
+
+    audioCleanupGateDecisionForTest(rmsDb: number, thresholdDb: number, hysteresisDb: number, currentlyOpen: boolean) {
+        return audioCleanupGateShouldOpen(rmsDb, thresholdDb, hysteresisDb, currentlyOpen);
+    }
+
+    audioCleanupGateSamplesForTest(samples: number[], sampleRate: number, thresholdDb: number) {
+        return Array.from(runAudioCleanupGateSamples(Float32Array.from(samples.map(Number)), sampleRate, thresholdDb));
+    }
+
+    audioCleanupFindEmbedsForTest(content: string, notePath: string, sourcePath: string) {
+        return findAudioEmbedsInNote(content, notePath, sourcePath);
+    }
+
+    audioCleanupPlanNoteEditForTest(content: string, options: ProcessedAudioNoteEditOptions) {
+        return planProcessedAudioNoteEdit(content, options);
+    }
+
     // 测试/脚本用:转换音频为 WAV(支持声道降混模式)
     async convertAudioToWavForTest(audioPath: string, outDir?: string, channelMode: ChannelMode | string = "source") {
         const res = await runAudioConvertWav(audioPath, outDir, channelMode);
@@ -12843,6 +12920,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             backlinkScanWhitelist: this.backlinkScanWhitelistInput?.value ?? "",
             mediaHotkeyMark: normalizeHotkeyText(this.mediaHotkeyMarkInput?.value ?? ""),
             mediaHotkeyInsert: normalizeHotkeyText(this.mediaHotkeyInsertInput?.value ?? ""),
+            cleanupHighPassEnabled: this.config?.cleanupHighPassEnabled !== false,
+            cleanupHighPassHz: this.config?.cleanupHighPassHz ?? DEFAULT_CONFIG.cleanupHighPassHz,
+            cleanupNoiseGateEnabled: this.config?.cleanupNoiseGateEnabled === true,
+            cleanupNoiseGateThresholdDb: this.config?.cleanupNoiseGateThresholdDb ?? DEFAULT_CONFIG.cleanupNoiseGateThresholdDb,
+            cleanupLevelingEnabled: this.config?.cleanupLevelingEnabled === true,
+            cleanupLevelingMakeupDb: this.config?.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb,
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             startTabTitle: (this.startTabTitleInput?.value || "").trim(),

@@ -1180,6 +1180,25 @@ export function jumpToNextTemplateCursor(
     return false;
 }
 
+// 当前可见且可编辑的 Markdown 页签的路径与正文（跳过阅读模式）。
+// 音频清理后替换/插入嵌入时用：保证后续能整篇回写并保存。
+export function getVisibleEditableMarkdownContent(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): {path: string; text: string; tab: any} | null {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        if (inst._mode === "reading") continue;
+        const text = inst._cm6?.getValue()
+            ?? inst._structured?.getValue()
+            ?? inst._model?.getValue()
+            ?? "";
+        return {path: inst.data?.path || inst._path || "", text, tab: inst};
+    }
+    return null;
+}
+
 // 当前可见 Markdown 页签的路径与正文(文档要点/清洗等只读工具用)。
 export function getVisibleMarkdownContent(
     plugin: {getOpenedTab(): { [key: string]: any[] }},

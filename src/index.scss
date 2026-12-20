@@ -32656,7 +32656,10 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-audio-tools__card { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
 .syfe-audio-tools__title { font-weight: 600; }
 .syfe-audio-tools__row label { display: flex; flex-direction: column; gap: 4px; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-audio-tools__stages { align-items: flex-start; }
+.syfe-audio-tools__stage span { display: flex; align-items: center; gap: 4px; color: var(--b3-theme-on-background); }
 .syfe-audio-tools__row input { width: 110px; box-sizing: border-box; }
+.syfe-audio-tools__row input[type="checkbox"] { width: auto; }
 .syfe-audio-tools__outputs { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
 .syfe-audio-tools__output { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: var(--b3-theme-surface-lighter); }
 .syfe-audio-tools__output code { flex: 1; font-size: 12px; word-break: break-all; }

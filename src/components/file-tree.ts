@@ -1839,6 +1839,13 @@ export function showFileTreeMenu(
                     label: "重试失败片段…",
                     click: () => void actions.plugin.retryFailedAudioParts?.(path),
                 });
+                menu.addItem({
+                    icon: "iconEdit",
+                    label: "清理音频…",
+                    click: () => {
+                        void actions.plugin.openAudioTools?.(path);
+                    },
+                });
             }
         }
     }
