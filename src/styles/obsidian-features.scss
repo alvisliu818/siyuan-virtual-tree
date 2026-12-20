@@ -627,6 +627,12 @@
 .syfe-linter__custom-pattern { flex: 1.2; min-width: 120px; }
 .syfe-linter__custom-arrow { opacity: .6; }
 .syfe-linter__custom-flags { width: 72px; flex: none; }
+/* 0.6.272 Linter 规则参数（YAML 键 / 数组样式 / 拼写纠错） */
+.syfe-linter__options { margin: 8px 0 10px; padding: 10px 12px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-linter__opt-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 12px; margin-top: 6px; }
+.syfe-linter__opt-item { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--b3-theme-on-surface-light); min-width: 0; }
+.syfe-linter__opt-item input, .syfe-linter__opt-item select, .syfe-linter__opt-item textarea { width: 100%; box-sizing: border-box; }
+.syfe-linter__opt-wide { margin-top: 8px; }
 
 /* 0.6.88 PDF 标注中心扫描设置 */
 .syfe-pdfcenter__settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--b3-border-color); border-radius: 6px; }

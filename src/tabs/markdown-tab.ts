@@ -7,6 +7,7 @@ import {openFileOnMobile} from "./mobile-open";
 import Vditor from "vditor";
 import {MARKDOWN_TAB_TYPE, getImageMime, getMediaMime, isMarkdownFile} from "../constants";
 import {basename, dirname, sepFor, isSiyuanPath, isRemotePath, isSydocPath, docIdOfSydoc, isSyFilePath} from "../utils/path";
+import {applyPasteRules} from "../utils/linter";
 import {getDocBlockDOM, sanitizeProtyleDOM} from "../api/block-io";
 import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
@@ -159,6 +160,8 @@ export interface IPluginForMarkdownTab {
     getActiveMediaState?(): Record<string, any> | null;
     /** 对当前可见媒体页签执行播放动作(togglePlay / ab-clear 等) */
     runMediaAction?(action: string, arg?: any): any;
+    /** Linter 配置同步缓存（用于 Markdown 粘贴清理规则） */
+    getLinterConfigSync?(): any;
 }
 
 // Tab 实例上附加的字段
@@ -1902,6 +1905,21 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 syncModeButtons();
                 const editor = createEditor(self._contentEl!, self._model!, path, plugin.config, save, plugin);
                 self._editor = editor;
+                // Linter 粘贴清理规则（源码模式 Monaco）：粘贴完成后按被粘贴区间做一次清理并替换。
+                editor.onDidPaste((e) => {
+                    if (self._editor !== editor) return;
+                    const model = editor.getModel();
+                    if (!model) return;
+                    const pastedRange = e.range;
+                    const pastedText = model.getValueInRange(pastedRange);
+                    if (!pastedText) return;
+                    const lineContent = model.getLineContent(pastedRange.startLineNumber).slice(0, Math.max(0, pastedRange.startColumn - 1));
+                    const cfg = plugin.getLinterConfigSync?.();
+                    if (!cfg) return;
+                    const nextText = applyPasteRules(pastedText, cfg, {lineContent, selectedText: ""});
+                    if (nextText === pastedText) return;
+                    editor.executeEdits("syfe-linter-paste", [{range: pastedRange, text: nextText, forceMoveMarkers: true}]);
+                });
                 editor.onDidChangeModelContent(() => {
                     markDirty(path, true);
                     updateDirtyUI(true);
@@ -2683,6 +2701,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 nativeCopy: () => !!self._cm6,
                 // 结构化内核:选区直接序列化为 Markdown(带图片原始路径)
                 selectionMarkdown: () => self._structured ? self._structured.selectionMarkdown() : null,
+                linterConfig: () => plugin.getLinterConfigSync?.() ?? null,
             });
             // 供 openMarkdownTab 复用已开页签时直接定位(思源正文点带位置的链接走这里)
             self._applyFileRef = (ref: FileRef) => applyFileRef(self, ref);

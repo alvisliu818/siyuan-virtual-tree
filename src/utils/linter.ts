@@ -16,6 +16,9 @@ export type LinterRuleId =
     | "escapeYamlSpecialCharacters"
     | "yamlTimestamps"
     | "moveInlineFieldsToYaml"
+    | "removeYamlKeys"
+    | "forceYamlEscape"
+    | "formatYamlArray"
     | "headingIncrement"
     | "headingStartLine"
     | "headingBlank"
@@ -47,6 +50,15 @@ export type LinterRuleId =
     | "twoSpacesLineBreak"
     | "properEllipsis"
     | "quoteStyle"
+    | "autoCorrectCommonMisspellings"
+    | "addBlockquoteIndentationOnPaste"
+    | "preventDoubleChecklistIndicatorOnPaste"
+    | "preventDoubleListItemIndicatorOnPaste"
+    | "properEllipsisOnPaste"
+    | "removeHyphensOnPaste"
+    | "removeLeadingOrTrailingWhitespaceOnPaste"
+    | "removeLeftoverFootnotesFromQuoteOnPaste"
+    | "removeMultipleBlankLinesOnPaste"
     | "fenceFormat"
     | "defaultCodeFenceLanguage"
     | "convertSpacesToTabs"
@@ -82,6 +94,9 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "escapeYamlSpecialCharacters", label: "YAML 值特殊字符转义", description: "对包含 `: `、单引号或双引号的 YAML 标量值自动加双引号并转义；跳过已加引号、数组与块标量", group: "YAML Frontmatter", defaultOn: false},
     {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入 `date created`（已有则保留）与 `date modified`（每次格式化更新），格式 `YYYY-MM-DDTHH:mm:ss` 本地时间；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
     {id: "moveInlineFieldsToYaml", label: "Dataview 行内字段移入 YAML", description: "把整行 `key:: value` 与正文里的 `[key:: value]` / `(key:: value)` 移入 frontmatter；跳过列表项、任务、引用块、代码与已存在的 YAML 键，多值合并为数组，tags/aliases 使用数组", group: "YAML Frontmatter", defaultOn: false},
+    {id: "removeYamlKeys", label: "移除指定 YAML 键", description: "删除 frontmatter 中配置的顶层键及其缩进内容（在下方「YAML 键」中输入，逗号或换行分隔；支持带冒号的键名）", group: "YAML Frontmatter", defaultOn: false},
+    {id: "forceYamlEscape", label: "强制给指定 YAML 值加引号", description: "把配置的 YAML 标量键值强制写成双引号或单引号（跳过数组、多行块、空值与嵌套结构）；在下方填写键名", group: "YAML Frontmatter", defaultOn: false},
+    {id: "formatYamlArray", label: "统一 YAML 数组写法", description: "把 frontmatter 的数组在单行 `[a, b]` 与多行 `- a` 之间转换；可设置默认样式，并单独指定强制单行/多行的键", group: "YAML Frontmatter", defaultOn: false},
     {id: "headingIncrement", label: "标题层级不跳级", description: "标题级别一次最多比上一个标题深一级，例如 H2 后直接出现 H4 会改为 H3", group: "标题与结构", defaultOn: true},
     {id: "headingStartLine", label: "标题从行首开始", description: "去掉标题 `#` 前面的空格/Tab，确保 Markdown 能将其识别为标题", group: "标题与结构", defaultOn: true},
     {id: "headingBlank", label: "标题前后留空行", description: "确保 ATX 标题前后各有一个空行（文首/文末与代码块内除外）", group: "标题与结构", defaultOn: true},
@@ -113,6 +128,15 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "twoSpacesLineBreak", label: "段落续行补两个空格", description: "同一段落、引用块或列表项内换行续行时在行尾补两个空格；已有两个空格、`\\` 硬换行或后接新结构时跳过", group: "正文格式", defaultOn: false},
     {id: "properEllipsis", label: "三个点改省略号", description: "把正文中恰好三个连续的点 `...` 替换为 `…`；跳过代码块、行内代码、链接目标与 URL", group: "正文格式", defaultOn: false},
     {id: "quoteStyle", label: "弯引号统一为直引号", description: "把正文中的弯双引号 `“”` 改为 `\"`、弯单引号 `‘’` 改为 `'`；跳过代码块与行内代码", group: "正文格式", defaultOn: false},
+    {id: "autoCorrectCommonMisspellings", label: "常见英文拼写纠错", description: "按内置词典与自定义纠错表（每行 `错误=正确`）纠正常见英文拼写错误，保留全大写/首字母大写样式；跳过代码、行内代码、链接与 URL", group: "正文格式", defaultOn: false},
+    {id: "addBlockquoteIndentationOnPaste", label: "粘贴时延续引用块缩进", description: "光标所在行已是 `> ` 引用块时，粘贴的多行文本每一行都自动补上相同的引用前缀与缩进", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "preventDoubleChecklistIndicatorOnPaste", label: "粘贴时避免重复待办标记", description: "光标前已有 `- [ ] ` 时，粘贴内容开头重复的 `- [ ] ` 等复选框标记会被去掉", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "preventDoubleListItemIndicatorOnPaste", label: "粘贴时避免重复列表标记", description: "光标前已有 `- ` 列表标记时，粘贴内容开头重复的 `- ` / `* ` / `+ ` 标记会被去掉", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "properEllipsisOnPaste", label: "粘贴时三个点改省略号", description: "把粘贴文本中所有 `...` 替换为 `…`", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "removeHyphensOnPaste", label: "粘贴时合并连字符断行", description: "去掉粘贴文本里英文单词之间用于断行的 `-` / `‐`（如 PDF 复制出的 `ex-\\nample` → `example`）", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "removeLeadingOrTrailingWhitespaceOnPaste", label: "粘贴时去掉首尾空白", description: "去掉粘贴文本开头与末尾的空白与换行", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "removeLeftoverFootnotesFromQuoteOnPaste", label: "粘贴时去掉引用残留脚注", description: "移除从网页/PDF 引用复制文本中残留的 `.1`、`.2` 类脚注编号；跳过链接、图片、双链与行内代码", group: "粘贴清理（Paste）", defaultOn: false},
+    {id: "removeMultipleBlankLinesOnPaste", label: "粘贴时压缩连续空行", description: "把粘贴文本中的多个连续空行压缩成一个空行", group: "粘贴清理（Paste）", defaultOn: false},
     {id: "fenceFormat", label: "代码围栏语言与空行", description: "围栏语言小写、去掉信息串首尾空白，并在代码块前后留空行；代码内容不改动", group: "代码块与空白", defaultOn: true},
     {id: "defaultCodeFenceLanguage", label: "空代码围栏补默认语言", description: "给没有语言标识的代码围栏补 `text`；已有语言、缩进与代码内容不改动", group: "代码块与空白", defaultOn: false},
     {id: "convertSpacesToTabs", label: "行首空格转 Tab", description: "把行首每 4 个连续空格转换为一个 Tab（4 空格制），不足 4 个的空格保留；跳过 frontmatter 与代码块", group: "代码块与空白", defaultOn: false},
@@ -138,7 +162,65 @@ export interface LinterCustomRule {
     includeCode: boolean;
 }
 
-export type LinterConfig = Record<LinterRuleId, boolean> & { customRules?: LinterCustomRule[] };
+export interface LinterOptions {
+    /** removeYamlKeys：要删除的顶层 YAML 键。 */
+    yamlKeysToRemove: string[];
+    /** forceYamlEscape：强制加引号的 YAML 标量键。 */
+    forceYamlEscapeKeys: string[];
+    /** forceYamlEscape：强制使用的引号。 */
+    forceYamlEscapeChar: "\"" | "'";
+    /** formatYamlArray：未单独指定键时的数组样式。 */
+    yamlArrayDefaultStyle: "preserve" | "single-line" | "multi-line";
+    /** formatYamlArray：强制写成单行 `[a, b]` 的键。 */
+    yamlArraySingleKeys: string[];
+    /** formatYamlArray：强制写成多行 `- a` 的键。 */
+    yamlArrayMultiKeys: string[];
+    /** autoCorrectCommonMisspellings：自定义纠错行（错误=正确）。 */
+    customMisspellings: string[];
+}
+
+export type LinterConfig = Record<LinterRuleId, boolean> & {
+    customRules?: LinterCustomRule[];
+    options?: LinterOptions;
+};
+
+export function defaultLinterOptions(): LinterOptions {
+    return {
+        yamlKeysToRemove: [],
+        forceYamlEscapeKeys: [],
+        forceYamlEscapeChar: "\"",
+        yamlArrayDefaultStyle: "preserve",
+        yamlArraySingleKeys: [],
+        yamlArrayMultiKeys: [],
+        customMisspellings: [],
+    };
+}
+
+function normalizeStringList(raw: unknown): string[] {
+    const arr = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[\n,，]+/) : [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of arr) {
+        const value = String(item ?? "").trim();
+        if (!value || seen.has(value)) continue;
+        seen.add(value);
+        out.push(value);
+    }
+    return out;
+}
+
+export function normalizeLinterOptions(raw: any): LinterOptions {
+    const opt = defaultLinterOptions();
+    if (!raw || typeof raw !== "object") return opt;
+    opt.yamlKeysToRemove = normalizeStringList(raw.yamlKeysToRemove);
+    opt.forceYamlEscapeKeys = normalizeStringList(raw.forceYamlEscapeKeys);
+    opt.forceYamlEscapeChar = raw.forceYamlEscapeChar === "'" ? "'" : "\"";
+    opt.yamlArrayDefaultStyle = ["single-line", "multi-line"].includes(raw.yamlArrayDefaultStyle) ? raw.yamlArrayDefaultStyle : "preserve";
+    opt.yamlArraySingleKeys = normalizeStringList(raw.yamlArraySingleKeys);
+    opt.yamlArrayMultiKeys = normalizeStringList(raw.yamlArrayMultiKeys);
+    opt.customMisspellings = normalizeStringList(raw.customMisspellings);
+    return opt;
+}
 
 const CUSTOM_FLAGS_RE = /^[gimsuy]*$/;
 
@@ -175,7 +257,7 @@ export function sanitizeCustomRules(raw: unknown): LinterCustomRule[] {
 }
 
 export function defaultLinterConfig(): LinterConfig {
-    const cfg = {customRules: []} as unknown as LinterConfig;
+    const cfg = {customRules: [], options: defaultLinterOptions()} as unknown as LinterConfig;
     for (const rule of LINTER_RULES) cfg[rule.id] = rule.defaultOn;
     return cfg;
 }
@@ -187,6 +269,7 @@ export function normalizeLinterConfig(raw: any): LinterConfig {
             if (typeof raw[rule.id] === "boolean") cfg[rule.id] = raw[rule.id];
         }
         cfg.customRules = sanitizeCustomRules(raw.customRules);
+        cfg.options = normalizeLinterOptions(raw.options);
     }
     return cfg;
 }
@@ -469,6 +552,10 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
         blocks.forEach((b, i) => lastIndex.set(b.key.toLowerCase(), i));
         blocks = blocks.filter((b, i) => lastIndex.get(b.key.toLowerCase()) === i);
     }
+    if (cfg.removeYamlKeys) {
+        const remove = new Set((cfg.options?.yamlKeysToRemove || []).map(k => k.replace(/:$/, "").trim().toLowerCase()));
+        if (remove.size) blocks = blocks.filter(b => !remove.has(b.key.toLowerCase()));
+    }
     if (cfg.frontmatterInsertAttributes) {
         const present = new Set(blocks.map(b => b.key.toLowerCase()));
         if (!present.has("aliases") && !present.has("alias")) {
@@ -508,7 +595,45 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
             block.lines = replaceFmArrayBlock(block.lines, parsed.style, items);
         }
     }
+    if (cfg.formatYamlArray) {
+        const opt = cfg.options || defaultLinterOptions();
+        const single = new Set(opt.yamlArraySingleKeys.map(k => k.replace(/:$/, "").trim().toLowerCase()));
+        const multi = new Set(opt.yamlArrayMultiKeys.map(k => k.replace(/:$/, "").trim().toLowerCase()));
+        for (const block of blocks) {
+            const parsed = parseFmArrayBlock(block.lines);
+            if ((parsed.style !== "inline" && parsed.style !== "block") || !parsed.items.length) continue;
+            const key = block.key.toLowerCase();
+            let target = parsed.style;
+            if (multi.has(key)) target = "block";
+            else if (single.has(key)) target = "inline";
+            else if (opt.yamlArrayDefaultStyle === "multi-line") target = "block";
+            else if (opt.yamlArrayDefaultStyle === "single-line") target = "inline";
+            if (target !== parsed.style) block.lines = serializeFmArrayBlock(block.key, target, parsed.items);
+        }
+    }
     return serializeFmParts(open, close, preamble, blocks);
+}
+
+/** forceYamlEscape：把配置键的标量值强制改成指定引号形式（跳过数组、块标量、嵌套与空值）。 */
+function applyForceYamlEscape(fmLines: string[], opt: LinterOptions): string[] {
+    const keys = new Set(opt.forceYamlEscapeKeys.map(k => k.replace(/:$/, "").trim().toLowerCase()));
+    if (!keys.size || fmLines.length < 2) return fmLines;
+    const parts = parseFmParts(fmLines);
+    const quote = opt.forceYamlEscapeChar === "'" ? "'" : "\"";
+    for (const block of parts.blocks) {
+        if (!keys.has(block.key.toLowerCase())) continue;
+        if (block.lines.length !== 1) continue;
+        const first = block.lines[0];
+        const colon = first.indexOf(":");
+        if (colon < 0) continue;
+        const raw = first.slice(colon + 1).trim();
+        if (!raw || /^(\[|\{|[|>]|-\s|&|\*|!)/.test(raw)) continue;
+        const value = unquoteYamlScalar(raw);
+        if (value.includes("\n")) continue;
+        const quoted = quote === "'" ? `'${value.replace(/'/g, "''")}'` : JSON.stringify(value);
+        block.lines = [`${first.slice(0, colon)}: ${quoted}`];
+    }
+    return serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks);
 }
 
 function applyHeadingIncrement(lines: string[]): string[] {
@@ -1776,6 +1901,119 @@ function applyQuoteStyle(lines: string[]): string[] {
         .replace(/[‘’]/g, "'")));
 }
 
+// 内置常见英文拼写纠错表（键一律小写；不含容易误伤的人名/英式拼写）。
+const COMMON_MISSPELLINGS: Record<string, string> = {
+    abandonned: "abandoned", accomodate: "accommodate", acheive: "achieve", adn: "and", adress: "address",
+    agressive: "aggressive", alot: "a lot", arguement: "argument", basicly: "basically", beacuse: "because",
+    becuase: "because", begining: "beginning", beleive: "believe", buisness: "business", calender: "calendar",
+    carefull: "careful", catagory: "category", comitted: "committed", comming: "coming", concensus: "consensus",
+    definately: "definitely", differnt: "different", enviroment: "environment", existance: "existence",
+    familar: "familiar", finaly: "finally", foriegn: "foreign", futher: "further", goverment: "government",
+    immediatly: "immediately", independant: "independent", knowlege: "knowledge", langauge: "language",
+    maintainance: "maintenance", managment: "management", millenium: "millennium", neccessary: "necessary",
+    noticable: "noticeable", occassion: "occasion", occassionally: "occasionally", occured: "occurred",
+    oppurtunity: "opportunity", paralell: "parallel", particulary: "particularly", persistant: "persistent",
+    posession: "possession", priviledge: "privilege", proffesional: "professional", publically: "publicly",
+    realy: "really", recieve: "receive", recomend: "recommend", refered: "referred", responsability: "responsibility",
+    seperate: "separate", seperately: "separately", similiar: "similar", speach: "speech", succesful: "successful",
+    succesfully: "successfully", suprise: "surprise", teh: "the", thier: "their", thresold: "threshold",
+    tommorow: "tomorrow", truely: "truly", unecessary: "unnecessary", untill: "until", usefull: "useful",
+    usualy: "usually", vaccum: "vacuum", wether: "whether", whcih: "which", wich: "which", wierd: "weird",
+    writen: "written", writting: "writing",
+};
+
+function parseCustomMisspellings(lines: string[] | undefined): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const raw of lines || []) {
+        const m = /^(.+?)\s*(?:=>|->|=)\s*(.+)$/.exec(String(raw ?? "").trim());
+        if (!m) continue;
+        const from = m[1].trim().toLowerCase();
+        const to = m[2].trim();
+        if (!from || !to || /\s/.test(from) && !/^[a-z][a-z' -]*$/i.test(from)) continue;
+        out.set(from, to);
+    }
+    return out;
+}
+
+function matchMisspellingCase(original: string, replacement: string): string {
+    if (original.length > 1 && original === original.toUpperCase()) return replacement.toUpperCase();
+    if (/^[A-Z]/.test(original)) return replacement.charAt(0).toUpperCase() + replacement.slice(1);
+    return replacement;
+}
+
+function mapOutsideInlineCodeAndLinks(line: string, fn: (chunk: string) => string): string {
+    return mapLineOutsideInlineCode(line, (chunk) => chunk
+        .split(/(https?:\/\/[^\s)"'<>]+|!?\[[^\]]*\]\([^)]*\)|\[\[[^\]]+\]\])/g)
+        .map((part, i) => (i % 2 === 1 ? part : fn(part)))
+        .join(""));
+}
+
+function applyAutoCorrectMisspellings(lines: string[], opt: LinterOptions): string[] {
+    const dict = new Map<string, string>(Object.entries(COMMON_MISSPELLINGS));
+    for (const [k, v] of parseCustomMisspellings(opt.customMisspellings)) dict.set(k, v);
+    return mapOutsideFences(lines, (line) => mapOutsideInlineCodeAndLinks(line, (chunk) => chunk.replace(/[A-Za-z][A-Za-z']*/g, (word) => {
+        const hit = dict.get(word.toLowerCase());
+        return hit ? matchMisspellingCase(word, hit) : word;
+    })));
+}
+
+export interface LinterPasteContext {
+    /** 光标前当前行的文本（用于引用块缩进与重复列表/待办标记判断）。 */
+    lineContent?: string;
+    /** 当前选中的文本（防止把用户主动选中的重复标记也删掉）。 */
+    selectedText?: string;
+}
+
+export const PASTE_RULE_IDS: LinterRuleId[] = [
+    "addBlockquoteIndentationOnPaste",
+    "preventDoubleChecklistIndicatorOnPaste",
+    "preventDoubleListItemIndicatorOnPaste",
+    "properEllipsisOnPaste",
+    "removeHyphensOnPaste",
+    "removeLeadingOrTrailingWhitespaceOnPaste",
+    "removeLeftoverFootnotesFromQuoteOnPaste",
+    "removeMultipleBlankLinesOnPaste",
+];
+
+/** 应用所有已启用的粘贴清理规则（由 Markdown 编辑器粘贴事件调用；也可通过插件接口手动测试）。 */
+export function applyPasteRules(text: string, cfgIn: Partial<LinterConfig> | null | undefined, context?: LinterPasteContext): string {
+    const cfg = normalizeLinterConfig(cfgIn);
+    let out = String(text ?? "");
+    if (!out || !PASTE_RULE_IDS.some(id => cfg[id])) return out;
+    const ctx = context || {};
+    const lineContent = ctx.lineContent || "";
+    const selectedText = ctx.selectedText || "";
+
+    if (cfg.removeHyphensOnPaste) out = out.replace(/([^\s-])[-‐]\s+\n?(?=\w)/g, "$1");
+    if (cfg.properEllipsisOnPaste) out = out.replace(/\.{3}/g, "…");
+    if (cfg.removeLeftoverFootnotesFromQuoteOnPaste) {
+        out = out.split("\n").map(line => mapOutsideInlineCodeAndLinks(line, (chunk) => chunk.replace(/(?<=\D)[.,]\d+/g, ""))).join("\n");
+    }
+    if (cfg.removeMultipleBlankLinesOnPaste) {
+        out = out.replace(/\r?\n[ \t]*\r?\n(?:[ \t]*\r?\n)+/g, "\n\n");
+    }
+    if (cfg.removeLeadingOrTrailingWhitespaceOnPaste) out = out.replace(/^[\n ]+|\s+$/g, "");
+    if (cfg.preventDoubleChecklistIndicatorOnPaste
+        && /^\s*[*+-] \[[ xX]\] $/.test(lineContent)
+        && !/^\s*[*+-] \[[ xX]\] /.test(selectedText)) {
+        out = out.replace(/^\s*[*+-] \[[ xX]\]\s*/, "");
+    }
+    if (cfg.preventDoubleListItemIndicatorOnPaste
+        && /^\s*[*+-] $/.test(lineContent)
+        && !/^\s*[*+-] /.test(selectedText)) {
+        out = out.replace(/^\s*[*+-] /, "");
+    }
+    if (cfg.addBlockquoteIndentationOnPaste) {
+        const m = /^(\s*)((> ?)+) .*/.exec(lineContent);
+        if (m) {
+            const prefix = `${m[1]}${m[2]} `;
+            const body = out.trim();
+            if (body) out = body.replace(/\n/g, `\n${prefix}`);
+        }
+    }
+    return out;
+}
+
 function applyDefaultCodeFenceLanguage(lines: string[]): string[] {
     const out: string[] = [];
     let fence: FenceState | null = null;
@@ -1839,7 +2077,8 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     let fmOut = has ? parsed.fm : [];
     let body = has ? parsed.body : lines;
     if (has && (cfg.frontmatterSpacing || cfg.frontmatterDuplicate || cfg.frontmatterSort || cfg.frontmatterCompact
-        || cfg.frontmatterTagsFormat || cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort || cfg.frontmatterInsertAttributes)) {
+        || cfg.frontmatterTagsFormat || cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort || cfg.frontmatterInsertAttributes
+        || cfg.removeYamlKeys || cfg.formatYamlArray)) {
         fmOut = applyFrontmatter(fmOut, cfg);
     }
     if (cfg.fileNameHeading) body = applyFileNameHeading(body, opts?.fileName);
@@ -1885,6 +2124,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.twoSpacesLineBreak) body = applyTwoSpacesLineBreak(body);
     if (cfg.properEllipsis) body = applyProperEllipsis(body);
     if (cfg.quoteStyle) body = applyQuoteStyle(body);
+    if (cfg.autoCorrectCommonMisspellings) body = applyAutoCorrectMisspellings(body, cfg.options || defaultLinterOptions());
     if (cfg.defaultCodeFenceLanguage) body = applyDefaultCodeFenceLanguage(body);
     if (cfg.fenceFormat) body = applyFenceFormat(body);
     if (cfg.cjkLatinSpacing) body = applyCjkLatinSpacing(body);
@@ -1912,6 +2152,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
         fmOut = r.fmLines;
         has = r.has;
     }
+    if (has && cfg.forceYamlEscape) fmOut = applyForceYamlEscape(fmOut, cfg.options || defaultLinterOptions());
     if (has && cfg.escapeYamlSpecialCharacters) fmOut = applyEscapeYamlSpecialCharacters(fmOut);
 
     let outLines: string[];
