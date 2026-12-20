@@ -7,6 +7,13 @@ import {mkdir, readBinaryFile, readTextFile, writeFile} from "../api/file";
 import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
+import {decodeAudioToBuffer} from "./audio-pcm";
+import {writeSidecarFailedParts} from "./media-sidecar";
+import {
+    normalizeTranscribeChunkMb,
+    transcribeDecodedAudioInParts,
+    type TranscribePartFailure,
+} from "./audio-transcribe-parts";
 
 export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini";
 export type AudioTranscriptFormat = "md" | "txt" | "srt" | "vtt" | "json";
@@ -24,6 +31,8 @@ export interface AudioTranscribeSettings {
     llmSummary: boolean;
     /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
     autoChapters: boolean;
+    /** 分片大小上限（MB，1–24，默认 24）；音频超过该大小时解码分片转写并把失败分片记入 sidecar.failedParts */
+    chunkMb: number;
 }
 
 export interface AudioTranscriptSegment {
@@ -48,6 +57,7 @@ export interface AudioTranscriptMeta {
     summary?: string;
     summaryError?: string;
     created?: string;
+    missingParts?: readonly TranscribePartFailure[];
 }
 
 export const AUDIO_TRANSCRIBE_KEY = "audio-transcribe.json";
@@ -70,6 +80,7 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     outputDir: "",
     llmSummary: false,
     autoChapters: false,
+    chunkMb: 24,
 };
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
@@ -105,6 +116,7 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         outputDir: typeof raw?.outputDir === "string" ? raw.outputDir.trim() : "",
         llmSummary: raw?.llmSummary === true,
         autoChapters: raw?.autoChapters === true,
+        chunkMb: normalizeTranscribeChunkMb(raw?.chunkMb),
     };
 }
 
@@ -548,6 +560,10 @@ export function formatTranscript(
     const segmentLines = segments.map(seg =>
         `- **${formatClockTime(seg.start)}**${seg.speaker ? ` **${seg.speaker}**` : ""}：${seg.text.replace(/\n+/g, " ")}`,
     ).join("\n");
+    const missingLabels = (meta.missingParts || []).map(part => part.label).join(", ");
+    const missingWarning = meta.missingParts && meta.missingParts.length > 0
+        ? `> [!warning] 转写不完整：${missingLabels} 未能转写，以下内容缺少这些片段；可在录音面板点击「重试失败片段」补齐。`
+        : "";
     return [
         "---",
         `title: ${yamlQuote(`转写：${titleBase}`)}`,
@@ -561,6 +577,7 @@ export function formatTranscript(
         `# ${titleBase} 转写`,
         "",
         `> 音频：[\`${audioName}\`](${meta.audioPath})`,
+        ...(missingWarning ? ["", missingWarning] : []),
         summaryBlock,
         "## 转写全文",
         "",
@@ -647,6 +664,18 @@ export interface TranscribeFileResult {
     content: string;
     summary?: string;
     summaryError?: string;
+    /** 分片转写后仍失败的片段（已写入录音 sidecar.failedParts，可用 retryFailedAudioParts 重试） */
+    missingParts?: TranscribePartFailure[];
+    /** 分片转写提示（片数/说话人编号可能重置） */
+    splitWarning?: string;
+}
+
+async function recordAudioFailedPartsBestEffort(audioPath: string, parts: readonly Record<string, unknown>[]): Promise<void> {
+    try {
+        await writeSidecarFailedParts(audioPath, parts);
+    } catch {
+        // sidecar 写入失败不影响转写结果
+    }
 }
 
 export async function transcribeAudioFile(
@@ -659,8 +688,50 @@ export async function transcribeAudioFile(
     onProgress?.("读取音频文件…");
     const data = await readBinaryFile(audioPath);
     const mime = audioMimeOf(audioPath);
-    const blob = new Blob([data], {type: mime});
-    const result = await transcribeAudioBlob(blob, basename(audioPath), settings, onProgress);
+    let result: AudioTranscriptResult;
+    let missingParts: TranscribePartFailure[] = [];
+    let splitWarning = "";
+    const chunkBytes = settings.chunkMb * 1024 * 1024;
+    if (data.byteLength > chunkBytes) {
+        onProgress?.(`音频超过 ${settings.chunkMb} MB，正在解码并分片转写…`);
+        let decoded: any;
+        try {
+            decoded = await decodeAudioToBuffer(data);
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(`音频超过 ${settings.chunkMb} MB 且无法解码用于分片转写：${reason}`);
+        }
+        const outcome = await transcribeDecodedAudioInParts({
+            decoded,
+            audioName: audioPath,
+            settings,
+            transcribeBlob: (blob, filename, progress) =>
+                transcribeAudioBlob(blob, filename, settings, progress),
+            onProgress,
+        });
+        result = outcome.result;
+        missingParts = outcome.missingParts;
+        if (outcome.partCount > 1) {
+            splitWarning = `音频已按 ${settings.chunkMb} MB 分为 ${outcome.partCount} 片转写${settings.diarize ? "，说话人编号可能在各片重新开始" : ""}`;
+        }
+        if (!result.text.trim() && result.segments.length === 0 && missingParts.length > 0) {
+            await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
+            throw new Error(`转写失败：${missingParts[0]?.message || "所有分片均失败"}`);
+        }
+    } else {
+        try {
+            const blob = new Blob([data], {type: mime});
+            result = await transcribeAudioBlob(blob, basename(audioPath), settings, onProgress);
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            await recordAudioFailedPartsBestEffort(audioPath, [{
+                label: "整段",
+                message,
+                startSeconds: 0,
+            }]);
+            throw error;
+        }
+    }
     let summary = "";
     let summaryError = "";
     if (settings.llmSummary && result.text.trim()) {
@@ -675,6 +746,7 @@ export async function transcribeAudioFile(
         audioPath,
         ...(summary ? {summary} : {}),
         ...(summaryError ? {summaryError} : {}),
+        ...(missingParts.length > 0 ? {missingParts} : {}),
     });
     const outputPath = await uniquePath(resolveTranscriptOutputPath(audioPath, settings));
     const dir = dirname(outputPath);
@@ -686,6 +758,7 @@ export async function transcribeAudioFile(
         }
     }
     await writeFile(outputPath, content);
+    await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
     return {
         result,
         settings,
@@ -693,5 +766,7 @@ export async function transcribeAudioFile(
         content,
         ...(summary ? {summary} : {}),
         ...(summaryError ? {summaryError} : {}),
+        ...(missingParts.length > 0 ? {missingParts} : {}),
+        ...(splitWarning ? {splitWarning} : {}),
     };
 }

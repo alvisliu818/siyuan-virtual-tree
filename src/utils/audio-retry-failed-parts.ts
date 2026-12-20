@@ -19,7 +19,10 @@ import {
     type TranscriptEditSegment,
 } from "./audio-transcript-edit";
 import {writeSidecarFailedParts, readSidecarSections} from "./media-sidecar";
+import {decodeAudioRangeToWav, encodeMonoPcm16Wav} from "./audio-pcm";
 import {basename, dirname} from "./path";
+
+export {decodeAudioRangeToWav, encodeMonoPcm16Wav};
 
 export interface FailedPartRange {
     startSeconds: number;
@@ -113,91 +116,6 @@ export function spliceTranscriptSegments(
     ];
     merged.sort((a, b) => Number(a.start) - Number(b.start));
     return {segments: merged, spliced: taken.length};
-}
-
-/** 编码单声道 16-bit PCM WAV（16 kHz 转写上传用）。 */
-export function encodeMonoPcm16Wav(samples: Float32Array, sampleRate = 16000): ArrayBuffer {
-    const dataSize = samples.length * 2;
-    const buffer = new ArrayBuffer(44 + dataSize);
-    const view = new DataView(buffer);
-    const writeAscii = (offset: number, text: string) => {
-        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
-    };
-    writeAscii(0, "RIFF");
-    view.setUint32(4, 36 + dataSize, true);
-    writeAscii(8, "WAVE");
-    writeAscii(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, 1, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * 2, true);
-    view.setUint16(32, 2, true);
-    view.setUint16(34, 16, true);
-    writeAscii(36, "data");
-    view.setUint32(40, dataSize, true);
-    let offset = 44;
-    for (let i = 0; i < samples.length; i++) {
-        const clamped = Math.max(-1, Math.min(1, samples[i]));
-        view.setInt16(offset, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
-        offset += 2;
-    }
-    return buffer;
-}
-
-function toArrayBuffer(data: ArrayBuffer | ArrayBufferView): ArrayBuffer {
-    if (data instanceof ArrayBuffer) return data.slice(0);
-    if (ArrayBuffer.isView(data)) {
-        return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
-    }
-    return new Uint8Array(data as ArrayLike<number>).buffer;
-}
-
-/** 用 Web Audio 解码音频并截取 [startSeconds, endSeconds] 区间，转为 16 kHz 单声道 WAV。 */
-export async function decodeAudioRangeToWav(
-    data: ArrayBuffer | ArrayBufferView,
-    startSeconds: number,
-    endSeconds: number,
-): Promise<{wav: ArrayBuffer; duration: number}> {
-    const scope = window as any;
-    const AudioCtx = scope.AudioContext || scope.webkitAudioContext;
-    const Offline = scope.OfflineAudioContext || scope.webkitOfflineAudioContext;
-    if (!AudioCtx || !Offline) {
-        throw new Error("当前环境不支持 Web Audio，无法截取失败片段");
-    }
-    const ctx = new AudioCtx();
-    let decoded: any;
-    try {
-        decoded = await ctx.decodeAudioData(toArrayBuffer(data));
-    } finally {
-        try {
-            await ctx.close?.();
-        } catch {
-            // 忽略关闭失败
-        }
-    }
-    if (!decoded || !decoded.length || !(Number(decoded.duration) > 0)) {
-        throw new Error("无法解码音频文件");
-    }
-    const total = Number(decoded.duration);
-    const start = Math.max(0, Math.min(Number(startSeconds) || 0, total));
-    const end = Math.min(Number(endSeconds) || 0, total);
-    if (!(end > start)) {
-        throw new Error("失败片段超出音频时长");
-    }
-    const sampleRate = 16000;
-    const frames = Math.max(1, Math.ceil((end - start) * sampleRate));
-    const offline = new Offline(1, frames, sampleRate);
-    const source = offline.createBufferSource();
-    source.buffer = decoded;
-    source.connect(offline.destination);
-    source.start(0, start, end - start);
-    const rendered = await offline.startRendering();
-    const samples = rendered.getChannelData(0) as Float32Array;
-    return {
-        wav: encodeMonoPcm16Wav(samples, sampleRate),
-        duration: end - start,
-    };
 }
 
 /** 找到该录音可用来拼接的 JSON 转写（需为包含 segments 数组的合法 JSON）。 */

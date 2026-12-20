@@ -109,6 +109,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 <label>输出目录（留空=音频同目录）
                     <input class="b3-text-field" id="syfe-transcribe-outdir" placeholder="/data/transcripts">
                 </label>
+                <label title="音频文件超过该大小时解码为 16 kHz 单声道 WAV 分片转写；失败分片记入录音 sidecar，可在录音面板「重试失败片段」补齐">
+                    分片大小上限（MB，1–24）
+                    <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
+                </label>
             </div>
             <div class="syfe-audio-transcribe__opts">
                 <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini 支持）</label>
@@ -176,6 +180,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const langInput = el.querySelector("#syfe-transcribe-language") as HTMLInputElement;
     const formatSel = el.querySelector("#syfe-transcribe-format") as HTMLSelectElement;
     const outDirInput = el.querySelector("#syfe-transcribe-outdir") as HTMLInputElement;
+    const chunkMbInput = el.querySelector("#syfe-transcribe-chunkmb") as HTMLInputElement;
     const diarizeInput = el.querySelector("#syfe-transcribe-diarize") as HTMLInputElement;
     const summaryInput = el.querySelector("#syfe-transcribe-summary") as HTMLInputElement;
     const autoChaptersInput = el.querySelector("#syfe-transcribe-autochapters") as HTMLInputElement;
@@ -237,6 +242,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         outputDir: outDirInput.value.trim(),
         llmSummary: summaryInput.checked,
         autoChapters: autoChaptersInput.checked,
+        chunkMb: Number(chunkMbInput.value),
     });
 
     const fillForm = (s: AudioTranscribeSettings) => {
@@ -250,6 +256,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         diarizeInput.checked = s.diarize;
         summaryInput.checked = s.llmSummary;
         autoChaptersInput.checked = s.autoChapters;
+        chunkMbInput.value = String(s.chunkMb || 24);
     };
 
     const cloneRows = (list: readonly EditorRow[]): EditorRow[] => list.map(row => ({...row}));
@@ -867,9 +874,18 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             }
             const segInfo = res.result.segments.length ? ` · ${res.result.segments.length} 段` : "";
             const summaryInfo = res.summary ? " · 已生成摘要" : res.summaryError ? ` · 摘要失败：${res.summaryError}` : "";
-            const baseStatus = `转写完成${segInfo}${summaryInfo} · 已保存：${res.outputPath}`;
+            const missingParts = res.missingParts || [];
+            const splitInfo = res.splitWarning ? ` · ${res.splitWarning}` : "";
+            const missingInfo = missingParts.length
+                ? ` · 缺失 ${missingParts.length} 片（${missingParts.map(part => part.label).join("、")}）`
+                : "";
+            const baseStatus = `转写完成${segInfo}${summaryInfo}${splitInfo}${missingInfo} · 已保存：${res.outputPath}`;
             statusEl.textContent = baseStatus;
-            showMessage(`转写已保存：${basename(res.outputPath)}`, 3000, "info");
+            if (missingParts.length > 0) {
+                showMessage(`转写不完整：${missingParts.length} 个片段失败，可在录音面板「重试失败片段」补齐`, 5200, "error");
+            } else {
+                showMessage(`转写已保存：${basename(res.outputPath)}`, 3000, "info");
+            }
             if (settings.autoChapters) {
                 // 参考 audio-recorder：转写结束后用内存中的新转写 fire-and-forget 触发生成章节，
                 // 章节使用 audio-chapters.json 里记住的指引配置与章节模型，串行队列避免并发覆盖标记。

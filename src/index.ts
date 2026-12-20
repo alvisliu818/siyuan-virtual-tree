@@ -519,6 +519,11 @@ import {
     type TranscribeFileResult,
 } from "./utils/audio-transcribe";
 import {
+    normalizeTranscribeChunkMb,
+    planTranscriptionChunks,
+    secondsWithinChunkBytes,
+} from "./utils/audio-transcribe-parts";
+import {
     parseTranscriptDocument as parseTranscriptDocumentImpl,
     validateTranscriptSegments as validateTranscriptSegmentsImpl,
     parseEditableTime as parseTranscriptEditableTimeImpl,
@@ -7932,6 +7937,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             format: res.settings.outputFormat,
             content: res.content,
             contentLength: res.content.length,
+            duration: res.result.duration ?? null,
+            missingParts: (res.missingParts || []).map(part => ({...part})),
+            splitWarning: res.splitWarning || "",
+            chunks: Number(res.result.raw?.multipart) || 1,
             autoChapters: autoChapters ? {
                 ok: autoChapters.ok,
                 status: autoChapters.status,
@@ -8049,6 +8058,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async saveAudioTranscribeSettingsForTest(settings: Partial<AudioTranscribeSettings>) {
         return await saveAudioTranscribeSettings(this, settings as AudioTranscribeSettings);
+    }
+
+    // 测试/脚本用:分片转写规划与 chunkMb 规范化
+    audioChunkSecondsForTest(chunkMb: number): number {
+        return secondsWithinChunkBytes(chunkMb);
+    }
+
+    audioPlanTranscriptionChunksForTest(totalSeconds: number, chunkMb: number) {
+        return planTranscriptionChunks(totalSeconds, secondsWithinChunkBytes(chunkMb));
+    }
+
+    normalizeAudioChunkMbForTest(raw: unknown): number {
+        return normalizeTranscribeChunkMb(raw);
     }
 
     // 测试/脚本用:转写编辑模型（解析/时间码/拆分/合并/说话人/序列化/回写）
