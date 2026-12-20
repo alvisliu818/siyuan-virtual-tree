@@ -5,6 +5,7 @@ import {Dialog, confirm, openTab, openWindow, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {isDetachedSiYuanWindow} from "../utils/window-role";
 import {normalizeAiProtocol, type AiProtocol} from "../api/ai";
+import {cliProtocolLabel, isCliProtocol, verifyCliProvider, type CliProtocol} from "../api/cli-provider";
 import {
     catalogModels,
     chatModel,
@@ -27,13 +28,34 @@ const PROTOCOL_LABELS: Record<AiProtocol, string> = {
     openai: "OpenAI 兼容",
     anthropic: "Anthropic (Claude)",
     gemini: "Google Gemini",
+    "claude-cli": "Claude CLI（本地命令）",
+    "codex-cli": "Codex CLI（本地命令）",
+    "antigravity-cli": "Antigravity CLI（本地命令）",
 };
 
 const PROTOCOL_PLACEHOLDERS: Record<AiProtocol, string> = {
     openai: "https://api.openai.com/v1 或 http://127.0.0.1:11434/v1",
     anthropic: "https://api.anthropic.com/v1（Messages API）",
     gemini: "https://generativelanguage.googleapis.com/v1beta",
+    "claude-cli": "CLI 模式无需 API 地址",
+    "codex-cli": "CLI 模式无需 API 地址",
+    "antigravity-cli": "CLI 模式无需 API 地址",
 };
+
+const PROTOCOL_ORDER: AiProtocol[] = ["openai", "anthropic", "gemini", "claude-cli", "codex-cli", "antigravity-cli"];
+
+const CLI_INSTALL_HINTS: Record<CliProtocol, string> = {
+    "claude-cli": "安装：npm install -g @anthropic-ai/claude-code；先在终端运行一次 claude 完成登录。路径可填 claude.cmd 或 cli.js 的绝对路径，留空自动从 PATH / npm 全局目录查找。",
+    "codex-cli": "安装：npm install -g @openai/codex；先在终端运行一次 codex 完成登录。支持填写 codex.cmd / codex.js 的绝对路径与推理强度。",
+    "antigravity-cli": "安装 Google Antigravity CLI（agy）并完成登录；路径可填 agy.exe / agy.cmd 的绝对路径，留空自动从 PATH 查找。",
+};
+
+const REASONING_EFFORTS: Array<[string, string]> = [
+    ["low", "low（快）"],
+    ["medium", "medium"],
+    ["high", "high"],
+    ["xhigh", "xhigh（最深）"],
+];
 
 function hostOf(baseUrl: string): string {
     try {
@@ -234,7 +256,7 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             const marks = `${state.chat?.providerId === p.id ? badge("chat") : ""}${state.vision?.providerId === p.id ? badge("vision") : ""}`;
             return `<div class="syfe-mm__item${p.id === selectedProviderId ? " syfe-mm__item--active" : ""}${p.enabled ? "" : " syfe-mm__item--disabled"}" data-id="${escapeHTML(p.id)}">
                 <div class="syfe-mm__item-name">${escapeHTML(p.name || hostOf(p.baseUrl) || "Provider")}${marks}</div>
-                <div class="syfe-mm__item-sub">${p.enabledModels.length} 个模型 · ${escapeHTML(PROTOCOL_LABELS[normalizeAiProtocol(p.protocol)])} · ${escapeHTML(p.baseUrl || "未填写地址")}</div>
+                <div class="syfe-mm__item-sub">${p.enabledModels.length} 个模型 · ${escapeHTML(PROTOCOL_LABELS[normalizeAiProtocol(p.protocol)])} · ${escapeHTML(isCliProtocol(normalizeAiProtocol(p.protocol)) ? (p.cliPath || "PATH 自动查找") : (p.baseUrl || "未填写地址"))}</div>
             </div>`;
         }).join("");
         listEl.querySelectorAll<HTMLElement>(".syfe-mm__item").forEach(el => {
@@ -260,16 +282,21 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         const apiKey = (mainEl.querySelector("#syfe-mm-key") as HTMLInputElement)?.value ?? p.apiKey;
         const systemPrompt = (mainEl.querySelector("#syfe-mm-system") as HTMLTextAreaElement)?.value ?? p.systemPrompt;
         const enabled = (mainEl.querySelector("#syfe-mm-enabled") as HTMLInputElement)?.checked ?? p.enabled;
-        if (strict && !baseUrl) {
+        const cliPath = (mainEl.querySelector("#syfe-mm-cli-path") as HTMLInputElement)?.value.trim() ?? p.cliPath ?? "";
+        const cliEffort = (mainEl.querySelector("#syfe-mm-cli-effort") as HTMLSelectElement)?.value || p.cliReasoningEffort || "low";
+        const protocolEl = mainEl.querySelector("#syfe-mm-protocol") as HTMLSelectElement | null;
+        const protocol = normalizeAiProtocol(protocolEl?.value || p.protocol);
+        if (strict && !isCliProtocol(protocol) && !baseUrl) {
             statusText = "API 地址不能为空";
             return false;
         }
-        p.name = name || hostOf(baseUrl) || "Provider";
+        p.name = name || (isCliProtocol(protocol) ? cliProtocolLabel(protocol) : hostOf(baseUrl) || "Provider");
+        p.protocol = protocol;
+        p.cliPath = cliPath;
+        p.cliReasoningEffort = cliEffort;
         p.baseUrl = baseUrl;
         p.apiKey = apiKey;
         p.systemPrompt = systemPrompt;
-        const protocolEl = mainEl.querySelector("#syfe-mm-protocol") as HTMLSelectElement | null;
-        if (protocolEl) p.protocol = normalizeAiProtocol(protocolEl.value);
         p.enabled = enabled;
         return true;
     };
@@ -376,22 +403,34 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         const cat = catalogModels(p);
         const enabledCount = p.enabledModels.length;
         const protocol = normalizeAiProtocol(p.protocol);
+        const isCli = isCliProtocol(protocol);
+        const cliHint = isCli ? CLI_INSTALL_HINTS[protocol] : "";
         mainEl.innerHTML = `
             <div class="syfe-mm__form">
-                <label class="syfe-mm__field">Provider 名称<input class="b3-text-field fn__block" id="syfe-mm-name" value="${escapeHTML(p.name)}" placeholder="例如:OpenAI / Anthropic / Gemini / Ollama" /></label>
+                <label class="syfe-mm__field">Provider 名称<input class="b3-text-field fn__block" id="syfe-mm-name" value="${escapeHTML(p.name)}" placeholder="例如:OpenAI / Anthropic / Gemini / Claude CLI / Codex CLI" /></label>
                 <label class="syfe-mm__field">接口协议
-                    <select class="b3-select fn__block" id="syfe-mm-protocol" title="选择上游 API 协议；对话、识图、工具调用与模型目录都会按该协议适配">
-                        ${(["openai", "anthropic", "gemini"] as AiProtocol[]).map(k => `<option value="${k}"${protocol === k ? " selected" : ""}>${PROTOCOL_LABELS[k]}</option>`).join("")}
+                    <select class="b3-select fn__block" id="syfe-mm-protocol" title="选择上游协议；对话、识图、工具调用与模型目录都会按该协议适配">
+                        ${PROTOCOL_ORDER.map(k => `<option value="${k}"${protocol === k ? " selected" : ""}>${PROTOCOL_LABELS[k]}</option>`).join("")}
                     </select>
                 </label>
-                <label class="syfe-mm__field">API 地址<input class="b3-text-field fn__block" id="syfe-mm-base" value="${escapeHTML(p.baseUrl)}" placeholder="${escapeHTML(PROTOCOL_PLACEHOLDERS[protocol])}" /></label>
-                <label class="syfe-mm__field">API Key<input class="b3-text-field fn__block" id="syfe-mm-key" type="password" value="${escapeHTML(p.apiKey)}" placeholder="本地模型可留空" /></label>
+                <label class="syfe-mm__field" id="syfe-mm-base-field" style="${isCli ? "display:none" : ""}">API 地址<input class="b3-text-field fn__block" id="syfe-mm-base" value="${escapeHTML(p.baseUrl)}" placeholder="${escapeHTML(PROTOCOL_PLACEHOLDERS[protocol])}" /></label>
+                <label class="syfe-mm__field" id="syfe-mm-key-field" style="${isCli ? "display:none" : ""}">API Key<input class="b3-text-field fn__block" id="syfe-mm-key" type="password" value="${escapeHTML(p.apiKey)}" placeholder="本地模型可留空" /></label>
+                <div id="syfe-mm-cli-fields" style="${isCli ? "" : "display:none"}">
+                    <label class="syfe-mm__field">CLI 可执行文件 / 脚本路径<input class="b3-text-field fn__block" id="syfe-mm-cli-path" value="${escapeHTML(p.cliPath || "")}" placeholder="留空自动从 PATH / npm 全局目录查找；支持填 .js / .exe / .cmd 绝对路径" /></label>
+                    <label class="syfe-mm__field" id="syfe-mm-cli-effort-field" style="${protocol === "codex-cli" ? "" : "display:none"}">Codex 推理强度
+                        <select class="b3-select fn__block" id="syfe-mm-cli-effort">
+                            ${REASONING_EFFORTS.map(([val, label]) => `<option value="${val}"${(p.cliReasoningEffort || "low") === val ? " selected" : ""}>${label}</option>`).join("")}
+                        </select>
+                    </label>
+                    <div class="syfe-mm__hint" id="syfe-mm-cli-hint">${escapeHTML(cliHint)}</div>
+                </div>
                 <label class="syfe-mm__check"><input type="checkbox" id="syfe-mm-enabled" ${p.enabled ? "checked" : ""} /> 启用该 Provider</label>
                 <label class="syfe-mm__field">默认系统提示词(模型未单独设置时使用)<textarea class="b3-text-field fn__block" id="syfe-mm-system" rows="3">${escapeHTML(p.systemPrompt)}</textarea></label>
 
                 <div class="syfe-mm__model-head">
                     <span>模型 <b id="syfe-mm-model-count">${enabledCount}</b>/${cat.length}</span>
                     <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-mm-cli-verify" style="${isCli ? "" : "display:none"}" title="先检查 --version，再实际发一条短消息验证登录与额度">检测 CLI</button>
                     <button class="b3-button b3-button--outline" id="syfe-mm-pull">拉取模型</button>
                     <button class="b3-button b3-button--outline" id="syfe-mm-select-all">全选</button>
                     <button class="b3-button b3-button--outline" id="syfe-mm-select-none">全不选</button>
@@ -413,18 +452,31 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                     <button class="b3-button" id="syfe-mm-save">保存</button>
                 </div>
                 <div class="syfe-mm__status" id="syfe-mm-status">${escapeHTML(statusText)}</div>
-                <div class="syfe-mm__hint">每个模型可点「提示词」单独覆盖；留空继承 Provider 默认提示词。对话、识图与 Vault 工具调用共用所选接口协议（OpenAI 兼容 / Anthropic Messages / Google Gemini）；Key 只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
+                <div class="syfe-mm__hint">每个模型可点「提示词」单独覆盖；留空继承 Provider 默认提示词。对话、识图与 Vault 工具调用共用所选协议（OpenAI 兼容 / Anthropic Messages / Google Gemini / Claude CLI / Codex CLI / Antigravity CLI）；Key 与 CLI 路径只保存在本机插件数据里，不会上传到其它地方。当前对话：${escapeHTML(chatModel(state)?.model || "未配置")}${visionModel(state) ? ` · 识图：${escapeHTML(visionModel(state)!.model)}` : " · 未配置识图"}。</div>
             </div>`;
 
-        // 切换协议时更新地址占位符;地址为空时填入对应官方默认地址方便直接修改
+        // 切换协议时更新地址占位符与 CLI 专属字段；CLI 协议不需要 API 地址/Key
         const protocolSelect = mainEl.querySelector("#syfe-mm-protocol") as HTMLSelectElement | null;
         protocolSelect?.addEventListener("change", () => {
             const next = normalizeAiProtocol(protocolSelect.value);
             p.protocol = next;
+            const isNextCli = isCliProtocol(next);
+            const baseField = mainEl.querySelector("#syfe-mm-base-field") as HTMLElement | null;
+            const keyField = mainEl.querySelector("#syfe-mm-key-field") as HTMLElement | null;
+            const cliFields = mainEl.querySelector("#syfe-mm-cli-fields") as HTMLElement | null;
+            const verifyBtn = mainEl.querySelector("#syfe-mm-cli-verify") as HTMLElement | null;
+            const effortField = mainEl.querySelector("#syfe-mm-cli-effort-field") as HTMLElement | null;
+            const cliHintEl = mainEl.querySelector("#syfe-mm-cli-hint") as HTMLElement | null;
+            if (baseField) baseField.style.display = isNextCli ? "none" : "";
+            if (keyField) keyField.style.display = isNextCli ? "none" : "";
+            if (cliFields) cliFields.style.display = isNextCli ? "" : "none";
+            if (verifyBtn) verifyBtn.style.display = isNextCli ? "" : "none";
+            if (effortField) effortField.style.display = next === "codex-cli" ? "" : "none";
+            if (cliHintEl) cliHintEl.textContent = isNextCli ? CLI_INSTALL_HINTS[next as CliProtocol] : "";
             const baseInput = mainEl.querySelector("#syfe-mm-base") as HTMLInputElement | null;
             if (baseInput) {
                 baseInput.placeholder = PROTOCOL_PLACEHOLDERS[next];
-                if (!baseInput.value.trim()) {
+                if (!isNextCli && !baseInput.value.trim()) {
                     baseInput.value = next === "anthropic" ? "https://api.anthropic.com/v1"
                         : next === "gemini" ? "https://generativelanguage.googleapis.com/v1beta"
                         : "https://api.openai.com/v1";
@@ -513,6 +565,29 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             mainEl.querySelectorAll<HTMLElement>("[data-model-row]").forEach(row => {
                 row.style.display = !q || (row.dataset.name || "").includes(q) ? "" : "none";
             });
+        });
+
+        mainEl.querySelector("#syfe-mm-cli-verify")?.addEventListener("click", async () => {
+            if (!commitForm(false)) return;
+            const snapshot = currentProvider();
+            if (!snapshot || !isCliProtocol(snapshot.protocol)) return;
+            const btn = mainEl.querySelector("#syfe-mm-cli-verify") as HTMLButtonElement | null;
+            if (btn) btn.disabled = true;
+            setStatus("检测 CLI 安装与登录状态中…");
+            try {
+                const result = await verifyCliProvider(snapshot.protocol, snapshot.cliPath || undefined);
+                if (result.ok) {
+                    snapshot.verified = true;
+                    setStatus(`${PROTOCOL_LABELS[snapshot.protocol]} 可用：${result.note}`);
+                } else {
+                    snapshot.verified = false;
+                    setStatus(`检测失败（${result.stage === "version" ? "未安装" : "未登录/调用失败"}）：${result.note}`);
+                }
+            } catch (e) {
+                setStatus(`检测失败：${(e as Error)?.message || e}`);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
         });
 
         mainEl.querySelector("#syfe-mm-pull")!.addEventListener("click", async () => {

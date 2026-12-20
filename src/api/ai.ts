@@ -1,20 +1,28 @@
 // OpenAI 兼容 Chat Completions 客户端(llm-hub 的最小可用版)
 // 支持普通与流式对话；模型配置由 api/model-hub.ts 提供。
 import {httpRequest, httpStreamRequest} from "./http";
+import {cliChatStream, isCliProtocol, type CliProtocol} from "./cli-provider";
 
-export type AiProtocol = "openai" | "anthropic" | "gemini";
+export type AiProtocol = "openai" | "anthropic" | "gemini" | CliProtocol;
 
 export interface AiConfig {
     baseUrl: string;
     apiKey: string;
     model: string;
     systemPrompt: string;
-    /** 接口协议：openai=OpenAI 兼容 Chat Completions（默认），anthropic=Messages API，gemini=generateContent */
+    /** 接口协议：openai=OpenAI 兼容 Chat Completions（默认），anthropic=Messages API，gemini=generateContent，claude-cli/codex-cli/antigravity-cli=本地 CLI 模型 */
     protocol?: AiProtocol | string;
+    /** 本地 CLI 可执行文件/脚本绝对路径；留空自动从 PATH 与常见安装位置查找 */
+    cliPath?: string;
+    /** Codex CLI 推理强度：low / medium / high / xhigh */
+    cliReasoningEffort?: string;
 }
 
 export function normalizeAiProtocol(raw: unknown): AiProtocol {
     const value = String(raw || "").trim().toLowerCase();
+    if (value === "claude-cli" || value === "claude-code" || value === "claudecli") return "claude-cli";
+    if (value === "codex-cli" || value === "codexcli" || value === "codex") return "codex-cli";
+    if (value === "antigravity-cli" || value === "antigravity" || value === "gemini-cli" || value === "agy") return "antigravity-cli";
     if (value === "anthropic" || value === "claude" || value === "messages") return "anthropic";
     if (value === "gemini" || value === "google") return "gemini";
     return "openai";
@@ -74,6 +82,8 @@ export function normalizeAiConfig(raw: any): AiConfig {
         model: String(raw?.model || DEFAULT_AI_CONFIG.model).trim(),
         systemPrompt: typeof raw?.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
         protocol: normalizeAiProtocol(raw?.protocol),
+        cliPath: String(raw?.cliPath || "").trim(),
+        cliReasoningEffort: String(raw?.cliReasoningEffort || "low").trim() || "low",
     };
 }
 
@@ -794,6 +804,7 @@ export async function chatCompletionStreamDetailed(
     options: ChatStreamOptions = {},
 ): Promise<ChatStreamResult> {
     const protocol = normalizeAiProtocol(cfg.protocol);
+    if (isCliProtocol(protocol)) return cliChatStream(cfg, messages, options);
     if (protocol === "anthropic") return anthropicStreamDetailed(cfg, messages, options);
     if (protocol === "gemini") return geminiStreamDetailed(cfg, messages, options);
     return openaiStreamDetailed(cfg, messages, options);

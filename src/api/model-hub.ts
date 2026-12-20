@@ -8,14 +8,19 @@
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, normalizeAiProtocol, type AiConfig, type AiProtocol} from "./ai";
 import {httpRequest} from "./http";
+import {fetchCliModels, isCliProtocol} from "./cli-provider";
 
 export const STORAGE_MODEL_HUB = "ai-models.json";
 
 export interface ModelProvider {
     id: string;
     name: string;
-    /** 接口协议：openai=OpenAI 兼容，anthropic=Claude Messages，gemini=Google Gemini */
+    /** 接口协议：openai=OpenAI 兼容，anthropic=Claude Messages，gemini=Google Gemini，claude-cli/codex-cli/antigravity-cli=本地 CLI */
     protocol: AiProtocol;
+    /** 本地 CLI 可执行文件/脚本绝对路径；留空自动从 PATH 与常见安装位置查找 */
+    cliPath: string;
+    /** Codex CLI 推理强度 */
+    cliReasoningEffort: string;
     baseUrl: string;
     apiKey: string;
     /** Provider 级系统提示词,该 Provider 下所有模型共用 */
@@ -90,6 +95,8 @@ export function createProvider(): ModelProvider {
         id: newId("pv"),
         name: "新 Provider",
         protocol: "openai",
+        cliPath: "",
+        cliReasoningEffort: "low",
         baseUrl: "",
         apiKey: "",
         systemPrompt: DEFAULT_AI_CONFIG.systemPrompt,
@@ -150,6 +157,8 @@ export function normalizeProvider(raw: any): ModelProvider | null {
         id: str(raw.id) || newId("pv"),
         name: name || baseUrl || "Provider",
         protocol: normalizeAiProtocol(raw.protocol),
+        cliPath: str(raw.cliPath),
+        cliReasoningEffort: str(raw.cliReasoningEffort) || "low",
         baseUrl,
         apiKey: str(raw.apiKey),
         systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
@@ -187,6 +196,8 @@ function migrateV1(raw: any): ModelHubState {
             id: newId("pv"),
             name: str(item?.name) || model,
             protocol: "openai",
+            cliPath: "",
+            cliReasoningEffort: "low",
             baseUrl: str(item?.baseUrl),
             apiKey: str(item?.apiKey),
             systemPrompt: typeof item?.systemPrompt === "string"
@@ -236,6 +247,8 @@ async function loadLegacyProvider(plugin: Plugin): Promise<ModelProvider | null>
             id: "pv-legacy",
             name: "默认模型",
             protocol: "openai",
+            cliPath: "",
+            cliReasoningEffort: "low",
             baseUrl,
             apiKey: str(cfg.apiKey),
             systemPrompt: typeof cfg.systemPrompt === "string" ? cfg.systemPrompt : DEFAULT_AI_CONFIG.systemPrompt,
@@ -304,6 +317,8 @@ export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promis
             id: p.id,
             name: p.name,
             protocol: normalizeAiProtocol(p.protocol),
+            cliPath: p.cliPath || "",
+            cliReasoningEffort: p.cliReasoningEffort || "low",
             baseUrl: p.baseUrl,
             apiKey: p.apiKey,
             systemPrompt: p.systemPrompt,
@@ -378,6 +393,8 @@ export function toAiConfig(resolved: ResolvedModel): AiConfig {
         model: resolved.model,
         systemPrompt: custom && custom.trim() ? custom : resolved.provider.systemPrompt,
         protocol: normalizeAiProtocol(resolved.provider.protocol),
+        cliPath: resolved.provider.cliPath || "",
+        cliReasoningEffort: resolved.provider.cliReasoningEffort || "low",
     };
 }
 
@@ -389,10 +406,11 @@ function modelsEndpoint(baseUrl: string): {url: string; ollama: boolean} {
 }
 
 /** 拉取模型目录：OpenAI 兼容 /models、Ollama /api/tags、Anthropic /models 或 Gemini /models。 */
-export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string}): Promise<string[]> {
+export async function fetchProviderModels(provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string; cliPath?: string; cliReasoningEffort?: string}): Promise<string[]> {
+    const protocol = normalizeAiProtocol(provider.protocol);
+    if (isCliProtocol(protocol)) return fetchCliModels(protocol, provider.cliPath);
     const baseUrl = str(provider.baseUrl);
     if (!baseUrl) throw new Error("请先填写 API 地址");
-    const protocol = normalizeAiProtocol(provider.protocol);
     if (protocol === "anthropic") {
         const base = baseUrl.replace(/\/+$/, "").replace(/\/messages$/i, "");
         const url = /\/v1$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
