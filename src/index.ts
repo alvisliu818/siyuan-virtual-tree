@@ -273,6 +273,15 @@ import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
 import {openLanPairingDialog} from "./components/lan-sync-pairing-dialog";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {initLanSyncStatus, disposeLanSyncStatus} from "./components/lan-sync-status";
+import {
+    initSaveStatus,
+    disposeSaveStatus,
+    applySaveStatusSettings,
+    getSaveStatusSnapshot,
+    openUnsavedListDialog,
+    saveDirtyPath,
+    discardDirtyPath,
+} from "./components/save-status";
 import {openWebdavSyncDialog} from "./components/webdav-sync-dialog";
 import {startWebdavAutoSync, stopWebdavAutoSync} from "./api/webdav-sync";
 import {openS3SyncDialog} from "./components/s3-sync-dialog";
@@ -1037,6 +1046,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 「关闭未保存标签页时的行为」下拉
     private closeUnsavedSelect?: HTMLSelectElement;
     private markdownAutoSaveSelect?: HTMLSelectElement;
+    private statusIndicatorEnabledInput?: HTMLInputElement;
+    private savedStatusColorInput?: HTMLInputElement;
+    private pendingStatusColorInput?: HTMLInputElement;
+    private statusIconSizeInput?: HTMLInputElement;
     private rememberScrollPositionInput?: HTMLInputElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
@@ -4934,6 +4947,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 局域网同步状态栏初始化失败:", e);
         }
+        // 底部状态栏:保存状态圆点(点击打开未保存文件列表)
+        try {
+            initSaveStatus(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 保存状态栏初始化失败:", e);
+        }
         // 底部状态栏:运行情况(内存占用/错误计数,点击打开诊断面板)
         try {
             initRuntimeStatus(this as any);
@@ -5311,6 +5330,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
+        // 底部状态栏:保存状态
+        try {
+            disposeSaveStatus();
+        } catch {
+            // ignore
+        }
         try {
             disposeRuntimeStatus();
         } catch {
@@ -5646,6 +5671,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         showMessage(saved ? `已保存 ${saved} 个页签` : "没有未保存的页签", 2500, "info");
         return saved;
+    }
+
+    // 保存状态栏与未保存列表(参考 Obsidian save-control)测试/脚本接口
+    getSaveStatusForTest(): ReturnType<typeof getSaveStatusSnapshot> {
+        return getSaveStatusSnapshot(this);
+    }
+
+    refreshSaveStatusForTest(): void {
+        applySaveStatusSettings(this);
+    }
+
+    openUnsavedListForTest(): void {
+        openUnsavedListDialog(this);
+    }
+
+    saveDirtyPathForTest(path: string): Promise<boolean> {
+        return saveDirtyPath(this, path);
+    }
+
+    discardDirtyPathForTest(path: string): boolean {
+        return discardDirtyPath(this, path);
     }
 
     // 脚本/测试用:读取当前统计、强制落盘、清空(供设置面板/脚本调用)
@@ -7975,6 +8021,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             `<option value="60">停顿 60 秒后保存</option>` +
             `<option value="120">停顿 2 分钟后保存</option>`;
         addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
+
+        // 保存状态栏指示器(参考 Obsidian save-control):圆点 + 未保存列表入口
+        this.statusIndicatorEnabledInput = document.createElement("input");
+        this.statusIndicatorEnabledInput.type = "checkbox";
+        this.statusIndicatorEnabledInput.className = "b3-switch";
+        addRow("openFiles", "状态栏保存状态", "底部状态栏显示保存状态圆点(绿=已保存 / 蓝=有待保存更改)；悬停列出未保存文件名(最多 5 个)，点击打开未保存文件列表。参考 Obsidian save-control", this.statusIndicatorEnabledInput);
+
+        this.savedStatusColorInput = document.createElement("input");
+        this.savedStatusColorInput.type = "color";
+        this.savedStatusColorInput.className = "syfe-savecolor";
+        addRow("openFiles", "已保存状态颜色", "所有文件均已保存时，状态栏保存圆点的颜色", this.savedStatusColorInput);
+
+        this.pendingStatusColorInput = document.createElement("input");
+        this.pendingStatusColorInput.type = "color";
+        this.pendingStatusColorInput.className = "syfe-savecolor";
+        addRow("openFiles", "待保存状态颜色", "存在未保存文件时，状态栏保存圆点的颜色", this.pendingStatusColorInput);
+
+        this.statusIconSizeInput = document.createElement("input");
+        this.statusIconSizeInput.type = "number";
+        this.statusIconSizeInput.min = "8";
+        this.statusIconSizeInput.max = "48";
+        this.statusIconSizeInput.step = "1";
+        this.statusIconSizeInput.className = "b3-text-field";
+        this.statusIconSizeInput.placeholder = "16";
+        addRow("openFiles", "保存状态图标大小 (px)", "状态栏保存圆点字号，范围 8–48 px，默认 16", this.statusIconSizeInput);
 
         const docPointsBtn = document.createElement("button");
         docPointsBtn.className = "b3-button b3-button--outline";
@@ -10603,6 +10674,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.terminalRestoreHistoryInput) this.terminalRestoreHistoryInput.checked = this.config.terminalRestoreHistory !== false;
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
+        if (this.statusIndicatorEnabledInput) this.statusIndicatorEnabledInput.checked = this.config.statusIndicatorEnabled !== false;
+        if (this.savedStatusColorInput) this.savedStatusColorInput.value = /^#[0-9a-f]{6}$/i.test(this.config.savedStatusColor || "")
+            ? this.config.savedStatusColor
+            : DEFAULT_CONFIG.savedStatusColor;
+        if (this.pendingStatusColorInput) this.pendingStatusColorInput.value = /^#[0-9a-f]{6}$/i.test(this.config.pendingStatusColor || "")
+            ? this.config.pendingStatusColor
+            : DEFAULT_CONFIG.pendingStatusColor;
+        if (this.statusIconSizeInput) this.statusIconSizeInput.value = String(this.config.statusIconSizePx ?? DEFAULT_CONFIG.statusIconSizePx);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.scrollingRestoreModeSelect) this.scrollingRestoreModeSelect.value = this.config.scrollingRestoreMode || "cursor";
         if (this.scrollingRestoreDelayInput) this.scrollingRestoreDelayInput.value = String(this.config.scrollingRestoreDelay ?? 300);
@@ -11403,6 +11482,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             libraryUnlinkMode: ((this.libraryUnlinkModeSelect?.value || "push") as "push" | "keep" | "deleteRemote"),
             closeUnsavedAction: ((this.closeUnsavedSelect?.value || "ask") as "ask" | "discard" | "save"),
             markdownAutoSaveSeconds: Number(this.markdownAutoSaveSelect?.value || 0) || 0,
+            statusIndicatorEnabled: this.statusIndicatorEnabledInput?.checked ?? (this.config.statusIndicatorEnabled !== false),
+            savedStatusColor: /^#[0-9a-f]{6}$/i.test(this.savedStatusColorInput?.value || "")
+                ? this.savedStatusColorInput!.value
+                : (this.config.savedStatusColor || DEFAULT_CONFIG.savedStatusColor),
+            pendingStatusColor: /^#[0-9a-f]{6}$/i.test(this.pendingStatusColorInput?.value || "")
+                ? this.pendingStatusColorInput!.value
+                : (this.config.pendingStatusColor || DEFAULT_CONFIG.pendingStatusColor),
+            statusIconSizePx: Math.max(8, Math.min(48, parseInt(this.statusIconSizeInput?.value || String(DEFAULT_CONFIG.statusIconSizePx), 10) || DEFAULT_CONFIG.statusIconSizePx)),
             rememberScrollPosition: this.rememberScrollPositionInput?.checked ?? true,
             scrollingRestoreMode: (() => {
                 const v = this.scrollingRestoreModeSelect?.value ?? this.config?.scrollingRestoreMode ?? "cursor";
@@ -11599,6 +11686,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 关闭未保存行为跟随设置生效
         setCloseUnsavedAction(this.config.closeUnsavedAction);
+        // 保存状态栏指示器外观/开关立即生效
+        try {
+            applySaveStatusSettings(this as any);
+        } catch {
+            // ignore
+        }
         // 文档面包屑细分设置:收集控件值(开关=布尔,数字=夹紧范围,下拉=字符串)写模块设置文件
         // 必须先于总开关 apply:总开关打开时的初始化会从磁盘读刚写入的值
         const fdbPatch: Record<string, string | number | boolean> = {};

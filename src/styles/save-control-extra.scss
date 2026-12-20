@@ -1,0 +1,108 @@
+/* ===== 底部状态栏保存状态指示器 + 未保存文件列表(参考 Obsidian save-control) ===== */
+.syfe-savestatus {
+    display: inline-flex !important;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 100%;
+    min-width: 22px;
+    padding: 0 6px;
+    margin: 0;
+    border: none;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font: inherit;
+    line-height: 1;
+    white-space: nowrap;
+    flex: none;
+    cursor: pointer;
+    box-sizing: border-box;
+    border-radius: var(--b3-border-radius, 4px);
+}
+.syfe-savestatus[hidden] {
+    display: none !important;
+}
+.syfe-savestatus:hover {
+    background: var(--b3-list-hover, rgba(127, 127, 127, .14));
+}
+.syfe-savestatus__dot {
+    display: inline-block;
+    line-height: 1;
+    transition: color .15s ease;
+}
+
+.syfe-savecolor {
+    width: 48px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--b3-border-color, rgba(127, 127, 127, .28));
+    border-radius: var(--b3-border-radius, 4px);
+    background: transparent;
+    cursor: pointer;
+}
+
+.syfe-savedlg {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 0;
+    overflow: hidden;
+}
+.syfe-savedlg__head {
+    flex: none;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-variant, #888);
+}
+.syfe-savedlg__list {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.syfe-savedlg__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--b3-border-color, rgba(127, 127, 127, .22));
+    border-radius: var(--b3-border-radius, 6px);
+}
+.syfe-savedlg__info {
+    min-width: 0;
+    flex: 1;
+}
+.syfe-savedlg__name {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-savedlg__path {
+    margin-top: 2px;
+    font-size: 11px;
+    opacity: .65;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-savedlg__actions {
+    display: flex;
+    gap: 6px;
+    flex: none;
+}
+.syfe-savedlg__actions .b3-button {
+    padding: 3px 8px;
+    font-size: 12px;
+}
+.syfe-savedlg__discard {
+    color: var(--b3-theme-error, #e53935);
+}
+.syfe-savedlg__empty {
+    padding: 24px 8px;
+    text-align: center;
+    opacity: .68;
+}

@@ -63,11 +63,29 @@ const statMap = new Map<string, {mtimeMs: number; size: number}>();
 // 放在这里而不是各个页签里,是因为保存入口有多处(Ctrl+S、关闭确认、命令面板),
 // 逐个埋点一定会漏。
 const saveListeners = new Set<(path: string) => void>();
+// 未保存状态变化监听器:底部保存状态指示器与未保存文件列表据此实时刷新
+const dirtyListeners = new Set<() => void>();
 
 /** 注册"某个文件已保存"回调(所有走 saveModel 的保存都会触发) */
 export function onDidSaveModel(cb: (path: string) => void): () => void {
     saveListeners.add(cb);
     return () => saveListeners.delete(cb);
+}
+
+/** 注册"未保存文件集合发生变化"回调,返回注销函数 */
+export function onDidChangeDirty(cb: () => void): () => void {
+    dirtyListeners.add(cb);
+    return () => dirtyListeners.delete(cb);
+}
+
+function notifyDirtyChanged(): void {
+    dirtyListeners.forEach(cb => {
+        try {
+            cb();
+        } catch (e) {
+            console.warn("[syfe-model] 未保存状态回调出错:", e);
+        }
+    });
 }
 
 function uriForPath(path: string): monaco.Uri {
@@ -182,7 +200,19 @@ export function isDirty(path: string): boolean {
 }
 
 export function markDirty(path: string, dirty: boolean): void {
+    const prev = dirtyMap.get(path) ?? false;
+    if (prev === dirty && dirtyMap.has(path)) return;
     dirtyMap.set(path, dirty);
+    notifyDirtyChanged();
+}
+
+/** 当前所有有未保存修改的文本模型路径(按首次标脏顺序) */
+export function listDirtyModelPaths(): string[] {
+    const out: string[] = [];
+    for (const [path, dirty] of dirtyMap) {
+        if (dirty && models.has(path)) out.push(path);
+    }
+    return out;
 }
 
 // 保存模型内容到文件(内容与上次落盘相同则跳过,避免无谓触发思源同步)
@@ -260,10 +290,35 @@ export async function reloadModel(path: string): Promise<boolean> {
     return true;
 }
 
+// 放弃某个文件的未保存修改:还原为上次落盘内容并广播重载事件,
+// 让 Markdown / 代码页签刷新编辑面、清掉脏点与页签标题前缀。
+export function discardModelChanges(path: string): boolean {
+    const model = models.get(path);
+    if (!model || !isDirty(path)) return false;
+    if (isSyFilePath(path) || isSydocPath(path)) return false;
+    const saved = lastSavedMap.get(path) ?? "";
+    if (model.getValue() !== saved) {
+        model.applyEdits([{
+            range: model.getFullModelRange(),
+            text: saved,
+        }]);
+    }
+    markDirty(path, false);
+    reloadListeners.forEach(cb => {
+        try {
+            cb(path);
+        } catch (e) {
+            console.warn("[syfe-model] 放弃更改后的重载回调出错:", e);
+        }
+    });
+    return true;
+}
+
 export function disposeModel(path: string, opts?: {silent?: boolean}): void {
     missingFileModels.delete(path);
     const model = models.get(path);
     if (model) {
+        const wasDirty = isDirty(path);
         // 关闭页签快照:把关闭时的当前内容留作一条历史版本(与上一条相同会自动跳过)
         if (!opts?.silent && shouldSnapshotOnClose(path) && !isSydocPath(path) && !isSyFilePath(path)) {
             try {
@@ -276,6 +331,7 @@ export function disposeModel(path: string, opts?: {silent?: boolean}): void {
         dirtyMap.delete(path);
         lastSavedMap.delete(path);
         statMap.delete(path);
+        if (wasDirty) notifyDirtyChanged();
     }
 }
 
@@ -283,12 +339,15 @@ export function disposeAll(): void {
     [...models.keys()].forEach(p => disposeModel(p, {silent: true}));
     models.forEach(m => m.dispose());
     models.clear();
+    const hadDirty = dirtyMap.size > 0;
     dirtyMap.clear();
     pendingReveals.clear();
     lastSavedMap.clear();
     statMap.clear();
     missingFileModels.clear();
+    if (hadDirty) notifyDirtyChanged();
     reloadListeners.clear();
+    dirtyListeners.clear();
 }
 
 // 搜索结果跳转:设置待跳转行号
