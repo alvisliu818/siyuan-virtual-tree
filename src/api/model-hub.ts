@@ -9,6 +9,7 @@ import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, normalizeAiProtocol, type AiConfig, type AiProtocol} from "./ai";
 import {httpRequest} from "./http";
 import {fetchCliModels, isCliProtocol} from "./cli-provider";
+import {getKnownModels} from "../utils/model-pricing";
 
 export const STORAGE_MODEL_HUB = "ai-models.json";
 
@@ -110,9 +111,10 @@ export function createProvider(): ModelProvider {
     };
 }
 
-/** Provider 下所有已知模型:接口目录 + 手工 + 已启用 + 已标记识图 */
+/** Provider 下所有已知模型:接口目录 + 定价表已知模型（拉取成功后）+ 手工 + 已启用 + 已标记识图 */
 export function catalogModels(p: ModelProvider): string[] {
-    return uniq([...p.availableModels, ...p.manualModels, ...p.enabledModels, ...p.visionModels]);
+    const known = p.availableModels.length > 0 ? getKnownModels(p.protocol) : [];
+    return uniq([...p.availableModels, ...known, ...p.manualModels, ...p.enabledModels, ...p.visionModels]);
 }
 
 export function normalizeProvider(raw: any): ModelProvider | null {

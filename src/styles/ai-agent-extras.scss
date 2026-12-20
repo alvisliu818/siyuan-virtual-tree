@@ -47,6 +47,15 @@
     text-decoration: underline;
 }
 
+.syfe-ai__usage {
+    margin-top: 3px;
+    padding-left: 2px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--b3-theme-on-surface-variant, #888);
+    font-variant-numeric: tabular-nums;
+}
+
 .syfe-ai__skills-pop {
     position: absolute;
     top: 40px;
