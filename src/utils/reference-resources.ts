@@ -328,7 +328,20 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
         newCommits: "无（0.6.302 参考完成后检查：本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
         newFeatures: "无",
         newVersion: "无（obsidian-my-obsidian 仍 0.2.53，modules/life 无独立 manifest 版本）",
-    },    "sync-engine": {
+    },    "virtual-tree": {
+        status: "included",
+        note: "虚拟文档树插件主体；0.6.303 对照参考 modules/virtual-tree 按功能补齐云端历史版本统一入口（OneDrive / 百度同步空间）：src/api/onedrive.ts 新增 odListHistoryFiles/odRestoreVersion 与 odListVersions 分页倒序，src/api/baidu-pan.ts 新增 bdListRevisions/bdRestoreRevision 与 normalizeBaiduRevisions，src/components/od-version-dialog.ts 新增 openCloudHistoryDialog/openOneDriveHistoryBrowser 与可注入 deps，src/dock/mount-tree-dock.ts 增加云端历史/文件夹历史/总历史右键入口，src/index.ts 注册 openOneDriveHistory 命令与 4 个测试钩子，src/index.scss 与中英文 i18n 同步更新；参考完成 2026-12-21 02:37，任务类型：功能补齐/功能迁移。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-21T02:37",
+        referencedFeatures: "OneDrive 历史文件枚举（Graph children 递归 BFS、idCache 回填、modified 倒序、maxFiles/maxDepth 截断）、OneDrive 版本分页拉全/时间倒序、odRestoreVersion（itemId → 下载版本内容 → 上传覆盖原路径）；百度同步空间 revision 列表与归一（秒/毫秒时间、isCurHistory/index 当前标记、空 revision 过滤、时间倒序、data.list/数组兼容）、bdRestoreRevision（revisionrevert type=new&ondup=fail 另存为新文件、Web UA 与 token 缓存）；统一云端历史弹窗（云端路径与服务商说明、版本时间/大小列表、当前版本「当前」徽标无按钮、OneDrive 预览/恢复、百度另存为、OneDrive 2MB 预览限制、空文件 `(空文件)`、错误与空态文案、200/300 字符截断与重试、确认与成功 snackbar）；OneDrive 文件夹历史与总历史浏览器（筛选文件路径、刷新、状态统计、触顶提示与无匹配提示、嵌套打开统一版本弹窗）；挂载树右键入口（云端历史版本… / OneDrive 文件夹历史… / OneDrive 总历史…）与 openOneDriveHistory 命令、样式及测试钩子。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / modules/virtual-tree（无独立 manifest 版本）",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "无真实 OneDrive/百度账号，未做真实云端网络联调（以接口实现 + 可注入 deps 的 UI 实测验证）；百度仅支持同步空间且依赖网页 Cookie；OneDrive 预览上限 2MB；历史文件枚举默认上限 1200 文件/深度 12；不做云端版本删除；Obsidian Modal/Notice 改为思源 Dialog/snackbar；未新增模块目录或独立插件。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53，modules/virtual-tree 无独立 manifest 版本）",
+    },
+    "sync-engine": {
         status: "included",
         note: "0.6.275 按功能并入 S3 / WebDAV / GDrive / Dropbox 同步增强：Glob 逐路径策略、客户端端到端加密、智能合并/跳过冲突策略、启动/焦点/文件变化触发同步、修改时间同步、限流/并发/内存预算与自定义请求头；参考完成 2026-12-20，参考时上游 obsidian-my-obsidian@0.2.52 / 4adcee447。",
     },

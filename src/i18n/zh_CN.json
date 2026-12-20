@@ -119,6 +119,7 @@
   "saveVersionNow": "版本：保存当前版本",
   "saveVersionWithLabel": "版本：保存当前版本（可填标签）",
   "openCurrentFileVersionHistory": "版本：打开当前文件版本历史",
+  "openOneDriveHistory": "打开 OneDrive 总历史（浏览文件版本）",
   "restoreLastPreRestoreVersion": "版本：恢复上次恢复前的未保存内容",
   "copyRuntimeSummary": "复制插件运行摘要",
     "exportAllModuleData": "导出全部模块数据",

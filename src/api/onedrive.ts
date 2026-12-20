@@ -14,7 +14,7 @@
 //     直连失败(CORS/网络)回退内核代理(此时上传经代理流式转发,见 http.ts)
 //   - 路径:onedrive:///<云端路径> 虚拟路径(见 utils/onedrive-path.ts)
 import {DirEntry} from "../types";
-import {isOneDrivePath, oneDrivePathBody, OD_PREFIX} from "../utils/onedrive-path";
+import {isOneDrivePath, oneDriveChildVPath, oneDrivePathBody, OD_PREFIX} from "../utils/onedrive-path";
 import {basename, dirname} from "../utils/path";
 import {httpRequest} from "./http";
 import {nodeDownloadToFile} from "./http-download";
@@ -600,6 +600,80 @@ export async function odListDir(vPath: string, signal?: AbortSignal): Promise<Di
     return entries;
 }
 
+// ==== 云端历史版本浏览(递归列文件元数据)====
+// Graph 只有单文件版本接口,没有文件夹/驱动器级版本列表;总历史面板先递归
+// 列文件(只取元数据),点开单个文件时再按需请求 versions。
+export interface OneDriveHistoryFile {
+    /** onedrive:/// 虚拟路径,可直接交给云端历史弹窗 */
+    path: string;
+    /** 云端路径(/ 分隔,不含 onedrive:// 前缀) */
+    cloudPath: string;
+    name: string;
+    size: number;
+    /** ISO 时间;"" = 未知 */
+    modified: string;
+}
+
+export interface OneDriveHistoryFileList {
+    files: OneDriveHistoryFile[];
+    truncated: boolean;
+}
+
+export async function odListHistoryFiles(
+    rootPath: string,
+    options: {maxFiles?: number; maxDepth?: number} = {},
+): Promise<OneDriveHistoryFileList> {
+    if (!isOneDrivePath(rootPath)) throw new Error(`不是 OneDrive 路径: ${rootPath}`);
+    const cloudRoot = cloudDirOf(rootPath);
+    const maxFiles = Math.max(1, Math.floor(options.maxFiles ?? 1200));
+    const maxDepth = Math.max(0, Math.floor(options.maxDepth ?? 12));
+    const files: OneDriveHistoryFile[] = [];
+    const queue: Array<{cloud: string; depth: number}> = [{cloud: cloudRoot, depth: 0}];
+    let truncated = false;
+
+    while (queue.length > 0) {
+        const current = queue.shift()!;
+        let next: string | null = graphChildrenPath(current.cloud)
+            + "?$select=name,id,size,folder,file,lastModifiedDateTime&$top=200";
+        let guard = 0;
+        while (next && guard++ < 100) {
+            const page: any = await odGraph<any>("GET", next);
+            const json: any = page.json ?? {};
+            for (const it of (json?.value || []) as any[]) {
+                const name = String(it?.name || "");
+                if (!name) continue;
+                const childCloud = (current.cloud === "/" ? "" : current.cloud) + "/" + name;
+                if (it?.id) idCache.set(childCloud, String(it.id));
+                if (it?.folder) {
+                    if (current.depth < maxDepth) {
+                        queue.push({cloud: childCloud, depth: current.depth + 1});
+                    } else {
+                        truncated = true;
+                    }
+                    continue;
+                }
+                const vBase = OD_PREFIX + (current.cloud === "/" ? "" : current.cloud);
+                files.push({
+                    path: oneDriveChildVPath(vBase, name),
+                    cloudPath: childCloud,
+                    name,
+                    size: Number(it?.size) || 0,
+                    modified: String(it?.lastModifiedDateTime || ""),
+                });
+                if (files.length >= maxFiles) {
+                    truncated = true;
+                    files.sort((a, b) => (a.modified < b.modified ? 1 : a.modified > b.modified ? -1 : 0));
+                    return {files, truncated};
+                }
+            }
+            next = json?.["@odata.nextLink"] || null;
+        }
+    }
+
+    files.sort((a, b) => (a.modified < b.modified ? 1 : a.modified > b.modified ? -1 : 0));
+    return {files, truncated};
+}
+
 // ==== 配额(验证凭据用)====
 
 export async function odQuota(): Promise<{quota: number; used: number}> {
@@ -1092,14 +1166,29 @@ export interface OdDriveVersion {
 export async function odListVersions(itemId: string): Promise<OdDriveVersion[]> {
     if (!itemId) return [];
     try {
-        const {json} = await odGraph<any>("GET", `/me/drive/items/${itemId}/versions`);
-        const list = Array.isArray(json?.value) ? json.value : [];
-        return list.map((it: any) => ({
-            id: String(it?.id || ""),
-            lastModifiedDateTime: String(it?.lastModifiedDateTime || ""),
-            size: Number(it?.size) || undefined,
-            downloadUrl: String(it?.["@microsoft.graph.downloadUrl"] || "") || undefined,
-        })).filter((it: OdDriveVersion) => !!it.id);
+        const out: OdDriveVersion[] = [];
+        let next: string | null = `/me/drive/items/${itemId}/versions`;
+        let guard = 0;
+        while (next && guard++ < 20) {
+            const page: any = await odGraph<any>("GET", next);
+            const json: any = page.json;
+            const list = Array.isArray(json?.value) ? json.value : [];
+            for (const it of list) {
+                const id = String(it?.id || "");
+                if (!id) continue;
+                out.push({
+                    id,
+                    lastModifiedDateTime: String(it?.lastModifiedDateTime || ""),
+                    size: Number(it?.size) || undefined,
+                    downloadUrl: String(it?.["@microsoft.graph.downloadUrl"] || "") || undefined,
+                });
+            }
+            next = json?.["@odata.nextLink"] || null;
+        }
+        return out.sort((a, b) => (
+            a.lastModifiedDateTime < b.lastModifiedDateTime ? 1
+                : a.lastModifiedDateTime > b.lastModifiedDateTime ? -1 : 0
+        ));
     } catch (e) {
         if ((e as any)?.status === 404) return [];
         throw e;
@@ -1132,6 +1221,18 @@ export async function odDownloadVersionContent(itemId: string, versionId: string
         throw graphError(decodeJson(resp, "历史版本"), "下载历史版本", resp.status);
     }
     return resp.bytes;
+}
+
+// 恢复云端历史版本:下载所选版本后覆盖回原路径(不走 Graph restore 端点,
+// 个人版不保证支持;覆盖后 Graph 会生成一个新版本)。
+export async function odRestoreVersion(vPath: string, versionId: string): Promise<void> {
+    if (!isOneDrivePath(vPath)) throw new Error(`不是 OneDrive 路径: ${vPath}`);
+    const cloud = cloudDirOf(vPath);
+    if (!cloud || cloud === "/") throw new Error("OneDrive 根目录没有历史版本");
+    if (!versionId) throw new Error("缺少历史版本 id");
+    const itemId = await odItemId(vPath);
+    const bytes = new Uint8Array(await odDownloadVersionContent(itemId, versionId));
+    await odUploadFileMeta(vPath, bytes);
 }
 
 // 从 OneDrive 回收站恢复(个人账号端点,仅认 driveItem id)。

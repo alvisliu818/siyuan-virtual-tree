@@ -227,6 +227,13 @@ import {configureVersionAutoSave, stopVersionAutoSave, runVersionAutoSaveTick} f
 import {flushVersionOnWriteQueue, resetVersionOnWriteStateForTest} from "./version-control/version-on-write";
 import {saveActiveVersionNow, saveActiveVersionWithLabel, restoreLastPreRestoreVersion, findActiveEditorPath} from "./version-control/version-actions";
 import {openLocalVersionHistoryPanel} from "./version-control/version-ui";
+import {
+    cloudProviderOf,
+    openCloudHistoryDialog,
+    openOneDriveHistoryBrowser,
+    type CloudHistoryDeps,
+} from "./components/od-version-dialog";
+import {normalizeBaiduRevisions} from "./api/baidu-pan";
 import {setTrashMode, configureTrashStorage, deleteToTrash} from "./utils/trash";
 import {configureLocalStateStorage} from "./utils/local-state";
 import {openTrashDialog} from "./components/trash-dialog";
@@ -1770,6 +1777,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "oneDriveSyncPanel",
             hotkey: "",
             callback: () => this.openOdSyncPanel(),
+        });
+        // 命令:打开 OneDrive 总历史(按修改时间列文件,点开查看单文件 Graph 版本)
+        this.addCommand({
+            langKey: "openOneDriveHistory",
+            hotkey: "",
+            callback: () => openOneDriveHistoryBrowser(this, "onedrive:///", true),
         });
         this.addCommand({
             langKey: "shareInbox",
@@ -4402,6 +4415,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => this.openOdSyncPanel(),
         });
 
+        // 命令:打开 OneDrive 总历史(按修改时间列文件,点开查看单文件 Graph 版本)
+        this.addCommand({
+            langKey: "openOneDriveHistory",
+            hotkey: "",
+            callback: () => openOneDriveHistoryBrowser(this, "onedrive:///", true),
+        });
+
         // 命令:打开同步回收站(本设备记录的云端删除,按 driveItem id 恢复)
         this.addCommand({
             langKey: "oneDriveRecovery",
@@ -6070,6 +6090,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openPlannerTodaySettingsForTest(): void {
         openPlannerSettingsDialog(this as any);
+    }
+
+    // 测试/诊断用:云端历史版本统一入口(OneDrive / 百度同步空间)
+    openCloudHistoryForTest(path: string, deps: CloudHistoryDeps = {}): void {
+        openCloudHistoryDialog(this, path, deps);
+    }
+
+    openOneDriveHistoryBrowserForTest(rootPath = "onedrive:///", total = true, deps: CloudHistoryDeps = {}): void {
+        openOneDriveHistoryBrowser(this, rootPath, total, deps);
+    }
+
+    normalizeBaiduRevisionsForTest(json: any): ReturnType<typeof normalizeBaiduRevisions> {
+        return normalizeBaiduRevisions(json);
+    }
+
+    cloudProviderOfForTest(path: string): ReturnType<typeof cloudProviderOf> {
+        return cloudProviderOf(path);
     }
 
     // 测试/诊断用：直接操作当前 CM6 视图的 fold-anywhere 标记折叠
