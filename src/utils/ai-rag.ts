@@ -5,9 +5,10 @@
 // 用户勾选「引用相关笔记」、Vault 工具调用或 RAG 搜索面板时才会扫描。
 // 限制：只扫 Markdown、单文件 512KB、默认最多 600 个文件；不解析思源原生 .sy 文档。
 import {readDir, readTextFile} from "../api/file";
-import {isNativeFsAvailable, nativeReadDir} from "../api/native-fs";
+import {isNativeFsAvailable, nativeReadDir, nativeReadTextFile} from "../api/native-fs";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {vectorizeText, vectorQueryTerms, VECTOR_DIM} from "./vector-search";
+import {loadLocalStateJson, removeLocalState, saveLocalStateJson} from "./local-state";
 
 export interface RagHit {
     path: string;
@@ -316,7 +317,784 @@ export async function searchNotes(query: string, options: RagSearchOptions = {})
         .slice(0, limit);
 }
 
+// ── 持久化本地 RAG 索引（参考 llm-hub localRagStore / ragSearchTool 按功能并入） ──
+// 支持 Markdown / HTML / TXT 分块索引；向量使用本地特征哈希向量，混合检索为 BM25 + 向量 RRF。
+// 索引与配置分别保存在库外运行态 ai-rag-index.json / ai-rag-config.json。
+
+export const AI_RAG_CONFIG_FILE = "ai-rag-config.json";
+export const AI_RAG_INDEX_FILE = "ai-rag-index.json";
+export const RAG_SEARCH_TOOL_NAME = "rag_search";
+export const MAX_RAG_SEARCHES_PER_TURN = 3;
+const MAX_RAG_FILES = 1200;
+const MAX_CHUNK_SIZE = 4000;
+const MIN_CHUNK_SIZE = 100;
+const MAX_CHUNK_OVERLAP = 1000;
+const HYBRID_CANDIDATE_K = 30;
+const RRF_K = 60;
+
+export interface AiRagConfig {
+    version: 1;
+    chunkSize: number;
+    chunkOverlap: number;
+    topK: number;
+    scoreThreshold: number;
+    /** 混合检索：BM25 词法候选 + 本地向量候选做 RRF 融合；默认关闭（对齐参考默认配置）。 */
+    hybrid: boolean;
+    /** 只索引这些目录（库内相对路径或 /data/...；空数组表示整个 /data）。 */
+    targetFolders: string[];
+    /** 排除路径的正则表达式字符串列表。 */
+    excludePatterns: string[];
+}
+
+export interface RagChunk {
+    index: number;
+    text: string;
+    start: number;
+    end: number;
+}
+
+export interface AiRagFileEntry {
+    path: string;
+    hash: string;
+    chunks: RagChunk[];
+}
+
+export interface AiRagIndex {
+    version: 1;
+    updatedAt: number;
+    chunkSize: number;
+    chunkOverlap: number;
+    files: AiRagFileEntry[];
+}
+
+export interface AiRagSyncResult {
+    ok: boolean;
+    files: number;
+    chunks: number;
+    added: number;
+    updated: number;
+    removed: number;
+    unchanged: number;
+    failedFiles: string[];
+    errors: string[];
+    updatedAt: number;
+}
+
+export interface LocalRagSearchResult {
+    path: string;
+    chunkIndex: number;
+    chunkCount: number;
+    score: number;
+    text: string;
+    snippet: string;
+    vectorScore?: number;
+    lexicalScore?: number;
+}
+
+export interface RagChunkContext {
+    path: string;
+    chunkIndex: number;
+    chunkCount: number;
+    text: string;
+    hasPrev: boolean;
+    hasNext: boolean;
+}
+
+export interface RagSearchRunner {
+    readonly systemPrompt: string;
+    run(args: Record<string, unknown>): Promise<unknown>;
+}
+
+export function defaultAiRagConfig(): AiRagConfig {
+    return {
+        version: 1,
+        chunkSize: 500,
+        chunkOverlap: 100,
+        topK: 5,
+        scoreThreshold: 0.05,
+        hybrid: false,
+        targetFolders: [],
+        excludePatterns: [],
+    };
+}
+
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+    const n = Math.floor(Number(value));
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeStringList(raw: unknown, max = 40): string[] {
+    if (!Array.isArray(raw)) return [];
+    const out: string[] = [];
+    for (const item of raw) {
+        const s = String(item ?? "").trim();
+        if (!s || out.includes(s)) continue;
+        out.push(s.slice(0, 240));
+        if (out.length >= max) break;
+    }
+    return out;
+}
+
+export function normalizeAiRagConfig(raw: any): AiRagConfig {
+    const def = defaultAiRagConfig();
+    const chunkSize = clampInt(raw?.chunkSize, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, def.chunkSize);
+    const chunkOverlap = clampInt(raw?.chunkOverlap, 0, Math.min(MAX_CHUNK_OVERLAP, chunkSize - 1), def.chunkOverlap);
+    const topK = clampInt(raw?.topK, 1, 30, def.topK);
+    const thresholdRaw = Number(raw?.scoreThreshold);
+    const scoreThreshold = Number.isFinite(thresholdRaw) ? Math.max(0, Math.min(1, thresholdRaw)) : def.scoreThreshold;
+    return {
+        version: 1,
+        chunkSize,
+        chunkOverlap,
+        topK,
+        scoreThreshold,
+        hybrid: raw?.hybrid === true,
+        targetFolders: sanitizeStringList(raw?.targetFolders),
+        excludePatterns: sanitizeStringList(raw?.excludePatterns),
+    };
+}
+
+let ragConfigCache: AiRagConfig | null = null;
+let ragIndexCache: AiRagIndex | null = null;
+let ragLexicalCache: {
+    key: string;
+    docFreq: Map<string, number>;
+    docs: Array<{tokens: Map<string, number>; length: number}>;
+    avgdl: number;
+} | null = null;
+const ragChunkVectorCache = new Map<string, Float32Array>();
+
+export async function loadAiRagConfig(): Promise<AiRagConfig> {
+    if (ragConfigCache) return ragConfigCache;
+    try {
+        const raw = await loadLocalStateJson<any>(AI_RAG_CONFIG_FILE);
+        if (raw) {
+            ragConfigCache = normalizeAiRagConfig(raw);
+            return ragConfigCache;
+        }
+    } catch {
+        // 配置缺失/损坏时回退默认
+    }
+    ragConfigCache = defaultAiRagConfig();
+    return ragConfigCache;
+}
+
+export async function saveAiRagConfig(raw: AiRagConfig): Promise<AiRagConfig> {
+    const config = normalizeAiRagConfig(raw);
+    await saveLocalStateJson(AI_RAG_CONFIG_FILE, config);
+    ragConfigCache = config;
+    return config;
+}
+
+function sanitizeRagIndex(raw: any): AiRagIndex | null {
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.files)) return null;
+    const files: AiRagFileEntry[] = [];
+    for (const item of raw.files) {
+        if (!item || typeof item.path !== "string" || !Array.isArray(item.chunks)) continue;
+        const chunks: RagChunk[] = [];
+        for (const c of item.chunks) {
+            const text = String(c?.text || "").trim();
+            if (!text) continue;
+            chunks.push({
+                index: chunks.length,
+                text,
+                start: Math.max(0, Number(c?.start) || 0),
+                end: Math.max(0, Number(c?.end) || 0),
+            });
+        }
+        if (!chunks.length) continue;
+        files.push({path: item.path, hash: String(item.hash || ""), chunks});
+    }
+    return {
+        version: 1,
+        updatedAt: Number(raw.updatedAt) || 0,
+        chunkSize: clampInt(raw.chunkSize, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, 500),
+        chunkOverlap: clampInt(raw.chunkOverlap, 0, MAX_CHUNK_OVERLAP, 100),
+        files: files.sort((a, b) => a.path.localeCompare(b.path)),
+    };
+}
+
+export async function loadAiRagIndex(force = false): Promise<AiRagIndex | null> {
+    if (!force && ragIndexCache) return ragIndexCache;
+    try {
+        const raw = await loadLocalStateJson<any>(AI_RAG_INDEX_FILE);
+        ragIndexCache = raw ? sanitizeRagIndex(raw) : null;
+    } catch {
+        ragIndexCache = null;
+    }
+    ragLexicalCache = null;
+    ragChunkVectorCache.clear();
+    return ragIndexCache;
+}
+
+async function saveAiRagIndex(index: AiRagIndex): Promise<void> {
+    await saveLocalStateJson(AI_RAG_INDEX_FILE, index);
+    ragIndexCache = index;
+    ragLexicalCache = null;
+    ragChunkVectorCache.clear();
+}
+
+export async function clearAiRagIndex(): Promise<void> {
+    await removeLocalState(AI_RAG_INDEX_FILE);
+    ragIndexCache = null;
+    ragLexicalCache = null;
+    ragChunkVectorCache.clear();
+}
+
+function isRagSource(path: string): boolean {
+    return /\.(md|markdown|html|htm|txt)$/i.test(path);
+}
+
+function hashRagText(text: string): string {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        h1 ^= code;
+        h1 = Math.imul(h1, 0x01000193);
+        h2 = (Math.imul(h2, 33) ^ code) >>> 0;
+    }
+    return `${(h1 >>> 0).toString(16)}-${(h2 >>> 0).toString(16)}-${text.length}`;
+}
+
+export function htmlToPlainTextText(html: string): string {
+    return String(html || "")
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<noscript[\s\S]*?<\/noscript>/gi, " ")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(p|div|section|article|li|h[1-6]|tr|blockquote|pre)>/gi, "\n")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ")
+        .replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<")
+        .replace(/&gt;/gi, ">")
+        .replace(/&quot;/gi, '"')
+        .replace(/&#39;/gi, "'")
+        .replace(/&mdash;/gi, "—")
+        .replace(/&ndash;/gi, "–")
+        .replace(/[ \t]+/g, " ")
+        .replace(/\n[ \t]+/g, "\n")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
+}
+
+/** 扫描库内可索引文本文件（Markdown/HTML/TXT），按路径排序。 */
+export async function listRagSourceFiles(maxFiles = MAX_RAG_FILES): Promise<string[]> {
+    const paths: string[] = [];
+    const seen = {done: 0};
+    const ws = getWorkspacePath();
+    if (ws && isNativeFsAvailable()) {
+        const walkNative = async (kernelDir: string, sysDir: string, depth: number): Promise<void> => {
+            if (seen.done >= maxFiles || depth > 8) return;
+            let entries: Awaited<ReturnType<typeof nativeReadDir>>;
+            try {
+                entries = await nativeReadDir(sysDir);
+            } catch {
+                return;
+            }
+            entries.sort((a, b) => a.name.localeCompare(b.name));
+            for (const ent of entries) {
+                if (seen.done >= maxFiles) break;
+                const full = `${kernelDir.replace(/\/$/, "")}/${ent.name}`;
+                if (ent.isDir) {
+                    const name = ent.name.toLowerCase();
+                    if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
+                    await walkNative(full, `${sysDir}/${ent.name}`, depth + 1);
+                } else if (isRagSource(full)) {
+                    seen.done++;
+                    paths.push(full);
+                }
+            }
+        };
+        await walkNative("/data", toSystemPath("/data", ws), 0);
+        return paths.sort((a, b) => a.localeCompare(b));
+    }
+    const walk = async (dir: string, depth: number): Promise<void> => {
+        if (seen.done >= maxFiles || depth > 8) return;
+        let entries: Awaited<ReturnType<typeof readDir>>;
+        try {
+            entries = await readDir(dir);
+        } catch {
+            return;
+        }
+        entries.sort((a, b) => a.name.localeCompare(b.name));
+        for (const ent of entries) {
+            if (seen.done >= maxFiles) break;
+            const full = `${dir.replace(/\/$/, "")}/${ent.name}`;
+            if (ent.isDir) {
+                const name = ent.name.toLowerCase();
+                if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
+                await walk(full, depth + 1);
+            } else if (isRagSource(full)) {
+                seen.done++;
+                paths.push(full);
+            }
+        }
+    };
+    await walk("/data", 0);
+    return paths.sort((a, b) => a.localeCompare(b));
+}
+
+function normalizedFolderPrefix(folder: string): string {
+    const clean = String(folder || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!clean) return "";
+    if (clean.startsWith("/data/")) return clean;
+    if (clean === "/data") return "/data";
+    if (clean.startsWith("/")) return `/data/${clean.replace(/^\/+/, "")}`;
+    return `/data/${clean.replace(/^\.?\//, "")}`;
+}
+
+export function matchesRagFilters(path: string, config: AiRagConfig): boolean {
+    const folders = config.targetFolders.map(normalizedFolderPrefix).filter(Boolean);
+    if (folders.length) {
+        const inFolder = folders.some(folder => folder === "/data" ? path.startsWith("/data/") : (path === folder || path.startsWith(`${folder}/`)));
+        if (!inFolder) return false;
+    }
+    for (const pattern of config.excludePatterns) {
+        if (!pattern.trim()) continue;
+        try {
+            if (new RegExp(pattern, "i").test(path)) return false;
+        } catch {
+            // 无效正则忽略
+        }
+    }
+    return true;
+}
+
+async function readRagSourceText(path: string): Promise<string | null> {
+    try {
+        let raw = "";
+        const ws = getWorkspacePath();
+        if (ws && isNativeFsAvailable()) {
+            try {
+                raw = await nativeReadTextFile(toSystemPath(path, ws));
+            } catch {
+                raw = await readTextFile(path);
+            }
+        } else {
+            raw = await readTextFile(path);
+        }
+        if (!raw || raw.length > MAX_FILE_BYTES) return null;
+        const text = /\.(html|htm)$/i.test(path) ? htmlToPlainTextText(raw) : raw.replace(/\r\n?/g, "\n");
+        return text.trim() ? text : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 按段落/句末边界切块，保留重叠；返回带字符区间的块列表。 */
+export function chunkTextWithOffsets(text: string, chunkSize: number, chunkOverlap: number): RagChunk[] {
+    const normalized = String(text || "").replace(/\r\n?/g, "\n");
+    if (!normalized.trim()) return [];
+    const size = clampInt(chunkSize, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, 500);
+    const overlap = clampInt(chunkOverlap, 0, Math.min(MAX_CHUNK_OVERLAP, size - 1), Math.min(100, size - 1));
+    const chunks: RagChunk[] = [];
+    let start = 0;
+    while (start < normalized.length) {
+        let end = Math.min(start + size, normalized.length);
+        if (end < normalized.length) {
+            const minBreak = start + Math.floor(size * 0.5);
+            const para = normalized.lastIndexOf("\n\n", end);
+            const line = normalized.lastIndexOf("\n", end);
+            const sentence = Math.max(
+                normalized.lastIndexOf("。", end),
+                normalized.lastIndexOf("！", end),
+                normalized.lastIndexOf("？", end),
+                normalized.lastIndexOf(". ", end),
+                normalized.lastIndexOf("! ", end),
+                normalized.lastIndexOf("? ", end),
+            );
+            let cut = -1;
+            if (para >= minBreak) cut = para + 2;
+            else if (sentence >= minBreak) cut = sentence + 1;
+            else if (line >= minBreak) cut = line + 1;
+            if (cut > start) end = cut;
+        }
+        const raw = normalized.slice(start, end);
+        const trimmed = raw.trim();
+        if (trimmed) {
+            const leading = raw.length - raw.trimStart().length;
+            chunks.push({
+                index: chunks.length,
+                text: trimmed,
+                start: start + leading,
+                end: start + raw.trimEnd().length,
+            });
+        }
+        if (end >= normalized.length) break;
+        start = Math.max(start + 1, end - overlap);
+    }
+    return chunks;
+}
+
+/** 增量同步 RAG 索引：按内容哈希复用未变化文件，删除已移除/被排除的文件。 */
+export async function syncAiRagIndex(options: {
+    config?: AiRagConfig;
+    maxFiles?: number;
+    onProgress?: (done: number, total: number) => void;
+} = {}): Promise<AiRagSyncResult> {
+    const config = normalizeAiRagConfig(options.config ?? await loadAiRagConfig());
+    const old = await loadAiRagIndex(true);
+    const paramsMatch = !!old && old.chunkSize === config.chunkSize && old.chunkOverlap === config.chunkOverlap;
+    const oldMap = new Map<string, AiRagFileEntry>();
+    if (old && paramsMatch) {
+        for (const f of old.files) oldMap.set(f.path, f);
+    }
+    const scanned = await listRagSourceFiles(Math.max(1, options.maxFiles || MAX_RAG_FILES));
+    const paths = scanned.filter(path => matchesRagFilters(path, config));
+    const entries: AiRagFileEntry[] = [];
+    const errors: string[] = [];
+    const failedFiles: string[] = [];
+    let added = 0;
+    let updated = 0;
+    let unchanged = 0;
+    const total = paths.length;
+    for (let i = 0; i < paths.length; i++) {
+        const path = paths[i];
+        options.onProgress?.(i + 1, total);
+        const text = await readRagSourceText(path);
+        if (text === null) {
+            failedFiles.push(path);
+            errors.push(`${path}: 读取失败/空文件/超过 ${MAX_FILE_BYTES} 字符`);
+            const prev = oldMap.get(path);
+            if (prev) entries.push(prev);
+            continue;
+        }
+        const hash = hashRagText(text);
+        const prev = oldMap.get(path);
+        if (prev && prev.hash === hash) {
+            entries.push(prev);
+            unchanged++;
+            continue;
+        }
+        const chunks = chunkTextWithOffsets(text, config.chunkSize, config.chunkOverlap);
+        if (!chunks.length) {
+            failedFiles.push(path);
+            errors.push(`${path}: 没有可索引的正文`);
+            continue;
+        }
+        entries.push({path, hash, chunks});
+        if (old && old.files.some(f => f.path === path)) updated++;
+        else added++;
+        if (i > 0 && i % 20 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+    }
+    const currentPaths = new Set(entries.map(f => f.path));
+    const removed = old ? old.files.filter(f => !currentPaths.has(f.path)).length : 0;
+    const index: AiRagIndex = {
+        version: 1,
+        updatedAt: Date.now(),
+        chunkSize: config.chunkSize,
+        chunkOverlap: config.chunkOverlap,
+        files: entries.sort((a, b) => a.path.localeCompare(b.path)),
+    };
+    await saveAiRagIndex(index);
+    return {
+        ok: failedFiles.length === 0,
+        files: index.files.length,
+        chunks: index.files.reduce((n, f) => n + f.chunks.length, 0),
+        added,
+        updated,
+        removed,
+        unchanged,
+        failedFiles,
+        errors,
+        updatedAt: index.updatedAt,
+    };
+}
+
+let zhSegmenterRef: any = undefined;
+
+/** 检索分词：英文/数字词 + 中文按 Intl.Segmenter 分词（不可用时回退二元组）。 */
+export function ragTokens(text: string): string[] {
+    const lower = String(text || "").toLowerCase();
+    const out: string[] = [];
+    for (const m of lower.matchAll(/[a-z0-9][a-z0-9_]*/g)) {
+        const word = m[0];
+        if (word.length >= 2) out.push(word);
+        if (word.includes("_")) {
+            for (const part of word.split("_")) if (part.length >= 2) out.push(part);
+        }
+    }
+    for (const run of lower.match(/[\u3400-\u9fff\uf900-\ufaff]+/g) || []) {
+        let segmented = false;
+        try {
+            if (typeof Intl !== "undefined" && typeof (Intl as any).Segmenter === "function") {
+                if (zhSegmenterRef === undefined) zhSegmenterRef = new (Intl as any).Segmenter("zh-CN", {granularity: "word"});
+                for (const seg of zhSegmenterRef.segment(run)) {
+                    const word = String(seg.segment || "").trim();
+                    if (seg.isWordLike && word && !/^[的了和与及或在是为]$/.test(word)) {
+                        out.push(word);
+                        segmented = true;
+                    }
+                }
+            }
+        } catch {
+            segmented = false;
+        }
+        if (!segmented) {
+            if (run.length === 1) out.push(run);
+            else for (let i = 0; i + 1 < run.length; i++) out.push(run.slice(i, i + 2));
+        }
+    }
+    return out;
+}
+
+interface FlatRagChunk {
+    path: string;
+    fileHash: string;
+    chunk: RagChunk;
+    chunkCount: number;
+}
+
+function flattenRagIndex(index: AiRagIndex): FlatRagChunk[] {
+    const flat: FlatRagChunk[] = [];
+    for (const file of index.files) {
+        for (const chunk of file.chunks) {
+            flat.push({path: file.path, fileHash: file.hash, chunk, chunkCount: file.chunks.length});
+        }
+    }
+    return flat;
+}
+
+function lexicalIndexOf(index: AiRagIndex, flat: FlatRagChunk[]) {
+    const key = `${index.updatedAt}:${index.files.length}:${flat.length}:${index.chunkSize}:${index.chunkOverlap}`;
+    if (ragLexicalCache?.key === key) return ragLexicalCache;
+    const docFreq = new Map<string, number>();
+    const docs: Array<{tokens: Map<string, number>; length: number}> = [];
+    let totalLen = 0;
+    for (const entry of flat) {
+        const tokens = new Map<string, number>();
+        const list = ragTokens(entry.chunk.text);
+        for (const t of list) tokens.set(t, (tokens.get(t) || 0) + 1);
+        let length = 0;
+        for (const count of tokens.values()) length += count;
+        totalLen += length;
+        for (const t of tokens.keys()) docFreq.set(t, (docFreq.get(t) || 0) + 1);
+        docs.push({tokens, length});
+    }
+    ragLexicalCache = {key, docFreq, docs, avgdl: docs.length ? totalLen / docs.length : 0};
+    return ragLexicalCache;
+}
+
+function lexicalSearch(flat: FlatRagChunk[], index: AiRagIndex, query: string, limit: number): Array<{ordinal: number; score: number}> {
+    const queryTokens = [...new Set(ragTokens(query))];
+    if (!queryTokens.length || !flat.length) return [];
+    const lex = lexicalIndexOf(index, flat);
+    const n = flat.length;
+    const avgdl = Math.max(1, lex.avgdl);
+    const k1 = 1.2;
+    const b = 0.75;
+    const scored: Array<{ordinal: number; score: number}> = [];
+    for (let i = 0; i < lex.docs.length; i++) {
+        const doc = lex.docs[i];
+        let score = 0;
+        for (const token of queryTokens) {
+            const tf = doc.tokens.get(token) || 0;
+            if (!tf) continue;
+            const df = lex.docFreq.get(token) || 0;
+            const idf = Math.log(1 + (n - df + 0.5) / (df + 0.5));
+            score += idf * (tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (doc.length / avgdl)));
+        }
+        if (score > 0) scored.push({ordinal: i, score});
+    }
+    scored.sort((a, b) => b.score - a.score || a.ordinal - b.ordinal);
+    return scored.slice(0, limit);
+}
+
+function chunkVector(entry: FlatRagChunk): Float32Array {
+    const key = `${entry.path}#${entry.fileHash}#${entry.chunk.index}`;
+    let vec = ragChunkVectorCache.get(key);
+    if (!vec) {
+        vec = vectorizeText(entry.chunk.text);
+        ragChunkVectorCache.set(key, vec);
+    }
+    return vec;
+}
+
+/** 混合/向量检索本地 RAG 索引。hybrid=true 时候选为 BM25 与向量 RRF 融合。 */
+export async function searchLocalRag(query: string, options: {
+    config?: AiRagConfig;
+    limit?: number;
+    scoreThreshold?: number;
+    hybrid?: boolean;
+    keywordFilter?: string;
+} = {}): Promise<LocalRagSearchResult[]> {
+    const index = await loadAiRagIndex();
+    const q = String(query || "").trim();
+    if (!index || !index.files.length || !q) return [];
+    const config = normalizeAiRagConfig(options.config ?? await loadAiRagConfig());
+    const limit = clampInt(options.limit ?? config.topK, 1, 30, config.topK);
+    const threshold = options.scoreThreshold ?? config.scoreThreshold;
+    const hybrid = options.hybrid ?? config.hybrid;
+    const filter = String(options.keywordFilter || "").trim().toLowerCase();
+    const flat = flattenRagIndex(index);
+    const qVec = vectorizeText(q);
+    const vectorScored: Array<{ordinal: number; score: number}> = [];
+    for (let i = 0; i < flat.length; i++) {
+        const score = Math.max(0, dot(chunkVector(flat[i]), qVec));
+        if (score > threshold) vectorScored.push({ordinal: i, score});
+    }
+    vectorScored.sort((a, b) => b.score - a.score || a.ordinal - b.ordinal);
+    let picked: Array<{ordinal: number; score: number; vectorScore?: number; lexicalScore?: number}> = [];
+    if (!hybrid) {
+        picked = vectorScored.slice(0, limit).map(item => ({...item, vectorScore: item.score}));
+    } else {
+        const lexical = lexicalSearch(flat, index, q, HYBRID_CANDIDATE_K);
+        const fused = new Map<number, {rrf: number; vectorScore?: number; lexicalScore?: number}>();
+        vectorScored.slice(0, HYBRID_CANDIDATE_K).forEach((item, rank) => {
+            const cur = fused.get(item.ordinal) || {rrf: 0};
+            cur.rrf += 1 / (RRF_K + rank + 1);
+            cur.vectorScore = item.score;
+            fused.set(item.ordinal, cur);
+        });
+        lexical.forEach((item, rank) => {
+            const cur = fused.get(item.ordinal) || {rrf: 0};
+            cur.rrf += 1 / (RRF_K + rank + 1);
+            cur.lexicalScore = item.score;
+            fused.set(item.ordinal, cur);
+        });
+        picked = [...fused.entries()]
+            .map(([ordinal, v]) => ({ordinal, score: v.rrf, vectorScore: v.vectorScore, lexicalScore: v.lexicalScore}))
+            .sort((a, b) => b.score - a.score || a.ordinal - b.ordinal)
+            .slice(0, limit);
+    }
+    const terms = termsOf(q);
+    const out: LocalRagSearchResult[] = [];
+    for (const item of picked) {
+        const entry = flat[item.ordinal];
+        if (filter && !entry.path.toLowerCase().includes(filter) && !entry.chunk.text.toLowerCase().includes(filter)) continue;
+        out.push({
+            path: entry.path,
+            chunkIndex: entry.chunk.index,
+            chunkCount: entry.chunkCount,
+            score: Number(item.score.toFixed(6)),
+            text: entry.chunk.text,
+            snippet: snippetAround(entry.chunk.text, terms.length ? terms : [q.toLowerCase()]),
+            ...(item.vectorScore !== undefined ? {vectorScore: Number(item.vectorScore.toFixed(6))} : {}),
+            ...(item.lexicalScore !== undefined ? {lexicalScore: Number(item.lexicalScore.toFixed(6))} : {}),
+        });
+    }
+    return out;
+}
+
+/** 仅按 BM25 关键词检索索引块（不计算查询向量）。 */
+export async function searchLocalRagKeyword(query: string, limit = 10): Promise<LocalRagSearchResult[]> {
+    const index = await loadAiRagIndex();
+    const q = String(query || "").trim();
+    if (!index || !index.files.length || !q) return [];
+    const flat = flattenRagIndex(index);
+    const hits = lexicalSearch(flat, index, q, clampInt(limit, 1, 50, 10));
+    const terms = termsOf(q);
+    return hits.map(item => {
+        const entry = flat[item.ordinal];
+        return {
+            path: entry.path,
+            chunkIndex: entry.chunk.index,
+            chunkCount: entry.chunkCount,
+            score: Number(item.score.toFixed(6)),
+            text: entry.chunk.text,
+            snippet: snippetAround(entry.chunk.text, terms.length ? terms : [q.toLowerCase()]),
+            lexicalScore: Number(item.score.toFixed(6)),
+        };
+    });
+}
+
+export async function getRagChunkContext(path: string, chunkIndex: number): Promise<RagChunkContext | null> {
+    const index = await loadAiRagIndex();
+    const file = index?.files.find(f => f.path === path);
+    if (!file) return null;
+    const pos = file.chunks.findIndex(c => c.index === chunkIndex);
+    if (pos < 0) return null;
+    return {
+        path: file.path,
+        chunkIndex: file.chunks[pos].index,
+        chunkCount: file.chunks.length,
+        text: file.chunks[pos].text,
+        hasPrev: pos > 0,
+        hasNext: pos < file.chunks.length - 1,
+    };
+}
+
+export async function getAiRagStatus(): Promise<{
+    hasIndex: boolean;
+    files: number;
+    chunks: number;
+    updatedAt: number;
+    config: AiRagConfig;
+}> {
+    const index = await loadAiRagIndex();
+    const config = await loadAiRagConfig();
+    return {
+        hasIndex: !!index && index.files.length > 0,
+        files: index?.files.length || 0,
+        chunks: index?.files.reduce((n, f) => n + f.chunks.length, 0) || 0,
+        updatedAt: index?.updatedAt || 0,
+        config,
+    };
+}
+
+export async function listAiRagIndexedFiles(): Promise<Array<{path: string; chunks: number}>> {
+    const index = await loadAiRagIndex();
+    return (index?.files || []).map(f => ({path: f.path, chunks: f.chunks.length}));
+}
+
+/** 对话内 rag_search 工具：每轮最多 3 次检索，统计本次会话实际检索到的来源。 */
+export function createRagSearchRunner(
+    search: (query: string, topK: number) => Promise<LocalRagSearchResult[]>,
+    onSources?: (paths: string[]) => void,
+    topK = 5,
+): RagSearchRunner {
+    const candidateLimit = clampInt(topK, 1, 30, 5);
+    let count = 0;
+    return {
+        systemPrompt: `\n\n已选择本地 RAG 索引，可通过 ${RAG_SEARCH_TOOL_NAME} 工具使用自包含、聚焦的语义查询检索库内相关笔记。每轮最多允许 ${MAX_RAG_SEARCHES_PER_TURN} 次 RAG 搜索，每次最多返回 ${candidateLimit} 个候选块；在检索前不要声称索引中没有相关信息，若结果不足可换更聚焦的查询。`,
+        async run(args: Record<string, unknown>) {
+            if (count >= MAX_RAG_SEARCHES_PER_TURN) {
+                return {error: `已达到每轮 RAG 搜索上限（${MAX_RAG_SEARCHES_PER_TURN} 次）`};
+            }
+            const query = typeof args?.query === "string" ? args.query.trim() : "";
+            if (!query) return {error: "query 不能为空"};
+            let results: LocalRagSearchResult[];
+            try {
+                results = await search(query, candidateLimit);
+            } catch (e) {
+                return {error: `RAG 搜索失败：${(e as Error)?.message || e}`};
+            }
+            count++;
+            if (results.length) onSources?.([...new Set(results.map(r => r.path))]);
+            return {
+                query,
+                results: results.map(r => ({
+                    path: r.path,
+                    chunkIndex: r.chunkIndex,
+                    chunkCount: r.chunkCount,
+                    score: r.score,
+                    text: r.text,
+                })),
+                remainingSearches: MAX_RAG_SEARCHES_PER_TURN - count,
+            };
+        },
+    };
+}
+
 export async function retrieveRelevantNotes(query: string, maxFiles = MAX_FILES): Promise<RagHit[]> {
+    try {
+        const index = await loadAiRagIndex();
+        if (index && index.files.length) {
+            const hits = await searchLocalRag(query, {limit: MAX_HITS});
+            if (hits.length) {
+                return hits.map(h => ({
+                    path: h.path,
+                    score: Number(h.score.toFixed(3)),
+                    snippet: h.text.length > MAX_SNIPPET ? snippetAround(h.text, termsOf(query)) : h.text,
+                }));
+            }
+        }
+    } catch {
+        // 索引读取/检索失败回退到实时扫描
+    }
     return searchNotes(query, {maxFiles, limit: MAX_HITS, minScore: 4});
 }
 
@@ -334,4 +1112,8 @@ export function clearRagCache(): void {
     vectorCache.clear();
     cachedPaths = [];
     cacheAt = 0;
+    ragConfigCache = null;
+    ragIndexCache = null;
+    ragLexicalCache = null;
+    ragChunkVectorCache.clear();
 }

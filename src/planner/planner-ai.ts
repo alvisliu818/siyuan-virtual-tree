@@ -19,7 +19,7 @@ import {
 import {addDays, monthStart, todayKey, weekdayOf} from "./dates";
 import type {IPlannerPlugin} from "./store";
 import type {RecurRule} from "./types";
-import {buildSearchQuery, formatSearchContext, searchWeb, webSearchSourceLabel, type WebSearchResponse} from "./web-search";
+import {buildSearchQuery, formatSearchContext, searchWebConfigured, webSearchSourceLabel, type WebSearchResponse} from "./web-search";
 
 export async function getPlannerAiConfig(plugin: IPlannerPlugin): Promise<AiConfig | null> {
     try {
@@ -1085,7 +1085,7 @@ async function runPlannerWebSearch(q: string): Promise<{query: string; response:
     const query = buildSearchQuery(q);
     if (!query) return undefined;
     try {
-        return {query, response: await searchWeb(query, 5)};
+        return {query, response: await searchWebConfigured(query, 5)};
     } catch (e) {
         return {query, response: {ok: false, results: [], error: String((e as Error)?.message || e || "联网搜索失败")}};
     }

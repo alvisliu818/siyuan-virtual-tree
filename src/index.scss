@@ -34015,3 +34015,197 @@ body.syfe-statusbar-max #status {
         order: 3;
     }
 }
+
+/* --- AI 知识库检索（RAG Search Tab） --- */
+.syfe-rag {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+.syfe-rag__bar,
+.syfe-rag__searchrow,
+.syfe-rag__config-actions,
+.syfe-rag__result-actions,
+.syfe-rag__editor-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.syfe-rag__status {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__config {
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    padding: 6px 10px;
+    background: var(--b3-theme-background);
+}
+.syfe-rag__config summary,
+.syfe-rag__files summary {
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 600;
+}
+.syfe-rag__config-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 10px;
+    margin-top: 8px;
+}
+.syfe-rag__config-grid label,
+.syfe-websearch__field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__config-grid input.b3-text-field,
+.syfe-rag__config-grid textarea.b3-text-field,
+.syfe-rag__config-grid select {
+    width: 100%;
+    box-sizing: border-box;
+}
+.syfe-rag__check {
+    flex-direction: row !important;
+    align-items: center;
+    gap: 6px !important;
+    color: var(--b3-theme-on-surface) !important;
+}
+.syfe-rag__config-actions {
+    margin-top: 6px;
+}
+.syfe-rag__hint {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__filter {
+    width: 190px;
+}
+.syfe-rag__summary {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__results {
+    flex: 1 1 auto;
+    min-height: 120px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding-right: 2px;
+}
+.syfe-rag__result {
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius);
+    padding: 8px 10px;
+    background: var(--b3-theme-background);
+}
+.syfe-rag__result-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: space-between;
+}
+.syfe-rag__result-path {
+    font-size: 12px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-rag__badge {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border-radius: 9px;
+    font-size: 10px;
+    font-weight: 400;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__result-score {
+    flex: 0 0 auto;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__result-snippet {
+    margin: 6px 0;
+    font-size: 13px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+    word-break: break-word;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-rag__editor {
+    margin-top: 6px;
+    border-top: 1px dashed var(--b3-border-color);
+    padding-top: 6px;
+}
+.syfe-rag__editor-info {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-rag__editor-text {
+    width: 100%;
+    box-sizing: border-box;
+    margin-top: 6px;
+    resize: vertical;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+}
+.syfe-rag__files {
+    flex: 0 0 auto;
+    max-height: 120px;
+    overflow: auto;
+    font-size: 12px;
+}
+.syfe-rag__file {
+    display: flex;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 3px 4px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+.syfe-rag__file span:first-child {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-rag__empty {
+    padding: 8px 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+}
+
+/* --- 联网搜索设置 --- */
+.syfe-websearch {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+.syfe-websearch__hint {
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-websearch__testrow,
+.syfe-websearch__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-websearch__status {
+    min-height: 18px;
+    max-height: 140px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
