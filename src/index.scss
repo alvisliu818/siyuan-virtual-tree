@@ -4628,6 +4628,40 @@ button.syfe-editor__arrow--exp:hover {
         box-sizing: border-box;
     }
 
+    &__fieldrow {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+
+        .syfe-audio-chapters__label {
+            margin-top: 0;
+            flex: 0 0 auto;
+            min-width: 108px;
+        }
+
+        select {
+            flex: 1;
+            min-width: 0;
+        }
+    }
+
+    &__profileedit {
+        flex-shrink: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+
+        input {
+            flex: 1;
+            min-width: 0;
+        }
+
+        button {
+            flex: 0 0 auto;
+        }
+    }
+
     &__status {
         flex-shrink: 0;
         font-size: 12px;

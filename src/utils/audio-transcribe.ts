@@ -22,6 +22,8 @@ export interface AudioTranscribeSettings {
     outputFormat: AudioTranscriptFormat;
     outputDir: string;
     llmSummary: boolean;
+    /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
+    autoChapters: boolean;
 }
 
 export interface AudioTranscriptSegment {
@@ -67,6 +69,7 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     outputFormat: "md",
     outputDir: "",
     llmSummary: false,
+    autoChapters: false,
 };
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
@@ -101,6 +104,7 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         outputFormat: normalizeFormat(raw?.outputFormat),
         outputDir: typeof raw?.outputDir === "string" ? raw.outputDir.trim() : "",
         llmSummary: raw?.llmSummary === true,
+        autoChapters: raw?.autoChapters === true,
     };
 }
 

@@ -390,17 +390,39 @@ export async function loadMarks(plugin: IPluginForMediaTab, path: string): Promi
     return (store[normPath(path)] || []).slice().sort((a, b) => a.t - b.t);
 }
 
+// 标记写入串行化：AI 章节在模型返回后才回写，期间用户可能刚加了书签，
+// 通过 updateMarks 做原子的读取-修改-写回，避免旧快照覆盖新标记。
+let markWriteChain: Promise<void> = Promise.resolve();
+
+/**
+ * 原子更新某个文件的标记：读取最新标记列表 → 交给 updater 合并 → 写回。
+ * 所有写操作串行执行，异步生成章节与手工打点不会互相覆盖。
+ */
+export function updateMarks(
+    plugin: IPluginForMediaTab,
+    path: string,
+    updater: (marks: MediaMark[]) => MediaMark[] | Promise<MediaMark[]>,
+): Promise<MediaMark[]> {
+    const run = markWriteChain.then(async () => {
+        const store = await loadAllMarks(plugin);
+        const key = normPath(path);
+        const existing = (store[key] || []).slice().sort((a, b) => a.t - b.t);
+        const nextRaw = await updater(existing);
+        const clean = sortMarkers((nextRaw || [])
+            .map(normalizeMark)
+            .filter((m): m is MediaMark => !!m));
+        if (clean.length > 0) store[key] = clean;
+        else delete store[key];
+        await saveAllMarks(plugin, store);
+        return clean;
+    });
+    markWriteChain = run.then(() => undefined, () => undefined);
+    return run;
+}
+
 /** 覆盖写某个文件的标记(归一化、排序、保留书签/章节/备注/颜色字段) */
 export async function saveMarks(plugin: IPluginForMediaTab, path: string, marks: MediaMark[]): Promise<MediaMark[]> {
-    const clean = sortMarkers((marks || [])
-        .map(normalizeMark)
-        .filter((m): m is MediaMark => !!m));
-    const store = await loadAllMarks(plugin);
-    const key = normPath(path);
-    if (clean.length > 0) store[key] = clean;
-    else delete store[key];
-    await saveAllMarks(plugin, store);
-    return clean;
+    return await updateMarks(plugin, path, () => marks);
 }
 
 /** 追加或更新一个标记(同一时间点覆盖标签/类型等字段) */

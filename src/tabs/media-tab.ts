@@ -24,6 +24,7 @@ import {buildFileRefMd, consumePendingRef, peekPendingRef, type FileRef} from ".
 import {
     loadMarks,
     saveMarks,
+    updateMarks,
     removeMark,
     addMark,
     updateMark,
@@ -1826,8 +1827,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             path,
             duration: dur,
             applyChapters: async (generated) => {
-                const merged = applyGeneratedChapters(marks, generated);
-                const saved = await saveMarks(plugin, path, merged);
+                // 原子合并：模型调用期间用户新加的书签不会被旧 marks 快照覆盖
+                const saved = await updateMarks(plugin, path, existing => applyGeneratedChapters(existing, generated));
                 marks = saved;
                 renderMarks();
                 return saved;

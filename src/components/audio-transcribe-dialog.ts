@@ -11,6 +11,7 @@ import {
     type AudioTranscribeSettings,
     type TranscribeFileResult,
 } from "../utils/audio-transcribe";
+import {enqueueAutoChapterGeneration} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
 
 function esc(s: string): string {
@@ -58,6 +59,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
             <div class="syfe-audio-transcribe__opts">
                 <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini 支持）</label>
                 <label><input type="checkbox" id="syfe-transcribe-summary"> 使用默认 AI 对话模型生成摘要</label>
+                <label title="转写完成后在后台调用章节模型，并把结果合并进媒体标记；沿用「AI 生成章节」弹窗中保存的指引配置与章节模型"><input type="checkbox" id="syfe-transcribe-autochapters"> 转写完成后自动生成 AI 章节（沿用章节指引配置与章节模型）</label>
             </div>
             <div class="syfe-audio-transcribe__actions">
                 <button class="b3-button b3-button--outline" id="syfe-transcribe-save">保存设置</button>
@@ -81,6 +83,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
     const outDirInput = el.querySelector("#syfe-transcribe-outdir") as HTMLInputElement;
     const diarizeInput = el.querySelector("#syfe-transcribe-diarize") as HTMLInputElement;
     const summaryInput = el.querySelector("#syfe-transcribe-summary") as HTMLInputElement;
+    const autoChaptersInput = el.querySelector("#syfe-transcribe-autochapters") as HTMLInputElement;
     const saveBtn = el.querySelector("#syfe-transcribe-save") as HTMLButtonElement;
     const startBtn = el.querySelector("#syfe-transcribe-start") as HTMLButtonElement;
     const copyBtn = el.querySelector("#syfe-transcribe-copy") as HTMLButtonElement;
@@ -101,6 +104,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
         outputFormat: formatSel.value as AudioTranscribeSettings["outputFormat"],
         outputDir: outDirInput.value.trim(),
         llmSummary: summaryInput.checked,
+        autoChapters: autoChaptersInput.checked,
     });
 
     const fillForm = (s: AudioTranscribeSettings) => {
@@ -113,6 +117,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
         outDirInput.value = s.outputDir;
         diarizeInput.checked = s.diarize;
         summaryInput.checked = s.llmSummary;
+        autoChaptersInput.checked = s.autoChapters;
     };
 
     void loadAudioTranscribeSettings(plugin).then(s => {
@@ -163,8 +168,43 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
             copyBtn.disabled = !res.result.text;
             const segInfo = res.result.segments.length ? ` · ${res.result.segments.length} 段` : "";
             const summaryInfo = res.summary ? " · 已生成摘要" : res.summaryError ? ` · 摘要失败：${res.summaryError}` : "";
-            statusEl.textContent = `转写完成${segInfo}${summaryInfo} · 已保存：${res.outputPath}`;
+            const baseStatus = `转写完成${segInfo}${summaryInfo} · 已保存：${res.outputPath}`;
+            statusEl.textContent = baseStatus;
             showMessage(`转写已保存：${basename(res.outputPath)}`, 3000, "info");
+            if (settings.autoChapters) {
+                // 参考 audio-recorder：转写结束后用内存中的新转写 fire-and-forget 触发生成章节，
+                // 章节使用 audio-chapters.json 里记住的指引配置与章节模型，串行队列避免并发覆盖标记。
+                const lines = res.result.segments
+                    .filter(seg => Number.isFinite(Number(seg.start)) && String(seg.text || "").trim())
+                    .map(seg => ({
+                        time: Number(seg.start),
+                        text: String(seg.text).trim(),
+                        ...(seg.speaker ? {speaker: seg.speaker} : {}),
+                    }));
+                statusEl.textContent = `${baseStatus} · 正在后台生成 AI 章节…`;
+                showMessage("转写完成，已开始后台生成 AI 章节", 2600, "info");
+                void enqueueAutoChapterGeneration(plugin, {
+                    audioPath,
+                    transcript: {
+                        lines,
+                        ...(res.result.language ? {language: res.result.language} : {}),
+                        ...(res.result.duration !== undefined ? {duration: res.result.duration} : {}),
+                    },
+                    duration: res.result.duration ?? null,
+                    notify: (message) => {
+                        if (/^正在为 /.test(message)) {
+                            if (statusEl.isConnected) statusEl.textContent = `${baseStatus} · ${message}`;
+                            return;
+                        }
+                        showMessage(message, 3600, /失败|未找到|未能解析|没有可用|未返回/.test(message) ? "error" : "info");
+                        if (statusEl.isConnected) statusEl.textContent = `${baseStatus} · ${message}`;
+                    },
+                }).then(outcome => {
+                    if (outcome.ok && statusEl.isConnected) {
+                        statusEl.textContent = `${baseStatus} · 已自动生成 ${outcome.chapters.length} 个 AI 章节`;
+                    }
+                });
+            }
         } catch (e: any) {
             resultEl.placeholder = "转写失败";
             statusEl.textContent = `转写失败：${e?.message || e}`;

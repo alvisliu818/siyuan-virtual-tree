@@ -424,6 +424,19 @@ import {
     type AudioTranscribeSettings,
 } from "./utils/audio-transcribe";
 import {
+    enqueueAutoChapterGeneration,
+    generateChaptersForMedia,
+    getAutoChapterQueueStatus,
+    loadAudioChapterSettings,
+    removeChapterProfile,
+    saveAudioChapterSettings,
+    upsertChapterProfile,
+    waitForAutoChapterQueueIdle,
+    type AudioChapterSettings,
+    type MediaChapterJob,
+    type MediaChapterOutcome,
+} from "./utils/audio-chapters";
+import {
     cleanupAudioFile as runAudioCleanupFile,
     convertAudioFileToWav as runAudioConvertWav,
     splitAudioFile as runAudioSplitFile,
@@ -7151,6 +7164,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 测试/脚本用:执行音频转写并返回结果摘要
     async transcribeAudioForTest(audioPath: string, overrides: Partial<AudioTranscribeSettings> = {}) {
         const res = await runAudioTranscribeFile(this, audioPath, overrides, () => undefined);
+        let autoChapters: MediaChapterOutcome | null = null;
+        if (res.settings.autoChapters) {
+            const lines = res.result.segments
+                .filter(seg => Number.isFinite(Number(seg.start)) && String(seg.text || "").trim())
+                .map(seg => ({
+                    time: Number(seg.start),
+                    text: String(seg.text).trim(),
+                    ...(seg.speaker ? {speaker: seg.speaker} : {}),
+                }));
+            autoChapters = await enqueueAutoChapterGeneration(this, {
+                audioPath,
+                transcript: {
+                    lines,
+                    ...(res.result.language ? {language: res.result.language} : {}),
+                    ...(res.result.duration !== undefined ? {duration: res.result.duration} : {}),
+                },
+                duration: res.result.duration ?? null,
+            });
+        }
         return {
             ok: true,
             outputPath: res.outputPath,
@@ -7165,6 +7197,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             format: res.settings.outputFormat,
             content: res.content,
             contentLength: res.content.length,
+            autoChapters: autoChapters ? {
+                ok: autoChapters.ok,
+                status: autoChapters.status,
+                chapters: autoChapters.chapters.length,
+                totalMarks: autoChapters.totalMarks,
+                model: autoChapters.model || "",
+                error: autoChapters.error || "",
+            } : null,
         };
     }
 
@@ -7193,6 +7233,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async saveAudioTranscribeSettingsForTest(settings: Partial<AudioTranscribeSettings>) {
         return await saveAudioTranscribeSettings(this, settings as AudioTranscribeSettings);
+    }
+
+    // 测试/脚本用:读取/写入 AI 章节设置（指引配置、选中项、章节模型）
+    async getAudioChapterSettingsForTest(): Promise<AudioChapterSettings> {
+        return await loadAudioChapterSettings(this);
+    }
+
+    async saveAudioChapterSettingsForTest(settings: AudioChapterSettings): Promise<AudioChapterSettings> {
+        return await saveAudioChapterSettings(this, settings);
+    }
+
+    async saveChapterProfileForTest(input: {id?: string; name: string; guidance: string}) {
+        const current = await loadAudioChapterSettings(this);
+        const result = upsertChapterProfile(current, input);
+        const selectedProfileId = input.id ? current.selectedProfileId : result.profile.id;
+        return await saveAudioChapterSettings(this, {...result.settings, selectedProfileId});
+    }
+
+    async deleteChapterProfileForTest(id: string) {
+        const current = await loadAudioChapterSettings(this);
+        return await saveAudioChapterSettings(this, removeChapterProfile(current, id));
+    }
+
+    // 测试/脚本用:直接执行一次章节生成（带转写则用内存转写，否则读同名转写文件）
+    async generateChaptersForMediaForTest(
+        audioPath: string,
+        options: Partial<Omit<MediaChapterJob, "plugin" | "audioPath">> = {},
+    ): Promise<MediaChapterOutcome> {
+        return await generateChaptersForMedia(this, {audioPath, ...options});
+    }
+
+    // 测试/脚本用:通过自动章节队列执行一次生成并等待结果
+    async enqueueAutoChapterGenerationForTest(
+        audioPath: string,
+        options: Partial<Omit<MediaChapterJob, "plugin" | "audioPath">> = {},
+    ): Promise<MediaChapterOutcome> {
+        return await enqueueAutoChapterGeneration(this, {audioPath, ...options});
+    }
+
+    getAutoChapterQueueStatusForTest() {
+        return getAutoChapterQueueStatus();
+    }
+
+    async waitForAutoChapterQueueForTest(timeoutMs = 30_000) {
+        return await waitForAutoChapterQueueIdle(timeoutMs);
     }
 
     // 文件树/脚本用:在只读 PDF 页签中打开
