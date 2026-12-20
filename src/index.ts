@@ -468,7 +468,10 @@ import {
     trackGainFactor,
     clampTrackPan,
     panGains,
+    analyzeChannelBalance,
+    trackProcessingConstraints,
     type AudioCleanupOptions,
+    type AudioProcessingConstraints,
     type ChannelMode,
 } from "./utils/audio-tools";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
@@ -7353,6 +7356,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {pan: clampTrackPan(pan), ...panGains(pan)};
     }
 
+    trackProcessingForTest(mode: unknown, sessionWide?: Partial<AudioProcessingConstraints>): AudioProcessingConstraints {
+        return {...trackProcessingConstraints(mode, {
+            noiseSuppression: sessionWide?.noiseSuppression !== false,
+            echoCancellation: sessionWide?.echoCancellation !== false,
+            autoGainControl: sessionWide?.autoGainControl !== false,
+        })};
+    }
+
+    analyzeChannelBalanceForTest(left: number[], right: number[], options: any = {}): any {
+        return analyzeChannelBalance([Float32Array.from(left), Float32Array.from(right)], options);
+    }
+
     async getMediaJournalConfigForTest(): Promise<any> {
         return await (this as any).loadData("media-journal.json");
     }
@@ -8834,7 +8849,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
-        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；参考 audio-recorder 新增多轨录音（最多 8 路，可合并或每轨单独保存）、系统音频混录（Windows，与麦克风混合）、录制中实时打点（保存时写入媒体标记 media-marks.json）、逐轨/单轨/系统音频独立增益（-24 ~ +24 dB，WebAudio GainNode 应用）、IndexedDB 分块崩溃恢复（未保存关闭下次打开可恢复）与快速口述；音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除/噪声抑制/自动增益控制、麦克风设备选择、单轨声道处理与保存后静音声道检测（一键转单声道 WAV）；参考 audio-recorder 新增多轨录音（最多 8 路，可合并或每轨单独保存，逐轨声道/处理档位/增益/声像）、系统音频混录（Windows，与麦克风混合）、录制中实时打点（保存时写入媒体标记 media-marks.json）、逐轨/单轨/系统音频独立增益（-24 ~ +24 dB，WebAudio GainNode 应用）、IndexedDB 分块崩溃恢复（未保存关闭下次打开可恢复）与快速口述；音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
 
         const quickNoteBtn = document.createElement("button");
         quickNoteBtn.className = "b3-button b3-button--outline";

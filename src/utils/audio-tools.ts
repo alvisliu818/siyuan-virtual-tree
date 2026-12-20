@@ -565,3 +565,154 @@ export function trackGainFactor(db: unknown): number {
     const d = clampTrackGainDb(db);
     return d === 0 ? 1 : Math.pow(10, d / 20);
 }
+
+// ===== 输入处理配置（参考 audio-recorder TrackProcessingMode / AudioStreamHandler）=====
+
+/** 每轨采集时的浏览器音频处理档位：跟随全局开关 / 语音（全部开启）/ 原始（全部关闭）。 */
+export const TrackProcessingMode = {
+    Global: "global",
+    Voice: "voice",
+    Raw: "raw",
+} as const;
+
+export type TrackProcessingMode = (typeof TrackProcessingMode)[keyof typeof TrackProcessingMode];
+
+export function normalizeTrackProcessingMode(value: unknown): TrackProcessingMode {
+    return Object.values(TrackProcessingMode).find(mode => mode === value) ?? TrackProcessingMode.Global;
+}
+
+export interface AudioProcessingConstraints {
+    noiseSuppression: boolean;
+    echoCancellation: boolean;
+    autoGainControl: boolean;
+}
+
+/** 语音档位：三项浏览器滤镜全开（适合房间里的麦克风）。 */
+export const VOICE_PROCESSING: Readonly<AudioProcessingConstraints> = Object.freeze({
+    noiseSuppression: true,
+    echoCancellation: true,
+    autoGainControl: true,
+});
+
+/** 原始档位：三项全关（适合系统回环、线路输入或已处理耳机）。 */
+export const RAW_PROCESSING: Readonly<AudioProcessingConstraints> = Object.freeze({
+    noiseSuppression: false,
+    echoCancellation: false,
+    autoGainControl: false,
+});
+
+/** 根据音轨自身档位返回 getUserMedia 约束：global 沿用全局三项，voice/raw 用固定档位。 */
+export function trackProcessingConstraints(
+    mode: unknown,
+    sessionWide: AudioProcessingConstraints,
+): Readonly<AudioProcessingConstraints> {
+    const normalized = normalizeTrackProcessingMode(mode);
+    if (normalized === TrackProcessingMode.Voice) return VOICE_PROCESSING;
+    if (normalized === TrackProcessingMode.Raw) return RAW_PROCESSING;
+    return sessionWide;
+}
+
+// ===== 静音声道检测（参考 audio-recorder recording/silentChannelDetector）=====
+
+export const SILENT_CHANNEL_FLOOR_DB = -60;
+export const SILENT_CHANNEL_MIN_GAP_DB = 40;
+export const SILENT_CHANNEL_MIN_AUDIO_DB = -45;
+export const SILENT_CHANNEL_ANALYSIS_WINDOW_SECONDS = 0.25;
+export const SILENT_CHANNEL_MAX_DECODE_SECONDS = 20 * 60;
+
+export interface SilentChannelResult {
+    /** 静音声道下标（0=左，1=右）。 */
+    silentChannel: 0 | 1;
+    /** 有声音的声道下标。 */
+    audioChannel: 0 | 1;
+    /** 保留有声声道时对应的单声道模式。 */
+    keepMode: ChannelMode;
+}
+
+export interface ChannelBalanceOptions {
+    floorDb?: number;
+    minGapDb?: number;
+    minAudioDb?: number;
+    windowFrames?: number;
+}
+
+function rmsToDb(rms: number): number {
+    return rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+}
+
+/** 固定窗口内最高 RMS（保留短促真实声音，不被整段时长稀释）；包含末尾不足一窗的部分。 */
+function peakWindowRmsDb(samples: Float32Array, windowFrames: number): number {
+    if (samples.length === 0) return -Infinity;
+    const size = Math.max(1, Math.floor(windowFrames));
+    let peakRms = 0;
+    for (let start = 0; start < samples.length; start += size) {
+        const end = Math.min(samples.length, start + size);
+        let sumSquares = 0;
+        for (let i = start; i < end; i++) {
+            const sample = samples[i] ?? 0;
+            sumSquares += sample * sample;
+        }
+        peakRms = Math.max(peakRms, Math.sqrt(sumSquares / (end - start)));
+    }
+    return rmsToDb(peakRms);
+}
+
+/** 双声道中恰好一路长期静音而另一路有明显声音（单麦经双输入接口的典型现象）时返回建议保留的声道。 */
+export function analyzeChannelBalance(
+    channels: Float32Array[],
+    options: ChannelBalanceOptions = {},
+): SilentChannelResult | null {
+    if (channels.length !== 2) return null;
+    const left = channels[0];
+    const right = channels[1];
+    if (!left || !right) return null;
+    const floorDb = options.floorDb ?? SILENT_CHANNEL_FLOOR_DB;
+    const minGapDb = options.minGapDb ?? SILENT_CHANNEL_MIN_GAP_DB;
+    const minAudioDb = options.minAudioDb ?? SILENT_CHANNEL_MIN_AUDIO_DB;
+    const windowFrames = options.windowFrames ?? Math.max(left.length, 1);
+    const leftDb = peakWindowRmsDb(left, windowFrames);
+    const rightDb = peakWindowRmsDb(right, windowFrames);
+    const leftSilent = leftDb <= floorDb;
+    const rightSilent = rightDb <= floorDb;
+    if (leftSilent === rightSilent) return null;
+    if (rightSilent && leftDb >= minAudioDb && leftDb - rightDb >= minGapDb) {
+        return {silentChannel: 1, audioChannel: 0, keepMode: ChannelMode.MonoLeft};
+    }
+    if (leftSilent && rightDb >= minAudioDb && rightDb - leftDb >= minGapDb) {
+        return {silentChannel: 0, audioChannel: 1, keepMode: ChannelMode.MonoRight};
+    }
+    return null;
+}
+
+/** 对已解码的 AudioBuffer 做静音声道分析：非双声道或超过 20 分钟直接跳过；失败/不适用返回 null。 */
+export function analyzeSilentChannelBuffer(
+    buffer: AudioBuffer,
+    options: ChannelBalanceOptions = {},
+): SilentChannelResult | null {
+    try {
+        if (buffer.numberOfChannels !== 2 || buffer.duration > SILENT_CHANNEL_MAX_DECODE_SECONDS) return null;
+        return analyzeChannelBalance([buffer.getChannelData(0), buffer.getChannelData(1)], {
+            ...options,
+            windowFrames: options.windowFrames ?? Math.max(
+                1,
+                Math.round(buffer.sampleRate * SILENT_CHANNEL_ANALYSIS_WINDOW_SECONDS),
+            ),
+        });
+    } catch {
+        return null;
+    }
+}
+
+/** 解码刚保存的录音 Blob 并检测静音声道；任何解码/格式失败都吞掉返回 null，不影响保存流程。 */
+export async function detectSilentChannelInBlob(
+    blob: Blob,
+    options: ChannelBalanceOptions = {},
+): Promise<SilentChannelResult | null> {
+    try {
+        const data = await blob.arrayBuffer();
+        const buffer = await decodeAudioBuffer(data);
+        return analyzeSilentChannelBuffer(buffer, options);
+    } catch {
+        return null;
+    }
+}

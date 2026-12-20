@@ -32242,8 +32242,9 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-recorder__audio-extra { align-items: center; gap: 10px 14px; }
 .syfe-recorder__mt { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: var(--b3-border-radius); background: var(--b3-theme-surface); }
 .syfe-recorder__mt-title { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface); }
-.syfe-recorder__mt-devices { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 96px; overflow: auto; }
-.syfe-recorder__mt-device { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface); }
+.syfe-recorder__mt-devices { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 160px; overflow: auto; }
+.syfe-recorder__mt-device { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface); flex-wrap: wrap; }
+.syfe-recorder__mt-channel, .syfe-recorder__mt-processing { font-size: 12px; padding: 2px 4px; min-width: 106px; width: auto; max-width: 150px; }
 .syfe-recorder__gain { width: 64px; min-width: 64px; padding: 2px 4px; font-size: 12px; }
 .syfe-recorder__mt-gain { width: 54px; min-width: 54px; }
 .syfe-recorder__mt-unit { font-size: 11px; color: var(--b3-theme-on-surface-light); }
