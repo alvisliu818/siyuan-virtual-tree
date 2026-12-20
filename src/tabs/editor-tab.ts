@@ -37,7 +37,9 @@ import {
     onDidReloadModel,
     consumePendingReveal,
     getCurrentContent,
+    revertModelToSessionBaseline,
 } from "../editor/model-manager";
+import {cancelPendingSave} from "../editor/pending-save-queue";
 import {getGlobalDefaultChoice, kernelPythonOf} from "../utils/kernel/registry";
 import {shouldUseDocxPreview} from "../office/onlyoffice/settings";
 import {getResolved} from "../settings/user-settings";
@@ -510,9 +512,8 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                     updateDirtyUI(isDirty(path));
                     // 内容变更 → 标脏
                     const sub = model.onDidChangeContent(() => {
-                        if (!isDirty(path)) {
-                            markDirty(path, true);
-                        }
+                        // 每次编辑都通知(重复标脏不触发 UI 刷新,但会重置自动保存停顿计时)
+                        markDirty(path, true);
                         updateDirtyUI(true);
                     });
                     self._disposables!.push(() => sub.dispose());
@@ -586,8 +587,8 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                 }
             })();
 
-            // 保存方法挂到实例,供 Ctrl+S 与外部调用
-            (self as any).save = async (silent = false) => {
+            // 保存方法挂到实例,供 Ctrl+S、关闭确认与自动保存队列调用
+            (self as any).save = async (silent = false, opts?: {autosave?: boolean}) => {
                 try {
                     // 「保存时格式化」:先跑格式化再落盘。
                     // 没有格式化器的语言(如纯文本)formatDocument 会静默失败,不影响保存
@@ -608,7 +609,7 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                     } catch {
                         // 自动转换失败不阻断保存
                     }
-                    await saveModel(path);
+                    await saveModel(path, opts);
                     updateDirtyUI(false);
                     if (!silent) showMessage("已保存", 2000, "info");
                 } catch (e) {
@@ -623,14 +624,17 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
             }
             const self = this;
             const discardThenClose = () => {
-                // 不保存,放弃修改并关闭
-                markDirty(path, false);
+                // 放弃更改:回滚到会话基线(含自动保存已写盘的修改)并关闭
                 self._closing = true;
-                try {
-                    self.parent?.close?.();
-                } catch {
-                    // 已关闭
-                }
+                void revertModelToSessionBaseline(path)
+                    .catch(() => markDirty(path, false))
+                    .finally(() => {
+                        try {
+                            self.parent?.close?.();
+                        } catch {
+                            // 已关闭
+                        }
+                    });
             };
             const saveThenClose = () => {
                 // 保存后关闭
@@ -649,6 +653,7 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
             return guardUnsavedClose(basename(path), saveThenClose, discardThenClose);
         },
         destroy(this: EditorTabInstance) {
+            cancelPendingSave(this._path || "");
             // 关闭页签快照:销毁编辑器前把当前内容存成一条历史版本
             try {
                 if (isVersionSnapshotOnClose() && this._path && !isSydocPath(this._path)) {

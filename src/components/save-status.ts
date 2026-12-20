@@ -57,7 +57,9 @@ function readSettings(plugin: any): SaveStatusSettings {
     };
 }
 
-function findOpenTabSaver(plugin: any, path: string): {save: (silent?: boolean) => Promise<void>} | null {
+function findOpenTabSaver(plugin: any, path: string): {
+    save: (silent?: boolean, opts?: {autosave?: boolean}) => Promise<void>;
+} | null {
     const opened = (plugin?.getOpenedTab?.() ?? {}) as Record<string, any[]>;
     for (const key of [TAB_TYPE, MARKDOWN_TAB_TYPE]) {
         for (const tab of opened[key] || []) {
@@ -82,11 +84,17 @@ export async function saveDirtyPath(plugin: any, path: string): Promise<boolean>
     }
 }
 
-/** 放弃单个文件的未保存修改(还原到上次落盘内容并刷新页签)。 */
-export function discardDirtyPath(plugin: any, path: string): boolean {
-    const ok = discardModelChanges(path);
-    refreshSaveStatus(plugin);
-    return ok;
+/** 放弃单个文件的未保存修改:回滚到会话基线(含自动保存已写盘的内容)并刷新页签。 */
+export async function discardDirtyPath(plugin: any, path: string): Promise<boolean> {
+    try {
+        const ok = await discardModelChanges(path);
+        refreshSaveStatus(plugin);
+        return ok;
+    } catch (e) {
+        showMessage(`放弃更改失败：${(e as Error)?.message || e}`, 5000, "error");
+        refreshSaveStatus(plugin);
+        return false;
+    }
 }
 
 /** 刷新状态栏指示器(当前未保存文件、颜色、大小与 tooltip)。 */
@@ -228,9 +236,12 @@ export function openUnsavedListDialog(plugin: any): void {
                 }
                 render();
             });
-            discardBtn.addEventListener("click", () => {
+            discardBtn.addEventListener("click", async () => {
                 if (busy) return;
-                discardDirtyPath(plugin, path);
+                busy = true;
+                saveBtn.disabled = true;
+                discardBtn.disabled = true;
+                await discardDirtyPath(plugin, path);
                 render();
             });
             actions.append(saveBtn, discardBtn);

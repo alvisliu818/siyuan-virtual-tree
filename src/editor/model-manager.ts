@@ -57,6 +57,12 @@ const dirtyMap = new Map<string, boolean>();
 const pendingReveals = new Map<string, number>();
 // path → 上次落盘内容(相同则跳过写盘:data 下文件每次写入都会触发思源自动同步)
 const lastSavedMap = new Map<string, string>();
+// path → 会话基线(参考 Obsidian PendingSaveQueue):首次进入待保存队列时捕获,
+// 自动保存落盘不会清除它,只有显式保存(Ctrl+S/关闭时保存)或放弃更改才消费。
+// 「放弃更改」会据此把磁盘上被自动保存覆盖的内容也回滚回会话开始时的版本。
+const sessionBaselines = new Map<string, string>();
+// path → 文件原始行尾(CRLF/LF):写盘时沿用初始换行风格,避免自动保存把所有文件改成 LF
+const eolBaselines = new Map<string, string>();
 // path → 文件在"我们认知里"的状态(首次加载/保存/重载时的 mtime+size)。
 // 用来判断文件是否被思源之外的程序改过 —— 见 isChangedExternally。
 const statMap = new Map<string, {mtimeMs: number; size: number}>();
@@ -66,6 +72,28 @@ const statMap = new Map<string, {mtimeMs: number; size: number}>();
 const saveListeners = new Set<(path: string) => void>();
 // 未保存状态变化监听器:底部保存状态指示器与未保存文件列表据此实时刷新
 const dirtyListeners = new Set<() => void>();
+// 逐文件脏变化监听器:自动保存队列据此按路径重排计时(重复编辑也会通知,用于重置停顿计时)
+const dirtyPathListeners = new Set<(path: string, dirty: boolean) => void>();
+
+function normalizeEol(text: string): string {
+    return text.replace(/\r\n/g, "\n");
+}
+
+function sameTextIgnoringEol(a: string, b: string): boolean {
+    return normalizeEol(a) === normalizeEol(b);
+}
+
+function rememberEol(path: string, raw: string): void {
+    if (raw.includes("\r\n")) eolBaselines.set(path, "\r\n");
+    else if (raw.includes("\n")) eolBaselines.set(path, "\n");
+    else if (!eolBaselines.has(path)) eolBaselines.set(path, "");
+}
+
+function withOriginalEol(path: string, value: string): string {
+    const eol = eolBaselines.get(path);
+    if (eol === "\r\n") return normalizeEol(value).replace(/\n/g, "\r\n");
+    return normalizeEol(value);
+}
 
 /** 注册"某个文件已保存"回调(所有走 saveModel 的保存都会触发) */
 export function onDidSaveModel(cb: (path: string) => void): () => void {
@@ -79,12 +107,28 @@ export function onDidChangeDirty(cb: () => void): () => void {
     return () => dirtyListeners.delete(cb);
 }
 
+/** 注册"某个路径被标脏/清脏"回调(重复标脏也会回调,供自动保存重置停顿计时) */
+export function onDidChangeDirtyPath(cb: (path: string, dirty: boolean) => void): () => void {
+    dirtyPathListeners.add(cb);
+    return () => dirtyPathListeners.delete(cb);
+}
+
 function notifyDirtyChanged(): void {
     dirtyListeners.forEach(cb => {
         try {
             cb();
         } catch (e) {
             console.warn("[syfe-model] 未保存状态回调出错:", e);
+        }
+    });
+}
+
+function notifyDirtyPath(path: string, dirty: boolean): void {
+    dirtyPathListeners.forEach(cb => {
+        try {
+            cb(path, dirty);
+        } catch (e) {
+            console.warn("[syfe-model] 路径未保存状态回调出错:", e);
         }
     });
 }
@@ -144,6 +188,8 @@ export function getModel(path: string): Promise<monaco.editor.ITextModel> {
         models.set(path, model);
         dirtyMap.set(path, false);
         lastSavedMap.set(path, content);
+        rememberEol(path, content);
+        sessionBaselines.delete(path);
         recordStat(path);
         return model;
     })();
@@ -202,9 +248,25 @@ export function isDirty(path: string): boolean {
 
 export function markDirty(path: string, dirty: boolean): void {
     const prev = dirtyMap.get(path) ?? false;
-    if (prev === dirty && dirtyMap.has(path)) return;
-    dirtyMap.set(path, dirty);
+    const had = dirtyMap.has(path);
+    if (dirty) {
+        // 首次进入待保存队列时捕获会话基线,后续自动保存不清除,供「放弃更改」回滚磁盘
+        if (!sessionBaselines.has(path)) {
+            const base = lastSavedMap.get(path);
+            if (typeof base === "string") sessionBaselines.set(path, base);
+        }
+        if (!had || prev !== dirty) {
+            dirtyMap.set(path, true);
+            notifyDirtyChanged();
+        }
+        // 重复编辑也通知:自动保存队列据此重置「编辑停顿」计时
+        notifyDirtyPath(path, true);
+        return;
+    }
+    if (prev === dirty && had) return;
+    dirtyMap.set(path, false);
     notifyDirtyChanged();
+    notifyDirtyPath(path, false);
 }
 
 /** 当前所有有未保存修改的文本模型路径(按首次标脏顺序) */
@@ -216,23 +278,28 @@ export function listDirtyModelPaths(): string[] {
     return out;
 }
 
-// 保存模型内容到文件(内容与上次落盘相同则跳过,避免无谓触发思源同步)
-export async function saveModel(path: string): Promise<void> {
+// 保存模型内容到文件(内容与上次落盘相同则跳过,避免无谓触发思源同步)。
+// opts.autosave=true 表示自动保存:保留会话基线(供放弃更改回滚磁盘),显式保存则消费基线。
+export async function saveModel(path: string, opts?: {autosave?: boolean}): Promise<void> {
     // sydoc:// 是只读视图:内容只是内核块树的投影,写回文件既无意义也会损坏文档
     if (isSydocPath(path)) {
         markDirty(path, false);
+        if (!opts?.autosave) sessionBaselines.delete(path);
         return;
     }
     if (isSyFilePath(path)) {
         markDirty(path, false);
+        if (!opts?.autosave) sessionBaselines.delete(path);
         showMessage(".sy 是思源原生文档，不能由本插件直接保存；请使用思源自己的编辑器，或改用 .md 文件", 4000, "error");
         return;
     }
     const model = models.get(path);
     if (!model) return;
     const value = model.getValue();
-    if (lastSavedMap.get(path) === value) {
+    const saved = lastSavedMap.get(path);
+    if (typeof saved === "string" && sameTextIgnoringEol(saved, value)) {
         markDirty(path, false);
+        if (!opts?.autosave) sessionBaselines.delete(path);
         return;
     }
     // 版本控制:写盘自动版本开启时由 writeFile 成功钩子记录「写盘前/写盘」,
@@ -242,10 +309,14 @@ export async function saveModel(path: string): Promise<void> {
         if (isVersionOnWriteEnabled()) captureWriteBaseline(path, prevContent);
         else recordVersion(path, prevContent);
     }
-    await writeFile(path, value);
+    // 保持文件初始行尾风格(CRLF/LF),避免编辑保存把原文件的 CRLF 改成 LF。
+    // 说明:空白保护只在「尚未加载完成」的自动保存路径生效;用户主动清空内容仍应正常落盘。
+    const diskValue = withOriginalEol(path, value);
+    await writeFile(path, diskValue);
     missingFileModels.delete(path);
     lastSavedMap.set(path, value);
     markDirty(path, false);
+    if (!opts?.autosave) sessionBaselines.delete(path);
     recordStat(path);
     saveListeners.forEach(cb => {
         try {
@@ -271,7 +342,10 @@ export async function reloadModel(path: string): Promise<boolean> {
     }
     // 内容没变就不 applyEdits —— 否则 Monaco 的 onDidChangeContent 会把页签
     // 误标脏(文件刚被外部创建、内容恰好为空时尤其容易撞上)。
-    if (model.getValue() !== content) {
+    rememberEol(path, content);
+    sessionBaselines.delete(path);
+    lastSavedMap.set(path, content);
+    if (!sameTextIgnoringEol(model.getValue(), content)) {
         model.applyEdits([{
             range: model.getFullModelRange(),
             text: content,
@@ -279,7 +353,7 @@ export async function reloadModel(path: string): Promise<boolean> {
     }
     missingFileModels.delete(path);
     markDirty(path, false);
-    lastSavedMap.set(path, content);
+    sessionBaselines.delete(path);
     recordStat(path);
     reloadListeners.forEach(cb => {
         try {
@@ -291,20 +365,37 @@ export async function reloadModel(path: string): Promise<boolean> {
     return true;
 }
 
-// 放弃某个文件的未保存修改:还原为上次落盘内容并广播重载事件,
-// 让 Markdown / 代码页签刷新编辑面、清掉脏点与页签标题前缀。
-export function discardModelChanges(path: string): boolean {
-    const model = models.get(path);
-    if (!model || !isDirty(path)) return false;
+// 放弃某个文件的未保存修改:还原为上次落盘内容(若有会话基线则连同自动保存写过的磁盘
+// 一起回滚到会话基线)并广播重载事件,让 Markdown / 代码页签刷新编辑面、清掉脏点与标题前缀。
+// 参考 Obsidian PendingSaveQueue:自动保存不会消费基线,只有显式保存或回滚才会消费。
+export async function discardModelChanges(path: string): Promise<boolean> {
     if (isSyFilePath(path) || isSydocPath(path)) return false;
-    const saved = lastSavedMap.get(path) ?? "";
-    if (model.getValue() !== saved) {
+    const model = models.get(path);
+    if (!model) return false;
+    const baseline = sessionBaselines.get(path);
+    const lastSaved = lastSavedMap.get(path) ?? "";
+    const target = baseline !== undefined ? baseline : lastSaved;
+    const hadDirty = isDirty(path);
+    // 自动保存已经把新内容写进磁盘时,回滚要把磁盘也恢复成会话基线原始内容(保留原行尾)
+    const needsDiskRevert = baseline !== undefined && !sameTextIgnoringEol(lastSaved, baseline);
+    if (!hadDirty && !needsDiskRevert && sameTextIgnoringEol(model.getValue(), target)) return false;
+    if (needsDiskRevert) {
+        await writeFile(path, baseline);
+    }
+    missingFileModels.delete(path);
+    sessionBaselines.delete(path);
+    lastSavedMap.set(path, target);
+    const modelChanged = !sameTextIgnoringEol(model.getValue(), target);
+    if (modelChanged) {
         model.applyEdits([{
             range: model.getFullModelRange(),
-            text: saved,
+            text: target,
         }]);
     }
+    // applyEdits 会同步触发页签的 onDidChangeContent(再次标脏并捕获基线),这里统一清掉
+    sessionBaselines.delete(path);
     markDirty(path, false);
+    recordStat(path);
     reloadListeners.forEach(cb => {
         try {
             cb(path);
@@ -313,6 +404,21 @@ export function discardModelChanges(path: string): boolean {
         }
     });
     return true;
+}
+
+/** 把单个文件回滚到会话基线(与「放弃更改」同语义,供关闭确认/测试直接调用)。 */
+export async function revertModelToSessionBaseline(path: string): Promise<boolean> {
+    return discardModelChanges(path);
+}
+
+/** 测试/诊断:查看当前会话基线是否存在及其内容。 */
+export function getSessionBaselineForTest(path: string): string | null {
+    return sessionBaselines.has(path) ? (sessionBaselines.get(path) ?? "") : null;
+}
+
+/** 测试/诊断:查看文件原始行尾风格。 */
+export function getOriginalEolForTest(path: string): string | null {
+    return eolBaselines.get(path) ?? null;
 }
 
 export function disposeModel(path: string, opts?: {silent?: boolean}): void {
@@ -331,8 +437,13 @@ export function disposeModel(path: string, opts?: {silent?: boolean}): void {
         models.delete(path);
         dirtyMap.delete(path);
         lastSavedMap.delete(path);
+        sessionBaselines.delete(path);
+        eolBaselines.delete(path);
         statMap.delete(path);
-        if (wasDirty) notifyDirtyChanged();
+        if (wasDirty) {
+            notifyDirtyChanged();
+            notifyDirtyPath(path, false);
+        }
     }
 }
 
@@ -340,13 +451,17 @@ export function disposeAll(): void {
     [...models.keys()].forEach(p => disposeModel(p, {silent: true}));
     models.forEach(m => m.dispose());
     models.clear();
+    const dirtyPaths = [...dirtyMap.keys()].filter(p => dirtyMap.get(p));
     const hadDirty = dirtyMap.size > 0;
     dirtyMap.clear();
     pendingReveals.clear();
     lastSavedMap.clear();
+    sessionBaselines.clear();
+    eolBaselines.clear();
     statMap.clear();
     missingFileModels.clear();
     if (hadDirty) notifyDirtyChanged();
+    dirtyPaths.forEach(p => notifyDirtyPath(p, false));
     reloadListeners.clear();
     dirtyListeners.clear();
 }

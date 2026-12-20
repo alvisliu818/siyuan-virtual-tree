@@ -47,7 +47,14 @@ import {
 } from "./components/sync-scope-profile";
 import {setupMonaco, applyTheme, getCurrentMode, disposeMonaco} from "./editor/monaco";
 import {disposeAllGlobal, onDispose} from "./utils/disposal";
-import {disposeAll} from "./editor/model-manager";
+import {disposeAll, discardModelChanges, getOriginalEolForTest, getSessionBaselineForTest} from "./editor/model-manager";
+import {
+    configurePendingSaveQueue,
+    disposePendingSaveQueue,
+    flushAllPendingSaves,
+    getPendingSaveQueueSnapshot,
+    resetPendingSaveQueueForTest,
+} from "./editor/pending-save-queue";
 import {notifyCm6RenderConfigChanged} from "./editor/cm6-render";
 import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab, getActiveImagePath} from "./tabs/image-tab";
@@ -5110,6 +5117,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         applyScrollingPreferences(this.config);
         // 关闭未保存行为跟随磁盘配置生效
         setCloseUnsavedAction(this.config.closeUnsavedAction);
+        // 自动保存队列跟随磁盘配置(覆盖 Markdown 源码/实时预览与代码文本页签)
+        try {
+            configurePendingSaveQueue(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 自动保存队列初始化失败:", e);
+        }
         // 文档面包屑与习惯目标都依赖桌面页签/Protyle 注入,移动端跳过
         if (!mobile) {
             // 文档面包屑(并入自 fake-doc-breadcrumb):按总开关启用;启用时会自动给已打开文档补插面包屑
@@ -5533,9 +5546,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
-        // 底部状态栏:保存状态
+        // 保存状态栏
         try {
             disposeSaveStatus();
+        } catch {
+            // ignore
+        }
+        // 自动保存队列计时器与订阅
+        try {
+            disposePendingSaveQueue();
         } catch {
             // ignore
         }
@@ -5898,8 +5917,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return saveDirtyPath(this, path);
     }
 
-    discardDirtyPathForTest(path: string): boolean {
+    discardDirtyPathForTest(path: string): Promise<boolean> {
         return discardDirtyPath(this, path);
+    }
+
+    // 自动保存队列 / 会话基线(参考 Obsidian save-control PendingSaveQueue)测试接口
+    getPendingSaveQueueForTest(): ReturnType<typeof getPendingSaveQueueSnapshot> {
+        return getPendingSaveQueueSnapshot(this);
+    }
+
+    flushPendingSavesForTest(): Promise<number> {
+        return flushAllPendingSaves();
+    }
+
+    resetPendingSaveQueueForTest(): void {
+        resetPendingSaveQueueForTest();
+        configurePendingSaveQueue(this);
+    }
+
+    getSessionBaselineForTest(path: string): string | null {
+        return getSessionBaselineForTest(path);
+    }
+
+    getOriginalEolForTest(path: string): string | null {
+        return getOriginalEolForTest(path);
+    }
+
+    async revertModelToBaselineForTest(path: string): Promise<boolean> {
+        return discardModelChanges(path);
     }
 
     // 脚本/测试用:读取当前统计、强制落盘、清空(供设置面板/脚本调用)
@@ -8664,16 +8709,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             <option value="reading">阅读</option>`;
         addRow("openFiles", "Markdown 默认模式", "打开 .md 文件时的默认模式,Tab 顶部可随时切换。实时预览=边写边渲染(光标行显示源码);源码=纯文本;阅读=完整渲染且只读。超过 512KB 的大文件始终以源码模式打开", this.markdownModeSelect);
 
-        // Markdown 自动保存:从 Obsidian save-control 迁移;默认关闭,避免意外写远程/同步目录
+        // 文本页签自动保存:从 Obsidian save-control 迁移;覆盖 Markdown / 代码文本页签,默认关闭,避免意外写远程/同步目录
         this.markdownAutoSaveSelect = document.createElement("select");
         this.markdownAutoSaveSelect.className = "b3-select";
         this.markdownAutoSaveSelect.innerHTML =
             `<option value="0">关闭(手动保存)</option>` +
+            `<option value="10">停顿 10 秒后保存</option>` +
             `<option value="15">停顿 15 秒后保存</option>` +
             `<option value="30">停顿 30 秒后保存</option>` +
             `<option value="60">停顿 60 秒后保存</option>` +
             `<option value="120">停顿 2 分钟后保存</option>`;
-        addRow("openFiles", "Markdown 自动保存", "编辑停顿达到设定时间后自动保存 Markdown 页签；只保存有未保存修改的页签，不会覆盖外部修改。默认关闭", this.markdownAutoSaveSelect);
+        addRow("openFiles", "文本页签自动保存", "编辑停顿达到设定时间后自动保存 Markdown(实时预览/源码)与代码文本页签；自动保存保留会话基线，「放弃更改」会连同已自动保存的磁盘内容一起回滚。默认关闭", this.markdownAutoSaveSelect);
 
         // 保存状态栏指示器(参考 Obsidian save-control):圆点 + 未保存列表入口
         this.statusIndicatorEnabledInput = document.createElement("input");
@@ -12357,6 +12403,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 关闭未保存行为跟随设置生效
         setCloseUnsavedAction(this.config.closeUnsavedAction);
+        // 自动保存队列按新配置重排计时(从关闭切到开启会立即接管当前脏页签)
+        try {
+            configurePendingSaveQueue(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 自动保存队列配置失败:", e);
+        }
         // 保存状态栏指示器外观/开关立即生效
         try {
             applySaveStatusSettings(this as any);
