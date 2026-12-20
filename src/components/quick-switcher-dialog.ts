@@ -5,23 +5,28 @@
 // 空查询按最近打开排序，右侧预览当前选中文件。
 // 不引入 MiniSearch：正文索引本来就有上限（≤300 篇），BM25 在这里几十行就够，
 // 多一个依赖反而拖慢启动。
-import {Dialog} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {getLinkIndex} from "../utils/wikilink";
 import {fileIconHTML} from "../utils/icons";
-import {dirname, extname} from "../utils/path";
+import {basename, dirname, extname, joinPath, normalizePath} from "../utils/path";
 import {isImageFile} from "../constants";
 import {loadMarkdownContentIndex, type MarkdownContentFile} from "../utils/markdown-content-index";
 import {buildBm25Corpus, bm25TermScore, type Bm25Corpus} from "../utils/bm25";
 import {cjkFallbackTerms} from "../utils/cjk-tokenize";
 import {isImageAiIndexPath, loadImageIndexEntries, loadImageIndexManifest, type ImageAiIndex} from "../api/image-index";
-import {querySQL, readTextFile} from "../api/file";
+import {querySQL, readTextFile, writeFile} from "../api/file";
 import {rankByWeight, weightRulesFromSetting, type WeightRule} from "../utils/weight-rules";
 import {buildVectorCorpus, vectorQueryHits, vectorQueryTerms, type VectorCorpus} from "../utils/vector-search";
+import {sanitizeFilename} from "../utils/heading-tools";
+import {buildFileRefMd} from "../utils/file-ref";
+import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 
 const MAX_RESULTS = 60;
 const MAX_INDEX_FILES = 20000;
 const RECENT_KEY = "syfe-quick-switcher-recent-v1";
+const HISTORY_KEY = "syfe-quick-switcher-history-v1";
 const MAX_RECENT = 30;
+const MAX_HISTORY = 20;
 
 function loadRecentPaths(): string[] {
     try {
@@ -42,6 +47,94 @@ function rememberRecentPath(path: string): void {
     }
 }
 
+function loadQueryHistory(): string[] {
+    try {
+        const raw = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+        if (!Array.isArray(raw)) return [];
+        return raw.filter((q): q is string => typeof q === "string" && !!q.trim()).slice(0, MAX_HISTORY);
+    } catch {
+        return [];
+    }
+}
+
+function rememberQuery(raw: string): void {
+    const query = String(raw || "").trim();
+    if (!query) return;
+    try {
+        const next = [query, ...loadQueryHistory().filter(q => q !== query)].slice(0, MAX_HISTORY);
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
+    } catch {
+        // localStorage 不可用时静默跳过
+    }
+}
+
+/** 文件内搜索只处理可按行定位的纯文本/Markdown 文件。 */
+function isTextSearchPath(path: string): boolean {
+    const ext = extname(path).toLowerCase();
+    return ext === ".md" || ext === ".markdown" || ext === ".txt";
+}
+
+/** 生成当前文件/向笔记插入链接时用的 Markdown 文本（对齐 Omnisearch 的 [[link]]，非文本用文件引用）。 */
+function linkMarkdownForFile(file: QuickFile): string {
+    const cleanPath = file.path.replace(/\\/g, "/");
+    if (/\.md$/i.test(cleanPath)) {
+        const target = cleanPath.replace(/\.md$/i, "");
+        return `[[${target}|${file.name.replace(/\.md$/i, "")}]]`;
+    }
+    return buildFileRefMd({path: cleanPath, label: file.name});
+}
+
+function excerptAroundMatch(line: string, tokens: readonly string[], maxLen = 220): string {
+    const raw = String(line || "");
+    if (raw.length <= maxLen) return raw;
+    const lower = raw.toLowerCase();
+    let first = -1;
+    for (const token of tokens) {
+        if (!token) continue;
+        const at = lower.indexOf(token);
+        if (at >= 0 && (first < 0 || at < first)) first = at;
+    }
+    const start = Math.max(0, (first < 0 ? 0 : first - 60));
+    const end = Math.min(raw.length, start + maxLen);
+    return `${start > 0 ? "…" : ""}${raw.slice(start, end)}${end < raw.length ? "…" : ""}`;
+}
+
+/** 安全高亮：先切分明文片段再转义，避免 HTML 实体被包进 mark。 */
+function highlightExcerptHtml(text: string, tokens: readonly string[]): string {
+    const raw = String(text || "");
+    const lower = raw.toLowerCase();
+    const ranges: Array<[number, number]> = [];
+    for (const token of tokens) {
+        if (!token) continue;
+        let from = 0;
+        while (from <= lower.length) {
+            const at = lower.indexOf(token, from);
+            if (at < 0) break;
+            ranges.push([at, at + token.length]);
+            from = at + Math.max(1, token.length);
+            if (ranges.length >= 80) break;
+        }
+        if (ranges.length >= 80) break;
+    }
+    if (!ranges.length) return escapeHTML(raw);
+    ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+    const merged: Array<[number, number]> = [];
+    for (const [start, end] of ranges) {
+        const last = merged[merged.length - 1];
+        if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+        else merged.push([start, end]);
+    }
+    let out = "";
+    let cursor = 0;
+    for (const [start, end] of merged) {
+        if (start > cursor) out += escapeHTML(raw.slice(cursor, start));
+        out += `<mark class="syfe-quick-switcher__mark">${escapeHTML(raw.slice(start, end))}</mark>`;
+        cursor = end;
+    }
+    if (cursor < raw.length) out += escapeHTML(raw.slice(cursor));
+    return out;
+}
+
 // BM25 标准参数与权重:参数本身在 utils/bm25.ts,这里只决定它和文件名分怎么相加
 const CONTENT_BASE = 120;
 // BM25 原始分（常见 0~6）放大到与文件名分（最大 1400）同一量级
@@ -59,6 +152,15 @@ interface QuickFile {
 
 interface QuickResult extends QuickFile {
     snippet?: string;
+}
+
+interface FileMatch {
+    /** 1-based 行号，与编辑器定位一致 */
+    line: number;
+    /** 原始整行文本（预览上下文用） */
+    raw: string;
+    /** 截取后的命中摘要（列表用） */
+    excerpt: string;
 }
 
 interface ImageSearchEntry {
@@ -408,6 +510,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 <input class="b3-text-field syfe-quick-switcher__input" type="text"
                     placeholder="${imageOnly ? "按图片文件名、AI 描述、标签或 OCR 文字搜索…" : "搜索文件… 支持空格分词、&quot;短语&quot;、-排除、.md 过滤"}"
                     autocomplete="off" spellcheck="false">
+                <button class="syfe-quick-switcher__scope" type="button" title="Tab：在全库搜索与当前文件内搜索之间切换" aria-pressed="false"${imageOnly ? " hidden" : ""}>当前文件</button>
                 <label class="syfe-quick-switcher__mode" title="读取 Markdown 正文，按内容命中并显示摘要"${imageOnly ? " hidden" : ""}>
                     <input type="checkbox" class="syfe-quick-switcher__content-toggle"> 全文
                 </label>
@@ -420,15 +523,22 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
                 <div class="syfe-quick-switcher__list" role="listbox"></div>
                 <div class="syfe-quick-switcher__preview" aria-live="polite"></div>
             </div>
+            <div class="syfe-quick-switcher__hints" aria-live="polite"></div>
         </div>`,
     });
     const input = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__input")!;
+    const scopeBtn = dialog.element.querySelector<HTMLButtonElement>(".syfe-quick-switcher__scope")!;
     const toggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__content-toggle")!;
     const vectorToggle = dialog.element.querySelector<HTMLInputElement>(".syfe-quick-switcher__vector-toggle")!;
+    const contentLabel = toggle.closest("label") as HTMLElement | null;
+    const vectorLabel = vectorToggle.closest("label") as HTMLElement | null;
     const meta = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__meta")!;
     const list = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__list")!;
     const preview = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__preview")!;
+    const hints = dialog.element.querySelector<HTMLElement>(".syfe-quick-switcher__hints")!;
+    const vaultPlaceholder = input.getAttribute("placeholder") || "";
 
+    let mode: "vault" | "file" = "vault";
     let files: QuickFile[] = [];
     let results: QuickResult[] = [];
     let active = 0;
@@ -453,6 +563,30 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
     let imageBuilding = false;
     let imageIndexCount = 0;
 
+    // 当前文件内搜索状态：只读已有文本，按行返回匹配并支持跳行。
+    let fileTarget = "";
+    let fileText = "";
+    let fileLines: string[] = [];
+    let fileMatches: FileMatch[] = [];
+    let fileLoading = false;
+    let fileError = "";
+    let fileToken = 0;
+
+    // 查询历史：与统一搜索的持久化历史独立，Alt+↑/↓ 在快速切换里回放。
+    let history = loadQueryHistory();
+    let historyIndex = -1;
+    let creating = false;
+
+    const getVisibleDoc = (): {path: string; text: string} | null => {
+        if (!plugin || typeof plugin.getOpenedTab !== "function") return null;
+        try {
+            const info = getVisibleMarkdownContent(plugin);
+            return info ? {path: info.path, text: String(info.text ?? "")} : null;
+        } catch {
+            return null;
+        }
+    };
+
     const previewHeader = (file: QuickResult) => `<div class="syfe-quick-switcher__preview-head">
         <div class="syfe-quick-switcher__preview-name">${escapeHTML(file.name)}</div>
         <div class="syfe-quick-switcher__preview-path">${escapeHTML(dirname(file.path))}</div>
@@ -460,6 +594,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
 
     const updatePreview = async (file?: QuickResult) => {
         const token = ++previewToken;
+        if (mode !== "vault") return;
         if (!file) {
             preview.innerHTML = `<div class="syfe-quick-switcher__preview-empty">选中文件后在这里预览</div>`;
             return;
@@ -497,29 +632,150 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         }
     };
 
-    const setActive = (next: number) => {
-        if (!results.length) {
-            void updatePreview(undefined);
+    const updateFilePreview = (match?: FileMatch) => {
+        const token = ++previewToken;
+        if (mode !== "file" || token !== previewToken) return;
+        if (!match) {
+            preview.innerHTML = `<div class="syfe-quick-switcher__preview-empty">选中匹配行后在这里预览上下文</div>`;
             return;
         }
-        active = (next + results.length) % results.length;
+        const tokens = parseQuery(input.value).tokens;
+        const start = Math.max(0, match.line - 1 - 6);
+        const end = Math.min(fileLines.length, match.line + 6);
+        const rows: string[] = [];
+        for (let i = start; i < end; i++) {
+            const current = i === match.line - 1;
+            const line = fileLines[i] || " ";
+            const code = current ? highlightExcerptHtml(line, tokens) : escapeHTML(line);
+            rows.push(`<div class="syfe-quick-switcher__preview-line${current ? " is-current" : ""}" data-line="${i + 1}"><span class="syfe-quick-switcher__preview-lineno">${i + 1}</span><span class="syfe-quick-switcher__preview-code">${code || " "}</span></div>`);
+        }
+        preview.innerHTML = `<div class="syfe-quick-switcher__preview-head">
+            <div class="syfe-quick-switcher__preview-name">${escapeHTML(basename(fileTarget))} · 第 ${match.line} 行</div>
+            <div class="syfe-quick-switcher__preview-path">${escapeHTML(dirname(fileTarget))}</div>
+        </div><div class="syfe-quick-switcher__preview-context">${rows.join("")}</div>`;
+    };
+
+    const updateHints = () => {
+        if (imageOnly) {
+            hints.innerHTML = `<span><kbd>↑↓</kbd> 导航</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 关闭</span>`;
+            return;
+        }
+        hints.innerHTML = mode === "file"
+            ? `<span><kbd>↑↓</kbd> 选择匹配行</span><span><kbd>↵</kbd> 跳到该行</span><span><kbd>Tab</kbd> 切回全库</span><span><kbd>Alt+↑↓</kbd> 历史查询</span><span><kbd>Esc</kbd> 返回</span>`
+            : `<span><kbd>↑↓</kbd> 导航</span><span><kbd>↵</kbd> 打开</span><span><kbd>Tab</kbd> 当前文件</span><span><kbd>Alt+↵</kbd> 插入双链</span><span><kbd>Shift+↵</kbd> 新建笔记</span><span><kbd>Alt+↑↓</kbd> 历史</span>`;
+    };
+
+    const setActive = (next: number) => {
+        const count = mode === "file" ? fileMatches.length : results.length;
+        if (!count) {
+            if (mode === "file") updateFilePreview(undefined);
+            else void updatePreview(undefined);
+            return;
+        }
+        active = (next + count) % count;
         list.querySelectorAll<HTMLElement>(".syfe-quick-switcher__item").forEach((el, i) => {
             el.classList.toggle("is-active", i === active);
             if (i === active) el.scrollIntoView({block: "nearest"});
         });
-        void updatePreview(results[active]);
+        if (mode === "file") updateFilePreview(fileMatches[active]);
+        else void updatePreview(results[active]);
     };
 
     const openAt = (index: number) => {
+        if (mode === "file") {
+            const match = fileMatches[index];
+            if (!match || !fileTarget) return;
+            rememberQuery(input.value);
+            const path = fileTarget;
+            const line = match.line;
+            dialog.destroy();
+            if (plugin && typeof plugin.openFileAtLine === "function") plugin.openFileAtLine(path, line);
+            else onOpen(path);
+            return;
+        }
         const file = results[index];
         if (!file) return;
+        rememberQuery(input.value);
         rememberRecentPath(file.path);
         recentPaths = loadRecentPaths();
         dialog.destroy();
         onOpen(file.path);
     };
 
+    const insertLinkForSelected = () => {
+        if (mode !== "vault") return;
+        const file = results[active];
+        if (!file) return;
+        const link = linkMarkdownForFile(file);
+        let inserted = false;
+        if (plugin) {
+            try {
+                inserted = insertMarkdownIntoVisibleTab(plugin, link);
+            } catch {
+                inserted = false;
+            }
+        }
+        if (!inserted) {
+            showMessage("没有可见的 Markdown 编辑区可插入链接", 2600, "info");
+            return;
+        }
+        rememberQuery(input.value);
+        rememberRecentPath(file.path);
+        dialog.destroy();
+    };
+
+    const createNoteFromQuery = async () => {
+        if (creating || mode !== "vault") return;
+        const raw = input.value.trim();
+        if (!raw) {
+            showMessage("先输入要新建的笔记标题", 2200, "info");
+            return;
+        }
+        const quoted = raw.replace(/"([^"]+)"/g, "$1");
+        let cleaned = quoted.split(/\s+/)
+            .filter(tok => !/^\.[a-z0-9]{1,12}$/i.test(tok))
+            .map(tok => tok.startsWith("-") ? tok.slice(1) : tok)
+            .filter(Boolean)
+            .join(" ");
+        cleaned = cleaned.replace(/\.(?:md|markdown)$/i, "").trim();
+        const title = (sanitizeFilename(cleaned || quoted).trim().slice(0, 80)) || "未命名笔记";
+        creating = true;
+        try {
+            const taken = new Set(files.map(f => f.lowerPath));
+            let candidate = joinPath("/data", `${title}.md`);
+            let suffix = 2;
+            while (taken.has(candidate.toLowerCase())) candidate = joinPath("/data", `${title}-${suffix++}.md`);
+            await writeFile(candidate, `# ${title}\n`);
+            try { plugin?.refreshFileTrees?.(); } catch { /* 文件树刷新失败不影响打开 */ }
+            rememberQuery(input.value);
+            rememberRecentPath(candidate);
+            dialog.destroy();
+            showMessage(`已新建笔记：${candidate}`, 3000, "info");
+            onOpen(candidate);
+        } catch (e) {
+            creating = false;
+            showMessage(`新建笔记失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    };
+
     const updateMeta = () => {
+        if (mode === "file") {
+            const name = basename(fileTarget) || "当前文件";
+            if (fileLoading) {
+                meta.textContent = `文件内搜索 · ${name} · 读取中…`;
+                return;
+            }
+            if (fileError) {
+                meta.textContent = `文件内搜索 · ${name} · 不可用：${fileError}`;
+                return;
+            }
+            if (!input.value.trim()) {
+                meta.textContent = `文件内搜索 · ${name} · ${fileLines.length} 行 · 输入关键词开始搜索`;
+                return;
+            }
+            meta.textContent = `文件内搜索 · ${name} · ${fileMatches.length} 处匹配 / ${fileLines.length} 行`;
+            return;
+        }
         if (!ready) return;
         if (contentBuilding) {
             meta.textContent = `正在建立全文索引… ${contentProgress}`;
@@ -545,42 +801,8 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             : `${files.length} 个文件${truncated ? "（索引已截断）" : ""} · ${recentPaths.length ? "最近优先 · " : ""}输入关键词开始筛选${contentSuffix}${imageSuffix}`;
     };
 
-    const startContentIndex = () => {
-        if ((!contentMode && !vectorMode) || contentReady || contentBuilding || !ready) return;
-        contentBuilding = true;
-        contentProgress = "0/…";
-        const token = ++contentBuildToken;
-        updateMeta();
-        void loadMarkdownContentIndex(
-            files.map((f) => f.path),
-            (done, total) => {
-                if (token !== contentBuildToken) return;
-                contentProgress = `${done}/${total}`;
-                if (contentBuilding) updateMeta();
-            },
-            () => token !== contentBuildToken || !input.isConnected,
-        ).then((index) => {
-            if (token !== contentBuildToken || !input.isConnected) return;
-            contentBuilding = false;
-            if (!index) {
-                updateMeta();
-                return;
-            }
-            contentByPath = new Map(index.files.map((f) => [f.path, f]));
-            corpus = buildBm25Corpus(index.files);
-            vectorCorpus = null;
-            contentReady = true;
-            contentTruncated = index.truncated;
-            render();
-        }).catch((e) => {
-            if (token !== contentBuildToken) return;
-            contentBuilding = false;
-            meta.textContent = `全文索引失败：${(e as Error)?.message || e}`;
-        });
-    };
-
     const render = () => {
-        if (!ready) return;
+        if (!ready || mode !== "vault") return;
         for (const file of files) file.imageIndexed = imageByPath.has(file.path);
         const query = input.value.trim();
         if (vectorMode && contentReady && !vectorCorpus && !vectorBuilding) {
@@ -628,8 +850,218 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         setActive(0);
     };
 
-    input.addEventListener("input", render);
+    const renderFile = () => {
+        if (mode !== "file") return;
+        const query = input.value.trim();
+        fileMatches = [];
+        const name = basename(fileTarget) || "当前文件";
+        if (fileLoading) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">正在读取 ${escapeHTML(name)}…</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        if (fileError) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">文件内搜索不可用：${escapeHTML(fileError)}</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        if (!query) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">输入关键词搜索 ${escapeHTML(name)} 的内容</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        const parsed = parseQuery(query);
+        const tokens = parsed.tokens;
+        if (!tokens.length) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">输入关键词搜索当前文件（支持空格分词、&quot;短语&quot;、-排除）</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        const lowerText = fileText.toLowerCase();
+        const excluded = parsed.excludes.find(ex => lowerText.includes(ex));
+        if (excluded) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">当前文件命中排除词 ${escapeHTML(excluded)}，已跳过</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        if (!tokens.every(t => lowerText.includes(t))) {
+            updateMeta();
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">没有匹配的行</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        for (let i = 0; i < fileLines.length; i++) {
+            const line = fileLines[i] || "";
+            const lowerLine = line.toLowerCase();
+            if (!tokens.some(t => lowerLine.includes(t))) continue;
+            fileMatches.push({line: i + 1, raw: line, excerpt: excerptAroundMatch(line, tokens)});
+            if (fileMatches.length >= MAX_RESULTS) break;
+        }
+        updateMeta();
+        if (!fileMatches.length) {
+            list.innerHTML = `<div class="syfe-quick-switcher__empty">没有匹配的行</div>`;
+            updateFilePreview(undefined);
+            return;
+        }
+        list.innerHTML = fileMatches.map((match, i) => `<div class="syfe-quick-switcher__item syfe-quick-switcher__item--file${i === 0 ? " is-active" : ""}" data-index="${i}" role="option">
+            <span class="syfe-quick-switcher__lineno">L${match.line}</span>
+            <div class="syfe-quick-switcher__main">
+                <div class="syfe-quick-switcher__snippet syfe-quick-switcher__snippet--match">${highlightExcerptHtml(match.excerpt.trim() || " ", tokens)}</div>
+            </div>
+        </div>`).join("");
+        setActive(0);
+    };
+
+    const renderCurrent = () => {
+        if (mode === "file") renderFile();
+        else render();
+    };
+
+    const loadFileTarget = async () => {
+        const token = ++fileToken;
+        fileLoading = true;
+        fileError = "";
+        updateMeta();
+        list.innerHTML = `<div class="syfe-quick-switcher__empty">正在读取文件内容…</div>`;
+        preview.innerHTML = `<div class="syfe-quick-switcher__preview-empty">选中匹配行后在这里预览上下文</div>`;
+        try {
+            const visible = getVisibleDoc();
+            let text = "";
+            if (visible && normalizePath(visible.path) === normalizePath(fileTarget)) {
+                text = visible.text;
+            } else {
+                text = String(await readTextFile(fileTarget) || "");
+                if (/^\s*\{\s*"code"\s*:\s*404\b/.test(text)) throw new Error("文件不存在");
+            }
+            if (token !== fileToken || mode !== "file") return;
+            fileText = text.replace(/\r\n?/g, "\n");
+            fileLines = fileText.split("\n");
+            fileLoading = false;
+            renderFile();
+        } catch (e) {
+            if (token !== fileToken || mode !== "file") return;
+            fileLoading = false;
+            fileError = (e as Error)?.message || String(e);
+            renderFile();
+        }
+    };
+
+    const switchMode = (next: "vault" | "file") => {
+        if (imageOnly || next === mode) return;
+        if (next === "file") {
+            let target = "";
+            const selected = results[active];
+            if (selected) {
+                if (!isTextSearchPath(selected.path)) {
+                    showMessage("当前结果不是可搜索的文本文件", 2400, "info");
+                    return;
+                }
+                target = selected.path;
+            } else {
+                const visible = getVisibleDoc();
+                if (!visible?.path || !isTextSearchPath(visible.path)) {
+                    showMessage("没有可搜索的当前文件", 2400, "info");
+                    return;
+                }
+                target = visible.path;
+            }
+            mode = "file";
+            fileTarget = target;
+            fileText = "";
+            fileLines = [];
+            fileMatches = [];
+            fileLoading = true;
+            fileError = "";
+            active = 0;
+            scopeBtn.textContent = "全库";
+            scopeBtn.classList.add("is-active");
+            scopeBtn.setAttribute("aria-pressed", "true");
+            scopeBtn.title = "Tab：切回全库搜索";
+            if (contentLabel) contentLabel.hidden = true;
+            if (vectorLabel) vectorLabel.hidden = true;
+            input.placeholder = `在 ${basename(fileTarget)} 中搜索…`;
+            updateHints();
+            void loadFileTarget();
+            input.focus();
+            return;
+        }
+        fileToken++;
+        mode = "vault";
+        fileTarget = "";
+        fileText = "";
+        fileLines = [];
+        fileMatches = [];
+        fileLoading = false;
+        fileError = "";
+        active = 0;
+        scopeBtn.textContent = "当前文件";
+        scopeBtn.classList.remove("is-active");
+        scopeBtn.setAttribute("aria-pressed", "false");
+        scopeBtn.title = "Tab：搜索当前文件内容";
+        if (contentLabel) contentLabel.hidden = false;
+        if (vectorLabel) vectorLabel.hidden = false;
+        input.placeholder = vaultPlaceholder;
+        updateHints();
+        if (contentMode || vectorMode) startContentIndex();
+        render();
+        input.focus();
+    };
+
+    const startContentIndex = () => {
+        if ((!contentMode && !vectorMode) || contentReady || contentBuilding || !ready) return;
+        contentBuilding = true;
+        contentProgress = "0/…";
+        const token = ++contentBuildToken;
+        if (mode === "vault") updateMeta();
+        void loadMarkdownContentIndex(
+            files.map((f) => f.path),
+            (done, total) => {
+                if (token !== contentBuildToken) return;
+                contentProgress = `${done}/${total}`;
+                if (contentBuilding && mode === "vault") updateMeta();
+            },
+            () => token !== contentBuildToken || !input.isConnected,
+        ).then((index) => {
+            if (token !== contentBuildToken || !input.isConnected) return;
+            contentBuilding = false;
+            if (!index) {
+                if (mode === "vault") updateMeta();
+                return;
+            }
+            contentByPath = new Map(index.files.map((f) => [f.path, f]));
+            corpus = buildBm25Corpus(index.files);
+            vectorCorpus = null;
+            contentReady = true;
+            contentTruncated = index.truncated;
+            if (mode === "vault") render();
+            else updateMeta();
+        }).catch((e) => {
+            if (token !== contentBuildToken) return;
+            contentBuilding = false;
+            meta.textContent = `全文索引失败：${(e as Error)?.message || e}`;
+        });
+    };
+
+    const cycleHistory = (dir: 1 | -1) => {
+        if (!history.length) return;
+        historyIndex = (historyIndex + dir + history.length) % history.length;
+        input.value = history[historyIndex];
+        if (mode === "file") renderFile();
+        else render();
+        input.select();
+    };
+
+    input.addEventListener("input", () => {
+        historyIndex = -1;
+        renderCurrent();
+    });
     toggle.addEventListener("change", () => {
+        if (mode !== "vault") return;
         contentMode = toggle.checked;
         if (!contentMode) {
             if (!vectorMode) {
@@ -642,6 +1074,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         render();
     });
     vectorToggle.addEventListener("change", () => {
+        if (mode !== "vault") return;
         vectorMode = vectorToggle.checked;
         if (vectorMode) {
             startContentIndex();
@@ -650,7 +1083,37 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         }
         render();
     });
+    scopeBtn.addEventListener("click", () => {
+        switchMode(mode === "vault" ? "file" : "vault");
+        input.focus();
+    });
     input.addEventListener("keydown", (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
+        const vimNav = plugin?.config?.searchVimNavigation === true;
+        const ctrl = e.ctrlKey || e.metaKey;
+        if (e.key === "Tab") {
+            e.preventDefault();
+            switchMode(mode === "vault" ? "file" : "vault");
+            return;
+        }
+        if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+            e.preventDefault();
+            cycleHistory(e.key === "ArrowUp" ? 1 : -1);
+            return;
+        }
+        if (vimNav && ctrl && !e.altKey) {
+            const key = e.key.toLowerCase();
+            if (key === "j" || key === "n") {
+                e.preventDefault();
+                setActive(active + 1);
+                return;
+            }
+            if (key === "k" || key === "p") {
+                e.preventDefault();
+                setActive(active - 1);
+                return;
+            }
+        }
         if (e.key === "ArrowDown") {
             e.preventDefault();
             setActive(active + 1);
@@ -659,10 +1122,19 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
             setActive(active - 1);
         } else if (e.key === "Enter") {
             e.preventDefault();
-            openAt(active);
+            if (mode === "file") {
+                if (!e.altKey && !e.shiftKey) openAt(active);
+            } else if (e.altKey) {
+                insertLinkForSelected();
+            } else if (e.shiftKey) {
+                void createNoteFromQuery();
+            } else {
+                openAt(active);
+            }
         } else if (e.key === "Escape") {
             e.preventDefault();
-            dialog.destroy();
+            if (mode === "file") switchMode("vault");
+            else dialog.destroy();
         }
     });
     list.addEventListener("mousemove", (e) => {
@@ -678,6 +1150,7 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         if (Number.isFinite(index)) openAt(index);
     });
 
+    updateHints();
     input.value = initialQuery;
     input.focus();
     input.select();
@@ -760,19 +1233,20 @@ export function openQuickSwitcherDialog(onOpen: (path: string) => void, initialQ
         // 按图片所在目录扫 *_index.json，不依赖 getLinkIndex 的 5 分钟缓存，
         // 保证「刚识图生成索引 → 立即搜图」能命中
         imageBuilding = true;
-        updateMeta();
+        if (mode === "vault") updateMeta();
         void loadImageIndexEntries(plugin, files.map(f => f.path)).then((loaded) => {
             if (!input.isConnected) return;
             imageByPath = new Map(Array.from(loaded, ([path, imageIndex]) => [path, entryOf(imageIndex)]));
             imageIndexCount = files.filter(file => imageByPath.has(file.path)).length;
             imageReady = true;
             imageBuilding = false;
-            render();
+            if (mode === "vault") render();
+            else updateMeta();
         }).catch(() => {
             if (!input.isConnected) return;
             imageBuilding = false;
             imageReady = true;
-            updateMeta();
+            if (mode === "vault") updateMeta();
         });
     }).catch(() => {
         if (!input.isConnected) return;
