@@ -18,10 +18,19 @@ import {
 } from "./lan-sync";
 import {isMobileFrontend} from "../utils/platform";
 import {httpRequest} from "./http";
+import {
+    buildSyncPathStrategy,
+    conflictStrategyOf,
+    createSyncEngineContentHooks,
+    customHeadersOf,
+    prepareSyncRemote,
+    type SyncEngineExtras,
+} from "./sync-engine-extras";
+import {configureSyncEngineTriggers, stopSyncEngineTriggers} from "./sync-engine-triggers";
 
 type PluginWithConfig = Plugin & {config: any};
 
-export interface DropboxSyncTask {
+export interface DropboxSyncTask extends SyncEngineExtras {
     id: string;
     name: string;
     localRoot: string;
@@ -113,6 +122,7 @@ interface DropboxEntry {
     path_lower?: string;
     size?: number;
     server_modified?: string;
+    client_modified?: string;
     content_hash?: string;
 }
 
@@ -129,7 +139,7 @@ function entryTag(entry: DropboxEntry): string {
 function metaOf(entry: DropboxEntry): {size: number; mtimeMs: number; hash?: string} | null {
     if (entryTag(entry) !== "file") return null;
     const size = Number(entry.size) || 0;
-    const mtime = Date.parse(entry.server_modified || "");
+    const mtime = Date.parse(entry.client_modified || entry.server_modified || "");
     return {
         size,
         mtimeMs: Number.isFinite(mtime) ? mtime : Date.now(),
@@ -193,6 +203,7 @@ function dropboxRemoteFs(task: DropboxSyncTask): RemoteFs {
         const res = await httpRequest(`${API}/${endpoint}`, {
             method: "POST",
             headers: {
+                ...customHeadersOf(task),
                 Authorization: `Bearer ${bearer}`,
                 "Content-Type": "application/json",
             },
@@ -217,6 +228,7 @@ function dropboxRemoteFs(task: DropboxSyncTask): RemoteFs {
         const res = await httpRequest(`${CONTENT_API}/${endpoint}`, {
             method: "POST",
             headers: {
+                ...customHeadersOf(task),
                 Authorization: `Bearer ${bearer}`,
                 "Dropbox-API-Arg": headerJson(arg),
                 ...(body ? {"Content-Type": "application/octet-stream"} : {}),
@@ -294,7 +306,7 @@ function dropboxRemoteFs(task: DropboxSyncTask): RemoteFs {
             if (res.status === 401) throw new Error("Dropbox 认证失败（HTTP 401），请更新 Access Token");
             if (res.status >= 400) throw new Error(`Dropbox 读取失败 ${rel}（HTTP ${res.status}）`);
             const meta = res.meta || {};
-            const mtime = Date.parse(meta.server_modified || "");
+            const mtime = Date.parse(meta.client_modified || meta.server_modified || "");
             const hash = meta.content_hash ? `dropbox:${meta.content_hash}` : undefined;
             return {
                 dataBase64: bytesToBase64(new Uint8Array(res.bytes)),
@@ -303,23 +315,25 @@ function dropboxRemoteFs(task: DropboxSyncTask): RemoteFs {
                 ...(hash ? {hash} : {}),
             };
         },
-        async write(rel, dataBase64) {
+        async write(rel, dataBase64, mtimeMs) {
             const path = fullPath(root, rel);
             const bytes = base64ToBytes(dataBase64);
+            const clientMtime = Number.isFinite(mtimeMs) && mtimeMs > 0 ? new Date(mtimeMs) : new Date();
             const res = await content("upload", {
                 path,
                 mode: "overwrite",
                 autorename: false,
                 mute: true,
+                client_modified: clientMtime.toISOString(),
             }, bytes);
             if (res.status === 401) throw new Error("Dropbox 认证失败（HTTP 401），请更新 Access Token");
             if (res.status >= 400) throw new Error(`Dropbox 写入失败 ${rel}（HTTP ${res.status}）`);
             const meta = res.meta || {};
-            const mtime = Date.parse(meta.server_modified || "");
+            const mtime = Date.parse(meta.client_modified || meta.server_modified || "");
             const hash = meta.content_hash ? `dropbox:${meta.content_hash}` : undefined;
             return {
                 size: Number(meta.size) || bytes.byteLength,
-                mtimeMs: Number.isFinite(mtime) ? mtime : Date.now(),
+                mtimeMs: Number.isFinite(mtime) ? mtime : clientMtime.getTime(),
                 ...(hash ? {hash} : {}),
             };
         },
@@ -348,12 +362,15 @@ export async function runDropboxSyncTask(
             taskId: task.id,
             localRoot: root,
             localFs: fs,
-            remote: dropboxRemoteFs(task),
+            remote: prepareSyncRemote(task, dropboxRemoteFs(task)),
             direction: task.direction,
             rules: task,
             preview,
             onProgress,
             maxFileBytes: MAX_FILE_BYTES,
+            conflictStrategy: conflictStrategyOf(task),
+            pathStrategy: buildSyncPathStrategy(task),
+            contentHooks: createSyncEngineContentHooks(task),
         });
     } finally {
         runningTasks.delete(task.id);
@@ -406,6 +423,11 @@ export function startDropboxAutoSync(plugin: PluginWithConfig): void {
     stopDropboxAutoSync();
     setTimeout(() => void autoTick(plugin), 20_000);
     autoTimer = setInterval(() => void autoTick(plugin), 60_000);
+    configureSyncEngineTriggers(plugin, {
+        key: "dropbox",
+        getTasks: (p) => parseDropboxSyncTasks(p.config?.[CONFIG_KEY]),
+        runTask: (p, t) => runDropboxSyncTask(p, t, false),
+    });
 }
 
 export function stopDropboxAutoSync(): void {
@@ -413,6 +435,7 @@ export function stopDropboxAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    stopSyncEngineTriggers("dropbox");
 }
 
 async function autoTick(plugin: PluginWithConfig): Promise<void> {

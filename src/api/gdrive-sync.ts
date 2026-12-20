@@ -24,12 +24,22 @@ import {
 } from "./lan-sync";
 import {isMobileFrontend} from "../utils/platform";
 import {httpRequest, type HttpResponse} from "./http";
+import {
+    buildSyncPathStrategy,
+    conflictStrategyOf,
+    createSyncEngineContentHooks,
+    customHeadersOf,
+    prepareSyncRemote,
+    type SyncConflictStrategy,
+    type SyncEngineExtras,
+} from "./sync-engine-extras";
+import {configureSyncEngineTriggers, stopSyncEngineTriggers} from "./sync-engine-triggers";
 
 type PluginWithConfig = Plugin & {config: any};
 
-export type GdriveConflictStrategy = "keep-both" | "local-wins" | "remote-wins" | "newer-wins";
+export type GdriveConflictStrategy = SyncConflictStrategy;
 
-export interface GdriveSyncTask {
+export interface GdriveSyncTask extends SyncEngineExtras {
     id: string;
     name: string;
     localRoot: string;
@@ -82,6 +92,7 @@ const FILE_FIELDS = "id,name,mimeType,size,modifiedTime,md5Checksum,parents,appP
 // 仍能按稳定逻辑路径识别为同一文件；同时用远端锁文件与 Changes API 游标避免多设备并发/全量扫描。
 const MOMENTUM_PATH_KEY = "momentumPath";
 const MOMENTUM_ORIGIN_KEY = "momentumOrigin";
+const MOMENTUM_MTIME_KEY = "momentumMtime";
 export const GDRIVE_LOCK_NAME = ".momentum-drive-sync.lock";
 const GDRIVE_LOCK_TTL_MS = 15 * 60 * 1000;
 const REMOTE_CACHE_PREFIX = "syfe-gdrive-remote-cache:";
@@ -291,7 +302,10 @@ function saveRemoteCache(taskId: string, rec: RemoteCacheRecord): void {
 
 function metaFromItem(item: DriveItem): CachedMeta {
     const size = Number(item.size) || 0;
-    const mtime = Date.parse(item.modifiedTime || "");
+    const storedMtime = Number(item.appProperties?.[MOMENTUM_MTIME_KEY]);
+    const mtime = Number.isFinite(storedMtime) && storedMtime > 0
+        ? storedMtime
+        : Date.parse(item.modifiedTime || "");
     return {
         id: item.id,
         size,
@@ -360,7 +374,7 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
             const bearer = await authToken();
             return await withHttpRetry(url, {
                 ...init,
-                headers: {...(init.headers || {}), Authorization: `Bearer ${bearer}`},
+                headers: {...customHeadersOf(task), ...(init.headers || {}), Authorization: `Bearer ${bearer}`},
             }, label);
         };
         let res = await send();
@@ -534,6 +548,7 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
         existing: CachedMeta | undefined,
         bytes: Uint8Array,
         track = true,
+        mtimeMs?: number,
     ): Promise<CachedMeta> => {
         const boundary = `----syfe${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
         const metadata = JSON.stringify({
@@ -542,6 +557,9 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
             appProperties: {
                 [MOMENTUM_PATH_KEY]: rel,
                 [MOMENTUM_ORIGIN_KEY]: deviceId,
+                ...(Number.isFinite(mtimeMs) && (mtimeMs as number) > 0
+                    ? {[MOMENTUM_MTIME_KEY]: String(Math.floor(mtimeMs as number))}
+                    : {}),
             },
         });
         const chunks: Uint8Array[] = [
@@ -751,7 +769,7 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
                 ...(meta.hash ? {hash: meta.hash} : {}),
             };
         },
-        async write(rel, dataBase64) {
+        async write(rel, dataBase64, mtimeMs) {
             const bytes = base64ToBytes(dataBase64);
             const parentId = await ensureParent(rel);
             let existing = metaByRel.get(rel);
@@ -759,7 +777,7 @@ function gdriveRemoteFs(task: GdriveSyncTask): GdriveRemoteFs {
                 const found = await findChild(parentId, basename(rel), false);
                 if (found) existing = metaFromItem(found);
             }
-            return await uploadFile(rel, parentId, existing, bytes, true);
+            return await uploadFile(rel, parentId, existing, bytes, true, mtimeMs);
         },
         async remove(rel) {
             const meta = metaByRel.get(rel);
@@ -882,13 +900,15 @@ export async function runGdriveSyncTask(
             taskId: task.id,
             localRoot: root,
             localFs: fs,
-            remote,
+            remote: prepareSyncRemote(task, remote),
             direction: task.direction,
             rules: task,
             preview,
             onProgress,
             maxFileBytes: MAX_FILE_BYTES,
-            conflictStrategy: task.conflictStrategy || "keep-both",
+            conflictStrategy: conflictStrategyOf(task),
+            pathStrategy: buildSyncPathStrategy(task),
+            contentHooks: createSyncEngineContentHooks(task),
         });
     } finally {
         if (lockHeld) {
@@ -948,6 +968,11 @@ export function startGdriveAutoSync(plugin: PluginWithConfig): void {
     stopGdriveAutoSync();
     setTimeout(() => void autoTick(plugin), 20_000);
     autoTimer = setInterval(() => void autoTick(plugin), 60_000);
+    configureSyncEngineTriggers(plugin, {
+        key: "gdrive",
+        getTasks: (p) => parseGdriveSyncTasks(p.config?.[CONFIG_KEY]),
+        runTask: (p, t) => runGdriveSyncTask(p, t, false),
+    });
 }
 
 export function stopGdriveAutoSync(): void {
@@ -955,6 +980,7 @@ export function stopGdriveAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    stopSyncEngineTriggers("gdrive");
 }
 
 async function autoTick(plugin: PluginWithConfig): Promise<void> {

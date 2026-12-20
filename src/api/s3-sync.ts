@@ -18,10 +18,19 @@ import {
 import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {httpRequest} from "./http";
+import {
+    buildSyncPathStrategy,
+    conflictStrategyOf,
+    createSyncEngineContentHooks,
+    customHeadersOf,
+    prepareSyncRemote,
+    type SyncEngineExtras,
+} from "./sync-engine-extras";
+import {configureSyncEngineTriggers, stopSyncEngineTriggers} from "./sync-engine-triggers";
 
 type PluginWithConfig = Plugin & {config: any};
 
-export interface S3SyncTask {
+export interface S3SyncTask extends SyncEngineExtras {
     id: string;
     name: string;
     localRoot: string;
@@ -198,6 +207,7 @@ async function s3Request(
     key: string,
     query: Array<[string, string]>,
     body: Uint8Array | null,
+    extraHeaders: Record<string, string> = {},
 ): Promise<{status: number; bytes: ArrayBuffer; headers: Record<string, string>}> {
     const base = s3Base(task);
     const target = s3Target(base, key, query);
@@ -207,7 +217,14 @@ async function s3Request(
     const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
     const date = amzDate.slice(0, 8);
     const session = task.sessionToken?.trim();
+    const custom: Record<string, string> = {};
+    for (const [k, v] of Object.entries({...customHeadersOf(task), ...extraHeaders})) {
+        const lower = k.toLowerCase();
+        if (lower === "host" || lower === "authorization" || lower === "content-length") continue;
+        custom[lower] = v;
+    }
     const headerMap: Record<string, string> = {
+        ...custom,
         "x-amz-content-sha256": payloadHash,
         "x-amz-date": amzDate,
     };
@@ -305,17 +322,21 @@ function s3RemoteFs(task: S3SyncTask): RemoteFs {
             if (res.status === 403) throw new Error("S3 认证失败（HTTP 403），请检查 Access Key / Secret");
             if (res.status >= 400) throw new Error(`S3 读取失败 ${rel}（HTTP ${res.status}）`);
             const last = Date.parse(res.headers["last-modified"] || "");
+            const metaMtime = Number(res.headers["x-amz-meta-mtime"]);
             const hash = etagOf(res.headers.etag);
             return {
                 dataBase64: bytesToBase64(new Uint8Array(res.bytes)),
                 size: res.bytes.byteLength,
-                mtimeMs: Number.isFinite(last) ? last : Date.now(),
+                mtimeMs: Number.isFinite(metaMtime) && metaMtime > 0 ? metaMtime : (Number.isFinite(last) ? last : Date.now()),
                 ...(hash ? {hash} : {}),
             };
         },
-        async write(rel, dataBase64) {
+        async write(rel, dataBase64, mtimeMs) {
             const bytes = base64ToBytes(dataBase64);
-            const res = await s3Request(task, "PUT", keyOf(rel), [], bytes);
+            const mtimeHeader: Record<string, string> = Number.isFinite(mtimeMs) && mtimeMs > 0
+                ? {"x-amz-meta-mtime": String(Math.floor(mtimeMs))}
+                : {};
+            const res = await s3Request(task, "PUT", keyOf(rel), [], bytes, mtimeHeader);
             if (res.status === 403) throw new Error("S3 认证失败（HTTP 403），请检查 Access Key / Secret");
             if (res.status >= 400) throw new Error(`S3 写入失败 ${rel}（HTTP ${res.status}）`);
             // PUT 通常不返回 Last-Modified；HEAD 一次拿到服务端真实时间和 ETag，
@@ -362,12 +383,15 @@ export async function runS3SyncTask(
             taskId: task.id,
             localRoot: root,
             localFs: fs,
-            remote: s3RemoteFs(task),
+            remote: prepareSyncRemote(task, s3RemoteFs(task)),
             direction: task.direction,
             rules: task,
             preview,
             onProgress,
             maxFileBytes: MAX_FILE_BYTES,
+            conflictStrategy: conflictStrategyOf(task),
+            pathStrategy: buildSyncPathStrategy(task),
+            contentHooks: createSyncEngineContentHooks(task),
         });
     } finally {
         runningTasks.delete(task.id);
@@ -420,6 +444,11 @@ export function startS3AutoSync(plugin: PluginWithConfig): void {
     stopS3AutoSync();
     setTimeout(() => void autoTick(plugin), 20_000);
     autoTimer = setInterval(() => void autoTick(plugin), 60_000);
+    configureSyncEngineTriggers(plugin, {
+        key: "s3",
+        getTasks: (p) => parseS3SyncTasks(p.config?.[CONFIG_KEY]),
+        runTask: (p, t) => runS3SyncTask(p, t, false),
+    });
 }
 
 export function stopS3AutoSync(): void {
@@ -427,6 +456,7 @@ export function stopS3AutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    stopSyncEngineTriggers("s3");
 }
 
 async function autoTick(plugin: PluginWithConfig): Promise<void> {

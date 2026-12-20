@@ -16,10 +16,19 @@ import {
 } from "./lan-sync";
 import {isMobileFrontend} from "../utils/platform";
 import {httpRequest} from "./http";
+import {
+    buildSyncPathStrategy,
+    conflictStrategyOf,
+    createSyncEngineContentHooks,
+    customHeadersOf,
+    prepareSyncRemote,
+    type SyncEngineExtras,
+} from "./sync-engine-extras";
+import {configureSyncEngineTriggers, stopSyncEngineTriggers} from "./sync-engine-triggers";
 
 type PluginWithConfig = Plugin & {config: any};
 
-export interface WebdavSyncTask {
+export interface WebdavSyncTask extends SyncEngineExtras {
     id: string;
     name: string;
     localRoot: string;
@@ -180,7 +189,7 @@ function webdavRemoteFs(task: WebdavSyncTask): RemoteFs {
     ): Promise<{status: number; bytes: ArrayBuffer; headers: Record<string, string>}> => {
         const res = await httpRequest(davUrl(base, rel, dir), {
             method,
-            headers: {...basicAuth(task), ...headers},
+            headers: {...customHeadersOf(task), ...basicAuth(task), ...headers},
             body,
         });
         if (res.status === 401 || res.status === 403) {
@@ -244,10 +253,11 @@ function webdavRemoteFs(task: WebdavSyncTask): RemoteFs {
             const res = await request(rel, "GET");
             if (res.status >= 400) throw new Error(`WebDAV 读取失败 ${rel}（HTTP ${res.status}）`);
             const last = Date.parse(res.headers["last-modified"] || "");
+            const oc = Number(res.headers["x-oc-mtime"]);
             return {
                 dataBase64: bytesToBase64(new Uint8Array(res.bytes)),
                 size: res.bytes.byteLength,
-                mtimeMs: Number.isFinite(last) ? last : Date.now(),
+                mtimeMs: Number.isFinite(oc) && oc > 0 ? oc * 1000 : (Number.isFinite(last) ? last : Date.now()),
             };
         },
         async write(rel, dataBase64, mtimeMs) {
@@ -293,12 +303,15 @@ export async function runWebdavSyncTask(
             taskId: task.id,
             localRoot: root,
             localFs: fs,
-            remote: webdavRemoteFs(task),
+            remote: prepareSyncRemote(task, webdavRemoteFs(task)),
             direction: task.direction,
             rules: task,
             preview,
             onProgress,
             maxFileBytes: MAX_FILE_BYTES,
+            conflictStrategy: conflictStrategyOf(task),
+            pathStrategy: buildSyncPathStrategy(task),
+            contentHooks: createSyncEngineContentHooks(task),
         });
     } finally {
         runningTasks.delete(task.id);
@@ -351,6 +364,11 @@ export function startWebdavAutoSync(plugin: PluginWithConfig): void {
     stopWebdavAutoSync();
     setTimeout(() => void autoTick(plugin), 20_000);
     autoTimer = setInterval(() => void autoTick(plugin), 60_000);
+    configureSyncEngineTriggers(plugin, {
+        key: "webdav",
+        getTasks: (p) => parseWebdavSyncTasks(p.config?.[CONFIG_KEY]),
+        runTask: (p, t) => runWebdavSyncTask(p, t, false),
+    });
 }
 
 export function stopWebdavAutoSync(): void {
@@ -358,6 +376,7 @@ export function stopWebdavAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    stopSyncEngineTriggers("webdav");
 }
 
 async function autoTick(plugin: PluginWithConfig): Promise<void> {
