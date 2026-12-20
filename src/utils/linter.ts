@@ -7,7 +7,13 @@ export type LinterRuleId =
     | "frontmatterDuplicate"
     | "frontmatterSort"
     | "frontmatterCompact"
+    | "frontmatterTagsFormat"
+    | "frontmatterArrayDedupe"
+    | "frontmatterArraySort"
+    | "frontmatterInsertAttributes"
+    | "yamlTitleAlias"
     | "headingIncrement"
+    | "headingStartLine"
     | "headingBlank"
     | "headingTrailingPunct"
     | "fileNameHeading"
@@ -15,21 +21,30 @@ export type LinterRuleId =
     | "tableFormat"
     | "mathBlock"
     | "unorderedListStyle"
+    | "bulletGlyphNormalize"
     | "listMarkerSpace"
     | "orderedListRenumber"
+    | "orderedListDelimiter"
     | "removeConsecutiveListMarkers"
     | "removeEmptyListMarkers"
     | "removeListBlankLines"
     | "linkSpacing"
     | "noBareUrls"
     | "blockquoteSpace"
+    | "blockquoteBlank"
     | "footnoteFormat"
     | "footnoteOrder"
     | "footnoteBottom"
     | "footnoteReindex"
+    | "footnoteAfterPunctuation"
     | "emphasisSpacing"
     | "fenceFormat"
     | "cjkLatinSpacing"
+    | "moveTagsToYaml"
+    | "removeHyphenatedLineBreaks"
+    | "removeMultipleSpaces"
+    | "removePunctuationSpaces"
+    | "horizontalRuleBlank"
     | "trailingSpace"
     | "blankLines"
     | "finalNewline";
@@ -47,7 +62,13 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "frontmatterDuplicate", label: "移除重复 YAML 键", description: "同一个顶层键出现多次时只保留最后一项（含其缩进内容）", group: "YAML Frontmatter", defaultOn: true},
     {id: "frontmatterSort", label: "YAML 键按字母排序", description: "对 frontmatter 顶层键排序；缩进内容与注释随所属键一起移动", group: "YAML Frontmatter", defaultOn: false},
     {id: "frontmatterCompact", label: "YAML 压缩空行与行尾空白", description: "去掉 frontmatter 内部的空行和行尾空白，关闭 `---` 后统一保留一个空行", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterTagsFormat", label: "YAML tags 去掉 #", description: "移除 frontmatter 的 tags / tag 数组值前面的 `#`，避免 Obsidian 将 `#tag` 识别为无效标签", group: "YAML Frontmatter", defaultOn: true},
+    {id: "frontmatterArrayDedupe", label: "YAML 数组去重", description: "对 YAML 数组与块列表（如 tags / aliases）按区分大小写去重，保留首次出现的值", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterArraySort", label: "YAML 数组排序", description: "对 YAML 数组与块列表按字母顺序排序，保留原有单行/多行写法", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterInsertAttributes", label: "补齐 aliases / tags 字段", description: "在已有 frontmatter 中补上缺失的 `aliases: []` 与 `tags: []` 字段，不创建新的 frontmatter", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTitleAlias", label: "把标题写入 YAML aliases", description: "取第一个 H1 标题（没有 H1 时取文件名）追加到 frontmatter 的 aliases 中；已有相同别名不重复添加", group: "YAML Frontmatter", defaultOn: false},
     {id: "headingIncrement", label: "标题层级不跳级", description: "标题级别一次最多比上一个标题深一级，例如 H2 后直接出现 H4 会改为 H3", group: "标题与结构", defaultOn: true},
+    {id: "headingStartLine", label: "标题从行首开始", description: "去掉标题 `#` 前面的空格/Tab，确保 Markdown 能将其识别为标题", group: "标题与结构", defaultOn: true},
     {id: "headingBlank", label: "标题前后留空行", description: "确保 ATX 标题前后各有一个空行（文首/文末与代码块内除外）", group: "标题与结构", defaultOn: true},
     {id: "headingTrailingPunct", label: "去掉标题末尾标点", description: "去除 ATX 标题末尾的句号、逗号、分号、冒号、叹号、问号（中英文）", group: "标题与结构", defaultOn: false},
     {id: "fileNameHeading", label: "无一级标题时插入文件名标题", description: "全文没有 H1 时，在正文开头插入 `# 文件名`（对话框会传入当前文件名）", group: "标题与结构", defaultOn: false},
@@ -55,22 +76,31 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "tableFormat", label: "表格管道对齐", description: "表格行统一为 `| 单元格 | 单元格 |`，分隔行连字符至少 3 个，并在表格前后留空行", group: "列表 / 表格", defaultOn: true},
     {id: "mathBlock", label: "数学块 $$ 规范", description: "`$$公式$$` 拆成独立的 `$$` 行，数学块前后留空行；块内公式不改动", group: "列表 / 表格", defaultOn: true},
     {id: "unorderedListStyle", label: "无序列表统一用 -", description: "把行首无序列表的 `*` / `+` 统一成 `-`；跳过 `* * *` 等分隔线", group: "列表 / 表格", defaultOn: false},
+    {id: "bulletGlyphNormalize", label: "项目符号 • / § 转列表", description: "把行首的项目符号 `•` / `§` 规范成 Markdown 无序列表标记 `- `", group: "列表 / 表格", defaultOn: true},
     {id: "listMarkerSpace", label: "列表标记后只留一个空格", description: "把 `-   item`、`1.  item` 等标记后的多个空格/Tab 收成一个空格", group: "列表 / 表格", defaultOn: true},
     {id: "orderedListRenumber", label: "有序列表顺序重新编号", description: "按同级列表顺序重排 `1.` / `1)` 编号，嵌套层级各自从 1 开始，保留原分隔符", group: "列表 / 表格", defaultOn: false},
+    {id: "orderedListDelimiter", label: "有序列表统一用 .", description: "把 `1)` / `2)` 这类右括号编号统一成 `1.` / `2.`，编号本身不变", group: "列表 / 表格", defaultOn: false},
     {id: "removeConsecutiveListMarkers", label: "移除连续重复列表标记", description: "把 `- - item`、`1. - item` 这类连续标记压成一个 `- item`", group: "列表 / 表格", defaultOn: false},
     {id: "removeEmptyListMarkers", label: "移除空列表项", description: "删除只有列表标记、没有内容的行", group: "列表 / 表格", defaultOn: true},
     {id: "removeListBlankLines", label: "移除列表项之间的空行", description: "相邻两个列表项之间夹着的空行会被移除，保持列表紧凑", group: "列表 / 表格", defaultOn: false},
     {id: "linkSpacing", label: "清理 Markdown 链接内空格", description: "`[ 文本 ]( 地址 )` 规范成 `[文本](地址)`，保留标题与图片语法", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "noBareUrls", label: "裸 URL 包成自动链接", description: "把正文中的裸 `http(s)://` 地址改成 `<https://…>`，跳过代码、Markdown 链接与已有自动链接", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "blockquoteSpace", label: "引用块 > 后留空格", description: "把 `>文本`、`>>文本` 规范成 `> 文本`、`> > 文本`", group: "链接 / 引用 / 脚注", defaultOn: true},
+    {id: "blockquoteBlank", label: "引用块前后留空行", description: "连续的引用块视为一个整体，在其前后各补一个空行（文首/文末与代码块内除外）", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "footnoteFormat", label: "脚注定义规范", description: "`[^id]: 内容` 冒号后统一一个空格；不改变脚注编号与内容", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "footnoteOrder", label: "脚注按引用顺序排列", description: "当脚注定义集中在文末连续区域时，按正文首次引用顺序重排定义块", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "footnoteBottom", label: "脚注定义集中到文末", description: "把散落在正文各处的脚注定义（含缩进续行）移动到文末", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "footnoteReindex", label: "脚注重新编号", description: "按正文首次引用顺序把脚注标签重排为 1、2、3…，并同步所有引用与定义", group: "链接 / 引用 / 脚注", defaultOn: false},
+    {id: "footnoteAfterPunctuation", label: "脚注引用放在标点之后", description: "把 `文本[^1].` 调整为 `文本.[^1]`，确保脚注引用位于句读标点之后", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "emphasisSpacing", label: "强调符号内部去空格", description: "`** 文本 **` → `**文本**`，`__文本__` → `**文本**`，`~~ 文本 ~~` 同步规范化；跳过行内代码", group: "正文格式", defaultOn: true},
     {id: "fenceFormat", label: "代码围栏语言与空行", description: "围栏语言小写、去掉信息串首尾空白，并在代码块前后留空行；代码内容不改动", group: "代码块与空白", defaultOn: true},
     {id: "lineEndings", label: "统一 LF 换行", description: "把 CRLF / CR 换行统一成 LF", group: "代码块与空白", defaultOn: true},
     {id: "cjkLatinSpacing", label: "中英文/数字之间加空格", description: "在中文（含日韩）与英文字母、数字交界处补一个空格；跳过行内代码与 URL", group: "代码块与空白", defaultOn: false},
+    {id: "moveTagsToYaml", label: "正文标签移入 YAML", description: "把正文里行内 `#标签` 移入 frontmatter 的 tags 数组并从正文移除；跳过代码块、行内代码、链接与标题", group: "代码块与空白", defaultOn: false},
+    {id: "removeHyphenatedLineBreaks", label: "合并连字符断行", description: "把行尾 `-` / `‐` 后直接换行的英文单词重新拼成一个词（`ex-\\nample` → `example`）", group: "代码块与空白", defaultOn: false},
+    {id: "removeMultipleSpaces", label: "压缩正文连续空格", description: "把正文里两个及以上连续普通空格压成一个；保留行首缩进、行尾硬换行、代码、引用块与表格", group: "代码块与空白", defaultOn: false},
+    {id: "removePunctuationSpaces", label: "中文标点两侧去空格", description: "移除全角标点、中文标点及破折号两侧的空格/Tab；跳过行内代码、URL 与表格", group: "代码块与空白", defaultOn: false},
+    {id: "horizontalRuleBlank", label: "分隔线前后留空行", description: "在 `---`、`***`、`___` 等独立分隔线前后补空行；跳过 frontmatter 与代码块", group: "代码块与空白", defaultOn: false},
     {id: "trailingSpace", label: "清理行尾空白", description: "删除行尾空格/Tab；保留恰好两个空格（Markdown 硬换行），代码块内不动", group: "代码块与空白", defaultOn: true},
     {id: "blankLines", label: "压缩连续空行", description: "把连续多个空行压成一个，去掉文末多余空行；代码块内不动", group: "代码块与空白", defaultOn: true},
     {id: "finalNewline", label: "文末保留一个换行", description: "确保非空文档以单个换行结尾，去掉多余文末空行", group: "代码块与空白", defaultOn: true},
@@ -232,16 +262,161 @@ function splitFrontmatter(lines: string[]): {has: boolean; fm: string[]; body: s
     return {has: false, fm: [], body: lines};
 }
 
+interface FmBlock {
+    key: string;
+    lines: string[];
+}
+
+function parseFmParts(fmLines: string[]): {open: string; close: string; preamble: string[]; blocks: FmBlock[]} {
+    const open = fmLines[0];
+    const close = fmLines[fmLines.length - 1];
+    const inner = fmLines.slice(1, -1);
+    const preamble: string[] = [];
+    const blocks: FmBlock[] = [];
+    let cur: FmBlock | null = null;
+    for (const raw of inner) {
+        const top = /^([A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff.-]*)\s*:/.exec(raw);
+        if (top) {
+            cur = {key: top[1], lines: [raw]};
+            blocks.push(cur);
+        } else if (cur) {
+            cur.lines.push(raw);
+        } else {
+            preamble.push(raw);
+        }
+    }
+    return {open, close, preamble, blocks};
+}
+
+function serializeFmParts(open: string, close: string, preamble: string[], blocks: FmBlock[]): string[] {
+    return [open, ...preamble, ...blocks.flatMap(b => b.lines), close];
+}
+
+function unquoteYamlScalar(raw: string): string {
+    const t = String(raw ?? "").trim();
+    if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+        try {
+            return JSON.parse(t);
+        } catch {
+            return t.slice(1, -1);
+        }
+    }
+    if (t.length >= 2 && t.startsWith("'") && t.endsWith("'")) return t.slice(1, -1).replace(/''/g, "'");
+    return t;
+}
+
+function quoteYamlScalar(value: string): string {
+    const t = String(value ?? "").trim();
+    if (!t) return '""';
+    if (/^(?:true|false|null|~|yes|no)$/i.test(t)) return JSON.stringify(t);
+    if (!/^[A-Za-z0-9_\u4e00-\u9fff][A-Za-z0-9_ \u4e00-\u9fff./-]*$/.test(t)) return JSON.stringify(t);
+    return t;
+}
+
+function splitYamlInlineItems(raw: string): string[] {
+    const inner = raw.slice(1, -1);
+    if (!inner.trim()) return [];
+    const out: string[] = [];
+    let cur = "";
+    let quote = "";
+    let depth = 0;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote && (quote !== '"' || inner[i - 1] !== "\\")) quote = "";
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            cur += ch;
+        } else if (ch === "[") {
+            depth++;
+            cur += ch;
+        } else if (ch === "]") {
+            depth = Math.max(0, depth - 1);
+            cur += ch;
+        } else if (ch === "," && depth === 0) {
+            out.push(unquoteYamlScalar(cur));
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    if (cur.trim() || out.length) out.push(unquoteYamlScalar(cur));
+    return out;
+}
+
+interface FmArrayValue {
+    style: "inline" | "block" | "scalar" | "empty";
+    items: string[];
+}
+
+function parseFmArrayBlock(lines: string[]): FmArrayValue {
+    const first = lines[0] || "";
+    const colon = first.indexOf(":");
+    const raw = colon >= 0 ? first.slice(colon + 1).trim() : "";
+    if (raw.startsWith("[") && raw.endsWith("]")) {
+        return {style: "inline", items: splitYamlInlineItems(raw)};
+    }
+    if (raw) return {style: "scalar", items: [unquoteYamlScalar(raw)]};
+    const items: string[] = [];
+    for (const line of lines.slice(1)) {
+        const m = /^\s*-\s*(.*)$/.exec(line);
+        if (m) items.push(unquoteYamlScalar(m[1]));
+    }
+    if (!items.length) return {style: "empty", items: []};
+    return {style: "block", items};
+}
+
+function serializeFmArrayBlock(key: string, style: string, items: string[]): string[] {
+    if (style === "block") {
+        return [key + ":", ...items.map(item => `  - ${quoteYamlScalar(item)}`)];
+    }
+    if (style === "scalar" && items.length === 1) return [`${key}: ${quoteYamlScalar(items[0])}`];
+    return [`${key}: [${items.map(quoteYamlScalar).join(", ")}]`];
+}
+
+function replaceFmArrayBlock(lines: string[], style: string, items: string[]): string[] {
+    const first = lines[0] || "";
+    const colon = first.indexOf(":");
+    const key = colon >= 0 ? first.slice(0, colon).trim() : first.trim();
+    return serializeFmArrayBlock(key, style, items);
+}
+
+function mutateFmArray(
+    fmLines: string[],
+    keyCandidates: string[],
+    mutate: (items: string[]) => string[],
+    createItems?: string[],
+): string[] {
+    if (fmLines.length < 2) return fmLines;
+    const parts = parseFmParts(fmLines);
+    const wanted = new Set(keyCandidates.map(k => k.toLowerCase()));
+    const idx = parts.blocks.findIndex(b => wanted.has(b.key.toLowerCase()));
+    if (idx >= 0) {
+        const block = parts.blocks[idx];
+        const parsed = parseFmArrayBlock(block.lines);
+        const next = mutate(parsed.items.slice());
+        const same = next.length === parsed.items.length && next.every((item, i) => item === parsed.items[i]);
+        if (same && parsed.style !== "empty" && !(parsed.style === "scalar" && next.length !== 1)) return fmLines;
+        const style = parsed.style === "block" ? "block" : parsed.style === "scalar" && next.length > 1 ? "inline" : parsed.style;
+        block.lines = replaceFmArrayBlock(block.lines, style === "empty" ? "inline" : style, next);
+    } else if (createItems) {
+        parts.blocks.push({key: keyCandidates[0], lines: serializeFmArrayBlock(keyCandidates[0], "inline", createItems)});
+    }
+    return serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks);
+}
+
 function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
     if (fmLines.length < 2) return fmLines;
     const open = fmLines[0];
     const close = fmLines[fmLines.length - 1];
     const inner = fmLines.slice(1, -1);
 
-    interface Block {key: string; lines: string[]}
     const preamble: string[] = [];
-    let blocks: Block[] = [];
-    let cur: Block | null = null;
+    let blocks: FmBlock[] = [];
+    let cur: FmBlock | null = null;
 
     for (const raw of inner) {
         if (cfg.frontmatterCompact && raw.trim() === "") continue;
@@ -269,13 +444,49 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
 
     if (cfg.frontmatterDuplicate) {
         const lastIndex = new Map<string, number>();
-        blocks.forEach((b, i) => lastIndex.set(b.key, i));
-        blocks = blocks.filter((b, i) => lastIndex.get(b.key) === i);
+        blocks.forEach((b, i) => lastIndex.set(b.key.toLowerCase(), i));
+        blocks = blocks.filter((b, i) => lastIndex.get(b.key.toLowerCase()) === i);
+    }
+    if (cfg.frontmatterInsertAttributes) {
+        const present = new Set(blocks.map(b => b.key.toLowerCase()));
+        if (!present.has("aliases") && !present.has("alias")) {
+            blocks.push({key: "aliases", lines: ["aliases: []"]});
+        }
+        if (!present.has("tags") && !present.has("tag")) {
+            blocks.push({key: "tags", lines: ["tags: []"]});
+        }
+    }
+    if (cfg.frontmatterTagsFormat) {
+        for (const block of blocks) {
+            if (!/^tags?$/i.test(block.key)) continue;
+            block.lines = block.lines.map(line => line.replace(/#/g, ""));
+        }
     }
     if (cfg.frontmatterSort) {
         blocks = blocks.slice().sort((a, b) => a.key.localeCompare(b.key, "en"));
     }
-    return [open, ...preamble, ...blocks.flatMap(b => b.lines), close];
+    for (const block of blocks) {
+        if (!(cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort)) break;
+        const parsed = parseFmArrayBlock(block.lines);
+        if (parsed.style !== "inline" && parsed.style !== "block") continue;
+        let items = parsed.items.slice();
+        if (cfg.frontmatterArrayDedupe) {
+            const seen = new Set<string>();
+            items = items.filter(item => {
+                const key = item;
+                if (seen.has(key)) return false;
+                seen.add(key);
+                return true;
+            });
+        }
+        if (cfg.frontmatterArraySort) {
+            items = items.slice().sort((a, b) => a.localeCompare(b, "en", {sensitivity: "variant"}));
+        }
+        if (items.length !== parsed.items.length || items.some((item, i) => item !== parsed.items[i])) {
+            block.lines = replaceFmArrayBlock(block.lines, parsed.style, items);
+        }
+    }
+    return serializeFmParts(open, close, preamble, blocks);
 }
 
 function applyHeadingIncrement(lines: string[]): string[] {
@@ -288,6 +499,10 @@ function applyHeadingIncrement(lines: string[]): string[] {
         prev = level;
         return `${m[1]}${"#".repeat(level)}${m[3]}${m[4]}`;
     });
+}
+
+function applyHeadingStartLine(lines: string[]): string[] {
+    return mapOutsideFences(lines, (line) => line.replace(/^[ \t]+(?=#{1,6}(?:[ \t]+|$))/, ""));
 }
 
 function applyHeadingBlank(lines: string[]): string[] {
@@ -559,6 +774,46 @@ function isThematicBreakLine(line: string): boolean {
     return /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line);
 }
 
+function hasBlockquoteMarker(line: string): boolean {
+    return /^\s{0,3}>/.test(line);
+}
+
+function applyBlockquoteBlank(lines: string[]): string[] {
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                out.push(line);
+                i++;
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                out.push(line);
+                i++;
+                continue;
+            }
+        }
+        if (!fence && hasBlockquoteMarker(line) && line.trim() !== "") {
+            if (out.length && out[out.length - 1].trim() !== "") out.push("");
+            while (i < lines.length && lines[i].trim() !== "" && hasBlockquoteMarker(lines[i]) && !fenceMarker(lines[i])) {
+                out.push(lines[i]);
+                i++;
+            }
+            if (i < lines.length && lines[i].trim() !== "") out.push("");
+            continue;
+        }
+        out.push(line);
+        i++;
+    }
+    return out;
+}
+
 function applyUnorderedListStyle(lines: string[]): string[] {
     return mapOutsideFences(lines, (line) => {
         if (isThematicBreakLine(line)) return line;
@@ -566,6 +821,19 @@ function applyUnorderedListStyle(lines: string[]): string[] {
         if (!m) return line;
         return `${m[1]}-${m[3]}${m[4]}`;
     });
+}
+
+function applyBulletGlyphNormalize(lines: string[]): string[] {
+    return mapOutsideFences(lines, (line) => {
+        const m = /^([ \t]*)([•§])([ \t]*)(.*)$/.exec(line);
+        if (!m) return line;
+        const rest = m[4].trimStart();
+        return rest ? `${m[1]}- ${rest}` : `${m[1]}-`;
+    });
+}
+
+function applyOrderedListDelimiter(lines: string[]): string[] {
+    return mapOutsideFences(lines, (line) => line.replace(/^([ \t]*)(\d+)\)([ \t]+)/, "$1$2.$3"));
 }
 
 function applyListMarkerSpace(lines: string[]): string[] {
@@ -699,6 +967,15 @@ function wrapBareUrlsInChunk(chunk: string): string {
 
 function applyNoBareUrls(lines: string[]): string[] {
     return mapOutsideFences(lines, (line) => mapLineOutsideInlineCode(line, wrapBareUrlsInChunk));
+}
+
+function applyFootnoteAfterPunctuation(lines: string[]): string[] {
+    return mapOutsideFences(lines, (line) => {
+        if (/^\s{0,3}\[\^[^\]]+\]:/.test(line)) return line;
+        return mapLineOutsideInlineCode(line, (chunk) =>
+            chunk.replace(/(\[\^[^\]]+\]) ?([,.;!:?，。；：！？])/g, "$2$1"),
+        );
+    });
 }
 
 function applyFootnoteBottom(lines: string[]): string[] {
@@ -845,6 +1122,122 @@ function applyFileNameHeading(body: string[], fileName: string | undefined): str
     return [`# ${name}`, "", ...body];
 }
 
+function findFirstHeadingText(lines: string[]): string {
+    let fence: FenceState | null = null;
+    for (const line of lines) {
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                continue;
+            }
+        }
+        if (fence) continue;
+        const m = /^\s{0,3}#\s+(.+?)\s*#*\s*$/.exec(line);
+        if (m && m[1].trim()) return m[1].trim().replace(/[ \t]+#+[ \t]*$/, "").trim();
+    }
+    return "";
+}
+
+function applyYamlTitleAlias(fmLines: string[], has: boolean, body: string[], fileName: string | undefined): {fmLines: string[]; has: boolean} {
+    const fallback = String(fileName || "").trim().replace(/\.md$/i, "").trim();
+    const title = findFirstHeadingText(body) || fallback;
+    if (!title) return {fmLines, has};
+    if (!has) {
+        return {has: true, fmLines: ["---", ...serializeFmArrayBlock("aliases", "inline", [title]), "---"]};
+    }
+    const next = mutateFmArray(fmLines, ["aliases", "alias"], (items) => {
+        if (items.includes(title)) return items;
+        return [...items, title];
+    }, [title]);
+    return {fmLines: next, has};
+}
+
+function extractBodyTags(body: string[]): {tags: string[]; body: string[]} {
+    const tags: string[] = [];
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    for (const originalLine of body) {
+        const fm = fenceMarker(originalLine);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                out.push(originalLine);
+                continue;
+            }
+            if (isClosingFence(originalLine, fence)) {
+                fence = null;
+                out.push(originalLine);
+                continue;
+            }
+        }
+        if (fence) {
+            out.push(originalLine);
+            continue;
+        }
+        let line = originalLine;
+        const stash: string[] = [];
+        const protect = (pattern: RegExp) => {
+            line = line.replace(pattern, (m) => {
+                const token = `\u0000SYFE_TAG_${stash.length}\u0000`;
+                stash.push(m);
+                return token;
+            });
+        };
+        protect(/`+[^`]*`+/g);
+        protect(/!?\[\[[^\]]*\]\]/g);
+        protect(/!?\[[^\]]*\]\([^)]*\)/g);
+        protect(/https?:\/\/[^\s]+/gi);
+        protect(/<[^>]+>/g);
+        const tagRe = /(^|[\s(\[{"'，。；：！？、])#([\p{L}\p{N}_][\p{L}\p{N}_/-]*)/gu;
+        let changed = false;
+        line = line.replace(tagRe, (all, lead: string, rawTag: string) => {
+            if (!/[\p{L}_]/u.test(rawTag)) return all;
+            const tag = rawTag.replace(/\/+$/, "");
+            if (!tag) return all;
+            if (!tags.includes(tag)) tags.push(tag);
+            changed = true;
+            return lead;
+        });
+        const tokenRe = /\u0000SYFE_TAG_(\d+)\u0000/g;
+        for (let pass = 0; pass <= stash.length && line.includes("\u0000SYFE_TAG_"); pass++) {
+            line = line.replace(tokenRe, (_m, i: string) => stash[Number(i)] ?? "");
+        }
+        if (changed) {
+            line = line.replace(/[ \t]{2,}/g, " ").replace(/[ \t]+$/g, "").replace(/\s+([,.;:!?，。；：！？])/g, "$1");
+            if (!line.trim() || /^\s*(?:[-*+]|\d+[.)]|>+)\s*$/.test(line)) continue;
+        }
+        out.push(line);
+    }
+    return {tags, body: out};
+}
+
+function applyMoveTagsToYaml(
+    fmLines: string[],
+    has: boolean,
+    body: string[],
+): {fmLines: string[]; has: boolean; body: string[]} {
+    const extracted = extractBodyTags(body);
+    if (!extracted.tags.length) return {fmLines, has, body};
+    if (!has) {
+        return {
+            has: true,
+            fmLines: ["---", ...serializeFmArrayBlock("tags", "inline", extracted.tags), "---"],
+            body: extracted.body,
+        };
+    }
+    const next = mutateFmArray(fmLines, ["tags", "tag"], (items) => {
+        const merged = items.slice();
+        for (const tag of extracted.tags) if (!merged.includes(tag)) merged.push(tag);
+        return merged;
+    }, extracted.tags);
+    return {has, fmLines: next, body: extracted.body};
+}
+
 function applyEmphasisSpacing(lines: string[]): string[] {
     return mapOutsideFences(lines, (line) => {
         if (!line.includes("*") && !line.includes("_") && !line.includes("~")) return line;
@@ -889,6 +1282,87 @@ function applyFenceFormat(lines: string[]): string[] {
 
 function applyTrailingSpace(lines: string[]): string[] {
     return mapOutsideFences(lines, (line) => line.replace(/[ \t]+$/, m => (m === "  " ? "  " : "")));
+}
+
+function applyRemoveHyphenatedLineBreaks(lines: string[]): string[] {
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        let line = lines[i];
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                out.push(line);
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                out.push(line);
+                continue;
+            }
+        }
+        if (fence) {
+            out.push(line);
+            continue;
+        }
+        while (/[A-Za-z0-9][-‐][ \t]*$/.test(line) && i + 1 < lines.length && /^[ \t]*[A-Za-z0-9]/.test(lines[i + 1]) && !fenceMarker(lines[i + 1])) {
+            const next = lines[i + 1].replace(/^[ \t]+/, "");
+            line = line.replace(/[-‐][ \t]*$/, "") + next;
+            i++;
+        }
+        out.push(line);
+    }
+    return out;
+}
+
+function applyRemoveMultipleSpaces(lines: string[]): string[] {
+    return mapOutsideFences(lines, (line) => {
+        if (hasBlockquoteMarker(line) || /^\s*\|/.test(line) || isTableDelimiter(line)) return line;
+        return mapLineOutsideInlineCode(line, (chunk) => chunk.replace(/(\S)[ \t]{2,}(?=\S)/g, "$1 "));
+    });
+}
+
+function applyRemovePunctuationSpaces(lines: string[]): string[] {
+    const punct = "\\u3000-\\u303F\\uFF01-\\uFF5E\\u2013\\u2014";
+    const before = new RegExp(`[ \\t]+([${punct}])`, "g");
+    const after = new RegExp(`([${punct}])[ \\t]+`, "g");
+    return mapOutsideFences(lines, (line) => {
+        if (/^\s*\|/.test(line) || isTableDelimiter(line)) return line;
+        return mapLineOutsideInlineCode(line, (chunk) => chunk
+            .split(/(https?:\/\/[^\s]+)/gi)
+            .map((part, i) => (i % 2 === 1 ? part : part.replace(before, "$1").replace(after, "$1")))
+            .join(""));
+    });
+}
+
+function applyHorizontalRuleBlank(lines: string[]): string[] {
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                out.push(line);
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                out.push(line);
+                continue;
+            }
+        }
+        if (!fence && isThematicBreakLine(line)) {
+            if (out.length && out[out.length - 1].trim() !== "") out.push("");
+            out.push(line);
+            if (i + 1 < lines.length && lines[i + 1].trim() !== "") out.push("");
+            continue;
+        }
+        out.push(line);
+    }
+    return out;
 }
 
 function applyBlankLines(lines: string[]): string[] {
@@ -951,13 +1425,27 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     let lines = work.split(/\r?\n/);
     if ((hadFinalNewline || cfg.finalNewline) && lines.length && lines[lines.length - 1] === "") lines.pop();
 
-    const {has, fm, body: originalBody} = splitFrontmatter(lines);
-    let fmOut = has ? fm : [];
-    if (has && (cfg.frontmatterSpacing || cfg.frontmatterDuplicate || cfg.frontmatterSort || cfg.frontmatterCompact)) {
-        fmOut = applyFrontmatter(fm, cfg);
+    const parsed = splitFrontmatter(lines);
+    let has = parsed.has;
+    let fmOut = has ? parsed.fm : [];
+    let body = has ? parsed.body : lines;
+    if (has && (cfg.frontmatterSpacing || cfg.frontmatterDuplicate || cfg.frontmatterSort || cfg.frontmatterCompact
+        || cfg.frontmatterTagsFormat || cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort || cfg.frontmatterInsertAttributes)) {
+        fmOut = applyFrontmatter(fmOut, cfg);
     }
-    let body = has ? originalBody : lines;
     if (cfg.fileNameHeading) body = applyFileNameHeading(body, opts?.fileName);
+    if (cfg.yamlTitleAlias) {
+        const r = applyYamlTitleAlias(fmOut, has, body, opts?.fileName);
+        fmOut = r.fmLines;
+        has = r.has;
+    }
+    if (cfg.moveTagsToYaml) {
+        const r = applyMoveTagsToYaml(fmOut, has, body);
+        fmOut = r.fmLines;
+        has = r.has;
+        body = r.body;
+    }
+    if (cfg.headingStartLine) body = applyHeadingStartLine(body);
     if (cfg.headingIncrement) body = applyHeadingIncrement(body);
     if (cfg.headingBlank) body = applyHeadingBlank(body);
     if (cfg.headingTrailingPunct) body = applyHeadingTrailingPunct(body);
@@ -968,18 +1456,26 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.footnoteFormat) body = applyFootnoteFormat(body);
     if (cfg.footnoteOrder) body = applyFootnoteOrder(body);
     if (cfg.footnoteReindex) body = applyFootnoteReindex(body);
+    if (cfg.footnoteAfterPunctuation) body = applyFootnoteAfterPunctuation(body);
+    if (cfg.bulletGlyphNormalize) body = applyBulletGlyphNormalize(body);
     if (cfg.unorderedListStyle) body = applyUnorderedListStyle(body);
     if (cfg.removeConsecutiveListMarkers) body = applyRemoveConsecutiveListMarkers(body);
     if (cfg.listMarkerSpace) body = applyListMarkerSpace(body);
     if (cfg.orderedListRenumber) body = applyOrderedListRenumber(body);
+    if (cfg.orderedListDelimiter) body = applyOrderedListDelimiter(body);
     if (cfg.removeEmptyListMarkers) body = applyRemoveEmptyListMarkers(body);
     if (cfg.removeListBlankLines) body = applyRemoveListBlankLines(body);
     if (cfg.linkSpacing) body = applyLinkSpacing(body);
     if (cfg.noBareUrls) body = applyNoBareUrls(body);
     if (cfg.blockquoteSpace) body = applyBlockquoteSpace(body);
+    if (cfg.blockquoteBlank) body = applyBlockquoteBlank(body);
     if (cfg.emphasisSpacing) body = applyEmphasisSpacing(body);
     if (cfg.fenceFormat) body = applyFenceFormat(body);
     if (cfg.cjkLatinSpacing) body = applyCjkLatinSpacing(body);
+    if (cfg.removeHyphenatedLineBreaks) body = applyRemoveHyphenatedLineBreaks(body);
+    if (cfg.removeMultipleSpaces) body = applyRemoveMultipleSpaces(body);
+    if (cfg.removePunctuationSpaces) body = applyRemovePunctuationSpaces(body);
+    if (cfg.horizontalRuleBlank) body = applyHorizontalRuleBlank(body);
     if (cfg.trailingSpace) body = applyTrailingSpace(body);
     if (cfg.blankLines) body = applyBlankLines(body);
 
