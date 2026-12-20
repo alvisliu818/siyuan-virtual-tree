@@ -22,6 +22,20 @@ import {
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
+import {openAiAgentSkillsDialog} from "./components/ai-agent-skills-dialog";
+import {
+    EXTERNAL_SKILL_HOST_PLUGIN_ID,
+    EXTERNAL_SKILL_HOST_VERSION,
+    compareSkillVersions,
+    currentAgentSkillsVersion,
+    fetchExternalSkillCatalog,
+    getSafeSkillTargetPath,
+    importExternalSkills,
+    installExternalSkillFiles,
+    listAgentSkills,
+    listInstalledExternalSkills,
+    readAgentSkillFile,
+} from "./utils/ai-agent-skills";
 import {
     createSyncProfile,
     fillSyncProfileSelect,
@@ -12171,6 +12185,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async runGitAutoBackupForTest(opts?: {silent?: boolean; message?: string; respectPause?: boolean}) {
         return runGitAutoBackup(this as any, opts);
+    }
+
+    // 脚本/测试用:官方外部技能仓库目录、导入/更新与路径校验
+    async fetchExternalSkillCatalogForTest(options?: any) {
+        return fetchExternalSkillCatalog(EXTERNAL_SKILL_HOST_PLUGIN_ID, EXTERNAL_SKILL_HOST_VERSION, options || {});
+    }
+
+    async importExternalSkillsForTest(skillIds: string[], options?: any) {
+        return importExternalSkills(skillIds, EXTERNAL_SKILL_HOST_PLUGIN_ID, EXTERNAL_SKILL_HOST_VERSION, options || {});
+    }
+
+    async installExternalSkillFilesForTest(files: any[], skillIds: string[] = [], pluginVersion = EXTERNAL_SKILL_HOST_VERSION, skillsFolder = "/data/ai-skills") {
+        return installExternalSkillFiles(files, skillIds, EXTERNAL_SKILL_HOST_PLUGIN_ID, pluginVersion, skillsFolder);
+    }
+
+    async listInstalledExternalSkillsForTest() {
+        return listInstalledExternalSkills();
+    }
+
+    compareSkillVersionsForTest(a: string, b: string) {
+        return compareSkillVersions(a, b);
+    }
+
+    getSafeSkillTargetPathForTest(skillId: string, relativePath: string, skillsFolder?: string) {
+        return getSafeSkillTargetPath(skillId, relativePath, skillsFolder);
+    }
+
+    async listAgentSkillsForTest() {
+        return listAgentSkills();
+    }
+
+    async readAgentSkillFileForTest(skillId: string, filePath: string) {
+        return readAgentSkillFile(skillId, filePath);
+    }
+
+    openAiAgentSkillsDialogForTest() {
+        openAiAgentSkillsDialog();
     }
 }
 

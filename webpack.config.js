@@ -27,6 +27,7 @@ const monacoFeatures = [
 // 后果是 Monaco 的语言 chunk 请求打到旧名字的目录上 → 404 →
 // 语言 Monarch 注册不上 → 所有代码一个颜色(mtk1),且不报错,极难排查。
 const PLUGIN_NAME = JSON.parse(fs.readFileSync(path.resolve(__dirname, "plugin.json"), "utf8")).name;
+const PLUGIN_VERSION = JSON.parse(fs.readFileSync(path.resolve(__dirname, "plugin.json"), "utf8")).version;
 
 /**
  * 热重载内存泄漏根治:webpack 的 jsonp 异步分块全局数组。
@@ -298,6 +299,7 @@ module.exports = (env, argv) => {
         // 而且这类失败通常是静默的(资源加载不到,功能半残但不报错)。
         new webpack.DefinePlugin({
             __SYFE_PLUGIN_NAME__: JSON.stringify(PLUGIN_NAME),
+            __SYFE_VERSION__: JSON.stringify(PLUGIN_VERSION),
         }),
         new MonacoWebpackPlugin({
             languages: monacoLanguages,
