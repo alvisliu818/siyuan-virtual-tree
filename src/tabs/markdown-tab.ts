@@ -37,7 +37,7 @@ import {isAlwaysNewTab} from "../utils/open-tab-settings";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {getCurrentViewSettings, rememberCurrentViewPath, resolveCurrentViewMode, type CurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
-import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+import {shouldSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
 // 剪贴板增强:阅读/实时预览态可连图一起复制,实时预览/源码态可粘贴图片文件落盘
 import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from "../editor/md-clipboard";
@@ -2703,7 +2703,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
         destroy(this: MarkdownTabInstance) {
             // 关闭页签快照:销毁编辑面之前取当前可见内容(live 模式的 CM6 可能还没同步到 model)
             try {
-                if (isVersionSnapshotOnClose() && this._path && !isSydocPath(this._path)) {
+                if (this._path && shouldSnapshotOnClose(this._path) && !isSydocPath(this._path)) {
                     const value = this._mode === "live"
                         ? (this._cm6?.getValue()
                             ?? this._structured?.getValue()

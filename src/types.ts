@@ -318,6 +318,8 @@ export interface EditorConfig {
     versionKeepCount: number;
     // 定时自动快照间隔(分钟);0 = 关闭
     versionAutoSaveMinutes: number;
+    // 定时自动快照单独保留条数(只限制 kind=autosave 的版本);0 = 不限，仍受总保留数约束
+    versionMaxAutoVersions: number;
     // 自动记录版本的文件扩展名白名单(逗号分隔);空 = 全部文本文件
     versionAllowedExtensions: string;
     // 关闭文本页签时是否把当前内容存为一条快照
@@ -775,6 +777,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 默认保留最近 10 个修改前版本
     versionKeepCount: 10,
     versionAutoSaveMinutes: 0,
+    versionMaxAutoVersions: 0,
     versionAllowedExtensions: "",
     versionSnapshotOnClose: false,
     // 删除默认走插件回收站(可一键恢复)

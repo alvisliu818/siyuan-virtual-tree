@@ -174,7 +174,25 @@ import {openTagManagerDialog} from "./tags/tag-ui";
 import {loadOpenWithData} from "./open-with/open-with-store";
 import {openOpenWithManagerDialog} from "./open-with/open-with-ui";
 import {registerDocOpenTakeover} from "./open-takeover/doc-open-takeover";
-import {initFileVersions, setVersionKeepCount, setVersionAllowedExtensions, setVersionSnapshotOnClose, getVersions as getFileVersionList} from "./version-control/file-versions";
+import {
+    initFileVersions,
+    setVersionKeepCount,
+    setVersionAllowedExtensions,
+    setVersionSnapshotOnClose,
+    setVersionAutoSaveMinutes,
+    setVersionMaxAutoVersions,
+    getVersions as getFileVersionList,
+    getEffectiveVersionSettings,
+    getVersionPerFileSettings,
+    setVersionPerFileSettings,
+    clearVersionPerFileSettings,
+    getAllVersionPerFileSettings,
+    getVersionedPaths,
+    recordVersion,
+    renameVersionTracking,
+    deleteVersionTracking,
+    type FileVersionPerFileSettings,
+} from "./version-control/file-versions";
 import {configureVersionAutoSave, stopVersionAutoSave, runVersionAutoSaveTick} from "./version-control/version-autosave";
 import {saveActiveVersionNow, saveActiveVersionWithLabel, restoreLastPreRestoreVersion, findActiveEditorPath} from "./version-control/version-actions";
 import {openLocalVersionHistoryPanel} from "./version-control/version-ui";
@@ -1303,6 +1321,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 版本控制:每文件保留的历史版本条数
     private versionKeepCountInput?: HTMLInputElement;
     private versionAutoSaveMinutesInput?: HTMLInputElement;
+    private versionMaxAutoVersionsInput?: HTMLInputElement;
     private versionAllowedExtensionsInput?: HTMLInputElement;
     private versionSnapshotOnCloseInput?: HTMLInputElement;
     // 删除方式:插件回收站 / 系统回收站(没有"直接删除"选项)
@@ -1460,7 +1479,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private onloadMobile(): void {
         this.pruneStalePluginDocks();
         // 保存快照与删除方式:移动端编辑同样要落历史版本、同样受删除方式约束
-        void initFileVersions(this);
+        void initFileVersions(this).then(() => configureVersionAutoSave(this as any));
         this.applyVersionControlSettings();
         setTrashMode(this.config.deleteMode || "plugin");
         syncCm6StyleVars(this.config);
@@ -1870,7 +1889,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.releaseDeferredTabs("late");
         // 版本控制:接入独立存储(file-versions.json)并应用保留条数。
         // 必须在任何保存动作发生前完成(保存快照走 saveModel → recordVersion)
-        void initFileVersions(this);
+        void initFileVersions(this).then(() => configureVersionAutoSave(this as any));
         this.applyVersionControlSettings();
         // 删除方式:onload 里是 DEFAULT_CONFIG 的默认值,onLayoutReady 会按磁盘配置补一次
         setTrashMode(this.config.deleteMode || "plugin");
@@ -5462,8 +5481,45 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return restoreLastPreRestoreVersion(this as any);
     }
 
-    snapshotDirtyEditorsNow(): number {
-        return runVersionAutoSaveTick();
+    snapshotDirtyEditorsNow(now?: number): number {
+        return runVersionAutoSaveTick(now);
+    }
+
+    // 逐文件版本设置/重命名迁移/删除清理(测试与脚本接口)
+    getEffectiveVersionSettingsForTest(path: string): ReturnType<typeof getEffectiveVersionSettings> {
+        return getEffectiveVersionSettings(path);
+    }
+
+    getVersionPerFileSettingsForTest(path?: string): any {
+        return path ? getVersionPerFileSettings(path) : getAllVersionPerFileSettings();
+    }
+
+    setVersionPerFileSettingsForTest(path: string, patch: Partial<FileVersionPerFileSettings> | null): FileVersionPerFileSettings {
+        const result = setVersionPerFileSettings(path, patch);
+        this.applyVersionControlSettings();
+        return result;
+    }
+
+    clearVersionPerFileSettingsForTest(path: string): boolean {
+        const ok = clearVersionPerFileSettings(path);
+        this.applyVersionControlSettings();
+        return ok;
+    }
+
+    recordVersionForTest(path: string, content: string, opts?: {kind?: any; label?: string; favorite?: boolean; force?: boolean; ignoreFilter?: boolean}): boolean {
+        return recordVersion(path, content, opts || {});
+    }
+
+    listVersionTrackingPathsForTest(prefix?: string, isDir = false): string[] {
+        return getVersionedPaths(prefix, isDir);
+    }
+
+    renameVersionTrackingForTest(oldPath: string, newPath: string, isDir = false): number {
+        return renameVersionTracking(oldPath, newPath, isDir);
+    }
+
+    deleteVersionTrackingForTest(path: string, isDir = false): number {
+        return deleteVersionTracking(path, isDir);
     }
 
     flushTracetime(): Promise<void> {
@@ -5751,6 +5807,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         setVersionKeepCount(this.config.versionKeepCount ?? 10);
         setVersionAllowedExtensions(this.config.versionAllowedExtensions || "");
         setVersionSnapshotOnClose(this.config.versionSnapshotOnClose === true);
+        setVersionAutoSaveMinutes(this.config.versionAutoSaveMinutes ?? 0);
+        setVersionMaxAutoVersions(this.config.versionMaxAutoVersions ?? 0);
         configureVersionAutoSave(this as any);
     }
 
@@ -8449,7 +8507,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.versionAutoSaveMinutesInput.min = "0";
         this.versionAutoSaveMinutesInput.max = "1440";
         this.versionAutoSaveMinutesInput.placeholder = "0（关闭）";
-        addRow("openFiles", "版本控制:定时自动快照(分钟)", "每隔 N 分钟把仍处于未保存状态的编辑器内容存为一条「自动快照」版本；0 = 关闭。与历史版本数配合使用", this.versionAutoSaveMinutesInput);
+        addRow("openFiles", "版本控制:定时自动快照(分钟)", "每隔 N 分钟把仍处于未保存状态的编辑器内容存为一条「自动快照」版本；0 = 关闭。与历史版本数配合使用；可在历史版本弹窗「此文件设置…」逐文件覆盖", this.versionAutoSaveMinutesInput);
+
+        // 版本控制:定时自动快照单独保留条数
+        this.versionMaxAutoVersionsInput = document.createElement("input");
+        this.versionMaxAutoVersionsInput.className = "b3-text-field";
+        this.versionMaxAutoVersionsInput.type = "number";
+        this.versionMaxAutoVersionsInput.min = "0";
+        this.versionMaxAutoVersionsInput.placeholder = "0（不限）";
+        addRow("openFiles", "版本控制:自动快照保留数", "只限制「定时自动快照」最多保留 N 条；0 = 不限（仍受总保留版本数约束）。手动版本、收藏与恢复前备份不受影响；可在历史版本弹窗「此文件设置…」逐文件覆盖", this.versionMaxAutoVersionsInput);
 
         // 版本控制:自动记录版本的文件类型
         this.versionAllowedExtensionsInput = document.createElement("input");
@@ -9965,6 +10031,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mobileDefaultReadOnlyInput) this.mobileDefaultReadOnlyInput.checked = this.config.mobileDefaultReadOnly === true;
         if (this.versionKeepCountInput) this.versionKeepCountInput.value = String(this.config.versionKeepCount ?? 10);
         if (this.versionAutoSaveMinutesInput) this.versionAutoSaveMinutesInput.value = String(this.config.versionAutoSaveMinutes ?? 0);
+        if (this.versionMaxAutoVersionsInput) this.versionMaxAutoVersionsInput.value = String(this.config.versionMaxAutoVersions ?? 0);
         if (this.versionAllowedExtensionsInput) this.versionAllowedExtensionsInput.value = this.config.versionAllowedExtensions || "";
         if (this.versionSnapshotOnCloseInput) this.versionSnapshotOnCloseInput.checked = this.config.versionSnapshotOnClose === true;
         if (this.deleteModeSelect) this.deleteModeSelect.value = this.config.deleteMode || "plugin";
@@ -10553,6 +10620,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             mobileDefaultReadOnly: this.mobileDefaultReadOnlyInput?.checked ?? true,
             versionKeepCount: Math.max(0, parseInt(this.versionKeepCountInput?.value || "10", 10) || 0),
             versionAutoSaveMinutes: Math.max(0, Math.min(1440, parseInt(this.versionAutoSaveMinutesInput?.value || "0", 10) || 0)),
+            versionMaxAutoVersions: Math.max(0, Math.min(9999, parseInt(this.versionMaxAutoVersionsInput?.value || "0", 10) || 0)),
             versionAllowedExtensions: (this.versionAllowedExtensionsInput?.value || "").trim(),
             versionSnapshotOnClose: this.versionSnapshotOnCloseInput?.checked === true,
             deleteMode: ((this.deleteModeSelect?.value || "plugin") as "plugin" | "system"),

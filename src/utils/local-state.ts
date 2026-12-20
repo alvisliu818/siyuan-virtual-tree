@@ -46,7 +46,7 @@ export function localStatePath(name: string): string {
 /** 某个运行态文件归属的模块子目录（与 my obsidian 库外存储目录命名保持一致）。 */
 export function localStateModuleFolder(name: string): string {
     const base = String(name || "").split("/").pop() || "state.json";
-    if (base === "file-versions.json") return EXTERNAL_FOLDER_SAVE_CONTROL;
+    if (base === "file-versions.json" || base === "file-version-settings.json") return EXTERNAL_FOLDER_SAVE_CONTROL;
     if (base === "scroll-positions.json") return EXTERNAL_FOLDER_SCROLLING;
     if (base.startsWith("lan-")) return EXTERNAL_FOLDER_LAN_SYNC;
     if (base.startsWith("od-")) return EXTERNAL_FOLDER_ONEDRIVE;
