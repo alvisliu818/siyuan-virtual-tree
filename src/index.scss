@@ -11049,6 +11049,76 @@ span.syfe-cm-properties__star {
     opacity: .7;
 }
 
+.syfe-git__group--submodule {
+    margin-top: 4px;
+    border-top: 1px solid var(--b3-border-color);
+    padding-top: 8px;
+}
+
+.syfe-git__submodules {
+    display: flex;
+    flex-direction: column;
+}
+
+.syfe-git__submodule {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+
+    &:hover {
+        background: var(--b3-list-hover);
+
+        .syfe-git__mini--always {
+            opacity: 1;
+        }
+    }
+}
+
+.syfe-git__badge--sub-clean {
+    color: var(--b3-theme-primary);
+}
+
+.syfe-git__badge--sub-modified {
+    color: #d78b00;
+}
+
+.syfe-git__badge--sub-uninitialized,
+.syfe-git__badge--sub-muted {
+    opacity: .65;
+}
+
+.syfe-git__badge--sub-conflict {
+    color: var(--b3-card-error-color);
+}
+
+.syfe-git__submodule-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.syfe-git__submodule-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-git__submodule-meta {
+    font-size: 10px;
+    opacity: .6;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-git__mini--always {
+    opacity: .75;
+}
+
 .syfe-git__path {
     flex: 1;
     min-width: 0;
