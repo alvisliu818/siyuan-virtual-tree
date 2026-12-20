@@ -41,6 +41,7 @@ import {
 } from "../utils/audio-transcript-edit";
 import {enqueueAutoChapterGeneration, loadAudioChapterSettings, resolveChapterModel} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
+import {normalizeTranscriptDestination} from "../utils/audio-transcribe-note";
 import {chatModel, loadModelHub} from "../api/model-hub";
 import {
     buildCostEstimate,
@@ -126,6 +127,19 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 <label>输出目录（留空=音频同目录）
                     <input class="b3-text-field" id="syfe-transcribe-outdir" placeholder="/data/transcripts">
                 </label>
+                <label title="仅保存为文件；插入当前笔记（无可见 Markdown 笔记时自动改存文件）；保存文件并插入当前笔记；保存文件并在当前笔记插入文件链接">
+                    转写输出去向
+                    <select class="b3-select" id="syfe-transcribe-destination">
+                        <option value="file">仅保存为文件</option>
+                        <option value="note">插入当前笔记</option>
+                        <option value="both">保存文件并插入当前笔记</option>
+                        <option value="link">保存文件并在当前笔记插入链接</option>
+                    </select>
+                </label>
+                <label title="插入笔记时转写正文上方的标题；留空表示不插入标题">
+                    笔记内标题（留空=无标题）
+                    <input class="b3-text-field" id="syfe-transcribe-heading" placeholder="## 转写">
+                </label>
                 <label title="音频文件超过该大小时解码为 16 kHz 单声道 WAV 分片转写；失败分片记入录音 sidecar，可在录音面板「重试失败片段」补齐">
                     分片大小上限（MB，1–24）
                     <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
@@ -135,6 +149,28 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                     <textarea class="b3-text-field" id="syfe-transcribe-dictionary" rows="2" placeholder="Kubernetes&#10;思源笔记"></textarea>
                     <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-hint"></span>
                 </label>
+            </div>
+            <div class="syfe-audio-transcribe__noteopts" id="syfe-transcribe-noteopts" hidden>
+                <div class="syfe-audio-transcribe__opts">
+                    <label title="笔记内每行是否带时间码"><input type="checkbox" id="syfe-transcribe-includets"> 插入时间戳</label>
+                    <label title="把时间码渲染为可点击的音频时间链接（点击跳到对应秒数）"><input type="checkbox" id="syfe-transcribe-tslinks"> 时间戳作为音频链接</label>
+                    <label title="转写行是否带说话人标签（需转写时开启说话人区分）"><input type="checkbox" id="syfe-transcribe-includespeakers"> 包含说话人</label>
+                    <label title="把连续同一说话人的多个段落合并为一行；说话人缺失时不合并"><input type="checkbox" id="syfe-transcribe-merge"> 合并连续同一说话人</label>
+                </div>
+                <details class="syfe-audio-transcribe__prompts">
+                    <summary>高级：笔记内行模板（留空使用默认）</summary>
+                    <div class="syfe-audio-transcribe__grid">
+                        <label>时间戳模板（{time} 为时间码或链接）
+                            <input class="b3-text-field" id="syfe-transcribe-tsformat" placeholder="{time}">
+                        </label>
+                        <label>说话人模板（{speaker} 为名称）
+                            <input class="b3-text-field" id="syfe-transcribe-speakerformat" placeholder="**{speaker}**">
+                        </label>
+                        <label class="syfe-audio-transcribe__wide">行模板（{timestamp} {speaker} {text}）
+                            <input class="b3-text-field" id="syfe-transcribe-lineformat" placeholder="{timestamp} {speaker} {text}">
+                        </label>
+                    </div>
+                </details>
             </div>
             <div class="syfe-audio-transcribe__opts">
                 <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini 支持）</label>
@@ -247,6 +283,16 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const langInput = el.querySelector("#syfe-transcribe-language") as HTMLInputElement;
     const formatSel = el.querySelector("#syfe-transcribe-format") as HTMLSelectElement;
     const outDirInput = el.querySelector("#syfe-transcribe-outdir") as HTMLInputElement;
+    const destinationSel = el.querySelector("#syfe-transcribe-destination") as HTMLSelectElement;
+    const headingInput = el.querySelector("#syfe-transcribe-heading") as HTMLInputElement;
+    const noteOptsEl = el.querySelector("#syfe-transcribe-noteopts") as HTMLElement;
+    const includeTsInput = el.querySelector("#syfe-transcribe-includets") as HTMLInputElement;
+    const tsLinksInput = el.querySelector("#syfe-transcribe-tslinks") as HTMLInputElement;
+    const includeSpeakersInput = el.querySelector("#syfe-transcribe-includespeakers") as HTMLInputElement;
+    const mergeSpeakerInput = el.querySelector("#syfe-transcribe-merge") as HTMLInputElement;
+    const tsFormatInput = el.querySelector("#syfe-transcribe-tsformat") as HTMLInputElement;
+    const speakerFormatInput = el.querySelector("#syfe-transcribe-speakerformat") as HTMLInputElement;
+    const lineFormatInput = el.querySelector("#syfe-transcribe-lineformat") as HTMLInputElement;
     const chunkMbInput = el.querySelector("#syfe-transcribe-chunkmb") as HTMLInputElement;
     const dictionaryInput = el.querySelector("#syfe-transcribe-dictionary") as HTMLTextAreaElement;
     const dictHintEl = el.querySelector("#syfe-transcribe-dict-hint") as HTMLElement;
@@ -331,6 +377,15 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             diarize: diarizeInput.checked,
             outputFormat: formatSel.value as AudioTranscribeSettings["outputFormat"],
             outputDir: outDirInput.value.trim(),
+            transcriptDestination: normalizeTranscriptDestination(destinationSel.value),
+            transcriptHeading: headingInput.value.trim(),
+            transcriptIncludeTimestamps: includeTsInput.checked,
+            transcriptTimestampLinks: tsLinksInput.checked,
+            transcriptIncludeSpeakers: includeSpeakersInput.checked,
+            transcriptMergeConsecutiveSpeaker: mergeSpeakerInput.checked,
+            transcriptTimestampFormat: tsFormatInput.value.trim() || "{time}",
+            transcriptSpeakerFormat: speakerFormatInput.value.trim() || "**{speaker}**",
+            transcriptLineFormat: lineFormatInput.value.trim() || "{timestamp} {speaker} {text}",
             llmSummary: postTask === "summary",
             autoChapters: autoChaptersInput.checked,
             chunkMb: Number(chunkMbInput.value),
@@ -355,6 +410,11 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         targetLangLabel.hidden = task !== "translate";
     };
 
+    const updateNoteOptsVisibility = () => {
+        const destination = normalizeTranscriptDestination(destinationSel.value);
+        noteOptsEl.hidden = destination !== "note" && destination !== "both";
+    };
+
     const fillForm = (s: AudioTranscribeSettings) => {
         engineSel.value = s.engine;
         baseInput.value = s.baseUrl;
@@ -363,6 +423,15 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         langInput.value = s.language;
         formatSel.value = s.outputFormat;
         outDirInput.value = s.outputDir;
+        destinationSel.value = s.transcriptDestination;
+        headingInput.value = s.transcriptHeading;
+        includeTsInput.checked = s.transcriptIncludeTimestamps !== false;
+        tsLinksInput.checked = s.transcriptTimestampLinks !== false;
+        includeSpeakersInput.checked = s.transcriptIncludeSpeakers !== false;
+        mergeSpeakerInput.checked = s.transcriptMergeConsecutiveSpeaker !== false;
+        tsFormatInput.value = s.transcriptTimestampFormat || "";
+        speakerFormatInput.value = s.transcriptSpeakerFormat || "";
+        lineFormatInput.value = s.transcriptLineFormat || "";
         diarizeInput.checked = s.diarize;
         const effectiveTask = effectivePostProcessTask(s);
         postTaskSel.value = effectiveTask ?? "off";
@@ -380,6 +449,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         ratioInput.value = String(s.advancedMinRatio || 0.8);
         showCostInput.checked = s.showCostEstimates !== false;
         updatePostOptsVisibility();
+        updateNoteOptsVisibility();
     };
 
     const probeAudioDuration = (): Promise<number | null> => {
@@ -1007,6 +1077,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         renderPreview();
         void updateCostInfo();
     });
+    destinationSel.addEventListener("change", () => updateNoteOptsVisibility());
     modelInput.addEventListener("change", () => void updateCostInfo());
     dictionaryInput.addEventListener("input", () => void updateCostInfo());
     postTaskSel.addEventListener("change", () => {
@@ -1101,13 +1172,25 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                     ? " · 本次费用未定价（未知模型）"
                     : ` · 本次费用${res.cost.estimated ? "估算" : ""} ${formatUsd(res.cost.usd)}`
                 : "";
-            const baseStatus = `转写完成${segInfo}${summaryInfo}${postInfo}${translationInfo}${splitInfo}${missingInfo}${advancedInfo}${dictionaryInfo}${costInfo} · 已保存：${res.outputPath}`;
+            const destParts: string[] = [];
+            if (res.noteInserted && res.notePath) destParts.push(`已插入笔记：${res.notePath}`);
+            if (res.linkInserted && res.notePath) destParts.push(`已在笔记插入文件链接：${res.notePath}`);
+            if (res.savedAsFallback) destParts.push("当前没有可编辑的 Markdown 笔记，已改存为文件");
+            if (res.outputPath) destParts.push(`已保存：${res.outputPath}`);
+            const destStatus = destParts.length ? ` · ${destParts.join(" · ")}` : "";
+            const baseStatus = `转写完成${segInfo}${summaryInfo}${postInfo}${translationInfo}${splitInfo}${missingInfo}${advancedInfo}${dictionaryInfo}${costInfo}${destStatus}`;
             statusEl.textContent = baseStatus;
             void updateCostInfo();
             if (missingParts.length > 0) {
                 showMessage(`转写不完整：${missingParts.length} 个片段失败，可在录音面板「重试失败片段」补齐`, 5200, "error");
             } else {
-                showMessage(`转写已保存：${basename(res.outputPath)}${res.translation ? `；译文：${basename(res.translation.outputPath)}` : ""}`, 3000, "info");
+                const doneParts: string[] = [];
+                if (res.noteInserted) doneParts.push(`已插入当前笔记${res.notePath ? `：${basename(res.notePath)}` : ""}`);
+                if (res.linkInserted) doneParts.push(`已插入文件链接${res.notePath ? `：${basename(res.notePath)}` : ""}`);
+                if (res.outputPath) doneParts.push(`已保存：${basename(res.outputPath)}`);
+                if (res.translation) doneParts.push(`译文：${basename(res.translation.outputPath)}`);
+                if (res.savedAsFallback) doneParts.unshift("无法插入当前笔记，已改存为文件");
+                showMessage(doneParts.length ? `转写完成：${doneParts.join("；")}` : "转写完成", 3000, "info");
             }
             if (settings.autoChapters) {
                 // 参考 audio-recorder：转写结束后用内存中的新转写 fire-and-forget 触发生成章节，

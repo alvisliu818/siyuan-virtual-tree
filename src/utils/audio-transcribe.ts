@@ -8,7 +8,24 @@ import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
 import {decodeAudioToBuffer} from "./audio-pcm";
-import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptOutput} from "./media-sidecar";
+import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
+import {
+    getVisibleMarkdownContent,
+    insertMarkdownIntoVisibleEditableTab,
+    saveMarkdownTabInstance,
+} from "../tabs/markdown-tab";
+import {buildFileRefMd} from "./file-ref";
+import {
+    buildTranscriptNoteBlock,
+    effectiveTranscriptDestination,
+    noteTemplatesFromOptions,
+    normalizeTranscriptDestination,
+    normalizeTranscriptHeading,
+    normalizeTranscriptMarkdownOptions,
+    wrapTranscriptNoteInsertion,
+    type AudioTranscriptDestination,
+    type TranscriptMarkdownOptions,
+} from "./audio-transcribe-note";
 import {
     normalizeTranscribeChunkMb,
     transcribeDecodedAudioInParts,
@@ -73,6 +90,24 @@ export interface AudioTranscribeSettings {
     diarize: boolean;
     outputFormat: AudioTranscriptFormat;
     outputDir: string;
+    /** 转写输出去向：仅文件 / 插入当前笔记 / 文件+笔记 / 文件+笔记内链接（默认 file 兼容旧行为） */
+    transcriptDestination: AudioTranscriptDestination;
+    /** 插入笔记时转写正文上方的标题（空字符串=不插入标题） */
+    transcriptHeading: string;
+    /** 笔记内转写行是否包含时间戳 */
+    transcriptIncludeTimestamps: boolean;
+    /** 笔记内时间戳是否渲染为可点击的音频时间链接 */
+    transcriptTimestampLinks: boolean;
+    /** 笔记内转写行是否包含说话人标签 */
+    transcriptIncludeSpeakers: boolean;
+    /** 合并连续同一说话人的段落为一行 */
+    transcriptMergeConsecutiveSpeaker: boolean;
+    /** 时间戳片段模板（{time} 为时间码或链接） */
+    transcriptTimestampFormat: string;
+    /** 说话人片段模板（{speaker} 为名称） */
+    transcriptSpeakerFormat: string;
+    /** 行模板（{timestamp} {speaker} {text}） */
+    transcriptLineFormat: string;
     llmSummary: boolean;
     /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
     autoChapters: boolean;
@@ -204,6 +239,15 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     diarize: false,
     outputFormat: "md",
     outputDir: "",
+    transcriptDestination: "file",
+    transcriptHeading: "## 转写",
+    transcriptIncludeTimestamps: true,
+    transcriptTimestampLinks: true,
+    transcriptIncludeSpeakers: true,
+    transcriptMergeConsecutiveSpeaker: true,
+    transcriptTimestampFormat: "{time}",
+    transcriptSpeakerFormat: "**{speaker}**",
+    transcriptLineFormat: "{timestamp} {speaker} {text}",
     llmSummary: false,
     autoChapters: false,
     chunkMb: 24,
@@ -242,6 +286,15 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
     const defaults = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[engine];
     const baseUrl = typeof raw?.baseUrl === "string" && raw.baseUrl.trim() ? raw.baseUrl.trim() : defaults.baseUrl;
     const model = typeof raw?.model === "string" && raw.model.trim() ? raw.model.trim() : defaults.model;
+    const noteOptions = normalizeTranscriptMarkdownOptions({
+        includeTimestamps: raw?.transcriptIncludeTimestamps,
+        timestampLinks: raw?.transcriptTimestampLinks,
+        includeSpeakers: raw?.transcriptIncludeSpeakers,
+        mergeConsecutiveSpeaker: raw?.transcriptMergeConsecutiveSpeaker,
+        timestampFormat: raw?.transcriptTimestampFormat,
+        speakerFormat: raw?.transcriptSpeakerFormat,
+        lineFormat: raw?.transcriptLineFormat,
+    });
     return {
         version: 1,
         engine,
@@ -252,6 +305,15 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         diarize: raw?.diarize === true,
         outputFormat: normalizeFormat(raw?.outputFormat),
         outputDir: typeof raw?.outputDir === "string" ? raw.outputDir.trim() : "",
+        transcriptDestination: normalizeTranscriptDestination(raw?.transcriptDestination),
+        transcriptHeading: normalizeTranscriptHeading(raw?.transcriptHeading === undefined ? undefined : raw.transcriptHeading),
+        transcriptIncludeTimestamps: noteOptions.includeTimestamps,
+        transcriptTimestampLinks: noteOptions.timestampLinks,
+        transcriptIncludeSpeakers: noteOptions.includeSpeakers,
+        transcriptMergeConsecutiveSpeaker: noteOptions.mergeConsecutiveSpeaker,
+        transcriptTimestampFormat: noteOptions.timestampFormat,
+        transcriptSpeakerFormat: noteOptions.speakerFormat,
+        transcriptLineFormat: noteOptions.lineFormat,
         llmSummary: raw?.llmSummary === true,
         autoChapters: raw?.autoChapters === true,
         chunkMb: normalizeTranscribeChunkMb(raw?.chunkMb),
@@ -268,6 +330,18 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         llmCustomPrompt: typeof raw?.llmCustomPrompt === "string" ? raw.llmCustomPrompt.trim() : "",
         llmMaxTokens: normalizeLlmMaxTokens(raw?.llmMaxTokens),
     };
+}
+
+export function transcriptMarkdownOptionsFromSettings(settings: AudioTranscribeSettings): TranscriptMarkdownOptions {
+    return normalizeTranscriptMarkdownOptions({
+        includeTimestamps: settings.transcriptIncludeTimestamps,
+        timestampLinks: settings.transcriptTimestampLinks,
+        includeSpeakers: settings.transcriptIncludeSpeakers,
+        mergeConsecutiveSpeaker: settings.transcriptMergeConsecutiveSpeaker,
+        timestampFormat: settings.transcriptTimestampFormat,
+        speakerFormat: settings.transcriptSpeakerFormat,
+        lineFormat: settings.transcriptLineFormat,
+    });
 }
 
 export async function loadAudioTranscribeSettings(plugin?: any): Promise<AudioTranscribeSettings> {
@@ -1103,8 +1177,19 @@ async function uniquePath(path: string): Promise<string> {
 export interface TranscribeFileResult {
     result: AudioTranscriptResult;
     settings: AudioTranscribeSettings;
+    /** 实际写出的转写文件路径；仅插入笔记且成功时为 ""（未落盘文件） */
     outputPath: string;
     content: string;
+    /** 本次生效的输出目的地（无宿主笔记时 note 退化为 file） */
+    destination: AudioTranscriptDestination;
+    /** 插入转写/链接的宿主笔记路径 */
+    notePath?: string;
+    /** 是否已把转写正文插入当前笔记 */
+    noteInserted?: boolean;
+    /** link 目的地是否已把文件链接插入当前笔记 */
+    linkInserted?: boolean;
+    /** note 目的地无法插入时退化为保存文件 */
+    savedAsFallback?: boolean;
     summary?: string;
     summaryError?: string;
     /** 分片转写后仍失败的片段（已写入录音 sidecar.failedParts，可用 retryFailedAudioParts 重试） */
@@ -1472,18 +1557,51 @@ export async function transcribeAudioFile(
             : {}),
         ...(missingParts.length > 0 ? {missingParts} : {}),
     });
-    const outputPath = await uniquePath(resolveTranscriptOutputPath(audioPath, settings));
-    const dir = dirname(outputPath);
-    if (dir) {
-        try {
-            await mkdir(dir);
-        } catch {
-            // 目录已存在
-        }
+    const destination = normalizeTranscriptDestination(settings.transcriptDestination);
+    const needsHostNote = destination === "note" || destination === "both" || destination === "link";
+    const hostNote = needsHostNote ? getVisibleMarkdownContent(plugin) : null;
+    const effectiveDestination = effectiveTranscriptDestination(destination, !!hostNote?.path);
+    const wantsNote = effectiveDestination === "note" || effectiveDestination === "both";
+    const wantsLink = effectiveDestination === "link";
+    const wantsFileInitially = effectiveDestination === "file" || effectiveDestination === "both" || effectiveDestination === "link";
+    const filePathCandidate = await uniquePath(resolveTranscriptOutputPath(audioPath, settings));
+    const noteOptions = transcriptMarkdownOptionsFromSettings(settings);
+    const heading = normalizeTranscriptHeading(settings.transcriptHeading);
+    let noteBlock = "";
+    if (wantsLink) {
+        noteBlock = buildTranscriptNoteBlock({
+            heading,
+            templates: noteOptions,
+            segments: [],
+            linkMarkdown: buildFileRefMd({path: filePathCandidate, label: basename(filePathCandidate)}),
+        });
+    } else if (wantsNote) {
+        noteBlock = buildTranscriptNoteBlock({
+            heading,
+            templates: noteOptions,
+            segments: result.segments || [],
+            linkBuilder: (seconds, label) => buildFileRefMd({path: audioPath, t: seconds, label}),
+            ...(postProcessedText ? {postProcessedText} : {}),
+            ...(translationDraft
+                ? {translation: {language: translationDraft.language, segments: translationDraft.segments}}
+                : {}),
+        });
     }
-    await writeFile(outputPath, content);
+    let outputPath = "";
     let translation: TranslationRunInfo | undefined;
-    if (translationDraft) {
+    const writeOutputFiles = async () => {
+        if (outputPath) return;
+        outputPath = filePathCandidate;
+        const dir = dirname(outputPath);
+        if (dir) {
+            try {
+                await mkdir(dir);
+            } catch {
+                // 目录已存在
+            }
+        }
+        await writeFile(outputPath, content);
+        if (!translationDraft) return;
         const translatedResult: AudioTranscriptResult = {
             ...result,
             language: translationDraft.language,
@@ -1519,15 +1637,36 @@ export async function transcribeAudioFile(
             missingSegments: translationDraft.missingSegments,
             model: translationDraft.model,
         };
+    };
+    if (wantsFileInitially) await writeOutputFiles();
+    let notePath = "";
+    let noteInserted = false;
+    let linkInserted = false;
+    if ((wantsNote || wantsLink) && noteBlock && hostNote?.path) {
+        const inserted = insertMarkdownIntoVisibleEditableTab(plugin, wrapTranscriptNoteInsertion(noteBlock));
+        if (inserted) {
+            notePath = inserted.path || hostNote.path;
+            if (wantsLink) linkInserted = true;
+            else noteInserted = true;
+            await saveMarkdownTabInstance(inserted.tab);
+        }
+    }
+    const savedAsFallback = effectiveDestination === "note" && !noteInserted;
+    if (savedAsFallback) {
+        onProgress?.(`无法插入当前笔记，已改存为文件：${basename(filePathCandidate)}`);
+        await writeOutputFiles();
     }
     await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
     try {
         const writtenAt = new Date().toISOString();
-        const outputs: SidecarTranscriptOutput[] = [{
-            path: outputPath,
-            format: settings.outputFormat,
-            writtenAt,
-        }];
+        const outputs: SidecarTranscriptOutput[] = [];
+        if (outputPath) {
+            outputs.push({
+                path: outputPath,
+                format: settings.outputFormat,
+                writtenAt,
+            });
+        }
         if (translation) {
             outputs.push({
                 path: translation.outputPath,
@@ -1536,12 +1675,21 @@ export async function transcribeAudioFile(
                 language: translation.language,
             });
         }
+        const notes: SidecarTranscriptNoteOutput[] = [];
+        if ((noteInserted || linkInserted) && notePath) {
+            notes.push({
+                path: notePath,
+                heading,
+                writtenAt,
+                templates: noteTemplatesFromOptions(noteOptions),
+            });
+        }
         const provenanceLanguage = result.language || settings.language || "";
         await recordTranscriptOutputs(audioPath, outputs, {
             ...(provenanceLanguage ? {language: provenanceLanguage} : {}),
             model: result.model || settings.model,
             createdAt: writtenAt,
-        });
+        }, notes);
     } catch {
         // sidecar 输出记录失败不影响转写交付
     }
@@ -1550,6 +1698,11 @@ export async function transcribeAudioFile(
         settings,
         outputPath,
         content,
+        destination: effectiveDestination,
+        ...(notePath ? {notePath} : {}),
+        ...(noteInserted ? {noteInserted: true} : {}),
+        ...(linkInserted ? {linkInserted: true} : {}),
+        ...(savedAsFallback ? {savedAsFallback: true} : {}),
         ...(summary ? {summary} : {}),
         ...(summaryError ? {summaryError} : {}),
         ...(missingParts.length > 0 ? {missingParts} : {}),

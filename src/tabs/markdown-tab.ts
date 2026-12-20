@@ -1108,6 +1108,43 @@ export function insertMarkdownIntoVisibleTab(
     return false;
 }
 
+/**
+ * 插入 Markdown 到当前可见且可编辑的 Markdown 页签，并返回实际写入的页签实例与路径。
+ * 与 insertMarkdownIntoVisibleTab 不同：跳过阅读模式页签，且把目标页签返回给调用方，
+ * 供需要记录「写入了哪篇笔记」或精确保存该页签的调用方使用（如音频转写插入笔记）。
+ */
+export function insertMarkdownIntoVisibleEditableTab(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+    md: string,
+): {path: string; tab: MarkdownTabInstance} | null {
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        if (inst._mode === "reading") continue;
+        try {
+            const ok = inst._insertMarkdown?.(md);
+            if (ok) return {path: inst.data?.path || inst._path || "", tab: inst};
+        } catch {
+            // 单个页签插入失败,继续尝试下一个可见页签
+        }
+    }
+    return null;
+}
+
+/** 保存指定的 Markdown 页签实例（不依赖「第一个可见页签」的遍历顺序）。 */
+export async function saveMarkdownTabInstance(inst: any): Promise<boolean> {
+    try {
+        if (typeof inst?.save === "function") {
+            await inst.save(true);
+            return true;
+        }
+    } catch {
+        // 落盘失败时保留编辑器内插入结果
+    }
+    return false;
+}
+
 /** 让当前可见的 Markdown 页签立即保存脏内容（外部插入模板/片段后落盘用）。 */
 export async function saveVisibleMarkdownTab(plugin: {getOpenedTab(): { [key: string]: any[] }}): Promise<boolean> {
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];

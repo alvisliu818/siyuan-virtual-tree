@@ -563,6 +563,13 @@ import {
     secondsWithinChunkBytes,
 } from "./utils/audio-transcribe-parts";
 import {
+    buildTranscriptNoteBlock,
+    effectiveTranscriptDestination,
+    formatTranscriptMarkdown,
+    normalizeTranscriptDestination,
+    normalizeTranscriptMarkdownOptions,
+} from "./utils/audio-transcribe-note";
+import {
     parseTranscriptDocument as parseTranscriptDocumentImpl,
     validateTranscriptSegments as validateTranscriptSegmentsImpl,
     parseEditableTime as parseTranscriptEditableTimeImpl,
@@ -7965,6 +7972,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {
             ok: true,
             outputPath: res.outputPath,
+            destination: res.destination,
+            notePath: res.notePath || "",
+            noteInserted: res.noteInserted === true,
+            linkInserted: res.linkInserted === true,
+            savedAsFallback: res.savedAsFallback === true,
             text: res.result.text,
             segments: res.result.segments.length,
             speakerLabels: Array.from(new Set(res.result.segments.map(s => s.speaker).filter(Boolean))),
@@ -8048,6 +8060,33 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 model: autoChapters.model || "",
                 error: autoChapters.error || "",
             } : null,
+        };
+    }
+
+    // 测试/脚本用:验证转写输出去向退化与笔记内 Markdown 模板渲染
+    audioTranscriptNoteForTest(input: any = {}) {
+        const options = normalizeTranscriptMarkdownOptions(input.options || input.templates || {});
+        const destination = normalizeTranscriptDestination(input.destination);
+        const effective = effectiveTranscriptDestination(destination, input.hasHostNote !== false);
+        const linkBuilder = input.timeLinks === false
+            ? undefined
+            : (seconds: number, label: string) => `[${label}](audio#t=${seconds})`;
+        const translation = input.translation
+            ? {language: String(input.translation.language || "English"), segments: input.translation.segments || []}
+            : undefined;
+        return {
+            destination,
+            effective,
+            markdown: formatTranscriptMarkdown(input.segments || [], options, linkBuilder),
+            block: buildTranscriptNoteBlock({
+                heading: input.heading === undefined ? "## 转写" : String(input.heading),
+                templates: options,
+                segments: input.segments || [],
+                linkBuilder,
+                ...(input.postProcessedText ? {postProcessedText: String(input.postProcessedText)} : {}),
+                ...(translation ? {translation} : {}),
+                ...(input.linkMarkdown ? {linkMarkdown: String(input.linkMarkdown)} : {}),
+            }),
         };
     }
 
