@@ -2,7 +2,7 @@
 // 排序刻意按"当下要做什么"来:打卡 → 今天的任务 → 最近的倒数日 → 专注入口,
 // 而不是按功能模块排,每天打开第一眼看到的就该是还没做的那几件事。
 import {ViewCtx} from "../context";
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {
     getData,
     getSettings,
@@ -60,7 +60,7 @@ import {
     type VaultLogData,
     type VaultLogRecord,
 } from "../../utils/vault-log";
-import {getVersionedPaths, getVersions, getVersionStats} from "../../version-control/file-versions";
+import {getVersionedPaths, getVersions, getVersionStats, type FileVersion} from "../../version-control/file-versions";
 import {openLocalVersionHistoryPanel, showVersionHistory} from "../../version-control/version-ui";
 import {normalizeTodaySectionOrder, type TodaySectionId} from "../today-sections";
 
@@ -1035,6 +1035,129 @@ function buildGitHistorySection(ctx: ViewCtx): HTMLElement {
     return sec;
 }
 
+type TodaySaveDetailMode = "overall" | "folder";
+
+interface TodaySaveTreeFile {
+    path: string;
+    versions: FileVersion[];
+}
+
+interface TodaySaveTreeDir {
+    name: string;
+    fullPath: string;
+    dirs: Map<string, TodaySaveTreeDir>;
+    files: TodaySaveTreeFile[];
+}
+
+// 今日页保存历史视图状态（参考 life HOME：列表 / 按文件夹、文件版本展开、目录折叠）
+let todaySaveDetailMode: TodaySaveDetailMode = "overall";
+const todaySaveExpandedFiles = new Set<string>();
+const todaySaveCollapsedDirs = new Set<string>();
+
+function fmtSaveWhen(ts: number): string {
+    const d = new Date(Number(ts) || 0);
+    if (Number.isNaN(d.getTime())) return "";
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getMonth() + 1}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function saveVersionKindLabel(kind?: FileVersion["kind"]): string {
+    switch (kind) {
+        case "manual": return "手动";
+        case "autosave": return "自动快照";
+        case "pre-restore": return "恢复前备份";
+        case "write": return "写盘";
+        case "write-pre": return "写盘前";
+        default: return "保存前";
+    }
+}
+
+function saveVersionDisplayName(v: FileVersion): string {
+    return (v.label || "").trim() || saveVersionKindLabel(v.kind);
+}
+
+// 只读快照预览：与参考 life SnapshotPreviewModal 等价，内容直接来自本地版本记录。
+function openTodaySnapshotPreview(path: string, version: FileVersion): void {
+    try {
+        const content = String(version.content ?? "");
+        const dialog = new Dialog({
+            title: `${path} · ${fmtSaveWhen(version.time)}`,
+            width: "720px",
+            height: "560px",
+            content: `<div class="b3-dialog__content syfe-pl__snap-preview"><pre>${escapeHTML(content || "(空文件)")}</pre></div>`,
+        });
+        dialog.element.classList.add("syfe-pl__snap-dialog");
+    } catch (e) {
+        showMessage(`读取历史版本失败:${String((e as Error)?.message || e).slice(0, 80)}`, 3000, "error");
+    }
+}
+
+function buildTodaySaveTree(files: TodaySaveTreeFile[]): TodaySaveTreeDir {
+    const root: TodaySaveTreeDir = {name: "", fullPath: "", dirs: new Map(), files: []};
+    for (const file of files) {
+        const segs = file.path.replace(/\\/g, "/").split("/").filter(Boolean);
+        segs.pop();
+        let node = root;
+        for (const seg of segs) {
+            let next = node.dirs.get(seg);
+            if (!next) {
+                next = {
+                    name: seg,
+                    fullPath: node.fullPath ? `${node.fullPath}/${seg}` : seg,
+                    dirs: new Map(),
+                    files: [],
+                };
+                node.dirs.set(seg, next);
+            }
+            node = next;
+        }
+        node.files.push(file);
+    }
+    return root;
+}
+
+function countTodaySaveTreeFiles(node: TodaySaveTreeDir): number {
+    let n = node.files.length;
+    for (const child of node.dirs.values()) n += countTodaySaveTreeFiles(child);
+    return n;
+}
+
+function todaySaveFileRowHTML(file: TodaySaveTreeFile, depth: number): string {
+    const expanded = todaySaveExpandedFiles.has(file.path);
+    const lastAt = file.versions[0]?.time || 0;
+    const pad = 6 + depth * 14;
+    const row = `<div class="syfe-pl__save-row is-file${expanded ? " is-expanded" : ""}" data-save-file="${escapeHTML(file.path)}" data-save-depth="${depth}" style="padding-left:${pad}px" title="${escapeHTML(file.path)}（点击展开版本，双击打开完整历史）">
+        <span class="syfe-pl__save-chev">${expanded ? "▾" : "▸"}</span>
+        <span class="syfe-pl__save-name">${escapeHTML(basename(file.path) || file.path)}</span>
+        <span class="syfe-pl__save-meta">${file.versions.length} 版本 · ${escapeHTML(fmtSaveWhen(lastAt))}</span>
+    </div>`;
+    if (!expanded) return row;
+    const snaps = file.versions.slice(0, 10).map((v) => `<div class="syfe-pl__save-row is-snap" data-save-version-path="${escapeHTML(file.path)}" data-save-version-time="${Number(v.time) || 0}" title="点击预览该历史版本">
+        <span class="syfe-pl__save-name">${escapeHTML(saveVersionDisplayName(v))}${v.favorite ? " ★" : ""}</span>
+        <span class="syfe-pl__save-meta">${escapeHTML(fmtSaveWhen(v.time))} · ${String(v.content ?? "").length} 字</span>
+    </div>`).join("");
+    const more = file.versions.length > 10 ? `<div class="syfe-pl__pulse-more">…还有 ${file.versions.length - 10} 个版本</div>` : "";
+    return `${row}<div class="syfe-pl__save-files" style="margin-left:${24 + depth * 14}px">${snaps}${more}</div>`;
+}
+
+function todaySaveTreeHTML(node: TodaySaveTreeDir, depth: number): string {
+    let html = "";
+    const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+    for (const dir of dirs) {
+        const collapsed = todaySaveCollapsedDirs.has(dir.fullPath);
+        const pad = 6 + depth * 14;
+        html += `<div class="syfe-pl__save-row is-dir" data-save-dir="${escapeHTML(dir.fullPath)}" style="padding-left:${pad}px" title="${escapeHTML(dir.fullPath)}">
+            <span class="syfe-pl__save-chev">${collapsed ? "▸" : "▾"}</span>
+            <span class="syfe-pl__save-name">${escapeHTML(dir.name)}</span>
+            <span class="syfe-pl__save-meta">${countTodaySaveTreeFiles(dir)} 个文件</span>
+        </div>`;
+        if (!collapsed) html += todaySaveTreeHTML(dir, depth + 1);
+    }
+    const files = [...node.files].sort((a, b) => (basename(a.path) || a.path).localeCompare(basename(b.path) || b.path));
+    for (const file of files) html += todaySaveFileRowHTML(file, depth);
+    return html;
+}
+
 function buildSaveHistorySection(ctx: ViewCtx): HTMLElement {
     const stats = getVersionStats();
     const sec = sectionShell("", "保存历史", stats.files ? `${stats.files} 个文件 · ${stats.versions} 个版本` : "");
@@ -1043,38 +1166,86 @@ function buildSaveHistorySection(ctx: ViewCtx): HTMLElement {
     if (!paths.length) {
         setSectionBody(sec, emptyState("还没有保存历史", "编辑并保存文件后会自动生成版本；右键文件也可手动保存版本"));
     } else {
-        const shown = paths.slice(0, 10);
-        const rows = shown.map((p) => {
-            const versions = getVersions(p);
-            const latest = versions[0];
-            const when = latest?.time ? fmtRecentTime(latest.time) : "";
-            return `<div class="syfe-pl__recentrow" data-save-path="${escapeHTML(p)}" title="${escapeHTML(p)}">
-                <span class="syfe-pl__pulse-saveicon">◷</span>
-                <span class="syfe-pl__recentbody">
-                    <span class="syfe-pl__recentname">${escapeHTML(basename(p) || p)}</span>
-                    <span class="syfe-pl__recentsub">${escapeHTML(dirname(p) || "")}${versions.length ? ` · ${versions.length} 个版本` : ""}</span>
-                </span>
-                <span class="syfe-pl__recenttime">${escapeHTML(when)}</span>
-            </div>`;
-        }).join("");
-        const more = paths.length > shown.length ? `<div class="syfe-pl__pulse-more">…还有 ${paths.length - shown.length} 个文件（点「全部历史」查看全部）</div>` : "";
-        setSectionBody(sec, `<div class="syfe-pl__recentlist">${rows}</div>${more}`);
+        const allFiles: TodaySaveTreeFile[] = paths.map((p) => ({path: p, versions: getVersions(p)}));
+        const modeRow = `<div class="syfe-pl__save-modes">
+            <button type="button" class="syfe-pl__save-modebtn${todaySaveDetailMode === "overall" ? " is-active" : ""}" data-save-mode="overall">列表</button>
+            <button type="button" class="syfe-pl__save-modebtn${todaySaveDetailMode === "folder" ? " is-active" : ""}" data-save-mode="folder">按文件夹</button>
+        </div>`;
+        let listHTML = "";
+        if (todaySaveDetailMode === "overall") {
+            // 列表模式只看最近 10 个文件；按文件夹模式查看全部
+            const shownFiles = allFiles.slice(0, 10);
+            listHTML = shownFiles.map((f) => todaySaveFileRowHTML(f, 0)).join("");
+            if (allFiles.length > shownFiles.length) {
+                listHTML += `<div class="syfe-pl__pulse-more">…还有 ${allFiles.length - shownFiles.length} 个文件（切到「按文件夹」查看全部）</div>`;
+            }
+        } else {
+            listHTML = todaySaveTreeHTML(buildTodaySaveTree(allFiles), 0);
+        }
+        setSectionBody(sec, `${modeRow}<div class="syfe-pl__save-list" data-save-mode-active="${todaySaveDetailMode}">${listHTML}</div>`);
     }
 
     body.addEventListener("click", (ev) => {
-        const row = (ev.target as HTMLElement).closest("[data-save-path]") as HTMLElement | null;
-        if (!row) return;
-        const path = row.dataset.savePath || "";
-        if (path) showVersionHistory(ctx.plugin as any, path);
+        const target = ev.target as HTMLElement;
+        const modeBtn = target.closest("[data-save-mode]") as HTMLElement | null;
+        if (modeBtn) {
+            const mode = modeBtn.dataset.saveMode === "folder" ? "folder" : "overall";
+            if (todaySaveDetailMode !== mode) {
+                todaySaveDetailMode = mode;
+                renderToday(ctx);
+            }
+            return;
+        }
+        const dirRow = target.closest("[data-save-dir]") as HTMLElement | null;
+        if (dirRow) {
+            const dir = dirRow.dataset.saveDir || "";
+            if (dir) {
+                if (todaySaveCollapsedDirs.has(dir)) todaySaveCollapsedDirs.delete(dir);
+                else todaySaveCollapsedDirs.add(dir);
+                renderToday(ctx);
+            }
+            return;
+        }
+        const verRow = target.closest("[data-save-version-path]") as HTMLElement | null;
+        if (verRow) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const path = verRow.dataset.saveVersionPath || "";
+            const when = Number(verRow.dataset.saveVersionTime || 0);
+            const version = path ? getVersions(path).find((v) => Number(v.time) === when) : undefined;
+            if (path && version) openTodaySnapshotPreview(path, version);
+            else showMessage("读取历史版本失败:版本已不存在", 2600, "error");
+            return;
+        }
+        const fileRow = target.closest("[data-save-file]") as HTMLElement | null;
+        if (fileRow) {
+            const path = fileRow.dataset.saveFile || "";
+            if (!path) return;
+            if (todaySaveExpandedFiles.has(path)) todaySaveExpandedFiles.delete(path);
+            else todaySaveExpandedFiles.add(path);
+            renderToday(ctx);
+        }
+    });
+    body.addEventListener("dblclick", (ev) => {
+        const fileRow = (ev.target as HTMLElement).closest("[data-save-file]") as HTMLElement | null;
+        if (!fileRow) return;
+        const path = fileRow.dataset.saveFile || "";
+        if (path) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            showVersionHistory(ctx.plugin as any, path);
+        }
     });
 
     pulseHeaderBtn(sec, "刷新", "重新读取本地保存历史", () => renderToday(ctx));
     pulseHeaderBtn(sec, "全部历史", "打开本地版本历史（全部文件）", () => {
         openLocalVersionHistoryPanel(ctx.plugin as any, "", true);
     });
+    pulseHeaderBtn(sec, "云端历史", "查看 OneDrive 云端历史版本", () => {
+        showMessage("OneDrive 文件可在挂载面板打开后，点击编辑器顶部「☁ 云端版本」查看云端历史；同步任务的云端历史见 OneDrive 同步面板。", 4200, "info");
+    });
     return sec;
 }
-
 /** Dock 用:只要今天习惯那一小片 */
 export function renderTodayHabitsOnly(ctx: ViewCtx): void {
     const today = todayKey();

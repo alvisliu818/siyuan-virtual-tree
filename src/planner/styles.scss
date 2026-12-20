@@ -5413,3 +5413,20 @@
 .syfe-pl__todayorderrow .syfe-pl__minibtn { min-width: 28px; padding: 2px 8px; line-height: 1.4; }
 .syfe-pl__todayorderrow .syfe-pl__minibtn:disabled { opacity: .35; cursor: default; }
 .syfe-pl__todayorder > .syfe-pl__minibtn { align-self: flex-start; }
+/* 今日页保存历史：列表/按文件夹、版本展开、只读快照预览（参考 life HOME 保存历史区块） */
+.syfe-pl__save-modes { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+.syfe-pl__save-modebtn { border: 1px solid var(--b3-border-color, rgba(128, 128, 128, 0.25)); background: transparent; color: inherit; border-radius: 99px; padding: 1px 10px; font-size: 11.5px; line-height: 1.6; cursor: pointer; }
+.syfe-pl__save-modebtn:hover { border-color: var(--b3-theme-primary, #4285f4); color: var(--b3-theme-primary, #4285f4); }
+.syfe-pl__save-modebtn.is-active { border-color: var(--b3-theme-primary, #4285f4); color: var(--b3-theme-primary, #4285f4); background: rgba(66, 133, 244, 0.08); }
+.syfe-pl__save-list { display: flex; flex-direction: column; gap: 1px; max-height: 320px; overflow: auto; padding-right: 4px; }
+.syfe-pl__save-row { display: flex; align-items: baseline; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; min-width: 0; }
+.syfe-pl__save-row:hover { background: var(--b3-list-hover, rgba(128, 128, 128, 0.12)); }
+.syfe-pl__save-chev { flex: none; width: 12px; font-size: 11px; opacity: 0.6; text-align: center; }
+.syfe-pl__save-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__save-meta { flex: none; font-size: 11px; opacity: 0.65; font-variant-numeric: tabular-nums; }
+.syfe-pl__save-row.is-dir .syfe-pl__save-name { font-weight: 600; }
+.syfe-pl__save-files { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px; padding-left: 10px; border-left: 2px solid var(--b3-border-color, rgba(128, 128, 128, 0.25)); }
+.syfe-pl__save-row.is-snap { padding: 3px 6px; }
+.syfe-pl__save-row.is-snap .syfe-pl__save-name { font-size: 12px; }
+.syfe-pl__snap-preview { max-height: 70vh; overflow: auto; }
+.syfe-pl__snap-preview pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); font-size: 12.5px; line-height: 1.55; }
