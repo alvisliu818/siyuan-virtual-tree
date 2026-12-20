@@ -14,6 +14,7 @@
 import {readTextFile, removeFile, writeFile} from "../api/file";
 import {isRemotePath} from "./path";
 import type {MediaMark, MarkerColor, MarkerKind} from "./media-marks";
+import type {TranscriptNoteOutputTemplates} from "./audio-transcribe-note";
 
 export const SIDECAR_SUFFIX = ".markers.json";
 export const SIDECAR_VERSION = 2;
@@ -232,6 +233,16 @@ export interface SidecarTranscriptOutput {
     language?: string;
 }
 
+export interface SidecarTranscriptNoteOutput {
+    /** 插入转写/链接的笔记路径 */
+    path: string;
+    /** 插入时使用的标题（空字符串表示未插入标题） */
+    heading: string;
+    writtenAt: string;
+    /** 本次渲染使用的模板，便于之后在笔记中定位/重放 */
+    templates: TranscriptNoteOutputTemplates;
+}
+
 export interface SidecarTranscriptProvenance {
     language?: string;
     model?: string;
@@ -247,6 +258,7 @@ export function recordTranscriptOutputs(
     path: string,
     outputs: readonly SidecarTranscriptOutput[],
     provenance?: SidecarTranscriptProvenance,
+    noteOutputs: readonly SidecarTranscriptNoteOutput[] = [],
 ): Promise<void> {
     const sp = sidecarPathFor(path);
     if (!sp) return Promise.resolve();
@@ -258,11 +270,27 @@ export function recordTranscriptOutputs(
             writtenAt: o.writtenAt || new Date().toISOString(),
             ...(o.language ? {language: o.language.trim()} : {}),
         }));
+    const cleanNotes = noteOutputs
+        .filter(n => n && typeof n.path === "string" && n.path.trim())
+        .map(n => ({
+            path: n.path.trim(),
+            heading: typeof n.heading === "string" ? n.heading.trim() : "",
+            writtenAt: n.writtenAt || new Date().toISOString(),
+            templates: {
+                lineFormat: String(n.templates?.lineFormat || ""),
+                speakerFormat: String(n.templates?.speakerFormat || ""),
+                timestampFormat: String(n.templates?.timestampFormat || ""),
+                includeTimestamps: n.templates?.includeTimestamps !== false,
+                timestampLinks: n.templates?.timestampLinks !== false,
+                includeSpeakers: n.templates?.includeSpeakers !== false,
+                mergeConsecutiveSpeaker: n.templates?.mergeConsecutiveSpeaker !== false,
+            },
+        }));
     const cleanProvenance: SidecarTranscriptProvenance = {};
     if (provenance?.language && String(provenance.language).trim()) cleanProvenance.language = String(provenance.language).trim();
     if (provenance?.model && String(provenance.model).trim()) cleanProvenance.model = String(provenance.model).trim();
     if (provenance?.createdAt && String(provenance.createdAt).trim()) cleanProvenance.createdAt = String(provenance.createdAt).trim();
-    if (!cleanOutputs.length && !Object.keys(cleanProvenance).length) return Promise.resolve();
+    if (!cleanOutputs.length && !cleanNotes.length && !Object.keys(cleanProvenance).length) return Promise.resolve();
     return enqueueSidecar(async () => {
         const state = await readSidecarByPath(sp);
         if (state.parseError) return;
@@ -281,6 +309,17 @@ export function recordTranscriptOutputs(
             else existing.push({...output});
         }
         if (existing.length) transcript.fileOutputs = existing;
+        const existingNotes = Array.isArray(transcript.noteOutputs)
+            ? (transcript.noteOutputs as unknown[]).filter((item): item is Record<string, unknown> =>
+                !!item && typeof item === "object" && !Array.isArray(item))
+                .map(item => ({...item}))
+            : [];
+        for (const note of cleanNotes) {
+            const idx = existingNotes.findIndex(item => String(item.path || "") === note.path);
+            if (idx >= 0) existingNotes[idx] = {...note};
+            else existingNotes.push({...note});
+        }
+        if (existingNotes.length) transcript.noteOutputs = existingNotes;
         if (Object.keys(cleanProvenance).length) transcript.provenance = {...cleanProvenance};
         doc.transcript = transcript;
         const payloadMarkers = Array.isArray(state.doc.markers) ? state.doc.markers : [];
