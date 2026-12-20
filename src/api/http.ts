@@ -46,6 +46,11 @@ export interface HttpRequestOptions {
     proxyUrl?: string;
     /** 逗号分隔的排除主机（如 api.openai.com, localhost），命中后直连。 */
     proxyBypass?: string;
+    /** 代理 TLS 自定义 CA 证书文件路径（PEM，桌面端） */
+    proxyCaPath?: string;
+    /** 代理 TLS 客户端证书/私钥文件路径（PEM，需成对配置） */
+    proxyClientCertPath?: string;
+    proxyClientKeyPath?: string;
 }
 
 // 内核鉴权头(与 api/file.ts 一致;本地桌面端无需 token,此处防御性补充)
@@ -246,7 +251,13 @@ async function sendNodeRequest(
     }
     let tunnel: Awaited<ReturnType<typeof openProxyTunnel>> = null;
     try {
-        tunnel = await openProxyTunnel(url, proxy?.proxyUrl, proxy?.proxyBypass, {timeoutMs: 60_000, signal});
+        tunnel = await openProxyTunnel(url, proxy?.proxyUrl, proxy?.proxyBypass, {
+            timeoutMs: 60_000,
+            signal,
+            proxyCaPath: proxy?.proxyCaPath,
+            proxyClientCertPath: proxy?.proxyClientCertPath,
+            proxyClientKeyPath: proxy?.proxyClientKeyPath,
+        });
     } catch (e) {
         if (signal?.aborted) throw abortError();
         throw e;
@@ -592,6 +603,9 @@ export async function httpStreamRequest(
         return await nodeStreamRequest(url, method, headers, body, onChunk, 0, opts.signal, {
             proxyUrl: opts.proxyUrl,
             proxyBypass: opts.proxyBypass,
+            proxyCaPath: opts.proxyCaPath,
+            proxyClientCertPath: opts.proxyClientCertPath,
+            proxyClientKeyPath: opts.proxyClientKeyPath,
         });
     }
     let emitted = false;
@@ -630,6 +644,9 @@ export async function httpRequest(url: string, opts: HttpRequestOptions = {}): P
         return await nodeRequest(url, method, headers, body, 0, opts.signal, {
             proxyUrl: opts.proxyUrl,
             proxyBypass: opts.proxyBypass,
+            proxyCaPath: opts.proxyCaPath,
+            proxyClientCertPath: opts.proxyClientCertPath,
+            proxyClientKeyPath: opts.proxyClientKeyPath,
         });
     }
     // 移动端明确离线时不要先等 45s 直连超时再回退内核代理;直接给可重试的结论。

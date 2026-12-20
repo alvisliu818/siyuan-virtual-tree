@@ -3,9 +3,13 @@
 // 网络请求复用全局 httpRequest（桌面端直连 Node https，浏览器端回退思源内核代理）。
 import {httpRequest} from "../api/http";
 import {
+    loadProxyTlsMaterial,
     normalizeProxyBypass as normalizeExplicitProxyBypass,
     normalizeProxyUrl as normalizeExplicitProxyUrl,
+    normalizeProxyTlsOptions,
     shouldBypassProxy,
+    type HttpProxyOptions,
+    type ProxyTlsMaterial,
 } from "../api/http-proxy";
 import {getNativeRequire} from "../utils/native-require";
 import {loadLocalStateJson, saveLocalStateJson} from "../utils/local-state";
@@ -372,6 +376,7 @@ async function requestViaHttpProxy(
     body: string | null,
     timeoutMs: number,
     signal?: AbortSignal,
+    tlsOptions?: Pick<HttpProxyOptions, "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath">,
 ): Promise<{status: number; body: any; headers: Record<string, string>}> {
     const http = req("http");
     const https = req("https");
@@ -382,6 +387,9 @@ async function requestViaHttpProxy(
     const proxyPort = Number(p.port) || (isHttpsProxy ? 443 : 80);
     const proxyMod = isHttpsProxy ? https : http;
     const auth = webSearchProxyAuthHeader(p);
+    const tlsNormalized = normalizeProxyTlsOptions(tlsOptions);
+    const hasTls = !!(tlsNormalized.proxyCaPath || tlsNormalized.proxyClientCertPath || tlsNormalized.proxyClientKeyPath);
+    const tlsMaterial: ProxyTlsMaterial | undefined = hasTls ? loadProxyTlsMaterial(tlsNormalized, req) : undefined;
 
     if (u.protocol === "http:") {
         const r = await new Promise<{status: number; headers: Record<string, string>; body: any}>((resolve, reject) => {
@@ -393,14 +401,16 @@ async function requestViaHttpProxy(
                 Connection: "close",
             };
             if (auth) reqHeaders["Proxy-Authorization"] = auth;
-            const cr = proxyMod.request({
+            const proxyReqOptions: Record<string, any> = {
                 host: p.hostname,
                 port: proxyPort,
                 method,
                 path: targetUrl,
                 headers: reqHeaders,
                 timeout: timeoutMs,
-            }, (res: any) => {
+            };
+            if (isHttpsProxy && tlsMaterial) Object.assign(proxyReqOptions, tlsMaterial);
+            const cr = proxyMod.request(proxyReqOptions, (res: any) => {
                 const chunks: any[] = [];
                 res.on("data", (c: any) => chunks.push(c));
                 res.on("end", () => resolve({status: res.statusCode || 0, headers: res.headers || {}, body: Buffer.concat(chunks)}));
@@ -420,14 +430,16 @@ async function requestViaHttpProxy(
     const tunnel = await new Promise<any>((resolve, reject) => {
         const connectHeaders: Record<string, string> = {Host: `${targetHost}:${targetPort}`};
         if (auth) connectHeaders["Proxy-Authorization"] = auth;
-        const cr = proxyMod.request({
+        const connectReqOptions: Record<string, any> = {
             host: p.hostname,
             port: proxyPort,
             method: "CONNECT",
             path: `${targetHost}:${targetPort}`,
             headers: connectHeaders,
             timeout: timeoutMs,
-        });
+        };
+        if (isHttpsProxy && tlsMaterial) Object.assign(connectReqOptions, tlsMaterial);
+        const cr = proxyMod.request(connectReqOptions);
         destroyRequestOnAbort(cr, signal);
         cr.on("connect", (res: any, socket: any) => {
             if (res.statusCode !== 200) {
@@ -441,7 +453,9 @@ async function requestViaHttpProxy(
         cr.on("error", reject);
         cr.end();
     });
-    const tlsSock = tls.connect({socket: tunnel, servername: targetHost, ALPNProtocols: ["http/1.1"]});
+    const tlsConnectOptions: Record<string, any> = {socket: tunnel, servername: targetHost, ALPNProtocols: ["http/1.1"]};
+    if (tlsMaterial) Object.assign(tlsConnectOptions, tlsMaterial);
+    const tlsSock = tls.connect(tlsConnectOptions);
     await new Promise<void>((resolve, reject) => {
         tlsSock.once("secureConnect", () => resolve());
         tlsSock.once("error", reject);
@@ -453,6 +467,9 @@ async function requestViaHttpProxy(
 export interface WebSearchProxyConfig {
     proxyUrl: string;
     proxyBypass?: string;
+    proxyCaPath?: string;
+    proxyClientCertPath?: string;
+    proxyClientKeyPath?: string;
 }
 
 export type WebSearchProxyResolver = () => Promise<WebSearchProxyConfig | null> | WebSearchProxyConfig | null;
@@ -460,16 +477,23 @@ export type WebSearchProxyResolver = () => Promise<WebSearchProxyConfig | null> 
 let configuredProxyResolver: WebSearchProxyResolver | null = null;
 let proxyOverrideForTest: WebSearchProxyConfig | null | undefined;
 
-/** 插件启动时注入：读取模型管理中的全局 HTTP(S) 代理（URL + 排除主机）。 */
+/** 插件启动时注入：读取模型管理中的全局 HTTP(S) 代理（URL + 排除主机 + 自定义 TLS 证书）。 */
 export function configureWebSearchProxyResolver(resolver: WebSearchProxyResolver | null): void {
     configuredProxyResolver = resolver;
 }
 
 /** 测试用：固定/清空联网搜索使用的显式代理；传空 proxyUrl 恢复未配置。 */
-export function setWebSearchProxyOverrideForTest(proxyUrl: string, proxyBypass = ""): void {
+export function setWebSearchProxyOverrideForTest(proxyUrl: string, proxyBypass = "", tls?: Pick<HttpProxyOptions, "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath">): void {
     const normalized = normalizeExplicitProxyUrl(proxyUrl);
+    const tlsNormalized = normalizeProxyTlsOptions(tls || {});
     proxyOverrideForTest = normalized
-        ? {proxyUrl: normalized, proxyBypass: normalizeExplicitProxyBypass(proxyBypass)}
+        ? {
+            proxyUrl: normalized,
+            proxyBypass: normalizeExplicitProxyBypass(proxyBypass),
+            proxyCaPath: tlsNormalized.proxyCaPath,
+            proxyClientCertPath: tlsNormalized.proxyClientCertPath,
+            proxyClientKeyPath: tlsNormalized.proxyClientKeyPath,
+        }
         : null;
 }
 
@@ -481,7 +505,14 @@ export async function resolveWebSearchProxy(): Promise<WebSearchProxyConfig | nu
         const raw = await configuredProxyResolver();
         const proxyUrl = normalizeExplicitProxyUrl(raw?.proxyUrl || "");
         if (!proxyUrl) return null;
-        return {proxyUrl, proxyBypass: normalizeExplicitProxyBypass(raw?.proxyBypass || "")};
+        const tls = normalizeProxyTlsOptions(raw || {});
+        return {
+            proxyUrl,
+            proxyBypass: normalizeExplicitProxyBypass(raw?.proxyBypass || ""),
+            proxyCaPath: tls.proxyCaPath,
+            proxyClientCertPath: tls.proxyClientCertPath,
+            proxyClientKeyPath: tls.proxyClientKeyPath,
+        };
     } catch {
         return null;
     }
@@ -499,7 +530,7 @@ async function requestText(url: string, opts: {method?: string; headers?: Record
             let bypass = false;
             try { bypass = shouldBypassProxy(new URL(url).hostname, explicit.proxyBypass); } catch { /* ignore */ }
             if (!bypass) {
-                const r = await requestViaHttpProxy(req, explicit.proxyUrl, url, method, headers, body, timeoutMs, opts.signal);
+                const r = await requestViaHttpProxy(req, explicit.proxyUrl, url, method, headers, body, timeoutMs, opts.signal, explicit);
                 return {status: r.status, text: r.body.toString("utf8")};
             }
         } else {

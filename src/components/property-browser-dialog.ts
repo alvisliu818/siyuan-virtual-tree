@@ -5,10 +5,11 @@
 // - 筛选组保存/加载（localStorage）、来源封面（frontmatter 属性/正文首图）
 // - 封面来源顺序与开关、外部图片缓存、Feed 内容展示设置、文件图标、属性映射、
 //   筛选组固定/排序/折行、规则复制与缺失匹配、标签/属性点击搜索。
-// - 卡片右键菜单（新标签页/右侧分栏打开、封面适配本地覆盖、移入回收站删除并可按设置确认）、
+// - 卡片右键菜单（新标签页/右侧分栏打开、封面适配写回 frontmatter、移入回收站删除并可按设置确认）、
 //   相对时间与每分钟刷新、搜索/排序/自定义筛选开关、视图启用与排序。
-// 除用户主动右键删除外不改文件，点击条目用插件自己的页签打开文件。
+// 除用户主动右键删除/写回封面适配属性外不改文件，点击条目用插件自己的页签打开文件。
 import {confirm, Dialog, Menu, showMessage} from "siyuan";
+import {readTextFile, writeFile} from "../api/file";
 import {deleteToTrash} from "../utils/trash";
 import {
     formatPropertyValue,
@@ -19,7 +20,7 @@ import {
     invalidatePropertyScan,
     type PropertyNote,
 } from "../utils/property-browser";
-import {coverHrefFromBody, coverHrefFromFrontmatter, coverHrefFromValue} from "../utils/property-parse";
+import {coverHrefFromBody, coverHrefFromFrontmatter, coverHrefFromValue, setFrontmatterProperty} from "../utils/property-parse";
 import {promptDialog} from "./file-tree";
 
 type ViewMode = "grid" | "list" | "table" | "feed";
@@ -438,10 +439,11 @@ function customTexts(note: PropertyNote, prefs: PbsPrefs): Array<{key: string; v
 }
 
 function coverFitOf(note: PropertyNote, prefs: PbsPrefs): "cover" | "contain" {
-    const local = prefs.coverFitOverrides[note.path];
-    if (local === "cover" || local === "contain") return local;
+    // 与参考 vault-explorer 一致：frontmatter 属性优先于全局默认；旧版本地覆盖仅作兼容回退。
     const raw = String(note.fields[prefs.coverFitProp || "image-fit"] || "").trim().toLowerCase();
     if (raw === "contain" || raw === "cover") return raw;
+    const local = prefs.coverFitOverrides[note.path];
+    if (local === "cover" || local === "contain") return local;
     return prefs.coverImageFit;
 }
 
@@ -1578,11 +1580,34 @@ export function openPropertyBrowserDialog(plugin: any): void {
     });
 
     // 内容点击打开 / 标签与属性点击搜索 / 卡片右键菜单 / 图片加载失败回退字母
-    const setCoverFitOverride = (path: string, fit: "cover" | "contain") => {
-        prefs.coverFitOverrides = {...prefs.coverFitOverrides, [path]: fit};
-        persist();
-        renderResults();
-        statusText(`已设置封面适配：${fit === "contain" ? "完整显示 (contain)" : "裁剪填满 (cover)"}（仅本地偏好，不修改文件）`);
+    const coverFitWrites = new Set<string>();
+    const setCoverFitFrontmatter = async (path: string, fit: "cover" | "contain") => {
+        if (!/\.md$/i.test(path) || coverFitWrites.has(path)) return;
+        coverFitWrites.add(path);
+        const propertyName = (prefs.coverFitProp || "image-fit").trim() || "image-fit";
+        const label = fit === "contain" ? "完整显示 (contain)" : "裁剪填满 (cover)";
+        try {
+            const oldText = await readTextFile(path);
+            const nextText = setFrontmatterProperty(oldText, propertyName, fit);
+            await writeFile(path, nextText);
+            const note = allNotes.find(n => n.path === path);
+            if (note) note.fields[propertyName] = fit;
+            let removedOverride = false;
+            if (Object.prototype.hasOwnProperty.call(prefs.coverFitOverrides, path)) {
+                delete prefs.coverFitOverrides[path];
+                removedOverride = true;
+                persist();
+            }
+            invalidatePropertyScan();
+            renderResults();
+            statusText(`已写入 frontmatter「${propertyName}」：${label}${removedOverride ? "（已移除旧的本地覆盖）" : ""}`);
+        } catch (e) {
+            const msg = (e as Error)?.message || String(e);
+            statusText(`写入封面适配失败：${msg}`);
+            showMessage(`写入封面适配失败：${msg}`, 4000, "error");
+        } finally {
+            coverFitWrites.delete(path);
+        }
     };
     const deleteNoteByPath = async (path: string, title: string) => {
         try {
@@ -1620,11 +1645,11 @@ export function openPropertyBrowserDialog(plugin: any): void {
             const currentFit = note ? coverFitOf(note, prefs) : (prefs.coverFitOverrides[path] || prefs.coverImageFit);
             menu.addItem({
                 label: `${currentFit === "cover" ? "✓ " : ""}封面：裁剪填满 (cover)`,
-                click: () => setCoverFitOverride(path, "cover"),
+                click: () => void setCoverFitFrontmatter(path, "cover"),
             });
             menu.addItem({
                 label: `${currentFit === "contain" ? "✓ " : ""}封面：完整显示 (contain)`,
-                click: () => setCoverFitOverride(path, "contain"),
+                click: () => void setCoverFitFrontmatter(path, "contain"),
             });
         }
         menu.addSeparator();
@@ -1714,11 +1739,9 @@ export function openPropertyBrowserDialog(plugin: any): void {
 
     // 状态提示（底部统计临时覆盖）
     const statusText = (text: string) => {
-        if (statusEl) statusEl.textContent = text;
+        statsEl.textContent = text;
         showMessage(text, 1800, "info");
     };
-    const statusEl = document.createElement("span");
-    statusEl.className = "syfe-pbrowser__status";
 
     renderRules();
     renderGroupSelect();
