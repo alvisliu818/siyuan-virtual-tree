@@ -3,6 +3,11 @@
 // LLM 文本模型（按 token）。未知模型返回未定价而不是错误数字；供应商上报用量时按实际用量计价，否则按时长估算。
 
 import {advancedTwoPassWillRun, matchRate} from "./audio-transcribe-advanced";
+import {
+    effectivePostProcessTask,
+    normalizeTranslateTargetLanguage,
+    postProcessTaskLabel,
+} from "./audio-transcribe-postprocess";
 import type {
     AudioTranscribeEngine,
     AudioTranscribeSettings,
@@ -214,7 +219,7 @@ export function estimateTranscriptionCostLine(
 }
 
 export interface CostEstimateLine {
-    step: "transcription" | "contextAgents" | "summary" | "chapters";
+    step: "transcription" | "contextAgents" | "summary" | "postProcess" | "chapters";
     label: string;
     providerName: string;
     model: string;
@@ -230,7 +235,7 @@ export interface CostEstimate {
 }
 
 function llmEstimateLine(
-    step: "contextAgents" | "summary" | "chapters",
+    step: "contextAgents" | "summary" | "postProcess" | "chapters",
     label: string,
     model: string,
     durationSeconds: number | null,
@@ -255,7 +260,11 @@ export interface CostEstimateOptions {
 
 /** 汇总一次转写运行的预估算：转写（含两遍）+ 两遍上下文分析 + AI 摘要 + AI 章节。 */
 export function buildCostEstimate(
-    settings: Pick<AudioTranscribeSettings, "engine" | "model" | "llmSummary" | "autoChapters" | "advancedEnabled">,
+    settings: Pick<
+        AudioTranscribeSettings,
+        "engine" | "model" | "llmSummary" | "autoChapters" | "advancedEnabled" |
+        "postProcessEnabled" | "postProcessTask" | "postProcessTargetLanguage" | "outputFormat"
+    >,
     durationSeconds: number | null,
     options: CostEstimateOptions = {},
 ): CostEstimate {
@@ -279,15 +288,32 @@ export function buildCostEstimate(
             CONTEXT_AGENT_OUTPUT_TOKENS * CONTEXT_AGENT_CALL_ESTIMATE,
         ));
     }
-    if (settings.llmSummary) {
-        lines.push(llmEstimateLine(
-            "summary",
-            "AI 摘要",
-            summaryModel,
-            durationSeconds,
-            tokens,
-            Math.ceil(tokens * TASK_OUTPUT_RATIO.summary),
-        ));
+    const postTask = effectivePostProcessTask(settings);
+    const postSkippedForSubtitle = (postTask === "cleanup" || postTask === "custom") &&
+        (settings.outputFormat === "srt" || settings.outputFormat === "vtt");
+    if (postTask && !postSkippedForSubtitle) {
+        if (postTask === "summary") {
+            lines.push(llmEstimateLine(
+                "summary",
+                "AI 摘要",
+                summaryModel,
+                durationSeconds,
+                tokens,
+                Math.ceil(tokens * TASK_OUTPUT_RATIO.summary),
+            ));
+        } else {
+            const label = postTask === "translate"
+                ? `${postProcessTaskLabel(postTask)}（${normalizeTranslateTargetLanguage(settings.postProcessTargetLanguage)}）`
+                : postProcessTaskLabel(postTask);
+            lines.push(llmEstimateLine(
+                "postProcess",
+                label,
+                summaryModel,
+                durationSeconds,
+                tokens,
+                Math.ceil(tokens * (TASK_OUTPUT_RATIO[postTask] ?? 1)),
+            ));
+        }
     }
     if (settings.autoChapters) {
         lines.push(llmEstimateLine(

@@ -134,10 +134,17 @@ function contentOf(json: any): string {
     return "";
 }
 
-export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], options: {temperature?: number} = {}): Promise<string> {
+export async function chatCompletion(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: {temperature?: number; maxTokens?: number} = {},
+): Promise<string> {
     const protocol = normalizeAiProtocol(cfg.protocol);
     if (protocol !== "openai") {
-        const result = await chatCompletionStreamDetailed(cfg, messages, {temperature: options.temperature});
+        const result = await chatCompletionStreamDetailed(cfg, messages, {
+            temperature: options.temperature,
+            ...(options.maxTokens ? {maxTokens: options.maxTokens} : {}),
+        });
         if (!result.content.trim()) throw new Error("接口没有返回 content");
         return result.content.trim();
     }
@@ -148,6 +155,7 @@ export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], optio
         model: cfg.model,
         messages,
         temperature: options.temperature ?? 0.7,
+        ...(options.maxTokens && options.maxTokens > 0 ? {max_tokens: Math.round(options.maxTokens)} : {}),
         stream: false,
     });
     const resp = await httpRequest(url, {method: "POST", headers, body, ...httpProxyOptions(cfg)});
@@ -170,6 +178,8 @@ export async function chatCompletion(cfg: AiConfig, messages: AiMessage[], optio
 
 export interface ChatStreamOptions {
     temperature?: number;
+    /** 可选输出 token 上限（OpenAI max_tokens / Anthropic max_tokens / Gemini maxOutputTokens） */
+    maxTokens?: number;
     signal?: AbortSignal;
     /** 每次收到新的文本增量时回调；full 为截至目前的完整文本。 */
     onDelta?: (delta: string, full: string) => void;
@@ -233,6 +243,7 @@ async function openaiStreamDetailed(
         model: cfg.model,
         messages,
         temperature: options.temperature ?? 0.7,
+        ...(options.maxTokens && options.maxTokens > 0 ? {max_tokens: Math.round(options.maxTokens)} : {}),
         stream: true,
         stream_options: {include_usage: true},
     };
@@ -495,7 +506,7 @@ function anthropicPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStr
     }
     const payload: Record<string, any> = {
         model: cfg.model,
-        max_tokens: 4096,
+        max_tokens: options.maxTokens && options.maxTokens > 0 ? Math.round(options.maxTokens) : 4096,
         ...(systemParts.length ? {system: systemParts.join("\n\n")} : {}),
         messages: converted,
         stream: true,
@@ -758,7 +769,12 @@ function geminiPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStream
     }
     const payload: Record<string, any> = {contents};
     if (systemParts.length) payload.systemInstruction = {parts: [{text: systemParts.join("\n\n")}]};
-    if (options.temperature !== undefined) payload.generationConfig = {temperature: options.temperature};
+    if (options.temperature !== undefined || options.maxTokens !== undefined) {
+        payload.generationConfig = {
+            ...(options.temperature !== undefined ? {temperature: options.temperature} : {}),
+            ...(options.maxTokens !== undefined ? {maxOutputTokens: Math.round(options.maxTokens)} : {}),
+        };
+    }
     if (options.tools?.length) {
         payload.tools = [{
             functionDeclarations: options.tools.map(t => ({

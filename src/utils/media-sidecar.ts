@@ -224,6 +224,70 @@ export function writeSidecarFailedParts(path: string, parts: readonly Record<str
     });
 }
 
+export interface SidecarTranscriptOutput {
+    path: string;
+    format: string;
+    writtenAt: string;
+    /** 译文输出标记翻译目标语言；原转写不写该字段。 */
+    language?: string;
+}
+
+export interface SidecarTranscriptProvenance {
+    language?: string;
+    model?: string;
+    createdAt?: string;
+}
+
+/**
+ * 记录一次转写实际写出的文件与来源信息（参考 audio-recorder RecordingSidecarStore.recordFileOutput /
+ * recordProvenance）：按路径 upsert `transcript.fileOutputs`，更新 `transcript.provenance`，
+ * 保留 transcript 中的 speakers/participants/history 以及 markers/playback/failedParts 等段。
+ */
+export function recordTranscriptOutputs(
+    path: string,
+    outputs: readonly SidecarTranscriptOutput[],
+    provenance?: SidecarTranscriptProvenance,
+): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return Promise.resolve();
+    const cleanOutputs = outputs
+        .filter(o => o && typeof o.path === "string" && o.path.trim() && typeof o.format === "string" && o.format.trim())
+        .map(o => ({
+            path: o.path.trim(),
+            format: o.format.trim(),
+            writtenAt: o.writtenAt || new Date().toISOString(),
+            ...(o.language ? {language: o.language.trim()} : {}),
+        }));
+    const cleanProvenance: SidecarTranscriptProvenance = {};
+    if (provenance?.language && String(provenance.language).trim()) cleanProvenance.language = String(provenance.language).trim();
+    if (provenance?.model && String(provenance.model).trim()) cleanProvenance.model = String(provenance.model).trim();
+    if (provenance?.createdAt && String(provenance.createdAt).trim()) cleanProvenance.createdAt = String(provenance.createdAt).trim();
+    if (!cleanOutputs.length && !Object.keys(cleanProvenance).length) return Promise.resolve();
+    return enqueueSidecar(async () => {
+        const state = await readSidecarByPath(sp);
+        if (state.parseError) return;
+        const doc = {...state.doc};
+        const transcript = doc.transcript && typeof doc.transcript === "object" && !Array.isArray(doc.transcript)
+            ? {...(doc.transcript as Record<string, unknown>)}
+            : {};
+        const existing = Array.isArray(transcript.fileOutputs)
+            ? (transcript.fileOutputs as unknown[]).filter((item): item is Record<string, unknown> =>
+                !!item && typeof item === "object" && !Array.isArray(item))
+                .map(item => ({...item}))
+            : [];
+        for (const output of cleanOutputs) {
+            const idx = existing.findIndex(item => String(item.path || "") === output.path);
+            if (idx >= 0) existing[idx] = {...output};
+            else existing.push({...output});
+        }
+        if (existing.length) transcript.fileOutputs = existing;
+        if (Object.keys(cleanProvenance).length) transcript.provenance = {...cleanProvenance};
+        doc.transcript = transcript;
+        const payloadMarkers = Array.isArray(state.doc.markers) ? state.doc.markers : [];
+        await writeSidecarPayload(sp, state, doc, payloadMarkers);
+    });
+}
+
 /** 读取 sidecar 的 transcript / failedParts 段供录音面板只读摘要使用；损坏 JSON 标为 corrupt。 */
 export async function readSidecarSections(path: string): Promise<SidecarSections> {
     const sp = sidecarPathFor(path);

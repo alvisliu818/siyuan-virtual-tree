@@ -547,6 +547,17 @@ import {
     type TranscribeUsage,
 } from "./utils/audio-transcribe-costs";
 import {
+    applyTranslationToSegments,
+    buildPostProcessPrompt,
+    effectivePostProcessTask,
+    normalizeLlmMaxTokens,
+    normalizeTranslateTargetLanguage,
+    parseTranslationReply,
+    planTranslationChunks,
+    type PostProcessPromptOptions,
+    type PostProcessSegment,
+} from "./utils/audio-transcribe-postprocess";
+import {
     normalizeTranscribeChunkMb,
     planTranscriptionChunks,
     secondsWithinChunkBytes,
@@ -8006,6 +8017,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 passes: res.cost.passes,
                 recorded: res.cost.recorded,
             } : null,
+            postProcess: res.postProcess ? {
+                task: res.postProcess.task,
+                status: res.postProcess.status,
+                message: res.postProcess.message,
+                detail: res.postProcess.detail || "",
+                model: res.postProcess.model || "",
+                chunks: res.postProcess.chunks ?? 0,
+                totalSegments: res.postProcess.totalSegments ?? 0,
+                translatedSegments: res.postProcess.translatedSegments ?? 0,
+                missingSegments: res.postProcess.missingSegments ?? 0,
+            } : null,
+            translation: res.translation ? {
+                language: res.translation.language,
+                outputPath: res.translation.outputPath,
+                content: res.translation.content,
+                text: res.translation.text,
+                segmentCount: res.translation.segments.length,
+                chunks: res.translation.chunks,
+                totalSegments: res.translation.totalSegments,
+                translatedSegments: res.translation.translatedSegments,
+                missingSegments: res.translation.missingSegments,
+                model: res.translation.model,
+            } : null,
             autoChapters: autoChapters ? {
                 ok: autoChapters.ok,
                 status: autoChapters.status,
@@ -8216,6 +8250,46 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     resetAudioTranscriptionCostTrackerForTest(): void {
         resetSharedTranscriptionCostTracker();
+    }
+
+    // 测试/脚本用:LLM 后处理提示词、翻译分块/解析/映射、设置归一化与输出文件读取
+    audioPostProcessPromptForTest(text: string, options: PostProcessPromptOptions) {
+        return buildPostProcessPrompt(text, options);
+    }
+
+    audioTranslationChunksForTest(segments: PostProcessSegment[], maxTokens: number, indexes?: number[]) {
+        return planTranslationChunks(segments, maxTokens, indexes);
+    }
+
+    audioParseTranslationForTest(reply: string, expectedIndexes?: number[]) {
+        return parseTranslationReply(reply, expectedIndexes);
+    }
+
+    audioTranslateSegmentsForTest(segments: PostProcessSegment[], translations: Record<number, string>) {
+        return applyTranslationToSegments(segments, translations);
+    }
+
+    audioPostProcessSettingsForTest(patch: Partial<AudioTranscribeSettings>) {
+        const settings = normalizeAudioTranscribeSettings(patch);
+        return {
+            postProcessEnabled: settings.postProcessEnabled,
+            postProcessTask: settings.postProcessTask,
+            llmSummary: settings.llmSummary,
+            effectiveTask: effectivePostProcessTask(settings),
+            targetLanguage: normalizeTranslateTargetLanguage(settings.postProcessTargetLanguage),
+            llmMaxTokens: normalizeLlmMaxTokens(settings.llmMaxTokens),
+            defaults: {
+                cleanupPrompt: settings.llmCleanupPrompt,
+                summaryPrompt: settings.llmSummaryPrompt,
+                translatePrompt: settings.llmTranslatePrompt,
+                customPrompt: settings.llmCustomPrompt,
+            },
+            targetLanguageRaw: settings.postProcessTargetLanguage,
+        };
+    }
+
+    async audioReadOutputForTest(path: string): Promise<string> {
+        return readTextFile(path);
     }
 
     // 测试/脚本用:转写编辑模型（解析/时间码/拆分/合并/说话人/序列化/回写）
