@@ -243,6 +243,17 @@ import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAg
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
+import {
+    buildSubnetProbeAddresses,
+    createNativeHttpGet,
+    discoverNativeLocalSubnets,
+    nativeScanLanSyncServer,
+    parseNativeErrorSource,
+    scanLanSyncServer,
+    scanNativeSubnetForServers,
+    subnetOf,
+    type NativeHttpGet,
+} from "./utils/lan-auto-switch";
 import {listLanSyncEvents} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
@@ -7810,6 +7821,117 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/诊断:生成局域网同步诊断报告 */
     async lanSyncDiagnostics(): Promise<string> {
         return buildLanSyncDiagnosticsReport(this as any);
+    }
+
+    /**
+     * 测试/诊断:原生 HTTP 桥热点发现(用模拟 CapacitorHttp 结果,不依赖真机)。
+     * 覆盖:热点 /24 识别、主机扫描、令牌/共享根校验、错误共享根拒绝、旧地址回退。
+     */
+    async lanAutoSwitchNativeSimForTest(
+        desktopIp = "192.168.165.58",
+        sourceIp = "192.168.165.251",
+        token = "tok285",
+        rootId = "root285",
+    ): Promise<string> {
+        const timeoutError = (ip: string, source: string): string =>
+            `failed to connect to /${ip} (port 39499) from /${source} (port 42388) after 500ms`;
+        const parseUrl = (url: string): {host: string; path: string} => {
+            const m = /^http:\/\/([^/:]+)(?::\d+)?(\/.*)?$/.exec(url);
+            return {host: m?.[1] || "", path: m?.[2] || "/"};
+        };
+        const hotspotGet: NativeHttpGet = async (url, timeoutMs, headers) => {
+            const {host, path} = parseUrl(url);
+            if (path === "/api/lan-sync/ping") {
+                if (host === desktopIp && headers?.["x-lansync-token"] === token) {
+                    return {
+                        status: 200,
+                        data: {device: "Desktop285", roots: [{id: rootId, name: "桌面285", chunked: true}]},
+                        ms: 12,
+                    };
+                }
+                return {status: 0, error: "Failed to connect", ms: timeoutMs};
+            }
+            if (host === desktopIp) return {status: 426, ms: 20};
+            if (subnetOf(host) === subnetOf(sourceIp)) return {error: timeoutError(host, sourceIp), ms: timeoutMs};
+            return {error: timeoutError(host, "10.22.10.134"), ms: timeoutMs};
+        };
+        const simOpts = {
+            urls: ["http://192.168.137.1:39499"],
+            token,
+            expectedRootId: rootId,
+            nativeSubnetTimeoutMs: 5,
+            nativeHostTimeoutMs: 5,
+            nativeVerifyTimeoutMs: 300,
+            nativeConcurrency: 64,
+        };
+        const subnets = await discoverNativeLocalSubnets(hotspotGet, 39499, {timeoutMs: 5, concurrency: 64});
+        const alive = await scanNativeSubnetForServers(hotspotGet, subnetOf(desktopIp) || "", 39499, {timeoutMs: 5, concurrency: 64});
+        const parsed = parseNativeErrorSource(timeoutError("192.168.165.240", sourceIp));
+        const probes = buildSubnetProbeAddresses([0, 165]);
+        const found = await nativeScanLanSyncServer(simOpts, hotspotGet);
+        const wrongRoot = await nativeScanLanSyncServer({...simOpts, expectedRootId: "missing-root"}, hotspotGet);
+
+        const savedIp = "192.168.137.1";
+        const fallbackGet: NativeHttpGet = async (url, timeoutMs, headers) => {
+            const {host, path} = parseUrl(url);
+            if (path === "/api/lan-sync/ping" && host === savedIp && headers?.["x-lansync-token"] === token) {
+                return {
+                    status: 200,
+                    data: {device: "SavedDesktop285", roots: [{id: rootId, name: "保存地址285"}]},
+                    ms: 10,
+                };
+            }
+            return {error: timeoutError(host, "10.22.10.134"), ms: timeoutMs};
+        };
+        const fallbackSubnets = await discoverNativeLocalSubnets(fallbackGet, 39499, {timeoutMs: 5, concurrency: 64});
+        const fallback = await nativeScanLanSyncServer(simOpts, fallbackGet);
+        // 走真实 createNativeHttpGet + scanLanSyncServer(nativeGet) 路径,验证 CapacitorHttp 适配层
+        const prevCapacitor = (globalThis as any).Capacitor;
+        let bridgeScan: any = null;
+        try {
+            (globalThis as any).Capacitor = {
+                Plugins: {
+                    CapacitorHttp: {
+                        get: async (options: any) => {
+                            const {host, path} = parseUrl(String(options?.url || ""));
+                            if (path === "/api/lan-sync/ping") {
+                                if (host === desktopIp && options?.headers?.["x-lansync-token"] === token) {
+                                    return {status: 200, data: {device: "BridgeDesktop285", roots: [{id: rootId}]}};
+                                }
+                                throw new Error("Failed to connect");
+                            }
+                            if (host === desktopIp) return {status: 426, data: ""};
+                            throw new Error(subnetOf(host) === subnetOf(sourceIp)
+                                ? timeoutError(host, sourceIp)
+                                : timeoutError(host, "10.22.10.134"));
+                        },
+                    },
+                },
+            };
+            const bridgeGet = createNativeHttpGet();
+            if (bridgeGet) {
+                bridgeScan = await scanLanSyncServer({
+                    ...simOpts,
+                    urls: ["http://192.168.137.1:39499"],
+                    nativeGet: bridgeGet,
+                });
+            }
+        } finally {
+            if (prevCapacitor === undefined) delete (globalThis as any).Capacitor;
+            else (globalThis as any).Capacitor = prevCapacitor;
+        }
+        return JSON.stringify({
+            subnets,
+            alive: alive.map(item => item.ip),
+            parsed,
+            probe0: probes[0],
+            probe165: probes[1],
+            found,
+            wrongRoot,
+            fallbackSubnets,
+            fallback,
+            bridgeScan,
+        });
     }
 
     /** 打开局域网同步诊断窗口 */

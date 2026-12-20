@@ -9,6 +9,7 @@
 // 参考 obsidian lan-vault-sync 的 auto-network-switch,按本插件 HTTP 协议实现。
 import {localHttp} from "../api/search-service";
 import {localLanIPv4, parseLanLinks, serializeLanLinks} from "./lan-links";
+import {isNodeModulesAvailable} from "./native-require";
 
 export interface LanScanRoot {
     id: string;
@@ -40,6 +41,84 @@ export interface LanScanOptions {
     localIps?: string[];
     /** 最多扫描多少个地址(防御极大网段/异常网卡) */
     maxCandidates?: number;
+    /** 原生 HTTP 桥(测试/诊断用;未指定时在非 Node 环境自动检测 CapacitorHttp) */
+    nativeGet?: NativeHttpGet;
+    /** 原生热点扫描:子网探测超时(毫秒) */
+    nativeSubnetTimeoutMs?: number;
+    /** 原生热点扫描:主机扫描超时(毫秒) */
+    nativeHostTimeoutMs?: number;
+    /** 原生热点扫描:令牌校验超时(毫秒) */
+    nativeVerifyTimeoutMs?: number;
+    /** 原生热点扫描:并发数 */
+    nativeConcurrency?: number;
+}
+
+/**
+ * 原生 HTTP 桥(手机端 CapacitorHttp)单次 GET 结果。
+ * 手机开热点时 WebView 的 WebRTC 只能看到蜂窝默认网络,拿不到热点网段;
+ * 原生桥走 App 自己的 socket,Android 连接失败信息会带出实际使用的本机地址
+ * (如 `failed to connect to /192.168.165.240 ... from /192.168.165.251`),
+ * 借此识别热点所在 /24。
+ */
+export interface NativeHttpResult {
+    status?: number;
+    error?: string;
+    ms: number;
+    data?: unknown;
+    headers?: Record<string, string>;
+}
+
+export type NativeHttpGet = (
+    url: string,
+    timeoutMs: number,
+    headers?: Record<string, string>,
+) => Promise<NativeHttpResult>;
+
+interface CapacitorHttpPlugin {
+    get(options: {
+        url: string;
+        connectTimeout?: number;
+        readTimeout?: number;
+        headers?: Record<string, string>;
+    }): Promise<{status?: number; data?: unknown; headers?: Record<string, string>}>;
+}
+
+function loadCapacitorHttp(): CapacitorHttpPlugin | null {
+    const capacitor = (globalThis as any)?.Capacitor;
+    const plugin = capacitor?.Plugins?.CapacitorHttp as CapacitorHttpPlugin | undefined;
+    return plugin && typeof plugin.get === "function" ? plugin : null;
+}
+
+/** 创建原生 HTTP GET;桌面端(WebSocket/内核网卡扫描已足够快)无此桥时返回 null。 */
+export function createNativeHttpGet(): NativeHttpGet | null {
+    const http = loadCapacitorHttp();
+    if (!http) return null;
+    return async (url, timeoutMs, headers) => {
+        const started = Date.now();
+        try {
+            const response = await http.get({
+                url,
+                connectTimeout: timeoutMs,
+                readTimeout: timeoutMs,
+                ...(headers ? {headers} : {}),
+            });
+            return {
+                status: typeof response?.status === "number" ? response.status : 0,
+                data: response?.data,
+                headers: response?.headers,
+                ms: Date.now() - started,
+            };
+        } catch (error) {
+            return {
+                error: error instanceof Error
+                    ? error.message
+                    : typeof (error as any)?.message === "string"
+                        ? String((error as any).message)
+                        : String(error),
+                ms: Date.now() - started,
+            };
+        }
+    };
 }
 
 const IPv4_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -57,9 +136,115 @@ function isValidIPv4(ip: string): boolean {
     return IPv4_RE.test(String(ip || "").trim());
 }
 
-function subnetOf(ip: string): string {
-    const parts = String(ip || "").split(".");
-    return parts.length === 4 ? parts.slice(0, 3).join(".") : "";
+/** 取 IPv4 的 /24 前缀;非法地址返回 null。 */
+export function subnetOf(ip: string): string | null {
+    const parts = String(ip || "").trim().split(".");
+    if (parts.length !== 4) return null;
+    if (parts.some(part => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null;
+    return parts.slice(0, 3).join(".");
+}
+
+const ERROR_SOURCE_RE = /from\s+\/(\d{1,3}(?:\.\d{1,3}){3})/i;
+
+/** 解析 Android 原生连接错误里引用的本机地址(如 `... from /192.168.165.251`)。 */
+export function parseNativeErrorSource(message: string | undefined | null): string | null {
+    if (!message) return null;
+    const match = ERROR_SOURCE_RE.exec(message);
+    if (!match) return null;
+    return isValidIPv4(match[1]) ? match[1] : null;
+}
+
+/**
+ * 每 192.168.X.0/24 取一个很少被 DHCP 占用的 .250 探针地址,
+ * 再补常见直连热点网段。哪个探针通过热点接口发出,原生错误或响应就会暴露该网段。
+ */
+export function buildSubnetProbeAddresses(octetList?: number[]): string[] {
+    const octets = octetList ?? Array.from({length: 256}, (_, index) => index);
+    const addresses: string[] = [];
+    for (const octet of octets) addresses.push(`192.168.${octet}.250`);
+    for (const prefix of ["10.0.0", "10.1.1", "10.42.0", "172.20.10", "172.16.0"]) {
+        addresses.push(`${prefix}.250`);
+    }
+    return addresses;
+}
+
+/**
+ * 通过原生 HTTP 桥探测本机真正连着的 /24:
+ *  - 有主机应答(status 为数字) → 该前缀可达;
+ *  - 连接失败信息里引用的本机地址与探针同 /24 → 该前缀就是热点/局域网网段;
+ *  - 极快拒绝(热点自身地址) → 也归入该前缀。
+ */
+export async function discoverNativeLocalSubnets(
+    get: NativeHttpGet,
+    port: number,
+    options: {
+        timeoutMs?: number;
+        concurrency?: number;
+        addresses?: string[];
+        fallbackAddresses?: string[];
+    } = {},
+): Promise<string[]> {
+    const timeoutMs = options.timeoutMs ?? 500;
+    const concurrency = Math.max(1, options.concurrency ?? 128);
+    const prefixes = new Set<string>();
+    const runWave = async (addresses: string[]): Promise<void> => {
+        for (let index = 0; index < addresses.length; index += concurrency) {
+            const batch = addresses.slice(index, index + concurrency);
+            const results = await Promise.all(batch.map(async (address) => {
+                const prefix = subnetOf(address);
+                const result = await get(`http://${address}:${port}/`, timeoutMs);
+                return {prefix, result};
+            }));
+            for (const {prefix, result} of results) {
+                if (!prefix) continue;
+                if (typeof result.status === "number") {
+                    prefixes.add(prefix);
+                    continue;
+                }
+                const source = parseNativeErrorSource(result.error);
+                if (source) {
+                    if (subnetOf(source) === prefix) prefixes.add(prefix);
+                    continue;
+                }
+                // AP 自身地址会立即拒绝,且错误里不带 from 地址
+                if (result.ms <= Math.min(150, timeoutMs / 3)) prefixes.add(prefix);
+            }
+        }
+    };
+    await runWave(options.addresses ?? buildSubnetProbeAddresses());
+    if (prefixes.size === 0) {
+        await runWave(
+            options.fallbackAddresses ??
+            buildSubnetProbeAddresses().map(address => address.replace(/\.250$/, ".1")),
+        );
+    }
+    return [...prefixes];
+}
+
+/** 在已发现的前缀内扫描应答 HTTP 的主机;同步服务(426/200)排前。 */
+export async function scanNativeSubnetForServers(
+    get: NativeHttpGet,
+    prefix: string,
+    port: number,
+    options: {timeoutMs?: number; concurrency?: number} = {},
+): Promise<Array<{ip: string; status: number}>> {
+    const timeoutMs = options.timeoutMs ?? 500;
+    const concurrency = Math.max(1, options.concurrency ?? 128);
+    const addresses: string[] = [];
+    for (let last = 1; last <= 254; last++) addresses.push(`${prefix}.${last}`);
+    const alive: Array<{ip: string; status: number}> = [];
+    for (let index = 0; index < addresses.length; index += concurrency) {
+        const batch = addresses.slice(index, index + concurrency);
+        const results = await Promise.all(batch.map(async (ip) => ({
+            ip,
+            result: await get(`http://${ip}:${port}/`, timeoutMs),
+        })));
+        for (const {ip, result} of results) {
+            if (typeof result.status === "number") alive.push({ip, status: result.status});
+        }
+    }
+    const rank = (status: number): number => status === 426 || status === 200 ? 0 : 1;
+    return alive.sort((a, b) => rank(a.status) - rank(b.status));
 }
 
 function isLoopbackOrLinkLocal(ip: string): boolean {
@@ -164,10 +349,10 @@ function buildCandidateHosts(peers: ParsedPeer[], localIps: string[]): string[] 
         addSubnet(prefix);
     };
     for (const ip of localIps) {
-        if (isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip)) addLocalSubnet(subnetOf(ip));
+        if (isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip)) addLocalSubnet(subnetOf(ip) || "");
     }
     const knownIps = peers.map(p => p.host).filter(ip => isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip));
-    for (const ip of knownIps) addSubnet(subnetOf(ip));
+    for (const ip of knownIps) addSubnet(subnetOf(ip) || "");
 
     // 2) 当前网段热候选:已知 IP 优先,其次网关/热点常见主机位
     const knownSet = new Set(knownIps);
@@ -281,6 +466,105 @@ function matchesExpectedRoot(res: LanAutoSwitchResult, expectedRootId?: string):
     return res.roots.some(r => r.id === want);
 }
 
+function parseNativePingData(data: unknown): any {
+    if (typeof data === "string") {
+        try {
+            return JSON.parse(data);
+        } catch {
+            return null;
+        }
+    }
+    return data && typeof data === "object" ? data : null;
+}
+
+async function probeLanSyncServerNative(
+    get: NativeHttpGet,
+    host: string,
+    port: number,
+    token: string,
+    timeoutMs: number,
+): Promise<LanAutoSwitchResult | null> {
+    try {
+        const resp = await get(
+            `http://${host}:${port}/api/lan-sync/ping`,
+            timeoutMs,
+            {"x-lansync-token": token},
+        );
+        if (resp.status !== 200) return null;
+        const data = parseNativePingData(resp.data);
+        const device = String(data?.device || "").trim();
+        const roots = Array.isArray(data?.roots) ? data.roots : null;
+        if (!device || !roots) return null;
+        return {
+            url: `http://${host}:${port}`,
+            ip: host,
+            port,
+            device,
+            roots: roots.map((r: any) => ({
+                id: String(r?.id || ""),
+                name: r?.name ? String(r.name) : undefined,
+                chunked: r?.chunked === true,
+            })).filter((r: LanScanRoot) => !!r.id),
+        };
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * 手机热点场景的原生扫描:发现真实热点 /24 → 扫该网段 HTTP 存活主机 →
+ * 用 /api/lan-sync/ping 校验令牌与共享根 → 再补试之前保存过的旧 IP。
+ */
+export async function nativeScanLanSyncServer(
+    opts: LanScanOptions,
+    get: NativeHttpGet,
+): Promise<LanAutoSwitchResult | null> {
+    const token = String(opts?.token || "").trim();
+    if (!token) return null;
+    const peers: ParsedPeer[] = [];
+    const seenPeer = new Set<string>();
+    for (const raw of opts.urls || []) {
+        const p = parsePeerUrl(raw);
+        if (!p) continue;
+        const key = `${p.host}:${p.port}`;
+        if (seenPeer.has(key)) continue;
+        seenPeer.add(key);
+        peers.push(p);
+    }
+    if (!peers.length) return null;
+    const ports = buildPorts(peers);
+    const knownPeerIps = peers.map(p => p.host)
+        .filter(ip => isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip));
+    const concurrency = Math.max(1, Math.min(256, Number(opts.nativeConcurrency) || 128));
+    const subnets = await discoverNativeLocalSubnets(get, ports[0], {
+        timeoutMs: Math.max(50, Number(opts.nativeSubnetTimeoutMs) || 500),
+        concurrency,
+    });
+    const candidates: Array<{host: string; port: number}> = [];
+    const seenCandidate = new Set<string>();
+    const addCandidate = (host: string, port: number): void => {
+        const key = `${host}:${port}`;
+        if (seenCandidate.has(key)) return;
+        seenCandidate.add(key);
+        candidates.push({host, port});
+    };
+    for (const prefix of subnets) {
+        const alive = await scanNativeSubnetForServers(get, prefix, ports[0], {
+            timeoutMs: Math.max(50, Number(opts.nativeHostTimeoutMs) || 500),
+            concurrency,
+        });
+        for (const host of alive) for (const port of ports) addCandidate(host.ip, port);
+    }
+    // 以前连通过/保存的旧地址再试一次(旧热点地址可能还有效)
+    for (const ip of knownPeerIps) for (const port of ports) addCandidate(ip, port);
+    const verifyTimeoutMs = Math.max(100, Number(opts.nativeVerifyTimeoutMs) || 5000);
+    for (const candidate of candidates) {
+        const res = await probeLanSyncServerNative(get, candidate.host, candidate.port, token, verifyTimeoutMs);
+        if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
+    }
+    return null;
+}
+
 /**
  * 在当前网段搜索同一令牌的局域网同步服务。
  * @returns 第一个通过令牌/共享根校验的对端;找不到返回 null
@@ -299,6 +583,13 @@ export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSw
         peers.push(p);
     }
     if (!peers.length) return null;
+    // 手机开热点时 WebRTC 只能看到蜂窝默认网络，普通扫描发现不了热点网段；
+    // 非桌面端优先用原生 HTTP 桥按连接错误里的本机地址识别真实 /24 并校验同步服务。
+    const nativeGet = opts.nativeGet || (!isNodeModulesAvailable() ? createNativeHttpGet() : null);
+    if (nativeGet) {
+        const nativeRes = await nativeScanLanSyncServer(opts, nativeGet);
+        if (nativeRes) return nativeRes;
+    }
     const localIps = await localIpv4ForScan(opts.localIps);
     let candidates = buildCandidates(peers, localIps);
     const max = Math.max(1, Number(opts.maxCandidates) || 4500);
