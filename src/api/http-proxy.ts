@@ -6,6 +6,84 @@ import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require"
 export interface HttpProxyOptions {
     proxyUrl?: string;
     proxyBypass?: string;
+    /** TLS 自定义 CA 证书文件路径（PEM，桌面端；用于经代理访问的 HTTPS 目标或 HTTPS 代理） */
+    proxyCaPath?: string;
+    /** TLS 客户端证书文件路径（PEM，需与客户端私钥同时配置） */
+    proxyClientCertPath?: string;
+    /** TLS 客户端私钥文件路径（PEM，需与客户端证书同时配置） */
+    proxyClientKeyPath?: string;
+}
+
+export interface ProxyTlsMaterial {
+    ca?: string;
+    cert?: string;
+    key?: string;
+}
+
+/** 规范化代理 TLS 证书/私钥文件路径：去首尾空白与成对引号。 */
+export function normalizeProxyTlsPath(raw: unknown): string {
+    let s = typeof raw === "string" ? raw.trim() : "";
+    if (s.length >= 2 && ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("'") && s.endsWith("'")))) {
+        s = s.slice(1, -1).trim();
+    }
+    return s;
+}
+
+export function normalizeProxyTlsOptions(raw: unknown): {proxyCaPath: string; proxyClientCertPath: string; proxyClientKeyPath: string} {
+    const src = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+    return {
+        proxyCaPath: normalizeProxyTlsPath(src.proxyCaPath),
+        proxyClientCertPath: normalizeProxyTlsPath(src.proxyClientCertPath),
+        proxyClientKeyPath: normalizeProxyTlsPath(src.proxyClientKeyPath),
+    };
+}
+
+/** 客户端证书和私钥必须成对配置；返回错误文案，合法时返回空串。 */
+export function validateProxyTlsOptions(opts: Pick<HttpProxyOptions, "proxyClientCertPath" | "proxyClientKeyPath"> | null | undefined): string {
+    const cert = normalizeProxyTlsPath(opts?.proxyClientCertPath);
+    const key = normalizeProxyTlsPath(opts?.proxyClientKeyPath);
+    if (!!cert !== !!key) return "TLS 客户端证书与私钥必须同时配置";
+    return "";
+}
+
+export function hasProxyTlsOptions(opts: Pick<HttpProxyOptions, "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath"> | null | undefined): boolean {
+    return !!(normalizeProxyTlsPath(opts?.proxyCaPath) || normalizeProxyTlsPath(opts?.proxyClientCertPath) || normalizeProxyTlsPath(opts?.proxyClientKeyPath));
+}
+
+/** 读取代理 TLS 证书文件并构造 Node tls.connect/https.request 选项；自定义 CA 与内置根证书合并保留。 */
+export function loadProxyTlsMaterial(opts: Pick<HttpProxyOptions, "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath"> | null | undefined, reqOverride?: any): ProxyTlsMaterial {
+    const invalid = validateProxyTlsOptions(opts);
+    if (invalid) throw new Error(invalid);
+    const caPath = normalizeProxyTlsPath(opts?.proxyCaPath);
+    const certPath = normalizeProxyTlsPath(opts?.proxyClientCertPath);
+    const keyPath = normalizeProxyTlsPath(opts?.proxyClientKeyPath);
+    const out: ProxyTlsMaterial = {};
+    if (!caPath && !certPath && !keyPath) return out;
+    const req = reqOverride || getNativeRequire();
+    if (!req) throw new Error("当前环境不支持加载代理 TLS 证书");
+    let fs: any;
+    let tls: any;
+    try {
+        fs = req("fs");
+        tls = req("tls");
+    } catch (e) {
+        throw new Error(`无法加载 Node 文件/TLS 模块: ${e}`);
+    }
+    const readPem = (filePath: string, label: string): string => {
+        try {
+            return String(fs.readFileSync(filePath, "utf8"));
+        } catch (e) {
+            throw new Error(`读取${label}失败: ${filePath} (${(e as Error)?.message || e})`);
+        }
+    };
+    if (caPath) {
+        const ca = readPem(caPath, "代理 TLS CA 证书");
+        const roots = Array.isArray(tls?.rootCertificates) ? tls.rootCertificates as string[] : [];
+        out.ca = [...roots, ca].join("\n");
+    }
+    if (certPath) out.cert = readPem(certPath, "代理 TLS 客户端证书");
+    if (keyPath) out.key = readPem(keyPath, "代理 TLS 客户端私钥");
+    return out;
 }
 
 export function parseProxyUrl(raw: unknown): URL | null {
@@ -84,6 +162,7 @@ function connectTunnel(
     targetPort: number,
     timeoutMs: number,
     signal?: AbortSignal,
+    tlsMaterial?: ProxyTlsMaterial,
 ): Promise<any> {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
@@ -131,14 +210,16 @@ function connectTunnel(
             fail(proxyAbortError());
         };
         try {
-            connectReq = mod.request({
+            const requestOptions: Record<string, unknown> = {
                 host: proxy.hostname.replace(/^\[|\]$/g, ""),
                 port: Number(proxy.port) || (isHttpsProxy ? 443 : 80),
                 method: "CONNECT",
                 path: `${targetHost}:${targetPort}`,
                 headers,
                 timeout: timeoutMs,
-            }, (res: any, socket: any) => {
+            };
+            if (isHttpsProxy && tlsMaterial) Object.assign(requestOptions, tlsMaterial);
+            connectReq = mod.request(requestOptions, (res: any, socket: any) => {
                 cleanup();
                 if (settled) {
                     try {
@@ -212,7 +293,7 @@ function connectTunnel(
     });
 }
 
-function wrapTls(socket: any, hostname: string, timeoutMs: number, signal?: AbortSignal): Promise<any> {
+function wrapTls(socket: any, hostname: string, timeoutMs: number, signal?: AbortSignal, tlsMaterial?: ProxyTlsMaterial): Promise<any> {
     return new Promise((resolve, reject) => {
         if (signal?.aborted) {
             try {
@@ -277,6 +358,7 @@ function wrapTls(socket: any, hostname: string, timeoutMs: number, signal?: Abor
                 socket,
                 ALPNProtocols: ["http/1.1"],
             };
+            if (tlsMaterial) Object.assign(options, tlsMaterial);
             if (!net.isIP(hostname)) options.servername = hostname;
             tlsSocket = tls.connect(options, () => {
                 if (settled) return;
@@ -314,7 +396,13 @@ export async function openProxyTunnel(
     targetUrl: string,
     proxyUrl?: string,
     proxyBypass?: string,
-    opts: {timeoutMs?: number; signal?: AbortSignal} = {},
+    opts: {
+        timeoutMs?: number;
+        signal?: AbortSignal;
+        proxyCaPath?: string;
+        proxyClientCertPath?: string;
+        proxyClientKeyPath?: string;
+    } = {},
 ): Promise<ProxyTunnel | null> {
     if (!isNodeModulesAvailable()) return null;
     const proxy = parseProxyUrl(proxyUrl);
@@ -327,13 +415,16 @@ export async function openProxyTunnel(
     }
     if (target.protocol !== "http:" && target.protocol !== "https:") return null;
     if (shouldBypassProxy(target.hostname, proxyBypass)) return null;
+    const tlsInvalid = validateProxyTlsOptions(opts);
+    if (tlsInvalid) throw new Error(tlsInvalid);
+    const tlsMaterial = hasProxyTlsOptions(opts) ? loadProxyTlsMaterial(opts) : undefined;
     const timeoutMs = opts.timeoutMs && opts.timeoutMs > 0 ? opts.timeoutMs : 30_000;
     const host = target.hostname.replace(/^\[|\]$/g, "");
     const port = Number(target.port) || (target.protocol === "https:" ? 443 : 80);
-    const rawSocket = await connectTunnel(proxy, host, port, timeoutMs, opts.signal);
+    const rawSocket = await connectTunnel(proxy, host, port, timeoutMs, opts.signal, tlsMaterial);
     if (target.protocol === "https:") {
         try {
-            const tlsSocket = await wrapTls(rawSocket, host, timeoutMs, opts.signal);
+            const tlsSocket = await wrapTls(rawSocket, host, timeoutMs, opts.signal, tlsMaterial);
             return {socket: tlsSocket, target, proxy};
         } catch (e) {
             try {

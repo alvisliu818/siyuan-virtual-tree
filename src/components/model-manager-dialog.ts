@@ -5,7 +5,7 @@ import {Dialog, confirm, openTab, openWindow, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {isDetachedSiYuanWindow} from "../utils/window-role";
 import {normalizeAiProtocol, type AiProtocol} from "../api/ai";
-import {normalizeProxyBypass, normalizeProxyUrl} from "../api/http-proxy";
+import {normalizeProxyBypass, normalizeProxyUrl, normalizeProxyTlsPath, validateProxyTlsOptions} from "../api/http-proxy";
 import {cliProtocolLabel, isCliProtocol, verifyCliProvider, type CliProtocol} from "../api/cli-provider";
 import {
     catalogModels,
@@ -218,6 +218,9 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
                     <div class="syfe-mm__proxy-title"><span>网络代理</span><span class="syfe-mm__proxy-tag">全局</span></div>
                     <input class="b3-text-field fn__block" id="syfe-mm-proxy-url" value="${escapeHTML(state.proxyUrl)}" placeholder="http://127.0.0.1:7890" title="桌面端 AI 请求走此 HTTP(S) 代理；留空直连" />
                     <input class="b3-text-field fn__block" id="syfe-mm-proxy-bypass" value="${escapeHTML(state.proxyBypass)}" placeholder="排除主机：api.openai.com, localhost" title="逗号分隔；支持 .example.com / *.example.com 后缀匹配" />
+                    <input class="b3-text-field fn__block" id="syfe-mm-proxy-ca" value="${escapeHTML(state.proxyCaPath)}" placeholder="TLS 自定义 CA 文件路径（PEM，可选）" title="补充信任的 CA 证书文件路径（PEM）；与系统内置根证书合并" />
+                    <input class="b3-text-field fn__block" id="syfe-mm-proxy-cert" value="${escapeHTML(state.proxyClientCertPath)}" placeholder="TLS 客户端证书文件路径（PEM，可选）" title="客户端证书文件路径（PEM）；需与客户端私钥同时配置" />
+                    <input class="b3-text-field fn__block" id="syfe-mm-proxy-key" value="${escapeHTML(state.proxyClientKeyPath)}" placeholder="TLS 客户端私钥文件路径（PEM，可选）" title="客户端私钥文件路径（PEM）；需与客户端证书同时配置" />
                     <button class="b3-button b3-button--outline syfe-mm__proxy-save" id="syfe-mm-proxy-save">保存代理</button>
                     <div class="syfe-mm__proxy-status" id="syfe-mm-proxy-status">仅桌面端生效；留空直连</div>
                 </div>
@@ -238,6 +241,9 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
     const mainEl = dialog.element.querySelector("#syfe-mm-main") as HTMLElement;
     const proxyUrlInput = dialog.element.querySelector("#syfe-mm-proxy-url") as HTMLInputElement | null;
     const proxyBypassInput = dialog.element.querySelector("#syfe-mm-proxy-bypass") as HTMLInputElement | null;
+    const proxyCaInput = dialog.element.querySelector("#syfe-mm-proxy-ca") as HTMLInputElement | null;
+    const proxyCertInput = dialog.element.querySelector("#syfe-mm-proxy-cert") as HTMLInputElement | null;
+    const proxyKeyInput = dialog.element.querySelector("#syfe-mm-proxy-key") as HTMLInputElement | null;
     const proxyStatusEl = dialog.element.querySelector("#syfe-mm-proxy-status") as HTMLElement | null;
 
     const setProxyStatus = (text: string, isError = false): void => {
@@ -246,9 +252,9 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         proxyStatusEl.classList.toggle("syfe-mm__proxy-status--error", isError);
     };
 
-    // 把侧栏代理输入写回 state；strict=true 时拒绝非法代理 URL
+    // 把侧栏代理输入写回 state；strict=true 时拒绝非法代理 URL / 不完整客户端证书配置
     const commitProxyInputs = (strict: boolean): boolean => {
-        if (!proxyUrlInput && !proxyBypassInput) return true;
+        if (!proxyUrlInput && !proxyBypassInput && !proxyCaInput && !proxyCertInput && !proxyKeyInput) return true;
         const rawUrl = (proxyUrlInput?.value ?? state.proxyUrl).trim();
         const rawBypass = (proxyBypassInput?.value ?? state.proxyBypass).trim();
         const url = rawUrl ? normalizeProxyUrl(rawUrl) : "";
@@ -256,10 +262,26 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             setProxyStatus("代理 URL 无效，请填写 http://主机:端口", true);
             return false;
         }
+        const nextTls = {
+            proxyCaPath: normalizeProxyTlsPath(proxyCaInput?.value ?? state.proxyCaPath),
+            proxyClientCertPath: normalizeProxyTlsPath(proxyCertInput?.value ?? state.proxyClientCertPath),
+            proxyClientKeyPath: normalizeProxyTlsPath(proxyKeyInput?.value ?? state.proxyClientKeyPath),
+        };
+        const tlsError = validateProxyTlsOptions(nextTls);
+        if (strict && tlsError) {
+            setProxyStatus(tlsError, true);
+            return false;
+        }
         state.proxyUrl = url;
         state.proxyBypass = normalizeProxyBypass(rawBypass);
+        state.proxyCaPath = nextTls.proxyCaPath;
+        state.proxyClientCertPath = nextTls.proxyClientCertPath;
+        state.proxyClientKeyPath = nextTls.proxyClientKeyPath;
         if (proxyUrlInput) proxyUrlInput.value = url;
         if (proxyBypassInput) proxyBypassInput.value = state.proxyBypass;
+        if (proxyCaInput) proxyCaInput.value = state.proxyCaPath;
+        if (proxyCertInput) proxyCertInput.value = state.proxyClientCertPath;
+        if (proxyKeyInput) proxyKeyInput.value = state.proxyClientKeyPath;
         return true;
     };
 
@@ -638,7 +660,13 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             setStatus("拉取模型目录中…");
             setProxyStatus(state.proxyUrl ? (state.proxyBypass ? `代理 ${state.proxyUrl} · 排除 ${state.proxyBypass}` : `经代理 ${state.proxyUrl}`) : "直连（未配置代理）");
             try {
-                const list = await fetchProviderModels(snapshot, {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass});
+                const list = await fetchProviderModels(snapshot, {
+                    proxyUrl: state.proxyUrl,
+                    proxyBypass: state.proxyBypass,
+                    proxyCaPath: state.proxyCaPath,
+                    proxyClientCertPath: state.proxyClientCertPath,
+                    proxyClientKeyPath: state.proxyClientKeyPath,
+                });
                 snapshot.availableModels = list;
                 snapshot.verified = true;
                 renderMain();
@@ -685,7 +713,13 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
             setStatus(`批量测试 ${models.length} 个模型…`);
             let ok = 0;
             for (const model of models) {
-                const result = await testModel(p, model, {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass});
+                const result = await testModel(p, model, {
+                    proxyUrl: state.proxyUrl,
+                    proxyBypass: state.proxyBypass,
+                    proxyCaPath: state.proxyCaPath,
+                    proxyClientCertPath: state.proxyClientCertPath,
+                    proxyClientKeyPath: state.proxyClientKeyPath,
+                });
                 if (result.ok) ok++;
                 statuses.set(keyOf(p.id, model), {
                     kind: result.ok ? "ok" : "fail",
@@ -794,7 +828,10 @@ export async function openModelManagerDialog(plugin: Plugin, onSaved?: () => voi
         if (!commitProxyInputs(true)) return;
         const note = state.proxyUrl ? `代理已保存：${state.proxyUrl}` : "已关闭代理，恢复直连";
         void persist(note).then(ok => {
-            if (ok) setProxyStatus(state.proxyUrl ? (state.proxyBypass ? `已保存 · 代理 ${state.proxyUrl}（排除 ${state.proxyBypass}）` : `已保存 · 经代理 ${state.proxyUrl}`) : "已保存 · 直连");
+            if (ok) {
+                const tlsNote = state.proxyCaPath || state.proxyClientCertPath ? " · 自定义 TLS" : "";
+                setProxyStatus(state.proxyUrl ? (state.proxyBypass ? `已保存 · 代理 ${state.proxyUrl}（排除 ${state.proxyBypass}）${tlsNote}` : `已保存 · 经代理 ${state.proxyUrl}${tlsNote}`) : "已保存 · 直连");
+            }
         });
     });
 

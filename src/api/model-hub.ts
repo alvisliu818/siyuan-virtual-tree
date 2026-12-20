@@ -8,7 +8,7 @@
 import type {Plugin} from "siyuan";
 import {DEFAULT_AI_CONFIG, chatCompletion, normalizeAiProtocol, type AiConfig, type AiProtocol} from "./ai";
 import {httpRequest, type HttpRequestOptions} from "./http";
-import {normalizeProxyBypass, normalizeProxyUrl} from "./http-proxy";
+import {normalizeProxyBypass, normalizeProxyUrl, normalizeProxyTlsOptions} from "./http-proxy";
 import {fetchCliModels, isCliProtocol} from "./cli-provider";
 import {getKnownModels} from "../utils/model-pricing";
 
@@ -59,6 +59,11 @@ export interface ModelHubState {
     proxyUrl: string;
     /** 逗号分隔的代理排除主机列表 */
     proxyBypass: string;
+    /** 代理 TLS 自定义 CA 证书文件路径（PEM） */
+    proxyCaPath: string;
+    /** 代理 TLS 客户端证书/私钥文件路径（PEM，需成对配置） */
+    proxyClientCertPath: string;
+    proxyClientKeyPath: string;
 }
 
 export interface ResolvedModel {
@@ -67,6 +72,9 @@ export interface ResolvedModel {
     vision: boolean;
     proxyUrl?: string;
     proxyBypass?: string;
+    proxyCaPath?: string;
+    proxyClientCertPath?: string;
+    proxyClientKeyPath?: string;
 }
 
 function str(v: unknown, fallback = ""): string {
@@ -190,7 +198,11 @@ function normalizeRef(raw: any): ModelRef | null {
 }
 
 function emptyState(): ModelHubState {
-    return {version: 2, providers: [], chat: null, vision: null, proxyUrl: "", proxyBypass: ""};
+    return {
+        version: 2, providers: [], chat: null, vision: null,
+        proxyUrl: "", proxyBypass: "",
+        proxyCaPath: "", proxyClientCertPath: "", proxyClientKeyPath: "",
+    };
 }
 
 /** v1: profiles[] 每份配置只对应一个模型 */
@@ -231,6 +243,7 @@ function migrateV1(raw: any): ModelHubState {
 
 function normalizeState(raw: any): ModelHubState {
     if (raw && typeof raw === "object" && (raw.version === 2 || Array.isArray(raw.providers))) {
+        const tls = normalizeProxyTlsOptions(raw);
         return {
             version: 2,
             providers: Array.isArray(raw.providers)
@@ -240,6 +253,9 @@ function normalizeState(raw: any): ModelHubState {
             vision: normalizeRef(raw.vision),
             proxyUrl: normalizeProxyUrl(raw.proxyUrl),
             proxyBypass: normalizeProxyBypass(raw.proxyBypass),
+            proxyCaPath: tls.proxyCaPath,
+            proxyClientCertPath: tls.proxyClientCertPath,
+            proxyClientKeyPath: tls.proxyClientKeyPath,
         };
     }
     return migrateV1(raw);
@@ -322,6 +338,7 @@ export async function loadModelHub(plugin: Plugin): Promise<ModelHubState> {
 
 export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promise<void> {
     fixRefs(state);
+    const tls = normalizeProxyTlsOptions(state);
     await plugin.saveData(STORAGE_MODEL_HUB, {
         version: 2,
         providers: state.providers.map(p => ({
@@ -345,6 +362,9 @@ export async function saveModelHub(plugin: Plugin, state: ModelHubState): Promis
         vision: state.vision,
         proxyUrl: normalizeProxyUrl(state.proxyUrl),
         proxyBypass: normalizeProxyBypass(state.proxyBypass),
+        proxyCaPath: tls.proxyCaPath,
+        proxyClientCertPath: tls.proxyClientCertPath,
+        proxyClientKeyPath: tls.proxyClientKeyPath,
     });
 }
 
@@ -375,6 +395,9 @@ export function resolveModel(state: ModelHubState, ref: ModelRef | null): Resolv
         vision: provider.visionModels.includes(ref.model),
         proxyUrl: state.proxyUrl,
         proxyBypass: state.proxyBypass,
+        proxyCaPath: state.proxyCaPath,
+        proxyClientCertPath: state.proxyClientCertPath,
+        proxyClientKeyPath: state.proxyClientKeyPath,
     };
 }
 
@@ -390,6 +413,9 @@ export function allModels(state: ModelHubState): ResolvedModel[] {
                 vision: provider.visionModels.includes(model),
                 proxyUrl: state.proxyUrl,
                 proxyBypass: state.proxyBypass,
+                proxyCaPath: state.proxyCaPath,
+                proxyClientCertPath: state.proxyClientCertPath,
+                proxyClientKeyPath: state.proxyClientKeyPath,
             });
         }
     }
@@ -412,6 +438,7 @@ export function visionModel(state: ModelHubState): ResolvedModel | null {
 
 export function toAiConfig(resolved: ResolvedModel): AiConfig {
     const custom = resolved.provider.modelPrompts?.[resolved.model];
+    const tls = normalizeProxyTlsOptions(resolved);
     return {
         baseUrl: resolved.provider.baseUrl,
         apiKey: resolved.provider.apiKey,
@@ -422,6 +449,9 @@ export function toAiConfig(resolved: ResolvedModel): AiConfig {
         cliReasoningEffort: resolved.provider.cliReasoningEffort || "low",
         proxyUrl: normalizeProxyUrl(resolved.proxyUrl),
         proxyBypass: normalizeProxyBypass(resolved.proxyBypass),
+        proxyCaPath: tls.proxyCaPath,
+        proxyClientCertPath: tls.proxyClientCertPath,
+        proxyClientKeyPath: tls.proxyClientKeyPath,
     };
 }
 
@@ -435,13 +465,17 @@ function modelsEndpoint(baseUrl: string): {url: string; ollama: boolean} {
 /** 拉取模型目录：OpenAI 兼容 /models、Ollama /api/tags、Anthropic /models 或 Gemini /models。 */
 export async function fetchProviderModels(
     provider: Pick<ModelProvider, "baseUrl" | "apiKey"> & {protocol?: AiProtocol | string; cliPath?: string; cliReasoningEffort?: string},
-    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass">,
+    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass" | "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath">,
 ): Promise<string[]> {
     const protocol = normalizeAiProtocol(provider.protocol);
     if (isCliProtocol(protocol)) return fetchCliModels(protocol, provider.cliPath);
-    const proxyOpts: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass"> = {
+    const tls = normalizeProxyTlsOptions(proxy);
+    const proxyOpts: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass" | "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath"> = {
         proxyUrl: normalizeProxyUrl(proxy?.proxyUrl),
         proxyBypass: normalizeProxyBypass(proxy?.proxyBypass),
+        proxyCaPath: tls.proxyCaPath,
+        proxyClientCertPath: tls.proxyClientCertPath,
+        proxyClientKeyPath: tls.proxyClientKeyPath,
     };
     const baseUrl = str(provider.baseUrl);
     if (!baseUrl) throw new Error("请先填写 API 地址");
@@ -528,17 +562,21 @@ export async function fetchProviderModels(
 export async function testModel(
     provider: ModelProvider,
     model: string,
-    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass">,
+    proxy?: Pick<HttpRequestOptions, "proxyUrl" | "proxyBypass" | "proxyCaPath" | "proxyClientCertPath" | "proxyClientKeyPath">,
 ): Promise<{ok: boolean; note: string; latencyMs: number}> {
     if (!model) return {ok: false, note: "模型名为空", latencyMs: 0};
     const started = Date.now();
     try {
+        const tls = normalizeProxyTlsOptions(proxy);
         await chatCompletion(toAiConfig({
             provider,
             model,
             vision: provider.visionModels.includes(model),
             proxyUrl: normalizeProxyUrl(proxy?.proxyUrl),
             proxyBypass: normalizeProxyBypass(proxy?.proxyBypass),
+            proxyCaPath: tls.proxyCaPath,
+            proxyClientCertPath: tls.proxyClientCertPath,
+            proxyClientKeyPath: tls.proxyClientKeyPath,
         }), [
             {role: "user", content: "回复 pong"},
         ]);

@@ -1,7 +1,7 @@
 // OpenAI 兼容 Chat Completions 客户端(llm-hub 的最小可用版)
 // 支持普通与流式对话；模型配置由 api/model-hub.ts 提供。
 import {httpRequest, httpStreamRequest} from "./http";
-import {normalizeProxyBypass, normalizeProxyUrl} from "./http-proxy";
+import {normalizeProxyBypass, normalizeProxyUrl, normalizeProxyTlsOptions} from "./http-proxy";
 import {cliChatStream, isCliProtocol, type CliProtocol} from "./cli-provider";
 import {makeAiUsage, type AiUsage} from "../utils/model-pricing";
 
@@ -22,6 +22,11 @@ export interface AiConfig {
     proxyUrl?: string;
     /** 逗号分隔的代理排除主机列表（如 api.openai.com, localhost） */
     proxyBypass?: string;
+    /** 代理 TLS 自定义 CA 证书文件路径（PEM） */
+    proxyCaPath?: string;
+    /** 代理 TLS 客户端证书/私钥文件路径（PEM，需成对配置） */
+    proxyClientCertPath?: string;
+    proxyClientKeyPath?: string;
 }
 
 export function normalizeAiProtocol(raw: unknown): AiProtocol {
@@ -82,6 +87,7 @@ export const DEFAULT_AI_CONFIG: AiConfig = {
 };
 
 export function normalizeAiConfig(raw: any): AiConfig {
+    const tls = normalizeProxyTlsOptions(raw || {});
     return {
         baseUrl: String(raw?.baseUrl || DEFAULT_AI_CONFIG.baseUrl).trim(),
         apiKey: String(raw?.apiKey || "").trim(),
@@ -92,14 +98,24 @@ export function normalizeAiConfig(raw: any): AiConfig {
         cliReasoningEffort: String(raw?.cliReasoningEffort || "low").trim() || "low",
         proxyUrl: normalizeProxyUrl(raw?.proxyUrl),
         proxyBypass: normalizeProxyBypass(raw?.proxyBypass),
+        proxyCaPath: tls.proxyCaPath,
+        proxyClientCertPath: tls.proxyClientCertPath,
+        proxyClientKeyPath: tls.proxyClientKeyPath,
     };
 }
 
 /** 仅当配置了合法代理 URL 时才附带代理参数，避免无意义字段干扰请求选项。 */
-function httpProxyOptions(cfg: AiConfig): {proxyUrl?: string; proxyBypass?: string} {
+function httpProxyOptions(cfg: AiConfig): {proxyUrl?: string; proxyBypass?: string; proxyCaPath?: string; proxyClientCertPath?: string; proxyClientKeyPath?: string} {
     const proxyUrl = normalizeProxyUrl(cfg.proxyUrl);
     if (!proxyUrl) return {};
-    return {proxyUrl, proxyBypass: normalizeProxyBypass(cfg.proxyBypass)};
+    const tls = normalizeProxyTlsOptions(cfg);
+    return {
+        proxyUrl,
+        proxyBypass: normalizeProxyBypass(cfg.proxyBypass),
+        proxyCaPath: tls.proxyCaPath,
+        proxyClientCertPath: tls.proxyClientCertPath,
+        proxyClientKeyPath: tls.proxyClientKeyPath,
+    };
 }
 
 function endpointOf(baseUrl: string): string {

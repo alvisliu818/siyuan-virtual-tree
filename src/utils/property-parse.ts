@@ -156,6 +156,46 @@ export function splitFrontmatter(text: string): {raw: string; body: string} | nu
     return {raw: m[1], body: src.slice(m[0].length)};
 }
 
+function yamlScalar(value: string): string {
+    const v = String(value ?? "");
+    if (/^[A-Za-z0-9._-]+$/.test(v)) return v;
+    return JSON.stringify(v);
+}
+
+/**
+ * 写入/更新 Markdown YAML frontmatter 的顶层标量字段，保留 BOM、换行风格、其余字段与正文。
+ * 没有 frontmatter 时在文件头创建；已有字段若是多行块/列表则整体替换为单行标量。
+ */
+export function setFrontmatterProperty(text: string, key: string, value: string): string {
+    const source = String(text ?? "");
+    const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const plain = bom ? source.slice(1) : source;
+    const prop = String(key || "").trim();
+    if (!prop) return source;
+    const eol = /\r\n/.test(plain) ? "\r\n" : "\n";
+    const rendered = `${prop}: ${yamlScalar(value)}`;
+    const m = /^(---[ \t]*\r?\n)([\s\S]*?)(\r?\n---[ \t]*(?:\r?\n|$))/.exec(plain);
+    if (!m) {
+        return bom + `---${eol}${rendered}${eol}---${eol}` + plain;
+    }
+    const lines = m[2].split(/\r?\n/);
+    const out: string[] = [];
+    let replaced = false;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const kv = /^([^ \t#][^:]*):(.*)$/.exec(line);
+        if (kv && unquote(kv[1]) === prop) {
+            out.push(rendered);
+            replaced = true;
+            while (i + 1 < lines.length && /^[ \t]+\S/.test(lines[i + 1])) i++;
+            continue;
+        }
+        out.push(line);
+    }
+    if (!replaced) out.push(rendered);
+    return bom + m[1] + out.join(eol) + m[3] + plain.slice(m[0].length);
+}
+
 /** 解析顶层 YAML 标量/数组。嵌套映射只保留顶层的键,不尝试还原对象。 */
 export function parsePropertyFields(raw: string): {fields: Record<string, string>; lists: Record<string, string[]>} {
     const fields: Record<string, string> = {};

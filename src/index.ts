@@ -1861,7 +1861,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 联网搜索/外部文本请求复用模型管理中的显式 HTTP(S) 代理与排除列表（每次请求现读最新配置）
         configureWebSearchProxyResolver(async () => {
             const state = await loadModelHub(this as any);
-            return {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass};
+            return {
+                proxyUrl: state.proxyUrl,
+                proxyBypass: state.proxyBypass,
+                proxyCaPath: state.proxyCaPath,
+                proxyClientCertPath: state.proxyClientCertPath,
+                proxyClientKeyPath: state.proxyClientKeyPath,
+            };
         });
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
@@ -6742,7 +6748,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试钩子：验证 Node 传输层显式代理（非流式 + 流式）。 */
     async testHttpProxyForTest(
         url: string,
-        opts: {proxyUrl?: string; proxyBypass?: string} = {},
+        opts: {proxyUrl?: string; proxyBypass?: string; proxyCaPath?: string; proxyClientCertPath?: string; proxyClientKeyPath?: string} = {},
     ): Promise<{status: number; text: string; streamStatus: number; streamText: string; streamChunkBytes: number}> {
         const resp = await httpRequest(url, {method: "GET", ...opts});
         let streamChunkBytes = 0;
@@ -7928,8 +7934,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 测试/诊断用:联网搜索显式代理覆盖与受控文本请求（不改变持久化配置）
-    setWebSearchProxyForTest(proxyUrl: string, proxyBypass = ""): void {
-        setWebSearchProxyOverrideForTest(proxyUrl, proxyBypass);
+    setWebSearchProxyForTest(proxyUrl: string, proxyBypass = "", proxyTls: {proxyCaPath?: string; proxyClientCertPath?: string; proxyClientKeyPath?: string} = {}): void {
+        setWebSearchProxyOverrideForTest(proxyUrl, proxyBypass, proxyTls);
     }
 
     resolveWebSearchProxyForTest() {
@@ -9198,7 +9204,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         propertyBrowserBtn.className = "b3-button b3-button--outline";
         propertyBrowserBtn.textContent = "打开属性画廊…";
         propertyBrowserBtn.addEventListener("click", () => openPropertyBrowserDialog(this));
-        addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：扫描 Markdown 的 YAML frontmatter，以卡片/列表/表格/动态视图按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和相对更新时间；右键卡片可新标签页/右侧分栏打开、设置本地封面适配或确认后移入回收站删除，设置可控制视图启用与排序、筛选区显示和每分钟时间刷新", propertyBrowserBtn);
+        addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：扫描 Markdown 的 YAML frontmatter，以卡片/列表/表格/动态视图按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和相对更新时间；右键卡片可新标签页/右侧分栏打开、将封面适配写回 Markdown frontmatter（属性名可设置，无 frontmatter 自动创建）或确认后移入回收站删除，设置可控制视图启用与排序、筛选区显示和每分钟时间刷新", propertyBrowserBtn);
 
         const propertyQueryBtn = document.createElement("button");
         propertyQueryBtn.className = "b3-button b3-button--outline";
