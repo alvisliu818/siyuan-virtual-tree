@@ -110,6 +110,46 @@ function resetCacheIfStale(): void {
     }
 }
 
+function dropFileCache(path: string): void {
+    textCache.delete(path);
+    vectorCache.delete(path);
+}
+
+/** Vault 工具新建文件后同步扫描缓存；缓存已初始化时直接追加，避免下次按文件名查找重新扫描全库。 */
+export function noteScanCacheAfterCreate(path: string): void {
+    dropFileCache(path);
+    if (cacheAt > 0 && !cachedPaths.includes(path)) {
+        cachedPaths = [...cachedPaths, path].sort((a, b) => a.localeCompare(b));
+        cacheAt = Date.now();
+    }
+}
+
+/** Vault 工具修改正文后只丢弃该文件的正文/向量缓存。 */
+export function noteScanCacheAfterEdit(path: string): void {
+    dropFileCache(path);
+}
+
+/** Vault 工具删除文件后同步扫描缓存。 */
+export function noteScanCacheAfterDelete(path: string): void {
+    dropFileCache(path);
+    if (cacheAt > 0) {
+        cachedPaths = cachedPaths.filter(p => p !== path);
+        cacheAt = Date.now();
+    }
+}
+
+/** Vault 工具重命名/移动文件后同步扫描缓存。 */
+export function noteScanCacheAfterRename(oldPath: string, newPath: string): void {
+    dropFileCache(oldPath);
+    dropFileCache(newPath);
+    if (cacheAt > 0) {
+        const next = cachedPaths.filter(p => p !== oldPath && p !== newPath);
+        next.push(newPath);
+        cachedPaths = next.sort((a, b) => a.localeCompare(b));
+        cacheAt = Date.now();
+    }
+}
+
 /** 扫描并列出库内可检索的 Markdown 文件（60 秒内复用路径缓存）。 */
 export async function listMarkdownFiles(maxFiles = MAX_FILES, force = false): Promise<string[]> {
     resetCacheIfStale();
