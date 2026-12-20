@@ -66,6 +66,10 @@ export interface MediaPrefs {
     /** 悬浮视频窗口尺寸（拖动缩放手柄后记忆） */
     floatVideoWidth?: number;
     floatVideoHeight?: number;
+    /** 音频页签是否显示增强波形（参考 audio-recorder Waveform） */
+    showWaveform: boolean;
+    /** 音频页签是否开启实时语音增强（参考 audio-recorder LiveVoiceBoost） */
+    voiceBoost: boolean;
 }
 
 const STORAGE_KEY = "syfe-media-prefs-v1";
@@ -78,6 +82,8 @@ export const DEFAULT_MEDIA_PREFS: MediaPrefs = {
     leaveAudio: "keep",
     leaveVideo: "keep",
     shortcuts: defaultMediaShortcuts(),
+    showWaveform: true,
+    voiceBoost: false,
 };
 
 export function normalizeMediaPrefs(raw: any): MediaPrefs {
@@ -104,6 +110,8 @@ export function normalizeMediaPrefs(raw: any): MediaPrefs {
     if (typeof raw.floatVideoHeight === "number" && isFinite(raw.floatVideoHeight) && raw.floatVideoHeight > 0) {
         out.floatVideoHeight = Math.max(80, Math.round(raw.floatVideoHeight));
     }
+    if (typeof raw.showWaveform === "boolean") out.showWaveform = raw.showWaveform;
+    if (typeof raw.voiceBoost === "boolean") out.voiceBoost = raw.voiceBoost;
     return out;
 }
 

@@ -46,6 +46,9 @@ import {
 } from "../utils/media-marks";
 import {activeLyricIndex, LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
 import {parseAudioMetadata} from "../utils/audio-metadata";
+import {extractWaveformPeaks, sharedWaveformCache, waveformContentKey} from "../utils/audio-waveform";
+import {MediaWaveformView, type WaveformMarkOverlay} from "../utils/media-waveform-view";
+import {VoiceBoostController} from "../utils/audio-voice-boost";
 import {parseKeyframes} from "../utils/media-keyframes";
 import {copyVideoFrameToClipboard, saveVideoFrameAsAsset} from "../utils/media-screenshot";
 import {insertTimestampIntoMediaQueue} from "../utils/media-timestamp-queue";
@@ -337,6 +340,8 @@ interface PlayerDOM {
     noteBtn: HTMLButtonElement;
     transcribeBtn: HTMLButtonElement;
     audioToolsBtn: HTMLButtonElement;
+    waveformBtn: HTMLButtonElement;
+    voiceBoostBtn: HTMLButtonElement;
 }
 
 // 构建播放器 DOM,返回关键节点引用
@@ -356,6 +361,8 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text syfe-media__rate" data-action="rate" title="播放倍速">1.0x</button>
                 <button class="b3-button b3-button--text" data-action="loop" title="循环播放">循环</button>
+                <button class="b3-button b3-button--text" data-action="waveform" title="显示/隐藏音频波形，点击或拖动波形定位">波形</button>
+                <button class="b3-button b3-button--text" data-action="voiceboost" title="语音增强：80Hz 高通滤波 + 动态压缩（仅音频）">语音增强</button>
                 <button class="b3-button b3-button--text" data-action="subtitle" title="同名 .srt/.vtt/.lrc/.ass 字幕" disabled>字幕</button>
                 <span class="syfe-media__sep"></span>
                 <button class="b3-button b3-button--text" data-action="loop-a" title="把当前时间设为 A 点">A</button>
@@ -402,6 +409,8 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         toolbar: container.querySelector(".syfe-media__toolbar") as HTMLElement,
         rateBtn: container.querySelector('[data-action="rate"]') as HTMLButtonElement,
         loopBtn: container.querySelector('[data-action="loop"]') as HTMLButtonElement,
+        waveformBtn: container.querySelector('[data-action="waveform"]') as HTMLButtonElement,
+        voiceBoostBtn: container.querySelector('[data-action="voiceboost"]') as HTMLButtonElement,
         subtitleBtn: container.querySelector('[data-action="subtitle"]') as HTMLButtonElement,
         loopABtn: container.querySelector('[data-action="loop-a"]') as HTMLButtonElement,
         loopBBtn: container.querySelector('[data-action="loop-b"]') as HTMLButtonElement,
@@ -474,6 +483,18 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     let measuredFrameDuration: number | null = null;
     let lastFrameTime: number | null = null;
     let lastScreenshotUrl = "";
+    // 增强波形与实时语音增强（参考 audio-recorder Waveform / LiveVoiceBoost）
+    let waveformView: MediaWaveformView | null = null;
+    let waveformBox: HTMLElement | null = null;
+    let waveformPeaks: number[] = [];
+    let waveformReady = false;
+    let waveformPending = false;
+    let waveformFailed = false;
+    let waveformSeq = 0;
+    let waveBuf: ArrayBuffer | null = null;
+    let voiceBoost: VoiceBoostController | null = null;
+    let voiceBoostEnabled = !!prefs.voiceBoost;
+    let voiceBoostSupported = !!(window.AudioContext || (window as any).webkitAudioContext);
 
     const currentMedia = () => mediaEl;
 
@@ -518,6 +539,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.copyFrameBtn.style.display = isVideo ? "" : "none";
         dom.transcribeBtn.style.display = isVideo ? "none" : "";
         dom.audioToolsBtn.style.display = isVideo ? "none" : "";
+        dom.waveformBtn.style.display = isVideo ? "none" : "";
+        dom.voiceBoostBtn.style.display = isVideo ? "none" : "";
         dom.stepModeBtn.textContent = stepMode === "frame" ? "帧" : stepMode === "keyframe" ? "关键帧" : "5秒";
         dom.stepModeBtn.title = stepMode === "frame"
             ? "当前步长：逐帧（点击切换为关键帧）"
@@ -565,6 +588,24 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             ? `A-B 区间循环：${formatDuration(loopA)} – ${formatDuration(loopB)}`
             : "A-B 区间循环（先设 A、B 两点）";
         dom.abClearBtn.disabled = loopA === null && loopB === null;
+        const remoteAudio = /^https?:\/\//i.test(path);
+        dom.waveformBtn.classList.toggle("syfe-media__btn--active", kind === "audio" && prefs.showWaveform);
+        dom.waveformBtn.disabled = kind !== "audio" || remoteAudio;
+        dom.waveformBtn.title = kind !== "audio"
+            ? "仅音频支持波形"
+            : remoteAudio
+                ? "远程音频不生成本地波形"
+                : prefs.showWaveform ? "隐藏音频波形" : "显示音频波形（点击或拖动波形定位）";
+        dom.voiceBoostBtn.classList.toggle("syfe-media__btn--active", kind === "audio" && voiceBoostEnabled);
+        dom.voiceBoostBtn.disabled = kind !== "audio" || !voiceBoostSupported;
+        dom.voiceBoostBtn.title = kind !== "audio"
+            ? "仅音频支持语音增强"
+            : !voiceBoostSupported
+                ? "当前环境不支持 WebAudio 语音增强"
+                : voiceBoostEnabled
+                    ? "关闭语音增强（80Hz 高通滤波 + 动态压缩）"
+                    : "开启语音增强：80Hz 高通滤波 + 动态压缩（不修改原文件）";
+        syncWaveformOverlay();
         syncSubtitleButton();
     }
 
@@ -595,6 +636,159 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             subtitleUrl = "";
         }
         syncSubtitleButton();
+    }
+
+    function currentWaveformProgress(media: HTMLMediaElement | null): number {
+        const dur = media?.duration;
+        if (!media || !Number.isFinite(dur) || !dur || dur <= 0) return 0;
+        return Math.max(0, Math.min(1, (media.currentTime || 0) / dur));
+    }
+
+    function syncWaveformOverlay(): void {
+        if (!waveformView) return;
+        const media = currentMedia();
+        const dur = media && Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+        const overlay: WaveformMarkOverlay[] = marks.map(m => ({
+            t: m.t,
+            kind: (m.kind || MARKER_KIND.bookmark) === MARKER_KIND.chapter ? "chapter" : "bookmark",
+            ...(m.color ? {color: m.color} : {}),
+        }));
+        waveformView.setMarks(overlay, dur);
+        waveformView.setRange(loopA, loopB, dur);
+    }
+
+    function disposeWaveform(): void {
+        waveformSeq++;
+        waveformView?.destroy();
+        waveformView = null;
+        waveformBox = null;
+        waveformPeaks = [];
+        waveformReady = false;
+        waveformPending = false;
+        waveformFailed = false;
+        waveBuf = null;
+    }
+
+    function startWaveform(media: HTMLMediaElement | null): void {
+        if (!waveformView || !waveBuf || kind !== "audio" || /^https?:\/\//i.test(path)) return;
+        if (waveformPending || waveformReady) {
+            if (waveformReady) {
+                waveformView.setProgress(currentWaveformProgress(media));
+                syncWaveformOverlay();
+                try {
+                    waveformView.draw();
+                } catch {
+                    // 忽略
+                }
+            }
+            return;
+        }
+        const seq = ++waveformSeq;
+        const buf = waveBuf;
+        const target = path;
+        waveformPending = true;
+        waveformFailed = false;
+        waveformView.setState("loading", "正在分析波形…");
+        let cacheKey = "";
+        try {
+            cacheKey = waveformContentKey(target, new Uint8Array(buf));
+        } catch {
+            cacheKey = `${target}:${buf.byteLength}`;
+        }
+        const cached = sharedWaveformCache.get(cacheKey);
+        if (cached) {
+            waveformPeaks = cached;
+            waveformReady = true;
+            waveformPending = false;
+            waveformView.setPeaks(cached, true);
+            waveformView.setProgress(currentWaveformProgress(media));
+            syncWaveformOverlay();
+            syncToolbar();
+            return;
+        }
+        void extractWaveformPeaks(buf, undefined, {
+            chunkBuckets: 32,
+            shouldAbort: () => seq !== waveformSeq || !waveformView,
+            onProgress: peaks => {
+                if (seq !== waveformSeq || !waveformView) return;
+                waveformView.setPeaks(peaks, false);
+                waveformView.setProgress(currentWaveformProgress(media));
+            },
+        }).then(res => {
+            if (seq !== waveformSeq || !waveformView) return;
+            sharedWaveformCache.set(cacheKey, res.peaks);
+            waveformPeaks = res.peaks;
+            waveformReady = true;
+            waveformPending = false;
+            waveformView.setPeaks(res.peaks, true);
+            waveformView.setProgress(currentWaveformProgress(media));
+            syncWaveformOverlay();
+            syncToolbar();
+        }).catch(e => {
+            if (seq !== waveformSeq || !waveformView) return;
+            waveformPeaks = [];
+            waveformReady = false;
+            waveformPending = false;
+            waveformFailed = true;
+            waveformView.setPeaks([], false);
+            const msg = String((e as Error)?.message || e || "");
+            waveformView.setState("error", msg.includes("过大") ? "文件过大，已跳过波形" : "波形不可用（解码失败）");
+            syncToolbar();
+        });
+    }
+
+    function toggleWaveform(): void {
+        if (kind !== "audio") return;
+        if (/^https?:\/\//i.test(path)) {
+            showMessage("远程音频不生成本地波形", 2400, "info");
+            return;
+        }
+        prefs.showWaveform = !prefs.showWaveform;
+        saveMediaPrefs(prefs);
+        if (waveformBox) waveformBox.style.display = prefs.showWaveform ? "" : "none";
+        if (prefs.showWaveform) {
+            const media = currentMedia();
+            if (waveformView && !waveformReady && !waveformPending) {
+                startWaveform(media);
+            } else if (waveformView) {
+                waveformView.setProgress(currentWaveformProgress(media));
+                syncWaveformOverlay();
+                try {
+                    waveformView.draw();
+                } catch {
+                    // 忽略
+                }
+            }
+        }
+        syncToolbar();
+    }
+
+    function disposeVoiceBoost(): void {
+        voiceBoost?.dispose();
+        voiceBoost = null;
+    }
+
+    async function toggleVoiceBoost(): Promise<boolean> {
+        if (kind !== "audio" || !voiceBoost) return false;
+        if (!voiceBoostSupported) {
+            showMessage("当前环境不支持 WebAudio 语音增强", 2400, "info");
+            return false;
+        }
+        const next = !voiceBoostEnabled;
+        const ok = await voiceBoost.setEnabled(next);
+        if (!ok) {
+            voiceBoostSupported = false;
+            voiceBoostEnabled = false;
+            showMessage("语音增强初始化失败（当前环境不支持）", 2600, "info");
+            syncToolbar();
+            return false;
+        }
+        voiceBoostEnabled = next;
+        prefs.voiceBoost = next;
+        saveMediaPrefs(prefs);
+        syncToolbar();
+        showMessage(next ? "语音增强已开启：80Hz 高通滤波 + 动态压缩" : "语音增强已关闭", 2200, "info");
+        return true;
     }
 
     function renderAudioLyrics(loaded: LoadedLyrics | null): void {
@@ -819,6 +1013,14 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
     const onPrefsChanged = () => {
         prefs = loadMediaPrefs();
+        if (waveformBox) waveformBox.style.display = prefs.showWaveform ? "" : "none";
+        if (kind === "audio" && voiceBoost && prefs.voiceBoost !== voiceBoostEnabled) {
+            voiceBoostEnabled = !!prefs.voiceBoost;
+            void voiceBoost.setEnabled(voiceBoostEnabled).then(ok => {
+                if (!ok) { voiceBoostSupported = false; voiceBoostEnabled = false; }
+                syncToolbar();
+            });
+        }
         if (mediaEl) syncToolbar();
     };
     window.addEventListener("syfe-media-prefs-changed", onPrefsChanged);
@@ -874,6 +1076,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             floatPlaceholder = null;
         }
         dom.stage.classList.remove("syfe-media__stage--floating");
+        disposeWaveform();
+        disposeVoiceBoost();
         mediaEl = null;
         path = target;
         kind = getMediaKind(target) || "video";
@@ -992,6 +1196,18 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             (media as HTMLVideoElement).playsInline = true;
             setupFrameTracking(media as HTMLVideoElement, loadSeq);
         }
+        voiceBoost = new VoiceBoostController(media);
+        voiceBoostSupported = !!(window.AudioContext || (window as any).webkitAudioContext);
+        if (kind === "audio" && voiceBoostEnabled && voiceBoostSupported) {
+            void voiceBoost.setEnabled(true).then(ok => {
+                if (loadSeq !== loadEpoch) return;
+                if (!ok) {
+                    voiceBoostSupported = false;
+                    voiceBoostEnabled = false;
+                }
+                syncToolbar();
+            });
+        }
         mediaEl = media;
         if (resume) {
             media.addEventListener("loadedmetadata", () => {
@@ -1013,16 +1229,27 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 syncToolbar();
             }, {once: true});
         }
+        media.addEventListener("play", () => {
+            if (loadSeq !== loadEpoch) return;
+            void voiceBoost?.resume();
+        });
         media.addEventListener("loadedmetadata", () => {
             if (loadSeq !== loadEpoch) return;
             updateInfo();
             if (marks.length > 0) renderMarks();
+            if (kind === "audio") {
+                waveformView?.setProgress(currentWaveformProgress(media));
+                syncWaveformOverlay();
+            }
         });
         media.addEventListener("timeupdate", () => {
             if (loadSeq !== loadEpoch) return;
             updateActiveMarker();
             if (kind !== "audio") return;
             updateLyricsHighlight(media.currentTime || 0);
+            if (waveformView && media.duration && isFinite(media.duration)) {
+                waveformView.setProgress(media.currentTime / media.duration);
+            }
         });
         media.addEventListener("error", () => {
             if (loadSeq !== loadEpoch) return;
@@ -1076,14 +1303,41 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
         media.src = url;
         dom.stage.innerHTML = "";
+        waveBuf = null;
         if (kind === "audio") {
+            const local = !remote && !!buf;
             const card = document.createElement("div");
-            card.className = "syfe-media__audio-card";
+            card.className = "syfe-media__audio-card" + (local ? " syfe-media__audio-card--wave" : "");
             card.innerHTML = `
                 <div class="syfe-media__audio-icon"><svg><use xlink:href="#iconRecord"></use></svg></div>
                 <div class="syfe-media__audio-name" title="${escapeHTML(basename(target))}">${escapeHTML(basename(target))}</div>`;
+            if (local) {
+                waveBuf = buf;
+                const box = document.createElement("div");
+                box.className = "syfe-media__wavebox";
+                waveformBox = box;
+                waveformView = new MediaWaveformView({
+                    onSeek: fraction => {
+                        const mediaNow = currentMedia();
+                        if (!mediaNow || !Number.isFinite(mediaNow.duration) || mediaNow.duration <= 0) return;
+                        try {
+                            mediaNow.currentTime = Math.max(0, Math.min(mediaNow.duration, fraction * mediaNow.duration));
+                        } catch {
+                            // 元数据未就绪
+                        }
+                        waveformView?.setProgress(fraction);
+                    },
+                });
+                box.appendChild(waveformView.element);
+                box.style.display = prefs.showWaveform ? "" : "none";
+                card.appendChild(box);
+            }
             card.appendChild(media);
             dom.stage.appendChild(card);
+            if (local) {
+                if (prefs.showWaveform) startWaveform(media);
+                else waveformView?.setState("idle", "波形已隐藏（点击工具栏「波形」显示）");
+            }
         } else {
             dom.stage.appendChild(media);
         }
@@ -1392,6 +1646,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         if (marks.length === 0) {
             dom.marksEl.innerHTML = "";
             dom.marksEl.style.display = "none";
+            syncWaveformOverlay();
             return;
         }
         dom.marksEl.style.display = "";
@@ -1402,6 +1657,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const chapterCount = chapters(marks).length;
         dom.marksEl.innerHTML = `<div class="syfe-media__markstitle"><span>标记 (${marks.length}) · 书签 ${marks.length - chapterCount} / 章节 ${chapterCount}</span><span class="syfe-media__markstitle-actions"><button class="b3-button b3-button--text" data-act="copy-chapters" title="复制全部章节的 Markdown 链接目录">复制章节目录</button><button class="b3-button b3-button--text" data-act="export-list" title="导出时间码列表到同目录 .chapters.txt">导出 TXT</button><button class="b3-button b3-button--text" data-act="export-cue" title="导出 CUE 章节表到同目录 .cue（仅章节）">导出 CUE</button><button class="b3-button b3-button--text" data-act="export-outline" title="导出可点击 Markdown 大纲到同目录 .chapters.md">导出 MD</button></span></div>`;
         for (const info of rows) dom.marksEl.appendChild(marksRow(info.mark, info.segmentSeconds));
+        syncWaveformOverlay();
     }
 
     function updateActiveMarker(): void {
@@ -1853,6 +2109,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             case "loop":
                 toggleLoop();
                 break;
+            case "waveform":
+                toggleWaveform();
+                break;
+            case "voiceboost":
+                void toggleVoiceBoost();
+                break;
             case "subtitle":
                 toggleSubtitle();
                 break;
@@ -2072,6 +2334,14 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 case "togglePip": togglePip(); return true;
                 case "toggleSubtitle": toggleSubtitle(); return true;
                 case "toggleFloat": startFloating(); return true;
+                case "toggleWaveform": toggleWaveform(); return true;
+                case "toggleVoiceBoost": return toggleVoiceBoost();
+                case "setVoiceBoost":
+                    if (arg === true || arg === false) {
+                        if (!!voiceBoostEnabled === arg) return true;
+                        return toggleVoiceBoost();
+                    }
+                    return false;
                 case "stepBackward":
                 case "seekBackward": seekByStep(-1); return true;
                 case "stepForward":
@@ -2117,6 +2387,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 rate: media ? media.playbackRate : 1,
                 lastScreenshotUrl,
                 marks: marks.map(m => ({...m})),
+                waveformReady,
+                waveformPeaks: waveformPeaks.length,
+                waveformState: waveformView?.element.dataset.waveState || "none",
+                waveformShown: !!(waveformBox && waveformBox.style.display !== "none"),
+                waveformMarks: Number(waveformView?.element.dataset.marks || "0"),
+                waveformProgress: Number(waveformView?.element.dataset.progress || "0"),
+                voiceBoostEnabled,
+                voiceBoostAvailable: kind === "audio" && !!voiceBoost && voiceBoostSupported,
+                waveformFailed,
             };
         },
     };
@@ -2132,6 +2411,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             dom.marksEl.removeEventListener("click", onMarksClick);
             dom.marksEl.removeEventListener("dblclick", onMarksDblClick);
             releaseSubtitle();
+            disposeWaveform();
+            // 关闭页签时若媒体已移交给悬浮播放器继续播放，保留已建立的 WebAudio 图，
+            // 否则关闭 AudioContext 会让悬浮播放变成静音。
+            const stillOwnedByFloating = !!(mediaEl && (isMediaFloated(mediaEl) || isOwnedByFloating(mediaEl)));
+            if (!stillOwnedByFloating) disposeVoiceBoost();
+            else voiceBoost = null;
         },
     };
 }
