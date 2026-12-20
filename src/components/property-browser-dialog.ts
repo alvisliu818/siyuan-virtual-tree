@@ -5,14 +5,18 @@
 // - 筛选组保存/加载（localStorage）、来源封面（frontmatter 属性/正文首图）
 // - 封面来源顺序与开关、外部图片缓存、Feed 内容展示设置、文件图标、属性映射、
 //   筛选组固定/排序/折行、规则复制与缺失匹配、标签/属性点击搜索。
-// 纯只读，点击条目用插件自己的页签打开文件。
-import {Dialog, showMessage} from "siyuan";
+// - 卡片右键菜单（新标签页/右侧分栏打开、封面适配本地覆盖、移入回收站删除并可按设置确认）、
+//   相对时间与每分钟刷新、搜索/排序/自定义筛选开关、视图启用与排序。
+// 除用户主动右键删除外不改文件，点击条目用插件自己的页签打开文件。
+import {confirm, Dialog, Menu, showMessage} from "siyuan";
+import {deleteToTrash} from "../utils/trash";
 import {
     formatPropertyValue,
     propertyFieldEntries,
     propertyFileName,
     propertySubtitle,
     scanPropertyNotesCached,
+    invalidatePropertyScan,
     type PropertyNote,
 } from "../utils/property-browser";
 import {coverHrefFromBody, coverHrefFromFrontmatter, coverHrefFromValue} from "../utils/property-parse";
@@ -62,6 +66,14 @@ interface PbsPrefs {
     filterGroupsWrap: boolean;
     stickyToolbar: boolean;
     collapseFilters: boolean;
+    confirmBeforeDelete: boolean;
+    enableClockUpdates: boolean;
+    showSearchFilter: boolean;
+    showSortFilter: boolean;
+    showCustomFilter: boolean;
+    viewOrder: ViewMode[];
+    disabledViews: ViewMode[];
+    coverFitOverrides: Record<string, "cover" | "contain">;
     urlProp: string;
     imageProp: string;
     coverFitProp: string;
@@ -120,6 +132,14 @@ const DEFAULT_PREFS: PbsPrefs = {
     filterGroupsWrap: true,
     stickyToolbar: true,
     collapseFilters: false,
+    confirmBeforeDelete: true,
+    enableClockUpdates: true,
+    showSearchFilter: true,
+    showSortFilter: true,
+    showCustomFilter: true,
+    viewOrder: ["grid", "list", "table", "feed"],
+    disabledViews: [],
+    coverFitOverrides: {},
     urlProp: "url",
     imageProp: "image",
     coverFitProp: "image-fit",
@@ -177,9 +197,53 @@ function normalizeCoverSources(raw: unknown): CoverSource[] {
     return out;
 }
 
-function loadPrefs(): PbsPrefs {
-    const raw = safeLoad<any>(PREFS_KEY, null);
-    if (!raw || typeof raw !== "object") return {...DEFAULT_PREFS, rules: [], coverSources: DEFAULT_COVER_SOURCES.map(s => ({...s}))};
+const VIEW_ORDER_DEFAULT: ViewMode[] = ["grid", "list", "table", "feed"];
+const VIEW_KEYS: ViewMode[] = ["grid", "list", "table", "feed"];
+
+function normalizeViewOrder(raw: unknown): ViewMode[] {
+    const out: ViewMode[] = [];
+    if (Array.isArray(raw)) {
+        for (const item of raw) {
+            const v = String(item || "") as ViewMode;
+            if (VIEW_KEYS.includes(v) && !out.includes(v)) out.push(v);
+        }
+    }
+    for (const v of VIEW_ORDER_DEFAULT) {
+        if (!out.includes(v)) out.push(v);
+    }
+    return out;
+}
+
+function normalizeDisabledViews(raw: unknown): ViewMode[] {
+    if (!Array.isArray(raw)) return [];
+    const out: ViewMode[] = [];
+    for (const item of raw) {
+        const v = String(item || "") as ViewMode;
+        if (VIEW_KEYS.includes(v) && !out.includes(v)) out.push(v);
+    }
+    return out.length >= VIEW_KEYS.length ? [] : out;
+}
+
+function normalizeCoverFitOverrides(raw: unknown): Record<string, "cover" | "contain"> {
+    const out: Record<string, "cover" | "contain"> = {};
+    if (!raw || typeof raw !== "object") return out;
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+        if (!key) continue;
+        if (value === "cover" || value === "contain") out[key] = value;
+    }
+    return out;
+}
+
+export function normalizePropertyBrowserPrefs(raw: any): PbsPrefs {
+    const base: PbsPrefs = {
+        ...DEFAULT_PREFS,
+        rules: [],
+        coverSources: DEFAULT_COVER_SOURCES.map(s => ({...s})),
+        viewOrder: [...VIEW_ORDER_DEFAULT],
+        disabledViews: [],
+        coverFitOverrides: {},
+    };
+    if (!raw || typeof raw !== "object") return base;
     const rules = Array.isArray(raw.rules) ? raw.rules.filter((r: any) => r && typeof r === "object").map((r: any) => ({
         id: String(r.id || uid()),
         enabled: r.enabled !== false,
@@ -195,8 +259,10 @@ function loadPrefs(): PbsPrefs {
         return Number.isFinite(n) && n >= 1 ? Math.min(30, Math.round(n)) : fallback;
     };
     const str = (v: any, fallback: string) => typeof v === "string" ? v : fallback;
+    const disabledViews = normalizeDisabledViews(raw.disabledViews);
+    const viewOrder = normalizeViewOrder(raw.viewOrder);
     return {
-        view: (["grid", "list", "table", "feed"].includes(raw.view) ? raw.view : "grid") as ViewMode,
+        view: (VIEW_KEYS.includes(raw.view) ? raw.view : "grid") as ViewMode,
         sort: (["updated", "created", "title", "path", "random"].includes(raw.sort) ? raw.sort : "updated") as PbsPrefs["sort"],
         dir: raw.dir === "asc" ? "asc" : "desc",
         pageSize: PAGE_SIZES.includes(Number(raw.pageSize)) ? Number(raw.pageSize) : 24,
@@ -218,6 +284,14 @@ function loadPrefs(): PbsPrefs {
         filterGroupsWrap: raw.filterGroupsWrap !== false,
         stickyToolbar: raw.stickyToolbar !== false,
         collapseFilters: raw.collapseFilters === true,
+        confirmBeforeDelete: raw.confirmBeforeDelete !== false,
+        enableClockUpdates: raw.enableClockUpdates !== false,
+        showSearchFilter: raw.showSearchFilter !== false,
+        showSortFilter: raw.showSortFilter !== false,
+        showCustomFilter: raw.showCustomFilter !== false,
+        viewOrder,
+        disabledViews,
+        coverFitOverrides: normalizeCoverFitOverrides(raw.coverFitOverrides),
         urlProp: str(raw.urlProp, "url"),
         imageProp: str(raw.imageProp, "image"),
         coverFitProp: str(raw.coverFitProp, "image-fit"),
@@ -228,6 +302,46 @@ function loadPrefs(): PbsPrefs {
         custom3: str(raw.custom3, ""),
         activeGroupId: str(raw.activeGroupId, ""),
     };
+}
+
+function loadPrefs(): PbsPrefs {
+    return normalizePropertyBrowserPrefs(safeLoad<any>(PREFS_KEY, null));
+}
+
+export function getPropertyBrowserPrefs(): PbsPrefs {
+    return loadPrefs();
+}
+
+export function savePropertyBrowserPrefs(patch: Partial<PbsPrefs>): PbsPrefs {
+    const next = normalizePropertyBrowserPrefs({...loadPrefs(), ...patch});
+    safeSave(PREFS_KEY, next);
+    return next;
+}
+
+export function resetPropertyBrowserPrefs(): void {
+    try { localStorage.removeItem(PREFS_KEY); } catch { /* ignore */ }
+}
+
+export function formatRelativeTime(ms: number, now = Date.now()): string {
+    if (!ms) return "";
+    const diffMs = Math.max(0, now - ms);
+    const diffSec = Math.floor(diffMs / 1000);
+    if (diffSec < 60) return "刚刚";
+    const diffMin = Math.floor(diffSec / 60);
+    if (diffMin < 60) return `${diffMin} 分钟前`;
+    const diffHour = Math.floor(diffMin / 60);
+    if (diffHour < 24) return `${diffHour} 小时前`;
+    const d = new Date(ms);
+    const n = new Date(now);
+    const pad = (x: number) => String(x).padStart(2, "0");
+    const sameDay = d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate();
+    const yesterday = new Date(n.getFullYear(), n.getMonth(), n.getDate() - 1);
+    const isYesterday = d.getFullYear() === yesterday.getFullYear() && d.getMonth() === yesterday.getMonth() && d.getDate() === yesterday.getDate();
+    const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    if (sameDay) return `今天 ${hm}`;
+    if (isYesterday) return `昨天 ${hm}`;
+    if (d.getFullYear() === n.getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+    return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
 }
 
 function normalizeGroups(raw: unknown): FilterGroup[] {
@@ -324,6 +438,8 @@ function customTexts(note: PropertyNote, prefs: PbsPrefs): Array<{key: string; v
 }
 
 function coverFitOf(note: PropertyNote, prefs: PbsPrefs): "cover" | "contain" {
+    const local = prefs.coverFitOverrides[note.path];
+    if (local === "cover" || local === "contain") return local;
     const raw = String(note.fields[prefs.coverFitProp || "image-fit"] || "").trim().toLowerCase();
     if (raw === "contain" || raw === "cover") return raw;
     return prefs.coverImageFit;
@@ -458,6 +574,11 @@ function settingsPanelHtml(prefs: PbsPrefs): string {
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="feedRemoveMarkdown" ${prefs.feedRemoveMarkdown ? "checked" : ""}> Feed 移除 Markdown 标记</label>
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="filterGroupsWrap" ${prefs.filterGroupsWrap ? "checked" : ""}> 筛选组折行显示</label>
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="stickyToolbar" ${prefs.stickyToolbar ? "checked" : ""}> 固定顶部筛选工具区</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="confirmBeforeDelete" ${prefs.confirmBeforeDelete ? "checked" : ""}> 删除前确认</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="enableClockUpdates" ${prefs.enableClockUpdates ? "checked" : ""}> 相对时间每分钟刷新</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showSearchFilter" ${prefs.showSearchFilter ? "checked" : ""}> 显示搜索框</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showSortFilter" ${prefs.showSortFilter ? "checked" : ""}> 显示排序栏</label>
+            <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showCustomFilter" ${prefs.showCustomFilter ? "checked" : ""}> 显示自定义筛选</label>
             <label>Feed 折叠方式
                 <select class="b3-select" data-setting="feedCollapse">
                     <option value="no-new-lines" ${prefs.feedCollapse === "no-new-lines" ? "selected" : ""}>折叠为单行</option>
@@ -485,6 +606,8 @@ function settingsPanelHtml(prefs: PbsPrefs): string {
             <label>自定义文本 2<input class="b3-text-field" data-setting="custom2" value="${esc(prefs.custom2)}" placeholder="属性名"></label>
             <label>自定义文本 3<input class="b3-text-field" data-setting="custom3" value="${esc(prefs.custom3)}" placeholder="属性名"></label>
         </div>
+        <div class="syfe-pbrowser__settings-sub">视图启用与顺序（从上到下，至少保留一个视图）</div>
+        <div class="syfe-pbrowser__vieworder" id="syfe-pbrowser-vieworder"></div>
         <div class="syfe-pbrowser__settings-sub">封面图片来源与优先级（从上到下）</div>
         <div class="syfe-pbrowser__coversrc" id="syfe-pbrowser-coversrc"></div>
         <div class="syfe-pbrowser__settings-actions">
@@ -507,9 +630,10 @@ export function openPropertyBrowserDialog(plugin: any): void {
     let groups: FilterGroup[] = normalizeGroups(safeLoad<any>(GROUPS_KEY, []));
     let smiCache: Record<string, string> = safeLoad<Record<string, string>>(SMI_CACHE_KEY, {});
     if (!smiCache || typeof smiCache !== "object") smiCache = {};
-    const smiPending = new Map<string, Promise<void>>();
-    const smiFailed = new Set<string>();
+    let smiFailed = new Set<string>();
     let rerenderTimer: number | undefined;
+    let clockTimer: number | undefined;
+    const smiPending = new Map<string, Promise<void>>();
 
     const saveSmiCache = () => {
         const keys = Object.keys(smiCache);
@@ -576,6 +700,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
     const settingsBtn = q<HTMLButtonElement>("#syfe-pbrowser-settings-btn");
     const filterToggleBtn = q<HTMLButtonElement>("#syfe-pbrowser-filter-toggle");
     const settingsEl = q<HTMLElement>("#syfe-pbrowser-settings");
+    const viewOrderEl = q<HTMLElement>("#syfe-pbrowser-vieworder");
     const coverSrcEl = q<HTMLElement>("#syfe-pbrowser-coversrc");
     const cacheInfoEl = q<HTMLElement>("#syfe-pbrowser-cacheinfo");
     const propEl = q<HTMLSelectElement>("#syfe-pbrowser-prop");
@@ -586,6 +711,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
     const delGroupBtn = q<HTMLButtonElement>("#syfe-pbrowser-del-group");
     const addRuleBtn = q<HTMLButtonElement>("#syfe-pbrowser-add-rule");
     const rulesEl = q<HTMLElement>("#syfe-pbrowser-rules");
+    const filtersEl = q<HTMLElement>(".syfe-pbrowser__filters");
     const statsEl = q<HTMLElement>("#syfe-pbrowser-stats");
     const contentEl = q<HTMLElement>("#syfe-pbrowser-content");
     const pagerEl = q<HTMLElement>("#syfe-pbrowser-pager");
@@ -596,17 +722,55 @@ export function openPropertyBrowserDialog(plugin: any): void {
     dirEl.textContent = prefs.dir === "asc" ? "↑" : "↓";
     pageSizeEl.value = String(prefs.pageSize);
     onlyPropsEl.checked = prefs.onlyProps;
-    viewsEl.querySelectorAll<HTMLButtonElement>("[data-view]").forEach(btn => {
-        btn.classList.toggle("is-active", btn.dataset.view === prefs.view);
-    });
-
     const persist = () => safeSave(PREFS_KEY, prefs);
     const saveGroups = () => safeSave(GROUPS_KEY, groups);
+
+    const enabledViews = (): ViewMode[] => prefs.viewOrder.filter(v => !prefs.disabledViews.includes(v));
+    if (!enabledViews().includes(prefs.view)) {
+        prefs.view = enabledViews()[0] || "grid";
+        persist();
+    }
+    const renderViewButtons = () => {
+        const enabled = enabledViews();
+        viewsEl.innerHTML = enabled.map(v =>
+            `<button class="b3-button b3-button--outline syfe-pbrowser__viewbtn" data-view="${v}" title="${VIEW_LABELS[v]}视图">${VIEW_LABELS[v]}</button>`
+        ).join("");
+        viewsEl.querySelectorAll<HTMLButtonElement>("[data-view]").forEach(btn => {
+            btn.classList.toggle("is-active", btn.dataset.view === prefs.view);
+        });
+    };
+    const renderViewOrder = () => {
+        viewOrderEl.innerHTML = prefs.viewOrder.map((v, idx) => `<div class="syfe-pbrowser__vieworder-row" data-view-index="${idx}">
+            <label><input type="checkbox" data-view-enabled="${v}" ${prefs.disabledViews.includes(v) ? "" : "checked"}> ${VIEW_LABELS[v]}视图</label>
+            <button type="button" class="b3-button b3-button--outline" data-view-move="up" data-view-key="${v}" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
+            <button type="button" class="b3-button b3-button--outline" data-view-move="down" data-view-key="${v}" ${idx === prefs.viewOrder.length - 1 ? "disabled" : ""} title="下移">↓</button>
+        </div>`).join("");
+    };
     const applyLayoutClasses = () => {
         topEl.classList.toggle("is-sticky", prefs.stickyToolbar);
         rootEl.classList.toggle("is-collapsed", prefs.collapseFilters);
         filterToggleBtn.textContent = prefs.collapseFilters ? "展开筛选" : "收起筛选";
+        filterToggleBtn.hidden = !prefs.showCustomFilter;
+        filtersEl.hidden = !prefs.showCustomFilter;
+        searchEl.hidden = !prefs.showSearchFilter;
+        sortEl.hidden = !prefs.showSortFilter;
+        dirEl.hidden = !prefs.showSortFilter;
         groupBarEl.style.flexWrap = prefs.filterGroupsWrap ? "wrap" : "nowrap";
+    };
+    const syncClockTimer = () => {
+        if (clockTimer !== undefined) {
+            window.clearInterval(clockTimer);
+            clockTimer = undefined;
+        }
+        if (!prefs.enableClockUpdates) return;
+        clockTimer = window.setInterval(() => {
+            if (!document.body.contains(dialog.element)) {
+                if (clockTimer !== undefined) window.clearInterval(clockTimer);
+                clockTimer = undefined;
+                return;
+            }
+            renderResults();
+        }, 60000);
     };
     const updateCacheInfo = () => {
         const n = Object.keys(smiCache).length;
@@ -687,7 +851,10 @@ export function openPropertyBrowserDialog(plugin: any): void {
         updateCacheInfo();
     };
     renderCoverSources();
+    renderViewButtons();
+    renderViewOrder();
     applyLayoutClasses();
+    syncClockTimer();
 
     const renderGroupSelect = () => {
         const keep = prefs.activeGroupId || groupEl.value;
@@ -779,7 +946,9 @@ export function openPropertyBrowserDialog(plugin: any): void {
                 `<div class="syfe-pbrowser__field"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
             ).join("");
             const customs = customTexts(note, prefs).map(c => `<span class="syfe-pbrowser__custom">${esc(c.value)}</span>`).join("");
-            const updated = formatUpdated(modifiedMs(note, prefs));
+            const updatedMs = modifiedMs(note, prefs);
+            const updated = formatRelativeTime(updatedMs);
+            const updatedAbs = formatUpdated(updatedMs);
             return `<div class="syfe-pbrowser__card" role="button" tabindex="0" data-path="${esc(note.path)}" title="${esc(note.path)}">
                 <div class="syfe-pbrowser__cover${cover ? "" : " is-empty"}">${renderCover(note, "grid")}</div>
                 <div class="syfe-pbrowser__body">
@@ -789,7 +958,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
                     ${customs ? `<div class="syfe-pbrowser__customs">${customs}</div>` : ""}
                     <div class="syfe-pbrowser__tags">${tags}</div>
                     <div class="syfe-pbrowser__fields">${fields}</div>
-                    <div class="syfe-pbrowser__meta">${esc(propertySubtitle(note))}${updated ? ` · ${esc(updated)}` : ""}</div>
+                    <div class="syfe-pbrowser__meta">${esc(propertySubtitle(note))}${updated ? ` · <span class="syfe-pbrowser__time" title="${esc(updatedAbs)}">${esc(updated)}</span>` : ""}</div>
                 </div>
             </div>`;
         }).join("")}</div>`;
@@ -797,7 +966,9 @@ export function openPropertyBrowserDialog(plugin: any): void {
 
     const renderList = (list: PropertyNote[]): string => {
         return `<div class="syfe-pbrowser__list">${list.map(note => {
-            const updated = formatUpdated(modifiedMs(note, prefs));
+            const updatedMs = modifiedMs(note, prefs);
+            const updated = formatRelativeTime(updatedMs);
+            const updatedAbs = formatUpdated(updatedMs);
             const tags = prefs.listShowTags ? tagsHtml(note, 6) : "";
             const fields = propertyFieldEntries(note, 4).map(f =>
                 `<span class="syfe-pbrowser__kv"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button> ${esc(f.value)}</span>`
@@ -809,7 +980,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
                     <span class="syfe-pbrowser__rowexcerpt">${esc(note.excerpt || propertySubtitle(note))}</span>
                     <span class="syfe-pbrowser__rowmeta">${tags}${fields}</span>
                 </span>
-                <span class="syfe-pbrowser__rowdate">${esc(updated)}</span>
+                <span class="syfe-pbrowser__rowdate" title="${esc(updatedAbs)}">${esc(updated)}</span>
             </div>`;
         }).join("")}</div>`;
     };
@@ -828,14 +999,17 @@ export function openPropertyBrowserDialog(plugin: any): void {
         const cols = tableColumns();
         const customCols = [prefs.custom1, prefs.custom2, prefs.custom3].filter(Boolean);
         const head = `<tr><th>标题</th><th>路径</th><th>标签</th>${cols.map(k => `<th>${esc(k)}</th>`).join("")}${customCols.map(k => `<th>${esc(k)}</th>`).join("")}<th>更新时间</th></tr>`;
-        const rows = list.map(note => `<tr data-path="${esc(note.path)}" title="${esc(note.path)}">
+        const rows = list.map(note => {
+            const tMs = modifiedMs(note, prefs);
+            return `<tr data-path="${esc(note.path)}" title="${esc(note.path)}">
             <td class="syfe-pbrowser__ttl">${fileIconHtml(note)}${esc(note.title)}</td>
             <td class="syfe-pbrowser__tpath">${esc(note.path)}</td>
             <td>${tagsOf(note, prefs).slice(0, 5).map(t => `<button type="button" class="syfe-pbrowser__tag" data-filter-tag="${esc(t)}">#${esc(t)}</button>`).join(" ")}</td>
             ${cols.map(k => `<td>${esc(formatPropertyValue(note, k))}</td>`).join("")}
             ${customCols.map(k => `<td>${esc(note.fields[k] || "")}</td>`).join("")}
-            <td class="syfe-pbrowser__tdate">${esc(formatUpdated(modifiedMs(note, prefs)))}</td>
-        </tr>`).join("");
+            <td class="syfe-pbrowser__tdate" title="${esc(formatUpdated(tMs))}">${esc(formatRelativeTime(tMs))}</td>
+        </tr>`;
+        }).join("");
         return `<div class="syfe-pbrowser__tablewrap"><table class="syfe-pbrowser__table"><thead>${head}</thead><tbody>${rows}</tbody></table></div>`;
     };
 
@@ -850,7 +1024,9 @@ export function openPropertyBrowserDialog(plugin: any): void {
         const clamp = currentFeedClamp();
         const collapseClass = prefs.feedCollapse === "no-new-lines" ? "is-single" : "is-compact";
         return `<div class="syfe-pbrowser__feed">${list.map(note => {
-            const updated = formatUpdated(modifiedMs(note, prefs));
+            const updatedMs = modifiedMs(note, prefs);
+            const updated = formatRelativeTime(updatedMs);
+            const updatedAbs = formatUpdated(updatedMs);
             const tags = tagsHtml(note, 12);
             const fields = propertyFieldEntries(note, 6).map(f =>
                 `<div class="syfe-pbrowser__field"><button type="button" class="syfe-pbrowser__key" data-filter-prop="${esc(f.key)}" title="按属性搜索">${esc(f.key)}</button><span class="syfe-pbrowser__val" title="${esc(f.value)}">${esc(f.value)}</span></div>`
@@ -860,7 +1036,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
                 ${coverDisplaySrc(note) ? `<div class="syfe-pbrowser__feedcover"><img class="syfe-pbrowser__coverimg${coverFitOf(note, prefs) === "contain" ? " is-contain" : ""}" src="${esc(coverDisplaySrc(note))}" alt="" data-letter="${coverLetter(note)}" data-cover-kind="feed"></div>` : ""}
                 <div class="syfe-pbrowser__feedbody">
                     <button type="button" class="syfe-pbrowser__feedopen" data-path="${esc(note.path)}">${fileIconHtml(note)}${esc(note.title)}</button>
-                    <div class="syfe-pbrowser__feedmeta">${esc(propertySubtitle(note))} · ${esc(propertyFileName(note))}${updated ? ` · ${esc(updated)}` : ""}</div>
+                    <div class="syfe-pbrowser__feedmeta">${esc(propertySubtitle(note))} · ${esc(propertyFileName(note))}${updated ? ` · <span class="syfe-pbrowser__time" title="${esc(updatedAbs)}">${esc(updated)}</span>` : ""}</div>
                     <div class="syfe-pbrowser__feedexcerpt ${collapseClass}" style="-webkit-line-clamp:${clamp};--syfe-feed-clamp:${clamp}">${esc(feedContent || "（无正文）")}</div>
                     <div class="syfe-pbrowser__tags">${tags}</div>
                     ${fields ? `<div class="syfe-pbrowser__fields syfe-pbrowser__fields--feed">${fields}</div>` : ""}
@@ -941,7 +1117,8 @@ export function openPropertyBrowserDialog(plugin: any): void {
         });
     };
 
-    const reload = async () => {
+    const reload = async (force = false) => {
+        if (force) invalidatePropertyScan();
         if (loading) return;
         loading = true;
         reloadBtn.disabled = true;
@@ -1023,7 +1200,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
         page = 0;
         renderResults();
     });
-    reloadBtn.addEventListener("click", () => void reload());
+    reloadBtn.addEventListener("click", () => void reload(true));
 
     // 设置面板
     settingsBtn.addEventListener("click", () => {
@@ -1061,7 +1238,48 @@ export function openPropertyBrowserDialog(plugin: any): void {
         }
         persist();
         applyLayoutClasses();
+        if (key === "enableClockUpdates") syncClockTimer();
         if (key === "filterGroupsWrap") renderGroupBar();
+        if (key === "showSearchFilter" && !prefs.showSearchFilter) searchEl.value = "";
+        if (key === "showSortFilter") { sortEl.value = prefs.sort; }
+        page = 0;
+        renderResults();
+    });
+    viewOrderEl.addEventListener("change", (e) => {
+        const target = e.target as HTMLInputElement;
+        const view = target.dataset.viewEnabled as ViewMode | undefined;
+        if (!view || !VIEW_KEYS.includes(view)) return;
+        if (target.checked) {
+            prefs.disabledViews = prefs.disabledViews.filter(v => v !== view);
+        } else {
+            const enabled = enabledViews();
+            if (enabled.length <= 1 && enabled.includes(view)) {
+                target.checked = true;
+                statusText("至少保留一个视图");
+                return;
+            }
+            if (!prefs.disabledViews.includes(view)) prefs.disabledViews.push(view);
+            if (prefs.view === view) prefs.view = enabledViews()[0] || "grid";
+        }
+        persist();
+        renderViewButtons();
+        renderViewOrder();
+        page = 0;
+        renderResults();
+    });
+    viewOrderEl.addEventListener("click", (e) => {
+        const btn = (e.target as HTMLElement).closest("[data-view-move]") as HTMLElement | null;
+        if (!btn) return;
+        const key = btn.dataset.viewKey as ViewMode | undefined;
+        const idx = key ? prefs.viewOrder.indexOf(key) : -1;
+        if (!key || idx < 0) return;
+        const to = btn.dataset.viewMove === "up" ? idx - 1 : idx + 1;
+        if (to < 0 || to >= prefs.viewOrder.length) return;
+        const arr = prefs.viewOrder;
+        [arr[idx], arr[to]] = [arr[to], arr[idx]];
+        persist();
+        renderViewOrder();
+        renderViewButtons();
         page = 0;
         renderResults();
     });
@@ -1301,7 +1519,79 @@ export function openPropertyBrowserDialog(plugin: any): void {
         renderResults();
     });
 
-    // 内容点击打开 / 标签与属性点击搜索 / 图片加载失败回退字母
+    // 内容点击打开 / 标签与属性点击搜索 / 卡片右键菜单 / 图片加载失败回退字母
+    const setCoverFitOverride = (path: string, fit: "cover" | "contain") => {
+        prefs.coverFitOverrides = {...prefs.coverFitOverrides, [path]: fit};
+        persist();
+        renderResults();
+        statusText(`已设置封面适配：${fit === "contain" ? "完整显示 (contain)" : "裁剪填满 (cover)"}（仅本地偏好，不修改文件）`);
+    };
+    const deleteNoteByPath = async (path: string, title: string) => {
+        try {
+            await deleteToTrash(path, false);
+            statusText(`已移入回收站：${title}`);
+            await reload(true);
+        } catch (e) {
+            showMessage(`删除失败：${(e as Error)?.message || String(e)}`, 4000, "error");
+        }
+    };
+    const openCardContextMenu = (x: number, y: number, path: string) => {
+        const note = allNotes.find(n => n.path === path);
+        const title = note?.title || propertyFileName({path} as PropertyNote) || path;
+        const menu = new Menu();
+        menu.addItem({
+            icon: "iconOpen",
+            label: "在新标签页打开",
+            click: () => {
+                if (typeof plugin?.openFileNewTab === "function") plugin.openFileNewTab(path);
+                else if (typeof plugin?.openFile === "function") plugin.openFile(path);
+                statusText(`已在新标签页打开：${title}`);
+            },
+        });
+        menu.addItem({
+            icon: "iconOpen",
+            label: "在右侧分栏打开",
+            click: () => {
+                if (typeof plugin?.openFileSplit === "function") plugin.openFileSplit(path, "right");
+                else if (typeof plugin?.openFile === "function") plugin.openFile(path);
+                statusText(`已在右侧分栏打开：${title}`);
+            },
+        });
+        if (/\.md$/i.test(path)) {
+            menu.addSeparator();
+            const currentFit = note ? coverFitOf(note, prefs) : (prefs.coverFitOverrides[path] || prefs.coverImageFit);
+            menu.addItem({
+                label: `${currentFit === "cover" ? "✓ " : ""}封面：裁剪填满 (cover)`,
+                click: () => setCoverFitOverride(path, "cover"),
+            });
+            menu.addItem({
+                label: `${currentFit === "contain" ? "✓ " : ""}封面：完整显示 (contain)`,
+                click: () => setCoverFitOverride(path, "contain"),
+            });
+        }
+        menu.addSeparator();
+        menu.addItem({
+            icon: "iconTrashcan",
+            label: "删除文件（移入回收站）",
+            click: () => {
+                const run = () => void deleteNoteByPath(path, title);
+                if (prefs.confirmBeforeDelete) {
+                    confirm("⚠️ 删除文件", `确定把「${title}」移入回收站吗？`, run, () => {});
+                } else {
+                    run();
+                }
+            },
+        });
+        menu.open({x, y});
+    };
+    contentEl.addEventListener("contextmenu", (e) => {
+        const el = (e.target as HTMLElement).closest("[data-path]") as HTMLElement | null;
+        const path = el?.dataset.path;
+        if (!path) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openCardContextMenu(e.clientX, e.clientY, path);
+    });
     contentEl.addEventListener("click", (e) => {
         const filterTag = (e.target as HTMLElement).closest("[data-filter-tag]") as HTMLElement | null;
         if (filterTag) {

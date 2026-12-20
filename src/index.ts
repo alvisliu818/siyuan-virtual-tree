@@ -663,7 +663,7 @@ import {openAttachmentImportDialog} from "./components/attachment-import-dialog"
 import {openShareInboxDialog} from "./components/share-inbox-dialog";
 import {openAttachmentManagerDialog} from "./components/attachment-manager-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
-import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
+import {formatRelativeTime as formatPBRTime, getPropertyBrowserPrefs, normalizePropertyBrowserPrefs, openPropertyBrowserDialog, resetPropertyBrowserPrefs, savePropertyBrowserPrefs} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
@@ -5762,6 +5762,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openFileTab(this as any, path, {preview});
     }
 
+    // 强制在新标签页打开文件（属性画廊右键菜单用，忽略同路径去重）
+    openFileNewTab(path: string): void {
+        openFileTab(this as any, path, {forceNewTab: true});
+    }
+
     // 打开代码文件并定位到行(符号搜索/大纲跳转用)
     openFileAtLine(path: string, line: number): void {
         const targetLine = Math.max(1, Number(line) || 1);
@@ -6612,6 +6617,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 设置/命令用:按 frontmatter 属性浏览 Markdown
     openPropertyBrowser(): void {
         openPropertyBrowserDialog(this);
+    }
+
+    propertyBrowserPrefsForTest(): any {
+        return getPropertyBrowserPrefs();
+    }
+
+    setPropertyBrowserPrefsForTest(patch: any): any {
+        return savePropertyBrowserPrefs(patch);
+    }
+
+    resetPropertyBrowserPrefsForTest(): void {
+        resetPropertyBrowserPrefs();
+    }
+
+    normalizePropertyBrowserPrefsForTest(raw: any): any {
+        return normalizePropertyBrowserPrefs(raw);
+    }
+
+    propertyBrowserRelativeTimeForTest(ms: number, now?: number): string {
+        return formatPBRTime(ms, now);
     }
 
     // 设置/命令用:属性查询(Dataview 简化版)
@@ -9024,7 +9049,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         propertyBrowserBtn.className = "b3-button b3-button--outline";
         propertyBrowserBtn.textContent = "打开属性画廊…";
         propertyBrowserBtn.addEventListener("click", () => openPropertyBrowserDialog(this));
-        addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：只读扫描 Markdown 的 YAML frontmatter，以卡片网格按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和更新时间；点击卡片用插件页签打开，不改文件", propertyBrowserBtn);
+        addRow("openFiles", "属性画廊", "从 Obsidian vault-explorer 迁移：扫描 Markdown 的 YAML frontmatter，以卡片/列表/表格/动态视图按属性筛选（可叠加全文搜索与属性值过滤），显示封面、标签、字段和相对更新时间；右键卡片可新标签页/右侧分栏打开、设置本地封面适配或确认后移入回收站删除，设置可控制视图启用与排序、筛选区显示和每分钟时间刷新", propertyBrowserBtn);
 
         const propertyQueryBtn = document.createElement("button");
         propertyQueryBtn.className = "b3-button b3-button--outline";
