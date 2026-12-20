@@ -34098,6 +34098,17 @@ body.syfe-statusbar-max #status {
 .syfe-transcript-speakers__head #syfe-transcript-apply-speakers {
     margin-left: auto;
 }
+.syfe-transcript-speakers__broad {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    cursor: pointer;
+}
+.syfe-transcript-speakers__broad input {
+    margin: 0;
+}
 .syfe-transcript-speakers__list {
     display: flex;
     flex-direction: column;

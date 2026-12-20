@@ -8,7 +8,7 @@ import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
 import {decodeAudioToBuffer} from "./audio-pcm";
-import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
+import {buildSidecarSpeakerRoster, recordSidecarSpeakers, recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
 import {
     getVisibleMarkdownContent,
     insertMarkdownIntoVisibleEditableTab,
@@ -1685,6 +1685,8 @@ export async function transcribeAudioFile(
             });
         }
         const provenanceLanguage = result.language || settings.language || "";
+        const speakerRoster = buildSidecarSpeakerRoster(result.segments || []);
+        if (speakerRoster.length) await recordSidecarSpeakers(audioPath, speakerRoster);
         await recordTranscriptOutputs(audioPath, outputs, {
             ...(provenanceLanguage ? {language: provenanceLanguage} : {}),
             model: result.model || settings.model,

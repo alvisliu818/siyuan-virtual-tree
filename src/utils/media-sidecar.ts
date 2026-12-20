@@ -249,6 +249,279 @@ export interface SidecarTranscriptProvenance {
     createdAt?: string;
 }
 
+/** 说话人名单条目（参考 recordingSidecarModel.SpeakerEntry）。 */
+export interface SidecarSpeakerEntry {
+    /** 引擎原始标签（如“说话人 1”/“Speaker 1”） */
+    label: string;
+    /** 用户指定的显示名；未改名时省略 */
+    name?: string;
+    /** 该说话人首次连续发言开始秒数 */
+    firstStart?: number;
+    /** 该说话人首次连续发言结束秒数 */
+    firstEnd?: number;
+}
+
+/** 一次已应用的说话人重命名记录（用于撤销）。 */
+export interface SidecarRenameHistoryEntry {
+    at: string;
+    names: Record<string, string>;
+}
+
+export interface SidecarTranscriptSection {
+    speakers: SidecarSpeakerEntry[];
+    participants: string[];
+    participantProfileId?: string;
+    noteOutputs: SidecarTranscriptNoteOutput[];
+    fileOutputs: SidecarTranscriptOutput[];
+    history: SidecarRenameHistoryEntry[];
+    provenance?: SidecarTranscriptProvenance;
+}
+
+export const SIDECAR_HISTORY_LIMIT = 10;
+
+export function normalizeSidecarSpeakerEntry(raw: unknown): SidecarSpeakerEntry | null {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    const label = typeof r.label === "string" ? r.label.trim() : "";
+    if (!label) return null;
+    const out: SidecarSpeakerEntry = {label};
+    if (typeof r.name === "string" && r.name.trim()) out.name = r.name.trim();
+    const fs = Number(r.firstStart);
+    const fe = Number(r.firstEnd);
+    if (r.firstStart !== undefined && r.firstStart !== null && Number.isFinite(fs)) out.firstStart = Math.max(0, fs);
+    if (r.firstEnd !== undefined && r.firstEnd !== null && Number.isFinite(fe)) out.firstEnd = Math.max(0, fe);
+    return out;
+}
+
+function cloneSpeakerEntry(entry: SidecarSpeakerEntry): SidecarSpeakerEntry {
+    return {
+        label: entry.label,
+        ...(entry.name ? {name: entry.name} : {}),
+        ...(entry.firstStart !== undefined ? {firstStart: entry.firstStart} : {}),
+        ...(entry.firstEnd !== undefined ? {firstEnd: entry.firstEnd} : {}),
+    };
+}
+
+/** 从转写分段推导说话人名单（首次出现的标签顺序，记录首次连续发言起止秒）。 */
+export function buildSidecarSpeakerRoster(
+    segments: readonly {start?: number; end?: number; speaker?: string}[],
+): SidecarSpeakerEntry[] {
+    const out: SidecarSpeakerEntry[] = [];
+    const seen = new Set<string>();
+    const list = Array.isArray(segments) ? segments : [];
+    for (let i = 0; i < list.length; i++) {
+        const seg = list[i];
+        const label = String(seg?.speaker ?? "").trim();
+        if (!label || seen.has(label)) continue;
+        seen.add(label);
+        const start = Number(seg.start);
+        let end = Number(seg.end);
+        for (let j = i + 1; j < list.length; j++) {
+            const nextLabel = String(list[j]?.speaker ?? "").trim();
+            if (nextLabel !== label) break;
+            const nextEnd = Number(list[j]?.end);
+            if (Number.isFinite(nextEnd)) end = nextEnd;
+        }
+        out.push({
+            label,
+            ...(Number.isFinite(start) ? {firstStart: Math.max(0, start)} : {}),
+            ...(Number.isFinite(end) ? {firstEnd: Math.max(0, end)} : {}),
+        });
+    }
+    return out;
+}
+
+/** 解析 sidecar 的 transcript 段为结构化说话人名单/输出记录/历史（缺失字段给空值）。 */
+export function parseSidecarTranscriptSection(raw: unknown): SidecarTranscriptSection {
+    const t = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const speakers = Array.isArray(t.speakers)
+        ? (t.speakers as unknown[]).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e)
+        : [];
+    const participants = Array.isArray(t.participants)
+        ? Array.from(new Set((t.participants as unknown[]).map(x => typeof x === "string" ? x.trim() : "").filter(Boolean)))
+        : [];
+    const history: SidecarRenameHistoryEntry[] = [];
+    if (Array.isArray(t.history)) {
+        for (const rawEntry of t.history as unknown[]) {
+            if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+            const r = rawEntry as Record<string, unknown>;
+            const namesRaw = r.names && typeof r.names === "object" && !Array.isArray(r.names) ? r.names as Record<string, unknown> : {};
+            const names: Record<string, string> = {};
+            for (const [k, v] of Object.entries(namesRaw)) {
+                if (typeof v === "string" && v.trim()) names[k] = v.trim();
+            }
+            history.push({at: typeof r.at === "string" ? r.at : "", names});
+        }
+    }
+    const noteOutputs: SidecarTranscriptNoteOutput[] = [];
+    if (Array.isArray(t.noteOutputs)) {
+        for (const rawNote of t.noteOutputs as unknown[]) {
+            if (!rawNote || typeof rawNote !== "object" || Array.isArray(rawNote)) continue;
+            const r = rawNote as Record<string, unknown>;
+            const path = typeof r.path === "string" ? r.path.trim() : "";
+            if (!path) continue;
+            const tm = r.templates && typeof r.templates === "object" && !Array.isArray(r.templates)
+                ? r.templates as Record<string, unknown>
+                : {};
+            noteOutputs.push({
+                path,
+                heading: typeof r.heading === "string" ? r.heading : "",
+                writtenAt: typeof r.writtenAt === "string" ? r.writtenAt : "",
+                templates: {
+                    lineFormat: String(tm.lineFormat || "{timestamp} {speaker} {text}"),
+                    speakerFormat: String(tm.speakerFormat || "**{speaker}**"),
+                    timestampFormat: String(tm.timestampFormat || "{time}"),
+                    includeTimestamps: tm.includeTimestamps !== false,
+                    timestampLinks: tm.timestampLinks !== false,
+                    includeSpeakers: tm.includeSpeakers !== false,
+                    mergeConsecutiveSpeaker: tm.mergeConsecutiveSpeaker !== false,
+                },
+            });
+        }
+    }
+    const fileOutputs: SidecarTranscriptOutput[] = [];
+    if (Array.isArray(t.fileOutputs)) {
+        for (const rawFile of t.fileOutputs as unknown[]) {
+            if (!rawFile || typeof rawFile !== "object" || Array.isArray(rawFile)) continue;
+            const r = rawFile as Record<string, unknown>;
+            const path = typeof r.path === "string" ? r.path.trim() : "";
+            const format = typeof r.format === "string" ? r.format.trim() : "";
+            if (!path || !format) continue;
+            fileOutputs.push({
+                path,
+                format,
+                writtenAt: typeof r.writtenAt === "string" ? r.writtenAt : "",
+                ...(typeof r.language === "string" && r.language.trim() ? {language: r.language.trim()} : {}),
+            });
+        }
+    }
+    const provenance = t.provenance && typeof t.provenance === "object" && !Array.isArray(t.provenance)
+        ? t.provenance as SidecarTranscriptProvenance
+        : undefined;
+    return {
+        speakers,
+        participants,
+        ...(typeof t.participantProfileId === "string" && t.participantProfileId.trim() ? {participantProfileId: t.participantProfileId.trim()} : {}),
+        noteOutputs,
+        fileOutputs,
+        history,
+        ...(provenance ? {provenance} : {}),
+    };
+}
+
+/** 读取 sidecar 的 transcript 段（结构化）；损坏 JSON 返回 corrupt=true，不修改文件。 */
+export async function readSidecarTranscriptSection(path: string): Promise<{path: string | null; exists: boolean; corrupt: boolean; section: SidecarTranscriptSection}> {
+    const sp = sidecarPathFor(path);
+    if (!sp) {
+        return {path: null, exists: false, corrupt: false, section: parseSidecarTranscriptSection(null)};
+    }
+    const state = await readSidecarByPath(sp);
+    if (!state.exists) {
+        return {path: sp, exists: false, corrupt: false, section: parseSidecarTranscriptSection(null)};
+    }
+    if (state.parseError) {
+        return {path: sp, exists: true, corrupt: true, section: parseSidecarTranscriptSection(null)};
+    }
+    const transcript = state.doc.transcript;
+    return {path: sp, exists: true, corrupt: false, section: parseSidecarTranscriptSection(transcript)};
+}
+
+async function mutateSidecarTranscript(
+    path: string,
+    mutate: (transcript: Record<string, unknown>) => boolean,
+): Promise<boolean> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return false;
+    return enqueueSidecar(async () => {
+        const state = await readSidecarByPath(sp);
+        if (state.parseError) return false;
+        const doc = {...state.doc};
+        const transcript = doc.transcript && typeof doc.transcript === "object" && !Array.isArray(doc.transcript)
+            ? {...(doc.transcript as Record<string, unknown>)}
+            : {};
+        if (!mutate(transcript)) return false;
+        doc.transcript = transcript;
+        const payloadMarkers = Array.isArray(state.doc.markers) ? state.doc.markers : [];
+        await writeSidecarPayload(sp, state, doc, payloadMarkers);
+        return true;
+    });
+}
+
+/** 写入/覆盖 sidecar 说话人名单（转写完成后记录，保留输出记录与历史）。 */
+export function recordSidecarSpeakers(path: string, entries: readonly SidecarSpeakerEntry[]): Promise<boolean> {
+    const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
+    if (!list.length) return Promise.resolve(false);
+    return mutateSidecarTranscript(path, transcript => {
+        transcript.speakers = list.map(cloneSpeakerEntry);
+        return true;
+    });
+}
+
+/** 只追加尚未登记的说话人标签（不覆盖既有名称与历史），返回是否写入。 */
+export function addSidecarSpeakers(path: string, entries: readonly SidecarSpeakerEntry[]): Promise<boolean> {
+    const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
+    if (!list.length) return Promise.resolve(false);
+    return mutateSidecarTranscript(path, transcript => {
+        const existing = Array.isArray(transcript.speakers)
+            ? (transcript.speakers as unknown[]).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e)
+            : [];
+        const known = new Set(existing.map(e => e.label));
+        const added = list.filter(e => !known.has(e.label));
+        if (!added.length) return false;
+        transcript.speakers = [...existing, ...added].map(cloneSpeakerEntry);
+        return true;
+    });
+}
+
+/** 原子提交一次说话人重命名：更新名单、追加历史（上限 10 条）并合并参与者名称。 */
+export function commitSidecarSpeakerRename(
+    path: string,
+    entries: readonly SidecarSpeakerEntry[],
+    names: Record<string, string>,
+    participants: readonly string[] = [],
+): Promise<boolean> {
+    const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
+    return mutateSidecarTranscript(path, transcript => {
+        transcript.speakers = list.map(cloneSpeakerEntry);
+        const existingHistory = Array.isArray(transcript.history)
+            ? (transcript.history as unknown[]).filter(item => item && typeof item === "object" && !Array.isArray(item))
+            : [];
+        const cleanNames: Record<string, string> = {};
+        for (const [k, v] of Object.entries(names || {})) {
+            if (typeof v === "string" && v.trim()) cleanNames[k] = v.trim();
+        }
+        transcript.history = [...existingHistory, {at: new Date().toISOString(), names: cleanNames}].slice(-SIDECAR_HISTORY_LIMIT);
+        const mergedParticipants: string[] = Array.isArray(transcript.participants)
+            ? Array.from(new Set((transcript.participants as unknown[]).map(x => typeof x === "string" ? x.trim() : "").filter(Boolean)))
+            : [];
+        for (const raw of participants || []) {
+            const name = typeof raw === "string" ? raw.trim() : "";
+            if (name && !mergedParticipants.includes(name)) mergedParticipants.push(name);
+        }
+        if (mergedParticipants.length) transcript.participants = mergedParticipants;
+        return true;
+    });
+}
+
+/** 撤销时只回写说话人名单（不改历史，历史由 popSidecarRenameHistory 消费）。 */
+export function setSidecarSpeakers(path: string, entries: readonly SidecarSpeakerEntry[]): Promise<boolean> {
+    const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
+    return mutateSidecarTranscript(path, transcript => {
+        transcript.speakers = list.map(cloneSpeakerEntry);
+        return true;
+    });
+}
+
+/** 移除最新一条重命名历史（空历史不写盘）。 */
+export function popSidecarRenameHistory(path: string): Promise<boolean> {
+    return mutateSidecarTranscript(path, transcript => {
+        const history = Array.isArray(transcript.history) ? [...(transcript.history as unknown[])] : [];
+        if (!history.length) return false;
+        transcript.history = history.slice(0, -1);
+        return true;
+    });
+}
+
 /**
  * 记录一次转写实际写出的文件与来源信息（参考 audio-recorder RecordingSidecarStore.recordFileOutput /
  * recordProvenance）：按路径 upsert `transcript.fileOutputs`，更新 `transcript.provenance`，
