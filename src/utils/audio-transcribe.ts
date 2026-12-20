@@ -587,6 +587,36 @@ export async function summarizeTranscriptText(plugin: any, transcript: string): 
     return String(text || "").trim();
 }
 
+/** 口述前检查：引擎配置是否足以发起转写（本地端点不强制 API Key）。 */
+export function audioTranscribeReady(settings: AudioTranscribeSettings): {ok: boolean; reason?: string} {
+    if (!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
+        return {ok: false, reason: "请先在「音频转写」设置中填写 API Key（或配置本地转写端点）"};
+    }
+    if (!settings.model.trim()) return {ok: false, reason: "请先在「音频转写」设置中填写转写模型"};
+    return {ok: true};
+}
+
+/** 快速口述的可选 AI 润色：交给默认对话模型整理为通顺书面段落，不添加新信息。 */
+export async function rewriteTranscriptText(plugin: any, transcript: string): Promise<string> {
+    const text = String(transcript || "").trim();
+    if (!text) return "";
+    const state = await loadModelHub(plugin);
+    const model = chatModel(state);
+    if (!model) throw new Error("未配置默认对话模型，无法进行 AI 润色");
+    const cfg = toAiConfig(model);
+    const out = await chatCompletion(cfg, [
+        {
+            role: "system",
+            content: "你是口述转写整理助手。请把用户的语音转写整理为通顺、简洁的书面段落，保留原意和所有关键信息，修正口语重复和明显转写错误，不要添加转写中没有的内容，不要输出解释或 Markdown 标题，只输出整理后的正文。",
+        },
+        {
+            role: "user",
+            content: text.slice(0, 60_000),
+        },
+    ], {temperature: 0.2});
+    return String(out || "").trim();
+}
+
 async function uniquePath(path: string): Promise<string> {
     try {
         await readTextFile(path);

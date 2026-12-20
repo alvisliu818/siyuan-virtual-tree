@@ -1,24 +1,62 @@
 // 媒体录制(media-journal / audio-recorder 的合并实现)
 // 麦克风 / 摄像头 / 屏幕 三种来源,MediaRecorder 录制后写入思源 assets。
-// 不依赖第三方库;屏幕录制会走系统选择器,取消或权限被拒时只提示,不产生文件。
+// 参考 audio-recorder 补充分块崩溃恢复、多轨录音（最多 8 路）、系统音频混录与快速口述到笔记。
+// 不依赖第三方库;屏幕/系统音频会走系统选择器,取消或权限被拒时只提示,不产生文件。
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
 import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 import {getAttachmentAssetsDirPath, normalizeAttachmentDir} from "../utils/attachment-location";
+import {
+    AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
+    audioTranscribeReady,
+    loadAudioTranscribeSettings,
+    rewriteTranscriptText,
+    transcribeAudioBlob,
+    type AudioTranscribeSettings,
+} from "../utils/audio-transcribe";
+import {
+    appendRecoveryChunk,
+    createRecoverySession,
+    deleteRecoverySession,
+    findLatestRecoverableSession,
+    formatRecoveryTime,
+    pruneRecoverySessions,
+    recoveryModeLabel,
+    type RecordingMode,
+    type RecoverySessionData,
+    type RecoveryTrackBlob,
+} from "../utils/media-recording-recovery";
 
-type MediaMode = "audio" | "camera" | "screen";
+type MediaMode = RecordingMode;
 type Quality = "low" | "normal" | "high";
+type MultiTrackOutput = "single" | "separate";
 
 const MEDIA_CONFIG_KEY = "media-journal.json";
+const MAX_MULTI_TRACKS = 8;
 
 interface MediaJournalConfig {
-    version: 1;
+    version: 2;
     saveDir: string;
     echoCancellation: boolean;
     audioDeviceId: string;
+    multiTrack: boolean;
+    multiTrackDevices: string[];
+    multiTrackOutput: MultiTrackOutput;
+    captureSystemAudio: boolean;
+    quickNoteRewrite: boolean;
 }
 
-const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {version: 1, saveDir: "", echoCancellation: true, audioDeviceId: ""};
+const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
+    version: 2,
+    saveDir: "",
+    echoCancellation: true,
+    audioDeviceId: "",
+    multiTrack: false,
+    multiTrackDevices: [],
+    multiTrackOutput: "single",
+    captureSystemAudio: false,
+    quickNoteRewrite: false,
+};
 
 const QUALITY: Record<Quality, {
     label: string;
@@ -60,20 +98,56 @@ function normalizeStoredDir(raw: string): string {
     return n.error ? "" : n.path;
 }
 
+function normalizeConfig(src: any): MediaJournalConfig {
+    const devices = Array.isArray(src?.multiTrackDevices)
+        ? Array.from(new Set(src.multiTrackDevices.map((v: any) => String(v || "")).filter(Boolean))).slice(0, MAX_MULTI_TRACKS)
+        : [];
+    return {
+        version: 2,
+        saveDir: normalizeStoredDir(typeof src?.saveDir === "string" ? src.saveDir : ""),
+        echoCancellation: src?.echoCancellation !== false,
+        audioDeviceId: typeof src?.audioDeviceId === "string" ? src.audioDeviceId : "",
+        multiTrack: src?.multiTrack === true,
+        multiTrackDevices: devices as string[],
+        multiTrackOutput: src?.multiTrackOutput === "separate" ? "separate" : "single",
+        captureSystemAudio: src?.captureSystemAudio === true,
+        quickNoteRewrite: src?.quickNoteRewrite === true,
+    };
+}
+
 async function loadMediaConfig(plugin?: any): Promise<MediaJournalConfig> {
-    if (!plugin?.loadData) return {...DEFAULT_MEDIA_CONFIG};
+    if (!plugin?.loadData) return {...DEFAULT_MEDIA_CONFIG, multiTrackDevices: []};
     try {
         const raw = await plugin.loadData(MEDIA_CONFIG_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
-        return {
-            version: 1,
-            saveDir: typeof src?.saveDir === "string" ? src.saveDir : "",
-            echoCancellation: src?.echoCancellation !== false,
-            audioDeviceId: typeof src?.audioDeviceId === "string" ? src.audioDeviceId : "",
-        };
+        return normalizeConfig(src || {});
     } catch {
-        return {...DEFAULT_MEDIA_CONFIG};
+        return {...DEFAULT_MEDIA_CONFIG, multiTrackDevices: []};
     }
+}
+
+function stopStreamTracks(stream: MediaStream | null | undefined): void {
+    try {
+        stream?.getTracks().forEach(t => {
+            try { t.stop(); } catch { /* ignore */ }
+        });
+    } catch { /* ignore */ }
+}
+
+interface CaptureTrack {
+    label: string;
+    recorder: MediaRecorder;
+    mime: string;
+    chunks: BlobPart[];
+    seq: number;
+    stopped: boolean;
+    ownedStreams: MediaStream[];
+}
+
+interface AudioSource {
+    label: string;
+    stream: MediaStream;
+    owned: MediaStream[];
 }
 
 export function openMediaRecorderDialog(plugin?: any): void {
@@ -92,6 +166,11 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     </select>
                 </label>
             </div>
+            <div class="syfe-recorder__recovery" id="syfe-recorder-recovery" style="display:none">
+                <span class="syfe-recorder__recovery-text" id="syfe-recorder-recovery-text"></span>
+                <button class="b3-button b3-button--outline" id="syfe-recorder-recover" type="button">恢复上次录制</button>
+                <button class="b3-button b3-button--text" id="syfe-recorder-discard" type="button">丢弃</button>
+            </div>
             <div class="syfe-recorder__options">
                 <label class="syfe-recorder__dir">保存目录
                     <input class="b3-text-field" id="syfe-recorder-dir" placeholder="留空=附件保存目录">
@@ -103,9 +182,25 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 </label>
                 <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-echo" checked> 麦克风回声消除</label>
             </div>
+            <div class="syfe-recorder__options syfe-recorder__audio-extra" id="syfe-recorder-audio-extra">
+                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-multi"> 多轨录音（最多 8 路）</label>
+                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-system"> 录制系统音频（Windows，与麦克风混合）</label>
+                <label class="syfe-recorder__quality">多轨输出
+                    <select class="b3-select" id="syfe-recorder-mtout">
+                        <option value="single">合并为一条</option>
+                        <option value="separate">每轨单独保存</option>
+                    </select>
+                </label>
+            </div>
+            <div class="syfe-recorder__mt" id="syfe-recorder-mt-panel" style="display:none">
+                <div class="syfe-recorder__mt-title">选择多轨麦克风（勾选 2–8 个）</div>
+                <div class="syfe-recorder__mt-devices" id="syfe-recorder-mt-devices"><span class="syfe-recorder__hint">正在读取音频输入设备…</span></div>
+                <div class="syfe-recorder__hint">未勾选 2 个以上时无法开始多轨录音；输出为「每轨单独保存」时会分别生成「录音-…-轨1」等文件。</div>
+            </div>
             <div class="syfe-recorder__stage">
                 <video id="syfe-recorder-video" class="syfe-recorder__video" playsinline muted style="display:none"></video>
                 <audio id="syfe-recorder-audio" class="syfe-recorder__audio" controls style="display:none"></audio>
+                <div class="syfe-recorder__tracks" id="syfe-recorder-tracks" style="display:none"></div>
             </div>
             <div class="syfe-recorder__head">
                 <button class="b3-button b3-button--outline" id="syfe-recorder-toggle">开始录制</button>
@@ -117,19 +212,24 @@ export function openMediaRecorderDialog(plugin?: any): void {
             <div class="syfe-recorder__actions">
                 <button class="b3-button b3-button--outline" id="syfe-recorder-save" disabled>保存到资源</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-copy" disabled>复制链接</button>
+                <button class="b3-button b3-button--text" id="syfe-recorder-quicknote" type="button">快速口述…</button>
                 <label class="syfe-recorder__auto"><input type="checkbox" id="syfe-recorder-auto"> 保存后插入当前笔记</label>
             </div>
-            <div class="syfe-orphan__status">屏幕录制会弹出系统选择器；录制只在本机浏览器内处理，保存后写入思源资源。质量档位影响分辨率与码率，下次开始录制生效；保存目录留空时跟随附件保存目录。</div>
+            <div class="syfe-orphan__status">屏幕/系统音频录制会弹出系统选择器；录制分块持续写入本机 IndexedDB，异常关闭或未保存关闭后可在下次打开恢复；保存成功后清理恢复数据。保存目录留空时跟随附件保存目录。</div>
         </div>`,
-        width: "760px",
-        height: "640px",
-        destroyCallback: () => stopAll(),
+        width: "800px",
+        height: "700px",
+        destroyCallback: () => {
+            dialogAlive = false;
+            teardown();
+        },
     });
 
     const modeButtons = Array.from(dialog.element.querySelectorAll<HTMLButtonElement>(".syfe-recorder__mode"));
     const qualitySelect = dialog.element.querySelector("#syfe-recorder-quality") as HTMLSelectElement;
     const videoEl = dialog.element.querySelector("#syfe-recorder-video") as HTMLVideoElement;
     const audioEl = dialog.element.querySelector("#syfe-recorder-audio") as HTMLAudioElement;
+    const tracksEl = dialog.element.querySelector("#syfe-recorder-tracks") as HTMLElement;
     const toggleBtn = dialog.element.querySelector("#syfe-recorder-toggle") as HTMLButtonElement;
     const pauseBtn = dialog.element.querySelector("#syfe-recorder-pause") as HTMLButtonElement;
     const pipBtn = dialog.element.querySelector("#syfe-recorder-pip") as HTMLButtonElement;
@@ -138,31 +238,136 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const statusEl = dialog.element.querySelector("#syfe-recorder-status") as HTMLElement;
     const saveBtn = dialog.element.querySelector("#syfe-recorder-save") as HTMLButtonElement;
     const copyBtn = dialog.element.querySelector("#syfe-recorder-copy") as HTMLButtonElement;
+    const quickNoteBtn = dialog.element.querySelector("#syfe-recorder-quicknote") as HTMLButtonElement;
     const dirInput = dialog.element.querySelector("#syfe-recorder-dir") as HTMLInputElement;
     const deviceSelect = dialog.element.querySelector("#syfe-recorder-device") as HTMLSelectElement;
     const echoInput = dialog.element.querySelector("#syfe-recorder-echo") as HTMLInputElement;
+    const audioExtraEl = dialog.element.querySelector("#syfe-recorder-audio-extra") as HTMLElement;
+    const multiCheck = dialog.element.querySelector("#syfe-recorder-multi") as HTMLInputElement;
+    const systemCheck = dialog.element.querySelector("#syfe-recorder-system") as HTMLInputElement;
+    const mtoutSelect = dialog.element.querySelector("#syfe-recorder-mtout") as HTMLSelectElement;
+    const mtPanelEl = dialog.element.querySelector("#syfe-recorder-mt-panel") as HTMLElement;
+    const mtDevicesEl = dialog.element.querySelector("#syfe-recorder-mt-devices") as HTMLElement;
+    const recoveryEl = dialog.element.querySelector("#syfe-recorder-recovery") as HTMLElement;
+    const recoveryTextEl = dialog.element.querySelector("#syfe-recorder-recovery-text") as HTMLElement;
+    const recoverBtn = dialog.element.querySelector("#syfe-recorder-recover") as HTMLButtonElement;
+    const discardBtn = dialog.element.querySelector("#syfe-recorder-discard") as HTMLButtonElement;
 
+    const hasPlugin = !!plugin?.loadData;
+    let dialogAlive = true;
     let mode: MediaMode = "audio";
     let quality: Quality = "normal";
     let saveDir = "";
     let echoCancellation = true;
     let audioDeviceId = "";
-    let recorder: MediaRecorder | null = null;
-    let stream: MediaStream | null = null;
-    let chunks: BlobPart[] = [];
+    let multiTrack = false;
+    let multiTrackDevices: string[] = [];
+    let multiTrackOutput: MultiTrackOutput = "single";
+    let captureSystemAudio = false;
+    let quickNoteRewrite = false;
+
+    let captureTracks: CaptureTrack[] = [];
+    let previewTracks: RecoveryTrackBlob[] = [];
+    let recoveryCandidate: RecoverySessionData | null = null;
+    let activeSessionId = "";
+    let captureGeneration = 0;
+    let activeAudioCtx: AudioContext | null = null;
+    let livePreviewStream: MediaStream | null = null;
     let timer: number | null = null;
     let startedAt = 0;
     let elapsed = 0;
-    let blob: Blob | null = null;
-    let assetPath = "";
-    let objectUrl = "";
+    let busy = false;
+    let previewObjectUrls: string[] = [];
+    let savedPaths: string[] = [];
 
     const persistConfig = async () => {
         if (!plugin?.saveData) return;
         try {
-            await plugin.saveData(MEDIA_CONFIG_KEY, {version: 1, saveDir, echoCancellation, audioDeviceId});
+            const cfg: MediaJournalConfig = {
+                version: 2,
+                saveDir,
+                echoCancellation,
+                audioDeviceId,
+                multiTrack,
+                multiTrackDevices: [...multiTrackDevices],
+                multiTrackOutput,
+                captureSystemAudio,
+                quickNoteRewrite,
+            };
+            await plugin.saveData(MEDIA_CONFIG_KEY, cfg);
         } catch (e) {
             showMessage(`保存录制设置失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    };
+
+    const syncAudioExtra = () => {
+        audioExtraEl.style.display = mode === "audio" ? "" : "none";
+        mtPanelEl.style.display = mode === "audio" && multiTrack ? "" : "none";
+        multiCheck.checked = multiTrack;
+        systemCheck.checked = captureSystemAudio;
+        mtoutSelect.value = multiTrackOutput;
+    };
+
+    const lockControls = (locked: boolean) => {
+        modeButtons.forEach(b => { b.disabled = locked; });
+        qualitySelect.disabled = locked;
+        dirInput.disabled = locked || !hasPlugin;
+        echoInput.disabled = locked || !hasPlugin;
+        deviceSelect.disabled = locked || !hasPlugin;
+        multiCheck.disabled = locked || !hasPlugin;
+        systemCheck.disabled = locked || !hasPlugin;
+        mtoutSelect.disabled = locked || !hasPlugin;
+        mtDevicesEl.querySelectorAll<HTMLInputElement>("input[type=checkbox]").forEach(i => { i.disabled = locked || !hasPlugin; });
+    };
+
+    const labelForInput = (id: string): string => {
+        const found = Array.from(mtDevicesEl.querySelectorAll<HTMLInputElement>("input[type=checkbox]"))
+            .find(input => input.value === id);
+        const row = found?.closest("label");
+        const text = row?.querySelector("span")?.textContent?.trim();
+        return text || "";
+    };
+
+    const renderMultiDevices = (inputs: MediaDeviceInfo[]) => {
+        const chosen = new Set(multiTrackDevices);
+        const seen = new Set(inputs.map(d => d.deviceId));
+        const rows: Array<{id: string; label: string; missing?: boolean}> = inputs.map((d, i) => ({
+            id: d.deviceId,
+            label: String(d.label || `麦克风 ${i + 1}`),
+        }));
+        for (const id of multiTrackDevices) {
+            if (!seen.has(id)) rows.push({id, label: "已保存的麦克风（当前不可用）", missing: true});
+        }
+        mtDevicesEl.innerHTML = "";
+        if (!rows.length) {
+            mtDevicesEl.innerHTML = `<span class="syfe-recorder__hint">未发现音频输入设备（授权后可刷新）</span>`;
+            return;
+        }
+        for (const row of rows) {
+            const label = document.createElement("label");
+            label.className = "syfe-recorder__mt-device";
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.value = row.id;
+            input.checked = chosen.has(row.id);
+            input.disabled = !hasPlugin || captureTracks.length > 0;
+            input.addEventListener("change", () => {
+                if (input.checked) {
+                    if (multiTrackDevices.length >= MAX_MULTI_TRACKS && !multiTrackDevices.includes(row.id)) {
+                        input.checked = false;
+                        showMessage(`最多选择 ${MAX_MULTI_TRACKS} 路麦克风`, 3000, "info");
+                        return;
+                    }
+                    if (!multiTrackDevices.includes(row.id)) multiTrackDevices.push(row.id);
+                } else {
+                    multiTrackDevices = multiTrackDevices.filter(id => id !== row.id);
+                }
+                void persistConfig();
+            });
+            const span = document.createElement("span");
+            span.textContent = row.label + (row.missing ? "" : "");
+            label.append(input, span);
+            mtDevicesEl.appendChild(label);
         }
     };
 
@@ -176,34 +381,46 @@ export function openMediaRecorderDialog(plugin?: any): void {
             ).join("");
             if (current && inputs.some(d => d.deviceId === current)) deviceSelect.value = current;
             else if (current) {
-                // 已保存设备暂时不可用（如未授权）时保留选项，避免静默丢失用户选择
                 const opt = document.createElement("option");
                 opt.value = current;
                 opt.textContent = "已保存的麦克风（当前不可用）";
                 deviceSelect.appendChild(opt);
                 deviceSelect.value = current;
             }
+            renderMultiDevices(inputs);
         } catch {
             // 无媒体设备 API 或权限时保持「系统默认」
+            renderMultiDevices([]);
         }
     };
 
-    if (!plugin?.loadData) {
+    if (!hasPlugin) {
         dirInput.disabled = true;
         echoInput.disabled = true;
         deviceSelect.disabled = true;
+        multiCheck.disabled = true;
+        systemCheck.disabled = true;
+        mtoutSelect.disabled = true;
         dirInput.title = "当前入口没有插件实例，使用默认附件目录";
     } else {
         void loadMediaConfig(plugin).then(cfg => {
-            saveDir = normalizeStoredDir(cfg.saveDir);
+            saveDir = cfg.saveDir;
             echoCancellation = cfg.echoCancellation;
             audioDeviceId = cfg.audioDeviceId || "";
+            multiTrack = cfg.multiTrack;
+            multiTrackDevices = [...cfg.multiTrackDevices];
+            multiTrackOutput = cfg.multiTrackOutput;
+            captureSystemAudio = cfg.captureSystemAudio;
+            quickNoteRewrite = cfg.quickNoteRewrite;
             dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
             echoInput.checked = echoCancellation;
             dirInput.title = `当前附件目录: ${getAttachmentAssetsDirPath() || "assets/"}`;
+            syncAudioExtra();
             void refreshAudioDevices();
         });
     }
+    syncAudioExtra();
+
     deviceSelect.addEventListener("change", () => {
         audioDeviceId = deviceSelect.value || "";
         void persistConfig();
@@ -223,10 +440,45 @@ export function openMediaRecorderDialog(plugin?: any): void {
         echoCancellation = echoInput.checked;
         void persistConfig();
     });
+    multiCheck.addEventListener("change", () => {
+        multiTrack = multiCheck.checked;
+        syncAudioExtra();
+        void persistConfig();
+    });
+    systemCheck.addEventListener("change", () => {
+        captureSystemAudio = systemCheck.checked;
+        void persistConfig();
+    });
+    mtoutSelect.addEventListener("change", () => {
+        multiTrackOutput = mtoutSelect.value === "separate" ? "separate" : "single";
+        void persistConfig();
+    });
+    quickNoteBtn.addEventListener("click", () => openQuickNoteDialog(plugin));
 
-    const stopTracks = () => {
-        stream?.getTracks().forEach(t => t.stop());
-        stream = null;
+    const clearPreviewMedia = () => {
+        previewObjectUrls.forEach(url => {
+            try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+        });
+        previewObjectUrls = [];
+        videoEl.srcObject = null;
+        videoEl.removeAttribute("src");
+        videoEl.style.display = "none";
+        audioEl.removeAttribute("src");
+        audioEl.style.display = "none";
+        tracksEl.innerHTML = "";
+        tracksEl.style.display = "none";
+    };
+
+    const clearPreview = () => {
+        clearPreviewMedia();
+        previewTracks = [];
+        savedPaths = [];
+        saveBtn.disabled = true;
+        copyBtn.disabled = true;
+        elapsed = 0;
+        startedAt = 0;
+        timeEl.textContent = "00:00";
+        syncPip();
     };
 
     const syncPip = () => {
@@ -237,45 +489,39 @@ export function openMediaRecorderDialog(plugin?: any): void {
             : "当前环境不支持画中画";
     };
 
-    const stopAll = () => {
+    const hideRecoveryBanner = () => {
+        recoveryEl.style.display = "none";
+    };
+
+    const teardown = () => {
+        captureGeneration++;
         if (timer !== null) {
             window.clearInterval(timer);
             timer = null;
         }
-        if (recorder && recorder.state !== "inactive") {
-            try {
-                recorder.stop();
-            } catch {
-                // 忽略停止失败
+        for (const t of captureTracks) {
+            if (t.recorder && t.recorder.state !== "inactive") {
+                try { t.recorder.stop(); } catch { /* ignore */ }
             }
         }
-        recorder = null;
-        stopTracks();
-        qualitySelect.disabled = false;
+        const streams = new Set<MediaStream>();
+        captureTracks.forEach(t => t.ownedStreams.forEach(s => streams.add(s)));
+        if (livePreviewStream) streams.add(livePreviewStream);
+        streams.forEach(stopStreamTracks);
+        livePreviewStream = null;
+        try { activeAudioCtx?.close(); } catch { /* ignore */ }
+        activeAudioCtx = null;
+        captureTracks = [];
+        previewObjectUrls.forEach(url => {
+            try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+        });
+        previewObjectUrls = [];
     };
 
     const tick = () => {
         const total = elapsed + (startedAt ? Date.now() - startedAt : 0);
         const sec = Math.max(0, Math.floor(total / 1000));
         timeEl.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
-    };
-
-    const clearPreview = () => {
-        if (objectUrl) URL.revokeObjectURL(objectUrl);
-        objectUrl = "";
-        videoEl.srcObject = null;
-        videoEl.removeAttribute("src");
-        videoEl.style.display = "none";
-        audioEl.removeAttribute("src");
-        audioEl.style.display = "none";
-        blob = null;
-        assetPath = "";
-        saveBtn.disabled = true;
-        copyBtn.disabled = true;
-        elapsed = 0;
-        startedAt = 0;
-        timeEl.textContent = "00:00";
-        syncPip();
     };
 
     const showLive = (s: MediaStream) => {
@@ -290,25 +536,144 @@ export function openMediaRecorderDialog(plugin?: any): void {
         void videoEl.play().catch(() => undefined);
     };
 
-    const showPlayback = (b: Blob) => {
-        objectUrl = URL.createObjectURL(b);
+    const showPlayback = (tracks: RecoveryTrackBlob[]) => {
+        clearPreviewMedia();
+        previewTracks = tracks;
+        const first = tracks[0];
+        if (!first) return;
+        const firstUrl = URL.createObjectURL(first.blob);
+        previewObjectUrls.push(firstUrl);
         if (mode === "audio") {
-            audioEl.src = objectUrl;
-            audioEl.style.display = "";
+            videoEl.style.display = "none";
+            if (tracks.length === 1) {
+                audioEl.src = firstUrl;
+                audioEl.style.display = "";
+                tracksEl.style.display = "none";
+            } else {
+                audioEl.style.display = "none";
+                tracksEl.innerHTML = "";
+                tracksEl.style.display = "flex";
+                tracks.forEach((track, i) => {
+                    const row = document.createElement("div");
+                    row.className = "syfe-recorder__track";
+                    const label = document.createElement("span");
+                    label.textContent = `${track.label || `轨${i + 1}`} · ${(track.blob.size / 1024 / 1024).toFixed(2)} MB`;
+                    const audio = document.createElement("audio");
+                    audio.controls = true;
+                    audio.src = URL.createObjectURL(track.blob);
+                    previewObjectUrls.push(audio.src);
+                    row.append(label, audio);
+                    tracksEl.appendChild(row);
+                });
+            }
         } else {
             videoEl.srcObject = null;
-            videoEl.src = objectUrl;
+            videoEl.src = firstUrl;
             videoEl.style.display = "";
             videoEl.muted = false;
             videoEl.controls = true;
+            tracksEl.style.display = "none";
         }
         syncPip();
     };
 
+    const createTrackCapture = (
+        gen: number,
+        sessionId: string,
+        label: string,
+        recordStream: MediaStream,
+        ownedStreams: MediaStream[],
+        mime: string,
+        options: MediaRecorderOptions,
+    ): CaptureTrack => {
+        const idx = captureTracks.length;
+        const recorder = new MediaRecorder(recordStream, options);
+        const track: CaptureTrack = {
+            label,
+            recorder,
+            mime: recorder.mimeType || mime || "application/octet-stream",
+            chunks: [],
+            seq: 0,
+            stopped: false,
+            ownedStreams,
+        };
+        recorder.addEventListener("dataavailable", e => {
+            if (e.data && e.data.size) {
+                track.chunks.push(e.data);
+                const seq = track.seq++;
+                if (sessionId) void appendRecoveryChunk(sessionId, idx, seq, e.data);
+            }
+        });
+        recorder.addEventListener("stop", () => {
+            track.stopped = true;
+            if (gen !== captureGeneration) return;
+            if (!captureTracks.length) return;
+            if (!captureTracks.every(t => t.stopped || t.recorder.state === "inactive")) return;
+            void finalizeCapture(gen);
+        });
+        captureTracks.push(track);
+        return track;
+    };
+
+    const finalizeCapture = async (gen: number) => {
+        if (gen !== captureGeneration) return;
+        const tracks = captureTracks.slice();
+        if (!tracks.length) return;
+        const blobs: RecoveryTrackBlob[] = [];
+        tracks.forEach((track, i) => {
+            const mime = track.mime || track.recorder.mimeType || (mode === "audio" ? "audio/webm" : "video/webm");
+            const blob = new Blob(track.chunks, {type: mime});
+            if (blob.size > 0) blobs.push({label: track.label || `轨${i + 1}`, mime, blob});
+        });
+        if (timer !== null) {
+            window.clearInterval(timer);
+            timer = null;
+        }
+        const streams = new Set<MediaStream>();
+        tracks.forEach(t => t.ownedStreams.forEach(s => streams.add(s)));
+        if (livePreviewStream) streams.add(livePreviewStream);
+        streams.forEach(stopStreamTracks);
+        livePreviewStream = null;
+        try { activeAudioCtx?.close(); } catch { /* ignore */ }
+        activeAudioCtx = null;
+        captureTracks = [];
+        busy = false;
+        lockControls(false);
+        pauseBtn.disabled = true;
+        qualitySelect.disabled = false;
+        if (!blobs.length) {
+            clearPreview();
+            statusEl.textContent = "没有录到内容";
+            toggleBtn.textContent = "开始录制";
+            return;
+        }
+        savedPaths = [];
+        saveBtn.disabled = false;
+        copyBtn.disabled = true;
+        showPlayback(blobs);
+        const total = blobs.reduce((sum, t) => sum + t.blob.size, 0);
+        statusEl.textContent = `录制完成 · ${blobs.length} 轨 · ${(total / 1024 / 1024).toFixed(2)} MB`;
+        toggleBtn.textContent = "重新录制";
+        if (activeSessionId) void pruneRecoverySessions(activeSessionId, 5);
+    };
+
     const start = async () => {
+        if (busy || captureTracks.length) return;
+        busy = true;
+        const oldSession = activeSessionId;
+        activeSessionId = "";
+        if (oldSession) void deleteRecoverySession(oldSession);
         clearPreview();
-        statusEl.textContent = mode === "screen" ? "选择要共享的屏幕/窗口…" : "请求设备权限…";
+        const gen = ++captureGeneration;
         const profile = QUALITY[quality];
+        statusEl.textContent = mode === "screen"
+            ? "选择要共享的屏幕/窗口…"
+            : mode === "audio" && captureSystemAudio
+                ? "请求麦克风与系统音频权限…"
+                : "请求设备权限…";
+        const acquired: AudioSource[] = [];
+        let live: MediaStream | null = null;
+        let sessionId = "";
         try {
             const audioConstraints: MediaTrackConstraints = {
                 echoCancellation,
@@ -316,11 +681,44 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 ...(audioDeviceId ? {deviceId: {exact: audioDeviceId}} : {}),
             };
             if (mode === "audio") {
-                stream = await navigator.mediaDevices.getUserMedia({
-                    audio: audioConstraints,
-                });
+                if (multiTrack) {
+                    const ids = multiTrackDevices.slice(0, MAX_MULTI_TRACKS);
+                    if (ids.length < 2) {
+                        throw new Error("多轨录音请至少勾选 2 个麦克风；不需要多轨可关闭该选项");
+                    }
+                    for (let i = 0; i < ids.length; i++) {
+                        const id = ids[i];
+                        const st = await navigator.mediaDevices.getUserMedia({
+                            audio: {
+                                echoCancellation,
+                                noiseSuppression: true,
+                                deviceId: {exact: id},
+                            },
+                        });
+                        acquired.push({label: labelForInput(id) || `麦克风 ${i + 1}`, stream: st, owned: [st]});
+                    }
+                } else {
+                    const st = await navigator.mediaDevices.getUserMedia({audio: audioConstraints});
+                    acquired.push({label: "麦克风", stream: st, owned: [st]});
+                }
+                if (captureSystemAudio) {
+                    if (!navigator.mediaDevices?.getDisplayMedia) {
+                        throw new Error("当前环境不支持捕获系统音频");
+                    }
+                    const displayStream = await navigator.mediaDevices.getDisplayMedia({video: true, audio: true});
+                    const audioTracks = displayStream.getAudioTracks();
+                    if (!audioTracks.length) {
+                        stopStreamTracks(displayStream);
+                        throw new Error("未获取到系统音频轨道（请在系统选择器勾选共享音频）");
+                    }
+                    acquired.push({
+                        label: "系统音频",
+                        stream: new MediaStream(audioTracks),
+                        owned: [displayStream],
+                    });
+                }
             } else if (mode === "camera") {
-                stream = await navigator.mediaDevices.getUserMedia({
+                live = await navigator.mediaDevices.getUserMedia({
                     video: {
                         width: {ideal: profile.width},
                         height: {ideal: profile.height},
@@ -328,8 +726,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     },
                     audio: audioConstraints,
                 });
+                acquired.push({label: "摄像头", stream: live, owned: [live]});
             } else {
-                stream = await navigator.mediaDevices.getDisplayMedia({
+                live = await navigator.mediaDevices.getDisplayMedia({
                     video: {
                         width: {ideal: profile.width},
                         height: {ideal: profile.height},
@@ -337,53 +736,95 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     },
                     audio: true,
                 });
+                acquired.push({label: "屏幕", stream: live, owned: [live]});
             }
         } catch (e) {
+            acquired.forEach(src => src.owned.forEach(stopStreamTracks));
+            if (live) stopStreamTracks(live);
+            busy = false;
+            toggleBtn.textContent = "开始录制";
             statusEl.textContent = `无法录制：${(e as Error)?.message || e}`;
             showMessage("设备或权限不可用，检查系统设置后重试", 4000, "error");
             return;
         }
-        const mime = pickMime(mode);
+
+        sessionId = `rec-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        activeSessionId = sessionId;
+        if (recoveryCandidate) {
+            const oldRecovery = recoveryCandidate.id;
+            recoveryCandidate = null;
+            hideRecoveryBanner();
+            void deleteRecoverySession(oldRecovery);
+        }
+        const recordMime = pickMime(mode === "audio" ? "audio" : mode);
+        const baseOptions: MediaRecorderOptions = {audioBitsPerSecond: profile.audioBitsPerSecond};
+        if (mode !== "audio") baseOptions.videoBitsPerSecond = profile.videoBitsPerSecond;
+        if (recordMime) baseOptions.mimeType = recordMime;
+        const separateTracks = mode === "audio" && multiTrack && multiTrackOutput === "separate";
         try {
-            const options: MediaRecorderOptions = {
-                audioBitsPerSecond: profile.audioBitsPerSecond,
-            };
-            if (mode !== "audio") options.videoBitsPerSecond = profile.videoBitsPerSecond;
-            if (mime) options.mimeType = mime;
-            recorder = new MediaRecorder(stream, options);
+            if (!separateTracks && acquired.length > 1) {
+                const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+                if (!Ctx) throw new Error("当前环境不支持音频混合（AudioContext 不可用）");
+                const ctx = new Ctx() as AudioContext;
+                activeAudioCtx = ctx;
+                const destination = ctx.createMediaStreamDestination();
+                for (const src of acquired) {
+                    const node = ctx.createMediaStreamSource(src.stream);
+                    node.connect(destination);
+                }
+                const owned = acquired.flatMap(src => src.owned);
+                createTrackCapture(gen, sessionId, "混音", destination.stream, owned, recordMime, baseOptions);
+            } else if (separateTracks) {
+                acquired.forEach(src => {
+                    const opts: MediaRecorderOptions = {...baseOptions};
+                    createTrackCapture(gen, sessionId, src.label, src.stream, src.owned, recordMime, opts);
+                });
+            } else {
+                const src = acquired[0];
+                if (!src) throw new Error("没有可用的媒体输入");
+                createTrackCapture(gen, sessionId, src.label, src.stream, src.owned, recordMime, baseOptions);
+            }
         } catch (e) {
+            acquired.forEach(src => src.owned.forEach(stopStreamTracks));
+            if (live) stopStreamTracks(live);
+            try { activeAudioCtx?.close(); } catch { /* ignore */ }
+            activeAudioCtx = null;
+            captureTracks = [];
+            busy = false;
+            lockControls(false);
             statusEl.textContent = `录制器初始化失败：${(e as Error)?.message || e}`;
-            stopTracks();
+            showMessage(statusEl.textContent, 4500, "error");
+            toggleBtn.textContent = "开始录制";
+            if (sessionId) void deleteRecoverySession(sessionId);
+            activeSessionId = "";
             return;
         }
-        chunks = [];
-        recorder.addEventListener("dataavailable", e => {
-            if (e.data && e.data.size) chunks.push(e.data);
+        livePreviewStream = live;
+        await createRecoverySession({
+            id: sessionId,
+            createdAt: Date.now(),
+            mode,
+            mime: recordMime || (mode === "audio" ? "audio/webm" : "video/webm"),
+            tracks: captureTracks.map(t => ({label: t.label, mime: t.mime})),
         });
-        recorder.addEventListener("stop", () => {
-            stopTracks();
-            if (timer !== null) {
-                window.clearInterval(timer);
-                timer = null;
-            }
-            const type = recorder?.mimeType || mime || (mode === "audio" ? "audio/webm" : "video/webm");
-            blob = new Blob(chunks, {type});
-            chunks = [];
-            if (!blob.size) {
-                statusEl.textContent = "没有录到内容";
-                return;
-            }
-            showPlayback(blob);
-            saveBtn.disabled = false;
-            statusEl.textContent = `录制完成 · ${(blob.size / 1024 / 1024).toFixed(2)} MB`;
-            pauseBtn.disabled = true;
-            recorder = null;
-            qualitySelect.disabled = false;
-            toggleBtn.textContent = "重新录制";
-        });
-        recorder.start(500);
-        qualitySelect.disabled = true;
-        showLive(stream);
+        try {
+            for (const t of captureTracks) t.recorder.start(500);
+        } catch (e) {
+            teardown();
+            activeAudioCtx = null;
+            livePreviewStream = null;
+            activeSessionId = "";
+            void deleteRecoverySession(sessionId);
+            busy = false;
+            lockControls(false);
+            toggleBtn.textContent = "开始录制";
+            statusEl.textContent = `无法开始录制：${(e as Error)?.message || e}`;
+            showMessage(statusEl.textContent, 4500, "error");
+            return;
+        }
+        busy = false;
+        lockControls(true);
+        showLive(live || acquired[0].stream);
         startedAt = Date.now();
         elapsed = 0;
         tick();
@@ -391,26 +832,41 @@ export function openMediaRecorderDialog(plugin?: any): void {
         toggleBtn.textContent = "停止录制";
         pauseBtn.disabled = false;
         pauseBtn.textContent = "暂停";
-        statusEl.textContent = "正在录制…";
+        statusEl.textContent = mode === "audio" && (multiTrack || captureSystemAudio)
+            ? `正在录制…（${captureTracks.length} 轨）`
+            : "正在录制…";
     };
 
     const stop = () => {
-        if (recorder && recorder.state !== "inactive") {
-            elapsed += startedAt ? Date.now() - startedAt : 0;
-            startedAt = 0;
-            statusEl.textContent = "正在结束…";
-            recorder.stop();
+        const active = captureTracks.filter(t => t.recorder.state !== "inactive");
+        if (!active.length) return;
+        elapsed += startedAt ? Date.now() - startedAt : 0;
+        startedAt = 0;
+        statusEl.textContent = "正在结束…";
+        for (const track of active) {
+            try { track.recorder.stop(); } catch { /* ignore */ }
         }
         toggleBtn.textContent = "开始录制";
         pauseBtn.disabled = true;
     };
 
-    const setMode = (next: MediaMode) => {
-        if (next === mode) return;
-        if (recorder && recorder.state !== "inactive") stopAll();
+    const applyModeVisual = (next: MediaMode) => {
         mode = next;
         modeButtons.forEach(b => b.classList.toggle("is-active", b.dataset.mode === mode));
+        audioExtraEl.style.display = mode === "audio" ? "" : "none";
+        if (mode !== "audio") mtPanelEl.style.display = "none";
+        else mtPanelEl.style.display = multiTrack ? "" : "none";
+    };
+
+    const setMode = (next: MediaMode) => {
+        if (next === mode) return;
+        if (captureTracks.length) return;
+        const oldSession = activeSessionId;
+        activeSessionId = "";
+        if (oldSession) void deleteRecoverySession(oldSession);
         clearPreview();
+        applyModeVisual(next);
+        syncAudioExtra();
         statusEl.textContent = "准备就绪";
         toggleBtn.textContent = "开始录制";
         pauseBtn.disabled = true;
@@ -435,43 +891,58 @@ export function openMediaRecorderDialog(plugin?: any): void {
     });
 
     toggleBtn.addEventListener("click", () => {
-        if (recorder && recorder.state === "recording") stop();
+        if (captureTracks.length) stop();
         else void start();
     });
 
     pauseBtn.addEventListener("click", () => {
-        if (!recorder) return;
-        if (recorder.state === "recording") {
-            recorder.pause();
+        const tracks = captureTracks.filter(t => t.recorder.state !== "inactive");
+        if (!tracks.length) return;
+        const anyRecording = tracks.some(t => t.recorder.state === "recording");
+        if (anyRecording) {
+            tracks.forEach(t => { try { if (t.recorder.state === "recording") t.recorder.pause(); } catch { /* ignore */ } });
             elapsed += startedAt ? Date.now() - startedAt : 0;
             startedAt = 0;
             pauseBtn.textContent = "继续";
             statusEl.textContent = "已暂停";
-        } else if (recorder.state === "paused") {
-            recorder.resume();
+        } else {
+            tracks.forEach(t => { try { if (t.recorder.state === "paused") t.recorder.resume(); } catch { /* ignore */ } });
             startedAt = Date.now();
             pauseBtn.textContent = "暂停";
             statusEl.textContent = "正在录制…";
         }
     });
 
-    const mediaMarkdown = (): string => {
-        const name = assetPath.split("/").pop() || "media";
-        return mode === "audio" ? `[${name}](${assetPath})` : `![${name}](${assetPath})`;
+    const mediaMarkdownFor = (path: string, videoMode = mode !== "audio"): string => {
+        const name = path.split("/").pop() || "media";
+        return videoMode ? `![${name}](${path})` : `[${name}](${path})`;
     };
 
     saveBtn.addEventListener("click", async () => {
-        if (!blob) return;
+        if (!previewTracks.length || busy) return;
+        busy = true;
         saveBtn.disabled = true;
         statusEl.textContent = "正在保存到资源…";
         try {
-            const ext = extOf(blob.type);
             const prefix = mode === "audio" ? "录音" : "录像";
-            assetPath = await uploadAsset(`${prefix}-${stamp()}.${ext}`, blob, saveDir || undefined);
-            statusEl.textContent = `已保存：${assetPath}`;
+            const stampStr = stamp();
+            const paths: string[] = [];
+            const multiple = previewTracks.length > 1;
+            for (let i = 0; i < previewTracks.length; i++) {
+                const track = previewTracks[i];
+                const ext = extOf(track.blob.type || track.mime || "");
+                const name = multiple
+                    ? `${prefix}-${stampStr}-轨${i + 1}.${ext}`
+                    : `${prefix}-${stampStr}.${ext}`;
+                const asset = await uploadAsset(name, track.blob, saveDir || undefined);
+                paths.push(asset);
+            }
+            savedPaths = paths;
             copyBtn.disabled = false;
+            statusEl.textContent = `已保存 ${paths.length} 轨：${paths.join("、")}`;
             if (autoInsert.checked) {
-                const inserted = insertMarkdownIntoVisibleTab(plugin, `\n${mediaMarkdown()}\n`);
+                const links = paths.map(p => mediaMarkdownFor(p)).join("\n");
+                const inserted = insertMarkdownIntoVisibleTab(plugin, `\n${links}\n`);
                 if (inserted) {
                     statusEl.textContent += " · 已插入当前笔记";
                 } else {
@@ -479,22 +950,349 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     showMessage("未找到可见 Markdown 页签，链接未插入", 3500, "info");
                 }
             }
-            showMessage("媒体已保存到资源", 2500, "info");
+            const sessionToDelete = activeSessionId;
+            activeSessionId = "";
+            if (sessionToDelete) void deleteRecoverySession(sessionToDelete);
+            void pruneRecoverySessions("", 5);
+            showMessage(paths.length > 1 ? `已保存 ${paths.length} 个媒体资源` : "媒体已保存到资源", 2500, "info");
         } catch (e) {
             statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
             saveBtn.disabled = false;
             showMessage(statusEl.textContent, 5000, "error");
+        } finally {
+            busy = false;
         }
     });
 
     copyBtn.addEventListener("click", async () => {
-        if (!assetPath) return;
-        const text = mediaMarkdown();
+        if (!savedPaths.length) return;
+        const text = savedPaths.map(p => mediaMarkdownFor(p)).join("\n");
         try {
             await navigator.clipboard.writeText(text);
             showMessage("资源链接已复制", 2000, "info");
         } catch {
             showMessage(text, 5000, "info");
+        }
+    });
+
+    recoverBtn.addEventListener("click", () => {
+        const data = recoveryCandidate;
+        if (!data) return;
+        recoveryCandidate = null;
+        hideRecoveryBanner();
+        activeSessionId = data.id;
+        clearPreview();
+        applyModeVisual(data.mode);
+        syncAudioExtra();
+        savedPaths = [];
+        saveBtn.disabled = false;
+        copyBtn.disabled = true;
+        showPlayback(data.trackBlobs);
+        statusEl.textContent = `已恢复上次未保存的录制 · ${data.trackBlobs.length} 轨 · ${(data.totalBytes / 1024 / 1024).toFixed(2)} MB`;
+        toggleBtn.textContent = "重新录制";
+    });
+
+    discardBtn.addEventListener("click", () => {
+        if (!recoveryCandidate) return;
+        const id = recoveryCandidate.id;
+        recoveryCandidate = null;
+        hideRecoveryBanner();
+        void deleteRecoverySession(id);
+        showMessage("已丢弃未保存的录制", 2000, "info");
+    });
+
+    if (hasPlugin) {
+        void findLatestRecoverableSession().then(session => {
+            if (!dialogAlive || !session || captureTracks.length || previewTracks.length) return;
+            recoveryCandidate = session;
+            recoveryTextEl.textContent = `发现未保存的录制：${formatRecoveryTime(session.createdAt)} · ${recoveryModeLabel(session.mode)} · ${session.trackBlobs.length} 轨 · ${(session.totalBytes / 1024).toFixed(1)} KB`;
+            recoveryEl.style.display = "";
+        });
+    }
+}
+
+/** 快速口述到当前可见 Markdown 页签：音频只在内存中用于转写，不保存到资源。 */
+export function openQuickNoteDialog(plugin?: any): void {
+    let destroyed = false;
+    let cfg: MediaJournalConfig = {...DEFAULT_MEDIA_CONFIG, multiTrackDevices: []};
+    let transSettings: AudioTranscribeSettings | null = null;
+    let recorder: MediaRecorder | null = null;
+    let stream: MediaStream | null = null;
+    let chunks: BlobPart[] = [];
+    let mime = "";
+    let timer: number | null = null;
+    let startedAt = 0;
+    let elapsed = 0;
+    let busy = false;
+    let audioDeviceId = "";
+    let quickRewrite = false;
+
+    const dialog = new Dialog({
+        title: "快速口述到笔记",
+        content: `<div class="b3-dialog__content syfe-quicknote">
+            <div class="syfe-quicknote__row">
+                <span class="syfe-orphan__status" id="syfe-quicknote-status">准备就绪</span>
+                <span class="syfe-recorder__time" id="syfe-quicknote-time">00:00</span>
+            </div>
+            <div class="syfe-quicknote__options">
+                <label class="syfe-recorder__device">麦克风
+                    <select class="b3-select" id="syfe-quicknote-device"><option value="">系统默认</option></select>
+                </label>
+                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-quicknote-rewrite"> 转写后用默认 AI 对话模型润色</label>
+            </div>
+            <div class="syfe-quicknote__engine" id="syfe-quicknote-engine">转写引擎：等待设置…</div>
+            <div class="syfe-quicknote__actions">
+                <button class="b3-button b3-button--outline" id="syfe-quicknote-toggle">开始口述</button>
+            </div>
+            <textarea class="b3-text-field syfe-quicknote__output" id="syfe-quicknote-output" readonly rows="4" style="display:none"></textarea>
+            <div class="syfe-orphan__status">音频只在内存中用于转写，不保存到思源资源；再次点击按钮结束并转写，文字插入当前可见 Markdown 页签的光标处。若没有可见笔记，结果显示在下方文本框供手动复制。</div>
+        </div>`,
+        width: "560px",
+        height: "360px",
+        destroyCallback: () => {
+            destroyed = true;
+            if (timer !== null) {
+                window.clearInterval(timer);
+                timer = null;
+            }
+            if (recorder && recorder.state !== "inactive") {
+                try { recorder.stop(); } catch { /* ignore */ }
+            }
+            recorder = null;
+            stopStreamTracks(stream);
+            stream = null;
+            chunks = [];
+        },
+    });
+    const statusEl = dialog.element.querySelector("#syfe-quicknote-status") as HTMLElement;
+    const timeEl = dialog.element.querySelector("#syfe-quicknote-time") as HTMLElement;
+    const deviceSelect = dialog.element.querySelector("#syfe-quicknote-device") as HTMLSelectElement;
+    const rewriteCheck = dialog.element.querySelector("#syfe-quicknote-rewrite") as HTMLInputElement;
+    const engineEl = dialog.element.querySelector("#syfe-quicknote-engine") as HTMLElement;
+    const toggleBtn = dialog.element.querySelector("#syfe-quicknote-toggle") as HTMLButtonElement;
+    const outputEl = dialog.element.querySelector("#syfe-quicknote-output") as HTMLTextAreaElement;
+
+    const hasPlugin = !!plugin?.loadData;
+    const persistQuickConfig = () => {
+        if (!plugin?.saveData) return;
+        void plugin.saveData(MEDIA_CONFIG_KEY, {...cfg, version: 2, audioDeviceId, quickNoteRewrite: quickRewrite});
+    };
+
+    if (!hasPlugin) {
+        deviceSelect.disabled = true;
+        rewriteCheck.disabled = true;
+        toggleBtn.disabled = true;
+        statusEl.textContent = "当前入口没有插件实例，无法读取转写设置";
+    } else {
+        void loadMediaConfig(plugin).then(loaded => {
+            if (destroyed) return;
+            cfg = loaded;
+            audioDeviceId = loaded.audioDeviceId || "";
+            quickRewrite = loaded.quickNoteRewrite;
+            rewriteCheck.checked = quickRewrite;
+            void persistQuickConfig();
+            void (async () => {
+                try {
+                    const devices = await navigator.mediaDevices?.enumerateDevices?.() || [];
+                    if (destroyed) return;
+                    const inputs = devices.filter(d => d.kind === "audioinput");
+                    deviceSelect.innerHTML = `<option value="">系统默认</option>` + inputs.map((d, i) =>
+                        `<option value="${String(d.deviceId).replace(/"/g, "&quot;")}">${String(d.label || `麦克风 ${i + 1}`).replace(/</g, "&lt;")}</option>`,
+                    ).join("");
+                    if (audioDeviceId && inputs.some(d => d.deviceId === audioDeviceId)) deviceSelect.value = audioDeviceId;
+                    else if (audioDeviceId) {
+                        const opt = document.createElement("option");
+                        opt.value = audioDeviceId;
+                        opt.textContent = "已保存的麦克风（当前不可用）";
+                        deviceSelect.appendChild(opt);
+                        deviceSelect.value = audioDeviceId;
+                    }
+                } catch {
+                    // 保持系统默认
+                }
+            })();
+        });
+        void loadAudioTranscribeSettings(plugin).then(settings => {
+            if (destroyed) return;
+            transSettings = settings;
+            const def = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[settings.engine];
+            engineEl.textContent = `转写引擎：${def.label} · ${settings.model || def.model}`;
+        });
+    }
+    deviceSelect.addEventListener("change", () => {
+        audioDeviceId = deviceSelect.value || "";
+        persistQuickConfig();
+    });
+    rewriteCheck.addEventListener("change", () => {
+        quickRewrite = rewriteCheck.checked;
+        persistQuickConfig();
+    });
+
+    const tick = () => {
+        const total = elapsed + (startedAt ? Date.now() - startedAt : 0);
+        const sec = Math.max(0, Math.floor(total / 1000));
+        timeEl.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+    };
+
+    const finishStop = async () => {
+        stopStreamTracks(stream);
+        stream = null;
+        if (timer !== null) {
+            window.clearInterval(timer);
+            timer = null;
+        }
+        const blob = new Blob(chunks, {type: mime || recorder?.mimeType || "audio/webm"});
+        chunks = [];
+        recorder = null;
+        if (destroyed) return;
+        if (!blob.size) {
+            statusEl.textContent = "没有录到内容";
+            toggleBtn.disabled = false;
+            toggleBtn.textContent = "开始口述";
+            deviceSelect.disabled = false;
+            return;
+        }
+        if (!transSettings) {
+            statusEl.textContent = "转写设置尚未加载完成，请稍后再试";
+            toggleBtn.disabled = false;
+            toggleBtn.textContent = "重新口述";
+            deviceSelect.disabled = false;
+            return;
+        }
+        statusEl.textContent = "正在转写…";
+        try {
+            const result = await transcribeAudioBlob(
+                blob,
+                `quick-note.${extOf(blob.type)}`,
+                transSettings,
+                msg => { if (!destroyed) statusEl.textContent = msg; },
+            );
+            if (destroyed) return;
+            let text = String(result.text || "").trim();
+            if (!text) throw new Error("转写结果为空");
+            if (quickRewrite) {
+                statusEl.textContent = "正在 AI 润色…";
+                try {
+                    const rewritten = await rewriteTranscriptText(plugin, text);
+                    if (destroyed) return;
+                    if (rewritten) text = rewritten;
+                } catch (rewriteError) {
+                    if (destroyed) return;
+                    showMessage(`AI 润色失败，已插入原转写：${(rewriteError as Error)?.message || rewriteError}`, 4000, "info");
+                }
+            }
+            outputEl.value = text;
+            outputEl.style.display = "";
+            const inserted = insertMarkdownIntoVisibleTab(plugin, `${text}\n`);
+            if (inserted) {
+                statusEl.textContent = `已插入当前笔记（${text.length} 字）`;
+                showMessage("口述内容已插入当前笔记", 2500, "info");
+            } else {
+                statusEl.textContent = "未找到可见 Markdown 页签，转写结果已显示在下方";
+                showMessage("未找到可见 Markdown 页签，请手动复制转写结果", 4000, "info");
+            }
+        } catch (e) {
+            if (destroyed) return;
+            statusEl.textContent = `转写失败：${(e as Error)?.message || e}`;
+            showMessage(statusEl.textContent, 5000, "error");
+        } finally {
+            busy = false;
+            if (!destroyed) {
+                toggleBtn.disabled = false;
+                toggleBtn.textContent = "重新口述";
+                deviceSelect.disabled = false;
+            }
+        }
+    };
+
+    const start = async () => {
+        if (busy) return;
+        busy = true;
+        toggleBtn.disabled = true;
+        outputEl.style.display = "none";
+        if (!transSettings) transSettings = await loadAudioTranscribeSettings(plugin);
+        const readiness = audioTranscribeReady(transSettings);
+        if (!readiness.ok) {
+            busy = false;
+            toggleBtn.disabled = false;
+            statusEl.textContent = readiness.reason || "请先配置转写引擎";
+            showMessage(readiness.reason || "请先配置转写引擎", 4000, "info");
+            return;
+        }
+        statusEl.textContent = "请求麦克风权限…";
+        try {
+            const constraints: MediaTrackConstraints = {
+                echoCancellation: cfg.echoCancellation,
+                noiseSuppression: true,
+                ...(audioDeviceId ? {deviceId: {exact: audioDeviceId}} : {}),
+            };
+            stream = await navigator.mediaDevices.getUserMedia({audio: constraints});
+        } catch (e) {
+            busy = false;
+            toggleBtn.disabled = false;
+            statusEl.textContent = `无法口述：${(e as Error)?.message || e}`;
+            showMessage("麦克风或权限不可用，检查系统设置后重试", 4000, "error");
+            return;
+        }
+        if (destroyed) {
+            stopStreamTracks(stream);
+            stream = null;
+            busy = false;
+            return;
+        }
+        const pickedMime = pickMime("audio");
+        try {
+            const options: MediaRecorderOptions = {};
+            if (pickedMime) options.mimeType = pickedMime;
+            mime = pickedMime || "audio/webm";
+            recorder = new MediaRecorder(stream, options);
+        } catch (e) {
+            stopStreamTracks(stream);
+            stream = null;
+            busy = false;
+            toggleBtn.disabled = false;
+            statusEl.textContent = `录制器初始化失败：${(e as Error)?.message || e}`;
+            return;
+        }
+        chunks = [];
+        recorder.addEventListener("dataavailable", e => {
+            if (e.data && e.data.size) chunks.push(e.data);
+        });
+        recorder.addEventListener("stop", () => {
+            if (!destroyed) void finishStop();
+        });
+        try {
+            recorder.start(500);
+        } catch (e) {
+            stopStreamTracks(stream);
+            stream = null;
+            recorder = null;
+            busy = false;
+            toggleBtn.disabled = false;
+            statusEl.textContent = `无法开始口述：${(e as Error)?.message || e}`;
+            return;
+        }
+        startedAt = Date.now();
+        elapsed = 0;
+        tick();
+        timer = window.setInterval(tick, 500);
+        busy = false;
+        toggleBtn.disabled = false;
+        toggleBtn.textContent = "停止并转写";
+        deviceSelect.disabled = true;
+        statusEl.textContent = "正在口述… 再次点击结束并转写";
+    };
+
+    toggleBtn.addEventListener("click", () => {
+        if (recorder && recorder.state !== "inactive") {
+            elapsed += startedAt ? Date.now() - startedAt : 0;
+            startedAt = 0;
+            busy = true;
+            toggleBtn.disabled = true;
+            statusEl.textContent = "正在结束…";
+            try { recorder.stop(); } catch { /* ignore */ }
+        } else {
+            void start();
         }
     });
 }

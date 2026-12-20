@@ -130,6 +130,7 @@
   "openTriage": "待处理中心",
   "openBrowser": "打开浏览器",
   "openRecorder": "媒体录制",
+  "openQuickNote": "快速口述到笔记（不保存音频）",
   "transcribeActiveAudio": "转写当前音频",
   "openAudioTools": "音频工具（转 WAV / 切分 / 清理）",
   "openMediaShortcuts": "媒体播放快捷键与切换策略",
