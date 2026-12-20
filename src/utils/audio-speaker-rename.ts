@@ -18,9 +18,9 @@ import {
     type SidecarTranscriptSection,
 } from "./media-sidecar";
 import {
-    addParticipantsToProfile,
     loadAudioParticipantSettings,
     mergeParticipantNames,
+    rememberParticipantsInProfile,
     saveAudioParticipantSettings,
 } from "./audio-participants";
 
@@ -715,11 +715,13 @@ export async function renameAudioTranscriptSpeakers(
     const result = await applySpeakerRenamesToOutputs(plugin, audioPath, sidecar.section, plan.renames, {allowBroad: options.allowBroad});
     const profileId = String(options.profileId || "").trim();
     let rememberedNames: string[] = [];
+    let participantNoteError = "";
     if (profileId) {
         try {
             const settings = await loadAudioParticipantSettings(plugin);
-            const remembered = addParticipantsToProfile(settings.profiles, profileId, Object.values(plan.nextNames));
+            const remembered = await rememberParticipantsInProfile(settings.profiles, profileId, Object.values(plan.nextNames));
             rememberedNames = remembered.added;
+            participantNoteError = remembered.noteError || "";
             if (remembered.added.length) {
                 await saveAudioParticipantSettings(plugin, {...settings, profiles: remembered.profiles});
             }
@@ -733,9 +735,10 @@ export async function renameAudioTranscriptSpeakers(
     }
     const ambiguity = plan.ambiguous.length ? `；跳过冲突标签：${plan.ambiguous.join("、")}` : "";
     const rememberedInfo = rememberedNames.length ? `；已记住 ${rememberedNames.length} 个参与者姓名` : "";
+    const noteErrorInfo = participantNoteError ? `；${participantNoteError}` : "";
     return {
         kind: "applied",
-        message: `已重命名 ${plan.renames.length} 位说话人：${describeApplyResult(result)}${ambiguity}${rememberedInfo}`,
+        message: `已重命名 ${plan.renames.length} 位说话人：${describeApplyResult(result)}${ambiguity}${rememberedInfo}${noteErrorInfo}`,
         result,
         plan,
         section: sidecar.section,

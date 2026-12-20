@@ -2,11 +2,15 @@
 // speakers/participantRoster + settings/profiles.ts 的独立 profile 存取，按功能并入现有媒体工具）。
 // 名单保存在插件数据 audio-participants.json，不新增独立模块目录。
 // 每行一个参与者姓名，兼容 Markdown 列表、标题、引用、链接与强调标记。
+// 0.6.319：补齐名单重命名/删除重选/排序与 note-backed 来源（sourcePath 读取笔记正文并忽略 frontmatter）。
+import {readTextFile, writeFile} from "../api/file";
 
 export interface ParticipantProfile {
     id: string;
     name: string;
     body: string;
+    /** 可选：正文来源笔记路径（.md）；存在时正文从该笔记读取并忽略 frontmatter */
+    sourcePath?: string;
 }
 
 export interface AudioParticipantSettings {
@@ -108,8 +112,30 @@ export function mergeParticipantNames(current: readonly string[], added: readonl
     return out;
 }
 
+/** 规范化 note-backed 来源路径：仅接受 .md 笔记，统一为正斜杠并去掉 file:// 前缀。 */
+export function normalizeParticipantSourcePath(raw: unknown): string {
+    let s = typeof raw === "string" ? raw.trim() : "";
+    if (!s) return "";
+    s = s.replace(/\\/g, "/").replace(/^file:\/{2,3}/i, "");
+    if (/^\/[a-zA-Z]:\//.test(s)) s = s.slice(1);
+    s = s.replace(/\/+/g, "/");
+    return /\.md$/i.test(s) ? s : "";
+}
+
+/** 去掉 YAML frontmatter，返回笔记正文（参考 ProfileNoteStore.noteBody）。 */
+export function participantNoteBody(content: string): string {
+    const text = String(content ?? "");
+    const match = /^\uFEFF?---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(text);
+    return match ? text.slice(match[0].length) : text;
+}
+
 function cloneProfile(profile: ParticipantProfile): ParticipantProfile {
-    return {id: profile.id, name: profile.name, body: profile.body};
+    return {
+        id: profile.id,
+        name: profile.name,
+        body: profile.body,
+        ...(profile.sourcePath ? {sourcePath: profile.sourcePath} : {}),
+    };
 }
 
 export function normalizeParticipantProfiles(raw: unknown): ParticipantProfile[] {
@@ -123,7 +149,13 @@ export function normalizeParticipantProfiles(raw: unknown): ParticipantProfile[]
         const name = typeof r.name === "string" ? r.name.trim() : "";
         if (!id || !name || ids.has(id)) continue;
         ids.add(id);
-        out.push({id, name, body: typeof r.body === "string" ? r.body : ""});
+        const sourcePath = normalizeParticipantSourcePath(r.sourcePath);
+        out.push({
+            id,
+            name,
+            body: typeof r.body === "string" ? r.body : "",
+            ...(sourcePath ? {sourcePath} : {}),
+        });
     }
     return out;
 }
@@ -184,7 +216,172 @@ export function updateParticipantProfileBody(
     id: string,
     body: string,
 ): ParticipantProfile[] {
-    return (profiles || []).map(p => p.id === id ? {...p, body: String(body || "")} : cloneProfile(p));
+    return (profiles || []).map(p => p.id === id ? {...cloneProfile(p), body: String(body || "")} : cloneProfile(p));
+}
+
+export type RenameParticipantProfileResult =
+    | {ok: true; profiles: ParticipantProfile[]}
+    | {ok: false; reason: "empty" | "duplicate" | "missing"; error: string};
+
+/** 重命名名单：不能为空、不能与其它名单重名（参考 profileNameRejection）。 */
+export function renameParticipantProfile(
+    profiles: readonly ParticipantProfile[],
+    id: string,
+    name: string,
+): RenameParticipantProfileResult {
+    const source = (profiles || []).map(cloneProfile);
+    const target = source.find(p => p.id === id);
+    if (!target) return {ok: false, reason: "missing", error: "找不到要重命名的名单"};
+    const cleanName = String(name || "").trim();
+    if (!cleanName) return {ok: false, reason: "empty", error: "名单名称不能为空"};
+    if (source.some(p => p.id !== id && p.name === cleanName)) {
+        return {ok: false, reason: "duplicate", error: `名单「${cleanName}」已存在`};
+    }
+    target.name = cleanName;
+    return {ok: true, profiles: source};
+}
+
+/**
+ * 删除名单；仅当删除的是当前选中名单时，选中项改选剩余第一个（或空串）。
+ * 参考 removeAndReselectProfile：删除未在用的名单不改变当前选择。
+ */
+export function removeAndReselectParticipantProfile(
+    settings: AudioParticipantSettings,
+    id: string,
+): AudioParticipantSettings {
+    const norm = normalizeAudioParticipantSettings(settings);
+    const wasInUse = norm.selectedProfileId === id;
+    const profiles = norm.profiles.filter(p => p.id !== id).map(cloneProfile);
+    const selectedProfileId = wasInUse ? (profiles[0]?.id || "") : norm.selectedProfileId;
+    return {version: 1, profiles, selectedProfileId};
+}
+
+/** 在名单列表内移动位置（参考 moveProfile 的同 kind 重排）；越界或原位返回副本不变。 */
+export function moveParticipantProfile(
+    profiles: readonly ParticipantProfile[],
+    from: number,
+    to: number,
+): ParticipantProfile[] {
+    const out = (profiles || []).map(cloneProfile);
+    if (from === to || from < 0 || to < 0 || from >= out.length || to >= out.length) return out;
+    const [moved] = out.splice(from, 1);
+    out.splice(to, 0, moved);
+    return out;
+}
+
+export type SetParticipantSourceResult =
+    | {ok: true; profiles: ParticipantProfile[]}
+    | {ok: false; error: string};
+
+/** 设置/清除 note-backed 来源；非空路径必须是 .md 笔记（参考 Source 仅接受 markdown 文件）。 */
+export function setParticipantProfileSource(
+    profiles: readonly ParticipantProfile[],
+    id: string,
+    sourcePath: string,
+): SetParticipantSourceResult {
+    const source = (profiles || []).map(cloneProfile);
+    const index = source.findIndex(p => p.id === id);
+    if (index < 0) return {ok: false, error: "找不到要设置来源的名单"};
+    const raw = String(sourcePath || "").trim();
+    if (!raw) {
+        delete source[index].sourcePath;
+        return {ok: true, profiles: source};
+    }
+    const normalized = normalizeParticipantSourcePath(raw);
+    if (!normalized) return {ok: false, error: "来源必须是 .md 笔记路径"};
+    source[index].sourcePath = normalized;
+    return {ok: true, profiles: source};
+}
+
+function nextRosterPrefix(line: string): string {
+    const quote = QUOTE_PREFIX.exec(line)?.[0] || "";
+    const content = line.slice(quote.length);
+    const item = LIST_MARKER.exec(content);
+    if (!item) return quote;
+    const [, indent = "", bullet, number = "", delimiter = "", task] = item;
+    const marker = bullet ?? `${Number(number) + 1}${delimiter}`;
+    return `${quote}${indent}${marker} ${task === undefined ? "" : "[ ] "}`;
+}
+
+/** 在笔记末尾追加尚不存在的姓名，延续最后一行列表语法（参考 appendParticipantsToNote）。 */
+export function appendParticipantsToNoteContent(
+    content: string,
+    names: readonly string[],
+): {content: string; added: string[]; body: string} {
+    const source = String(content ?? "");
+    const body = participantNoteBody(source);
+    const current = participantsOfProfile({id: "note", name: "note", body});
+    const fresh = mergeParticipantNames(current, names).slice(current.length);
+    if (!fresh.length) return {content: source, added: [], body};
+    const text = source.trimEnd();
+    let previous = text.slice(text.lastIndexOf("\n") + 1);
+    const lines = fresh.map(name => {
+        previous = `${nextRosterPrefix(previous)}${name}`;
+        return previous;
+    });
+    const nextContent = `${text}${text === "" ? "" : "\n"}${lines.join("\n")}\n`;
+    return {content: nextContent, added: fresh, body: participantNoteBody(nextContent)};
+}
+
+/** 读取 note-backed 名单的当前正文（忽略 frontmatter）；失败向上抛出由调用方保留缓存正文。 */
+export async function readParticipantProfileNoteBody(sourcePath: string): Promise<string> {
+    const path = normalizeParticipantSourcePath(sourcePath);
+    if (!path) throw new Error("来源必须是 .md 笔记路径");
+    return participantNoteBody(await readTextFile(path));
+}
+
+/** 把新增姓名写入 note-backed 名单的来源笔记，返回更新后的正文与新增姓名。 */
+export async function appendParticipantNamesToNoteFile(
+    sourcePath: string,
+    names: readonly string[],
+): Promise<{updated: boolean; added: string[]; body: string}> {
+    const path = normalizeParticipantSourcePath(sourcePath);
+    if (!path) throw new Error("来源必须是 .md 笔记路径");
+    const content = await readTextFile(path);
+    const next = appendParticipantsToNoteContent(content, names);
+    if (next.added.length) await writeFile(path, next.content);
+    return {updated: next.added.length > 0, added: next.added, body: next.body};
+}
+
+/**
+ * 重新从来源笔记读取所有 note-backed 名单正文（打开/转写前调用；失败保留缓存正文并报告 unread）。
+ * 对应参考 ProfileNoteStore.reconcile + readProfileNotes 的运行前刷新语义。
+ */
+export async function syncParticipantProfileNotes(
+    settings: AudioParticipantSettings,
+): Promise<{settings: AudioParticipantSettings; changed: boolean; unread: string[]}> {
+    const norm = normalizeAudioParticipantSettings(settings);
+    const cache = new Map<string, {body?: string; error?: boolean}>();
+    const unread = new Set<string>();
+    let changed = false;
+    const profiles: ParticipantProfile[] = [];
+    for (const profile of norm.profiles) {
+        if (!profile.sourcePath) {
+            profiles.push(profile);
+            continue;
+        }
+        const path = profile.sourcePath;
+        if (!cache.has(path)) {
+            try {
+                cache.set(path, {body: await readParticipantProfileNoteBody(path)});
+            } catch {
+                cache.set(path, {error: true});
+            }
+        }
+        const read = cache.get(path)!;
+        if (read.error || typeof read.body !== "string") {
+            unread.add(profile.id);
+            profiles.push(profile);
+            continue;
+        }
+        if (profile.body !== read.body) {
+            changed = true;
+            profiles.push({...profile, body: read.body});
+        } else {
+            profiles.push(profile);
+        }
+    }
+    return {settings: {version: 1, profiles, selectedProfileId: norm.selectedProfileId}, changed, unread: [...unread]};
 }
 
 /** 名单里的参与者姓名（Markdown 列表语法与普通逐行输入均可）。 */
@@ -223,6 +420,47 @@ export function addParticipantsToProfile(
         : `${added.join(eol)}${eol}`;
     source[index] = {...profile, body: appended};
     return {profiles: source, added};
+}
+
+export type RememberParticipantsResult = {
+    profiles: ParticipantProfile[];
+    added: string[];
+    noteUpdated: boolean;
+    noteError?: string;
+};
+
+/**
+ * 把姓名记住到指定名单：普通名单只改正文；note-backed 名单优先把新姓名追加进来源笔记，
+ * 再把笔记正文回填缓存；笔记写入失败时降级为只更新内存正文并返回 noteError。
+ */
+export async function rememberParticipantsInProfile(
+    profiles: readonly ParticipantProfile[],
+    profileId: string,
+    names: readonly string[],
+): Promise<RememberParticipantsResult> {
+    const source = (profiles || []).map(cloneProfile);
+    const index = profileId ? source.findIndex(p => p.id === profileId) : -1;
+    if (index < 0) return {profiles: source, added: [], noteUpdated: false};
+    const profile = source[index];
+    if (profile.sourcePath) {
+        try {
+            const appended = await appendParticipantNamesToNoteFile(profile.sourcePath, names);
+            if (appended.added.length) {
+                source[index] = {...profile, body: appended.body};
+            }
+            return {profiles: source, added: appended.added, noteUpdated: appended.updated};
+        } catch (e: any) {
+            const fallback = addParticipantsToProfile(source, profileId, names);
+            return {
+                profiles: fallback.profiles,
+                added: fallback.added,
+                noteUpdated: false,
+                noteError: `来源笔记写入失败：${e?.message || e}`,
+            };
+        }
+    }
+    const added = addParticipantsToProfile(source, profileId, names);
+    return {profiles: added.profiles, added: added.added, noteUpdated: false};
 }
 
 /** 解析本次转写应带入的名单：selectedProfileId 不存在时视为不带名单。 */

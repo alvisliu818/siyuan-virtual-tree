@@ -590,15 +590,24 @@ import {
 } from "./utils/audio-speaker-rename";
 import {
     addParticipantsToProfile,
+    appendParticipantsToNoteContent,
     createParticipantProfile,
     loadAudioParticipantSettings,
     mergeParticipantNames,
+    moveParticipantProfile,
     normalizeAudioParticipantSettings,
     normalizeParticipantNames,
+    normalizeParticipantSourcePath,
     participantListEntries,
+    participantNoteBody,
     participantsOfProfile,
+    rememberParticipantsInProfile,
+    removeAndReselectParticipantProfile,
+    renameParticipantProfile,
     resolveRunParticipants,
     saveAudioParticipantSettings,
+    setParticipantProfileSource,
+    syncParticipantProfileNotes,
     updateParticipantProfileBody,
 } from "./utils/audio-participants";
 import {
@@ -663,18 +672,33 @@ import {
 } from "./utils/audio-tools";
 import {
     applyNoiseGateToChannel as runAudioCleanupGateSamples,
+    CLEANUP_SEGMENT_SECONDS,
+    CLEANUP_WARMUP_SECONDS,
+    cleanupAudioBufferDsp as runAudioCleanupBufferDsp,
     describeAudioCleanupResult,
     findAudioEmbeds as findAudioEmbedsInNote,
     gateShouldOpen as audioCleanupGateShouldOpen,
     hasActiveChange as audioCleanupHasActiveChange,
+    MAX_AUDIO_CLEANUP_BYTES,
+    MAX_AUDIO_CLEANUP_DECODED_SAMPLES,
+    MAX_AUDIO_CLEANUP_SECONDS,
+    MOBILE_MAX_AUDIO_CLEANUP_BYTES,
+    MOBILE_MAX_AUDIO_CLEANUP_SECONDS,
+    MOBILE_MAX_CLEANUP_DECODED_SAMPLES,
     normalizeAudioDspConfig as normalizeAudioCleanupConfig,
     planProcessedAudioNoteEdit,
+    probeCleanupAudioMetadata,
     processAudioCleanupFile as runAudioCleanupProcessedFile,
     resolveAudioDspConfig as resolveAudioCleanupConfig,
+    resolveCleanupCapabilities,
     resolveVoiceBoostStages,
     runAudioCleanupFlow as runAudioCleanupFlowTask,
+    validateCleanupMetadata,
+    validateCleanupSourceBytes,
+    validateDecodedCleanupAudio,
     type AudioCleanupConfigInput,
     type AudioCleanupFlowOptions,
+    type CleanupSegmentOptions,
     type ProcessedAudioNoteEditOptions,
 } from "./utils/audio-cleanup";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
@@ -1338,6 +1362,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private savedStatusColorInput?: HTMLInputElement;
     private pendingStatusColorInput?: HTMLInputElement;
     private statusIconSizeInput?: HTMLInputElement;
+    // 音频清理默认设置控件（参考 audio-recorder settings/sections/audioCleanupSection）
+    private cleanupHighPassEnabledInput?: HTMLInputElement;
+    private cleanupHighPassHzInput?: HTMLInputElement;
+    private cleanupNoiseGateEnabledInput?: HTMLInputElement;
+    private cleanupNoiseGateThresholdDbInput?: HTMLInputElement;
+    private cleanupLevelingEnabledInput?: HTMLInputElement;
+    private cleanupLevelingMakeupDbInput?: HTMLInputElement;
     private rememberScrollPositionInput?: HTMLInputElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
@@ -8229,6 +8260,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return saveAudioParticipantSettings(this, normalizeAudioParticipantSettings(settings));
     }
 
+    // 测试/脚本用:参与者名单重命名/删除重选/排序/来源笔记正文与追加（0.6.319）
+    audioParticipantManageForTest(input: any = {}) {
+        const profiles = Array.isArray(input.profiles) ? input.profiles : [];
+        const settings = normalizeAudioParticipantSettings({profiles, selectedProfileId: input.selectedProfileId || ""});
+        const id = String(input.id || profiles[0]?.id || "");
+        const renamed = renameParticipantProfile(profiles, id, String(input.name || ""));
+        const removed = removeAndReselectParticipantProfile(settings, String(input.removeId || id));
+        const moved = moveParticipantProfile(profiles, Number(input.from ?? 0), Number(input.to ?? 1));
+        const source = setParticipantProfileSource(profiles, id, String(input.sourcePath || ""));
+        const append = appendParticipantsToNoteContent(String(input.noteContent || ""), Array.isArray(input.names) ? input.names : []);
+        return {
+            renamed,
+            removed,
+            moved,
+            source,
+            normalizedSource: normalizeParticipantSourcePath(input.sourcePath || ""),
+            noteBody: participantNoteBody(String(input.noteContent || "")),
+            append,
+        };
+    }
+
+    audioParticipantSyncForTest(settings: any = {}) {
+        return syncParticipantProfileNotes(normalizeAudioParticipantSettings(settings));
+    }
+
+    audioParticipantRememberForTest(profiles: any[], profileId: string, names: string[]) {
+        return rememberParticipantsInProfile(Array.isArray(profiles) ? profiles : [], String(profileId || ""), Array.isArray(names) ? names : []);
+    }
+
     // 测试/脚本用:切分音频文件为 WAV
     async splitAudioFileForTest(audioPath: string, partSeconds: number, outDir?: string) {
         const paths = await runAudioSplitFile(audioPath, partSeconds, outDir);
@@ -8242,8 +8302,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 测试/脚本用:参考 audio-recorder 清理链（高通/噪声门/电平 + 声道降混）另存处理后 WAV
-    async cleanupAudioProcessedForTest(audioPath: string, config: AudioCleanupConfigInput = {}, outDir?: string) {
-        const res = await runAudioCleanupProcessedFile(audioPath, config, outDir);
+    async cleanupAudioProcessedForTest(
+        audioPath: string,
+        config: AudioCleanupConfigInput = {},
+        outDir?: string,
+        options: CleanupSegmentOptions = {},
+    ) {
+        const res = await runAudioCleanupProcessedFile(audioPath, config, outDir, options);
         return {
             ok: true,
             path: res.path,
@@ -8300,6 +8365,57 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     audioCleanupPlanNoteEditForTest(content: string, options: ProcessedAudioNoteEditOptions) {
         return planProcessedAudioNoteEdit(content, options);
+    }
+
+    // 测试/脚本用:清理平台上限、WAV 头元数据探测、分段暖机 DSP（0.6.319）
+    audioCleanupCapabilitiesForTest(mobile: boolean = false) {
+        return {
+            capabilities: resolveCleanupCapabilities(!!mobile),
+            constants: {
+                desktop: {bytes: MAX_AUDIO_CLEANUP_BYTES, seconds: MAX_AUDIO_CLEANUP_SECONDS, samples: MAX_AUDIO_CLEANUP_DECODED_SAMPLES},
+                mobile: {bytes: MOBILE_MAX_AUDIO_CLEANUP_BYTES, seconds: MOBILE_MAX_AUDIO_CLEANUP_SECONDS, samples: MOBILE_MAX_CLEANUP_DECODED_SAMPLES},
+                segmentSeconds: CLEANUP_SEGMENT_SECONDS,
+                warmupSeconds: CLEANUP_WARMUP_SECONDS,
+            },
+        };
+    }
+
+    audioCleanupProbeMetadataForTest(data: ArrayBuffer | Uint8Array | number[]) {
+        const input = Array.isArray(data) ? Uint8Array.from(data) : data;
+        return probeCleanupAudioMetadata(input);
+    }
+
+    audioCleanupValidateForTest(input: any = {}) {
+        const caps = resolveCleanupCapabilities(!!input.mobile);
+        try {
+            if (input.bytes !== undefined) validateCleanupSourceBytes(Number(input.bytes), caps);
+            if (input.metadata !== undefined) validateCleanupMetadata(input.metadata, caps);
+            if (input.decoded !== undefined) {
+                validateDecodedCleanupAudio(Number(input.decoded.duration), Number(input.decoded.frames), Number(input.decoded.channels), caps);
+            }
+            return {ok: true};
+        } catch (e: any) {
+            return {ok: false, error: e?.message || String(e)};
+        }
+    }
+
+    async audioCleanupSegmentedDspForTest(
+        sampleRate: number,
+        channels: number[][],
+        config: AudioCleanupConfigInput = {},
+        options: CleanupSegmentOptions = {},
+    ) {
+        const result = await runAudioCleanupBufferDsp(
+            {sampleRate, channels: (channels || []).map(ch => Float32Array.from((ch || []).map(Number)))},
+            config,
+            options,
+        );
+        return {
+            sampleRate: result.sampleRate,
+            channels: result.channels.length,
+            frames: result.channels[0]?.length || 0,
+            samples: result.channels.map(ch => Array.from(ch)),
+        };
     }
 
     // 测试/脚本用:转换音频为 WAV(支持声道降混模式)
@@ -11842,6 +11958,76 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         mediaFloatInfo.textContent = "默认启用";
         addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动、视频可拖动右下角缩放的悬浮窗（悬浮视频尺寸会记忆，可回到播放器）；音频支持同名 .lrc/.srt/.vtt/.ass 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨；视频步进支持逐帧 / 关键帧（MP4/WebM 容器索引）/ 5 秒三档，步长按钮与 Shift+←/→ 切换；支持当前视频帧复制到剪贴板或保存为资源并插入笔记；「+ 队列」把当前时间按升序插入笔记里媒体嵌入行下方的时间戳队列；画面比例（自动/4:3/16:9）、横竖屏方向、循环模式与画面偏好会持久化，Alt+←/→ 粗调 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环；本地音频另支持工具栏「波形」开关（分块异步生成 512 桶峰值波形画布，点击/拖动/键盘定位、进度高亮、A-B 循环底色与书签/章节标记叠加，缓存内容键 LRU）与「语音增强」实时 WebAudio 链（高通 + 动态压缩 + 补偿增益，偏好持久化）", mediaFloatInfo);
 
+        // 音频清理默认设置（参考 audioCleanupSection：三阶段开关 + 数值，数值在阶段关闭时禁用）
+        const makeCleanupCheckbox = (title: string, description: string, checked: boolean): HTMLInputElement => {
+            const input = document.createElement("input");
+            input.type = "checkbox";
+            input.className = "b3-switch";
+            input.checked = checked;
+            addRow("media", title, description, input);
+            return input;
+        };
+        const makeCleanupNumber = (title: string, description: string, value: number, min: number, max: number, step: number): HTMLInputElement => {
+            const input = document.createElement("input");
+            input.type = "number";
+            input.className = "b3-text-field";
+            input.style.width = "96px";
+            input.min = String(min);
+            input.max = String(max);
+            input.step = String(step);
+            input.value = String(value);
+            addRow("media", title, description, input);
+            return input;
+        };
+        const cleanupHpEnabled = makeCleanupCheckbox(
+            "清理默认：高通滤波",
+            "音频清理默认启用高通，去除低频轰鸣；范围 20–300 Hz，步进 5 Hz（默认 80 Hz）",
+            this.config.cleanupHighPassEnabled !== false,
+        );
+        const cleanupHpHz = makeCleanupNumber(
+            "清理默认：高通截止频率 (Hz)",
+            "高通截止频率，20–300 Hz，步进 5 Hz；高通关闭时本项不生效",
+            Number.isFinite(Number(this.config.cleanupHighPassHz)) ? Number(this.config.cleanupHighPassHz) : DEFAULT_CONFIG.cleanupHighPassHz,
+            20, 300, 5,
+        );
+        const cleanupGateEnabled = makeCleanupCheckbox(
+            "清理默认：噪声门",
+            "音频清理默认启用噪声门（默认关闭），按阈值压制环境底噪；阈值 -80 ~ -20 dBFS，滞回 6 dB",
+            this.config.cleanupNoiseGateEnabled === true,
+        );
+        const cleanupGateDb = makeCleanupNumber(
+            "清理默认：噪声门阈值 (dBFS)",
+            "噪声门阈值，-80 ~ -20 dBFS，步进 1；噪声门关闭时本项不生效",
+            Number.isFinite(Number(this.config.cleanupNoiseGateThresholdDb)) ? Number(this.config.cleanupNoiseGateThresholdDb) : DEFAULT_CONFIG.cleanupNoiseGateThresholdDb,
+            -80, -20, 1,
+        );
+        const cleanupLevelEnabled = makeCleanupCheckbox(
+            "清理默认：响度电平",
+            "音频清理默认启用响度电平（默认关闭）：固定压缩曲线 + 可调补偿增益",
+            this.config.cleanupLevelingEnabled === true,
+        );
+        const cleanupLevelDb = makeCleanupNumber(
+            "清理默认：补偿增益 (dB)",
+            "响度电平补偿增益，0–24 dB，步进 1；响度电平关闭时本项不生效",
+            Number.isFinite(Number(this.config.cleanupLevelingMakeupDb)) ? Number(this.config.cleanupLevelingMakeupDb) : DEFAULT_CONFIG.cleanupLevelingMakeupDb,
+            0, 24, 1,
+        );
+        const syncCleanupDisabled = () => {
+            cleanupHpHz.disabled = !cleanupHpEnabled.checked;
+            cleanupGateDb.disabled = !cleanupGateEnabled.checked;
+            cleanupLevelDb.disabled = !cleanupLevelEnabled.checked;
+        };
+        cleanupHpEnabled.addEventListener("change", syncCleanupDisabled);
+        cleanupGateEnabled.addEventListener("change", syncCleanupDisabled);
+        cleanupLevelEnabled.addEventListener("change", syncCleanupDisabled);
+        syncCleanupDisabled();
+        this.cleanupHighPassEnabledInput = cleanupHpEnabled;
+        this.cleanupHighPassHzInput = cleanupHpHz;
+        this.cleanupNoiseGateEnabledInput = cleanupGateEnabled;
+        this.cleanupNoiseGateThresholdDbInput = cleanupGateDb;
+        this.cleanupLevelingEnabledInput = cleanupLevelEnabled;
+        this.cleanupLevelingMakeupDbInput = cleanupLevelDb;
+
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");
         this.newTabReplacePlusInput.type = "checkbox";
@@ -12233,6 +12419,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ? this.config.pendingStatusColor
             : DEFAULT_CONFIG.pendingStatusColor;
         if (this.statusIconSizeInput) this.statusIconSizeInput.value = String(this.config.statusIconSizePx ?? DEFAULT_CONFIG.statusIconSizePx);
+        if (this.cleanupHighPassEnabledInput) this.cleanupHighPassEnabledInput.checked = this.config.cleanupHighPassEnabled !== false;
+        if (this.cleanupHighPassHzInput) this.cleanupHighPassHzInput.value = String(this.config.cleanupHighPassHz ?? DEFAULT_CONFIG.cleanupHighPassHz);
+        if (this.cleanupNoiseGateEnabledInput) this.cleanupNoiseGateEnabledInput.checked = this.config.cleanupNoiseGateEnabled === true;
+        if (this.cleanupNoiseGateThresholdDbInput) this.cleanupNoiseGateThresholdDbInput.value = String(this.config.cleanupNoiseGateThresholdDb ?? DEFAULT_CONFIG.cleanupNoiseGateThresholdDb);
+        if (this.cleanupLevelingEnabledInput) this.cleanupLevelingEnabledInput.checked = this.config.cleanupLevelingEnabled === true;
+        if (this.cleanupLevelingMakeupDbInput) this.cleanupLevelingMakeupDbInput.value = String(this.config.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb);
+        if (this.cleanupHighPassHzInput) this.cleanupHighPassHzInput.disabled = !(this.cleanupHighPassEnabledInput?.checked ?? true);
+        if (this.cleanupNoiseGateThresholdDbInput) this.cleanupNoiseGateThresholdDbInput.disabled = !(this.cleanupNoiseGateEnabledInput?.checked ?? false);
+        if (this.cleanupLevelingMakeupDbInput) this.cleanupLevelingMakeupDbInput.disabled = !(this.cleanupLevelingEnabledInput?.checked ?? false);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.scrollingRestoreModeSelect) this.scrollingRestoreModeSelect.value = this.config.scrollingRestoreMode || "cursor";
         if (this.scrollingRestoreDelayInput) this.scrollingRestoreDelayInput.value = String(this.config.scrollingRestoreDelay ?? 300);
@@ -12920,12 +13115,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             backlinkScanWhitelist: this.backlinkScanWhitelistInput?.value ?? "",
             mediaHotkeyMark: normalizeHotkeyText(this.mediaHotkeyMarkInput?.value ?? ""),
             mediaHotkeyInsert: normalizeHotkeyText(this.mediaHotkeyInsertInput?.value ?? ""),
-            cleanupHighPassEnabled: this.config?.cleanupHighPassEnabled !== false,
-            cleanupHighPassHz: this.config?.cleanupHighPassHz ?? DEFAULT_CONFIG.cleanupHighPassHz,
-            cleanupNoiseGateEnabled: this.config?.cleanupNoiseGateEnabled === true,
-            cleanupNoiseGateThresholdDb: this.config?.cleanupNoiseGateThresholdDb ?? DEFAULT_CONFIG.cleanupNoiseGateThresholdDb,
-            cleanupLevelingEnabled: this.config?.cleanupLevelingEnabled === true,
-            cleanupLevelingMakeupDb: this.config?.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb,
+            cleanupHighPassEnabled: this.cleanupHighPassEnabledInput?.checked ?? (this.config?.cleanupHighPassEnabled !== false),
+            cleanupHighPassHz: (() => {
+                const n = Number(this.cleanupHighPassHzInput?.value ?? this.config?.cleanupHighPassHz ?? DEFAULT_CONFIG.cleanupHighPassHz);
+                return Number.isFinite(n) ? Math.max(20, Math.min(300, Math.round(n))) : DEFAULT_CONFIG.cleanupHighPassHz;
+            })(),
+            cleanupNoiseGateEnabled: this.cleanupNoiseGateEnabledInput?.checked ?? (this.config?.cleanupNoiseGateEnabled === true),
+            cleanupNoiseGateThresholdDb: (() => {
+                const n = Number(this.cleanupNoiseGateThresholdDbInput?.value ?? this.config?.cleanupNoiseGateThresholdDb ?? DEFAULT_CONFIG.cleanupNoiseGateThresholdDb);
+                return Number.isFinite(n) ? Math.max(-80, Math.min(-20, Math.round(n))) : DEFAULT_CONFIG.cleanupNoiseGateThresholdDb;
+            })(),
+            cleanupLevelingEnabled: this.cleanupLevelingEnabledInput?.checked ?? (this.config?.cleanupLevelingEnabled === true),
+            cleanupLevelingMakeupDb: (() => {
+                const n = Number(this.cleanupLevelingMakeupDbInput?.value ?? this.config?.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb);
+                return Number.isFinite(n) ? Math.max(0, Math.min(24, Math.round(n))) : DEFAULT_CONFIG.cleanupLevelingMakeupDb;
+            })(),
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             startTabTitle: (this.startTabTitleInput?.value || "").trim(),
