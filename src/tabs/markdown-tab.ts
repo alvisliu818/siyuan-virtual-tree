@@ -136,6 +136,10 @@ export interface IPluginForMarkdownTab {
     name: string;
     config: EditorConfig;
     getOpenedTab(): { [key: string]: any[] };
+    /** 当前可见媒体页签的播放状态(audio-player 时间戳高亮/点击暂停用) */
+    getActiveMediaState?(): Record<string, any> | null;
+    /** 对当前可见媒体页签执行播放动作(togglePlay / ab-clear 等) */
+    runMediaAction?(action: string, arg?: any): any;
 }
 
 // Tab 实例上附加的字段
@@ -149,6 +153,8 @@ export interface MarkdownTabInstance {
     _editor?: import("monaco-editor").editor.IStandaloneCodeEditor;
     // CM6 编辑面(设置「Markdown 编辑器 = cm6」时,live 态的编辑器)
     _cm6?: Cm6MarkdownHandle;
+    // 轮询媒体播放器并同步裸时间戳高亮/播放态(CM6 编辑面)
+    _mediaTsTimer?: number;
     // 局域网实时协作会话（仅启用了 collab 的同步任务 + live CM6 编辑态）
     _collab?: LanCollabSession | null;
     // 结构化内核编辑面(ProseMirror;设置「Markdown 编辑器 = structured」时 live/reading)
@@ -406,6 +412,56 @@ function processExcalidrawEmbeds(tab: MarkdownTabInstance, plugin: IPluginForMar
 // enterVditor(live/reading)与 enterCm6Reading 两条渲染路径都要挂(CM6 阅读态不走 enterVditor)。
 // 裸时间戳按钮:整篇笔记只有一个媒体嵌入时,点击用链接式时间戳同一条链路打开。
 // 内容变化后可能变成多个嵌入,这里再判一次,避免跳错录音。
+function stopCm6MediaPlaybackSync(tab: MarkdownTabInstance): void {
+    if (tab._mediaTsTimer) {
+        window.clearInterval(tab._mediaTsTimer);
+        tab._mediaTsTimer = undefined;
+    }
+}
+
+// 裸时间戳同步:每 200ms 读取当前可见的媒体页签状态与本页内嵌媒体播放器,
+// 把当前播放位置/播放态派发给 CM6 时间戳装饰(高亮当前时间戳 + ▶/⏸ 图标)。
+function attachCm6MediaPlaybackSync(
+    tab: MarkdownTabInstance,
+    plugin: IPluginForMarkdownTab,
+    cm: Cm6MarkdownHandle,
+): void {
+    stopCm6MediaPlaybackSync(tab);
+    if (typeof cm.setMediaPlaybackState !== "function") return;
+    const tick = () => {
+        if (tab._cm6 !== cm) {
+            stopCm6MediaPlaybackSync(tab);
+            return;
+        }
+        const host = tab.element;
+        if (!host || !host.isConnected || host.offsetParent === null) return;
+        let tabState: Record<string, any> | null = null;
+        try {
+            tabState = plugin.getActiveMediaState?.() || null;
+        } catch {
+            tabState = null;
+        }
+        const inline = host.querySelector<HTMLMediaElement>(".syfe-media-embed__media");
+        const inlinePlaying = !!inline && !inline.paused && !inline.ended;
+        let seconds = -1;
+        let playing = false;
+        if (inlinePlaying) {
+            seconds = Number(inline!.currentTime) || 0;
+            playing = true;
+        } else if (tabState && !tabState.paused) {
+            seconds = Number(tabState.currentTime) || 0;
+            playing = true;
+        } else if (inline && Number(inline.currentTime) > 0) {
+            seconds = Number(inline.currentTime) || 0;
+        } else if (tabState) {
+            seconds = Number(tabState.currentTime) || 0;
+        }
+        cm.setMediaPlaybackState?.(seconds, playing);
+    };
+    tick();
+    tab._mediaTsTimer = window.setInterval(tick, 200);
+}
+
 function openBareMediaTime(
     tab: MarkdownTabInstance,
     plugin: IPluginForMarkdownTab,
@@ -413,7 +469,31 @@ function openBareMediaTime(
     seconds: number,
     end?: number,
     loop = false,
+    active = false,
 ): void {
+    // 点击当前时间戳:循环区间先停止 A-B 循环;否则切换播放/暂停,不重新打开媒体页签
+    if (active) {
+        if (loop && end !== undefined) {
+            const cleared = plugin.runMediaAction?.("ab-clear");
+            if (cleared !== false && cleared !== undefined) return;
+        }
+        let tabState: Record<string, any> | null = null;
+        try {
+            tabState = plugin.getActiveMediaState?.() || null;
+        } catch {
+            tabState = null;
+        }
+        if (tabState) {
+            const toggled = plugin.runMediaAction?.("togglePlay");
+            if (toggled !== false && toggled !== undefined) return;
+        }
+        const inline = tab.element?.querySelector<HTMLMediaElement>(".syfe-media-embed__media");
+        if (inline) {
+            if (inline.paused) void inline.play().catch(() => { /* 自动播放策略 */ });
+            else inline.pause();
+            return;
+        }
+    }
     const text = tab._cm6?.getValue?.() ?? tab._model?.getValue() ?? "";
     const embeds = findMediaEmbeddings(text);
     if (embeds.length !== 1) {
@@ -2029,8 +2109,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,
                     app: plugin.app,
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
-                    onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
-                    onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
+                    onOpenMediaTime: (sec: number, active?: boolean) => openBareMediaTime(self, plugin, path, sec, undefined, false, !!active),
+                    onOpenMediaLoop: (start: number, end: number, active?: boolean) => openBareMediaTime(self, plugin, path, start, end, true, !!active),
                     // cm6 富渲染:图片地址 → blob URL(与 vditor 预览同一条解析链)
                     resolveImageSrc: resolveCmImageSrc,
                     resolveMediaPath: (src: string) => {
@@ -2083,6 +2163,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     placeholder: "输入 Markdown 内容...",
                 });
                 self._cm6 = cm;
+                attachCm6MediaPlaybackSync(self, plugin, cm);
                 updateMarkdownCollabBadge(self, null);
                 // 启用了「实时协作」的局域网任务：打开该文件时挂 CRDT 会话。
                 // 未命中任务时 startLanCollabSession 立即返回 null，不产生任何网络/轮询开销。
@@ -2216,8 +2297,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,
                     app: plugin.app,
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
-                    onOpenMediaTime: (sec: number) => openBareMediaTime(self, plugin, path, sec),
-                    onOpenMediaLoop: (start: number, end: number) => openBareMediaTime(self, plugin, path, start, end, true),
+                    onOpenMediaTime: (sec: number, active?: boolean) => openBareMediaTime(self, plugin, path, sec, undefined, false, !!active),
+                    onOpenMediaLoop: (start: number, end: number, active?: boolean) => openBareMediaTime(self, plugin, path, start, end, true, !!active),
                     resolveImageSrc: resolveCmImageSrc,
                     resolveMediaPath: (src: string) => {
                         if (!src) return null;
@@ -2243,6 +2324,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     },
                 });
                 self._cm6 = cm;
+                attachCm6MediaPlaybackSync(self, plugin, cm);
                 self._hcrumbsHandle?.refresh();
                 attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);
                 // 链接带来的位置(行号 / 标题锚点换算成行):滚动定位,不抢焦点
@@ -2818,6 +2900,7 @@ function destroyCm6(tab: MarkdownTabInstance): void {
         void collab.dispose();
     }
     updateMarkdownCollabBadge(tab, null);
+    stopCm6MediaPlaybackSync(tab);
     if (tab._cm6) {
         try {
             tab._cm6.destroy();
