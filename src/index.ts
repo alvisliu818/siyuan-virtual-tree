@@ -373,6 +373,7 @@ import {
     createSidecarForActiveAttachment,
     createSidecarsForUnlinkedAttachments,
     rebuildAttachmentIndex as rebuildAttachmentIndexData,
+    ensureAttachmentBaseFile as ensureAttachmentBaseFileData,
     scanAttachmentSidecarChangesNow,
     getAttachmentSidecarSyncStatus,
     suppressAttachmentSidecarAuto,
@@ -3386,7 +3387,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => void (async () => {
                 const r = await rebuildAttachmentIndexData(this as any);
-                showMessage(`附件索引已重建：${r.count} 条 → ${r.notePath}`, 5000, "info");
+                showMessage(`附件索引已重建：${r.count} 条 → ${r.notePath}${r.basePath ? `；Base：${r.basePath}` : ""}`, 5000, "info");
+            })(),
+        });
+        this.addCommand({
+            langKey: "ensureAttachmentBaseFile",
+            hotkey: "",
+            callback: () => void (async () => {
+                const basePath = await ensureAttachmentBaseFileData(this as any);
+                showMessage(basePath
+                    ? `附件索引 Base 文件已就绪：${basePath}`
+                    : "未生成 Base：需要专门文件夹模式并开启「生成附件索引 Base 文件」", 5000, basePath ? "info" : "error");
             })(),
         });
         // 任意浮层 → 页签 / 分离窗口
@@ -6854,8 +6865,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return createSidecarsForUnlinkedAttachments(this as any);
     }
 
-    rebuildAttachmentIndexFile(openNote = false): Promise<{notePath: string; jsonPath: string; count: number}> {
+    rebuildAttachmentIndexFile(openNote = false): Promise<{notePath: string; jsonPath: string; count: number; basePath?: string | null}> {
         return rebuildAttachmentIndexData(this as any, {openNote});
+    }
+
+    ensureAttachmentBaseFile(): Promise<string | null> {
+        return ensureAttachmentBaseFileData(this as any);
     }
 
     syncAttachmentSidecarAutoNowForTest(trigger = "test"): Promise<any> {

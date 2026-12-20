@@ -21717,6 +21717,13 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     margin-bottom: 8px;
 }
 
+.syfe-attm__exifgroups {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    padding: 2px 0;
+}
+
 .syfe-attm__check {
     display: flex;
     align-items: center;

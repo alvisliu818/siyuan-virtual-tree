@@ -13,6 +13,16 @@ export interface ImageExif {
     fNumber?: string;
     iso?: string;
     focalLength?: string;
+    flash?: string;
+    whiteBalance?: string;
+    imageDescription?: string;
+    xpTitle?: string;
+    tagsList?: string[];
+    artist?: string;
+    copyright?: string;
+    gpsLatitude?: number;
+    gpsLongitude?: number;
+    gpsAltitude?: number;
 }
 
 export interface ImageMetadata {
@@ -104,17 +114,92 @@ function readExifValue(buf: Uint8Array, type: number, count: number, valueOffset
     return null;
 }
 
+function readExifBytes(buf: Uint8Array, type: number, count: number, valueOffset: number, little: boolean): Uint8Array | null {
+    const unit = (type === 1 || type === 2 || type === 7) ? 1 : type === 3 ? 2 : (type === 4 || type === 9) ? 4 : (type === 5 || type === 10) ? 8 : 0;
+    if (!unit) return null;
+    const total = unit * count;
+    const start = total <= 4 ? valueOffset : (little ? u32le(buf, valueOffset) : u32be(buf, valueOffset));
+    if (start < 0 || start + total > buf.length) return null;
+    return buf.subarray(start, start + total);
+}
+
+function readExifRationals(buf: Uint8Array, type: number, count: number, valueOffset: number, little: boolean): number[] | null {
+    if (type !== 5 && type !== 10) return null;
+    const total = count * 8;
+    const start = total <= 4 ? valueOffset : (little ? u32le(buf, valueOffset) : u32be(buf, valueOffset));
+    if (start < 0 || start + total > buf.length) return null;
+    const out: number[] = [];
+    for (let i = 0; i < count; i++) {
+        const p = start + i * 8;
+        const rawNum = little ? u32le(buf, p) : u32be(buf, p);
+        const num = type === 5 ? rawNum : rawNum | 0;
+        const den = little ? u32le(buf, p + 4) : u32be(buf, p + 4);
+        if (!den) return null;
+        out.push(num / den);
+    }
+    return out;
+}
+
+function decodeUtf16(bytes: Uint8Array): string {
+    let s = "";
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+        const code = bytes[i] | (bytes[i + 1] << 8);
+        if (!code) break;
+        s += String.fromCharCode(code);
+    }
+    return s.trim();
+}
+
+function decodeUtf16List(bytes: Uint8Array): string[] {
+    const out: string[] = [];
+    let start = 0;
+    for (let i = 0; i + 1 < bytes.length; i += 2) {
+        const code = bytes[i] | (bytes[i + 1] << 8);
+        if (!code) {
+            if (i > start) out.push(decodeUtf16(bytes.subarray(start, i)));
+            start = i + 2;
+        }
+    }
+    if (start + 1 < bytes.length) {
+        const last = decodeUtf16(bytes.subarray(start));
+        if (last) out.push(last);
+    }
+    return out.filter(Boolean);
+}
+
+function flashLabel(value: number): string {
+    const labels: Record<number, string> = {
+        0: "未闪光", 1: "闪光", 5: "闪光，未检测到回光", 7: "闪光，检测到回光",
+        8: "未闪光，自动模式", 9: "闪光，自动模式", 16: "未闪光，强制闪光模式",
+        24: "未闪光，不支持自动闪光",
+    };
+    return labels[value] || `闪光码 ${value}`;
+}
+
+function gpsDegrees(parts: number[] | null, ref: string): number | undefined {
+    if (!parts || parts.length < 3) return undefined;
+    const sign = /^[SW]$/i.test(ref) ? -1 : 1;
+    return sign * (parts[0] + parts[1] / 60 + parts[2] / 3600);
+}
+
 function parseExif(buf: Uint8Array): ImageExif {
     const exif: ImageExif = {};
     if (buf.length < 8) return exif;
     const r = tiffReader(buf);
     if (r.read16(2) !== 42) return exif;
     const ifd0Offset = r.read32(4);
-    const readIfd = (offset: number, sub: boolean) => {
-        if (offset <= 0 || offset + 2 > buf.length) return 0;
+    let exifOffset = 0;
+    let gpsOffset = 0;
+    let gpsLatRef = "";
+    let gpsLonRef = "";
+    let gpsLatParts: number[] | null = null;
+    let gpsLonParts: number[] | null = null;
+    let gpsAlt: number | undefined;
+    let gpsAltBelow = false;
+    const readIfd = (offset: number, kind: "ifd0" | "exif" | "gps") => {
+        if (offset <= 0 || offset + 2 > buf.length) return;
         const count = r.read16(offset);
-        if (count > 300) return 0;
-        let exifOffset = 0;
+        if (count > 300) return;
         for (let i = 0; i < count; i++) {
             const p = offset + 2 + i * 12;
             if (p + 12 > buf.length) break;
@@ -122,16 +207,53 @@ function parseExif(buf: Uint8Array): ImageExif {
             const type = r.read16(p + 2);
             const n = r.read32(p + 4);
             const valueOffset = p + 8;
-            if (tag === 0x8769 && !sub) {
+            if (kind === "ifd0" && tag === 0x8769) {
                 exifOffset = r.read32(valueOffset);
                 continue;
             }
+            if (kind === "ifd0" && tag === 0x8825) {
+                gpsOffset = r.read32(valueOffset);
+                continue;
+            }
+            if (kind === "gps") {
+                if (tag === 0x0001) gpsLatRef = String(readExifValue(buf, 2, n, valueOffset, r.little) ?? "");
+                else if (tag === 0x0002) gpsLatParts = readExifRationals(buf, type, n, valueOffset, r.little);
+                else if (tag === 0x0003) gpsLonRef = String(readExifValue(buf, 2, n, valueOffset, r.little) ?? "");
+                else if (tag === 0x0004) gpsLonParts = readExifRationals(buf, type, n, valueOffset, r.little);
+                else if (tag === 0x0005) {
+                    const bytes = readExifBytes(buf, type, 1, valueOffset, r.little);
+                    gpsAltBelow = !!bytes && bytes[0] === 1;
+                } else if (tag === 0x0006) {
+                    const alt = readExifRationals(buf, type, n, valueOffset, r.little);
+                    if (alt && alt.length) gpsAlt = alt[0];
+                }
+                continue;
+            }
+            if (tag === 0x9C9B) {
+                const bytes = readExifBytes(buf, type, n, valueOffset, r.little);
+                if (bytes) {
+                    const title = decodeUtf16(bytes);
+                    if (title) exif.xpTitle = title;
+                }
+                continue;
+            }
+            if (tag === 0x9C9F) {
+                const bytes = readExifBytes(buf, type, n, valueOffset, r.little);
+                if (bytes) {
+                    const list = decodeUtf16List(bytes);
+                    if (list.length) exif.tagsList = list;
+                }
+                continue;
+            }
             const value = readExifValue(buf, type, n, valueOffset, r.little);
-            if (!sub) {
+            if (kind === "ifd0") {
                 if (tag === 0x010F) exif.make = String(value ?? "");
                 else if (tag === 0x0110) exif.model = String(value ?? "");
                 else if (tag === 0x0112) exif.orientation = ORIENTATIONS[Number(value) || 1] || String(value);
                 else if (tag === 0x0132) exif.dateTime = String(value ?? "");
+                else if (tag === 0x010E) exif.imageDescription = String(value ?? "");
+                else if (tag === 0x013B) exif.artist = String(value ?? "");
+                else if (tag === 0x8298) exif.copyright = String(value ?? "");
             } else {
                 if (tag === 0x9003) exif.dateTimeOriginal = String(value ?? "");
                 else if (tag === 0x829A) exif.exposureTime = typeof value === "number" ? formatExposure(value) : "";
@@ -139,12 +261,20 @@ function parseExif(buf: Uint8Array): ImageExif {
                 else if (tag === 0x8827) exif.iso = String(value ?? "");
                 else if (tag === 0x920A) exif.focalLength = typeof value === "number" ? `${value.toFixed(0)} mm` : "";
                 else if (tag === 0xA434) exif.lens = String(value ?? "");
+                else if (tag === 0x9209) {
+                    if (typeof value === "number") exif.flash = flashLabel(value);
+                } else if (tag === 0xA403) {
+                    if (typeof value === "number") exif.whiteBalance = value === 0 ? "自动" : value === 1 ? "手动" : String(value);
+                }
             }
         }
-        return exifOffset;
     };
-    const sub = readIfd(ifd0Offset, false);
-    if (sub) readIfd(sub, true);
+    readIfd(ifd0Offset, "ifd0");
+    if (exifOffset) readIfd(exifOffset, "exif");
+    if (gpsOffset) readIfd(gpsOffset, "gps");
+    if (gpsLatParts) exif.gpsLatitude = gpsDegrees(gpsLatParts, gpsLatRef || "N");
+    if (gpsLonParts) exif.gpsLongitude = gpsDegrees(gpsLonParts, gpsLonRef || "E");
+    if (typeof gpsAlt === "number") exif.gpsAltitude = gpsAltBelow ? -Math.abs(gpsAlt) : gpsAlt;
     return exif;
 }
 

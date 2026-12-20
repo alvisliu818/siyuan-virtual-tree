@@ -251,6 +251,7 @@
   "createSidecarForActive": "附件：为当前文件创建元数据笔记",
   "createSidecarsForUnlinked": "附件：为未链接的二进制文件创建笔记",
   "rebuildAttachmentIndex": "附件：重建附件索引",
+  "ensureAttachmentBaseFile": "附件：生成附件索引 Base 文件",
   "openDocHighlights": "提取文档要点",
   "openDocClean": "文档清洗",
   "docAssistActions": "文档选区加工",

@@ -33,6 +33,17 @@ const DEFAULT_WATCHED_EXTS = [
     "mp4", "mov", "webm", "mkv", "mp3", "wav", "m4a", "flac", "ogg", "zip", "7z", "rar",
 ];
 
+/** attachment-manager EXIF 分组（设置页可逐组关闭）。 */
+export const EXIF_GROUP_DEFINITIONS = [
+    {id: "date", name: "日期时间", description: "从 EXIF DateTimeOriginal 提取拍摄日期。"},
+    {id: "location", name: "GPS 位置", description: "提取经纬度、海拔与 location 字段。"},
+    {id: "captions", name: "标题/描述/标签", description: "提取图像标题、描述与标签列表。"},
+    {id: "camera", name: "相机参数", description: "提取相机型号、ISO、光圈、快门、焦距、闪光灯。"},
+    {id: "image-details", name: "作者/版权", description: "提取 Artist 与 Copyright。"},
+] as const;
+
+export type AttachmentExifGroupId = (typeof EXIF_GROUP_DEFINITIONS)[number]["id"];
+
 /** /data 顶层不参与附件监控与遍历的目录。 */
 const AUTO_SKIP_TOP = new Set([
     "plugins", "widgets", "themes", "icons", "snippets", "remnants", "history", "temp",
@@ -40,6 +51,7 @@ const AUTO_SKIP_TOP = new Set([
 ]);
 
 export type AttachmentSidecarLocation = "alongside" | "folder";
+export type AttachmentImportNoteLocation = "settings" | AttachmentSidecarLocation;
 
 export interface AttachmentSidecarSettings {
     /** 监控目录（data 下相对路径，默认 assets；留空表示整个 /data）。 */
@@ -63,13 +75,31 @@ export interface AttachmentSidecarSettings {
     extractPdfMetadata: boolean;
     /** 自动解析图片尺寸与 EXIF。 */
     extractExif: boolean;
+    /** EXIF 分组开关：date/location/captions/camera/image-details，默认全开。 */
+    exifGroups: Record<string, boolean>;
     /** 正文模板，支持 {{PATH}} {{LINK}} {{EMBED}} {{NAME}} {{FULLNAME}} 等。 */
     bodyTemplate: string;
     /** 回填/未链接扫描关注的扩展名（不带点、小写）。 */
     watchedExtensions: string[];
+    /** 导入弹窗默认原文件目录（data 下相对路径）；留空沿用附件保存位置解析。 */
+    importFolder: string;
+    /** 导入弹窗默认笔记位置：跟随全局设置，或本次强制 alongside/folder。 */
+    importNoteLocation: AttachmentImportNoteLocation;
+    /** 导入弹窗强制 folder 时的笔记目录；留空跟随全局 noteFolder。 */
+    importNoteFolder: string;
+    /** 导入弹窗默认附加标签。 */
+    importTags: string[];
+    /** 专门文件夹模式下生成兼容 Obsidian Bases 的 Attachments Library.base 索引文件。 */
+    generateBaseFile: boolean;
+    /** Base 文件位置（data 下相对目录）；留空为工作空间 data 根。 */
+    baseFilePath: string;
 }
 
 export type AttachmentSidecarSettingsPatch = Partial<AttachmentSidecarSettings>;
+
+function defaultExifGroups(): Record<string, boolean> {
+    return Object.fromEntries(EXIF_GROUP_DEFINITIONS.map(g => [g.id, true]));
+}
 
 const DEFAULT_SETTINGS: AttachmentSidecarSettings = {
     watchFolder: "assets",
@@ -83,8 +113,15 @@ const DEFAULT_SETTINGS: AttachmentSidecarSettings = {
     tagsProperty: "tags",
     extractPdfMetadata: true,
     extractExif: true,
+    exifGroups: defaultExifGroups(),
     bodyTemplate: "![[{{PATH}}]]",
     watchedExtensions: [...DEFAULT_WATCHED_EXTS],
+    importFolder: "",
+    importNoteLocation: "settings",
+    importNoteFolder: "",
+    importTags: [],
+    generateBaseFile: false,
+    baseFilePath: "",
 };
 
 let currentSettings: AttachmentSidecarSettings = cloneSettings(DEFAULT_SETTINGS);
@@ -93,7 +130,38 @@ let initPlugin: Plugin | null = null;
 const inFlightBySource = new Map<string, Promise<string | null>>();
 
 function cloneSettings(settings: AttachmentSidecarSettings): AttachmentSidecarSettings {
-    return {...settings, watchedExtensions: [...settings.watchedExtensions]};
+    const exifGroups: Record<string, boolean> = {};
+    for (const g of EXIF_GROUP_DEFINITIONS) exifGroups[g.id] = settings.exifGroups?.[g.id] !== false;
+    return {
+        ...settings,
+        exifGroups,
+        watchedExtensions: [...settings.watchedExtensions],
+        importTags: [...(settings.importTags || [])],
+    };
+}
+
+function normalizeExifGroups(raw: any): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    for (const g of EXIF_GROUP_DEFINITIONS) {
+        out[g.id] = !(raw && typeof raw === "object" && raw[g.id] === false);
+    }
+    return out;
+}
+
+function normalizeTagList(raw: any): string[] {
+    const list: string[] = Array.isArray(raw)
+        ? raw.map((x: any) => String(x || "").trim())
+        : typeof raw === "string" ? raw.split(/[,，]+/).map(s => s.trim()) : [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const value of list) {
+        if (!value) continue;
+        const key = value.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(value);
+    }
+    return out;
 }
 
 function normalizeFolder(raw: unknown): string {
@@ -135,8 +203,17 @@ function normalizeSettings(raw: any): AttachmentSidecarSettings {
         tagsProperty: String(src.tagsProperty || "").trim() || "tags",
         extractPdfMetadata: src.extractPdfMetadata !== false,
         extractExif: src.extractExif !== false,
+        exifGroups: normalizeExifGroups(src.exifGroups),
         bodyTemplate: typeof src.bodyTemplate === "string" ? src.bodyTemplate : DEFAULT_SETTINGS.bodyTemplate,
         watchedExtensions: watched.length ? watched : [...DEFAULT_WATCHED_EXTS],
+        importFolder: normalizeFolder(src.importFolder),
+        importNoteLocation: src.importNoteLocation === "alongside" || src.importNoteLocation === "folder"
+            ? src.importNoteLocation
+            : "settings",
+        importNoteFolder: normalizeFolder(src.importNoteFolder),
+        importTags: normalizeTagList(src.importTags),
+        generateBaseFile: src.generateBaseFile === true,
+        baseFilePath: normalizeFolder(src.baseFilePath),
     };
 }
 
@@ -152,6 +229,7 @@ export async function initAttachmentSidecar(plugin: Plugin): Promise<void> {
         currentSettings = cloneSettings(DEFAULT_SETTINGS);
     }
     settingsLoaded = true;
+    if (currentSettings.generateBaseFile) void ensureAttachmentBaseFile(plugin, currentSettings).catch(() => undefined);
     restartAttachmentSidecarAutoSync();
 }
 
@@ -177,6 +255,13 @@ export async function saveAttachmentSidecarSettings(
     await plugin.saveData(STORAGE_KEY, {version: 1, ...next});
     currentSettings = cloneSettings(next);
     settingsLoaded = true;
+    if (next.generateBaseFile) {
+        try {
+            await ensureAttachmentBaseFile(plugin, next);
+        } catch {
+            // Base 文件生成失败不阻断设置保存
+        }
+    }
     restartAttachmentSidecarAutoSync();
     return cloneSettings(next);
 }
@@ -235,6 +320,12 @@ export interface AttachmentSidecarOptions {
     silent?: boolean;
     /** 强制指定侧车路径（导入模态或测试用）。 */
     sidecarPath?: string;
+    /** 导入模态可临时覆盖笔记位置（不改全局设置）。 */
+    noteLocation?: AttachmentSidecarLocation;
+    /** 导入模态可临时覆盖专门文件夹（仅 noteLocation=folder 生效）。 */
+    noteFolder?: string;
+    /** 导入模态可临时覆盖是否镜像子目录。 */
+    mirrorSubfolders?: boolean;
 }
 
 function normalizeFsPath(path: string): string {
@@ -328,13 +419,27 @@ function relativeDirForMirror(path: string, settings: AttachmentSidecarSettings)
 /** 计算附件的侧车笔记路径（不创建文件）。 */
 export function getAttachmentSidecarPath(path: string, settings?: AttachmentSidecarSettings, ctime = Date.now(), mtime = ctime): string {
     const cfg = settings ? normalizeSettings(settings) : currentSettings;
+    return getAttachmentSidecarPathWith(path, cfg.noteLocation, cfg.noteFolder, cfg.mirrorSubfolders, cfg, ctime, mtime);
+}
+
+/** 允许导入弹窗等临时覆盖笔记位置/专门文件夹，不改变全局设置。 */
+export function getAttachmentSidecarPathWith(
+    path: string,
+    location: AttachmentSidecarLocation,
+    noteFolder: string,
+    mirror: boolean,
+    settings?: AttachmentSidecarSettings,
+    ctime = Date.now(),
+    mtime = ctime,
+): string {
+    const cfg = settings ? normalizeSettings(settings) : currentSettings;
     const p = normalizeFsPath(path);
     const name = formatSidecarName(cfg.sidecarNameFormat, p, ctime, mtime);
-    if (cfg.noteLocation === "alongside" || !isSiyuanPath(p)) {
+    if (location === "alongside" || !isSiyuanPath(p)) {
         return joinPath(dirname(p), name);
     }
-    const root = normalizeFolder(cfg.noteFolder) || DEFAULT_SETTINGS.noteFolder;
-    const relDir = cfg.mirrorSubfolders ? relativeDirForMirror(p, cfg) : "";
+    const root = normalizeFolder(noteFolder) || normalizeFolder(cfg.noteFolder) || DEFAULT_SETTINGS.noteFolder;
+    const relDir = mirror ? relativeDirForMirror(p, cfg) : "";
     return `/data/${[root, relDir].filter(Boolean).join("/")}/${name}`.replace(/\/+/g, "/");
 }
 
@@ -438,7 +543,13 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
 
     const task = (async (): Promise<string | null> => {
         const times = readNativeFileTimes(sourcePath);
-        const desired = options.sidecarPath || getAttachmentSidecarPath(sourcePath, settings, times.ctime, times.mtime);
+        const overrideLocation: AttachmentSidecarLocation = options.noteLocation === "folder"
+            ? "folder"
+            : options.noteLocation === "alongside" ? "alongside" : settings.noteLocation;
+        const overrideNoteFolder = options.noteFolder !== undefined ? normalizeFolder(options.noteFolder) : settings.noteFolder;
+        const overrideMirror = options.mirrorSubfolders !== undefined ? options.mirrorSubfolders : settings.mirrorSubfolders;
+        const desired = options.sidecarPath
+            || getAttachmentSidecarPathWith(sourcePath, overrideLocation, overrideNoteFolder, overrideMirror, settings, times.ctime, times.mtime);
         let sidecar = desired;
         const existingText = await readIfExists(sidecar);
         if (existingText !== null) {
@@ -456,9 +567,8 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         const kind = attachmentKind(sourcePath);
         const size = await fileSize(sourcePath);
         const includeExif = options.includeExif !== false && settings.extractExif;
-        const tags = dedupeTags(options.tags || []);
-        const source = String(options.source || "").trim();
-        let description = String(options.description || "").trim();
+        const exifGroups = settings.exifGroups || {};
+        const exifGroupOn = (id: AttachmentExifGroupId) => exifGroups[id] !== false;
         const imageMeta = kind === "image" ? await readImageMetadata(sourcePath).catch(() => null) : null;
         const imageLines: string[] = [];
         if (imageMeta) {
@@ -467,17 +577,41 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
                 imageLines.push(`width: ${imageMeta.width}`, `height: ${imageMeta.height}`);
             }
         }
-        if (imageMeta && includeExif) {
-            const exif = imageMeta.exif || {};
-            const camera = [exif.make, exif.model].filter(Boolean).join(" ");
-            if (camera) imageLines.push(`camera: ${yamlString(camera)}`);
-            if (exif.lens) imageLines.push(`lens: ${yamlString(exif.lens)}`);
-            if (exif.dateTimeOriginal || exif.dateTime) imageLines.push(`taken_at: ${yamlString(exif.dateTimeOriginal || exif.dateTime || "")}`);
-            if (exif.exposureTime) imageLines.push(`exposure: ${yamlString(exif.exposureTime)}`);
-            if (exif.fNumber) imageLines.push(`aperture: ${yamlString(exif.fNumber)}`);
-            if (exif.iso) imageLines.push(`iso: ${yamlString(exif.iso)}`);
-            if (exif.focalLength) imageLines.push(`focal_length: ${yamlString(exif.focalLength)}`);
-            if (exif.orientation) imageLines.push(`orientation: ${yamlString(exif.orientation)}`);
+        const exif = includeExif && imageMeta ? imageMeta.exif || {} : {};
+        const exifTitle = includeExif && exifGroupOn("captions")
+            ? String(exif.xpTitle || exif.imageDescription || "").trim()
+            : "";
+        const exifDescription = includeExif && exifGroupOn("captions")
+            ? String(exif.imageDescription || "").trim()
+            : "";
+        const exifTags = includeExif && exifGroupOn("captions") && Array.isArray(exif.tagsList)
+            ? exif.tagsList.map(t => String(t || "").trim()).filter(Boolean)
+            : [];
+        if (includeExif && imageMeta) {
+            if (exifGroupOn("date") && (exif.dateTimeOriginal || exif.dateTime)) {
+                imageLines.push(`taken_at: ${yamlString(exif.dateTimeOriginal || exif.dateTime || "")}`);
+            }
+            if (exifGroupOn("camera")) {
+                const camera = [exif.make, exif.model].filter(Boolean).join(" ");
+                if (camera) imageLines.push(`camera: ${yamlString(camera)}`);
+                if (exif.lens) imageLines.push(`lens: ${yamlString(exif.lens)}`);
+                if (exif.exposureTime) imageLines.push(`exposure: ${yamlString(exif.exposureTime)}`);
+                if (exif.fNumber) imageLines.push(`aperture: ${yamlString(exif.fNumber)}`);
+                if (exif.iso) imageLines.push(`iso: ${yamlString(exif.iso)}`);
+                if (exif.focalLength) imageLines.push(`focal_length: ${yamlString(exif.focalLength)}`);
+                if (exif.orientation) imageLines.push(`orientation: ${yamlString(exif.orientation)}`);
+                if (exif.flash) imageLines.push(`flash: ${yamlString(exif.flash)}`);
+                if (exif.whiteBalance) imageLines.push(`white_balance: ${yamlString(exif.whiteBalance)}`);
+            }
+            if (exifGroupOn("location") && typeof exif.gpsLatitude === "number" && typeof exif.gpsLongitude === "number") {
+                imageLines.push(`latitude: ${exif.gpsLatitude}`, `longitude: ${exif.gpsLongitude}`);
+                imageLines.push(`location: ${yamlString(`${exif.gpsLatitude}, ${exif.gpsLongitude}`)}`);
+                if (typeof exif.gpsAltitude === "number") imageLines.push(`altitude: ${exif.gpsAltitude}`);
+            }
+            if (exifGroupOn("image-details")) {
+                if (exif.artist) imageLines.push(`artist: ${yamlString(exif.artist)}`);
+                if (exif.copyright) imageLines.push(`copyright: ${yamlString(exif.copyright)}`);
+            }
         }
         const pdfMeta = kind === "pdf" && settings.extractPdfMetadata ? await readPdfMetadata(sourcePath).catch(() => null) : null;
         const pdfLines: string[] = [];
@@ -489,8 +623,11 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
             if (pdfMeta.producer) pdfLines.push(`pdf_producer: ${yamlString(pdfMeta.producer)}`);
             if (pdfMeta.creationDate) pdfLines.push(`pdf_created: ${yamlString(pdfMeta.creationDate)}`);
         }
-        const title = (pdfMeta?.title || "").trim() || name;
-        const author = (pdfMeta?.author || "").trim();
+        const tags = dedupeTags([...(options.tags || []), ...exifTags]);
+        const source = String(options.source || "").trim();
+        let description = String(options.description || "").trim() || exifDescription;
+        const title = exifTitle || (pdfMeta?.title || "").trim() || name;
+        const author = (pdfMeta?.author || "").trim() || (exifGroupOn("image-details") ? String(exif.artist || "").trim() : "");
         const subject = (pdfMeta?.subject || "").trim();
         const now = Date.now();
         const created = dateLabel(now);
@@ -533,6 +670,7 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
         try {
             await ensureParentDir(sidecar);
             await writeFile(sidecar, body);
+            if (settings.generateBaseFile) void ensureAttachmentBaseFile(plugin, settings).catch(() => undefined);
             if (options.openNote !== false) (plugin as any).openMarkdown?.(sidecar);
             if (!options.silent) showMessage("已生成附件元数据笔记", 2500, "info");
             return sidecar;
@@ -1389,6 +1527,62 @@ export interface AttachmentIndexResult {
     notePath: string;
     jsonPath: string;
     count: number;
+    basePath?: string | null;
+}
+
+/**
+ * 生成兼容 Obsidian Bases 的索引文件（Attachments Library.base）。
+ * 仅在专门文件夹模式且 noteFolder 非空时生效；已存在则不覆盖，与原实现一致。
+ */
+export async function ensureAttachmentBaseFile(
+    plugin: Plugin,
+    settingsOverride?: AttachmentSidecarSettings,
+): Promise<string | null> {
+    const settings = settingsOverride ? normalizeSettings(settingsOverride) : await ensureSettings(plugin);
+    if (!settings.generateBaseFile) return null;
+    if (settings.noteLocation !== "folder") return null;
+    const folder = normalizeFolder(settings.noteFolder);
+    if (!folder) return null;
+    const baseName = "Attachments Library.base";
+    const baseDir = normalizeFolder(settings.baseFilePath);
+    const path = `/data/${[baseDir, baseName].filter(Boolean).join("/")}`.replace(/\/+/g, "/");
+    if ((await readIfExists(path)) !== null) return path;
+    const tagsProp = String(settings.tagsProperty || "").replace(/[^A-Za-z0-9_-]/g, "") || "tags";
+    const content = [
+        "filters:",
+        `  file.inFolder(${JSON.stringify(folder)})`,
+        "",
+        "properties:",
+        "  attachment:",
+        `    displayName: "原件"`,
+        "  title:",
+        `    displayName: "标题"`,
+        "  author:",
+        `    displayName: "作者"`,
+        "  subject:",
+        `    displayName: "主题"`,
+        "  status:",
+        `    displayName: "状态"`,
+        `  ${tagsProp}:`,
+        `    displayName: "标签"`,
+        "  _fileType:",
+        `    displayName: "类型"`,
+        "",
+        "views:",
+        "  - type: table",
+        `    name: "全部"`,
+        "    order:",
+        "      - file.name",
+        "      - title",
+        "      - author",
+        "      - status",
+        `      - ${tagsProp}`,
+        "      - _fileType",
+        "",
+    ].join("\n");
+    await ensureParentDir(path);
+    await writeFile(path, content);
+    return path;
 }
 
 /** 重建「附件索引」：扫描所有附件对应的侧车笔记，生成 Markdown 表格与 JSON。 */
@@ -1453,6 +1647,7 @@ export async function rebuildAttachmentIndex(plugin: Plugin, opts?: {openNote?: 
         count: records.length,
         items: records,
     }, null, 2));
+    const basePath = settings.generateBaseFile ? await ensureAttachmentBaseFile(plugin, settings).catch(() => null) : null;
     if (opts?.openNote) (plugin as any).openMarkdown?.(notePath);
-    return {notePath, jsonPath, count: records.length};
+    return {notePath, jsonPath, count: records.length, basePath};
 }
