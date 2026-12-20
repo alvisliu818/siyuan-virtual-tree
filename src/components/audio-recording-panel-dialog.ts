@@ -15,6 +15,7 @@ import {formatFileSize, getMediaMime} from "../constants";
 import {openAudioToolsDialog} from "./audio-tools-dialog";
 import {openAudioTranscribeDialog} from "./audio-transcribe-dialog";
 import {openMediaRecorderDialog} from "./media-recorder-dialog";
+import {openAudioTranscribeQueueDialog} from "./audio-transcribe-queue-dialog";
 import {
     formatPanelDate,
     recordingsInNote,
@@ -228,6 +229,7 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
                     <button class="b3-button b3-button--outline" type="button" data-act="tools" disabled>音频工具</button>
                 </div>
                 <div class="syfe-recording-panel__tools">
+                    <button class="b3-button b3-button--text" type="button" data-act="queue" title="打开转写队列">队列</button>
                     <button class="b3-button b3-button--text" type="button" data-act="record" title="打开媒体录制">● 录音</button>
                     <button class="b3-button b3-button--text" type="button" data-act="refresh" title="立即刷新">↻ 刷新</button>
                     <button class="b3-button b3-button--text" type="button" data-act="settings" title="打开插件设置">⚙ 设置</button>
@@ -480,6 +482,10 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
     });
     toolsBtn.addEventListener("click", () => {
         if (currentSelected) openAudioToolsDialog(plugin, currentSelected);
+    });
+    root.querySelector('[data-act="queue"]')!.addEventListener("click", () => {
+        if (typeof plugin.openAudioTranscribeQueue === "function") plugin.openAudioTranscribeQueue();
+        else openAudioTranscribeQueueDialog(plugin);
     });
     root.querySelector('[data-act="record"]')!.addEventListener("click", () => openMediaRecorderDialog(plugin));
     root.querySelector('[data-act="refresh"]')!.addEventListener("click", () => {

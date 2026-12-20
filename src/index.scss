@@ -34589,3 +34589,20 @@ body.syfe-statusbar-max #status {
 }
 .syfe-extra-searchbar__group > span { opacity: .75; }
 .syfe-extra-searchbar__group label { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+
+/* 转写队列弹窗 */
+.syfe-audio-queue { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.syfe-audio-queue__summary { flex: 0 0 auto; padding: 6px 10px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface-lighter); font-size: 12px; }
+.syfe-audio-queue__list { flex: 1 1 auto; min-height: 80px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-audio-queue__empty { padding: 22px 12px; color: var(--b3-theme-on-surface-light); text-align: center; line-height: 1.7; }
+.syfe-audio-queue__row { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-top: 1px solid var(--b3-border-color); }
+.syfe-audio-queue__row:first-child { border-top: 0; }
+.syfe-audio-queue__row[data-state="running"] { background: var(--b3-theme-primary-lightest, rgba(127, 127, 127, .08)); }
+.syfe-audio-queue__row[data-state="failed"] .syfe-audio-queue__state { color: var(--b3-theme-error); }
+.syfe-audio-queue__name { flex: 0 1 42%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.syfe-audio-queue__state { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-audio-queue__row[data-state="done"] .syfe-audio-queue__state { color: var(--b3-theme-primary); }
+.syfe-audio-queue__remove { flex: 0 0 auto; padding: 1px 6px; min-height: 22px; font-size: 11px; }
+.syfe-audio-queue__hint { flex: 0 0 auto; color: var(--b3-theme-on-surface-light); font-size: 11px; line-height: 1.6; }
+.syfe-audio-queue__controls { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
+.syfe-audio-queue__controls .b3-button { padding: 2px 10px; min-height: 26px; font-size: 12px; }

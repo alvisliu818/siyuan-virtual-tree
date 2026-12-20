@@ -465,6 +465,14 @@ import {
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog, openQuickNoteDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
+import {openAudioTranscribeQueueDialog} from "./components/audio-transcribe-queue-dialog";
+import {
+    AUDIO_TRANSCRIBE_QUEUE_KEY,
+    AUDIO_TRANSCRIBE_QUEUE_VERSION,
+    AudioTranscriptionQueue,
+    AudioTranscriptionQueueRunner,
+    collectAudioFilePaths,
+} from "./utils/audio-transcribe-queue";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {
     openAudioRecordingPanelDialog,
@@ -1215,6 +1223,8 @@ async function runPdfAnnotationReport(plugin: any, currentOnly = false): Promise
 
 export default class FileEditorPlugin extends BrowserFeaturePlugin {
     public config: EditorConfig = DEFAULT_CONFIG;
+    private audioTranscriptionQueue?: AudioTranscriptionQueue;
+    private audioTranscriptionQueueRunner?: AudioTranscriptionQueueRunner;
     private themeObserver?: MutationObserver;
     // 「关闭未保存标签页时的行为」下拉
     private closeUnsavedSelect?: HTMLSelectElement;
@@ -3002,6 +3012,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioRecordingPanel",
             hotkey: "",
             callback: () => this.openAudioRecordingPanel(),
+        });
+        this.addCommand({
+            langKey: "openAudioTranscribeQueue",
+            hotkey: "",
+            callback: () => this.openAudioTranscribeQueue(),
         });
         this.addCommand({
             langKey: "openMediaShortcuts",
@@ -5452,6 +5467,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        try {
+            this.audioTranscriptionQueueRunner?.stop();
+            if (this.audioTranscriptionQueue) void this.audioTranscriptionQueue.flush();
+        } catch { /* ignore */ }
         try { void flushAttachmentOriginalNames(); } catch { /* ignore */ }
         try { stopAttachmentSidecarAutoSync(); } catch { /* ignore */ }
         try { void this.flushFoldState(); } catch { /* ignore */ }
@@ -7356,6 +7375,127 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     openAudioRecordingPanel(path?: string): string {
         openAudioRecordingPanelDialog(this as any, path);
         return path || "";
+    }
+
+    getAudioTranscriptionQueue(): AudioTranscriptionQueue {
+        if (!this.audioTranscriptionQueue) {
+            this.audioTranscriptionQueue = new AudioTranscriptionQueue(this as any);
+        }
+        return this.audioTranscriptionQueue;
+    }
+
+    getAudioTranscriptionQueueRunner(): AudioTranscriptionQueueRunner {
+        if (!this.audioTranscriptionQueueRunner) {
+            this.audioTranscriptionQueueRunner = new AudioTranscriptionQueueRunner(
+                this as any,
+                this.getAudioTranscriptionQueue(),
+            );
+        }
+        return this.audioTranscriptionQueueRunner;
+    }
+
+    // 命令/脚本用:打开转写队列弹窗
+    openAudioTranscribeQueue(): void {
+        openAudioTranscribeQueueDialog(this as any);
+    }
+
+    // 命令/脚本用:把音频文件或文件夹（递归）加入转写队列，返回找到/新增数量
+    async enqueueAudioTranscriptions(inputs: string | string[]): Promise<{found: number; added: number}> {
+        const list = Array.isArray(inputs) ? inputs : [inputs];
+        const paths = await collectAudioFilePaths(list);
+        const queue = this.getAudioTranscriptionQueue();
+        await queue.load();
+        const added = queue.add(paths);
+        return {found: paths.length, added};
+    }
+
+    // 文件树右键菜单入口:加入队列并打开队列弹窗
+    async enqueueAudioTranscriptionsFromMenu(path: string): Promise<void> {
+        const res = await this.enqueueAudioTranscriptions(path);
+        if (res.added > 0) {
+            showMessage(`已加入转写队列 ${res.added} 条录音（共找到 ${res.found} 条）`, 2600, "info");
+        } else if (res.found > 0) {
+            showMessage("这些录音已在转写队列中，未重复加入", 2600, "info");
+        } else {
+            showMessage("未找到可转写的音频文件", 2600, "info");
+        }
+        openAudioTranscribeQueueDialog(this as any);
+    }
+
+    // 测试/脚本用:读取转写队列快照
+    async audioTranscribeQueueForTest() {
+        const queue = this.getAudioTranscriptionQueue();
+        await queue.load();
+        return {
+            entries: queue.entries(),
+            paused: queue.isPaused(),
+            pending: queue.pendingCount(),
+            running: this.getAudioTranscriptionQueueRunner().isRunning(),
+        };
+    }
+
+    // 测试/脚本用:清空内存与持久化转写队列并停止当前调度
+    async resetAudioTranscribeQueueForTest() {
+        const runner = this.getAudioTranscriptionQueueRunner();
+        runner.stop();
+        await runner.waitIdle();
+        await this.getAudioTranscriptionQueue().flush();
+        this.audioTranscriptionQueue = new AudioTranscriptionQueue(this as any);
+        this.audioTranscriptionQueueRunner = new AudioTranscriptionQueueRunner(
+            this as any,
+            this.audioTranscriptionQueue,
+        );
+        try {
+            await this.saveData(AUDIO_TRANSCRIBE_QUEUE_KEY, {
+                version: AUDIO_TRANSCRIBE_QUEUE_VERSION,
+                entries: [],
+                paused: false,
+            });
+        } catch {
+            // ignore
+        }
+        return await this.audioTranscribeQueueForTest();
+    }
+
+    // 测试/脚本用:重建队列实例，从插件存储重新加载（验证持久化）
+    async reloadAudioTranscribeQueueForTest() {
+        const oldQueue = this.getAudioTranscriptionQueue();
+        const oldRunner = this.getAudioTranscriptionQueueRunner();
+        if (oldRunner.isRunning()) {
+            oldRunner.stop();
+            await oldRunner.waitIdle();
+        }
+        await oldQueue.flush();
+        this.audioTranscriptionQueue = new AudioTranscriptionQueue(this as any);
+        this.audioTranscriptionQueueRunner = new AudioTranscriptionQueueRunner(
+            this as any,
+            this.audioTranscriptionQueue,
+        );
+        return await this.audioTranscribeQueueForTest();
+    }
+
+    // 测试/脚本用:等待当前队列调度完成并返回快照
+    async drainAudioTranscriptionQueueForTest() {
+        await this.getAudioTranscriptionQueueRunner().drain();
+        return await this.audioTranscribeQueueForTest();
+    }
+
+    // 测试/脚本用:停止队列调度（当前单条允许完成）并返回快照
+    async stopAudioTranscriptionQueueForTest() {
+        const runner = this.getAudioTranscriptionQueueRunner();
+        runner.stop();
+        await runner.waitIdle();
+        return await this.audioTranscribeQueueForTest();
+    }
+
+    // 测试/脚本用:立即落盘转写队列
+    async flushAudioTranscribeQueueForTest(): Promise<void> {
+        await this.getAudioTranscriptionQueue().flush();
+    }
+
+    // 测试/脚本用:打开转写队列弹窗并返回 Dialog 实例
+    openAudioTranscribeQueueForTest() {
+        return openAudioTranscribeQueueDialog(this as any);
     }
 
     // 测试/脚本用:录音面板摘要纯函数（参考 summarizeRecording + 本插件转写文档兼容）
