@@ -5,7 +5,8 @@ import {nativeStat} from "../api/native-fs";
 import {getLanguageByPath} from "./monaco";
 import {isKernelPath, isSydocPath, docIdOfSydoc, isSyFilePath} from "../utils/path";
 import {exportDocMarkdown} from "../api/block-io";
-import {shouldSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+import {isVersionOnWriteEnabled, shouldSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+import {captureWriteBaseline} from "../version-control/version-on-write";
 
 // 活动编辑面内容提供者:live 模式(CM6 / 结构化 / Vditor)的可编辑内容可能尚未同步到
 // Monaco model,定时快照与关闭页签快照需读取当前编辑面而不是旧的 model 内容。
@@ -234,12 +235,12 @@ export async function saveModel(path: string): Promise<void> {
         markDirty(path, false);
         return;
     }
-    // 版本控制:落盘前把"修改前的磁盘内容"(lastSavedMap)存为历史版本。
-    // 所有走 saveModel 的保存路径(markdown 页签/代码页签/关闭确认)自动覆盖;
-    // 内容没变(lastSavedMap 与新值相同)时上面已提前 return,不会产生重复快照
+    // 版本控制:写盘自动版本开启时由 writeFile 成功钩子记录「写盘前/写盘」,
+    // 这里只把修改前的磁盘内容登记为基线;关闭时保留旧的「保存前」记录逻辑。
     const prevContent = lastSavedMap.get(path);
     if (typeof prevContent === "string") {
-        recordVersion(path, prevContent);
+        if (isVersionOnWriteEnabled()) captureWriteBaseline(path, prevContent);
+        else recordVersion(path, prevContent);
     }
     await writeFile(path, value);
     missingFileModels.delete(path);

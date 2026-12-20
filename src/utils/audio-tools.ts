@@ -3,6 +3,77 @@
 import {mkdir, readBinaryFile, writeBinaryFile} from "../api/file";
 import {basename, dirname, extname} from "./path";
 
+export const ChannelMode = {
+    Source: "source",
+    MonoMix: "mono-mix",
+    MonoLeft: "mono-left",
+    MonoRight: "mono-right",
+} as const;
+
+export type ChannelMode = (typeof ChannelMode)[keyof typeof ChannelMode];
+
+export function isChannelMode(value: unknown): value is ChannelMode {
+    return Object.values(ChannelMode).some(mode => mode === value);
+}
+
+export function normalizeChannelMode(value: unknown): ChannelMode {
+    return isChannelMode(value) ? value : ChannelMode.Source;
+}
+
+export function isMonoChannelMode(mode: ChannelMode): boolean {
+    return mode !== ChannelMode.Source;
+}
+
+/** 某声道模式对应的输出声道数(参考 audio-recorder channelCountFor)。 */
+export function channelCountFor(mode: ChannelMode): number {
+    return isMonoChannelMode(mode) ? 1 : 2;
+}
+
+/** 仅左/仅右模式选中的输入声道下标;单声道输入自动退化到 0。 */
+export function monoPickIndex(mode: ChannelMode, availableChannels: number): number | null {
+    if (mode !== ChannelMode.MonoLeft && mode !== ChannelMode.MonoRight) return null;
+    const wanted = mode === ChannelMode.MonoRight ? 1 : 0;
+    return Math.max(0, Math.min(wanted, Math.max(0, availableChannels - 1)));
+}
+
+/** 把平面声道数据降混为单声道:混合模式取所有声道平均,左/右模式复制对应声道。 */
+export function downmixChannelData(channels: Float32Array[], mode: ChannelMode): Float32Array {
+    const first = channels[0];
+    if (!isMonoChannelMode(mode) || !first) {
+        throw new Error("downmixChannelData requires a mono mode and data");
+    }
+    const pick = monoPickIndex(mode, channels.length);
+    if (pick !== null) return Float32Array.from(channels[pick] ?? first);
+    const length = first.length;
+    const mixed = new Float32Array(length);
+    for (let i = 0; i < length; i++) {
+        let sum = 0;
+        for (let c = 0; c < channels.length; c++) sum += channels[c]?.[i] ?? 0;
+        mixed[i] = sum / channels.length;
+    }
+    return mixed;
+}
+
+/** 对解码后的 AudioBuffer 做声道降混;source 或本来就是单声道时原样返回。 */
+export function downmixAudioBuffer(buffer: AudioBuffer, mode: ChannelMode): AudioBuffer {
+    if (!isMonoChannelMode(mode) || buffer.numberOfChannels <= 1) return buffer;
+    const channels: Float32Array[] = [];
+    for (let i = 0; i < buffer.numberOfChannels; i++) channels.push(buffer.getChannelData(i));
+    const mono = new AudioBuffer({
+        length: buffer.length,
+        numberOfChannels: 1,
+        sampleRate: buffer.sampleRate,
+    });
+    mono.getChannelData(0).set(downmixChannelData(channels, mode));
+    return mono;
+}
+
+function downmixChannels(channels: Float32Array[], mode: ChannelMode | string | undefined): Float32Array[] {
+    const normalized = normalizeChannelMode(mode);
+    if (!isMonoChannelMode(normalized) || channels.length <= 1) return channels;
+    return [downmixChannelData(channels, normalized)];
+}
+
 export interface AudioCleanupOptions {
     /** 高通滤波截止频率（Hz），<=0 关闭 */
     highPassHz: number;
@@ -10,12 +81,15 @@ export interface AudioCleanupOptions {
     noiseGateDb: number;
     /** 响度归一化目标（dBFS），<= -100 关闭 */
     normalizeDb: number;
+    /** 声道处理:保留源声道/混为单声道/仅左声道/仅右声道 */
+    channelMode: ChannelMode;
 }
 
 export const DEFAULT_AUDIO_CLEANUP: AudioCleanupOptions = {
     highPassHz: 80,
     noiseGateDb: -45,
     normalizeDb: -16,
+    channelMode: ChannelMode.Source,
 };
 
 export interface AudioChannelData {
@@ -196,7 +270,8 @@ export function cleanupAudioChannels(
 ): AudioChannelData {
     const cfg = {...DEFAULT_AUDIO_CLEANUP, ...opts};
     const sampleRate = sampleRateOf(buffer);
-    const channels = copyChannels(buffer);
+    let channels = copyChannels(buffer);
+    channels = downmixChannels(channels, cfg.channelMode);
     if (cfg.highPassHz > 0) {
         for (const ch of channels) applyHighPass(ch, sampleRate, cfg.highPassHz);
     }
@@ -251,10 +326,14 @@ async function writeAudioBytes(path: string, bytes: Uint8Array): Promise<string>
     return target;
 }
 
-export async function convertAudioFileToWav(audioPath: string, outDir?: string): Promise<{path: string; bytes: Uint8Array}> {
+export async function convertAudioFileToWav(
+    audioPath: string,
+    outDir?: string,
+    channelMode: ChannelMode | string = ChannelMode.Source,
+): Promise<{path: string; bytes: Uint8Array}> {
     const data = await readBinaryFile(audioPath);
     const buffer = await decodeAudioBuffer(data);
-    const channels = copyChannels(buffer);
+    const channels = downmixChannels(copyChannels(buffer), channelMode);
     const bytes = encodeWav(channels, buffer.sampleRate);
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     const target = `${resolveOutputDir(audioPath, outDir)}/${base}-wav.wav`;
@@ -262,12 +341,104 @@ export async function convertAudioFileToWav(audioPath: string, outDir?: string):
     return {path, bytes};
 }
 
+function resampleChannel(src: Float32Array, srcRate: number, dstRate: number, dstFrames: number): Float32Array {
+    if (srcRate === dstRate && src.length === dstFrames) return Float32Array.from(src);
+    const out = new Float32Array(dstFrames);
+    if (!src.length || !dstFrames) return out;
+    const ratio = srcRate / dstRate;
+    for (let i = 0; i < dstFrames; i++) {
+        const pos = i * ratio;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const a = src[idx] ?? 0;
+        const b = src[idx + 1] ?? a;
+        out[i] = a + (b - a) * frac;
+    }
+    return out;
+}
+
+/**
+ * 多轨合成:所有轨道从 0 秒对齐叠加(参考 audio-recorder mergeAudioTracks),
+ * 不同采样率线性重采样到最高采样率,声道数取最大(单声道轨复制到各声道)。
+ * normalize=true 时仅在峰值超过 0.98 时整体缩放防削波。
+ */
+export function mergeAudioChannels(
+    buffers: Array<AudioBuffer | AudioChannelData>,
+    opts: {normalize?: boolean; channelMode?: ChannelMode | string} = {},
+): AudioChannelData {
+    if (!buffers.length) throw new Error("合并音频需要至少一个音频文件");
+    const sampleRate = Math.max(...buffers.map(sampleRateOf)) || 44100;
+    let targetChannels = Math.max(...buffers.map(b => isAudioBuffer(b) ? b.numberOfChannels : b.channels.length));
+    const mode = normalizeChannelMode(opts.channelMode);
+    if (isMonoChannelMode(mode)) targetChannels = 1;
+    let frames = 0;
+    for (const b of buffers) {
+        const sr = sampleRateOf(b);
+        const count = isAudioBuffer(b) ? b.length : (b.channels[0]?.length || 0);
+        frames = Math.max(frames, Math.round(count / sr * sampleRate));
+    }
+    if (!(frames > 0)) throw new Error("合并音频没有可用的音频内容");
+    const mixed: Float32Array[] = [];
+    for (let c = 0; c < targetChannels; c++) mixed.push(new Float32Array(frames));
+    for (const b of buffers) {
+        const sr = sampleRateOf(b);
+        const srcChannels = isAudioBuffer(b)
+            ? Array.from({length: b.numberOfChannels}, (_, i) => b.getChannelData(i))
+            : b.channels;
+        if (!srcChannels.length) continue;
+        for (let c = 0; c < targetChannels; c++) {
+            const src = srcChannels[Math.min(c, srcChannels.length - 1)];
+            const resampled = resampleChannel(src, sr, sampleRate, frames);
+            const dst = mixed[c];
+            for (let i = 0; i < frames; i++) dst[i] += resampled[i];
+        }
+    }
+    let channels = downmixChannels(mixed, mode);
+    if (opts.normalize !== false) {
+        let peak = 0;
+        for (const ch of channels) {
+            for (let i = 0; i < ch.length; i++) {
+                const abs = Math.abs(ch[i]);
+                if (abs > peak) peak = abs;
+            }
+        }
+        if (peak > 0.98) {
+            const gain = 0.98 / peak;
+            for (const ch of channels) {
+                for (let i = 0; i < ch.length; i++) ch[i] *= gain;
+            }
+        }
+    }
+    return {sampleRate, channels};
+}
+
+export async function mergeAudioFiles(
+    audioPaths: string[],
+    outDir?: string,
+    opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string} = {},
+): Promise<{path: string; bytes: Uint8Array; tracks: number; sampleRate: number; channels: number}> {
+    const paths = audioPaths.map(p => String(p || "").trim()).filter(Boolean);
+    if (!paths.length) throw new Error("合并音频需要至少一个音频路径");
+    const buffers: AudioBuffer[] = [];
+    for (const p of paths) {
+        const data = await readBinaryFile(p);
+        buffers.push(await decodeAudioBuffer(data));
+    }
+    const merged = mergeAudioChannels(buffers, opts);
+    const bytes = encodeWav(merged.channels, merged.sampleRate);
+    const first = paths[0];
+    const base = basename(first).replace(/\.[^.]+$/, "") || "merged";
+    const target = `${resolveOutputDir(first, outDir)}/${opts.outputName || `${base}-merged.wav`}`;
+    const outPath = await writeAudioBytes(target, bytes);
+    return {path: outPath, bytes, tracks: paths.length, sampleRate: merged.sampleRate, channels: merged.channels.length};
+}
+
 export async function cleanupAudioFile(
     audioPath: string,
     opts: Partial<AudioCleanupOptions> = {},
     outDir?: string,
 ): Promise<{path: string; bytes: Uint8Array; options: AudioCleanupOptions}> {
-    const options = {...DEFAULT_AUDIO_CLEANUP, ...opts};
+    const options = {...DEFAULT_AUDIO_CLEANUP, ...opts, channelMode: normalizeChannelMode(opts.channelMode ?? DEFAULT_AUDIO_CLEANUP.channelMode)};
     const data = await readBinaryFile(audioPath);
     const buffer = await decodeAudioBuffer(data);
     const cleaned = cleanupAudioChannels(buffer, options);

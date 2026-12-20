@@ -194,6 +194,8 @@ import {
     setVersionSnapshotOnClose,
     setVersionAutoSaveMinutes,
     setVersionMaxAutoVersions,
+    setVersionOnWriteEnabled,
+    setVersionMaxOnWriteVersions,
     getVersions as getFileVersionList,
     getEffectiveVersionSettings,
     getVersionPerFileSettings,
@@ -207,6 +209,7 @@ import {
     type FileVersionPerFileSettings,
 } from "./version-control/file-versions";
 import {configureVersionAutoSave, stopVersionAutoSave, runVersionAutoSaveTick} from "./version-control/version-autosave";
+import {flushVersionOnWriteQueue, resetVersionOnWriteStateForTest} from "./version-control/version-on-write";
 import {saveActiveVersionNow, saveActiveVersionWithLabel, restoreLastPreRestoreVersion, findActiveEditorPath} from "./version-control/version-actions";
 import {openLocalVersionHistoryPanel} from "./version-control/version-ui";
 import {setTrashMode, configureTrashStorage, deleteToTrash} from "./utils/trash";
@@ -448,8 +451,10 @@ import {
 import {
     cleanupAudioFile as runAudioCleanupFile,
     convertAudioFileToWav as runAudioConvertWav,
+    mergeAudioFiles as runAudioMergeFiles,
     splitAudioFile as runAudioSplitFile,
     type AudioCleanupOptions,
+    type ChannelMode,
 } from "./utils/audio-tools";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
@@ -1411,6 +1416,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private versionMaxAutoVersionsInput?: HTMLInputElement;
     private versionAllowedExtensionsInput?: HTMLInputElement;
     private versionSnapshotOnCloseInput?: HTMLInputElement;
+    private versionOnWriteEnabledInput?: HTMLInputElement;
+    private versionMaxOnWriteVersionsInput?: HTMLInputElement;
     // 删除方式:插件回收站 / 系统回收站(没有"直接删除"选项)
     private deleteModeSelect?: HTMLSelectElement;
     // 音视频播放器自定义快捷键(点击输入框后按键录入)
@@ -5753,6 +5760,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return deleteVersionTracking(path, isDir);
     }
 
+    flushVersionWriteQueueForTest(): Promise<void> {
+        return flushVersionOnWriteQueue();
+    }
+
+    resetVersionWriteStateForTest(): void {
+        resetVersionOnWriteStateForTest();
+    }
+
+    writeFileForTest(path: string, content: string): Promise<void> {
+        return writeFile(path, content);
+    }
+
     flushTracetime(): Promise<void> {
         return flushTracetimeData();
     }
@@ -6040,6 +6059,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         setVersionSnapshotOnClose(this.config.versionSnapshotOnClose === true);
         setVersionAutoSaveMinutes(this.config.versionAutoSaveMinutes ?? 0);
         setVersionMaxAutoVersions(this.config.versionMaxAutoVersions ?? 0);
+        setVersionOnWriteEnabled(this.config.versionOnWriteEnabled !== false);
+        setVersionMaxOnWriteVersions(this.config.versionMaxOnWriteVersions ?? 10);
         configureVersionAutoSave(this as any);
     }
 
@@ -7266,10 +7287,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return {ok: true, path: res.path, bytes: res.bytes.length, options: res.options};
     }
 
-    // 测试/脚本用:转换音频为 WAV
-    async convertAudioToWavForTest(audioPath: string, outDir?: string) {
-        const res = await runAudioConvertWav(audioPath, outDir);
+    // 测试/脚本用:转换音频为 WAV(支持声道降混模式)
+    async convertAudioToWavForTest(audioPath: string, outDir?: string, channelMode: ChannelMode | string = "source") {
+        const res = await runAudioConvertWav(audioPath, outDir, channelMode);
         return {ok: true, path: res.path, bytes: res.bytes.length};
+    }
+
+    // 测试/脚本用:多轨合并音频为 WAV
+    async mergeAudioFilesForTest(audioPaths: string[], outDir?: string, opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string} = {}) {
+        const res = await runAudioMergeFiles(audioPaths, outDir, opts);
+        return {ok: true, path: res.path, bytes: res.bytes.length, tracks: res.tracks, sampleRate: res.sampleRate, channels: res.channels};
     }
 
     // 测试/脚本用:读取/写入转写设置
@@ -9201,6 +9228,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.versionSnapshotOnCloseInput.className = "b3-switch";
         addRow("openFiles", "版本控制:关闭页签时快照", "关闭文本页签时把当前内容自动存为一条历史版本，避免关掉页签后丢失未落盘改动（与上一条相同会跳过）", this.versionSnapshotOnCloseInput);
 
+        // 版本控制:写盘自动版本(参考 save-control autoVersion)
+        this.versionOnWriteEnabledInput = document.createElement("input");
+        this.versionOnWriteEnabledInput.type = "checkbox";
+        this.versionOnWriteEnabledInput.className = "b3-switch";
+        addRow("openFiles", "版本控制:写盘自动版本", "打开后每次文本文件成功落盘(含 Ctrl+S、自动保存与插件写回)都记一条「写盘」版本；文件尚无历史时首次写盘前补记「写盘前」基线。写盘失败或超过 2MB 不记；关闭后回退为保存前记录修改前内容", this.versionOnWriteEnabledInput);
+
+        this.versionMaxOnWriteVersionsInput = document.createElement("input");
+        this.versionMaxOnWriteVersionsInput.className = "b3-text-field";
+        this.versionMaxOnWriteVersionsInput.type = "number";
+        this.versionMaxOnWriteVersionsInput.min = "1";
+        this.versionMaxOnWriteVersionsInput.max = "50";
+        this.versionMaxOnWriteVersionsInput.placeholder = "10";
+        addRow("openFiles", "版本控制:写盘版本保留数", "「写盘」与「写盘前」各自最多保留 N 条（1-50，默认 10）；仍受总保留版本数约束，手动版本/收藏/恢复前备份不受影响", this.versionMaxOnWriteVersionsInput);
+
         // ---------- 虚拟文档树 ----------
         // 后台服务（虚拟文档树“内核”）是否随思源启动：与「后台服务」面板共用 daemon-prefs.json
         this.daemonAutoStartInput = document.createElement("input");
@@ -10748,6 +10789,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.versionMaxAutoVersionsInput) this.versionMaxAutoVersionsInput.value = String(this.config.versionMaxAutoVersions ?? 0);
         if (this.versionAllowedExtensionsInput) this.versionAllowedExtensionsInput.value = this.config.versionAllowedExtensions || "";
         if (this.versionSnapshotOnCloseInput) this.versionSnapshotOnCloseInput.checked = this.config.versionSnapshotOnClose === true;
+        if (this.versionOnWriteEnabledInput) this.versionOnWriteEnabledInput.checked = this.config.versionOnWriteEnabled !== false;
+        if (this.versionMaxOnWriteVersionsInput) this.versionMaxOnWriteVersionsInput.value = String(this.config.versionMaxOnWriteVersions ?? 10);
         if (this.deleteModeSelect) this.deleteModeSelect.value = this.config.deleteMode || "plugin";
         // 音视频快捷键:显示规范化串(空 = 禁用)
         if (this.mediaHotkeyMarkInput) this.mediaHotkeyMarkInput.value = formatHotkey(this.config.mediaHotkeyMark);
@@ -11346,6 +11389,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             versionMaxAutoVersions: Math.max(0, Math.min(9999, parseInt(this.versionMaxAutoVersionsInput?.value || "0", 10) || 0)),
             versionAllowedExtensions: (this.versionAllowedExtensionsInput?.value || "").trim(),
             versionSnapshotOnClose: this.versionSnapshotOnCloseInput?.checked === true,
+            versionOnWriteEnabled: this.versionOnWriteEnabledInput?.checked !== false,
+            versionMaxOnWriteVersions: Math.min(50, Math.max(1, parseInt(this.versionMaxOnWriteVersionsInput?.value || "10", 10) || 10)),
             deleteMode: ((this.deleteModeSelect?.value || "plugin") as "plugin" | "system"),
             filesBacklinkScanAllText: this.backlinkScanAllTextInput?.checked ?? true,
             docWikilinkHint: this.docWikilinkHintInput?.checked ?? true,

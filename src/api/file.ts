@@ -47,6 +47,7 @@ import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isLibraryPath} from "../utils/library-path";
 import {libraryListDir, libraryRemove, libraryRename, redirectLibraryPath} from "./library";
 import {getMergeSources, isMergePath, joinMergeSourcePath, mergePathOf, mergeRelOf, mergeUidOf} from "../utils/merge-mount";
+import {captureWriteBaseline, isVersionOnWriteTrackable, queueVersionOnWrite} from "../version-control/version-on-write";
 
 // 文件访问多后端:
 // - 内核路径(工作空间根相对路径:/data/...、/conf/...、/ 等,见 isKernelPath) → 思源内核 /api/file/*
@@ -219,6 +220,16 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
     return getKernelFileViaXHR(path);
 }
 
+// 写盘前取样磁盘旧内容作为「写盘前」基线(已有基线时不重复读)
+async function prepareVersionOnWriteBaseline(path: string, content: string): Promise<void> {
+    if (!isVersionOnWriteTrackable(path, content)) return;
+    try {
+        captureWriteBaseline(path, await readTextFile(path));
+    } catch {
+        // 新文件/读取失败:没有基线就不补「写盘前」,不影响写盘
+    }
+}
+
 // 写入文件内容(/api/file/putFile,multipart)
 export async function writeFile(path: string, content: string): Promise<void> {
     bumpScanVersion();
@@ -229,11 +240,28 @@ export async function writeFile(path: string, content: string): Promise<void> {
     if (isOutlookPath(path)) throw new Error("邮箱挂载为只读,不支持修改邮件");
     path = redirectLibraryPath(path);
     if (isSyFilePath(path)) throw new Error(".sy 是思源原生文档，不能由本插件直接写入；请使用思源自己的编辑器，或改用 .md 文件");
+    await prepareVersionOnWriteBaseline(path, content);
     // 百度网盘路径走 precreate/分片/create 上传(覆盖)
-    if (isBaiduPath(path)) return bdUploadFile(path, new TextEncoder().encode(content));
-    if (isOneDrivePath(path)) return odUploadFile(path, new TextEncoder().encode(content));
-    if (isGitRepoPath(path)) return gitUploadFile(path, new TextEncoder().encode(content));
-    if (!isKernelPath(path)) return nativeWriteFile(path, content);
+    if (isBaiduPath(path)) {
+        await bdUploadFile(path, new TextEncoder().encode(content));
+        queueVersionOnWrite(path, content);
+        return;
+    }
+    if (isOneDrivePath(path)) {
+        await odUploadFile(path, new TextEncoder().encode(content));
+        queueVersionOnWrite(path, content);
+        return;
+    }
+    if (isGitRepoPath(path)) {
+        await gitUploadFile(path, new TextEncoder().encode(content));
+        queueVersionOnWrite(path, content);
+        return;
+    }
+    if (!isKernelPath(path)) {
+        await nativeWriteFile(path, content);
+        queueVersionOnWrite(path, content);
+        return;
+    }
     const fd = new FormData();
     fd.append("path", path);
     fd.append("modTime", Date.now().toString());
@@ -246,6 +274,7 @@ export async function writeFile(path: string, content: string): Promise<void> {
     if (!resp.ok) throw new Error(`写入文件失败: ${path} (${resp.status})`);
     const json = await resp.json();
     if (json.code !== 0) throw new Error(json.msg || `写入文件失败: ${path}`);
+    queueVersionOnWrite(path, content);
 }
 
 // 写入二进制文件内容(/api/file/putFile,multipart)

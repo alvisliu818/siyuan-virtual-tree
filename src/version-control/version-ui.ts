@@ -62,6 +62,8 @@ const VERSION_KIND_LABEL: Record<string, string> = {
     manual: "手动",
     autosave: "自动快照",
     "pre-restore": "恢复前备份",
+    write: "写盘",
+    "write-pre": "写盘前",
 };
 
 function kindLabelOf(v: FileVersion): string {
@@ -273,7 +275,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     const renderList = () => {
         const favCount = versions.filter(v => v.favorite).length;
         const manualCount = versions.filter(v => v.kind === "manual").length;
-        hintEl.innerHTML = `每次保存时自动保留修改前的内容（共 <b>${versions.length}</b> 条${favCount ? ` · 收藏 ${favCount}` : ""}${manualCount ? ` · 手动 ${manualCount}` : ""}${getEffectiveVersionSettings(path).overridden ? ` · <span class="syfe-ver__badge" title="已启用逐文件设置">此文件自定义设置</span>` : ""}）。恢复会写进编辑器但<b>不自动落盘</b>，并自动把恢复前内容存为「恢复前备份」；可保存当前版本、添加标签/收藏、按日期分组折叠、导入导出历史；同目录冲突副本与 Git 历史也会列在左侧。`;
+        hintEl.innerHTML = `每次成功写盘自动保留「写盘」版本（开启写盘自动版本时），首次写盘前补记「写盘前」基线（共 <b>${versions.length}</b> 条${favCount ? ` · 收藏 ${favCount}` : ""}${manualCount ? ` · 手动 ${manualCount}` : ""}${getEffectiveVersionSettings(path).overridden ? ` · <span class="syfe-ver__badge" title="已启用逐文件设置">此文件自定义设置</span>` : ""}）。恢复会写进编辑器但<b>不自动落盘</b>，并自动把恢复前内容存为「恢复前备份」；可保存当前版本、添加标签/收藏、按日期分组折叠、导入导出历史；同目录冲突副本与 Git 历史也会列在左侧。`;
         countEl.textContent = `${versions.length} 条`;
         const rowHTML = (v: FileVersion, i: number): string => `
             <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit && !bulkMode ? " syfe-ver-item--on" : ""}${bulkSel.has(v.time) ? " is-bulk-selected" : ""}${v.favorite ? " is-favorite" : ""}" data-idx="${i}" data-time="${v.time}" style="display:flex;align-items:center;gap:8px;">

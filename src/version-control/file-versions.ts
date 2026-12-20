@@ -19,7 +19,7 @@ const STORAGE_KEY = "file-versions.json";
 const SETTINGS_KEY = "file-version-settings.json";
 const DATA_VERSION = 2;
 
-export type FileVersionKind = "auto" | "manual" | "autosave" | "pre-restore";
+export type FileVersionKind = "auto" | "manual" | "autosave" | "pre-restore" | "write" | "write-pre";
 export type VersionGroupBy = "none" | "day" | "week" | "month" | "year";
 
 // 逐文件版本设置(save-control per-file settings);未设置字段继承全局
@@ -76,6 +76,10 @@ let snapshotOnClose = false;
 // 定时自动快照全局间隔(分钟)与定时快照单独保留条数;0 分别表示关闭/不限
 let globalAutoSaveMinutes = 0;
 let globalMaxAutoVersions = 0;
+// 写盘自动版本(参考 save-control autoVersion):每次落盘成功记一条「写盘」版本,
+// 首次写盘前补记磁盘基线「写盘前」。写盘版本各自最多保留 N 条(1-50,默认 10)。
+let globalVersionOnWriteEnabled = true;
+let globalMaxOnWriteVersions = 10;
 // 逐文件设置(path -> settings),持久化到 /external 下独立文件
 let perFileSettings: Record<string, FileVersionPerFileSettings> = {};
 let settingsSaver: ((data: {version: number; files: Record<string, FileVersionPerFileSettings>}) => Promise<void>) | null = null;
@@ -88,7 +92,7 @@ let persistTimer: number | undefined;
 const MAX_TOTAL_CHARS = 32 * 1024 * 1024;
 
 function normalizeKind(raw: unknown): FileVersionKind {
-    if (raw === "manual" || raw === "autosave" || raw === "pre-restore") return raw;
+    if (raw === "manual" || raw === "autosave" || raw === "pre-restore" || raw === "write" || raw === "write-pre") return raw;
     return "auto";
 }
 
@@ -304,16 +308,30 @@ function trimFile(path: string): void {
         delete cached.files[path];
         return;
     }
-    // 先按逐文件/全局 maxAutoVersions 单独限制「定时快照」，再按总保留数限制所有非保护版本
+    // 先按逐文件/全局 maxAutoVersions 单独限制「定时快照」，再限制「写盘/写盘前」各自条数，最后按总保留数限制所有非保护版本
     let filtered = list;
     if (eff.maxAutoVersions > 0) {
         let autoSnapCount = 0;
-        filtered = list.filter(v => {
+        filtered = filtered.filter(v => {
             if (v.kind !== "autosave" || isProtectedVersion(v)) return true;
             autoSnapCount++;
             return autoSnapCount <= eff.maxAutoVersions;
         });
     }
+    let writeCount = 0;
+    let writePreCount = 0;
+    const onWriteLimit = clampVersionMaxOnWriteVersions(globalMaxOnWriteVersions);
+    filtered = filtered.filter(v => {
+        if (v.kind === "write") {
+            writeCount++;
+            return writeCount <= onWriteLimit;
+        }
+        if (v.kind === "write-pre") {
+            writePreCount++;
+            return writePreCount <= onWriteLimit;
+        }
+        return true;
+    });
     let autoCount = 0;
     const kept: FileVersion[] = [];
     for (const v of filtered) {
@@ -429,6 +447,34 @@ export function setVersionAutoSaveMinutes(minutes: number): void {
 export function setVersionMaxAutoVersions(n: number): void {
     globalMaxAutoVersions = Math.max(0, Math.min(9999, Math.floor(Number(n)) || 0));
     for (const path of Object.keys(cached.files)) trimFile(path);
+}
+
+export function clampVersionMaxOnWriteVersions(n: number): number {
+    if (!Number.isFinite(n)) return 10;
+    return Math.min(50, Math.max(1, Math.trunc(n)));
+}
+
+// 写盘自动版本开关(参考 save-control versionOnWriteEnabled);关闭后回退旧的「保存前」记录逻辑
+export function setVersionOnWriteEnabled(value: boolean): void {
+    globalVersionOnWriteEnabled = value === true;
+}
+
+export function isVersionOnWriteEnabled(): boolean {
+    return globalVersionOnWriteEnabled;
+}
+
+// 「写盘」「写盘前」各自最多保留 N 条(1-50,默认 10)
+export function setVersionMaxOnWriteVersions(n: number): void {
+    globalMaxOnWriteVersions = clampVersionMaxOnWriteVersions(Number(n));
+    for (const path of Object.keys(cached.files)) trimFile(path);
+}
+
+export function isVersionPathAllowed(path: string): boolean {
+    return isAllowedForAuto(path);
+}
+
+export function hasAnyVersions(path: string): boolean {
+    return (cached.files[path]?.length || 0) > 0;
 }
 
 export function isVersionSnapshotOnClose(path?: string): boolean {
