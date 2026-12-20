@@ -3,7 +3,7 @@
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
 import {formatFileSize} from "../constants";
-import {isAttachmentFile, createAttachmentSidecar} from "../extensions/attachment-sidecar";
+import {isAttachmentFile, createAttachmentSidecar, suppressAttachmentSidecarAuto} from "../extensions/attachment-sidecar";
 
 const ACCEPT = [
     "image/*", ".pdf", ".epub", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
@@ -138,6 +138,7 @@ export function openAttachmentImportDialog(plugin: any): void {
                 // /api/asset/upload 返回相对 data 的路径(assets/x.png);
                 // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
                 const assetPath = relPath.startsWith("data/") ? `/${relPath}` : `/data/${relPath}`;
+                suppressAttachmentSidecarAuto(assetPath, 5000);
                 const sidecar = await createAttachmentSidecar(plugin, assetPath, {
                     tags,
                     source,
