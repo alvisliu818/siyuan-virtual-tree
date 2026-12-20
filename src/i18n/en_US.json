@@ -251,6 +251,7 @@
   "createSidecarForActive": "Attachments: Create Metadata Note for Current File",
   "createSidecarsForUnlinked": "Attachments: Create Notes for Unlinked Binaries",
   "rebuildAttachmentIndex": "Attachments: Rebuild Attachment Index",
+  "ensureAttachmentBaseFile": "Attachments: Generate Attachment Base Index File",
   "openDocHighlights": "Extract document highlights",
   "openDocClean": "Clean document",
   "docAssistActions": "Document selection tools",

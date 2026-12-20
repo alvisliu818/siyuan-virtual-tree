@@ -35,13 +35,16 @@ import {openUnusedAttachmentsDialog} from "./unused-attachments-dialog";
 import {openDuplicateAttachmentsDialog} from "./duplicate-attachments-dialog";
 import {openAttachmentImportDialog} from "./attachment-import-dialog";
 import {
+    EXIF_GROUP_DEFINITIONS,
     backfillAttachmentSidecars,
     createSidecarForActiveAttachment,
     createSidecarsForUnlinkedAttachments,
+    ensureAttachmentBaseFile,
     getAttachmentSidecarPath,
     getAttachmentSidecarSettings,
     rebuildAttachmentIndex,
     saveAttachmentSidecarSettings,
+    type AttachmentImportNoteLocation,
 } from "../extensions/attachment-sidecar";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 
@@ -229,7 +232,31 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-mirror"> 专门文件夹模式镜像原附件的子目录结构</label>
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-pdf"> 读取 PDF Title / Author / Subject 元数据</label>
                 <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-exif"> 读取图片尺寸与 EXIF（有则写入）</label>
-                <div class="syfe-attm__hint">可用变量：{{NAME}}（去扩展名）、{{FULLNAME}}（含扩展名）、{{EXTENSION}}、{{PATH}}、{{CDATE:YYYY-MM-DD}}、{{NOW:HH-mm}}、{{LINK}}、{{EMBED}}；大小写变体 :UP / :LOW。侧车 YAML 记录 attachment/resource/title/author/subject/tags/source/type/size/created/updated/_filePath/_attachmentSidecar。监控目录用于自动建/删/改名/修改日期与回填扫描；启动时已存在的附件不会自动回填，原附件改名会同步更新并迁移侧车，删除只回收确实指向该附件的侧车。</div>
+                <div class="syfe-attm__exifgroups" id="syfe-attm-sc-exif-groups">
+                    ${EXIF_GROUP_DEFINITIONS.map(g => `<label class="syfe-attm__check" title="${g.description}"><input type="checkbox" data-exif-group="${g.id}" id="syfe-attm-sc-exif-${g.id}" checked> ${g.name}</label>`).join("")}
+                </div>
+                <div class="syfe-attm__hint">导入附件默认值（导入弹窗内仍可临时修改）：</div>
+                <label class="syfe-attm__rulefield"><span>默认原文件目录（data 下相对路径，留空遵循附件保存位置）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-import-folder" placeholder="留空使用附件保存位置">
+                </label>
+                <label class="syfe-attm__rulefield"><span>导入时笔记位置</span>
+                    <select class="b3-select fn__size200" id="syfe-attm-sc-import-location">
+                        <option value="settings">跟随全局设置</option>
+                        <option value="alongside">原文件旁边</option>
+                        <option value="folder">专门文件夹</option>
+                    </select>
+                </label>
+                <label class="syfe-attm__rulefield"><span>导入时专门文件夹（仅选「专门文件夹」使用）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-import-note-folder" placeholder="留空跟随全局专门文件夹">
+                </label>
+                <label class="syfe-attm__rulefield"><span>导入默认标签（逗号分隔）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-import-tags" placeholder="reading, quote">
+                </label>
+                <label class="syfe-attm__check"><input type="checkbox" id="syfe-attm-sc-base-enable"> 专门文件夹模式生成附件索引 Base 文件（Attachments Library.base）</label>
+                <label class="syfe-attm__rulefield"><span>Base 文件位置（data 下相对目录，留空为 data 根）</span>
+                    <input class="b3-text-field" id="syfe-attm-sc-base-path" placeholder="（data 根）">
+                </label>
+                <div class="syfe-attm__hint">可用变量：{{NAME}}（去扩展名）、{{FULLNAME}}（含扩展名）、{{EXTENSION}}、{{PATH}}、{{CDATE:YYYY-MM-DD}}、{{NOW:HH-mm}}、{{LINK}}、{{EMBED}}；大小写变体 :UP / :LOW。侧车 YAML 记录 attachment/resource/title/author/subject/tags/source/type/size/created/updated/_filePath/_attachmentSidecar。监控目录用于自动建/删/改名/修改日期与回填扫描；启动时已存在的附件不会自动回填，原附件改名会同步更新并迁移侧车，删除只回收确实指向该附件的侧车。EXIF 分组可逐项控制提取范围；Base 文件在专门文件夹模式生成，已存在不覆盖。</div>
                 <div class="syfe-attm__preview" id="syfe-attm-sc-preview"></div>
                 <div class="syfe-attm__ruleactions syfe-attm__sc-actions">
                     <button class="b3-button b3-button--outline" id="syfe-attm-sc-save">保存侧车设置</button>
@@ -237,8 +264,9 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
                     <button class="b3-button b3-button--outline" id="syfe-attm-sc-active">为当前文件创建笔记</button>
                     <button class="b3-button b3-button--outline" id="syfe-attm-sc-unlinked">为未链接二进制创建笔记</button>
                     <button class="b3-button b3-button--outline" id="syfe-attm-sc-index">重建附件索引</button>
+                    <button class="b3-button b3-button--outline" id="syfe-attm-sc-base">生成 Base 索引文件</button>
                 </div>
-                <div class="syfe-attm__hint" id="syfe-attm-sc-status">回填只处理尚未生成侧车笔记的附件，不覆盖已有笔记；索引生成在侧车笔记根目录的「附件索引.md / 附件索引.json」。</div>
+                <div class="syfe-attm__hint" id="syfe-attm-sc-status">回填只处理尚未生成侧车笔记的附件，不覆盖已有笔记；索引生成在侧车笔记根目录的「附件索引.md / 附件索引.json」，开启 Base 时另生成「Attachments Library.base」。</div>
             </div>
             <div class="syfe-attm__hint">
                 未引用扫描逐篇 Markdown 检查引用，重复扫描按 SHA-256 比对字节；两者都是只读，不删除文件。
@@ -278,6 +306,13 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const scMirror = dialog.element.querySelector("#syfe-attm-sc-mirror") as HTMLInputElement;
     const scPdf = dialog.element.querySelector("#syfe-attm-sc-pdf") as HTMLInputElement;
     const scExif = dialog.element.querySelector("#syfe-attm-sc-exif") as HTMLInputElement;
+    const scExifGroupEls = Array.from(dialog.element.querySelectorAll("[data-exif-group]")) as HTMLInputElement[];
+    const scImportFolder = dialog.element.querySelector("#syfe-attm-sc-import-folder") as HTMLInputElement;
+    const scImportLocation = dialog.element.querySelector("#syfe-attm-sc-import-location") as HTMLSelectElement;
+    const scImportNoteFolder = dialog.element.querySelector("#syfe-attm-sc-import-note-folder") as HTMLInputElement;
+    const scImportTags = dialog.element.querySelector("#syfe-attm-sc-import-tags") as HTMLInputElement;
+    const scBaseEnable = dialog.element.querySelector("#syfe-attm-sc-base-enable") as HTMLInputElement;
+    const scBasePath = dialog.element.querySelector("#syfe-attm-sc-base-path") as HTMLInputElement;
     const scPreviewEl = dialog.element.querySelector("#syfe-attm-sc-preview") as HTMLElement;
     const scStatusEl = dialog.element.querySelector("#syfe-attm-sc-status") as HTMLElement;
     const scSaveBtn = dialog.element.querySelector("#syfe-attm-sc-save") as HTMLButtonElement;
@@ -285,6 +320,7 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
     const scActiveBtn = dialog.element.querySelector("#syfe-attm-sc-active") as HTMLButtonElement;
     const scUnlinkedBtn = dialog.element.querySelector("#syfe-attm-sc-unlinked") as HTMLButtonElement;
     const scIndexBtn = dialog.element.querySelector("#syfe-attm-sc-index") as HTMLButtonElement;
+    const scBaseBtn = dialog.element.querySelector("#syfe-attm-sc-base") as HTMLButtonElement;
     const origHintEl = dialog.element.querySelector("#syfe-attm-orig-hint") as HTMLElement;
     const origListBtn = dialog.element.querySelector("#syfe-attm-orig-list") as HTMLButtonElement;
     const origPruneBtn = dialog.element.querySelector("#syfe-attm-orig-prune") as HTMLButtonElement;
@@ -393,7 +429,16 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         tagsProperty: scTags.value.trim() || "tags",
         extractPdfMetadata: scPdf.checked,
         extractExif: scExif.checked,
+        exifGroups: Object.fromEntries(scExifGroupEls.map(el => [el.dataset.exifGroup || "", el.checked])),
         watchedExtensions: scExts.value.split(/[,，\s]+/).map(s => s.trim().replace(/^\./, "").toLowerCase()).filter(Boolean),
+        importFolder: scImportFolder.value.trim(),
+        importNoteLocation: (scImportLocation.value === "alongside" || scImportLocation.value === "folder"
+            ? scImportLocation.value
+            : "settings") as AttachmentImportNoteLocation,
+        importNoteFolder: scImportNoteFolder.value.trim(),
+        importTags: scImportTags.value.split(/[,，]+/).map(s => s.trim()).filter(Boolean),
+        generateBaseFile: scBaseEnable.checked,
+        baseFilePath: scBasePath.value.trim(),
     });
 
     const updateSidecarPreview = () => {
@@ -401,7 +446,12 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
             const cfg = {...getAttachmentSidecarSettings(), ...readSidecarUi()};
             const sample = cfg.watchFolder ? `/data/${cfg.watchFolder.replace(/^\/+|\/+$/g, "")}/notes/photo.png` : "/data/assets/notes/photo.png";
             const target = getAttachmentSidecarPath(sample, cfg);
-            scPreviewEl.textContent = `示例 ${sample} → ${target}`;
+            let text = `示例 ${sample} → ${target}`;
+            if (cfg.generateBaseFile && cfg.noteLocation === "folder") {
+                const baseDir = String(cfg.baseFilePath || "").trim().replace(/^\/+|\/+$/g, "");
+                text += `；Base → /data/${[baseDir, "Attachments Library.base"].filter(Boolean).join("/")}`;
+            }
+            scPreviewEl.textContent = text;
         } catch (e) {
             scPreviewEl.textContent = `预览失败：${e instanceof Error ? e.message : String(e)}`;
         }
@@ -421,7 +471,19 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         scTags.value = s.tagsProperty;
         scPdf.checked = s.extractPdfMetadata;
         scExif.checked = s.extractExif;
+        for (const el of scExifGroupEls) {
+            const id = el.dataset.exifGroup || "";
+            el.checked = s.exifGroups?.[id] !== false;
+        }
         scExts.value = s.watchedExtensions.join(",");
+        scImportFolder.value = s.importFolder;
+        scImportLocation.value = s.importNoteLocation;
+        scImportNoteFolder.value = s.importNoteFolder;
+        scImportNoteFolder.disabled = s.importNoteLocation !== "folder";
+        scImportNoteFolder.placeholder = s.noteFolder ? `留空跟随全局：${s.noteFolder}` : "留空跟随全局专门文件夹";
+        scImportTags.value = s.importTags.join(", ");
+        scBaseEnable.checked = s.generateBaseFile;
+        scBasePath.value = s.baseFilePath;
         updateSidecarPreview();
     };
 
@@ -599,10 +661,14 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         void refresh();
     });
 
-    for (const input of [scLocation, scFolder, scName, scBody, scTags, scExts, scWatch, scAutoCreate, scAutoDelete, scUpdateDates, scMirror, scPdf, scExif]) {
+    for (const input of [scLocation, scFolder, scName, scBody, scTags, scExts, scWatch, scAutoCreate, scAutoDelete, scUpdateDates, scMirror, scPdf, scExif, ...scExifGroupEls, scImportFolder, scImportNoteFolder, scImportTags, scBaseEnable, scBasePath]) {
         input.addEventListener("input", updateSidecarPreview);
         input.addEventListener("change", updateSidecarPreview);
     }
+    scImportLocation.addEventListener("change", () => {
+        scImportNoteFolder.disabled = scImportLocation.value !== "folder";
+        updateSidecarPreview();
+    });
     scSaveBtn.addEventListener("click", async () => {
         scSaveBtn.disabled = true;
         try {
@@ -661,13 +727,29 @@ export function openAttachmentManagerDialog(plugin: Plugin): Dialog {
         scStatusEl.textContent = "正在重建附件索引…";
         try {
             const r = await rebuildAttachmentIndex(plugin);
-            scStatusEl.textContent = `附件索引已重建：${r.count} 条 → ${r.notePath}`;
+            scStatusEl.textContent = `附件索引已重建：${r.count} 条 → ${r.notePath}${r.basePath ? `；Base：${r.basePath}` : ""}`;
             showMessage(scStatusEl.textContent, 5000, "info");
         } catch (e) {
             scStatusEl.textContent = `重建索引失败：${e instanceof Error ? e.message : String(e)}`;
             showMessage(scStatusEl.textContent, 5000, "error");
         } finally {
             scIndexBtn.disabled = false;
+        }
+    });
+    scBaseBtn.addEventListener("click", async () => {
+        scBaseBtn.disabled = true;
+        scStatusEl.textContent = "正在生成附件索引 Base 文件…";
+        try {
+            const basePath = await ensureAttachmentBaseFile(plugin);
+            scStatusEl.textContent = basePath
+                ? `附件索引 Base 文件已就绪：${basePath}`
+                : "未生成 Base：需要先保存为专门文件夹模式并勾选「生成附件索引 Base 文件」";
+            showMessage(scStatusEl.textContent, 5000, basePath ? "info" : "error");
+        } catch (e) {
+            scStatusEl.textContent = `生成 Base 失败：${e instanceof Error ? e.message : String(e)}`;
+            showMessage(scStatusEl.textContent, 5000, "error");
+        } finally {
+            scBaseBtn.disabled = false;
         }
     });
 

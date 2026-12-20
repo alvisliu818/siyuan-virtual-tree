@@ -3,13 +3,21 @@
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
 import {formatFileSize} from "../constants";
-import {isAttachmentFile, createAttachmentSidecar, suppressAttachmentSidecarAuto} from "../extensions/attachment-sidecar";
+import {isAttachmentFile, createAttachmentSidecar, getAttachmentSidecarSettings, suppressAttachmentSidecarAuto} from "../extensions/attachment-sidecar";
 
 const ACCEPT = [
     "image/*", ".pdf", ".epub", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt",
     ".zip", ".gz", ".tar", ".rar", ".7z", ".mp3", ".wav", ".m4a", ".flac", ".ogg",
     ".mp4", ".webm", ".mov", ".avi", ".mkv", ".drawio", ".excalidraw", ".canvas",
 ].join(",");
+
+function escapeAttr(value: string): string {
+    return String(value || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+}
 
 function splitTags(value: string): string[] {
     return value.split(/[,，]+/).map(s => s.trim()).filter(Boolean);
@@ -22,6 +30,8 @@ function totalSize(files: File[]): number {
 export function openAttachmentImportDialog(plugin: any): void {
     let selected: File[] = [];
     let previewUrl = "";
+    const settings = getAttachmentSidecarSettings();
+    const initialNoteFolder = settings.importNoteFolder || settings.noteFolder;
     const dialog = new Dialog({
         title: "导入附件并生成元数据笔记",
         content: `<div class="b3-dialog__content syfe-import">
@@ -33,12 +43,21 @@ export function openAttachmentImportDialog(plugin: any): void {
                 <img class="syfe-import__preview" id="syfe-import-preview" alt="" hidden>
             </div>
             <div class="syfe-import__grid">
-                <label>标签<input class="b3-text-field" id="syfe-import-tags" placeholder="reading, quote"></label>
+                <label>原文件目录<input class="b3-text-field" id="syfe-import-folder" value="${escapeAttr(settings.importFolder)}" placeholder="留空使用附件保存位置"></label>
+                <label>笔记位置
+                    <select class="b3-select" id="syfe-import-note-location">
+                        <option value="settings"${settings.importNoteLocation === "settings" ? " selected" : ""}>跟随全局设置</option>
+                        <option value="alongside"${settings.importNoteLocation === "alongside" ? " selected" : ""}>原文件旁边</option>
+                        <option value="folder"${settings.importNoteLocation === "folder" ? " selected" : ""}>专门文件夹</option>
+                    </select>
+                </label>
+                <label>专门文件夹<input class="b3-text-field" id="syfe-import-note-folder" value="${escapeAttr(initialNoteFolder)}" placeholder="留空跟随全局专门文件夹"${settings.importNoteLocation === "folder" ? "" : " disabled"}></label>
+                <label>标签<input class="b3-text-field" id="syfe-import-tags" value="${escapeAttr(settings.importTags.join(", "))}" placeholder="reading, quote"></label>
                 <label>来源<input class="b3-text-field" id="syfe-import-source" placeholder="https://example.com"></label>
             </div>
             <label class="syfe-import__desc">描述<textarea class="b3-text-field" id="syfe-import-desc" rows="3" placeholder="可留空"></textarea></label>
-            <label class="syfe-import__check"><input type="checkbox" id="syfe-import-exif" checked> 图片写入尺寸与 EXIF（有则写入）</label>
-            <div class="syfe-orphan__status" id="syfe-import-status">上传到当前附件保存目录；每个文件生成一个侧车笔记，只打开最后一个，原文件不改动。</div>
+            <label class="syfe-import__check"><input type="checkbox" id="syfe-import-exif"${settings.extractExif ? " checked" : ""}> 图片写入尺寸与 EXIF（有则写入；分组见附件管理设置）</label>
+            <div class="syfe-orphan__status" id="syfe-import-status">原文件目录留空时沿用当前附件保存位置；导入时笔记位置可临时覆盖全局设置；每个文件生成一个侧车笔记，只打开最后一个，原文件不改动。</div>
             <div class="syfe-import__actions">
                 <button class="b3-button b3-button--cancel" id="syfe-import-cancel">取消</button>
                 <button class="b3-button b3-button--text" id="syfe-import-start" disabled>导入并生成笔记</button>
@@ -115,6 +134,11 @@ export function openAttachmentImportDialog(plugin: any): void {
         choose(Array.from((e as DragEvent).dataTransfer?.files || []));
     });
     q("#syfe-import-cancel").addEventListener("click", () => dialog.destroy());
+    const noteLocationEl = q("#syfe-import-note-location") as HTMLSelectElement;
+    const noteFolderEl = q("#syfe-import-note-folder") as HTMLInputElement;
+    noteLocationEl.addEventListener("change", () => {
+        noteFolderEl.disabled = noteLocationEl.value !== "folder";
+    });
 
     startBtn.addEventListener("click", async () => {
         if (!selected.length) return;
@@ -126,6 +150,19 @@ export function openAttachmentImportDialog(plugin: any): void {
         const source = (q("#syfe-import-source") as HTMLInputElement)?.value || "";
         const description = (q("#syfe-import-desc") as HTMLTextAreaElement)?.value || "";
         const includeExif = (q("#syfe-import-exif") as HTMLInputElement)?.checked !== false;
+        const importFolder = String((q("#syfe-import-folder") as HTMLInputElement)?.value || "")
+            .trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        const noteLocation = noteLocationEl.value === "alongside" || noteLocationEl.value === "folder"
+            ? noteLocationEl.value
+            : "settings";
+        const noteFolderInput = String(noteFolderEl?.value || "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+        const currentSettings = getAttachmentSidecarSettings();
+        const resolvedLocation = noteLocation === "settings" ? currentSettings.noteLocation : noteLocation;
+        const resolvedFolder = noteLocation === "folder"
+            ? (noteFolderInput || currentSettings.noteFolder)
+            : currentSettings.noteFolder;
+        const resolvedMirror = resolvedLocation === "folder" ? currentSettings.mirrorSubfolders : false;
+        const uploadDir = importFolder ? `/${importFolder}/` : undefined;
         let ok = 0;
         let lastSidecar = "";
         const failures: string[] = [];
@@ -133,7 +170,7 @@ export function openAttachmentImportDialog(plugin: any): void {
             const file = files[i];
             statusEl.textContent = `正在上传 ${i + 1}/${files.length}：${file.name}`;
             try {
-                const rel = await uploadAsset(file.name, await file.arrayBuffer());
+                const rel = await uploadAsset(file.name, await file.arrayBuffer(), uploadDir);
                 const relPath = String(rel || "").replace(/^\/+/, "");
                 // /api/asset/upload 返回相对 data 的路径(assets/x.png);
                 // 文件 API 需要工作空间根路径,拼成 /data/assets/x.png。
@@ -146,6 +183,9 @@ export function openAttachmentImportDialog(plugin: any): void {
                     includeExif,
                     openNote: false,
                     silent: true,
+                    noteLocation: resolvedLocation,
+                    noteFolder: resolvedFolder,
+                    mirrorSubfolders: resolvedMirror,
                 });
                 if (!sidecar) throw new Error("元数据笔记创建失败");
                 ok++;
