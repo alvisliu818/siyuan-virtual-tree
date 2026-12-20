@@ -10,6 +10,7 @@ export const EXTERNAL_FOLDER_SCROLLING = "scrolling";
 export const EXTERNAL_FOLDER_EXTENSIONS = "extensions";
 export const EXTERNAL_FOLDER_LAN_SYNC = "lan-vault-sync";
 export const EXTERNAL_FOLDER_ONEDRIVE = "onedrive-sync";
+export const EXTERNAL_FOLDER_LIVESYNC = "livesync";
 export const EXTERNAL_FOLDER_COMMAND_PALETTE = "command-palette";
 export const EXTERNAL_FOLDER_RUNTIME = "runtime-state";
 export const EXTERNAL_FOLDER_MAINTENANCE = "maintenance-backups";

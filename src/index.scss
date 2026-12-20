@@ -32883,3 +32883,63 @@ body.syfe-statusbar-max #status {
     color: var(--b3-theme-on-surface-light);
     font-size: 12px;
 }
+.syfe-livesync .syfe-gitrepo__sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+.syfe-livesync__section {
+    margin-top: 10px;
+    border-top: 1px solid var(--b3-border-color);
+    padding-top: 8px;
+}
+.syfe-livesync__title {
+    font-weight: 600;
+    font-size: 13px;
+    margin-bottom: 6px;
+}
+.syfe-livesync__list {
+    max-height: 150px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.syfe-livesync__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: var(--b3-theme-surface-lighter);
+}
+.syfe-livesync__row-main {
+    min-width: 0;
+    flex: 1;
+}
+.syfe-livesync__path {
+    font-size: 12px;
+    color: var(--b3-theme-on-background);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-livesync__meta {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-livesync__row-actions {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+}
+.syfe-livesync__empty {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    padding: 4px 2px;
+}
+.syfe-livesync__status--error {
+    color: var(--b3-theme-error);
+}

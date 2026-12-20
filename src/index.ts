@@ -281,6 +281,27 @@ import {openDropboxSyncDialog} from "./components/dropbox-sync-dialog";
 import {startDropboxAutoSync, stopDropboxAutoSync} from "./api/dropbox-sync";
 import {openGdriveSyncDialog} from "./components/gdrive-sync-dialog";
 import {startGdriveAutoSync, stopGdriveAutoSync} from "./api/gdrive-sync";
+import {openLivesyncDialog} from "./components/livesync-dialog";
+import {
+    buildLivesyncSetupUri,
+    clearLivesyncState,
+    disposeLivesyncRuntime,
+    getLivesyncDiagnostics,
+    getLivesyncRuntimeStatus,
+    importLivesyncSetupUri,
+    initLivesyncRuntime,
+    listLivesyncConflicts,
+    listLivesyncHistory,
+    loadLivesyncConfig,
+    maskLivesyncSettings,
+    resolveLivesyncConflict,
+    restartLivesyncRuntime,
+    restoreLivesyncHistory,
+    runLivesyncSync,
+    saveLivesyncConfig,
+    setLivesyncSuspended,
+    testLivesyncConnection,
+} from "./api/livesync";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore, isOneDriveConfigured, odAuthNeedsReauth} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
@@ -4170,6 +4191,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openGdriveSyncDialog(this),
         });
 
+        // 命令:打开 Self-hosted LiveSync（CouchDB）设置
+        this.addCommand({
+            langKey: "livesyncOpen",
+            hotkey: "",
+            callback: () => void openLivesyncDialog(this),
+        });
+        // 命令:LiveSync 立即同步
+        this.addCommand({
+            langKey: "livesyncSyncNow",
+            hotkey: "",
+            callback: async () => {
+                const cfg = await loadLivesyncConfig();
+                if (cfg.suspended) {
+                    showMessage("LiveSync 已挂起，请先在设置中恢复同步", 3000, "info");
+                    return;
+                }
+                const rep = await runLivesyncSync({settings: cfg, trigger: "manual"});
+                showMessage(rep.ok ? `LiveSync 同步完成：推送 ${rep.pushed}，拉取 ${rep.pulled}` : `LiveSync 同步失败：${rep.error || "未知错误"}`, rep.ok ? 2600 : 4200, rep.ok ? "info" : "error");
+            },
+        });
+        // 命令:切换 LiveSync 自动同步开关
+        this.addCommand({
+            langKey: "livesyncToggle",
+            hotkey: "",
+            callback: async () => {
+                const cfg = await loadLivesyncConfig();
+                cfg.enabled = !cfg.enabled;
+                cfg.suspended = false;
+                const saved = await saveLivesyncConfig(cfg);
+                restartLivesyncRuntime(this, saved);
+                showMessage(saved.enabled ? "LiveSync 自动同步已启用" : "LiveSync 自动同步已暂停", 2400, "info");
+            },
+        });
+        // 命令:挂起/恢复 LiveSync 所有同步
+        this.addCommand({
+            langKey: "livesyncSuspend",
+            hotkey: "",
+            callback: async () => {
+                const cfg = await loadLivesyncConfig();
+                const saved = await setLivesyncSuspended(!cfg.suspended);
+                restartLivesyncRuntime(this, saved);
+                showMessage(saved.suspended ? "LiveSync 已挂起" : "LiveSync 已恢复", 2400, "info");
+            },
+        });
+
         // 命令:打开 Google Drive 浏览器（习惯与目标 → 文件视图内嵌 Drive 浏览器）
         this.addCommand({
             langKey: "gdriveBrowser",
@@ -4712,6 +4778,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         startS3AutoSync(this as any);
         startDropboxAutoSync(this as any);
         startGdriveAutoSync(this as any);
+        // Self-hosted LiveSync：按 CouchDB 配置启动自动轮询与可选的实时监听
+        void initLivesyncRuntime(this as any);
         // 自动快照(桌面端 + 开关打开时才有定时器;启动 45s 后首查)
         this.startSnapshotScheduler();
         // 维护中心运维调度:自动基线快照 + 定期保养计划(桌面端)
@@ -5150,6 +5218,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 局域网自动同步/实时监听:停表
         try {
             stopLanSyncAutoSync();
+        } catch {
+            // ignore
+        }
+        // Self-hosted LiveSync：停轮询与实时监听
+        try {
+            disposeLivesyncRuntime();
         } catch {
             // ignore
         }
@@ -7368,6 +7442,81 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(listLanSyncEvents(200));
     }
 
+    /** 调试/诊断:读取 LiveSync 配置（敏感字段已打码） */
+    async livesyncGetConfig(): Promise<string> {
+        return JSON.stringify(maskLivesyncSettings(await loadLivesyncConfig()));
+    }
+
+    /** 保存 LiveSync 配置（测试/外部调用）并重启运行态 */
+    async livesyncSaveConfig(patch: any): Promise<string> {
+        const cur = await loadLivesyncConfig();
+        const saved = await saveLivesyncConfig({...cur, ...(patch || {})});
+        restartLivesyncRuntime(this as any, saved);
+        return JSON.stringify(maskLivesyncSettings(saved));
+    }
+
+    /** 测试 LiveSync CouchDB 连接（可传临时配置补丁） */
+    async livesyncTestConnection(patch?: any): Promise<string> {
+        const cur = await loadLivesyncConfig();
+        const result = await testLivesyncConnection(patch ? {...cur, ...patch} : cur);
+        return JSON.stringify(result);
+    }
+
+    /** 立即执行一轮 LiveSync 同步 */
+    async livesyncRunNow(trigger = "manual"): Promise<string> {
+        const cfg = await loadLivesyncConfig();
+        const report = await runLivesyncSync({settings: cfg, trigger});
+        return JSON.stringify(report);
+    }
+
+    /** LiveSync 运行态摘要 */
+    livesyncRuntimeStatus(): string {
+        return JSON.stringify(getLivesyncRuntimeStatus());
+    }
+
+    /** LiveSync 历史版本列表（不含内容） */
+    async livesyncHistory(): Promise<string> {
+        return JSON.stringify(await listLivesyncHistory());
+    }
+
+    /** 恢复一条 LiveSync 历史版本 */
+    async livesyncRestoreHistory(entryId: string): Promise<string> {
+        return JSON.stringify(await restoreLivesyncHistory(entryId));
+    }
+
+    /** LiveSync 待解决冲突列表 */
+    async livesyncConflicts(): Promise<string> {
+        return JSON.stringify(await listLivesyncConflicts());
+    }
+
+    /** 解决一条 LiveSync 冲突：local / remote / both */
+    async livesyncResolveConflict(id: string, choice: "local" | "remote" | "both"): Promise<string> {
+        return JSON.stringify(await resolveLivesyncConflict(id, choice));
+    }
+
+    /** 导出 LiveSync Setup URI（可选一次性口令加密） */
+    async livesyncExportSetupUri(setupPassphrase = ""): Promise<string> {
+        const cfg = await loadLivesyncConfig();
+        return buildLivesyncSetupUri(cfg, setupPassphrase);
+    }
+
+    /** 导入 LiveSync Setup URI 并应用 */
+    async livesyncImportSetupUri(uri: string, setupPassphrase = ""): Promise<string> {
+        const cfg = await importLivesyncSetupUri(uri, setupPassphrase);
+        restartLivesyncRuntime(this as any, cfg);
+        return JSON.stringify(maskLivesyncSettings(cfg));
+    }
+
+    /** 清空 LiveSync 同步状态与待解决冲突 */
+    async livesyncClearState(): Promise<void> {
+        await clearLivesyncState();
+    }
+
+    /** LiveSync 诊断信息 */
+    async livesyncDiagnostics(): Promise<string> {
+        return JSON.stringify(await getLivesyncDiagnostics());
+    }
+
     /** 打开局域网同步回收站与版本(OneDrive 记录也会一并显示) */
     openLanSyncRecovery(): void {
         openOdRecoveryDialog(this as any);
@@ -9302,6 +9451,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         gdSyncBtn.textContent = "Google Drive 同步任务…";
         gdSyncBtn.addEventListener("click", () => openGdriveSyncDialog(this));
         addRow("onedrive", "Google Drive 同步", "把本端目录与 Google Drive 指定文件夹双向/仅推送/仅拉取同步;支持 Access Token,或 Refresh Token + Client ID/Secret 自动续期;使用 Drive v3 files.list/get/create/update/delete,文件夹按需创建,Google 原生文档不同步;支持白/黑名单正则与按分钟自动同步,复用同一套三方基线与冲突副本策略;内置文件夹选择器（浏览/新建子文件夹）、429/5xx 重试、appProperties 稳定路径、Changes 游标与远端锁;「文件」视图内嵌 Google Drive 浏览器可对比状态/下载导出/上传/立即同步;桌面端可用", gdSyncBtn);
+
+        // Self-hosted LiveSync(CouchDB 远程同步，参考 my obsidian livesync 模块)
+        const lsSyncBtn = document.createElement("button");
+        lsSyncBtn.className = "b3-button b3-button--text";
+        lsSyncBtn.textContent = "LiveSync 设置…";
+        lsSyncBtn.addEventListener("click", () => void openLivesyncDialog(this));
+        addRow("onedrive", "Self-hosted LiveSync（CouchDB）", "直接连接自建 CouchDB 兼容服务做多设备远程同步：自动建库、Basic/Bearer 认证、双向/仅推送/仅拉取、路径/正则过滤与单文件上限（始终排除 .sy）、可选 AES-256-GCM 端到端加密、keep-both/prefer-local/prefer-remote/manual 冲突处理与冲突副本、覆盖/删除前自动保存历史版本并可恢复、Setup URI 导入导出、自动轮询与实时文件监听、同步报告/日志与诊断；状态和历史保存在库外存储目录 livesync 下", lsSyncBtn);
 
         // ---------- Outlook 邮箱 ----------
         const omBtn = document.createElement("button");
