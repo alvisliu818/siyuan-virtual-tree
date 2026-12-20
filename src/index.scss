@@ -34699,3 +34699,22 @@ body.syfe-statusbar-max #status {
 .syfe-audio-queue__hint { flex: 0 0 auto; color: var(--b3-theme-on-surface-light); font-size: 11px; line-height: 1.6; }
 .syfe-audio-queue__controls { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 4px; }
 .syfe-audio-queue__controls .b3-button { padding: 2px 10px; min-height: 26px; font-size: 12px; }
+
+/* 笔记内转写行拆分/合并弹窗 */
+.syfe-note-transcript { display: flex; flex-direction: column; gap: 10px; max-width: 640px; font-size: 13px; }
+.syfe-note-transcript__file, .syfe-note-transcript__hint { color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-note-transcript__summary { font-weight: 600; }
+.syfe-note-transcript__quote { display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; border-radius: 6px; background: var(--b3-theme-surface-lighter); word-break: break-word; }
+.syfe-note-transcript__quote span { color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-note-transcript__warning { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--b3-theme-warning, #e5a23b); background: var(--b3-theme-warning, #e5a23b); color: var(--b3-theme-on-warning, #1f1f1f); line-height: 1.5; }
+.syfe-note-transcript__grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.syfe-note-transcript__grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.syfe-note-transcript__row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.syfe-note-transcript__error { min-height: 18px; color: var(--b3-theme-error); font-size: 12px; }
+.syfe-note-transcript__actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* 音频信息与系统诊断弹窗 */
+.syfe-audio-info { display: flex; flex-direction: column; gap: 10px; max-width: 760px; font-size: 13px; }
+.syfe-audio-info__file, .syfe-audio-info__hint { color: var(--b3-theme-on-surface-light); font-size: 12px; word-break: break-all; }
+.syfe-audio-info__report { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--b3-theme-surface-lighter); color: var(--b3-theme-on-surface); white-space: pre-wrap; word-break: break-word; max-height: 55vh; overflow: auto; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.55; }
+.syfe-audio-info__actions { display: flex; justify-content: flex-end; gap: 8px; }

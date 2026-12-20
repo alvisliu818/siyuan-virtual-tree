@@ -1199,6 +1199,31 @@ export function getVisibleEditableMarkdownContent(
     return null;
 }
 
+// 当前可见且可编辑的 Markdown 页签的路径、正文与选区偏移（笔记内转写行拆分/合并用）。
+export function getVisibleEditableMarkdownSelection(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+): {path: string; text: string; start: number; end: number; tab: any} | null {
+    const info = getVisibleEditableMarkdownContent(plugin);
+    if (!info) return null;
+    const {tab, text} = info;
+    try {
+        const range = tab?._cm6?.getSelectionRange?.();
+        if (range && Number.isFinite(Number(range.from)) && Number.isFinite(Number(range.to))) {
+            const start = Math.max(0, Math.min(text.length, Number(range.from)));
+            const end = Math.max(start, Math.min(text.length, Number(range.to)));
+            return {path: info.path, text, start, end, tab};
+        }
+        const selected = tab?._cm6?.getSelection?.() ?? tab?._structured?.selectionMarkdown?.() ?? "";
+        if (selected) {
+            const idx = text.indexOf(selected);
+            if (idx >= 0) return {path: info.path, text, start: idx, end: idx + selected.length, tab};
+        }
+    } catch {
+        // 无选区能力时按空选区返回
+    }
+    return {path: info.path, text, start: 0, end: 0, tab};
+}
+
 // 当前可见 Markdown 页签的路径与正文(文档要点/清洗等只读工具用)。
 export function getVisibleMarkdownContent(
     plugin: {getOpenedTab(): { [key: string]: any[] }},

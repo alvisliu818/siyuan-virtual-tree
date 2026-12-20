@@ -30,16 +30,46 @@ async function writeClipboard(text: string): Promise<boolean> {
     }
 }
 
+export function appendTranscriptMenuItems(menu: Menu, view: EditorView, selectedText?: string): boolean {
+    const transcriptHook = (window as any).__syfeTranscriptNoteMenu;
+    const selection = view.state.selection.main;
+    if (!transcriptHook || selection.empty) return false;
+    const selected = selectedText ?? view.state.sliceDoc(selection.from, selection.to);
+    const transcriptRange = {from: Math.min(selection.from, selection.to), to: Math.max(selection.from, selection.to)};
+    const multiLine = selected.includes("\n");
+    let added = false;
+    if (!multiLine && typeof transcriptHook.split === "function") {
+        menu.addItem({
+            icon: "iconEdit",
+            label: "将所选文字拆分为另一位说话人…",
+            click: () => transcriptHook.split(transcriptRange),
+        });
+        added = true;
+    }
+    if (multiLine && typeof transcriptHook.merge === "function") {
+        menu.addItem({
+            icon: "iconEdit",
+            label: "合并所选转写行为一行…",
+            click: () => transcriptHook.merge(transcriptRange),
+        });
+        added = true;
+    }
+    return added;
+}
+
 export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
     return EditorView.domEventHandlers({
         contextmenu(event, view) {
             const entries = buildCustomCommandEntries("editor");
             const foldItems = foldAnywhereMenuItems(view);
-            if (!entries.length && !foldItems) return false;
+            const transcriptHook = (window as any).__syfeTranscriptNoteMenu;
+            const selection = view.state.selection.main;
+            const transcriptAvailable = !!transcriptHook && !selection.empty;
+            if (!entries.length && !foldItems && !transcriptAvailable) return false;
             event.preventDefault();
             event.stopPropagation();
             const menu = new Menu();
-            const sel = view.state.selection.main;
+            const sel = selection;
             const hasSel = !sel.empty;
             const selected = hasSel ? view.state.sliceDoc(sel.from, sel.to) : "";
             const readOnly = isReadOnly();
@@ -91,6 +121,10 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
                         })();
                     },
                 });
+            }
+            if (transcriptAvailable && transcriptHook) {
+                menu.addSeparator();
+                appendTranscriptMenuItems(menu, view, selected);
             }
             appendCustomMenuItems(menu, "editor");
             if (foldItems) {

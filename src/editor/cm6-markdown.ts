@@ -204,6 +204,7 @@ export interface Cm6MarkdownHandle {
     currentLine(): number;
     /** 当前选中文本(Shell 变量 {{selection}} 用) */
     getSelection(): string;
+    getSelectionRange(): {from: number; to: number};
     /** 当前光标行/列/偏移(Shell 变量 {{caret_position}} / {{caret_paragraph}} 用) */
     getCaret(): {text: string; line: number; column: number; offset: number};
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘)；cursorOffset 指定插入后光标落点(模板光标) */
@@ -1468,6 +1469,10 @@ export function createCm6MarkdownEditor(
         getSelection(): string {
             const sel = view.state.selection.main;
             return sel.from === sel.to ? "" : view.state.sliceDoc(sel.from, sel.to);
+        },
+        getSelectionRange(): {from: number; to: number} {
+            const sel = view.state.selection.main;
+            return {from: Math.min(sel.from, sel.to), to: Math.max(sel.from, sel.to)};
         },
         getCaret(): {text: string; line: number; column: number; offset: number} {
             const pos = view.state.selection.main.head;
