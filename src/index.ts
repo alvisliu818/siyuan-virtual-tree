@@ -445,7 +445,34 @@ import {
     saveAudioTranscribeSettings,
     transcribeAudioFile as runAudioTranscribeFile,
     type AudioTranscribeSettings,
+    type TranscribeFileResult,
 } from "./utils/audio-transcribe";
+import {
+    parseTranscriptDocument as parseTranscriptDocumentImpl,
+    validateTranscriptSegments as validateTranscriptSegmentsImpl,
+    parseEditableTime as parseTranscriptEditableTimeImpl,
+    formatEditableTime as formatTranscriptEditableTimeImpl,
+    cutTranscriptText as cutTranscriptTextImpl,
+    estimateSegmentSplitTimes as estimateSegmentSplitTimesImpl,
+    splitSegmentProblem as splitSegmentProblemImpl,
+    buildSegmentSplitPieces as buildSegmentSplitPiecesImpl,
+    mergeTranscriptSegments as mergeTranscriptSegmentsImpl,
+    collectSpeakerSummaries as collectSpeakerSummariesImpl,
+    speakerPreviewRange as speakerPreviewRangeImpl,
+    validateSpeakerRename as validateSpeakerRenameImpl,
+    renameSpeakersInSegments as renameSpeakersInSegmentsImpl,
+    serializeTranscriptDocument as serializeTranscriptDocumentImpl,
+    loadTranscriptDocument as loadTranscriptDocumentImpl,
+    saveTranscriptDocument as saveTranscriptDocumentImpl,
+    transcriptDocumentFromResult as transcriptDocumentFromResultImpl,
+    listTranscriptCandidates as listTranscriptCandidatesImpl,
+    type AudioTranscriptDocument,
+    type TranscriptEditSegment,
+    type TranscriptSplitTexts,
+    type TranscriptSplitTimes,
+    type SpeakerNameEntry,
+    type TranscriptSaveOptions,
+} from "./utils/audio-transcript-edit";
 import {
     enqueueAutoChapterGeneration,
     generateChaptersForMedia,
@@ -2826,6 +2853,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "transcribeActiveAudio",
             hotkey: "",
             callback: () => this.openAudioTranscribe(),
+        });
+        this.addCommand({
+            langKey: "editActiveAudioTranscript",
+            hotkey: "",
+            callback: () => this.openAudioTranscriptEditor(),
         });
         this.addCommand({
             langKey: "openAudioTools",
@@ -7011,6 +7043,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return target;
     }
 
+    // 命令/脚本用:编辑当前音频页签的已有转写(逐段/拆分合并/说话人/回写)
+    openAudioTranscriptEditor(path?: string): string {
+        const target = path || getActiveMediaPath(this as any, true);
+        if (!target) {
+            showMessage("请先打开一个音频页签，或从媒体页签工具栏点击「编辑转写」", 3200, "info");
+            return "";
+        }
+        openAudioTranscribeDialog(this, target, {focusEditor: true});
+        return target;
+    }
+
     // 命令/脚本用:打开媒体播放快捷键与切换策略设置
     openMediaShortcuts(): void {
         openMediaShortcutDialog();
@@ -7379,6 +7422,85 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async saveAudioTranscribeSettingsForTest(settings: Partial<AudioTranscribeSettings>) {
         return await saveAudioTranscribeSettings(this, settings as AudioTranscribeSettings);
+    }
+
+    // 测试/脚本用:转写编辑模型（解析/时间码/拆分/合并/说话人/序列化/回写）
+    parseTranscriptDocumentForTest(content: string, path: string | null, audioPath: string): AudioTranscriptDocument {
+        return parseTranscriptDocumentImpl(content, path, audioPath);
+    }
+
+    validateTranscriptSegmentsForTest(segments: TranscriptEditSegment[]): string | null {
+        return validateTranscriptSegmentsImpl(segments);
+    }
+
+    parseTranscriptEditableTimeForTest(raw: unknown): number | null {
+        return parseTranscriptEditableTimeImpl(raw);
+    }
+
+    formatTranscriptEditableTimeForTest(seconds: number): string {
+        return formatTranscriptEditableTimeImpl(seconds);
+    }
+
+    cutTranscriptTextForTest(text: string, start: number, end: number): TranscriptSplitTexts {
+        return cutTranscriptTextImpl(text, start, end);
+    }
+
+    estimateTranscriptSplitTimesForTest(segment: TranscriptEditSegment, texts: TranscriptSplitTexts): TranscriptSplitTimes {
+        return estimateSegmentSplitTimesImpl(segment, texts);
+    }
+
+    splitTranscriptProblemForTest(segment: TranscriptEditSegment, texts: TranscriptSplitTexts, times: TranscriptSplitTimes): string | null {
+        return splitSegmentProblemImpl(segment, texts, times);
+    }
+
+    buildTranscriptSplitPiecesForTest(
+        segment: TranscriptEditSegment,
+        texts: TranscriptSplitTexts,
+        times: TranscriptSplitTimes,
+        speakers: {before?: string; selected?: string; after?: string} = {},
+    ): TranscriptEditSegment[] {
+        return buildSegmentSplitPiecesImpl(segment, texts, times, speakers);
+    }
+
+    mergeTranscriptSegmentsForTest(segments: TranscriptEditSegment[], indexes: number[], speakerOverride?: string) {
+        return mergeTranscriptSegmentsImpl(segments, indexes, speakerOverride);
+    }
+
+    collectSpeakerSummariesForTest(segments: TranscriptEditSegment[]) {
+        return collectSpeakerSummariesImpl(segments);
+    }
+
+    speakerPreviewRangeForTest(firstStart: number | undefined, firstEnd?: number) {
+        return speakerPreviewRangeImpl(firstStart, firstEnd);
+    }
+
+    validateSpeakerRenameForTest(entries: SpeakerNameEntry[]) {
+        return validateSpeakerRenameImpl(entries);
+    }
+
+    renameSpeakersInSegmentsForTest(segments: TranscriptEditSegment[], entries: SpeakerNameEntry[]): TranscriptEditSegment[] {
+        return renameSpeakersInSegmentsImpl(segments, entries);
+    }
+
+    serializeTranscriptDocumentForTest(doc: AudioTranscriptDocument, format: AudioTranscriptDocument["format"]): string {
+        return serializeTranscriptDocumentImpl(doc, format);
+    }
+
+    async transcriptDocumentFromResultForTest(audioPath: string, res: TranscribeFileResult): Promise<AudioTranscriptDocument> {
+        return transcriptDocumentFromResultImpl(audioPath, res);
+    }
+
+    async listTranscriptCandidatesForTest(audioPath: string, settings?: Partial<AudioTranscribeSettings>): Promise<string[]> {
+        return await listTranscriptCandidatesImpl(audioPath, settings as any);
+    }
+
+    async loadTranscriptDocumentForTest(audioPath: string) {
+        const res = await loadTranscriptDocumentImpl(this, audioPath);
+        return {found: res.found, document: res.document, candidates: res.candidates};
+    }
+
+    async saveTranscriptDocumentForTest(doc: AudioTranscriptDocument, options: TranscriptSaveOptions = {}) {
+        return await saveTranscriptDocumentImpl(this, doc, options);
     }
 
     // 测试/脚本用:读取/写入 AI 章节设置（指引配置、选中项、章节模型）

@@ -33544,3 +33544,375 @@ body.syfe-statusbar-max #status {
     color: var(--b3-theme-on-surface-light);
     margin: 4px 0 6px;
 }
+.syfe-audio-transcribe {
+    overflow-y: auto;
+}
+.syfe-audio-transcribe__preview-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-audio-transcribe__preview-head span {
+    font-weight: 400;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-audio-transcribe__result {
+    min-height: 96px;
+    height: 120px;
+    flex: none;
+    font-size: 12px;
+}
+.syfe-transcript-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+.syfe-transcript-editor__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.syfe-transcript-section-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-transcript-editor__source {
+    flex: 1;
+    min-width: 180px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+.syfe-transcript-editor__source code {
+    font-size: 11px;
+}
+.syfe-transcript-editor__dirty {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-editor__dirty.is-dirty {
+    color: var(--b3-theme-warning, #d97706);
+    font-weight: 600;
+}
+.syfe-transcript-editor__empty {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 5px;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-hint {
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--b3-theme-on-surface-light);
+}
+#syfe-transcript-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+#syfe-transcript-body[hidden] {
+    display: none;
+}
+.syfe-transcript-speakers {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-surface-lighter);
+}
+.syfe-transcript-speakers__head,
+.syfe-transcript-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-transcript-speakers__head .b3-button,
+.syfe-transcript-toolbar .b3-button,
+.syfe-transcript-editor__actions .b3-button {
+    padding: 2px 8px;
+    font-size: 12px;
+    min-height: 24px;
+}
+.syfe-transcript-speakers__head #syfe-transcript-apply-speakers {
+    margin-left: auto;
+}
+.syfe-transcript-speakers__list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 130px;
+    overflow-y: auto;
+}
+.syfe-transcript-speaker {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+.syfe-transcript-speaker__label {
+    min-width: 76px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-transcript-speaker__meta {
+    flex: 1;
+    min-width: 110px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-speaker__name {
+    width: 160px;
+    min-width: 0;
+    padding: 2px 6px;
+    height: 24px;
+    font-size: 12px;
+}
+.syfe-transcript-speaker__preview {
+    padding: 2px 6px;
+    font-size: 12px;
+    min-height: 22px;
+}
+.syfe-transcript-speaker-status,
+.syfe-transcript-status {
+    min-height: 16px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+.syfe-transcript-speaker-status.is-error,
+.syfe-transcript-status.is-error {
+    color: var(--b3-theme-error);
+}
+.syfe-transcript-speaker-status.is-warn {
+    color: var(--b3-theme-warning, #d97706);
+}
+.syfe-transcript-segments {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.syfe-transcript-selected-count {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 34vh;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+.syfe-transcript-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 5px;
+    background: var(--b3-theme-background);
+}
+.syfe-transcript-row.is-selected {
+    border-color: var(--b3-theme-primary);
+    background: var(--b3-theme-surface-lighter);
+}
+.syfe-transcript-row__main {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+}
+.syfe-transcript-row__check {
+    margin-top: 8px;
+    flex: none;
+}
+.syfe-transcript-row__index {
+    min-width: 18px;
+    padding-top: 6px;
+    text-align: right;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    flex: none;
+}
+.syfe-transcript-row__start,
+.syfe-transcript-row__end {
+    width: 68px;
+    min-width: 56px;
+    padding: 2px 4px;
+    height: 26px;
+    font-size: 12px;
+    flex: none;
+}
+.syfe-transcript-row__sep {
+    padding-top: 5px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    flex: none;
+}
+.syfe-transcript-row__speaker {
+    width: 98px;
+    min-width: 72px;
+    padding: 2px 5px;
+    height: 26px;
+    font-size: 12px;
+    flex: none;
+}
+.syfe-transcript-row__text {
+    flex: 1;
+    min-width: 140px;
+    min-height: 40px;
+    max-height: 140px;
+    padding: 3px 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+}
+.syfe-transcript-row__play,
+.syfe-transcript-row__split,
+.syfe-transcript-row__remove {
+    padding: 2px 5px;
+    font-size: 12px;
+    min-height: 24px;
+    flex: none;
+}
+.syfe-transcript-row__remove:hover {
+    color: var(--b3-theme-error);
+}
+.syfe-transcript-split {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border: 1px solid var(--b3-theme-primary);
+    border-radius: 5px;
+    background: var(--b3-theme-surface);
+}
+.syfe-transcript-split__title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-transcript-split__times {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    font-size: 12px;
+}
+.syfe-transcript-split__times label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-split__times input {
+    width: 88px;
+    min-width: 0;
+    padding: 2px 5px;
+    height: 24px;
+    font-size: 12px;
+}
+.syfe-transcript-split__parts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+.syfe-transcript-split__part {
+    padding-left: 6px;
+    border-left: 2px solid var(--b3-border-color);
+}
+.syfe-transcript-split__part-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 3px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-split__speaker {
+    width: 140px;
+    min-width: 0;
+    padding: 2px 5px;
+    height: 24px;
+    font-size: 12px;
+}
+.syfe-transcript-split__text {
+    width: 100%;
+    box-sizing: border-box;
+    min-height: 34px;
+    padding: 3px 6px;
+    font-size: 12px;
+    line-height: 1.45;
+    resize: vertical;
+}
+.syfe-transcript-split__error {
+    font-size: 12px;
+    color: var(--b3-theme-error);
+    min-height: 0;
+}
+.syfe-transcript-split__error:empty {
+    display: none;
+}
+.syfe-transcript-split__actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.syfe-transcript-split__actions .b3-button {
+    padding: 2px 9px;
+    font-size: 12px;
+    min-height: 24px;
+}
+.syfe-transcript-editor__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.syfe-transcript-empty-rows {
+    padding: 12px;
+    text-align: center;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 5px;
+}
+@media (max-width: 720px) {
+    .syfe-transcript-row__main {
+        flex-wrap: wrap;
+    }
+    .syfe-transcript-row__text {
+        flex-basis: 100%;
+        order: 10;
+    }
+    .syfe-transcript-speaker {
+        flex-wrap: wrap;
+    }
+    .syfe-transcript-speaker__meta {
+        flex-basis: 100%;
+        order: 3;
+    }
+}

@@ -339,6 +339,7 @@ interface PlayerDOM {
     markAddBtn: HTMLButtonElement;
     noteBtn: HTMLButtonElement;
     transcribeBtn: HTMLButtonElement;
+    editTranscriptBtn: HTMLButtonElement;
     audioToolsBtn: HTMLButtonElement;
     waveformBtn: HTMLButtonElement;
     zoomInBtn: HTMLButtonElement;
@@ -403,6 +404,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="screenshot" title="保存当前视频帧为图片并插入笔记（无笔记时复制 Markdown）">截图</button>
                 <button class="b3-button b3-button--text" data-action="copyframe" title="复制当前视频帧到剪贴板">复制帧</button>
                 <button class="b3-button b3-button--text" data-action="transcribe" title="调用音频转写服务生成文字/字幕/摘要">转写</button>
+                <button class="b3-button b3-button--text" data-action="edittranscript" title="编辑已有转写：逐段修改、拆分/合并、说话人重命名、试听与回写">编辑转写</button>
                 <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
                 <span class="syfe-media__info"></span>
@@ -455,6 +457,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         markAddBtn: container.querySelector('[data-action="mark"]') as HTMLButtonElement,
         noteBtn: container.querySelector('[data-action="note"]') as HTMLButtonElement,
         transcribeBtn: container.querySelector('[data-action="transcribe"]') as HTMLButtonElement,
+        editTranscriptBtn: container.querySelector('[data-action="edittranscript"]') as HTMLButtonElement,
         audioToolsBtn: container.querySelector('[data-action="audiotools"]') as HTMLButtonElement,
     };
 }
@@ -556,6 +559,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.screenshotBtn.style.display = isVideo ? "" : "none";
         dom.copyFrameBtn.style.display = isVideo ? "" : "none";
         dom.transcribeBtn.style.display = isVideo ? "none" : "";
+        dom.editTranscriptBtn.style.display = isVideo ? "none" : "";
         dom.audioToolsBtn.style.display = isVideo ? "none" : "";
         dom.waveformBtn.style.display = isVideo ? "none" : "";
         for (const btn of [dom.zoomOutBtn, dom.zoomInBtn, dom.zoomResetBtn, dom.selFocusBtn, dom.selLoopBtn, dom.selClearBtn]) {
@@ -2312,6 +2316,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "transcribe":
                 if (path) openAudioTranscribeDialog(plugin, path);
+                break;
+            case "edittranscript":
+                if (path) openAudioTranscribeDialog(plugin, path, {focusEditor: true});
                 break;
             case "audiotools":
                 if (path) openAudioToolsDialog(plugin, path);

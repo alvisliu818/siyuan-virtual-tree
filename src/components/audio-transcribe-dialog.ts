@@ -1,16 +1,44 @@
-// 音频转写对话框：设置转写引擎/模型/输出格式，执行转写并展示结果。
+// 音频转写对话框：设置转写引擎/模型/输出格式，执行转写，并支持编辑已有转写
+// （逐段编辑、按选区拆分、合并、说话人重命名/合并、试听、保存回写与导出副本）。
 import {Dialog, showMessage} from "siyuan";
 import {copyText} from "./file-tree";
+import {readBinaryFile} from "../api/file";
 import {
     AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
     DEFAULT_AUDIO_TRANSCRIBE_SETTINGS,
+    audioMimeOf,
     loadAudioTranscribeSettings,
     saveAudioTranscribeSettings,
     transcribeAudioFile,
     type AudioTranscribeEngine,
     type AudioTranscribeSettings,
+    type AudioTranscriptFormat,
     type TranscribeFileResult,
 } from "../utils/audio-transcribe";
+import {
+    buildSegmentSplitPieces,
+    collectSpeakerSummaries,
+    cutTranscriptText,
+    estimateSegmentSplitTimes,
+    formatEditableTime,
+    loadTranscriptDocument,
+    mergeTranscriptSegments,
+    parseEditableTime,
+    saveTranscriptDocument,
+    serializeTranscriptDocument,
+    speakerPreviewRange,
+    splitSegmentProblem,
+    transcriptDocumentFromResult,
+    transcriptPlainText,
+    validateSpeakerRename,
+    validateTranscriptSegments,
+    type AudioTranscriptDocument,
+    type SpeakerNameEntry,
+    type SpeakerSummary,
+    type TranscriptEditSegment,
+    type TranscriptSplitTexts,
+    type TranscriptSplitTimes,
+} from "../utils/audio-transcript-edit";
 import {enqueueAutoChapterGeneration} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
 
@@ -18,7 +46,33 @@ function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialog {
+interface EditorRow {
+    key: number;
+    startText: string;
+    endText: string;
+    speaker: string;
+    text: string;
+    /** 原 JSON 段落的附加字段（如 words），未改动时原样写回 */
+    sourceRaw?: Record<string, any>;
+}
+
+interface SplitDraft {
+    before: string;
+    selected: string;
+    after: string;
+    boundaryText: string;
+    startText: string;
+    endText: string;
+    speakerBefore: string;
+    speakerSelected: string;
+    speakerAfter: string;
+}
+
+export interface AudioTranscribeDialogOptions {
+    focusEditor?: boolean;
+}
+
+export function openAudioTranscribeDialog(plugin: any, audioPath: string, options: AudioTranscribeDialogOptions = {}): Dialog {
     const dialog = new Dialog({
         title: "音频转写",
         content: `<div class="b3-dialog__content syfe-audio-transcribe">
@@ -67,11 +121,52 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
                 <button class="b3-button b3-button--text" id="syfe-transcribe-copy" disabled>复制文本</button>
             </div>
             <div class="syfe-audio-transcribe__status" id="syfe-transcribe-status">准备就绪；API Key 只保存在本插件数据中</div>
+            <div class="syfe-transcript-editor" id="syfe-transcript-editor">
+                <div class="syfe-transcript-editor__head">
+                    <span class="syfe-transcript-section-title">转写编辑</span>
+                    <span class="syfe-transcript-editor__source" id="syfe-transcript-source">正在查找已有转写…</span>
+                    <span class="syfe-transcript-editor__dirty" id="syfe-transcript-dirty"></span>
+                </div>
+                <div class="syfe-transcript-editor__empty" id="syfe-transcript-empty">
+                    <div>未找到当前音频的同名转写文件（.transcript.json / .md / .srt / .vtt / .txt）。可点击「开始转写」后直接编辑，或从空白草稿开始。</div>
+                    <button class="b3-button b3-button--outline" id="syfe-transcript-new">新建空白草稿</button>
+                </div>
+                <div id="syfe-transcript-body" hidden>
+                    <div class="syfe-transcript-speakers">
+                        <div class="syfe-transcript-speakers__head">
+                            <span class="syfe-transcript-section-title">说话人</span>
+                            <span class="syfe-transcript-hint">留空保留原标签；两位改成同一名字会合并</span>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-apply-speakers">应用说话人名称</button>
+                        </div>
+                        <div class="syfe-transcript-speakers__list" id="syfe-transcript-speakers-list"></div>
+                        <div class="syfe-transcript-speaker-status" id="syfe-transcript-speaker-status"></div>
+                    </div>
+                    <div class="syfe-transcript-segments">
+                        <div class="syfe-transcript-toolbar">
+                            <span class="syfe-transcript-section-title">段落</span>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-add">添加段落</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-merge" disabled>合并所选</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-delete" disabled>删除所选</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-undo" disabled>撤销</button>
+                            <span class="syfe-transcript-selected-count" id="syfe-transcript-selected-count">未选择</span>
+                            <span class="syfe-transcript-hint">在段落文本中选中文字或放置光标后点「拆分」，可将选区/后半句拆出并分配说话人</span>
+                        </div>
+                        <div class="syfe-transcript-rows" id="syfe-transcript-rows"></div>
+                    </div>
+                    <div class="syfe-transcript-editor__actions">
+                        <button class="b3-button b3-button--outline" id="syfe-transcript-save">保存修改</button>
+                        <button class="b3-button b3-button--outline" id="syfe-transcript-export">导出副本为上方格式</button>
+                        <span class="syfe-transcript-hint">保存修改会同步同名 JSON 源与已有其他格式文件，不修改原音频</span>
+                    </div>
+                    <div class="syfe-transcript-status" id="syfe-transcript-status"></div>
+                </div>
+            </div>
+            <div class="syfe-audio-transcribe__preview-head">输出预览 <span>随上方「输出格式」与编辑内容更新</span></div>
             <textarea class="b3-text-field syfe-audio-transcribe__result" id="syfe-transcribe-result" readonly placeholder="转写结果会显示在这里…"></textarea>
             <div class="syfe-audio-transcribe__hint">OpenAI 兼容：POST <code>/audio/transcriptions</code>（OpenAI / Groq / Mistral Voxtral 等）；Deepgram：<code>/listen</code>；Gemini：<code>:generateContent</code>。转写结果会另存为新文件，不修改原音频。</div>
         </div>`,
-        width: "760px",
-        height: "660px",
+        width: "920px",
+        height: "88vh",
     });
     const el = dialog.element;
     const engineSel = el.querySelector("#syfe-transcribe-engine") as HTMLSelectElement;
@@ -90,8 +185,45 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
     const statusEl = el.querySelector("#syfe-transcribe-status") as HTMLElement;
     const resultEl = el.querySelector("#syfe-transcribe-result") as HTMLTextAreaElement;
 
+    const editorEl = el.querySelector("#syfe-transcript-editor") as HTMLElement;
+    const sourceEl = el.querySelector("#syfe-transcript-source") as HTMLElement;
+    const dirtyEl = el.querySelector("#syfe-transcript-dirty") as HTMLElement;
+    const emptyEl = el.querySelector("#syfe-transcript-empty") as HTMLElement;
+    const newBtn = el.querySelector("#syfe-transcript-new") as HTMLButtonElement;
+    const bodyEl = el.querySelector("#syfe-transcript-body") as HTMLElement;
+    const speakersListEl = el.querySelector("#syfe-transcript-speakers-list") as HTMLElement;
+    const speakerStatusEl = el.querySelector("#syfe-transcript-speaker-status") as HTMLElement;
+    const applySpeakersBtn = el.querySelector("#syfe-transcript-apply-speakers") as HTMLButtonElement;
+    const addBtn = el.querySelector("#syfe-transcript-add") as HTMLButtonElement;
+    const mergeBtn = el.querySelector("#syfe-transcript-merge") as HTMLButtonElement;
+    const deleteBtn = el.querySelector("#syfe-transcript-delete") as HTMLButtonElement;
+    const undoBtn = el.querySelector("#syfe-transcript-undo") as HTMLButtonElement;
+    const selectedCountEl = el.querySelector("#syfe-transcript-selected-count") as HTMLElement;
+    const rowsEl = el.querySelector("#syfe-transcript-rows") as HTMLElement;
+    const saveEditBtn = el.querySelector("#syfe-transcript-save") as HTMLButtonElement;
+    const exportBtn = el.querySelector("#syfe-transcript-export") as HTMLButtonElement;
+    const transcriptStatusEl = el.querySelector("#syfe-transcript-status") as HTMLElement;
+
     let loaded: AudioTranscribeSettings = {...DEFAULT_AUDIO_TRANSCRIBE_SETTINGS};
     let lastResult: TranscribeFileResult | null = null;
+    let transcriptDoc: AudioTranscriptDocument | null = null;
+    let rows: EditorRow[] = [];
+    let nextRowKey = 1;
+    let selectedKeys = new Set<number>();
+    let history: EditorRow[][] = [];
+    let splittingKey: number | null = null;
+    let splitDraft: SplitDraft | null = null;
+    let speakerDraft: Record<string, string> = {};
+    let speakerListCache: SpeakerSummary[] = [];
+    let savedSignature = "";
+    let previewTimer: any = null;
+    let loadSeq = 0;
+
+    // 试听（隐藏 Audio 元素，按区间播放：说话人最短 4 秒最长 15 秒）
+    let previewAudio: HTMLAudioElement | null = null;
+    let previewObjectUrl: string | null = null;
+    let previewLoading: Promise<HTMLAudioElement> | null = null;
+    let previewStopAt: number | null = null;
 
     const readForm = (): AudioTranscribeSettings => ({
         version: 1,
@@ -120,6 +252,535 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
         autoChaptersInput.checked = s.autoChapters;
     };
 
+    const cloneRows = (list: readonly EditorRow[]): EditorRow[] => list.map(row => ({...row}));
+
+    const rowsSignature = (): string => JSON.stringify(rows.map(row => [row.startText, row.endText, row.speaker, row.text]));
+
+    const rowsFromSegments = (segments: readonly TranscriptEditSegment[]): EditorRow[] => segments.map(seg => ({
+        key: nextRowKey++,
+        startText: formatEditableTime(seg.start),
+        endText: formatEditableTime(seg.end),
+        speaker: seg.speaker || "",
+        text: seg.text,
+        ...(seg.sourceRaw ? {sourceRaw: seg.sourceRaw} : {}),
+    }));
+
+    const rowToSegment = (row: EditorRow): TranscriptEditSegment => {
+        const start = parseEditableTime(row.startText);
+        const end = parseEditableTime(row.endText);
+        const speaker = row.speaker.trim();
+        return {
+            start: start === null ? NaN : start,
+            end: end === null ? NaN : end,
+            text: row.text,
+            ...(speaker ? {speaker} : {}),
+            ...(row.sourceRaw ? {sourceRaw: row.sourceRaw} : {}),
+        };
+    };
+
+    const rowsToSegments = (): TranscriptEditSegment[] => rows.map(rowToSegment);
+
+    const markDirty = () => {
+        if (!transcriptDoc) {
+            dirtyEl.textContent = "";
+            dirtyEl.className = "syfe-transcript-editor__dirty";
+            return;
+        }
+        const dirty = rowsSignature() !== savedSignature;
+        dirtyEl.textContent = dirty ? "未保存修改" : "已保存";
+        dirtyEl.className = `syfe-transcript-editor__dirty${dirty ? " is-dirty" : ""}`;
+    };
+
+    const updateSourceLabel = () => {
+        if (!transcriptDoc) {
+            sourceEl.textContent = "未找到同名转写文件";
+            return;
+        }
+        if (transcriptDoc.path) {
+            sourceEl.innerHTML = `来源：<code>${esc(transcriptDoc.path)}</code> · ${rows.length} 段`;
+        } else {
+            sourceEl.textContent = "空白草稿（保存后写入音频同目录/设置输出目录）";
+        }
+    };
+
+    const updateToolbar = () => {
+        const count = selectedKeys.size;
+        selectedCountEl.textContent = count ? `已选 ${count} 段` : "未选择";
+        mergeBtn.disabled = count < 2;
+        deleteBtn.disabled = count === 0;
+        undoBtn.disabled = history.length === 0;
+    };
+
+    const renderPreview = () => {
+        if (transcriptDoc) {
+            const segs = rowsToSegments();
+            const error = validateTranscriptSegments(segs);
+            if (error) {
+                const text = rows.map(row => row.text.trim()).filter(Boolean).join("\n");
+                resultEl.value = `（尚未通过校验：${error}）\n\n${text}`;
+            } else {
+                const fmt = (formatSel.value as AudioTranscriptFormat) || transcriptDoc.format;
+                resultEl.value = serializeTranscriptDocument({...transcriptDoc, segments: segs}, fmt);
+            }
+            copyBtn.disabled = !rows.some(row => row.text.trim());
+            return;
+        }
+        if (lastResult) {
+            resultEl.value = lastResult.result.text;
+            copyBtn.disabled = !lastResult.result.text.trim();
+            return;
+        }
+        resultEl.value = "";
+        copyBtn.disabled = true;
+    };
+
+    const schedulePreview = () => {
+        if (previewTimer) clearTimeout(previewTimer);
+        previewTimer = setTimeout(() => {
+            previewTimer = null;
+            renderPreview();
+        }, 150);
+    };
+
+    const updateSpeakerStatus = () => {
+        if (!speakerListCache.length) {
+            speakerStatusEl.textContent = "";
+            speakerStatusEl.className = "syfe-transcript-speaker-status";
+            return;
+        }
+        const entries: SpeakerNameEntry[] = speakerListCache.map((summary, idx) => {
+            const input = speakersListEl.querySelector(`[data-speaker-name="${idx}"]`) as HTMLInputElement | null;
+            return {label: summary.label, name: input ? input.value : (speakerDraft[summary.label] || "")};
+        });
+        const check = validateSpeakerRename(entries);
+        if (!check.ok) {
+            speakerStatusEl.textContent = check.error || "说话人名称无效";
+            speakerStatusEl.className = "syfe-transcript-speaker-status is-error";
+            return;
+        }
+        const changed = entries.filter(entry => (entry.name.trim() || entry.label) !== entry.label);
+        if (check.merges.length) {
+            speakerStatusEl.textContent = `将合并 ${check.merges.length} 组说话人：${check.merges.map(m => `${m.labels.join(" + ")} → ${m.name}`).join("；")}`;
+            speakerStatusEl.className = "syfe-transcript-speaker-status is-warn";
+        } else if (changed.length) {
+            speakerStatusEl.textContent = `将重命名 ${changed.length} 位说话人`;
+            speakerStatusEl.className = "syfe-transcript-speaker-status";
+        } else {
+            speakerStatusEl.textContent = "";
+            speakerStatusEl.className = "syfe-transcript-speaker-status";
+        }
+    };
+
+    const renderSpeakers = () => {
+        speakerListCache = collectSpeakerSummaries(rowsToSegments());
+        if (!speakerListCache.length) {
+            speakersListEl.innerHTML = `<div class="syfe-transcript-hint">当前转写没有说话人标签；可在段落右侧的「说话人」输入框中添加。</div>`;
+            updateSpeakerStatus();
+            return;
+        }
+        speakersListEl.innerHTML = speakerListCache.map((summary, idx) => `
+            <div class="syfe-transcript-speaker" data-speaker-row="${idx}">
+                <span class="syfe-transcript-speaker__label">${esc(summary.label)}</span>
+                <span class="syfe-transcript-speaker__meta">${summary.count} 段 · 首次 ${esc(formatEditableTime(summary.firstStart))}</span>
+                <input class="b3-text-field syfe-transcript-speaker__name" data-speaker-name="${idx}"
+                    data-speaker-label="${esc(summary.label)}" placeholder="保留原标签"
+                    value="${esc(speakerDraft[summary.label] || "")}">
+                <button class="b3-button b3-button--text syfe-transcript-speaker__preview" data-speaker-preview="${idx}" title="试听该说话人的首次连续发言">试听</button>
+            </div>`).join("");
+        updateSpeakerStatus();
+    };
+
+    const splitPanelHtml = (row: EditorRow, rowIndex: number): string => {
+        const draft = splitDraft;
+        if (!draft) return "";
+        const seg = rowToSegment(row);
+        const selectedMode = !!draft.selected;
+        const parts: Array<{name: "before" | "selected" | "after"; label: string; text: string; speaker: string}> = [];
+        if (draft.before) parts.push({name: "before", label: "前段", text: draft.before, speaker: draft.speakerBefore});
+        if (draft.selected) parts.push({name: "selected", label: "选中段（拆分出去）", text: draft.selected, speaker: draft.speakerSelected});
+        if (draft.after) parts.push({name: "after", label: "后段", text: draft.after, speaker: draft.speakerAfter});
+        const timesHtml = selectedMode
+            ? `${draft.before
+                ? `<label>选中开始 <input class="b3-text-field" data-split-time="start" value="${esc(draft.startText)}" placeholder="m:ss"></label>`
+                : `<span class="syfe-transcript-hint">选中开始 = 原段落开始 ${esc(formatEditableTime(seg.start))}</span>`}
+               ${draft.after
+                ? `<label>选中结束 <input class="b3-text-field" data-split-time="end" value="${esc(draft.endText)}" placeholder="m:ss"></label>`
+                : `<span class="syfe-transcript-hint">选中结束 = 原段落结束 ${esc(formatEditableTime(seg.end))}</span>`}`
+            : `<label>分界时间 <input class="b3-text-field" data-split-time="boundary" value="${esc(draft.boundaryText)}" placeholder="m:ss"></label>
+               <span class="syfe-transcript-hint">前段 ${esc(formatEditableTime(seg.start))} → 分界 → 后段 ${esc(formatEditableTime(seg.end))}</span>`;
+        return `<div class="syfe-transcript-split" data-split-key="${row.key}">
+            <div class="syfe-transcript-split__title">拆分第 ${rowIndex + 1} 段（${selectedMode ? "三段/选中段拆分" : "两段拆分"}）</div>
+            <div class="syfe-transcript-split__times">${timesHtml}</div>
+            <div class="syfe-transcript-split__parts">
+                ${parts.map(part => `<div class="syfe-transcript-split__part" data-split-part="${part.name}">
+                    <div class="syfe-transcript-split__part-head">
+                        <span>${esc(part.label)}</span>
+                        <input class="b3-text-field syfe-transcript-split__speaker" data-split-speaker="${part.name}"
+                            list="syfe-transcript-speaker-options" value="${esc(part.speaker)}" placeholder="说话人（可留空）">
+                    </div>
+                    <textarea class="b3-text-field syfe-transcript-split__text" data-split-text="${part.name}" rows="2" spellcheck="false">${esc(part.text)}</textarea>
+                </div>`).join("")}
+            </div>
+            <div class="syfe-transcript-split__error" data-split-error></div>
+            <div class="syfe-transcript-split__actions">
+                <button class="b3-button b3-button--cta" data-split-confirm>确认拆分</button>
+                <button class="b3-button b3-button--text" data-split-cancel>取消</button>
+            </div>
+        </div>`;
+    };
+
+    const renderRows = () => {
+        const speakerOptions = Array.from(new Set(rows.map(row => row.speaker.trim()).filter(Boolean)));
+        const datalist = `<datalist id="syfe-transcript-speaker-options">${speakerOptions.map(name => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
+        if (!rows.length) {
+            rowsEl.innerHTML = `${datalist}<div class="syfe-transcript-empty-rows">暂无段落，点击工具栏「添加段落」开始编辑。</div>`;
+            return;
+        }
+        rowsEl.innerHTML = datalist + rows.map((row, idx) => `
+            <div class="syfe-transcript-row${selectedKeys.has(row.key) ? " is-selected" : ""}" data-row-key="${row.key}">
+                <div class="syfe-transcript-row__main">
+                    <input type="checkbox" class="syfe-transcript-row__check" ${selectedKeys.has(row.key) ? "checked" : ""} title="选择用于合并/删除">
+                    <span class="syfe-transcript-row__index">${idx + 1}</span>
+                    <input class="b3-text-field syfe-transcript-row__start" value="${esc(row.startText)}" title="开始时间（m:ss / h:mm:ss 或秒）" aria-label="开始时间">
+                    <span class="syfe-transcript-row__sep">→</span>
+                    <input class="b3-text-field syfe-transcript-row__end" value="${esc(row.endText)}" title="结束时间" aria-label="结束时间">
+                    <input class="b3-text-field syfe-transcript-row__speaker" list="syfe-transcript-speaker-options" value="${esc(row.speaker)}" placeholder="说话人" aria-label="说话人">
+                    <textarea class="b3-text-field syfe-transcript-row__text" rows="2" spellcheck="false" placeholder="转写文本…">${esc(row.text)}</textarea>
+                    <button class="b3-button b3-button--text syfe-transcript-row__play" title="试听此段">▶</button>
+                    <button class="b3-button b3-button--text syfe-transcript-row__split" title="在文本中选中文字或放好光标后点击拆分">拆分</button>
+                    <button class="b3-button b3-button--text syfe-transcript-row__remove" title="删除此段">删</button>
+                </div>
+                ${row.key === splittingKey ? splitPanelHtml(row, idx) : ""}
+            </div>`).join("");
+    };
+
+    const renderAll = () => {
+        const active = !!transcriptDoc;
+        emptyEl.hidden = active;
+        bodyEl.hidden = !active;
+        if (!active) {
+            sourceEl.textContent = "正在查找已有转写…";
+            dirtyEl.textContent = "";
+            updateToolbar();
+            renderPreview();
+            return;
+        }
+        updateSourceLabel();
+        renderSpeakers();
+        renderRows();
+        updateToolbar();
+        markDirty();
+        renderPreview();
+    };
+
+    const setTranscriptDocument = (doc: AudioTranscriptDocument) => {
+        transcriptDoc = doc;
+        rows = rowsFromSegments(doc.segments);
+        selectedKeys = new Set();
+        history = [];
+        splittingKey = null;
+        splitDraft = null;
+        speakerDraft = {};
+        savedSignature = rowsSignature();
+        transcriptStatusEl.textContent = doc.path ? `已载入 ${doc.path}` : "";
+        transcriptStatusEl.className = "syfe-transcript-status";
+        renderAll();
+    };
+
+    const clearDocument = () => {
+        transcriptDoc = null;
+        rows = [];
+        selectedKeys = new Set();
+        history = [];
+        splittingKey = null;
+        splitDraft = null;
+        speakerDraft = {};
+        savedSignature = "";
+        renderAll();
+    };
+
+    const pushHistory = () => {
+        history.push(cloneRows(rows));
+        if (history.length > 30) history.shift();
+        updateToolbar();
+    };
+
+    const applyRows = (nextRows: EditorRow[], message?: string) => {
+        pushHistory();
+        rows = nextRows;
+        selectedKeys = new Set();
+        splittingKey = null;
+        splitDraft = null;
+        renderRows();
+        renderSpeakers();
+        updateToolbar();
+        markDirty();
+        schedulePreview();
+        updateSourceLabel();
+        if (message) {
+            transcriptStatusEl.textContent = message;
+            transcriptStatusEl.className = "syfe-transcript-status";
+        }
+    };
+
+    const setTranscriptError = (message: string) => {
+        transcriptStatusEl.textContent = message;
+        transcriptStatusEl.className = "syfe-transcript-status is-error";
+    };
+
+    const getPreviewAudio = (): Promise<HTMLAudioElement> => {
+        if (previewAudio) return Promise.resolve(previewAudio);
+        if (previewLoading) return previewLoading;
+        previewLoading = (async () => {
+            const audio = document.createElement("audio");
+            audio.preload = "auto";
+            let src = audioPath;
+            if (!/^https?:\/\//i.test(audioPath)) {
+                const data = await readBinaryFile(audioPath);
+                const blob = new Blob([data], {type: audioMimeOf(audioPath)});
+                previewObjectUrl = URL.createObjectURL(blob);
+                src = previewObjectUrl;
+            }
+            audio.src = src;
+            audio.addEventListener("timeupdate", () => {
+                if (previewStopAt !== null && audio.currentTime >= previewStopAt) {
+                    audio.pause();
+                    previewStopAt = null;
+                }
+            });
+            previewAudio = audio;
+            return audio;
+        })().catch(err => {
+            previewLoading = null;
+            throw err;
+        });
+        return previewLoading;
+    };
+
+    const playAudioRange = async (start: number, end: number) => {
+        const from = Math.max(0, Number(start) || 0);
+        const to = Math.max(from + 0.2, Number(end) || from + 4);
+        try {
+            const audio = await getPreviewAudio();
+            const seekAndPlay = () => {
+                try {
+                    audio.currentTime = from;
+                } catch {
+                    // 忽略定位失败
+                }
+                previewStopAt = to;
+                const played = audio.play();
+                if (played && typeof played.catch === "function") {
+                    played.catch((e: any) => {
+                        transcriptStatusEl.textContent = `试听失败：${e?.message || e}`;
+                        transcriptStatusEl.className = "syfe-transcript-status is-error";
+                    });
+                }
+            };
+            if (audio.readyState >= 1) {
+                seekAndPlay();
+            } else {
+                const onMeta = () => {
+                    audio.removeEventListener("loadedmetadata", onMeta);
+                    seekAndPlay();
+                };
+                audio.addEventListener("loadedmetadata", onMeta);
+                try {
+                    audio.load();
+                } catch {
+                    // 忽略
+                }
+            }
+            transcriptStatusEl.textContent = `正在试听 ${formatEditableTime(from)} – ${formatEditableTime(to)}`;
+            transcriptStatusEl.className = "syfe-transcript-status";
+        } catch (e: any) {
+            setTranscriptError(`试听失败：${e?.message || e}`);
+        }
+    };
+
+    const cleanupPreview = () => {
+        if (previewTimer) {
+            clearTimeout(previewTimer);
+            previewTimer = null;
+        }
+        previewStopAt = null;
+        if (previewAudio) {
+            try {
+                previewAudio.pause();
+                previewAudio.removeAttribute("src");
+                previewAudio.load();
+            } catch {
+                // 忽略
+            }
+            previewAudio = null;
+        }
+        if (previewObjectUrl) {
+            try {
+                URL.revokeObjectURL(previewObjectUrl);
+            } catch {
+                // 忽略
+            }
+            previewObjectUrl = null;
+        }
+        previewLoading = null;
+    };
+
+    const readSpeakerEntries = (): SpeakerNameEntry[] => speakerListCache.map((summary, idx) => {
+        const input = speakersListEl.querySelector(`[data-speaker-name="${idx}"]`) as HTMLInputElement | null;
+        return {label: summary.label, name: input ? input.value : (speakerDraft[summary.label] || "")};
+    });
+
+    const applySpeakerRename = () => {
+        if (!transcriptDoc || !speakerListCache.length) return;
+        const entries = readSpeakerEntries();
+        const check = validateSpeakerRename(entries);
+        if (!check.ok) {
+            speakerStatusEl.textContent = check.error || "说话人名称无效";
+            speakerStatusEl.className = "syfe-transcript-speaker-status is-error";
+            showMessage(check.error || "说话人名称无效", 3200, "error");
+            return;
+        }
+        const mapping = new Map<string, string>();
+        for (const entry of entries) {
+            const target = (entry.name.trim() || entry.label).trim();
+            mapping.set(entry.label, target || entry.label);
+        }
+        let changedCount = 0;
+        const nextRows = rows.map(row => {
+            const label = row.speaker.trim();
+            const target = label ? mapping.get(label) : undefined;
+            if (target && target !== label) {
+                changedCount += 1;
+                return {...row, speaker: target};
+            }
+            return {...row};
+        });
+        if (!changedCount) {
+            transcriptStatusEl.textContent = "说话人名称没有变化";
+            transcriptStatusEl.className = "syfe-transcript-status";
+            return;
+        }
+        speakerDraft = {};
+        const mergeText = check.merges.length
+            ? `，并合并 ${check.merges.map(m => `${m.labels.join(" + ")} → ${m.name}`).join("；")}`
+            : "";
+        applyRows(nextRows, `已重命名说话人${mergeText}`);
+        updateSpeakerStatus();
+    };
+
+    const beginSplit = (rowKey: number) => {
+        const row = rows.find(item => item.key === rowKey);
+        if (!row) return;
+        const seg = rowToSegment(row);
+        if (!Number.isFinite(seg.start) || !Number.isFinite(seg.end) || seg.end <= seg.start) {
+            setTranscriptError("当前段落缺少有效的开始/结束时间，请先补全时间再拆分");
+            return;
+        }
+        const rowEl = rowsEl.querySelector(`[data-row-key="${rowKey}"]`) as HTMLElement | null;
+        const textarea = rowEl?.querySelector(".syfe-transcript-row__text") as HTMLTextAreaElement | null;
+        if (textarea) row.text = textarea.value;
+        const selectionStart = textarea ? textarea.selectionStart : 0;
+        const selectionEnd = textarea ? textarea.selectionEnd : 0;
+        const texts = cutTranscriptText(row.text, selectionStart, selectionEnd);
+        if (!texts.selected) {
+            if (!texts.before || !texts.after) {
+                setTranscriptError("请先在段落文本中选中要拆分出去的文本，或把光标放在段落中间再点「拆分」");
+                return;
+            }
+        } else if (!texts.before && !texts.after) {
+            setTranscriptError("选区覆盖了整段文本，请调整选区，或直接修改说话人");
+            return;
+        }
+        const times = estimateSegmentSplitTimes(seg, texts);
+        const speaker = row.speaker;
+        splitDraft = {
+            before: texts.before,
+            selected: texts.selected,
+            after: texts.after,
+            boundaryText: formatEditableTime(times.start),
+            startText: formatEditableTime(times.start),
+            endText: formatEditableTime(times.end),
+            speakerBefore: speaker,
+            speakerSelected: speaker,
+            speakerAfter: speaker,
+        };
+        splittingKey = rowKey;
+        renderRows();
+        transcriptStatusEl.textContent = texts.selected
+            ? "已按选区打开拆分面板；可为选中段指定另一位说话人与时间"
+            : "已在光标处打开两段拆分面板；请确认分界时间与前后段说话人";
+        transcriptStatusEl.className = "syfe-transcript-status";
+    };
+
+    const confirmSplit = (panel: HTMLElement) => {
+        if (splittingKey === null) return;
+        const rowIndex = rows.findIndex(row => row.key === splittingKey);
+        if (rowIndex < 0) return;
+        const row = rows[rowIndex];
+        const seg = rowToSegment(row);
+        const errorEl = panel.querySelector("[data-split-error]") as HTMLElement | null;
+        const partValue = (name: string): string | null => {
+            const input = panel.querySelector(`[data-split-text="${name}"]`) as HTMLTextAreaElement | null;
+            return input ? input.value.trim() : null;
+        };
+        const speakerValue = (name: string): string => {
+            const input = panel.querySelector(`[data-split-speaker="${name}"]`) as HTMLInputElement | null;
+            return input ? input.value.trim() : "";
+        };
+        const before = partValue("before");
+        const selected = partValue("selected");
+        const after = partValue("after");
+        const selectedMode = !!splitDraft?.selected;
+        const texts: TranscriptSplitTexts = {
+            before: before === null ? "" : before,
+            selected: selected === null ? "" : selected,
+            after: after === null ? "" : after,
+        };
+        if (selectedMode && !texts.selected) {
+            if (errorEl) errorEl.textContent = "选中段文本不能为空";
+            return;
+        }
+        let times: TranscriptSplitTimes;
+        const timeInput = (name: string): HTMLInputElement | null => panel.querySelector(`[data-split-time="${name}"]`) as HTMLInputElement | null;
+        if (selectedMode) {
+            const startInput = timeInput("start");
+            const endInput = timeInput("end");
+            const start = startInput ? parseEditableTime(startInput.value) : seg.start;
+            const end = endInput ? parseEditableTime(endInput.value) : seg.end;
+            if (start === null || end === null) {
+                if (errorEl) errorEl.textContent = "请输入有效时间码（如 1:23 或 01:23.5）";
+                return;
+            }
+            times = {start, end};
+        } else {
+            const boundaryInput = timeInput("boundary");
+            const boundary = boundaryInput ? parseEditableTime(boundaryInput.value) : null;
+            if (boundary === null) {
+                if (errorEl) errorEl.textContent = "请输入有效分界时间（如 1:23 或 01:23.5）";
+                return;
+            }
+            times = {start: boundary, end: boundary};
+        }
+        const problem = splitSegmentProblem(seg, texts, times);
+        if (problem) {
+            if (errorEl) errorEl.textContent = problem;
+            return;
+        }
+        const pieces = buildSegmentSplitPieces(seg, texts, times, {
+            ...(before !== null ? {before: speakerValue("before")} : {}),
+            ...(selected !== null ? {selected: speakerValue("selected")} : {}),
+            ...(after !== null ? {after: speakerValue("after")} : {}),
+        });
+        if (!pieces.length) {
+            if (errorEl) errorEl.textContent = "拆分后没有有效段落";
+            return;
+        }
+        const newRows = rowsFromSegments(pieces);
+        const next = [...rows.slice(0, rowIndex), ...newRows, ...rows.slice(rowIndex + 1)];
+        applyRows(next, `已拆分为 ${pieces.length} 段`);
+    };
+
+    // ---- 表单设置 ----
     void loadAudioTranscribeSettings(plugin).then(s => {
         loaded = s;
         fillForm(s);
@@ -137,6 +798,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
         statusEl.textContent = `已切换为 ${nextDef.label}`;
     });
 
+    formatSel.addEventListener("change", () => {
+        renderPreview();
+    });
+
     saveBtn.addEventListener("click", async () => {
         try {
             const saved = await saveAudioTranscribeSettings(plugin, readForm());
@@ -148,7 +813,37 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
         }
     });
 
+    // ---- 载入已有转写 ----
+    const openSeq = ++loadSeq;
+    void loadTranscriptDocument(plugin, audioPath).then(res => {
+        if (openSeq !== loadSeq) return;
+        if (!el.isConnected) return;
+        if (res.found && res.document) {
+            setTranscriptDocument(res.document);
+            if (options.focusEditor) {
+                try {
+                    editorEl.scrollIntoView({block: "nearest"});
+                } catch {
+                    // 忽略
+                }
+            }
+        } else {
+            clearDocument();
+            sourceEl.textContent = "未找到同名转写文件";
+            if (options.focusEditor) {
+                transcriptStatusEl.textContent = "未找到同名转写文件";
+                transcriptStatusEl.className = "syfe-transcript-status";
+            }
+        }
+    }).catch(() => {
+        if (openSeq !== loadSeq) return;
+        clearDocument();
+        sourceEl.textContent = "未找到同名转写文件";
+    });
+
+    // ---- 转写 ----
     startBtn.addEventListener("click", async () => {
+        loadSeq += 1;
         if (lastResult) {
             copyBtn.disabled = true;
             lastResult = null;
@@ -164,8 +859,12 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
                 statusEl.textContent = message;
             });
             lastResult = res;
-            resultEl.value = res.result.text;
-            copyBtn.disabled = !res.result.text;
+            setTranscriptDocument(transcriptDocumentFromResult(audioPath, res));
+            try {
+                editorEl.scrollIntoView({block: "nearest"});
+            } catch {
+                // 忽略
+            }
             const segInfo = res.result.segments.length ? ` · ${res.result.segments.length} 段` : "";
             const summaryInfo = res.summary ? " · 已生成摘要" : res.summaryError ? ` · 摘要失败：${res.summaryError}` : "";
             const baseStatus = `转写完成${segInfo}${summaryInfo} · 已保存：${res.outputPath}`;
@@ -215,10 +914,296 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string): Dialo
     });
 
     copyBtn.addEventListener("click", async () => {
-        if (!lastResult) return;
-        const ok = await copyText(lastResult.result.text);
+        const text = transcriptDoc
+            ? transcriptPlainText(rowsToSegments())
+            : (lastResult?.result.text || resultEl.value || "");
+        if (!text.trim()) return;
+        const ok = await copyText(text);
         showMessage(ok ? "已复制转写文本" : "复制失败", 2000, ok ? "info" : "error");
     });
+
+    // ---- 编辑器交互 ----
+    newBtn.addEventListener("click", () => {
+        loadSeq += 1;
+        const doc: AudioTranscriptDocument = {
+            audioPath,
+            path: null,
+            format: (formatSel.value as AudioTranscriptFormat) || loaded.outputFormat || "md",
+            segments: [],
+            meta: {},
+        };
+        transcriptDoc = doc;
+        rows = rowsFromSegments([{start: 0, end: 2, text: ""}]);
+        selectedKeys = new Set();
+        history = [];
+        splittingKey = null;
+        splitDraft = null;
+        speakerDraft = {};
+        savedSignature = "";
+        transcriptStatusEl.textContent = "已新建空白草稿；填写文本与时间后点击「保存修改」";
+        transcriptStatusEl.className = "syfe-transcript-status";
+        renderAll();
+        const firstText = rowsEl.querySelector(".syfe-transcript-row__text") as HTMLTextAreaElement | null;
+        firstText?.focus();
+    });
+
+    addBtn.addEventListener("click", () => {
+        if (!transcriptDoc) return;
+        const selectedIndexes = rows
+            .map((row, idx) => selectedKeys.has(row.key) ? idx : -1)
+            .filter(idx => idx >= 0);
+        const at = selectedIndexes.length ? Math.max(...selectedIndexes) + 1 : rows.length;
+        const prev = at > 0 ? rows[at - 1] : null;
+        const next = at < rows.length ? rows[at] : null;
+        const prevEnd = prev ? parseEditableTime(prev.endText) : null;
+        const prevStart = prev ? parseEditableTime(prev.startText) : null;
+        const nextStart = next ? parseEditableTime(next.startText) : null;
+        const start = prevEnd !== null && prevEnd >= 0
+            ? prevEnd
+            : (prevStart !== null && prevStart >= 0 ? prevStart : (nextStart !== null && nextStart > 0 ? Math.max(0, nextStart - 2) : 0));
+        const end = nextStart !== null && nextStart > start ? Math.min(start + 2, nextStart) : start + 2;
+        const speaker = prev?.speaker || next?.speaker || "";
+        const newRow: EditorRow = {
+            key: nextRowKey++,
+            startText: formatEditableTime(start),
+            endText: formatEditableTime(Math.max(start, end)),
+            speaker,
+            text: "",
+        };
+        const nextRows = [...rows.slice(0, at), newRow, ...rows.slice(at)];
+        applyRows(nextRows, `已在第 ${at + 1} 段插入空白段落`);
+        const textarea = rowsEl.querySelector(`[data-row-key="${newRow.key}"] .syfe-transcript-row__text`) as HTMLTextAreaElement | null;
+        textarea?.focus();
+    });
+
+    mergeBtn.addEventListener("click", () => {
+        if (!transcriptDoc) return;
+        const indexes = rows
+            .map((row, idx) => selectedKeys.has(row.key) ? idx : -1)
+            .filter(idx => idx >= 0)
+            .sort((a, b) => a - b);
+        const error = validateTranscriptSegments(rowsToSegments());
+        if (error) {
+            setTranscriptError(`合并前请先修正：${error}`);
+            return;
+        }
+        const result = mergeTranscriptSegments(rowsToSegments(), indexes);
+        if (!result.ok || !result.merged || result.index === undefined) {
+            setTranscriptError(result.error || "合并失败");
+            return;
+        }
+        const first = indexes[0];
+        const last = indexes[indexes.length - 1];
+        const mergedRow: EditorRow = {
+            key: nextRowKey++,
+            startText: formatEditableTime(result.merged.start),
+            endText: formatEditableTime(result.merged.end),
+            speaker: result.merged.speaker || "",
+            text: result.merged.text,
+        };
+        const nextRows = [...rows.slice(0, first), mergedRow, ...rows.slice(last + 1)];
+        applyRows(nextRows, `已合并 ${indexes.length} 段`);
+    });
+
+    deleteBtn.addEventListener("click", () => {
+        if (!transcriptDoc || !selectedKeys.size) return;
+        const count = selectedKeys.size;
+        const nextRows = rows.filter(row => !selectedKeys.has(row.key));
+        applyRows(nextRows, `已删除 ${count} 段`);
+    });
+
+    undoBtn.addEventListener("click", () => {
+        const prev = history.pop();
+        if (!prev) return;
+        rows = prev;
+        selectedKeys = new Set();
+        splittingKey = null;
+        splitDraft = null;
+        renderRows();
+        renderSpeakers();
+        updateToolbar();
+        markDirty();
+        schedulePreview();
+        updateSourceLabel();
+        transcriptStatusEl.textContent = "已撤销上一步编辑";
+        transcriptStatusEl.className = "syfe-transcript-status";
+    });
+
+    applySpeakersBtn.addEventListener("click", () => applySpeakerRename());
+
+    speakersListEl.addEventListener("input", (event) => {
+        const target = event.target as HTMLInputElement | null;
+        if (!target?.classList.contains("syfe-transcript-speaker__name")) return;
+        const idx = Number(target.dataset.speakerName);
+        const summary = speakerListCache[idx];
+        if (summary) speakerDraft[summary.label] = target.value;
+        updateSpeakerStatus();
+    });
+
+    speakersListEl.addEventListener("click", (event) => {
+        const target = (event.target as HTMLElement | null)?.closest("[data-speaker-preview]") as HTMLElement | null;
+        if (!target) return;
+        const idx = Number(target.dataset.speakerPreview);
+        const summary = speakerListCache[idx];
+        if (!summary) return;
+        const range = speakerPreviewRange(summary.firstStart, summary.firstEnd);
+        if (!range) {
+            setTranscriptError(`说话人「${summary.label}」没有可试听的时间信息`);
+            return;
+        }
+        void playAudioRange(range.start, range.end);
+    });
+
+    rowsEl.addEventListener("input", (event) => {
+        const target = event.target as HTMLInputElement | HTMLTextAreaElement | null;
+        const rowEl = target?.closest("[data-row-key]") as HTMLElement | null;
+        if (!target || !rowEl) return;
+        const key = Number(rowEl.dataset.rowKey);
+        const row = rows.find(item => item.key === key);
+        if (!row) return;
+        if (target.classList.contains("syfe-transcript-row__start")) row.startText = target.value;
+        else if (target.classList.contains("syfe-transcript-row__end")) row.endText = target.value;
+        else if (target.classList.contains("syfe-transcript-row__speaker")) row.speaker = target.value;
+        else if (target.classList.contains("syfe-transcript-row__text")) row.text = target.value;
+        else return;
+        markDirty();
+        schedulePreview();
+    });
+
+    rowsEl.addEventListener("change", (event) => {
+        const target = event.target as HTMLInputElement | null;
+        if (!target) return;
+        const rowEl = target.closest("[data-row-key]") as HTMLElement | null;
+        if (!rowEl) return;
+        const key = Number(rowEl.dataset.rowKey);
+        if (target.classList.contains("syfe-transcript-row__check")) {
+            if (target.checked) selectedKeys.add(key);
+            else selectedKeys.delete(key);
+            rowEl.classList.toggle("is-selected", target.checked);
+            updateToolbar();
+            return;
+        }
+        if (target.classList.contains("syfe-transcript-row__speaker")) {
+            const row = rows.find(item => item.key === key);
+            if (row) row.speaker = target.value;
+            renderSpeakers();
+            markDirty();
+            schedulePreview();
+        }
+    });
+
+    rowsEl.addEventListener("click", (event) => {
+        const target = event.target as HTMLElement | null;
+        if (!target) return;
+        const confirmBtn = target.closest("[data-split-confirm]") as HTMLElement | null;
+        if (confirmBtn) {
+            const panel = confirmBtn.closest("[data-split-key]") as HTMLElement | null;
+            if (panel) confirmSplit(panel);
+            return;
+        }
+        const cancelBtn = target.closest("[data-split-cancel]") as HTMLElement | null;
+        if (cancelBtn) {
+            splittingKey = null;
+            splitDraft = null;
+            renderRows();
+            transcriptStatusEl.textContent = "已取消拆分";
+            transcriptStatusEl.className = "syfe-transcript-status";
+            return;
+        }
+        const rowEl = target.closest("[data-row-key]") as HTMLElement | null;
+        if (!rowEl) return;
+        const key = Number(rowEl.dataset.rowKey);
+        const rowIndex = rows.findIndex(item => item.key === key);
+        if (rowIndex < 0) return;
+        const row = rows[rowIndex];
+        if (target.closest(".syfe-transcript-row__split")) {
+            beginSplit(key);
+            return;
+        }
+        if (target.closest(".syfe-transcript-row__remove")) {
+            applyRows([...rows.slice(0, rowIndex), ...rows.slice(rowIndex + 1)], "已删除段落");
+            return;
+        }
+        if (target.closest(".syfe-transcript-row__play")) {
+            const seg = rowToSegment(row);
+            if (!Number.isFinite(seg.start) || seg.start < 0) {
+                setTranscriptError(`第 ${rowIndex + 1} 段开始时间无效`);
+                return;
+            }
+            const end = Number.isFinite(seg.end) && seg.end > seg.start ? seg.end : undefined;
+            const range = speakerPreviewRange(seg.start, end);
+            if (range) void playAudioRange(range.start, range.end);
+        }
+    });
+
+    saveEditBtn.addEventListener("click", async () => {
+        if (!transcriptDoc) return;
+        const segments = rowsToSegments();
+        const error = validateTranscriptSegments(segments);
+        if (error) {
+            setTranscriptError(error);
+            showMessage(error, 3200, "error");
+            return;
+        }
+        saveEditBtn.disabled = true;
+        try {
+            const outcome = await saveTranscriptDocument(plugin, {...transcriptDoc, segments}, {
+                format: (formatSel.value as AudioTranscriptFormat) || transcriptDoc.format,
+            });
+            transcriptDoc = outcome.document;
+            savedSignature = rowsSignature();
+            updateSourceLabel();
+            markDirty();
+            renderPreview();
+            const extra = outcome.updatedPaths.length > 1 ? `，同时同步 ${outcome.updatedPaths.length} 个文件` : "";
+            const companion = outcome.companionPath ? `，已补建 JSON 源 ${outcome.companionPath}` : "";
+            const failed = outcome.failed.length
+                ? `；有 ${outcome.failed.length} 个文件写入失败：${outcome.failed.map(f => f.path).join("、")}`
+                : "";
+            transcriptStatusEl.textContent = `已保存：${outcome.path}${extra}${companion}${failed}`;
+            transcriptStatusEl.className = `syfe-transcript-status${outcome.failed.length ? " is-error" : ""}`;
+            showMessage("转写修改已保存", 2200, "info");
+        } catch (e: any) {
+            setTranscriptError(`保存失败：${e?.message || e}`);
+            showMessage(`保存失败：${e?.message || e}`, 4200, "error");
+        } finally {
+            saveEditBtn.disabled = false;
+        }
+    });
+
+    exportBtn.addEventListener("click", async () => {
+        if (!transcriptDoc) return;
+        const segments = rowsToSegments();
+        const error = validateTranscriptSegments(segments);
+        if (error) {
+            setTranscriptError(error);
+            showMessage(error, 3200, "error");
+            return;
+        }
+        const fmt = (formatSel.value as AudioTranscriptFormat) || transcriptDoc.format;
+        exportBtn.disabled = true;
+        try {
+            const outcome = await saveTranscriptDocument(plugin, {...transcriptDoc, segments}, {format: fmt, asNew: true});
+            transcriptStatusEl.textContent = `已导出副本：${outcome.path}（${outcome.format}）`;
+            transcriptStatusEl.className = "syfe-transcript-status";
+            showMessage(`已导出副本：${basename(outcome.path)}`, 2600, "info");
+        } catch (e: any) {
+            setTranscriptError(`导出失败：${e?.message || e}`);
+            showMessage(`导出失败：${e?.message || e}`, 4200, "error");
+        } finally {
+            exportBtn.disabled = false;
+        }
+    });
+
+    // 初始状态：先展示空态，等待异步载入已有转写
+    renderAll();
+
+    // 对话框销毁时释放试听 Audio 与 object URL
+    const originalDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        cleanupPreview();
+        originalDestroy();
+    };
 
     return dialog;
 }

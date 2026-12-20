@@ -138,6 +138,7 @@
   "openRecorder": "Media recorder",
   "openQuickNote": "Quick dictation to note (audio not saved)",
   "transcribeActiveAudio": "Transcribe current audio",
+  "editActiveAudioTranscript": "Edit current audio transcript (segments / split & merge / speakers)",
   "openAudioTools": "Audio tools (WAV / split / cleanup)",
   "openMediaShortcuts": "Media shortcuts & leave behavior",
   "openMediaSwitcher": "Media Switcher (path / URL / video ID)",
