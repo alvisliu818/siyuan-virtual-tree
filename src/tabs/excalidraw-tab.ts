@@ -13,8 +13,7 @@ import {readTextFile, writeBinaryFile, writeFile, mkdir} from "../api/file";
 import {httpRequest} from "../api/http";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openSiyuanDocById} from "../components/siyuan-new-doc";
 import {resolveWikilink} from "../utils/wikilink";
@@ -279,7 +278,7 @@ export async function createNewExcalidraw(plugin: IPluginForExcalidrawTab, dir?:
     }
 }
 
-export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -304,7 +303,7 @@ export function openExcalidrawTab(plugin: IPluginForExcalidrawTab, path: string,
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

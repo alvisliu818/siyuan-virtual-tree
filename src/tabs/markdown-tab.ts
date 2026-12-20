@@ -32,8 +32,7 @@ import {findMediaEmbeddings} from "../utils/media-timestamp";
 import {currentPreviewTheme, parseExcalidrawEmbed, readExcalidrawEmbed, renderExcalidrawEmbed} from "../utils/excalidraw-preview";
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {getCurrentViewSettings, rememberCurrentViewPath, resolveCurrentViewMode, type CurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
@@ -93,6 +92,19 @@ function attachCm6ScrollRecorder(
     }, {passive: true});
 }
 
+const restoredScrollPaths = new Set<string>();
+
+function buildCenteredCursorOptions(config: EditorConfig) {
+    if (config.cm6CenteredCursor !== true) return undefined;
+    return {
+        radius: config.cm6CenteredCursorRadius ?? 50,
+        smoothness: config.cm6CenteredCursorSmoothness ?? 25,
+        instantEdit: config.cm6CenteredCursorInstantEdit !== false,
+        enableMouse: config.cm6CenteredCursorMouse === true,
+        enableSelection: config.cm6CenteredCursorSelection === true,
+    };
+}
+
 /** 按配置的定位模式恢复：top / bottom / cursor(上次光标行) / scroll(上次像素位置)。 */
 function restoreCm6ScrollPosition(
     host: HTMLElement,
@@ -102,10 +114,16 @@ function restoreCm6ScrollPosition(
     isCurrent: () => boolean,
 ): void {
     if (plugin.config.rememberScrollPosition === false) return;
-    const saved = getScrollPosition(path);
-    if (!saved) return;
     const mode = plugin.config.scrollingRestoreMode || "cursor";
     if (mode === "top") return;
+    if (plugin.config.scrollingRestoreInitialOnly === true) {
+        if (restoredScrollPaths.has(path)) return;
+        restoredScrollPaths.add(path);
+    }
+    const saved = getScrollPosition(path);
+    if (!saved && mode !== "bottom") return;
+    const delayRaw = Number(plugin.config.scrollingRestoreDelay);
+    const delay = Number.isFinite(delayRaw) ? Math.max(0, Math.min(5000, Math.floor(delayRaw))) : 300;
     const scroller = findCm6Scroller(host);
     const apply = (): void => {
         if (!isCurrent() || !host.isConnected) return;
@@ -113,20 +131,21 @@ function restoreCm6ScrollPosition(
             if (scroller) scroller.scrollTop = scroller.scrollHeight;
             return;
         }
+        if (!saved) return;
         if (mode === "scroll" && saved.scrollTop !== undefined && scroller) {
             scroller.scrollTop = saved.scrollTop;
             return;
         }
         cm.revealLine(saved.line, false);
     };
-    setTimeout(apply, 300);
-    if (mode === "bottom" || (mode === "scroll" && saved.scrollTop !== undefined)) {
+    setTimeout(apply, delay);
+    if (mode === "bottom" || (mode === "scroll" && saved?.scrollTop !== undefined)) {
         // 图片/富渲染/代码卡异步测量完成后内容高度会变化，补一次落点。
         setTimeout(() => {
             if (!isCurrent() || !scroller?.isConnected) return;
             if (mode === "bottom") scroller.scrollTop = scroller.scrollHeight;
-            else if (saved.scrollTop !== undefined) scroller.scrollTop = saved.scrollTop;
-        }, 800);
+            else if (saved?.scrollTop !== undefined) scroller.scrollTop = saved.scrollTop;
+        }, delay + 500);
     }
 }
 
@@ -984,7 +1003,7 @@ async function restyleReadingCodeBlocks(host: HTMLElement): Promise<void> {
 }
 
 // 打开 Markdown Tab(同文件去重,聚焦已有 Tab;mode 指定初始模式)
-export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, mode?: MarkdownMode, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean }): void {
     // 统一正斜杠:入口(资源管理器/挂载配置/接管/反链)可能带反斜杠。不归一会
     // 同一文件两种 key 并存 —— Monaco URI 相同(Map key 不同)→ createModel 抛
     // "Cannot add model because it already exists",且页签复用检查也失效(实测)
@@ -1043,7 +1062,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             data: {path, mode, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 
@@ -2055,7 +2074,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         autoFoldOnLoad: plugin.config.cm6FoldAutoFold !== false,
                     },
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
-                    centeredCursor: plugin.config.cm6CenteredCursor === true,
+                    centeredCursor: buildCenteredCursorOptions(plugin.config),
                     formatToolbar: plugin.config.cm6FormatToolbar === true && isMarkdownFile(path),
                     plugin,
                     vaultLogDiff: true,
@@ -2291,7 +2310,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         autoFoldOnLoad: plugin.config.cm6FoldAutoFold !== false,
                     },
                     chineseWordSelect: plugin.config.cm6ChineseWordSelect !== false,
-                    centeredCursor: plugin.config.cm6CenteredCursor === true,
+                    centeredCursor: buildCenteredCursorOptions(plugin.config),
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
                     previewMaxHeight: plugin.config.siyuanBlockPreviewMaxHeight,
                     blockRefFormat: plugin.config.siyuanBlockRefFormat,

@@ -33,8 +33,7 @@ import {
 import {toSystemPath} from "../utils/system-path";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
 import {openFileTab} from "./editor-tab";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
     getKernel, getKernelChoice, loadKernelChoices,
@@ -206,7 +205,7 @@ function fitEditorHeight(host: HTMLElement, editor: monaco.editor.IStandaloneCod
 }
 
 // 打开 Notebook Tab(同文件去重,聚焦已有 Tab)
-export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -237,7 +236,7 @@ export function openNotebookTab(plugin: IPluginForNotebookTab, path: string, opt
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

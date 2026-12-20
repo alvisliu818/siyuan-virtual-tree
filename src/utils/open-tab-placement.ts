@@ -3,7 +3,23 @@
 // 只调整本插件通过 openTab 打开的页签:末尾 / 开头 / 当前页签之后。
 // 复用思源 TabPanel 的 children 数组与页签头/面板的 DOM 顺序,不修改页签内容。
 import {openTab} from "siyuan";
-import {getNewTabPlacement} from "./open-tab-settings";
+import {getNewTabPlacement, type NewTabPlacement} from "./open-tab-settings";
+
+let placementOverrideStack: NewTabPlacement[] = [];
+
+/** 临时覆盖下一次（及其嵌套）openTabWithPlacement 的新页签位置，供修饰键点击行为使用。 */
+export function withNewTabPlacementOverride<T>(placement: NewTabPlacement, fn: () => T): T {
+    placementOverrideStack.push(placement);
+    try {
+        return fn();
+    } finally {
+        placementOverrideStack.pop();
+    }
+}
+
+function effectivePlacement(): NewTabPlacement {
+    return placementOverrideStack.length ? placementOverrideStack[placementOverrideStack.length - 1] : getNewTabPlacement();
+}
 
 function activeHead(): HTMLElement | null {
     return document.querySelector(".layout-tab-bar .item--focus");
@@ -11,21 +27,22 @@ function activeHead(): HTMLElement | null {
 
 /** 包装思源 openTab:打开后按设置放置新页签。 */
 export function openTabWithPlacement(options: any): Promise<any> {
-    const prevHead = getNewTabPlacement() === "afterCurrent" ? activeHead() : null;
+    const placement = effectivePlacement();
+    const prevHead = placement === "afterCurrent" ? activeHead() : null;
     const result: any = openTab(options);
     // 移动端 openTab 可能是空实现并返回 undefined,不能直接 .then。
     if (!result || typeof result.then !== "function") {
         return Promise.resolve(result);
     }
     return result.then((tab: any) => {
-        placeNewTab(tab, prevHead);
+        placeNewTab(tab, prevHead, placement);
         return tab;
     });
 }
 
 /** 把一个刚打开的页签移动到设置位置;失败时保持思源默认的末尾位置。 */
-export function placeNewTab(tab: any, prevHead: HTMLElement | null): void {
-    const placement = getNewTabPlacement();
+export function placeNewTab(tab: any, prevHead: HTMLElement | null, placementOverride?: NewTabPlacement): void {
+    const placement = placementOverride ?? getNewTabPlacement();
 
     // openTab 可能返回 SiYuan 的 Tab(headElement 在自身),也可能返回插件自定义
     // Tab 实例(headElement 在 .parent)。两种层级都归一化到 TabPanel.children 里的项。

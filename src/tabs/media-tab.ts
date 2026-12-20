@@ -48,8 +48,7 @@ import {
     type MediaShortcutAction,
 } from "../utils/media-prefs";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 // 分屏记笔记:把当前时间戳链接插进可见的 Markdown 页签光标处(快捷键可在设置里改)
 import {insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, replaceVisibleMarkdown} from "./markdown-tab";
@@ -158,7 +157,7 @@ function formatDuration(sec: number): string {
 
 // 打开播放器 Tab(同文件去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -201,7 +200,7 @@ export function openMediaTab(plugin: IPluginForMediaTab, path: string, opts?: { 
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

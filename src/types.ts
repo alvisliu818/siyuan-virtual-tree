@@ -124,6 +124,16 @@ export interface EditorConfig {
     /** 块级最后编辑时间标签（tracetime 按功能实现） */
     tracetimeBlocks: boolean;
     cm6CenteredCursor: boolean;
+    /** scrolling centered cursor 细化：触发距离 0–100（%，50=视口内 1/4 区域，0=完全居中） */
+    cm6CenteredCursorRadius: number;
+    /** scrolling centered cursor 细化：平滑度 0–100（0=立即跳转） */
+    cm6CenteredCursorSmoothness: number;
+    /** scrolling centered cursor 细化：编辑输入时立即滚动（不做平滑动画） */
+    cm6CenteredCursorInstantEdit: boolean;
+    /** scrolling centered cursor 细化：鼠标点击/拖动光标也触发 */
+    cm6CenteredCursorMouse: boolean;
+    /** scrolling centered cursor 细化：鼠标选区也触发 */
+    cm6CenteredCursorSelection: boolean;
     /** sync-embeds 按功能移植：卡片内实时编辑写回、标题/块区间、动态日期与显示选项 */
     syncEmbedsEditable: boolean;
     syncEmbedsShowTitle: boolean;
@@ -147,6 +157,12 @@ export interface EditorConfig {
     scrollingRibbonButtons: boolean;
     /** scrolling remember file state：重新打开文件时的定位方式 */
     scrollingRestoreMode: "top" | "bottom" | "cursor" | "scroll";
+    /** scrolling remember file state：恢复位置前的延迟（ms） */
+    scrollingRestoreDelay: number;
+    /** scrolling remember file state：本次会话每个文件只恢复一次 */
+    scrollingRestoreInitialOnly: boolean;
+    /** scrolling remember file state：位置只在插件卸载/退出时落盘 */
+    scrollingRememberSaveOnExitOnly: boolean;
     /** scrolling remember file state：最多记住多少个文件的位置，0 表示不限制 */
     scrollingRememberLimit: number;
     /** scrolling remember file state：超过上限时保留最旧记录（默认保留最近使用） */
@@ -645,6 +661,11 @@ export const DEFAULT_CONFIG: EditorConfig = {
     runOutputMaxHeight: 320,
     tracetimeBlocks: true,        // 块级编辑时间标签默认开
     cm6CenteredCursor: false,     // 居中光标(打字机模式)默认关,避免抢滚动
+    cm6CenteredCursorRadius: 50,
+    cm6CenteredCursorSmoothness: 25,
+    cm6CenteredCursorInstantEdit: true,
+    cm6CenteredCursorMouse: false,
+    cm6CenteredCursorSelection: false,
     syncEmbedsEditable: true,
     syncEmbedsShowTitle: true,
     syncEmbedsCallout: false,
@@ -662,6 +683,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     scrollingMathJaxScroll: false,
     scrollingRibbonButtons: false,
     scrollingRestoreMode: "cursor",
+    scrollingRestoreDelay: 300,
+    scrollingRestoreInitialOnly: false,
+    scrollingRememberSaveOnExitOnly: false,
     scrollingRememberLimit: 2000,
     scrollingRememberKeepOldest: false,
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度

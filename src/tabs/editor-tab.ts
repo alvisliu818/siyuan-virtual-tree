@@ -25,8 +25,7 @@ import {openPdfTab} from "./pdf-tab";
 import {openExcalidrawTab} from "./excalidraw-tab";
 import {openCanvasTab} from "./canvas-tab";
 import {openCodeOutlineDialog} from "../components/code-outline-dialog";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
     getModel,
@@ -172,6 +171,8 @@ export interface OpenTabOptions {
     preview?: boolean;
     /** Ctrl/Cmd/中键点击:强制新页签,忽略同路径去重 */
     forceNewTab?: boolean;
+    /** 显式在当前页签打开（修饰键行为覆盖总是新开页签） */
+    forceSameTab?: boolean;
     /** PDF 深链：打开后跳到指定页并高亮选区文本 */
     pdfPage?: number;
     pdfSelection?: string;
@@ -314,7 +315,7 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any).then((t: any) => applyFileTabHeadIcon(t, path, "iconFile"));
 }
 
