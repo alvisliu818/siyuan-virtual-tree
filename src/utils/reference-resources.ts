@@ -108,7 +108,30 @@ export interface BuiltinReferenceSeed {
     feature: string;
     status: ReferenceResourceStatus;
     note: string;
+    taskType?: string;
+    completedAt?: string;
+    referencedFeatures?: string;
+    referenceVersion?: string;
+    referenceCommit?: string;
+    unreferencedFeatures?: string;
+    newCommits?: string;
+    newFeatures?: string;
+    newVersion?: string;
 }
+
+type BuiltinReferenceOverride = {
+    status?: ReferenceResourceStatus;
+    note?: string;
+    taskType?: string;
+    completedAt?: string;
+    referencedFeatures?: string;
+    referenceVersion?: string;
+    referenceCommit?: string;
+    unreferencedFeatures?: string;
+    newCommits?: string;
+    newFeatures?: string;
+    newVersion?: string;
+};
 
 type BuiltinSeedTuple = [string, string, string, string, string, string, string, string[], string];
 
@@ -246,7 +269,7 @@ const BUILTIN_OBSIDIAN_SEEDS: BuiltinSeedTuple[] = [
     ["virtual-tree","Virtual Tree","虚拟文档树：挂载思源文档/笔记本与本地/网盘目录","","","","",["工具","Obsidian 插件"],"虚拟文档树"]
 ];
 
-const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus; note?: string}> = {
+const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
     "tine-kernel": {
         status: "excluded",
         note: "强依赖 Tine Rust 常驻索引内核（外部可执行、HTTP RPC/SSE/SQLite），按此前约定不迁移。",
@@ -270,6 +293,19 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus
     "plugin-community": {
         status: "included",
         note: "已并入社区插件市场（Obsidian 社区 / 思源集市）。",
+    },
+    "llm-hub": {
+        status: "included",
+        note: "0.6.283 对照 my obsidian modules/llm-hub 按功能并入剩余本地能力：Agent Skills（/data/ai-skills/<id>/ 的 SKILL.md frontmatter、references/、scripts/、workflows/，3 个默认启用内置技能〔思源 Markdown 写作、Whiteboard/Canvas 规划、笔记检索与归纳〕，技能管理对话框新建/复制内置/编辑/删除技能与文件/启用，聊天按会话勾选启用、/技能id 斜杠临时调用、系统提示注入技能说明、向模型暴露 skill_list/skill_read/skill_run_script/skill_run_workflow 工具并接入 tool_call 循环，脚本执行前确认、.js/.mjs/.cjs 优先 node 回退 Electron Node、.py/.sh/.ps1、30 秒超时）、AI 对话历史与工作流执行日志可选加密（PBKDF2-SHA256 200000 次 + AES-256-GCM 自包含信封；ai-log-security.json 存 salt/verifier/encryptChat/encryptWorkflow，密码仅会话内存缓存；安全对话框支持设置/解锁/锁定/分项开关即时迁移重加密或解密/修改密码重加密/验证后移除密码；锁定后读取保存阻断并在聊天重开与工作流历史点击时弹密码框解锁）、工作流执行历史（ai-workflow-history.json 最多 40 条记录名称/路径/开始时间/耗时/结果/错误/日志/结果变量，工作流对话框历史面板列表/详情/清空，运行后自动记录并受加密开关控制）、AI 回答朗读（每条助手回答朗读按钮调用语音面板/系统 TTS，发送区「朗读回答」开关持久化 localStorage syfe-ai-readaloud 并在成功后自动朗读最终回答）；参考完成 2026-12-20，任务类型：功能补齐/功能迁移，参考时上游版本与提交 obsidian-my-obsidian@0.2.52 / 4adcee447（llm-hub@0.39.5）；未参考/简化：上游 RSA 密钥对信封（改用 PBKDF2+AES-GCM 自包含信封）、.codex/skills 与 .agents/skills 外部发现/生成（改用 /data/ai-skills 内置+自定义）、.ts/.rb 脚本执行、speech-popup 听写自动发送、live voice 实时对话、外部 CLI backend 配置界面之外的语音实时增强、Discord/Dashboard 等外部集成、额外联网搜索 provider；参考后上游新提交/新功能/新版本：无（fetch 后 origin/main 仍 b5ed3f937 / 0.2.52，本地 HEAD 4adcee447 领先 2 个提交均为已排除 Tine 方向；llm-hub 仍 0.39.5）。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-20T18:10",
+        referencedFeatures: "Agent Skills：/data/ai-skills/<id>/ 目录与 SKILL.md frontmatter（name/description）解析；references/ 参考资料、scripts/ 可执行脚本（.js/.mjs/.cjs 优先 node、回退 Electron Node；.py/.sh/.ps1；30 秒超时；执行前确认）、workflows/ hub-workflow 工作流；3 个默认启用内置技能（思源 Markdown 写作、思源 Whiteboard/Canvas 规划、思源笔记检索与归纳）；技能管理对话框（新建、复制内置为自定义、编辑保存、删除技能与文件、新建参考/脚本/工作流、启用勾选）；聊天按会话技能弹层勾选启用并持久化 localStorage syfe-ai-skills-active；/技能id 斜杠候选临时调用并插入「请使用技能「…」：」；发送时系统提示注入本次激活技能的 SKILL.md 说明与文件清单，工具定义暴露 skill_list、skill_read、skill_run_script、skill_run_workflow 并接入聊天 tool_call 循环与脚本确认弹窗。\nAI 日志安全：PBKDF2-SHA256 200000 次派生 + AES-256-GCM 自包含加密信封；ai-log-security.json 保存 salt/verifier/encryptChat/encryptWorkflow 且密码仅本会话内存缓存；安全对话框设置密码（≥4 位并确认）后立即加密已有明文对话历史与工作流日志；解锁/锁定本会话；分项开关加密范围保存时即时加密/解密已有文件；修改密码并重加密；验证后解密日志并移除密码；锁定状态读取/写入阻断并提示，重新打开 AI 对话或点击工作流历史时密码解锁。\n工作流执行历史：ai-workflow-history.json 最多 40 条执行记录（名称、路径、开始时间、耗时、成功/失败、错误、日志、结果变量）；工作流运行结束自动记录；工作流对话框「历史 (N)」面板列表/详情/清空/收起；历史加密时点击历史弹密码框解锁，锁定运行保存保护与错误提示。\nAI 回答朗读：助手每条回答附「朗读」按钮，点击调用 speakText 走语音面板/系统 TTS（kind=text）；发送区「朗读回答」复选框持久化 localStorage syfe-ai-readaloud，成功后自动朗读最终回答。",
+        referenceVersion: "obsidian-my-obsidian@0.2.52 / llm-hub@0.39.5",
+        referenceCommit: "4adcee447",
+        unreferencedFeatures: "上游 RSA 密钥对日志加密信封格式（本实现为 PBKDF2-SHA256+AES-256-GCM 自包含 JSON envelope）；外部 .codex/skills、.agents/skills 技能发现与写入（本实现为 /data/ai-skills 内置+自定义）；.ts/.rb 脚本执行（支持 .js/.mjs/.cjs/.py/.sh/.ps1）；speech-popup 听写自动发送；live voice 实时语音对话；Claude/Codex/Antigravity 等外部 CLI backend 的 LLM Hub 配置界面；Discord/Dashboard 等外部集成；额外联网搜索 provider 接入。",
+        newCommits: "无（参考完成后执行 git fetch：origin/main 仍为 b5ed3f937〔2026-12-16〕；本地参考 HEAD 4adcee447 领先 origin/main 的 b1d4270b3、4adcee447 均为已排除的 Tine 方向提交）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.52，modules/llm-hub 仍 0.39.5）",
     },
     "sync-engine": {
         status: "included",
@@ -519,6 +555,15 @@ function toBuiltinSeeds(settings: ReferenceResourceSettings): BuiltinReferenceSe
             feature,
             status: override.status || "included",
             note: override.note || "",
+            taskType: override.taskType,
+            completedAt: override.completedAt,
+            referencedFeatures: override.referencedFeatures,
+            referenceVersion: override.referenceVersion,
+            referenceCommit: override.referenceCommit,
+            unreferencedFeatures: override.unreferencedFeatures,
+            newCommits: override.newCommits,
+            newFeatures: override.newFeatures,
+            newVersion: override.newVersion,
         });
     }
     seeds.push(...BUILTIN_EXTRA_RESOURCES.map((item) => ({...item, tags: [...item.tags]})));
@@ -549,15 +594,15 @@ function seedToResource(seed: BuiltinReferenceSeed, settings: ReferenceResourceS
         tags: stringList(seed.tags),
         note: seed.note,
         feature: seed.feature,
-        taskType: "功能迁移",
-        completedAt: "",
-        referencedFeatures: "",
-        referenceVersion: "",
-        referenceCommit: "",
-        unreferencedFeatures: "",
-        newCommits: "",
-        newFeatures: "",
-        newVersion: "",
+        taskType: seed.taskType || "功能迁移",
+        completedAt: normalizeReferenceDateTime(seed.completedAt || ""),
+        referencedFeatures: seed.referencedFeatures || "",
+        referenceVersion: seed.referenceVersion || "",
+        referenceCommit: seed.referenceCommit || "",
+        unreferencedFeatures: seed.unreferencedFeatures || "",
+        newCommits: seed.newCommits || "",
+        newFeatures: seed.newFeatures || "",
+        newVersion: seed.newVersion || "",
         favorite: false,
         builtin: true,
         createdAt: now,
