@@ -20,6 +20,7 @@ import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp
 import {isMobileFrontend} from "../utils/platform";
 import {canShareWithOtherApps, shareFileToOtherApps, openFileWithOtherApps} from "../utils/system-share";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMarkdownFile, isMediaFile, getMediaKind} from "../constants";
+import {isAudioTrackPath} from "../utils/audio-library";
 import {isVirtualPath, getMountsUnder, getMountList, normDirKey} from "../utils/virtual-tree";
 import {isBaiduPath} from "../utils/baidu-path";
 import {isOneDrivePath} from "../utils/onedrive-path";
@@ -1823,6 +1824,14 @@ export function showFileTreeMenu(
                 icon: "iconSearch",
                 label: isDir ? "加入搜索索引（含子目录）" : "加入搜索索引",
                 click: () => void indexFileTreePath(actions.plugin, path, isDir),
+            });
+        }
+        // 音频转写队列：单个音频或整个文件夹（递归）加入队列并打开队列弹窗
+        if (actions.plugin && ((isDir && !isAudioTrackPath(path)) || (!isDir && isAudioTrackPath(path)))) {
+            menu.addItem({
+                icon: "iconRecord",
+                label: isDir ? "将文件夹内录音加入转写队列…" : "加入转写队列…",
+                click: () => void actions.plugin.enqueueAudioTranscriptionsFromMenu?.(path),
             });
         }
     }

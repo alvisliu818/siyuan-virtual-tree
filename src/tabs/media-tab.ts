@@ -17,6 +17,7 @@ import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAudioTranscribeDialog} from "../components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "../components/audio-tools-dialog";
 import {openAudioRecordingPanelDialog} from "../components/audio-recording-panel-dialog";
+import {openAudioTranscribeQueueDialog} from "../components/audio-transcribe-queue-dialog";
 import {openMarkerSearchDialog} from "../components/marker-search-dialog";
 import {openAudioChapterDialog} from "../components/audio-chapter-dialog";
 import {copyText} from "../components/file-tree";
@@ -343,6 +344,7 @@ interface PlayerDOM {
     transcribeBtn: HTMLButtonElement;
     editTranscriptBtn: HTMLButtonElement;
     audioToolsBtn: HTMLButtonElement;
+    audioQueueBtn: HTMLButtonElement;
     waveformBtn: HTMLButtonElement;
     zoomInBtn: HTMLButtonElement;
     zoomOutBtn: HTMLButtonElement;
@@ -409,6 +411,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="edittranscript" title="编辑已有转写：逐段修改、拆分/合并、说话人重命名、试听与回写">编辑转写</button>
                 <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
                 <button class="b3-button b3-button--text" data-action="recordingpanel" title="查看当前录音的侧车摘要、参与者与转写信息">录音面板</button>
+<button class="b3-button b3-button--text" data-action="transcribequeue" title="查看并运行批量录音转写队列">转写队列</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
                 <span class="syfe-media__info"></span>
             </div>
@@ -462,6 +465,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
         transcribeBtn: container.querySelector('[data-action="transcribe"]') as HTMLButtonElement,
         editTranscriptBtn: container.querySelector('[data-action="edittranscript"]') as HTMLButtonElement,
         audioToolsBtn: container.querySelector('[data-action="audiotools"]') as HTMLButtonElement,
+        audioQueueBtn: container.querySelector('[data-action="transcribequeue"]') as HTMLButtonElement,
     };
 }
 
@@ -2372,6 +2376,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "recordingpanel":
                 if (path) openAudioRecordingPanelDialog(plugin, path);
+                break;
+            case "transcribequeue":
+                openAudioTranscribeQueueDialog(plugin);
                 break;
             case "save":
                 saveAs();

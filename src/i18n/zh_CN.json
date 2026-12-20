@@ -142,6 +142,7 @@
   "editActiveAudioTranscript": "编辑当前音频转写（段落 / 拆分合并 / 说话人）",
   "openAudioTools": "音频工具（转 WAV / 切分 / 清理）",
   "openAudioRecordingPanel": "录音面板（侧车摘要 / 参与者 / 转写信息）",
+    "openAudioTranscribeQueue": "转写队列（批量转写 / 暂停与继续 / 失败重试）",
   "openMediaShortcuts": "媒体播放快捷键与切换策略",
   "openMediaSwitcher": "媒体切换器（打开路径 / URL / 视频 ID）",
   "searchMediaMarkers": "搜索媒体标记与章节（跨录音）",
