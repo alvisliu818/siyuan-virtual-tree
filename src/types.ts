@@ -165,6 +165,12 @@ export interface EditorConfig {
     gitAutoBackupMessage: string;
     /** 启动后自动 pull（--rebase） */
     gitAutoPullStartup: boolean;
+    /** 提交并同步 / 拉取时更新并推送子模块（要求子模块配置跟踪分支） */
+    gitUpdateSubmodules: boolean;
+    /** 切换主仓库分支时递归切换子模块同名分支 */
+    gitSubmoduleRecurseCheckout: boolean;
+    /** 状态/暂存/取消暂存/丢弃/子模块更新限制在当前库（工作空间）范围 */
+    gitLimitToVault: boolean;
     // CM6 源码态:输入围栏标记后按 Enter 自动补出闭合围栏、光标落在中间空行
     // (Obsidian 同款);只对「尚未配对的开栅栏」生效,块内/闭栅栏行不拦 Enter
     cm6AutoCloseFence: boolean;
@@ -665,6 +671,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     gitAutoBackupRoot: "",        // 留空=当前思源工作空间
     gitAutoBackupMessage: "vault backup: {{date}} {{time}}",
     gitAutoPullStartup: false,    // 启动自动拉取默认关
+    gitUpdateSubmodules: false,   // 子模块自动更新/推送默认关（桌面端 opt-in）
+    gitSubmoduleRecurseCheckout: false, // 切换分支递归子模块默认关
+    gitLimitToVault: false,       // 文件操作限制在当前库默认关
     cm6AutoCloseFence: true,      // 围栏 + Enter 自动补闭合围栏(默认开)
     cm6CodeBlockExtraOptions: "", // 代码块内嵌 CM6 附加选项(默认空)
     cm6GutterOpacity: 0.4,

@@ -89,6 +89,17 @@ import {
     gitActionBackupAndClose,
     gitActionListChangedFiles,
 } from "./api/git-actions";
+import {
+    gitLocalCheckout,
+    gitLocalCommitAll,
+    gitLocalGithubFileUrl,
+    gitLocalPushSubmodules,
+    gitLocalStatus,
+    gitLocalSubmodules,
+    gitLocalUpdateSubmodules,
+    gitLocalVaultPathspec,
+} from "./api/git-local";
+import {openGitPanel} from "./utils/git-panel";
 import {createMediaTabConfig, getActiveMediaPath, openMediaTab, runActiveMediaAction, getActiveMediaState} from "./tabs/media-tab";
 import {createPdfTabConfig, openPdfTab, getActivePdfTab, pdfPageLinkMarkdown} from "./tabs/pdf-tab";
 import {createNotebookTabConfig} from "./tabs/notebook-tab";
@@ -1183,6 +1194,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private gitAutoBackupRootInput?: HTMLInputElement;
     private gitAutoBackupMessageInput?: HTMLInputElement;
     private gitAutoPullStartupInput?: HTMLInputElement;
+    private gitUpdateSubmodulesInput?: HTMLInputElement;
+    private gitSubmoduleRecurseCheckoutInput?: HTMLInputElement;
+    private gitLimitToVaultInput?: HTMLInputElement;
     private hoverEditorInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
     private codeEmbedsInput?: HTMLInputElement;
@@ -9086,6 +9100,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.gitAutoPullStartupInput.className = "b3-switch";
         addRow("gitRepo", "启动时自动拉取", "插件启动约 12 秒后对上述仓库执行 git pull --rebase；没有远端/跟踪分支时静默跳过，失败会在右上角提示", this.gitAutoPullStartupInput);
 
+        this.gitUpdateSubmodulesInput = document.createElement("input");
+        this.gitUpdateSubmodulesInput.type = "checkbox";
+        this.gitUpdateSubmodulesInput.className = "b3-switch";
+        addRow("gitRepo", "提交并同步 / 拉取时更新子模块", "桌面端 opt-in：commit-and-sync 与拉取会先执行 git submodule update --remote --merge --recursive 更新子模块；推送时会先推送本地领先且有跟踪分支的子模块，再推送主仓库；子模块未配置跟踪分支时不会推送。Git 面板也会显示子模块列表与更新按钮", this.gitUpdateSubmodulesInput);
+
+        this.gitSubmoduleRecurseCheckoutInput = document.createElement("input");
+        this.gitSubmoduleRecurseCheckoutInput.type = "checkbox";
+        this.gitSubmoduleRecurseCheckoutInput.className = "b3-switch";
+        addRow("gitRepo", "切换分支时递归切换子模块", "开启「提交并同步 / 拉取时更新子模块」后生效：在主仓库切换已有分支时，若子模块本地也存在同名分支则一并切换；子模块没有同名分支时保持当前检出", this.gitSubmoduleRecurseCheckoutInput);
+
+        this.gitLimitToVaultInput = document.createElement("input");
+        this.gitLimitToVaultInput.type = "checkbox";
+        this.gitLimitToVaultInput.className = "b3-switch";
+        addRow("gitRepo", "文件操作限制在当前库（工作空间）", "当工作空间只是 Git 仓库的子目录时，状态、暂存/取消暂存、丢弃、提交全部与子模块更新只作用于当前库范围内；仓库历史与远端操作仍针对整个仓库。工作空间等于仓库根或不在仓库内时自动按整仓库处理", this.gitLimitToVaultInput);
+
         const gitAutoNowBtn = document.createElement("button");
         gitAutoNowBtn.className = "b3-button b3-button--outline";
         gitAutoNowBtn.textContent = "立即备份并同步";
@@ -10003,6 +10032,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.gitAutoBackupRootInput) this.gitAutoBackupRootInput.value = this.config.gitAutoBackupRoot || "";
         if (this.gitAutoBackupMessageInput) this.gitAutoBackupMessageInput.value = this.config.gitAutoBackupMessage || "";
         if (this.gitAutoPullStartupInput) this.gitAutoPullStartupInput.checked = this.config.gitAutoPullStartup === true;
+        if (this.gitUpdateSubmodulesInput) this.gitUpdateSubmodulesInput.checked = this.config.gitUpdateSubmodules === true;
+        if (this.gitSubmoduleRecurseCheckoutInput) this.gitSubmoduleRecurseCheckoutInput.checked = this.config.gitSubmoduleRecurseCheckout === true;
+        if (this.gitLimitToVaultInput) this.gitLimitToVaultInput.checked = this.config.gitLimitToVault === true;
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
@@ -10580,6 +10612,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             gitAutoBackupRoot: (this.gitAutoBackupRootInput?.value ?? this.config?.gitAutoBackupRoot ?? "").trim(),
             gitAutoBackupMessage: (this.gitAutoBackupMessageInput?.value ?? this.config?.gitAutoBackupMessage ?? "").trim() || DEFAULT_CONFIG.gitAutoBackupMessage,
             gitAutoPullStartup: this.gitAutoPullStartupInput?.checked ?? this.config?.gitAutoPullStartup ?? false,
+            gitUpdateSubmodules: this.gitUpdateSubmodulesInput?.checked ?? this.config?.gitUpdateSubmodules ?? false,
+            gitSubmoduleRecurseCheckout: this.gitSubmoduleRecurseCheckoutInput?.checked ?? this.config?.gitSubmoduleRecurseCheckout ?? false,
+            gitLimitToVault: this.gitLimitToVaultInput?.checked ?? this.config?.gitLimitToVault ?? false,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             codeEmbeds: this.codeEmbedsInput?.checked ?? true,
@@ -11006,6 +11041,49 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 引用关系树开关影响「虚拟文档树」面板内容,通知面板重建(立即生效,无需重启)
         window.dispatchEvent(new CustomEvent(SYFE_RELATION_TREE_CHANGED_EVENT));
         showMessage("设置已保存,主题立即生效;终端设置需重开终端 Tab", 3000, "info");
+    }
+
+    // 脚本/测试用:打开 Git 面板并定位到指定仓库路径
+    openGitPanelAt(path: string): void {
+        openGitPanel(path);
+    }
+
+    // 脚本/测试用:Git 子模块与 limitToVault 能力（obsidian-git 对齐）
+    async gitSubmodulesForTest(root: string, opts?: {scope?: string; withStatus?: boolean}) {
+        return gitLocalSubmodules(root, opts);
+    }
+
+    async gitUpdateSubmodulesForTest(root: string, opts?: {init?: boolean; recursive?: boolean; remote?: boolean; merge?: boolean; rebase?: boolean; pathspec?: string}) {
+        return gitLocalUpdateSubmodules(root, opts);
+    }
+
+    async gitPushSubmodulesForTest(root: string, pathspec = "") {
+        return gitLocalPushSubmodules(root, pathspec);
+    }
+
+    async gitCheckoutForTest(root: string, branch: string, create = false, opts?: {recurseSubmodules?: boolean}) {
+        await gitLocalCheckout(root, branch, create, opts);
+        return true;
+    }
+
+    async gitStatusForTest(root: string, opts?: {pathspec?: string}) {
+        return gitLocalStatus(root, opts);
+    }
+
+    async gitCommitAllForTest(root: string, message: string, opts?: {pathspec?: string}) {
+        return gitLocalCommitAll(root, message, opts);
+    }
+
+    async gitGithubFileUrlForTest(filePath: string, mode: "file" | "history" = "file") {
+        return gitLocalGithubFileUrl(filePath, mode);
+    }
+
+    gitVaultPathspecForTest(root: string, limitToVault: boolean, vaultPath?: string) {
+        return gitLocalVaultPathspec(root, limitToVault, vaultPath);
+    }
+
+    async runGitAutoBackupForTest(opts?: {silent?: boolean; message?: string; respectPause?: boolean}) {
+        return runGitAutoBackup(this as any, opts);
     }
 }
 

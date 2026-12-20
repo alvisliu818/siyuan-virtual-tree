@@ -13,9 +13,12 @@ import {
     findRepoRoot,
     gitLocalCommitAll,
     gitLocalPull,
+    gitLocalPushSubmodules,
     gitLocalRemotes,
     gitLocalStatus,
     gitLocalSync,
+    gitLocalUpdateSubmodules,
+    gitLocalVaultPathspec,
 } from "./git-local";
 
 interface ConfigPlugin extends Plugin {
@@ -153,8 +156,18 @@ export async function runGitAutoBackup(
         return finish({ok: false, committed: false, synced: false, message: "未找到 Git 仓库，请在设置中填写「Git 自动备份仓库路径」"});
     }
     try {
-        const before = await gitLocalStatus(root);
+        const updateSubs = plugin?.config?.gitUpdateSubmodules === true;
+        const pathspec = gitLocalVaultPathspec(root, plugin?.config?.gitLimitToVault === true);
+        if (updateSubs) {
+            await gitLocalUpdateSubmodules(root, {remote: true, merge: true, recursive: true, pathspec});
+        }
+        const before = await gitLocalStatus(root, pathspec ? {pathspec} : {});
         if (before.entries.length === 0) {
+            let subPush = "";
+            if (updateSubs) subPush = await gitLocalPushSubmodules(root, pathspec);
+            if (subPush) {
+                return finish({ok: true, committed: false, synced: true, message: `没有可提交改动，${subPush}`});
+            }
             if (silent) return {ok: true, committed: false, synced: false, skipped: true, message: "没有可备份的改动"};
             return finish({ok: true, committed: false, synced: false, skipped: true, message: "没有可提交的改动"});
         }
@@ -162,7 +175,7 @@ export async function runGitAutoBackup(
             numFiles: before.entries.length,
             files: before.entries.map(e => e.path),
         });
-        const commitRes = await gitLocalCommitAll(root, msg);
+        const commitRes = await gitLocalCommitAll(root, msg, {pathspec});
         if (!commitRes.committed) {
             if (silent) return {ok: true, committed: false, synced: false, skipped: true, message: "没有可备份的改动"};
             return finish({ok: true, committed: false, synced: false, skipped: true, message: "没有可提交的改动"});
@@ -170,10 +183,20 @@ export async function runGitAutoBackup(
         const commitSummary = firstLine(commitRes.output, "已提交");
         const remotes = await gitLocalRemotes(root).catch(() => []);
         if (remotes.length === 0) {
-            return finish({ok: true, committed: true, synced: false, message: `已本地提交（未配置远端）：${commitSummary}`});
+            let subPush = "";
+            if (updateSubs) {
+                try {
+                    subPush = await gitLocalPushSubmodules(root, pathspec);
+                } catch (e) {
+                    const err = (e as Error)?.message || String(e);
+                    return finish({ok: false, committed: true, synced: false, message: `已提交，但子模块推送失败：${err}`});
+                }
+            }
+            const suffix = subPush ? `；${subPush}` : "";
+            return finish({ok: true, committed: true, synced: !!subPush, message: `已本地提交（未配置远端）：${commitSummary}${suffix}`});
         }
         try {
-            await gitLocalSync(root);
+            await gitLocalSync(root, {updateSubmodules: false, pushSubmodules: updateSubs, pathspec});
             return finish({ok: true, committed: true, synced: true, message: `已备份并同步：${commitSummary}`});
         } catch (e) {
             const err = (e as Error)?.message || String(e);
@@ -202,8 +225,10 @@ async function autoBackupTick(): Promise<void> {
     try {
         const root = await resolveAutoRoot(activePlugin);
         if (!root) return;
-        const st = await gitLocalStatus(root);
-        if (st.entries.length === 0) return;
+        const pathspec = gitLocalVaultPathspec(root, activePlugin.config?.gitLimitToVault === true);
+        const st = await gitLocalStatus(root, pathspec ? {pathspec} : {});
+        const updateSubs = activePlugin.config?.gitUpdateSubmodules === true;
+        if (st.entries.length === 0 && !updateSubs) return;
         await runGitAutoBackup(activePlugin, {silent: true, respectPause: true});
     } catch (e) {
         console.warn("[siyuan-virtual-tree] Git 自动备份轮询失败:", e);
@@ -222,7 +247,12 @@ async function startupPull(): Promise<void> {
         const lease = acquireLease(STARTUP_LOCK_KEY, 120_000);
         if (!lease) return;
         try {
-            await gitLocalPull(root, {rebase: true});
+            const pathspec = gitLocalVaultPathspec(root, plugin.config?.gitLimitToVault === true);
+            await gitLocalPull(root, {
+                rebase: true,
+                updateSubmodules: plugin.config?.gitUpdateSubmodules === true,
+                pathspec,
+            });
             showMessage("Git 启动拉取完成", 2500, "info");
         } catch (e) {
             const err = (e as Error)?.message || String(e);

@@ -11,13 +11,14 @@ import {openGitDiffDialog} from "../components/git-diff-dialog";
 import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {GIT_OPEN_EVENT} from "../utils/git-panel";
 import {
-    GitStatus, GitStatusEntry, GitLogEntry, GitBranch,
+    GitStatus, GitStatusEntry, GitLogEntry, GitBranch, GitSubmodule,
     isGitLocalAvailable, findRepoRoot, gitLocalStatus, gitLocalDiff,
     gitLocalStage, gitLocalUnstage, gitLocalCommit, gitLocalPushCurrent, gitLocalPull,
     gitLocalBranches, gitLocalCheckout, gitLocalLog, gitLocalShow, gitLocalMergeAbort,
     gitLocalDiscard, gitLocalFetch, gitLocalDeleteBranch, gitLocalAddIgnore, gitLocalInit,
     gitLocalReadGitignore, gitLocalWriteGitignore, gitLocalRemotes,
     gitLocalAddRemote, gitLocalSetRemoteUrl, gitLocalRemoveRemote, cloneGitRepo,
+    gitLocalSubmodules, gitLocalUpdateSubmodules, gitLocalVaultPathspec,
 } from "../api/git-local";
 
 export interface IPluginForGit {
@@ -38,6 +39,7 @@ interface GitDockInstance {
     _status?: GitStatus | null;
     _log?: GitLogEntry[];
     _branches?: GitBranch[];
+    _submodules?: GitSubmodule[];
     _tab?: "changes" | "log";
     _busy?: boolean;
 }
@@ -83,6 +85,13 @@ function entryBadge(e: GitStatusEntry): string {
     if (e.conflicted) return "冲突";
     if (e.untracked) return "未跟踪";
     return STATUS_LABEL[e.index !== " " ? e.index : e.worktree] || "改动";
+}
+
+function submoduleBadge(s: GitSubmodule): string {
+    if (s.state === "uninitialized") return "未初始化";
+    if (s.state === "conflict") return "冲突";
+    if (s.state === "modified" || s.dirty) return "已修改";
+    return "正常";
 }
 
 export function createGitDockConfig(plugin: IPluginForGit) {
@@ -151,6 +160,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 </div>`;
 
             const self = this;
+            const cfg = () => ((plugin as any)?.config || {});
+            const pathspecFor = (root: string): string => gitLocalVaultPathspec(root, cfg().gitLimitToVault === true);
+            const updateSubsEnabled = (): boolean => cfg().gitUpdateSubmodules === true;
+            const recurseCheckoutEnabled = (): boolean => updateSubsEnabled() && cfg().gitSubmoduleRecurseCheckout === true;
             const bodyEl = this.element.querySelector(".syfe-git__body") as HTMLElement;
             const repoSel = this.element.querySelector(".syfe-git__repo-select") as HTMLSelectElement;
             const branchSel = this.element.querySelector(".syfe-git__branch-select") as HTMLSelectElement;
@@ -222,6 +235,35 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     }).join("");
             };
 
+            const renderSubmodules = () => {
+                const subs = self._submodules || [];
+                if (subs.length === 0) return "";
+                const rows = subs.map((s, i) => {
+                    const branch = s.initialized
+                        ? (s.branch || "分离 HEAD")
+                        : "未检出";
+                    const track = s.initialized && s.upstream ? ` → ${s.upstream}` : "";
+                    const aheadBehind = [
+                        s.ahead > 0 ? `↑${s.ahead}` : "",
+                        s.behind > 0 ? `↓${s.behind}` : "",
+                    ].filter(Boolean).join(" ");
+                    const cls = s.state === "uninitialized" ? "muted"
+                        : s.state === "conflict" ? "conflict"
+                        : (s.state === "modified" || s.dirty) ? "modified" : "clean";
+                    return `<div class="syfe-git__submodule" data-submodule-idx="${i}" title="${esc(s.absPath)}">
+                        <span class="syfe-git__badge syfe-git__badge--sub-${cls}">${esc(submoduleBadge(s))}</span>
+                        <span class="syfe-git__submodule-main">
+                            <span class="syfe-git__submodule-path">${esc(s.path)}</span>
+                            <span class="syfe-git__submodule-meta">${esc(branch + track)}${aheadBehind ? ` · ${esc(aheadBehind)}` : ""}${s.dirty ? " · 工作区有改动" : ""}</span>
+                        </span>
+                        <span class="syfe-git__mini syfe-git__mini--always" data-submodule-update="${i}" title="更新此子模块（跟踪分支）">↻</span>
+                    </div>`;
+                }).join("");
+                return `<div class="syfe-git__group syfe-git__group--submodule">子模块（${subs.length}）</div>
+                    <div class="syfe-git__submodules">${rows}</div>
+                    <div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="submodule-update">更新全部子模块</span></div>`;
+            };
+
             const renderChanges = () => {
                 const st = self._status;
                 if (!st) return;
@@ -229,8 +271,9 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 const staged = st.entries.filter(e => e.staged && !e.conflicted);
                 const unstaged = st.entries.filter(e => e.unstaged && !e.conflicted && !e.untracked);
                 const untracked = st.entries.filter(e => e.untracked);
+                const subHtml = self._tab === "changes" ? renderSubmodules() : "";
                 if (st.entries.length === 0) {
-                    bodyEl.innerHTML = `<div class="syfe-git__hint">工作区干净,没有改动</div>`;
+                    bodyEl.innerHTML = `<div class="syfe-git__hint">工作区干净,没有改动</div>${subHtml}`;
                     return;
                 }
                 bodyEl.innerHTML =
@@ -243,7 +286,8 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                          <span class="syfe-git__link" data-action="stage-all">全部暂存</span>
                          <span class="syfe-git__link" data-action="unstage-all">全部取消暂存</span>
                          ${st.entries.some(e => !e.conflicted) ? `<span class="syfe-git__link syfe-git__link--danger" data-action="discard-all">全部丢弃</span>` : ""}
-                       </div>`;
+                       </div>`
+                    + subHtml;
             };
 
             const renderLog = () => {
@@ -282,12 +326,15 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 if (!self._root) { render(); return; }
                 setBusy(true, "读取仓库状态…");
                 try {
-                    const [st, br] = await Promise.all([
-                        gitLocalStatus(self._root),
+                    const pathspec = pathspecFor(self._root);
+                    const [st, br, subs] = await Promise.all([
+                        gitLocalStatus(self._root, pathspec ? {pathspec} : {}),
                         gitLocalBranches(self._root).catch(() => [] as GitBranch[]),
+                        gitLocalSubmodules(self._root, {scope: pathspec}).catch(() => [] as GitSubmodule[]),
                     ]);
                     self._status = st;
                     self._branches = br;
+                    self._submodules = subs;
                     if (withLog || self._tab === "log") {
                         self._log = await gitLocalLog(self._root, {limit: 50}).catch(() => [] as GitLogEntry[]);
                     }
@@ -305,6 +352,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 self._pendingPath = root ? null : path;
                 self._status = null;
                 self._log = [];
+                self._submodules = [];
                 repoSel.title = root || path;
                 if (!root) {
                     self._busy = false;
@@ -341,8 +389,16 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                     if (withSync) {
                         // 提交完成后的拉取/推送失败不能把已提交说成没提交
                         try {
-                            await gitLocalPull(self._root, {rebase: true});
-                            await gitLocalPushCurrent(self._root);
+                            const pathspec = pathspecFor(self._root);
+                            await gitLocalPull(self._root, {
+                                rebase: true,
+                                updateSubmodules: updateSubsEnabled(),
+                                pathspec,
+                            });
+                            await gitLocalPushCurrent(self._root, {
+                                pushSubmodules: updateSubsEnabled(),
+                                pathspec,
+                            });
                         } catch (syncErr) {
                             showMessage(`已提交，但同步未完成：${String((syncErr as Error)?.message || syncErr)}`, 6000, "error");
                             await reload(true).catch(() => {});
@@ -598,7 +654,11 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 if (!self._root || self._busy) return;
                 setBusy(true, "推送中…");
                 try {
-                    await gitLocalPushCurrent(self._root);
+                    const pathspec = pathspecFor(self._root);
+                    await gitLocalPushCurrent(self._root, {
+                        pushSubmodules: updateSubsEnabled(),
+                        pathspec,
+                    });
                     showMessage("推送完成", 2500, "info");
                     await reload();
                 } catch (e) { fail(e); }
@@ -608,7 +668,11 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 if (!self._root || self._busy) return;
                 setBusy(true, "拉取中…");
                 try {
-                    await gitLocalPull(self._root);
+                    const pathspec = pathspecFor(self._root);
+                    await gitLocalPull(self._root, {
+                        updateSubmodules: updateSubsEnabled(),
+                        pathspec,
+                    });
                     showMessage("拉取完成", 2500, "info");
                     await reload(true);
                 } catch (e) {
@@ -701,8 +765,31 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 input.addEventListener("keydown", (ev: KeyboardEvent) => { if (ev.key === "Enter") ok(); });
             };
 
+            const updateSubmodules = async (onePath?: string) => {
+                if (!self._root || self._busy) return;
+                const root = self._root;
+                setBusy(true, onePath ? `更新子模块 ${onePath}…` : "更新子模块…");
+                try {
+                    const pathspec = onePath || pathspecFor(root);
+                    await gitLocalUpdateSubmodules(root, {
+                        remote: true,
+                        merge: true,
+                        recursive: true,
+                        pathspec,
+                    });
+                    showMessage(onePath ? `已更新子模块 ${onePath}` : "已更新全部子模块", 2500, "info");
+                    await reload(true);
+                } catch (e) { fail(e); }
+            };
+
             const clickHandler = (e: MouseEvent) => {
                 const target = e.target as HTMLElement;
+                const subUpdate = target.closest("[data-submodule-update]") as HTMLElement | null;
+                if (subUpdate && self._root && !self._busy) {
+                    const sub = self._submodules?.[Number(subUpdate.dataset.submoduleUpdate)];
+                    if (sub) void updateSubmodules(sub.path);
+                    return;
+                }
                 const mini = target.closest("[data-mini]") as HTMLElement | null;
                 if (mini && self._root && !self._busy) {
                     const row = mini.closest(".syfe-git__row") as HTMLElement | null;
@@ -814,6 +901,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         + (conflicts ? ` 另有 ${conflicts} 个冲突文件不会处理，请先中止合并。` : ""));
                 }
                 else if (action === "merge-abort") doMergeAbort();
+                else if (action === "submodule-update") void updateSubmodules();
                 else if (action === "commit") void doCommit();
                 else if (action === "stage-all" && self._root) {
                     const paths = self._status!.entries.filter(x => !x.staged || x.conflicted).map(x => x.path);
@@ -859,7 +947,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         void (async () => {
                             setBusy(true, "切换分支…");
                             try {
-                                await gitLocalCheckout(self._root!, name);
+                                await gitLocalCheckout(self._root!, name, false, {recurseSubmodules: recurseCheckoutEnabled()});
                                 showMessage(`已切换到 ${name}`, 2500, "info");
                                 await reload(true);
                             } catch (err) { fail(err); }
@@ -914,6 +1002,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             this._status = undefined;
             this._log = undefined;
             this._branches = undefined;
+            this._submodules = undefined;
         },
     };
 }

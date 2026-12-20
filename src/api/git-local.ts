@@ -7,6 +7,7 @@
 // 都只是普通字符,不存在命令注入。windowsHide 避免 Windows 上弹黑框。
 import {getNativeRequire} from "../utils/native-require";
 import {dirname} from "../utils/path";
+import {getWorkspacePath} from "../utils/system-path";
 
 export interface GitStatusEntry {
     path: string;          // 相对仓库根;改名时是新路径
@@ -44,6 +45,29 @@ export interface GitBranch {
     current: boolean;
     remote: boolean;
     short: string;
+}
+
+export type GitSubmoduleState = "clean" | "modified" | "uninitialized" | "conflict";
+
+export interface GitSubmodule {
+    /** 相对主仓库根目录的子模块路径 */
+    path: string;
+    /** 子模块工作区绝对路径 */
+    absPath: string;
+    /** 主仓库索引记录的 gitlink 提交哈希 */
+    sha: string;
+    /** `git submodule status` 括号内的 describe 信息 */
+    describe?: string;
+    /** 与上一级仓库记录相比的状态（+ 已修改 / - 未初始化 / U 冲突 / 干净） */
+    state: GitSubmoduleState;
+    /** 是否已经初始化（未初始化无法读取分支/状态） */
+    initialized: boolean;
+    branch: string | null;
+    upstream: string | null;
+    ahead: number;
+    behind: number;
+    /** 子模块工作区是否有未提交改动 */
+    dirty: boolean;
 }
 
 // 冲突状态码(porcelain v1 的 XY 组合)
@@ -373,11 +397,40 @@ export async function findRepoRoot(path: string): Promise<string | null> {
     }
 }
 
+/**
+ * limitToVault：当工作空间只是仓库的一部分时，返回相对仓库根的 pathspec（如 "data"）；
+ * 工作空间与仓库根一致、工作空间在仓库外或拿不到路径时返回 ""（即仓库范围）。
+ */
+export function gitLocalVaultPathspec(root: string, limitToVault: boolean, vaultPath?: string): string {
+    if (!limitToVault) return "";
+    const normRoot = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const vault = String(vaultPath ?? getWorkspacePath() ?? "").replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!normRoot || !vault) return "";
+    const caseInsensitive = isWindowsPlatform() || /^[A-Za-z]:/.test(normRoot);
+    const cmpRoot = caseInsensitive ? normRoot.toLowerCase() : normRoot;
+    const cmpVault = caseInsensitive ? vault.toLowerCase() : vault;
+    if (cmpVault === cmpRoot) return "";
+    if (!cmpVault.startsWith(cmpRoot + "/")) return "";
+    const rel = vault.slice(normRoot.length + 1).replace(/^\/+|\/+$/g, "");
+    return rel;
+}
+
+/** 判断子模块路径是否落在给定 scope pathspec 内（scope 为空表示整个仓库） */
+function submoduleInScope(subPath: string, scope: string): boolean {
+    const p = String(subPath || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const s = String(scope || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!s) return true;
+    return p === s || p.startsWith(s + "/");
+}
+
 // porcelain v1 -z:分支头 "## …",条目 "XY path\0",改名额外跟一个 "oldpath\0"
 // untracked-files 用 git 默认的 normal(未跟踪目录折叠成一条):all 在大仓库上
 // 要遍历整棵未跟踪树,实测在整个工作区级别的仓库里 30s 都跑不完
-export async function gitLocalStatus(root: string): Promise<GitStatus> {
-    const out = await runGit(root, ["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"], {readOnly: true, timeout: 60000});
+export async function gitLocalStatus(root: string, opts: {pathspec?: string} = {}): Promise<GitStatus> {
+    const args = ["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"];
+    const scope = String(opts.pathspec || "").trim();
+    if (scope) args.push("--", scope);
+    const out = await runGit(root, args, {readOnly: true, timeout: 60000});
     const parts = out.split("\0");
     const st: GitStatus = {
         root, branch: null, detached: false, head: "", upstream: null, ahead: 0, behind: 0, entries: [],
@@ -471,16 +524,26 @@ export async function gitLocalDiscard(root: string, paths: string[], untracked =
 }
 
 /** 同步:先尝试 pull --rebase,再推送当前分支(无上游自动建立跟踪) */
-export async function gitLocalSync(root: string): Promise<string> {
+export async function gitLocalSync(
+    root: string,
+    opts: {updateSubmodules?: boolean; pushSubmodules?: boolean; pathspec?: string} = {},
+): Promise<string> {
     let pullOut = "";
     try {
-        pullOut = await gitLocalPull(root, {rebase: true});
+        pullOut = await gitLocalPull(root, {
+            rebase: true,
+            updateSubmodules: opts.updateSubmodules === true,
+            pathspec: opts.pathspec,
+        });
     } catch (e) {
         const msg = (e as Error)?.message || "";
         // 没有上游/远端时跳过 pull,仍然允许 push 报出更准确的问题
         if (!/no tracking|no upstream|does not have any commits|no such remote/i.test(msg)) throw e;
     }
-    const pushOut = await gitLocalPushCurrent(root);
+    const pushOut = await gitLocalPushCurrent(root, {
+        pushSubmodules: opts.pushSubmodules === true,
+        pathspec: opts.pathspec,
+    });
     return [pullOut, pushOut].filter(Boolean).join("\n").trim();
 }
 
@@ -563,7 +626,18 @@ export async function gitLocalPush(root: string, opts: {remote?: string; branch?
     return await runGit(root, args, {timeout: 180000});
 }
 
-export async function gitLocalPull(root: string, opts: {rebase?: boolean} = {}): Promise<string> {
+export async function gitLocalPull(
+    root: string,
+    opts: {rebase?: boolean; updateSubmodules?: boolean; pathspec?: string} = {},
+): Promise<string> {
+    if (opts.updateSubmodules) {
+        await gitLocalUpdateSubmodules(root, {
+            remote: true,
+            merge: true,
+            recursive: true,
+            pathspec: opts.pathspec,
+        });
+    }
     const args = ["pull"];
     if (opts.rebase) args.push("--rebase");
     return await runGit(root, args, {timeout: 180000});
@@ -575,16 +649,130 @@ export async function gitLocalMergeAbort(root: string): Promise<void> {
 }
 
 /** 推送当前分支:有上游直接推,没有则挑一个远端建立跟踪(优先 origin) */
-export async function gitLocalPushCurrent(root: string): Promise<void> {
-    const st = await gitLocalStatus(root);
+export async function gitLocalPushCurrent(
+    root: string,
+    opts: {pushSubmodules?: boolean; pathspec?: string} = {},
+): Promise<string> {
+    const outParts: string[] = [];
+    if (opts.pushSubmodules) {
+        const subOut = await gitLocalPushSubmodules(root, opts.pathspec);
+        if (subOut) outParts.push(subOut);
+    }
+    const st = await gitLocalStatus(root, opts.pathspec ? {pathspec: opts.pathspec} : {});
     if (st.upstream) {
-        await gitLocalPush(root);
-        return;
+        outParts.push(await gitLocalPush(root));
+        return outParts.filter(Boolean).join("\n").trim();
     }
     const remotes = await gitLocalRemotes(root).catch(() => []);
     const remote = remotes.find(r => r.name === "origin")?.name || remotes[0]?.name;
-    if (!remote) throw new Error("该仓库没有配置远端,无法推送。请先 git remote add");
-    await gitLocalPush(root, {setUpstream: true, remote, branch: st.branch || undefined});
+    if (!remote) {
+        if (opts.pushSubmodules) return outParts.filter(Boolean).join("\n").trim() || "子模块无需推送";
+        throw new Error("该仓库没有配置远端,无法推送。请先 git remote add");
+    }
+    outParts.push(await gitLocalPush(root, {setUpstream: true, remote, branch: st.branch || undefined}));
+    return outParts.filter(Boolean).join("\n").trim();
+}
+
+/**
+ * 列出仓库子模块（支持嵌套 --recursive）。
+ * 已初始化子模块会读取其分支、上游、领先/落后数量和工作区脏状态；未初始化子模块仅返回记录信息。
+ * scope 为相对仓库根的 pathspec（limitToVault 时传工作空间子路径），只保留落在范围内的子模块。
+ */
+export async function gitLocalSubmodules(
+    root: string,
+    opts: {scope?: string; withStatus?: boolean} = {},
+): Promise<GitSubmodule[]> {
+    const out = await runGit(root, ["submodule", "status", "--recursive"], {readOnly: true, timeout: 30000});
+    const normRoot = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const result: GitSubmodule[] = [];
+    for (const rawLine of out.split(/\r?\n/)) {
+        const line = rawLine.trimEnd();
+        if (!line) continue;
+        const m = /^([ +\-U])([0-9a-fA-F]{40})\s+(.+?)(?:\s+\(([^)]*)\))?$/.exec(line);
+        if (!m) continue;
+        const prefix = m[1];
+        const subPath = m[3].replace(/\\/g, "/");
+        if (!submoduleInScope(subPath, String(opts.scope || ""))) continue;
+        const state: GitSubmoduleState = prefix === "+" ? "modified"
+            : prefix === "-" ? "uninitialized"
+            : prefix === "U" ? "conflict" : "clean";
+        const absPath = `${normRoot}/${subPath}`;
+        const initialized = prefix !== "-";
+        let branch: string | null = null;
+        let upstream: string | null = null;
+        let ahead = 0;
+        let behind = 0;
+        let dirty = false;
+        if (initialized && opts.withStatus !== false) {
+            try {
+                const st = await gitLocalStatus(absPath);
+                branch = st.branch;
+                upstream = st.upstream;
+                ahead = st.ahead;
+                behind = st.behind;
+                dirty = st.entries.length > 0;
+            } catch {
+                // 子模块目录缺失/损坏时保留基础信息，不让整个列表失败
+            }
+        }
+        result.push({
+            path: subPath,
+            absPath,
+            sha: m[2],
+            describe: m[4] || undefined,
+            state,
+            initialized,
+            branch,
+            upstream,
+            ahead,
+            behind,
+            dirty,
+        });
+    }
+    return result;
+}
+
+/**
+ * 更新子模块：
+ * - 默认 `git submodule update --init --recursive`（检出父仓库记录的提交）
+ * - remote=true 时加 `--remote` 与 `--merge`/`--rebase`，按子模块跟踪分支拉取最新提交
+ * - 传 pathspec 时只更新该范围（limitToVault）
+ */
+export async function gitLocalUpdateSubmodules(
+    root: string,
+    opts: {init?: boolean; recursive?: boolean; remote?: boolean; merge?: boolean; rebase?: boolean; pathspec?: string} = {},
+): Promise<string> {
+    const args = ["submodule", "update"];
+    if (opts.init !== false) args.push("--init");
+    if (opts.recursive !== false) args.push("--recursive");
+    if (opts.remote) {
+        args.push("--remote");
+        if (opts.rebase) args.push("--rebase");
+        else if (opts.merge !== false) args.push("--merge");
+    }
+    const scope = String(opts.pathspec || "").trim();
+    if (scope) args.push("--", scope);
+    const out = await runGit(root, args, {timeout: 180000});
+    return out.trim();
+}
+
+/**
+ * 推送已配置跟踪分支且本地领先的子模块（对应 obsidian-git updateSubmodules 的 push 行为）。
+ * 没有领先的子模块返回空串；不修改主仓库状态。
+ */
+export async function gitLocalPushSubmodules(root: string, pathspec = ""): Promise<string> {
+    const subs = await gitLocalSubmodules(root, {scope: pathspec, withStatus: true});
+    const pushed: string[] = [];
+    for (const sub of subs) {
+        if (!sub.initialized || !sub.upstream || sub.ahead <= 0) continue;
+        try {
+            await gitLocalPush(sub.absPath);
+            pushed.push(sub.path);
+        } catch (e) {
+            throw new Error(`子模块 ${sub.path} 推送失败：${(e as Error)?.message || e}`);
+        }
+    }
+    return pushed.length ? `已推送子模块：${pushed.join(", ")}` : "";
 }
 
 export async function gitLocalBranches(root: string): Promise<GitBranch[]> {
@@ -605,13 +793,16 @@ export async function gitLocalBranches(root: string): Promise<GitBranch[]> {
     return list;
 }
 
-export async function gitLocalCheckout(root: string, branch: string, create = false): Promise<void> {
+export async function gitLocalCheckout(
+    root: string,
+    branch: string,
+    create = false,
+    opts: {recurseSubmodules?: boolean} = {},
+): Promise<void> {
     if (create) {
         await runGit(root, ["checkout", "-b", branch], {timeout: 60000});
-        return;
-    }
-    // 远端分支(origin/feature/x):切到同名本地跟踪分支,而不是 detached HEAD
-    if (branch.includes("/")) {
+    } else if (branch.includes("/")) {
+        // 远端分支(origin/feature/x):切到同名本地跟踪分支,而不是 detached HEAD
         const exists = async (ref: string): Promise<boolean> => {
             try {
                 await runGit(root, ["rev-parse", "--verify", ref], {timeout: 10000, readOnly: true});
@@ -625,10 +816,35 @@ export async function gitLocalCheckout(root: string, branch: string, create = fa
             } else {
                 await runGit(root, ["checkout", "-b", local, "--track", branch], {timeout: 60000});
             }
+            await checkoutSubmoduleBranches(root, branch.includes("/") ? branch.slice(branch.indexOf("/") + 1) : branch, opts);
             return;
         }
+        await runGit(root, ["checkout", branch], {timeout: 60000});
+    } else {
+        await runGit(root, ["checkout", branch], {timeout: 60000});
     }
-    await runGit(root, ["checkout", branch], {timeout: 60000});
+    if (!create) await checkoutSubmoduleBranches(root, branch, opts);
+}
+
+/**
+ * 递归切换子模块分支（obsidian-git submoduleRecurseCheckout）：
+ * 仅当子模块本地存在同名分支时切换；子模块不存在该分支则保持当前检出不变。
+ * 新建分支时不递归（与上游一致：只对已有分支 checkout 生效）。
+ */
+async function checkoutSubmoduleBranches(root: string, branch: string, opts: {recurseSubmodules?: boolean}): Promise<void> {
+    if (!opts.recurseSubmodules) return;
+    let subs: GitSubmodule[] = [];
+    try { subs = await gitLocalSubmodules(root, {withStatus: false}); } catch { return; }
+    for (const sub of subs) {
+        if (!sub.initialized) continue;
+        try {
+            const branches = await gitLocalBranches(sub.absPath);
+            if (!branches.some(b => !b.remote && b.name === branch)) continue;
+            await runGit(sub.absPath, ["checkout", branch], {timeout: 60000});
+        } catch (e) {
+            throw new Error(`主仓库已切换，但子模块 ${sub.path} 切换分支失败：${(e as Error)?.message || e}`);
+        }
+    }
 }
 
 /** 只读执行任意 Git 子命令（不经 shell，供参考资源管理等读取上游历史使用）。 */
@@ -988,15 +1204,21 @@ export async function gitLocalResetHunk(filePath: string, patch: string): Promis
     ]);
 }
 
-/** 暂存整个仓库的全部改动（含未跟踪文件与删除） */
-export async function gitLocalStageAll(root: string): Promise<void> {
-    await runGit(root, ["add", "-A", "--", "."], {timeout: 120000});
+/** 暂存整个仓库的全部改动（含未跟踪文件与删除）；可传 pathspec 限定范围 */
+export async function gitLocalStageAll(root: string, pathspec = ""): Promise<void> {
+    const scope = String(pathspec || "").trim() || ".";
+    await runGit(root, ["add", "-A", "--", scope], {timeout: 120000});
 }
 
 /** 自动备份：暂存全部改动并提交；没有可提交内容时返回 committed=false（不报错） */
-export async function gitLocalCommitAll(root: string, message: string): Promise<{committed: boolean; output: string}> {
-    await gitLocalStageAll(root);
-    const st = await gitLocalStatus(root);
+export async function gitLocalCommitAll(
+    root: string,
+    message: string,
+    opts: {pathspec?: string} = {},
+): Promise<{committed: boolean; output: string}> {
+    const pathspec = String(opts.pathspec || "").trim();
+    await gitLocalStageAll(root, pathspec);
+    const st = await gitLocalStatus(root, pathspec ? {pathspec} : {});
     const hasStaged = st.entries.some(e => e.staged || e.conflicted);
     if (!hasStaged) return {committed: false, output: ""};
     const output = await gitLocalCommit(root, message);
@@ -1004,8 +1226,13 @@ export async function gitLocalCommitAll(root: string, message: string): Promise<
 }
 
 /** 仅提交已暂存改动（不自动暂存任何文件）；没有暂存内容时返回 committed=false */
-export async function gitLocalCommitStaged(root: string, message: string): Promise<{committed: boolean; output: string}> {
-    const st = await gitLocalStatus(root);
+export async function gitLocalCommitStaged(
+    root: string,
+    message: string,
+    opts: {pathspec?: string} = {},
+): Promise<{committed: boolean; output: string}> {
+    const pathspec = String(opts.pathspec || "").trim();
+    const st = await gitLocalStatus(root, pathspec ? {pathspec} : {});
     const hasStaged = st.entries.some(e => e.staged || e.conflicted);
     if (!hasStaged) return {committed: false, output: ""};
     const output = await gitLocalCommit(root, message);

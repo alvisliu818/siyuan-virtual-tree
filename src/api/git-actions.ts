@@ -26,6 +26,7 @@ import {
     gitLocalStageFile,
     gitLocalStatus,
     gitLocalUnstageFile,
+    gitLocalVaultPathspec,
 } from "./git-local";
 
 export interface GitCommandContext {
@@ -192,7 +193,12 @@ export async function gitActionPull(plugin: any): Promise<void> {
     try {
         const ctx = requireContext(await gitCommandContext(plugin));
         if (!ctx) return;
-        await gitLocalPull(ctx.root, {rebase: true});
+        const pathspec = gitLocalVaultPathspec(ctx.root, plugin?.config?.gitLimitToVault === true);
+        await gitLocalPull(ctx.root, {
+            rebase: true,
+            updateSubmodules: plugin?.config?.gitUpdateSubmodules === true,
+            pathspec,
+        });
         showMessage("Git 拉取完成", 2500, "info");
     } catch (e) {
         showMessage(`Git 拉取失败：${errText(e)}`, 4000, "error");
@@ -214,7 +220,11 @@ export async function gitActionPush(plugin: any): Promise<void> {
     try {
         const ctx = requireContext(await gitCommandContext(plugin));
         if (!ctx) return;
-        await gitLocalPushCurrent(ctx.root);
+        const pathspec = gitLocalVaultPathspec(ctx.root, plugin?.config?.gitLimitToVault === true);
+        await gitLocalPushCurrent(ctx.root, {
+            pushSubmodules: plugin?.config?.gitUpdateSubmodules === true,
+            pathspec,
+        });
         showMessage("Git 推送完成", 2500, "info");
     } catch (e) {
         showMessage(`Git 推送失败：${errText(e)}`, 4000, "error");
@@ -322,9 +332,9 @@ export async function gitActionSetUpstream(plugin: any): Promise<void> {
     }
 }
 
-async function defaultCommitMessage(plugin: any, root: string): Promise<string> {
+async function defaultCommitMessage(plugin: any, root: string, pathspec = ""): Promise<string> {
     try {
-        const st = await gitLocalStatus(root);
+        const st = await gitLocalStatus(root, pathspec ? {pathspec} : {});
         return expandGitBackupMessage(plugin?.config?.gitAutoBackupMessage || "", {
             numFiles: st.entries.length,
             files: st.entries.map(e => e.path),
@@ -339,8 +349,9 @@ export async function gitActionCommitStaged(plugin: any, message?: string): Prom
     try {
         const ctx = requireContext(await gitCommandContext(plugin));
         if (!ctx) return false;
-        const msg = (message || "").trim() || await defaultCommitMessage(plugin, ctx.root);
-        const res = await gitLocalCommitStaged(ctx.root, msg);
+        const pathspec = gitLocalVaultPathspec(ctx.root, plugin?.config?.gitLimitToVault === true);
+        const msg = (message || "").trim() || await defaultCommitMessage(plugin, ctx.root, pathspec);
+        const res = await gitLocalCommitStaged(ctx.root, msg, {pathspec});
         if (!res.committed) {
             showMessage("没有已暂存的改动可提交", 2500, "info");
             return false;
@@ -358,8 +369,9 @@ export async function gitActionCommitAll(plugin: any, message?: string): Promise
     try {
         const ctx = requireContext(await gitCommandContext(plugin));
         if (!ctx) return false;
-        const msg = (message || "").trim() || await defaultCommitMessage(plugin, ctx.root);
-        const res = await gitLocalCommitAll(ctx.root, msg);
+        const pathspec = gitLocalVaultPathspec(ctx.root, plugin?.config?.gitLimitToVault === true);
+        const msg = (message || "").trim() || await defaultCommitMessage(plugin, ctx.root, pathspec);
+        const res = await gitLocalCommitAll(ctx.root, msg, {pathspec});
         if (!res.committed) {
             showMessage("没有可提交的改动", 2500, "info");
             return false;
@@ -387,7 +399,8 @@ export async function gitActionListChangedFiles(plugin: any): Promise<void> {
     try {
         const ctx = requireContext(await gitCommandContext(plugin));
         if (!ctx) return;
-        const st = await gitLocalStatus(ctx.root);
+        const pathspec = gitLocalVaultPathspec(ctx.root, plugin?.config?.gitLimitToVault === true);
+        const st = await gitLocalStatus(ctx.root, pathspec ? {pathspec} : {});
         if (!st.entries.length) {
             showMessage("工作区干净，没有变更文件", 2500, "info");
             return;
