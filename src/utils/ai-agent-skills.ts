@@ -24,9 +24,13 @@ export interface AgentSkill {
     raw: string;
     builtin: boolean;
     dir?: string;
+    /** manifest.json 中的版本号（外部导入技能）；自定义未声明版本时为 null */
+    version: string | null;
     references: string[];
     scripts: string[];
     workflows: string[];
+    /** 技能目录下其他文件（manifest.json、patches/、assets/ 等） */
+    extras: string[];
 }
 
 export interface ParsedSkillMarkdown {
@@ -137,9 +141,11 @@ function builtinSkill(def: BuiltinSkillDef): AgentSkill {
         instructions: parsed.instructions,
         raw: def.markdown,
         builtin: true,
+        version: null,
         references: [],
         scripts: [],
         workflows: [],
+        extras: [],
     };
 }
 
@@ -171,6 +177,12 @@ export function newScriptTemplate(filename: string): string {
     if (ext === "ps1") {
         return `# ${base}\nparam([Parameter(ValueFromRemainingArguments = $true)]$Rest)\nWrite-Output ("args: " + ($Rest -join " "))\n`;
     }
+    if (ext === "ts" || ext === "mts" || ext === "cts") {
+        return `// ${base}\nconst args = process.argv.slice(2);\nconsole.log("args:", JSON.stringify(args));\n`;
+    }
+    if (ext === "rb") {
+        return `#!/usr/bin/env ruby\n# ${base}\nputs "args: #{ARGV.join(' ')}"\n`;
+    }
     return `// ${base}\nconst args = process.argv.slice(2);\nconsole.log("args:", JSON.stringify(args));\n`;
 }
 
@@ -197,6 +209,39 @@ async function listFilesUnder(dir: string, prefix = "", out: string[] = [], dept
     return out;
 }
 
+const SKILL_MANAGED_FOLDERS = new Set(["references", "scripts", "workflows"]);
+
+async function listExtraSkillFiles(dir: string, prefix = "", out: string[] = [], depth = 0): Promise<string[]> {
+    if (depth > 4 || out.length >= 120) return out;
+    let entries: Array<{name: string; isDir: boolean}> = [];
+    try {
+        entries = await readDir(dir);
+    } catch {
+        return out;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const ent of entries) {
+        if (out.length >= 120) break;
+        if (!ent?.name || ent.name.startsWith(".")) continue;
+        const rel = prefix ? `${prefix}/${ent.name}` : ent.name;
+        if (ent.isDir) {
+            if (depth === 0 && SKILL_MANAGED_FOLDERS.has(ent.name)) continue;
+            await listExtraSkillFiles(`${dir}/${ent.name}`, rel, out, depth + 1);
+        } else if (rel !== "SKILL.md") {
+            out.push(rel);
+        }
+    }
+    return out;
+}
+
+async function readSkillManifest(skillId: string, folder = AGENT_SKILLS_FOLDER): Promise<ExternalSkillManifest | null> {
+    try {
+        return parseSkillManifest(await readTextFile(`${folder}/${skillId}/manifest.json`));
+    } catch {
+        return null;
+    }
+}
+
 async function scanCustomSkill(id: string): Promise<AgentSkill | null> {
     const dir = `${AGENT_SKILLS_FOLDER}/${id}`;
     let raw = "";
@@ -209,6 +254,9 @@ async function scanCustomSkill(id: string): Promise<AgentSkill | null> {
     const references = await listFilesUnder(`${dir}/references`, "", [], 0, MAX_SKILL_REFERENCES);
     const scripts = await listFilesUnder(`${dir}/scripts`, "", [], 0, MAX_SKILL_SCRIPTS);
     const workflows = await listFilesUnder(`${dir}/workflows`, "", [], 0, MAX_SKILL_WORKFLOWS);
+    const extras = await listExtraSkillFiles(dir);
+    const manifest = await readSkillManifest(id);
+    const version = manifest?.version && parseSkillSemver(manifest.version) ? manifest.version : null;
     return {
         id,
         name: parsed.name,
@@ -217,9 +265,11 @@ async function scanCustomSkill(id: string): Promise<AgentSkill | null> {
         raw,
         builtin: false,
         dir,
+        version,
         references,
         scripts,
         workflows,
+        extras,
     };
 }
 
@@ -323,12 +373,13 @@ export function buildAgentSkillsPrompt(skills: AgentSkill[], maxTotalChars = 140
 }
 
 function normalizeSkillRelPath(raw: string): string {
-    const rel = String(raw || "").replace(/\\/g, "/").replace(/^\/+/, "").trim();
-    if (!rel || rel.split("/").some(seg => seg === ".." || seg === "." || seg === "")) {
+    const rel = String(raw || "").replace(/\\/g, "/").trim();
+    if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel)) {
         throw new Error("无效的技能文件路径");
     }
-    if (!(/^SKILL\.md$/i.test(rel) || /^(references|scripts|workflows)\//.test(rel))) {
-        throw new Error("技能文件只能位于 SKILL.md、references/、scripts/ 或 workflows/");
+    const segments = rel.split("/");
+    if (segments.length > 6 || segments.some(seg => seg === ".." || seg === "." || seg === "")) {
+        throw new Error("无效的技能文件路径");
     }
     if (/\.sy$/i.test(rel)) throw new Error("不能把 .sy 文件作为技能文件");
     return rel;
@@ -435,9 +486,13 @@ const SCRIPT_INTERPRETERS: Record<string, string[]> = {
     js: ["node", "electron-node"],
     mjs: ["node", "electron-node"],
     cjs: ["node", "electron-node"],
+    ts: ["npx-tsx", "tsx"],
+    mts: ["npx-tsx", "tsx"],
+    cts: ["npx-tsx", "tsx"],
     py: ["python", "python3"],
     sh: ["bash", "sh"],
     ps1: ["powershell"],
+    rb: ["ruby"],
 };
 
 function spawnScriptOnce(command: string, args: string[], opts: {cwd?: string; env?: Record<string, string>; useElectronNode?: boolean}): Promise<{ok: boolean; code: number | null; output: string; missing: boolean}> {
@@ -519,7 +574,7 @@ async function runSkillScript(skill: AgentSkill, scriptRel: string, args: string
     if (!fs.existsSync(scriptPath)) return `错误：脚本文件不存在：${scriptPath}`;
     const ext = rel.toLowerCase().split(".").pop() || "";
     const candidates = SCRIPT_INTERPRETERS[ext];
-    if (!candidates) return `错误：暂不支持执行 .${ext || "?"} 脚本（支持 .js/.mjs/.cjs/.py/.sh/.ps1）`;
+    if (!candidates) return `错误：暂不支持执行 .${ext || "?"} 脚本（支持 .js/.mjs/.cjs/.ts/.mts/.cts/.py/.sh/.ps1/.rb）`;
     const cwd = fs.existsSync(physicalDir) ? physicalDir : undefined;
     let lastOutput = "";
     for (const interp of candidates) {
@@ -530,6 +585,9 @@ async function runSkillScript(skill: AgentSkill, scriptRel: string, args: string
             command = process.execPath;
             useElectronNode = !!(process as any).versions?.electron;
             if (!command) continue;
+        } else if (interp === "npx-tsx") {
+            command = "npx";
+            cmdArgs = ["--no-install", "tsx", scriptPath, ...args.map(String)];
         }
         const result = await spawnScriptOnce(command, cmdArgs, {cwd, useElectronNode});
         if (result.missing) {
@@ -573,7 +631,7 @@ export function createAgentSkillToolset(skills: AgentSkill[], options: AgentSkil
             type: "function",
             function: {
                 name: "skill_run_script",
-                description: "在用户确认后运行已激活技能的 scripts/ 脚本（.js/.py/.sh/.ps1，仅桌面端）。",
+                description: "在用户确认后运行已激活技能的 scripts/ 脚本（.js/.ts/.py/.sh/.ps1/.rb，仅桌面端）。",
                 parameters: {
                     type: "object",
                     properties: {
@@ -692,4 +750,595 @@ export function createAgentSkillToolset(skills: AgentSkill[], options: AgentSkil
 /** 兼容不同调用方的 skill 工具参数：接受已解析对象或 JSON 字符串。 */
 export function parseSkillToolResult(result: string): string {
     return String(result ?? "").trim();
+}
+
+// ---- 官方外部技能仓库导入（llm-hub externalSkills 按功能并入） ----
+declare const __SYFE_VERSION__: string | undefined;
+
+/** 官方技能清单仓库固定为单个可信来源，避免导入任意可执行工作流技能。 */
+export const OFFICIAL_SKILLS_REPO = "takeshy/llm-hub-skills";
+/** 官方技能按 llm-hub 兼容性声明发布；思源端沿用该宿主 id 做 manifest 兼容校验。 */
+export const EXTERNAL_SKILL_HOST_PLUGIN_ID = "llm-hub";
+/** 参考仓库 llm-hub 的宿主能力版本（manifest.version），用于比较技能声明的 minVersion/maxVersion。 */
+export const EXTERNAL_SKILL_HOST_VERSION = "0.39.5";
+
+export function currentAgentSkillsVersion(): string {
+    return typeof __SYFE_VERSION__ === "string" ? __SYFE_VERSION__ : "0.0.0";
+}
+
+export interface ExternalSkillManifest {
+    id?: string;
+    name?: string;
+    version?: string;
+    description?: string;
+    compatibility?: {
+        plugins?: Array<{id?: string; minVersion?: string; maxVersion?: string}>;
+    };
+    compatiblePlugins?: string[];
+    hostPatches?: Record<string, string[]>;
+    [key: string]: any;
+}
+
+export interface ExternalSkillFile {
+    relativePath: string;
+    content: string;
+}
+
+export interface ExternalSkillCatalogEntry {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+}
+
+export interface InstalledExternalSkill {
+    id: string;
+    name: string;
+    version: string | null;
+}
+
+export interface ExternalSkillInstallResult {
+    skillCount: number;
+    fileCount: number;
+    installed: string[];
+    skipped: Array<{id: string; reason: string}>;
+}
+
+export interface ExternalSkillSourceOptions {
+    /** 默认官方仓库；仅测试时可覆盖为本地模拟仓库。 */
+    repo?: string;
+    apiBase?: string;
+    rawBase?: string;
+    fetchImpl?: typeof fetch;
+}
+
+const SKILL_SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+export function parseSkillManifest(content: string): ExternalSkillManifest | null {
+    if (!content) return null;
+    try {
+        const parsed = JSON.parse(content);
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as ExternalSkillManifest : null;
+    } catch {
+        return null;
+    }
+}
+
+function parseSkillSemver(version: string): {major: number; minor: number; patch: number; prerelease: string[]} | null {
+    const match = String(version || "").trim().match(SKILL_SEMVER_RE);
+    if (!match) return null;
+    return {
+        major: Number.parseInt(match[1], 10),
+        minor: Number.parseInt(match[2], 10),
+        patch: Number.parseInt(match[3], 10),
+        prerelease: match[4] ? match[4].split(".") : [],
+    };
+}
+
+function compareSkillPrerelease(left: string[], right: string[]): number {
+    if (left.length === 0 && right.length === 0) return 0;
+    if (left.length === 0) return 1;
+    if (right.length === 0) return -1;
+    const length = Math.max(left.length, right.length);
+    for (let i = 0; i < length; i++) {
+        const a = left[i];
+        const b = right[i];
+        if (a === undefined) return -1;
+        if (b === undefined) return 1;
+        if (a === b) continue;
+        const aNumeric = /^\d+$/.test(a);
+        const bNumeric = /^\d+$/.test(b);
+        if (aNumeric && bNumeric) return Number.parseInt(a, 10) - Number.parseInt(b, 10);
+        if (aNumeric) return -1;
+        if (bNumeric) return 1;
+        return a.localeCompare(b);
+    }
+    return 0;
+}
+
+/** 比较两个技能 semver；任一非法返回 null。 */
+export function compareSkillVersions(a: string, b: string): number | null {
+    const left = parseSkillSemver(a);
+    const right = parseSkillSemver(b);
+    if (!left || !right) return null;
+    const majorDiff = left.major - right.major;
+    if (majorDiff !== 0) return majorDiff;
+    const minorDiff = left.minor - right.minor;
+    if (minorDiff !== 0) return minorDiff;
+    const patchDiff = left.patch - right.patch;
+    if (patchDiff !== 0) return patchDiff;
+    return compareSkillPrerelease(left.prerelease, right.prerelease);
+}
+
+function normalizeSkillSeparators(path: string): string {
+    return String(path || "").replace(/\\/g, "/");
+}
+
+function isUnsafeSkillPath(path: string): boolean {
+    const raw = normalizeSkillSeparators(path);
+    if (!raw || raw.includes("\0")) return true;
+    if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) return true;
+    const parts = raw.replace(/\/+$/, "").split("/");
+    return parts.some(seg => !seg || seg === "." || seg === "..");
+}
+
+function isSafeSkillId(skillId: string): boolean {
+    return typeof skillId === "string" && skillId.length > 0 && !/[\\/]/.test(skillId) && !isUnsafeSkillPath(skillId);
+}
+
+/** 解析仓库自带的 skills/<id>/... 相对路径，确保目标仍在对应技能目录内。 */
+export function getSafeSkillTargetPath(skillId: string, relativePath: string, skillsFolder = AGENT_SKILLS_FOLDER): string | null {
+    if (!isSafeSkillId(skillId) || isUnsafeSkillPath(relativePath)) return null;
+    const normalizedRelativePath = normalizeSkillSeparators(relativePath);
+    if (!normalizedRelativePath.startsWith(`${skillId}/`)) return null;
+    const normalizedFolder = normalizeSkillSeparators(skillsFolder).replace(/^\/+|\/+$/g, "");
+    if (!normalizedFolder || isUnsafeSkillPath(normalizedFolder)) return null;
+    const prefix = normalizeSkillSeparators(skillsFolder).startsWith("/") ? "/" : "";
+    const targetPath = `${prefix}${normalizedFolder}/${normalizedRelativePath}`;
+    const expectedTargetPrefix = `${prefix}${normalizedFolder}/${skillId}/`;
+    if (!targetPath.startsWith(expectedTargetPrefix)) return null;
+    return targetPath;
+}
+
+function resolveExternalSkillRelativePath(skillId: string, path: string): string | null {
+    if (!isSafeSkillId(skillId) || isUnsafeSkillPath(path)) return null;
+    const normalized = normalizeSkillSeparators(path);
+    if (!normalized || normalized.startsWith(`${skillId}/`)) return null;
+    return `${skillId}/${normalized}`;
+}
+
+function normalizePatchTargetPath(skillId: string, fileName: string): string | null {
+    if (!fileName || fileName === "/dev/null") return null;
+    let normalized = normalizeSkillSeparators(fileName).replace(/^\/+/, "");
+    if (normalized.startsWith("a/") || normalized.startsWith("b/")) normalized = normalized.slice(2);
+    if (normalized.startsWith(`skills/${skillId}/`)) normalized = normalized.slice(`skills/${skillId}/`.length);
+    else if (normalized.startsWith(`${skillId}/`)) normalized = normalized.slice(`${skillId}/`.length);
+    return resolveExternalSkillRelativePath(skillId, normalized);
+}
+
+function isExternalSkillPluginCompatible(manifest: ExternalSkillManifest | null, pluginId: string, pluginVersion: string): boolean {
+    if (!manifest) return true;
+    const plugins = manifest.compatibility?.plugins;
+    if (Array.isArray(plugins) && plugins.length > 0) {
+        const entry = plugins.find(plugin => plugin?.id === pluginId);
+        if (!entry) return false;
+        const minComparison = entry.minVersion ? compareSkillVersions(pluginVersion, entry.minVersion) : 0;
+        if (minComparison === null || minComparison < 0) return false;
+        const maxComparison = entry.maxVersion ? compareSkillVersions(pluginVersion, entry.maxVersion) : 0;
+        if (maxComparison === null || maxComparison > 0) return false;
+        return true;
+    }
+    if (Array.isArray(manifest.compatiblePlugins) && manifest.compatiblePlugins.length > 0) {
+        return manifest.compatiblePlugins.includes(pluginId);
+    }
+    return true;
+}
+
+function parseUnifiedDiffFileName(raw: string): string {
+    return String(raw || "").split("\t")[0].trim();
+}
+
+interface UnifiedPatchHunk {
+    oldStart: number;
+    oldLines: number;
+    newStart: number;
+    newLines: number;
+    lines: string[];
+}
+
+interface UnifiedPatchFile {
+    oldFileName: string;
+    newFileName: string;
+    hunks: UnifiedPatchHunk[];
+}
+
+function parseUnifiedDiff(text: string): UnifiedPatchFile[] {
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    const patches: UnifiedPatchFile[] = [];
+    let current: UnifiedPatchFile | null = null;
+    let i = 0;
+    while (i < lines.length) {
+        const line = lines[i];
+        if (line.startsWith("diff --git ")) {
+            current = {oldFileName: "", newFileName: "", hunks: []};
+            patches.push(current);
+            i++;
+            continue;
+        }
+        if (line.startsWith("--- ")) {
+            if (!current || current.hunks.length > 0 || (current.oldFileName && current.newFileName)) {
+                current = {oldFileName: "", newFileName: "", hunks: []};
+                patches.push(current);
+            }
+            current.oldFileName = parseUnifiedDiffFileName(line.slice(4));
+            i++;
+            continue;
+        }
+        if (line.startsWith("+++ ") && current) {
+            current.newFileName = parseUnifiedDiffFileName(line.slice(4));
+            i++;
+            continue;
+        }
+        if (line.startsWith("@@ ") && current) {
+            const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
+            if (!match) throw new Error("无效的补丁块头");
+            const hunk: UnifiedPatchHunk = {
+                oldStart: Number.parseInt(match[1], 10),
+                oldLines: match[2] !== undefined ? Number.parseInt(match[2], 10) : 1,
+                newStart: Number.parseInt(match[3], 10),
+                newLines: match[4] !== undefined ? Number.parseInt(match[4], 10) : 1,
+                lines: [],
+            };
+            i++;
+            let consumedOld = 0;
+            let consumedNew = 0;
+            while (i < lines.length) {
+                if (consumedOld >= hunk.oldLines && consumedNew >= hunk.newLines) break;
+                const l = lines[i];
+                if (l.startsWith("\\ No newline")) {
+                    i++;
+                    continue;
+                }
+                if (l.startsWith(" ") || l.startsWith("+") || l.startsWith("-")) {
+                    hunk.lines.push(l);
+                    if (l[0] === " " || l[0] === "-") consumedOld++;
+                    if (l[0] === " " || l[0] === "+") consumedNew++;
+                    i++;
+                    continue;
+                }
+                if (l === "") {
+                    // 某些编辑器会吞掉空上下文行末尾空格，按上下文空行容错。
+                    hunk.lines.push(" ");
+                    consumedOld++;
+                    consumedNew++;
+                    i++;
+                    continue;
+                }
+                throw new Error(`无效的补丁行: ${l}`);
+            }
+            if (hunk.lines.length === 0) throw new Error("补丁块为空");
+            current.hunks.push(hunk);
+            continue;
+        }
+        i++;
+    }
+    return patches.filter(p => p.hunks.length > 0 && (p.oldFileName || p.newFileName));
+}
+
+function applyUnifiedPatch(source: string, patch: UnifiedPatchFile): string | null {
+    const hadCRLF = /\r\n/.test(source);
+    const normalizedSource = source.replace(/\r\n/g, "\n");
+    const lines = normalizedSource.split("\n");
+    const out: string[] = [];
+    let cursor = 0;
+    let delta = 0;
+    for (const hunk of patch.hunks) {
+        const oldStart = hunk.oldStart > 0 ? hunk.oldStart - 1 : 0;
+        const start = oldStart + delta;
+        if (start < cursor || start > lines.length) return null;
+        out.push(...lines.slice(cursor, start));
+        cursor = start;
+        let oldCount = 0;
+        let newCount = 0;
+        for (const rawLine of hunk.lines) {
+            const tag = rawLine[0] || " ";
+            const text = rawLine.slice(1);
+            if (tag === " ") {
+                if (lines[cursor] !== text) return null;
+                out.push(text);
+                cursor++;
+                oldCount++;
+                newCount++;
+            } else if (tag === "-") {
+                if (lines[cursor] !== text) return null;
+                cursor++;
+                oldCount++;
+            } else if (tag === "+") {
+                out.push(text);
+                newCount++;
+            }
+        }
+        if (oldCount !== hunk.oldLines || newCount !== hunk.newLines) return null;
+        delta = out.length - cursor;
+    }
+    out.push(...lines.slice(cursor));
+    let result = out.join("\n");
+    if (hadCRLF) result = result.replace(/\n/g, "\r\n");
+    return result;
+}
+
+function applyExternalHostPatches(skillId: string, files: ExternalSkillFile[], manifest: ExternalSkillManifest, pluginId: string): {files: ExternalSkillFile[]; error?: string} {
+    const patchPaths = manifest.hostPatches?.[pluginId];
+    if (!Array.isArray(patchPaths) || patchPaths.length === 0) return {files};
+    const nextFiles = files.map(file => ({...file}));
+    for (const patchPath of patchPaths) {
+        const patchRelativePath = resolveExternalSkillRelativePath(skillId, String(patchPath || ""));
+        if (!patchRelativePath) return {files, error: `unsafe patch path: ${patchPath}`};
+        const patchFile = nextFiles.find(file => file.relativePath === patchRelativePath);
+        if (!patchFile) return {files, error: `patch file not found: ${patchPath}`};
+        let patches: UnifiedPatchFile[];
+        try {
+            patches = parseUnifiedDiff(patchFile.content);
+        } catch (e) {
+            return {files, error: `invalid patch file ${patchPath}: ${(e as Error)?.message || e}`};
+        }
+        if (patches.length === 0) return {files, error: `invalid patch file: ${patchPath}`};
+        for (const patch of patches) {
+            const fileName = patch.newFileName !== "/dev/null" ? patch.newFileName : patch.oldFileName;
+            const targetRelativePath = normalizePatchTargetPath(skillId, fileName);
+            if (!targetRelativePath) return {files, error: `unsafe patch target: ${fileName}`};
+            const targetIndex = nextFiles.findIndex(file => file.relativePath === targetRelativePath);
+            const source = targetIndex === -1 ? "" : nextFiles[targetIndex].content;
+            const patchedContent = applyUnifiedPatch(source, patch);
+            if (patchedContent === null) return {files, error: `failed to apply patch to ${targetRelativePath}`};
+            if (patch.newFileName === "/dev/null") {
+                if (targetIndex !== -1) nextFiles.splice(targetIndex, 1);
+            } else if (targetIndex === -1) {
+                nextFiles.push({relativePath: targetRelativePath, content: patchedContent});
+            } else {
+                nextFiles[targetIndex] = {...nextFiles[targetIndex], content: patchedContent};
+            }
+        }
+    }
+    return {files: nextFiles};
+}
+
+async function ensureExternalSkillFolder(path: string): Promise<void> {
+    const norm = normalizeSkillSeparators(path).replace(/\/+$/, "");
+    if (!norm) return;
+    const absolute = norm.startsWith("/");
+    const parts = norm.split("/").filter(Boolean);
+    for (let i = 1; i <= parts.length; i++) {
+        const current = `${absolute ? "/" : ""}${parts.slice(0, i).join("/")}`;
+        if (current === "/data") continue;
+        await mkdir(current).catch(() => undefined);
+    }
+}
+
+export async function listInstalledExternalSkills(skillsFolder = AGENT_SKILLS_FOLDER): Promise<InstalledExternalSkill[]> {
+    const result: InstalledExternalSkill[] = [];
+    let entries: Array<{name: string; isDir: boolean}> = [];
+    try {
+        entries = await readDir(skillsFolder);
+    } catch {
+        return result;
+    }
+    for (const ent of entries) {
+        const id = String(ent?.name || "");
+        if (!ent?.isDir || !isSafeSkillId(id)) continue;
+        try {
+            await readTextFile(`${skillsFolder}/${id}/SKILL.md`);
+        } catch {
+            continue;
+        }
+        const manifest = await readSkillManifest(id, skillsFolder);
+        result.push({id, name: manifest?.name || id, version: manifest?.version ?? null});
+    }
+    result.sort((a, b) => a.id.localeCompare(b.id));
+    return result;
+}
+
+async function readExternalSkillFileIfExists(path: string): Promise<string | null> {
+    try {
+        return await readTextFile(path);
+    } catch {
+        return null;
+    }
+}
+
+export async function installExternalSkillFiles(
+    files: ExternalSkillFile[],
+    skillIds: string[] = [],
+    pluginId = EXTERNAL_SKILL_HOST_PLUGIN_ID,
+    pluginVersion = EXTERNAL_SKILL_HOST_VERSION,
+    skillsFolder = AGENT_SKILLS_FOLDER,
+): Promise<ExternalSkillInstallResult> {
+    const grouped = new Map<string, ExternalSkillFile[]>();
+    for (const file of files) {
+        const relativePath = normalizeSkillSeparators(file.relativePath);
+        const parts = relativePath.split("/").filter(Boolean);
+        if (parts.length < 2) continue;
+        const skillId = parts[0];
+        if (!grouped.has(skillId)) grouped.set(skillId, []);
+        grouped.get(skillId)!.push({...file, relativePath});
+    }
+    const requestedIds = skillIds.map(id => String(id || "").trim()).filter(Boolean);
+    const targetIds = requestedIds.length > 0 ? requestedIds : Array.from(grouped.keys()).sort();
+    const installed: string[] = [];
+    const skipped: Array<{id: string; reason: string}> = [];
+    let written = 0;
+    await ensureExternalSkillFolder(skillsFolder);
+    for (const skillId of targetIds) {
+        if (!isSafeSkillId(skillId)) {
+            skipped.push({id: skillId, reason: "invalid skill id"});
+            continue;
+        }
+        const skillFiles = grouped.get(skillId);
+        if (!skillFiles || skillFiles.length === 0) {
+            skipped.push({id: skillId, reason: "not found"});
+            continue;
+        }
+        if (!skillFiles.some(file => file.relativePath === `${skillId}/SKILL.md`)) {
+            skipped.push({id: skillId, reason: "SKILL.md not found"});
+            continue;
+        }
+        const manifestFile = skillFiles.find(file => file.relativePath === `${skillId}/manifest.json`);
+        if (!manifestFile) {
+            skipped.push({id: skillId, reason: "manifest.json required"});
+            continue;
+        }
+        const sourceManifest = parseSkillManifest(manifestFile.content);
+        if (!sourceManifest) {
+            skipped.push({id: skillId, reason: "invalid manifest.json"});
+            continue;
+        }
+        if (sourceManifest.id && sourceManifest.id !== skillId) {
+            skipped.push({id: skillId, reason: `manifest id mismatch: ${sourceManifest.id}`});
+            continue;
+        }
+        if (!isExternalSkillPluginCompatible(sourceManifest, pluginId, pluginVersion)) {
+            skipped.push({id: skillId, reason: `not compatible with ${pluginId} ${pluginVersion}`});
+            continue;
+        }
+        if (!sourceManifest.version || !parseSkillSemver(sourceManifest.version)) {
+            skipped.push({id: skillId, reason: "missing or invalid manifest version"});
+            continue;
+        }
+        const installedManifestText = await readExternalSkillFileIfExists(`${skillsFolder}/${skillId}/manifest.json`);
+        const installedManifest = installedManifestText ? parseSkillManifest(installedManifestText) : null;
+        if (installedManifest?.version) {
+            const versionComparison = compareSkillVersions(sourceManifest.version, installedManifest.version);
+            if (versionComparison === null) {
+                skipped.push({id: skillId, reason: "invalid manifest version"});
+                continue;
+            }
+            if (versionComparison <= 0) {
+                skipped.push({id: skillId, reason: `installed version ${installedManifest.version} is current`});
+                continue;
+            }
+        }
+        const patched = applyExternalHostPatches(skillId, skillFiles, sourceManifest, pluginId);
+        if (patched.error) {
+            skipped.push({id: skillId, reason: patched.error});
+            continue;
+        }
+        const filesToWrite: Array<{file: ExternalSkillFile; targetPath: string}> = [];
+        for (const file of patched.files) {
+            const targetPath = getSafeSkillTargetPath(skillId, file.relativePath, skillsFolder);
+            if (!targetPath) {
+                skipped.push({id: skillId, reason: `unsafe path: ${file.relativePath}`});
+                filesToWrite.length = 0;
+                break;
+            }
+            filesToWrite.push({file, targetPath});
+        }
+        if (filesToWrite.length === 0) continue;
+        for (const {file, targetPath} of filesToWrite) {
+            const parent = targetPath.slice(0, targetPath.lastIndexOf("/"));
+            if (parent) await ensureExternalSkillFolder(parent);
+            await writeFile(targetPath, file.content);
+            written++;
+        }
+        installed.push(skillId);
+    }
+    return {skillCount: installed.length, fileCount: written, installed, skipped};
+}
+
+function parseGitHubRepo(input: string): {owner: string; repo: string} | null {
+    const trimmed = String(input || "").trim().replace(/\.git$/, "").replace(/\/$/, "");
+    const shorthand = trimmed.match(/^([^/\s]+)\/([^/\s]+)$/);
+    if (shorthand) return {owner: shorthand[1], repo: shorthand[2]};
+    try {
+        const url = new URL(trimmed);
+        if (url.hostname !== "github.com") return null;
+        const parts = url.pathname.split("/").filter(Boolean);
+        if (parts.length < 2) return null;
+        return {owner: parts[0], repo: parts[1]};
+    } catch {
+        return null;
+    }
+}
+
+function isExternalSkillFilePath(path: string): boolean {
+    return path.startsWith("skills/") && path.split("/").length >= 3;
+}
+
+function isExternalSkillManifestFilePath(path: string): boolean {
+    return /^skills\/[^/]+\/manifest\.json$/.test(path);
+}
+
+async function readGitHubSkillFiles(repositoryUrl: string, accept: (path: string) => boolean, options: ExternalSkillSourceOptions = {}): Promise<ExternalSkillFile[]> {
+    const repo = parseGitHubRepo(repositoryUrl);
+    if (!repo) throw new Error(`无效的 GitHub 仓库：${repositoryUrl}`);
+    const apiBase = String(options.apiBase || "https://api.github.com").replace(/\/+$/, "");
+    const rawBase = String(options.rawBase || "https://raw.githubusercontent.com").replace(/\/+$/, "");
+    const fetchImpl = options.fetchImpl || fetch.bind(globalThis);
+    const headers = {Accept: "application/vnd.github+json"};
+    const repoResponse = await fetchImpl(`${apiBase}/repos/${repo.owner}/${repo.repo}`, {headers});
+    if (!repoResponse.ok) throw new Error(`拉取 GitHub 仓库失败：${repoResponse.status}`);
+    const repoJson = await repoResponse.json() as any;
+    const defaultBranch = repoJson?.default_branch || "main";
+    const treeUrl = `${apiBase}/repos/${repo.owner}/${repo.repo}/git/trees/${encodeURIComponent(defaultBranch)}?recursive=1`;
+    const treeResponse = await fetchImpl(treeUrl, {headers});
+    if (!treeResponse.ok) throw new Error(`拉取 GitHub 文件树失败：${treeResponse.status}`);
+    const treeJson = await treeResponse.json() as any;
+    if (!Array.isArray(treeJson?.tree)) throw new Error("GitHub 文件树响应缺少文件列表");
+    if (treeJson.truncated) throw new Error("GitHub 文件树响应被截断，请使用更小的技能仓库");
+    const filePaths = treeJson.tree
+        .filter((item: any) => item?.type === "blob" && typeof item.path === "string")
+        .map((item: any) => String(item.path))
+        .filter(accept)
+        .sort();
+    const files: ExternalSkillFile[] = [];
+    for (const filePath of filePaths) {
+        const rawPath = filePath.split("/").map(encodeURIComponent).join("/");
+        const rawUrl = `${rawBase}/${repo.owner}/${repo.repo}/${encodeURIComponent(defaultBranch)}/${rawPath}`;
+        const rawResponse = await fetchImpl(rawUrl);
+        if (!rawResponse.ok) throw new Error(`拉取 ${filePath} 失败：${rawResponse.status}`);
+        files.push({
+            relativePath: normalizeSkillSeparators(filePath.slice("skills/".length)),
+            content: await rawResponse.text(),
+        });
+    }
+    return files;
+}
+
+/** 轻量读取官方仓库的技能目录：只下载各技能的 manifest.json 并按兼容性与 semver 过滤。 */
+export async function fetchExternalSkillCatalog(
+    pluginId = EXTERNAL_SKILL_HOST_PLUGIN_ID,
+    pluginVersion = EXTERNAL_SKILL_HOST_VERSION,
+    options: ExternalSkillSourceOptions = {},
+): Promise<ExternalSkillCatalogEntry[]> {
+    const repo = options.repo || OFFICIAL_SKILLS_REPO;
+    const files = await readGitHubSkillFiles(repo, isExternalSkillManifestFilePath, options);
+    const entries: ExternalSkillCatalogEntry[] = [];
+    for (const file of files) {
+        const id = normalizeSkillSeparators(file.relativePath).split("/")[0];
+        if (!isSafeSkillId(id)) continue;
+        const manifest = parseSkillManifest(file.content);
+        if (!manifest) continue;
+        if (manifest.id && manifest.id !== id) continue;
+        if (!manifest.version || !parseSkillSemver(manifest.version)) continue;
+        if (!isExternalSkillPluginCompatible(manifest, pluginId, pluginVersion)) continue;
+        entries.push({
+            id,
+            name: manifest.name || id,
+            version: manifest.version,
+            description: manifest.description || "",
+        });
+    }
+    entries.sort((a, b) => a.id.localeCompare(b.id));
+    return entries;
+}
+
+/** 从官方仓库下载并安装/更新指定技能；不删除源仓库已移除的旧文件。 */
+export async function importExternalSkills(
+    skillIds: string[] = [],
+    pluginId = EXTERNAL_SKILL_HOST_PLUGIN_ID,
+    pluginVersion = EXTERNAL_SKILL_HOST_VERSION,
+    options: ExternalSkillSourceOptions = {},
+): Promise<ExternalSkillInstallResult> {
+    const repo = options.repo || OFFICIAL_SKILLS_REPO;
+    const files = await readGitHubSkillFiles(repo, isExternalSkillFilePath, options);
+    return installExternalSkillFiles(files, skillIds, pluginId, pluginVersion);
 }

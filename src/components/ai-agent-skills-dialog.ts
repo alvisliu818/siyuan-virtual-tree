@@ -3,9 +3,17 @@ import {Dialog, showMessage} from "siyuan";
 import {mkdir, readTextFile, removeFile, writeFile} from "../api/file";
 import {
     AGENT_SKILLS_FOLDER,
+    EXTERNAL_SKILL_HOST_PLUGIN_ID,
+    EXTERNAL_SKILL_HOST_VERSION,
+    OFFICIAL_SKILLS_REPO,
+    compareSkillVersions,
     copyBuiltinAgentSkill,
     createCustomAgentSkill,
+    currentAgentSkillsVersion,
     deleteCustomAgentSkill,
+    fetchExternalSkillCatalog,
+    importExternalSkills,
+    listInstalledExternalSkills,
     loadActiveSkillIds,
     listAgentSkills,
     loadAgentSkill,
@@ -17,8 +25,13 @@ import {
     saveActiveSkillIds,
     writeAgentSkillFile,
     type AgentSkill,
+    type ExternalSkillCatalogEntry,
+    type InstalledExternalSkill,
 } from "../utils/ai-agent-skills";
 import {aiConfirm, aiPromptText} from "./ai-ui";
+
+let externalCatalogCache: ExternalSkillCatalogEntry[] | null = null;
+let externalInstalledCache: InstalledExternalSkill[] | null = null;
 
 function escapeHTML(s: string): string {
     return String(s ?? "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -30,6 +43,7 @@ function fileOptions(skill: AgentSkill): string[] {
         ...skill.references.map(p => `references/${p}`),
         ...skill.scripts.map(p => `scripts/${p}`),
         ...skill.workflows.map(p => `workflows/${p}`),
+        ...(skill.extras || []),
     ];
 }
 
@@ -44,8 +58,9 @@ export function openAiAgentSkillsDialog(onChanged?: (skills: AgentSkill[]) => vo
         height: "760px",
         content: `<div class="b3-dialog__content syfe-skills">
             <div class="syfe-skills__top">
-                <span class="syfe-skills__hint">技能保存在 ${AGENT_SKILLS_FOLDER}/<id>/，包含 SKILL.md、references/、scripts/、workflows/；脚本仅支持桌面端运行。</span>
+                <span class="syfe-skills__hint">技能保存在 ${AGENT_SKILLS_FOLDER}/<id>/，包含 SKILL.md、references/、scripts/、workflows/ 及 manifest.json/patches/；脚本仅支持桌面端运行（.js/.ts/.py/.sh/.ps1/.rb）。</span>
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-skills-import" type="button" title="从 GitHub ${OFFICIAL_SKILLS_REPO} 导入兼容技能">从官方仓库导入</button>
                 <button class="b3-button b3-button--text" id="syfe-skills-new" type="button">新建技能</button>
                 <button class="b3-button b3-button--text" id="syfe-skills-copy" type="button">复制为自定义</button>
                 <button class="b3-button b3-button--text" id="syfe-skills-refresh" type="button">刷新</button>
@@ -84,6 +99,7 @@ export function openAiAgentSkillsDialog(onChanged?: (skills: AgentSkill[]) => vo
     const editorEl = dialog.element.querySelector("#syfe-skills-textarea") as HTMLTextAreaElement;
     const metaEl = dialog.element.querySelector("#syfe-skills-meta") as HTMLElement;
     const copyBtn = dialog.element.querySelector("#syfe-skills-copy") as HTMLButtonElement;
+    const importBtn = dialog.element.querySelector("#syfe-skills-import") as HTMLButtonElement;
     const deleteBtn = dialog.element.querySelector("#syfe-skills-delete") as HTMLButtonElement;
     const saveBtn = dialog.element.querySelector("#syfe-skills-save") as HTMLButtonElement;
     const newRefBtn = dialog.element.querySelector("#syfe-skills-new-ref") as HTMLButtonElement;
@@ -129,7 +145,7 @@ export function openAiAgentSkillsDialog(onChanged?: (skills: AgentSkill[]) => vo
             name.textContent = skill.name;
             const badge = document.createElement("span");
             badge.className = "syfe-skills__badge";
-            badge.textContent = skill.builtin ? "内置" : "自定义";
+            badge.textContent = skill.builtin ? "内置" : (skill.version ? `v${skill.version}` : "自定义");
             item.append(name, badge);
             item.addEventListener("click", () => {
                 if (busy) return;
@@ -287,7 +303,7 @@ export function openAiAgentSkillsDialog(onChanged?: (skills: AgentSkill[]) => vo
         const defaultName = kind === "references" ? "guide.md" : (kind === "scripts" ? "print-args.js" : "example.md");
         const input = await aiPromptText({
             title: kind === "references" ? "新建参考文件" : (kind === "scripts" ? "新建脚本" : "新建技能工作流"),
-            message: kind === "references" ? "输入 references/ 下的文件名" : (kind === "scripts" ? "输入 scripts/ 下的文件名（.js/.py/.sh/.ps1）" : "输入 workflows/ 下的工作流文件名"),
+            message: kind === "references" ? "输入 references/ 下的文件名" : (kind === "scripts" ? "输入 scripts/ 下的文件名（.js/.ts/.py/.sh/.ps1/.rb）" : "输入 workflows/ 下的工作流文件名"),
             defaultValue: defaultName,
             placeholder: defaultName,
         });
@@ -403,5 +419,183 @@ export function openAiAgentSkillsDialog(onChanged?: (skills: AgentSkill[]) => vo
         });
     });
 
+    const openOfficialSkillsDialog = () => {
+        const ext = new Dialog({
+            title: "从官方仓库导入 Agent Skills",
+            width: "820px",
+            height: "660px",
+            content: `<div class="b3-dialog__content syfe-extskills">
+                <div class="syfe-extskills__top">
+                    <span class="syfe-extskills__hint">来源固定为 GitHub <code>${escapeHTML(OFFICIAL_SKILLS_REPO)}</code>。只导入包含 SKILL.md 与 manifest.json、且兼容宿主 ${escapeHTML(EXTERNAL_SKILL_HOST_PLUGIN_ID)} ${escapeHTML(EXTERNAL_SKILL_HOST_VERSION)}（由本插件 v${escapeHTML(currentAgentSkillsVersion())} 实现）的技能；manifest 中对应宿主补丁会在导入时应用。</span>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--text" id="syfe-extskills-refresh" type="button">刷新列表</button>
+                </div>
+                <div class="syfe-extskills__status" id="syfe-extskills-status">正在读取官方仓库技能清单…</div>
+                <div class="syfe-extskills__section">可安装 / 更新的官方技能</div>
+                <div class="syfe-extskills__list" id="syfe-extskills-catalog"></div>
+                <div class="syfe-extskills__section">已安装技能</div>
+                <div class="syfe-extskills__list" id="syfe-extskills-installed"></div>
+            </div>`,
+        });
+        const statusEl = ext.element.querySelector("#syfe-extskills-status") as HTMLElement;
+        const catalogEl = ext.element.querySelector("#syfe-extskills-catalog") as HTMLElement;
+        const installedEl = ext.element.querySelector("#syfe-extskills-installed") as HTMLElement;
+        const refreshBtn = ext.element.querySelector("#syfe-extskills-refresh") as HTMLButtonElement;
+        let catalog: ExternalSkillCatalogEntry[] = [];
+        let installed: InstalledExternalSkill[] = [];
+        let loading = false;
+        let busyId = "";
+
+        const renderInstalled = () => {
+            if (!installed.length) {
+                installedEl.innerHTML = `<div class="syfe-extskills__empty">还没有自定义或导入的技能</div>`;
+                return;
+            }
+            installedEl.innerHTML = installed.map(item => {
+                const entry = catalog.find(c => c.id === item.id);
+                const cmp = entry && item.version ? compareSkillVersions(entry.version, item.version) : null;
+                let action = `<span class="syfe-extskills__note">${entry ? "已是最新" : "仅本地"}</span>`;
+                if (entry && cmp !== null && cmp > 0) {
+                    action = `<button class="b3-button b3-button--outline" data-skill-id="${escapeHTML(item.id)}" type="button"${busyId ? " disabled" : ""}>更新到 v${escapeHTML(entry.version)}</button>`;
+                } else if (entry && item.version === null) {
+                    action = `<button class="b3-button b3-button--outline" data-skill-id="${escapeHTML(item.id)}" type="button"${busyId ? " disabled" : ""}>安装 v${escapeHTML(entry.version)}</button>`;
+                }
+                return `<div class="syfe-extskills__item">
+                    <div class="syfe-extskills__main">
+                        <div class="syfe-extskills__name">${escapeHTML(item.name)} <span class="syfe-extskills__id">${escapeHTML(item.id)}</span></div>
+                        <div class="syfe-extskills__desc">${item.version ? `已安装版本 v${escapeHTML(item.version)}` : "未记录 manifest 版本"}${entry ? ` · 官方仓库 v${escapeHTML(entry.version)}` : ""}</div>
+                    </div>
+                    ${action}
+                </div>`;
+            }).join("");
+        };
+
+        const renderCatalog = () => {
+            if (!catalog.length) {
+                catalogEl.innerHTML = `<div class="syfe-extskills__empty">官方仓库中没有兼容当前宿主/版本的外部技能</div>`;
+                return;
+            }
+            catalogEl.innerHTML = catalog.map(entry => {
+                const local = installed.find(item => item.id === entry.id) || null;
+                let actionLabel = "安装";
+                let disabled = false;
+                const tags: string[] = [];
+                if (local) {
+                    tags.push(local.version ? `已安装 v${local.version}` : "已安装（无 manifest 版本）");
+                    const cmp = local.version ? compareSkillVersions(entry.version, local.version) : null;
+                    if (cmp !== null && cmp <= 0) {
+                        actionLabel = "已是最新";
+                        disabled = true;
+                    } else if (cmp !== null && cmp > 0) {
+                        actionLabel = `更新到 v${entry.version}`;
+                        tags.push("可更新");
+                    } else {
+                        actionLabel = "重新安装";
+                    }
+                } else {
+                    tags.push("未安装");
+                }
+                return `<div class="syfe-extskills__item">
+                    <div class="syfe-extskills__main">
+                        <div class="syfe-extskills__name">${escapeHTML(entry.name)} <span class="syfe-extskills__id">${escapeHTML(entry.id)} · v${escapeHTML(entry.version)}</span> <span class="syfe-extskills__tag">${escapeHTML(tags.join(" · "))}</span></div>
+                        <div class="syfe-extskills__desc">${escapeHTML(entry.description || "（无描述）")}</div>
+                    </div>
+                    <button class="b3-button b3-button--outline" data-skill-id="${escapeHTML(entry.id)}" type="button"${disabled || busyId ? " disabled" : ""}>${escapeHTML(actionLabel)}</button>
+                </div>`;
+            }).join("");
+        };
+
+        const installOne = async (skillId: string) => {
+            if (busyId) return;
+            const entry = catalog.find(item => item.id === skillId);
+            if (!entry) return;
+            const local = installed.find(item => item.id === skillId) || null;
+            const ok = await aiConfirm({
+                title: local ? "更新外部技能" : "安装外部技能",
+                path: `${AGENT_SKILLS_FOLDER}/${entry.id}`,
+                detail: local
+                    ? `将把 ${entry.id} 更新到 v${entry.version}，同名文件会被覆盖；源仓库已移除的旧文件不会删除。`
+                    : `将从 ${OFFICIAL_SKILLS_REPO} 下载 ${entry.id} v${entry.version} 及其全部文件到 ${AGENT_SKILLS_FOLDER}/${entry.id}/。`,
+                okText: local ? "更新" : "安装",
+            });
+            if (!ok) return;
+            busyId = skillId;
+            statusEl.textContent = `正在${local ? "更新" : "安装"} ${entry.name}（${entry.id} v${entry.version}）…`;
+            renderCatalog();
+            renderInstalled();
+            try {
+                const result = await importExternalSkills([entry.id], EXTERNAL_SKILL_HOST_PLUGIN_ID, EXTERNAL_SKILL_HOST_VERSION);
+                const skipped = result.skipped.find(item => item.id === entry.id);
+                if (!result.installed.includes(entry.id)) {
+                    statusEl.textContent = `未安装 ${entry.id}：${skipped?.reason || "未知原因"}`;
+                    showMessage(`未安装 ${entry.id}：${skipped?.reason || "未知原因"}`, 3600, "error");
+                } else {
+                    statusEl.textContent = `已安装 ${entry.id} v${entry.version}，写入 ${result.fileCount} 个文件`;
+                    showMessage(`已${local ? "更新" : "安装"}技能 ${entry.id}（${result.fileCount} 个文件）`, 2800, "info");
+                    externalInstalledCache = null;
+                    installed = await listInstalledExternalSkills();
+                    await reload(entry.id);
+                }
+            } catch (e) {
+                const msg = (e as Error)?.message || String(e);
+                statusEl.textContent = `安装失败：${msg}`;
+                showMessage(`安装技能失败：${msg}`, 3600, "error");
+            } finally {
+                busyId = "";
+                renderCatalog();
+                renderInstalled();
+            }
+        };
+
+        const load = async (force = false) => {
+            if (loading) return;
+            if (!force && externalCatalogCache && externalInstalledCache) {
+                catalog = externalCatalogCache;
+                installed = externalInstalledCache;
+                renderCatalog();
+                renderInstalled();
+                statusEl.textContent = `兼容当前版本的外部技能 ${catalog.length} 个`;
+                return;
+            }
+            loading = true;
+            refreshBtn.disabled = true;
+            statusEl.textContent = "正在读取官方仓库技能清单…";
+            try {
+                const [cat, inst] = await Promise.all([
+                    fetchExternalSkillCatalog(EXTERNAL_SKILL_HOST_PLUGIN_ID, EXTERNAL_SKILL_HOST_VERSION),
+                    listInstalledExternalSkills(),
+                ]);
+                catalog = cat;
+                installed = inst;
+                externalCatalogCache = cat;
+                externalInstalledCache = inst;
+                statusEl.textContent = `兼容当前版本的外部技能 ${catalog.length} 个，已安装 ${installed.length} 个`;
+            } catch (e) {
+                externalCatalogCache = null;
+                externalInstalledCache = null;
+                catalog = [];
+                installed = await listInstalledExternalSkills().catch(() => []);
+                const msg = (e as Error)?.message || String(e);
+                statusEl.innerHTML = `<span class="syfe-extskills__error">加载官方技能清单失败：${escapeHTML(msg)}</span> <button class="b3-button b3-button--text" id="syfe-extskills-retry" type="button">重试</button>`;
+                statusEl.querySelector("#syfe-extskills-retry")?.addEventListener("click", () => void load(true));
+            } finally {
+                loading = false;
+                refreshBtn.disabled = false;
+                renderCatalog();
+                renderInstalled();
+            }
+        };
+
+        ext.element.addEventListener("click", (ev) => {
+            const target = ev.target as HTMLElement | null;
+            const btn = target?.closest("button[data-skill-id]") as HTMLButtonElement | null;
+            if (!btn || btn.disabled) return;
+            void installOne(btn.dataset.skillId || "");
+        });
+        refreshBtn.addEventListener("click", () => void load(true));
+        void load(false);
+    };
+
+    importBtn.addEventListener("click", () => openOfficialSkillsDialog());
     void reload();
 }
