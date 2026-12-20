@@ -280,7 +280,7 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
     },
     hearth: {
         status: "included",
-        note: "既有：起始页 Hearth 卡片集（60 张）与即时答案/第三方向导能力；外部 Gallery 数据卡不默认联网。0.6.299 对照参考 modules/hearth 3.4.0 新增独立「搜索栏」卡片（searchbar）：单行即时搜索、自定义占位符、筛选芯片与隐藏类型、快捷按钮（新建笔记 / 网页搜索）、无边框、即时答案子开关与本地偏好持久化；参考完成 2026-12-21 01:12，任务类型：功能补齐/功能迁移。",
+        note: "既有：起始页 Hearth 卡片集（62 张，本卡片上线后共 63 张）与即时答案/第三方向导能力；外部 Gallery 数据卡不默认联网。0.6.299 对照参考 modules/hearth 3.4.0 新增独立「搜索栏」卡片（searchbar）：单行即时搜索、自定义占位符、筛选芯片与隐藏类型、快捷按钮（新建笔记 / 网页搜索）、无边框、即时答案子开关与本地偏好持久化；参考完成 2026-12-21 01:12，任务类型：功能补齐/功能迁移。",
         taskType: "功能补齐/功能迁移",
         completedAt: "2026-12-21T01:12",
         referencedFeatures: "独立搜索栏卡片（start-dashboard 卡片注册 searchbar）：单行输入实时检索（180ms 防抖、Enter 立即检索、空查询聚焦显示最近修改）、结果在卡片内独立展示且与主搜索卡隔离、点击结果打开文档、共享 #标签/key:value/>命令/即时答案搜索管线；设置区持久化 localStorage syfe-extra-searchbar-cfg-v1：自定义占位文字、显示/隐藏筛选芯片、逐类型芯片开关（文档/图片/音频/视频/PDF/其他）、快捷按钮（无/新建笔记预填标题/网页搜索按已选搜索引擎打开）、无边框样式、即时答案子开关（计算与单位换算/汇率/日期/时间/随机）；非法配置归一化（去重、过滤未知类型/即时项、按钮枚举回退 none、布尔严格化、占位符去空格限长）；类型选择独立持久化 syfe-extra-searchbar-type-v1，查询独立持久化 syfe-extra-searchbar-query-v1。",
