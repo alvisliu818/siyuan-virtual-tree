@@ -483,7 +483,7 @@ import {scanAudioTracks as scanAudioTracksData} from "./utils/audio-library";
 import {readImageMetadata as readImageMetadataData} from "./utils/image-metadata";
 import {readPdfMetadata as readPdfMetadataData} from "./utils/pdf-metadata";
 import {cleanMarkdown as cleanMarkdownTextData, type DocCleanOp} from "./utils/doc-clean";
-import {openLinkFromEditor} from "./utils/wikilink";
+import {openLinkFromEditor, findLinkInLine} from "./utils/wikilink";
 import {openBrokenLinksDialog} from "./components/broken-links-dialog";
 import {applyBrokenLinkRepair, scanBrokenLinkRepairs, type BrokenLinkRepair} from "./utils/broken-link-repair";
 import {openFilePropsDialog, openCustomFilePropsEditor, openFilePropsBrowserDialog, openCustomFileTagsEditor} from "./components/file-props-dialog";
@@ -813,6 +813,72 @@ async function copyActivePdfPageLink(plugin: any): Promise<void> {
     } catch (e) {
         showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
     }
+}
+
+function activePdfViewer(plugin: any): any | null {
+    const info = getActivePdfTab(plugin);
+    if (!info) {
+        showMessage("请先打开一个 PDF 页签", 3000, "info");
+        return null;
+    }
+    const viewer = (info.tab as any)?._viewer;
+    if (!viewer) {
+        showMessage("当前 PDF 页签尚未就绪", 2800, "info");
+        return null;
+    }
+    return viewer;
+}
+
+async function copyActivePdfViewLink(plugin: any): Promise<void> {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.copyViewLink === "function") {
+        await viewer.copyViewLink();
+    } else {
+        showMessage("当前 PDF 页签不支持复制视图链接", 2800, "info");
+    }
+}
+
+async function copyActivePdfAnnotationsLinks(plugin: any): Promise<void> {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.copyAnnotationsMarkdown === "function") {
+        await viewer.copyAnnotationsMarkdown();
+    } else {
+        showMessage("当前 PDF 页签不支持提取标注链接", 2800, "info");
+    }
+}
+
+function toggleActivePdfAutoCopy(plugin: any): void {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.toggleAutoCopy === "function") viewer.toggleAutoCopy();
+    else showMessage("当前 PDF 页签不支持选择即复制", 2800, "info");
+}
+
+function toggleActivePdfRectSelection(plugin: any): void {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.toggleRectSelection === "function") {
+        const on = !!viewer.toggleRectSelection();
+        if (on) showMessage("矩形选区已开启：在 PDF 页面上拖拽框选区域即可复制嵌入链接", 3200, "info");
+    } else {
+        showMessage("当前 PDF 页签不支持矩形选区", 2800, "info");
+    }
+}
+
+function openActivePdfAddOutline(plugin: any): void {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.openAddOutlineDialog === "function") viewer.openAddOutlineDialog();
+    else showMessage("当前 PDF 页签不支持添加书签", 2800, "info");
+}
+
+function openActivePdfPageLabels(plugin: any): void {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    if (typeof viewer.openPageLabelsDialog === "function") viewer.openPageLabelsDialog();
+    else showMessage("当前 PDF 页签不支持编辑页码标签", 2800, "info");
 }
 
 async function insertPdfNativeAnnotationsIntoNote(plugin: any): Promise<void> {
@@ -3527,6 +3593,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void copyActivePdfPageLink(this),
         });
         this.addCommand({
+            langKey: "pdfCopyViewLink",
+            hotkey: "",
+            callback: () => void copyActivePdfViewLink(this),
+        });
+        this.addCommand({
+            langKey: "pdfCopyAnnotationsLinks",
+            hotkey: "",
+            callback: () => void copyActivePdfAnnotationsLinks(this),
+        });
+        this.addCommand({
+            langKey: "pdfToggleAutoCopy",
+            hotkey: "",
+            callback: () => toggleActivePdfAutoCopy(this),
+        });
+        this.addCommand({
+            langKey: "pdfRectSelection",
+            hotkey: "",
+            callback: () => toggleActivePdfRectSelection(this),
+        });
+        this.addCommand({
+            langKey: "pdfAddOutlineBookmark",
+            hotkey: "",
+            callback: () => openActivePdfAddOutline(this),
+        });
+        this.addCommand({
+            langKey: "pdfEditPageLabels",
+            hotkey: "",
+            callback: () => openActivePdfPageLabels(this),
+        });
+        this.addCommand({
             langKey: "pdfExtractActive",
             hotkey: "",
             callback: () => {
@@ -3608,20 +3704,63 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openKanbanBoardDialog(this, undefined, {action: "settings"}),
         });
         const runHoverAction = (action: string) => {
-            const visible = action === "open-current" ? getVisibleMarkdownContent(this as any) : null;
+            const visible = action === "open-current" || action === "convert-active-pane-to-popover" || action === "open-new-popover" || action === "open-link-in-new-popover"
+                ? getVisibleMarkdownContent(this as any)
+                : null;
             const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
             if (action === "open-current" && !path) {
                 showMessage("请先打开一篇 Markdown 笔记", 2600, "info");
                 return;
             }
+            if (action === "open-new-popover" || action === "open-link-in-new-popover") {
+                if (!path) {
+                    showMessage("请先打开一篇 Markdown 笔记以挂载悬浮窗宿主", 2800, "info");
+                    return;
+                }
+            }
+            if (action === "open-link-in-new-popover") {
+                const view = getActiveCm6View();
+                if (!view) {
+                    showMessage("请先在 Markdown 编辑器中放置光标", 2800, "info");
+                    return;
+                }
+                const pos = view.state.selection.main.head;
+                const line = view.state.doc.lineAt(pos);
+                const hit = findLinkInLine(line.text, pos - line.from);
+                if (!hit) {
+                    showMessage("光标不在链接（[[双链]] 或 Markdown 链接）上", 2800, "info");
+                    return;
+                }
+                void runHoverEditorCommand("open-link-in-new-popover", path, {rawUrl: hit.raw, fromPath: path}).then(ok => {
+                    if (!ok) showMessage("当前页签未挂载悬停编辑器", 2600, "info");
+                });
+                return;
+            }
+            if (action === "convert-active-pane-to-popover" && !path) {
+                showMessage("请先打开一篇 Markdown 笔记", 2600, "info");
+                return;
+            }
             void runHoverEditorCommand(action, path || undefined).then(ok => {
                 if (!ok) {
-                    showMessage(action === "open-current" ? "当前页签未挂载悬停编辑器" : "当前没有打开的悬浮编辑窗", 2600, "info");
+                    const msg = action === "open-current" || action === "open-new-popover" || action === "convert-active-pane-to-popover"
+                        ? "当前页签未挂载悬停编辑器"
+                        : "当前没有打开的悬浮编辑窗";
+                    showMessage(msg, 2600, "info");
+                    return;
+                }
+                if (action === "convert-active-pane-to-popover" && visible?.tab) {
+                    const parent = (visible.tab as any).parent;
+                    if (parent && typeof parent.close === "function") {
+                        try { parent.close(); } catch { /* ignore */ }
+                    }
                 }
             });
         };
         const hoverPaletteCommands: Array<[string, string]> = [
             ["hoverOpenCurrent", "open-current"],
+            ["hoverOpenNew", "open-new-popover"],
+            ["hoverOpenLink", "open-link-in-new-popover"],
+            ["hoverConvertActive", "convert-active-pane-to-popover"],
             ["hoverMinimize", "minimize"],
             ["hoverRestore", "restore"],
             ["hoverBounce", "bounce"],

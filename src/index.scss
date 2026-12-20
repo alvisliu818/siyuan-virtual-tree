@@ -13161,6 +13161,67 @@ span.syfe-cm-properties__star {
     pointer-events: none;
 }
 
+.syfe-pdf-rectsel {
+    position: absolute;
+    z-index: 5;
+    box-sizing: border-box;
+    border: 1.5px dashed var(--b3-theme-primary, #4c8bff);
+    background: rgba(76, 139, 255, 0.18);
+    pointer-events: none;
+}
+
+.syfe-pdfview__pages.is-rect-selecting {
+    cursor: crosshair;
+    user-select: none;
+}
+
+.syfe-pdfview__pages.is-rect-selecting .syfe-pdf-page {
+    cursor: crosshair;
+}
+
+.syfe-pdf-plus-dialog {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+}
+
+.syfe-pdf-plus-dialog__hint {
+    flex: none;
+    font-size: 12px;
+    line-height: 1.6;
+    opacity: .72;
+}
+
+.syfe-pdf-plus-dialog__input {
+    flex: none;
+    height: 32px;
+}
+
+.syfe-pdf-plus-dialog__textarea {
+    flex: 1;
+    min-height: 220px;
+    resize: none;
+    font-family: var(--b3-font-family-code, ui-monospace, monospace);
+    font-size: 13px;
+    line-height: 1.7;
+    box-sizing: border-box;
+}
+
+.syfe-pdf-plus-dialog__foot {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+.syfe-pdf-plus-dialog__spacer {
+    flex: 1;
+}
+
 .syfe-pdf-annot-editor {
     position: fixed;
     z-index: 10000;

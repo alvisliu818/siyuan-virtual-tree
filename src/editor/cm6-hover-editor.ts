@@ -5,7 +5,7 @@
 //  - 支持「预览 / 编辑」切换、固定窗口、打开完整页签、关闭；
 //  - 图片目标直接显示缩略预览；其他文件显示提示并可打开；
 //  - 鼠标移入悬浮窗保持显示，离开后延迟收起（固定后不自动收起）。
-import {readBinaryFile, readTextFile, writeFile} from "../api/file";
+import {readBinaryFile, readDir, readTextFile, writeFile} from "../api/file";
 import {parseFileRef, stripFileRef} from "../utils/file-ref";
 import {resolveWikilink} from "../utils/wikilink";
 import {basename, dirname, extname, joinPath} from "../utils/path";
@@ -14,6 +14,18 @@ export interface HoverEditorOptions {
     container: HTMLElement;
     getPath: () => string | undefined;
     onOpen?: (rawUrl: string) => void;
+}
+
+export interface HoverEditorOpenOptions {
+    /** 解析相对链接/锚点所使用的来源笔记路径；不传则用当前挂载宿主页签路径。 */
+    fromPath?: string;
+    /** 打开后固定悬浮窗（不随鼠标移出自动关闭）。 */
+    pin?: boolean;
+    /** 打开空白悬浮笔记编辑窗（Ctrl+S 另存为 .md）。 */
+    blank?: boolean;
+    /** 保留其他已打开的悬浮窗，而不是关闭未固定窗口。 */
+    keepExisting?: boolean;
+    anchor?: HTMLElement | null;
 }
 
 interface HoverCard {
@@ -172,22 +184,65 @@ export function renderHoverMarkdown(md: string): string {
 }
 
 let globalCard: HoverCard | null = null;
-let activeHoverHost: {open: (rawUrl: string) => Promise<void>} | null = null;
+let activeCard: HoverCard | null = null;
+const openHoverCards = new Set<HoverCard>();
+interface HoverHostHandle {
+    open: (rawUrl: string, options?: HoverEditorOpenOptions) => Promise<boolean>;
+    isAvailable: () => boolean;
+}
+let activeHoverHost: HoverHostHandle | null = null;
+const hoverHosts = new Set<HoverHostHandle>();
+
+/** 命令面板执行时选一个仍然可见的宿主：活动页签转悬浮窗关闭后原宿主已卸载，需要回退到其他可见页签的宿主。 */
+function resolveHoverHost(): HoverHostHandle | null {
+    if (activeHoverHost?.isAvailable()) return activeHoverHost;
+    let fallback: HoverHostHandle | null = null;
+    for (const host of hoverHosts) {
+        if (host.isAvailable()) fallback = host;
+    }
+    if (fallback) activeHoverHost = fallback;
+    return fallback;
+}
 
 export type HoverEditorCommandAction =
-    | "open-current" | "minimize" | "restore" | "bounce" | "dock"
+    | "open-current" | "open-new-popover" | "open-link-in-new-popover" | "convert-active-pane-to-popover"
+    | "minimize" | "restore" | "bounce" | "dock"
     | "snap-left" | "snap-right" | "snap-top" | "snap-bottom"
     | "snap-top-left" | "snap-top-right" | "snap-bottom-left" | "snap-bottom-right";
 
-/** 命令面板入口：向当前悬浮编辑窗派发最小化/还原/吸附/抖动/停靠等动作。 */
-export async function runHoverEditorCommand(action: string, currentPath?: string): Promise<boolean> {
+/** 命令面板入口：向当前悬浮编辑窗派发最小化/还原/吸附/抖动/停靠，以及新建/链接/活动页签转悬浮窗。 */
+export async function runHoverEditorCommand(action: string, currentPath?: string, options?: {rawUrl?: string; fromPath?: string}): Promise<boolean> {
     const act = String(action || "").trim();
-    if (act === "open-current") {
-        if (!activeHoverHost || !currentPath) return false;
-        await activeHoverHost.open(currentPath);
-        return true;
+    if (act === "open-current" || act === "convert-active-pane-to-popover") {
+        const host = resolveHoverHost();
+        if (!host || !currentPath) return false;
+        return await host.open(currentPath, {
+            fromPath: currentPath,
+            pin: act === "convert-active-pane-to-popover",
+            keepExisting: act === "convert-active-pane-to-popover",
+        });
     }
-    const card = globalCard;
+    if (act === "open-new-popover") {
+        const host = resolveHoverHost();
+        if (!host) return false;
+        return await host.open("", {
+            blank: true,
+            pin: true,
+            keepExisting: true,
+            fromPath: currentPath || options?.fromPath,
+        });
+    }
+    if (act === "open-link-in-new-popover") {
+        const rawUrl = String(options?.rawUrl || "").trim();
+        const host = resolveHoverHost();
+        if (!host || !rawUrl) return false;
+        return await host.open(rawUrl, {
+            fromPath: options?.fromPath || currentPath,
+            pin: true,
+            keepExisting: true,
+        });
+    }
+    const card = (activeCard && openHoverCards.has(activeCard)) ? activeCard : (globalCard || Array.from(openHoverCards).pop() || null);
     if (!card) return false;
     if (act === "minimize") { card.minimize(); return true; }
     if (act === "restore") { card.restore(); return true; }
@@ -216,9 +271,21 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
     const cancelHide = () => {
         if (hideTimer) { window.clearTimeout(hideTimer); hideTimer = undefined; }
     };
-    const closeGlobal = () => {
-        try { globalCard?.close(); } catch { /* ignore */ }
-        globalCard = null;
+    const hostCards = new Set<HoverCard>();
+    const closeUnpinnedCards = () => {
+        for (const c of Array.from(openHoverCards)) {
+            if (!c.pinned) {
+                try { c.close(); } catch { /* ignore */ }
+            }
+        }
+    };
+    const closeHostCards = () => {
+        for (const c of Array.from(hostCards)) {
+            // 已固定的悬浮窗（如由“活动页签转悬浮窗”创建）在宿主页签关闭后仍然保留
+            if (c.pinned) continue;
+            try { c.close(); } catch { /* ignore */ }
+        }
+        hostCards.clear();
     };
 
     const anchorRectOf = (anchor: HTMLElement | null): DOMRect => {
@@ -237,15 +304,16 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         } as DOMRect;
     };
 
-    const openCard = async (rawUrl: string, anchor: HTMLElement | null) => {
-        if (disposed) return;
-        const fromPath = opts.getPath();
-        if (!fromPath) return;
+    const openCard = async (rawUrl: string, anchor: HTMLElement | null, openOpts: HoverEditorOpenOptions = {}): Promise<boolean> => {
+        if (disposed) return false;
+        const fromPath = openOpts.fromPath || opts.getPath() || "";
+        const blank = !!openOpts.blank;
+        if (!blank && (!fromPath || !String(rawUrl || "").trim())) return false;
         cancelHide();
-        closeGlobal();
+        if (!openOpts.keepExisting) closeUnpinnedCards();
 
         const cardEl = document.createElement("div");
-        cardEl.className = "syfe-hoveredit";
+        cardEl.className = `syfe-hoveredit${blank ? " syfe-hoveredit--blank" : ""}`;
         cardEl.innerHTML = `<div class="syfe-hoveredit__head">
             <span class="syfe-hoveredit__dot"></span>
             <span class="syfe-hoveredit__title" data-role="title">链接预览</span>
@@ -260,6 +328,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         <div class="syfe-hoveredit__resize" data-role="resize" title="拖动调整大小"></div>`;
         document.body.appendChild(cardEl);
 
+        const existingCards = openHoverCards.size;
         const savedGeom = loadHoverGeometry();
         let hasCustomGeometry = false;
         if (savedGeom && (savedGeom.width || savedGeom.height || savedGeom.left !== undefined || savedGeom.top !== undefined)) {
@@ -274,14 +343,15 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             const rect0 = cardEl.getBoundingClientRect();
             const h0 = rect0.height || Math.min(420, vh - 24);
             const anchorRect = anchorRectOf(anchor);
-            const left0 = Number.isFinite(savedGeom.left) ? savedGeom.left! : Math.max(8, anchorRect.left);
-            const top0 = Number.isFinite(savedGeom.top) ? savedGeom.top! : anchorRect.bottom + 8;
+            const cascade = openOpts.keepExisting ? existingCards * 26 : 0;
+            const left0 = (Number.isFinite(savedGeom.left) ? savedGeom.left! : Math.max(8, anchorRect.left)) + cascade;
+            const top0 = (Number.isFinite(savedGeom.top) ? savedGeom.top! : anchorRect.bottom + 8) + cascade;
             cardEl.style.left = `${Math.round(clampValue(left0, 8, vw - width - 8))}px`;
             cardEl.style.top = `${Math.round(clampValue(top0, 8, vh - h0 - 8))}px`;
             hasCustomGeometry = true;
         }
 
-        let pinned = false;
+        let pinned = !!openOpts.pin;
         let closed = false;
         let objectUrl: string | null = null;
         let targetPath = "";
@@ -305,6 +375,10 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         const modeBtn = q<HTMLButtonElement>('[data-act="mode"]');
         const pinBtn = q<HTMLButtonElement>('[data-act="pin"]');
         const minimizeBtn = q<HTMLButtonElement>('[data-act="minimize"]');
+        if (pinned) {
+            cardEl.classList.add("is-pinned");
+            pinBtn.textContent = "已固定";
+        }
 
         const setStatus = (text: string, error = false) => {
             statusEl.textContent = text;
@@ -413,10 +487,16 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 if (objectUrl) { try { URL.revokeObjectURL(objectUrl); } catch { /* ignore */ } }
                 cardEl.remove();
                 document.removeEventListener("mousedown", onDocDown, true);
-                if (globalCard === card) globalCard = null;
+                openHoverCards.delete(card);
+                hostCards.delete(card);
+                if (globalCard === card) globalCard = Array.from(openHoverCards).pop() || null;
+                if (activeCard === card) activeCard = globalCard;
             },
         };
         globalCard = card;
+        activeCard = card;
+        openHoverCards.add(card);
+        hostCards.add(card);
 
         const position = () => {
             const vw = window.innerWidth;
@@ -523,6 +603,8 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         };
         document.addEventListener("mousedown", onDocDown, true);
 
+        cardEl.addEventListener("pointerdown", () => { activeCard = card; }, true);
+        cardEl.addEventListener("focusin", () => { activeCard = card; }, true);
         cardEl.addEventListener("mouseenter", cancelHide);
         cardEl.addEventListener("mouseleave", scheduleHide);
         cardEl.addEventListener("focusin", cancelHide);
@@ -557,11 +639,26 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         });
 
         const saveContent = async (value: string, explicit: boolean) => {
-            if (!targetPath || !isMd || saving) return;
+            if (!isMd || saving) return;
             saving = true;
             if (explicit) setStatus("保存中…");
             try {
-                await writeFile(targetPath, value);
+                if (!targetPath) {
+                    const now = new Date();
+                    const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+                    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${pad(now.getMilliseconds(), 3)}`;
+                    const baseDir = fromPath ? dirname(fromPath) : "";
+                    const fileName = `悬浮笔记-${stamp}.md`;
+                    const candidate = baseDir && baseDir !== "." && baseDir !== "/" ? joinPath(baseDir, fileName) : fileName;
+                    await writeFile(candidate, value);
+                    targetPath = candidate;
+                    titleEl.textContent = basename(candidate);
+                    titleEl.title = candidate;
+                    cardEl.dataset.targetPath = candidate;
+                    cardEl.classList.remove("syfe-hoveredit--blank");
+                } else {
+                    await writeFile(targetPath, value);
+                }
                 lastValue = value;
                 const now = new Date();
                 const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -575,7 +672,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
 
         const flushSave = async (): Promise<void> => {
             if (saveTimer) { window.clearTimeout(saveTimer); saveTimer = undefined; }
-            if (textarea && textarea.value !== lastValue) {
+            if (textarea && (textarea.value !== lastValue || (!targetPath && !closed))) {
                 await saveContent(textarea.value, true);
             }
         };
@@ -643,7 +740,13 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             modeBtn.hidden = false;
             modeBtn.addEventListener("click", () => setMode(!previewMode));
             textarea.addEventListener("input", () => {
-                if (textarea!.value !== lastValue) setStatus("编辑中…");
+                if (textarea!.value !== lastValue) {
+                    if (!targetPath) {
+                        setStatus("未保存的悬浮笔记 · Ctrl+S 保存");
+                        return;
+                    }
+                    setStatus("编辑中…");
+                }
                 if (saveTimer) window.clearTimeout(saveTimer);
                 saveTimer = window.setTimeout(() => {
                     saveTimer = undefined;
@@ -688,7 +791,20 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 return {path: candidate};
             }
             const resolved = await resolveWikilink(core, dirname(fromPath));
-            return resolved?.path ? {path: resolved.path} : {};
+            if (resolved?.path) return {path: resolved.path};
+            // 短链索引不可用（例如挂载根尚未初始化/测试库直接打开文件）时，回退到来源笔记同目录的相对文件
+            if (fromPath) {
+                let candidate = joinPath(dirname(fromPath), core);
+                if (!extname(candidate)) candidate += ".md";
+                try {
+                    const entries = await readDir(dirname(candidate));
+                    const name = basename(candidate);
+                    if (Array.isArray(entries) && entries.some(e => !e.isDir && e.name === name)) {
+                        return {path: candidate};
+                    }
+                } catch { /* ignore */ }
+            }
+            return {};
         };
 
         // 先摆到链接附近，加载完再按真实高度修正位置；已保存过位置则保留自定义几何
@@ -698,22 +814,32 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             cardEl.style.top = `${ar.bottom + 8}px`;
         }
 
+        if (blank) {
+            isMd = true;
+            titleEl.textContent = "新悬浮笔记";
+            cardEl.dataset.blank = "1";
+            setStatus("未保存的悬浮笔记 · Ctrl+S 保存");
+            setupMarkdownEditor("", true);
+            position();
+            return true;
+        }
+
         try {
             const target = await resolveTarget();
-            if (closed) return;
+            if (closed) return false;
             if (target.external) {
                 titleEl.textContent = target.external.length > 60 ? `${target.external.slice(0, 60)}…` : target.external;
                 setStatus("外部链接");
                 bodyEl.innerHTML = `<div class="syfe-hoveredit__external">${esc(target.external)}<div class="syfe-hoveredit__hint">点击右上角「打开」在浏览器/系统中打开</div></div>`;
                 position();
-                return;
+                return true;
             }
             if (!target.path) {
                 titleEl.textContent = rawUrl;
                 setStatus("无法解析");
                 bodyEl.innerHTML = `<div class="syfe-hoveredit__external">未找到链接目标：${esc(rawUrl)}</div>`;
                 position();
-                return;
+                return true;
             }
             targetPath = target.path;
             const name = basename(targetPath);
@@ -727,13 +853,13 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
 
             if (mdLike) {
                 const text = await readTextFile(targetPath);
-                if (closed) return;
+                if (closed) return false;
                 setStatus("悬停编辑 · 自动保存");
                 setupMarkdownEditor(text, true);
                 if (anchorText) window.setTimeout(scrollToAnchor, 0);
             } else if ([".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"].includes(ext)) {
                 const buf = await readBinaryFile(targetPath);
-                if (closed) return;
+                if (closed) return false;
                 const blob = new Blob([buf], {type: ext === ".svg" ? "image/svg+xml" : `image/${ext.slice(1)}`});
                 objectUrl = URL.createObjectURL(blob);
                 setStatus("图片预览 · 点击放大/还原");
@@ -743,7 +869,7 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
             } else if ([".txt", ".json", ".js", ".ts", ".css", ".html", ".xml", ".yml", ".yaml", ".csv", ".log", ".canvas"].includes(ext)) {
                 let text = "";
                 try { text = await readTextFile(targetPath); } catch { /* ignore */ }
-                if (closed) return;
+                if (closed) return false;
                 if (text.length > 0 && text.length < 300000 && ext !== ".canvas") {
                     setStatus("文本预览（只读）");
                     setupMarkdownEditor(text, false);
@@ -760,11 +886,13 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
                 bodyEl.innerHTML = `<div class="syfe-hoveredit__external">${esc(targetPath)}<div class="syfe-hoveredit__hint">点击右上角「打开」查看</div></div>`;
             }
             position();
+            return true;
         } catch (e) {
-            if (closed) return;
+            if (closed) return false;
             setStatus("加载失败", true);
             bodyEl.innerHTML = `<div class="syfe-hoveredit__external">${esc((e as Error)?.message || String(e))}</div>`;
             position();
+            return true;
         }
     };
 
@@ -812,8 +940,18 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         }
     };
 
-    const host = {open: (url: string) => openCard(url, null)};
+    const host = {
+        open: (url: string, openOptions?: HoverEditorOpenOptions) =>
+            openCard(url, openOptions?.anchor ?? null, openOptions),
+        isAvailable: () => {
+            if (disposed) return false;
+            const el = opts.container;
+            return !!el && el.isConnected && el.offsetParent !== null;
+        },
+    };
+    hoverHosts.add(host);
     activeHoverHost = host;
+    activeCard = globalCard || activeCard;
 
     opts.container.addEventListener("mouseover", onMouseOver);
     opts.container.addEventListener("mouseout", onMouseOut);
@@ -824,7 +962,11 @@ export function attachHoverEditor(opts: HoverEditorOptions): () => void {
         cancelHide();
         opts.container.removeEventListener("mouseover", onMouseOver);
         opts.container.removeEventListener("mouseout", onMouseOut);
-        if (activeHoverHost === host) activeHoverHost = null;
-        if (globalCard) closeGlobal();
+        hoverHosts.delete(host);
+        if (activeHoverHost === host) {
+            activeHoverHost = null;
+            resolveHoverHost();
+        }
+        closeHostCards();
     };
 }
