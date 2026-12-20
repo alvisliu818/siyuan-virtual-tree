@@ -6582,6 +6582,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return res;
     }
 
+    // 当前可见媒体页签的播放状态(时间为裸时间戳高亮/点击暂停用)
+    getActiveMediaState(): Record<string, any> | null {
+        return getActiveMediaState(this as any);
+    }
+
     // 测试/诊断用:Draw.io 旧 SVG 扫描/迁移与预览点击行为
     listLegacyDrawioSvgFilesForTest(): Promise<string[]> {
         return findLegacyDrawioSvgFiles();

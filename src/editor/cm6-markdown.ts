@@ -38,7 +38,7 @@ import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere, type FoldAnywhereConfig} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6ScrollButtons, cm6ReadingScrollShortcuts, type ScrollButtonsPosition} from "./cm6-scrolling";
-import {cm6MediaTimestamps} from "./cm6-media-timestamps";
+import {cm6MediaTimestamps, setMediaPlaybackState as setMediaPlaybackStateEffect} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds, type SyncEmbedSettings} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
@@ -180,10 +180,10 @@ export interface Cm6MarkdownOptions {
     blockRefFormat?: "markdown" | "wikilink";
     /** 思源 app 实例:卡片「在思源中打开」优先走应用内 openTab */
     app?: any;
-    /** 裸时间戳按钮:整篇笔记只有一个媒体嵌入时开启,点击回调秒数 */
+    /** 裸时间戳按钮:整篇笔记只有一个媒体嵌入时开启,点击回调秒数;active=当前时间戳(点击切换播放/暂停) */
     showMediaTimestamps?: boolean;
-    onOpenMediaTime?(seconds: number): void;
-    onOpenMediaLoop?(start: number, end: number): void;
+    onOpenMediaTime?(seconds: number, active?: boolean): void;
+    onOpenMediaLoop?(start: number, end: number, active?: boolean): void;
     /** 只读阅读态:保留全部富渲染(代码块/公式/表格/图片/属性面板)与行号,
      *  但禁止点击进入编辑、不挂 Monaco 代码块编辑器,活动行/历史/拖拽/
      *  自动补全等编辑态 UI 一律不挂 */
@@ -216,6 +216,8 @@ export interface Cm6MarkdownHandle {
     revealLine(line: number, focus: boolean): void;
     /** 打开内置查找面板 */
     openSearch(): void;
+    /** 同步媒体播放态到裸时间戳:当前时间高亮、播放/暂停图标随 playing 切换;seconds<0 清除 */
+    setMediaPlaybackState?(seconds: number, playing: boolean): void;
     destroy(): void;
     /** 撤销 / 重做(移动端工具栏) */
     undo(): void;
@@ -1557,6 +1559,9 @@ export function createCm6MarkdownEditor(
         openSearch: () => {
             openSearchPanel(view);
             view.focus();
+        },
+        setMediaPlaybackState: (seconds: number, playing: boolean) => {
+            view.dispatch({effects: setMediaPlaybackStateEffect.of({seconds, playing: !!playing})});
         },
         destroy: () => {
             detachHoverEditor?.();
