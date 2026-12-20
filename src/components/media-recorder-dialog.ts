@@ -336,7 +336,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
             <div class="syfe-recorder__head">
                 <button class="b3-button b3-button--outline" id="syfe-recorder-toggle">开始录制</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-pause" disabled>暂停</button>
-                <button class="b3-button b3-button--text" id="syfe-recorder-mark" type="button" disabled title="在当前录音时间点打一个书签标记，保存后写入 media-marks.json">打点</button>
+                <button class="b3-button b3-button--text" id="syfe-recorder-mark" type="button" disabled title="在当前录音时间点打一个书签标记，保存后写入 media-marks.json，并镜像到录音同目录的 <录音>.markers.json">打点</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-pip" disabled>画中画</button>
                 <span class="syfe-recorder__time" id="syfe-recorder-time">00:00</span>
                 <span class="syfe-orphan__status" id="syfe-recorder-status">准备就绪</span>

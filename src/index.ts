@@ -472,6 +472,18 @@ import {openMediaSwitcherDialog} from "./components/media-switcher-dialog";
 import {buildPlaylistM3U8, parseMediaPlaylistBlock} from "./utils/media-playlist";
 import {parseMediaSwitcherInput as parseMediaSwitcherInputForTest} from "./utils/media-switcher";
 import {loadMediaPrefs, normalizeMediaPrefs, saveMediaPrefs, MEDIA_SHORTCUT_DEFS} from "./utils/media-prefs";
+import {loadMarks as loadMediaMarks, updateMarks as updateMediaMarks} from "./utils/media-marks";
+import {
+    loadPlaybackPosition,
+    parseSidecarMarkers,
+    playbackPositionToRemember,
+    readSidecarMarkers,
+    readSidecarPlayback,
+    readSidecarRaw,
+    rememberPlaybackPosition,
+    resetPlaybackMemoryForTest,
+    serializeSidecarMarkers,
+} from "./utils/media-sidecar";
 import {parseKeyframes} from "./utils/media-keyframes";
 import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
 import {
@@ -7592,6 +7604,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     getMediaShortcutDefsForTest() {
         return MEDIA_SHORTCUT_DEFS.map(d => ({...d}));
+    }
+
+    // 测试/诊断用:同目录 <录音>.markers.json sidecar 与续播记忆
+    mediaMarksLoadForTest(path: string) {
+        return loadMediaMarks(this as any, path);
+    }
+
+    mediaMarksUpdateForTest(path: string, marks: any[]) {
+        return updateMediaMarks(this as any, path, () => marks);
+    }
+
+    mediaSidecarRawForTest(path: string) {
+        return readSidecarRaw(path);
+    }
+
+    mediaSidecarMarkersForTest(path: string) {
+        return readSidecarMarkers(path);
+    }
+
+    mediaSidecarPlaybackForTest(path: string) {
+        return readSidecarPlayback(path);
+    }
+
+    mediaSidecarParseMarkersForTest(raw: unknown) {
+        return parseSidecarMarkers(raw);
+    }
+
+    mediaSidecarSerializeMarkersForTest(marks: any[]) {
+        return serializeSidecarMarkers(marks);
+    }
+
+    mediaPlaybackPolicyForTest(position: number, duration: number | null = null) {
+        return playbackPositionToRemember(position, duration);
+    }
+
+    mediaPlaybackLoadForTest(path: string) {
+        return loadPlaybackPosition(path);
+    }
+
+    mediaPlaybackRememberForTest(path: string, position: number, duration: number | null = null) {
+        return rememberPlaybackPosition(path, position, duration);
+    }
+
+    mediaPlaybackResetForTest() {
+        resetPlaybackMemoryForTest();
     }
 
     // 测试/脚本用:执行音频转写并返回结果摘要
