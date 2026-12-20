@@ -141,6 +141,7 @@
   "transcribeActiveAudio": "Transcribe current audio",
   "editActiveAudioTranscript": "Edit current audio transcript (segments / split & merge / speakers)",
   "openAudioTools": "Audio tools (WAV / split / cleanup)",
+  "openAudioRecordingPanel": "Recording panel (sidecar summary / participants / transcript info)",
   "openMediaShortcuts": "Media shortcuts & leave behavior",
   "openMediaSwitcher": "Media Switcher (path / URL / video ID)",
   "searchMediaMarkers": "Search media markers & chapters (all recordings)",

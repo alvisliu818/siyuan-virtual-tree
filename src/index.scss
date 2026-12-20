@@ -32646,6 +32646,26 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-audio-tools__outputs { display: flex; flex-direction: column; gap: 4px; max-height: 150px; overflow-y: auto; }
 .syfe-audio-tools__output { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 4px; background: var(--b3-theme-surface-lighter); }
 .syfe-audio-tools__output code { flex: 1; font-size: 12px; word-break: break-all; }
+/* 录音面板（侧车摘要 / 参与者 / 转写信息） */
+.syfe-recording-panel { display: flex; flex-direction: column; gap: 10px; font-size: 13px; min-height: 0; overflow-y: auto; }
+.syfe-recording-panel__context { color: var(--b3-theme-on-surface-light); font-size: 12px; word-break: break-all; }
+.syfe-recording-panel__toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid var(--b3-border-color); }
+.syfe-recording-panel__actions, .syfe-recording-panel__tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.syfe-recording-panel__toolbar .b3-button { padding: 2px 8px; min-height: 26px; font-size: 12px; }
+.syfe-recording-panel__picker { display: flex; align-items: center; gap: 8px; color: var(--b3-theme-on-surface-light); font-size: 12px; }
+.syfe-recording-panel__picker select { flex: 1; min-width: 0; }
+.syfe-recording-panel__empty { padding: 18px 8px; color: var(--b3-theme-on-surface-light); text-align: center; line-height: 1.7; }
+.syfe-recording-panel__section { border: 1px solid var(--b3-border-color); border-radius: 6px; overflow: hidden; }
+.syfe-recording-panel__section-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 6px 10px; border: 0; background: var(--b3-theme-surface-lighter); color: var(--b3-theme-on-surface); font-size: 12px; font-weight: 600; text-align: left; cursor: pointer; }
+.syfe-recording-panel__arrow { color: var(--b3-theme-on-surface-light); }
+.syfe-recording-panel__rows { display: flex; flex-direction: column; }
+.syfe-recording-panel__row { display: flex; align-items: baseline; gap: 10px; padding: 6px 10px; border-top: 1px solid var(--b3-border-color); }
+.syfe-recording-panel__row:first-child { border-top: 0; }
+.syfe-recording-panel__key { flex: 0 0 88px; color: var(--b3-theme-on-surface-light); font-size: 12px; word-break: break-all; }
+.syfe-recording-panel__value { flex: 1; min-width: 0; word-break: break-all; }
+.syfe-recording-panel__file-link { padding: 0; border: 0; background: transparent; color: var(--b3-theme-primary); cursor: pointer; text-align: left; word-break: break-all; }
+.syfe-recording-panel__file-link:hover { text-decoration: underline; }
+.syfe-recording-panel__warning { padding: 8px 10px; border: 1px solid var(--b3-theme-error); border-radius: 6px; color: var(--b3-theme-error); font-size: 12px; line-height: 1.6; word-break: break-all; }
 .syfe-recorder__device { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
 .syfe-recorder__device select { min-width: 150px; max-width: 220px; }
 .syfe-recorder__audio-extra { align-items: center; gap: 10px 14px; }

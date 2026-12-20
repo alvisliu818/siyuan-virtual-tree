@@ -16,6 +16,7 @@ import {readBinaryFile, readDir, readTextFile, writeFile} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAudioTranscribeDialog} from "../components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "../components/audio-tools-dialog";
+import {openAudioRecordingPanelDialog} from "../components/audio-recording-panel-dialog";
 import {openMarkerSearchDialog} from "../components/marker-search-dialog";
 import {openAudioChapterDialog} from "../components/audio-chapter-dialog";
 import {copyText} from "../components/file-tree";
@@ -407,6 +408,7 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="transcribe" title="调用音频转写服务生成文字/字幕/摘要">转写</button>
                 <button class="b3-button b3-button--text" data-action="edittranscript" title="编辑已有转写：逐段修改、拆分/合并、说话人重命名、试听与回写">编辑转写</button>
                 <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
+                <button class="b3-button b3-button--text" data-action="recordingpanel" title="查看当前录音的侧车摘要、参与者与转写信息">录音面板</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
                 <span class="syfe-media__info"></span>
             </div>
@@ -2367,6 +2369,9 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "audiotools":
                 if (path) openAudioToolsDialog(plugin, path);
+                break;
+            case "recordingpanel":
+                if (path) openAudioRecordingPanelDialog(plugin, path);
                 break;
             case "save":
                 saveAs();
