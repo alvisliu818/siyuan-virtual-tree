@@ -204,6 +204,26 @@ export async function readSidecarRaw(path: string): Promise<string | null> {
     }
 }
 
+/** 写入或清除 sidecar 的 failedParts 段（保留标记、transcript、playback 等其他段）；空列表移除该段。 */
+export function writeSidecarFailedParts(path: string, parts: readonly Record<string, unknown>[] | null): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return Promise.resolve();
+    return enqueueSidecar(async () => {
+        const state = await readSidecarByPath(sp);
+        if (state.parseError) return;
+        const doc = {...state.doc};
+        if (!parts || parts.length === 0) delete doc.failedParts;
+        else {
+            doc.failedParts = {
+                parts: parts.map(part => ({...part})),
+                recordedAt: new Date().toISOString(),
+            };
+        }
+        const payloadMarkers = Array.isArray(state.doc.markers) ? state.doc.markers : [];
+        await writeSidecarPayload(sp, state, doc, payloadMarkers);
+    });
+}
+
 /** 读取 sidecar 的 transcript / failedParts 段供录音面板只读摘要使用；损坏 JSON 标为 corrupt。 */
 export async function readSidecarSections(path: string): Promise<SidecarSections> {
     const sp = sidecarPathFor(path);

@@ -122,8 +122,8 @@
   "openOneDriveHistory": "Open OneDrive History (Browse File Versions)",
   "restoreLastPreRestoreVersion": "Versions: Restore Pre-Restore Unsaved Content",
   "copyRuntimeSummary": "Copy Plugin Runtime Summary",
-    "exportAllModuleData": "Export All Plugin Data",
-    "generateModuleHealthReport": "Generate Plugin Health Report",
+  "exportAllModuleData": "Export All Plugin Data",
+  "generateModuleHealthReport": "Generate Plugin Health Report",
   "openVaultSnapshot": "Vault Snapshots",
   "openCommandPalette": "Command Palette",
   "openCustomMenu": "Customize Command Menu",
@@ -142,7 +142,7 @@
   "editActiveAudioTranscript": "Edit current audio transcript (segments / split & merge / speakers)",
   "openAudioTools": "Audio tools (WAV / split / cleanup)",
   "openAudioRecordingPanel": "Recording panel (sidecar summary / participants / transcript info)",
-    "openAudioTranscribeQueue": "Transcription queue (batch transcribe / pause & resume / retry failed)",
+  "openAudioTranscribeQueue": "Transcription queue (batch transcribe / pause & resume / retry failed)",
   "openMediaShortcuts": "Media shortcuts & leave behavior",
   "openMediaSwitcher": "Media Switcher (path / URL / video ID)",
   "searchMediaMarkers": "Search media markers & chapters (all recordings)",
@@ -693,5 +693,6 @@
   "toolbarAiPolish": "AI polish selection",
   "toolbarAiConcise": "AI make concise",
   "toolbarAiExpand": "AI expand selection",
-  "toolbarAiCustom": "AI custom rewrite…"
+  "toolbarAiCustom": "AI custom rewrite…",
+  "retryFailedAudioParts": "Retry failed audio parts (re-transcribe failed ranges and splice into JSON transcript)"
 }

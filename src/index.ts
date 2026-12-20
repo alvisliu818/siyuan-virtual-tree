@@ -473,6 +473,12 @@ import {
     AudioTranscriptionQueueRunner,
     collectAudioFilePaths,
 } from "./utils/audio-transcribe-queue";
+import {
+    formatRetryFailedPartsMessage,
+    partitionFailedParts,
+    retryFailedAudioParts as runRetryFailedAudioParts,
+    spliceTranscriptSegments,
+} from "./utils/audio-retry-failed-parts";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {
     openAudioRecordingPanelDialog,
@@ -3012,6 +3018,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioRecordingPanel",
             hotkey: "",
             callback: () => this.openAudioRecordingPanel(),
+        });
+        this.addCommand({
+            langKey: "retryFailedAudioParts",
+            hotkey: "",
+            callback: () => {
+                void this.retryFailedAudioParts();
+            },
         });
         this.addCommand({
             langKey: "openAudioTranscribeQueue",
@@ -7377,6 +7390,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return path || "";
     }
 
+    // 命令/脚本用:重试录音 sidecar 记录的失败片段，拼回同名 JSON 转写并更新 sidecar
+    async retryFailedAudioParts(path?: string) {
+        const target = path || getActiveMediaPath(this as any, true);
+        if (!target) {
+            showMessage("请先打开一个音频页签，或从录音面板点击「重试失败片段」", 3200, "info");
+            return null;
+        }
+        const outcome = await runRetryFailedAudioParts(this as any, target);
+        showMessage(formatRetryFailedPartsMessage(outcome), outcome.blocked ? 4200 : 3200, outcome.blocked ? "error" : "info");
+        return outcome;
+    }
+
     getAudioTranscriptionQueue(): AudioTranscriptionQueue {
         if (!this.audioTranscriptionQueue) {
             this.audioTranscriptionQueue = new AudioTranscriptionQueue(this as any);
@@ -7496,6 +7521,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 测试/脚本用:打开转写队列弹窗并返回 Dialog 实例
     openAudioTranscribeQueueForTest() {
         return openAudioTranscribeQueueDialog(this as any);
+    }
+
+    // 测试/脚本用:失败片段重试（纯函数切分/拼接 + 实际执行）
+    audioRetryFailedPartsPlanForTest(parts: unknown) {
+        return partitionFailedParts(parts);
+    }
+
+    audioRetryFailedPartsSpliceForTest(existing: any[], recovered: any[], ranges: any[]) {
+        return spliceTranscriptSegments(existing, recovered, ranges);
+    }
+
+    audioRetryFailedPartsMessageForTest(outcome: any) {
+        return formatRetryFailedPartsMessage(outcome);
+    }
+
+    async retryFailedAudioPartsForTest(path: string) {
+        return runRetryFailedAudioParts(this as any, path);
     }
 
     // 测试/脚本用:录音面板摘要纯函数（参考 summarizeRecording + 本插件转写文档兼容）

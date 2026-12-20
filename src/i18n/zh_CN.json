@@ -122,8 +122,8 @@
   "openOneDriveHistory": "打开 OneDrive 总历史（浏览文件版本）",
   "restoreLastPreRestoreVersion": "版本：恢复上次恢复前的未保存内容",
   "copyRuntimeSummary": "复制插件运行摘要",
-    "exportAllModuleData": "导出全部模块数据",
-    "generateModuleHealthReport": "生成插件体检报告",
+  "exportAllModuleData": "导出全部模块数据",
+  "generateModuleHealthReport": "生成插件体检报告",
   "openVaultSnapshot": "库快照",
   "openCommandPalette": "命令面板",
   "openCustomMenu": "自定义命令菜单",
@@ -142,7 +142,7 @@
   "editActiveAudioTranscript": "编辑当前音频转写（段落 / 拆分合并 / 说话人）",
   "openAudioTools": "音频工具（转 WAV / 切分 / 清理）",
   "openAudioRecordingPanel": "录音面板（侧车摘要 / 参与者 / 转写信息）",
-    "openAudioTranscribeQueue": "转写队列（批量转写 / 暂停与继续 / 失败重试）",
+  "openAudioTranscribeQueue": "转写队列（批量转写 / 暂停与继续 / 失败重试）",
   "openMediaShortcuts": "媒体播放快捷键与切换策略",
   "openMediaSwitcher": "媒体切换器（打开路径 / URL / 视频 ID）",
   "searchMediaMarkers": "搜索媒体标记与章节（跨录音）",
@@ -693,5 +693,6 @@
   "toolbarAiPolish": "AI 润色选中文本",
   "toolbarAiConcise": "AI 精简选中文本",
   "toolbarAiExpand": "AI 扩写选中文本",
-  "toolbarAiCustom": "AI 自定义改写…"
+  "toolbarAiCustom": "AI 自定义改写…",
+  "retryFailedAudioParts": "重试录音失败片段（仅重转失败区间并拼回 JSON 转写）"
 }
