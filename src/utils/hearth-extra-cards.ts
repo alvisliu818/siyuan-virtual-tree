@@ -188,6 +188,9 @@ const LS = {
     searchStrict: "syfe-extra-search-strict-v1",
     searchOffTypes: "syfe-extra-search-off-types-v1",
     searchEngine: "syfe-extra-search-engine-v1",
+    searchbarCfg: "syfe-extra-searchbar-cfg-v1",
+    searchbarQuery: "syfe-extra-searchbar-query-v1",
+    searchbarType: "syfe-extra-searchbar-type-v1",
     dailyFolder: "syfe-extra-daily-folder-v1",
     dict: "syfe-extra-dict-v1",
     webUrl: "syfe-extra-web-url-v1",
@@ -370,6 +373,97 @@ const SEARCH_ENGINES: Array<{id: string; label: string; url: string}> = [
     {id: "ddg", label: "DuckDuckGo", url: "https://duckduckgo.com/?q="},
 ];
 
+export interface SearchbarConfig {
+    placeholder: string;
+    filters: boolean;
+    button: "none" | "newNote" | "searchOnline";
+    seamless: boolean;
+    hiddenTypes: string[];
+    hiddenInstant: string[];
+}
+
+export const SEARCHBAR_INSTANT_KINDS: Array<{id: string; label: string}> = [
+    {id: "calc", label: "计算 / 单位换算"},
+    {id: "currency", label: "汇率换算"},
+    {id: "date", label: "日期"},
+    {id: "time", label: "时间"},
+    {id: "chance", label: "随机"},
+];
+
+function uniqueStrings(raw: any, allowed: Set<string>): string[] {
+    const out: string[] = [];
+    for (const item of Array.isArray(raw) ? raw : []) {
+        const value = String(item ?? "").trim();
+        if (!value || !allowed.has(value) || out.includes(value)) continue;
+        out.push(value);
+    }
+    return out;
+}
+
+export function normalizeSearchbarConfig(raw: any): SearchbarConfig {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const typeIds = new Set(SEARCH_TYPES.map(t => t.id).filter(id => id !== "all"));
+    const instantIds = new Set(SEARCHBAR_INSTANT_KINDS.map(k => k.id));
+    const buttonRaw = String(src.button || "none");
+    const button = buttonRaw === "newNote" || buttonRaw === "searchOnline" ? buttonRaw : "none";
+    return {
+        placeholder: String(src.placeholder || "").trim().slice(0, 120),
+        filters: src.filters === true,
+        button,
+        seamless: src.seamless === true,
+        hiddenTypes: uniqueStrings(src.hiddenTypes, typeIds),
+        hiddenInstant: uniqueStrings(src.hiddenInstant, instantIds),
+    };
+}
+
+function readSearchbarConfig(): SearchbarConfig {
+    return normalizeSearchbarConfig(readJSON(LS.searchbarCfg, {}));
+}
+
+function writeSearchbarConfig(next: SearchbarConfig): SearchbarConfig {
+    const clean = normalizeSearchbarConfig(next);
+    writeJSON(LS.searchbarCfg, clean);
+    return clean;
+}
+
+function updateSearchbarConfig(patch: Partial<SearchbarConfig>): SearchbarConfig {
+    return writeSearchbarConfig({...readSearchbarConfig(), ...patch});
+}
+
+function rerunSearchbar(root: Element | null): void {
+    if (!root) return;
+    const scope = root.closest(".syfe-start__dash-card, .syfe-dash-embed");
+    void runSearch((window as any)?.syfePlugin, scope || root);
+}
+
+function syncSearchbarChips(root: HTMLElement, cfg: SearchbarConfig): void {
+    const activeType = searchbarActiveType(cfg);
+    if (readLS(LS.searchbarType, "all") !== activeType) writeLS(LS.searchbarType, activeType);
+    root.querySelectorAll<HTMLElement>("[data-extra-action='searchbar-type']").forEach(btn => {
+        const id = btn.dataset.type || "";
+        btn.hidden = id !== "all" && cfg.hiddenTypes.includes(id);
+        btn.classList.toggle("is-active", id === activeType);
+    });
+}
+
+function searchbarVisibleTypes(cfg: SearchbarConfig): Array<{id: string; label: string}> {
+    return SEARCH_TYPES.filter(t => t.id === "all" || !cfg.hiddenTypes.includes(t.id));
+}
+
+function searchbarActiveType(cfg: SearchbarConfig): string {
+    const raw = readLS(LS.searchbarType, "all") || "all";
+    if (raw === "all") return "all";
+    if (!SEARCH_TYPES.some(t => t.id === raw)) return "all";
+    return cfg.hiddenTypes.includes(raw) ? "all" : raw;
+}
+
+function searchbarButtonMarkup(button: SearchbarConfig["button"], hidden: boolean): string {
+    const action = button === "newNote" ? "searchbar-new-note" : "searchbar-web";
+    const glyph = button === "newNote" ? "＋" : "🌐";
+    const title = button === "newNote" ? "新建笔记" : "网页搜索";
+    return `<button type="button" class="b3-button b3-button--outline syfe-extra-searchbar-btn" data-extra-action="${action}" title="${title}" aria-label="${title}"${hidden ? " hidden" : ""}>${glyph}</button>`;
+}
+
 function assetCategory(name: string): string {
     const ext = (name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : "").toLowerCase();
     if (["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico", "heic"].includes(ext)) return "image";
@@ -465,6 +559,41 @@ function searchHTML(): string {
         <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="open-quickadd">＋ 新建笔记</button>
     </div>
     <div id="syfe-extra-search-results" class="syfe-start__dash-list"></div>`;
+}
+
+function searchbarHTML(): string {
+    const cfg = readSearchbarConfig();
+    const query = readLS(LS.searchbarQuery, "");
+    const activeType = searchbarActiveType(cfg);
+    const visibleTypes = searchbarVisibleTypes(cfg);
+    const placeholder = cfg.placeholder || "搜索文档… 支持 #标签、key:value、>命令";
+    const chips = visibleTypes.map(t => `<button type="button" class="syfe-extra-search__chip${t.id === activeType ? " is-active" : ""}" data-extra-action="searchbar-type" data-type="${escAttr(t.id)}">${esc(t.label)}</button>`).join("");
+    const typeToggles = SEARCH_TYPES.filter(t => t.id !== "all").map(t =>
+        `<label><input type="checkbox" data-extra-field="searchbarTypeToggle" data-type="${escAttr(t.id)}"${cfg.hiddenTypes.includes(t.id) ? "" : " checked"}> ${esc(t.label)}</label>`
+    ).join("");
+    const instantToggles = SEARCHBAR_INSTANT_KINDS.map(k =>
+        `<label><input type="checkbox" data-extra-field="searchbarInstantToggle" data-kind="${escAttr(k.id)}"${cfg.hiddenInstant.includes(k.id) ? "" : " checked"}> ${esc(k.label)}</label>`
+    ).join("");
+    const buttonOptions: Array<[SearchbarConfig["button"], string]> = [["none", "无"], ["newNote", "新建笔记"], ["searchOnline", "网页搜索"]];
+    return `<div class="syfe-extra-searchbar${cfg.seamless ? " is-seamless" : ""}">
+        <div class="syfe-extra-searchbar-row">
+            <input class="b3-text-field fn__flex-1" data-extra-field="searchbar" placeholder="${escAttr(placeholder)}" value="${escAttr(query)}" aria-label="${escAttr(placeholder)}">
+            ${searchbarButtonMarkup(cfg.button, cfg.button === "none")}
+        </div>
+        <div class="syfe-extra-search__chips syfe-extra-searchbar-chips"${cfg.filters ? "" : " hidden"}>${chips}</div>
+        <div class="syfe-extra-searchbar-results"></div>
+        <details class="syfe-extra-searchbar-cfg">
+            <summary>搜索栏设置</summary>
+            <div class="syfe-extra-searchbar-cfg__grid">
+                <label class="syfe-extra-searchbar__field">占位文字 <input class="b3-text-field" data-extra-field="searchbarPlaceholder" value="${escAttr(cfg.placeholder)}" placeholder="搜索文档…"></label>
+                <label>快捷按钮 <select class="b3-select" data-extra-field="searchbarButton">${buttonOptions.map(([value, label]) => `<option value="${value}"${cfg.button === value ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+                <label class="syfe-extra-inline"><input type="checkbox" data-extra-field="searchbarFilters"${cfg.filters ? " checked" : ""}> 显示筛选芯片</label>
+                <label class="syfe-extra-inline"><input type="checkbox" data-extra-field="searchbarSeamless"${cfg.seamless ? " checked" : ""}> 无边框</label>
+            </div>
+            <div class="syfe-extra-searchbar__group syfe-extra-searchbar__types"${cfg.filters ? "" : " hidden"}><span>显示的筛选芯片：</span>${typeToggles}</div>
+            <div class="syfe-extra-searchbar__group syfe-extra-searchbar__instant"><span>即时答案：</span>${instantToggles}</div>
+        </details>
+    </div>`;
 }
 
 function dailyHTML(): string {
@@ -3223,6 +3352,7 @@ export function extraCardHTML(key: string, plugin: any): string {
         case "folders": return foldersHTML();
         case "bookmarks": return bookmarksHTML(plugin);
         case "search": return searchHTML();
+        case "searchbar": return searchbarHTML();
         case "daily": return dailyHTML();
         case "periodic": return periodicHTML();
         case "links": return `<div id="syfe-extra-links" class="syfe-extra-kvgrid"><div><b>…</b><span>统计中</span></div></div>`;
@@ -3949,7 +4079,12 @@ export async function refreshHearthExtraCards(plugin: any): Promise<void> {
     void loadFolders();
     void loadLinks();
     if (document.querySelector("[data-music-card]")) void refreshMusicCard();
-    if (document.querySelector("[data-extra-field='search']")) void runSearch(plugin);
+    document.querySelectorAll<HTMLElement>("[data-dash-card='search']").forEach(card => {
+        if (card.querySelector("[data-extra-field='search']")) void runSearch(plugin, card);
+    });
+    document.querySelectorAll<HTMLElement>("[data-dash-card='searchbar']").forEach(card => {
+        if (card.querySelector("[data-extra-field='searchbar']")) void runSearch(plugin, card);
+    });
     if (document.querySelector("#syfe-extra-jira")) void refreshJira(false);
     if (document.querySelector("#syfe-extra-pet")) void refreshPet();
     if (document.querySelector("#syfe-extra-leaf")) void loadLeafView();
@@ -4075,20 +4210,34 @@ function instantHTML(answer: InstantAnswer): string {
     </div>`;
 }
 
-async function runSearch(plugin?: any): Promise<void> {
-    const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+let searchbarDebounceTimer: number | null = null;
+
+async function runSearch(plugin?: any, scope?: Element | null): Promise<void> {
+    // 独立搜索栏卡与主搜索卡共用检索管线：scope 指定卡片容器时只读写该卡片内的输入与结果。
+    let barRoot: HTMLElement | null = null;
+    if (scope) {
+        barRoot = (scope.matches?.(".syfe-extra-searchbar") ? scope : scope.querySelector(".syfe-extra-searchbar")) as HTMLElement | null;
+    } else if (!document.querySelector("[data-extra-field='search']")) {
+        barRoot = document.querySelector("[data-extra-field='searchbar']")?.closest(".syfe-extra-searchbar") as HTMLElement | null;
+    }
+    const searchRoot = scope || document;
+    const input = (barRoot
+        ? barRoot.querySelector("[data-extra-field='searchbar']")
+        : searchRoot.querySelector("[data-extra-field='search']")) as HTMLInputElement | null;
     const rawKw = (input?.value || "").trim();
-    writeLS(LS.search, rawKw);
+    if (barRoot) writeLS(LS.searchbarQuery, rawKw);
+    else writeLS(LS.search, rawKw);
     const kw = fillSearchQueryVariables(rawKw);
-    const expandedEl = document.getElementById("syfe-extra-search-expanded");
+    const expandedEl = (scope || document).querySelector(".syfe-extra-search__expanded") as HTMLElement | null;
     if (expandedEl) {
         const expanded = kw !== rawKw && kw !== "";
         expandedEl.hidden = !expanded;
         expandedEl.textContent = expanded ? `已代入变量：${kw}` : "";
     }
-    const strict = readLS(LS.searchStrict, "0") === "1";
-    const offTypes = new Set(readLS(LS.searchOffTypes, "").split(",").filter(Boolean));
-    const rawType = readLS(LS.searchType, "all") || "all";
+    const barCfg = barRoot ? readSearchbarConfig() : null;
+    const strict = barRoot ? false : readLS(LS.searchStrict, "0") === "1";
+    const offTypes = new Set(barRoot ? [] : readLS(LS.searchOffTypes, "").split(",").filter(Boolean));
+    const rawType = barRoot ? searchbarActiveType(barCfg!) : (readLS(LS.searchType, "all") || "all");
     const type = strict ? "all" : rawType;
     const allowType = (id: string) => !strict || !offTypes.has(id);
     const allowDoc = strict ? allowType("doc") : (type === "all" || type === "doc");
@@ -4096,8 +4245,16 @@ async function runSearch(plugin?: any): Promise<void> {
         ? new Set(SEARCH_TYPES.map(t => t.id).filter(id => id !== "all" && id !== "doc" && allowType(id)))
         : undefined;
     const allowAssets = strict ? assetCats!.size > 0 : (type === "all" || type !== "doc");
-    const host = "syfe-extra-search-results";
-    setHTML(host, `<div class="syfe-start__dash-empty">搜索中…</div>`);
+    const resultsHosts: HTMLElement[] = barRoot
+        ? [barRoot.querySelector(".syfe-extra-searchbar-results") as HTMLElement].filter(Boolean)
+        : (scope ? Array.from(scope.querySelectorAll<HTMLElement>("#syfe-extra-search-results")) : allById("syfe-extra-search-results"));
+    const paint = (html: string) => resultsHosts.forEach(el => { el.innerHTML = html; });
+    // 独立搜索栏初始保持单行紧凑：空查询且未聚焦时不铺开最近文档，聚焦或清空后再展示最近条目。
+    if (barRoot && !kw && !input?.matches?.(":focus")) {
+        paint("");
+        return;
+    }
+    paint(`<div class="syfe-start__dash-empty">搜索中…</div>`);
     try {
         // 1) 空查询：显示最近修改或最近文件
         if (!kw) {
@@ -4105,14 +4262,14 @@ async function runSearch(plugin?: any): Promise<void> {
                 const rows = await querySQL("SELECT id, content, hpath, updated FROM blocks WHERE type = 'd' ORDER BY updated DESC LIMIT 8");
                 const html = renderDocRows(rows || []);
                 const assetHtml = strict && allowAssets ? await searchAssets("", "all", assetCats) : [];
-                setHTML(host, html.length || assetHtml.length
+                paint( html.length || assetHtml.length
                     ? `<div class="syfe-start__dash-empty">最近修改</div>${html.join("")}${assetHtml.slice(0, 8).join("")}`
                     : `<div class="syfe-start__dash-empty">还没有文档；输入关键词搜索，或点上方「新建笔记」</div>`);
             } else if (allowAssets) {
                 const html = await searchAssets("", type, assetCats);
-                setHTML(host, html.length ? `<div class="syfe-start__dash-empty">最近文件</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有该类型的文件</div>`);
+                paint( html.length ? `<div class="syfe-start__dash-empty">最近文件</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有该类型的文件</div>`);
             } else {
-                setHTML(host, `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
+                paint( `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
             }
             return;
         }
@@ -4122,18 +4279,19 @@ async function runSearch(plugin?: any): Promise<void> {
             const cmdList = plugin ? listPluginCommands(plugin) : [];
             const matched = q ? rankCommands(cmdList, q).slice(0, 10) : cmdList.slice(0, 10);
             if (!matched.length) {
-                setHTML(host, `<div class="syfe-start__dash-empty">没有匹配「${esc(q)}」的命令</div>`);
+                paint( `<div class="syfe-start__dash-empty">没有匹配「${esc(q)}」的命令</div>`);
                 return;
             }
             const html = matched.map((c: any) => `<div class="syfe-start__dash-row syfe-extra-search__cmd" data-extra-action="search-command" data-cmd="${escAttr(c.langKey)}" title="执行命令">
                 <span class="syfe-start__dash-doc">⌘ ${esc(c.name)}</span>
                 <span class="syfe-start__dash-time">${esc(c.hotkey || "")}</span>
             </div>`);
-            setHTML(host, `<div class="syfe-start__dash-empty">命令 · 点击或回车执行</div>${html.join("")}`);
+            paint( `<div class="syfe-start__dash-empty">命令 · 点击或回车执行</div>${html.join("")}`);
             return;
         }
         // 2.5) Hearth Instant Answers：数学/单位/汇率/日期/世界时间/随机
-        const instant = allowDoc ? await resolveInstant(kw) : null;
+        let instant = allowDoc ? await resolveInstant(kw) : null;
+        if (barCfg && instant && barCfg.hiddenInstant.includes(instant.kind)) instant = null;
         const instantBlock = instant ? instantHTML(instant) : "";
         if (instant && type === "doc") {
             // 文档类型下仍继续搜正文，把即时答案放在最上方
@@ -4147,13 +4305,13 @@ async function runSearch(plugin?: any): Promise<void> {
             const tagRows = await querySQL(`SELECT DISTINCT root_id FROM blocks WHERE content LIKE '${likeTag}' ESCAPE '\\' LIMIT 300`);
             const ids = Array.from(new Set((tagRows || []).map(r => String(r.root_id || "")).filter(Boolean))).slice(0, 30);
             if (!ids.length) {
-                setHTML(host, `<div class="syfe-start__dash-empty">没有找到标签 #${esc(tagMatch[1])} 关联的文档</div>`);
+                paint( `<div class="syfe-start__dash-empty">没有找到标签 #${esc(tagMatch[1])} 关联的文档</div>`);
                 return;
             }
             const inList = ids.map(id => `'${id.replace(/'/g, "''")}'`).join(",");
             const docs = await querySQL(`SELECT id, content, hpath, type FROM blocks WHERE type = 'd' AND id IN (${inList}) LIMIT 30`);
             const html = renderDocRows(docs || []);
-            setHTML(host, html.length ? `<div class="syfe-start__dash-empty">标签 #${esc(tagMatch[1])} · ${html.length} 篇文档</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有匹配标签的文档</div>`);
+            paint( html.length ? `<div class="syfe-start__dash-empty">标签 #${esc(tagMatch[1])} · ${html.length} 篇文档</div>${html.join("")}` : `<div class="syfe-start__dash-empty">没有匹配标签的文档</div>`);
             return;
         }
         // 4) key:value：按文档自定义属性查找（支持 custom- 前缀）
@@ -4163,7 +4321,7 @@ async function runSearch(plugin?: any): Promise<void> {
             const val = propMatch[2].trim().replace(/'/g, "''").toLowerCase();
             const rows = await querySQL(`SELECT DISTINCT b.id, b.content, b.hpath, b.type FROM attributes a JOIN blocks b ON b.id = a.block_id WHERE b.type = 'd' AND lower(a.name) IN ('custom-${key}', '${key}') AND lower(a.value) LIKE '%${val}%' LIMIT 20`);
             const html = renderDocRows(rows || []);
-            setHTML(host, html.length
+            paint( html.length
                 ? `<div class="syfe-start__dash-empty">属性 ${esc(propMatch[1])}：${esc(propMatch[2].trim())} · ${html.length} 篇</div>${html.join("")}`
                 : `<div class="syfe-start__dash-empty">没有找到属性 ${esc(propMatch[1])} 包含「${esc(propMatch[2].trim())}」的文档</div>`);
             return;
@@ -4171,15 +4329,15 @@ async function runSearch(plugin?: any): Promise<void> {
         // 5) 特定文件类型（非严格模式）
         if (!strict && type !== "all" && type !== "doc") {
             const html = await searchAssets(kw, type);
-            setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的${esc(SEARCH_TYPES.find(t => t.id === type)?.label || "文件")}</div>`);
+            paint( html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的${esc(SEARCH_TYPES.find(t => t.id === type)?.label || "文件")}</div>`);
             return;
         }
         if (!allowDoc) {
             if (allowAssets) {
                 const html = await searchAssets(kw, "all", assetCats);
-                setHTML(host, html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的文件</div>`);
+                paint( html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的文件</div>`);
             } else {
-                setHTML(host, `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
+                paint( `<div class="syfe-start__dash-empty">当前筛选下没有可搜索的类型（全部已关闭）</div>`);
             }
             return;
         }
@@ -4192,9 +4350,9 @@ async function runSearch(plugin?: any): Promise<void> {
             html.push(...assetHtml.slice(0, strict ? 8 : 4));
         }
         const bodyHtml = html.length ? html.join("") : `<div class="syfe-start__dash-empty">没有匹配「${esc(kw)}」的内容</div>`;
-        setHTML(host, `${instantBlock}${bodyHtml}`);
+        paint( `${instantBlock}${bodyHtml}`);
     } catch (e) {
-        setHTML(host, `<div class="syfe-start__dash-empty">搜索失败：${esc((e as Error)?.message || e)}</div>`);
+        paint( `<div class="syfe-start__dash-empty">搜索失败：${esc((e as Error)?.message || e)}</div>`);
     }
 }
 
@@ -4764,12 +4922,75 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
     if (!field) return false;
     const key = field.dataset.extraField || "";
     if (key === "search") writeLS(LS.search, field.value);
+    else if (key === "searchbar") {
+        writeLS(LS.searchbarQuery, field.value);
+        const scope = field.closest(".syfe-start__dash-card, .syfe-dash-embed");
+        if (searchbarDebounceTimer != null) window.clearTimeout(searchbarDebounceTimer);
+        searchbarDebounceTimer = window.setTimeout(() => {
+            searchbarDebounceTimer = null;
+            void runSearch((window as any)?.syfePlugin, scope);
+        }, 180);
+    }
+    else if (key === "searchbarPlaceholder") {
+        const cfg = updateSearchbarConfig({placeholder: field.value});
+        const input = field.closest(".syfe-extra-searchbar")?.querySelector("[data-extra-field='searchbar']") as HTMLInputElement | null;
+        if (input) {
+            const placeholder = cfg.placeholder || "搜索文档… 支持 #标签、key:value、>命令";
+            input.placeholder = placeholder;
+            input.setAttribute("aria-label", placeholder);
+        }
+    }
+    else if (key === "searchbarButton") {
+        const raw = field.value;
+        const button = raw === "newNote" || raw === "searchOnline" ? raw : "none";
+        updateSearchbarConfig({button});
+        const root = field.closest(".syfe-extra-searchbar");
+        const oldBtn = root?.querySelector(".syfe-extra-searchbar-btn");
+        if (oldBtn) oldBtn.outerHTML = searchbarButtonMarkup(button, button === "none");
+    }
+    else if (key === "searchbarFilters") {
+        const cfg = updateSearchbarConfig({filters: field.checked});
+        const root = field.closest(".syfe-extra-searchbar") as HTMLElement | null;
+        if (root) {
+            const chips = root.querySelector(".syfe-extra-searchbar-chips") as HTMLElement | null;
+            const types = root.querySelector(".syfe-extra-searchbar__types") as HTMLElement | null;
+            if (chips) chips.hidden = !cfg.filters;
+            if (types) types.hidden = !cfg.filters;
+            syncSearchbarChips(root, cfg);
+            rerunSearchbar(root);
+        }
+    }
+    else if (key === "searchbarSeamless") {
+        const cfg = updateSearchbarConfig({seamless: field.checked});
+        field.closest(".syfe-extra-searchbar")?.classList.toggle("is-seamless", cfg.seamless);
+    }
+    else if (key === "searchbarTypeToggle") {
+        const root = field.closest(".syfe-extra-searchbar") as HTMLElement | null;
+        if (root) {
+            const hiddenTypes = Array.from(root.querySelectorAll<HTMLInputElement>("[data-extra-field='searchbarTypeToggle']"))
+                .filter(x => !x.checked).map(x => x.dataset.type || "").filter(Boolean);
+            const cfg = updateSearchbarConfig({hiddenTypes});
+            syncSearchbarChips(root, cfg);
+            rerunSearchbar(root);
+        }
+    }
+    else if (key === "searchbarInstantToggle") {
+        const root = field.closest(".syfe-extra-searchbar") as HTMLElement | null;
+        if (root) {
+            const hiddenInstant = Array.from(root.querySelectorAll<HTMLInputElement>("[data-extra-field='searchbarInstantToggle']"))
+                .filter(x => !x.checked).map(x => x.dataset.kind || "").filter(Boolean);
+            updateSearchbarConfig({hiddenInstant});
+            rerunSearchbar(root);
+        }
+    }
     else if (key === "searchStrict") {
         writeLS(LS.searchStrict, field.checked ? "1" : "0");
         if (field.checked) writeLS(LS.searchOffTypes, "");
-        const chips = document.querySelectorAll<HTMLElement>("[data-extra-action='search-type']");
+        const scope = field.closest(".syfe-start__dash-card, .syfe-dash-embed");
+        const root = scope || document;
+        const chips = root.querySelectorAll<HTMLElement>("[data-extra-action='search-type']");
         chips.forEach(btn => btn.classList.toggle("is-active", field.checked || btn.dataset.type === (readLS(LS.searchType, "all") || "all")));
-        void runSearch();
+        void runSearch((window as any)?.syfePlugin, scope);
     }
     else if (key === "recentCount") {
         const n = Math.max(1, Math.min(50, Math.round(Number(field.value) || 8)));
@@ -4900,10 +5121,12 @@ export function handleHearthExtraInput(target: HTMLElement): boolean {
 export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolean {
     const target = e.target as HTMLElement | null;
     if (e.key !== "Enter") return false;
-    if (target?.matches?.("[data-extra-field='search']")) {
+    if (target?.matches?.("[data-extra-field='search'], [data-extra-field='searchbar']")) {
         e.preventDefault();
         const input = target as HTMLInputElement;
         const raw = (input.value || "").trim();
+        const isBar = target.matches("[data-extra-field='searchbar']");
+        if (isBar) writeLS(LS.searchbarQuery, raw);
         if (raw.startsWith(">") && plugin) {
             const q = raw.slice(1).trim();
             const cmdList = listPluginCommands(plugin);
@@ -4915,7 +5138,11 @@ export function handleHearthExtraKeydown(e: KeyboardEvent, plugin?: any): boolea
                 return true;
             }
         }
-        void runSearch(plugin);
+        if (isBar && searchbarDebounceTimer != null) {
+            window.clearTimeout(searchbarDebounceTimer);
+            searchbarDebounceTimer = null;
+        }
+        void runSearch(plugin, input.closest(".syfe-start__dash-card, .syfe-dash-embed"));
         return true;
     }
     if (target?.matches?.("[data-extra-field='dict']")) {
@@ -5155,12 +5382,58 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         openFolderBrowser(plugin, readLS(LS.folderPath, ""), {openIn: mode});
         return true;
     }
+    if (action === "searchbar-type") {
+        const root = el.closest(".syfe-extra-searchbar") as HTMLElement | null;
+        const nextType = el.dataset.type || "all";
+        writeLS(LS.searchbarType, nextType);
+        if (root) {
+            root.querySelectorAll<HTMLElement>("[data-extra-action='searchbar-type']").forEach(btn => {
+                btn.classList.toggle("is-active", (btn.dataset.type || "all") === nextType);
+            });
+            rerunSearchbar(root);
+        }
+        return true;
+    }
+    if (action === "searchbar-web") {
+        const root = el.closest(".syfe-extra-searchbar");
+        const input = root?.querySelector("[data-extra-field='searchbar']") as HTMLInputElement | null;
+        const raw = (input?.value || "").trim();
+        if (!raw) {
+            showMessage("请先输入要搜索的关键词", 2000, "info");
+            return true;
+        }
+        const kw = fillSearchQueryVariables(raw) || raw;
+        const engineId = readLS(LS.searchEngine, "bing");
+        const engine = SEARCH_ENGINES.find(e => e.id === engineId) || SEARCH_ENGINES[0];
+        const url = engine.url + encodeURIComponent(kw);
+        try {
+            if (typeof plugin?.openUrl === "function") plugin.openUrl(url);
+            else window.open(url, "_blank", "noopener");
+        } catch {
+            window.open(url, "_blank", "noopener");
+        }
+        return true;
+    }
+    if (action === "searchbar-new-note") {
+        const root = el.closest(".syfe-extra-searchbar");
+        const input = root?.querySelector("[data-extra-field='searchbar']") as HTMLInputElement | null;
+        const queryText = (input?.value || "").trim();
+        const isFilterQuery = !queryText || /^[#>\-]/.test(queryText) || /^[A-Za-z_][\w-]*:/.test(queryText) || /^[a-z]+:\/\//i.test(queryText);
+        if (queryText && !isFilterQuery) {
+            const title = sanitizeFilename(queryText.replace(/[\\/:*?"<>|]/g, " "));
+            void openQuickAddDialog(plugin, {mode: "new", title});
+            return true;
+        }
+        runLangKey(plugin, "openQuickAdd");
+        return true;
+    }
     if (action === "search-run") {
-        void runSearch(plugin);
+        void runSearch(plugin, el.closest(".syfe-start__dash-card, .syfe-dash-embed"));
         return true;
     }
     if (action === "search-insert-var") {
-        const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const scope = el.closest(".syfe-start__dash-card, .syfe-dash-embed") || document;
+        const input = scope.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
         const token = el.dataset.var || "";
         if (input && token) {
             const start = input.selectionStart ?? input.value.length;
@@ -5244,6 +5517,8 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "search-type") {
+        const scope = el.closest(".syfe-start__dash-card, .syfe-dash-embed");
+        const root = scope || document;
         const nextType = el.dataset.type || "all";
         const strict = readLS(LS.searchStrict, "0") === "1";
         if (strict) {
@@ -5257,17 +5532,17 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
             }
             writeLS(LS.searchOffTypes, Array.from(off).join(","));
             const allOn = SEARCH_TYPES.every(t => t.id === "all" || !off.has(t.id));
-            document.querySelectorAll<HTMLElement>("[data-extra-action='search-type']").forEach(btn => {
+            root.querySelectorAll<HTMLElement>("[data-extra-action='search-type']").forEach(btn => {
                 const id = btn.dataset.type || "";
                 btn.classList.toggle("is-active", id === "all" ? allOn : id !== "all" && !off.has(id));
             });
         } else {
             writeLS(LS.searchType, nextType);
-            document.querySelectorAll("[data-extra-action='search-type']").forEach(btn => {
+            root.querySelectorAll("[data-extra-action='search-type']").forEach(btn => {
                 btn.classList.toggle("is-active", (btn as HTMLElement).dataset.type === nextType);
             });
         }
-        void runSearch(plugin);
+        void runSearch(plugin, scope);
         return true;
     }
     if (action === "search-command") {
@@ -5279,14 +5554,15 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "search-web") {
-        const input = document.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const scope = el.closest(".syfe-start__dash-card, .syfe-dash-embed") || document;
+        const input = scope.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
         const raw = (input?.value || "").trim();
         if (!raw) {
             showMessage("请先输入要搜索的关键词", 2000, "info");
             return true;
         }
         const kw = fillSearchQueryVariables(raw) || raw;
-        const sel = document.querySelector("[data-extra-field='searchEngine']") as HTMLSelectElement | null;
+        const sel = scope.querySelector("[data-extra-field='searchEngine']") as HTMLSelectElement | null;
         const engineId = sel?.value || readLS(LS.searchEngine, "bing");
         const engine = SEARCH_ENGINES.find(e => e.id === engineId) || SEARCH_ENGINES[0];
         const url = engine.url + encodeURIComponent(kw);
@@ -5615,8 +5891,8 @@ export function handleHearthExtraClick(e: MouseEvent, plugin: any): boolean {
         return true;
     }
     if (action === "open-quickadd") {
-        const card = el.closest(".syfe-start__dash-card");
-        const searchField = card?.querySelector("[data-extra-field='search']") as HTMLInputElement | null;
+        const card = el.closest(".syfe-start__dash-card, .syfe-dash-embed");
+        const searchField = (card?.querySelector("[data-extra-field='search']") || card?.querySelector("[data-extra-field='searchbar']")) as HTMLInputElement | null;
         const queryText = (searchField?.value || "").trim();
         const isFilterQuery = !queryText || /^[#>\-]/.test(queryText) || /^[A-Za-z_][\w-]*:/.test(queryText) || /^[a-z]+:\/\//i.test(queryText);
         if (queryText && !isFilterQuery) {
