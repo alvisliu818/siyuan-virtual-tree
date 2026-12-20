@@ -9197,7 +9197,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("fileTree", "打开时回填上次查询", "打开统一搜索面板且没有初始关键词时,自动填入最近一次查询并执行(对齐 Omnisearch 的 Show previous query results)", this.searchShowPreviousResultsInput);
 
         this.searchVimNavigationInput = makeSearchCheck("syfe-set-search-vim");
-        addRow("fileTree", "Vim 风格结果导航", "统一搜索中除方向键外,可用 Ctrl+J/N 移到下一条、Ctrl+K/P 移到上一条;Enter 打开当前高亮结果", this.searchVimNavigationInput);
+        addRow("fileTree", "Vim 风格结果导航", "统一搜索与快速切换中除方向键外,可用 Ctrl+J/N 移到下一条、Ctrl+K/P 移到上一条;Enter 打开当前高亮结果", this.searchVimNavigationInput);
 
         this.searchHighlightMatchesInput = makeSearchCheck("syfe-set-search-hl");
         addRow("fileTree", "高亮匹配词", "在统一搜索结果的标题、路径与摘要中用高亮标出查询词", this.searchHighlightMatchesInput);
