@@ -50,6 +50,7 @@ import {
     speechRecognitionCtor,
     VOICE_CHAT_MARKER,
 } from "../utils/ai-voice-chat";
+import {formatAiUsageLabel, mergeAiUsage, type AiUsage} from "../utils/model-pricing";
 import {
     buildReferencesContext,
     emptyAiSlashStore,
@@ -101,7 +102,7 @@ function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
 }
 
-function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx = -1, mcpApps?: AiChatMcpApp[]): string {
+function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx = -1, mcpApps?: AiChatMcpApp[], usage?: AiUsage): string {
     const label = role === "user" ? "你" : (role === "assistant" ? "AI" : "错误");
     const appsHtml = role === "assistant" && idx >= 0 && mcpApps?.length
         ? mcpApps.map((app, appIdx) => `<div class="syfe-ai__mcp-appslot" data-mcp-ref="${idx}:${appIdx}"></div>`).join("")
@@ -109,9 +110,14 @@ function bubbleHTML(role: "user" | "assistant" | "error", content: string, idx =
     const speakHtml = role === "assistant" && idx >= 0 && content.trim()
         ? `<button class="syfe-ai__speak" data-speak-idx="${idx}" type="button" title="朗读这条回答">朗读</button>`
         : "";
+    const usageLabel = role === "assistant" ? formatAiUsageLabel(usage) : "";
+    const usageHtml = usageLabel
+        ? `<div class="syfe-ai__usage" title="按模型定价表估算，仅供参考">${escapeHTML(usageLabel)}</div>`
+        : "";
     return `<div class="syfe-ai__msg syfe-ai__msg--${role}${idx >= 0 ? ` syfe-ai__msg--live` : ""}"${idx >= 0 ? ` data-idx="${idx}"` : ""}>
         <div class="syfe-ai__role">${label}${speakHtml}</div>
         <div class="syfe-ai__bubble">${escapeHTML(content)}</div>
+        ${usageHtml}
         ${appsHtml}
     </div>`;
 }
@@ -150,6 +156,8 @@ function buildChatMarkdown(session: AiChatSession, modelLabel: string): string {
     for (const entry of session.messages) {
         if (!entry.content.trim()) continue;
         lines.push(entry.role === "user" ? "## 你" : "## AI", "", entry.content.trim(), "");
+        const usageLabel = entry.role === "assistant" ? formatAiUsageLabel(entry.usage) : "";
+        if (usageLabel) lines.push(`> 用量：${usageLabel}`, "");
     }
     return `${lines.join("\n").trimEnd()}\n`;
 }
@@ -982,7 +990,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 : `<div class="syfe-ai__empty">在「模型管理」里建立一个 Provider、拉取并勾选模型后开始对话，支持 OpenAI、Ollama、LM Studio、vLLM 等。</div>`;
             return;
         }
-        messagesEl.innerHTML = history.map((m, idx) => bubbleHTML(m.role, m.content, idx, m.mcpApps)).join("");
+        messagesEl.innerHTML = history.map((m, idx) => bubbleHTML(m.role, m.content, idx, m.mcpApps, m.usage)).join("");
         if (logsHtml) messagesEl.insertAdjacentHTML("beforeend", logsHtml);
         messagesEl.scrollTop = messagesEl.scrollHeight;
         if (history.some(m => m.mcpApps?.length)) void hydrateMcpApps();
@@ -1339,6 +1347,7 @@ export function openAiChatDialog(plugin: Plugin): void {
         const placeholderIdx = history.length - 1;
         renderMessages();
         statusEl.textContent = contextNote ? `生成中…（${contextNote}）` : "生成中…";
+        let turnUsage: AiUsage | undefined;
         try {
             const vaultTools: AiToolDef[] = vaultMode === "off" ? [] : vaultToolDefinitions(vaultMode);
             const mcpTools: AiToolDef[] = mcpToolset
@@ -1365,6 +1374,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                         updateStreamingBubble(placeholderIdx, base + full);
                     },
                 });
+                turnUsage = mergeAiUsage(turnUsage, result.usage);
                 finalText = base + result.content;
                 if (history[placeholderIdx]) history[placeholderIdx].content = finalText;
                 if (!result.toolCalls.length) {
@@ -1457,6 +1467,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             }
             history[placeholderIdx].content = finalText;
             if (mcpApps.length) history[placeholderIdx].mcpApps = mcpApps;
+            if (turnUsage) history[placeholderIdx].usage = turnUsage;
             history[placeholderIdx].at = Date.now();
             session.messages = history;
             upsertAiChatSession(store, session);
@@ -1474,6 +1485,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 const partial = String(history[placeholderIdx]?.content || "").trim();
                 if (partial) {
                     history[placeholderIdx].content = partial;
+                    if (turnUsage) history[placeholderIdx].usage = turnUsage;
                     history[placeholderIdx].at = Date.now();
                 } else if (mcpApps.length) {
                     history[placeholderIdx].content = "（MCP App 结果）";
@@ -1491,6 +1503,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 if (partial) {
                     history[placeholderIdx].content = partial;
                     if (mcpApps.length) history[placeholderIdx].mcpApps = mcpApps;
+                    if (turnUsage) history[placeholderIdx].usage = turnUsage;
                     history[placeholderIdx].at = Date.now();
                 } else if (mcpApps.length) {
                     history[placeholderIdx].content = "（MCP App 结果）";

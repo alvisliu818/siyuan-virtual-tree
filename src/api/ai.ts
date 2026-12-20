@@ -2,6 +2,7 @@
 // 支持普通与流式对话；模型配置由 api/model-hub.ts 提供。
 import {httpRequest, httpStreamRequest} from "./http";
 import {cliChatStream, isCliProtocol, type CliProtocol} from "./cli-provider";
+import {makeAiUsage, type AiUsage} from "../utils/model-pricing";
 
 export type AiProtocol = "openai" | "anthropic" | "gemini" | CliProtocol;
 
@@ -151,6 +152,24 @@ export interface ChatStreamResult {
     content: string;
     toolCalls: AiToolCall[];
     finishReason: string;
+    /** 本次请求的 Token 用量与估算费用（部分 CLI/兼容接口可能不返回） */
+    usage?: AiUsage;
+}
+
+function consumeOpenAIUsage(target: {input: number; output: number; seen: boolean}, usage: any): void {
+    if (!usage || typeof usage !== "object") return;
+    const inputRaw = usage.prompt_tokens ?? usage.input_tokens;
+    const outputRaw = usage.completion_tokens ?? usage.output_tokens;
+    const input = Number(inputRaw);
+    const output = Number(outputRaw);
+    if (Number.isFinite(input) && input >= 0 && inputRaw !== undefined) {
+        target.input = input;
+        target.seen = true;
+    }
+    if (Number.isFinite(output) && output >= 0 && outputRaw !== undefined) {
+        target.output = output;
+        target.seen = true;
+    }
 }
 
 function deltaContentOf(json: any): string {
@@ -185,6 +204,7 @@ async function openaiStreamDetailed(
         messages,
         temperature: options.temperature ?? 0.7,
         stream: true,
+        stream_options: {include_usage: true},
     };
     if (options.tools?.length) {
         payload.tools = options.tools;
@@ -199,6 +219,7 @@ async function openaiStreamDetailed(
     let sawSse = false;
     let streamError: any = null;
     let finishReason = "";
+    const usageAcc = {input: 0, output: 0, seen: false};
     const toolAcc = new Map<number, AiToolCall>();
     let jsonToolCalls: AiToolCall[] | null = null;
 
@@ -248,6 +269,7 @@ async function openaiStreamDetailed(
             streamError = json.error;
             return;
         }
+        consumeOpenAIUsage(usageAcc, json?.usage);
         const choice = json?.choices?.[0];
         if (choice?.finish_reason) finishReason = String(choice.finish_reason);
         const delta = deltaContentOf(json);
@@ -327,10 +349,12 @@ async function openaiStreamDetailed(
             }
             const fr = json?.choices?.[0]?.finish_reason;
             if (fr) finishReason = String(fr);
+            consumeOpenAIUsage(usageAcc, json?.usage);
         }
     }
     if (streamError) throw new Error(streamError.message || "接口返回错误");
-    return {content: content.trim(), toolCalls: readToolCalls(), finishReason};
+    const usage = usageAcc.seen ? makeAiUsage(cfg.model, usageAcc.input, usageAcc.output) : undefined;
+    return {content: content.trim(), toolCalls: readToolCalls(), finishReason, ...(usage ? {usage} : {})};
 }
 
 /** 普通对话流式调用（不含工具时沿用返回字符串的接口）。 */
@@ -486,6 +510,31 @@ async function anthropicStreamDetailed(
     let content = "";
     let finishReason = "";
     let streamError: any = null;
+    let usageInput = 0;
+    let usageOutput = 0;
+    let usageSeen = false;
+    let webSearchRequests = 0;
+    const consumeAnthropicUsage = (usage: any) => {
+        if (!usage || typeof usage !== "object") return;
+        const inputRaw = usage.input_tokens ?? usage.inputTokens;
+        const outputRaw = usage.output_tokens ?? usage.outputTokens;
+        const input = Number(inputRaw);
+        const output = Number(outputRaw);
+        if (Number.isFinite(input) && input >= 0 && inputRaw !== undefined) {
+            usageInput = Math.max(usageInput, input);
+            usageSeen = true;
+        }
+        if (Number.isFinite(output) && output >= 0 && outputRaw !== undefined) {
+            // Anthropic 的 output_tokens 在 message_delta 中是累计值；message_start 的值是初始值
+            usageOutput = Math.max(usageOutput, output);
+            usageSeen = true;
+        }
+        const searches = Number(usage.server_tool_use?.web_search_requests ?? usage.serverToolUse?.webSearchRequests);
+        if (Number.isFinite(searches) && searches > 0) {
+            webSearchRequests = Math.max(webSearchRequests, searches);
+            usageSeen = true;
+        }
+    };
     const toolAcc = new Map<number, {id: string; name: string; args: string}>();
     let jsonResult: {content: string; toolCalls: AiToolCall[]; finishReason: string} | null = null;
 
@@ -496,7 +545,9 @@ async function anthropicStreamDetailed(
             return;
         }
         const type = json.type || eventType;
-        if (type === "content_block_start") {
+        if (type === "message_start") {
+            consumeAnthropicUsage(json.message?.usage);
+        } else if (type === "content_block_start") {
             const idx = Number.isFinite(Number(json.index)) ? Number(json.index) : toolAcc.size;
             const block = json.content_block || {};
             if (block.type === "tool_use") {
@@ -519,6 +570,7 @@ async function anthropicStreamDetailed(
         } else if (type === "message_delta") {
             const reason = json.delta?.stop_reason;
             if (reason) finishReason = anthropicStopReason(String(reason));
+            consumeAnthropicUsage(json.usage);
         }
     };
 
@@ -585,12 +637,16 @@ async function anthropicStreamDetailed(
                 }
             }
             jsonResult = {content: text, toolCalls: calls.filter(c => !!c.function.name), finishReason: anthropicStopReason(String(json.stop_reason || ""))};
+            consumeAnthropicUsage(json.usage);
         }
     }
     if (streamError) throw new Error(streamError.message || "接口返回错误");
+    const usage = usageSeen
+        ? makeAiUsage(cfg.model, usageInput, usageOutput, {webSearchRequests: webSearchRequests || undefined})
+        : undefined;
     if (jsonResult) {
         if (jsonResult.content) options.onDelta?.(jsonResult.content, jsonResult.content);
-        return {content: jsonResult.content.trim(), toolCalls: jsonResult.toolCalls, finishReason: jsonResult.finishReason};
+        return {content: jsonResult.content.trim(), toolCalls: jsonResult.toolCalls, finishReason: jsonResult.finishReason, ...(usage ? {usage} : {})};
     }
     const toolCalls: AiToolCall[] = [...toolAcc.entries()]
         .sort((a, b) => a[0] - b[0])
@@ -600,7 +656,7 @@ async function anthropicStreamDetailed(
             function: {name: cur.name, arguments: cur.args || "{}"},
         }))
         .filter(call => !!call.function.name);
-    return {content: content.trim(), toolCalls, finishReason};
+    return {content: content.trim(), toolCalls, finishReason, ...(usage ? {usage} : {})};
 }
 
 function geminiBaseOf(baseUrl: string): string {
@@ -711,6 +767,7 @@ async function geminiStreamDetailed(
     let content = "";
     let finishReason = "";
     let streamError: any = null;
+    let usageMeta: any = null;
     const toolAcc: AiToolCall[] = [];
     let nonStreamHandled = false;
 
@@ -724,6 +781,7 @@ async function geminiStreamDetailed(
             streamError = {message: `内容被拦截：${json.promptFeedback.blockReason}`};
             return;
         }
+        if (json.usageMetadata && typeof json.usageMetadata === "object") usageMeta = json.usageMetadata;
         const candidate = Array.isArray(json.candidates) ? json.candidates[0] : null;
         if (!candidate) return;
         if (candidate.finishReason) finishReason = geminiFinishReason(String(candidate.finishReason));
@@ -795,7 +853,16 @@ async function geminiStreamDetailed(
     }
     void nonStreamHandled;
     if (streamError) throw new Error(streamError.message || "接口返回错误");
-    return {content: content.trim(), toolCalls: toolAcc, finishReason};
+    let usage: AiUsage | undefined;
+    if (usageMeta) {
+        const input = Number(usageMeta.promptTokenCount) || 0;
+        const candidates = Number(usageMeta.candidatesTokenCount) || 0;
+        const thoughts = Number(usageMeta.thoughtsTokenCount) || 0;
+        const output = candidates + thoughts;
+        const total = Number(usageMeta.totalTokenCount) || 0;
+        usage = makeAiUsage(cfg.model, input, output, {totalTokens: total || undefined});
+    }
+    return {content: content.trim(), toolCalls: toolAcc, finishReason, ...(usage ? {usage} : {})};
 }
 
 export async function chatCompletionStreamDetailed(

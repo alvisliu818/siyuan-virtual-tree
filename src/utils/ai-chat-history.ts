@@ -3,6 +3,7 @@
 // 只在用户发送消息后才写入磁盘，不自动上传。
 import {loadLocalStateText, saveLocalStateText} from "./local-state";
 import {decryptAiLogFileText, encryptAiLogFileText} from "./ai-log-security";
+import {sanitizeAiUsage, type AiUsage} from "./model-pricing";
 
 export interface AiChatMcpApp {
     serverId: string;
@@ -19,6 +20,8 @@ export interface AiChatEntry {
     at: number;
     /** 本条回复附带的 MCP Apps 界面（持久化资源 HTML，便于重开会话后继续展示） */
     mcpApps?: AiChatMcpApp[];
+    /** 本条回复消耗的 Token 用量与费用估算 */
+    usage?: AiUsage;
 }
 
 export interface AiChatSession {
@@ -103,12 +106,14 @@ function sanitizeEntry(raw: any): AiChatEntry | null {
     if (!role) return null;
     const content = typeof raw.content === "string" ? raw.content : "";
     const mcpApps = sanitizeMcpApps(raw.mcpApps);
+    const usage = sanitizeAiUsage(raw.usage);
     if (!content.trim() && !mcpApps.length) return null;
     return {
         role,
         content,
         at: Number.isFinite(Number(raw.at)) ? Number(raw.at) : Date.now(),
         ...(mcpApps.length ? {mcpApps} : {}),
+        ...(usage ? {usage} : {}),
     };
 }
 

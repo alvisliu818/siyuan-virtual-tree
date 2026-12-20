@@ -522,6 +522,16 @@ import {
 } from "./utils/audio-tools";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
+import {chatCompletionStreamDetailed} from "./api/ai";
+import {catalogModels} from "./api/model-hub";
+import {
+    calculateCost,
+    formatAiUsageLabel,
+    getKnownModels,
+    makeAiUsage,
+    mergeAiUsage,
+    sanitizeAiUsage,
+} from "./utils/model-pricing";
 import {openAiWorkflowDialog} from "./components/ai-workflow-dialog";
 import {createModelManagerTabConfig, openModelManagerDialog} from "./components/model-manager-dialog";
 import {openMcpServersDialog} from "./components/mcp-servers-dialog";
@@ -12259,6 +12269,39 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     effectiveVoiceSubmitPhraseForTest(customPhrase = "") {
         return effectiveVoiceSubmitPhrase(customPhrase);
+    }
+
+    // 模型定价与 Token 用量（llm-hub modelPricing 按功能并入）
+    async chatCompletionStreamDetailedForTest(cfg: any, messages: any[], options: any = {}) {
+        return chatCompletionStreamDetailed(cfg, messages, options);
+    }
+
+    calculateCostForTest(model: string, inputTokens: number, outputTokens: number) {
+        return calculateCost(model, inputTokens, outputTokens);
+    }
+
+    getKnownModelsForTest(providerType: string) {
+        return getKnownModels(providerType);
+    }
+
+    makeAiUsageForTest(model: string, inputTokens: number, outputTokens: number, options: any = {}) {
+        return makeAiUsage(model, inputTokens, outputTokens, options);
+    }
+
+    mergeAiUsageForTest(base: any, next: any) {
+        return mergeAiUsage(base, next);
+    }
+
+    formatAiUsageLabelForTest(usage: any) {
+        return formatAiUsageLabel(usage);
+    }
+
+    sanitizeAiUsageForTest(raw: any) {
+        return sanitizeAiUsage(raw);
+    }
+
+    catalogModelsForTest(provider: any) {
+        return catalogModels(provider);
     }
 }
 
