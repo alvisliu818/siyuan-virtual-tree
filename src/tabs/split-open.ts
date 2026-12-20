@@ -13,11 +13,47 @@
 // 「活动分屏」判定与思源同款(见 app/src/search/util.ts):Wnd 根元素挂
 // layout__wnd--active,custom model → .parent(Tab) → .parent(Wnd) → .element。
 
-import {isPreventDuplicateTabs, isDeduplicateAcrossTabGroups} from "../utils/open-tab-settings";
+import {isAlwaysNewTab, isReuseUnmodifiedTab, isPreventDuplicateTabs, isDeduplicateAcrossTabGroups} from "../utils/open-tab-settings";
+import {MARKDOWN_TAB_TYPE, TAB_TYPE} from "../constants";
+import {isDirty} from "../editor/model-manager";
 
 export interface SplitOpenOptions {
     position?: "right" | "bottom";
     forceNewTab?: boolean;
+    forceSameTab?: boolean;
+}
+
+function activeTabHasUnsavedEdits(plugin: any): boolean {
+    const opened = plugin?.getOpenedTab?.() || {};
+    let focusedPath = "";
+    let focusedScore = -1;
+    for (const key of [MARKDOWN_TAB_TYPE, TAB_TYPE]) {
+        for (const tab of opened[key] || []) {
+            const path = tab?.data?.path;
+            if (typeof path !== "string" || !path) continue;
+            const head = tab?.parent?.headElement as HTMLElement | undefined;
+            const focused = head?.classList?.contains("item--focus") ? 2 : 0;
+            if (!focused) continue;
+            const visible = tab?.element?.offsetParent ? 1 : 0;
+            const score = focused + visible;
+            if (score > focusedScore) {
+                focusedScore = score;
+                focusedPath = path;
+            }
+        }
+    }
+    return !!focusedPath && isDirty(focusedPath);
+}
+
+/** 本次打开是否走思源 openNewTab 分支：兼容总是新开、分栏、强制新开、
+ * 「未修改才复用当前页签」保护，以及强制当前页签（覆盖 alwaysNewTab）。 */
+export function shouldOpenNewTab(plugin: any, opts?: SplitOpenOptions): boolean | undefined {
+    if (opts?.forceSameTab) {
+        return isReuseUnmodifiedTab() && activeTabHasUnsavedEdits(plugin) ? true : false;
+    }
+    if (opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts)) return true;
+    if (isReuseUnmodifiedTab() && activeTabHasUnsavedEdits(plugin)) return true;
+    return undefined;
 }
 
 /**

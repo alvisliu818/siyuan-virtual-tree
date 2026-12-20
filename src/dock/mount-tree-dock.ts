@@ -53,6 +53,7 @@ import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../c
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
 import {openFileTab as openFileTabRaw, syncOpenEditors} from "../tabs/editor-tab";
 import {isPreviewTabs, getModClickBehavior, isModClickBackground} from "../utils/open-tab-settings";
+import {withNewTabPlacementOverride} from "../utils/open-tab-placement";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {openMergeMountDialog} from "../components/merge-mount-dialog";
@@ -2352,6 +2353,39 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 };
                 window.setTimeout(tick, 80);
             };
+            const openWithModBehavior = (path: string, behavior: string, preview: boolean): void => {
+                if (behavior === "splitRight") {
+                    openFileTab(plugin as any, path, {position: "right"});
+                    return;
+                }
+                if (behavior === "currentTab") {
+                    openFileTab(plugin as any, path, {forceSameTab: true, preview});
+                    return;
+                }
+                if (behavior === "noPreview") {
+                    openFileTab(plugin as any, path, {forceNewTab: true, preview: false});
+                    return;
+                }
+                if (behavior === "placeAfterActive") {
+                    withNewTabPlacementOverride("afterCurrent", () => {
+                        openFileTab(plugin as any, path, {forceNewTab: true, preview});
+                    });
+                    return;
+                }
+                if (behavior === "placeAtEnd") {
+                    withNewTabPlacementOverride("end", () => {
+                        openFileTab(plugin as any, path, {forceNewTab: true, preview});
+                    });
+                    return;
+                }
+                if (behavior === "placeAtBeginning") {
+                    withNewTabPlacementOverride("start", () => {
+                        openFileTab(plugin as any, path, {forceNewTab: true, preview});
+                    });
+                    return;
+                }
+                openFileTab(plugin as any, path, {forceNewTab: true, preview});
+            };
             const clickHandler = (e: MouseEvent) => {
                 // 聚焦条「退出聚焦」
                 if ((e.target as HTMLElement).closest("[data-focus-exit]")) {
@@ -2427,18 +2461,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const mod = e.ctrlKey || e.metaKey;
                         if (mod) {
                             const behavior = getModClickBehavior();
-                            if (behavior === "newTab" || behavior === "allowDuplicate" || behavior === "noPreview") {
+                            if (behavior !== "default") {
                                 const prevHead = captureActiveHead();
-                                openFileTab(plugin as any, row.path, {
-                                    forceNewTab: true,
-                                    preview: behavior === "noPreview" ? false : isPreviewTabs(),
-                                });
-                                restoreActiveHead(prevHead);
-                                return;
-                            }
-                            if (behavior === "splitRight") {
-                                const prevHead = captureActiveHead();
-                                openFileTab(plugin as any, row.path, {position: "right"});
+                                openWithModBehavior(row.path, behavior, isPreviewTabs());
                                 restoreActiveHead(prevHead);
                                 return;
                             }
@@ -2665,12 +2690,10 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 e.preventDefault();
                 const behavior = getModClickBehavior();
                 const prevHead = captureActiveHead();
-                if (behavior === "splitRight") {
-                    openFileTab(plugin as any, row.path, {position: "right"});
-                } else if (behavior === "noPreview") {
-                    openFileTab(plugin as any, row.path, {forceNewTab: true, preview: false});
-                } else {
+                if (behavior === "default") {
                     openFileTab(plugin as any, row.path, {forceNewTab: true, preview: isPreviewTabs()});
+                } else {
+                    openWithModBehavior(row.path, behavior, isPreviewTabs());
                 }
                 restoreActiveHead(prevHead);
             };

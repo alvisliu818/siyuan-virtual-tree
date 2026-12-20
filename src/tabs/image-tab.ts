@@ -10,8 +10,7 @@ import {readBinaryFile, readDir} from "../api/file";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openAiImageAnalyzeDialog} from "../components/ai-image-dialog";
 import {openImageInfoDialog} from "../components/image-info-dialog";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
 // 图片查看 Tab 所需的插件接口(结构化类型,避免循环依赖)
@@ -56,7 +55,7 @@ export function getActiveImagePath(plugin: IPluginForImageTab): string {
 
 // 打开图片查看 Tab(同图片去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
-export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {
+export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -87,7 +86,7 @@ export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { 
             data: {path, preview: opts?.preview === true},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

@@ -5,14 +5,15 @@
 // previewTabs:文件树单击先开预览页签(标题斜体),再点另一个文件时替换;
 // 双击或与页签交互后常驻。Markdown/代码/图片/音视频/PDF/Office/Notebook 都适用。
 // newTabPlacement:新页签放在末尾 / 开头 / 当前页签之后 / 固定页签之后。
-// modClickBehavior:Ctrl/Cmd/中键点击行为（默认 / 新页签 / 右侧分栏 / 允许重复 / 普通页签）。
+// modClickBehavior:Ctrl/Cmd/中键点击行为（默认 / 新页签 / 右侧分栏 / 当前页签 / 允许重复 / 普通页签 / 新页签位置覆盖）。
+// reuseUnmodifiedTab:同一页签打开新文件时，只有当前页签没有未保存修改才复用；有修改则新开页签保护内容。
 // tabMaxWidth:标签页按标题内容自适应宽度，只设最大宽度（默认 320px，0 = 不限）。
-// 标签栏溢出时滚轮横向滚动。
+// tabWheelScroll:标签栏溢出时滚轮横向滚动（默认开启）。
 import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "open-tab.json";
 export type NewTabPlacement = "end" | "start" | "afterCurrent" | "afterPinned";
-export type ModClickBehavior = "default" | "newTab" | "splitRight" | "allowDuplicate" | "noPreview";
+export type ModClickBehavior = "default" | "newTab" | "splitRight" | "currentTab" | "allowDuplicate" | "noPreview" | "placeAfterActive" | "placeAtEnd" | "placeAtBeginning";
 const DEFAULT_TAB_MAX_WIDTH = 320;
 const MAX_TAB_MAX_WIDTH = 2000;
 
@@ -20,10 +21,12 @@ let alwaysNewTab = false;
 let previewTabs = false;
 let preventDuplicateTabs = true;
 let deduplicateAcrossTabGroups = true;
+let reuseUnmodifiedTab = false;
 let newTabPlacement: NewTabPlacement = "end";
 let modClickBehavior: ModClickBehavior = "default";
 let modClickBackground = false;
 let tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
+let tabWheelScroll = true;
 let wheelHandler: ((e: WheelEvent) => void) | null = null;
 
 function clampTabMaxWidth(value: unknown): number {
@@ -33,7 +36,9 @@ function clampTabMaxWidth(value: unknown): number {
 }
 
 function isModClickBehavior(value: unknown): value is ModClickBehavior {
-    return value === "default" || value === "newTab" || value === "splitRight" || value === "allowDuplicate" || value === "noPreview";
+    return value === "default" || value === "newTab" || value === "splitRight" || value === "currentTab"
+        || value === "allowDuplicate" || value === "noPreview"
+        || value === "placeAfterActive" || value === "placeAtEnd" || value === "placeAtBeginning";
 }
 
 export function isAlwaysNewTab(): boolean {
@@ -56,6 +61,14 @@ export function getNewTabPlacement(): NewTabPlacement {
     return newTabPlacement;
 }
 
+export function isReuseUnmodifiedTab(): boolean {
+    return reuseUnmodifiedTab;
+}
+
+export function isTabWheelScroll(): boolean {
+    return tabWheelScroll;
+}
+
 export function getModClickBehavior(): ModClickBehavior {
     return modClickBehavior;
 }
@@ -73,10 +86,12 @@ interface OpenTabState {
     previewTabs: boolean;
     preventDuplicateTabs: boolean;
     deduplicateAcrossTabGroups: boolean;
+    reuseUnmodifiedTab: boolean;
     newTabPlacement: NewTabPlacement;
     modClickBehavior: ModClickBehavior;
     modClickBackground: boolean;
     tabMaxWidth: number;
+    tabWheelScroll: boolean;
 }
 
 async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<void> {
@@ -85,21 +100,25 @@ async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<
         previewTabs,
         preventDuplicateTabs,
         deduplicateAcrossTabGroups,
+        reuseUnmodifiedTab,
         newTabPlacement,
         modClickBehavior,
         modClickBackground,
         tabMaxWidth,
+        tabWheelScroll,
         ...patch,
     };
-    await plugin.saveData(STORAGE_KEY, {version: 7, ...next});
+    await plugin.saveData(STORAGE_KEY, {version: 8, ...next});
     alwaysNewTab = next.alwaysNewTab;
     previewTabs = next.previewTabs;
     preventDuplicateTabs = next.preventDuplicateTabs;
     deduplicateAcrossTabGroups = next.deduplicateAcrossTabGroups;
+    reuseUnmodifiedTab = next.reuseUnmodifiedTab;
     newTabPlacement = next.newTabPlacement;
     modClickBehavior = next.modClickBehavior;
     modClickBackground = next.modClickBackground;
     tabMaxWidth = next.tabMaxWidth;
+    tabWheelScroll = next.tabWheelScroll;
 }
 
 /** 标签页最大宽度应用:body class + CSS 变量(styles 按变量渲染)。 */
@@ -114,6 +133,7 @@ export function applyTabWidth(value = tabMaxWidth): void {
 function installTabWheelScroll(): void {
     if (wheelHandler) document.removeEventListener("wheel", wheelHandler, true);
     wheelHandler = (e: WheelEvent) => {
+        if (!tabWheelScroll) return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         const target = e.target as HTMLElement | null;
         const bar = target?.closest?.(".layout-tab-bar") as HTMLElement | null;
@@ -132,10 +152,12 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
     previewTabs = false;
     preventDuplicateTabs = true;
     deduplicateAcrossTabGroups = true;
+    reuseUnmodifiedTab = false;
     newTabPlacement = "end";
     modClickBehavior = "default";
     modClickBackground = false;
     tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
+    tabWheelScroll = true;
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
         const src = typeof raw === "string" ? JSON.parse(raw) : raw;
@@ -145,6 +167,7 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         // 其他用户默认开启同路径去重（与现有行为一致）。
         preventDuplicateTabs = typeof src?.preventDuplicateTabs === "boolean" ? src.preventDuplicateTabs : !alwaysNewTab;
         deduplicateAcrossTabGroups = src?.deduplicateAcrossTabGroups !== false;
+        reuseUnmodifiedTab = src?.reuseUnmodifiedTab === true;
         if (src?.newTabPlacement === "start" || src?.newTabPlacement === "afterCurrent" || src?.newTabPlacement === "afterPinned") {
             newTabPlacement = src.newTabPlacement;
         }
@@ -155,15 +178,18 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         if (src && typeof src === "object" && "tabMaxWidth" in src) {
             tabMaxWidth = clampTabMaxWidth(src.tabMaxWidth);
         }
+        tabWheelScroll = src?.tabWheelScroll !== false;
     } catch {
         alwaysNewTab = false;
         previewTabs = false;
         preventDuplicateTabs = true;
         deduplicateAcrossTabGroups = true;
+        reuseUnmodifiedTab = false;
         newTabPlacement = "end";
         modClickBehavior = "default";
         modClickBackground = false;
         tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
+        tabWheelScroll = true;
     }
     installTabWheelScroll();
     applyTabWidth();
@@ -192,6 +218,14 @@ export async function setPreventDuplicateTabs(plugin: Plugin, value: boolean): P
 
 export async function setDeduplicateAcrossTabGroups(plugin: Plugin, value: boolean): Promise<void> {
     await saveState(plugin, {deduplicateAcrossTabGroups: value});
+}
+
+export async function setReuseUnmodifiedTab(plugin: Plugin, value: boolean): Promise<void> {
+    await saveState(plugin, {reuseUnmodifiedTab: value});
+}
+
+export async function setTabWheelScroll(plugin: Plugin, value: boolean): Promise<void> {
+    await saveState(plugin, {tabWheelScroll: value});
 }
 
 export async function setNewTabPlacement(plugin: Plugin, value: NewTabPlacement): Promise<void> {

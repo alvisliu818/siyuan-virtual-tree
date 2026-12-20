@@ -21,5 +21,5 @@ export function applyScrollingPreferences(config: Partial<EditorConfig> | null |
     root.classList.toggle("syfe-scroll-tree-horizontal", config?.scrollingFileTreeHorizontal === true);
     root.classList.toggle("syfe-scroll-code-blocks", config?.scrollingCodeBlockScroll === true);
     root.classList.toggle("syfe-scroll-mathjax", config?.scrollingMathJaxScroll === true);
-    applyScrollPositionConfig(config?.scrollingRememberLimit ?? 2000, config?.scrollingRememberKeepOldest === true);
+    applyScrollPositionConfig(config?.scrollingRememberLimit ?? 2000, config?.scrollingRememberKeepOldest === true, config?.scrollingRememberSaveOnExitOnly === true);
 }

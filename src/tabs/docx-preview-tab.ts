@@ -6,8 +6,7 @@ import {DOCX_PREVIEW_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
 import {readBinaryFile} from "../api/file";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 
 // Word 排版预览:docx-preview 只读渲染,按 Word 保存的分页/页眉页脚显示。
 // 不进入 mammoth → Quill 的编辑路径,因此不会因为 HTML 往返丢掉版式。
@@ -38,7 +37,7 @@ function isDocxPath(path: string): boolean {
 export function openDocxPreviewTab(
     plugin: IPluginForDocxPreview,
     path: string,
-    opts?: {position?: "right" | "bottom"; forceNewTab?: boolean},
+    opts?: {position?: "right" | "bottom"; forceNewTab?: boolean; forceSameTab?: boolean},
 ): void {
     if (isMobileFrontend()) {
         showMessage("Word 排版预览目前仅支持桌面端", 3000, "info");
@@ -67,7 +66,7 @@ export function openDocxPreviewTab(
             data: {path},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

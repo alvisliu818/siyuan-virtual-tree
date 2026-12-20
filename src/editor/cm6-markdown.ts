@@ -36,7 +36,7 @@ import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} 
 import {cm6TableControls, cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
 import {cm6FoldAnywhere, type FoldAnywhereConfig} from "./cm6-fold";
-import {cm6CenteredCursor} from "./cm6-centered-cursor";
+import {cm6CenteredCursor, type CenteredCursorConfig} from "./cm6-centered-cursor";
 import {cm6ScrollButtons, cm6ReadingScrollShortcuts, type ScrollButtonsPosition} from "./cm6-scrolling";
 import {cm6MediaTimestamps, setMediaPlaybackState as setMediaPlaybackStateEffect} from "./cm6-media-timestamps";
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
@@ -102,7 +102,7 @@ export interface Cm6MarkdownOptions {
     foldAnywhere?: boolean;
     /** fold-anywhere 自定义标记与自动折叠配置 */
     foldAnywhereConfig?: Partial<FoldAnywhereConfig>;
-    centeredCursor?: boolean;
+    centeredCursor?: boolean | Partial<CenteredCursorConfig>;
     /** Obsidian scrolling：页内回顶/回底滚动按钮（top/bottom；不传关闭） */
     scrollingButtons?: ScrollButtonsPosition;
     /** Obsidian scrolling：阅读模式 j/k/d/u/g/G 快捷键 */
@@ -1168,7 +1168,7 @@ export function createCm6MarkdownEditor(
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar(opts.plugin)] : []),
             ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
-            ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor()] : []),
+            ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor(opts.centeredCursor)] : []),
             ...(opts.scrollingButtons ? [cm6ScrollButtons(opts.scrollingButtons)] : []),
             ...(opts.readingScrollKeys ? [cm6ReadingScrollShortcuts()] : []),
             // 只读阅读态 = **完全相同的 CM6 编辑器**(所有扩展两态一致),只额外

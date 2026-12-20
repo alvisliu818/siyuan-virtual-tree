@@ -7,8 +7,7 @@ import {PDF_TAB_TYPE} from "../constants";
 import {basename} from "../utils/path";
 import {createBacklinkPanel, BacklinkPanel} from "../components/backlink-panel";
 import {openTreeFileWithExternalApp} from "../utils/external-app";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openPdfInfoDialog} from "../components/pdf-info-dialog";
 import {openPdfAnnotationDialog} from "../components/pdf-annotation-center-dialog";
@@ -67,7 +66,7 @@ export function pdfPageLinkMarkdown(path: string, page: number): string {
     return `[${basename(path)} 第 ${page} 页](${path}#page=${page})`;
 }
 
-export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; pdfPage?: number; pdfSelection?: string; pdfColor?: string }): void {
+export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean; pdfPage?: number; pdfSelection?: string; pdfColor?: string }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -102,7 +101,7 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
             },
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

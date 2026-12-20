@@ -294,7 +294,7 @@ import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCs
 import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive, applyTemplateToActiveFileInteractive, applyTemplateToActiveFile} from "./extensions/templates";
 import {initSpacedRepetition, openNextNoteReview, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
-import {initScrollPositions} from "./extensions/scroll-positions";
+import {initScrollPositions, disposeScrollPositions} from "./extensions/scroll-positions";
 import {
     initStyleSettings,
     getCssStyleSettingSections,
@@ -430,7 +430,7 @@ import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImp
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
 import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     addCurrentViewLock as addCurrentViewLockData,
@@ -1207,6 +1207,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private codeImportRespectGitignoreInput?: HTMLInputElement;
     private tracetimeBlocksInput?: HTMLInputElement;
     private cm6CenteredCursorInput?: HTMLInputElement;
+    private cm6CenteredCursorRadiusInput?: HTMLInputElement;
+    private cm6CenteredCursorSmoothnessInput?: HTMLInputElement;
+    private cm6CenteredCursorInstantEditInput?: HTMLInputElement;
+    private cm6CenteredCursorMouseInput?: HTMLInputElement;
+    private cm6CenteredCursorSelectionInput?: HTMLInputElement;
     private syncEmbedsEditableInput?: HTMLInputElement;
     private syncEmbedsShowTitleInput?: HTMLInputElement;
     private syncEmbedsCalloutInput?: HTMLInputElement;
@@ -1224,6 +1229,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private scrollingMathJaxScrollInput?: HTMLInputElement;
     private scrollingRibbonButtonsInput?: HTMLInputElement;
     private scrollingRestoreModeSelect?: HTMLSelectElement;
+    private scrollingRestoreDelayInput?: HTMLInputElement;
+    private scrollingRestoreInitialOnlyInput?: HTMLInputElement;
+    private scrollingRememberSaveOnExitInput?: HTMLInputElement;
     private scrollingRememberLimitInput?: HTMLInputElement;
     private scrollingRememberKeepOldestInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
@@ -3171,6 +3179,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "toggleDeduplicateAcrossTabGroups",
             hotkey: "",
             callback: () => void saveDeduplicateAcrossTabGroups(this, !isDeduplicateAcrossTabGroups()).then(() => showMessage(isDeduplicateAcrossTabGroups() ? "已开启跨分屏去重" : "已关闭跨分屏去重（只复用当前分屏页签）", 2000, "info")),
+        });
+        this.addCommand({
+            langKey: "toggleReuseUnmodifiedTab",
+            hotkey: "",
+            callback: () => void saveReuseUnmodifiedTab(this, !isReuseUnmodifiedTab()).then(() => showMessage(isReuseUnmodifiedTab() ? "已开启未修改才复用页签（有未保存修改时自动新开）" : "已关闭未修改才复用页签", 2500, "info")),
+        });
+        this.addCommand({
+            langKey: "toggleTabWheelScroll",
+            hotkey: "",
+            callback: () => void saveTabWheelScroll(this, !isTabWheelScroll()).then(() => showMessage(isTabWheelScroll() ? "已开启标签栏滚轮横向滚动" : "已关闭标签栏滚轮横向滚动", 2200, "info")),
         });
         this.addCommand({
             langKey: "backfillAttachmentSidecars",
@@ -5160,6 +5178,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
+        try {
+            disposeScrollPositions();
+        } catch {
+            // ignore
+        }
         // WebDAV 自动同步:停轮询
         try {
             stopWebdavAutoSync();
@@ -5965,6 +5988,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     isDeduplicateAcrossTabGroupsEnabled(): boolean {
         return isDeduplicateAcrossTabGroups();
+    }
+
+    async setReuseUnmodifiedTabEnabled(enabled: boolean): Promise<void> {
+        await saveReuseUnmodifiedTab(this as any, enabled);
+    }
+
+    isReuseUnmodifiedTabEnabled(): boolean {
+        return isReuseUnmodifiedTab();
+    }
+
+    async setTabWheelScrollEnabled(enabled: boolean): Promise<void> {
+        await saveTabWheelScroll(this as any, enabled);
+    }
+
+    isTabWheelScrollEnabled(): boolean {
+        return isTabWheelScroll();
     }
 
     // 设置/命令用:打开「未引用附件」扫描面板
@@ -7600,6 +7639,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.scrollingRememberKeepOldestInput.className = "b3-switch";
         addRow("openFiles", "超限时保留最旧位置", "开启后超过文件上限时保留最早记录、淘汰最新记录；关闭则保留最近使用的位置", this.scrollingRememberKeepOldestInput);
 
+        this.scrollingRestoreDelayInput = document.createElement("input");
+        this.scrollingRestoreDelayInput.type = "number";
+        this.scrollingRestoreDelayInput.min = "0";
+        this.scrollingRestoreDelayInput.max = "3000";
+        this.scrollingRestoreDelayInput.step = "50";
+        this.scrollingRestoreDelayInput.className = "b3-text-field";
+        this.scrollingRestoreDelayInput.style.width = "110px";
+        this.scrollingRestoreDelayInput.placeholder = "300";
+        addRow("openFiles", "恢复位置延迟(ms)", "Obsidian scrolling remember file state：重新打开文件后等待多少毫秒再恢复滚动位置（默认 300ms，0–3000）", this.scrollingRestoreDelayInput);
+
+        this.scrollingRestoreInitialOnlyInput = document.createElement("input");
+        this.scrollingRestoreInitialOnlyInput.type = "checkbox";
+        this.scrollingRestoreInitialOnlyInput.className = "b3-switch";
+        addRow("openFiles", "每个文件只恢复一次", "开启后同一次会话中每个文件只在首次打开时恢复位置，之后再次切回不重复跳转", this.scrollingRestoreInitialOnlyInput);
+
+        this.scrollingRememberSaveOnExitInput = document.createElement("input");
+        this.scrollingRememberSaveOnExitInput.type = "checkbox";
+        this.scrollingRememberSaveOnExitInput.className = "b3-switch";
+        addRow("openFiles", "位置只在退出时落盘", "开启后滚动位置只保存在内存，等插件卸载/思源退出时再写入本地文件（减少磁盘写入；异常退出可能丢失）", this.scrollingRememberSaveOnExitInput);
+
         // 全局阅读模式:Markdown 默认只读打开(优先级高于上面的默认模式)
         this.globalReadingModeInput = document.createElement("input");
         this.globalReadingModeInput.type = "checkbox";
@@ -7725,7 +7784,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6CenteredCursorInput = document.createElement("input");
         this.cm6CenteredCursorInput.type = "checkbox";
         this.cm6CenteredCursorInput.className = "b3-switch";
-        addRow("openFiles", "CM6 居中光标", "Markdown 编辑器 = cm6 时生效:光标接近视口上下 1/4 区域时自动滚回视口中央(打字机模式);默认关闭,避免与手动滚动抢控制", this.cm6CenteredCursorInput);
+        addRow("openFiles", "CM6 居中光标", "Markdown 编辑器 = cm6 时生效：光标超出视口中间触发区时自动把光标滚回中间（打字机模式）；不再固定 1/4，可用下方触发距离与平滑度细化；默认关闭，避免与手动滚动抢控制", this.cm6CenteredCursorInput);
+
+        this.cm6CenteredCursorRadiusInput = document.createElement("input");
+        this.cm6CenteredCursorRadiusInput.type = "number";
+        this.cm6CenteredCursorRadiusInput.min = "0";
+        this.cm6CenteredCursorRadiusInput.max = "100";
+        this.cm6CenteredCursorRadiusInput.step = "1";
+        this.cm6CenteredCursorRadiusInput.className = "b3-text-field";
+        this.cm6CenteredCursorRadiusInput.style.width = "100px";
+        this.cm6CenteredCursorRadiusInput.placeholder = "50";
+        addRow("openFiles", "居中光标触发距离(%)", "0–100：光标离视口中心超过 (视口高度/2 × 百分比) 时才滚动；50 = 视口上下 1/4 区域，0 = 始终强制居中（默认 50）", this.cm6CenteredCursorRadiusInput);
+
+        this.cm6CenteredCursorSmoothnessInput = document.createElement("input");
+        this.cm6CenteredCursorSmoothnessInput.type = "number";
+        this.cm6CenteredCursorSmoothnessInput.min = "0";
+        this.cm6CenteredCursorSmoothnessInput.max = "100";
+        this.cm6CenteredCursorSmoothnessInput.step = "1";
+        this.cm6CenteredCursorSmoothnessInput.className = "b3-text-field";
+        this.cm6CenteredCursorSmoothnessInput.style.width = "100px";
+        this.cm6CenteredCursorSmoothnessInput.placeholder = "25";
+        addRow("openFiles", "居中光标平滑度", "0–100：滚动动画步数（默认 25；0 为立即跳转，越大越平滑）", this.cm6CenteredCursorSmoothnessInput);
+
+        this.cm6CenteredCursorInstantEditInput = document.createElement("input");
+        this.cm6CenteredCursorInstantEditInput.type = "checkbox";
+        this.cm6CenteredCursorInstantEditInput.className = "b3-switch";
+        addRow("openFiles", "输入时立即滚动", "编辑文本（内容变化）时立即跳动，不做平滑滚动动画（默认开启）", this.cm6CenteredCursorInstantEditInput);
+
+        this.cm6CenteredCursorMouseInput = document.createElement("input");
+        this.cm6CenteredCursorMouseInput.type = "checkbox";
+        this.cm6CenteredCursorMouseInput.className = "b3-switch";
+        addRow("openFiles", "鼠标交互触发居中光标", "用鼠标点击/拖动移动光标时也触发居中滚动（默认关闭，避免干扰鼠标浏览）", this.cm6CenteredCursorMouseInput);
+
+        this.cm6CenteredCursorSelectionInput = document.createElement("input");
+        this.cm6CenteredCursorSelectionInput.type = "checkbox";
+        this.cm6CenteredCursorSelectionInput.className = "b3-switch";
+        addRow("openFiles", "鼠标选区触发居中光标", "存在非空选区（如鼠标拖选文本）时也触发居中滚动（需先开启鼠标交互，默认关闭）", this.cm6CenteredCursorSelectionInput);
 
         // sync-embeds：实时编辑同步与卡片显示设置
         this.syncEmbedsEditableInput = document.createElement("input");
@@ -8106,6 +8200,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 acrossGroupsCheck.checked = !acrossGroupsCheck.checked;
             });
         });
+        const reuseCheck = document.createElement("input");
+        reuseCheck.type = "checkbox";
+        reuseCheck.checked = isReuseUnmodifiedTab();
+        reuseCheck.addEventListener("change", () => {
+            void saveReuseUnmodifiedTab(this, reuseCheck.checked).catch(() => {
+                reuseCheck.checked = !reuseCheck.checked;
+            });
+        });
+        const tabWheelCheck = document.createElement("input");
+        tabWheelCheck.type = "checkbox";
+        tabWheelCheck.checked = isTabWheelScroll();
+        tabWheelCheck.addEventListener("change", () => {
+            void saveTabWheelScroll(this, tabWheelCheck.checked).catch(() => {
+                tabWheelCheck.checked = !tabWheelCheck.checked;
+            });
+        });
         const placementSelect = document.createElement("select");
         placementSelect.className = "b3-select fn__size200";
         const placements: Array<[NewTabPlacement, string]> = [
@@ -8133,8 +8243,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["default", "默认（Ctrl/Cmd 同单击，中键新页签）"],
             ["newTab", "新页签"],
             ["splitRight", "右侧分栏"],
+            ["currentTab", "当前页签（覆盖当前页签）"],
             ["allowDuplicate", "允许重复页签"],
             ["noPreview", "普通页签（非预览）"],
+            ["placeAfterActive", "新页签放在当前页签之后"],
+            ["placeAtEnd", "新页签放在末尾"],
+            ["placeAtBeginning", "新页签放在开头"],
         ];
         for (const [value, label] of modOptions) {
             const option = document.createElement("option");
@@ -8182,13 +8296,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             settingLine(openTabCheck, " 总是新开页签"),
             settingLine(dedupeCheck, " 避免重复页签（已有同路径页签时切过去，而不是再开一个）"),
             settingLine(acrossGroupsCheck, " 跨分屏去重（在其它标签组/分屏里也查找已有页签）"),
+            settingLine(reuseCheck, " 未修改才复用当前页签（当前页签有未保存修改时自动新开，避免覆盖）"),
             settingLine(previewCheck, " 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
             settingLine("新页签位置：", placementSelect),
             settingLine("Ctrl/Cmd/中键点击：", modSelect),
             settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
             settingLine("标签页最大宽度（px，0=不限）：", tabMaxWidthInput),
+            settingLine(tabWheelCheck, " 标签栏溢出时滚轮横向滚动"),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、强制新页签、右侧分栏、允许重复页签或普通页签（非预览）；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。「未修改才复用当前页签」在当前页签有未保存修改时强制新开页签，避免切换文件覆盖正在编辑的内容。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、新页签、右侧分栏、当前页签、允许重复页签、普通页签（非预览），或新页签放在当前页签之后/末尾/开头；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动（可关闭）", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";
@@ -10032,6 +10148,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.rememberScrollPositionInput) this.rememberScrollPositionInput.checked = this.config.rememberScrollPosition !== false;
         if (this.scrollingRestoreModeSelect) this.scrollingRestoreModeSelect.value = this.config.scrollingRestoreMode || "cursor";
+        if (this.scrollingRestoreDelayInput) this.scrollingRestoreDelayInput.value = String(this.config.scrollingRestoreDelay ?? 300);
+        if (this.scrollingRestoreInitialOnlyInput) this.scrollingRestoreInitialOnlyInput.checked = this.config.scrollingRestoreInitialOnly === true;
+        if (this.scrollingRememberSaveOnExitInput) this.scrollingRememberSaveOnExitInput.checked = this.config.scrollingRememberSaveOnExitOnly === true;
         if (this.scrollingRememberLimitInput) this.scrollingRememberLimitInput.value = String(this.config.scrollingRememberLimit ?? 2000);
         if (this.scrollingRememberKeepOldestInput) this.scrollingRememberKeepOldestInput.checked = this.config.scrollingRememberKeepOldest === true;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
@@ -10061,6 +10180,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.codeImportRespectGitignoreInput) this.codeImportRespectGitignoreInput.checked = this.config.codeImportRespectGitignore !== false;
         if (this.tracetimeBlocksInput) this.tracetimeBlocksInput.checked = this.config.tracetimeBlocks !== false;
         if (this.cm6CenteredCursorInput) this.cm6CenteredCursorInput.checked = this.config.cm6CenteredCursor === true;
+        if (this.cm6CenteredCursorRadiusInput) this.cm6CenteredCursorRadiusInput.value = String(this.config.cm6CenteredCursorRadius ?? 50);
+        if (this.cm6CenteredCursorSmoothnessInput) this.cm6CenteredCursorSmoothnessInput.value = String(this.config.cm6CenteredCursorSmoothness ?? 25);
+        if (this.cm6CenteredCursorInstantEditInput) this.cm6CenteredCursorInstantEditInput.checked = this.config.cm6CenteredCursorInstantEdit !== false;
+        if (this.cm6CenteredCursorMouseInput) this.cm6CenteredCursorMouseInput.checked = this.config.cm6CenteredCursorMouse === true;
+        if (this.cm6CenteredCursorSelectionInput) this.cm6CenteredCursorSelectionInput.checked = this.config.cm6CenteredCursorSelection === true;
         if (this.syncEmbedsEditableInput) this.syncEmbedsEditableInput.checked = this.config.syncEmbedsEditable !== false;
         if (this.syncEmbedsShowTitleInput) this.syncEmbedsShowTitleInput.checked = this.config.syncEmbedsShowTitle !== false;
         if (this.syncEmbedsCalloutInput) this.syncEmbedsCalloutInput.checked = this.config.syncEmbedsCallout === true;
@@ -10643,6 +10767,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             runOutputMaxHeight: Math.min(4000, Math.max(80, Math.round(Number(getResolved("codeBlockRun.outputMaxHeight")) || 320))),
             tracetimeBlocks: this.tracetimeBlocksInput?.checked ?? true,
             cm6CenteredCursor: this.cm6CenteredCursorInput?.checked ?? false,
+            cm6CenteredCursorRadius: Math.max(0, Math.min(100, Number(this.cm6CenteredCursorRadiusInput?.value ?? this.config?.cm6CenteredCursorRadius ?? 50) || 0)),
+            cm6CenteredCursorSmoothness: Math.max(0, Math.min(100, Number(this.cm6CenteredCursorSmoothnessInput?.value ?? this.config?.cm6CenteredCursorSmoothness ?? 25) || 0)),
+            cm6CenteredCursorInstantEdit: this.cm6CenteredCursorInstantEditInput?.checked ?? this.config?.cm6CenteredCursorInstantEdit ?? true,
+            cm6CenteredCursorMouse: this.cm6CenteredCursorMouseInput?.checked ?? this.config?.cm6CenteredCursorMouse ?? false,
+            cm6CenteredCursorSelection: this.cm6CenteredCursorSelectionInput?.checked ?? this.config?.cm6CenteredCursorSelection ?? false,
             syncEmbedsEditable: this.syncEmbedsEditableInput?.checked ?? this.config?.syncEmbedsEditable ?? true,
             syncEmbedsShowTitle: this.syncEmbedsShowTitleInput?.checked ?? this.config?.syncEmbedsShowTitle ?? true,
             syncEmbedsCallout: this.syncEmbedsCalloutInput?.checked ?? this.config?.syncEmbedsCallout ?? false,
@@ -10820,6 +10949,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const v = this.scrollingRestoreModeSelect?.value ?? this.config?.scrollingRestoreMode ?? "cursor";
                 return v === "top" || v === "bottom" || v === "scroll" || v === "cursor" ? v : "cursor";
             })(),
+            scrollingRestoreDelay: Math.max(0, Math.min(3000, Math.round(Number(this.scrollingRestoreDelayInput?.value ?? this.config?.scrollingRestoreDelay ?? 300) || 0))),
+            scrollingRestoreInitialOnly: this.scrollingRestoreInitialOnlyInput?.checked ?? this.config?.scrollingRestoreInitialOnly ?? false,
+            scrollingRememberSaveOnExitOnly: this.scrollingRememberSaveOnExitInput?.checked ?? this.config?.scrollingRememberSaveOnExitOnly ?? false,
             scrollingRememberLimit: Math.max(0, Math.min(50000, parseInt(this.scrollingRememberLimitInput?.value ?? String(this.config?.scrollingRememberLimit ?? 2000), 10) || 0)),
             scrollingRememberKeepOldest: this.scrollingRememberKeepOldestInput?.checked ?? this.config?.scrollingRememberKeepOldest ?? false,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,

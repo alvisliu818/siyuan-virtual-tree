@@ -21,8 +21,7 @@ import {collectScanRoots, normPath, resolveWikilink} from "../utils/wikilink";
 import {openPdf} from "../utils/pdf-extract";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
-import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs} from "./split-open";
-import {isAlwaysNewTab} from "../utils/open-tab-settings";
+import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 
 export interface IPluginForCanvasTab {
@@ -1919,7 +1918,7 @@ export async function createNewCanvas(plugin: IPluginForCanvasTab, dir?: string)
     }
 }
 
-export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; canvasNodeId?: string }): void {
+export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean; forceSameTab?: boolean; canvasNodeId?: string }): void {
     if (isMobileFrontend()) {
         openFileOnMobile(plugin, path, false);
         return;
@@ -1947,7 +1946,7 @@ export function openCanvasTab(plugin: IPluginForCanvasTab, path: string, opts?: 
             data: {path, preview: opts?.preview === true, canvasNodeId: opts?.canvasNodeId},
         },
         position: opts?.position,
-        openNewTab: opts?.forceNewTab || isAlwaysNewTab() || wantsSplitOpen(opts) || undefined,
+        openNewTab: shouldOpenNewTab(plugin, opts),
     } as any);
 }
 

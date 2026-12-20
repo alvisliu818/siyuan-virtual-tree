@@ -236,6 +236,8 @@
   "togglePreventDuplicateTabs": "Tabs: Toggle Prevent Duplicate Tabs",
   "togglePreviewTabs": "Tabs: Toggle Preview Tabs",
   "toggleDeduplicateAcrossTabGroups": "Tabs: Toggle Deduplicate Across Tab Groups",
+  "toggleReuseUnmodifiedTab": "Tabs: Toggle Reuse Unmodified Tab",
+  "toggleTabWheelScroll": "Tabs: Toggle Tab Bar Wheel Scroll",
   "backfillAttachmentSidecars": "Attachments: Backfill Metadata Notes",
   "createSidecarForActive": "Attachments: Create Metadata Note for Current File",
   "createSidecarsForUnlinked": "Attachments: Create Notes for Unlinked Binaries",

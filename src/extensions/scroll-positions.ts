@@ -18,15 +18,48 @@ export interface ScrollPositionEntry {
 let positions: Record<string, ScrollPositionEntry> = {};
 let maxEntries = MAX_ENTRIES;
 let keepOldest = false;
+let saveOnExitOnly = false;
+let dirty = false;
 let saver: ((data: string) => Promise<void>) | null = null;
 let saveTimer: number | undefined;
 
-/** 应用 Obsidian scrolling 位置记忆配置：0 表示不限制条数；超限时默认淘汰最久未用，可改为保留最旧。 */
-export function applyScrollPositionConfig(limit: number | undefined, keepOldestEntries?: boolean): void {
+/** 应用 Obsidian scrolling 位置记忆配置：0 表示不限制条数；超限时默认淘汰最久未用，可改为保留最旧；
+ * saveOnExitOnly 为 true 时只在插件卸载/退出时整表落盘（参考 RememberFileStateFeature.writeOnExitOnly）。 */
+export function applyScrollPositionConfig(limit: number | undefined, keepOldestEntries?: boolean, saveOnExitOnlyFlag?: boolean): void {
     const next = typeof limit === "number" && Number.isFinite(limit) ? Math.floor(limit) : MAX_ENTRIES;
     maxEntries = next <= 0 ? 0 : Math.min(50000, next);
     keepOldest = keepOldestEntries === true;
+    const nextExitOnly = saveOnExitOnlyFlag === true;
+    const changed = saveOnExitOnly !== nextExitOnly;
+    saveOnExitOnly = nextExitOnly;
     prune();
+    if (changed && !saveOnExitOnly && dirty) scheduleSave();
+}
+
+export function isScrollSaveOnExitOnly(): boolean {
+    return saveOnExitOnly;
+}
+
+export function flushScrollPositions(): void {
+    if (saveTimer) {
+        window.clearTimeout(saveTimer);
+        saveTimer = undefined;
+    }
+    if (dirty) writePositionsNow();
+}
+
+export function disposeScrollPositions(): void {
+    flushScrollPositions();
+    saver = null;
+    dirty = false;
+}
+
+function writePositionsNow(): void {
+    if (!saver) return;
+    dirty = false;
+    void saver(JSON.stringify({positions})).catch(() => {
+        dirty = true;
+    });
 }
 
 export function getScrollPositionCount(): number {
@@ -38,6 +71,7 @@ export async function initScrollPositions(plugin: Plugin): Promise<void> {
     // 旧数据(旧 /external 或 petal 的 scroll-positions.json)首次加载时自动迁移。
     saver = (data: string) => saveLocalStateText(STORAGE_KEY, data);
     positions = {};
+    dirty = false;
     try {
         const rawText = await loadLocalStateTextMigrated(plugin as any, STORAGE_KEY);
         const raw = rawText ? (() => {
@@ -114,15 +148,20 @@ function prune(): void {
     keys.sort((a, b) => (positions[a].updatedAt || 0) - (positions[b].updatedAt || 0));
     const dropCount = keys.length - maxEntries;
     const targets = keepOldest ? keys.slice(-dropCount) : keys.slice(0, dropCount);
-    for (const key of targets) delete positions[key];
+    for (const key of targets) {
+        delete positions[key];
+        dirty = true;
+    }
 }
 
 function scheduleSave(): void {
+    dirty = true;
     if (!saver) return;
+    if (saveOnExitOnly) return;
     if (saveTimer) window.clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
         saveTimer = undefined;
-        const data = JSON.stringify({positions});
-        void saver?.(data).catch(() => undefined);
+        if (!dirty) return;
+        writePositionsNow();
     }, SAVE_DELAY);
 }

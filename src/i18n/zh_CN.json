@@ -236,6 +236,8 @@
   "togglePreventDuplicateTabs": "页签：切换避免重复页签",
   "togglePreviewTabs": "页签：切换预览页签",
   "toggleDeduplicateAcrossTabGroups": "页签：切换跨分屏去重",
+  "toggleReuseUnmodifiedTab": "页签：切换未修改才复用当前页签",
+  "toggleTabWheelScroll": "页签：切换标签栏滚轮横向滚动",
   "backfillAttachmentSidecars": "附件：回填元数据笔记",
   "createSidecarForActive": "附件：为当前文件创建元数据笔记",
   "createSidecarsForUnlinked": "附件：为未链接的二进制文件创建笔记",
