@@ -7562,7 +7562,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         linterBtn.className = "b3-button b3-button--outline";
         linterBtn.textContent = "笔记格式化…";
         linterBtn.addEventListener("click", () => openLinterDialog(this as any));
-        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：${LINTER_RULES.length} 条规则覆盖 YAML frontmatter 空白/去重/排序/压缩、tags 去 #、数组去重与排序、aliases/tags 字段补齐、标题写入 aliases、标题层级/行首/空行/末尾标点/文件名标题、列表标记/项目符号/编号/空项/连续标记、链接内空格与裸 URL、引用块与引用块留空、脚注格式/排序/移到文末/重新编号/标点后置、强调符号、中英文间距、正文标签迁入 YAML、中文标点两侧去空格、连字符断行、连续空格、分隔线留空、代码围栏、换行与空行，并支持自定义正则替换规则（按顺序应用、默认跳过代码块）；支持全选/全不选/恢复默认，先预览再写回当前笔记", linterBtn);
+        addRow("openFiles", "笔记格式化（Linter）", "参考 Obsidian Linter 的规则化格式化：${LINTER_RULES.length} 条规则覆盖 YAML frontmatter 空白/去重/排序/压缩、tags 去 #、数组去重与排序、aliases/tags 字段补齐、标题写入 title/aliases、特殊字符转义、创建/修改时间戳、Dataview 行内字段移入 YAML、标题层级/行首/空行/末尾标点/英文标题式大小写/文件名标题、列表标记/项目符号/编号/空项/连续标记、链接内空格与裸 URL、引用块与引用块留空、脚注格式/排序/移到文末/重新编号/标点后置、强调符号、段落留空与续行、省略号/弯引号规范化、中英文间距、正文标签迁入 YAML、中文标点两侧去空格、连字符断行、连续空格、空代码围栏默认语言、行首空格转 Tab、分隔线留空、代码围栏、换行与空行，并支持自定义正则替换规则（按顺序应用、默认跳过代码块）；支持全选/全不选/恢复默认，先预览再写回当前笔记", linterBtn);
 
         // 按功能合并进来的 Obsidian 缺失能力：都挂在文档工具里，不再单开模块
         const headingToolsBtn = document.createElement("button");
