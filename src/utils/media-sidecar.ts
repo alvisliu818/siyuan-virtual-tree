@@ -1,0 +1,334 @@
+// 录音同目录 sidecar（<录音>.markers.json）与续播位置记忆
+//
+// 参考 obsidian-my-obsidian audio-recorder 的 RecordingSidecarStore /
+// PlaybackPositionMemory 按功能并入现有媒体标记源码：
+// - sidecar 是 v2 JSON 文档：{version: 2, markers: [{id,time,label,kind,note?,color?}],
+//   playback?: {position,updatedAt}, transcript?, failedParts?}；
+// - 本插件仍以 media-marks.json 为主存储，同时把某文件的标记镜像到同目录 sidecar；
+//   打开文件时若主存储没有标记但 sidecar 有（例如从 Obsidian 录音库同步来），自动导入；
+// - 写 sidecar 时保留已有文档的 transcript / failedParts / playback 等段，避免覆盖参考插件的数据；
+//   解析失败的 sidecar 不覆盖；文档无任何内容时删除 sidecar；
+// - 播放位置记忆：>=15 秒且未进入结尾 15 秒才写入 sidecar.playback，播完或回到开头清除。
+// - 远程挂载/直链没有本地同目录文件，跳过 sidecar。
+
+import {readTextFile, removeFile, writeFile} from "../api/file";
+import {isRemotePath} from "./path";
+import type {MediaMark, MarkerColor, MarkerKind} from "./media-marks";
+
+export const SIDECAR_SUFFIX = ".markers.json";
+export const SIDECAR_VERSION = 2;
+export const PLAYBACK_MEMORY_MIN_SECONDS = 15;
+export const PLAYBACK_MEMORY_TAIL_SECONDS = 15;
+
+const MARKER_COLORS: readonly MarkerColor[] = ["red", "orange", "yellow", "green", "blue", "purple"];
+
+export interface SidecarPlayback {
+    position: number;
+    updatedAt?: string;
+}
+
+interface SidecarState {
+    exists: boolean;
+    doc: Record<string, unknown>;
+    parseError: boolean;
+}
+
+function normalizeLocalPath(path: string): string {
+    return String(path || "").trim().replace(/\\/g, "/");
+}
+
+/** 录音路径对应的同目录 sidecar 路径；远程/虚拟挂载/直链返回 null。 */
+export function sidecarPathFor(path: string): string | null {
+    const p = normalizeLocalPath(path);
+    if (!p) return null;
+    // http(s) 等带协议的地址没有本地同目录文件
+    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(p) && !/^[A-Za-z]:\//.test(p)) return null;
+    if (/^(blob|data):/i.test(p)) return null;
+    try {
+        if (isRemotePath(p)) return null;
+    } catch {
+        // 路径工具异常时按普通本地路径处理
+    }
+    if (p.endsWith(SIDECAR_SUFFIX)) return p;
+    return p + SIDECAR_SUFFIX;
+}
+
+function isMarkerColor(value: unknown): value is MarkerColor {
+    return typeof value === "string" && (MARKER_COLORS as readonly string[]).includes(value);
+}
+
+function generateMarkerId(t: number, index: number): string {
+    const stamp = Math.max(0, Math.round((Number.isFinite(t) ? t : 0) * 1000)).toString(36);
+    return `mk-${stamp}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** 解析 sidecar 里的 markers（兼容 v1/v2 与裸数组；字段 time→t，缺失 id 时补齐）。 */
+export function parseSidecarMarkers(raw: unknown): MediaMark[] {
+    let list: unknown = raw;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        list = (raw as Record<string, unknown>).markers;
+    }
+    if (!Array.isArray(list)) return [];
+    const out: MediaMark[] = [];
+    for (let i = 0; i < list.length; i++) {
+        const entry = list[i];
+        if (!entry || typeof entry !== "object") continue;
+        const r = entry as Record<string, unknown>;
+        const t = Number(r.time ?? r.t);
+        if (!Number.isFinite(t) || t < 0) continue;
+        const kind: MarkerKind = r.kind === "chapter" ? "chapter" : "bookmark";
+        const note = typeof r.note === "string" && r.note.trim() ? r.note.trim() : undefined;
+        const color = isMarkerColor(r.color) ? r.color : undefined;
+        const id = typeof r.id === "string" && r.id.trim()
+            ? r.id.trim()
+            : generateMarkerId(t, i);
+        out.push({
+            id,
+            t,
+            label: typeof r.label === "string" ? r.label.trim() : "",
+            kind,
+            ...(note !== undefined ? {note} : {}),
+            ...(color !== undefined ? {color} : {}),
+            ...(r.auto === true ? {auto: true} : {}),
+        });
+    }
+    return out.sort((a, b) => a.t - b.t);
+}
+
+/** 序列化为参考 audio-recorder v2 sidecar 标记形状（id/time/label/kind/note?/color?）。 */
+export function serializeSidecarMarkers(markers: readonly MediaMark[]): Array<Record<string, unknown>> {
+    return markers.map((m, index) => ({
+        id: m.id && String(m.id).trim() ? String(m.id).trim() : generateMarkerId(m.t, index),
+        time: m.t,
+        label: m.label || "",
+        kind: m.kind === "chapter" ? "chapter" : "bookmark",
+        ...(m.note ? {note: m.note} : {}),
+        ...(m.color ? {color: m.color} : {}),
+    }));
+}
+
+async function readSidecarByPath(sp: string): Promise<SidecarState> {
+    let text: string;
+    try {
+        text = await readTextFile(sp);
+    } catch {
+        return {exists: false, doc: {}, parseError: false};
+    }
+    if (!text || !text.trim()) return {exists: true, doc: {}, parseError: false};
+    try {
+        const parsed = JSON.parse(text);
+        if (Array.isArray(parsed)) return {exists: true, doc: {markers: parsed}, parseError: false};
+        if (!parsed || typeof parsed !== "object") return {exists: true, doc: {}, parseError: true};
+        return {exists: true, doc: parsed as Record<string, unknown>, parseError: false};
+    } catch {
+        return {exists: true, doc: {}, parseError: true};
+    }
+}
+
+function hasTranscriptContent(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const t = value as Record<string, unknown>;
+    for (const key of ["speakers", "participants", "noteOutputs", "fileOutputs", "history"]) {
+        if (Array.isArray(t[key]) && (t[key] as unknown[]).length > 0) return true;
+    }
+    return !!(t.participantProfileId || t.provenance);
+}
+
+function hasSidecarContent(doc: Record<string, unknown>, markers: unknown): boolean {
+    if (Array.isArray(markers) && markers.length > 0) return true;
+    if (doc.playback && typeof doc.playback === "object") return true;
+    if (doc.failedParts && typeof doc.failedParts === "object") return true;
+    if (hasTranscriptContent(doc.transcript)) return true;
+    // 未知扩展段也保留，不轻易删除用户/其他版本写入的数据
+    for (const key of Object.keys(doc)) {
+        if (key === "version" || key === "markers") continue;
+        const value = doc[key];
+        if (value !== undefined && value !== null && value !== "") return true;
+    }
+    return false;
+}
+
+function buildSidecarPayload(doc: Record<string, unknown>, markers: unknown): Record<string, unknown> {
+    const payload: Record<string, unknown> = {version: SIDECAR_VERSION, markers};
+    for (const [key, value] of Object.entries(doc)) {
+        if (key === "version" || key === "markers") continue;
+        if (value === undefined) continue;
+        payload[key] = value;
+    }
+    return payload;
+}
+
+async function writeSidecarPayload(sp: string, state: SidecarState, doc: Record<string, unknown>, markers: unknown): Promise<void> {
+    if (state.parseError) return;
+    if (!hasSidecarContent(doc, markers)) {
+        if (state.exists) {
+            try {
+                await removeFile(sp);
+            } catch {
+                // 文件可能已被外部删除
+            }
+        }
+        return;
+    }
+    const payload = buildSidecarPayload(doc, markers);
+    await writeFile(sp, JSON.stringify(payload, null, 2) + "\n");
+}
+
+// 串行化所有 sidecar 写入，避免标记保存与播放位置保存互相覆盖
+let sidecarWriteChain: Promise<void> = Promise.resolve();
+
+function enqueueSidecar<T>(task: () => Promise<T>): Promise<T> {
+    const run = sidecarWriteChain.then(task, task);
+    sidecarWriteChain = run.then(() => undefined, () => undefined);
+    return run;
+}
+
+/** 读取 sidecar 原始文本；不存在返回 null。 */
+export async function readSidecarRaw(path: string): Promise<string | null> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return null;
+    try {
+        return await readTextFile(sp);
+    } catch {
+        return null;
+    }
+}
+
+/** 读取 sidecar 标记（不存在/解析失败返回空数组）。 */
+export async function readSidecarMarkers(path: string): Promise<MediaMark[]> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return [];
+    const state = await readSidecarByPath(sp);
+    if (!state.exists || state.parseError) return [];
+    return parseSidecarMarkers(state.doc.markers);
+}
+
+/** 把某录音的标记镜像到同目录 sidecar；空标记时保留其他段或删除空文件。 */
+export function writeSidecarMarkers(path: string, markers: readonly MediaMark[]): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return Promise.resolve();
+    return enqueueSidecar(async () => {
+        const state = await readSidecarByPath(sp);
+        if (state.parseError) return;
+        const doc = {...state.doc};
+        const payloadMarkers = markers.length > 0 ? serializeSidecarMarkers(markers) : [];
+        await writeSidecarPayload(sp, state, doc, payloadMarkers);
+    });
+}
+
+/** 读取 sidecar 里记住的播放位置。 */
+export async function readSidecarPlayback(path: string): Promise<SidecarPlayback | null> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return null;
+    const state = await readSidecarByPath(sp);
+    if (!state.exists || state.parseError) return null;
+    const raw = state.doc.playback;
+    if (!raw || typeof raw !== "object") return null;
+    const r = raw as Record<string, unknown>;
+    const position = Number(r.position);
+    if (!Number.isFinite(position) || position < 0) return null;
+    return {
+        position,
+        ...(typeof r.updatedAt === "string" ? {updatedAt: r.updatedAt} : {}),
+    };
+}
+
+/** 写入或清除 sidecar 的 playback 段（保留标记、transcript 等其他段）。 */
+export function writeSidecarPlayback(path: string, position: number | null): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return Promise.resolve();
+    return enqueueSidecar(async () => {
+        const state = await readSidecarByPath(sp);
+        if (state.parseError) return;
+        const doc = {...state.doc};
+        if (position === null) delete doc.playback;
+        else {
+            doc.playback = {
+                position: Math.floor(Math.max(0, position)),
+                updatedAt: new Date().toISOString(),
+            };
+        }
+        const payloadMarkers = Array.isArray(state.doc.markers) ? state.doc.markers : [];
+        await writeSidecarPayload(sp, state, doc, payloadMarkers);
+    });
+}
+
+/** 纯函数：计算应写入 sidecar 的整秒位置；开头 15 秒内或结尾 15 秒内返回 null（应清除）。 */
+export function playbackPositionToRemember(position: number, duration: number | null): number | null {
+    const seconds = Math.floor(Math.max(0, Number.isFinite(position) ? position : 0));
+    if (seconds < PLAYBACK_MEMORY_MIN_SECONDS) return null;
+    if (duration !== null && Number.isFinite(duration) && duration > 0 && seconds >= duration - PLAYBACK_MEMORY_TAIL_SECONDS) {
+        return null;
+    }
+    return seconds;
+}
+
+// 每个 sidecar 最近一次落盘的整秒位置（0 表示没有记住的位置），避免重复暂停/拖动时反复写盘
+const lastWrittenPlayback = new Map<string, number>();
+
+/** 读取 sidecar 播放位置并作为本会话去重基线。 */
+export async function loadPlaybackPosition(path: string): Promise<number | null> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return null;
+    const state = await readSidecarByPath(sp);
+    if (!state.exists || state.parseError) {
+        lastWrittenPlayback.set(sp, 0);
+        return null;
+    }
+    const stored = state.doc.playback;
+    if (!stored || typeof stored !== "object") {
+        lastWrittenPlayback.set(sp, 0);
+        return null;
+    }
+    const position = Number((stored as Record<string, unknown>).position);
+    if (!Number.isFinite(position) || position < 0) {
+        lastWrittenPlayback.set(sp, 0);
+        return null;
+    }
+    const whole = Math.floor(position);
+    lastWrittenPlayback.set(sp, whole);
+    return whole;
+}
+
+/** 记录当前播放位置（按参考策略过滤开头/结尾），写入失败静默忽略。 */
+export async function rememberPlaybackPosition(path: string, position: number, duration: number | null): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return;
+    const next = playbackPositionToRemember(position, duration);
+    const prev = lastWrittenPlayback.get(sp);
+    if (next === null) {
+        if (prev === 0) return;
+        lastWrittenPlayback.set(sp, 0);
+        try {
+            await writeSidecarPlayback(path, null);
+        } catch {
+            // 续播只是便利功能，不因写盘失败打断播放
+        }
+        return;
+    }
+    if (prev === next) return;
+    lastWrittenPlayback.set(sp, next);
+    try {
+        await writeSidecarPlayback(path, next);
+    } catch {
+        // 同上
+    }
+}
+
+/** 清除记住的播放位置（播完或用户要求从头播放）。 */
+export async function forgetPlaybackPosition(path: string): Promise<void> {
+    const sp = sidecarPathFor(path);
+    if (!sp) return;
+    if (lastWrittenPlayback.get(sp) === 0) return;
+    lastWrittenPlayback.set(sp, 0);
+    try {
+        await writeSidecarPlayback(path, null);
+    } catch {
+        // 忽略
+    }
+}
+
+/** 测试辅助：重置播放位置去重缓存（不影响磁盘 sidecar）。 */
+export function resetPlaybackMemoryForTest(): void {
+    lastWrittenPlayback.clear();
+}

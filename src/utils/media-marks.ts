@@ -6,11 +6,15 @@
 // —— 在思源里点这个链接,插件会打开对应媒体文件并从这个时间点开始播放。
 //
 // 参考 obsidian-my-obsidian audio-recorder 的 markerModel 补齐书签/章节语义。
-// 存储:data/storage/petal/<plugin>/media-marks.json
-//   { "<文件绝对路径>": [ {t: 12.5, label: "关键结论", kind: "bookmark|chapter", note?: "...", color?: "red|..."} ] }
+// 存储:
+//   1) data/storage/petal/<plugin>/media-marks.json
+//      { "<文件绝对路径>": [ {t: 12.5, label: "关键结论", kind: "bookmark|chapter", note?: "...", color?: "red|..."} ] }
+//   2) 同目录 sidecar <录音>.markers.json（参考 audio-recorder v2 文档）
+//      见 utils/media-sidecar.ts：写标记时镜像、打开时自动导入、保留 transcript/playback 段。
 // 兼容旧版只有 {t,label} 的数据,读取时统一归一化为书签。
 
 import {IPluginForMediaTab} from "../tabs/media-tab";
+import {readSidecarMarkers, writeSidecarMarkers} from "./media-sidecar";
 
 const STORAGE_KEY = "media-marks.json";
 
@@ -29,6 +33,8 @@ const TIME_EPSILON_SECONDS = 1e-6;
 const CHAPTER_LEAD_IN_SECONDS = 2;
 
 export interface MediaMark {
+    /** 稳定标识（用于 sidecar 标记 id；旧数据缺失时保存时补齐） */
+    id?: string;
     /** 时间点(秒) */
     t: number;
     /** 标签/备注(可为空) */
@@ -99,7 +105,9 @@ export function normalizeMark(raw: unknown): MediaMark | null {
     if (!Number.isFinite(t) || t < 0) return null;
     const note = typeof r.note === "string" && r.note.trim() ? r.note.trim() : undefined;
     const color = isMarkerColor(r.color) ? r.color : undefined;
+    const id = typeof r.id === "string" && r.id.trim() ? r.id.trim() : undefined;
     return {
+        ...(id !== undefined ? {id} : {}),
         t,
         label: typeof r.label === "string" ? r.label.trim() : "",
         kind: isMarkerKind(r.kind) ? r.kind : MARKER_KIND.bookmark,
@@ -107,6 +115,19 @@ export function normalizeMark(raw: unknown): MediaMark | null {
         ...(color !== undefined ? {color} : {}),
         ...(r.auto === true ? {auto: true} : {}),
     };
+}
+
+function ensureMarkerIds(markers: readonly MediaMark[]): MediaMark[] {
+    const seen = new Set<string>();
+    return markers.map((m, index) => {
+        let id = m.id && String(m.id).trim() ? String(m.id).trim() : "";
+        if (!id || seen.has(id)) {
+            const stamp = Math.max(0, Math.round(m.t * 1000)).toString(36);
+            id = `mk-${stamp}-${Date.now().toString(36)}-${index}-${Math.random().toString(36).slice(2, 6)}`;
+        }
+        seen.add(id);
+        return {...m, id};
+    });
 }
 
 export function sortMarkers(markers: readonly MediaMark[]): MediaMark[] {
@@ -384,10 +405,21 @@ async function saveAllMarks(plugin: IPluginForMediaTab, store: MarkStore): Promi
     }
 }
 
-/** 取某个文件的标记(按时间点升序) */
+/** 取某个文件的标记(按时间点升序)；主存储没有时尝试从同目录 .markers.json 导入 */
 export async function loadMarks(plugin: IPluginForMediaTab, path: string): Promise<MediaMark[]> {
     const store = await loadAllMarks(plugin);
-    return (store[normPath(path)] || []).slice().sort((a, b) => a.t - b.t);
+    const existing = (store[normPath(path)] || []).slice().sort((a, b) => a.t - b.t);
+    if (existing.length > 0) return existing;
+    try {
+        const fromSidecar = await readSidecarMarkers(path);
+        if (fromSidecar.length > 0) {
+            // 经 updateMarks 写回主存储并镜像 sidecar（保留 id），避免每次打开重复导入
+            return await updateMarks(plugin, path, () => fromSidecar);
+        }
+    } catch {
+        // sidecar 不可读时按无标记处理
+    }
+    return existing;
 }
 
 // 标记写入串行化：AI 章节在模型返回后才回写，期间用户可能刚加了书签，
@@ -408,12 +440,17 @@ export function updateMarks(
         const key = normPath(path);
         const existing = (store[key] || []).slice().sort((a, b) => a.t - b.t);
         const nextRaw = await updater(existing);
-        const clean = sortMarkers((nextRaw || [])
+        const clean = ensureMarkerIds(sortMarkers((nextRaw || [])
             .map(normalizeMark)
-            .filter((m): m is MediaMark => !!m));
+            .filter((m): m is MediaMark => !!m)));
         if (clean.length > 0) store[key] = clean;
         else delete store[key];
         await saveAllMarks(plugin, store);
+        try {
+            await writeSidecarMarkers(key, clean);
+        } catch {
+            // 主存储已保存；sidecar 写盘失败不影响播放器标记
+        }
         return clean;
     });
     markWriteChain = run.then(() => undefined, () => undefined);

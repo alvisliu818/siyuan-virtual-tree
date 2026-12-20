@@ -45,6 +45,7 @@ import {
     type MarkerKind,
 } from "../utils/media-marks";
 import {activeLyricIndex, LoadedLyrics, loadLyricsForAudio, lyricsToVtt} from "../utils/lyrics";
+import {forgetPlaybackPosition, loadPlaybackPosition, rememberPlaybackPosition} from "../utils/media-sidecar";
 import {parseAudioMetadata} from "../utils/audio-metadata";
 import {extractWaveformPeaks, sharedWaveformCache, waveformContentKey} from "../utils/audio-waveform";
 import {MediaWaveformView, type WaveformMarkOverlay} from "../utils/media-waveform-view";
@@ -1011,7 +1012,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         if (!media) return;
         try {
             media.pause();
-            if (leaveBehavior() === "stop") media.currentTime = 0;
+            if (leaveBehavior() === "stop") {
+                media.currentTime = 0;
+                void forgetPlaybackPosition(path);
+            }
         } catch {
             // 忽略
         }
@@ -1338,6 +1342,47 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 );
             }, {once: true});
         }
+
+        // 同目录 <录音>.markers.json 的 playback 段：恢复上次离开的位置（悬浮恢复与显式 ?t= 链接优先）
+        if (!remote) {
+            const playbackSeq = loadSeq;
+            void loadPlaybackPosition(target).then(pos => {
+                if (playbackSeq !== loadEpoch || pos === null || pos <= 0) return;
+                if (resume || pendingRef?.t !== undefined) return;
+                const apply = () => {
+                    if (playbackSeq !== loadEpoch) return;
+                    const dur = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null;
+                    if (dur !== null && pos >= dur - 15) return;
+                    try {
+                        media.currentTime = dur !== null ? Math.max(0, Math.min(pos, dur)) : pos;
+                    } catch {
+                        return;
+                    }
+                    updateLyricsHighlight(media.currentTime || 0);
+                    syncToolbar();
+                    showMessage(`已从上次位置 ${formatDuration(pos)} 继续`, 2200, "info");
+                };
+                if (media.readyState >= 1) apply();
+                else media.addEventListener("loadedmetadata", apply, {once: true});
+            }).catch(() => {
+                // sidecar 不可读不影响播放
+            });
+        }
+
+        // 播放位置记忆：暂停/拖动停稳时写入 sidecar.playback，播完清除
+        // 注意不要用 loadSeq 门控：同页签切换文件时旧媒体在新 load 递增 loadEpoch 之后才 pause，
+        // 但旧媒体监听闭包里的 target 仍是旧文件，pause 正是保存旧文件离开位置的机会。
+        const rememberPositionNow = () => {
+            if (remote) return;
+            const dur = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : null;
+            void rememberPlaybackPosition(target, media.currentTime || 0, dur).catch(() => {});
+        };
+        media.addEventListener("pause", rememberPositionNow);
+        media.addEventListener("seeked", rememberPositionNow);
+        media.addEventListener("ended", () => {
+            if (remote || !media.duration) return;
+            void forgetPlaybackPosition(target).catch(() => {});
+        });
 
         media.src = url;
         dom.stage.innerHTML = "";
