@@ -44,6 +44,16 @@ import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
+import {
+    foldAnywhereAllMarkerRegions,
+    foldAnywhereLineRegions,
+    foldAnywhereAtCursor,
+    unfoldAnywhereAtCursor,
+    foldAnywhereSelection,
+    insertFoldAnywhereMarker,
+    removeFoldAnywhereMarkers,
+    getMarkerRanges,
+} from "./editor/cm6-fold";
 import {isTextToolDialog, openTextToolDialog, runTextToolOnView, type EditorTextToolId} from "./editor/cm6-text-tools";
 import {runEditingToolbarAction, runEditingToolbarAiAction, setEditingToolbarPosition, toggleEditingToolbarVisibility, triggerAiCompletion, type EditorToolbarActionId} from "./editor/cm6-format-toolbar";
 import {setGitLineAuthoringEnabled, toggleGitLineAuthoring} from "./editor/cm6-git-blame";
@@ -450,7 +460,8 @@ import {openPropertyBrowserDialog} from "./components/property-browser-dialog";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {openAbstractFolderDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig} from "./components/abstract-folder-dialog";
+import {openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock} from "./components/abstract-folder-dialog";
+import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
 import {openDictDialog} from "./components/dict-dialog";
@@ -1143,6 +1154,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private markdownEditorSelect?: HTMLSelectElement;
     private markdownReadingEngineSelect?: HTMLSelectElement;
     private cm6FoldAnywhereInput?: HTMLInputElement;
+    private cm6FoldStartMarkerInput?: HTMLInputElement;
+    private cm6FoldEndMarkerInput?: HTMLInputElement;
+    private cm6FoldLineStartMarkerInput?: HTMLInputElement;
+    private cm6FoldLineEndMarkerInput?: HTMLInputElement;
+    private cm6FoldAutoFoldInput?: HTMLInputElement;
     private gitLineAuthoringInput?: HTMLInputElement;
     private gitEditorSignsInput?: HTMLInputElement;
     private gitAutoBackupMinutesInput?: HTMLInputElement;
@@ -3329,6 +3345,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openAbstractFolderDialog(this),
         });
         this.addCommand({
+            langKey: "openAbstractFolderSettings",
+            hotkey: "",
+            callback: () => openAbstractFolderSettingsDialog(this),
+        });
+        this.addCommand({
             langKey: "openMusicPlayer",
             hotkey: "",
             callback: () => openMusicPlayerDialog(this),
@@ -3344,6 +3365,65 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => {
                 if (!scrollActiveViewTo("top")) showMessage("当前页签没有可滚动的区域", 2000, "info");
             },
+        });
+        const runFoldAnywhere = (action: (view: NonNullable<ReturnType<typeof getActiveCm6View>>) => boolean | number, emptyHint: string) => {
+            const view = getActiveCm6View();
+            if (!view) {
+                showMessage("当前没有可编辑的 Markdown 页签", 2200, "info");
+                return;
+            }
+            const result = action(view);
+            if (result === false || result === 0) showMessage(emptyHint, 2400, "info");
+        };
+        this.addCommand({
+            langKey: "foldAnywhereSelection",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => foldAnywhereSelection(view), "请先选择要折叠的文本"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereAtCursor",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => foldAnywhereAtCursor(view), "当前光标不在成对折叠标记区间内"),
+        });
+        this.addCommand({
+            langKey: "unfoldAnywhereAtCursor",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => unfoldAnywhereAtCursor(view), "当前光标不在成对折叠标记区间内"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereAllRegions",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => foldAnywhereAllMarkerRegions(view), "当前文档没有成对折叠标记"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereLineRegions",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => foldAnywhereLineRegions(view), "当前文档没有按行折叠标记"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereInsertStart",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => insertFoldAnywhereMarker(view, this.config.cm6FoldStartMarker || DEFAULT_CONFIG.cm6FoldStartMarker), "请将光标放在空选区位置"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereInsertEnd",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => insertFoldAnywhereMarker(view, this.config.cm6FoldEndMarker || DEFAULT_CONFIG.cm6FoldEndMarker), "请将光标放在空选区位置"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereInsertLineStart",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => insertFoldAnywhereMarker(view, this.config.cm6FoldLineStartMarker || DEFAULT_CONFIG.cm6FoldLineStartMarker), "请将光标放在空选区位置"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereInsertLineEnd",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => insertFoldAnywhereMarker(view, this.config.cm6FoldLineEndMarker || DEFAULT_CONFIG.cm6FoldLineEndMarker), "请将光标放在空选区位置"),
+        });
+        this.addCommand({
+            langKey: "foldAnywhereRemoveMarkers",
+            hotkey: "",
+            callback: () => runFoldAnywhere(view => removeFoldAnywhereMarkers(view), "当前文档没有折叠标记"),
         });
         this.addCommand({
             langKey: "scrollViewBottom",
@@ -4768,6 +4848,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
+        // 虚拟文件夹：按设置启动时自动打开（侧栏 dock 已注册则切到该页；找不到则打开浮层）
+        if (!isDetachedSiYuanWindow() && this.config.abstractFolderStartupOpen === true) {
+            window.setTimeout(() => {
+                try {
+                    openAbstractFolderDock(this as any);
+                } catch (e) {
+                    console.error("[siyuan-virtual-tree] 启动打开虚拟文件夹失败:", e);
+                }
+            }, 420);
+        }
         // 局域网同步发现:桌面端常驻 UDP 监听,服务端开启时广播本机端口/共享根,
         // 对端对话框可一键填入地址(令牌仍走设置页连接串,不参与广播)
         if (!mobile && !isDetachedSiYuanWindow()) startLanDiscovery(this);
@@ -5480,6 +5570,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     getStatusOrganizerItemsForTest(): any[] {
         return listStatusItems().map(item => ({...item}));
     }
+
+    // 测试/诊断用：直接操作当前 CM6 视图的 fold-anywhere 标记折叠
+    runFoldAnywhereTest(action: string, opts: {from?: number; to?: number; pos?: number} = {}): any {
+        const view = getActiveCm6View();
+        if (!view) return {ok: false, reason: "no active cm6 view"};
+        if (action === "setSelection") {
+            const from = Math.max(0, Math.min(view.state.doc.length, Number(opts.from) || 0));
+            const to = Math.max(from, Math.min(view.state.doc.length, Number(opts.to ?? opts.from) || from));
+            view.focus();
+            view.dispatch({selection: {anchor: from, head: to}});
+            return {ok: true, from, to};
+        }
+        if (action === "ranges") {
+            return {ok: true, ranges: getMarkerRanges(view.state).map(r => ({...r}))};
+        }
+        if (action === "text") return {ok: true, text: view.state.doc.toString()};
+        if (action === "foldSelection") return {ok: foldAnywhereSelection(view)};
+        if (action === "foldAtCursor") return {ok: foldAnywhereAtCursor(view)};
+        if (action === "unfoldAtCursor") return {ok: unfoldAnywhereAtCursor(view)};
+        if (action === "foldAll") return {ok: true, count: foldAnywhereAllMarkerRegions(view)};
+        if (action === "foldLines") return {ok: true, count: foldAnywhereLineRegions(view)};
+        if (action === "removeAll") return {ok: true, count: removeFoldAnywhereMarkers(view)};
+        return {ok: false, reason: "unknown action"};
+    }
     async searchIndexedImagesForTest(query: string): Promise<Array<{path: string; title: string; score: number; matched: string[]}>> {
         const all = await listAllImageAiIndexes(this as any);
         return searchImageAiIndexes(all, query).map(r => ({path: r.index.path, title: r.index.title, score: r.score, matched: r.matched}));
@@ -5882,6 +5996,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 设置/命令用:按 frontmatter 父子关系浏览虚拟文件夹
     openAbstractFolder(): void {
         openAbstractFolderDialog(this);
+    }
+
+    openAbstractFolderSettings(): void {
+        openAbstractFolderSettingsDialog(this);
+    }
+
+    // 测试/诊断用：按当前缓存图生成虚拟文件夹诊断 JSON（匿名化遵循配置）
+    getAbstractFolderDiagnosticsForTest(): Record<string, unknown> {
+        const graph = (this as any).__syfeAfGraph;
+        return buildVirtualFolderDiagnostics(this, graph || null, readVirtualFolderSettings(this));
+    }
+
+    // 测试用：恢复虚拟文件夹默认配置
+    resetAbstractFolderSettingsForTest(): Promise<any> {
+        return resetVirtualFolderSettings(this);
     }
 
     // 命令/测试用:打开本地音乐库(扫描音频 + 常驻浮动播放器)
@@ -7418,7 +7547,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6FoldAnywhereInput = document.createElement("input");
         this.cm6FoldAnywhereInput.type = "checkbox";
         this.cm6FoldAnywhereInput.className = "b3-switch";
-        addRow("openFiles", "CM6 任意位置折叠", "Markdown 编辑器 = cm6 时生效:标题折到下一个同级标题、列表按缩进折子树、围栏代码折到收围栏、frontmatter 折到结尾;折叠槽可点击,快捷键 Ctrl-Shift-[ / ]  与 foldKeymap 一致", this.cm6FoldAnywhereInput);
+        addRow("openFiles", "CM6 任意位置折叠", "Markdown 编辑器 = cm6 时生效:标题折到下一个同级标题、列表按缩进折子树、围栏代码折到收围栏、frontmatter 折到结尾、成对标记区间折叠;折叠槽可点击,快捷键 Ctrl-Shift-[ / ]  与 foldKeymap 一致", this.cm6FoldAnywhereInput);
+        const makeFoldMarkerInput = (value: string, placeholder: string) => {
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "b3-text-field";
+            input.value = value;
+            input.placeholder = placeholder;
+            input.style.width = "220px";
+            return input;
+        };
+        this.cm6FoldStartMarkerInput = makeFoldMarkerInput(this.config.cm6FoldStartMarker || DEFAULT_CONFIG.cm6FoldStartMarker, "%% REGION %%");
+        addRow("openFiles", "折叠：区域起始标记", "标记区间起点与终点（纯文本匹配）；在编辑器命令面板可用「折叠：包裹选区并折叠」「折叠：插入区域起始标记」等命令", this.cm6FoldStartMarkerInput);
+        this.cm6FoldEndMarkerInput = makeFoldMarkerInput(this.config.cm6FoldEndMarker || DEFAULT_CONFIG.cm6FoldEndMarker, "%% ENDREGION %%");
+        addRow("openFiles", "折叠：区域结束标记", "与起始标记成对匹配，支持同一行多组与嵌套", this.cm6FoldEndMarkerInput);
+        this.cm6FoldLineStartMarkerInput = makeFoldMarkerInput(this.config.cm6FoldLineStartMarker || DEFAULT_CONFIG.cm6FoldLineStartMarker, "%% LINEFOLDSTART %%");
+        addRow("openFiles", "折叠：按行起始标记", "必须位于行尾；折叠从该行行尾到下一个含按行结束标记的行行尾", this.cm6FoldLineStartMarkerInput);
+        this.cm6FoldLineEndMarkerInput = makeFoldMarkerInput(this.config.cm6FoldLineEndMarker || DEFAULT_CONFIG.cm6FoldLineEndMarker, "%% LINEFOLDEND %%");
+        addRow("openFiles", "折叠：按行结束标记", "必须位于行尾，与最近的按行起始标记配对", this.cm6FoldLineEndMarkerInput);
+        this.cm6FoldAutoFoldInput = document.createElement("input");
+        this.cm6FoldAutoFoldInput.type = "checkbox";
+        this.cm6FoldAutoFoldInput.className = "b3-switch";
+        addRow("openFiles", "折叠：打开文档时自动折叠标记区间", "打开或切换含成对标记的文档时自动折叠全部区域与按行区间；关闭后仍可手动点击标记芯片或使用命令折叠", this.cm6FoldAutoFoldInput);
 
         // Git 行作者信息(obsidian-git Line Authoring 等价):行尾显示作者首字母 + 提交日期，点击复制提交 hash
         this.gitLineAuthoringInput = document.createElement("input");
@@ -9771,6 +9921,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
                 if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
+                if (this.cm6FoldStartMarkerInput) this.cm6FoldStartMarkerInput.value = this.config.cm6FoldStartMarker || DEFAULT_CONFIG.cm6FoldStartMarker;
+                if (this.cm6FoldEndMarkerInput) this.cm6FoldEndMarkerInput.value = this.config.cm6FoldEndMarker || DEFAULT_CONFIG.cm6FoldEndMarker;
+                if (this.cm6FoldLineStartMarkerInput) this.cm6FoldLineStartMarkerInput.value = this.config.cm6FoldLineStartMarker || DEFAULT_CONFIG.cm6FoldLineStartMarker;
+                if (this.cm6FoldLineEndMarkerInput) this.cm6FoldLineEndMarkerInput.value = this.config.cm6FoldLineEndMarker || DEFAULT_CONFIG.cm6FoldLineEndMarker;
+                if (this.cm6FoldAutoFoldInput) this.cm6FoldAutoFoldInput.checked = this.config.cm6FoldAutoFold !== false;
                 if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = this.config.gitLineAuthoring === true;
         if (this.gitEditorSignsInput) this.gitEditorSignsInput.checked = this.config.gitEditorSigns === true;
         if (this.gitAutoBackupMinutesInput) this.gitAutoBackupMinutesInput.value = String(Math.max(0, Number(this.config.gitAutoBackupMinutes) || 0));
@@ -10342,6 +10497,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             drawioPngExportScale: Math.max(1, Math.min(4, Math.round(Number(this.drawioPngScaleSelect?.value ?? this.config?.drawioPngExportScale ?? 2) || 2))),
             excalidrawNewFolder: this.config?.excalidrawNewFolder || "",
             cm6FoldAnywhere: this.cm6FoldAnywhereInput?.checked ?? true,
+            cm6FoldStartMarker: (this.cm6FoldStartMarkerInput?.value ?? this.config?.cm6FoldStartMarker ?? DEFAULT_CONFIG.cm6FoldStartMarker).trim() || DEFAULT_CONFIG.cm6FoldStartMarker,
+            cm6FoldEndMarker: (this.cm6FoldEndMarkerInput?.value ?? this.config?.cm6FoldEndMarker ?? DEFAULT_CONFIG.cm6FoldEndMarker).trim() || DEFAULT_CONFIG.cm6FoldEndMarker,
+            cm6FoldLineStartMarker: (this.cm6FoldLineStartMarkerInput?.value ?? this.config?.cm6FoldLineStartMarker ?? DEFAULT_CONFIG.cm6FoldLineStartMarker).trim() || DEFAULT_CONFIG.cm6FoldLineStartMarker,
+            cm6FoldLineEndMarker: (this.cm6FoldLineEndMarkerInput?.value ?? this.config?.cm6FoldLineEndMarker ?? DEFAULT_CONFIG.cm6FoldLineEndMarker).trim() || DEFAULT_CONFIG.cm6FoldLineEndMarker,
+            cm6FoldAutoFold: this.cm6FoldAutoFoldInput?.checked ?? this.config?.cm6FoldAutoFold !== false,
             gitLineAuthoring: this.gitLineAuthoringInput?.checked ?? this.config?.gitLineAuthoring ?? false,
             gitEditorSigns: this.gitEditorSignsInput?.checked ?? this.config?.gitEditorSigns ?? false,
             gitAutoBackupMinutes: Math.max(0, Math.floor(parseInt(this.gitAutoBackupMinutesInput?.value ?? String(this.config?.gitAutoBackupMinutes ?? 0), 10) || 0)),
@@ -10507,6 +10667,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             abstractFolderExcludedPaths: this.config.abstractFolderExcludedPaths ?? DEFAULT_CONFIG.abstractFolderExcludedPaths,
             abstractFolderMaxDocs: this.config.abstractFolderMaxDocs ?? DEFAULT_CONFIG.abstractFolderMaxDocs,
             abstractFolderGroups: this.config.abstractFolderGroups ?? DEFAULT_CONFIG.abstractFolderGroups,
+            abstractFolderBarHoverDelayMs: this.config.abstractFolderBarHoverDelayMs ?? DEFAULT_CONFIG.abstractFolderBarHoverDelayMs,
+            abstractFolderBarAutoHide: this.config.abstractFolderBarAutoHide ?? DEFAULT_CONFIG.abstractFolderBarAutoHide,
+            abstractFolderAutoReveal: this.config.abstractFolderAutoReveal ?? DEFAULT_CONFIG.abstractFolderAutoReveal,
+            abstractFolderRememberExpanded: this.config.abstractFolderRememberExpanded ?? DEFAULT_CONFIG.abstractFolderRememberExpanded,
+            abstractFolderRainbowPalette: this.config.abstractFolderRainbowPalette ?? DEFAULT_CONFIG.abstractFolderRainbowPalette,
+            abstractFolderPerItemColors: this.config.abstractFolderPerItemColors ?? DEFAULT_CONFIG.abstractFolderPerItemColors,
+            abstractFolderStartupOpen: this.config.abstractFolderStartupOpen ?? DEFAULT_CONFIG.abstractFolderStartupOpen,
+            abstractFolderOpenSide: this.config.abstractFolderOpenSide ?? DEFAULT_CONFIG.abstractFolderOpenSide,
+            abstractFolderAnonymizeDebugExport: this.config.abstractFolderAnonymizeDebugExport ?? DEFAULT_CONFIG.abstractFolderAnonymizeDebugExport,
             importMdSourceAsset: this.importMdSourceAssetInput?.checked ?? false,
             docOpenTakeover: ((this.docOpenTakeoverSelect?.value || "off") as "off" | "exts" | "all"),
             docOpenTakeoverExts: (this.docOpenTakeoverExtsInput?.value || "").trim() || "md,txt",

@@ -16191,6 +16191,41 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 }
 .cm-editor .cm-foldGutter .cm-gutterElement:hover { opacity: 1; }
 .syfe-fold-marker { display: inline-block; width: 1em; text-align: center; }
+/* fold-anywhere 成对标记芯片：替代原标记文本，点击折叠/展开，Ctrl/Cmd 点击移除 */
+.syfe-fold-anywhere-mark {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 17px;
+    height: 17px;
+    margin: 0 2px;
+    border: 1px solid color-mix(in srgb, var(--b3-theme-primary) 38%, var(--b3-border-color));
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--b3-theme-primary) 10%, var(--b3-theme-background));
+    color: var(--b3-theme-primary);
+    font-size: 10px;
+    line-height: 1;
+    vertical-align: -2px;
+    cursor: pointer;
+    user-select: none;
+    opacity: .78;
+    transition: opacity .12s ease, background .12s ease, transform .12s ease;
+}
+.syfe-fold-anywhere-mark:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--b3-theme-primary) 18%, var(--b3-theme-background));
+    transform: translateY(-1px);
+}
+.syfe-fold-anywhere-mark--end,
+.syfe-fold-anywhere-mark--line-end {
+    border-style: dashed;
+    opacity: .58;
+}
+.syfe-fold-anywhere-mark--line-start,
+.syfe-fold-anywhere-mark--line-end {
+    border-radius: 3px;
+    font-size: 9px;
+}
 
 /* 未引用附件:体积徽标 */
 .syfe-orphan__badge {

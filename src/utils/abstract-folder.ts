@@ -53,6 +53,20 @@ export interface VirtualFolderSettings {
     /** 工具栏是否自动隐藏（默认隐藏，指针在顶部停留才展开）；false = 常显 */
     barAutoHide: boolean;
     groups: VirtualFolderGroup[];
+    /** 切换文档时自动展开祖先并定位高亮当前文档 */
+    autoRevealActive: boolean;
+    /** 记住并恢复展开/折叠状态；关闭后每次打开按默认展开兄弟 */
+    rememberExpanded: boolean;
+    /** 彩虹缩进调色板：classic / pastel / neon */
+    rainbowPalette: "classic" | "pastel" | "neon";
+    /** 同级条目按顺序轮换缩进颜色，而不是只按深度着色 */
+    perItemColors: boolean;
+    /** 启动时自动打开虚拟文件夹侧栏 */
+    startupOpen: boolean;
+    /** 侧栏停靠位置：left / right（改变后需重载插件） */
+    openSide: "left" | "right";
+    /** 诊断导出时匿名化路径/标题/别名（默认开启） */
+    anonymizeDebugExport: boolean;
 }
 
 export interface VirtualFolderNode {
@@ -120,6 +134,13 @@ export interface VirtualFolderPatch {
     barHoverDelayMs?: number;
     barAutoHide?: boolean;
     groups?: VirtualFolderGroup[];
+    autoRevealActive?: boolean;
+    rememberExpanded?: boolean;
+    rainbowPalette?: "classic" | "pastel" | "neon";
+    perItemColors?: boolean;
+    startupOpen?: boolean;
+    openSide?: "left" | "right";
+    anonymizeDebugExport?: boolean;
 }
 
 const DEFAULT_PARENT_PROPS = ["parent", "parents", "up", "父级"];
@@ -387,6 +408,16 @@ export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
         barHoverDelayMs: normalizeBarHoverDelay(configValue(plugin, "abstractFolderBarHoverDelayMs")),
         barAutoHide: configValue(plugin, "abstractFolderBarAutoHide") !== false,
         groups: parseGroups(configValue(plugin, "abstractFolderGroups")),
+        autoRevealActive: configValue(plugin, "abstractFolderAutoReveal") !== false,
+        rememberExpanded: configValue(plugin, "abstractFolderRememberExpanded") !== false,
+        rainbowPalette: (() => {
+            const v = asString(configValue(plugin, "abstractFolderRainbowPalette"));
+            return v === "pastel" || v === "neon" ? v : "classic";
+        })(),
+        perItemColors: configValue(plugin, "abstractFolderPerItemColors") === true,
+        startupOpen: configValue(plugin, "abstractFolderStartupOpen") === true,
+        openSide: configValue(plugin, "abstractFolderOpenSide") === "right" ? "right" : "left",
+        anonymizeDebugExport: configValue(plugin, "abstractFolderAnonymizeDebugExport") !== false,
     };
 }
 
@@ -409,9 +440,155 @@ export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolde
     if (patch.barHoverDelayMs !== undefined) next.abstractFolderBarHoverDelayMs = patch.barHoverDelayMs;
     if (patch.barAutoHide !== undefined) next.abstractFolderBarAutoHide = patch.barAutoHide;
     if (patch.groups !== undefined) next.abstractFolderGroups = JSON.stringify(patch.groups);
+    if (patch.autoRevealActive !== undefined) next.abstractFolderAutoReveal = patch.autoRevealActive;
+    if (patch.rememberExpanded !== undefined) next.abstractFolderRememberExpanded = patch.rememberExpanded;
+    if (patch.rainbowPalette !== undefined) next.abstractFolderRainbowPalette = patch.rainbowPalette;
+    if (patch.perItemColors !== undefined) next.abstractFolderPerItemColors = patch.perItemColors;
+    if (patch.startupOpen !== undefined) next.abstractFolderStartupOpen = patch.startupOpen;
+    if (patch.openSide !== undefined) next.abstractFolderOpenSide = patch.openSide;
+    if (patch.anonymizeDebugExport !== undefined) next.abstractFolderAnonymizeDebugExport = patch.anonymizeDebugExport;
     plugin.config = next;
     await saveConfig(plugin, next as any);
     return readVirtualFolderSettings(plugin);
+}
+
+export const VIRTUAL_FOLDER_PALETTES: Record<"classic" | "pastel" | "neon", string[]> = {
+    classic: ["#6b8afd", "#21b6a8", "#d49a2a", "#d2669b", "#8a73d8", "#4f9d5d", "#b47450"],
+    pastel: ["#8fb0f5", "#7fd6cf", "#e8c77e", "#e6a3c7", "#b8a8ec", "#9bd2a8", "#d9ae98"],
+    neon: ["#4f7cff", "#00e5c3", "#ffb000", "#ff4fad", "#b388ff", "#32e85f", "#ff7a45"],
+};
+
+export function virtualFolderPaletteColor(palette: VirtualFolderSettings["rainbowPalette"], index: number): string {
+    const colors = VIRTUAL_FOLDER_PALETTES[palette] || VIRTUAL_FOLDER_PALETTES.classic;
+    const i = ((index % colors.length) + colors.length) % colors.length;
+    return colors[i];
+}
+
+const VIRTUAL_FOLDER_CONFIG_DEFAULTS: Record<string, unknown> = {
+    abstractFolderParentProps: "parent,parents,up,父级",
+    abstractFolderChildProps: "children,child,子级",
+    abstractFolderShowAliases: true,
+    abstractFolderRelatedOnly: true,
+    abstractFolderViewStyle: "tree",
+    abstractFolderSortKey: "name",
+    abstractFolderSortOrder: "asc",
+    abstractFolderFoldersFirst: true,
+    abstractFolderRainbowIndents: true,
+    abstractFolderRainbowPalette: "classic",
+    abstractFolderPerItemColors: false,
+    abstractFolderShowIcons: true,
+    abstractFolderShowHidden: true,
+    abstractFolderConflictStyle: "parent",
+    abstractFolderExcludedPaths: "",
+    abstractFolderMaxDocs: 5000,
+    abstractFolderGroups: "",
+    abstractFolderBarHoverDelayMs: 500,
+    abstractFolderBarAutoHide: true,
+    abstractFolderAutoReveal: true,
+    abstractFolderRememberExpanded: true,
+    abstractFolderStartupOpen: false,
+    abstractFolderOpenSide: "left",
+    abstractFolderAnonymizeDebugExport: true,
+};
+
+/** 恢复虚拟文件夹的全部配置默认值（只影响本功能设置，不修改文档/属性）。 */
+export async function resetVirtualFolderSettings(plugin: any): Promise<VirtualFolderSettings> {
+    const next: Record<string, unknown> = {...(plugin?.config || {})};
+    for (const key of Object.keys(next)) {
+        if (key.startsWith("abstractFolder")) delete next[key];
+    }
+    Object.assign(next, VIRTUAL_FOLDER_CONFIG_DEFAULTS);
+    plugin.config = next;
+    await saveConfig(plugin, next as any);
+    return readVirtualFolderSettings(plugin);
+}
+
+/** 生成虚拟文件夹诊断 JSON；默认匿名化标题、路径与别名，仅保留数量和结构信息。 */
+export function buildVirtualFolderDiagnostics(
+    plugin: any,
+    graph: VirtualFolderGraph | null,
+    settings: VirtualFolderSettings = readVirtualFolderSettings(plugin),
+): Record<string, unknown> {
+    const anonymize = settings.anonymizeDebugExport !== false;
+    const nodes = graph ? [...graph.nodes.values()] : [];
+    const parentDepthCounts: Record<string, number> = {};
+    for (const node of nodes) {
+        const key = String(node.parents.length);
+        parentDepthCounts[key] = (parentDepthCounts[key] || 0) + 1;
+    }
+    const safePath = (raw: string, idx: number) => anonymize ? `<path#${idx + 1}>` : raw;
+    return {
+        schema: "syfe-abstract-folder-diagnostics/v1",
+        generatedAt: new Date().toISOString(),
+        pluginVersion: String(plugin?.manifest?.version || plugin?.version || ""),
+        anonymized: anonymize,
+        settings: {
+            parentProps: settings.parentProps,
+            childProps: settings.childProps,
+            showAliases: settings.showAliases,
+            relatedOnly: settings.relatedOnly,
+            viewStyle: settings.viewStyle,
+            sortKey: settings.sortKey,
+            sortOrder: settings.sortOrder,
+            foldersFirst: settings.foldersFirst,
+            rainbowIndents: settings.rainbowIndents,
+            rainbowPalette: settings.rainbowPalette,
+            perItemColors: settings.perItemColors,
+            showIcons: settings.showIcons,
+            showHidden: settings.showHidden,
+            conflictStyle: settings.conflictStyle,
+            maxDocs: settings.maxDocs,
+            barHoverDelayMs: settings.barHoverDelayMs,
+            barAutoHide: settings.barAutoHide,
+            autoRevealActive: settings.autoRevealActive,
+            rememberExpanded: settings.rememberExpanded,
+            startupOpen: settings.startupOpen,
+            openSide: settings.openSide,
+            anonymizeDebugExport: settings.anonymizeDebugExport,
+            excludedPaths: anonymize
+                ? settings.excludedPaths.map((_, i) => `<excluded#${i + 1}>`)
+                : settings.excludedPaths,
+            groupCount: settings.groups.length,
+            groups: settings.groups.map((group, index) => ({
+                name: anonymize ? `<group#${index + 1}>` : group.name,
+                rootCount: group.roots.length,
+                viewStyle: group.viewStyle,
+                sortKey: group.sortKey,
+                sortOrder: group.sortOrder,
+            })),
+        },
+        graph: graph ? {
+            scanned: graph.scanned,
+            truncated: graph.truncated,
+            nodeCount: nodes.length,
+            rootCount: graph.roots.length,
+            hiddenRootCount: graph.hiddenRoots.length,
+            edgeCount: graph.edges.length,
+            notebookCount: graph.notebooks.size,
+            unresolvedCount: graph.unresolved.length,
+            cycleCount: graph.cycles.length,
+            cycleLengths: graph.cycles.map(c => c.length),
+            parentCountDistribution: parentDepthCounts,
+            sampleRoots: graph.roots.slice(0, 5).map((id, index) => {
+                const node = graph.nodes.get(id);
+                return {
+                    key: anonymize ? `<doc#${index + 1}>` : id,
+                    title: anonymize ? `<title#${index + 1}>` : (node?.title || ""),
+                    hpath: safePath(node?.hpath || "", index),
+                    childCount: node?.children.length || 0,
+                    parentCount: node?.parents.length || 0,
+                };
+            }),
+            unresolvedFields: (() => {
+                const fields: Record<string, number> = {};
+                for (const item of graph.unresolved) {
+                    const key = anonymize ? `<field#${Object.keys(fields).length + 1}>` : item.field;
+                    fields[key] = (fields[key] || 0) + 1;
+                }
+                return fields;
+            })(),
+        } : null,
+    };
 }
 
 interface RawDoc {

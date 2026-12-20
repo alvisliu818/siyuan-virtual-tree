@@ -35,7 +35,7 @@ import {cm6WordHighlight} from "./cm6-word-highlight";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
 import {cm6TableControls, cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
-import {cm6FoldAnywhere} from "./cm6-fold";
+import {cm6FoldAnywhere, type FoldAnywhereConfig} from "./cm6-fold";
 import {cm6CenteredCursor} from "./cm6-centered-cursor";
 import {cm6ScrollButtons, cm6ReadingScrollShortcuts, type ScrollButtonsPosition} from "./cm6-scrolling";
 import {cm6MediaTimestamps} from "./cm6-media-timestamps";
@@ -98,8 +98,10 @@ export interface Cm6MarkdownOptions {
     /** Ctrl/Cmd+Shift+L 插入双链:宿主弹文件选择器,选中后经 insertAtCursor 写入 */
     onInsertLink?(): void;
     placeholder?: string;
-    /** 标题/列表/围栏代码任意位置折叠(obsidian fold-anywhere);缺省关闭 */
+    /** 标题/列表/围栏代码/成对标记任意位置折叠(obsidian fold-anywhere);缺省关闭 */
     foldAnywhere?: boolean;
+    /** fold-anywhere 自定义标记与自动折叠配置 */
+    foldAnywhereConfig?: Partial<FoldAnywhereConfig>;
     centeredCursor?: boolean;
     /** Obsidian scrolling：页内回顶/回底滚动按钮（top/bottom；不传关闭） */
     scrollingButtons?: ScrollButtonsPosition;
@@ -1158,7 +1160,7 @@ export function createCm6MarkdownEditor(
                     },
                 },
             }),
-            ...(opts.foldAnywhere ? [cm6FoldAnywhere()] : []),
+            ...(opts.foldAnywhere ? [cm6FoldAnywhere(opts.foldAnywhereConfig)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
