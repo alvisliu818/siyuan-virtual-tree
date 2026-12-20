@@ -30,8 +30,14 @@ export function isQuitHabit(habit: Habit | null | undefined): boolean {
     return habit?.kind === "quit";
 }
 
-/** 该习惯在某天是否排班生效 */
+/** 是否手动跳过（休假/生病）：不算断签，也不进完成率分母 */
+export function isHabitSkipped(habit: Habit | null | undefined, key: DateKey): boolean {
+    return habit?.skips?.[key] === true;
+}
+
+/** 该习惯在某天是否排班生效（跳过日视为不排班） */
 export function isHabitScheduled(habit: Habit, key: DateKey): boolean {
+    if (isHabitSkipped(habit, key)) return false;
     if (key < habit.startDate) return false;
     if (habit.endDate && key > habit.endDate) return false;
     if (isQuitHabit(habit)) return true;
@@ -51,20 +57,22 @@ export interface HabitDay {
     ratio: number;    // 0..1,超过目标也钳到 1
     done: boolean;
     scheduled: boolean;
+    skipped: boolean;
 }
 
 export function habitDay(habitId: string, key: DateKey): HabitDay {
     const habit = getHabit(habitId);
-    if (!habit) return {count: 0, target: 1, ratio: 0, done: false, scheduled: false};
+    if (!habit) return {count: 0, target: 1, ratio: 0, done: false, scheduled: false, skipped: false};
     const target = Math.max(1, habit.target);
     const count = checkinCount(habitId, key);
+    const skipped = isHabitSkipped(habit, key);
     const scheduled = isHabitScheduled(habit, key);
     if (isQuitHabit(habit)) {
         const clean = scheduled && count === 0;
-        return {count, target: 1, ratio: clean ? 1 : 0, done: clean, scheduled};
+        return {count, target: 1, ratio: clean ? 1 : 0, done: clean, scheduled, skipped};
     }
     const ratio = target > 0 ? Math.min(1, count / target) : 0;
-    return {count, target, ratio, done: count >= target, scheduled};
+    return {count, target, ratio, done: !skipped && count >= target, scheduled, skipped};
 }
 
 export function isHabitDoneOn(habitId: string, key: DateKey): boolean {
@@ -194,6 +202,7 @@ export interface HeatCell {
     ratio: number;
     done: boolean;
     scheduled: boolean;
+    skipped: boolean;
     future: boolean;
 }
 
@@ -212,11 +221,11 @@ export function habitHeatmap(habit: Habit, weeks: number, anchorDay?: DateKey): 
     for (let i = 0; i < weeks * 7; i++) {
         const key = addDays(start, i);
         if (key > anchor) {
-            cells.push({key, count: 0, target: habit.target, ratio: 0, done: false, scheduled: false, future: true});
+            cells.push({key, count: 0, target: habit.target, ratio: 0, done: false, scheduled: false, skipped: false, future: true});
             continue;
         }
         const d = habitDay(habit.id, key);
-        cells.push({key, count: d.count, target: d.target, ratio: d.ratio, done: d.done, scheduled: d.scheduled, future: key > today});
+        cells.push({key, count: d.count, target: d.target, ratio: d.ratio, done: d.done, scheduled: d.scheduled, skipped: d.skipped, future: key > today});
     }
     return cells;
 }

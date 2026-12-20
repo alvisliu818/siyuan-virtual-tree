@@ -94,6 +94,7 @@ import {
     WorkoutSession,
 } from "./types";
 import {addDays, addYears, diffDays, isValidKey, todayKey, weekdayOf} from "./dates";
+import {normalizeClockCities, normalizeCountdownPresets} from "./clock";
 import {
     cycleInfoForDate,
     pickNextPendingBlock,
@@ -295,10 +296,20 @@ function sanitizeHabit(h: any): Habit | null {
         remindAt: /^\d{2}:\d{2}$/.test(h.remindAt) ? h.remindAt : undefined,
     archived: bool(h.archived),
         note: str(h.note),
+        skips: sanitizeHabitSkips(h.skips),
         goalId: typeof h.goalId === "string" ? h.goalId : undefined,
         order: num(h.order, 0),
         createdAt: num(h.createdAt, Date.now()),
     };
+}
+
+function sanitizeHabitSkips(raw: any): Record<string, boolean> | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const out: Record<string, boolean> = {};
+    for (const [day, value] of Object.entries(raw)) {
+        if (value === true && isValidKey(day)) out[day] = true;
+    }
+    return Object.keys(out).length ? out : undefined;
 }
 
 function sanitizeGoal(g: any): Goal | null {
@@ -1373,6 +1384,8 @@ function sanitize(raw: any): PlannerData {
             runningSince: bool(timer.running) ? num(timer.runningSince, 0) : 0,
             taskId: typeof timer.taskId === "string" ? timer.taskId : undefined,
             habitId: typeof timer.habitId === "string" ? timer.habitId : undefined,
+            countdownLabel: typeof timer.countdownLabel === "string" && timer.countdownLabel.trim()
+                ? timer.countdownLabel.trim().slice(0, 48) : undefined,
             round: Math.max(0, Math.round(num(timer.round, 0))),
         },
         settings: {
@@ -1391,6 +1404,8 @@ function sanitize(raw: any): PlannerData {
                 autoStartNext: bool(pom.autoStartNext, def.settings.pomodoro.autoStartNext),
             },
             defaultCountdownMin: Math.max(1, Math.round(num(settings.defaultCountdownMin, def.settings.defaultCountdownMin))),
+            timerCountdownPresets: normalizeCountdownPresets(settings.timerCountdownPresets),
+            clockCities: normalizeClockCities(settings.clockCities),
             notify: bool(settings.notify, def.settings.notify),
             sound: bool(settings.sound, def.settings.sound),
             weekStart: num(settings.weekStart, 1) === 0 ? 0 : 1,
@@ -1652,6 +1667,27 @@ export function setCheckinNote(p: IPlannerPlugin, habitId: string, day: string, 
         const map = cached.checkins[habitId] || (cached.checkins[habitId] = {});
         if (map[day]) map[day].note = note || undefined;
     }, {kind: "checkin", habitId, day});
+}
+
+/** 标记/取消跳过日（休假/生病）：不算断签、不进完成率分母；跳过日不能同时打卡 */
+export function setHabitSkip(p: IPlannerPlugin, habitId: string, day: string, skipped: boolean): void {
+    if (!isValidKey(day)) return;
+    mutate(() => {
+        const h = cached.habits.find(x => x.id === habitId);
+        if (!h) return;
+        if (skipped) {
+            const next = {...(h.skips || {})};
+            next[day] = true;
+            h.skips = next;
+            // 跳过当天清掉已有打卡，避免“已打卡又被跳过”的歧义
+            const map = cached.checkins[habitId];
+            if (map && map[day]) delete map[day];
+        } else if (h.skips) {
+            const next = {...h.skips};
+            delete next[day];
+            h.skips = Object.keys(next).length ? next : undefined;
+        }
+    }, {kind: "habit", id: habitId});
 }
 
 // ==== 目标 ====

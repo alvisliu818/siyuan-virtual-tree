@@ -5348,3 +5348,45 @@
     .syfe-tm__dateacts { margin-left: 0; }
     .syfe-tm__tabs { margin-left: 0; }
 }
+
+/* ---- life 时间面板：时钟 / 世界时钟 / 倒计时预设 / 正计时计圈 ---- */
+.syfe-pl__clockwrap { max-width: 720px; }
+.syfe-pl__clockview { text-align: left; }
+.syfe-pl__clockhero { display: flex; align-items: center; justify-content: center; gap: 28px; padding: 10px 0 22px; flex-wrap: wrap; }
+.syfe-pl__clockfacewrap { width: 168px; height: 168px; flex: none; }
+.syfe-pl__clockanalog { width: 100%; height: 100%; display: block; }
+.syfe-pl__clockdial { fill: var(--b3-theme-surface, rgba(128, 128, 128, .08)); stroke: var(--b3-border-color); stroke-width: 2; }
+.syfe-pl__clockticks line { stroke: var(--b3-theme-on-surface); stroke-width: 2; stroke-linecap: round; opacity: .5; }
+.syfe-pl__clockhand { stroke: var(--b3-theme-on-surface); stroke-linecap: round; }
+.syfe-pl__clockhand--hour { stroke-width: 4.5; }
+.syfe-pl__clockhand--min { stroke-width: 2.8; stroke: var(--b3-theme-primary, #4285f4); }
+.syfe-pl__clockpin { fill: var(--b3-theme-primary, #4285f4); }
+.syfe-pl__clockreadout { text-align: center; min-width: 190px; }
+.syfe-pl__clocktime { font-size: 54px; font-weight: 300; line-height: 1.05; letter-spacing: 2px; font-variant-numeric: tabular-nums; }
+.syfe-pl__clockdate { margin-top: 8px; font-size: 13px; opacity: .78; }
+.syfe-pl__clocksec { margin-top: 3px; font-size: 12px; opacity: .52; font-variant-numeric: tabular-nums; }
+.syfe-pl__worldhead { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 0 8px; border-top: 1px solid var(--b3-border-color); }
+.syfe-pl__worldhead .syfe-pl__small { font-weight: 400; opacity: .62; }
+.syfe-pl__worldlist { display: flex; flex-direction: column; gap: 6px; text-align: left; }
+.syfe-pl__worldrow { display: flex; align-items: center; gap: 12px; padding: 9px 11px; border: 1px solid var(--b3-border-color); border-radius: 8px; background: var(--b3-theme-surface, rgba(128, 128, 128, .035)); }
+.syfe-pl__worldinfo { min-width: 0; flex: 1; }
+.syfe-pl__worldname { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-pl__worldright { display: flex; align-items: center; gap: 8px; flex: none; }
+.syfe-pl__worldtime { font-size: 21px; font-weight: 500; font-variant-numeric: tabular-nums; letter-spacing: .5px; }
+.syfe-pl__chipbtn { border: 1px solid var(--b3-border-color); background: var(--b3-theme-surface, transparent); color: inherit; border-radius: 99px; padding: 3px 11px; font-size: 12px; cursor: pointer; }
+.syfe-pl__chipbtn:hover { border-color: var(--b3-theme-primary, #4285f4); color: var(--b3-theme-primary, #4285f4); }
+.syfe-pl__cdbox { margin-top: 16px; padding: 11px 12px 4px; border: 1px solid var(--b3-border-color); border-radius: 9px; text-align: left; background: var(--b3-theme-surface, rgba(128, 128, 128, .03)); }
+.syfe-pl__cdpresets { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.syfe-pl__cdpresets .syfe-pl__linkish { margin-left: auto; font-size: 11.5px; }
+.syfe-pl__cdcustom { display: flex; align-items: center; gap: 7px; margin: 9px 0 4px; }
+.syfe-pl__cdcustom input { flex: 1; min-width: 0; }
+.syfe-pl__laps { margin-top: 14px; text-align: left; }
+.syfe-pl__laphead { display: flex; align-items: center; justify-content: space-between; padding: 4px 0 6px; font-size: 12px; font-weight: 600; }
+.syfe-pl__laprow { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid var(--b3-border-color); font-size: 12px; font-variant-numeric: tabular-nums; }
+.syfe-pl__lapindex { opacity: .7; min-width: 42px; }
+.syfe-pl__lapsplit { color: var(--b3-theme-primary, #4285f4); }
+.syfe-pl__laptotal { opacity: .82; }
+.syfe-pl__habitskip { font-size: 11px !important; padding: 2px 8px !important; }
+.syfe-pl__dot--skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .5) 0 2px, transparent 2px 4px) !important; border-color: var(--b3-border-color) !important; }
+.syfe-pl__cell--is-skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .45) 0 2px, transparent 2px 4px) !important; border: 1px solid var(--b3-border-color); }
+.syfe-pl__mday--is-skipped { background: repeating-linear-gradient(45deg, rgba(134, 142, 150, .32) 0 2px, transparent 2px 4px) !important; color: var(--b3-theme-on-surface); opacity: .78; }

@@ -10,6 +10,7 @@ import {
     Habit,
     HabitFreq,
     INBOX_LIST_ID,
+    newId,
     Project,
     Task,
     TaskList,
@@ -55,6 +56,12 @@ import {
     updateTaskList,
 } from "./store";
 import {fmtHHMM, findFreeSlot, parseHHMM} from "./task-time";
+import {
+    CLOCK_CITY_PRESETS,
+    isValidTimeZone,
+    normalizeClockCities,
+    normalizeCountdownPresets,
+} from "./clock";
 import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText, generateTaskDescription, planScheduleOps, suggestSubtasks, type PlannerAskMessage, type PlannerScheduleOp} from "./planner-ai";
 import {refreshNtfySchedules, sendNtfyDigestNow, systemNotify, testNtfyImmediate} from "./remind";
 import {normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
@@ -2686,3 +2693,92 @@ export function openPlannerGistDialog(plugin: IPlannerPlugin): void {
     });
 }
 
+
+// ==== 时钟 / 倒计时快捷预设（参考 life 按功能并入） ====
+
+/** 添加世界时钟城市：从内置预设选择，可覆盖显示名称；最多 12 个且按 IANA 时区去重 */
+export function openWorldClockDialog(plugin: IPlannerPlugin, onDone?: () => void): void {
+    const current = getSettings().clockCities;
+    const used = new Set(current.map(c => c.tz));
+    const available = CLOCK_CITY_PRESETS.filter(c => !used.has(c.tz));
+    if (!available.length) {
+        showMessage("已添加全部预设城市，可先从时钟页移除后再添加");
+        return;
+    }
+    const body = el("div");
+    body.appendChild(formRow(
+        "选择城市",
+        selectField("syfe-pl-city-tz", available.map(c => ({value: c.tz, label: `${c.name} · ${c.tz}`})), available[0].tz),
+        "显示该时区的当前时间；与本地日期不同时会标出昨天/明天",
+    ));
+    body.appendChild(formRow(
+        "显示名称",
+        textField("syfe-pl-city-name", "", "可选，默认使用城市名"),
+    ));
+    formDialog({
+        title: "添加世界时钟城市",
+        body,
+        width: "440px",
+        onSave(root) {
+            const tz = val(root, "syfe-pl-city-tz");
+            if (!isValidTimeZone(tz)) {
+                showMessage("时区无效，请重新选择");
+                return false;
+            }
+            if (getSettings().clockCities.some(c => c.tz === tz)) {
+                showMessage("该城市已在世界时钟中");
+                return false;
+            }
+            const preset = CLOCK_CITY_PRESETS.find(c => c.tz === tz);
+            const custom = val(root, "syfe-pl-city-name").trim();
+            const name = (custom || preset?.name || tz).slice(0, 24);
+            if (current.length >= 12) {
+                showMessage("最多添加 12 个世界时钟城市");
+                return false;
+            }
+            const next = normalizeClockCities([...current, {id: newId("city"), name, tz}]);
+            updatePlannerSettings(plugin, {clockCities: next});
+            onDone?.();
+            return true;
+        },
+    });
+}
+
+/** 编辑倒计时快捷预设（分钟，逗号/空格分隔，1–1440，最多 8 个） */
+export function openTimerPresetsDialog(plugin: IPlannerPlugin, onDone?: () => void): void {
+    const body = el("div");
+    body.appendChild(formRow(
+        "倒计时预设",
+        textField("syfe-pl-timer-presets", getSettings().timerCountdownPresets.join(", "), "例如：5, 10, 25, 45, 60"),
+        "填写分钟数（1–1440），用逗号或空格分隔；最多 8 个",
+    ));
+    formDialog({
+        title: "编辑倒计时预设",
+        body,
+        width: "440px",
+        onSave(root) {
+            const raw = val(root, "syfe-pl-timer-presets");
+            const tokens = String(raw || "").split(/[\s,，]+/).filter(Boolean);
+            if (!tokens.length) {
+                showMessage("请至少填写一个分钟数");
+                return false;
+            }
+            const nums: number[] = [];
+            for (const tok of tokens) {
+                const n = Number(tok);
+                if (!Number.isFinite(n) || n < 1 || n > 1440 || Math.round(n) !== n) {
+                    showMessage(`无效的分钟数：${tok}（需为 1–1440 的整数）`);
+                    return false;
+                }
+                if (!nums.includes(n)) nums.push(n);
+            }
+            if (nums.length > 8) {
+                showMessage("最多设置 8 个预设");
+                return false;
+            }
+            updatePlannerSettings(plugin, {timerCountdownPresets: normalizeCountdownPresets(nums)});
+            onDone?.();
+            return true;
+        },
+    });
+}
