@@ -32639,6 +32639,10 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-audio-transcribe__status, .syfe-audio-tools__status { min-height: 20px; padding: 6px 8px; border-radius: 4px; background: var(--b3-theme-surface-lighter); color: var(--b3-theme-on-surface-light); word-break: break-all; }
 .syfe-audio-transcribe__result { width: 100%; box-sizing: border-box; min-height: 180px; flex: 1; resize: vertical; font-size: 13px; line-height: 1.6; font-family: inherit; }
 .syfe-audio-transcribe__hint, .syfe-audio-tools__hint { color: var(--b3-theme-on-surface-light); font-size: 12px; line-height: 1.6; }
+.syfe-audio-transcribe__wide { grid-column: 1 / -1; }
+.syfe-audio-transcribe__grid textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 44px; }
+.syfe-audio-transcribe__ratio { width: 72px; box-sizing: border-box; }
+.syfe-audio-transcribe__cost, .syfe-audio-transcribe__session-cost { font-size: 12px; color: var(--b3-theme-on-surface-light); line-height: 1.6; }
 .syfe-audio-tools__card { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
 .syfe-audio-tools__title { font-weight: 600; }
 .syfe-audio-tools__row label { display: flex; flex-direction: column; gap: 4px; color: var(--b3-theme-on-surface-light); font-size: 12px; }

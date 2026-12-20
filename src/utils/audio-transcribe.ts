@@ -14,6 +14,31 @@ import {
     transcribeDecodedAudioInParts,
     type TranscribePartFailure,
 } from "./audio-transcribe-parts";
+import {
+    advancedBiasUnsupportedReason,
+    advancedSkipNotice,
+    buildAdvancedSentencePrompt,
+    buildContextExtractionPrompt,
+    buildContextFromExtractionReply,
+    dedupeTerms,
+    deepgramBiasMechanism,
+    describeDictionaryOmission,
+    finalizeContextSentence,
+    keepsDetectedLanguage,
+    meetsLengthSafeguard,
+    normalizeAdvancedMinRatio,
+    parseDictionary,
+    planAdvancedBias,
+    planDictionaryBias,
+    type DictionaryBiasPlan,
+    type GeneratedContext,
+} from "./audio-transcribe-advanced";
+import {
+    costFromTranscriptResults,
+    sharedTranscriptionCostTracker,
+    trackLlmTokenEstimate,
+    type TranscribeRunCost,
+} from "./audio-transcribe-costs";
 
 export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini";
 export type AudioTranscriptFormat = "md" | "txt" | "srt" | "vtt" | "json";
@@ -33,6 +58,40 @@ export interface AudioTranscribeSettings {
     autoChapters: boolean;
     /** 分片大小上限（MB，1–24，默认 24）；音频超过该大小时解码分片转写并把失败分片记入 sidecar.failedParts */
     chunkMb: number;
+    /** 自定义词典（多行/Markdown 列表；每行一个专有名词或术语），按引擎限额注入偏置 */
+    dictionary: string;
+    /** 是否启用两遍转写：先提取上下文，再用上下文偏置重转一次，并用长度/语言保护决定是否采纳 */
+    advancedEnabled: boolean;
+    /** 两遍转写长度保护阈值（0.5–1，默认 0.8） */
+    advancedMinRatio: number;
+    /** 是否显示费用估算并累计会话花费 */
+    showCostEstimates: boolean;
+}
+
+export interface AudioTranscribeBias {
+    prompt?: string;
+    keyterms?: string[];
+    mechanism?: "prompt" | "keyterm" | "keywords";
+}
+
+export interface DictionaryRunInfo {
+    terms: string[];
+    applied: string[];
+    omitted: string[];
+    reason?: DictionaryBiasPlan["reason"];
+    warning: string | null;
+}
+
+export interface AdvancedTranscriptionOutcome {
+    enabled: boolean;
+    status: "improved" | "skipped";
+    reason?: "engine-unsupported" | "no-context" | "incomplete-second-pass" | "too-short" | "language-drift" | "failed";
+    detail?: string;
+    message: string;
+    passes: number;
+    passesRun: number;
+    context?: GeneratedContext;
+    bias?: {prompt?: string; keyterms?: string[]};
 }
 
 export interface AudioTranscriptSegment {
@@ -81,6 +140,10 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     llmSummary: false,
     autoChapters: false,
     chunkMb: 24,
+    dictionary: "",
+    advancedEnabled: false,
+    advancedMinRatio: 0.8,
+    showCostEstimates: true,
 };
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
@@ -117,6 +180,10 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         llmSummary: raw?.llmSummary === true,
         autoChapters: raw?.autoChapters === true,
         chunkMb: normalizeTranscribeChunkMb(raw?.chunkMb),
+        dictionary: typeof raw?.dictionary === "string" ? raw.dictionary : "",
+        advancedEnabled: raw?.advancedEnabled === true,
+        advancedMinRatio: normalizeAdvancedMinRatio(raw?.advancedMinRatio),
+        showCostEstimates: raw?.showCostEstimates !== false,
     };
 }
 
@@ -263,7 +330,7 @@ function parseOpenAiResponse(json: any, fallbackText: string): AudioTranscriptRe
 }
 
 async function transcribeOpenAi(
-    blob: Blob, filename: string, settings: AudioTranscribeSettings,
+    blob: Blob, filename: string, settings: AudioTranscribeSettings, bias?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
     const data = new Uint8Array(await blob.arrayBuffer());
     const base = settings.baseUrl.replace(/\/+$/, "");
@@ -275,6 +342,7 @@ async function transcribeOpenAi(
         const boundary = `----syfeaudio${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
         const fields: Array<[string, string]> = [["model", settings.model], ["response_format", responseFormat]];
         if (settings.language) fields.push(["language", settings.language]);
+        if (bias?.prompt?.trim()) fields.push(["prompt", bias.prompt.trim()]);
         const body = multipartBody(fields, {
             name: "file",
             filename,
@@ -314,7 +382,7 @@ async function transcribeOpenAi(
 }
 
 async function transcribeDeepgram(
-    blob: Blob, filename: string, settings: AudioTranscribeSettings,
+    blob: Blob, filename: string, settings: AudioTranscribeSettings, bias?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
     const data = new Uint8Array(await blob.arrayBuffer());
     const base = settings.baseUrl.replace(/\/+$/, "");
@@ -322,6 +390,14 @@ async function transcribeDeepgram(
     const params: string[] = [`model=${encodeURIComponent(settings.model)}`, "smart_format=true", "punctuate=true"];
     if (settings.language) params.push(`language=${encodeURIComponent(settings.language)}`);
     if (settings.diarize) params.push("diarize=true");
+    if (bias?.keyterms?.length) {
+        const mechanism = bias.mechanism === "keyterm" || bias.mechanism === "keywords"
+            ? bias.mechanism
+            : deepgramBiasMechanism(settings.model) === "keyterm" ? "keyterm" : "keywords";
+        for (const term of bias.keyterms) {
+            if (term.trim()) params.push(`${mechanism}=${encodeURIComponent(term.trim())}`);
+        }
+    }
     const fullUrl = `${url}?${params.join("&")}`;
     const headers: Record<string, string> = {
         "Content-Type": blob.type || audioMimeOf(filename),
@@ -405,7 +481,7 @@ function parseJsonLoose(text: string): any | null {
 }
 
 async function transcribeGemini(
-    blob: Blob, filename: string, settings: AudioTranscribeSettings,
+    blob: Blob, filename: string, settings: AudioTranscribeSettings, bias?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
     const data = new Uint8Array(await blob.arrayBuffer());
     const base = settings.baseUrl.replace(/\/+$/, "");
@@ -419,6 +495,11 @@ async function transcribeGemini(
         '{"text":"完整转写文本","language":"检测到的语言代码","segments":[{"start":0,"end":1.2,"text":"片段文本","speaker":"说话人 1"}]}',
         settings.language ? `优先使用语言：${settings.language}。` : "",
         settings.diarize ? "请区分说话人，并在每个 segment 的 speaker 字段标注「说话人 1」「说话人 2」等。" : "不需要区分说话人，不要输出 speaker 字段。",
+        bias?.prompt?.trim()
+            ? `偏置提示：${bias.prompt.trim()}`
+            : bias?.keyterms?.length
+                ? `请优先正确拼写以下专有名词与术语：${bias.keyterms.join(", ")}。`
+                : "",
         "时间单位为秒，尽量按自然句切分。",
     ].filter(Boolean).join("\n");
     const body = JSON.stringify({
@@ -460,21 +541,60 @@ async function transcribeGemini(
     };
 }
 
+function dictionaryBiasRequest(settings: AudioTranscribeSettings): AudioTranscribeBias | undefined {
+    const glossary = parseDictionary(settings.dictionary);
+    if (!glossary.length) return undefined;
+    const plan = planDictionaryBias(settings.engine, settings.model, glossary);
+    if (!plan.request.prompt && !plan.request.keyterms?.length) return undefined;
+    return {
+        ...(plan.request.prompt ? {prompt: plan.request.prompt} : {}),
+        ...(plan.request.keyterms?.length ? {keyterms: plan.request.keyterms} : {}),
+        ...(plan.request.mechanism ? {mechanism: plan.request.mechanism} : {}),
+    };
+}
+
+function buildAdvancedSecondPassBias(
+    settings: AudioTranscribeSettings,
+    context: GeneratedContext,
+    glossary: readonly string[],
+): AudioTranscribeBias | null {
+    if (settings.engine === "deepgram") {
+        const merged = dedupeTerms([...(context.keyterms || []), ...glossary]);
+        const plan = planDictionaryBias("deepgram", settings.model, merged);
+        if (!plan.request.keyterms?.length) return null;
+        return {
+            keyterms: plan.request.keyterms,
+            mechanism: plan.request.mechanism === "keywords" ? "keywords" : "keyterm",
+        };
+    }
+    const planned = planAdvancedBias(settings.engine, context);
+    let prompt = String(planned.prompt || "").trim();
+    if (!prompt) return null;
+    // 词典里用户明确配置的词条在第二遍也应保留：追加到句尾（优先保留最有辨识度的尾部词条，超窗从头部裁剪）
+    const missingGlossary = glossary.filter(term => !prompt.toLowerCase().includes(term.toLowerCase()));
+    if (missingGlossary.length) {
+        prompt = finalizeContextSentence(`${prompt} ${missingGlossary.join(", ")}`, context);
+    }
+    return prompt ? {prompt, mechanism: "prompt"} : null;
+}
+
 export async function transcribeAudioBlob(
     blob: Blob,
     filename: string,
     settings: AudioTranscribeSettings,
     onProgress?: (message: string) => void,
+    biasOverride?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
     const engine = settings.engine;
     if (!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
         throw new Error("请先在转写设置中填写 API Key");
     }
     if (!settings.model.trim()) throw new Error("请填写转写模型");
+    const bias = biasOverride ?? dictionaryBiasRequest(settings);
     onProgress?.(`正在调用 ${AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[engine].label} 转写…`);
-    if (engine === "deepgram") return await transcribeDeepgram(blob, filename, settings);
-    if (engine === "gemini") return await transcribeGemini(blob, filename, settings);
-    return await transcribeOpenAi(blob, filename, settings);
+    if (engine === "deepgram") return await transcribeDeepgram(blob, filename, settings, bias);
+    if (engine === "gemini") return await transcribeGemini(blob, filename, settings, bias);
+    return await transcribeOpenAi(blob, filename, settings, bias);
 }
 
 function pad2(n: number): string {
@@ -608,6 +728,72 @@ export async function summarizeTranscriptText(plugin: any, transcript: string): 
     return String(text || "").trim();
 }
 
+interface AdvancedContextCall {
+    inputTokens: number;
+    outputTokens: number;
+}
+
+interface AdvancedContextResult {
+    context: GeneratedContext | null;
+    model: string;
+    calls: AdvancedContextCall[];
+}
+
+/** 两遍转写的上下文管线：先提取专名/术语/关键词，再为 prompt 偏置引擎生成一句自然偏置语句。 */
+async function generateAdvancedContext(
+    plugin: any,
+    draftText: string,
+    options: {language?: string; glossary: readonly string[]; buildPromptSentence: boolean},
+): Promise<AdvancedContextResult> {
+    const state = await loadModelHub(plugin);
+    const model = chatModel(state);
+    if (!model) throw new Error("未配置默认对话模型，无法生成两遍转写上下文");
+    const cfg = toAiConfig(model);
+    const modelName = String((model as any).model || (model as any).name || "default");
+    const calls: AdvancedContextCall[] = [];
+    const extractionPrompt = buildContextExtractionPrompt(draftText, {
+        language: options.language,
+        glossary: options.glossary,
+    });
+    const extraction = await chatCompletion(cfg, [
+        {
+            role: "system",
+            content: "你是音频转写上下文分析助手。只输出严格 JSON，不要 Markdown 或解释。",
+        },
+        {role: "user", content: extractionPrompt},
+    ], {temperature: 0});
+    calls.push({
+        inputTokens: Math.max(1, Math.ceil(extractionPrompt.length / 4)),
+        outputTokens: 200,
+    });
+    const context = buildContextFromExtractionReply(extraction, draftText, options.glossary);
+    if (!context) return {context: null, model: modelName, calls};
+    if (options.buildPromptSentence) {
+        const sentencePrompt = buildAdvancedSentencePrompt(context, options.language);
+        let sentence = "";
+        try {
+            sentence = await chatCompletion(cfg, [
+                {
+                    role: "system",
+                    content: "你是语音识别偏置句生成助手。只输出一句自然语句，不要解释或 Markdown。",
+                },
+                {role: "user", content: sentencePrompt},
+            ], {temperature: 0});
+            calls.push({
+                inputTokens: Math.max(1, Math.ceil(sentencePrompt.length / 4)),
+                outputTokens: 120,
+            });
+        } catch {
+            sentence = "";
+        }
+        context.promptSentence = finalizeContextSentence(sentence, context);
+        if (!context.promptSentence) return {context: null, model: modelName, calls};
+    } else if (!context.keyterms.length) {
+        return {context: null, model: modelName, calls};
+    }
+    return {context, model: modelName, calls};
+}
+
 /** 口述前检查：引擎配置是否足以发起转写（本地端点不强制 API Key）。 */
 export function audioTranscribeReady(settings: AudioTranscribeSettings): {ok: boolean; reason?: string} {
     if (!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
@@ -668,6 +854,19 @@ export interface TranscribeFileResult {
     missingParts?: TranscribePartFailure[];
     /** 分片转写提示（片数/说话人编号可能重置） */
     splitWarning?: string;
+    /** 自定义词典在本次引擎/模型上的实际应用情况与限额提示 */
+    dictionary?: DictionaryRunInfo;
+    /** 两遍转写结果（仅 advancedEnabled 时出现） */
+    advanced?: AdvancedTranscriptionOutcome;
+    /** 本次转写费用（上报用量或按估算），showCostEstimates=false 时不写入会话累计 */
+    cost?: TranscribeRunCost;
+}
+
+interface SinglePassOutcome {
+    result: AudioTranscriptResult;
+    missingParts: TranscribePartFailure[];
+    splitWarning: string;
+    partCount: number;
 }
 
 async function recordAudioFailedPartsBestEffort(audioPath: string, parts: readonly Record<string, unknown>[]): Promise<void> {
@@ -676,6 +875,78 @@ async function recordAudioFailedPartsBestEffort(audioPath: string, parts: readon
     } catch {
         // sidecar 写入失败不影响转写结果
     }
+}
+
+async function transcribeDataOnce(
+    data: ArrayBuffer | Uint8Array,
+    audioPath: string,
+    settings: AudioTranscribeSettings,
+    biasOverride: AudioTranscribeBias | undefined,
+    onProgress: ((message: string) => void) | undefined,
+    writeFailureSidecar: boolean,
+): Promise<SinglePassOutcome> {
+    const mime = audioMimeOf(audioPath);
+    const source = data instanceof Uint8Array ? data : new Uint8Array(data);
+    const bytes = new Uint8Array(source.byteLength);
+    bytes.set(source);
+    let result: AudioTranscriptResult;
+    let missingParts: TranscribePartFailure[] = [];
+    let splitWarning = "";
+    let partCount = 1;
+    const chunkBytes = settings.chunkMb * 1024 * 1024;
+    if (bytes.byteLength > chunkBytes) {
+        onProgress?.(`音频超过 ${settings.chunkMb} MB，正在解码并分片转写…`);
+        let decoded: any;
+        try {
+            decoded = await decodeAudioToBuffer(bytes.buffer);
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            throw new Error(`音频超过 ${settings.chunkMb} MB 且无法解码用于分片转写：${reason}`);
+        }
+        const outcome = await transcribeDecodedAudioInParts({
+            decoded,
+            audioName: audioPath,
+            settings,
+            transcribeBlob: (blob, filename, progress) =>
+                transcribeAudioBlob(blob, filename, settings, progress, biasOverride),
+            onProgress,
+        });
+        result = outcome.result;
+        missingParts = outcome.missingParts;
+        partCount = outcome.partCount;
+        if (outcome.partCount > 1) {
+            splitWarning = `音频已按 ${settings.chunkMb} MB 分为 ${outcome.partCount} 片转写${settings.diarize ? "，说话人编号可能在各片重新开始" : ""}`;
+        }
+        if (!result.text.trim() && result.segments.length === 0 && missingParts.length > 0) {
+            if (writeFailureSidecar) {
+                await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
+            }
+            throw new Error(`转写失败：${missingParts[0]?.message || "所有分片均失败"}`);
+        }
+    } else {
+        try {
+            const blob = new Blob([bytes.buffer], {type: mime});
+            result = await transcribeAudioBlob(blob, basename(audioPath), settings, onProgress, biasOverride);
+        } catch (error) {
+            if (writeFailureSidecar) {
+                const message = error instanceof Error ? error.message : String(error);
+                await recordAudioFailedPartsBestEffort(audioPath, [{
+                    label: "整段",
+                    message,
+                    startSeconds: 0,
+                }]);
+            }
+            throw error;
+        }
+    }
+    return {result, missingParts, splitWarning, partCount};
+}
+
+function copyBiasForOutcome(bias: AudioTranscribeBias): {prompt?: string; keyterms?: string[]} {
+    return {
+        ...(bias.prompt ? {prompt: bias.prompt} : {}),
+        ...(bias.keyterms?.length ? {keyterms: [...bias.keyterms]} : {}),
+    };
 }
 
 export async function transcribeAudioFile(
@@ -687,60 +958,203 @@ export async function transcribeAudioFile(
     const settings = normalizeAudioTranscribeSettings({...(await loadAudioTranscribeSettings(plugin)), ...(overrides || {})});
     onProgress?.("读取音频文件…");
     const data = await readBinaryFile(audioPath);
-    const mime = audioMimeOf(audioPath);
-    let result: AudioTranscriptResult;
-    let missingParts: TranscribePartFailure[] = [];
-    let splitWarning = "";
-    const chunkBytes = settings.chunkMb * 1024 * 1024;
-    if (data.byteLength > chunkBytes) {
-        onProgress?.(`音频超过 ${settings.chunkMb} MB，正在解码并分片转写…`);
-        let decoded: any;
-        try {
-            decoded = await decodeAudioToBuffer(data);
-        } catch (error) {
-            const reason = error instanceof Error ? error.message : String(error);
-            throw new Error(`音频超过 ${settings.chunkMb} MB 且无法解码用于分片转写：${reason}`);
-        }
-        const outcome = await transcribeDecodedAudioInParts({
-            decoded,
-            audioName: audioPath,
-            settings,
-            transcribeBlob: (blob, filename, progress) =>
-                transcribeAudioBlob(blob, filename, settings, progress),
-            onProgress,
-        });
-        result = outcome.result;
-        missingParts = outcome.missingParts;
-        if (outcome.partCount > 1) {
-            splitWarning = `音频已按 ${settings.chunkMb} MB 分为 ${outcome.partCount} 片转写${settings.diarize ? "，说话人编号可能在各片重新开始" : ""}`;
-        }
-        if (!result.text.trim() && result.segments.length === 0 && missingParts.length > 0) {
-            await recordAudioFailedPartsBestEffort(audioPath, missingParts as unknown as Record<string, unknown>[]);
-            throw new Error(`转写失败：${missingParts[0]?.message || "所有分片均失败"}`);
-        }
-    } else {
-        try {
-            const blob = new Blob([data], {type: mime});
-            result = await transcribeAudioBlob(blob, basename(audioPath), settings, onProgress);
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            await recordAudioFailedPartsBestEffort(audioPath, [{
-                label: "整段",
-                message,
-                startSeconds: 0,
-            }]);
-            throw error;
+    const glossary = parseDictionary(settings.dictionary);
+    const dictionaryPlan = planDictionaryBias(settings.engine, settings.model, glossary);
+    const dictionary: DictionaryRunInfo = {
+        terms: glossary,
+        applied: dictionaryPlan.applied,
+        omitted: dictionaryPlan.omitted,
+        ...(dictionaryPlan.reason ? {reason: dictionaryPlan.reason} : {}),
+        warning: describeDictionaryOmission(dictionaryPlan),
+    };
+    const first = await transcribeDataOnce(data, audioPath, settings, undefined, onProgress, true);
+    let result = first.result;
+    let missingParts = [...first.missingParts];
+    let splitWarning = first.splitWarning;
+    const passResults: AudioTranscriptResult[] = [first.result];
+    let attemptedPasses = 1;
+    let advanced: AdvancedTranscriptionOutcome | undefined;
+    if (settings.advancedEnabled) {
+        const unsupported = advancedBiasUnsupportedReason(settings.engine, settings.model);
+        if (unsupported) {
+            advanced = {
+                enabled: true,
+                status: "skipped",
+                reason: "engine-unsupported",
+                detail: unsupported,
+                message: advancedSkipNotice({reason: "engine-unsupported", detail: unsupported}),
+                passes: 1,
+                passesRun: 1,
+            };
+            onProgress?.(advanced.message);
+        } else if (!result.text.trim()) {
+            advanced = {
+                enabled: true,
+                status: "skipped",
+                reason: "no-context",
+                message: advancedSkipNotice({reason: "no-context"}),
+                passes: 1,
+                passesRun: 1,
+            };
+            onProgress?.(advanced.message);
+        } else {
+            let context: GeneratedContext | null = null;
+            let bias: AudioTranscribeBias | null = null;
+            try {
+                onProgress?.("正在分析转写初稿，生成两遍转写上下文…");
+                const generated = await generateAdvancedContext(plugin, result.text, {
+                    language: result.language || settings.language,
+                    glossary,
+                    buildPromptSentence: settings.engine !== "deepgram",
+                });
+                if (settings.showCostEstimates) {
+                    for (const call of generated.calls) {
+                        trackLlmTokenEstimate(generated.model, call.inputTokens, call.outputTokens);
+                    }
+                }
+                context = generated.context;
+                if (!context) {
+                    advanced = {
+                        enabled: true,
+                        status: "skipped",
+                        reason: "no-context",
+                        message: advancedSkipNotice({reason: "no-context"}),
+                        passes: 1,
+                        passesRun: 1,
+                    };
+                    onProgress?.(advanced.message);
+                } else {
+                    bias = buildAdvancedSecondPassBias(settings, context, glossary);
+                    if (!bias) {
+                        advanced = {
+                            enabled: true,
+                            status: "skipped",
+                            reason: "no-context",
+                            message: advancedSkipNotice({reason: "no-context"}),
+                            passes: 1,
+                            passesRun: 1,
+                            context,
+                        };
+                        onProgress?.(advanced.message);
+                    } else {
+                        onProgress?.("第二遍：使用上下文偏置重新转写…");
+                        attemptedPasses = 2;
+                        let second: SinglePassOutcome | null = null;
+                        try {
+                            second = await transcribeDataOnce(
+                                data,
+                                audioPath,
+                                settings,
+                                bias,
+                                message => onProgress?.(`第二遍：${message}`),
+                                false,
+                            );
+                        } catch (error) {
+                            const detail = error instanceof Error ? error.message : String(error);
+                            advanced = {
+                                enabled: true,
+                                status: "skipped",
+                                reason: "failed",
+                                detail,
+                                message: `两遍转写失败：${detail}，保留第一遍转写结果。`,
+                                passes: 1,
+                                passesRun: 2,
+                                context,
+                                bias: copyBiasForOutcome(bias),
+                            };
+                            onProgress?.(advanced.message);
+                        }
+                        if (second) {
+                            passResults.push(second.result);
+                            let rejectReason: "incomplete-second-pass" | "too-short" | "language-drift" | null = null;
+                            if (second.missingParts.length > 0 || second.partCount === 0) {
+                                rejectReason = "incomplete-second-pass";
+                            } else if (!meetsLengthSafeguard(result.text, second.result.text, settings.advancedMinRatio)) {
+                                rejectReason = "too-short";
+                            } else if (!keepsDetectedLanguage(result.language, second.result.language)) {
+                                rejectReason = "language-drift";
+                            }
+                            if (rejectReason) {
+                                advanced = {
+                                    enabled: true,
+                                    status: "skipped",
+                                    reason: rejectReason,
+                                    message: advancedSkipNotice({reason: rejectReason, minRatio: settings.advancedMinRatio}),
+                                    passes: 1,
+                                    passesRun: 2,
+                                    context,
+                                    bias: copyBiasForOutcome(bias),
+                                };
+                                onProgress?.(advanced.message);
+                            } else {
+                                result = second.result;
+                                missingParts = [...second.missingParts];
+                                splitWarning = second.splitWarning;
+                                advanced = {
+                                    enabled: true,
+                                    status: "improved",
+                                    message: "两遍转写已完成：已采用上下文偏置的第二遍结果。",
+                                    passes: 2,
+                                    passesRun: 2,
+                                    context,
+                                    bias: copyBiasForOutcome(bias),
+                                };
+                                onProgress?.(advanced.message);
+                            }
+                        }
+                    }
+                }
+            } catch (error) {
+                const detail = error instanceof Error ? error.message : String(error);
+                advanced = {
+                    enabled: true,
+                    status: "skipped",
+                    reason: "failed",
+                    detail,
+                    message: `两遍转写失败：${detail}，保留第一遍转写结果。`,
+                    passes: 1,
+                    passesRun: attemptedPasses,
+                    ...(context ? {context} : {}),
+                    ...(bias ? {bias: copyBiasForOutcome(bias)} : {}),
+                };
+                onProgress?.(advanced.message);
+            }
         }
     }
     let summary = "";
     let summaryError = "";
     if (settings.llmSummary && result.text.trim()) {
         onProgress?.("正在生成 AI 摘要…");
+        let summaryModel = "";
+        try {
+            const state = await loadModelHub(plugin);
+            const model = chatModel(state);
+            summaryModel = String((model as any)?.model || (model as any)?.name || "");
+        } catch {
+            summaryModel = "";
+        }
         try {
             summary = await summarizeTranscriptText(plugin, result.text);
+            if (settings.showCostEstimates && summaryModel) {
+                const inputTokens = result.duration && result.duration > 0
+                    ? Math.ceil(result.duration * 8)
+                    : Math.max(1, Math.ceil(result.text.length / 4));
+                trackLlmTokenEstimate(summaryModel, inputTokens, Math.max(1, Math.ceil(inputTokens * 0.25)));
+            }
         } catch (e: any) {
             summaryError = String(e?.message || e);
         }
+    }
+    const rawCost = costFromTranscriptResults(
+        settings,
+        passResults,
+        result.duration ?? first.result.duration ?? null,
+        advanced?.passesRun ?? attemptedPasses,
+    );
+    let cost: TranscribeRunCost = {...rawCost, recorded: false};
+    if (settings.showCostEstimates) {
+        sharedTranscriptionCostTracker.recordRun(rawCost);
+        cost = {...rawCost, recorded: true};
     }
     const content = formatTranscript(result, settings, {
         audioPath,
@@ -768,5 +1182,8 @@ export async function transcribeAudioFile(
         ...(summaryError ? {summaryError} : {}),
         ...(missingParts.length > 0 ? {missingParts} : {}),
         ...(splitWarning ? {splitWarning} : {}),
+        dictionary,
+        ...(advanced ? {advanced} : {}),
+        cost,
     };
 }

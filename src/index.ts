@@ -513,11 +513,39 @@ import {parseKeyframes} from "./utils/media-keyframes";
 import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
 import {
     loadAudioTranscribeSettings,
+    normalizeAudioTranscribeSettings,
     saveAudioTranscribeSettings,
     transcribeAudioFile as runAudioTranscribeFile,
     type AudioTranscribeSettings,
     type TranscribeFileResult,
 } from "./utils/audio-transcribe";
+import {
+    advancedTwoPassWillRun,
+    buildContextFromExtractionReply,
+    describeDictionaryOmission,
+    finalizeContextSentence,
+    keepsDetectedLanguage,
+    meetsLengthSafeguard,
+    normalizeAdvancedMinRatio,
+    parseDictionary,
+    planAdvancedBias,
+    planDictionaryBias,
+    type GeneratedContext,
+    type TranscribeEngineId,
+} from "./utils/audio-transcribe-advanced";
+import {
+    buildCostEstimate,
+    costFromTranscriptResults,
+    formatCostEstimate,
+    formatSessionCostSummary,
+    formatUsd,
+    llmCostFromTokens,
+    resetSharedTranscriptionCostTracker,
+    sharedTranscriptionCostTracker,
+    usageFromTranscriptResult,
+    type CostEstimateOptions,
+    type TranscribeUsage,
+} from "./utils/audio-transcribe-costs";
 import {
     normalizeTranscribeChunkMb,
     planTranscriptionChunks,
@@ -7941,6 +7969,43 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             missingParts: (res.missingParts || []).map(part => ({...part})),
             splitWarning: res.splitWarning || "",
             chunks: Number(res.result.raw?.multipart) || 1,
+            dictionary: res.dictionary ? {
+                terms: [...res.dictionary.terms],
+                applied: [...res.dictionary.applied],
+                omitted: [...res.dictionary.omitted],
+                reason: res.dictionary.reason || "",
+                warning: res.dictionary.warning || "",
+            } : null,
+            advanced: res.advanced ? {
+                enabled: res.advanced.enabled,
+                status: res.advanced.status,
+                reason: res.advanced.reason || "",
+                detail: res.advanced.detail || "",
+                message: res.advanced.message,
+                passes: res.advanced.passes,
+                passesRun: res.advanced.passesRun,
+                context: res.advanced.context ? {
+                    topic: res.advanced.context.topic,
+                    names: [...res.advanced.context.names],
+                    jargon: [...res.advanced.context.jargon],
+                    acronyms: [...res.advanced.context.acronyms],
+                    keyterms: [...res.advanced.context.keyterms],
+                    promptSentence: res.advanced.context.promptSentence,
+                } : null,
+                bias: res.advanced.bias ? {
+                    prompt: res.advanced.bias.prompt || "",
+                    keyterms: [...(res.advanced.bias.keyterms || [])],
+                } : null,
+            } : null,
+            cost: res.cost ? {
+                engineId: res.cost.engineId,
+                usd: res.cost.usd,
+                usdText: res.cost.usd === null ? "" : formatUsd(res.cost.usd),
+                estimated: res.cost.estimated,
+                source: res.cost.source,
+                passes: res.cost.passes,
+                recorded: res.cost.recorded,
+            } : null,
             autoChapters: autoChapters ? {
                 ok: autoChapters.ok,
                 status: autoChapters.status,
@@ -8071,6 +8136,86 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     normalizeAudioChunkMbForTest(raw: unknown): number {
         return normalizeTranscribeChunkMb(raw);
+    }
+
+    // 测试/脚本用:自定义词典偏置（解析/按引擎限额规划/提示）
+    audioDictionaryBiasForTest(engine: TranscribeEngineId, model: string, rawOrTerms: string | string[]) {
+        const terms = Array.isArray(rawOrTerms) ? parseDictionary(rawOrTerms.join("\n")) : parseDictionary(rawOrTerms);
+        const plan = planDictionaryBias(engine, model, terms);
+        return {
+            terms,
+            applied: [...plan.applied],
+            omitted: [...plan.omitted],
+            reason: plan.reason || "",
+            mechanism: plan.mechanism || "",
+            request: {
+                prompt: plan.request.prompt || "",
+                keyterms: [...(plan.request.keyterms || [])],
+            },
+            warning: describeDictionaryOmission(plan) || "",
+        };
+    }
+
+    // 测试/脚本用:两遍转写上下文解析/偏置规划/长度与语言保护
+    audioAdvancedContextForTest(
+        extractionReply: string,
+        sentenceReply: string,
+        draft: string,
+        glossary: string[] = [],
+    ): GeneratedContext | null {
+        const context = buildContextFromExtractionReply(extractionReply, draft, glossary);
+        if (!context) return null;
+        context.promptSentence = finalizeContextSentence(sentenceReply, context);
+        return context;
+    }
+
+    audioAdvancedPlanForTest(engine: TranscribeEngineId, context: GeneratedContext) {
+        const plan = planAdvancedBias(engine, context);
+        return {prompt: plan.prompt || "", keyterms: [...(plan.keyterms || [])]};
+    }
+
+    audioAdvancedSafeguardsForTest(baseText: string, secondText: string, minRatio: unknown, baseLang?: string, secondLang?: string) {
+        return {
+            normalizedMinRatio: normalizeAdvancedMinRatio(minRatio),
+            meetsLength: meetsLengthSafeguard(baseText, secondText, Number(minRatio)),
+            keepsLanguage: keepsDetectedLanguage(baseLang, secondLang),
+            willRunForOpenAi: advancedTwoPassWillRun({advancedEnabled: true, engine: "openai", model: "whisper-1"}),
+            willRunForDeepgramWhisper: advancedTwoPassWillRun({advancedEnabled: true, engine: "deepgram", model: "whisper-large"}),
+        };
+    }
+
+    // 测试/脚本用:费用估算、格式化与会话成本累计
+    audioCostEstimateForTest(settingsPatch: Partial<AudioTranscribeSettings>, durationSeconds: number | null, options: CostEstimateOptions = {}) {
+        const settings = normalizeAudioTranscribeSettings(settingsPatch);
+        const estimate = buildCostEstimate(settings, durationSeconds, options);
+        return {estimate, text: formatCostEstimate(estimate)};
+    }
+
+    audioCostFromResultsForTest(
+        settingsPatch: Partial<AudioTranscribeSettings>,
+        results: Array<{engine: "openai" | "deepgram" | "gemini"; model: string; language: string; text: string; segments: any[]; duration?: number; raw?: any}>,
+        durationSeconds: number | null,
+        attemptedPasses?: number,
+    ) {
+        const settings = normalizeAudioTranscribeSettings(settingsPatch);
+        return costFromTranscriptResults(settings, results as any, durationSeconds, attemptedPasses);
+    }
+
+    audioUsageFromResultForTest(result: {engine: "openai" | "deepgram" | "gemini"; model: string; language: string; text: string; segments: any[]; duration?: number; raw?: any}): TranscribeUsage {
+        return usageFromTranscriptResult(result as any);
+    }
+
+    audioLlmCostForTest(model: string, inputTokens: number, outputTokens: number): number | null {
+        return llmCostFromTokens(model, inputTokens, outputTokens);
+    }
+
+    getAudioTranscriptionCostSummaryForTest() {
+        const summary = sharedTranscriptionCostTracker.summary();
+        return {summary, text: formatSessionCostSummary(summary)};
+    }
+
+    resetAudioTranscriptionCostTrackerForTest(): void {
+        resetSharedTranscriptionCostTracker();
     }
 
     // 测试/脚本用:转写编辑模型（解析/时间码/拆分/合并/说话人/序列化/回写）
