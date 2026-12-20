@@ -572,9 +572,11 @@ import {
     normalizeTranscriptMarkdownOptions,
 } from "./utils/audio-transcribe-note";
 import {
+    applyStoredSpeakerNamesToTranscript,
     audioTimecodeLineIndices,
     noteShowsAnySpeaker,
     planSpeakerRename,
+    planStoredSpeakerApply,
     renameAudioTranscriptSpeakers,
     renameSpeakersInMarkdown,
     renameSpeakersInNoteLines,
@@ -586,6 +588,19 @@ import {
     speakerMerges,
     undoLastSpeakerRename,
 } from "./utils/audio-speaker-rename";
+import {
+    addParticipantsToProfile,
+    createParticipantProfile,
+    loadAudioParticipantSettings,
+    mergeParticipantNames,
+    normalizeAudioParticipantSettings,
+    normalizeParticipantNames,
+    participantListEntries,
+    participantsOfProfile,
+    resolveRunParticipants,
+    saveAudioParticipantSettings,
+    updateParticipantProfileBody,
+} from "./utils/audio-participants";
 import {
     parseTranscriptDocument as parseTranscriptDocumentImpl,
     validateTranscriptSegments as validateTranscriptSegmentsImpl,
@@ -8007,6 +8022,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             contentLength: res.content.length,
             duration: res.result.duration ?? null,
             missingParts: (res.missingParts || []).map(part => ({...part})),
+            speakerNamesApplied: (res.speakerNamesApplied || []).map(item => ({...item})),
+            speakerWarnings: [...(res.speakerWarnings || [])],
             splitWarning: res.splitWarning || "",
             chunks: Number(res.result.raw?.multipart) || 1,
             dictionary: res.dictionary ? {
@@ -8152,6 +8169,48 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     audioSpeakerRecordRosterForTest(audioPath: string, entries: any[]) {
         return recordSidecarSpeakers(audioPath, entries);
+    }
+
+    audioSpeakerStoredPlanForTest(input: any = {}) {
+        const section = input.section || {speakers: [], participants: [], noteOutputs: [], fileOutputs: [], history: []};
+        return planStoredSpeakerApply(section, Array.isArray(input.segments) ? input.segments : [], Array.isArray(input.participants) ? input.participants : [], String(input.profileId || ""));
+    }
+
+    audioSpeakerStoredApplyForTest(audioPath: string, segments: any[], options: any = {}) {
+        return applyStoredSpeakerNamesToTranscript(audioPath, segments, options);
+    }
+
+    audioParticipantPureForTest(input: any = {}) {
+        const entries = participantListEntries(String(input.body || ""));
+        const normalized = normalizeParticipantNames(input.values || []);
+        const merged = mergeParticipantNames(input.current || [], input.added || []);
+        const created = createParticipantProfile(input.profiles || [], String(input.profileName || ""), String(input.body || ""));
+        const profilesAfterAdd = created.ok
+            ? addParticipantsToProfile(created.profiles, created.profile.id, input.rememberNames || [])
+            : {profiles: input.profiles || [], added: []};
+        const updated = created.ok && input.newBody !== undefined
+            ? updateParticipantProfileBody(profilesAfterAdd.profiles, created.profile.id, String(input.newBody))
+            : profilesAfterAdd.profiles;
+        const settings = normalizeAudioParticipantSettings({profiles: updated, selectedProfileId: input.selectedProfileId || (created.ok ? created.profile.id : "")});
+        const profile = settings.profiles.find(p => p.id === settings.selectedProfileId) || null;
+        return {
+            entries,
+            normalized,
+            merged,
+            created,
+            profilesAfterAdd: profilesAfterAdd.profiles,
+            added: profilesAfterAdd.added,
+            participants: participantsOfProfile(profile),
+            run: resolveRunParticipants(settings),
+        };
+    }
+
+    audioParticipantSettingsForTest() {
+        return loadAudioParticipantSettings(this);
+    }
+
+    audioParticipantSaveForTest(settings: any) {
+        return saveAudioParticipantSettings(this, normalizeAudioParticipantSettings(settings));
     }
 
     // 测试/脚本用:切分音频文件为 WAV

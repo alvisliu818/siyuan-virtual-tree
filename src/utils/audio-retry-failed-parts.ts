@@ -19,6 +19,7 @@ import {
     type TranscriptEditSegment,
 } from "./audio-transcript-edit";
 import {writeSidecarFailedParts, readSidecarSections} from "./media-sidecar";
+import {applyStoredSpeakerNamesToTranscript} from "./audio-speaker-rename";
 import {decodeAudioRangeToWav, encodeMonoPcm16Wav} from "./audio-pcm";
 import {basename, dirname} from "./path";
 
@@ -257,6 +258,16 @@ export async function retryFailedAudioParts(
                 startSeconds: entry.range.startSeconds,
                 endSeconds: entry.range.endSeconds,
             });
+        }
+    }
+    if (settings.diarize && recovered.length) {
+        try {
+            const stored = await applyStoredSpeakerNamesToTranscript(audioPath, recovered, {wholeRecording: false});
+            if (stored.applied.length) {
+                recovered.splice(0, recovered.length, ...stored.segments.map(seg => ({...seg})));
+            }
+        } catch {
+            // 仅重试部分片段时应用已存名称是尽力而为，不阻断回写
         }
     }
     const spliced = spliceTranscriptSegments(doc.segments, recovered, ranges);

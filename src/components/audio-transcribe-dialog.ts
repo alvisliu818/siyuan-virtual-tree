@@ -43,7 +43,16 @@ import {enqueueAutoChapterGeneration, loadAudioChapterSettings, resolveChapterMo
 import {basename} from "../utils/path";
 import {normalizeTranscriptDestination} from "../utils/audio-transcribe-note";
 import {deriveSpeakerRoster, renameAudioTranscriptSpeakers, undoLastSpeakerRename} from "../utils/audio-speaker-rename";
-import {addSidecarSpeakers, buildSidecarSpeakerRoster} from "../utils/media-sidecar";
+import {readSidecarTranscriptSection, addSidecarSpeakers, buildSidecarSpeakerRoster} from "../utils/media-sidecar";
+import {
+    createParticipantProfile,
+    loadAudioParticipantSettings,
+    normalizeAudioParticipantSettings,
+    participantsOfProfile,
+    saveAudioParticipantSettings,
+    updateParticipantProfileBody,
+    type AudioParticipantSettings,
+} from "../utils/audio-participants";
 import {chatModel, loadModelHub} from "../api/model-hub";
 import {
     buildCostEstimate,
@@ -249,6 +258,15 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                             <button class="b3-button b3-button--outline" id="syfe-transcript-undo-speakers" title="撤销最近一次说话人重命名（同步改写已输出的转写文件与笔记）">撤销上次重命名</button>
                             <label class="syfe-transcript-speakers__broad" title="笔记中没有该音频的时间链接时，允许重命名整篇笔记中的说话人片段"><input type="checkbox" id="syfe-transcript-allow-broad"> 无时间链接时改写整篇笔记</label>
                         </div>
+                        <div class="syfe-transcript-speakers__profile">
+                            <label>参与者名单
+                                <select class="b3-select" id="syfe-transcript-profile-select"></select>
+                            </label>
+                            <input class="b3-text-field" id="syfe-transcript-profile-new" placeholder="新名单名称">
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-create">新建名单</button>
+                            <span class="syfe-transcript-hint" id="syfe-transcript-profile-hint"></span>
+                        </div>
+                        <textarea class="b3-text-field syfe-transcript-speakers__profile-body" id="syfe-transcript-profile-body" rows="2" placeholder="每行一个参与者姓名（转写时带入；应用名称后自动追加）" hidden></textarea>
                         <div class="syfe-transcript-speakers__list" id="syfe-transcript-speakers-list"></div>
                         <div class="syfe-transcript-speaker-status" id="syfe-transcript-speaker-status"></div>
                     </div>
@@ -334,6 +352,11 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const applySpeakersBtn = el.querySelector("#syfe-transcript-apply-speakers") as HTMLButtonElement;
     const undoSpeakersBtn = el.querySelector("#syfe-transcript-undo-speakers") as HTMLButtonElement;
     const allowBroadChk = el.querySelector("#syfe-transcript-allow-broad") as HTMLInputElement;
+    const profileSelect = el.querySelector("#syfe-transcript-profile-select") as HTMLSelectElement;
+    const profileNewInput = el.querySelector("#syfe-transcript-profile-new") as HTMLInputElement;
+    const profileCreateBtn = el.querySelector("#syfe-transcript-profile-create") as HTMLButtonElement;
+    const profileHintEl = el.querySelector("#syfe-transcript-profile-hint") as HTMLElement;
+    const profileBodyInput = el.querySelector("#syfe-transcript-profile-body") as HTMLTextAreaElement;
     const addBtn = el.querySelector("#syfe-transcript-add") as HTMLButtonElement;
     const mergeBtn = el.querySelector("#syfe-transcript-merge") as HTMLButtonElement;
     const deleteBtn = el.querySelector("#syfe-transcript-delete") as HTMLButtonElement;
@@ -355,6 +378,9 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     let splitDraft: SplitDraft | null = null;
     let speakerDraft: Record<string, string> = {};
     let speakerListCache: SpeakerSummary[] = [];
+    let participantSettings: AudioParticipantSettings = normalizeAudioParticipantSettings(null);
+    let activeProfileId = "";
+    let recordingParticipants: string[] = [];
     let savedSignature = "";
     let previewTimer: any = null;
     let loadSeq = 0;
@@ -620,6 +646,50 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         }, 150);
     };
 
+    const activeParticipantProfile = () => participantSettings.profiles.find(p => p.id === activeProfileId) || null;
+
+    const speakerSuggestionNames = (): string[] => {
+        const out: string[] = [];
+        const seen = new Set<string>();
+        const add = (raw: string) => {
+            const name = String(raw || "").trim();
+            if (!name || seen.has(name)) return;
+            seen.add(name);
+            out.push(name);
+        };
+        for (const row of rows) add(row.speaker);
+        for (const name of recordingParticipants) add(name);
+        for (const name of participantsOfProfile(activeParticipantProfile())) add(name);
+        return out;
+    };
+
+    const renderParticipantProfileUI = () => {
+        if (!profileSelect) return;
+        const profiles = participantSettings.profiles;
+        if (activeProfileId && !profiles.some(p => p.id === activeProfileId)) activeProfileId = "";
+        profileSelect.innerHTML = [
+            `<option value="">本次录音（不带名单）</option>`,
+            ...profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`),
+        ].join("");
+        profileSelect.value = activeProfileId;
+        const profile = activeParticipantProfile();
+        if (profileBodyInput) {
+            profileBodyInput.hidden = !profile;
+            if (profile && profileBodyInput.value !== profile.body) profileBodyInput.value = profile.body;
+            if (!profile) profileBodyInput.value = "";
+        }
+        if (profileHintEl) {
+            const count = profile ? participantsOfProfile(profile).length : recordingParticipants.length;
+            profileHintEl.textContent = profile
+                ? `已选「${profile.name}」：${count} 人；转写时带入，应用名称后自动记住新名字`
+                : (recordingParticipants.length
+                    ? `本次录音已有参与者 ${recordingParticipants.length} 人；应用名称时只记录到本次录音`
+                    : "可选择参与者名单用于姓名建议；应用名称时自动记住新名字");
+        }
+        const body = profileBodyInput;
+        if (body) body.title = profile ? "每行一个参与者姓名；失焦保存" : "";
+    };
+
     const updateSpeakerStatus = () => {
         if (!speakerListCache.length) {
             speakerStatusEl.textContent = "";
@@ -661,7 +731,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 <span class="syfe-transcript-speaker__label">${esc(summary.label)}</span>
                 <span class="syfe-transcript-speaker__meta">${summary.count} 段 · 首次 ${esc(formatEditableTime(summary.firstStart))}</span>
                 <input class="b3-text-field syfe-transcript-speaker__name" data-speaker-name="${idx}"
-                    data-speaker-label="${esc(summary.label)}" placeholder="保留原标签"
+                    list="syfe-transcript-speaker-options" data-speaker-label="${esc(summary.label)}" placeholder="保留原标签"
                     value="${esc(speakerDraft[summary.label] || "")}">
                 <button class="b3-button b3-button--text syfe-transcript-speaker__preview" data-speaker-preview="${idx}" title="试听该说话人的首次连续发言">试听</button>
             </div>`).join("");
@@ -708,7 +778,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     };
 
     const renderRows = () => {
-        const speakerOptions = Array.from(new Set(rows.map(row => row.speaker.trim()).filter(Boolean)));
+        const speakerOptions = speakerSuggestionNames();
         const datalist = `<datalist id="syfe-transcript-speaker-options">${speakerOptions.map(name => `<option value="${esc(name)}"></option>`).join("")}</datalist>`;
         if (!rows.length) {
             rowsEl.innerHTML = `${datalist}<div class="syfe-transcript-empty-rows">暂无段落，点击工具栏「添加段落」开始编辑。</div>`;
@@ -936,9 +1006,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         const audioPath = transcriptDoc.audioPath;
         const roster = deriveSpeakerRoster(rowsToSegments());
         const allowBroad = !!allowBroadChk?.checked;
+        const profileId = activeProfileId;
         applySpeakersBtn.disabled = true;
         try {
-            let outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad});
+            let outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad, profileId});
             if (outcome.kind === "needs-confirm") {
                 const ok = typeof window !== "undefined" && typeof window.confirm === "function"
                     ? window.confirm(`${outcome.message}\n合并后无法通过撤销恢复被合并的标签，是否继续？`)
@@ -948,7 +1019,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                     speakerStatusEl.className = "syfe-transcript-speaker-status";
                     return;
                 }
-                outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad, allowMerges: true});
+                outcome = await renameAudioTranscriptSpeakers(plugin, audioPath, entries, {roster, allowBroad, allowMerges: true, profileId});
             }
             if (outcome.kind === "refused") {
                 speakerStatusEl.textContent = outcome.message;
@@ -962,6 +1033,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 return;
             }
             if (outcome.kind !== "applied") return;
+            await reloadParticipantState(true);
             const applied = rowsWithRenames(outcome.plan.renames);
             if (applied.changed) {
                 rows = applied.next;
@@ -999,6 +1071,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 return;
             }
             if (outcome.kind !== "applied") return;
+            await reloadParticipantState(true);
             const applied = rowsWithRenames(outcome.plan.renames);
             if (applied.changed) {
                 rows = applied.next;
@@ -1137,6 +1210,26 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     };
 
     // ---- 表单设置 ----
+    const reloadParticipantState = async (keepActive: boolean) => {
+        try {
+            const [settings, read] = await Promise.all([
+                loadAudioParticipantSettings(plugin),
+                readSidecarTranscriptSection(audioPath),
+            ]);
+            participantSettings = settings;
+            recordingParticipants = read.section.participants || [];
+            if (!keepActive || (activeProfileId && !settings.profiles.some(p => p.id === activeProfileId))) {
+                const hint = read.section.participantProfileId || "";
+                if (hint && settings.profiles.some(p => p.id === hint)) activeProfileId = hint;
+                else if (settings.selectedProfileId && settings.profiles.some(p => p.id === settings.selectedProfileId)) activeProfileId = settings.selectedProfileId;
+                else activeProfileId = "";
+            }
+        } catch {
+            // 名单读取失败时保留当前界面状态
+        }
+        renderParticipantProfileUI();
+    };
+    const participantReady = reloadParticipantState(false);
     void loadAudioTranscribeSettings(plugin).then(s => {
         loaded = s;
         fillForm(s);
@@ -1190,7 +1283,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
 
     // ---- 载入已有转写 ----
     const openSeq = ++loadSeq;
-    void loadTranscriptDocument(plugin, audioPath).then(res => {
+    void Promise.all([loadTranscriptDocument(plugin, audioPath), participantReady]).then(([res]) => {
         if (openSeq !== loadSeq) return;
         if (!el.isConnected) return;
         if (res.found && res.document) {
@@ -1234,6 +1327,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 statusEl.textContent = message;
             });
             lastResult = res;
+            await reloadParticipantState(true);
             setTranscriptDocument(transcriptDocumentFromResult(audioPath, res));
             try {
                 editorEl.scrollIntoView({block: "nearest"});
@@ -1262,13 +1356,21 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             if (res.savedAsFallback) destParts.push("当前没有可编辑的 Markdown 笔记，已改存为文件");
             if (res.outputPath) destParts.push(`已保存：${res.outputPath}`);
             const destStatus = destParts.length ? ` · ${destParts.join(" · ")}` : "";
-            const baseStatus = `转写完成${segInfo}${summaryInfo}${postInfo}${translationInfo}${splitInfo}${missingInfo}${advancedInfo}${dictionaryInfo}${costInfo}${destStatus}`;
+            const speakerApplyInfo = res.speakerNamesApplied?.length
+                ? ` · 已自动应用 ${res.speakerNamesApplied.length} 位说话人名称`
+                : "";
+            const speakerWarnInfo = res.speakerWarnings?.length ? ` · ${res.speakerWarnings.join("；")}` : "";
+            const baseStatus = `转写完成${segInfo}${summaryInfo}${postInfo}${translationInfo}${splitInfo}${missingInfo}${advancedInfo}${dictionaryInfo}${speakerApplyInfo}${costInfo}${destStatus}${speakerWarnInfo}`;
             statusEl.textContent = baseStatus;
             void updateCostInfo();
+            if (res.speakerWarnings?.length) {
+                showMessage(res.speakerWarnings.join("；"), 6200, "error");
+            }
             if (missingParts.length > 0) {
                 showMessage(`转写不完整：${missingParts.length} 个片段失败，可在录音面板「重试失败片段」补齐`, 5200, "error");
-            } else {
+            } else if (!res.speakerWarnings?.length) {
                 const doneParts: string[] = [];
+                if (res.speakerNamesApplied?.length) doneParts.push(`已自动应用 ${res.speakerNamesApplied.length} 位说话人名称`);
                 if (res.noteInserted) doneParts.push(`已插入当前笔记${res.notePath ? `：${basename(res.notePath)}` : ""}`);
                 if (res.linkInserted) doneParts.push(`已插入文件链接${res.notePath ? `：${basename(res.notePath)}` : ""}`);
                 if (res.outputPath) doneParts.push(`已保存：${basename(res.outputPath)}`);
@@ -1434,6 +1536,48 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         updateSourceLabel();
         transcriptStatusEl.textContent = "已撤销上一步编辑";
         transcriptStatusEl.className = "syfe-transcript-status";
+    });
+
+    profileSelect.addEventListener("change", () => {
+        activeProfileId = profileSelect.value || "";
+        participantSettings = {...participantSettings, selectedProfileId: activeProfileId};
+        void saveAudioParticipantSettings(plugin, participantSettings);
+        renderParticipantProfileUI();
+        if (transcriptDoc) {
+            renderRows();
+            renderSpeakers();
+        }
+    });
+
+    profileCreateBtn.addEventListener("click", async () => {
+        const result = createParticipantProfile(participantSettings.profiles, profileNewInput.value);
+        if (!result.ok) {
+            profileHintEl.textContent = result.error;
+            profileHintEl.className = "syfe-transcript-hint is-error";
+            return;
+        }
+        participantSettings = {...participantSettings, profiles: result.profiles, selectedProfileId: result.profile.id};
+        activeProfileId = result.profile.id;
+        profileNewInput.value = "";
+        profileHintEl.className = "syfe-transcript-hint";
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        renderParticipantProfileUI();
+        if (transcriptDoc) {
+            renderRows();
+            renderSpeakers();
+        }
+        showMessage(`已新建参与者名单：${result.profile.name}`, 2200, "info");
+    });
+
+    profileBodyInput.addEventListener("change", async () => {
+        if (!activeProfileId) return;
+        participantSettings = {
+            ...participantSettings,
+            profiles: updateParticipantProfileBody(participantSettings.profiles, activeProfileId, profileBodyInput.value),
+        };
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        renderParticipantProfileUI();
+        if (transcriptDoc) renderRows();
     });
 
     applySpeakersBtn.addEventListener("click", () => { void applySpeakerRename(); });

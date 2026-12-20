@@ -34109,6 +34109,39 @@ body.syfe-statusbar-max #status {
 .syfe-transcript-speakers__broad input {
     margin: 0;
 }
+.syfe-transcript-speakers__profile {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+}
+.syfe-transcript-speakers__profile label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-speakers__profile select,
+.syfe-transcript-speakers__profile input {
+    height: 24px;
+    min-height: 24px;
+    padding: 1px 6px;
+    font-size: 12px;
+}
+.syfe-transcript-speakers__profile .b3-button {
+    padding: 2px 8px;
+    font-size: 12px;
+    min-height: 24px;
+}
+.syfe-transcript-speakers__profile .syfe-transcript-hint.is-error {
+    color: var(--b3-theme-error);
+}
+.syfe-transcript-speakers__profile-body {
+    width: 100%;
+    font-size: 12px;
+    resize: vertical;
+}
 .syfe-transcript-speakers__list {
     display: flex;
     flex-direction: column;

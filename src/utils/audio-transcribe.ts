@@ -8,7 +8,9 @@ import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
 import {decodeAudioToBuffer} from "./audio-pcm";
-import {buildSidecarSpeakerRoster, recordSidecarSpeakers, recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
+import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
+import {applyStoredSpeakerNamesToTranscript} from "./audio-speaker-rename";
+import {loadAudioParticipantSettings, resolveRunParticipants} from "./audio-participants";
 import {
     getVisibleMarkdownContent,
     insertMarkdownIntoVisibleEditableTab,
@@ -1206,6 +1208,10 @@ export interface TranscribeFileResult {
     postProcess?: PostProcessOutcome;
     /** 翻译任务写出译文文件后的信息（路径/内容/段落/缺失段数） */
     translation?: TranslationRunInfo;
+    /** 重转写自动应用的侧车已存说话人名称 */
+    speakerNamesApplied?: Array<{from: string; to: string}>;
+    /** 自动应用说话人名称时的冲突/标签变化警告 */
+    speakerWarnings?: string[];
 }
 
 interface SinglePassOutcome {
@@ -1467,6 +1473,37 @@ export async function transcribeAudioFile(
             }
         }
     }
+    // 参考 audio-recorder：重转写自动应用侧车已保存的说话人名称，并刷新名单与本次参与者名单。
+    // 仅 diarize 且本次结果带说话人标签时生效；侧车损坏/读写失败不阻断转写交付。
+    let speakerNamesApplied: Array<{from: string; to: string}> = [];
+    let speakerWarnings: string[] = [];
+    if (settings.diarize) {
+        try {
+            const participantSettings = await loadAudioParticipantSettings(plugin);
+            const runParticipants = resolveRunParticipants(participantSettings);
+            const speakerOutcome = await applyStoredSpeakerNamesToTranscript(audioPath, result.segments || [], {
+                participants: runParticipants.names,
+                profileId: runParticipants.profileId,
+                wholeRecording: true,
+            });
+            if (speakerOutcome.applied.length) {
+                speakerNamesApplied = speakerOutcome.applied;
+                const nameMap = new Map(speakerOutcome.applied.map(r => [r.from, r.to]));
+                result = {
+                    ...result,
+                    segments: (result.segments || []).map(seg => {
+                        const from = String(seg.speaker || "").trim();
+                        const to = from ? nameMap.get(from) : undefined;
+                        return to && to !== from ? {...seg, speaker: to} : seg;
+                    }),
+                };
+            }
+            speakerWarnings = speakerOutcome.warnings;
+            for (const warning of speakerWarnings) onProgress?.(warning);
+        } catch {
+            // 自动应用名称是尽力而为，失败时保留原始标签
+        }
+    }
     const postTask = effectivePostProcessTask(settings);
     let summary = "";
     let summaryError = "";
@@ -1685,8 +1722,6 @@ export async function transcribeAudioFile(
             });
         }
         const provenanceLanguage = result.language || settings.language || "";
-        const speakerRoster = buildSidecarSpeakerRoster(result.segments || []);
-        if (speakerRoster.length) await recordSidecarSpeakers(audioPath, speakerRoster);
         await recordTranscriptOutputs(audioPath, outputs, {
             ...(provenanceLanguage ? {language: provenanceLanguage} : {}),
             model: result.model || settings.model,
@@ -1714,5 +1749,7 @@ export async function transcribeAudioFile(
         cost,
         ...(postProcessOutcome ? {postProcess: postProcessOutcome} : {}),
         ...(translation ? {translation} : {}),
+        ...(speakerNamesApplied.length ? {speakerNamesApplied} : {}),
+        ...(speakerWarnings.length ? {speakerWarnings} : {}),
     };
 }
