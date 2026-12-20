@@ -5,7 +5,7 @@ import {nativeStat} from "../api/native-fs";
 import {getLanguageByPath} from "./monaco";
 import {isKernelPath, isSydocPath, docIdOfSydoc, isSyFilePath} from "../utils/path";
 import {exportDocMarkdown} from "../api/block-io";
-import {isVersionSnapshotOnClose, recordVersion} from "../version-control/file-versions";
+import {shouldSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 
 // 活动编辑面内容提供者:live 模式(CM6 / 结构化 / Vditor)的可编辑内容可能尚未同步到
 // Monaco model,定时快照与关闭页签快照需读取当前编辑面而不是旧的 model 内容。
@@ -265,7 +265,7 @@ export function disposeModel(path: string, opts?: {silent?: boolean}): void {
     const model = models.get(path);
     if (model) {
         // 关闭页签快照:把关闭时的当前内容留作一条历史版本(与上一条相同会自动跳过)
-        if (!opts?.silent && isVersionSnapshotOnClose() && !isSydocPath(path) && !isSyFilePath(path)) {
+        if (!opts?.silent && shouldSnapshotOnClose(path) && !isSydocPath(path) && !isSyFilePath(path)) {
             try {
                 const value = getCurrentContent(path);
                 if (value && value.length > 0) recordVersion(path, value, {kind: "auto", label: "关闭页签时快照"});

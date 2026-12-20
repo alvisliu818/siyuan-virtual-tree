@@ -16,9 +16,29 @@ import type {Plugin} from "siyuan";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 
 const STORAGE_KEY = "file-versions.json";
+const SETTINGS_KEY = "file-version-settings.json";
 const DATA_VERSION = 2;
 
 export type FileVersionKind = "auto" | "manual" | "autosave" | "pre-restore";
+export type VersionGroupBy = "none" | "day" | "week" | "month" | "year";
+
+// 逐文件版本设置(save-control per-file settings);未设置字段继承全局
+export interface FileVersionPerFileSettings {
+    keepCount?: number;          // 覆盖全局保留条数;0 = 关闭此文件版本
+    autoSaveMinutes?: number;    // 覆盖全局定时快照间隔(分钟);0 = 关闭此文件定时快照
+    snapshotOnClose?: boolean;   // 覆盖全局关闭页签快照
+    maxAutoVersions?: number;    // 只限制「定时自动快照」条数;0 = 不限
+    groupBy?: VersionGroupBy;    // 历史列表默认分组
+}
+
+export interface EffectiveVersionSettings {
+    keepCount: number;
+    autoSaveMinutes: number;
+    snapshotOnClose: boolean;
+    maxAutoVersions: number;
+    groupBy?: VersionGroupBy;
+    overridden: boolean;
+}
 
 // 单条历史版本
 export interface FileVersion {
@@ -53,6 +73,14 @@ let keepCount = 10;
 let allowedExts: Set<string> | null = null;
 // 关闭页签时是否把未保存内容存成一条快照(设置面板写入)
 let snapshotOnClose = false;
+// 定时自动快照全局间隔(分钟)与定时快照单独保留条数;0 分别表示关闭/不限
+let globalAutoSaveMinutes = 0;
+let globalMaxAutoVersions = 0;
+// 逐文件设置(path -> settings),持久化到 /external 下独立文件
+let perFileSettings: Record<string, FileVersionPerFileSettings> = {};
+let settingsSaver: ((data: {version: number; files: Record<string, FileVersionPerFileSettings>}) => Promise<void>) | null = null;
+let settingsPersistTimer: number | undefined;
+let versionsLoaded = false;
 let persistTimer: number | undefined;
 
 // 总体积兜底:所有历史内容加起来超过这个值就丢最老的,
@@ -117,6 +145,118 @@ function isProtectedVersion(v: FileVersion): boolean {
     return v.favorite === true || v.kind === "manual" || v.kind === "pre-restore";
 }
 
+const GROUP_BY_VALUES: VersionGroupBy[] = ["none", "day", "week", "month", "year"];
+
+function normalizeGroupBy(raw: unknown): VersionGroupBy | undefined {
+    return GROUP_BY_VALUES.includes(raw as VersionGroupBy) ? raw as VersionGroupBy : undefined;
+}
+
+function normalizePerFileRule(raw: any): FileVersionPerFileSettings {
+    const out: FileVersionPerFileSettings = {};
+    if (!raw || typeof raw !== "object") return out;
+    if (raw.keepCount !== undefined && raw.keepCount !== null && raw.keepCount !== "") {
+        const n = Number(raw.keepCount);
+        if (Number.isFinite(n)) out.keepCount = Math.max(0, Math.min(9999, Math.floor(n)));
+    }
+    if (raw.autoSaveMinutes !== undefined && raw.autoSaveMinutes !== null && raw.autoSaveMinutes !== "") {
+        const n = Number(raw.autoSaveMinutes);
+        if (Number.isFinite(n)) out.autoSaveMinutes = Math.max(0, Math.min(1440, Math.floor(n)));
+    }
+    if (typeof raw.snapshotOnClose === "boolean") out.snapshotOnClose = raw.snapshotOnClose;
+    if (raw.maxAutoVersions !== undefined && raw.maxAutoVersions !== null && raw.maxAutoVersions !== "") {
+        const n = Number(raw.maxAutoVersions);
+        if (Number.isFinite(n)) out.maxAutoVersions = Math.max(0, Math.min(9999, Math.floor(n)));
+    }
+    const g = normalizeGroupBy(raw.groupBy);
+    if (g) out.groupBy = g;
+    return out;
+}
+
+function normalizeSettingsMap(raw: any): Record<string, FileVersionPerFileSettings> {
+    const out: Record<string, FileVersionPerFileSettings> = {};
+    const files = raw && typeof raw === "object" && raw.files && typeof raw.files === "object" ? raw.files : raw;
+    if (!files || typeof files !== "object") return out;
+    for (const [path, rule] of Object.entries<any>(files)) {
+        if (!path) continue;
+        const normalized = normalizePerFileRule(rule);
+        if (Object.keys(normalized).length) out[path] = normalized;
+    }
+    return out;
+}
+
+function persistSettings(): void {
+    if (!settingsSaver) return;
+    if (settingsPersistTimer !== undefined) window.clearTimeout(settingsPersistTimer);
+    settingsPersistTimer = window.setTimeout(() => {
+        settingsPersistTimer = undefined;
+        settingsSaver!({version: 1, files: perFileSettings}).catch(() => {
+            // 保存失败时保留内存设置
+        });
+    }, 300);
+}
+
+function resolveEffective(path: string): EffectiveVersionSettings {
+    const o = perFileSettings[path] || {};
+    return {
+        keepCount: o.keepCount ?? keepCount,
+        autoSaveMinutes: o.autoSaveMinutes ?? globalAutoSaveMinutes,
+        snapshotOnClose: o.snapshotOnClose ?? snapshotOnClose,
+        maxAutoVersions: o.maxAutoVersions ?? globalMaxAutoVersions,
+        groupBy: o.groupBy,
+        overridden: Object.keys(o).length > 0,
+    };
+}
+
+export function getEffectiveVersionSettings(path: string): EffectiveVersionSettings {
+    return resolveEffective(path);
+}
+
+export function getVersionPerFileSettings(path: string): FileVersionPerFileSettings {
+    return {...(perFileSettings[path] || {})};
+}
+
+export function getVersionPerFileGroupBy(path: string): VersionGroupBy | undefined {
+    return perFileSettings[path]?.groupBy;
+}
+
+export function getAllVersionPerFileSettings(): Record<string, FileVersionPerFileSettings> {
+    const out: Record<string, FileVersionPerFileSettings> = {};
+    for (const [path, rule] of Object.entries(perFileSettings)) out[path] = {...rule};
+    return out;
+}
+
+// 设置或更新逐文件规则;空字段/null 删除覆盖并回到继承
+export function setVersionPerFileSettings(path: string, patch: Partial<FileVersionPerFileSettings> | null): FileVersionPerFileSettings {
+    if (!path) return {};
+    const prev = perFileSettings[path] || {};
+    const merged: any = {...prev};
+    for (const key of ["keepCount", "autoSaveMinutes", "snapshotOnClose", "maxAutoVersions", "groupBy"] as const) {
+        if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
+            const val = (patch as any)[key];
+            if (val === null || val === undefined || val === "") delete merged[key];
+            else merged[key] = val;
+        }
+    }
+    const normalized = normalizePerFileRule(merged);
+    if (Object.keys(normalized).length) perFileSettings[path] = normalized;
+    else delete perFileSettings[path];
+    if (cached.files[path]) trimFile(path);
+    persistSettings();
+    return {...(perFileSettings[path] || {})};
+}
+
+export function clearVersionPerFileSettings(path: string): boolean {
+    if (!path || !perFileSettings[path]) return false;
+    delete perFileSettings[path];
+    persistSettings();
+    return true;
+}
+
+export function hasVersionAutoSaveIntervals(): boolean {
+    if (globalAutoSaveMinutes > 0) return true;
+    return Object.values(perFileSettings).some(rule => (rule.autoSaveMinutes ?? 0) > 0);
+}
+
 function totalChars(): number {
     let total = 0;
     for (const list of Object.values(cached.files)) {
@@ -159,18 +299,29 @@ function trimFile(path: string): void {
     const list = cached.files[path];
     if (!list || !list.length) return;
     list.sort((a, b) => b.time - a.time);
-    if (keepCount <= 0) {
+    const eff = resolveEffective(path);
+    if (eff.keepCount <= 0) {
         delete cached.files[path];
         return;
     }
+    // 先按逐文件/全局 maxAutoVersions 单独限制「定时快照」，再按总保留数限制所有非保护版本
+    let filtered = list;
+    if (eff.maxAutoVersions > 0) {
+        let autoSnapCount = 0;
+        filtered = list.filter(v => {
+            if (v.kind !== "autosave" || isProtectedVersion(v)) return true;
+            autoSnapCount++;
+            return autoSnapCount <= eff.maxAutoVersions;
+        });
+    }
     let autoCount = 0;
     const kept: FileVersion[] = [];
-    for (const v of list) {
+    for (const v of filtered) {
         if (isProtectedVersion(v)) {
             kept.push(v);
             continue;
         }
-        if (autoCount < keepCount) {
+        if (autoCount < eff.keepCount) {
             autoCount++;
             kept.push(v);
         }
@@ -200,7 +351,7 @@ function isAllowedForAuto(path: string): boolean {
 }
 
 function addVersion(path: string, content: string, opts: FileVersionSaveOptions = {}): FileVersion | null {
-    if (keepCount <= 0) return null;
+    if (!path || resolveEffective(path).keepCount <= 0) return null;
     const text = String(content ?? "");
     const list = cached.files[path] || [];
     const label = String(opts.label ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 120);
@@ -227,25 +378,34 @@ export async function initFileVersions(
 ): Promise<void> {
     // 版本历史属于本机数据(体积大、且没必要跨设备同步),写到工作空间 /external 下
     saver = (data) => saveLocalStateJson(STORAGE_KEY, data);
+    settingsSaver = (data) => saveLocalStateJson(SETTINGS_KEY, data);
     try {
         const raw = await loadLocalStateJsonMigrated(plugin, STORAGE_KEY);
         // 坑:文件从未保存过时 loadData 返回空串而不是 null,必须安全解析
         if (raw && typeof raw === "object" && raw.files && typeof raw.files === "object") {
             cached = {version: DATA_VERSION, files: normalizeFiles(raw.files)};
-            for (const path of Object.keys(cached.files)) trimFile(path);
+        } else {
+            cached = {version: DATA_VERSION, files: {}};
         }
     } catch {
         // 首次使用/数据损坏:从空数据开始
+        cached = {version: DATA_VERSION, files: {}};
     }
+    try {
+        const rawSettings = await loadLocalStateJsonMigrated(plugin, SETTINGS_KEY);
+        perFileSettings = normalizeSettingsMap(rawSettings);
+    } catch {
+        perFileSettings = {};
+    }
+    versionsLoaded = true;
+    for (const path of Object.keys(cached.files)) trimFile(path);
 }
 
 // 设置每文件保留的历史条数(0=关闭并清空已有历史);设置面板保存时调用
 export function setVersionKeepCount(n: number): void {
     keepCount = Math.max(0, Math.floor(Number(n)) || 0);
-    if (keepCount === 0 && Object.keys(cached.files).length > 0) {
-        cached.files = {};
-        persist();
-    }
+    if (!versionsLoaded) return; // 未加载完时由 initFileVersions 在读取逐文件规则后统一裁剪
+    for (const path of Object.keys(cached.files)) trimFile(path);
 }
 
 // 设置自动记录版本的文件扩展名白名单:逗号/分号/空白分隔;留空 = 全部文本文件
@@ -257,26 +417,41 @@ export function setVersionAllowedExtensions(raw: string | null | undefined): voi
     allowedExts = parts.length ? new Set(parts) : null;
 }
 
-// 关闭页签时是否把未保存内容存为版本快照
+// 关闭页签时是否把未保存内容存为版本快照(全局)
 export function setVersionSnapshotOnClose(value: boolean): void {
     snapshotOnClose = value === true;
 }
 
-export function isVersionSnapshotOnClose(): boolean {
+export function setVersionAutoSaveMinutes(minutes: number): void {
+    globalAutoSaveMinutes = Math.max(0, Math.min(1440, Math.floor(Number(minutes)) || 0));
+}
+
+export function setVersionMaxAutoVersions(n: number): void {
+    globalMaxAutoVersions = Math.max(0, Math.min(9999, Math.floor(Number(n)) || 0));
+    for (const path of Object.keys(cached.files)) trimFile(path);
+}
+
+export function isVersionSnapshotOnClose(path?: string): boolean {
+    if (path) return resolveEffective(path).snapshotOnClose;
     return snapshotOnClose;
 }
 
+// 逐文件判断是否在关闭页签时留快照
+export function shouldSnapshotOnClose(path: string): boolean {
+    return resolveEffective(path).snapshotOnClose;
+}
+
 // 记录"修改前"的版本。oldContent = 本次保存前磁盘上的内容。
-// 与上一条相同(连续重复保存,内容没变)不记录;keepCount=0 时忽略。
+// 与上一条相同(连续重复保存,内容没变)不记录;生效保留数为 0 时忽略。
 export function recordVersion(path: string, oldContent: string, opts: FileVersionSaveOptions = {}): boolean {
-    if (!path || keepCount <= 0) return false;
+    if (!path || resolveEffective(path).keepCount <= 0) return false;
     if (!opts.ignoreFilter && !opts.force && !isAllowedForAuto(path)) return false;
     return addVersion(path, oldContent, opts) !== null;
 }
 
 // 手动保存当前内容为一条命名版本(不受自动保留数淘汰,但仍受总体积兜底)
 export function saveVersionNow(path: string, content: string, label = "手动保存"): FileVersion | null {
-    if (!path || keepCount <= 0) return null;
+    if (!path || resolveEffective(path).keepCount <= 0) return null;
     return addVersion(path, content, {kind: "manual", label: label || "手动保存", force: true, ignoreFilter: true});
 }
 
@@ -434,6 +609,89 @@ export function importVersions(
         persist();
     }
     return {imported, skipped};
+}
+
+function mergeVersionLists(target: FileVersion[], incoming: FileVersion[]): FileVersion[] {
+    const out = target.map(v => ({...v}));
+    const keys = new Set(out.map(v => `${v.time}\u0000${v.content}`));
+    let maxTime = out.reduce((m, v) => Math.max(m, v.time), 0);
+    for (const v of incoming) {
+        const copy = {...v};
+        if (keys.has(`${copy.time}\u0000${copy.content}`)) continue;
+        if (out.some(x => x.time === copy.time)) copy.time = Math.max(Date.now(), maxTime + 1);
+        if (copy.time > maxTime) maxTime = copy.time;
+        out.push(copy);
+        keys.add(`${copy.time}\u0000${copy.content}`);
+    }
+    out.sort((a, b) => b.time - a.time);
+    return out;
+}
+
+// 文件/文件夹重命名或移动后，把历史版本与逐文件设置迁到新路径（目录按前缀递归）
+export function renameVersionTracking(oldPath: string, newPath: string, isDir = false): number {
+    const from = String(oldPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    const to = String(newPath || "").replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!from || !to || from === to) return 0;
+    const fromKey = from.toLowerCase();
+    let moved = 0;
+    // 先迁移逐文件设置
+    for (const key of Object.keys(perFileSettings)) {
+        const norm = normVersionPath(key);
+        const isMatch = isDir ? norm === fromKey || norm.startsWith(fromKey + "/") : norm === fromKey;
+        if (!isMatch) continue;
+        const suffix = norm.slice(fromKey.length).replace(/^\//, "");
+        const newKey = suffix ? `${to}/${suffix}` : to;
+        if (newKey !== key) {
+            perFileSettings[newKey] = {...(perFileSettings[newKey] || {}), ...perFileSettings[key]};
+            delete perFileSettings[key];
+            persistSettings();
+        }
+    }
+    // 再迁移历史版本
+    for (const key of Object.keys(cached.files)) {
+        const norm = normVersionPath(key);
+        const isMatch = isDir ? norm === fromKey || norm.startsWith(fromKey + "/") : norm === fromKey;
+        if (!isMatch) continue;
+        const suffix = norm.slice(fromKey.length).replace(/^\//, "");
+        const newKey = suffix ? `${to}/${suffix}` : to;
+        const list = cached.files[key];
+        if (newKey === key) {
+            delete cached.files[key];
+            cached.files[newKey] = list;
+        } else {
+            cached.files[newKey] = mergeVersionLists(cached.files[newKey] || [], list || []);
+            delete cached.files[key];
+        }
+        trimFile(newKey);
+        moved += list?.length || 0;
+    }
+    if (moved > 0) persist();
+    return moved;
+}
+
+// 文件/文件夹删除后清理其历史版本与逐文件设置；返回清理的版本条数
+export function deleteVersionTracking(path: string, isDir = false): number {
+    const target = normVersionPath(path);
+    if (!target) return 0;
+    let removed = 0;
+    for (const key of Object.keys(cached.files)) {
+        const norm = normVersionPath(key);
+        const isMatch = isDir ? norm === target || norm.startsWith(target + "/") : norm === target;
+        if (!isMatch) continue;
+        removed += cached.files[key]?.length || 0;
+        delete cached.files[key];
+    }
+    let settingsChanged = false;
+    for (const key of Object.keys(perFileSettings)) {
+        const norm = normVersionPath(key);
+        const isMatch = isDir ? norm === target || norm.startsWith(target + "/") : norm === target;
+        if (!isMatch) continue;
+        delete perFileSettings[key];
+        settingsChanged = true;
+    }
+    if (removed > 0) persist();
+    if (settingsChanged) persistSettings();
+    return removed;
 }
 
 // 供类型检查:与 Plugin 的 loadData/saveData 兼容

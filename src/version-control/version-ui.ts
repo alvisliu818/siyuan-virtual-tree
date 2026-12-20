@@ -15,7 +15,26 @@ import {readDir, readTextFile} from "../api/file";
 import {conflictInfo, type ConflictFile} from "../utils/conflicts";
 import {openConflictMergeDialog} from "../components/conflict-merge-dialog";
 import {getModel} from "../editor/model-manager";
-import {FileVersion, getVersions, getVersionedPaths, clearVersions, deleteVersions, exportVersions, importVersions, saveVersionNow, updateVersionLabel, toggleVersionFavorite} from "./file-versions";
+import {
+    FileVersion,
+    getVersions,
+    getVersionedPaths,
+    clearVersions,
+    deleteVersions,
+    exportVersions,
+    importVersions,
+    saveVersionNow,
+    updateVersionLabel,
+    toggleVersionFavorite,
+    getVersionPerFileSettings,
+    setVersionPerFileSettings,
+    clearVersionPerFileSettings,
+    getEffectiveVersionSettings,
+    getVersionPerFileGroupBy,
+    type FileVersionPerFileSettings,
+    type VersionGroupBy,
+} from "./file-versions";
+import {configureVersionAutoSave} from "./version-autosave";
 import {promptVersionLabel} from "./version-prompt";
 import {restoreContentToEditor, downloadVersionsJson} from "./version-actions";
 import {
@@ -49,7 +68,6 @@ function kindLabelOf(v: FileVersion): string {
     return VERSION_KIND_LABEL[v.kind || "auto"] || "保存前";
 }
 
-type VersionGroupBy = "none" | "day" | "week" | "month" | "year";
 const VERSION_GROUP_KEY = "syfe-ver-group-v1";
 
 function loadVersionGroupBy(): VersionGroupBy {
@@ -119,7 +137,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     let gitPreview = "";
     let bulkMode = false;
     const bulkSel = new Set<number>();
-    let groupBy: VersionGroupBy = loadVersionGroupBy();
+    let groupBy: VersionGroupBy = getVersionPerFileGroupBy(path) ?? loadVersionGroupBy();
     const collapsedGroups = new Set<string>();
 
     const dlg = new Dialog({
@@ -179,6 +197,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         <input type="file" id="syfe-ver-import-file" accept=".json,application/json" style="display:none" />
         <button class="b3-button b3-button--text" id="syfe-ver-bulkbtn">批量删除…</button>
         <button class="b3-button b3-button--text" id="syfe-ver-clear">清空历史</button>
+        <button class="b3-button b3-button--text" id="syfe-ver-perfile" type="button" title="单独设置此文件的保留条数、自动快照间隔、关闭快照与默认分组">此文件设置…</button>
         <button class="b3-button b3-button--outline" id="syfe-ver-open-tab">在页签中打开比较</button>
         <button class="b3-button b3-button--outline" id="syfe-ver-restore">恢复所选版本</button>
     </div>
@@ -254,7 +273,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     const renderList = () => {
         const favCount = versions.filter(v => v.favorite).length;
         const manualCount = versions.filter(v => v.kind === "manual").length;
-        hintEl.innerHTML = `每次保存时自动保留修改前的内容（共 <b>${versions.length}</b> 条${favCount ? ` · 收藏 ${favCount}` : ""}${manualCount ? ` · 手动 ${manualCount}` : ""}）。恢复会写进编辑器但<b>不自动落盘</b>，并自动把恢复前内容存为「恢复前备份」；可保存当前版本、添加标签/收藏、按日期分组折叠、导入导出历史；同目录冲突副本与 Git 历史也会列在左侧。`;
+        hintEl.innerHTML = `每次保存时自动保留修改前的内容（共 <b>${versions.length}</b> 条${favCount ? ` · 收藏 ${favCount}` : ""}${manualCount ? ` · 手动 ${manualCount}` : ""}${getEffectiveVersionSettings(path).overridden ? ` · <span class="syfe-ver__badge" title="已启用逐文件设置">此文件自定义设置</span>` : ""}）。恢复会写进编辑器但<b>不自动落盘</b>，并自动把恢复前内容存为「恢复前备份」；可保存当前版本、添加标签/收藏、按日期分组折叠、导入导出历史；同目录冲突副本与 Git 历史也会列在左侧。`;
         countEl.textContent = `${versions.length} 条`;
         const rowHTML = (v: FileVersion, i: number): string => `
             <div class="syfe-ver-item${i === selected && !selectedConflict && !selectedGit && !bulkMode ? " syfe-ver-item--on" : ""}${bulkSel.has(v.time) ? " is-bulk-selected" : ""}${v.favorite ? " is-favorite" : ""}" data-idx="${i}" data-time="${v.time}" style="display:flex;align-items:center;gap:8px;">
@@ -577,8 +596,85 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
     groupSel.addEventListener("change", () => {
         const val = groupSel.value;
         groupBy = val === "day" || val === "week" || val === "month" || val === "year" ? val : "none";
-        try { localStorage.setItem(VERSION_GROUP_KEY, groupBy); } catch { /* ignore */ }
+        if (getVersionPerFileGroupBy(path)) {
+            setVersionPerFileSettings(path, {groupBy});
+        } else {
+            try { localStorage.setItem(VERSION_GROUP_KEY, groupBy); } catch { /* ignore */ }
+        }
         renderList();
+    });
+
+    // 逐文件版本设置（save-control per-file settings 按功能并入）
+    (dlg.element.querySelector("#syfe-ver-perfile") as HTMLButtonElement).addEventListener("click", () => {
+        const cur = getVersionPerFileSettings(path);
+        const eff = getEffectiveVersionSettings(path);
+        const globalKeep = Number(plugin?.config?.versionKeepCount ?? 10) || 0;
+        const globalMin = Number(plugin?.config?.versionAutoSaveMinutes ?? 0) || 0;
+        const globalMax = Number(plugin?.config?.versionMaxAutoVersions ?? 0) || 0;
+        const globalClose = plugin?.config?.versionSnapshotOnClose === true;
+        const globalGroup = loadVersionGroupBy();
+        const sub = new Dialog({
+            title: `此文件的版本设置 · ${basename(path)}`,
+            content: `<div class="b3-dialog__content syfe-ver-perfile" style="display:flex;flex-direction:column;gap:10px;padding:14px 18px;">
+    <div class="syfe-ver__hint" style="line-height:1.6;">留空 = 继承全局设置：保留 <b>${globalKeep}</b> 条 · 定时自动快照 <b>${globalMin ? `${globalMin} 分钟` : "关闭"}</b> · 关闭页签快照 <b>${globalClose ? "开启" : "关闭"}</b> · 自动快照保留 <b>${globalMax ? `${globalMax} 条` : "不限"}</b> · 默认分组 <b>${globalGroup === "none" ? "不分组" : globalGroup}</b>。<br/>逐文件设置仅影响当前文件，随文件重命名/移动一起迁移，删除文件时一并清理。</div>
+    <label style="display:flex;align-items:center;gap:10px;"><span style="width:150px;flex:none;">保留版本数</span><input class="b3-text-field" id="syfe-pf-keep" type="number" min="0" max="9999" style="flex:1;" placeholder="继承全局（${globalKeep}）；0 = 关闭此文件版本" value="${cur.keepCount ?? ""}" /></label>
+    <label style="display:flex;align-items:center;gap:10px;"><span style="width:150px;flex:none;">定时快照间隔（分钟）</span><input class="b3-text-field" id="syfe-pf-min" type="number" min="0" max="1440" style="flex:1;" placeholder="继承全局（${globalMin || "关闭"}）；0 = 关闭" value="${cur.autoSaveMinutes ?? ""}" /></label>
+    <label style="display:flex;align-items:center;gap:10px;"><span style="width:150px;flex:none;">自动快照保留数</span><input class="b3-text-field" id="syfe-pf-max" type="number" min="0" max="9999" style="flex:1;" placeholder="继承全局（${globalMax || "不限"}）；0 = 不限" value="${cur.maxAutoVersions ?? ""}" /></label>
+    <label style="display:flex;align-items:center;gap:10px;"><span style="width:150px;flex:none;">关闭页签时快照</span><select class="b3-select" id="syfe-pf-close" style="flex:1;"><option value="">继承全局（${globalClose ? "开启" : "关闭"}）</option><option value="true"${cur.snapshotOnClose === true ? " selected" : ""}>开启</option><option value="false"${cur.snapshotOnClose === false ? " selected" : ""}>关闭</option></select></label>
+    <label style="display:flex;align-items:center;gap:10px;"><span style="width:150px;flex:none;">历史默认分组</span><select class="b3-select" id="syfe-pf-group" style="flex:1;"><option value="">继承全局（${globalGroup === "none" ? "不分组" : globalGroup}）</option><option value="none"${cur.groupBy === "none" ? " selected" : ""}>不分组</option><option value="day"${cur.groupBy === "day" ? " selected" : ""}>按天</option><option value="week"${cur.groupBy === "week" ? " selected" : ""}>按周</option><option value="month"${cur.groupBy === "month" ? " selected" : ""}>按月</option><option value="year"${cur.groupBy === "year" ? " selected" : ""}>按年</option></select></label>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:4px;">
+        <button class="b3-button b3-button--text" id="syfe-pf-clear" type="button" title="清除此文件全部设置并恢复继承全局">清除此文件设置</button>
+        <span>
+            <button class="b3-button b3-button--cancel" id="syfe-pf-cancel" type="button">取消</button>
+            <button class="b3-button b3-button--outline" id="syfe-pf-save" type="button">保存</button>
+        </span>
+    </div>
+</div>`,
+            width: "520px",
+        });
+        const q = (id: string) => sub.element.querySelector(`#${id}`) as HTMLInputElement | HTMLSelectElement;
+        const parseNum = (id: string): number | null => {
+            const raw = q(id).value.trim();
+            if (!raw) return null;
+            const n = Number(raw);
+            if (!Number.isFinite(n)) return null;
+            return Math.max(0, Math.floor(n));
+        };
+        const refreshMain = () => {
+            versions = getVersions(path);
+            if (selected >= versions.length) selected = versions.length ? 0 : -1;
+            if (!versions.some(v => v.time === leftId as number)) leftId = versions.length ? versions[0].time : "current";
+            groupBy = getVersionPerFileGroupBy(path) ?? loadVersionGroupBy();
+            groupSel.value = groupBy;
+            renderList();
+        };
+        q("syfe-pf-cancel").addEventListener("click", () => sub.destroy());
+        q("syfe-pf-clear").addEventListener("click", () => {
+            clearVersionPerFileSettings(path);
+            configureVersionAutoSave(plugin);
+            sub.destroy();
+            refreshMain();
+            showMessage("已清除此文件的版本设置，恢复继承全局", 2500, "info");
+        });
+        q("syfe-pf-save").addEventListener("click", () => {
+            const closeVal = q("syfe-pf-close").value;
+            const groupVal = q("syfe-pf-group").value;
+            const patch: Partial<FileVersionPerFileSettings> = {
+                keepCount: parseNum("syfe-pf-keep"),
+                autoSaveMinutes: parseNum("syfe-pf-min"),
+                maxAutoVersions: parseNum("syfe-pf-max"),
+                snapshotOnClose: closeVal === "true" ? true : closeVal === "false" ? false : null,
+                groupBy: (groupVal === "none" || groupVal === "day" || groupVal === "week" || groupVal === "month" || groupVal === "year") ? groupVal : null,
+            } as any;
+            setVersionPerFileSettings(path, patch);
+            configureVersionAutoSave(plugin);
+            sub.destroy();
+            refreshMain();
+            const nowEff = getEffectiveVersionSettings(path);
+            showMessage(nowEff.overridden
+                ? `已保存此文件设置（生效：保留 ${nowEff.keepCount} 条${nowEff.keepCount === 0 ? "，已关闭此文件版本" : ""}）`
+                : "已保存：当前全部继承全局设置", 3000, "info");
+        });
     });
 
     (dlg.element.querySelector("#syfe-ver-save-now") as HTMLButtonElement).addEventListener("click", () => {

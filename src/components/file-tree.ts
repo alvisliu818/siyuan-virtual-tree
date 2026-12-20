@@ -1,5 +1,6 @@
 import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
+import {renameVersionTracking, deleteVersionTracking} from "../version-control/file-versions";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {collectNoteAttachments} from "../utils/delete-cleanup";
 import {maybeOfferDeleteCleanup} from "./delete-cleanup-dialog";
@@ -775,6 +776,12 @@ async function movePathWithReferenceUpdates(path: string, newPath: string, isDir
         if (movedAttachments.length) await rollbackAttachmentTravelMoves(movedAttachments);
         throw e;
     }
+    // 版本历史与逐文件版本设置随文件/文件夹移动或重命名迁移（失败不阻断移动）
+    try {
+        renameVersionTracking(path, newPath, isDir);
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 迁移本地版本历史失败:", e);
+    }
     let result = {files: 0, links: 0, errors: [] as string[]};
     if (sources.length) {
         try {
@@ -910,6 +917,11 @@ export function deleteEntry(path: string, isDir: boolean, rootEl: HTMLElement | 
             const referenced = cleanupWanted ? await collectNoteAttachments(path) : [];
             try {
                 const r = await deleteToTrash(path, isDir);
+                try {
+                    deleteVersionTracking(path, isDir);
+                } catch (e) {
+                    console.warn("[siyuan-file-editor] 清理本地版本历史失败:", e);
+                }
                 showMessage(r.note || "已删除", 3000, "info");
                 await refreshPath(rootEl, dirname(path), rootPath);
                 await syncDirToggleInParent(rootEl, dirname(path), rootPath);
