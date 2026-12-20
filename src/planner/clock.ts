@@ -99,7 +99,7 @@ export function cityClockTime(now: Date, tz: string): CityClockTime | null {
     }
 }
 
-/** 常用城市预设（同一时区只添加一次）。 */
+/** 常用城市预设（同一时区的多个城市可同时添加，例如北京/香港/新加坡并列展示）。 */
 export const CLOCK_CITY_PRESETS: Array<{name: string; tz: string}> = [
     {name: "北京", tz: "Asia/Shanghai"},
     {name: "香港", tz: "Asia/Hong_Kong"},
@@ -119,25 +119,50 @@ export const CLOCK_CITY_PRESETS: Array<{name: string; tz: string}> = [
     {name: "奥克兰", tz: "Pacific/Auckland"},
 ];
 
-/** 清洗持久化的世界城市：校验 IANA 时区、按 tz 去重、最多 12 个 */
+export interface ClockCityGroup {
+    tz: string;
+    cities: ClockCity[];
+}
+
+/** 清洗持久化的世界城市：校验 IANA 时区、允许同一时区多城市并列（仅去重完全相同的城市名+时区）、最多 12 个 */
 export function normalizeClockCities(raw: unknown): ClockCity[] {
     if (!Array.isArray(raw)) return [];
     const out: ClockCity[] = [];
-    const seen = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenPairs = new Set<string>();
     for (const item of raw) {
         if (!item || typeof item !== "object") continue;
         const o = item as Record<string, unknown>;
         const tz = typeof o.tz === "string" ? o.tz.trim() : "";
-        if (!isValidTimeZone(tz) || seen.has(tz)) continue;
-        seen.add(tz);
+        if (!isValidTimeZone(tz)) continue;
         const rawName = typeof o.name === "string" ? o.name.trim() : "";
-        out.push({
-            id: typeof o.id === "string" && o.id ? o.id : newId("city"),
-            name: rawName ? rawName.slice(0, 24) : (tz.split("/").pop() || tz),
-            tz,
-        });
+        const name = rawName ? rawName.slice(0, 24) : (tz.split("/").pop() || tz);
+        const pairKey = `${tz}\u0000${name}`;
+        if (seenPairs.has(pairKey)) continue;
+        const rawId = typeof o.id === "string" && o.id ? o.id : "";
+        const id = rawId && !seenIds.has(rawId) ? rawId : newId("city");
+        seenIds.add(id);
+        seenPairs.add(pairKey);
+        out.push({id, name, tz});
     }
     return out.slice(0, 12);
+}
+
+/** 按 IANA 时区分组（保留首次出现顺序）：同一时区多城市在世界时钟里并列显示、共用同一时间行。 */
+export function groupClockCities(cities: ClockCity[]): ClockCityGroup[] {
+    const groups: ClockCityGroup[] = [];
+    const byTz = new Map<string, ClockCityGroup>();
+    for (const city of cities || []) {
+        if (!city || !isValidTimeZone(city.tz)) continue;
+        let group = byTz.get(city.tz);
+        if (!group) {
+            group = {tz: city.tz, cities: []};
+            byTz.set(city.tz, group);
+            groups.push(group);
+        }
+        group.cities.push(city);
+    }
+    return groups;
 }
 
 export const DEFAULT_COUNTDOWN_PRESETS = [5, 10, 25, 45, 60];

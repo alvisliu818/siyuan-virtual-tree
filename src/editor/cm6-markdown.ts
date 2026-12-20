@@ -35,7 +35,7 @@ import {cm6WordHighlight} from "./cm6-word-highlight";
 import {cm6LineMenu, listBackspaceCommand, listIndentCommand, moveBlockCommand} from "./cm6-line-menu";
 import {cm6TableControls, cm6TableKeymap} from "./cm6-table";
 import {cm6BlockPreview} from "./cm6-block-preview";
-import {cm6FoldAnywhere, type FoldAnywhereConfig} from "./cm6-fold";
+import {cm6FoldAnywhere, type FoldAnywhereConfig, type FoldPersistenceHooks} from "./cm6-fold";
 import {cm6CenteredCursor, type CenteredCursorConfig} from "./cm6-centered-cursor";
 import {cm6ScrollButtons, cm6ReadingScrollShortcuts, type ScrollButtonsPosition} from "./cm6-scrolling";
 import {cm6MediaTimestamps, setMediaPlaybackState as setMediaPlaybackStateEffect} from "./cm6-media-timestamps";
@@ -102,6 +102,8 @@ export interface Cm6MarkdownOptions {
     foldAnywhere?: boolean;
     /** fold-anywhere 自定义标记与自动折叠配置 */
     foldAnywhereConfig?: Partial<FoldAnywhereConfig>;
+    /** 每文件折叠状态持久化（仅编辑态注入；阅读态不写回） */
+    foldPersistence?: FoldPersistenceHooks;
     centeredCursor?: boolean | Partial<CenteredCursorConfig>;
     /** Obsidian scrolling：页内回顶/回底滚动按钮（top/bottom；不传关闭） */
     scrollingButtons?: ScrollButtonsPosition;
@@ -1162,7 +1164,7 @@ export function createCm6MarkdownEditor(
                     },
                 },
             }),
-            ...(opts.foldAnywhere ? [cm6FoldAnywhere(opts.foldAnywhereConfig)] : []),
+            ...(opts.foldAnywhere ? [cm6FoldAnywhere(opts.foldAnywhereConfig, opts.foldPersistence)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),

@@ -25,6 +25,7 @@ import {escapeHTML, ringHTML} from "../ui-common";
 import {TimerMode} from "../types";
 import {
     cityClockTime,
+    groupClockCities,
     localClockSnapshot,
     parseDurationInput,
 } from "../clock";
@@ -344,15 +345,21 @@ export function patchTimerView(container: HTMLElement): void {
 function renderClockHTML(): string {
     const cfg = getSettings();
     const cities = cfg.clockCities || [];
-    const rows = cities.map(c => `
-        <div class="syfe-pl__worldrow" data-tz="${escapeHTML(c.tz)}">
+    const groups = groupClockCities(cities);
+    // 同一 IANA 时区的多个城市并列在同一行（城市名 + 各自移除按钮），共用该时区时间
+    const rows = groups.map(g => `
+        <div class="syfe-pl__worldrow" data-tz="${escapeHTML(g.tz)}" data-city-count="${g.cities.length}">
             <div class="syfe-pl__worldinfo">
-                <div class="syfe-pl__worldname">${escapeHTML(c.name)}</div>
-                <div class="syfe-pl__small" data-part="meta">${escapeHTML(c.tz)}</div>
+                <div class="syfe-pl__worldcities">${g.cities.map(c => `
+                    <span class="syfe-pl__worldcity" data-city-id="${escapeHTML(c.id)}">
+                        <span class="syfe-pl__worldname">${escapeHTML(c.name)}</span>
+                        <button type="button" class="syfe-pl__citydel syfe-pl__danger" data-act="delcity" data-id="${escapeHTML(c.id)}" title="移除 ${escapeHTML(c.name)}">×</button>
+                    </span>`).join("")}
+                </div>
+                <div class="syfe-pl__small" data-part="meta">${escapeHTML(g.tz)}</div>
             </div>
             <div class="syfe-pl__worldright">
                 <div class="syfe-pl__worldtime" data-part="time">--:--:--</div>
-                <button type="button" class="syfe-pl__cardact syfe-pl__danger" data-act="delcity" data-id="${escapeHTML(c.id)}" title="移除 ${escapeHTML(c.name)}">×</button>
             </div>
         </div>`).join("");
     const ticks = Array.from({length: 12}).map((_, i) =>
@@ -375,7 +382,7 @@ function renderClockHTML(): string {
             </div>
         </div>
         <div class="syfe-pl__worldhead">
-            <div><b>世界时钟</b><span class="syfe-pl__small"> · 跨时区实时对照，随本地日期标出昨天/今天/明天</span></div>
+            <div><b>世界时钟</b><span class="syfe-pl__small"> · 跨时区实时对照，同一时区的多个城市并列显示，并随本地日期标出昨天/今天/明天</span></div>
             <button type="button" class="b3-button b3-button--outline" data-act="addcity">＋ 添加城市</button>
         </div>
         ${cities.length
