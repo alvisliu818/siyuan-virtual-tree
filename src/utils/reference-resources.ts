@@ -419,6 +419,19 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
         newFeatures: "手机开热点时用原生 HTTP 桥探测真实热点 /24 并定位桌面端同步服务；mobile-stub 补齐 getExternalStorageRoot/setExternalStorageRoot 导出修复移动构建（本插件无对应构建，不涉及）",
         newVersion: "obsidian-my-obsidian 0.2.53（参考时 0.2.52；0.2.53 由 49c6f4bd3 发布并已纳入本轮 0.6.285）",
     },
+    "vault-explorer": {
+        status: "included",
+        note: "既有：属性画廊（卡片/列表/表格/动态视图、frontmatter 属性扫描与筛选、筛选组、封面来源、外部图片缓存、Feed 折叠/标记清除、属性映射、标签点击搜索）。0.6.298 对照参考 vault-explorer 1.47.4 补齐卡片右键菜单（新标签页/右侧分栏打开、逐文件封面适配覆盖、确认后移入回收站删除）、删除前确认/时钟刷新/搜索排序自定义筛选显示开关/视图启用与顺序、相对时间绝对 title 与强制重扫缓存失效；参考完成 2026-12-21 00:54，任务类型：功能补齐/功能迁移。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-21T00:54",
+        referencedFeatures: "卡片右键菜单：在新标签页打开（forceNewTab）、在右侧分栏打开、封面裁剪填满/完整显示本地覆盖（按路径 localStorage，优先于 frontmatter 与全局设置）、删除文件移入回收站并受 confirmBeforeDelete 确认弹窗保护；设置项 confirmBeforeDelete、enableClockUpdates、showSearchFilter、showSortFilter、showCustomFilter、viewOrder、disabledViews；视图启用勾选与 ↑/↓ 排序、至少保留一个视图、视图按钮动态渲染；搜索框/排序栏/自定义筛选区隐藏；相对时间格式（刚刚/N 分钟/N 小时/今天/昨天/M月D日/Y年）与每 60 秒自动刷新、title 保留绝对时间；删除与手动重新扫描强制 invalidatePropertyScan 绕开 5 分钟缓存。",
+        referenceVersion: "vault-explorer@1.47.4（obsidian-my-obsidian 0.2.53）",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "「在新窗口打开」原始 Markdown（思源无对原始 .md 附件路由独立窗口的公开接口，保留新标签页与右侧分栏）；封面适配写回 Markdown frontmatter（本插件保持属性画廊不修改文件，改为本地路径偏好覆盖）；标题 word-break 设置（上游当前源码已无实际使用）；视图拖拽排序（改为设置面板 ↑/↓ 排序按钮）；路径复制等未使用占位菜单项。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "obsidian-my-obsidian 0.2.53 / vault-explorer 1.47.4（无新版本）",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

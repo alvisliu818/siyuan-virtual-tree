@@ -28502,6 +28502,12 @@ button.syfe-pbrowser__key:hover { color: var(--b3-theme-primary); text-decoratio
 .syfe-pbrowser__feedexcerpt.is-compact { white-space: pre-wrap; }
 .syfe-pbrowser__feedexcerpt.is-single { white-space: normal; }
 .syfe-pbrowser__feedexcerpt { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
+.syfe-pbrowser [hidden] { display: none !important; }
+.syfe-pbrowser__vieworder { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
+.syfe-pbrowser__vieworder-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.syfe-pbrowser__vieworder-row label { display: inline-flex; align-items: center; gap: 5px; flex: 1 1 auto; }
+.syfe-pbrowser__vieworder-row .b3-button { padding: 0 7px; height: 22px; line-height: 20px; font-size: 11px; }
+.syfe-pbrowser__time { white-space: nowrap; }
 
 /* 间隔重复扩展：牌组 / cloze / 笔记复习 / Cram / 统计 */
 .syfe-srs__bar { flex-wrap: wrap; }
