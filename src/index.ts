@@ -466,6 +466,17 @@ import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog, openQuickNoteDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
+import {
+    openAudioRecordingPanelDialog,
+    resetAudioRecordingPanelInfoCacheForTest,
+} from "./components/audio-recording-panel-dialog";
+import {
+    audioLinkTargetsInText as recordingPanelAudioTargetsForTest,
+    formatPanelDate as formatRecordingPanelDateForTest,
+    recordingsInNote as recordingPanelRecordingsInNoteForTest,
+    resolveAudioLinksFromText as resolveRecordingPanelAudioLinksForTest,
+    summarizeRecordingPanel as summarizeRecordingPanelForTest,
+} from "./utils/audio-recording-panel";
 import {openMarkerSearchDialog} from "./components/marker-search-dialog";
 import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
 import {openMediaSwitcherDialog} from "./components/media-switcher-dialog";
@@ -2986,6 +2997,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioTools",
             hotkey: "",
             callback: () => this.openAudioTools(),
+        });
+        this.addCommand({
+            langKey: "openAudioRecordingPanel",
+            hotkey: "",
+            callback: () => this.openAudioRecordingPanel(),
         });
         this.addCommand({
             langKey: "openMediaShortcuts",
@@ -7334,6 +7350,47 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         openAudioToolsDialog(this, target);
         return target;
+    }
+
+    // 命令/脚本用:打开录音面板（只读展示当前笔记/音频引用录音的侧车摘要与参与者）
+    openAudioRecordingPanel(path?: string): string {
+        openAudioRecordingPanelDialog(this as any, path);
+        return path || "";
+    }
+
+    // 测试/脚本用:录音面板摘要纯函数（参考 summarizeRecording + 本插件转写文档兼容）
+    summarizeAudioRecordingPanelForTest(sources: any) {
+        return summarizeRecordingPanelForTest(sources);
+    }
+
+    // 测试/脚本用:录音面板日期格式（非法时间原样返回）
+    formatAudioRecordingPanelDateForTest(iso: string) {
+        return formatRecordingPanelDateForTest(iso);
+    }
+
+    // 测试/脚本用:从笔记文本提取音频链接目标
+    audioRecordingPanelTargetsForTest(text: string) {
+        return recordingPanelAudioTargetsForTest(text);
+    }
+
+    // 测试/脚本用:把笔记文本中的音频链接解析为路径
+    async resolveAudioRecordingPanelLinksForTest(text: string, notePath = "") {
+        return await resolveRecordingPanelAudioLinksForTest(text, notePath);
+    }
+
+    // 测试/脚本用:读取笔记文件并返回其中引用的本地录音
+    async audioRecordingPanelNoteRecordingsForTest(notePath: string) {
+        return await recordingPanelRecordingsInNoteForTest(notePath);
+    }
+
+    // 测试/脚本用:清空录音面板文件信息缓存
+    resetAudioRecordingPanelCacheForTest() {
+        resetAudioRecordingPanelInfoCacheForTest();
+    }
+
+    // 测试/脚本用:打开录音面板并可指定轮询间隔
+    openAudioRecordingPanelForTest(path?: string, pollMs = 2000) {
+        return openAudioRecordingPanelDialog(this as any, path, {pollMs});
     }
 
     // 命令/脚本用:编辑当前音频页签的已有转写(逐段/拆分合并/说话人/回写)

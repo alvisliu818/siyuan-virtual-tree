@@ -27,6 +27,16 @@ export interface SidecarPlayback {
     updatedAt?: string;
 }
 
+/** 录音面板读取 sidecar 时需要的结构化结果（不修改文档）。 */
+export interface SidecarSections {
+    path: string | null;
+    exists: boolean;
+    corrupt: boolean;
+    doc: Record<string, unknown> | null;
+    transcript: Record<string, unknown> | null;
+    failedParts: Record<string, unknown> | null;
+}
+
 interface SidecarState {
     exists: boolean;
     doc: Record<string, unknown>;
@@ -192,6 +202,28 @@ export async function readSidecarRaw(path: string): Promise<string | null> {
     } catch {
         return null;
     }
+}
+
+/** 读取 sidecar 的 transcript / failedParts 段供录音面板只读摘要使用；损坏 JSON 标为 corrupt。 */
+export async function readSidecarSections(path: string): Promise<SidecarSections> {
+    const sp = sidecarPathFor(path);
+    if (!sp) {
+        return {path: null, exists: false, corrupt: false, doc: null, transcript: null, failedParts: null};
+    }
+    const state = await readSidecarByPath(sp);
+    if (!state.exists) {
+        return {path: sp, exists: false, corrupt: false, doc: null, transcript: null, failedParts: null};
+    }
+    if (state.parseError) {
+        return {path: sp, exists: true, corrupt: true, doc: null, transcript: null, failedParts: null};
+    }
+    const transcript = state.doc.transcript && typeof state.doc.transcript === "object" && !Array.isArray(state.doc.transcript)
+        ? state.doc.transcript as Record<string, unknown>
+        : null;
+    const failedParts = state.doc.failedParts && typeof state.doc.failedParts === "object" && !Array.isArray(state.doc.failedParts)
+        ? state.doc.failedParts as Record<string, unknown>
+        : null;
+    return {path: sp, exists: true, corrupt: false, doc: state.doc, transcript, failedParts};
 }
 
 /** 读取 sidecar 标记（不存在/解析失败返回空数组）。 */
