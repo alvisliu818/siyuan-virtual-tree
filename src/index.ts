@@ -523,6 +523,8 @@ import {
 } from "./utils/audio-tools";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
+import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
+import {openAiWebSearchDialog} from "./components/ai-web-search-dialog";
 import {chatCompletionStreamDetailed} from "./api/ai";
 import {catalogModels} from "./api/model-hub";
 import {
@@ -567,7 +569,27 @@ import {
 } from "./voice/tts-actions";
 import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImportFolder} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
-import {retrieveRelevantNotes} from "./utils/ai-rag";
+import {
+    clearAiRagIndex,
+    createRagSearchRunner,
+    getAiRagStatus,
+    getRagChunkContext,
+    loadAiRagConfig,
+    normalizeAiRagConfig,
+    retrieveRelevantNotes,
+    saveAiRagConfig,
+    searchLocalRag,
+    searchLocalRagKeyword,
+    syncAiRagIndex,
+} from "./utils/ai-rag";
+import {
+    loadAiWebSearchConfig,
+    normalizeAiWebSearchConfig,
+    parseBraveResponse,
+    parseTavilyResponse,
+    saveAiWebSearchConfig,
+    searchWebConfigured,
+} from "./planner/web-search";
 import {
     executeVaultTool,
     findVaultTextContexts,
@@ -3240,6 +3262,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAiChat",
             hotkey: "",
             callback: () => openAiChatDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openAiRagSearch",
+            hotkey: "",
+            callback: () => void openAiRagSearchDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "openAiWebSearchSettings",
+            hotkey: "",
+            callback: () => void openAiWebSearchDialog(),
         });
         this.addCommand({
             langKey: "openModelManager",
@@ -7644,6 +7676,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openAiChatDialog(this as any);
     }
 
+    // 命令/脚本用:打开 AI 知识库检索页签
+    openAiRagSearch(options?: {onInsert?: (text: string) => void; initialQuery?: string}): void {
+        openAiRagSearchDialog(this as any, options || {});
+    }
+
+    // 命令/脚本用:打开联网搜索设置
+    openWebSearchSettings(): void {
+        openAiWebSearchDialog();
+    }
+
     // 命令/脚本用:打开 AI 模型管理(Provider 下挂多模型/默认对话与识图)
     openModelManager() {
         return openModelManagerDialog(this as any);
@@ -7662,6 +7704,79 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 脚本/测试用:AI 对话的本地笔记关键词检索
     retrieveAiContext(query: string): Promise<Array<{path: string; score: number; snippet: string}>> {
         return retrieveRelevantNotes(query);
+    }
+
+    // 脚本/测试用:本地 RAG 索引同步/配置/检索/分块上下文
+    async syncAiRagIndexForTest(config?: Record<string, any>) {
+        const current = await loadAiRagConfig();
+        const saved = await saveAiRagConfig(normalizeAiRagConfig({...current, ...(config || {})}));
+        return syncAiRagIndex({config: saved});
+    }
+
+    async clearAiRagIndexForTest(): Promise<void> {
+        await clearAiRagIndex();
+    }
+
+    async getAiRagStatusForTest() {
+        return getAiRagStatus();
+    }
+
+    async searchAiRagForTest(query: string, options: {limit?: number; scoreThreshold?: number; hybrid?: boolean; keywordFilter?: string; config?: Record<string, any>} = {}) {
+        const config = options.config ? normalizeAiRagConfig(options.config) : undefined;
+        return searchLocalRag(query, {
+            config,
+            limit: options.limit,
+            scoreThreshold: options.scoreThreshold,
+            hybrid: options.hybrid,
+            keywordFilter: options.keywordFilter,
+        });
+    }
+
+    async searchAiRagKeywordForTest(query: string, limit = 10) {
+        return searchLocalRagKeyword(query, limit);
+    }
+
+    async getAiRagChunkForTest(path: string, chunkIndex: number) {
+        return getRagChunkContext(path, chunkIndex);
+    }
+
+    async runAiRagSearchToolForTest(query: string) {
+        const config = await loadAiRagConfig();
+        const runner = createRagSearchRunner(
+            (q, topK) => searchLocalRag(q, {config, limit: topK}),
+            undefined,
+            config.topK,
+        );
+        return {systemPrompt: runner.systemPrompt, result: await runner.run({query})};
+    }
+
+    openAiRagSearchForTest(options?: {onInsert?: (text: string) => void; initialQuery?: string}) {
+        return openAiRagSearchDialog(this as any, options || {});
+    }
+
+    // 脚本/测试用:联网搜索配置、解析与受控搜索
+    async loadWebSearchConfigForTest() {
+        return loadAiWebSearchConfig();
+    }
+
+    async saveWebSearchConfigForTest(config: Record<string, any>) {
+        return saveAiWebSearchConfig(normalizeAiWebSearchConfig(config));
+    }
+
+    async searchWebConfiguredForTest(query: string, max = 5, config?: Record<string, any>) {
+        return searchWebConfigured(query, max, config ? normalizeAiWebSearchConfig(config) : undefined);
+    }
+
+    parseTavilyForTest(data: any, max = 5) {
+        return parseTavilyResponse(data, max);
+    }
+
+    parseBraveForTest(data: any, max = 5) {
+        return parseBraveResponse(data, max);
+    }
+
+    openWebSearchSettingsForTest() {
+        return openAiWebSearchDialog();
     }
 
     // 命令/脚本用:打开库变更日志

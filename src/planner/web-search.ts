@@ -3,6 +3,7 @@
 // 网络请求复用全局 httpRequest（桌面端直连 Node https，浏览器端回退思源内核代理）。
 import {httpRequest} from "../api/http";
 import {getNativeRequire} from "../utils/native-require";
+import {loadLocalStateJson, saveLocalStateJson} from "../utils/local-state";
 
 export interface WebSearchResult {
     title: string;
@@ -514,6 +515,177 @@ export async function searchWeb(query: string, max = 5): Promise<WebSearchRespon
     return {ok: false, results: [], error: errors.join(" | ") || "无结果"};
 }
 
+// ── 外部联网搜索提供商（参考 llm-hub externalWebSearch）：Tavily / Brave Search ──
+// 配置保存在本机库外运行态 ai-web-search.json；provider=auto 时沿用上面的免 Key 内置搜索。
+
+export type AiWebSearchProvider = "auto" | "tavily" | "brave";
+
+export interface AiWebSearchConfig {
+    version: 1;
+    provider: AiWebSearchProvider;
+    tavilyApiKey: string;
+    braveApiKey: string;
+}
+
+const AI_WEB_SEARCH_FILE = "ai-web-search.json";
+
+export function defaultAiWebSearchConfig(): AiWebSearchConfig {
+    return {version: 1, provider: "auto", tavilyApiKey: "", braveApiKey: ""};
+}
+
+export function normalizeAiWebSearchConfig(raw: any): AiWebSearchConfig {
+    const provider: AiWebSearchProvider = raw?.provider === "tavily" || raw?.provider === "brave" ? raw.provider : "auto";
+    return {
+        version: 1,
+        provider,
+        tavilyApiKey: String(raw?.tavilyApiKey || "").trim(),
+        braveApiKey: String(raw?.braveApiKey || "").trim(),
+    };
+}
+
+let webSearchConfigCache: AiWebSearchConfig | null = null;
+
+export async function loadAiWebSearchConfig(): Promise<AiWebSearchConfig> {
+    if (webSearchConfigCache) return webSearchConfigCache;
+    try {
+        const raw = await loadLocalStateJson<any>(AI_WEB_SEARCH_FILE);
+        if (raw) {
+            webSearchConfigCache = normalizeAiWebSearchConfig(raw);
+            return webSearchConfigCache;
+        }
+    } catch {
+        // 配置缺失/损坏时回退内置免 Key 搜索
+    }
+    webSearchConfigCache = defaultAiWebSearchConfig();
+    return webSearchConfigCache;
+}
+
+export async function saveAiWebSearchConfig(raw: AiWebSearchConfig): Promise<AiWebSearchConfig> {
+    const config = normalizeAiWebSearchConfig(raw);
+    await saveLocalStateJson(AI_WEB_SEARCH_FILE, config);
+    webSearchConfigCache = config;
+    return config;
+}
+
+export function parseTavilyResponse(data: any, max = 5): WebSearchResult[] {
+    const list: any[] = Array.isArray(data?.results) ? data.results : [];
+    const out: WebSearchResult[] = [];
+    for (const item of list) {
+        if (out.length >= max) break;
+        const url = String(item?.url || "").trim();
+        const title = String(item?.title || "").trim() || url;
+        if (!url) continue;
+        out.push({title, url, snippet: String(item?.content || item?.snippet || "").trim().slice(0, 600)});
+    }
+    return out;
+}
+
+export function parseBraveResponse(data: any, max = 5): WebSearchResult[] {
+    const list: any[] = Array.isArray(data?.web?.results) ? data.web.results : [];
+    const out: WebSearchResult[] = [];
+    for (const item of list) {
+        if (out.length >= max) break;
+        const url = String(item?.url || "").trim();
+        const title = String(item?.title || "").trim() || url;
+        if (!url) continue;
+        const snippet = decodeHtml(String(item?.description || item?.snippet || "").replace(/<[^>]+>/g, " ")).trim();
+        out.push({title, url, snippet: snippet.slice(0, 600)});
+    }
+    return out;
+}
+
+function apiErrorText(text: string, status: number): string {
+    const raw = String(text || "").trim();
+    if (!raw) return `HTTP ${status}`;
+    try {
+        const parsed = JSON.parse(raw);
+        const msg = parsed?.error?.message || parsed?.message || parsed?.detail || parsed?.error;
+        if (typeof msg === "string" && msg.trim()) return `HTTP ${status}: ${msg.trim().slice(0, 200)}`;
+    } catch {
+        // 非 JSON 错误正文
+    }
+    return `HTTP ${status}: ${raw.slice(0, 200)}`;
+}
+
+/** Tavily Search API（POST /search）。 */
+export async function searchTavily(query: string, max: number, apiKey: string): Promise<WebSearchResult[]> {
+    const key = String(apiKey || "").trim();
+    if (!key) throw new Error("Tavily API Key 未配置");
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const count = Math.max(1, Math.min(20, Math.floor(max) || 5));
+    const resp = await requestText("https://api.tavily.com/search", {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            "User-Agent": UA,
+        },
+        body: JSON.stringify({
+            api_key: key,
+            query: q,
+            max_results: count,
+            search_depth: "basic",
+            include_answer: false,
+            include_raw_content: false,
+        }),
+        timeoutMs: 15000,
+    });
+    if (resp.status !== 200) throw new Error(apiErrorText(resp.text, resp.status));
+    let data: any;
+    try {
+        data = JSON.parse(resp.text);
+    } catch {
+        throw new Error("Tavily 返回了无效 JSON");
+    }
+    return parseTavilyResponse(data, count);
+}
+
+/** Brave Search API（GET /res/v1/web/search，X-Subscription-Token）。 */
+export async function searchBrave(query: string, max: number, apiKey: string): Promise<WebSearchResult[]> {
+    const key = String(apiKey || "").trim();
+    if (!key) throw new Error("Brave Search API Key 未配置");
+    const q = String(query || "").trim();
+    if (!q) return [];
+    const count = Math.max(1, Math.min(20, Math.floor(max) || 5));
+    const url = `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=${count}`;
+    const resp = await requestText(url, {
+        headers: {
+            Accept: "application/json",
+            "Accept-Encoding": "identity",
+            "X-Subscription-Token": key,
+            "User-Agent": UA,
+        },
+        timeoutMs: 15000,
+    });
+    if (resp.status !== 200) throw new Error(apiErrorText(resp.text, resp.status));
+    let data: any;
+    try {
+        data = JSON.parse(resp.text);
+    } catch {
+        throw new Error("Brave 返回了无效 JSON");
+    }
+    return parseBraveResponse(data, count);
+}
+
+/** 按已保存配置联网搜索：auto 走内置免 Key 搜索；tavily/brave 失败不回退。 */
+export async function searchWebConfigured(query: string, max = 5, configOverride?: AiWebSearchConfig): Promise<WebSearchResponse> {
+    const q = String(query || "").trim();
+    if (!q) return {ok: false, results: [], error: "空查询"};
+    const config = normalizeAiWebSearchConfig(configOverride ?? await loadAiWebSearchConfig());
+    if (config.provider === "auto") return searchWeb(q, max);
+    const provider = config.provider;
+    try {
+        const results = provider === "tavily"
+            ? await searchTavily(q, max, config.tavilyApiKey)
+            : await searchBrave(q, max, config.braveApiKey);
+        if (!results.length) return {ok: false, results: [], source: provider, error: `${provider}: 无结果`};
+        return {ok: true, results, source: provider};
+    } catch (e) {
+        return {ok: false, results: [], source: provider, error: `${provider}: ${errText(e)}`};
+    }
+}
+
 /** 把搜索结果格式化成注入系统提示的上下文块。 */
 export function formatSearchContext(results: WebSearchResult[], query?: string): string {
     if (!results.length) return "";
@@ -528,6 +700,8 @@ export function formatSearchContext(results: WebSearchResult[], query?: string):
 /** 来源短标签（用于 UI 提示）。 */
 export function webSearchSourceLabel(source?: string): string {
     if (!source) return "联网搜索";
+    if (source === "tavily") return "Tavily";
+    if (source === "brave") return "Brave Search";
     if (source.startsWith("duckduckgo")) return "DuckDuckGo";
     if (source.startsWith("wikipedia")) return `Wikipedia (${source.split("-")[1] || "zh"})`;
     return source;

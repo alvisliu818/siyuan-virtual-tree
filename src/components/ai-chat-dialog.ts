@@ -40,7 +40,9 @@ import {openMcpServersDialog, confirmMcpApproval} from "./mcp-servers-dialog";
 import {renderMcpApp} from "./mcp-app";
 import {aiConfirm, aiSelectItems} from "./ai-ui";
 import {buildContextMessage, collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
-import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
+import {buildRagContext, createRagSearchRunner, getAiRagStatus, RAG_SEARCH_TOOL_NAME, retrieveRelevantNotes, searchLocalRag, type RagHit} from "../utils/ai-rag";
+import {openAiRagSearchDialog} from "./ai-rag-search-dialog";
+import {openAiWebSearchDialog} from "./ai-web-search-dialog";
 import {
     buildReadAloudSystemPrompt,
     insertDictationAtCaret,
@@ -77,7 +79,7 @@ import {
     type McpServerConfig,
     type McpToolset,
 } from "../utils/mcp-client";
-import {buildSearchQuery, formatSearchContext, searchWeb, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
+import {buildSearchQuery, formatSearchContext, searchWebConfigured, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
 import {loadAiEditStore, recordAiEdit} from "../utils/ai-edit-history";
 import {openAiEditHistoryDialog} from "./ai-edit-history-dialog";
 import {
@@ -287,6 +289,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-ai-mcp-btn" title="选择本次对话可用的 MCP 工具服务器">MCP</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-skills-btn" title="选择本次对话启用的 Agent Skills">技能</button>
+                <button class="b3-button b3-button--text" id="syfe-ai-rag-btn" title="打开本地 RAG 知识库：同步索引、配置分块与混合检索、编辑分块并插入当前对话">知识库</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-workflow-btn">工作流</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-slash-btn">指令</button>
                 <button class="b3-button b3-button--text" id="syfe-ai-security-btn" title="设置 AI 对话历史与工作流日志加密">安全</button>
@@ -323,12 +326,13 @@ export function openAiChatDialog(plugin: Plugin): void {
                     <label class="syfe-ai__context" title="只读取当前可见的插件 Markdown/代码页签，不读取思源原生文档">
                         <input type="checkbox" id="syfe-ai-context"> 附带当前页签正文
                     </label>
-                    <label class="syfe-ai__context" title="本地关键词 + 特征向量混合检索 /data 下的 Markdown，把最相关片段发给模型；勾选后才会读取并发送">
+                    <label class="syfe-ai__context" title="本地持久化 RAG 索引（不存在时回退实时扫描）：向量/混合检索并把最相关片段发给模型，同时提供 rag_search 工具；勾选后才会读取并发送">
                         <input type="checkbox" id="syfe-ai-rag"> 引用相关笔记
                     </label>
-                    <label class="syfe-ai__context" title="回答前用 DuckDuckGo / Wikipedia 实时联网搜索，把结果作为当前事实来源发给模型，并在回答末尾附上参考来源">
+                    <label class="syfe-ai__context" title="回答前用 DuckDuckGo / Wikipedia 或已配置的 Tavily / Brave 实时联网搜索，把结果作为当前事实来源发给模型，并在回答末尾附上参考来源">
                         <input type="checkbox" id="syfe-ai-web"> 联网搜索
                     </label>
+                    <button class="b3-button b3-button--text" id="syfe-ai-web-settings" type="button" title="选择联网搜索服务（内置免 Key / Tavily / Brave）并配置 API Key">搜索设置</button>
                     <select class="b3-select syfe-ai__vault-select" id="syfe-ai-vault-mode" title="允许 AI 使用 Vault 工具读写笔记；写操作每次都会先弹出确认">
                         <option value="off">Vault：关闭</option>
                         <option value="read">Vault：只读</option>
@@ -366,6 +370,19 @@ export function openAiChatDialog(plugin: Plugin): void {
     const contextEl = dialog.element.querySelector("#syfe-ai-context") as HTMLInputElement;
     const ragEl = dialog.element.querySelector("#syfe-ai-rag") as HTMLInputElement;
     const webEl = dialog.element.querySelector("#syfe-ai-web") as HTMLInputElement;
+    dialog.element.querySelector("#syfe-ai-rag-btn")?.addEventListener("click", () => {
+        openAiRagSearchDialog(plugin, {
+            onInsert: text => {
+                const current = inputEl.value.trimEnd();
+                inputEl.value = current ? `${current}\n\n${text}` : text;
+                inputEl.focus();
+                inputEl.scrollTop = inputEl.scrollHeight;
+            },
+        });
+    });
+    dialog.element.querySelector("#syfe-ai-web-settings")?.addEventListener("click", () => {
+        openAiWebSearchDialog();
+    });
     const editsBtn = dialog.element.querySelector("#syfe-ai-edits-btn") as HTMLButtonElement;
     const WEB_SEARCH_KEY = "syfe-ai-websearch";
     try {
@@ -1285,6 +1302,8 @@ export function openAiChatDialog(plugin: Plugin): void {
         }
         const useRag = activeSlash?.rag === "on" ? true : (activeSlash?.rag === "off" ? false : ragEl.checked);
         let ragHits: RagHit[] = [];
+        let ragSearchRunner: ReturnType<typeof createRagSearchRunner> | null = null;
+        const ragToolSources: string[] = [];
         if (useRag) {
             statusEl.textContent = "检索相关笔记…";
             try {
@@ -1298,6 +1317,22 @@ export function openAiChatDialog(plugin: Plugin): void {
                 contextNote = [contextNote, `已引用 ${ragHits.length} 篇笔记`].filter(Boolean).join("，");
             } else {
                 contextNote = [contextNote, "未找到相关笔记"].filter(Boolean).join("，");
+            }
+            try {
+                const ragStatus = await getAiRagStatus();
+                if (ragStatus.hasIndex) {
+                    ragSearchRunner = createRagSearchRunner(
+                        (q, topK) => searchLocalRag(q, {config: ragStatus.config, limit: topK}),
+                        paths => {
+                            for (const p of paths) if (!ragToolSources.includes(p)) ragToolSources.push(p);
+                        },
+                        ragStatus.config.topK,
+                    );
+                    systemContent = systemContent ? `${systemContent}\n\n${ragSearchRunner.systemPrompt}` : ragSearchRunner.systemPrompt;
+                    contextNote = [contextNote, "rag_search 可用"].filter(Boolean).join("，");
+                }
+            } catch {
+                ragSearchRunner = null;
             }
         }
         const stylePrompt = aiChatStylePrompt(normalizeAiChatStyle(styleEl?.value) as AiChatStyle);
@@ -1326,7 +1361,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             statusEl.textContent = "联网搜索…";
             try {
                 const query = buildSearchQuery(displayText, activeCtx?.text?.slice(0, 500));
-                const response = await searchWeb(query);
+                const response = await searchWebConfigured(query);
                 if (response.ok && response.results.length) {
                     const webCtx = formatSearchContext(response.results, query);
                     systemContent = systemContent ? `${systemContent}\n\n${webCtx}` : webCtx;
@@ -1383,6 +1418,20 @@ export function openAiChatDialog(plugin: Plugin): void {
         let turnUsage: AiUsage | undefined;
         try {
             const vaultTools: AiToolDef[] = vaultMode === "off" ? [] : vaultToolDefinitions(vaultMode);
+            const ragTools: AiToolDef[] = ragSearchRunner ? [{
+                type: "function",
+                function: {
+                    name: RAG_SEARCH_TOOL_NAME,
+                    description: "使用当前本地 RAG 索引做聚焦语义检索；仅搜索已配置索引，不会扫描整个库。",
+                    parameters: {
+                        type: "object",
+                        properties: {
+                            query: {type: "string", description: "聚焦、自包含的检索查询，可改写或收窄用户请求"},
+                        },
+                        required: ["query"],
+                    },
+                },
+            }] : [];
             const mcpTools: AiToolDef[] = mcpToolset
                 ? mcpToolset.tools.map(t => ({
                     type: "function" as const,
@@ -1390,7 +1439,7 @@ export function openAiChatDialog(plugin: Plugin): void {
                 }))
                 : [];
             const skillTools: AiToolDef[] = skillToolset ? skillToolset.tools : [];
-            const allTools: AiToolDef[] = [...skillTools, ...vaultTools, ...mcpTools];
+            const allTools: AiToolDef[] = [...ragTools, ...skillTools, ...vaultTools, ...mcpTools];
             const tools = allTools.length ? allTools : undefined;
             const conversation: AiMessage[] = [...request];
             let finalText = "";
@@ -1419,6 +1468,20 @@ export function openAiChatDialog(plugin: Plugin): void {
                     const toolName = call.function.name;
                     appendToolLog(toolName, "调用中…", "info");
                     let out = "";
+                    if (ragSearchRunner && toolName === RAG_SEARCH_TOOL_NAME) {
+                        let parsedArgs: Record<string, unknown> = {};
+                        try {
+                            const parsed = JSON.parse(call.function.arguments || "{}");
+                            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) parsedArgs = parsed;
+                        } catch {
+                            parsedArgs = {};
+                        }
+                        const res = await ragSearchRunner.run(parsedArgs) as any;
+                        out = JSON.stringify(res);
+                        appendToolLog(toolName, (res?.error ? `错误：${res.error}` : `命中 ${res?.results?.length || 0} 个分块`).slice(0, 260), res?.error ? "error" : "ok");
+                        conversation.push({role: "tool", tool_call_id: call.id, content: out});
+                        continue;
+                    }
                     if (skillToolset?.has(toolName)) {
                         out = await skillToolset.execute(toolName, call.function.arguments || "{}");
                         const failed = /^错误/.test(out) || /^脚本执行失败/.test(out) || out.includes("已取消");
@@ -1504,6 +1567,9 @@ export function openAiChatDialog(plugin: Plugin): void {
             if (webSearchInfo?.results.length) {
                 const footer = `\n\n参考来源\n${webSearchInfo.results.map((r, i) => `${i + 1}. [${r.title}](${r.url})`).join("\n")}`;
                 if (!finalText.includes("参考来源")) finalText = `${finalText.trimEnd()}${footer}`;
+            }
+            if (ragToolSources.length) {
+                contextNote = [contextNote, `RAG 工具来源 ${ragToolSources.length} 篇`].filter(Boolean).join("，");
             }
             history[placeholderIdx].content = finalText;
             if (mcpApps.length) history[placeholderIdx].mcpApps = mcpApps;

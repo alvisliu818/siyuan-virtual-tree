@@ -231,6 +231,8 @@
   "canvasAiExpandNode": "Canvas: AI Expand Current Node",
   "canvasAiGlobalPrompt": "Canvas: AI Global Prompt",
   "openAiChat": "AI chat",
+  "openAiRagSearch": "AI knowledge base search",
+  "openAiWebSearchSettings": "Web search settings",
   "openModelManager": "AI model manager",
   "openWorkflowManager": "AI workflows",
   "openMcpServers": "MCP servers",

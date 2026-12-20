@@ -1,0 +1,358 @@
+// AI 知识库检索页签（llm-hub RAG Search Tab 按功能并入）。
+// 本地持久化分块索引、BM25 + 本地向量 RRF 混合检索、配置、分块上下文编辑与插入对话。
+import {Dialog, confirm, showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {
+    clearAiRagIndex,
+    getAiRagStatus,
+    getRagChunkContext,
+    listAiRagIndexedFiles,
+    normalizeAiRagConfig,
+    saveAiRagConfig,
+    searchLocalRag,
+    syncAiRagIndex,
+    type AiRagConfig,
+    type LocalRagSearchResult,
+} from "../utils/ai-rag";
+
+function esc(s: string): string {
+    return String(s || "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
+}
+
+function timeLabel(ts: number): string {
+    if (!ts) return "尚未建立";
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function resultKey(r: {path: string; chunkIndex: number}): string {
+    return `${r.path}#${r.chunkIndex}`;
+}
+
+function formatScore(r: LocalRagSearchResult): string {
+    const parts: string[] = [];
+    if (r.vectorScore !== undefined) parts.push(`向量 ${r.vectorScore.toFixed(3)}`);
+    if (r.lexicalScore !== undefined) parts.push(`BM25 ${r.lexicalScore.toFixed(3)}`);
+    const suffix = parts.length ? `（${parts.join("，")}）` : "";
+    return `${r.score.toFixed(4)}${suffix}`;
+}
+
+function mergeOverlap(prev: string, next: string): string {
+    const max = Math.min(prev.length, next.length, 2000);
+    for (let len = max; len >= 8; len--) {
+        if (prev.endsWith(next.slice(0, len))) return prev + next.slice(len);
+    }
+    return `${prev}${prev.endsWith("\n") || next.startsWith("\n") ? "" : "\n"}${next}`;
+}
+
+export function openAiRagSearchDialog(
+    plugin: Plugin,
+    options: {onInsert?: (text: string) => void; initialQuery?: string} = {},
+): Dialog {
+    const dialog = new Dialog({
+        title: "AI 知识库检索",
+        width: "980px",
+        height: "740px",
+        content: `<div class="b3-dialog__content syfe-rag">
+            <div class="syfe-rag__bar">
+                <span class="syfe-rag__status" id="syfe-rag-status">加载中…</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-rag-sync">同步索引</button>
+                <button class="b3-button b3-button--text" id="syfe-rag-clear">清空索引</button>
+            </div>
+            <details class="syfe-rag__config" open>
+                <summary>索引与检索设置</summary>
+                <div class="syfe-rag__config-grid">
+                    <label>分块大小（字符）<input class="b3-text-field" id="syfe-rag-chunk-size" type="number" min="100" max="4000" step="50" /></label>
+                    <label>块重叠（字符）<input class="b3-text-field" id="syfe-rag-chunk-overlap" type="number" min="0" max="1000" step="10" /></label>
+                    <label>返回数量 topK<input class="b3-text-field" id="syfe-rag-topk" type="number" min="1" max="30" /></label>
+                    <label>相似度阈值（0-1）<input class="b3-text-field" id="syfe-rag-threshold" type="number" min="0" max="1" step="0.01" /></label>
+                    <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-hybrid" /> 混合检索（BM25 + 向量 RRF）</label>
+                    <label>目标目录（逗号/换行分隔，留空为 /data）<input class="b3-text-field" id="syfe-rag-folders" placeholder="notes, projects" /></label>
+                    <label>排除正则（每行一个）<textarea class="b3-text-field" id="syfe-rag-exclude" rows="2" placeholder="(^|/)archive/"></textarea></label>
+                </div>
+                <div class="syfe-rag__config-actions">
+                    <span class="syfe-rag__hint">支持 Markdown / HTML / TXT；索引保存在本机库外运行态。</span>
+                    <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-rag-save-config">保存设置</button>
+                </div>
+            </details>
+            <div class="syfe-rag__searchrow">
+                <input class="b3-text-field fn__flex-1" id="syfe-rag-query" placeholder="输入要检索的问题或关键词…" />
+                <input class="b3-text-field syfe-rag__filter" id="syfe-rag-filter" placeholder="结果过滤（路径/正文）" />
+                <button class="b3-button" id="syfe-rag-search">检索</button>
+            </div>
+            <div class="syfe-rag__summary" id="syfe-rag-summary">同步索引后即可检索。</div>
+            <div class="syfe-rag__results" id="syfe-rag-results"></div>
+            <details class="syfe-rag__files">
+                <summary>已索引文件</summary>
+                <div id="syfe-rag-files" class="syfe-rag__file-list"></div>
+            </details>
+        </div>`,
+    });
+
+    const root = dialog.element;
+    const $ = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+    const statusEl = $<HTMLElement>("#syfe-rag-status");
+    const summaryEl = $<HTMLElement>("#syfe-rag-summary");
+    const resultsEl = $<HTMLElement>("#syfe-rag-results");
+    const filesEl = $<HTMLElement>("#syfe-rag-files");
+    const queryEl = $<HTMLInputElement>("#syfe-rag-query");
+    const filterEl = $<HTMLInputElement>("#syfe-rag-filter");
+
+    let results: LocalRagSearchResult[] = [];
+    const editedText = new Map<string, string>();
+    const expanded = new Set<string>();
+    const chunkState = new Map<string, {path: string; chunkIndex: number; chunkCount: number; text: string; hasPrev: boolean; hasNext: boolean}>();
+
+    const configFromForm = (): AiRagConfig => normalizeAiRagConfig({
+        version: 1,
+        chunkSize: Number($<HTMLInputElement>("#syfe-rag-chunk-size").value),
+        chunkOverlap: Number($<HTMLInputElement>("#syfe-rag-chunk-overlap").value),
+        topK: Number($<HTMLInputElement>("#syfe-rag-topk").value),
+        scoreThreshold: Number($<HTMLInputElement>("#syfe-rag-threshold").value),
+        hybrid: $<HTMLInputElement>("#syfe-rag-hybrid").checked,
+        targetFolders: $<HTMLInputElement>("#syfe-rag-folders").value.split(/[,\n]/),
+        excludePatterns: $<HTMLTextAreaElement>("#syfe-rag-exclude").value.split(/\n/),
+    });
+
+    const fillForm = (config: AiRagConfig) => {
+        $<HTMLInputElement>("#syfe-rag-chunk-size").value = String(config.chunkSize);
+        $<HTMLInputElement>("#syfe-rag-chunk-overlap").value = String(config.chunkOverlap);
+        $<HTMLInputElement>("#syfe-rag-topk").value = String(config.topK);
+        $<HTMLInputElement>("#syfe-rag-threshold").value = String(config.scoreThreshold);
+        $<HTMLInputElement>("#syfe-rag-hybrid").checked = config.hybrid;
+        $<HTMLInputElement>("#syfe-rag-folders").value = config.targetFolders.join(", ");
+        $<HTMLTextAreaElement>("#syfe-rag-exclude").value = config.excludePatterns.join("\n");
+    };
+
+    const refreshStatus = async () => {
+        const status = await getAiRagStatus();
+        statusEl.textContent = status.hasIndex
+            ? `已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}`
+            : "尚未建立索引，点击「同步索引」扫描库内 Markdown / HTML / TXT";
+        const indexed = await listAiRagIndexedFiles();
+        filesEl.innerHTML = indexed.length
+            ? indexed.map(f => `<div class="syfe-rag__file"><span title="${esc(f.path)}">${esc(f.path)}</span><span>${f.chunks} 块</span></div>`).join("")
+            : `<div class="syfe-rag__empty">暂无索引文件</div>`;
+        return status;
+    };
+
+    const renderResults = () => {
+        summaryEl.textContent = results.length ? `命中 ${results.length} 个分块` : "没有匹配的分块。可尝试同步索引、关闭阈值或改关键词。";
+        resultsEl.innerHTML = results.map((r, i) => {
+            const key = resultKey(r);
+            const isOpen = expanded.has(key);
+            const active = chunkState.get(key);
+            const text = editedText.get(key) ?? active?.text ?? r.text;
+            const chunkIndex = active?.chunkIndex ?? r.chunkIndex;
+            const chunkCount = active?.chunkCount ?? r.chunkCount;
+            return `<div class="syfe-rag__result" data-result-index="${i}" data-result-key="${esc(key)}">
+                <div class="syfe-rag__result-head">
+                    <div class="syfe-rag__result-path" title="${esc(r.path)}">${esc(r.path)} <span class="syfe-rag__badge">块 ${chunkIndex + 1}/${chunkCount}</span></div>
+                    <div class="syfe-rag__result-score">${esc(formatScore(r))}</div>
+                </div>
+                <div class="syfe-rag__result-snippet">${esc(r.snippet)}</div>
+                <div class="syfe-rag__result-actions">
+                    <button class="b3-button b3-button--outline" data-act="toggle" data-idx="${i}">${isOpen ? "收起编辑" : "展开编辑"}</button>
+                    <button class="b3-button b3-button--outline" data-act="insert" data-idx="${i}">${options.onInsert ? "插入对话" : "复制片段"}</button>
+                    <button class="b3-button b3-button--text" data-act="open" data-idx="${i}">打开笔记</button>
+                </div>
+                ${isOpen ? `<div class="syfe-rag__editor">
+                    <div class="syfe-rag__editor-bar">
+                        <button class="b3-button b3-button--outline" data-act="prev" data-idx="${i}" ${active?.hasPrev ? "" : "disabled"}>上一块</button>
+                        <span class="syfe-rag__editor-info">块 ${chunkIndex + 1}/${chunkCount}${active?.hasPrev === false && chunkIndex === 0 ? " · 首个块" : ""}</span>
+                        <button class="b3-button b3-button--outline" data-act="next" data-idx="${i}" ${active?.hasNext ? "" : "disabled"}>下一块</button>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--outline" data-act="merge-next" data-idx="${i}" ${active?.hasNext ? "" : "disabled"} title="合并下一块并去除首尾重叠">合并下一块</button>
+                    </div>
+                    <textarea class="b3-text-field syfe-rag__editor-text" data-editor="${esc(key)}" rows="8">${esc(text)}</textarea>
+                </div>` : ""}
+            </div>`;
+        }).join("");
+    };
+
+    const loadChunk = async (i: number, chunkIndex: number, mergeNext = false) => {
+        const r = results[i];
+        if (!r) return;
+        const key = resultKey(r);
+        if (mergeNext) {
+            const next = await getRagChunkContext(r.path, chunkIndex + 1);
+            const currentText = editedText.get(key) ?? chunkState.get(key)?.text ?? r.text;
+            if (next) {
+                editedText.set(key, mergeOverlap(currentText, next.text));
+                const cur = await getRagChunkContext(r.path, chunkIndex) || {
+                    path: r.path, chunkIndex, chunkCount: r.chunkCount, text: currentText, hasPrev: chunkIndex > 0, hasNext: true,
+                };
+                chunkState.set(key, {...cur, hasNext: next.hasNext, text: editedText.get(key) || currentText});
+            }
+            renderResults();
+            return;
+        }
+        const ctx = await getRagChunkContext(r.path, chunkIndex);
+        if (!ctx) return;
+        chunkState.set(key, ctx);
+        editedText.set(key, ctx.text);
+        renderResults();
+    };
+
+    resultsEl.addEventListener("input", ev => {
+        const target = ev.target as HTMLElement;
+        const key = target.dataset?.editor;
+        if (key && target instanceof HTMLTextAreaElement) editedText.set(key, target.value);
+    });
+
+    resultsEl.addEventListener("click", async ev => {
+        const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-act]");
+        if (!btn) return;
+        const i = Number(btn.dataset.idx);
+        const r = results[i];
+        if (!r) return;
+        const key = resultKey(r);
+        const act = btn.dataset.act || "";
+        if (act === "toggle") {
+            if (expanded.has(key)) {
+                expanded.delete(key);
+            } else {
+                expanded.add(key);
+                const ctx = await getRagChunkContext(r.path, r.chunkIndex);
+                if (ctx) {
+                    chunkState.set(key, ctx);
+                    if (!editedText.has(key)) editedText.set(key, ctx.text);
+                }
+            }
+            renderResults();
+        } else if (act === "prev" || act === "next") {
+            const cur = chunkState.get(key);
+            const target = (cur?.chunkIndex ?? r.chunkIndex) + (act === "next" ? 1 : -1);
+            await loadChunk(i, target);
+        } else if (act === "merge-next") {
+            const cur = chunkState.get(key);
+            await loadChunk(i, cur?.chunkIndex ?? r.chunkIndex, true);
+        } else if (act === "insert") {
+            const cur = chunkState.get(key);
+            const text = editedText.get(key) ?? r.text;
+            const chunkIndex = cur?.chunkIndex ?? r.chunkIndex;
+            const block = `【RAG 片段：${r.path}（块 ${chunkIndex + 1}/${r.chunkCount}）】\n${text}`;
+            if (options.onInsert) {
+                options.onInsert(block);
+                showMessage("已插入 AI 对话输入框", 1800, "info");
+            } else {
+                try {
+                    await navigator.clipboard.writeText(block);
+                    showMessage("已复制 RAG 片段", 1800, "info");
+                } catch {
+                    showMessage("复制失败，请手动在编辑框中复制", 2200, "error");
+                }
+            }
+        } else if (act === "open") {
+            try {
+                const anyPlugin = plugin as any;
+                if (typeof anyPlugin.openMarkdown === "function") anyPlugin.openMarkdown(r.path);
+                else if (typeof anyPlugin.openFile === "function") anyPlugin.openFile(r.path);
+                else showMessage("当前环境无法打开该文件", 1800, "error");
+            } catch (e) {
+                showMessage(`打开失败：${(e as Error)?.message || e}`, 2400, "error");
+            }
+        }
+    });
+
+    const runSearch = async () => {
+        const query = queryEl.value.trim();
+        if (!query) {
+            showMessage("请输入检索内容", 1600, "info");
+            queryEl.focus();
+            return;
+        }
+        const btn = $<HTMLButtonElement>("#syfe-rag-search");
+        btn.disabled = true;
+        btn.textContent = "检索中…";
+        summaryEl.textContent = "正在检索索引…";
+        try {
+            const config = configFromForm();
+            const hits = await searchLocalRag(query, {config, keywordFilter: filterEl.value});
+            results = hits;
+            editedText.clear();
+            expanded.clear();
+            chunkState.clear();
+            renderResults();
+        } catch (e) {
+            results = [];
+            resultsEl.innerHTML = "";
+            summaryEl.textContent = `检索失败：${(e as Error)?.message || e}`;
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "检索";
+        }
+    };
+
+    $<HTMLButtonElement>("#syfe-rag-search").addEventListener("click", () => void runSearch());
+    queryEl.addEventListener("keydown", ev => {
+        if (ev.key === "Enter" && !ev.isComposing) {
+            ev.preventDefault();
+            void runSearch();
+        }
+    });
+
+    $<HTMLButtonElement>("#syfe-rag-save-config").addEventListener("click", async () => {
+        try {
+            const saved = await saveAiRagConfig(configFromForm());
+            fillForm(saved);
+            showMessage("RAG 设置已保存", 1600, "info");
+            await refreshStatus();
+        } catch (e) {
+            showMessage(`保存失败：${(e as Error)?.message || e}`, 2600, "error");
+        }
+    });
+
+    $<HTMLButtonElement>("#syfe-rag-sync").addEventListener("click", async () => {
+        const btn = $<HTMLButtonElement>("#syfe-rag-sync");
+        btn.disabled = true;
+        btn.textContent = "同步中…";
+        try {
+            const config = await saveAiRagConfig(configFromForm());
+            fillForm(config);
+            statusEl.textContent = "正在扫描库内文件…";
+            const result = await syncAiRagIndex({
+                config,
+                onProgress: (done, total) => {
+                    statusEl.textContent = `同步索引 ${done}/${total}…`;
+                },
+            });
+            await refreshStatus();
+            const extra = result.errors.length ? `，${result.errors.length} 个错误` : "";
+            showMessage(`索引完成：${result.files} 个文件 / ${result.chunks} 个分块（新增 ${result.added}，更新 ${result.updated}，移除 ${result.removed}，未变 ${result.unchanged}）${extra}`, 3200, result.errors.length ? "error" : "info");
+        } catch (e) {
+            showMessage(`同步失败：${(e as Error)?.message || e}`, 3000, "error");
+            await refreshStatus();
+        } finally {
+            btn.disabled = false;
+            btn.textContent = "同步索引";
+        }
+    });
+
+    $<HTMLButtonElement>("#syfe-rag-clear").addEventListener("click", () => {
+        confirm("清空 RAG 索引", "确定删除本地 RAG 索引文件吗？只删除索引缓存，不会改动任何笔记，之后可重新同步。", () => {
+            void clearAiRagIndex().then(async () => {
+                results = [];
+                resultsEl.innerHTML = "";
+                summaryEl.textContent = "索引已清空。";
+                await refreshStatus();
+                showMessage("已清空 RAG 索引", 1800, "info");
+            }).catch(e => showMessage(`清空失败：${(e as Error)?.message || e}`, 2600, "error"));
+        }, () => {});
+    });
+
+    void getAiRagStatus().then(status => {
+        fillForm(status.config);
+        if (options.initialQuery) queryEl.value = options.initialQuery;
+        return refreshStatus();
+    }).then(status => {
+        if (status.hasIndex && options.initialQuery) void runSearch();
+    }).catch(e => {
+        statusEl.textContent = `加载失败：${(e as Error)?.message || e}`;
+    });
+
+    return dialog;
+}
