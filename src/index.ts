@@ -480,6 +480,37 @@ import {
     spliceTranscriptSegments,
 } from "./utils/audio-retry-failed-parts";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
+import {openAudioFileInfoDialog, openAudioDiagnosticsDialog} from "./components/audio-info-dialogs";
+import {openTranscriptNoteSplitDialog, openTranscriptNoteMergeDialog} from "./components/audio-transcript-note-dialog";
+import {
+    applyNoteTranscriptMerge as applyNoteTranscriptMergeImpl,
+    applyNoteTranscriptSplit as applyNoteTranscriptSplitImpl,
+    describeNoteTranscriptEditOutcome as describeNoteTranscriptEditOutcomeImpl,
+    estimateNoteSplitTimes as estimateNoteSplitTimesImpl,
+    locateNoteLineSegments as locateNoteLineSegmentsImpl,
+    mergeSelectionLineIndexes as mergeSelectionLineIndexesImpl,
+    noteSplitTimesProblem as noteSplitTimesProblemImpl,
+    parseNoteTimecode as parseNoteTimecodeImpl,
+    parseNoteTranscriptLine as parseNoteTranscriptLineImpl,
+    parseNoteTranscriptLines as parseNoteTranscriptLinesImpl,
+    prepareNoteTranscriptMerge as prepareNoteTranscriptMergeImpl,
+    prepareNoteTranscriptSplit as prepareNoteTranscriptSplitImpl,
+    renderNoteTranscriptLine as renderNoteTranscriptLineImpl,
+    replaceNoteLineRange as replaceNoteLineRangeImpl,
+    resolveNoteAudioLinkTarget as resolveNoteAudioLinkTargetImpl,
+    splitTextsAtSelection as splitTextsAtSelectionImpl,
+} from "./utils/audio-transcript-note-edit";
+import {
+    formatAudioFileInfo as formatAudioFileInfoImpl,
+    inferContainerAndCodec as inferAudioContainerAndCodecImpl,
+    inspectAudioFile as inspectAudioFileImpl,
+    parseWavHeaderInfo as parseWavHeaderInfoImpl,
+} from "./utils/audio-file-info";
+import {
+    collectAudioDiagnostics as collectAudioDiagnosticsImpl,
+    formatAudioDiagnostics as formatAudioDiagnosticsImpl,
+    looksLikeSystemAudioLabel as looksLikeSystemAudioLabelImpl,
+} from "./utils/audio-diagnostics";
 import {
     openAudioRecordingPanelDialog,
     resetAudioRecordingPanelInfoCacheForTest,
@@ -2007,6 +2038,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onload(): Promise<void> {
+        try {
+            (window as any).__syfeTranscriptNoteMenu = {
+                split: (range?: {from?: number; to?: number}) => this.openTranscriptLineSplit(range),
+                merge: (range?: {from?: number; to?: number}) => this.openTranscriptMergeLines(range),
+            };
+        } catch {
+            // 非浏览器宿主忽略
+        }
         // 页签工厂必须在任何 await 之前注册：思源恢复上次布局时会同步查找活动页签
         // 的模型工厂，注册晚了启动就会显示「此页签的插件暂不可用…」（原先是放到
         // 邮箱/网盘等初始化之后才 addTab）。真正的 init 由 deferredTabConfig 的闸门
@@ -3143,6 +3182,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioTools",
             hotkey: "",
             callback: () => this.openAudioTools(),
+        });
+        this.addCommand({
+            langKey: "openAudioFileInfo",
+            hotkey: "",
+            callback: () => this.openAudioFileInfo(),
+        });
+        this.addCommand({
+            langKey: "openAudioDiagnostics",
+            hotkey: "",
+            callback: () => this.openAudioDiagnostics(),
+        });
+        this.addCommand({
+            langKey: "splitTranscriptLineSelection",
+            hotkey: "",
+            callback: () => {
+                void this.openTranscriptLineSplit();
+            },
+        });
+        this.addCommand({
+            langKey: "mergeTranscriptLines",
+            hotkey: "",
+            callback: () => {
+                void this.openTranscriptMergeLines();
+            },
         });
         this.addCommand({
             langKey: "openAudioRecordingPanel",
@@ -5611,6 +5674,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     onunload(): void {
         try {
+            if ((window as any).__syfeTranscriptNoteMenu) (window as any).__syfeTranscriptNoteMenu = null;
+        } catch { /* ignore */ }
+        try {
             this.audioTranscriptionQueueRunner?.stop();
             if (this.audioTranscriptionQueue) void this.audioTranscriptionQueue.flush();
         } catch { /* ignore */ }
@@ -7514,6 +7580,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return target;
     }
 
+    // 命令/脚本用:打开当前音频页签的音频文件信息
+    openAudioFileInfo(path?: string): string {
+        const target = path || getActiveMediaPath(this as any, true);
+        if (!target) {
+            showMessage("请先打开一个音频页签，或从文件树选择音频文件", 3000, "info");
+            return "";
+        }
+        openAudioFileInfoDialog(this, target);
+        return target;
+    }
+
+    // 命令/脚本用:打开音频系统诊断报告
+    openAudioDiagnostics() {
+        return openAudioDiagnosticsDialog(this);
+    }
+
+    // 命令/右键菜单用:把当前笔记选中的文字拆分为另一位说话人
+    async openTranscriptLineSplit(selection?: {from?: number; to?: number; start?: number; end?: number}) {
+        return openTranscriptNoteSplitDialog(this as any, selection);
+    }
+
+    // 命令/右键菜单用:合并当前笔记选中的连续转写行
+    async openTranscriptMergeLines(selection?: {from?: number; to?: number; start?: number; end?: number}) {
+        return openTranscriptNoteMergeDialog(this as any, selection);
+    }
+
     // 命令/脚本用:打开录音面板（只读展示当前笔记/音频引用录音的侧车摘要与参与者）
     openAudioRecordingPanel(path?: string): string {
         openAudioRecordingPanelDialog(this as any, path);
@@ -8416,6 +8508,135 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             frames: result.channels[0]?.length || 0,
             samples: result.channels.map(ch => Array.from(ch)),
         };
+    }
+
+    // 测试/脚本用:笔记内转写行拆分/合并纯函数与准备（0.6.320）
+    audioNoteTranscriptParseForTest(line: string, notePath?: string) {
+        return parseNoteTranscriptLineImpl(line, 0, notePath);
+    }
+
+    audioNoteTranscriptParseAllForTest(markdown: string, notePath?: string) {
+        return parseNoteTranscriptLinesImpl(markdown, notePath);
+    }
+
+    audioNoteTranscriptMatchForTest(line: string, doc: any, notePath?: string) {
+        const parsed = parseNoteTranscriptLineImpl(line, 0, notePath);
+        if (!parsed) return null;
+        return locateNoteLineSegmentsImpl(parsed, doc);
+    }
+
+    audioNoteTranscriptSplitTextsForTest(line: string, start: number, end: number, notePath?: string) {
+        const parsed = parseNoteTranscriptLineImpl(line, 0, notePath);
+        if (!parsed) return null;
+        return splitTextsAtSelectionImpl(parsed, start, end);
+    }
+
+    audioNoteTranscriptSplitTimesForTest(texts: any, lineStart: number, lineEnd: number) {
+        const est = estimateNoteSplitTimesImpl(lineStart, lineEnd, texts);
+        return {
+            ...est,
+            problem: noteSplitTimesProblemImpl(texts, lineStart, lineEnd, est.start, est.end),
+            problemInverted: noteSplitTimesProblemImpl(texts, lineStart, lineEnd, est.end, est.start),
+        };
+    }
+
+    audioNoteTranscriptRenderForTest(line: string, start: number, speaker: string, text: string, notePath?: string) {
+        const parsed = parseNoteTranscriptLineImpl(line, 0, notePath);
+        if (!parsed) return null;
+        return renderNoteTranscriptLineImpl(parsed, start, speaker, text);
+    }
+
+    audioNoteTranscriptReplaceForTest(markdown: string, startLine: number, endLine: number, replacement: string[]) {
+        return replaceNoteLineRangeImpl(markdown, startLine, endLine, replacement);
+    }
+
+    audioNoteTranscriptMergeIndexesForTest(markdown: string, start: number, end: number) {
+        return mergeSelectionLineIndexesImpl(markdown, start, end);
+    }
+
+    audioNoteTranscriptResolveAudioForTest(target: string, notePath?: string) {
+        return resolveNoteAudioLinkTargetImpl(target, notePath);
+    }
+
+    audioNoteTranscriptParseTimeForTest(text: string) {
+        return parseNoteTimecodeImpl(text);
+    }
+
+    async audioNoteTranscriptPrepareSplitForTest(selection?: any) {
+        const res = await prepareNoteTranscriptSplitImpl(this, selection);
+        if (!res.ok) return res;
+        return {
+            ok: true,
+            plan: {
+                notePath: res.plan.notePath,
+                line: res.plan.line,
+                audioPath: res.plan.audioPath,
+                texts: res.plan.texts,
+                lineStart: res.plan.lineStart,
+                lineEnd: res.plan.lineEnd,
+                estimatedStart: res.plan.estimatedStart,
+                estimatedEnd: res.plan.estimatedEnd,
+                speakers: res.plan.speakers,
+                originalSpeaker: res.plan.originalSpeaker,
+                docFound: res.plan.docFound,
+                span: res.plan.span,
+                keptFiles: res.plan.keptFiles,
+            },
+        };
+    }
+
+    async audioNoteTranscriptPrepareMergeForTest(selection?: any) {
+        const res = await prepareNoteTranscriptMergeImpl(this, selection);
+        if (!res.ok) return res;
+        return {
+            ok: true,
+            plan: {
+                notePath: res.plan.notePath,
+                rows: res.plan.rows,
+                startLine: res.plan.startLine,
+                endLine: res.plan.endLine,
+                audioPath: res.plan.audioPath,
+                mergedText: res.plan.mergedText,
+                start: res.plan.start,
+                end: res.plan.end,
+                speakers: res.plan.speakers,
+                docFound: res.plan.docFound,
+                span: res.plan.span,
+                keptFiles: res.plan.keptFiles,
+            },
+        };
+    }
+
+    audioNoteTranscriptDescribeForTest(kind: "split" | "merge", outcome: any, extra?: any) {
+        return describeNoteTranscriptEditOutcomeImpl(kind, outcome, extra);
+    }
+
+    // 测试/脚本用:音频文件信息与系统诊断（0.6.320）
+    audioFileInfoParseWavForTest(bytes: ArrayBuffer | Uint8Array | number[]) {
+        const data = Array.isArray(bytes) ? Uint8Array.from(bytes) : bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+        return parseWavHeaderInfoImpl(data);
+    }
+
+    inferAudioFileContainerForTest(path: string) {
+        return inferAudioContainerAndCodecImpl(path);
+    }
+
+    formatAudioFileInfoForTest(info: any) {
+        return formatAudioFileInfoImpl(info);
+    }
+
+    async inspectAudioFileForTest(path: string) {
+        const info = await inspectAudioFileImpl(this, path);
+        return {info, markdown: formatAudioFileInfoImpl(info)};
+    }
+
+    async collectAudioDiagnosticsForTest() {
+        const report = await collectAudioDiagnosticsImpl(this);
+        return {report, markdown: formatAudioDiagnosticsImpl(report)};
+    }
+
+    audioDiagnosticsSystemAudioLabelForTest(label: string) {
+        return looksLikeSystemAudioLabelImpl(label);
     }
 
     // 测试/脚本用:转换音频为 WAV(支持声道降混模式)
@@ -12027,6 +12248,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cleanupNoiseGateThresholdDbInput = cleanupGateDb;
         this.cleanupLevelingEnabledInput = cleanupLevelEnabled;
         this.cleanupLevelingMakeupDbInput = cleanupLevelDb;
+        const audioDiagnosticsBtn = document.createElement("button");
+        audioDiagnosticsBtn.className = "b3-button b3-button--outline";
+        audioDiagnosticsBtn.textContent = "打开音频系统诊断…";
+        audioDiagnosticsBtn.addEventListener("click", () => openAudioDiagnosticsDialog(this));
+        addRow(
+            "media",
+            "音频系统诊断",
+            "汇总当前环境的 AudioContext / OfflineAudioContext 支持、AudioContext 采样率、MediaRecorder MIME 支持、可用音频输入/输出设备（标记系统声音）、WAV 16/24/32f 输出能力与音频清理桌面/移动上限；报告可一键复制用于排查问题。",
+            audioDiagnosticsBtn,
+        );
 
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");

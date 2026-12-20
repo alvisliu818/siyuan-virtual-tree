@@ -144,6 +144,8 @@ export interface IPluginForMediaTab {
     // 时间戳标记持久化(插件存储)
     loadData(key: string): Promise<any>;
     saveData(key: string, data: any): Promise<void>;
+    openAudioFileInfo?(path?: string): string;
+    openAudioDiagnostics?(): any;
 }
 
 // 快捷键默认值(可在设置面板改,空 = 禁用)
@@ -410,6 +412,8 @@ function buildPlayerDOM(container: HTMLElement): PlayerDOM {
                 <button class="b3-button b3-button--text" data-action="transcribe" title="调用音频转写服务生成文字/字幕/摘要">转写</button>
                 <button class="b3-button b3-button--text" data-action="edittranscript" title="编辑已有转写：逐段修改、拆分/合并、说话人重命名、试听与回写">编辑转写</button>
                 <button class="b3-button b3-button--text" data-action="audiotools" title="切分音频、转换 WAV、清理噪声">音频工具</button>
+                <button class="b3-button b3-button--text" data-action="fileinfo" title="查看当前音频容器/编码/时长/采样率/码率信息">文件信息</button>
+                <button class="b3-button b3-button--text" data-action="diagnostics" title="查看音频能力、设备与清理上限诊断报告">诊断</button>
                 <button class="b3-button b3-button--text" data-action="recordingpanel" title="查看当前录音的侧车摘要、参与者与转写信息">录音面板</button>
 <button class="b3-button b3-button--text" data-action="transcribequeue" title="查看并运行批量录音转写队列">转写队列</button>
                 <button class="b3-button b3-button--text" data-action="save" title="另存为">另存为</button>
@@ -2373,6 +2377,12 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 break;
             case "audiotools":
                 if (path) openAudioToolsDialog(plugin, path);
+                break;
+            case "fileinfo":
+                if (path) plugin.openAudioFileInfo?.(path);
+                break;
+            case "diagnostics":
+                plugin.openAudioDiagnostics?.();
                 break;
             case "recordingpanel":
                 if (path) openAudioRecordingPanelDialog(plugin, path);

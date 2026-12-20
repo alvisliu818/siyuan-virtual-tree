@@ -1846,6 +1846,13 @@ export function showFileTreeMenu(
                         void actions.plugin.openAudioTools?.(path);
                     },
                 });
+                menu.addItem({
+                    icon: "iconInfo",
+                    label: "音频文件信息…",
+                    click: () => {
+                        void actions.plugin.openAudioFileInfo?.(path);
+                    },
+                });
             }
         }
     }
