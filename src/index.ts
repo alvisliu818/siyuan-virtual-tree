@@ -10289,7 +10289,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const mediaFloatInfo = document.createElement("span");
         mediaFloatInfo.style.opacity = ".7";
         mediaFloatInfo.textContent = "默认启用";
-        addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动、视频可拖动右下角缩放的悬浮窗（悬浮视频尺寸会记忆，可回到播放器）；音频支持同名 .lrc/.srt/.vtt/.ass 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨；视频步进支持逐帧 / 关键帧（MP4/WebM 容器索引）/ 5 秒三档，步长按钮与 Shift+←/→ 切换；支持当前视频帧复制到剪贴板或保存为资源并插入笔记；「+ 队列」把当前时间按升序插入笔记里媒体嵌入行下方的时间戳队列；画面比例（自动/4:3/16:9）、横竖屏方向、循环模式与画面偏好会持久化，Alt+←/→ 粗调 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环", mediaFloatInfo);
+        addRow("media", "悬浮播放 / 歌词字幕 / 画面偏好", "媒体页签工具栏「悬浮」可把正在播放的音频/视频放入右上角可拖动、视频可拖动右下角缩放的悬浮窗（悬浮视频尺寸会记忆，可回到播放器）；音频支持同名 .lrc/.srt/.vtt/.ass 与内嵌歌词滚动高亮面板，视频支持同名字幕原生字幕轨；视频步进支持逐帧 / 关键帧（MP4/WebM 容器索引）/ 5 秒三档，步长按钮与 Shift+←/→ 切换；支持当前视频帧复制到剪贴板或保存为资源并插入笔记；「+ 队列」把当前时间按升序插入笔记里媒体嵌入行下方的时间戳队列；画面比例（自动/4:3/16:9）、横竖屏方向、循环模式与画面偏好会持久化，Alt+←/→ 粗调 30 秒。```media 与 ```playlist 块自动为本地音视频加载同名歌词/字幕条，```media 支持 loop: true 区间循环；本地音频另支持工具栏「波形」开关（分块异步生成 512 桶峰值波形画布，点击/拖动/键盘定位、进度高亮、A-B 循环底色与书签/章节标记叠加，缓存内容键 LRU）与「语音增强」实时 WebAudio 链（高通 + 动态压缩 + 补偿增益，偏好持久化）", mediaFloatInfo);
 
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");
