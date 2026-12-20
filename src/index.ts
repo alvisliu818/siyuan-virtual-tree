@@ -35,7 +35,7 @@ import {disposeAllGlobal, onDispose} from "./utils/disposal";
 import {disposeAll} from "./editor/model-manager";
 import {notifyCm6RenderConfigChanged} from "./editor/cm6-render";
 import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
-import {createImageTabConfig, openImageTab} from "./tabs/image-tab";
+import {createImageTabConfig, openImageTab, getActiveImagePath} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
 import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
@@ -177,7 +177,8 @@ import {openTopbarOrganizerDialog} from "./components/topbar-organizer-dialog";
 import {openQuickSwitcherDialog} from "./components/quick-switcher-dialog";
 import {disposeTopbarOrganizer, initTopbarOrganizer} from "./utils/topbar-organizer";
 import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
-import {disposeStatusOrganizer, initStatusOrganizer} from "./utils/status-organizer";
+import {disposeStatusOrganizer, initStatusOrganizer, listStatusItems} from "./utils/status-organizer";
+import {buildRibbonDiagnostics, copyRibbonDiagnostics} from "./utils/ribbon-diagnostics";
 import {
     clearMessages as clearMessageCenter,
     disposeMessageCenter,
@@ -334,6 +335,9 @@ import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
+import {openMediaSwitcherDialog} from "./components/media-switcher-dialog";
+import {buildPlaylistM3U8, parseMediaPlaylistBlock} from "./utils/media-playlist";
+import {parseMediaSwitcherInput as parseMediaSwitcherInputForTest} from "./utils/media-switcher";
 import {loadMediaPrefs, normalizeMediaPrefs, saveMediaPrefs, MEDIA_SHORTCUT_DEFS} from "./utils/media-prefs";
 import {parseKeyframes} from "./utils/media-keyframes";
 import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
@@ -426,6 +430,18 @@ import {openDocAssistActionsDialog, runDocAssistAction, runDocAssistCleanOp, run
 import type {KeyInfoType} from "./utils/doc-highlights";
 import {openLinterDialog} from "./components/linter-dialog";
 import {openImageInfoDialog} from "./components/image-info-dialog";
+import {openImageKeywordSearchDialog} from "./components/image-search-dialog";
+import {
+    analyzeImageToClipboard as aiAnalyzeImageToClipboard,
+    clearImageAiCache as aiClearImageAiCache,
+    reanalyzeImageAiIndex as aiReanalyzeImageAiIndex,
+} from "./utils/ai-image-actions";
+import {
+    clearAllImageAiIndexes,
+    clearImageIndexManifestCache,
+    listAllImageAiIndexes,
+    searchImageAiIndexes,
+} from "./api/image-index";
 import {openAttachmentImportDialog} from "./components/attachment-import-dialog";
 import {openShareInboxDialog} from "./components/share-inbox-dialog";
 import {openAttachmentManagerDialog} from "./components/attachment-manager-dialog";
@@ -2635,6 +2651,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openMediaShortcuts",
             hotkey: "",
             callback: () => openMediaShortcutDialog(),
+        });
+        this.addCommand({
+            langKey: "openMediaSwitcher",
+            hotkey: "",
+            callback: () => this.openMediaSwitcher(),
+        });
+        this.addCommand({
+            langKey: "analyzeImageToClipboard",
+            hotkey: "",
+            callback: () => void this.aiImageAnalyzeToClipboard(),
+        });
+        this.addCommand({
+            langKey: "aiReanalyzeActiveImage",
+            hotkey: "",
+            callback: () => void this.aiImageReanalyze(),
+        });
+        this.addCommand({
+            langKey: "clearActiveImageAiCache",
+            hotkey: "",
+            callback: () => void this.aiImageClearCache(),
+        });
+        this.addCommand({
+            langKey: "searchImagesByKeywords",
+            hotkey: "",
+            callback: () => this.openImageKeywordSearch(),
+        });
+        this.addCommand({
+            langKey: "clearAllImageAiCache",
+            hotkey: "",
+            callback: () => void this.clearAllImageAiCache(),
+        });
+        this.addCommand({
+            langKey: "copyRibbonDiagnostics",
+            hotkey: "",
+            callback: () => void copyRibbonDiagnostics(this as any),
+        });
+        this.addCommand({
+            langKey: "openDockOrganizer",
+            hotkey: "",
+            callback: () => this.openDockOrganizer(),
+        });
+        this.addCommand({
+            langKey: "openStatusOrganizer",
+            hotkey: "",
+            callback: () => this.openStatusOrganizer(),
         });
         this.addCommand({
             langKey: "mediaPlayPause",
@@ -5339,6 +5400,95 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openImageInfoDialog(this, path);
     }
 
+    // 文件树右键/命令用:AI 识图并复制关键词到剪贴板
+    aiImageAnalyzeToClipboard(path?: string): Promise<string> {
+        const target = path || getActiveImagePath(this as any);
+        if (!target) {
+            showMessage("请先打开或选中一张图片", 2800, "info");
+            return Promise.resolve("");
+        }
+        return aiAnalyzeImageToClipboard(this, target).catch((e) => {
+            showMessage(`分析失败：${(e as Error)?.message || e}`, 4000, "error");
+            return "";
+        });
+    }
+
+    // 文件树右键/命令用:清除旧缓存后重新分析当前图片
+    aiImageReanalyze(path?: string): Promise<any> {
+        const target = path || getActiveImagePath(this as any);
+        if (!target) {
+            showMessage("请先打开或选中一张图片", 2800, "info");
+            return Promise.resolve(null);
+        }
+        return aiReanalyzeImageAiIndex(this, target);
+    }
+
+    // 文件树右键/命令用:清除当前图片的 AI 索引缓存
+    aiImageClearCache(path?: string): Promise<boolean> {
+        const target = path || getActiveImagePath(this as any);
+        if (!target) {
+            showMessage("请先打开或选中一张图片", 2800, "info");
+            return Promise.resolve(false);
+        }
+        return aiClearImageAiCache(this, target).catch((e) => {
+            showMessage(`清除缓存失败：${(e as Error)?.message || e}`, 3500, "error");
+            return false;
+        });
+    }
+
+    // 命令用:按关键词搜索已索引图片
+    openImageKeywordSearch(): void {
+        openImageKeywordSearchDialog(this);
+    }
+
+    // 命令/搜索弹窗用:清空全部图片 AI 索引缓存
+    async clearAllImageAiCache(): Promise<number> {
+        const all = await listAllImageAiIndexes(this as any).catch(() => []);
+        if (!all.length) {
+            showMessage("当前没有已索引的图片", 2400, "info");
+            return 0;
+        }
+        if (!window.confirm(`确定清空全部 ${all.length} 张图片的 AI 索引缓存吗？`)) return 0;
+        // 复用弹窗同款清空逻辑
+        const count = await clearAllImageAiIndexes(this as any);
+        clearImageIndexManifestCache();
+        showMessage(`已清空 ${count} 张图片的 AI 索引缓存`, 2600, "info");
+        return count;
+    }
+
+    // 命令/脚本用:打开停靠栏整理（隐藏/分组/快速菜单）
+    openDockOrganizer(): void {
+        openDockOrganizerDialog(this as any);
+    }
+
+    // 命令/脚本用:打开状态栏整理（隐藏/排序/模式/改写规则/布局）
+    openStatusOrganizer(): void {
+        openStatusOrganizerDialog(this as any);
+    }
+
+    // 命令/脚本用:复制停靠栏 / 状态栏诊断 JSON
+    copyRibbonDiagnostics(): Promise<boolean> {
+        return copyRibbonDiagnostics(this as any);
+    }
+
+    // 测试/诊断用:读取停靠栏 / 状态栏整理快照
+    getRibbonDiagnosticsForTest(): ReturnType<typeof buildRibbonDiagnostics> {
+        return buildRibbonDiagnostics(this as any);
+    }
+
+    // 测试/诊断用:读取当前状态栏整理快照（含模式与规则）
+    getStatusOrganizerItemsForTest(): any[] {
+        return listStatusItems().map(item => ({...item}));
+    }
+    async searchIndexedImagesForTest(query: string): Promise<Array<{path: string; title: string; score: number; matched: string[]}>> {
+        const all = await listAllImageAiIndexes(this as any);
+        return searchImageAiIndexes(all, query).map(r => ({path: r.index.path, title: r.index.title, score: r.score, matched: r.matched}));
+    }
+
+    clearImageIndexManifestCacheForTest(): void {
+        clearImageIndexManifestCache();
+    }
+
     // 脚本/测试用:读取图片尺寸与 EXIF
     readImageMetadata(path: string): ReturnType<typeof readImageMetadataData> {
         return readImageMetadataData(path);
@@ -6220,6 +6370,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:打开媒体播放快捷键与切换策略设置
     openMediaShortcuts(): void {
         openMediaShortcutDialog();
+    }
+
+    // 命令/脚本用:打开媒体切换器（路径 / URL / 视频 ID / 拖入本地文件）
+    openMediaSwitcher(): void {
+        openMediaSwitcherDialog(this as any);
+    }
+
+    // 测试/诊断用:解析媒体切换器输入与生成播放列表 M3U8（不触发 UI/下载）
+    parseMediaSwitcherInputForTest(raw: string): ReturnType<typeof parseMediaSwitcherInputForTest> {
+        return parseMediaSwitcherInputForTest(raw);
+    }
+
+    buildPlaylistM3U8ForTest(source: string, resolveLocalPath?: (url: string) => string | null | undefined, workspaceDir?: string): string {
+        return buildPlaylistM3U8(parseMediaPlaylistBlock(source), resolveLocalPath, workspaceDir);
     }
 
     // 命令/脚本用:对当前可见媒体页签执行播放动作
@@ -9008,13 +9172,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         dockOrganizerBtn.className = "b3-button b3-button--outline";
         dockOrganizerBtn.textContent = "管理停靠栏图标…";
         dockOrganizerBtn.addEventListener("click", () => openDockOrganizerDialog(this as any));
-        addRow("appearance", "停靠栏整理", "从 Obsidian ribbon-organizer 迁移的最小版：勾选隐藏左侧/右侧停靠栏图标，按 data-type 持久化，升级或重新布局后仍保持；插件停用时自动恢复，不移动图标顺序", dockOrganizerBtn);
+        addRow("appearance", "停靠栏整理", "从 Obsidian ribbon-organizer 按功能并入：勾选隐藏左侧/右侧停靠栏图标，按 data-type 持久化；用 ↑ / ↓ 调整顺序、给相邻图标填分组名显示分隔线；可创建「快速菜单」——在停靠栏显示自定义按钮，点击弹出本插件命令列表（可编辑名称/emoji 图标/命令显示名、插入分隔线、调整顺序、删除）；支持复制诊断 JSON。插件停用时自动恢复隐藏与顺序，不移动图标", dockOrganizerBtn);
 
         const statusOrganizerBtn = document.createElement("button");
         statusOrganizerBtn.className = "b3-button b3-button--outline";
         statusOrganizerBtn.textContent = "管理状态栏图标…";
         statusOrganizerBtn.addEventListener("click", () => openStatusOrganizerDialog(this as any));
-        addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 的状态栏能力迁移：勾选隐藏状态栏条目，并用 ↑ / ↓ 在左侧或右侧内调整顺序；按 data-statusbar-entry 持久化；插件停用时自动恢复隐藏项并尽量还原顺序", statusOrganizerBtn);
+        addRow("appearance", "状态栏整理", "从 Obsidian ribbon-organizer 按功能并入：勾选隐藏状态栏条目，并用 ↑ / ↓ 在左侧或右侧内调整顺序；每个条目可设置显示模式（完整 / 紧凑 12em 省略并悬停看原文 / 仅图标）与文本改写规则（find 模板支持 {占位符} 捕获，replace 回填捕获内容，可加 emoji/思源图标与图标色/文字色，首条匹配生效；支持从当前文本/已采集样本自动生成模板）；支持状态栏「宽屏」布局与复制诊断 JSON。按 data-statusbar-entry 持久化；插件停用时自动恢复隐藏项、原始文本、图标、标题、颜色与顺序", statusOrganizerBtn);
 
         const topbarOrganizerBtn = document.createElement("button");
         topbarOrganizerBtn.className = "b3-button b3-button--outline";

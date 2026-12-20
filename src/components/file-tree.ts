@@ -1395,6 +1395,31 @@ export function showFileTreeMenu(
                 click: () => actions.plugin.openImageInfo(path),
             });
         }
+        // AI 识图子菜单（ai-image-analyzer 文件右键菜单按功能并入）
+        if (!isDir && isImageFile(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.aiImageAnalyzeToClipboard) {
+            const plugin = actions.plugin;
+            menu.addItem({
+                icon: "iconImage",
+                label: "AI 识图",
+                submenu: [
+                    {
+                        icon: "iconCopy",
+                        label: "分析图片并复制关键词到剪贴板",
+                        click: () => void plugin.aiImageAnalyzeToClipboard?.(path),
+                    },
+                    {
+                        icon: "iconSearch",
+                        label: "重新分析（清除旧缓存后识别）",
+                        click: () => void plugin.aiImageReanalyze?.(path),
+                    },
+                    {
+                        icon: "iconTrashcan",
+                        label: "清除该图片 AI 缓存",
+                        click: () => void plugin.aiImageClearCache?.(path),
+                    },
+                ],
+            });
+        }
         if (!isDir && /\.pdf$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path) && actions.plugin?.openPdfInfo) {
             menu.addItem({
                 icon: "iconFile",

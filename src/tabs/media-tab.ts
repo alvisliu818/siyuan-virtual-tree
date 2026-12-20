@@ -837,6 +837,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     // ---- 加载媒体 ----
     async function load(target: string): Promise<void> {
         const loadSeq = ++loadEpoch;
+        const remote = /^https?:\/\//i.test(target);
         // 切到别的文件前，先收掉属于本页签的悬浮窗（停止旧媒体并释放旧 URL）
         if (hasFloatingForTab(tab)) {
             releaseFloatingForTab(tab, {revoke: true});
@@ -861,15 +862,25 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         dom.stage.innerHTML = `<div class="syfe-media__hint">加载中...(大文件可能需要几秒)</div>`;
         byteLength = 0;
         updateInfo();
-        void loadSiblings(target);
-        // 时间戳标记随文件切换(异步读存储,不挡加载)
-        marks = [];
-        renderMarks();
-        void loadMarks(plugin, target).then(list => {
-            if (loadSeq !== loadEpoch) return;
-            marks = list;
+        if (remote) {
+            // 远程直链没有同目录可切换，也不读取本地时间戳标记
+            siblings = [];
+            siblingIndex = -1;
+            dom.prevBtn.disabled = true;
+            dom.nextBtn.disabled = true;
+        } else {
+            void loadSiblings(target);
+            // 时间戳标记随文件切换(异步读存储,不挡加载)
+            marks = [];
             renderMarks();
-        });
+            void loadMarks(plugin, target).then(list => {
+                if (loadSeq !== loadEpoch) return;
+                marks = list;
+                renderMarks();
+            });
+        }
+        marks = remote ? [] : marks;
+        renderMarks();
 
         // 先释放上一个文件,避免多个大文件同时驻留内存
         releaseObjectUrl(tab);
@@ -882,20 +893,22 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         lastFrameTime = null;
         stepMode = "5s";
 
-        let buf: ArrayBuffer;
-        try {
-            buf = await readBinaryFile(target);
-        } catch (e) {
+        let buf: ArrayBuffer | null = null;
+        if (!remote) {
+            try {
+                buf = await readBinaryFile(target);
+            } catch (e) {
+                if (loadSeq !== loadEpoch) return;
+                dom.stage.innerHTML = `
+                    <div class="syfe-media__error">
+                        <div>读取失败: ${escapeHTML(String(e))}</div>
+                        <button class="b3-button b3-button--outline" data-retry>重试</button>
+                    </div>`;
+                dom.stage.querySelector("[data-retry]")?.addEventListener("click", () => load(target));
+                return;
+            }
             if (loadSeq !== loadEpoch) return;
-            dom.stage.innerHTML = `
-                <div class="syfe-media__error">
-                    <div>读取失败: ${escapeHTML(String(e))}</div>
-                    <button class="b3-button b3-button--outline" data-retry>重试</button>
-                </div>`;
-            dom.stage.querySelector("[data-retry]")?.addEventListener("click", () => load(target));
-            return;
         }
-        if (loadSeq !== loadEpoch) return;
 
         if (tab._objectUrl) {
             try {
@@ -904,12 +917,20 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                 // 忽略
             }
         }
-        const blob = new Blob([buf], {type: getMediaMime(target)});
-        const url = URL.createObjectURL(blob);
-        tab._objectUrl = url;
-        byteLength = buf.byteLength;
-        if (kind === "video" && buf.byteLength <= 256 * 1024 * 1024) {
-            videoBuffer = new Uint8Array(buf);
+        let url: string;
+        if (remote) {
+            // 远程直链直接交给 <video>/<audio>，由思源桌面端 Chromium 发起请求（不经过内核读文件）
+            tab._objectUrl = undefined;
+            videoBuffer = null;
+            url = target;
+        } else {
+            const blob = new Blob([buf!], {type: getMediaMime(target)});
+            url = URL.createObjectURL(blob);
+            tab._objectUrl = url;
+            byteLength = buf!.byteLength;
+            if (kind === "video" && buf!.byteLength <= 256 * 1024 * 1024) {
+                videoBuffer = new Uint8Array(buf!);
+            }
         }
         // 换文件后旧 A/B 点不再有意义
         loopA = null;
@@ -917,7 +938,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         abLoop = false;
         // 音频内嵌歌词（ID3 USLT / FLAC LYRICS / MP4 ©lyr 等）；外部同名歌词优先
         let embeddedLyrics: string | undefined;
-        if (kind === "audio") {
+        if (kind === "audio" && buf) {
             try {
                 const meta = parseAudioMetadata(new Uint8Array(buf));
                 if (meta.lyrics) embeddedLyrics = meta.lyrics;
@@ -1034,7 +1055,8 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         } else {
             dom.stage.appendChild(media);
         }
-        void loadSubtitle(media, target, loadSeq, embeddedLyrics);
+        if (!remote) void loadSubtitle(media, target, loadSeq, embeddedLyrics);
+        else syncSubtitleButton();
         updateInfo();
         syncToolbar();
         refreshHotkeyTitles();
@@ -1042,6 +1064,15 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
     // 用系统默认应用打开(浏览器解码失败时的兜底)
     async function openExternal(target: string): Promise<void> {
+        if (/^https?:\/\//i.test(target)) {
+            try {
+                if (typeof (plugin as any).openWebBrowser === "function") (plugin as any).openWebBrowser(target);
+                else window.open(target, "_blank");
+            } catch (e) {
+                showMessage(`打开失败: ${e}`, 3000, "error");
+            }
+            return;
+        }
         try {
             await openTreeFileWithExternalApp(target);
         } catch (e) {
