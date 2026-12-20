@@ -38,7 +38,7 @@ import {
 import {speakText} from "../voice/tts-actions";
 import {openMcpServersDialog, confirmMcpApproval} from "./mcp-servers-dialog";
 import {renderMcpApp} from "./mcp-app";
-import {aiConfirm} from "./ai-ui";
+import {aiConfirm, aiSelectItems} from "./ai-ui";
 import {buildContextMessage, collectActiveSelection, collectActiveTabContext} from "../utils/ai-context";
 import {buildRagContext, retrieveRelevantNotes, type RagHit} from "../utils/ai-rag";
 import {
@@ -87,6 +87,8 @@ import {
     getLastAiChatStoreError,
     isAiChatStoreLocked,
     loadAiChatStore,
+    limitConversationHistory,
+    MAX_PREVIOUS_MESSAGES_LIMIT,
     rememberAiPrompt,
     saveAiChatStore,
     sortedSessions,
@@ -218,7 +220,7 @@ const VAULT_MODE_KEY = "syfe-ai-vault-mode";
 function readVaultMode(): VaultToolMode {
     try {
         const saved = window.localStorage.getItem(VAULT_MODE_KEY);
-        if (saved === "read" || saved === "all" || saved === "off") return saved;
+        if (saved === "read" || saved === "no-search" || saved === "all" || saved === "off") return saved;
     } catch {
         // 忽略本地存储不可用
     }
@@ -228,6 +230,29 @@ function readVaultMode(): VaultToolMode {
 function writeVaultMode(mode: VaultToolMode): void {
     try {
         window.localStorage.setItem(VAULT_MODE_KEY, mode);
+    } catch {
+        // 忽略
+    }
+}
+
+const MAX_PREVIOUS_KEY = "syfe-ai-max-previous";
+
+function readMaxPreviousMessages(): number {
+    try {
+        const saved = window.localStorage.getItem(MAX_PREVIOUS_KEY);
+        if (saved !== null && saved !== "") {
+            const n = Number(saved);
+            if (Number.isFinite(n)) return Math.max(0, Math.min(MAX_PREVIOUS_MESSAGES_LIMIT, Math.trunc(n)));
+        }
+    } catch {
+        // 忽略
+    }
+    return MAX_PREVIOUS_MESSAGES_LIMIT;
+}
+
+function writeMaxPreviousMessages(count: number): void {
+    try {
+        window.localStorage.setItem(MAX_PREVIOUS_KEY, String(count));
     } catch {
         // 忽略
     }
@@ -307,8 +332,13 @@ export function openAiChatDialog(plugin: Plugin): void {
                     <select class="b3-select syfe-ai__vault-select" id="syfe-ai-vault-mode" title="允许 AI 使用 Vault 工具读写笔记；写操作每次都会先弹出确认">
                         <option value="off">Vault：关闭</option>
                         <option value="read">Vault：只读</option>
+                        <option value="no-search">Vault：只读不搜索</option>
                         <option value="all">Vault：可读写</option>
                     </select>
+                    <label class="syfe-ai__limit" title="每次发给模型的历史消息条数（不含本条，0-99）；只影响上下文，不会删除本地会话记录">
+                        历史
+                        <input class="b3-text-field syfe-ai__limit-input" id="syfe-ai-history-limit" type="number" min="0" max="${MAX_PREVIOUS_MESSAGES_LIMIT}" step="1" value="${MAX_PREVIOUS_MESSAGES_LIMIT}">
+                    </label>
                     <select class="b3-select syfe-ai__style-select" id="syfe-ai-style" title="对话风格（参考 Momentum AiAskChat）">
                         ${AI_CHAT_STYLE_OPTIONS.map(o => `<option value="${o.value}">风格：${o.label}</option>`).join("")}
                     </select>
@@ -603,6 +633,9 @@ export function openAiChatDialog(plugin: Plugin): void {
     let pendingSlash: AiSlashCommand | null = null;
     let vaultMode: VaultToolMode = readVaultMode();
     vaultSelect.value = vaultMode;
+    const historyLimitEl = dialog.element.querySelector("#syfe-ai-history-limit") as HTMLInputElement | null;
+    let maxPreviousMessages = readMaxPreviousMessages();
+    if (historyLimitEl) historyLimitEl.value = String(maxPreviousMessages);
     let mcpServers: McpServerConfig[] = [];
     let mcpSelection: string[] | null = readMcpSelection();
     const mcpApprovalHandler: McpApprovalHandler = {
@@ -1307,7 +1340,7 @@ export function openAiChatDialog(plugin: Plugin): void {
             }
         }
         if (systemContent) request.push({role: "system", content: systemContent});
-        for (const entry of history) {
+        for (const entry of limitConversationHistory(history, maxPreviousMessages)) {
             if (entry.content.trim()) request.push({role: entry.role, content: entry.content});
         }
 
@@ -1433,6 +1466,13 @@ export function openAiChatDialog(plugin: Plugin): void {
                                 detail: req.detail,
                                 okText: /删除/.test(req.title) ? "确认删除" : "应用",
                                 danger: /删除/.test(req.title),
+                            }),
+                            selectConfirm: req => aiSelectItems({
+                                title: req.title,
+                                message: req.message,
+                                items: req.items,
+                                okText: req.okText,
+                                danger: req.danger,
                             }),
                             openPath: async (path: string) => {
                                 if (typeof pluginAny.openMarkdown === "function") await pluginAny.openMarkdown(path);
@@ -1592,9 +1632,24 @@ export function openAiChatDialog(plugin: Plugin): void {
     });
     vaultSelect.addEventListener("change", () => {
         const val = vaultSelect.value;
-        vaultMode = val === "read" || val === "all" ? val : "off";
+        vaultMode = val === "read" || val === "no-search" || val === "all" ? val : "off";
         writeVaultMode(vaultMode);
-        statusEl.textContent = vaultMode === "off" ? "Vault 工具已关闭" : (vaultMode === "read" ? "Vault 工具：只读" : "Vault 工具：可读写（写操作需确认）");
+        statusEl.textContent = vaultMode === "off"
+            ? "Vault 工具已关闭"
+            : (vaultMode === "read"
+                ? "Vault 工具：只读"
+                : (vaultMode === "no-search"
+                    ? "Vault 工具：只读（不提供搜索/列笔记工具）"
+                    : "Vault 工具：可读写（写操作需确认）"));
+    });
+    historyLimitEl?.addEventListener("change", () => {
+        const n = Number(historyLimitEl.value);
+        maxPreviousMessages = Number.isFinite(n)
+            ? Math.max(0, Math.min(MAX_PREVIOUS_MESSAGES_LIMIT, Math.trunc(n)))
+            : MAX_PREVIOUS_MESSAGES_LIMIT;
+        historyLimitEl.value = String(maxPreviousMessages);
+        writeMaxPreviousMessages(maxPreviousMessages);
+        statusEl.textContent = `历史上下文：${maxPreviousMessages} 条`;
     });
     historyBtn.addEventListener("click", () => {
         showHistory = !showHistory;

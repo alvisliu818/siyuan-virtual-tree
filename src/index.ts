@@ -23,6 +23,7 @@ import {
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
 import {openAiAgentSkillsDialog} from "./components/ai-agent-skills-dialog";
+import {aiSelectItems} from "./components/ai-ui";
 import {
     EXTERNAL_SKILL_HOST_PLUGIN_ID,
     EXTERNAL_SKILL_HOST_VERSION,
@@ -567,6 +568,14 @@ import {
 import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImportFolder} from "./components/code-symbol-search-dialog";
 import {setPendingRef} from "./utils/file-ref";
 import {retrieveRelevantNotes} from "./utils/ai-rag";
+import {
+    executeVaultTool,
+    findVaultTextContexts,
+    isAllowedVaultFolder,
+    isAllowedVaultPath,
+    vaultToolDefinitions,
+} from "./utils/ai-vault-tools";
+import {limitConversationHistory} from "./utils/ai-chat-history";
 import {
     buildReadAloudSystemPrompt,
     effectiveVoiceSubmitPhrase,
@@ -12302,6 +12311,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     catalogModelsForTest(provider: any) {
         return catalogModels(provider);
+    }
+
+    // Vault 工具集 / 历史上下文限制（llm-hub vaultTools 按功能并入）
+    vaultToolDefinitionsForTest(mode: any) {
+        return vaultToolDefinitions(mode).map(t => t.function.name);
+    }
+
+    async executeVaultToolForTest(name: string, rawArgs: any, ctx: any) {
+        return executeVaultTool(name, rawArgs, ctx);
+    }
+
+    findVaultTextContextsForTest(text: string, searchTerm: string, linesBefore = 2, linesAfter = 2) {
+        return findVaultTextContexts(text, searchTerm, linesBefore, linesAfter);
+    }
+
+    isAllowedVaultPathForTest(raw: string, mode: any = "read") {
+        return isAllowedVaultPath(raw, mode);
+    }
+
+    isAllowedVaultFolderForTest(raw: string) {
+        return isAllowedVaultFolder(raw);
+    }
+
+    limitConversationHistoryForTest(entries: any[], maxPreviousMessages: number) {
+        return limitConversationHistory(entries, maxPreviousMessages);
+    }
+
+    aiSelectItemsForTest(options: any) {
+        return aiSelectItems(options);
     }
 }
 
