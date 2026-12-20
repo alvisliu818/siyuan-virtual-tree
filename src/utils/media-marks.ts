@@ -39,6 +39,8 @@ export interface MediaMark {
     note?: string;
     /** 时间线/列表颜色 */
     color?: MarkerColor;
+    /** 是否由「AI 章节生成」自动创建(重新生成时只替换这些标记) */
+    auto?: boolean;
 }
 
 export interface MarkerRowInfo {
@@ -65,6 +67,8 @@ export interface MarkerHit {
     note: string;
     /** 颜色 */
     color?: MarkerColor;
+    /** 是否由 AI 章节生成 */
+    auto?: boolean;
 }
 
 export interface CueSheetMeta {
@@ -101,6 +105,7 @@ export function normalizeMark(raw: unknown): MediaMark | null {
         kind: isMarkerKind(r.kind) ? r.kind : MARKER_KIND.bookmark,
         ...(note !== undefined ? {note} : {}),
         ...(color !== undefined ? {color} : {}),
+        ...(r.auto === true ? {auto: true} : {}),
     };
 }
 
@@ -304,6 +309,7 @@ export function collectMarkerHits(store: MarkStore): MarkerHit[] {
                 kind,
                 note: mark.note || "",
                 ...(mark.color ? {color: mark.color} : {}),
+                ...(mark.auto ? {auto: true} : {}),
             });
         }
     }
@@ -409,6 +415,7 @@ export async function upsertMark(plugin: IPluginForMediaTab, path: string, mark:
             kind: clean.kind,
             ...(clean.note !== undefined ? {note: clean.note} : {}),
             ...(clean.color !== undefined ? {color: clean.color} : {}),
+            ...(clean.auto ? {auto: true} : {}),
         });
     } else {
         list.push(clean);
@@ -460,4 +467,36 @@ export async function updateMark(plugin: IPluginForMediaTab, path: string, t: nu
 export async function removeMark(plugin: IPluginForMediaTab, path: string, t: number): Promise<MediaMark[]> {
     const list = await loadMarks(plugin, path);
     return await saveMarks(plugin, path, list.filter(m => Math.abs(m.t - t) >= 0.05));
+}
+
+// ---- AI 章节生成结果合并（参考 audio-recorder chapterGeneration.applyGeneratedChapters） ----
+
+/**
+ * 将模型生成的章节合并进现有标记：
+ * - 先移除旧的 AI 自动章节（auto=true），保留书签与手工章节；
+ * - 与保留章节起点相差不到 1 秒的生成章节跳过，避免覆盖手工结构；
+ * - 新章节标记 auto=true，按时间排序。
+ */
+export function applyGeneratedChapters(
+    existing: readonly MediaMark[],
+    generated: ReadonlyArray<{time: number; title: string}>,
+): MediaMark[] {
+    const kept = (existing || []).filter(m => !(m.auto === true && (m.kind || MARKER_KIND.bookmark) === MARKER_KIND.chapter));
+    const keptChapterTimes = kept
+        .filter(m => (m.kind || MARKER_KIND.bookmark) === MARKER_KIND.chapter)
+        .map(m => m.t);
+    const out: MediaMark[] = kept.map(m => ({...m}));
+    for (const item of generated || []) {
+        const t = Number(item?.time);
+        if (!Number.isFinite(t)) continue;
+        const at = Math.max(0, t);
+        if (keptChapterTimes.some(kt => Math.abs(kt - at) < 1)) continue;
+        out.push({
+            t: at,
+            label: String(item?.title || "").trim() || `章节 ${out.length + 1}`,
+            kind: MARKER_KIND.chapter,
+            auto: true,
+        });
+    }
+    return sortMarkers(out);
 }

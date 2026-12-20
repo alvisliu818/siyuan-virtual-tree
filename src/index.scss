@@ -4542,6 +4542,182 @@ button.syfe-editor__arrow--exp:hover {
     }
 }
 
+// AI 生成的章节在标记行里的徽标
+.syfe-media__markauto {
+    flex-shrink: 0;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 16px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent);
+    color: var(--b3-theme-primary);
+    opacity: 0.9;
+}
+
+// AI 章节生成弹窗（转写文本 → 章节预览 → 合并到标记）
+.syfe-audio-chapters {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    height: 100%;
+    overflow: auto;
+    padding: 12px 16px 10px;
+    box-sizing: border-box;
+
+    &__head {
+        flex-shrink: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    &__media {
+        font-size: 13px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__model {
+        font-size: 12px;
+        opacity: 0.7;
+    }
+
+    &__source {
+        flex-shrink: 0;
+        font-size: 12px;
+        opacity: 0.7;
+        word-break: break-all;
+    }
+
+    &__label {
+        flex-shrink: 0;
+        font-size: 12px;
+        font-weight: 600;
+        margin-top: 2px;
+    }
+
+    &__transcript {
+        flex: 0 0 auto;
+        width: 100%;
+        box-sizing: border-box;
+        resize: vertical;
+        min-height: 120px;
+        font-family: var(--b3-font-family-code);
+        font-size: 12px;
+        line-height: 1.5;
+    }
+
+    &__hint {
+        flex-shrink: 0;
+        font-size: 11px;
+        line-height: 1.5;
+        opacity: 0.55;
+
+        code {
+            font-family: var(--b3-font-family-code);
+        }
+    }
+
+    &__guidance {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    &__status {
+        flex-shrink: 0;
+        font-size: 12px;
+        min-height: 18px;
+        opacity: 0.8;
+
+        &[data-tone="error"] {
+            color: var(--b3-font-color-error, #d32f2f);
+            opacity: 1;
+        }
+
+        &[data-tone="ok"] {
+            color: var(--b3-theme-primary);
+            opacity: 1;
+        }
+    }
+
+    &__preview {
+        flex: 1 1 auto;
+        min-height: 90px;
+        overflow: auto;
+        padding: 6px 8px;
+        border: 1px solid var(--b3-border-color);
+        border-radius: 6px;
+        background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.05));
+    }
+
+    &__empty {
+        padding: 16px 8px;
+        text-align: center;
+        font-size: 12px;
+        opacity: 0.55;
+    }
+
+    &__previewhead {
+        padding: 2px 0 6px;
+        margin-bottom: 4px;
+        border-bottom: 1px solid var(--b3-border-color);
+        font-size: 11px;
+        opacity: 0.6;
+    }
+
+    &__row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 2px;
+
+        & + & {
+            border-top: 1px dashed var(--b3-border-color);
+        }
+    }
+
+    &__time {
+        flex-shrink: 0;
+        font-family: var(--b3-font-family-code);
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        opacity: 0.8;
+    }
+
+    &__badge {
+        flex-shrink: 0;
+        padding: 0 5px;
+        font-size: 10px;
+        font-weight: 600;
+        line-height: 16px;
+        border-radius: 3px;
+        background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent);
+        color: var(--b3-theme-primary);
+    }
+
+    &__title {
+        flex: 1;
+        min-width: 0;
+        font-size: 13px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__actions {
+        flex-shrink: 0;
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding-top: 4px;
+    }
+}
+
 // 颜色圆点:点击循环切换 无→红→橙→黄→绿→蓝→紫→无
 .syfe-media__markcolor {
     flex-shrink: 0;

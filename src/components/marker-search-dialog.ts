@@ -41,7 +41,7 @@ export function openMarkerSearchDialog(plugin: any): Dialog {
     };
 
     const rowHtml = (hit: MarkerHit, index: number) => {
-        const kindLabel = hit.kind === "chapter" ? "章节" : "书签";
+        const kindLabel = hit.kind === "chapter" ? (hit.auto ? "AI 章节" : "章节") : "书签";
         const note = hit.note ? ` · ${esc(hit.note)}` : "";
         const color = hit.color ? ` syfe-marker-search__dot--${hit.color}` : "";
         return `<div class="syfe-marker-search__row${index === activeIndex ? " is-active" : ""}" data-idx="${index}">
