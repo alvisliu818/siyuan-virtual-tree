@@ -9,7 +9,7 @@
 // - sidecar 损坏时保留文件信息与工具栏，仅提示侧车不可解析且不被修改；
 // - 2 秒轮询刷新（与参考的 workspace/侧车事件刷新等价），数据未变不重绘。
 
-import {Dialog} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {readBinaryFile, readDir, readTextFile} from "../api/file";
 import {formatFileSize, getMediaMime} from "../constants";
 import {openAudioToolsDialog} from "./audio-tools-dialog";
@@ -31,6 +31,7 @@ import {readSidecarSections, SIDECAR_SUFFIX, type SidecarSections} from "../util
 import {basename, dirname, extname} from "../utils/path";
 import {loadAudioTranscribeSettings, resolveTranscriptOutputPath} from "../utils/audio-transcribe";
 import {parseTranscriptDocument} from "../utils/audio-transcript-edit";
+import {formatRetryFailedPartsMessage, retryFailedAudioParts} from "../utils/audio-retry-failed-parts";
 import {findActiveEditorPath} from "../version-control/version-actions";
 import {getActiveMediaPath} from "../tabs/media-tab";
 
@@ -214,6 +215,9 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
     let currentRecordings: string[] = [];
     let currentSelected: string | null = null;
     let currentDocumentFound = false;
+    let currentFailedParts = 0;
+    let currentUnreadable = false;
+    let retryingFailedParts = false;
     let pollTimer = 0;
 
     const dialog = new Dialog({
@@ -226,6 +230,7 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
                 <div class="syfe-recording-panel__actions">
                     <button class="b3-button b3-button--outline" type="button" data-act="open" disabled>打开</button>
                     <button class="b3-button b3-button--outline" type="button" data-act="transcribe" disabled>转写</button>
+                    <button class="b3-button b3-button--outline" type="button" data-act="retryfailed" hidden>重试失败片段</button>
                     <button class="b3-button b3-button--outline" type="button" data-act="tools" disabled>音频工具</button>
                 </div>
                 <div class="syfe-recording-panel__tools">
@@ -249,6 +254,7 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
     const bodyEl = root.querySelector('[data-role="body"]') as HTMLElement;
     const openBtn = root.querySelector('[data-act="open"]') as HTMLButtonElement;
     const transcribeBtn = root.querySelector('[data-act="transcribe"]') as HTMLButtonElement;
+    const retryFailedBtn = root.querySelector('[data-act="retryfailed"]') as HTMLButtonElement;
     const toolsBtn = root.querySelector('[data-act="tools"]') as HTMLButtonElement;
     const collapsed = new Set<string>();
 
@@ -258,6 +264,10 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
         transcribeBtn.disabled = !has;
         toolsBtn.disabled = !has;
         transcribeBtn.textContent = currentDocumentFound ? "编辑转写" : "转写";
+        const canRetry = has && !currentUnreadable && currentFailedParts > 0;
+        retryFailedBtn.hidden = !canRetry;
+        retryFailedBtn.disabled = !canRetry || retryingFailedParts;
+        retryFailedBtn.textContent = retryingFailedParts ? "重试中…" : "重试失败片段";
         root.dataset.selectedPath = currentSelected || "";
         root.dataset.recordingCount = String(currentRecordings.length);
     };
@@ -462,6 +472,8 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
         currentRecordings = target.recordings;
         currentSelected = selected;
         currentDocumentFound = !!data?.documentFound;
+        currentUnreadable = !!data?.unreadable;
+        currentFailedParts = Number(data?.summary?.failedParts) || 0;
         updateToolbar();
         const key = JSON.stringify([
             target.notePath,
@@ -479,6 +491,24 @@ export function openAudioRecordingPanelDialog(plugin: any, explicitPath?: string
     });
     transcribeBtn.addEventListener("click", () => {
         if (currentSelected) openAudioTranscribeDialog(plugin, currentSelected, currentDocumentFound ? {focusEditor: true} : {});
+    });
+    retryFailedBtn.addEventListener("click", async () => {
+        if (!currentSelected || retryingFailedParts) return;
+        const target = currentSelected;
+        retryingFailedParts = true;
+        updateToolbar();
+        try {
+            const outcome = await retryFailedAudioParts(plugin, target);
+            showMessage(formatRetryFailedPartsMessage(outcome), outcome.blocked ? 4200 : 3200, outcome.blocked ? "error" : "info");
+        } catch (error) {
+            showMessage(`重试失败片段失败：${(error as Error)?.message || error}`, 4200, "error");
+        } finally {
+            retryingFailedParts = false;
+            if (!destroyed) {
+                await refresh(true);
+                updateToolbar();
+            }
+        }
     });
     toolsBtn.addEventListener("click", () => {
         if (currentSelected) openAudioToolsDialog(plugin, currentSelected);

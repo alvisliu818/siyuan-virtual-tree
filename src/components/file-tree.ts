@@ -1833,6 +1833,13 @@ export function showFileTreeMenu(
                 label: isDir ? "将文件夹内录音加入转写队列…" : "加入转写队列…",
                 click: () => void actions.plugin.enqueueAudioTranscriptionsFromMenu?.(path),
             });
+            if (!isDir && isAudioTrackPath(path)) {
+                menu.addItem({
+                    icon: "iconRefresh",
+                    label: "重试失败片段…",
+                    click: () => void actions.plugin.retryFailedAudioParts?.(path),
+                });
+            }
         }
     }
     // 语音朗读:按文件内容直接朗读 / AI 概括后朗读（对齐 Obsidian TTS / voice-notes）
