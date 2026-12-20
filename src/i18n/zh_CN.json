@@ -141,6 +141,7 @@
   "openAudioTools": "音频工具（转 WAV / 切分 / 清理）",
   "openMediaShortcuts": "媒体播放快捷键与切换策略",
   "openMediaSwitcher": "媒体切换器（打开路径 / URL / 视频 ID）",
+  "searchMediaMarkers": "搜索媒体标记与章节（跨录音）",
   "analyzeImageToClipboard": "AI 识图：分析当前图片并复制关键词到剪贴板",
   "aiReanalyzeActiveImage": "AI 识图：重新分析当前图片（清除旧缓存）",
   "clearActiveImageAiCache": "AI 识图：清除当前图片的缓存",

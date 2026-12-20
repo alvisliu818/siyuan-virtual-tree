@@ -4288,18 +4288,30 @@ button.syfe-editor__arrow--exp:hover {
 
 .syfe-media__markstitle {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 4px 8px;
     font-size: 12px;
-    opacity: 0.7;
     padding: 2px 4px;
+
+    > span:first-child {
+        opacity: 0.7;
+    }
 
     .b3-button {
         padding: 0 6px;
         font-size: 12px;
         line-height: 18px;
     }
+}
+
+.syfe-media__markstitle-actions {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 2px;
 }
 
 .syfe-media__mark {
@@ -4410,6 +4422,124 @@ button.syfe-editor__arrow--exp:hover {
     flex: 0 1 180px;
     min-width: 80px;
     font-size: 12px;
+}
+
+// 跨录音标记搜索弹窗
+.syfe-marker-search {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    overflow: hidden;
+    padding: 12px 16px 8px;
+
+    &__head {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        flex-shrink: 0;
+    }
+
+    &__input {
+        width: 100%;
+        box-sizing: border-box;
+    }
+
+    &__meta {
+        font-size: 12px;
+        opacity: 0.65;
+    }
+
+    &__list {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+        margin: 0 -6px;
+        padding: 0 6px;
+    }
+
+    &__row {
+        display: flex;
+        align-items: baseline;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 4px;
+        cursor: pointer;
+
+        &:hover {
+            background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.1));
+        }
+
+        &.is-active {
+            background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent);
+        }
+    }
+
+    &__dot {
+        flex-shrink: 0;
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--b3-border-color);
+        align-self: center;
+
+        &--red { background: #e45649; }
+        &--orange { background: #e08a3c; }
+        &--yellow { background: #d8b43c; }
+        &--green { background: #4caf6d; }
+        &--blue { background: #3f8cff; }
+        &--purple { background: #9a6bff; }
+    }
+
+    &__kind {
+        flex-shrink: 0;
+        font-size: 11px;
+        line-height: 16px;
+        padding: 0 5px;
+        border-radius: 3px;
+        background: var(--b3-theme-surface-lighter, rgba(127, 127, 127, 0.12));
+        opacity: 0.85;
+
+        &--chapter {
+            background: color-mix(in srgb, var(--b3-theme-primary) 16%, transparent);
+            color: var(--b3-theme-primary);
+            font-weight: 600;
+            opacity: 1;
+        }
+    }
+
+    &__title {
+        flex: 0 1 auto;
+        min-width: 0;
+        font-size: 13px;
+        font-weight: 500;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__where {
+        flex: 1 1 120px;
+        min-width: 0;
+        font-size: 12px;
+        opacity: 0.6;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    &__empty,
+    &__more {
+        padding: 18px 8px;
+        text-align: center;
+        font-size: 13px;
+        opacity: 0.6;
+    }
+
+    &__more {
+        padding: 8px;
+        font-size: 12px;
+    }
 }
 
 // 颜色圆点:点击循环切换 无→红→橙→黄→绿→蓝→紫→无
