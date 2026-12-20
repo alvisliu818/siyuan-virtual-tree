@@ -219,8 +219,10 @@ export const AUDIO_EXTENSIONS = new Set([
 export type MediaKind = "video" | "audio";
 
 // 判断路径属于哪种媒体;非音视频文件返回 null
+// http(s) URL 先去掉查询串/锚点，兼容 CDN 直链（如 https://x/a.mp3?token=1）
 export function getMediaKind(path: string): MediaKind | null {
-    const ext = extname(path);
+    const clean = /^https?:\/\//i.test(path) ? (path.split(/[?#]/)[0] || path) : path;
+    const ext = extname(clean);
     if (VIDEO_EXTENSIONS.has(ext)) return "video";
     if (AUDIO_EXTENSIONS.has(ext)) return "audio";
     return null;
@@ -279,7 +281,8 @@ const MEDIA_MIME_MAP: Record<string, string> = {
 
 // 根据路径扩展名推断图片或音视频 MIME(本地资源 blob URL 需要正确的 type)
 export function getMediaMime(path: string): string {
-    const ext = extname(path);
+    const clean = /^https?:\/\//i.test(path) ? (path.split(/[?#]/)[0] || path) : path;
+    const ext = extname(clean);
     return IMAGE_MIME_MAP[ext] || MEDIA_MIME_MAP[ext] || "application/octet-stream";
 }
 

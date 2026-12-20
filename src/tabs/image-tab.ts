@@ -40,6 +40,20 @@ function escapeHTML(s: string): string {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// 命令/脚本用:获取当前可见的图片页签路径（供 AI 识图/清缓存命令定位活动图片）
+export function getActiveImagePath(plugin: IPluginForImageTab): string {
+    const opened = plugin.getOpenedTab?.()[IMAGE_TAB_TYPE] || [];
+    for (const inst of opened as ImageTabInstance[]) {
+        const el = inst?.element;
+        if (!el || !el.isConnected || el.offsetParent === null) continue;
+        const path = el.dataset.syfePath || inst?.data?.path || inst?._path || "";
+        if (path) return path;
+    }
+    const visible = Array.from(document.querySelectorAll<HTMLElement>(".syfe-image-tab"))
+        .find(el => el.offsetParent !== null);
+    return visible?.dataset.syfePath || "";
+}
+
 // 打开图片查看 Tab(同图片去重,聚焦已有 Tab)
 // opts.position 指定时,在指定方向以分栏方式打开
 export function openImageTab(plugin: IPluginForImageTab, path: string, opts?: { position?: "right" | "bottom"; preview?: boolean; forceNewTab?: boolean }): void {

@@ -9,7 +9,7 @@
 // 只播放直链音视频；本地文件由宿主解析成 blob URL。列表按 ended 自动播下一项。
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
-import {parseMediaPlaylistBlock, type MediaPlaylistItem, type MediaPlaylistSpec} from "../utils/media-playlist";
+import {parseMediaPlaylistBlock, downloadPlaylistM3U8, type MediaPlaylistItem, type MediaPlaylistSpec} from "../utils/media-playlist";
 import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
 
 const OPEN_FENCE = /^\s*```\s*playlist\s*$/i;
@@ -127,6 +127,21 @@ class MediaPlaylistWidget extends WidgetType {
         const count = document.createElement("span");
         count.className = "syfe-media-playlist__count";
         head.appendChild(count);
+        // M3U8 导出：本地媒体转 file:// URL，播放器（VLC/PotPlayer 等）可直接打开
+        const exportBtn = document.createElement("button");
+        exportBtn.type = "button";
+        exportBtn.className = "syfe-media-playlist__nav syfe-media-playlist__export";
+        exportBtn.textContent = "M3U8";
+        exportBtn.title = "导出播放列表（.m3u8）";
+        exportBtn.addEventListener("click", () => {
+            try {
+                const filename = downloadPlaylistM3U8(spec, (url) => this.resolvePath?.(url) ?? null);
+                exportBtn.title = `已导出 ${filename}`;
+            } catch (e) {
+                exportBtn.title = `导出失败：${(e as Error)?.message || e}`;
+            }
+        });
+        head.appendChild(exportBtn);
         const prev = document.createElement("button");
         prev.type = "button";
         prev.className = "syfe-media-playlist__nav";

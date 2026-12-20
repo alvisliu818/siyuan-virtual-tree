@@ -402,3 +402,130 @@ export function imageIndexSummary(index: ImageAiIndex): string {
     const parts = [index.description, index.tags.slice(0, 8).join("、"), index.ocrText ? `文字：${index.ocrText}` : ""];
     return parts.filter(Boolean).join(" · ");
 }
+
+// ===== 缓存/索引清理与关键词搜索（ai-image-analyzer cache.ts 按功能并入） =====
+
+async function saveManifestMap(plugin: any, map: Map<string, ImageAiIndex>): Promise<void> {
+    const entries: Record<string, ImageAiIndex> = {};
+    for (const [path, value] of map) entries[path] = value;
+    await plugin?.saveData?.(STORAGE_IMAGE_INDEX, {version: 1, entries});
+}
+
+/** 从清单移除一张图片的索引；返回原本是否存在。 */
+export async function removeImageIndexFromManifest(plugin: any, imagePath: string): Promise<boolean> {
+    const st = manifestState();
+    let existed = false;
+    const run = async (): Promise<void> => {
+        const map = await loadImageIndexManifest(plugin);
+        existed = map.delete(imagePath);
+        if (existed) await saveManifestMap(plugin, map);
+    };
+    const queued = (st.write || Promise.resolve()).catch(() => undefined).then(run);
+    let tail: Promise<void>;
+    tail = queued.finally(() => {
+        if (st.write === tail) st.write = null;
+    });
+    st.write = tail;
+    await queued;
+    return existed;
+}
+
+/** 清除一张图片的 AI 索引缓存：同目录侧车（新旧命名）+ 插件清单条目。 */
+export async function removeImageAiIndex(plugin: any, imagePath: string): Promise<boolean> {
+    let removed = false;
+    // 先查清单（进程缓存也可）判断是否命中
+    try {
+        const manifest = await loadImageIndexManifest(plugin);
+        if (manifest.has(imagePath)) removed = true;
+    } catch {
+        // 忽略
+    }
+    const sidecars = [getImageIndexPath(imagePath), legacyIndexPathOf(imagePath)];
+    for (const indexPath of sidecars) {
+        try {
+            const hadFile = await loadImageAiIndex(imagePath);
+            if (hadFile) removed = true;
+            await removeFile(indexPath);
+        } catch {
+            // 文件不存在或删除失败：继续清理其它位置
+        }
+    }
+    try {
+        const hadManifest = await removeImageIndexFromManifest(plugin, imagePath);
+        if (hadManifest) removed = true;
+    } catch {
+        // 清单清理失败不阻塞侧车删除结果
+    }
+    return removed;
+}
+
+/** 清空全部图片 AI 索引：删除清单里每张图片的侧车文件并清空清单，返回清理数量。 */
+export async function clearAllImageAiIndexes(plugin: any): Promise<number> {
+    const manifest = await loadImageIndexManifest(plugin);
+    const paths = Array.from(manifest.keys());
+    let count = 0;
+    for (const imagePath of paths) {
+        try {
+            await removeFile(getImageIndexPath(imagePath));
+        } catch {
+            // 忽略不存在的侧车
+        }
+        try {
+            await removeFile(legacyIndexPathOf(imagePath));
+        } catch {
+            // 忽略不存在的旧侧车
+        }
+        count++;
+    }
+    const st = manifestState();
+    const run = async (): Promise<void> => {
+        const map = await loadImageIndexManifest(plugin);
+        map.clear();
+        await saveManifestMap(plugin, map);
+    };
+    const queued = (st.write || Promise.resolve()).catch(() => undefined).then(run);
+    let tail: Promise<void>;
+    tail = queued.finally(() => {
+        if (st.write === tail) st.write = null;
+    });
+    st.write = tail;
+    await queued;
+    return count;
+}
+
+export interface ImageIndexSearchResult {
+    index: ImageAiIndex;
+    score: number;
+    matched: string[];
+}
+
+/**
+ * 按关键词搜索已索引图片：空格分隔多个关键词，任一关键词匹配关键词文本或图片路径即命中（与上游一致）；
+ * 结果按命中次数降序，其次按标题/路径排序。
+ */
+export function searchImageAiIndexes(entries: Iterable<ImageAiIndex>, query: string): ImageIndexSearchResult[] {
+    const keywords = String(query || "").toLowerCase().split(/\s+/).map(k => k.trim()).filter(Boolean);
+    if (!keywords.length) return [];
+    const out: ImageIndexSearchResult[] = [];
+    for (const index of entries) {
+        const haystack = `${index.text || ""}\n${index.tags.join(" ")}\n${index.path}`.toLowerCase();
+        const matched = keywords.filter(k => haystack.includes(k));
+        if (!matched.length) continue;
+        // 命中的关键词越多分越高；标题/文件名命中额外加分
+        const titleHay = `${index.title || ""} ${index.name || ""}`.toLowerCase();
+        let score = matched.length * 10;
+        for (const k of matched) {
+            if (titleHay.includes(k)) score += 3;
+            if (index.tags.some(tag => tag.toLowerCase() === k)) score += 2;
+        }
+        out.push({index, score, matched});
+    }
+    out.sort((a, b) => b.score - a.score || (a.index.title || a.index.name).localeCompare(b.index.title || b.index.name));
+    return out;
+}
+
+/** 读取全部已索引图片（清单优先；没有清单时返回空数组）。 */
+export async function listAllImageAiIndexes(plugin: any): Promise<ImageAiIndex[]> {
+    const manifest = await loadImageIndexManifest(plugin);
+    return Array.from(manifest.values());
+}
