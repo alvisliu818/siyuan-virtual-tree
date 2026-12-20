@@ -121,6 +121,8 @@
   "openCurrentFileVersionHistory": "Versions: Open Current File History",
   "restoreLastPreRestoreVersion": "Versions: Restore Pre-Restore Unsaved Content",
   "copyRuntimeSummary": "Copy Plugin Runtime Summary",
+    "exportAllModuleData": "Export All Plugin Data",
+    "generateModuleHealthReport": "Generate Plugin Health Report",
   "openVaultSnapshot": "Vault Snapshots",
   "openCommandPalette": "Command Palette",
   "openCustomMenu": "Customize Command Menu",

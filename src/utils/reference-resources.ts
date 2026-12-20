@@ -275,6 +275,10 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, {status?: ReferenceResourceStatus
         status: "included",
         note: "0.6.275 按功能并入 S3 / WebDAV / GDrive / Dropbox 同步增强：Glob 逐路径策略、客户端端到端加密、智能合并/跳过冲突策略、启动/焦点/文件变化触发同步、修改时间同步、限流/并发/内存预算与自定义请求头；参考完成 2026-12-20，参考时上游 obsidian-my-obsidian@0.2.52 / 4adcee447。",
     },
+    "diagnostics": {
+        status: "included",
+        note: "0.6.276 补齐数据治理：模块数据文件清单与 Top 8 / 异常项体检、导出全部模块数据备份（模块数据 / 缓存 / 日志 / 备份残留 / 超大文件分类并列出跳过项）、从备份导入恢复（覆盖前自动 .bak-preimport）、单文件导出/导入/归档重置、生成工作空间 data/Diagnostics/插件体检-<时间>.md；参考完成 2026-12-20，参考时上游 obsidian-my-obsidian@0.2.52 / 4adcee447。",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

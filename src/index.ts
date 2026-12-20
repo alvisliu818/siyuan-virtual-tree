@@ -352,7 +352,20 @@ import {
     rebuildAttachmentIndex as rebuildAttachmentIndexData,
 } from "./extensions/attachment-sidecar";
 import {findEmptyDirs} from "./utils/maintenance";
-import {initDiagnostics, openDiagnosticsDialog, copyRuntimeSummary, initRuntimeStatus, disposeRuntimeStatus} from "./extensions/diagnostics";
+import {
+    initDiagnostics,
+    openDiagnosticsDialog,
+    copyRuntimeSummary,
+    initRuntimeStatus,
+    disposeRuntimeStatus,
+    exportAllModuleData as exportAllPluginModuleData,
+    generateModuleHealthReport as generatePluginHealthReport,
+    importPluginDataBackup as importPluginBackup,
+    exportPluginDataFile as exportOneDataFile,
+    importPluginDataFile as importOneDataFile,
+    resetPluginDataFile as resetOneDataFile,
+} from "./extensions/diagnostics";
+import {readPluginDataInventory} from "./utils/data-governance";
 import {indexCurrentEditorFile} from "./utils/index-manager";
 import {openVaultSnapshotDialog} from "./components/vault-snapshot-dialog";
 import {createSnapshotIfChanged, listSnapshots, planAutoSnapshot} from "./utils/vault-snapshot";
@@ -2644,6 +2657,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "copyRuntimeSummary",
             hotkey: "",
             callback: () => void copyRuntimeSummary(this as any),
+        });
+        this.addCommand({
+            langKey: "exportAllModuleData",
+            hotkey: "",
+            callback: () => {
+                try {
+                    const res = exportAllPluginModuleData(this as any);
+                    showMessage(`已导出 ${res.included} 个数据文件（跳过 ${res.skipped} 个）：${res.path}`, 4000, "info");
+                } catch (e) {
+                    showMessage(`导出全部模块数据失败：${(e as Error)?.message || e}`, 4500, "error");
+                }
+            },
+        });
+        this.addCommand({
+            langKey: "generateModuleHealthReport",
+            hotkey: "",
+            callback: () => {
+                void generatePluginHealthReport(this as any).then(p => {
+                    showMessage(`插件体检报告已生成：${p}`, 4000, "info");
+                }).catch(e => {
+                    showMessage(`生成插件体检报告失败：${(e as Error)?.message || e}`, 4500, "error");
+                });
+            },
         });
         // 命令:向局域网内另一台思源推送一条消息(snackbar)
         this.addCommand({
@@ -5941,6 +5977,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openDiagnosticsDialog(this as any);
     }
 
+    pluginDataInventory() {
+        return readPluginDataInventory(this as any);
+    }
+
+    exportAllModuleData() {
+        return exportAllPluginModuleData(this as any);
+    }
+
+    generateModuleHealthReport() {
+        return generatePluginHealthReport(this as any);
+    }
+
+    importPluginDataBackup(text: string) {
+        return importPluginBackup(this as any, text);
+    }
+
+    exportPluginDataFile(name: string) {
+        return exportOneDataFile(this as any, name);
+    }
+
+    importPluginDataFile(name: string, text: string) {
+        return importOneDataFile(this as any, name, text);
+    }
+
+    resetPluginDataFile(name: string) {
+        return resetOneDataFile(this as any, name);
+    }
+
     /** 任意文件/文件夹的自定义属性编辑（对齐 Obsidian file-props）。 */
     openFilePropsFor(path: string, isDir = false): void {
         openCustomFilePropsEditor(this as any, path, isDir);
@@ -8662,7 +8726,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         diagBtn.className = "b3-button b3-button--outline";
         diagBtn.textContent = "打开运行情况…";
         diagBtn.addEventListener("click", () => openDiagnosticsDialog(this as any));
-        addRow("tools", "运行情况 / 插件诊断", "从 Obsidian diagnostics 迁移并补全：汇总运行时长、JS 堆内存、错误/警告、思源版本、插件版本、平台、工作空间、挂载树、双链索引、本地版本与最近使用；支持复制运行摘要与 Markdown 报告；底部状态栏常驻显示内存占用，点击打开此面板", diagBtn);
+        addRow("tools", "运行情况 / 插件诊断", "从 Obsidian diagnostics 迁移并补全：汇总运行时长、JS 堆内存、错误/警告、思源版本、插件版本、平台、工作空间、挂载树、双链索引、本地版本与最近使用；管理统一搜索索引与插件数据治理（数据文件清单、导出全部备份、导入恢复、单文件导出/导入/归档重置、生成体检报告到 /data/Diagnostics）；支持复制运行摘要与 Markdown 报告；底部状态栏常驻显示内存占用，点击打开此面板", diagBtn);
 
         const snapshotBtn = document.createElement("button");
         snapshotBtn.className = "b3-button b3-button--outline";
