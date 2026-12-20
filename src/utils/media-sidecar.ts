@@ -473,16 +473,68 @@ export function addSidecarSpeakers(path: string, entries: readonly SidecarSpeake
     });
 }
 
-/** 原子提交一次说话人重命名：更新名单、追加历史（上限 10 条）并合并参与者名称。 */
+function mergeSidecarParticipants(transcript: Record<string, unknown>, participants: readonly string[]): string[] {
+    const merged: string[] = Array.isArray(transcript.participants)
+        ? Array.from(new Set((transcript.participants as unknown[]).map(x => typeof x === "string" ? x.trim() : "").filter(Boolean)))
+        : [];
+    for (const raw of participants || []) {
+        const name = typeof raw === "string" ? raw.trim() : "";
+        if (name && !merged.includes(name)) merged.push(name);
+    }
+    if (merged.length) transcript.participants = merged;
+    return merged;
+}
+
+function applySidecarParticipantProfileId(transcript: Record<string, unknown>, profileId: string | undefined): void {
+    const clean = typeof profileId === "string" ? profileId.trim() : "";
+    if (clean) transcript.participantProfileId = clean;
+    else delete transcript.participantProfileId;
+}
+
+/**
+ * 参考 replaceSpeakers + applyParticipants：新名单作为头部（同标签替换、保留字段），
+ * 未出现在本次名单中的旧标签保留在后面，供未来转写再次使用；参与者姓名只增不减，
+ * 并记录/清除本次参与者名单 id。
+ */
+export function refreshSidecarSpeakers(
+    path: string,
+    entries: readonly SidecarSpeakerEntry[],
+    participants: readonly string[] = [],
+    profileId = "",
+): Promise<boolean> {
+    const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
+    if (!list.length) return Promise.resolve(false);
+    return mutateSidecarTranscript(path, transcript => {
+        const existing = Array.isArray(transcript.speakers)
+            ? (transcript.speakers as unknown[]).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e)
+            : [];
+        const mentioned = new Set(list.map(e => e.label));
+        const kept = existing.filter(e => !mentioned.has(e.label)).map(cloneSpeakerEntry);
+        transcript.speakers = [...list.map(cloneSpeakerEntry), ...kept];
+        mergeSidecarParticipants(transcript, participants);
+        applySidecarParticipantProfileId(transcript, profileId);
+        return true;
+    });
+}
+
+/**
+ * 原子提交一次说话人重命名：更新名单、追加历史（上限 10 条）并合并参与者名称；
+ * profileId 非空记录本次名单来源，空串清除来源（参考 applyParticipants）。
+ */
 export function commitSidecarSpeakerRename(
     path: string,
     entries: readonly SidecarSpeakerEntry[],
     names: Record<string, string>,
     participants: readonly string[] = [],
+    profileId = "",
 ): Promise<boolean> {
     const list = (entries || []).map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry);
     return mutateSidecarTranscript(path, transcript => {
-        transcript.speakers = list.map(cloneSpeakerEntry);
+        const existingSpeakers = Array.isArray(transcript.speakers)
+            ? transcript.speakers.map(normalizeSidecarSpeakerEntry).filter((e): e is SidecarSpeakerEntry => !!e).map(cloneSpeakerEntry)
+            : [];
+        const incomingLabels = new Set(list.map(entry => entry.label));
+        transcript.speakers = [...list.map(cloneSpeakerEntry), ...existingSpeakers.filter(entry => !incomingLabels.has(entry.label))];
         const existingHistory = Array.isArray(transcript.history)
             ? (transcript.history as unknown[]).filter(item => item && typeof item === "object" && !Array.isArray(item))
             : [];
@@ -491,14 +543,8 @@ export function commitSidecarSpeakerRename(
             if (typeof v === "string" && v.trim()) cleanNames[k] = v.trim();
         }
         transcript.history = [...existingHistory, {at: new Date().toISOString(), names: cleanNames}].slice(-SIDECAR_HISTORY_LIMIT);
-        const mergedParticipants: string[] = Array.isArray(transcript.participants)
-            ? Array.from(new Set((transcript.participants as unknown[]).map(x => typeof x === "string" ? x.trim() : "").filter(Boolean)))
-            : [];
-        for (const raw of participants || []) {
-            const name = typeof raw === "string" ? raw.trim() : "";
-            if (name && !mergedParticipants.includes(name)) mergedParticipants.push(name);
-        }
-        if (mergedParticipants.length) transcript.participants = mergedParticipants;
+        mergeSidecarParticipants(transcript, participants);
+        applySidecarParticipantProfileId(transcript, profileId);
         return true;
     });
 }

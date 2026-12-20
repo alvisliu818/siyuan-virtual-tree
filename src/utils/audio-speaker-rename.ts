@@ -11,11 +11,18 @@ import {
     commitSidecarSpeakerRename,
     popSidecarRenameHistory,
     readSidecarTranscriptSection,
+    refreshSidecarSpeakers,
     setSidecarSpeakers,
     type SidecarRenameHistoryEntry,
     type SidecarSpeakerEntry,
     type SidecarTranscriptSection,
 } from "./media-sidecar";
+import {
+    addParticipantsToProfile,
+    loadAudioParticipantSettings,
+    mergeParticipantNames,
+    saveAudioParticipantSettings,
+} from "./audio-participants";
 
 export interface SpeakerRename {
     from: string;
@@ -54,13 +61,15 @@ export interface SpeakerRenameFlowOptions {
     allowBroad?: boolean;
     /** 侧车尚无名单时，可由调用方传入当前编辑器分段的说话人名单 */
     roster?: readonly SidecarSpeakerEntry[];
+    /** 本次选中的参与者名单 id；应用后记住输入的新名字并把来源 id 写入侧车 */
+    profileId?: string;
 }
 
 export type SpeakerRenameOutcome =
     | {kind: "refused"; message: string}
     | {kind: "needs-confirm"; merges: SpeakerMerge[]; message: string}
     | {kind: "unchanged"; message: string}
-    | {kind: "applied"; message: string; result: SpeakerRenameApplyResult; plan: SpeakerRenamePlan; section: SidecarTranscriptSection};
+    | {kind: "applied"; message: string; result: SpeakerRenameApplyResult; plan: SpeakerRenamePlan; section: SidecarTranscriptSection; rememberedNames?: string[]};
 
 function effectiveName(entry: SidecarSpeakerEntry): string {
     return (entry.name || "").trim() || entry.label;
@@ -501,6 +510,161 @@ function entriesMap(entries: readonly {label: string; name?: string}[]): Map<str
     return map;
 }
 
+function sameLabelComposition(previous: readonly string[], current: readonly string[]): boolean {
+    if (previous.length !== current.length) return false;
+    const set = new Set(previous);
+    return current.every(label => set.has(label));
+}
+
+export interface StoredSpeakerApplyPlan {
+    renames: SpeakerRename[];
+    storedNames: Record<string, string>;
+    nextEntries: SidecarSpeakerEntry[];
+    participants: string[];
+    profileId: string;
+    droppedCollisions: string[];
+    labelCompositionChanged: boolean;
+}
+
+/**
+ * 参考 TranscriptionService.applyStoredSpeakerNames：把侧车已保存的说话人名称应用到新转写。
+ * - 以本次引擎标签为基准；显示名与本次任一标签冲突时丢弃（避免两名合并）并记入 droppedCollisions；
+ * - 新名单头按本次标签顺序重构，附首次连续发言起止，并保留旧标签中本次未出现的条目（供未来转写复用）；
+ * - 同时合并本次参与者名单，返回可直接写回的 participants 与 profileId；
+ * - 本次标签组合与侧车旧名单不同时标记 labelCompositionChanged（仅提示，不阻止应用）。
+ */
+export function planStoredSpeakerApply<T extends {speaker?: string}>(
+    section: SidecarTranscriptSection,
+    segments: readonly T[],
+    participants: readonly string[] = [],
+    profileId = "",
+): {plan: StoredSpeakerApplyPlan; segments: T[]} {
+    const runRoster = buildSidecarSpeakerRoster(segments);
+    const prevSpeakers = Array.isArray(section?.speakers) ? section.speakers.map(cloneEntry) : [];
+    const oldParticipants = Array.isArray(section?.participants) ? section.participants : [];
+    const cleanProfileId = String(profileId || "").trim();
+    if (!runRoster.length) {
+        const plan: StoredSpeakerApplyPlan = {
+            renames: [],
+            storedNames: {},
+            nextEntries: prevSpeakers,
+            participants: mergeParticipantNames(oldParticipants, participants),
+            profileId: cleanProfileId,
+            droppedCollisions: [],
+            labelCompositionChanged: false,
+        };
+        return {plan, segments: [...(segments || [])]};
+    }
+    const runLabels = new Set(runRoster.map(entry => entry.label));
+    const storedNames = new Map<string, string>();
+    const droppedCollisions: string[] = [];
+    for (const entry of prevSpeakers) {
+        const name = String(entry.name || "").trim();
+        if (!name) continue;
+        if (runLabels.has(name)) {
+            if (!droppedCollisions.includes(name)) droppedCollisions.push(name);
+            continue;
+        }
+        storedNames.set(entry.label, name);
+    }
+    const head: SidecarSpeakerEntry[] = runRoster.map(entry => {
+        const name = storedNames.get(entry.label);
+        return {
+            ...cloneEntry(entry),
+            ...(name ? {name} : {}),
+        };
+    });
+    const kept = prevSpeakers.filter(entry => !runLabels.has(entry.label)).map(cloneEntry);
+    const nextEntries = [...head, ...kept];
+    const previousLabels = prevSpeakers.map(entry => entry.label);
+    const runLabelList = runRoster.map(entry => entry.label);
+    const renames: SpeakerRename[] = [];
+    for (const entry of head) {
+        if (entry.name && entry.name !== entry.label) renames.push({from: entry.label, to: entry.name});
+    }
+    const map = new Map(storedNames);
+    const renamedSegments = (segments || []).map(seg => {
+        const from = String(seg?.speaker ?? "").trim();
+        const to = from ? map.get(from) : undefined;
+        return to && to !== from ? {...seg, speaker: to} : seg;
+    });
+    const plainNames: Record<string, string> = Object.create(null);
+    for (const [label, name] of storedNames) {
+        Object.defineProperty(plainNames, label, {value: name, enumerable: true, configurable: true, writable: true});
+    }
+    const plan: StoredSpeakerApplyPlan = {
+        renames,
+        storedNames: plainNames,
+        nextEntries,
+        participants: mergeParticipantNames(oldParticipants, participants),
+        profileId: cleanProfileId,
+        droppedCollisions,
+        labelCompositionChanged: previousLabels.length > 0 && !sameLabelComposition(previousLabels, runLabelList),
+    };
+    return {plan, segments: renamedSegments};
+}
+
+export interface StoredSpeakerApplyOutcome<T extends {speaker?: string}> {
+    segments: T[];
+    applied: SpeakerRename[];
+    nextEntries: SidecarSpeakerEntry[];
+    droppedCollisions: string[];
+    labelCompositionChanged: boolean;
+    warnings: string[];
+    section: SidecarTranscriptSection;
+}
+
+/**
+ * 重转写时应用侧车已存说话人名称并刷新名单（best-effort：侧车损坏或读取失败时原文返回，不阻断转写）。
+ * wholeRecording=false 时只应用名称不改写名单（用于仅补转部分片段的场景）。
+ */
+export async function applyStoredSpeakerNamesToTranscript<T extends {speaker?: string}>(
+    audioPath: string,
+    segments: readonly T[],
+    options: {participants?: readonly string[]; profileId?: string; wholeRecording?: boolean} = {},
+): Promise<StoredSpeakerApplyOutcome<T>> {
+    const original = [...(segments || [])];
+    const empty = (): StoredSpeakerApplyOutcome<T> => ({
+        segments: original,
+        applied: [],
+        nextEntries: [],
+        droppedCollisions: [],
+        labelCompositionChanged: false,
+        warnings: [],
+        section: {speakers: [], participants: [], noteOutputs: [], fileOutputs: [], history: []},
+    });
+    try {
+        const read = await readSidecarTranscriptSection(audioPath);
+        if (read.corrupt) return empty();
+        const runRoster = buildSidecarSpeakerRoster(original);
+        if (!runRoster.length) return {...empty(), section: read.section};
+        const participants = Array.isArray(options.participants) ? options.participants : [];
+        const profileId = String(options.profileId || "").trim();
+        const {plan, segments: renamed} = planStoredSpeakerApply(read.section, original, participants, profileId);
+        if (options.wholeRecording !== false && plan.nextEntries.length) {
+            await refreshSidecarSpeakers(audioPath, plan.nextEntries, participants, profileId);
+        }
+        const warnings: string[] = [];
+        if (plan.droppedCollisions.length) {
+            warnings.push(`之前保存的说话人名称与本次标签冲突，未自动应用：${plan.droppedCollisions.join("、")}；请检查说话人名称。`);
+        }
+        if (options.wholeRecording !== false && plan.labelCompositionChanged) {
+            warnings.push("说话人标签与上次转写不同，已保存的名称可能不再对应，请检查说话人名称。");
+        }
+        return {
+            segments: renamed,
+            applied: plan.renames,
+            nextEntries: plan.nextEntries,
+            droppedCollisions: plan.droppedCollisions,
+            labelCompositionChanged: plan.labelCompositionChanged,
+            warnings,
+            section: read.section,
+        };
+    } catch {
+        return empty();
+    }
+}
+
 /**
  * 应用说话人重命名/合并：更新 sidecar 名单与历史，同步改写已写出的转写文件与笔记输出。
  * 新增多人合并需调用方确认（allowMerges=true）；无时间链接笔记需 allowBroad=true 才会整篇改写。
@@ -549,17 +713,33 @@ export async function renameAudioTranscriptSpeakers(
     }
 
     const result = await applySpeakerRenamesToOutputs(plugin, audioPath, sidecar.section, plan.renames, {allowBroad: options.allowBroad});
+    const profileId = String(options.profileId || "").trim();
+    let rememberedNames: string[] = [];
+    if (profileId) {
+        try {
+            const settings = await loadAudioParticipantSettings(plugin);
+            const remembered = addParticipantsToProfile(settings.profiles, profileId, Object.values(plan.nextNames));
+            rememberedNames = remembered.added;
+            if (remembered.added.length) {
+                await saveAudioParticipantSettings(plugin, {...settings, profiles: remembered.profiles});
+            }
+        } catch {
+            // 记住参与者姓名是尽力而为：失败不阻断已应用的改名
+        }
+    }
     if (plan.changed) {
         const participants = Object.values(plan.nextNames);
-        await commitSidecarSpeakerRename(audioPath, plan.nextEntries, plan.nextNames, participants);
+        await commitSidecarSpeakerRename(audioPath, plan.nextEntries, plan.nextNames, participants, profileId);
     }
     const ambiguity = plan.ambiguous.length ? `；跳过冲突标签：${plan.ambiguous.join("、")}` : "";
+    const rememberedInfo = rememberedNames.length ? `；已记住 ${rememberedNames.length} 个参与者姓名` : "";
     return {
         kind: "applied",
-        message: `已重命名 ${plan.renames.length} 位说话人：${describeApplyResult(result)}${ambiguity}`,
+        message: `已重命名 ${plan.renames.length} 位说话人：${describeApplyResult(result)}${ambiguity}${rememberedInfo}`,
         result,
         plan,
         section: sidecar.section,
+        ...(rememberedNames.length ? {rememberedNames} : {}),
     };
 }
 
