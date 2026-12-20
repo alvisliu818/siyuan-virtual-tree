@@ -47,9 +47,15 @@ import {readSidecarTranscriptSection, addSidecarSpeakers, buildSidecarSpeakerRos
 import {
     createParticipantProfile,
     loadAudioParticipantSettings,
+    moveParticipantProfile,
     normalizeAudioParticipantSettings,
     participantsOfProfile,
+    readParticipantProfileNoteBody,
+    removeAndReselectParticipantProfile,
+    renameParticipantProfile,
     saveAudioParticipantSettings,
+    setParticipantProfileSource,
+    syncParticipantProfileNotes,
     updateParticipantProfileBody,
     type AudioParticipantSettings,
 } from "../utils/audio-participants";
@@ -266,6 +272,21 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                             <button class="b3-button b3-button--outline" id="syfe-transcript-profile-create">新建名单</button>
                             <span class="syfe-transcript-hint" id="syfe-transcript-profile-hint"></span>
                         </div>
+                        <div class="syfe-transcript-speakers__profile-manage">
+                            <input class="b3-text-field" id="syfe-transcript-profile-rename" placeholder="重命名当前名单">
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-rename-btn">重命名</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-delete">删除名单</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-up" title="上移当前名单">上移</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-down" title="下移当前名单">下移</button>
+                        </div>
+                        <div class="syfe-transcript-speakers__profile-source">
+                            <label>来源笔记（可选）
+                                <input class="b3-text-field" id="syfe-transcript-profile-source" placeholder="留空为手填正文；或填 .md 笔记路径，正文读取自笔记并忽略 frontmatter">
+                            </label>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-reload">从笔记读取</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-open">打开笔记</button>
+                            <button class="b3-button b3-button--outline" id="syfe-transcript-profile-clear-source">清除来源</button>
+                        </div>
                         <textarea class="b3-text-field syfe-transcript-speakers__profile-body" id="syfe-transcript-profile-body" rows="2" placeholder="每行一个参与者姓名（转写时带入；应用名称后自动追加）" hidden></textarea>
                         <div class="syfe-transcript-speakers__list" id="syfe-transcript-speakers-list"></div>
                         <div class="syfe-transcript-speaker-status" id="syfe-transcript-speaker-status"></div>
@@ -357,6 +378,15 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const profileCreateBtn = el.querySelector("#syfe-transcript-profile-create") as HTMLButtonElement;
     const profileHintEl = el.querySelector("#syfe-transcript-profile-hint") as HTMLElement;
     const profileBodyInput = el.querySelector("#syfe-transcript-profile-body") as HTMLTextAreaElement;
+    const profileRenameInput = el.querySelector("#syfe-transcript-profile-rename") as HTMLInputElement;
+    const profileRenameBtn = el.querySelector("#syfe-transcript-profile-rename-btn") as HTMLButtonElement;
+    const profileDeleteBtn = el.querySelector("#syfe-transcript-profile-delete") as HTMLButtonElement;
+    const profileUpBtn = el.querySelector("#syfe-transcript-profile-up") as HTMLButtonElement;
+    const profileDownBtn = el.querySelector("#syfe-transcript-profile-down") as HTMLButtonElement;
+    const profileSourceInput = el.querySelector("#syfe-transcript-profile-source") as HTMLInputElement;
+    const profileReloadBtn = el.querySelector("#syfe-transcript-profile-reload") as HTMLButtonElement;
+    const profileOpenBtn = el.querySelector("#syfe-transcript-profile-open") as HTMLButtonElement;
+    const profileClearSourceBtn = el.querySelector("#syfe-transcript-profile-clear-source") as HTMLButtonElement;
     const addBtn = el.querySelector("#syfe-transcript-add") as HTMLButtonElement;
     const mergeBtn = el.querySelector("#syfe-transcript-merge") as HTMLButtonElement;
     const deleteBtn = el.querySelector("#syfe-transcript-delete") as HTMLButtonElement;
@@ -380,6 +410,9 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     let speakerListCache: SpeakerSummary[] = [];
     let participantSettings: AudioParticipantSettings = normalizeAudioParticipantSettings(null);
     let activeProfileId = "";
+    let profileUnreadIds = new Set<string>();
+    let profileHintOverride = "";
+    let profileHintIsError = false;
     let recordingParticipants: string[] = [];
     let savedSignature = "";
     let previewTimer: any = null;
@@ -663,31 +696,77 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         return out;
     };
 
+    const setProfileHint = (text: string, error = false) => {
+        profileHintOverride = text;
+        profileHintIsError = error;
+        if (profileHintEl) {
+            profileHintEl.textContent = text;
+            profileHintEl.className = `syfe-transcript-hint${error ? " is-error" : ""}`;
+        }
+    };
+
+    const clearProfileHint = () => {
+        profileHintOverride = "";
+        profileHintIsError = false;
+    };
+
     const renderParticipantProfileUI = () => {
         if (!profileSelect) return;
         const profiles = participantSettings.profiles;
         if (activeProfileId && !profiles.some(p => p.id === activeProfileId)) activeProfileId = "";
         profileSelect.innerHTML = [
             `<option value="">本次录音（不带名单）</option>`,
-            ...profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`),
+            ...profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.sourcePath ? `（笔记：${esc(basename(p.sourcePath))}）` : ""}</option>`),
         ].join("");
         profileSelect.value = activeProfileId;
         const profile = activeParticipantProfile();
+        const index = profile ? profiles.findIndex(p => p.id === profile.id) : -1;
         if (profileBodyInput) {
             profileBodyInput.hidden = !profile;
+            profileBodyInput.disabled = !!profile?.sourcePath;
             if (profile && profileBodyInput.value !== profile.body) profileBodyInput.value = profile.body;
             if (!profile) profileBodyInput.value = "";
+            profileBodyInput.placeholder = profile?.sourcePath
+                ? "正文来自来源笔记，修改笔记后点「从笔记读取」；应用名称时自动追加进笔记"
+                : "每行一个参与者姓名（转写时带入；应用名称后自动追加）";
         }
+        if (profileSourceInput) profileSourceInput.value = profile?.sourcePath || "";
+        if (profileRenameInput) {
+            profileRenameInput.value = profile?.name || "";
+            profileRenameInput.disabled = !profile;
+        }
+        if (profileRenameBtn) profileRenameBtn.disabled = !profile;
+        if (profileDeleteBtn) profileDeleteBtn.disabled = !profile;
+        if (profileUpBtn) profileUpBtn.disabled = index <= 0;
+        if (profileDownBtn) profileDownBtn.disabled = index < 0 || index >= profiles.length - 1;
+        if (profileReloadBtn) profileReloadBtn.disabled = !profile?.sourcePath;
+        if (profileOpenBtn) profileOpenBtn.disabled = !profile?.sourcePath;
+        if (profileClearSourceBtn) profileClearSourceBtn.disabled = !profile?.sourcePath;
+        if (profileSourceInput) profileSourceInput.disabled = !profile;
         if (profileHintEl) {
             const count = profile ? participantsOfProfile(profile).length : recordingParticipants.length;
-            profileHintEl.textContent = profile
-                ? `已选「${profile.name}」：${count} 人；转写时带入，应用名称后自动记住新名字`
-                : (recordingParticipants.length
+            let text: string;
+            if (profileHintOverride) {
+                text = profileHintOverride;
+            } else if (profile) {
+                const noteInfo = profile.sourcePath
+                    ? (profileUnreadIds.has(profile.id)
+                        ? `；无法读取来源笔记 ${profile.sourcePath}，暂用上次正文`
+                        : `；正文来自笔记 ${profile.sourcePath}`)
+                    : "";
+                text = `已选「${profile.name}」：${count} 人${noteInfo}；转写时带入，应用名称后自动记住新名字`;
+            } else {
+                text = recordingParticipants.length
                     ? `本次录音已有参与者 ${recordingParticipants.length} 人；应用名称时只记录到本次录音`
-                    : "可选择参与者名单用于姓名建议；应用名称时自动记住新名字");
+                    : "可选择参与者名单用于姓名建议；应用名称时自动记住新名字";
+            }
+            profileHintEl.textContent = text;
+            profileHintEl.className = `syfe-transcript-hint${profileHintIsError || (!profileHintOverride && activeProfileId && profileUnreadIds.has(activeProfileId)) ? " is-error" : ""}`;
         }
         const body = profileBodyInput;
-        if (body) body.title = profile ? "每行一个参与者姓名；失焦保存" : "";
+        if (body) body.title = profile
+            ? (profile.sourcePath ? "正文读取自来源笔记" : "每行一个参与者姓名；失焦保存")
+            : "";
     };
 
     const updateSpeakerStatus = () => {
@@ -1212,16 +1291,19 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     // ---- 表单设置 ----
     const reloadParticipantState = async (keepActive: boolean) => {
         try {
-            const [settings, read] = await Promise.all([
+            const [rawSettings, read] = await Promise.all([
                 loadAudioParticipantSettings(plugin),
                 readSidecarTranscriptSection(audioPath),
             ]);
-            participantSettings = settings;
+            const synced = await syncParticipantProfileNotes(rawSettings);
+            participantSettings = synced.settings;
+            profileUnreadIds = new Set(synced.unread);
+            if (synced.changed) await saveAudioParticipantSettings(plugin, participantSettings);
             recordingParticipants = read.section.participants || [];
-            if (!keepActive || (activeProfileId && !settings.profiles.some(p => p.id === activeProfileId))) {
+            if (!keepActive || (activeProfileId && !participantSettings.profiles.some(p => p.id === activeProfileId))) {
                 const hint = read.section.participantProfileId || "";
-                if (hint && settings.profiles.some(p => p.id === hint)) activeProfileId = hint;
-                else if (settings.selectedProfileId && settings.profiles.some(p => p.id === settings.selectedProfileId)) activeProfileId = settings.selectedProfileId;
+                if (hint && participantSettings.profiles.some(p => p.id === hint)) activeProfileId = hint;
+                else if (participantSettings.selectedProfileId && participantSettings.profiles.some(p => p.id === participantSettings.selectedProfileId)) activeProfileId = participantSettings.selectedProfileId;
                 else activeProfileId = "";
             }
         } catch {
@@ -1540,6 +1622,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
 
     profileSelect.addEventListener("change", () => {
         activeProfileId = profileSelect.value || "";
+        clearProfileHint();
         participantSettings = {...participantSettings, selectedProfileId: activeProfileId};
         void saveAudioParticipantSettings(plugin, participantSettings);
         renderParticipantProfileUI();
@@ -1552,13 +1635,13 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     profileCreateBtn.addEventListener("click", async () => {
         const result = createParticipantProfile(participantSettings.profiles, profileNewInput.value);
         if (!result.ok) {
-            profileHintEl.textContent = result.error;
-            profileHintEl.className = "syfe-transcript-hint is-error";
+            setProfileHint(result.error, true);
             return;
         }
         participantSettings = {...participantSettings, profiles: result.profiles, selectedProfileId: result.profile.id};
         activeProfileId = result.profile.id;
         profileNewInput.value = "";
+        clearProfileHint();
         profileHintEl.className = "syfe-transcript-hint";
         await saveAudioParticipantSettings(plugin, participantSettings);
         renderParticipantProfileUI();
@@ -1571,14 +1654,148 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
 
     profileBodyInput.addEventListener("change", async () => {
         if (!activeProfileId) return;
+        const current = activeParticipantProfile();
+        if (current?.sourcePath) return;
         participantSettings = {
             ...participantSettings,
             profiles: updateParticipantProfileBody(participantSettings.profiles, activeProfileId, profileBodyInput.value),
         };
         await saveAudioParticipantSettings(plugin, participantSettings);
+        clearProfileHint();
         renderParticipantProfileUI();
         if (transcriptDoc) renderRows();
     });
+
+    const refreshProfileRowsAfterChange = () => {
+        if (transcriptDoc) {
+            renderRows();
+            renderSpeakers();
+        }
+    };
+
+    profileRenameBtn.addEventListener("click", async () => {
+        const profile = activeParticipantProfile();
+        if (!profile) return;
+        const result = renameParticipantProfile(participantSettings.profiles, profile.id, profileRenameInput.value);
+        if (!result.ok) {
+            setProfileHint(result.error, true);
+            return;
+        }
+        participantSettings = {...participantSettings, profiles: result.profiles};
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        clearProfileHint();
+        renderParticipantProfileUI();
+        setProfileHint(`已重命名为「${profileRenameInput.value.trim()}」`);
+        refreshProfileRowsAfterChange();
+    });
+
+    profileDeleteBtn.addEventListener("click", async () => {
+        const profile = activeParticipantProfile();
+        if (!profile) return;
+        const ok = typeof window !== "undefined" && typeof window.confirm === "function"
+            ? window.confirm(`删除参与者名单「${profile.name}」？`)
+            : true;
+        if (!ok) return;
+        const previousActive = activeProfileId;
+        const next = removeAndReselectParticipantProfile(participantSettings, profile.id);
+        activeProfileId = previousActive === profile.id
+            ? next.selectedProfileId
+            : (next.profiles.some(p => p.id === previousActive) ? previousActive : (next.selectedProfileId || ""));
+        participantSettings = {...next, selectedProfileId: activeProfileId};
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        clearProfileHint();
+        renderParticipantProfileUI();
+        setProfileHint(`已删除名单「${profile.name}」${activeProfileId ? "，已改选第一个剩余名单" : ""}`);
+        refreshProfileRowsAfterChange();
+        showMessage(`已删除参与者名单：${profile.name}`, 2200, "info");
+    });
+
+    const moveActiveProfile = async (delta: number) => {
+        const profile = activeParticipantProfile();
+        if (!profile) return;
+        const profiles = participantSettings.profiles;
+        const from = profiles.findIndex(p => p.id === profile.id);
+        const to = from + delta;
+        if (from < 0 || to < 0 || to >= profiles.length) return;
+        participantSettings = {...participantSettings, profiles: moveParticipantProfile(profiles, from, to)};
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        clearProfileHint();
+        renderParticipantProfileUI();
+        setProfileHint(`已将「${profile.name}」${delta < 0 ? "上移" : "下移"}`);
+    };
+
+    profileUpBtn.addEventListener("click", () => { void moveActiveProfile(-1); });
+    profileDownBtn.addEventListener("click", () => { void moveActiveProfile(1); });
+
+    const applyProfileSource = async (rawPath: string) => {
+        const profile = activeParticipantProfile();
+        if (!profile) return;
+        const result = setParticipantProfileSource(participantSettings.profiles, profile.id, rawPath);
+        if (!result.ok) {
+            setProfileHint(result.error, true);
+            return;
+        }
+        let profiles = result.profiles;
+        const updated = profiles.find(p => p.id === profile.id);
+        let hint = "";
+        let error = false;
+        if (updated?.sourcePath) {
+            try {
+                const body = await readParticipantProfileNoteBody(updated.sourcePath);
+                profiles = profiles.map(p => p.id === updated.id ? {...p, body} : p);
+                profileUnreadIds.delete(updated.id);
+                hint = `已从来源笔记读取正文：${updated.sourcePath}`;
+            } catch (e: any) {
+                profileUnreadIds.add(updated.id);
+                hint = `无法读取来源笔记 ${updated.sourcePath}，保留原正文：${e?.message || e}`;
+                error = true;
+            }
+        } else {
+            profileUnreadIds.delete(profile.id);
+            hint = "已清除来源笔记，改为手填正文";
+        }
+        participantSettings = {...participantSettings, profiles};
+        await saveAudioParticipantSettings(plugin, participantSettings);
+        clearProfileHint();
+        renderParticipantProfileUI();
+        setProfileHint(hint, error);
+        refreshProfileRowsAfterChange();
+    };
+
+    profileSourceInput.addEventListener("change", () => { void applyProfileSource(profileSourceInput.value); });
+
+    profileReloadBtn.addEventListener("click", async () => {
+        const profile = activeParticipantProfile();
+        if (!profile?.sourcePath) return;
+        try {
+            const body = await readParticipantProfileNoteBody(profile.sourcePath);
+            participantSettings = {
+                ...participantSettings,
+                profiles: participantSettings.profiles.map(p => p.id === profile.id ? {...p, body} : p),
+            };
+            profileUnreadIds.delete(profile.id);
+            await saveAudioParticipantSettings(plugin, participantSettings);
+            clearProfileHint();
+            renderParticipantProfileUI();
+            setProfileHint(`已从来源笔记刷新正文：${profile.sourcePath}`);
+            refreshProfileRowsAfterChange();
+        } catch (e: any) {
+            profileUnreadIds.add(profile.id);
+            setProfileHint(`读取来源笔记失败，保留上次正文：${e?.message || e}`, true);
+        }
+    });
+
+    profileOpenBtn.addEventListener("click", () => {
+        const profile = activeParticipantProfile();
+        if (!profile?.sourcePath) return;
+        try {
+            (plugin as any).openMarkdown?.(profile.sourcePath, "live");
+        } catch (e: any) {
+            setProfileHint(`打开笔记失败：${e?.message || e}`, true);
+        }
+    });
+
+    profileClearSourceBtn.addEventListener("click", () => { void applyProfileSource(""); });
 
     applySpeakersBtn.addEventListener("click", () => { void applySpeakerRename(); });
     undoSpeakersBtn.addEventListener("click", () => { void undoSpeakerRename(); });

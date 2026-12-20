@@ -3,11 +3,11 @@
 import {mkdir, readBinaryFile, removeFile, writeBinaryFile} from "../api/file";
 import {basename} from "./path";
 import {buildFileRefMd, buildFileRefUrl} from "./file-ref";
+import {isMobileFrontend} from "./platform";
 import {
     ChannelMode,
     decodeAudioBuffer,
     downmixChannelData,
-    encodeWav,
     isMonoChannelMode,
     normalizeChannelMode,
     resolveOutputDir,
@@ -39,6 +39,148 @@ export const CLEANUP_LEVELING_KNEE_DB = 30;
 export const CLEANUP_LEVELING_RATIO = 12;
 export const CLEANUP_LEVELING_ATTACK_SECONDS = 0.003;
 export const CLEANUP_LEVELING_RELEASE_SECONDS = 0.25;
+// 平台保护上限（参考 constants.ts 与 platform/capabilities.ts）
+export const MAX_AUDIO_CLEANUP_BYTES = 1024 * 1024 * 1024;
+export const MOBILE_MAX_AUDIO_CLEANUP_BYTES = 256 * 1024 * 1024;
+export const MAX_AUDIO_CLEANUP_SECONDS = 2 * 60 * 60;
+export const MOBILE_MAX_AUDIO_CLEANUP_SECONDS = 45 * 60;
+export const MAX_AUDIO_CLEANUP_DECODED_SAMPLES = 256 * 1024 * 1024;
+export const MOBILE_MAX_CLEANUP_DECODED_SAMPLES = 64 * 1024 * 1024;
+export const CLEANUP_SEGMENT_SECONDS = 120;
+export const CLEANUP_WARMUP_SECONDS = 3;
+
+export interface CleanupPlatformCapabilities {
+    maxDecodeBytes: number;
+    maxCleanupSeconds: number;
+    maxCleanupDecodedSamples: number;
+}
+
+export interface CleanupAudioMetadata {
+    durationSeconds: number | null;
+    sampleRate: number;
+    channels: number;
+}
+
+/** 按桌面/移动平台返回清理上限（与参考 capabilities 桌面/移动两套数值一致）。 */
+export function resolveCleanupCapabilities(mobile: boolean = isMobileFrontend()): CleanupPlatformCapabilities {
+    return mobile
+        ? {
+            maxDecodeBytes: MOBILE_MAX_AUDIO_CLEANUP_BYTES,
+            maxCleanupSeconds: MOBILE_MAX_AUDIO_CLEANUP_SECONDS,
+            maxCleanupDecodedSamples: MOBILE_MAX_CLEANUP_DECODED_SAMPLES,
+        }
+        : {
+            maxDecodeBytes: MAX_AUDIO_CLEANUP_BYTES,
+            maxCleanupSeconds: MAX_AUDIO_CLEANUP_SECONDS,
+            maxCleanupDecodedSamples: MAX_AUDIO_CLEANUP_DECODED_SAMPLES,
+        };
+}
+
+function cleanupTooLongMessage(maxSeconds: number): string {
+    return `音频过长，无法在此清理（上限 ${Math.round(maxSeconds / 60)} 分钟）。请先切分后再处理。`;
+}
+
+function cleanupTooLargeMessage(): string {
+    return "音频过大，无法在此清理。请先切分后再处理。";
+}
+
+/** 解码前按编码字节数拦截超限文件。 */
+export function validateCleanupSourceBytes(bytes: number, capabilities: CleanupPlatformCapabilities = resolveCleanupCapabilities()): void {
+    if (Number.isFinite(bytes) && bytes > capabilities.maxDecodeBytes) {
+        throw new Error(cleanupTooLargeMessage());
+    }
+}
+
+/**
+ * 解码前按容器头元数据估算时长与解码样本量，拦截压缩文件解码后撑爆内存的情况。
+ * 读不到时长/采样率时不做判断，交由解码后的 validateDecodedCleanupAudio 兜底。
+ */
+export function validateCleanupMetadata(metadata: CleanupAudioMetadata | null | undefined, capabilities: CleanupPlatformCapabilities = resolveCleanupCapabilities()): void {
+    if (!metadata || metadata.durationSeconds === null || metadata.durationSeconds === undefined) return;
+    const duration = Number(metadata.durationSeconds);
+    if (!Number.isFinite(duration)) return;
+    if (duration > capabilities.maxCleanupSeconds) {
+        throw new Error(cleanupTooLongMessage(capabilities.maxCleanupSeconds));
+    }
+    const sampleRate = Number(metadata.sampleRate) || 0;
+    const channels = Math.max(1, Number(metadata.channels) || 1);
+    if (sampleRate > 0) {
+        const estimatedSamples = Math.ceil(duration * sampleRate) * channels;
+        if (estimatedSamples > capabilities.maxCleanupDecodedSamples) {
+            throw new Error(cleanupTooLargeMessage());
+        }
+    }
+}
+
+/** 解码后按实际时长与帧数×声道数拦截超限音频。 */
+export function validateDecodedCleanupAudio(
+    durationSeconds: number,
+    frames: number,
+    channels: number,
+    capabilities: CleanupPlatformCapabilities = resolveCleanupCapabilities(),
+): void {
+    if (Number.isFinite(durationSeconds) && durationSeconds > capabilities.maxCleanupSeconds) {
+        throw new Error(cleanupTooLongMessage(capabilities.maxCleanupSeconds));
+    }
+    if (Math.max(0, frames) * Math.max(1, channels) > capabilities.maxCleanupDecodedSamples) {
+        throw new Error(cleanupTooLargeMessage());
+    }
+}
+
+function asBytesView(data: ArrayBuffer | Uint8Array | DataView): Uint8Array {
+    if (data instanceof Uint8Array) return data;
+    if (data instanceof ArrayBuffer) return new Uint8Array(data);
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+}
+
+function readAscii(bytes: Uint8Array, offset: number, length: number): string {
+    let out = "";
+    for (let i = 0; i < length; i++) out += String.fromCharCode(bytes[offset + i] || 0);
+    return out;
+}
+
+/**
+ * 轻量音频容器头探测（参考 AudioFileAnalyzer.probeAudioMetadata 的无解码预估）：
+ * 解析 RIFF/WAVE 的 fmt/data 块读取时长、采样率、声道数；其它容器返回 null，由解码后上限兜底。
+ */
+export function probeCleanupAudioMetadata(data: ArrayBuffer | Uint8Array | DataView): CleanupAudioMetadata | null {
+    const bytes = asBytesView(data);
+    if (bytes.byteLength < 44) return null;
+    if (readAscii(bytes, 0, 4) !== "RIFF" || readAscii(bytes, 8, 4) !== "WAVE") return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let offset = 12;
+    let channels = 0;
+    let sampleRate = 0;
+    let byteRate = 0;
+    let blockAlign = 0;
+    let dataSize: number | null = null;
+    while (offset + 8 <= bytes.byteLength) {
+        const id = readAscii(bytes, offset, 4);
+        const size = view.getUint32(offset + 4, true);
+        const body = offset + 8;
+        if (id === "fmt " && body + 16 <= bytes.byteLength) {
+            channels = view.getUint16(body + 2, true);
+            sampleRate = view.getUint32(body + 4, true);
+            byteRate = view.getUint32(body + 8, true);
+            blockAlign = view.getUint16(body + 12, true);
+        } else if (id === "data") {
+            const remaining = Math.max(0, bytes.byteLength - body);
+            dataSize = size === 0 || size === 0xffffffff || size > remaining ? remaining : size;
+        }
+        const next = body + size + (size & 1);
+        if (next <= offset) break;
+        offset = next;
+    }
+    if (!(sampleRate > 0) || !(channels > 0) || dataSize === null) return null;
+    let durationSeconds: number | null = null;
+    if (byteRate > 0) {
+        durationSeconds = dataSize / byteRate;
+    } else if (blockAlign > 0) {
+        durationSeconds = (dataSize / blockAlign) / sampleRate;
+    }
+    if (durationSeconds !== null && !Number.isFinite(durationSeconds)) durationSeconds = null;
+    return {durationSeconds, sampleRate, channels};
+}
 
 export interface VoiceBoostStages {
     highPass: {enabled: boolean; hz: number};
@@ -171,16 +313,15 @@ export function applyNoiseGateToChannel(
     return out;
 }
 
-function copyChannelData(buffer: AudioBuffer | {sampleRate: number; channels: Float32Array[]}): {sampleRate: number; channels: Float32Array[]} {
-    const isBuffer = typeof (buffer as AudioBuffer).getChannelData === "function";
-    if (isBuffer) {
+function sourceChannelsOf(buffer: AudioBuffer | {sampleRate: number; channels: Float32Array[]}): {sampleRate: number; channels: Float32Array[]} {
+    if (typeof (buffer as AudioBuffer).getChannelData === "function") {
         const ab = buffer as AudioBuffer;
         const channels: Float32Array[] = [];
-        for (let c = 0; c < ab.numberOfChannels; c++) channels.push(Float32Array.from(ab.getChannelData(c)));
+        for (let c = 0; c < ab.numberOfChannels; c++) channels.push(ab.getChannelData(c));
         return {sampleRate: ab.sampleRate || 44100, channels};
     }
     const data = buffer as {sampleRate: number; channels: Float32Array[]};
-    return {sampleRate: data.sampleRate || 44100, channels: data.channels.map(ch => Float32Array.from(ch))};
+    return {sampleRate: data.sampleRate || 44100, channels: (data.channels || []).filter(Boolean)};
 }
 
 function fallbackHighPass(samples: Float32Array, sampleRate: number, hz: number): void {
@@ -260,24 +401,164 @@ async function renderOffline(channels: Float32Array[], sampleRate: number, confi
     }
 }
 
-/** 对解码后的音频执行清理链：先按声道模式降混，再噪声门 → 高通 → 电平（与参考顺序一致）。 */
+export interface CleanupSegmentOptions {
+    segmentSeconds?: number;
+    warmupSeconds?: number;
+    yieldBetweenSegments?: boolean;
+}
+
+function normalizedSegmentOptions(options: CleanupSegmentOptions = {}): {segmentSeconds: number; warmupSeconds: number; yieldBetweenSegments: boolean} {
+    const seg = Number(options.segmentSeconds);
+    const warm = Number(options.warmupSeconds);
+    return {
+        segmentSeconds: Number.isFinite(seg) && seg > 0 ? seg : CLEANUP_SEGMENT_SECONDS,
+        warmupSeconds: Number.isFinite(warm) && warm >= 0 ? warm : CLEANUP_WARMUP_SECONDS,
+        yieldBetweenSegments: options.yieldBetweenSegments !== false,
+    };
+}
+
+async function yieldCleanupSegment(): Promise<void> {
+    await new Promise<void>(resolve => setTimeout(resolve, 0));
+}
+
+/**
+ * 单段清理：可带前导暖机，先降混/噪声门，再经 OfflineAudioContext 做高通与电平。
+ * 与参考 AudioProcessingService.processSegment 顺序一致，暖机帧由调用方丢弃。
+ */
+async function processCleanupSegment(
+    sourceChannels: Float32Array[],
+    sampleRate: number,
+    config: AudioDspConfig,
+    inStart: number,
+    segEnd: number,
+): Promise<Float32Array[]> {
+    let segment = sourceChannels.map(channel => channel.subarray(inStart, segEnd));
+    if (isMonoChannelMode(config.channelMode) && segment.length > 1) {
+        segment = [downmixChannelData(segment, config.channelMode)];
+    }
+    if (config.gate.enabled) {
+        segment = segment.map(channel => applyNoiseGateToChannel(channel, sampleRate, config.gate.thresholdDb));
+    }
+    if (config.highPass.enabled || config.leveling.enabled) {
+        segment = await renderOffline(segment, sampleRate, config);
+    }
+    return segment;
+}
+
+/**
+ * 分段处理到 Float32 输出（参考 audio-recorder 分段暖机管线）：
+ * 每段前带 3 秒暖机后丢弃，内存里只保留整段输出，用于离线缓冲/测试。
+ */
+async function processSegmentsToChannels(
+    sourceChannels: Float32Array[],
+    sampleRate: number,
+    config: AudioDspConfig,
+    options: CleanupSegmentOptions = {},
+): Promise<Float32Array[]> {
+    const totalFrames = sourceChannels[0]?.length ?? 0;
+    if (!(totalFrames > 0)) throw new Error("文件没有可解码的音频数据");
+    const opts = normalizedSegmentOptions(options);
+    const outputChannels = isMonoChannelMode(config.channelMode) && sourceChannels.length > 1 ? 1 : sourceChannels.length;
+    const out: Float32Array[] = [];
+    for (let c = 0; c < outputChannels; c++) out.push(new Float32Array(totalFrames));
+    const segmentFrames = Math.max(1, Math.floor(sampleRate * opts.segmentSeconds));
+    const warmupFrames = Math.floor(sampleRate * opts.warmupSeconds);
+    for (let segStart = 0; segStart < totalFrames; segStart += segmentFrames) {
+        const segEnd = Math.min(totalFrames, segStart + segmentFrames);
+        const inStart = Math.max(0, segStart - warmupFrames);
+        const keepFrom = segStart - inStart;
+        const kept = segEnd - segStart;
+        const processed = await processCleanupSegment(sourceChannels, sampleRate, config, inStart, segEnd);
+        for (let c = 0; c < outputChannels; c++) {
+            const src = processed[c];
+            if (!src) continue;
+            out[c].set(src.subarray(keepFrom, keepFrom + kept), segStart);
+        }
+        if (segEnd < totalFrames && opts.yieldBetweenSegments) await yieldCleanupSegment();
+    }
+    return out;
+}
+
+function createWavBuffer(numFrames: number, numChannels: number, sampleRate: number): {out: ArrayBuffer; view: DataView; pcmOffset: number} {
+    const dataBytes = numFrames * numChannels * 2;
+    const out = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(out);
+    const writeStr = (offset: number, text: string) => {
+        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    view.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, numChannels, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * numChannels * 2, true);
+    view.setUint16(32, numChannels * 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, "data");
+    view.setUint32(40, dataBytes, true);
+    return {out, view, pcmOffset: 44};
+}
+
+function writeInt16Frames(
+    view: DataView,
+    pcmOffset: number,
+    channels: Float32Array[],
+    fromFrame: number,
+    frameCount: number,
+    targetFrame: number,
+): void {
+    const numChannels = Math.max(1, channels.length);
+    let offset = pcmOffset + targetFrame * numChannels * 2;
+    const clamp = (v: number) => Math.max(-1, Math.min(1, v));
+    for (let i = 0; i < frameCount; i++) {
+        for (let c = 0; c < numChannels; c++) {
+            const sample = clamp(channels[c]?.[fromFrame + i] ?? 0);
+            view.setInt16(offset, sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff), true);
+            offset += 2;
+        }
+    }
+}
+
+/**
+ * 分段清理并直接写入一次性分配的 16-bit WAV 输出（参考 AudioProcessingService.process）：
+ * 长音频只在内存中保留解码输入与最终 WAV，每段降混/噪声门/离线渲染后立即释放。
+ */
+async function processSegmentsToWav(
+    sourceChannels: Float32Array[],
+    sampleRate: number,
+    config: AudioDspConfig,
+    options: CleanupSegmentOptions = {},
+): Promise<Uint8Array> {
+    const totalFrames = sourceChannels[0]?.length ?? 0;
+    if (!(totalFrames > 0)) throw new Error("文件没有可解码的音频数据");
+    const opts = normalizedSegmentOptions(options);
+    const outputChannels = isMonoChannelMode(config.channelMode) && sourceChannels.length > 1 ? 1 : sourceChannels.length;
+    const {out, view, pcmOffset} = createWavBuffer(totalFrames, outputChannels, sampleRate);
+    const segmentFrames = Math.max(1, Math.floor(sampleRate * opts.segmentSeconds));
+    const warmupFrames = Math.floor(sampleRate * opts.warmupSeconds);
+    for (let segStart = 0; segStart < totalFrames; segStart += segmentFrames) {
+        const segEnd = Math.min(totalFrames, segStart + segmentFrames);
+        const inStart = Math.max(0, segStart - warmupFrames);
+        const keepFrom = segStart - inStart;
+        const processed = await processCleanupSegment(sourceChannels, sampleRate, config, inStart, segEnd);
+        writeInt16Frames(view, pcmOffset, processed, keepFrom, segEnd - segStart, segStart);
+        if (segEnd < totalFrames && opts.yieldBetweenSegments) await yieldCleanupSegment();
+    }
+    return new Uint8Array(out);
+}
+
+/** 对解码后的音频执行清理链：先按声道模式降混，再噪声门 → 高通 → 电平（分段暖机，结果与连续处理等价）。 */
 export async function cleanupAudioBufferDsp(
     buffer: AudioBuffer | {sampleRate: number; channels: Float32Array[]},
     configInput: AudioCleanupConfigInput,
+    options?: CleanupSegmentOptions,
 ): Promise<{sampleRate: number; channels: Float32Array[]}> {
     const config = normalizeAudioDspConfig(configInput);
-    const {sampleRate, channels: sourceChannels} = copyChannelData(buffer);
-    let channels = sourceChannels;
-    if (isMonoChannelMode(config.channelMode) && channels.length > 1) {
-        channels = [downmixChannelData(channels, config.channelMode)];
-    }
-    if (!(channels[0]?.length > 0)) throw new Error("文件没有可解码的音频数据");
-    if (config.gate.enabled) {
-        channels = channels.map(ch => applyNoiseGateToChannel(ch, sampleRate, config.gate.thresholdDb));
-    }
-    if (config.highPass.enabled || config.leveling.enabled) {
-        channels = await renderOffline(channels, sampleRate, config);
-    }
+    const {sampleRate, channels: sourceChannels} = sourceChannelsOf(buffer);
+    const channels = await processSegmentsToChannels(sourceChannels, sampleRate, config, options);
     return {sampleRate, channels};
 }
 
@@ -290,20 +571,29 @@ export interface ProcessedAudioFileResult {
     duration: number;
 }
 
-/** 执行清理并写出唯一的 `<原名>-processed.wav` 副本（不改源文件）。 */
+/** 执行清理并写出唯一的 `<原名>-processed.wav` 副本（不改源文件）；带平台字节/时长/解码样本上限保护。 */
 export async function processAudioCleanupFile(
     audioPath: string,
     configInput: AudioCleanupConfigInput = {},
     outDir?: string,
+    options: CleanupSegmentOptions = {},
 ): Promise<ProcessedAudioFileResult> {
     const config = normalizeAudioDspConfig(configInput);
     if (!hasActiveChange(config)) {
         throw new Error("请至少启用一个处理阶段，或选择单声道声道选项");
     }
+    const capabilities = resolveCleanupCapabilities();
     const data = await readBinaryFile(audioPath);
+    validateCleanupSourceBytes(data.byteLength, capabilities);
+    validateCleanupMetadata(probeCleanupAudioMetadata(data), capabilities);
     const buffer = await decodeAudioBuffer(data);
-    const cleaned = await cleanupAudioBufferDsp(buffer, config);
-    const bytes = encodeWav(cleaned.channels, cleaned.sampleRate);
+    validateDecodedCleanupAudio(buffer.duration, buffer.length, buffer.numberOfChannels, capabilities);
+    if (!(buffer.length > 0) || buffer.numberOfChannels <= 0) throw new Error("文件没有可解码的音频数据");
+    const sourceChannels: Float32Array[] = [];
+    for (let c = 0; c < buffer.numberOfChannels; c++) sourceChannels.push(buffer.getChannelData(c));
+    const sampleRate = buffer.sampleRate || 44100;
+    const bytes = await processSegmentsToWav(sourceChannels, sampleRate, config, options);
+    const outputChannels = isMonoChannelMode(config.channelMode) && sourceChannels.length > 1 ? 1 : sourceChannels.length;
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     const dir = resolveOutputDir(audioPath, outDir);
     const target = await uniqueAudioOutputPath(`${dir}/${base}-processed.wav`);
@@ -317,9 +607,9 @@ export async function processAudioCleanupFile(
         path: target,
         bytes,
         config,
-        sampleRate: cleaned.sampleRate,
-        channels: cleaned.channels.length,
-        duration: (cleaned.channels[0]?.length || 0) / cleaned.sampleRate,
+        sampleRate,
+        channels: outputChannels,
+        duration: buffer.length / sampleRate,
     };
 }
 

@@ -34140,6 +34140,38 @@ body.syfe-statusbar-max #status {
 .syfe-transcript-speakers__profile .syfe-transcript-hint.is-error {
     color: var(--b3-theme-error);
 }
+.syfe-transcript-speakers__profile-manage,
+.syfe-transcript-speakers__profile-source {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+}
+.syfe-transcript-speakers__profile-source label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1 1 360px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-transcript-speakers__profile-source input {
+    flex: 1 1 220px;
+    height: 24px;
+    min-height: 24px;
+    padding: 1px 6px;
+    font-size: 12px;
+}
+.syfe-transcript-speakers__profile-manage .b3-button,
+.syfe-transcript-speakers__profile-source .b3-button {
+    padding: 2px 8px;
+    font-size: 12px;
+    min-height: 24px;
+}
+.syfe-transcript-speakers__profile-body:disabled {
+    opacity: .85;
+    cursor: not-allowed;
+}
 .syfe-transcript-speakers__profile-body {
     width: 100%;
     font-size: 12px;
