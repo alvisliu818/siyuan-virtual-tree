@@ -28804,7 +28804,11 @@ button.syfe-pbrowser__key:hover { color: var(--b3-theme-primary); text-decoratio
 .syfe-pbrowser__feedexcerpt { display: -webkit-box; -webkit-box-orient: vertical; overflow: hidden; }
 .syfe-pbrowser [hidden] { display: none !important; }
 .syfe-pbrowser__vieworder { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; }
-.syfe-pbrowser__vieworder-row { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.syfe-pbrowser__vieworder-row { display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 2px 4px; border: 1px dashed transparent; border-radius: 6px; }
+.syfe-pbrowser__vieworder-row.is-dragging { opacity: .5; }
+.syfe-pbrowser__vieworder-row.is-drag-over { border-color: var(--b3-theme-primary); background: var(--b3-theme-primary-lightest, #eef4ff); }
+.syfe-pbrowser__viewdrag { flex: none; cursor: grab; user-select: none; opacity: .55; padding: 0 2px; font-size: 13px; line-height: 1; }
+.syfe-pbrowser__viewdrag:active { cursor: grabbing; }
 .syfe-pbrowser__vieworder-row label { display: inline-flex; align-items: center; gap: 5px; flex: 1 1 auto; }
 .syfe-pbrowser__vieworder-row .b3-button { padding: 0 7px; height: 22px; line-height: 20px; font-size: 11px; }
 .syfe-pbrowser__time { white-space: nowrap; }

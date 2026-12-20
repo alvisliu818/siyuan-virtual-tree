@@ -534,7 +534,7 @@ import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
 import {openAiWebSearchDialog} from "./components/ai-web-search-dialog";
 import {chatCompletionStreamDetailed} from "./api/ai";
 import {httpRequest, httpStreamRequest} from "./api/http";
-import {catalogModels} from "./api/model-hub";
+import {catalogModels, loadModelHub} from "./api/model-hub";
 import {
     calculateCost,
     formatAiUsageLabel,
@@ -591,12 +591,16 @@ import {
     syncAiRagIndex,
 } from "./utils/ai-rag";
 import {
+    configureWebSearchProxyResolver,
     loadAiWebSearchConfig,
     normalizeAiWebSearchConfig,
     parseBraveResponse,
     parseTavilyResponse,
+    requestTextSmart,
+    resolveWebSearchProxy,
     saveAiWebSearchConfig,
     searchWebConfigured,
+    setWebSearchProxyOverrideForTest,
 } from "./planner/web-search";
 import {
     executeVaultTool,
@@ -1847,6 +1851,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 全局库外存储根目录接入运行态数据、版本历史、滚动位置与插件回收站
         configureLocalStateStorage(this);
         configureTrashStorage(this);
+        // 联网搜索/外部文本请求复用模型管理中的显式 HTTP(S) 代理与排除列表（每次请求现读最新配置）
+        configureWebSearchProxyResolver(async () => {
+            const state = await loadModelHub(this as any);
+            return {proxyUrl: state.proxyUrl, proxyBypass: state.proxyBypass};
+        });
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
@@ -7871,6 +7880,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async searchWebConfiguredForTest(query: string, max = 5, config?: Record<string, any>) {
         return searchWebConfigured(query, max, config ? normalizeAiWebSearchConfig(config) : undefined);
+    }
+
+    // 测试/诊断用:联网搜索显式代理覆盖与受控文本请求（不改变持久化配置）
+    setWebSearchProxyForTest(proxyUrl: string, proxyBypass = ""): void {
+        setWebSearchProxyOverrideForTest(proxyUrl, proxyBypass);
+    }
+
+    resolveWebSearchProxyForTest() {
+        return resolveWebSearchProxy();
+    }
+
+    requestTextSmartForTest(url: string, opts?: {method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number}) {
+        return requestTextSmart(url, opts || {});
     }
 
     parseTavilyForTest(data: any, max = 5) {
