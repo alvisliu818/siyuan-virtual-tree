@@ -30,6 +30,8 @@ export interface TimerSnapshot {
     round: number;
     taskId?: string;
     habitId?: string;
+    /** 倒计时标签（预设分钟 / 自定义时长） */
+    countdownLabel?: string;
 }
 
 export const TIMER_TICK_EVENT = "syfe:planner-timer-tick";
@@ -74,6 +76,7 @@ export function timerSnapshot(): TimerSnapshot {
         round: s.round,
         taskId: s.taskId,
         habitId: s.habitId,
+        countdownLabel: s.mode === "countdown" ? s.countdownLabel : undefined,
     };
 }
 
@@ -135,14 +138,18 @@ export function setTimerMode(mode: TimerMode, opts?: {minutes?: number; phase?: 
     if (mode === "pomodoro") {
         s.phase = opts?.phase || "focus";
         s.targetSec = phaseTargetSec(s.phase);
+        s.countdownLabel = undefined;
         s.round = 0;
     } else if (mode === "countdown") {
         s.phase = "focus";
-        s.targetSec = Math.max(60, (opts?.minutes || getSettings().defaultCountdownMin) * 60);
+        const min = Math.max(1, Math.round(opts?.minutes || getSettings().defaultCountdownMin));
+        s.targetSec = min * 60;
+        s.countdownLabel = `${min} 分钟`;
         s.round = 0;
     } else {
         s.phase = "focus";
         s.targetSec = 0;
+        s.countdownLabel = undefined;
         s.round = 0;
     }
     sync();
@@ -150,14 +157,41 @@ export function setTimerMode(mode: TimerMode, opts?: {minutes?: number; phase?: 
 }
 
 export function setCountdownMinutes(min: number): void {
+    setCountdownDuration(Math.max(1, Math.round(min)) * 60 * 1000, `${Math.max(1, Math.round(min))} 分钟`, false);
+}
+
+/** 设置倒计时时长（毫秒）；可选立即开始。秒级精度用于自定义时长输入。 */
+export function setCountdownDuration(ms: number, label?: string, autoStart = false): void {
     const s = state();
-    s.targetSec = Math.max(60, min * 60);
-    s.elapsedSec = 0;
-    s.running = false;
-    s.runningSince = 0;
+    const seconds = Math.max(1, Math.round(ms / 1000));
     stopTicker();
+    s.mode = "countdown";
+    s.phase = "focus";
+    s.targetSec = seconds;
+    s.elapsedSec = 0;
+    s.round = 0;
+    s.countdownLabel = label?.trim() || formatSecondsLabel(seconds);
+    if (autoStart) {
+        s.running = true;
+        s.runningSince = Date.now();
+        ensureTicker();
+    } else {
+        s.running = false;
+        s.runningSince = 0;
+    }
     sync();
     notify();
+}
+
+/** 快捷预设/自定义时长 → 切换到倒计时并立即起跑 */
+export function startCountdownDuration(ms: number, label?: string): void {
+    setCountdownDuration(ms, label, true);
+}
+
+function formatSecondsLabel(seconds: number): string {
+    if (seconds % 3600 === 0) return `${seconds / 3600} 小时`;
+    if (seconds % 60 === 0) return `${seconds / 60} 分钟`;
+    return `${seconds} 秒`;
 }
 
 /** 绑定正在计时的对象(任务 / 习惯);完成之后由 checkout 决定记到谁头上 */

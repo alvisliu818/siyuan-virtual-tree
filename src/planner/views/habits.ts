@@ -17,6 +17,7 @@ import {
     getTasks,
     reorderHabit,
     setCheckin,
+    setHabitSkip,
     updateHabit,
 } from "../store";
 import {
@@ -28,6 +29,7 @@ import {
     habitTotalCheckins,
     isHabitDoneOn,
     isHabitScheduled,
+    isHabitSkipped,
     isQuitHabit,
     HeatCell,
 } from "../stats";
@@ -138,6 +140,12 @@ export function renderHabits(ctx: ViewCtx): void {
             const day = cell.dataset.monthDay!;
             const habit = getHabits(true).find(h => h.id === id);
             if (!habit) return;
+            if (cell.dataset.skip === "1") {
+                setHabitSkip(plugin, id, day, false);
+                showMessage("已取消跳过");
+                renderHabits(ctx);
+                return;
+            }
             const cur = getData().checkins[id]?.[day]?.count || 0;
             setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
             renderHabits(ctx);
@@ -178,10 +186,31 @@ export function renderHabits(ctx: ViewCtx): void {
             // 展开/收起热力图:DOM 里翻转 class,CSS 用 max-height 过渡
             host.classList.toggle("is-heat-open");
         } else if (act === "today") {
-            // 日历格点击 = 补卡/撤销。只给过去 60 天开这个口子,未来日期不许提前打卡
+            // 日历格点击 = 补卡/撤销/取消跳过。只给过去 60 天开这个口子,未来日期不许提前打卡
             const day = target.dataset.day!;
+            if (target.dataset.skip === "1" || isHabitSkipped(habit, day)) {
+                setHabitSkip(plugin, id, day, false);
+                if (target.dataset.skip === "1") {
+                    showMessage("已取消跳过");
+                    renderHabits(ctx);
+                    return;
+                }
+            }
             const cur = getData().checkins[id]?.[day]?.count || 0;
             setCheckin(plugin, id, day, cur >= habit.target ? 0 : habit.target);
+            renderHabits(ctx);
+        } else if (act === "skip") {
+            const day = target.dataset.day || todayKey();
+            const skipped = isHabitSkipped(habit, day);
+            if (!skipped && day === todayKey() && !isQuitHabit(habit)) {
+                const count = getData().checkins[id]?.[day]?.count || 0;
+                if (count >= habit.target) {
+                    showMessage("今天已达标，无需跳过");
+                    return;
+                }
+            }
+            setHabitSkip(plugin, id, day, !skipped);
+            showMessage(skipped ? "已取消跳过" : "今日已跳过，连续记录不会中断");
             renderHabits(ctx);
         }
     });
@@ -202,22 +231,26 @@ function habitMonthHTML(habit: Habit, monthKey: string): string {
     for (let d = 1; d <= days; d++) {
         const key = `${monthKey}-${String(d).padStart(2, "0")}`;
         const count = getData().checkins[habit.id]?.[key]?.count || 0;
+        const skipped = isHabitSkipped(habit, key);
         const scheduled = isHabitScheduled(habit, key);
         const quit = isQuitHabit(habit);
         const future = key > today;
-        const done = quit ? scheduled && count === 0 : count >= habit.target;
+        const done = skipped ? false : quit ? scheduled && count === 0 : count >= habit.target;
         if (scheduled && !future) {
             scheduledCount++;
             if (done) doneCount++;
         }
         const canCheck = scheduled && !future && !habit.archived;
-        const cls = !scheduled ? "is-off" : future ? "is-future" : done ? "is-done" : count > 0 ? "is-part" : "is-todo";
+        const canUnskip = skipped && !future && !habit.archived;
+        const cls = skipped ? "is-skipped" : !scheduled ? "is-off" : future ? "is-future" : done ? "is-done" : count > 0 ? "is-part" : "is-todo";
         const title = future
             ? `${key} · 未来`
-            : quit
-                ? `${key} ${count > 0 ? "已破戒" : "无破戒"}${canCheck ? " · 点击记录/撤销破戒" : ""}`
-                : `${key} ${count}/${habit.target}${scheduled ? "" : "（不排班）"}${canCheck ? " · 点击打卡/撤销" : ""}`;
-        cells.push(`<span class="syfe-pl__mday syfe-pl__mday--${cls}${canCheck ? " is-clickable" : ""}" data-month-day="${escapeHTML(key)}" title="${escapeHTML(title)}" style="--pl-cell:${escapeHTML(habit.color)}">${d}</span>`);
+            : skipped
+                ? `${key} 已跳过（不断签）${canUnskip ? " · 点击取消跳过" : ""}`
+                : quit
+                    ? `${key} ${count > 0 ? "已破戒" : "无破戒"}${canCheck ? " · 点击记录/撤销破戒" : ""}`
+                    : `${key} ${count}/${habit.target}${scheduled ? "" : "（不排班）"}${canCheck ? " · 点击打卡/撤销" : ""}`;
+        cells.push(`<span class="syfe-pl__mday syfe-pl__mday--${cls}${(canCheck || canUnskip) ? " is-clickable" : ""}" data-month-day="${escapeHTML(key)}"${skipped ? ' data-skip="1"' : ""} title="${escapeHTML(title)}" style="--pl-cell:${escapeHTML(habit.color)}">${d}</span>`);
     }
     const rate = scheduledCount ? Math.round((doneCount / scheduledCount) * 100) : 0;
     return `<div class="syfe-pl__monthcard${habit.archived ? " is-archived" : ""}" data-month-habit="${escapeHTML(habit.id)}">
@@ -243,16 +276,21 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
     const today = todayKey();
     const todayCount = getData().checkins[habit.id]?.[today]?.count || 0;
     const doneToday = quit ? todayCount === 0 : todayCount >= habit.target;
+    const skippedToday = isHabitSkipped(habit, today);
     const weeks = getSettings().heatmapWeeks;
     const cells = habitHeatmap(habit, weeks);
     // 最近 7 天的小圆点条(比整块热力图更省空间,一眼看当天状态)
     const weekStrip = Array.from({length: 7}).map((_, i) => {
         const key = addDays(today, -6 + i);
         const count = getData().checkins[habit.id]?.[key]?.count || 0;
+        const skipped = isHabitSkipped(habit, key);
         const scheduled = isHabitScheduled(habit, key);
-        const done = quit ? scheduled && count === 0 : count >= habit.target;
-        const cls = !scheduled ? "off" : quit && count > 0 ? "relapse" : done ? "done" : count > 0 ? "part" : "todo";
-        return `<span class="syfe-pl__dot syfe-pl__dot--${cls}" title="${escapeHTML(key)} ${quit ? (count > 0 ? "已破戒" : "无破戒") : `${count}/${habit.target}`}"></span>`;
+        const done = skipped ? false : quit ? scheduled && count === 0 : count >= habit.target;
+        const cls = skipped ? "skipped" : !scheduled ? "off" : quit && count > 0 ? "relapse" : done ? "done" : count > 0 ? "part" : "todo";
+        const dayTitle = skipped
+            ? `${key} 已跳过（不断签）`
+            : quit ? `${key} ${count > 0 ? "已破戒" : "无破戒"}` : `${key} ${count}/${habit.target}`;
+        return `<span class="syfe-pl__dot syfe-pl__dot--${cls}" title="${escapeHTML(dayTitle)}"></span>`;
     }).join("");
 
     return `<div class="syfe-pl__habitcard${habit.archived ? " is-archived" : ""}" data-habit="${escapeHTML(habit.id)}">
@@ -260,6 +298,7 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
             <span class="syfe-pl__habiticon" style="background:${escapeHTML(habit.color)}22;color:${escapeHTML(habit.color)}">${escapeHTML(habit.icon)}</span>
             <span class="syfe-pl__habitname">${escapeHTML(habit.name)}</span>
             ${quit ? `<span class="syfe-pl__badge" title="戒除习惯：未破戒的日子自动计连续">🚫 戒除</span>` : ""}
+            ${skippedToday ? `<span class="syfe-pl__badge" title="今天已跳过：不算断签，也不进完成率分母">⏭ 今日跳过</span>` : ""}
             ${habit.goalId ? `<span class="syfe-pl__badge" title="已关联目标">🎯 目标</span>` : ""}
             <span class="fn__flex-1"></span>
             <span class="syfe-pl__cardacts">
@@ -273,12 +312,12 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
         <div class="syfe-pl__habitbody">
             <div class="syfe-pl__habitrings">
                 ${ringHTML({
-        ratio: doneToday ? 1 : quit ? 0 : todayCount / habit.target,
+        ratio: skippedToday ? 0 : doneToday ? 1 : quit ? 0 : todayCount / habit.target,
         size: 52,
         stroke: 6,
-        color: doneToday ? habit.color : quit ? "#e03131" : habit.color,
-        label: doneToday ? "✓" : quit ? "破" : String(todayCount),
-        sub: quit ? "" : `/${habit.target}`,
+        color: skippedToday ? "#868e96" : doneToday ? habit.color : quit ? "#e03131" : habit.color,
+        label: skippedToday ? "⏭" : doneToday ? "✓" : quit ? "破" : String(todayCount),
+        sub: quit || skippedToday ? "" : `/${habit.target}`,
     })}
                 <div class="syfe-pl__habitringtext">
                     <div class="syfe-pl__bignum">${streak}<small>天</small></div>
@@ -296,7 +335,10 @@ function habitCardHTML(habit: Habit, list: Habit[]): string {
         </div>
         <div class="syfe-pl__habitfoot">
             <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__habitcheck" data-act="today" data-day="${escapeHTML(today)}">
-                ${quit ? (todayCount > 0 ? "撤销今日破戒" : "记录破戒") : (doneToday ? "今日已达标" : "今日打卡")}
+                ${skippedToday ? "今日已跳过" : quit ? (todayCount > 0 ? "撤销今日破戒" : "记录破戒") : (doneToday ? "今日已达标" : "今日打卡")}
+            </button>
+            <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn syfe-pl__habitskip" data-act="skip" data-day="${escapeHTML(today)}">
+                ${skippedToday ? "取消跳过" : "今日跳过"}
             </button>
             <span class="syfe-pl__linkish" data-act="heat">${cells.length ? "热力图" : ""}</span>
             <span class="syfe-pl__small">${escapeHTML(habit.startDate)}${habit.endDate ? " → " + escapeHTML(habit.endDate) : " 起"}</span>
@@ -330,17 +372,24 @@ export function renderHeatmapHTML(habit: Habit, cells: HeatCell[], weekStart: 0 
         const line: string[] = [];
         for (let c = 0; c < cols; c++) {
             const cell = cells[c * 7 + r];
+            const skipped = !!cell.skipped;
             const ratio = cell.future ? -1 : (cell.scheduled ? cell.ratio : -1);
-            const cls = !cell.scheduled && !cell.future ? "is-off" : cell.future ? "is-future" : cell.done ? "is-done" : "is-part";
+            const cls = skipped
+                ? "is-skipped"
+                : !cell.scheduled && !cell.future
+                    ? "is-off"
+                    : cell.future ? "is-future" : cell.done ? "is-done" : "is-part";
             const title = cell.future
                 ? cell.key
-                : quit
-                    ? `${cell.key} ${cell.count > 0 ? "已破戒" : "无破戒"}${cell.scheduled ? "" : "（不排班）"}`
-                    : `${cell.key} ${cell.count}/${cell.target}${cell.scheduled ? "" : "（不排班）"}`;
+                : skipped
+                    ? `${cell.key} 已跳过（不断签）`
+                    : quit
+                        ? `${cell.key} ${cell.count > 0 ? "已破戒" : "无破戒"}${cell.scheduled ? "" : "（不排班）"}`
+                        : `${cell.key} ${cell.count}/${cell.target}${cell.scheduled ? "" : "（不排班）"}`;
             const clickable = !cell.future && cell.key >= addDays(today, -60) && cell.key <= today;
             line.push(`<span class="syfe-pl__cell syfe-pl__cell--${cls} ${clickable ? "is-clickable" : ""}"
-                ${clickable ? `data-act="today"` : ""} data-day="${escapeHTML(cell.key)}" title="${escapeHTML(title)}"
-                style="--pl-cell:${escapeHTML(habit.color)};opacity:${quit ? (cell.done ? 1 : 0.9) : cell.done ? 1 : Math.max(0.18, ratio)}"></span>`);
+                ${clickable ? `data-act="today"` : ""}${skipped ? ' data-skip="1"' : ""} data-day="${escapeHTML(cell.key)}" title="${escapeHTML(title)}"
+                style="--pl-cell:${escapeHTML(habit.color)};opacity:${skipped ? 0.55 : quit ? (cell.done ? 1 : 0.9) : cell.done ? 1 : Math.max(0.18, ratio)}"></span>`);
         }
         rows.push(`<div class="syfe-pl__heatrow">
             <span class="syfe-pl__heatlabel">${labels[r]}</span>

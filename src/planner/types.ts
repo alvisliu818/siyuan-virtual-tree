@@ -41,6 +41,8 @@ export interface Habit {
     endDate?: DateKey;
     archived: boolean;
     note: string;
+    /** 跳过日（休假/生病）：不算断签，也不进完成率分母；键为本地日期 YYYY-MM-DD */
+    skips?: Record<DateKey, boolean>;
     /** 关联目标(打卡会推进该目标的 habits 型进度) */
     goalId?: string;
     /** 每日提醒时间 HH:MM(留空不提醒;到点未完成当天目标时发系统通知) */
@@ -350,8 +352,17 @@ export interface PersistedTimer {
     runningSince: number;
     taskId?: string;
     habitId?: string;
+    /** 倒计时标签（预设分钟或自定义时长文案） */
+    countdownLabel?: string;
     /** 本次专注已经过的番茄数(用于决定何时进长休) */
     round: number;
+}
+
+/** 世界时钟城市（IANA 时区）；顺序即展示顺序 */
+export interface ClockCity {
+    id: string;
+    name: string;
+    tz: string;
 }
 
 export interface PomodoroConfig {
@@ -368,6 +379,10 @@ export interface PlannerSettings {
     pomodoro: PomodoroConfig;
     /** 倒计时模式的默认分钟数 */
     defaultCountdownMin: number;
+    /** 倒计时快捷预设（分钟，展示为按钮并可直接起跑） */
+    timerCountdownPresets: number[];
+    /** 世界时钟城市列表（时钟标签展示 + 持久化） */
+    clockCities: ClockCity[];
     /** 结束是否提示(应用内消息 + 系统通知) */
     notify: boolean;
     /** 任务到期 / 习惯打卡提醒(系统通知);总开关,关掉后 remindAt 一律不发 */
@@ -1038,6 +1053,8 @@ export const DEFAULT_POMODORO: PomodoroConfig = {
 export const DEFAULT_SETTINGS: PlannerSettings = {
     pomodoro: {...DEFAULT_POMODORO},
     defaultCountdownMin: 25,
+    timerCountdownPresets: [5, 10, 25, 45, 60],
+    clockCities: [],
     notify: true,
     remindersEnabled: true,
     notifyOverdue: true,
@@ -1112,7 +1129,12 @@ export function createDefaultData(): PlannerData {
             runningSince: 0,
             round: 0,
         },
-        settings: {...DEFAULT_SETTINGS, pomodoro: {...DEFAULT_POMODORO}},
+        settings: {
+            ...DEFAULT_SETTINGS,
+            pomodoro: {...DEFAULT_POMODORO},
+            timerCountdownPresets: [...DEFAULT_SETTINGS.timerCountdownPresets],
+            clockCities: [],
+        },
     };
 }
 
