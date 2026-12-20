@@ -370,7 +370,7 @@ import {
     waitAttachmentOriginalNamesLoaded,
 } from "./utils/attachment-original-names";
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
-import {openMediaRecorderDialog} from "./components/media-recorder-dialog";
+import {openMediaRecorderDialog, openQuickNoteDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
@@ -2685,6 +2685,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openRecorder",
             hotkey: "",
             callback: () => openMediaRecorderDialog(this),
+        });
+        this.addCommand({
+            langKey: "openQuickNote",
+            hotkey: "",
+            callback: () => openQuickNoteDialog(this),
         });
         this.addCommand({
             langKey: "transcribeActiveAudio",
@@ -6546,6 +6551,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openMediaRecorderDialog(this);
     }
 
+    // 命令/脚本用:快速口述到当前笔记(不保存音频)
+    openQuickNote(): void {
+        openQuickNoteDialog(this);
+    }
+
     // 命令/脚本用:转写当前音频页签(未指定路径时取当前可见音频页签)
     openAudioTranscribe(path?: string): string {
         const target = path || getActiveMediaPath(this as any, true);
@@ -8013,7 +8023,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         recorderBtn.className = "b3-button b3-button--outline";
         recorderBtn.textContent = "打开媒体录制…";
         recorderBtn.addEventListener("click", () => openMediaRecorderDialog(this));
-        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；屏幕录制走系统选择器。音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
+        addRow("openFiles", "媒体录制", "麦克风/摄像头/屏幕三种来源，MediaRecorder 录制后写入思源资源并可复制链接或插入当前笔记；支持质量档位、画中画、保存目录、麦克风回声消除与麦克风设备选择；参考 audio-recorder 新增多轨录音（最多 8 路，可合并或每轨单独保存）、系统音频混录（Windows，与麦克风混合）、IndexedDB 分块崩溃恢复（未保存关闭下次打开可恢复）与快速口述；音频页签工具栏另提供「转写」（OpenAI 兼容 Whisper/Mistral、Deepgram、Gemini，输出 MD/TXT/SRT/VTT/JSON，可选 AI 摘要）与「音频工具」（转 WAV、按秒切分、高通/噪声门/响度清理）", recorderBtn);
+
+        const quickNoteBtn = document.createElement("button");
+        quickNoteBtn.className = "b3-button b3-button--outline";
+        quickNoteBtn.textContent = "快速口述到笔记…";
+        quickNoteBtn.addEventListener("click", () => openQuickNoteDialog(this));
+        addRow("openFiles", "快速口述到笔记", "参考 audio-recorder 的 Quick Notes：打开麦克风口述，结束后用已配置的转写引擎转成文字并插入当前可见 Markdown 页签光标处；可选默认 AI 对话模型润色；音频只在内存中用于转写，不保存到资源", quickNoteBtn);
 
         const voicePanelBtn = document.createElement("button");
         voicePanelBtn.className = "b3-button b3-button--outline";

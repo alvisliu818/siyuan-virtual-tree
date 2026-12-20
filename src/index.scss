@@ -31686,6 +31686,24 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-audio-tools__output code { flex: 1; font-size: 12px; word-break: break-all; }
 .syfe-recorder__device { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
 .syfe-recorder__device select { min-width: 150px; max-width: 220px; }
+.syfe-recorder__audio-extra { align-items: center; gap: 10px 14px; }
+.syfe-recorder__mt { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: var(--b3-border-radius); background: var(--b3-theme-surface); }
+.syfe-recorder__mt-title { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface); }
+.syfe-recorder__mt-devices { display: flex; flex-wrap: wrap; gap: 6px 14px; max-height: 96px; overflow: auto; }
+.syfe-recorder__mt-device { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--b3-theme-on-surface); cursor: pointer; }
+.syfe-recorder__hint { font-size: 11px; color: var(--b3-theme-on-surface-light); line-height: 1.4; }
+.syfe-recorder__recovery { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--b3-theme-primary); border-radius: var(--b3-border-radius); background: var(--b3-theme-surface); }
+.syfe-recorder__recovery-text { flex: 1; min-width: 180px; font-size: 12px; color: var(--b3-theme-on-surface); }
+.syfe-recorder__tracks { width: 100%; display: flex; flex-direction: column; gap: 6px; padding: 8px; max-height: 200px; overflow: auto; }
+.syfe-recorder__track { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--b3-theme-on-surface); }
+.syfe-recorder__track span { min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-recorder__track audio { flex: 1; height: 32px; min-width: 120px; }
+.syfe-quicknote { display: flex; flex-direction: column; gap: 12px; }
+.syfe-quicknote__row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.syfe-quicknote__options { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; padding: 8px 10px; background: var(--b3-theme-surface); border-radius: var(--b3-border-radius); }
+.syfe-quicknote__engine { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-quicknote__actions { display: flex; gap: 8px; }
+.syfe-quicknote__output { width: 100%; min-height: 84px; resize: vertical; font-size: 13px; line-height: 1.5; }
 @media (max-width: 720px) {
   .syfe-audio-transcribe__grid { grid-template-columns: 1fr; }
 }
