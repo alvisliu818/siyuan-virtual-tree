@@ -22,15 +22,18 @@ import {
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
-import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, countConflicts} from "./utils/git-conflict";
+import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, resolveConflictBlocksByChoices, conflictChoiceLabel, countConflicts} from "./utils/git-conflict";
 import {
     applyCanvasLayoutDrafts,
     buildDeterministicCanvasReorganizationPlan,
+    defaultCanvasDocumentName,
+    detectCanvasDocumentMode,
     extractCanvasWikiRefs,
     isCanvasKnowledgeMapInstruction,
     isCanvasReorganizeInstruction,
     layoutCanvasKnowledgeMap,
     mergeCanvasReorganizationPlans,
+    normalizeCanvasDocumentMarkdown,
     parseCanvasInstructionResponse,
     parseCanvasKnowledgeMapResponse,
 } from "./utils/canvas-ai";
@@ -3793,6 +3796,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["canvasAnnotatePdf", "annotate-pdf"],
             ["canvasAiExpandNode", "ai-expand-node"],
             ["canvasAiGlobalPrompt", "ai-global-prompt"],
+            ["canvasAiArticle", "ai-article"],
+            ["canvasAiSlides", "ai-slides"],
         ];
         for (const [langKey, action] of canvasPaletteCommands) {
             this.addCommand({
@@ -10081,7 +10086,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async syncAiRagIndexForTest(config?: Record<string, any>) {
         const current = await loadAiRagConfig();
         const saved = await saveAiRagConfig(normalizeAiRagConfig({...current, ...(config || {})}));
-        return syncAiRagIndex({config: saved});
+        return syncAiRagIndex({config: saved, plugin: this as any});
     }
 
     async clearAiRagIndexForTest(): Promise<void> {
@@ -10156,6 +10161,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             loadAiRagDecisionConfig: aiRag.loadAiRagDecisionConfig,
             normalizeAiRagConfig: aiRag.normalizeAiRagConfig,
             searchLocalRag: aiRag.searchLocalRag,
+            listRagSourceFiles: aiRag.listRagSourceFiles,
+            resolveRagDecisionImages: aiRag.resolveRagDecisionImages,
         };
     }
 
@@ -15267,7 +15274,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     gitConflictHelpersForTest() {
-        return {parseConflictBlocks, resolveBlockText, resolveConflictsInText, countConflicts};
+        return {
+            parseConflictBlocks,
+            resolveBlockText,
+            resolveConflictsInText,
+            resolveConflictBlocksByChoices,
+            conflictChoiceLabel,
+            countConflicts,
+            openGitConflictDialog: async (opts: any) => {
+                const mod = await import("./components/git-conflict-dialog");
+                return mod.openGitConflictDialog(this as any, opts);
+            },
+        };
     }
 
     canvasAiHelpersForTest() {
@@ -15281,6 +15299,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             mergeCanvasReorganizationPlans,
             applyCanvasLayoutDrafts,
             layoutCanvasKnowledgeMap,
+            detectCanvasDocumentMode,
+            normalizeCanvasDocumentMarkdown,
+            defaultCanvasDocumentName,
         };
     }
 }

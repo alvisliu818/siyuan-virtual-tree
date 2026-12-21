@@ -172,7 +172,7 @@ export function buildGeminiRagDecisionRequest(
     for (const [reference, image] of Object.entries(assets ?? {})) {
         input.push(
             {type: "text", text: `Image reference: ${reference}`},
-            {type: "image", mime_type: "image/jpeg", data: image.data_base64},
+            {type: "image", mime_type: String(image.mime_type || "image/jpeg"), data: image.data_base64},
         );
     }
     return {model: GEMINI_DECISION_MODEL, input, questions};
@@ -348,10 +348,15 @@ export async function rerankRagResultsWithDecision<T extends RagDecisionResultLi
                 }
                 if (!text.trim()) images = await options.resolveImages?.(result) ?? null;
                 if (!text.trim() && !images?.length) throw new Error("无法评分 PDF 内容");
-            } else if (result.contentType && result.contentType !== "text" && result.contentType !== "pdf") {
+            } else if (result.contentType && result.contentType !== "text" && result.contentType !== "pdf" && result.contentType !== "office") {
                 if (result.contentType !== "image") throw new Error("无法评分该媒体内容");
-                images = await options.resolveImages?.(result) ?? null;
-                if (!images?.length) throw new Error("无法评分图片内容");
+                try {
+                    images = await options.resolveImages?.(result) ?? null;
+                } catch {
+                    images = null;
+                }
+                // 图片已有 OCR/提取文本时可退回文本评分；无文本且无法渲染图片才视为无法评分。
+                if (!images?.length && !text.trim()) throw new Error("无法评分图片内容");
             }
             const cacheKey = await digestValue([
                 query, result.path, result.chunkIndex, result.pageLabel,

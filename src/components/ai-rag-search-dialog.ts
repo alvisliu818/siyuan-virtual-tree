@@ -70,6 +70,7 @@ export function openAiRagSearchDialog(
                     <label>返回数量 topK<input class="b3-text-field" id="syfe-rag-topk" type="number" min="1" max="30" /></label>
                     <label>相似度阈值（0-1）<input class="b3-text-field" id="syfe-rag-threshold" type="number" min="0" max="1" step="0.01" /></label>
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-hybrid" /> 混合检索（BM25 + 向量 RRF）</label>
+                    <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-index-attachments" /> 索引 PDF / Office 提取文本与图片 OCR 缓存</label>
                     <label>目标目录（逗号/换行分隔，留空为 /data）<input class="b3-text-field" id="syfe-rag-folders" placeholder="notes, projects" /></label>
                     <label>排除正则（每行一个）<textarea class="b3-text-field" id="syfe-rag-exclude" rows="2" placeholder="(^|/)archive/"></textarea></label>
                     <label>判定模型<select class="b3-select" id="syfe-rag-decision-mode">
@@ -84,7 +85,7 @@ export function openAiRagSearchDialog(
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-until-found" /> 搜索直到找到答案（判定 >=2 分才返回，继续下一批）</label>
                 </div>
                 <div class="syfe-rag__config-actions">
-                    <span class="syfe-rag__hint">支持 Markdown / HTML / TXT；索引保存在本机库外运行态。</span>
+                    <span class="syfe-rag__hint">支持 Markdown / HTML / TXT；勾选附件后索引 PDF / Office 提取文本与已有 OCR 缓存的图片；索引保存在本机库外运行态。</span>
                     <span class="fn__flex-1"></span>
                     <button class="b3-button b3-button--outline" id="syfe-rag-save-config">保存设置</button>
                 </div>
@@ -124,6 +125,7 @@ export function openAiRagSearchDialog(
         topK: Number($<HTMLInputElement>("#syfe-rag-topk").value),
         scoreThreshold: Number($<HTMLInputElement>("#syfe-rag-threshold").value),
         hybrid: $<HTMLInputElement>("#syfe-rag-hybrid").checked,
+        indexAttachments: $<HTMLInputElement>("#syfe-rag-index-attachments").checked,
         targetFolders: $<HTMLInputElement>("#syfe-rag-folders").value.split(/[,\n]/),
         excludePatterns: $<HTMLTextAreaElement>("#syfe-rag-exclude").value.split(/\n/),
         decisionMode: $<HTMLSelectElement>("#syfe-rag-decision-mode").value,
@@ -139,6 +141,7 @@ export function openAiRagSearchDialog(
         $<HTMLInputElement>("#syfe-rag-topk").value = String(config.topK);
         $<HTMLInputElement>("#syfe-rag-threshold").value = String(config.scoreThreshold);
         $<HTMLInputElement>("#syfe-rag-hybrid").checked = config.hybrid;
+        $<HTMLInputElement>("#syfe-rag-index-attachments").checked = config.indexAttachments;
         $<HTMLInputElement>("#syfe-rag-folders").value = config.targetFolders.join(", ");
         $<HTMLTextAreaElement>("#syfe-rag-exclude").value = config.excludePatterns.join("\n");
         const modeEl = $<HTMLSelectElement>("#syfe-rag-decision-mode");
@@ -185,7 +188,7 @@ export function openAiRagSearchDialog(
         const status = await getAiRagStatus();
         statusEl.textContent = status.hasIndex
             ? `已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}`
-            : "尚未建立索引，点击「同步索引」扫描库内 Markdown / HTML / TXT";
+            : "尚未建立索引，点击「同步索引」扫描库内 Markdown / HTML / TXT 与可选附件";
         const indexed = await listAiRagIndexedFiles();
         filesEl.innerHTML = indexed.length
             ? indexed.map(f => `<div class="syfe-rag__file"><span title="${esc(f.path)}">${esc(f.path)}</span><span>${f.chunks} 块</span></div>`).join("")
@@ -202,9 +205,12 @@ export function openAiRagSearchDialog(
             const text = editedText.get(key) ?? active?.text ?? r.text;
             const chunkIndex = active?.chunkIndex ?? r.chunkIndex;
             const chunkCount = active?.chunkCount ?? r.chunkCount;
+            const typeBadge = r.contentType === "pdf" ? `<span class="syfe-rag__badge syfe-rag__badge--type">PDF</span>`
+                : r.contentType === "office" ? `<span class="syfe-rag__badge syfe-rag__badge--type">Office</span>`
+                : r.contentType === "image" ? `<span class="syfe-rag__badge syfe-rag__badge--type">图片 OCR</span>` : "";
             return `<div class="syfe-rag__result" data-result-index="${i}" data-result-key="${esc(key)}">
                 <div class="syfe-rag__result-head">
-                    <div class="syfe-rag__result-path" title="${esc(r.path)}">${esc(r.path)} <span class="syfe-rag__badge">块 ${chunkIndex + 1}/${chunkCount}</span></div>
+                    <div class="syfe-rag__result-path" title="${esc(r.path)}">${esc(r.path)} ${typeBadge}<span class="syfe-rag__badge">块 ${chunkIndex + 1}/${chunkCount}</span></div>
                     <div class="syfe-rag__result-score">${esc(formatScore(r))}</div>
                 </div>
                 <div class="syfe-rag__result-snippet">${esc(r.snippet)}</div>
@@ -371,13 +377,15 @@ export function openAiRagSearchDialog(
             statusEl.textContent = "正在扫描库内文件…";
             const result = await syncAiRagIndex({
                 config,
+                plugin,
                 onProgress: (done, total) => {
                     statusEl.textContent = `同步索引 ${done}/${total}…`;
                 },
             });
             await refreshStatus();
             const extra = result.errors.length ? `，${result.errors.length} 个错误` : "";
-            showMessage(`索引完成：${result.files} 个文件 / ${result.chunks} 个分块（新增 ${result.added}，更新 ${result.updated}，移除 ${result.removed}，未变 ${result.unchanged}）${extra}`, 3200, result.errors.length ? "error" : "info");
+            const skippedText = result.skipped ? `，跳过 ${result.skipped}` : "";
+            showMessage(`索引完成：${result.files} 个文件 / ${result.chunks} 个分块（新增 ${result.added}，更新 ${result.updated}，移除 ${result.removed}，未变 ${result.unchanged}${skippedText}）${extra}`, 3200, result.errors.length ? "error" : "info");
         } catch (e) {
             showMessage(`同步失败：${(e as Error)?.message || e}`, 3000, "error");
             await refreshStatus();

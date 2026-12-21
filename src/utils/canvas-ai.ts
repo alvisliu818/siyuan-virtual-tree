@@ -582,3 +582,91 @@ export function layoutCanvasKnowledgeMap(
     }
     return {nodes, edges};
 }
+
+// ===== Canvas AI article / slides 派生 Markdown（editing-toolbar Canvas AI 按功能并入） =====
+
+export type CanvasDocumentMode = "article" | "slides";
+
+/** 从指令识别「生成文章 / 生成幻灯片」意图。 */
+export function detectCanvasDocumentMode(instruction: string): CanvasDocumentMode | null {
+    const value = String(instruction || "");
+    if (/幻灯片|ppt|slides?|演示文稿|演示|deck|讲义/i.test(value)) return "slides";
+    if (/文章|长文|文稿|博客|总结成文|写成文|article|blog\s*post|essay/i.test(value)) return "article";
+    return null;
+}
+
+/** 画布 AI 返回内容的 JSON（可选 slides/article 结构）或 Markdown 规范化。 */
+export function normalizeCanvasDocumentMarkdown(
+    raw: string,
+    mode: CanvasDocumentMode,
+    opts: {title?: string} = {},
+): string {
+    let text = String(raw || "").replace(/\r\n?/g, "\n").trim();
+    if (!text) throw new Error("AI 没有返回可用的 Markdown 内容");
+    const fence = /^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i.exec(text);
+    if (fence) text = fence[1]!.trim();
+    if (!text) throw new Error("AI 没有返回可用的 Markdown 内容");
+
+    const title = String(opts.title || "").trim();
+    const fromJson = (() => {
+        if (!/^[\[{]/.test(text)) return null;
+        try {
+            return JSON.parse(text);
+        } catch {
+            return null;
+        }
+    })();
+    if (fromJson) {
+        if (mode === "slides") {
+            const list: any[] = Array.isArray(fromJson)
+                ? fromJson
+                : (Array.isArray(fromJson.slides) ? fromJson.slides : (Array.isArray(fromJson.items) ? fromJson.items : []));
+            if (list.length) {
+                const slides = list.map((item, i) => {
+                    if (typeof item === "string") return item.trim();
+                    if (!item || typeof item !== "object") return "";
+                    const heading = canvasAiString(item.title ?? item.heading ?? item.name);
+                    const body = canvasAiString(item.content ?? item.body ?? item.markdown ?? item.text);
+                    const notes = canvasAiString(item.notes ?? item.speakerNotes);
+                    return [
+                        heading ? `## ${heading}` : (i === 0 && title ? `## ${title}` : ""),
+                        body,
+                        notes ? `<!-- 演讲者备注：${notes.replace(/-->/g, "—>")} -->` : "",
+                    ].filter(Boolean).join("\n\n");
+                }).filter(Boolean);
+                if (slides.length) text = slides.join("\n\n---\n\n");
+            }
+        } else if (!Array.isArray(fromJson) && typeof fromJson === "object") {
+            const heading = canvasAiString(fromJson.title ?? fromJson.heading);
+            const body = canvasAiString(fromJson.markdown ?? fromJson.article ?? fromJson.content ?? fromJson.body ?? fromJson.text);
+            if (body) text = `${heading ? `# ${heading}\n\n` : ""}${body}`.trim();
+        }
+    }
+
+    if (mode === "article") {
+        text = text.replace(/\n{3,}/g, "\n\n").trim();
+        if (!/^\s*#\s+/.test(text)) {
+            const heading = title || "未命名文章";
+            text = `# ${heading}\n\n${text}`;
+        }
+        return text;
+    }
+
+    // slides：统一用 --- 分隔；若模型用多个 ## 标题分页，则补分隔线。
+    let slides = text.split(/\n\s*-{3,}\s*\n/).map(s => s.trim()).filter(Boolean);
+    if (slides.length === 1) {
+        const headingParts = text.split(/\n(?=##\s+)/).map(s => s.trim()).filter(Boolean);
+        if (headingParts.length > 1) slides = headingParts;
+    }
+    if (!slides.length) {
+        slides = [`## ${title || "未命名幻灯片"}\n\n${text.trim()}`];
+    }
+    return slides.join("\n\n---\n\n");
+}
+
+/** 默认输出 Markdown 文件名（与画布同目录）。 */
+export function defaultCanvasDocumentName(canvasPath: string, mode: CanvasDocumentMode): string {
+    const clean = String(canvasPath || "").replace(/\\/g, "/").split("/").pop() || "canvas";
+    const stem = clean.replace(/\.canvas$/i, "").trim() || "canvas";
+    return `${stem}-${mode === "slides" ? "幻灯片" : "文章"}.md`;
+}

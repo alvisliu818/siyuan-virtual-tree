@@ -240,6 +240,8 @@
   "canvasAnnotatePdf": "画布：插入 PDF 页面用于批注",
   "canvasAiExpandNode": "画布：AI 扩展当前节点",
   "canvasAiGlobalPrompt": "画布：AI 全局指令",
+  "canvasAiArticle": "画布：AI 生成文章（导出 Markdown 笔记）",
+  "canvasAiSlides": "画布：AI 生成幻灯片（导出 Markdown 笔记）",
   "openAiChat": "AI 对话",
   "openAiRagSearch": "AI 知识库检索",
   "openAiWebSearchSettings": "联网搜索设置",

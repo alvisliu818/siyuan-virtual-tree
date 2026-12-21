@@ -19,6 +19,7 @@ import {
     applyCanvasLayoutDrafts,
     buildDeterministicCanvasReorganizationPlan,
     canvasAiString,
+    defaultCanvasDocumentName,
     extractCanvasAiJson,
     extractCanvasWikiRefs,
     isCanvasKnowledgeMapInstruction,
@@ -27,11 +28,14 @@ import {
     mergeCanvasReorganizationPlans,
     normalizeCanvasAiColor,
     normalizeCanvasAiDraft,
+    normalizeCanvasDocumentMarkdown,
     parseCanvasInstructionResponse,
     parseCanvasKnowledgeMapResponse,
     type CanvasAiDraft,
     type CanvasAiInstructionPlan,
+    type CanvasDocumentMode,
 } from "../utils/canvas-ai";
+import {openMarkdownTab} from "./markdown-tab";
 import {findBacklinksCached} from "../utils/backlink";
 import {listMarkdownFiles} from "../utils/markdown-files";
 import {collectScanRoots, normPath, resolveWikilink} from "../utils/wikilink";
@@ -2800,6 +2804,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addItem({id: "ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
                         menu.addItem({id: "ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
                         menu.addItem({id: "ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
+                        menu.addItem({id: "ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
+                        menu.addItem({id: "ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
                         menu.addSeparator();
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
@@ -5170,6 +5176,16 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 });
                 return {nodes: lines.join("\n") || "（无）", edges: edgeLines.join("\n") || "（无）"};
             };
+            const callCanvasAiText = async (system: string, user: string): Promise<string> => {
+                const state = await loadModelHub(plugin as any);
+                const model = chatModel(state);
+                if (!model) throw new Error("未配置可用的对话模型，请先在模型管理中配置");
+                const raw = await chatCompletion(toAiConfig(model), [
+                    {role: "system", content: system},
+                    {role: "user", content: user},
+                ], {temperature: 0.4});
+                return String(raw || "").trim();
+            };
             const callCanvasAi = async (system: string, user: string): Promise<any> => {
                 const state = await loadModelHub(plugin as any);
                 const model = chatModel(state);
@@ -5665,11 +5681,79 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     showMessage(`AI 画布指令失败：${e?.message || e}`, 4200, "error");
                 }
             };
+            const openCanvasAiDocument = async (mode: CanvasDocumentMode): Promise<void> => {
+                const label = mode === "slides" ? "幻灯片" : "文章";
+                const defaultInstruction = mode === "slides"
+                    ? "根据当前画布生成一份结构清晰的幻灯片，每页有明确标题与要点"
+                    : "根据当前画布生成一篇结构清晰、连贯完整的文章";
+                const input = await aiPromptText({
+                    title: `AI 生成${label}（画布 → Markdown 笔记）`,
+                    message: "读取当前画布节点内容与连线关系，整理为可继续编辑的 Markdown 笔记；不会修改当前画布。",
+                    placeholder: mode === "slides" ? "例如：按主题分为 6 页，每页 3–5 个要点" : "例如：面向新读者，保留节点间的因果与层级关系",
+                    defaultValue: defaultInstruction,
+                    suggestions: mode === "slides"
+                        ? ["按主题整理为 5–8 页幻灯片", "每页标题加 3–5 个要点", "加入开场与总结页"]
+                        : ["整理为完整长文并保留节点关系", "写成面向新读者的入门文章", "突出结论与行动建议"],
+                });
+                if (input === null) return;
+                const instruction = input.trim() || defaultInstruction;
+                const defaultName = defaultCanvasDocumentName(path, mode);
+                const targetInput = await promptCanvasInput(`保存${label}笔记`, "相对当前画布目录的文件名，或以 / 开头的库内路径", defaultName);
+                if (!targetInput) return;
+                let targetPath = targetInput.replace(/\\/g, "/").trim();
+                if (!/\.(md|markdown)$/i.test(targetPath)) targetPath += ".md";
+                if (!targetPath.startsWith("/")) targetPath = joinPath(dirname(path), targetPath);
+                showMessage(`AI 正在生成${label}…`, 1800, "info");
+                try {
+                    const context = await buildCanvasAiContext(80, 600);
+                    const system = mode === "slides"
+                        ? [
+                            "你是专业的内容策划与演示文稿作者。根据 JSON Canvas 画布内容生成 Markdown 幻灯片。",
+                            "只输出 Markdown 正文，不要代码围栏，不要解释。",
+                            "格式规则：",
+                            "- 每页之间用单独一行 --- 分隔；",
+                            "- 每页以二级标题（## 页面标题）开头，下面用 3–6 条简洁要点（- 开头）或短段落；",
+                            "- 第一页为封面/主题概览，最后一页为总结或下一步行动；",
+                            "- 保留画布节点之间的逻辑关系（因果、层级、依赖、对比），不要编造画布外的无关内容。",
+                            "- 默认 5–10 页，除非用户指令另有要求。",
+                        ].join("\n")
+                        : [
+                            "你是专业的作家与编辑。根据 JSON Canvas 画布内容生成一篇完整的 Markdown 文章。",
+                            "只输出 Markdown 正文，不要代码围栏，不要解释。",
+                            "格式规则：",
+                            "- 以一级标题（# 文章标题）开头，使用清晰的二级/三级标题组织章节；",
+                            "- 保留画布节点之间的逻辑关系（因果、层级、依赖、对比），把零散节点连接成连贯叙述；",
+                            "- 可适当补充过渡与背景，但不要编造与画布矛盾的事实；",
+                            "- 结尾给出结论或行动建议。",
+                        ].join("\n");
+                    const user = [
+                        "画布节点（id / 类型 / 标签 / 内容摘要）：",
+                        context.nodes,
+                        "",
+                        "画布连线（A -> B [关系]）：",
+                        context.edges,
+                        "",
+                        "用户指令：",
+                        instruction,
+                    ].join("\n");
+                    const raw = await callCanvasAiText(system, user);
+                    const title = basename(targetPath).replace(/\.(md|markdown)$/i, "");
+                    const markdown = normalizeCanvasDocumentMarkdown(raw, mode, {title});
+                    await writeFile(targetPath, markdown);
+                    showMessage(`已生成${label}笔记：${basename(targetPath)}`, 2800, "info");
+                    if (isMobileFrontend()) openFileOnMobile(plugin, targetPath);
+                    else openMarkdownTab(plugin as any, targetPath);
+                } catch (e: any) {
+                    showMessage(`AI 生成${label}失败：${e?.message || e}`, 4200, "error");
+                }
+            };
             const DIRECT_CANVAS_COMMANDS: Record<string, () => void | Promise<void>> = {
                 "ai-expand-node": openCanvasAiExpand,
                 "ai-global-prompt": openCanvasAiGlobalPrompt,
                 "ai-knowledge-map": () => openCanvasAiGlobalPrompt({knowledgeMap: true}),
                 "ai-reorganize": () => openCanvasAiGlobalPrompt({reorganize: true}),
+                "ai-article": () => openCanvasAiDocument("article"),
+                "ai-slides": () => openCanvasAiDocument("slides"),
                 "swap-nodes": swapSelectedNodes,
                 "zoom-to-selection": zoomToSelection,
                 "select-all-edges": () => selectEdgesByMode("all"),
@@ -5970,6 +6054,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 menu.addItem({id: "stage-ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
                 menu.addItem({id: "stage-ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
                 menu.addItem({id: "stage-ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
+                menu.addItem({id: "stage-ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
+                menu.addItem({id: "stage-ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
                 menu.addSeparator();
                 menu.addItem({
                     id: "stage-new-slide",

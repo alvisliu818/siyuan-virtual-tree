@@ -9,6 +9,7 @@ import {getWorkspacePath} from "../utils/system-path";
 import {basename} from "../utils/path";
 import {openGitDiffDialog} from "../components/git-diff-dialog";
 import {openGitMergeHelpDialog} from "../components/git-merge-help-dialog";
+import {openGitConflictDialog} from "../components/git-conflict-dialog";
 import {openMarkdownTab} from "../tabs/markdown-tab";
 import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {GIT_OPEN_EVENT} from "../utils/git-panel";
@@ -229,6 +230,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         <div class="syfe-git__row" data-idx="${idx}" data-kind="${kind}" title="${esc(e.path)}">
                             <span class="syfe-git__badge syfe-git__badge--${kind}">${esc(entryBadge(e))}</span>
                             <span class="syfe-git__path">${esc(e.path)}${e.origPath ? `<span class="syfe-git__orig"> ← ${esc(e.origPath)}</span>` : ""}</span>
+                            ${kind === "conflict" ? `<span class="syfe-git__mini" data-mini="merge3" title="三窗格合并">⇄</span>` : ""}
                             ${canUnstage ? `<span class="syfe-git__mini" data-mini="unstage" title="取消暂存">−</span>` : ""}
                             ${canStage ? `<span class="syfe-git__mini" data-mini="stage" title="暂存">+</span>` : ""}
                             ${kind === "untracked" ? `<span class="syfe-git__mini" data-mini="ignore" title="加入 .gitignore">⊘</span>` : ""}
@@ -280,7 +282,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 }
                 bodyEl.innerHTML =
                     groupRows("冲突", conflicted, "conflict")
-                    + (conflicted.length ? `<div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="merge-help">合并说明</span><span class="syfe-git__link" data-action="merge-abort">中止合并</span></div>` : "")
+                    + (conflicted.length ? `<div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="merge-panel">三窗格合并</span><span class="syfe-git__link" data-action="merge-help">合并说明</span><span class="syfe-git__link" data-action="merge-abort">中止合并</span></div>` : "")
                     + groupRows("已暂存", staged, "staged")
                     + groupRows("未暂存", unstaged, "unstaged")
                     + groupRows("未跟踪", untracked, "untracked")
@@ -815,6 +817,17 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         })();
                         return;
                     }
+                    if (miniAction === "merge3") {
+                        if (!entry.conflicted) return;
+                        const paths = (self._status?.entries || []).filter(x => x.conflicted).map(x => x.path);
+                        openGitConflictDialog(plugin as any, {
+                            root: self._root!,
+                            paths: paths.length ? paths : [entry.path],
+                            initialPath: entry.path,
+                            onDone: () => { void reload(); },
+                        });
+                        return;
+                    }
                     void (async () => {
                         setBusy(true, miniAction === "stage" ? "暂存中…" : "取消暂存…");
                         try {
@@ -908,6 +921,16 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         + (conflicts ? ` 另有 ${conflicts} 个冲突文件不会处理，请先中止合并。` : ""));
                 }
                 else if (action === "merge-abort") doMergeAbort();
+                else if (action === "merge-panel" && self._root && self._status) {
+                    const conflicts = self._status.entries.filter(e => e.conflicted).map(e => e.path);
+                    if (conflicts.length) {
+                        openGitConflictDialog(plugin as any, {
+                            root: self._root,
+                            paths: conflicts,
+                            onDone: () => { void reload(); },
+                        });
+                    }
+                }
                 else if (action === "merge-help" && self._root && self._status) {
                     const conflicts = self._status.entries.filter(e => e.conflicted).map(e => e.path);
                     const repoRoot = self._root.replace(/\\/g, "/").replace(/\/+$/, "");
