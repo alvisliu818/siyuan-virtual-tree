@@ -8,6 +8,8 @@ import {getRoots, MountItem, MOUNT_TREE_CHANGED_EVENT} from "../mount-tree";
 import {getWorkspacePath} from "../utils/system-path";
 import {basename} from "../utils/path";
 import {openGitDiffDialog} from "../components/git-diff-dialog";
+import {openGitMergeHelpDialog} from "../components/git-merge-help-dialog";
+import {openMarkdownTab} from "../tabs/markdown-tab";
 import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {GIT_OPEN_EVENT} from "../utils/git-panel";
 import {
@@ -278,7 +280,7 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 }
                 bodyEl.innerHTML =
                     groupRows("冲突", conflicted, "conflict")
-                    + (conflicted.length ? `<div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="merge-abort">中止合并</span></div>` : "")
+                    + (conflicted.length ? `<div class="syfe-git__group-actions"><span class="syfe-git__link" data-action="merge-help">合并说明</span><span class="syfe-git__link" data-action="merge-abort">中止合并</span></div>` : "")
                     + groupRows("已暂存", staged, "staged")
                     + groupRows("未暂存", unstaged, "unstaged")
                     + groupRows("未跟踪", untracked, "untracked")
@@ -850,6 +852,11 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 if (row && self._root) {
                     const entry = self._status?.entries[Number(row.dataset.idx)];
                     if (!entry) return;
+                    if (entry.conflicted) {
+                        const repoRoot = self._root.replace(/\\/g, "/").replace(/\/+$/, "");
+                        openMarkdownTab(plugin as any, `${repoRoot}/${entry.path}`);
+                        return;
+                    }
                     void (async () => {
                         try {
                             const stagedOnly = entry.staged && !entry.unstaged;
@@ -901,6 +908,14 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                         + (conflicts ? ` 另有 ${conflicts} 个冲突文件不会处理，请先中止合并。` : ""));
                 }
                 else if (action === "merge-abort") doMergeAbort();
+                else if (action === "merge-help" && self._root && self._status) {
+                    const conflicts = self._status.entries.filter(e => e.conflicted).map(e => e.path);
+                    const repoRoot = self._root.replace(/\\/g, "/").replace(/\/+$/, "");
+                    openGitMergeHelpDialog({
+                        conflicts,
+                        onOpen: rel => openMarkdownTab(plugin as any, `${repoRoot}/${rel.replace(/^\/+/, "")}`),
+                    });
+                }
                 else if (action === "submodule-update") void updateSubmodules();
                 else if (action === "commit") void doCommit();
                 else if (action === "stage-all" && self._root) {

@@ -22,6 +22,18 @@ import {
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
+import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, countConflicts} from "./utils/git-conflict";
+import {
+    applyCanvasLayoutDrafts,
+    buildDeterministicCanvasReorganizationPlan,
+    extractCanvasWikiRefs,
+    isCanvasKnowledgeMapInstruction,
+    isCanvasReorganizeInstruction,
+    layoutCanvasKnowledgeMap,
+    mergeCanvasReorganizationPlans,
+    parseCanvasInstructionResponse,
+    parseCanvasKnowledgeMapResponse,
+} from "./utils/canvas-ai";
 import {openAiAgentSkillsDialog} from "./components/ai-agent-skills-dialog";
 import {aiSelectItems} from "./components/ai-ui";
 import {
@@ -15190,6 +15202,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     planMediaQueueInsertionForTest(text: string, mediaLine: number, seconds: number) {
         return planMediaQueueInsertion(text, mediaLine, seconds);
+    }
+
+    gitConflictHelpersForTest() {
+        return {parseConflictBlocks, resolveBlockText, resolveConflictsInText, countConflicts};
+    }
+
+    canvasAiHelpersForTest() {
+        return {
+            extractCanvasWikiRefs,
+            isCanvasKnowledgeMapInstruction,
+            isCanvasReorganizeInstruction,
+            parseCanvasInstructionResponse,
+            parseCanvasKnowledgeMapResponse,
+            buildDeterministicCanvasReorganizationPlan,
+            mergeCanvasReorganizationPlans,
+            applyCanvasLayoutDrafts,
+            layoutCanvasKnowledgeMap,
+        };
     }
 }
 
