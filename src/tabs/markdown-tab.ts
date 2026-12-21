@@ -36,7 +36,7 @@ import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
 import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
-import {getCurrentViewSettings, rememberCurrentViewPath, resolveCurrentViewMode, type CurrentViewMode} from "../utils/current-view";
+import {getCurrentViewSettings, rememberCurrentViewPath, resolveCurrentViewMode, resolveCurrentViewOpenMode, type CurrentViewMode} from "../utils/current-view";
 import {showVersionHistory} from "../version-control/version-ui";
 import {shouldSnapshotOnClose, recordVersion} from "../version-control/file-versions";
 import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../components/markdown-find";
@@ -1485,12 +1485,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             // 兼容旧值:旧版"所见即所得"(wysiwyg)已并入"实时预览"(live)
             // 打开视图规则(current-view)优先于全局默认,但显式 mode(如搜索跳转)最高
             const explicitMode = this.data?.mode as string | undefined;
-            const ruleMode = explicitMode ? undefined : resolveCurrentViewMode(path);
+            const fallbackMode = (plugin.config.globalReadingMode === true
+                ? "reading"
+                : (plugin.config.markdownDefaultMode || "live")) as CurrentViewMode;
+            const ruleMode = explicitMode ? undefined : resolveCurrentViewOpenMode(plugin, path, "", {
+                defaultMode: fallbackMode === "source" || fallbackMode === "reading" ? fallbackMode : "live",
+                currentElement: this.element,
+            });
             const rawMode = (explicitMode ||
                 ruleMode ||
-                (plugin.config.globalReadingMode === true
-                    ? "reading"
-                    : (plugin.config.markdownDefaultMode || "live"))) as string;
+                fallbackMode) as string;
             this._mode = (rawMode === "wysiwyg" ? "live" : rawMode) as MarkdownMode;
             this.element.classList.add("syfe-md-tab", "fn__flex-column");
 
@@ -2992,7 +2996,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     bigFileDowngraded = true;
                 } else if (!this.data?.mode) {
                     // tag:/fm: 规则需要正文才能判断;路径/目录规则已在构造时命中。
-                    const contentMode = resolveCurrentViewMode(path, self._model.getValue());
+                    const contentMode = resolveCurrentViewOpenMode(plugin, path, self._model.getValue(), {
+                        defaultMode: (self._mode === "source" || self._mode === "reading" ? self._mode : "live") as CurrentViewMode,
+                        currentElement: self.element,
+                    });
                     if (contentMode) initialMode = contentMode;
                 }
                 if (bigFileDowngraded) showMessage("文件较大,已使用源码模式打开", 3000, "info");

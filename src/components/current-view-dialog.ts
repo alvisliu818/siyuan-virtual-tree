@@ -73,6 +73,11 @@ export function openCurrentViewDialog(plugin: any): void {
                 </label>
                 <label><input type="checkbox" id="syfe-view-icons" ${cfg.showExplorerIcons ? "checked" : ""} /> 文件树显示锁图标</label>
                 <label><input type="checkbox" id="syfe-view-notify" ${cfg.showLockNotifications ? "checked" : ""} /> 操作时弹出提示</label>
+                <label><input type="checkbox" id="syfe-view-ignore-open" ${cfg.ignoreAlreadyOpen ? "checked" : ""} /> 同名笔记已打开时跳过规则</label>
+                <label><input type="checkbox" id="syfe-view-ignore-force" ${cfg.ignoreForceViewAll ? "checked" : ""} /> 无规则时保持当前模式（不强制默认）</label>
+                <label>阅读图标 <input class="b3-text-field syfe-view-rules__icon" id="syfe-view-icon-reading" value="${esc(cfg.iconReading)}" /></label>
+                <label>实时图标 <input class="b3-text-field syfe-view-rules__icon" id="syfe-view-icon-live" value="${esc(cfg.iconLive)}" /></label>
+                <label>源码图标 <input class="b3-text-field syfe-view-rules__icon" id="syfe-view-icon-source" value="${esc(cfg.iconSource)}" /></label>
             </div>
             <div class="syfe-orphan__status" id="syfe-view-rules-status"></div>
             <div class="syfe-view-rules__actions">
@@ -93,6 +98,11 @@ export function openCurrentViewDialog(plugin: any): void {
     const reloadEl = dialog.element.querySelector("#syfe-view-reload") as HTMLSelectElement;
     const iconsEl = dialog.element.querySelector("#syfe-view-icons") as HTMLInputElement;
     const notifyEl = dialog.element.querySelector("#syfe-view-notify") as HTMLInputElement;
+    const ignoreOpenEl = dialog.element.querySelector("#syfe-view-ignore-open") as HTMLInputElement;
+    const ignoreForceEl = dialog.element.querySelector("#syfe-view-ignore-force") as HTMLInputElement;
+    const iconReadingEl = dialog.element.querySelector("#syfe-view-icon-reading") as HTMLInputElement;
+    const iconLiveEl = dialog.element.querySelector("#syfe-view-icon-live") as HTMLInputElement;
+    const iconSourceEl = dialog.element.querySelector("#syfe-view-icon-source") as HTMLInputElement;
     reloadEl.value = cfg.frontmatterChangeReload;
     textEl.value = formatCurrentViewRules(getCurrentViewRules());
     textEl.placeholder = "reading /data/归档/\nsource re:\\.tpl\\.md$\nlive folder:/日记/\nreading tag:已归档\nsource fm:status=draft\nreading file:*.daily.md";
@@ -171,6 +181,11 @@ export function openCurrentViewDialog(plugin: any): void {
                 frontmatterChangeReload: reloadEl.value === "auto" || reloadEl.value === "off" ? reloadEl.value : "notify",
                 showExplorerIcons: iconsEl.checked,
                 showLockNotifications: notifyEl.checked,
+                ignoreAlreadyOpen: ignoreOpenEl.checked,
+                ignoreForceViewAll: ignoreForceEl.checked,
+                iconReading: iconReadingEl.value.trim() || cfg.iconReading,
+                iconLive: iconLiveEl.value.trim() || cfg.iconLive,
+                iconSource: iconSourceEl.value.trim() || cfg.iconSource,
             });
             statusEl.textContent = `已保存 ${parsed.rules.length} 条规则、${getCurrentViewLocks().length} 个锁定项；重新打开或保存后生效`;
             showMessage("打开视图规则已保存", 2500, "info");

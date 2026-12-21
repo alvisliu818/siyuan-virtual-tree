@@ -1134,6 +1134,21 @@ import {
     renderAttachmentTemplate,
 } from "./utils/attachment-location";
 import {organizeMarkdownAttachments} from "./utils/attachment-organize";
+import {
+    collectAttachmentsInActiveFile,
+    collectAttachmentsInCurrentFolder,
+    collectAttachmentsInVault,
+    convertActiveLinksToRelative,
+    deleteUnusedAttachmentsInFile,
+    deleteUnusedAttachmentsInVault,
+    goToAttachmentFolder,
+    goToOwningNote,
+    moveAttachmentToProperFolder,
+    notifyCommandResult,
+    pruneOriginalAttachmentNames,
+    rememberCurrentNameAsOriginal,
+    showOriginalAttachmentNames,
+} from "./utils/attachment-commands";
 import {organizeActiveMarkdown} from "./utils/attachment-organize-runner";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
 import {initTracetimeBlocks, flushTracetimeBlocks as flushTracetimeBlockData, onTracetimeFileOperation, retainTracetimeOpenFiles, getTracetimeBlocks as readTracetimeBlocks, getTracetimeBlockStoreInfo as readTracetimeBlockStoreInfo} from "./utils/tracetime-blocks";
@@ -3248,6 +3263,71 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openUnusedAttachmentsDialog(this as any),
         });
         this.addCommand({
+            langKey: "collectAttachmentsCurrentNote",
+            hotkey: "",
+            callback: () => void collectAttachmentsInActiveFile(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "collectAttachmentsCurrentFolder",
+            hotkey: "",
+            callback: () => void collectAttachmentsInCurrentFolder(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "collectAttachmentsEntireVault",
+            hotkey: "",
+            callback: () => void collectAttachmentsInVault(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "deleteUnusedAttachmentsCurrentNote",
+            hotkey: "",
+            callback: () => void deleteUnusedAttachmentsInFile(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "deleteUnusedAttachmentsEntireVault",
+            hotkey: "",
+            callback: () => void deleteUnusedAttachmentsInVault(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "convertLinksToRelative",
+            hotkey: "",
+            callback: () => void convertActiveLinksToRelative(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "goToAttachmentFolder",
+            hotkey: "",
+            callback: () => void goToAttachmentFolder(this as any).then(r => notifyCommandResult(r, r.ok ? "" : undefined)),
+        });
+        this.addCommand({
+            langKey: "goToOwningNote",
+            hotkey: "",
+            callback: () => void goToOwningNote(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "moveAttachmentToProperFolder",
+            hotkey: "",
+            callback: () => void moveAttachmentToProperFolder(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "rememberCurrentNameAsOriginal",
+            hotkey: "",
+            callback: () => void rememberCurrentNameAsOriginal(this as any).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "pruneOriginalAttachmentNames",
+            hotkey: "",
+            callback: () => void pruneOriginalAttachmentNames({mode: "prune", ask: true}).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "forgetOriginalAttachmentNames",
+            hotkey: "",
+            callback: () => void pruneOriginalAttachmentNames({mode: "forget", ask: true}).then(r => notifyCommandResult(r)),
+        });
+        this.addCommand({
+            langKey: "showOriginalAttachmentNames",
+            hotkey: "",
+            callback: () => showOriginalAttachmentNames(this as any),
+        });
+        this.addCommand({
             langKey: "openBrokenLinks",
             hotkey: "",
             callback: () => openBrokenLinksDialog(this as any),
@@ -3814,6 +3894,47 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "mediaQueueTimestamp",
             hotkey: "",
             callback: () => this.runMediaAction("queueTimestamp"),
+        });
+        this.addCommand({
+            langKey: "mediaResetSpeed",
+            hotkey: "",
+            callback: () => this.runMediaAction("resetRate"),
+        });
+        this.addCommand({
+            langKey: "mediaIncreaseSpeed",
+            hotkey: "",
+            callback: () => this.runMediaAction("increaseRate"),
+        });
+        this.addCommand({
+            langKey: "mediaDecreaseSpeed",
+            hotkey: "",
+            callback: () => this.runMediaAction("decreaseRate"),
+        });
+        this.addCommand({
+            langKey: "mediaIncreaseSpeedFine",
+            hotkey: "",
+            callback: () => this.runMediaAction("increaseRateFine"),
+        });
+        this.addCommand({
+            langKey: "mediaDecreaseSpeedFine",
+            hotkey: "",
+            callback: () => this.runMediaAction("decreaseRateFine"),
+        });
+        this.addCommand({
+            langKey: "mediaSetSpeed",
+            hotkey: "",
+            callback: () => {
+                const state = getActiveMediaState(this as any);
+                if (!state) return;
+                const raw = window.prompt("设置播放倍速（0.05 – 16，例如 1.25）", String(state.rate ?? 1));
+                if (raw === null) return;
+                const rate = Number(raw);
+                if (!isFinite(rate) || rate <= 0) {
+                    showMessage("请输入大于 0 的倍速数值", 2500, "error");
+                    return;
+                }
+                if (!this.runMediaAction("setRate", rate)) showMessage("当前没有可调节的媒体或倍速无效", 2500, "error");
+            },
         });
         this.addCommand({
             langKey: "openStyleSettings",
@@ -7792,6 +7913,55 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 设置/命令用:附件管理统一入口(目录/统计/未引用/重复/导入)
     openAttachmentManager(): any {
         return openAttachmentManagerDialog(this);
+    }
+
+    // 脚本/测试用:custom-attachment-location 命令套件
+    collectAttachmentsInActiveFile(opts?: {dryRun?: boolean}) {
+        return collectAttachmentsInActiveFile(this as any, opts);
+    }
+
+    collectAttachmentsInCurrentFolder(opts?: {dryRun?: boolean; folder?: string}) {
+        return collectAttachmentsInCurrentFolder(this as any, opts);
+    }
+
+    collectAttachmentsInVault(opts?: {dryRun?: boolean}) {
+        return collectAttachmentsInVault(this as any, opts);
+    }
+
+    deleteUnusedAttachmentsInFile(opts?: {ask?: boolean; dryRun?: boolean}) {
+        return deleteUnusedAttachmentsInFile(this as any, opts);
+    }
+
+    deleteUnusedAttachmentsInVault(opts?: {ask?: boolean; dryRun?: boolean}) {
+        return deleteUnusedAttachmentsInVault(this as any, opts);
+    }
+
+    convertActiveLinksToRelative() {
+        return convertActiveLinksToRelative(this as any);
+    }
+
+    goToAttachmentFolder(opts?: {notePath?: string}) {
+        return goToAttachmentFolder(this as any, opts);
+    }
+
+    goToOwningNote(attachmentPath?: string, opts?: {pick?: number}) {
+        return goToOwningNote(this as any, attachmentPath, opts);
+    }
+
+    moveAttachmentToProperFolder(attachmentPath?: string, opts?: {ask?: boolean}) {
+        return moveAttachmentToProperFolder(this as any, attachmentPath, opts);
+    }
+
+    rememberCurrentNameAsOriginal(attachmentPath?: string) {
+        return rememberCurrentNameAsOriginal(this as any, attachmentPath);
+    }
+
+    pruneOriginalAttachmentNamesCommand(opts?: {mode?: "prune" | "forget"; ask?: boolean}) {
+        return pruneOriginalAttachmentNames(opts);
+    }
+
+    showOriginalAttachmentNames() {
+        showOriginalAttachmentNames(this as any);
     }
 
     // 脚本/测试用:附件路径模板/文件夹规则配置

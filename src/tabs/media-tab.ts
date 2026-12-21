@@ -1482,6 +1482,36 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         return true;
     }
 
+    /** 重置倍速到 1x（参考 media-extended 的 reset-speed） */
+    function resetRate(): boolean {
+        return setRate(1);
+    }
+
+    /** 在预设倍速列表里跳到相邻的更高/更低档（increase-speed / decrease-speed） */
+    function stepPresetRate(dir: 1 | -1): boolean {
+        const media = currentMedia();
+        if (!media) return false;
+        const curr = Number(media.playbackRate) || 1;
+        if (dir > 0) {
+            const next = PLAYBACK_RATES.find(r => r > curr + 1e-6);
+            if (next === undefined) return false;
+            return setRate(next);
+        }
+        const prev = PLAYBACK_RATES.slice().reverse().find(r => r < curr - 1e-6);
+        if (prev === undefined) return false;
+        return setRate(prev);
+    }
+
+    /** 按 0.1 步进微调倍速（increase-speed-granular / decrease-speed-granular），四舍五入到两位小数 */
+    function stepFineRate(dir: 1 | -1): boolean {
+        const media = currentMedia();
+        if (!media) return false;
+        const curr = Number(media.playbackRate) || 1;
+        const next = Math.round((curr + dir * 0.1) * 100) / 100;
+        if (next < 0.05 || next > 16) return false;
+        return setRate(next);
+    }
+
     function toggleLoop(): void {
         const media = currentMedia();
         if (!media) return;
@@ -2555,6 +2585,11 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                     }
                     return false;
                 case "setRate": return setRate(Number(arg));
+                case "resetRate": return resetRate();
+                case "increaseRate": return stepPresetRate(1);
+                case "decreaseRate": return stepPresetRate(-1);
+                case "increaseRateFine": return stepFineRate(1);
+                case "decreaseRateFine": return stepFineRate(-1);
                 case "screenshot":
                 case "saveFrame": return saveCurrentFrame();
                 case "copyFrame": return copyCurrentFrame();

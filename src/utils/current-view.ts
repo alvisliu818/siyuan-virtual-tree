@@ -35,6 +35,14 @@ export interface CurrentViewSettings {
     /** 文件树显示锁图标 */
     showExplorerIcons: boolean;
     debounceTimeout: number;
+    /** 同名笔记已打开时跳过规则应用（current-view 参考设置） */
+    ignoreAlreadyOpen: boolean;
+    /** 没有规则命中时强制回到默认视图模式 */
+    ignoreForceViewAll: boolean;
+    /** 文件树锁图标的三种视图自定义图标 */
+    iconReading: string;
+    iconLive: string;
+    iconSource: string;
 }
 
 export interface ViewLock {
@@ -57,7 +65,18 @@ function defaultSettings(): CurrentViewSettings {
         showLockNotifications: true,
         showExplorerIcons: true,
         debounceTimeout: 300,
+        ignoreAlreadyOpen: false,
+        ignoreForceViewAll: false,
+        iconReading: "📖",
+        iconLive: "✎",
+        iconSource: "</>",
     };
+}
+
+function sanitizeIcon(raw: any, fallback: string): string {
+    if (typeof raw !== "string") return fallback;
+    const v = raw.trim();
+    return v ? v.slice(0, 24) : fallback;
 }
 
 const MODE_ALIASES: Record<string, CurrentViewMode> = {
@@ -257,6 +276,11 @@ function sanitizeSettings(raw: any): CurrentViewSettings {
         debounceTimeout: typeof raw.debounceTimeout === "number" && raw.debounceTimeout >= 0
             ? raw.debounceTimeout
             : d.debounceTimeout,
+        ignoreAlreadyOpen: raw.ignoreAlreadyOpen === true,
+        ignoreForceViewAll: raw.ignoreForceViewAll === true,
+        iconReading: sanitizeIcon(raw.iconReading, d.iconReading),
+        iconLive: sanitizeIcon(raw.iconLive, d.iconLive),
+        iconSource: sanitizeIcon(raw.iconSource, d.iconSource),
     };
 }
 
@@ -304,12 +328,16 @@ export function currentViewLockFor(path: string): ViewLock | undefined {
     return best;
 }
 
+function escapeViewIcon(raw: string): string {
+    return String(raw || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
 /** 文件树锁徽标(无锁或关闭图标时返回空串)。 */
 export function currentViewLockBadgeHTML(path: string): string {
     if (!settings.showExplorerIcons) return "";
     const lock = currentViewLockFor(path);
     if (!lock) return "";
-    const icon = lock.mode === "reading" ? "📖" : lock.mode === "source" ? "</>" : "✎";
+    const icon = escapeViewIcon(lock.mode === "reading" ? settings.iconReading : lock.mode === "source" ? settings.iconSource : settings.iconLive);
     const label = lock.mode === "reading" ? "阅读" : lock.mode === "source" ? "源码" : "实时预览";
     return `<span class="syfe-tree__viewlock" data-mode="${lock.mode}" title="已锁定视图：${label}${lock.folder ? "（文件夹）" : ""}">${icon}</span>`;
 }
@@ -453,6 +481,45 @@ export function parseCurrentViewRules(text: string): {rules: ViewRule[]; errors:
         out.push({pattern, mode});
     }
     return {rules: out, errors};
+}
+
+function noteKeyOf(path: string): string {
+    return basenameOf(path).replace(/\.(?:md|markdown)$/i, "").toLowerCase();
+}
+
+/** 是否已有另一个 Markdown 页签打开了同名笔记（用于 ignoreAlreadyOpen）。 */
+export function isCurrentViewNoteOpenElsewhere(plugin: any, path: string, currentElement?: HTMLElement | null): boolean {
+    const key = noteKeyOf(path);
+    if (!key) return false;
+    const opened = plugin?.getOpenedTab?.() || {};
+    for (const list of Object.values(opened)) {
+        if (!Array.isArray(list)) continue;
+        for (const inst of list as any[]) {
+            const el = inst?.element as HTMLElement | undefined;
+            if (!el || el === currentElement) continue;
+            const p = el.dataset?.syfePath || inst?.data?.path || inst?._path || "";
+            if (p && noteKeyOf(String(p)) === key) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * 页签打开时解析视图模式：
+ * - ignoreAlreadyOpen：同名笔记已有其它页签打开时不再套用规则，返回 undefined；
+ * - 无规则命中且 ignoreForceViewAll=false：强制回退到调用方给的默认模式；
+ *   开启 ignoreForceViewAll 时返回 undefined，让调用方保持当前模式。
+ */
+export function resolveCurrentViewOpenMode(
+    plugin: any,
+    path: string,
+    text: string,
+    opts: {defaultMode: CurrentViewMode; currentElement?: HTMLElement | null},
+): CurrentViewMode | undefined {
+    if (settings.ignoreAlreadyOpen && isCurrentViewNoteOpenElsewhere(plugin, path, opts.currentElement)) return undefined;
+    const rule = resolveCurrentViewMode(path, text);
+    if (rule) return rule;
+    return settings.ignoreForceViewAll ? undefined : opts.defaultMode;
 }
 
 // 按 显式锁定 > 自定义 frontmatter 键 > 文件名 > fm > 路径 > 标签 > 目录 的优先级命中;

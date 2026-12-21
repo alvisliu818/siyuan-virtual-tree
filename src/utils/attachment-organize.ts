@@ -473,6 +473,322 @@ export function organizeMarkdownAttachments(
     return result;
 }
 
+// ===== custom-attachment-location 命令支撑：相对链接转换 / 反向查找所属笔记 =====
+
+function skipCodeRanges(text: string): Array<{start: number; end: number}> {
+    const ranges: Array<{start: number; end: number}> = [];
+    const fenceRe = /^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)\s*$/gm;
+    let m: RegExpExecArray | null;
+    while ((m = fenceRe.exec(text)) !== null) ranges.push({start: m.index, end: m.index + m[0].length});
+    const inlineRe = /`[^`\n]*`/g;
+    while ((m = inlineRe.exec(text)) !== null) ranges.push({start: m.index, end: m.index + m[0].length});
+    return ranges;
+}
+
+function inRanges(pos: number, ranges: Array<{start: number; end: number}>): boolean {
+    return ranges.some(r => pos >= r.start && pos < r.end);
+}
+
+function resolveAnyLinkTarget(
+    rawTarget: string,
+    noteDir: string,
+    dataRoot: string,
+    wsRoot: string,
+    fs: any,
+    path: any,
+    wikiNameIndex?: Map<string, string>,
+): string | null {
+    const att = resolveTargetPath(rawTarget, noteDir, dataRoot, wsRoot, fs, path);
+    if (att) return att;
+    if (isRemoteOrSpecial(rawTarget)) return null;
+    let target = decodeLinkTarget(rawTarget).split("#")[0];
+    if (!target) return null;
+    const candidates: string[] = [];
+    if (target.startsWith("/data/")) {
+        candidates.push(toSystemPath(target));
+    } else if (target.startsWith("data/")) {
+        if (wsRoot) candidates.push(path.join(wsRoot, target));
+    } else if (/^[A-Za-z]:[\\/]/.test(target) || target.startsWith("/") || target.startsWith("\\\\")) {
+        if (path.isAbsolute(target)) candidates.push(target);
+    } else {
+        candidates.push(path.resolve(noteDir, target));
+        if (!/\.(?:md|markdown)$/i.test(target)) candidates.push(path.resolve(noteDir, `${target}.md`));
+    }
+    for (const c of candidates) {
+        try {
+            if (fs.statSync(c).isFile()) return path.resolve(c);
+        } catch {
+            // try next
+        }
+    }
+    // wiki 无扩展名 / 仅文件名：在全库 Markdown 索引里查一次
+    if (wikiNameIndex) {
+        const rawBase = toPosix(target).replace(/\.(?:md|markdown)$/i, "").toLowerCase();
+        const hit = wikiNameIndex.get(rawBase) || wikiNameIndex.get(path.basename(rawBase));
+        if (hit) return hit;
+    }
+    return null;
+}
+
+function buildMarkdownIndex(fs: any, path: any, dataRoot: string): Map<string, string> {
+    const idx = new Map<string, string>();
+    if (!dataRoot) return idx;
+    let count = 0;
+    const walk = (dir: string, rel: string, depth: number) => {
+        if (count > 4000 || depth > 8) return;
+        let entries: any[] = [];
+        try {
+            entries = fs.readdirSync(dir, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        for (const ent of entries) {
+            const name = String(ent.name || "");
+            if (!name || name.startsWith(".")) continue;
+            const childRel = rel ? `${rel}/${name}` : name;
+            if (ent.isDirectory()) {
+                if (/^(?:storage|plugins|snippets|emojis|widgets|node_modules)$/i.test(name)) continue;
+                walk(path.join(dir, name), childRel, depth + 1);
+            } else if (ent.isFile() && /\.(?:md|markdown)$/i.test(name)) {
+                count++;
+                const abs = path.resolve(path.join(dir, name));
+                const noExt = childRel.replace(/\.(?:md|markdown)$/i, "").toLowerCase();
+                idx.set(noExt, abs);
+                const base = name.replace(/\.(?:md|markdown)$/i, "").toLowerCase();
+                if (!idx.has(base)) idx.set(base, abs);
+            }
+        }
+    };
+    walk(dataRoot, "", 0);
+    return idx;
+}
+
+function relativeTargetFor(rawTarget: string, kind: RefMatch["kind"], resolvedAbs: string, noteDir: string, path: any): string {
+    const original = decodeLinkTarget(rawTarget);
+    const hashIdx = original.indexOf("#");
+    const suffix = hashIdx >= 0 ? original.slice(hashIdx) : "";
+    let rel = toPosix(path.relative(noteDir, resolvedAbs)) || path.basename(resolvedAbs);
+    if (kind === "wiki") {
+        // wiki 原链接没写扩展名时去掉 .md，保持 Obsidian 风格
+        const rawPath = original.split("#")[0];
+        if (/\.(?:md|markdown)$/i.test(rel) && !/\.(?:md|markdown)$/i.test(rawPath)) {
+            rel = rel.replace(/\.(?:md|markdown)$/i, "");
+        }
+        return rel + suffix;
+    }
+    if (original.startsWith("./") && !rel.startsWith(".")) rel = "./" + rel;
+    const hadAngle = rawTarget.trim().startsWith("<");
+    if (hadAngle || /[ ()<>]/.test(rel)) rel = `<${rel}>`;
+    return rel + suffix;
+}
+
+export interface ConvertRelativeResult {
+    ok: boolean;
+    notePath: string;
+    changed: boolean;
+    rewritten: number;
+    error?: string;
+}
+
+/** 把一篇 Markdown 里的内部链接（附件/笔记）统一改写为相对当前笔记的路径；保留原链接形式（wiki/markdown）。 */
+export function convertMarkdownLinksToRelative(notePath: string): ConvertRelativeResult {
+    const out: ConvertRelativeResult = {ok: false, notePath: String(notePath || ""), changed: false, rewritten: 0};
+    const req = getNativeRequire();
+    if (!req) {
+        out.error = "需要思源桌面端(本机文件系统)才能转换链接";
+        return out;
+    }
+    let fs: any;
+    let path: any;
+    try {
+        fs = req("fs");
+        path = req("path");
+    } catch (e) {
+        out.error = `无法加载文件系统模块: ${e instanceof Error ? e.message : String(e)}`;
+        return out;
+    }
+    const wsRoot = getWorkspacePath();
+    const dataRoot = wsRoot ? path.join(wsRoot, "data") : "";
+    let abs = String(notePath || "");
+    if (!abs) {
+        out.error = "没有指定 Markdown 文件";
+        return out;
+    }
+    if (abs.startsWith("/data/")) abs = toSystemPath(abs);
+    if (!path.isAbsolute(abs)) {
+        if (!dataRoot) {
+            out.error = "无法定位工作空间 data 目录";
+            return out;
+        }
+        abs = path.resolve(dataRoot, abs);
+    }
+    abs = path.resolve(abs);
+    out.notePath = abs;
+    if (!/\.(?:md|markdown)$/i.test(abs)) {
+        out.error = "只支持转换 Markdown (.md) 文档的链接";
+        return out;
+    }
+    let text = "";
+    try {
+        text = fs.readFileSync(abs, "utf8");
+    } catch (e) {
+        out.error = `读取文档失败: ${e instanceof Error ? e.message : String(e)}`;
+        return out;
+    }
+    const noteDir = path.dirname(abs);
+    const refs = scanReferences(text);
+    const skip = skipCodeRanges(text);
+    let wikiIndex: Map<string, string> | undefined;
+    const replacements: Array<{start: number; end: number; text: string}> = [];
+    for (const ref of refs) {
+        if (inRanges(ref.start, skip)) continue;
+        if (isRemoteOrSpecial(ref.rawTarget)) continue;
+        if (ref.kind === "wiki" && !wikiIndex) wikiIndex = buildMarkdownIndex(fs, path, dataRoot);
+        const resolved = resolveAnyLinkTarget(ref.rawTarget, noteDir, dataRoot, wsRoot, fs, path, ref.kind === "wiki" ? wikiIndex : undefined);
+        if (!resolved) continue;
+        const next = relativeTargetFor(ref.rawTarget, ref.kind, resolved, noteDir, path);
+        if (next && next !== ref.rawTarget) replacements.push({start: ref.targetStart, end: ref.targetEnd, text: next});
+    }
+    replacements.sort((a, b) => b.start - a.start || b.end - a.end);
+    let newText = text;
+    for (const r of replacements) newText = newText.slice(0, r.start) + r.text + newText.slice(r.end);
+    out.rewritten = replacements.length;
+    out.changed = newText !== text;
+    if (out.changed) {
+        try {
+            fs.writeFileSync(abs, newText, "utf8");
+        } catch (e) {
+            out.error = `写回文档失败: ${e instanceof Error ? e.message : String(e)}`;
+            return out;
+        }
+    }
+    out.ok = true;
+    return out;
+}
+
+/** 在全库 Markdown 中查找引用了指定附件的笔记（返回系统绝对路径，按路径排序）。 */
+export function findMarkdownNotesReferencingAttachment(attachmentPath: string, opts: {maxFiles?: number} = {}): string[] {
+    const req = getNativeRequire();
+    if (!req) return [];
+    let fs: any;
+    let path: any;
+    try {
+        fs = req("fs");
+        path = req("path");
+    } catch {
+        return [];
+    }
+    const wsRoot = getWorkspacePath();
+    const dataRoot = wsRoot ? path.join(wsRoot, "data") : "";
+    if (!dataRoot) return [];
+    let targetAbs = String(attachmentPath || "");
+    if (targetAbs.startsWith("/data/")) targetAbs = toSystemPath(targetAbs);
+    if (!path.isAbsolute(targetAbs)) targetAbs = path.resolve(dataRoot, targetAbs);
+    targetAbs = path.resolve(targetAbs);
+    const fileName = path.basename(targetAbs);
+    const maxFiles = opts.maxFiles ?? 4000;
+    const notes: string[] = [];
+    let scanned = 0;
+    const walk = (dir: string, depth: number) => {
+        if (scanned >= maxFiles || depth > 8) return;
+        let entries: any[] = [];
+        try {
+            entries = fs.readdirSync(dir, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        for (const ent of entries) {
+            if (scanned >= maxFiles) return;
+            const name = String(ent.name || "");
+            if (!name || name.startsWith(".")) continue;
+            const full = path.join(dir, name);
+            if (ent.isDirectory()) {
+                if (/^(?:storage|plugins|snippets|emojis|widgets|node_modules)$/i.test(name)) continue;
+                walk(full, depth + 1);
+            } else if (ent.isFile() && /\.(?:md|markdown)$/i.test(name)) {
+                // 跳过附件元数据笔记（*.png.md / _attachmentSidecar），它们不是附件的所属正文笔记
+                if (/\.(?:png|jpe?g|jfif|gif|bmp|ico|webp|tiff?|svg|avif|pdf|zip|gz|tar|rar|7z|mp3|mp4|wav|webm|mov|avi|mkv|flv|ogg|oga|m4a|aac|flac|wma|opus|docx?|xlsx?|pptx?|csv|tsv|ipynb|drawio|excalidraw|canvas)\.(?:md|markdown)$/i.test(name)) continue;
+                scanned++;
+                let text = "";
+                try {
+                    text = fs.readFileSync(full, "utf8");
+                } catch {
+                    continue;
+                }
+                if (/^\uFEFF?---\r?\n[\s\S]*?_attachmentSidecar:\s*true/i.test(text.slice(0, 600))) continue;
+                if (!text.includes(fileName)) continue;
+                const noteDir = path.dirname(full);
+                for (const ref of scanReferences(text)) {
+                    if (isRemoteOrSpecial(ref.rawTarget)) continue;
+                    const resolved = resolveTargetPath(ref.rawTarget, noteDir, dataRoot, wsRoot, fs, path);
+                    if (resolved && path.resolve(resolved).toLowerCase() === targetAbs.toLowerCase()) {
+                        notes.push(path.resolve(full));
+                        break;
+                    }
+                }
+            }
+        }
+    };
+    walk(dataRoot, 0);
+    return notes.sort((a, b) => a.localeCompare(b));
+}
+
+/** 附件移动后，把其它引用该附件的 Markdown 里的链接改到新位置（相对路径）。 */
+export function rewriteAttachmentReferences(notePath: string, oldAttachmentAbs: string, newAttachmentAbs: string): number {
+    const req = getNativeRequire();
+    if (!req) return 0;
+    let fs: any;
+    let path: any;
+    try {
+        fs = req("fs");
+        path = req("path");
+    } catch {
+        return 0;
+    }
+    const wsRoot = getWorkspacePath();
+    const dataRoot = wsRoot ? path.join(wsRoot, "data") : "";
+    let noteAbs = String(notePath || "");
+    if (noteAbs.startsWith("/data/")) noteAbs = toSystemPath(noteAbs);
+    if (!path.isAbsolute(noteAbs) && dataRoot) noteAbs = path.resolve(dataRoot, noteAbs);
+    const oldAbs = path.resolve(oldAttachmentAbs);
+    const newAbs = path.resolve(newAttachmentAbs);
+    if (!/\.(?:md|markdown)$/i.test(noteAbs)) return 0;
+    let text = "";
+    try {
+        text = fs.readFileSync(noteAbs, "utf8");
+    } catch {
+        return 0;
+    }
+    const noteDir = path.dirname(path.resolve(noteAbs));
+    const refs = scanReferences(text);
+    const replacements: Array<{start: number; end: number; text: string}> = [];
+    for (const ref of refs) {
+        if (isRemoteOrSpecial(ref.rawTarget)) continue;
+        // 先按原始目标文本计算路径（不要求旧附件仍存在），支持移动完成后再改写其它引用它的笔记
+        const decoded = decodeLinkTarget(ref.rawTarget).split("#")[0];
+        let candidate = "";
+        if (/^\/data\//i.test(decoded)) candidate = toSystemPath(decoded);
+        else if (/^data\//i.test(decoded)) candidate = wsRoot ? path.join(wsRoot, decoded) : "";
+        else if (/^file:\/\//i.test(decoded)) candidate = fileUrlToPath(decoded) || "";
+        else if (path.isAbsolute(decoded)) candidate = decoded;
+        else if (decoded) candidate = path.resolve(noteDir, decoded);
+        const lexicalMatch = !!candidate && path.resolve(candidate).toLowerCase() === oldAbs.toLowerCase();
+        const resolved = lexicalMatch ? oldAbs : resolveTargetPath(ref.rawTarget, noteDir, dataRoot, wsRoot, fs, path);
+        if (!resolved || path.resolve(resolved).toLowerCase() !== oldAbs.toLowerCase()) continue;
+        replacements.push({start: ref.targetStart, end: ref.targetEnd, text: relativeTargetFor(ref.rawTarget, ref.kind, newAbs, noteDir, path)});
+    }
+    if (!replacements.length) return 0;
+    replacements.sort((a, b) => b.start - a.start || b.end - a.end);
+    let newText = text;
+    for (const r of replacements) newText = newText.slice(0, r.start) + r.text + newText.slice(r.end);
+    try {
+        fs.writeFileSync(noteAbs, newText, "utf8");
+        return replacements.length;
+    } catch {
+        return 0;
+    }
+}
+
 /** 行为摘要,用于消息/测试 */
 export function summarizeOrganizeResult(r: OrganizeMarkdownResult): string {
     if (!r.ok && r.error) return r.error;
