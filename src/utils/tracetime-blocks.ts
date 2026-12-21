@@ -100,6 +100,7 @@ const history = new Map<string, RememberedBlockTime>();
 const pending = new Map<string, string>();
 let noteTimer = 0;
 let flushTimer = 0;
+let storeDirty = false;
 
 // ===== 设置 =====
 
@@ -346,8 +347,8 @@ function savedOf(blocks: TraceBlock[]): SavedBlock[] {
     return blocks.map(b => ({h: b.hash, p: b.prefix, s: b.suffix, t: b.t, c: b.c}));
 }
 
-function recompute(path: string, text: string): void {
-    const now = nowMinutes();
+function recompute(path: string, text: string, nowOverride?: number): void {
+    const now = nowOverride ?? nowMinutes();
     const prevSaved = store.files[path]?.blocks || [];
     const prevRuntime = runtime.get(path);
     // 运行时块信息（含 from/to）优先，持久化记录只有指纹
@@ -414,14 +415,22 @@ export async function flushTracetimeBlocks(): Promise<void> {
         flushTimer = 0;
     }
     if (!pluginRef) return;
+    let changed = storeDirty;
     for (const [path, blocks] of runtime) {
+        const nextBlocks = savedOf(blocks);
         const prev = store.files[path];
+        if (prev && JSON.stringify(prev.blocks) === JSON.stringify(nextBlocks)) continue;
+        // 只有内容真正变化时才轮换上一代备份，避免重复 flush 用自己覆盖备份。
         if (prev) store.backups[path] = prev.blocks;
-        store.files[path] = {len: blocks.length ? blocks[blocks.length - 1].to : 0, blocks: savedOf(blocks)};
+        store.files[path] = {len: blocks.length ? blocks[blocks.length - 1].to : 0, blocks: nextBlocks};
+        changed = true;
     }
+    if (!changed) return;
+    storeDirty = false;
     try {
         await pluginRef.saveData(STORAGE_KEY, store);
     } catch {
+        storeDirty = true;
         // 落盘失败不阻断编辑；下次变更会重试
     }
 }
@@ -465,11 +474,179 @@ export function reindexTracetime(path: string, text: string): void {
 }
 
 export async function clearTracetimeBlocks(): Promise<void> {
+    if (flushTimer) {
+        window.clearTimeout(flushTimer);
+        flushTimer = 0;
+    }
+    if (noteTimer) {
+        window.clearTimeout(noteTimer);
+        noteTimer = 0;
+    }
     runtime.clear();
+    pending.clear();
     store = {v: 2, files: {}, backups: {}};
     history.clear();
-    pending.clear();
+    storeDirty = false;
     if (pluginRef) await pluginRef.saveData(STORAGE_KEY, store);
+}
+
+// ===== 文件生命周期（对照上游 tracker.onRename / onDelete / retainOnly / onVaultModify） =====
+
+function normalizeTracePath(raw: string): string {
+    const p = String(raw || "").replace(/\\/g, "/").replace(/\/+/g, "/");
+    return p.length > 1 ? p.replace(/\/+$/, "") : p;
+}
+
+function renameSingleTracePath(oldPath: string, newPath: string): boolean {
+    const oldP = normalizeTracePath(oldPath);
+    const newP = normalizeTracePath(newPath);
+    if (!oldP || !newP || oldP === newP) return false;
+    let moved = false;
+    const blocks = runtime.get(oldP);
+    if (blocks) {
+        runtime.delete(oldP);
+        runtime.set(newP, blocks);
+        moved = true;
+    }
+    const pendingText = pending.get(oldP);
+    if (pendingText !== undefined) {
+        pending.delete(oldP);
+        pending.set(newP, pendingText);
+        moved = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(store.files, oldP)) {
+        store.files[newP] = store.files[oldP];
+        delete store.files[oldP];
+        storeDirty = true;
+        moved = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(store.backups, oldP)) {
+        store.backups[newP] = store.backups[oldP];
+        delete store.backups[oldP];
+        storeDirty = true;
+        moved = true;
+    }
+    return moved;
+}
+
+function tracePathKeys(): string[] {
+    return Array.from(new Set([
+        ...runtime.keys(),
+        ...pending.keys(),
+        ...Object.keys(store.files),
+        ...Object.keys(store.backups),
+    ]));
+}
+
+/** 重命名单个文件后把运行时索引、待落盘文本、持久化记录与备份一起迁到新路径。 */
+export function renameTracetimeBlocks(oldPath: string, newPath: string): void {
+    if (renameSingleTracePath(oldPath, newPath)) {
+        scheduleFlush();
+    }
+}
+
+/** 重命名/移动目录后迁移目录下所有已索引 Markdown 的块时间记录。 */
+export function renameTracetimeFolder(oldPath: string, newPath: string): void {
+    const oldPrefix = normalizeTracePath(oldPath);
+    const newPrefix = normalizeTracePath(newPath);
+    if (!oldPrefix || !newPrefix || oldPrefix === newPrefix) return;
+    let moved = false;
+    for (const key of tracePathKeys()) {
+        if (key !== oldPrefix && !key.startsWith(oldPrefix + "/")) continue;
+        if (renameSingleTracePath(key, newPrefix + key.slice(oldPrefix.length))) moved = true;
+    }
+    if (moved) scheduleFlush();
+}
+
+function deleteSingleTracePath(path: string): boolean {
+    const p = normalizeTracePath(path);
+    if (!p) return false;
+    let removed = false;
+    if (runtime.delete(p)) removed = true;
+    if (pending.delete(p)) removed = true;
+    if (Object.prototype.hasOwnProperty.call(store.files, p)) {
+        delete store.files[p];
+        storeDirty = true;
+        removed = true;
+    }
+    if (Object.prototype.hasOwnProperty.call(store.backups, p)) {
+        delete store.backups[p];
+        storeDirty = true;
+        removed = true;
+    }
+    return removed;
+}
+
+/** 删除文件时同步清理其块时间索引、备份与在内存中的运行时状态。 */
+export function deleteTracetimeBlocks(path: string): void {
+    if (deleteSingleTracePath(path)) void flushTracetimeBlocks();
+}
+
+/** 删除目录时清理目录下所有已索引 Markdown 的块时间记录。 */
+export function deleteTracetimeFolder(path: string): void {
+    const prefix = normalizeTracePath(path);
+    if (!prefix) return;
+    let removed = false;
+    for (const key of tracePathKeys()) {
+        if (key !== prefix && !key.startsWith(prefix + "/")) continue;
+        if (deleteSingleTracePath(key)) removed = true;
+    }
+    if (removed) void flushTracetimeBlocks();
+}
+
+/**
+ * 响应文件树的 syfe:file-operation 事件：重命名/移动/删除后迁移或清理块时间。
+ * 与上游 vault.on("rename") / vault.on("delete") 对应。
+ */
+export function onTracetimeFileOperation(kind: string, path: string, oldPath = ""): void {
+    const k = String(kind || "");
+    if (!k || !path) return;
+    if (k === "file-renamed" || k === "file-moved") {
+        if (oldPath) renameTracetimeBlocks(oldPath, path);
+    } else if (k === "folder-renamed" || k === "folder-moved") {
+        if (oldPath) renameTracetimeFolder(oldPath, path);
+    } else if (k === "file-deleted") {
+        deleteTracetimeBlocks(path);
+    } else if (k === "folder-deleted") {
+        deleteTracetimeFolder(path);
+    }
+}
+
+/**
+ * 外部修改恢复：文件在思源之外被改写/重载后，用文件修改时间作为新块初始时间，
+ * 已有块仍按 hash/指纹沿用原时间（对照上游 tracker.onVaultModify → reconcileExternal）。
+ */
+export function reconcileTracetimeExternal(path: string, text: string, modifiedAtMs?: number): void {
+    if (!path) return;
+    const p = normalizeTracePath(path);
+    const mtimeMin = modifiedAtMs && Number.isFinite(modifiedAtMs)
+        ? Math.floor(modifiedAtMs / 60000)
+        : undefined;
+    recompute(p, text, mtimeMin);
+}
+
+/** 关闭页签后释放不再打开的文件的运行时状态：先落盘，再丢弃内存索引。 */
+export async function retainTracetimeOpenFiles(openPaths: Iterable<string>): Promise<void> {
+    if (!runtime.size && !pending.size) return;
+    await flushTracetimeBlocks();
+    const keep = new Set<string>();
+    for (const p of openPaths) keep.add(normalizeTracePath(p));
+    for (const path of [...runtime.keys()]) {
+        if (!keep.has(normalizeTracePath(path))) runtime.delete(path);
+    }
+    for (const path of [...pending.keys()]) {
+        if (!keep.has(normalizeTracePath(path))) pending.delete(path);
+    }
+}
+
+/** 测试/诊断用：查看生命周期迁移后的运行时与持久化键。 */
+export function getTracetimeBlockStoreInfo(): {runtime: string[]; pending: string[]; files: string[]; backups: string[]} {
+    return {
+        runtime: [...runtime.keys()],
+        pending: [...pending.keys()],
+        files: Object.keys(store.files),
+        backups: Object.keys(store.backups),
+    };
 }
 
 // ===== 格式 =====

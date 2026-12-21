@@ -49,6 +49,8 @@ import {registerPythonEditor, unregisterPythonEditor} from "../utils/python-lsp-
 import {resolvePythonInterpreter} from "../utils/python-kernel";
 import {runCommandInTerminal} from "./terminal-tab";
 import {toSystemPath} from "../utils/system-path";
+import {nativeStat} from "../api/native-fs";
+import {reconcileTracetimeExternal} from "../utils/tracetime-blocks";
 // 带位置的文件链接(纯文本/代码文件的行号链接,详见 utils/file-ref.ts)
 import {buildFileRefMd, consumePendingRef} from "../utils/file-ref";
 import {copyText} from "../components/file-tree";
@@ -363,6 +365,17 @@ export async function syncExternalChange(path: string): Promise<void> {
             return;
         }
         if (await reloadModel(path)) {
+            // 外部修改后按磁盘 mtime 重新对齐块级时间（已有块沿用指纹，新块用外部修改时间）
+            if (/\.(md|markdown)$/i.test(path)) {
+                try {
+                    const text = getCurrentContent(path);
+                    if (text != null) {
+                        let mtimeMs: number | undefined;
+                        try { mtimeMs = nativeStat(path)?.mtimeMs; } catch { /* 取不到则用当前时间 */ }
+                        reconcileTracetimeExternal(path, text, mtimeMs);
+                    }
+                } catch { /* 时间对齐失败不阻断重载 */ }
+            }
             showMessage("文件在外部已修改,已重新加载最新内容", 3000, "info");
         }
     } catch {

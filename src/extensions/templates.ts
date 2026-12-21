@@ -1156,6 +1156,147 @@ function pathExistsSync(path: string): boolean {
     return !!path && !!nativeStat(path);
 }
 
+// ===== tp.file.find_tfile / tp.file.include 子路径（对照上游 InternalModuleFile） =====
+
+function parseIncludeSubpath(ref: unknown): {fileRef: unknown; subpath: string} {
+    if (typeof ref !== "string") return {fileRef: ref, subpath: ""};
+    const text = ref.trim();
+    const wiki = /^\[\[([^\]]+)\]\]$/.exec(text);
+    if (wiki) {
+        let inner = wiki[1];
+        const aliasIdx = inner.indexOf("|");
+        if (aliasIdx >= 0) inner = inner.slice(0, aliasIdx);
+        const hash = inner.indexOf("#");
+        if (hash >= 0) {
+            return {fileRef: `[[${inner.slice(0, hash)}]]`, subpath: inner.slice(hash)};
+        }
+        return {fileRef: ref, subpath: ""};
+    }
+    const hash = text.indexOf("#");
+    if (hash > 0) return {fileRef: text.slice(0, hash), subpath: text.slice(hash)};
+    return {fileRef: ref, subpath: ""};
+}
+
+function normalizeHeadingTitle(raw: string): string {
+    return raw
+        .replace(/\s+#+\s*$/, "")
+        .replace(/[*_`~]/g, "")
+        .trim()
+        .replace(/\s+/g, " ")
+        .toLowerCase();
+}
+
+/** 按 #标题 / #^块 id 切出包含内容；找不到时与上游 resolveSubpath 一样返回全文。 */
+export function sliceTemplateSubpath(content: string, subpath: string): string {
+    const raw = String(subpath || "").replace(/^#+/, "").trim();
+    if (!raw) return content;
+    const lines = content.split(/\r?\n/);
+    if (raw.startsWith("^")) {
+        const id = raw.slice(1).trim();
+        if (!id) return content;
+        const esc = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const marker = new RegExp(`(?:^|\\s)\\^${esc}\\s*$`);
+        const hit = lines.findIndex(l => marker.test(l));
+        if (hit < 0) return content;
+        let start = hit;
+        while (start > 0 && lines[start - 1].trim()) start--;
+        let end = hit + 1;
+        while (end < lines.length && lines[end].trim()) end++;
+        return lines.slice(start, end).join("\n");
+    }
+    const parts = raw.split(/[#>]/).map(p => normalizeHeadingTitle(p)).filter(Boolean);
+    if (!parts.length) return content;
+    const headings: Array<{line: number; level: number; title: string}> = [];
+    let fence = "";
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fenceMatch = /^\s*(```+|~~~+)/.exec(line);
+        if (fenceMatch) {
+            const mark = fenceMatch[1][0];
+            if (!fence) fence = mark;
+            else if (fence === mark) fence = "";
+            continue;
+        }
+        if (fence) continue;
+        const h = /^(#{1,6})\s+(.+?)\s*$/.exec(line);
+        if (h) headings.push({line: i, level: h[1].length, title: normalizeHeadingTitle(h[2])});
+    }
+    if (!headings.length) return content;
+    let searchFrom = 0;
+    let target: {line: number; level: number; title: string} | undefined;
+    let prevLevel = 0;
+    for (const part of parts) {
+        const next = headings.find(h => h.line >= searchFrom && h.title === part && (!target || h.level > prevLevel));
+        if (!next) return content;
+        target = next;
+        prevLevel = next.level;
+        searchFrom = next.line + 1;
+    }
+    if (!target) return content;
+    let endLine = lines.length;
+    for (const h of headings) {
+        if (h.line > target.line && h.level <= target.level) {
+            endLine = h.line;
+            break;
+        }
+    }
+    return lines.slice(target.line, endLine).join("\n").replace(/\s+$/, "");
+}
+
+/** 同步扫描 /data 全库文件（跳过隐藏/系统重目录，有上限），供 find_tfile 按文件名/相对路径查找。 */
+function scanVaultFilesSync(): string[] {
+    const req = getNativeRequire();
+    const fs = req ? req("fs") : null;
+    const ws = getWorkspacePath();
+    if (!fs || !ws || typeof fs.readdirSync !== "function") return [];
+    const root = toSystemPath("/data").replace(/\\/g, "/").replace(/\/+$/, "");
+    const skipTop = new Set(["storage", "temp", "history", "plugins", "widgets", "emojis", "trash", "snippets", "themes", "icons", "av"]);
+    const out: string[] = [];
+    const MAX_FILES = 30000;
+    let visited = 0;
+    const walk = (dir: string, rel: string): void => {
+        if (visited >= MAX_FILES) return;
+        let entries: any[];
+        try { entries = fs.readdirSync(dir, {withFileTypes: true}); } catch { return; }
+        for (const ent of entries) {
+            if (visited >= MAX_FILES) return;
+            const name = String(ent?.name || "");
+            if (!name) continue;
+            if (ent.isDirectory()) {
+                if (name.startsWith(".") || name === "node_modules") continue;
+                if (!rel && skipTop.has(name)) continue;
+                walk(`${dir}/${name}`, `${rel}/${name}`);
+            } else if (ent.isFile()) {
+                visited++;
+                out.push(normalizePath(`/data${rel}/${name}`));
+            }
+        }
+    };
+    walk(root, "");
+    return out;
+}
+
+function findTFileInVault(raw: string): {path: string; name: string; basename: string; extension: string} | null {
+    const cleaned = raw.replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!cleaned) return null;
+    const wantsData = cleaned.startsWith("data/") ? cleaned.slice(5) : cleaned;
+    const hasExt = !!extname(wantsData);
+    const files = scanVaultFilesSync();
+    const direct = files.find(p => p === normalizePath(`/data/${wantsData}`));
+    if (direct) return templateTFile(direct);
+    if (!hasExt) {
+        const withMd = files.find(p => p === normalizePath(`/data/${wantsData}.md`));
+        if (withMd) return templateTFile(withMd);
+    }
+    const targetLower = wantsData.toLowerCase();
+    const suffixMatch = files.find(p => {
+        const lower = p.toLowerCase();
+        return lower.endsWith(`/${targetLower}`) || (!hasExt && lower.endsWith(`/${targetLower}.md`));
+    });
+    if (suffixMatch) return templateTFile(suffixMatch);
+    return null;
+}
+
 function buildTp(
     active: ActiveTemplateFile = {path: "", text: "", frontmatter: {}, tags: []},
     userScripts: Record<string, any> = {},
@@ -1190,8 +1331,30 @@ function buildTp(
         return f;
     };
     let tp: any;
+    const resolveIncludeTarget = async (fileRef: unknown): Promise<string> => {
+        // 上游 tp.file.include 走 metadataCache.getFirstLinkpathDest(path, "")：按 wiki 链接
+        // 文件名/路径在全库查找，找不到时才退回模板文件夹里的模板解析。
+        let name = fileRef && typeof fileRef === "object"
+            ? String((fileRef as any).path || "")
+            : String(fileRef ?? "").trim();
+        const wiki = /^\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]$/.exec(name);
+        if (wiki) name = wiki[1].trim();
+        else if (name.startsWith("[[") && name.endsWith("]]")) name = name.slice(2, -2).trim();
+        name = name.replace(/^["']|["']$/g, "");
+        if (name && !/^[A-Za-z]:[\\/]/.test(name)) {
+            const found = findTFileInVault(name);
+            if (found?.path) {
+                // findTFileInVault 返回 Obsidian 语义的库内相对路径（如 qa348/deep/x.md），
+                // 读取时要补回思源内核的 /data 根。
+                const kernelPath = found.path.startsWith("/") ? found.path : `/data/${found.path}`;
+                return normalizePath(kernelPath);
+            }
+        }
+        return resolveTemplateFileRef(fileRef, "tp.file.include");
+    };
     const templateFile = async (ref: unknown): Promise<string> => {
-        const targetPath = await resolveTemplateFileRef(ref, "tp.file.include");
+        const {fileRef, subpath} = parseIncludeSubpath(ref);
+        const targetPath = await resolveIncludeTarget(fileRef);
         if (runCtx.includeDepth >= 10) throw new Error("Reached inclusion depth limit (max = 10)");
         let raw = "";
         try {
@@ -1199,6 +1362,7 @@ function buildTp(
         } catch (e) {
             throw new Error(`读取模板失败：${String(ref)}（${(e as Error)?.message || e}）`);
         }
+        if (subpath) raw = sliceTemplateSubpath(raw, subpath);
         const nestedCtx: TemplateTpRunContext = {...runCtx, includeDepth: runCtx.includeDepth + 1};
         const nestedRendered = await renderTemplateString(raw, tp, nestedCtx);
         return nestedRendered.out;
@@ -1238,19 +1402,9 @@ function buildTp(
         for (const cand of candidates) {
             if (pathExistsSync(cand)) return templateTFile(cand);
         }
-        // 兼容 Obsidian 按文件名全库查找：只走一次有界目录扫描，按 basename 匹配
-        try {
-            const all: {path: string; name: string; size: number; updated: string}[] = [];
-            // 同步环境无法 await walkFiles；直接用原生 fs 递归代价过高，改为常见目录候选
-            for (const base of ["/data", currentActiveFolder(), config.folder]) {
-                if (!base) continue;
-                const direct = normalizePath(joinPath(base, raw));
-                if (pathExistsSync(direct)) return templateTFile(direct);
-                if (!extname(direct) && pathExistsSync(`${direct}.md`)) return templateTFile(`${direct}.md`);
-            }
-            void all;
-        } catch { /* ignore */ }
-        return null;
+        // 兼容 Obsidian 按文件名全库查找：常见候选未命中时同步扫描 /data 全库
+        // （按完整路径、路径后缀、basename 匹配，跳过隐藏与插件/缓存等系统目录）。
+        return findTFileInVault(raw);
     };
     tp = {
         date: {
@@ -1358,12 +1512,18 @@ function buildTp(
                 const ext = extname(active.path) || ".md";
                 const newPath = joinPath(dirname(active.path), `${title}${ext}`);
                 if (newPath === active.path) return "";
+                const oldPath = active.path;
                 try {
-                    if (await fileExists(active.path)) await renameFile(active.path, newPath);
+                    if (await fileExists(oldPath)) await renameFile(oldPath, newPath);
                 } catch (e) {
                     throw new Error(`tp.file.rename 失败：${(e as Error)?.message || e}`);
                 }
                 active.path = newPath;
+                try {
+                    window.dispatchEvent(new CustomEvent("syfe:file-operation", {
+                        detail: {kind: "file-renamed", path: newPath, oldPath},
+                    }));
+                } catch { /* ignore */ }
                 try { runCtx.plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
                 return "";
             },
@@ -1384,6 +1544,11 @@ function buildTp(
                     throw new Error(`tp.file.move 失败：${(e as Error)?.message || e}`);
                 }
                 if (sourcePath === active.path) active.path = dest;
+                try {
+                    window.dispatchEvent(new CustomEvent("syfe:file-operation", {
+                        detail: {kind: "file-moved", path: dest, oldPath: sourcePath},
+                    }));
+                } catch { /* ignore */ }
                 try { runCtx.plugin?.refreshFileTrees?.(); } catch { /* ignore */ }
                 return "";
             },

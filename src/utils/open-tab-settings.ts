@@ -12,11 +12,13 @@
 import type {Plugin} from "siyuan";
 
 const STORAGE_KEY = "open-tab.json";
+const DISABLED_ON_DEVICE_KEY = "open-tab-settings:disabled-on-device";
 export type NewTabPlacement = "end" | "start" | "afterCurrent" | "afterPinned";
 export type ModClickBehavior = "default" | "newTab" | "splitRight" | "currentTab" | "allowDuplicate" | "noPreview" | "placeAfterActive" | "placeAtEnd" | "placeAtBeginning";
 const DEFAULT_TAB_MAX_WIDTH = 320;
 const MAX_TAB_MAX_WIDTH = 2000;
 
+let disabledOnDevice = false;
 let alwaysNewTab = false;
 let previewTabs = false;
 let preventDuplicateTabs = true;
@@ -41,47 +43,72 @@ function isModClickBehavior(value: unknown): value is ModClickBehavior {
         || value === "placeAfterActive" || value === "placeAtEnd" || value === "placeAtBeginning";
 }
 
+/** 本机停用时保留已保存配置，但所有页签打开增强退回宿主默认行为。 */
+export function isOpenTabDisabledOnDevice(): boolean {
+    return disabledOnDevice;
+}
+
+function readDisabledOnDevice(): boolean {
+    try {
+        return window.localStorage.getItem(DISABLED_ON_DEVICE_KEY) === "1";
+    } catch {
+        return false;
+    }
+}
+
+/** 本机停用开关：与上游 open-tab-settings 的 disableOnDevice 一致，只写设备本地 localStorage。 */
+export function setOpenTabDisabledOnDevice(value: boolean): void {
+    disabledOnDevice = value === true;
+    try {
+        if (disabledOnDevice) window.localStorage.setItem(DISABLED_ON_DEVICE_KEY, "1");
+        else window.localStorage.removeItem(DISABLED_ON_DEVICE_KEY);
+    } catch {
+        // 隐私模式/容量不足时不阻断
+    }
+    applyTabWidth();
+}
+
 export function isAlwaysNewTab(): boolean {
-    return alwaysNewTab;
+    return !disabledOnDevice && alwaysNewTab;
 }
 
 export function isPreviewTabs(): boolean {
-    return previewTabs;
+    return !disabledOnDevice && previewTabs;
 }
 
 export function isPreventDuplicateTabs(): boolean {
-    return preventDuplicateTabs;
+    return !disabledOnDevice && preventDuplicateTabs;
 }
 
 export function isDeduplicateAcrossTabGroups(): boolean {
-    return deduplicateAcrossTabGroups;
+    return !disabledOnDevice && deduplicateAcrossTabGroups;
 }
 
 export function getNewTabPlacement(): NewTabPlacement {
-    return newTabPlacement;
+    return disabledOnDevice ? "end" : newTabPlacement;
 }
 
 export function isReuseUnmodifiedTab(): boolean {
-    return reuseUnmodifiedTab;
+    return !disabledOnDevice && reuseUnmodifiedTab;
 }
 
 export function isTabWheelScroll(): boolean {
-    return tabWheelScroll;
+    return !disabledOnDevice && tabWheelScroll;
 }
 
 export function getModClickBehavior(): ModClickBehavior {
-    return modClickBehavior;
+    return disabledOnDevice ? "default" : modClickBehavior;
 }
 
 export function isModClickBackground(): boolean {
-    return modClickBackground;
+    return !disabledOnDevice && modClickBackground;
 }
 
 export function getTabMaxWidth(): number {
-    return tabMaxWidth;
+    return disabledOnDevice ? 0 : tabMaxWidth;
 }
 
-interface OpenTabState {
+export interface OpenTabState {
     alwaysNewTab: boolean;
     previewTabs: boolean;
     preventDuplicateTabs: boolean;
@@ -92,6 +119,22 @@ interface OpenTabState {
     modClickBackground: boolean;
     tabMaxWidth: number;
     tabWheelScroll: boolean;
+}
+
+/** 设置界面展示用：本机停用时也返回磁盘上保存的原始配置，便于先改配置再重新启用。 */
+export function getOpenTabStoredState(): OpenTabState {
+    return {
+        alwaysNewTab,
+        previewTabs,
+        preventDuplicateTabs,
+        deduplicateAcrossTabGroups,
+        reuseUnmodifiedTab,
+        newTabPlacement,
+        modClickBehavior,
+        modClickBackground,
+        tabMaxWidth,
+        tabWheelScroll,
+    };
 }
 
 async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<void> {
@@ -121,8 +164,13 @@ async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<
     tabWheelScroll = next.tabWheelScroll;
 }
 
-/** 标签页最大宽度应用:body class + CSS 变量(styles 按变量渲染)。 */
+/** 标签页最大宽度应用:body class + CSS 变量(styles 按变量渲染)。本机停用时完全撤掉样式。 */
 export function applyTabWidth(value = tabMaxWidth): void {
+    if (disabledOnDevice) {
+        document.body.classList.remove("syfe-tab-max-width-on");
+        document.body.style.removeProperty("--syfe-tab-max-width");
+        return;
+    }
     const max = clampTabMaxWidth(value);
     document.body.classList.add("syfe-tab-max-width-on");
     if (max > 0) document.body.style.setProperty("--syfe-tab-max-width", `${max}px`);
@@ -133,7 +181,7 @@ export function applyTabWidth(value = tabMaxWidth): void {
 function installTabWheelScroll(): void {
     if (wheelHandler) document.removeEventListener("wheel", wheelHandler, true);
     wheelHandler = (e: WheelEvent) => {
-        if (!tabWheelScroll) return;
+        if (!isTabWheelScroll()) return;
         if (e.ctrlKey || e.metaKey || e.altKey) return;
         const target = e.target as HTMLElement | null;
         const bar = target?.closest?.(".layout-tab-bar") as HTMLElement | null;
@@ -148,6 +196,7 @@ function installTabWheelScroll(): void {
 }
 
 export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
+    disabledOnDevice = readDisabledOnDevice();
     alwaysNewTab = false;
     previewTabs = false;
     preventDuplicateTabs = true;

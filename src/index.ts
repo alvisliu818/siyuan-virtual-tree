@@ -1107,7 +1107,7 @@ import {
     resolveVoiceSubmitText,
 } from "./utils/ai-voice-chat";
 import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, getOpenTabStoredState, isOpenTabDisabledOnDevice as readOpenTabDisabledOnDevice, setOpenTabDisabledOnDevice as saveOpenTabDisabledOnDevice, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     addCurrentViewLock as addCurrentViewLockData,
@@ -1136,7 +1136,7 @@ import {
 import {organizeMarkdownAttachments} from "./utils/attachment-organize";
 import {organizeActiveMarkdown} from "./utils/attachment-organize-runner";
 import {initTracetime, stopTracetime, flushTracetime as flushTracetimeData, getTracetimeStats as readTracetimeStats, clearTracetime as clearTracetimeData} from "./utils/tracetime";
-import {initTracetimeBlocks, flushTracetimeBlocks} from "./utils/tracetime-blocks";
+import {initTracetimeBlocks, flushTracetimeBlocks as flushTracetimeBlockData, onTracetimeFileOperation, retainTracetimeOpenFiles, getTracetimeBlocks as readTracetimeBlocks, getTracetimeBlockStoreInfo as readTracetimeBlockStoreInfo} from "./utils/tracetime-blocks";
 import {openTracetimeDialog} from "./components/tracetime-dialog";
 import {scanDuplicateAttachments as scanDuplicateAttachmentsData} from "./utils/attachment-duplicates";
 import {openDuplicateAttachmentsDialog} from "./components/duplicate-attachments-dialog";
@@ -2866,6 +2866,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
         window.addEventListener("syfe:files-changed", onBacklinkFilesChanged);
         onDispose(() => window.removeEventListener("syfe:files-changed", onBacklinkFilesChanged));
+
+        // tracetime 块级时间：文件重命名/移动/删除后迁移或清理对应索引（对照上游 vault.on rename/delete）
+        const onTracetimeFileOp = (ev: Event) => {
+            const detail = (ev as CustomEvent)?.detail || {};
+            try {
+                onTracetimeFileOperation(String(detail.kind || ""), String(detail.path || ""), String(detail.oldPath || ""));
+            } catch {
+                // 生命周期迁移失败不影响文件操作本身
+            }
+        };
+        window.addEventListener("syfe:file-operation", onTracetimeFileOp as EventListener);
+        onDispose(() => window.removeEventListener("syfe:file-operation", onTracetimeFileOp as EventListener));
 
         // 思源正文 file:// 链接右键菜单:追加「在文件夹树中定位」等
         registerLinkReveal(this);
@@ -6386,7 +6398,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 文件用时统计:先把未落盘的秒数写回,再停轮询/监听
         try {
             void flushTracetimeData();
-            void flushTracetimeBlocks();
+            void flushTracetimeBlockData();
             stopTracetime();
         } catch {
             // ignore
@@ -6957,6 +6969,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     clearTracetime(): Promise<void> {
         return clearTracetimeData();
+    }
+
+    // 块级时间：落盘、重命名/删除后生命周期检查与关闭页签释放内存态
+    flushTracetimeBlocks(): Promise<void> {
+        return flushTracetimeBlockData();
+    }
+
+    getTracetimeBlocksForTest(path: string): Array<{from: number; to: number; t: number; c: number; hash: string}> {
+        return readTracetimeBlocks(path).map(b => ({from: b.from, to: b.to, t: b.t, c: b.c, hash: b.hash}));
+    }
+
+    getTracetimeLifecycleForTest(): {runtime: string[]; pending: string[]; files: string[]; backups: string[]} {
+        return readTracetimeBlockStoreInfo();
+    }
+
+    retainTracetimeOpenTabs(): void {
+        try {
+            const opened = (this.getOpenedTab?.() ?? {}) as Record<string, any[]>;
+            const open = new Set<string>();
+            for (const arr of Object.values(opened)) {
+                for (const tab of (arr || [])) {
+                    const p = tab?.data?.path || tab?._path || tab?.path;
+                    if (typeof p === "string" && p) open.add(p.replace(/\\/g, "/"));
+                }
+            }
+            void retainTracetimeOpenFiles(open);
+        } catch {
+            // 页签状态不可用时保守跳过一次清理
+        }
     }
 
     // 在指定方向以分栏方式打开文件(支持同时查看多个文件)
@@ -7590,6 +7631,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     isTabWheelScrollEnabled(): boolean {
         return isTabWheelScroll();
+    }
+
+    // 脚本/测试用:本机停用页签打开增强(配置保留，行为退回默认)
+    setOpenTabDisabledOnDevice(value: boolean): void {
+        saveOpenTabDisabledOnDevice(value);
+    }
+
+    isOpenTabDisabledOnDevice(): boolean {
+        return readOpenTabDisabledOnDevice();
+    }
+
+    getOpenTabStoredStateForTest(): Record<string, any> {
+        return getOpenTabStoredState();
     }
 
     // 设置/命令用:打开「未引用附件」扫描面板
@@ -12422,9 +12476,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const openTabLabel = document.createElement("div");
         openTabLabel.className = "syfe-open-tab-setting";
+        const openTabStored = getOpenTabStoredState();
         const openTabCheck = document.createElement("input");
         openTabCheck.type = "checkbox";
-        openTabCheck.checked = isAlwaysNewTab();
+        openTabCheck.checked = openTabStored.alwaysNewTab;
         openTabCheck.addEventListener("change", () => {
             void setAlwaysNewTab(this, openTabCheck.checked).catch(() => {
                 openTabCheck.checked = !openTabCheck.checked;
@@ -12432,7 +12487,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         const previewCheck = document.createElement("input");
         previewCheck.type = "checkbox";
-        previewCheck.checked = isPreviewTabs();
+        previewCheck.checked = openTabStored.previewTabs;
         previewCheck.addEventListener("change", () => {
             void savePreviewTabs(this, previewCheck.checked).catch(() => {
                 previewCheck.checked = !previewCheck.checked;
@@ -12440,7 +12495,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         const dedupeCheck = document.createElement("input");
         dedupeCheck.type = "checkbox";
-        dedupeCheck.checked = isPreventDuplicateTabs();
+        dedupeCheck.checked = openTabStored.preventDuplicateTabs;
         dedupeCheck.addEventListener("change", () => {
             void savePreventDuplicateTabs(this, dedupeCheck.checked).catch(() => {
                 dedupeCheck.checked = !dedupeCheck.checked;
@@ -12448,7 +12503,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         const acrossGroupsCheck = document.createElement("input");
         acrossGroupsCheck.type = "checkbox";
-        acrossGroupsCheck.checked = isDeduplicateAcrossTabGroups();
+        acrossGroupsCheck.checked = openTabStored.deduplicateAcrossTabGroups;
         acrossGroupsCheck.addEventListener("change", () => {
             void saveDeduplicateAcrossTabGroups(this, acrossGroupsCheck.checked).catch(() => {
                 acrossGroupsCheck.checked = !acrossGroupsCheck.checked;
@@ -12456,7 +12511,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         const reuseCheck = document.createElement("input");
         reuseCheck.type = "checkbox";
-        reuseCheck.checked = isReuseUnmodifiedTab();
+        reuseCheck.checked = openTabStored.reuseUnmodifiedTab;
         reuseCheck.addEventListener("change", () => {
             void saveReuseUnmodifiedTab(this, reuseCheck.checked).catch(() => {
                 reuseCheck.checked = !reuseCheck.checked;
@@ -12464,7 +12519,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         const tabWheelCheck = document.createElement("input");
         tabWheelCheck.type = "checkbox";
-        tabWheelCheck.checked = isTabWheelScroll();
+        tabWheelCheck.checked = openTabStored.tabWheelScroll;
         tabWheelCheck.addEventListener("change", () => {
             void saveTabWheelScroll(this, tabWheelCheck.checked).catch(() => {
                 tabWheelCheck.checked = !tabWheelCheck.checked;
@@ -12484,11 +12539,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             option.textContent = label;
             placementSelect.append(option);
         }
-        placementSelect.value = getNewTabPlacement();
+        placementSelect.value = openTabStored.newTabPlacement;
         placementSelect.addEventListener("change", () => {
             const value = placementSelect.value as NewTabPlacement;
             void saveNewTabPlacement(this, value).catch(() => {
-                placementSelect.value = getNewTabPlacement();
+                placementSelect.value = getOpenTabStoredState().newTabPlacement;
             });
         });
         const modSelect = document.createElement("select");
@@ -12510,20 +12565,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             option.textContent = label;
             modSelect.append(option);
         }
-        modSelect.value = getModClickBehavior();
+        modSelect.value = openTabStored.modClickBehavior;
         modSelect.addEventListener("change", () => {
             const value = modSelect.value as ModClickBehavior;
             void saveModClickBehavior(this, value).catch(() => {
-                modSelect.value = getModClickBehavior();
+                modSelect.value = getOpenTabStoredState().modClickBehavior;
             });
         });
         const modBackgroundCheck = document.createElement("input");
         modBackgroundCheck.type = "checkbox";
-        modBackgroundCheck.checked = isModClickBackground();
+        modBackgroundCheck.checked = openTabStored.modClickBackground;
         modBackgroundCheck.addEventListener("change", () => {
             void saveModClickBackground(this, modBackgroundCheck.checked).catch(() => {
                 modBackgroundCheck.checked = !modBackgroundCheck.checked;
             });
+        });
+        const disabledOnDeviceCheck = document.createElement("input");
+        disabledOnDeviceCheck.type = "checkbox";
+        disabledOnDeviceCheck.checked = readOpenTabDisabledOnDevice();
+        disabledOnDeviceCheck.addEventListener("change", () => {
+            saveOpenTabDisabledOnDevice(disabledOnDeviceCheck.checked);
         });
         const tabMaxWidthInput = document.createElement("input");
         tabMaxWidthInput.type = "number";
@@ -12532,12 +12593,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         tabMaxWidthInput.min = "0";
         tabMaxWidthInput.max = "2000";
         tabMaxWidthInput.step = "20";
-        tabMaxWidthInput.value = String(getTabMaxWidth());
+        tabMaxWidthInput.value = String(openTabStored.tabMaxWidth);
         tabMaxWidthInput.addEventListener("change", () => {
             void saveTabMaxWidth(this, Number(tabMaxWidthInput.value)).then(() => {
-                tabMaxWidthInput.value = String(getTabMaxWidth());
+                tabMaxWidthInput.value = String(getOpenTabStoredState().tabMaxWidth);
             }).catch(() => {
-                tabMaxWidthInput.value = String(getTabMaxWidth());
+                tabMaxWidthInput.value = String(getOpenTabStoredState().tabMaxWidth);
             });
         });
         const settingLine = (...nodes: Array<Node | string>): HTMLLabelElement => {
@@ -12557,8 +12618,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
             settingLine("标签页最大宽度（px，0=不限）：", tabMaxWidthInput),
             settingLine(tabWheelCheck, " 标签栏溢出时滚轮横向滚动"),
+            settingLine(disabledOnDeviceCheck, " 在本机停用页签打开增强（保留配置；本机不再应用以上规则与标签宽度/滚轮样式）"),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。「未修改才复用当前页签」在当前页签有未保存修改时强制新开页签，避免切换文件覆盖正在编辑的内容。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、新页签、右侧分栏、当前页签、允许重复页签、普通页签（非预览），或新页签放在当前页签之后/末尾/开头；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动（可关闭）", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。「未修改才复用当前页签」在当前页签有未保存修改时强制新开页签，避免切换文件覆盖正在编辑的内容。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、新页签、右侧分栏、当前页签、允许重复页签、普通页签（非预览），或新页签放在当前页签之后/末尾/开头；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动（可关闭）。勾选「在本机停用」只写本机 localStorage，所有页签打开增强退回宿主默认且撤掉标签宽度样式，已保存配置仍保留", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";

@@ -239,6 +239,8 @@ export interface MarkdownTabInstance {
     // current-view:上次解析的规则模式 + 根据规则切换视图(frontmatter 变化时用)
     _lastRuleMode?: CurrentViewMode;
     _applyRuleMode?: (mode: CurrentViewMode | undefined, source?: string) => void;
+    /** 页签创建时捕获的插件实例，关闭后用于清理 tracetime 运行时状态 */
+    _plugin?: any;
 }
 
 // 最近一次被用户点击/聚焦的 Markdown 页签（PDF++ 自动聚焦/自动粘贴目标）
@@ -1463,6 +1465,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return;
             }
             this._path = path;
+            this._plugin = plugin;
             // 记住最近交互过的 Markdown 页签，供 PDF++ 自动聚焦/自动粘贴定位目标笔记
             const rememberActive = () => { lastActiveMarkdownTab = this; };
             this.element.addEventListener("pointerdown", rememberActive, {capture: true, passive: true});
@@ -3103,6 +3106,14 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             if (this._customMenuChanged) {
                 window.removeEventListener("syfe:custom-menu-changed", this._customMenuChanged);
                 this._customMenuChanged = undefined;
+            }
+            // 关闭页签后释放在内存中的块级时间索引（先落盘；同路径仍有别的页签打开则保留）
+            const tabPlugin = this._plugin;
+            this._plugin = undefined;
+            if (tabPlugin?.retainTracetimeOpenTabs) {
+                window.setTimeout(() => {
+                    try { tabPlugin.retainTracetimeOpenTabs(); } catch { /* ignore */ }
+                }, 0);
             }
         },
         resize(this: MarkdownTabInstance) {
