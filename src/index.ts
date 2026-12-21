@@ -389,7 +389,7 @@ import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {openAdvancedUriDialog, installAdvancedUriLinkHandler, runAdvancedUri} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
-import {openPluginManagerDialog} from "./components/plugin-manager-dialog";
+import {openPluginManagerDialog, togglePluginManagerShowDescriptions} from "./components/plugin-manager-dialog";
 import {openReferenceResourcesDialog} from "./components/reference-resources-dialog";
 import {
     createAttachmentSidecar,
@@ -814,6 +814,24 @@ import {
     remapTranscribeQueueState,
     migrateAudioMediaPaths,
 } from "./utils/audio-media-rename";
+import {
+    refreshAudioProfileCachesForNote,
+    refreshAllAudioProfileCaches,
+    migrateAudioProfileSourcePaths,
+    remapProfileSourcePath,
+    sameProfileNotePath,
+} from "./utils/audio-profile-sync";
+import {
+    clampSplitMinutes,
+    sanitizeSplitPartSuffix,
+    resolveAutoSplitConfig,
+    buildPartFileName,
+    formatInputLevelDb,
+    inputLevelPercent,
+    formatRecordedBytes,
+    locateMarkerInParts,
+    planRecordedAudioAutoSplit,
+} from "./utils/audio-recording-extras";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
@@ -2425,6 +2443,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             void initExternalRenameHandler(this).then(ctrl => {
                 (this as any).externalRename = ctrl;
             }).catch(e => console.warn("[siyuan-file-editor] 外部重命名监听初始化失败:", e));
+            // 音频档案来源笔记事件同步：笔记保存刷新缓存，笔记重命名/移动迁移 sourcePath
+            try {
+                const onAudioProfileNoteSaved = (ev: Event) => {
+                    const path = String((ev as CustomEvent)?.detail?.path || "").trim();
+                    if (!path) return;
+                    void refreshAudioProfileCachesForNote(this as any, path).then(result => {
+                        if (result.unread.length) {
+                            console.warn("[audio-profile-sync] 来源笔记读取失败，已沿用缓存:", result.unread);
+                        }
+                    }).catch(e => console.warn("[audio-profile-sync] 刷新来源笔记缓存失败:", e));
+                };
+                const onAudioProfilePathsMoved = (ev: Event) => {
+                    const detail = (ev as CustomEvent)?.detail || {};
+                    const oldPath = String(detail.oldPath || "").trim();
+                    const newPath = String(detail.newPath || "").trim();
+                    if (!oldPath || !newPath || oldPath === newPath) return;
+                    void migrateAudioProfileSourcePaths(this as any, oldPath, newPath).then(result => {
+                        if (result.unread.length) {
+                            console.warn("[audio-profile-sync] 来源笔记迁移后读取失败，已沿用缓存:", result.unread);
+                        }
+                    }).catch(e => console.warn("[audio-profile-sync] 迁移来源笔记路径失败:", e));
+                };
+                window.addEventListener("syfe:note-saved", onAudioProfileNoteSaved);
+                window.addEventListener("syfe:audio-profile-paths-moved", onAudioProfilePathsMoved);
+                (this as any).__audioProfileSyncListeners = {onAudioProfileNoteSaved, onAudioProfilePathsMoved};
+            } catch { /* ignore */ }
             await initWordbook(this);
             await initLocalDictionary(this);
         void initTextExtractorSettings(this);
@@ -3472,6 +3516,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "pluginManager",
             hotkey: "",
             callback: () => openPluginManagerDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "pluginManagerToggleDescriptions",
+            hotkey: "",
+            callback: () => { void togglePluginManagerShowDescriptions(this as any); },
         });
         // 命令:参考资源管理(Obsidian/思源参考插件与资料目录、状态/标签/备注/收藏、本地扫描与 JSON 导入导出)
         this.addCommand({
@@ -5789,6 +5838,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         try {
             (this as any).externalRename?.dispose?.();
             (this as any).externalRename = null;
+        } catch {
+            // ignore
+        }
+        // 音频档案来源笔记事件监听清理
+        try {
+            const listeners = (this as any).__audioProfileSyncListeners;
+            if (listeners?.onAudioProfileNoteSaved) {
+                window.removeEventListener("syfe:note-saved", listeners.onAudioProfileNoteSaved);
+            }
+            if (listeners?.onAudioProfilePathsMoved) {
+                window.removeEventListener("syfe:audio-profile-paths-moved", listeners.onAudioProfilePathsMoved);
+            }
+            (this as any).__audioProfileSyncListeners = null;
         } catch {
             // ignore
         }
@@ -14385,6 +14447,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async migrateAudioMediaPathsForTest(oldPath: string, newPath: string, options: any = {}) {
         return migrateAudioMediaPaths(oldPath, newPath, options);
+    }
+
+    audioRecordingExtrasForTest() {
+        return {
+            clampSplitMinutes,
+            sanitizeSplitPartSuffix,
+            resolveAutoSplitConfig,
+            buildPartFileName,
+            formatInputLevelDb,
+            inputLevelPercent,
+            formatRecordedBytes,
+            locateMarkerInParts,
+            planRecordedAudioAutoSplit,
+        };
+    }
+
+    remapProfileSourcePathForTest(sourcePath: string, oldPath: string, newPath: string) {
+        return remapProfileSourcePath(sourcePath, oldPath, newPath);
+    }
+
+    sameProfileNotePathForTest(a: string, b: string) {
+        return sameProfileNotePath(a, b);
+    }
+
+    async refreshAudioProfileCachesForTest(notePath: string) {
+        return refreshAudioProfileCachesForNote(this as any, notePath);
+    }
+
+    async refreshAllAudioProfileCachesForTest() {
+        return refreshAllAudioProfileCaches(this as any);
+    }
+
+    async migrateAudioProfileSourcePathsForTest(oldPath: string, newPath: string) {
+        return migrateAudioProfileSourcePaths(this as any, oldPath, newPath);
     }
 }
 

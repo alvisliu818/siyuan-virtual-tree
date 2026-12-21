@@ -793,6 +793,12 @@ async function movePathWithReferenceUpdates(path: string, newPath: string, isDir
     } catch (e) {
         console.warn("[siyuan-file-editor] 迁移音频媒体数据失败:", e);
     }
+    // 音频档案的来源笔记路径迁移与缓存刷新（章节指引/润色/后处理/参与者名单/转写词典）
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:audio-profile-paths-moved", {detail: {oldPath: path, newPath}}));
+    } catch {
+        // 非浏览器环境忽略
+    }
     let result = {files: 0, links: 0, errors: [] as string[]};
     if (sources.length) {
         try {

@@ -48,6 +48,8 @@ export interface PluginManagerPluginView {
     version: string;
     url: string;
     iconURL: string;
+    /** 仅桌面端可用（参考 better-manager 的 manifest.isDesktopOnly 详情信息）。 */
+    isDesktopOnly: boolean;
     enabled: boolean;
     running: boolean;
     /** 本插件自身：只展示信息，不提供启停，避免把自己关掉。 */

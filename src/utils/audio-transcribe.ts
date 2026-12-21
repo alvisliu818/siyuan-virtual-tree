@@ -440,6 +440,30 @@ export interface ResolvedTranscriptionDictionary {
     error?: string;
 }
 
+/** 刷新词典来源笔记到缓存：成功时更新 dictionary，失败保留缓存并返回 error。 */
+export async function syncTranscriptionDictionaryNote(settingsInput: AudioTranscribeSettings): Promise<{
+    settings: AudioTranscribeSettings;
+    changed: boolean;
+    unread?: string;
+    error?: string;
+}> {
+    const settings = normalizeAudioTranscribeSettings(settingsInput);
+    const notePath = settings.dictionaryNotePath;
+    if (!notePath) return {settings, changed: false};
+    try {
+        const body = await readProfileNoteBody(notePath);
+        if (body === settings.dictionary) return {settings, changed: false};
+        return {settings: normalizeAudioTranscribeSettings({...settings, dictionary: body}), changed: true};
+    } catch (e: any) {
+        return {
+            settings,
+            changed: false,
+            unread: notePath,
+            error: String(e?.message || e || "无法读取词典来源笔记"),
+        };
+    }
+}
+
 /** 转写前刷新词典来源笔记：成功时用笔记正文（忽略 frontmatter）覆盖 dictionary，失败保留缓存词典。 */
 export async function resolveTranscriptionDictionary(plugin: any, settings: AudioTranscribeSettings): Promise<ResolvedTranscriptionDictionary> {
     const normalized = normalizeAudioTranscribeSettings(settings);

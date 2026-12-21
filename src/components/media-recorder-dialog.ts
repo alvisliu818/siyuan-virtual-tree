@@ -51,6 +51,17 @@ import {
 import {openQuickNoteProfilesDialog} from "./quick-note-profiles-dialog";
 import {updateMarks} from "../utils/media-marks";
 import {
+    clampSplitMinutes,
+    formatInputLevelDb,
+    formatRecordedBytes,
+    inputLevelPercent,
+    locateMarkerInParts,
+    planRecordedAudioAutoSplit,
+    resolveAutoSplitConfig,
+    rmsOfSamples,
+    sanitizeSplitPartSuffix,
+} from "../utils/audio-recording-extras";
+import {
     appendRecoveryChunk,
     createRecoverySession,
     deleteRecoverySession,
@@ -92,6 +103,10 @@ interface MediaJournalConfig {
     trackPans: Record<string, number>;
     trackChannels: Record<string, ChannelMode>;
     trackProcessing: Record<string, TrackProcessingMode>;
+    /** 录音保存时按固定时长自动分片为 WAV（参考 audio-recorder AudioSplitter）。 */
+    autoSplitEnabled: boolean;
+    splitChunkMinutes: number;
+    splitPartSuffix: string;
 }
 
 const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
@@ -116,6 +131,9 @@ const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
     trackPans: {},
     trackChannels: {},
     trackProcessing: {},
+    autoSplitEnabled: false,
+    splitChunkMinutes: 15,
+    splitPartSuffix: "part",
 };
 
 const QUALITY: Record<Quality, {
@@ -194,6 +212,7 @@ function normalizeConfig(src: any): MediaJournalConfig {
             if (profile !== "global") trackProcessing[id] = profile;
         }
     }
+    const autoSplit = resolveAutoSplitConfig(src);
     return {
         version: 2,
         saveDir: normalizeStoredDir(typeof src?.saveDir === "string" ? src.saveDir : ""),
@@ -216,6 +235,9 @@ function normalizeConfig(src: any): MediaJournalConfig {
         trackPans,
         trackChannels,
         trackProcessing,
+        autoSplitEnabled: autoSplit.enabled,
+        splitChunkMinutes: autoSplit.chunkMinutes,
+        splitPartSuffix: autoSplit.suffix,
     };
 }
 
@@ -243,6 +265,7 @@ interface CaptureTrack {
     recorder: MediaRecorder;
     mime: string;
     chunks: BlobPart[];
+    recordedBytes: number;
     seq: number;
     stopped: boolean;
     ownedStreams: MediaStream[];
@@ -338,6 +361,13 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         <option value="separate">每轨单独保存</option>
                     </select>
                 </label>
+                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-autosplit"> 保存时按固定时长自动分片为 WAV</label>
+                <label class="syfe-recorder__quality">分片时长（分钟）
+                    <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-split-minutes" min="1" max="180" step="1" value="15" title="每片最长分钟数（1–180）">
+                </label>
+                <label class="syfe-recorder__quality">分片后缀
+                    <input class="b3-text-field syfe-recorder__gain" type="text" id="syfe-recorder-split-suffix" value="part" maxlength="24" title="仅允许字母、数字、下划线和连字符，文件名形如 录音-part1.wav" pattern="[A-Za-z0-9_-]+">
+                </label>
             </div>
             <div class="syfe-recorder__mt" id="syfe-recorder-mt-panel" style="display:none">
                 <div class="syfe-recorder__mt-title">选择多轨麦克风（勾选 2–8 个）</div>
@@ -356,6 +386,13 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <button class="b3-button b3-button--text" id="syfe-recorder-pip" disabled>画中画</button>
                 <span class="syfe-recorder__time" id="syfe-recorder-time">00:00</span>
                 <span class="syfe-orphan__status" id="syfe-recorder-status">准备就绪</span>
+            </div>
+            <div class="syfe-recorder__meter" id="syfe-recorder-meter">
+                <span class="syfe-recorder__meter-label">输入电平</span>
+                <span class="syfe-recorder__levelbar"><span class="syfe-recorder__levelfill" id="syfe-recorder-level-fill"></span></span>
+                <span class="syfe-recorder__metervalue" id="syfe-recorder-level-text">-∞ dB</span>
+                <span class="syfe-recorder__meter-label">已录</span>
+                <span class="syfe-recorder__metervalue" id="syfe-recorder-size-text">0 B</span>
             </div>
             <div class="syfe-recorder__markers" id="syfe-recorder-markers" style="display:none"></div>
             <div class="syfe-recorder__actions">
@@ -407,6 +444,12 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const multiCheck = dialog.element.querySelector("#syfe-recorder-multi") as HTMLInputElement;
     const systemCheck = dialog.element.querySelector("#syfe-recorder-system") as HTMLInputElement;
     const mtoutSelect = dialog.element.querySelector("#syfe-recorder-mtout") as HTMLSelectElement;
+    const autoSplitCheck = dialog.element.querySelector("#syfe-recorder-autosplit") as HTMLInputElement;
+    const splitMinutesInput = dialog.element.querySelector("#syfe-recorder-split-minutes") as HTMLInputElement;
+    const splitSuffixInput = dialog.element.querySelector("#syfe-recorder-split-suffix") as HTMLInputElement;
+    const levelFillEl = dialog.element.querySelector("#syfe-recorder-level-fill") as HTMLElement;
+    const levelTextEl = dialog.element.querySelector("#syfe-recorder-level-text") as HTMLElement;
+    const sizeTextEl = dialog.element.querySelector("#syfe-recorder-size-text") as HTMLElement;
     const mtPanelEl = dialog.element.querySelector("#syfe-recorder-mt-panel") as HTMLElement;
     const mtDevicesEl = dialog.element.querySelector("#syfe-recorder-mt-devices") as HTMLElement;
     const recoveryEl = dialog.element.querySelector("#syfe-recorder-recovery") as HTMLElement;
@@ -438,6 +481,13 @@ export function openMediaRecorderDialog(plugin?: any): void {
     let trackPans: Record<string, number> = {};
     let trackChannels: Record<string, ChannelMode> = {};
     let trackProcessing: Record<string, TrackProcessingMode> = {};
+    let autoSplitEnabled = false;
+    let splitChunkMinutes = 15;
+    let splitPartSuffix = "part";
+    let activeAnalyser: AnalyserNode | null = null;
+    let levelSamples: Uint8Array | null = null;
+    let levelSamplesF: Float32Array | null = null;
+    let recordedBytesTotal = 0;
     let silentFix: {blob: Blob; keepMode: ChannelMode; silentChannel: 0 | 1; label: string} | null = null;
     let liveMarkers: Array<{t: number; label: string}> = [];
 
@@ -482,6 +532,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 trackPans: {...trackPans},
                 trackChannels: {...trackChannels},
                 trackProcessing: {...trackProcessing},
+                autoSplitEnabled,
+                splitChunkMinutes,
+                splitPartSuffix,
             };
             await plugin.saveData(MEDIA_CONFIG_KEY, cfg);
         }).catch(e => {
@@ -496,6 +549,11 @@ export function openMediaRecorderDialog(plugin?: any): void {
         multiCheck.checked = multiTrack;
         systemCheck.checked = captureSystemAudio;
         mtoutSelect.value = multiTrackOutput;
+        autoSplitCheck.checked = autoSplitEnabled;
+        splitMinutesInput.value = String(splitChunkMinutes);
+        splitSuffixInput.value = splitPartSuffix;
+        splitMinutesInput.disabled = !hasPlugin || !autoSplitEnabled || captureTracks.length > 0;
+        splitSuffixInput.disabled = !hasPlugin || !autoSplitEnabled || captureTracks.length > 0;
     };
 
     const lockControls = (locked: boolean) => {
@@ -515,6 +573,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         inputPanInput.disabled = locked || !hasPlugin;
         systemGainInput.disabled = locked || !hasPlugin;
         systemPanInput.disabled = locked || !hasPlugin;
+        autoSplitCheck.disabled = locked || !hasPlugin;
+        splitMinutesInput.disabled = locked || !hasPlugin || !autoSplitEnabled;
+        splitSuffixInput.disabled = locked || !hasPlugin || !autoSplitEnabled;
         mtDevicesEl.querySelectorAll<HTMLInputElement>("input").forEach(i => { i.disabled = locked || !hasPlugin; });
     };
 
@@ -680,6 +741,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         multiCheck.disabled = true;
         systemCheck.disabled = true;
         mtoutSelect.disabled = true;
+        autoSplitCheck.disabled = true;
+        splitMinutesInput.disabled = true;
+        splitSuffixInput.disabled = true;
         dirInput.title = "当前入口没有插件实例，使用默认附件目录";
     } else {
         void loadMediaConfig(plugin).then(cfg => {
@@ -703,6 +767,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
             trackPans = {...cfg.trackPans};
             trackChannels = {...cfg.trackChannels};
             trackProcessing = {...cfg.trackProcessing};
+            autoSplitEnabled = cfg.autoSplitEnabled;
+            splitChunkMinutes = cfg.splitChunkMinutes;
+            splitPartSuffix = cfg.splitPartSuffix;
             dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
             echoInput.checked = echoCancellation;
             noiseInput.checked = noiseSuppression;
@@ -790,6 +857,21 @@ export function openMediaRecorderDialog(plugin?: any): void {
         multiTrackOutput = mtoutSelect.value === "separate" ? "separate" : "single";
         void persistConfig();
     });
+    autoSplitCheck.addEventListener("change", () => {
+        autoSplitEnabled = autoSplitCheck.checked;
+        syncAudioExtra();
+        void persistConfig();
+    });
+    splitMinutesInput.addEventListener("change", () => {
+        splitChunkMinutes = clampSplitMinutes(splitMinutesInput.value);
+        splitMinutesInput.value = String(splitChunkMinutes);
+        void persistConfig();
+    });
+    splitSuffixInput.addEventListener("change", () => {
+        splitPartSuffix = sanitizeSplitPartSuffix(splitSuffixInput.value);
+        splitSuffixInput.value = splitPartSuffix;
+        void persistConfig();
+    });
     quickNoteBtn.addEventListener("click", () => openQuickNoteDialog(plugin));
 
     const resetSilentFix = () => {
@@ -819,6 +901,28 @@ export function openMediaRecorderDialog(plugin?: any): void {
         return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
     };
 
+    const renderLevelMeter = (rms: number) => {
+        if (!levelFillEl || !levelTextEl) return;
+        const pct = inputLevelPercent(rms);
+        levelFillEl.style.width = `${pct}%`;
+        levelFillEl.classList.toggle("is-hot", pct >= 85);
+        levelTextEl.textContent = formatInputLevelDb(rms);
+    };
+
+    const renderRecordedSize = (bytes?: number) => {
+        if (typeof bytes === "number") recordedBytesTotal = Math.max(0, bytes);
+        if (sizeTextEl) sizeTextEl.textContent = formatRecordedBytes(recordedBytesTotal);
+    };
+
+    const resetMeter = () => {
+        activeAnalyser = null;
+        levelSamples = null;
+        levelSamplesF = null;
+        recordedBytesTotal = 0;
+        renderLevelMeter(0);
+        renderRecordedSize(0);
+    };
+
     const renderLiveMarkers = () => {
         markersEl.innerHTML = "";
         if (!liveMarkers.length) {
@@ -845,6 +949,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         timeEl.textContent = "00:00";
         liveMarkers = [];
         renderLiveMarkers();
+        resetMeter();
         markBtn.disabled = true;
         syncPip();
     };
@@ -879,6 +984,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         livePreviewStream = null;
         try { activeAudioCtx?.close(); } catch { /* ignore */ }
         activeAudioCtx = null;
+        activeAnalyser = null;
         captureTracks = [];
         markBtn.disabled = true;
         previewObjectUrls.forEach(url => {
@@ -891,6 +997,25 @@ export function openMediaRecorderDialog(plugin?: any): void {
         const total = elapsed + (startedAt ? Date.now() - startedAt : 0);
         const sec = Math.max(0, Math.floor(total / 1000));
         timeEl.textContent = `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+        if (captureTracks.length) {
+            renderRecordedSize(captureTracks.reduce((sum, t) => sum + (t.recordedBytes || 0), 0));
+        }
+        if (activeAnalyser && levelSamples && levelSamplesF) {
+            const recording = captureTracks.some(t => t.recorder.state === "recording");
+            if (!recording) {
+                renderLevelMeter(0);
+            } else {
+                try {
+                    activeAnalyser.getByteTimeDomainData(levelSamples as Uint8Array<ArrayBuffer>);
+                    for (let i = 0; i < levelSamples.length; i++) {
+                        levelSamplesF[i] = (levelSamples[i] - 128) / 128;
+                    }
+                    renderLevelMeter(rmsOfSamples(levelSamplesF));
+                } catch {
+                    renderLevelMeter(0);
+                }
+            }
+        }
     };
 
     const showLive = (s: MediaStream) => {
@@ -962,6 +1087,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
             recorder,
             mime: recorder.mimeType || mime || "application/octet-stream",
             chunks: [],
+            recordedBytes: 0,
             seq: 0,
             stopped: false,
             ownedStreams,
@@ -969,6 +1095,10 @@ export function openMediaRecorderDialog(plugin?: any): void {
         recorder.addEventListener("dataavailable", e => {
             if (e.data && e.data.size) {
                 track.chunks.push(e.data);
+                track.recordedBytes += e.data.size;
+                if (gen === captureGeneration) {
+                    renderRecordedSize(captureTracks.reduce((sum, item) => sum + (item.recordedBytes || 0), 0));
+                }
                 const seq = track.seq++;
                 if (sessionId) void appendRecoveryChunk(sessionId, idx, seq, e.data);
             }
@@ -1005,12 +1135,17 @@ export function openMediaRecorderDialog(plugin?: any): void {
         livePreviewStream = null;
         try { activeAudioCtx?.close(); } catch { /* ignore */ }
         activeAudioCtx = null;
+        activeAnalyser = null;
+        levelSamples = null;
+        levelSamplesF = null;
         captureTracks = [];
         busy = false;
         lockControls(false);
         pauseBtn.disabled = true;
         markBtn.disabled = true;
         qualitySelect.disabled = false;
+        renderLevelMeter(0);
+        renderRecordedSize(blobs.reduce((sum, t) => sum + t.blob.size, 0));
         if (!blobs.length) {
             clearPreview();
             statusEl.textContent = "没有录到内容";
@@ -1321,6 +1456,20 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 if (!src) throw new Error("没有可用的媒体输入");
                 createTrackCapture(gen, sessionId, src.label, src.stream, src.owned, recordMime, baseOptions);
             }
+            const meterSource = mode === "audio"
+                ? acquired.find(src => src.stream.getAudioTracks().length > 0)
+                : null;
+            if (meterSource && Ctx) {
+                const ctx = createCtx();
+                const analyser = ctx.createAnalyser();
+                analyser.fftSize = 1024;
+                analyser.smoothingTimeConstant = 0.4;
+                const meterNode = ctx.createMediaStreamSource(meterSource.stream);
+                meterNode.connect(analyser);
+                activeAnalyser = analyser;
+                levelSamples = new Uint8Array(analyser.fftSize);
+                levelSamplesF = new Float32Array(analyser.fftSize);
+            }
         } catch (e) {
             acquired.forEach(src => src.owned.forEach(stopStreamTracks));
             if (live) stopStreamTracks(live);
@@ -1532,14 +1681,51 @@ export function openMediaRecorderDialog(plugin?: any): void {
             const stampStr = stamp();
             const paths: string[] = [];
             const multiple = previewTracks.length > 1;
+            interface SavedTarget {
+                path: string;
+                trackIndex: number;
+                part?: {index: number; count: number; start: number; end: number; chunkSeconds: number};
+            }
+            const targets: SavedTarget[] = [];
+            let splitWarning = "";
+            let splitPartsCount = 0;
+            const splitSeconds = Math.max(1, splitChunkMinutes) * 60;
             for (let i = 0; i < previewTracks.length; i++) {
                 const track = previewTracks[i];
                 const ext = extOf(track.blob.type || track.mime || "");
-                const name = multiple
-                    ? `${prefix}-${stampStr}-轨${i + 1}.${ext}`
-                    : `${prefix}-${stampStr}.${ext}`;
+                const baseName = multiple
+                    ? `${prefix}-${stampStr}-轨${i + 1}`
+                    : `${prefix}-${stampStr}`;
+                const name = `${baseName}.${ext}`;
+                if (mode === "audio" && autoSplitEnabled) {
+                    try {
+                        const plan = await planRecordedAudioAutoSplit(track.blob, splitSeconds, baseName, splitPartSuffix);
+                        if (plan.parts.length > 1) {
+                            splitPartsCount += plan.parts.length;
+                            for (const part of plan.parts) {
+                                const asset = await uploadAsset(part.name, part.blob, saveDir || undefined);
+                                paths.push(asset);
+                                targets.push({
+                                    path: asset,
+                                    trackIndex: i,
+                                    part: {
+                                        index: part.index,
+                                        count: plan.parts.length,
+                                        start: part.start,
+                                        end: part.end,
+                                        chunkSeconds: splitSeconds,
+                                    },
+                                });
+                            }
+                            continue;
+                        }
+                    } catch (splitError) {
+                        splitWarning = ` · 自动分片失败，已保存原文件：${(splitError as Error)?.message || splitError}`;
+                    }
+                }
                 const asset = await uploadAsset(name, track.blob, saveDir || undefined);
                 paths.push(asset);
+                targets.push({path: asset, trackIndex: i});
             }
             savedPaths = paths;
             let marksWritten = 0;
@@ -1552,13 +1738,31 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     if (s.startsWith("/")) return `/data${s}`;
                     return `/data/${s.replace(/^\/+/, "")}`;
                 };
-                for (const p of paths) {
-                    await updateMarks(plugin, markPathOf(p), existing => {
-                        const merged = existing.slice();
+                for (const target of targets) {
+                    let marksForTarget: Array<{t: number; label: string}>;
+                    if (target.part) {
+                        const part = target.part;
+                        marksForTarget = [];
                         for (const m of liveMarkers) {
-                            const t = Math.max(0, Math.round(m.t * 100) / 100);
-                            if (!merged.some(x => Math.abs(x.t - t) < 0.05 && x.label === m.label)) {
-                                merged.push({t, label: m.label, kind: "bookmark"});
+                            const located = locateMarkerInParts(m.t, part.chunkSeconds, part.count);
+                            if (!located || located.partIndex !== part.index - 1) continue;
+                            marksForTarget.push({
+                                t: Math.max(0, Math.round(located.localT * 100) / 100),
+                                label: m.label,
+                            });
+                        }
+                    } else {
+                        marksForTarget = liveMarkers.map(m => ({
+                            t: Math.max(0, Math.round(m.t * 100) / 100),
+                            label: m.label,
+                        }));
+                    }
+                    if (!marksForTarget.length) continue;
+                    await updateMarks(plugin, markPathOf(target.path), existing => {
+                        const merged = existing.slice();
+                        for (const mark of marksForTarget) {
+                            if (!merged.some(x => Math.abs(x.t - mark.t) < 0.05 && x.label === mark.label)) {
+                                merged.push({t: mark.t, label: mark.label, kind: "bookmark"});
                             }
                         }
                         return merged;
@@ -1567,7 +1771,10 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 marksWritten = liveMarkers.length;
             }
             copyBtn.disabled = false;
-            statusEl.textContent = `已保存 ${paths.length} 轨：${paths.join("、")}`;
+            statusEl.textContent = splitPartsCount
+                ? `已自动分片并保存 ${paths.length} 个文件：${paths.join("、")}`
+                : `已保存 ${paths.length} 轨：${paths.join("、")}`;
+            if (splitWarning) statusEl.textContent += splitWarning;
             if (marksWritten) statusEl.textContent += ` · 已写入 ${marksWritten} 个打点`;
             if (autoInsert.checked) {
                 const links = paths.map(p => mediaMarkdownFor(p)).join("\n");
@@ -1579,14 +1786,15 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     showMessage("未找到可见 Markdown 页签，链接未插入", 3500, "info");
                 }
             }
-            if (detectSilentChannelOnSave && mode === "audio") {
+            if (detectSilentChannelOnSave && mode === "audio" && !splitPartsCount) {
                 void detectAndOfferMonoFix(previewTracks.slice());
             }
             const sessionToDelete = activeSessionId;
             activeSessionId = "";
             if (sessionToDelete) void deleteRecoverySession(sessionToDelete);
             void pruneRecoverySessions("", 5);
-            if (liveMarkers.length) showMessage(`已保存 ${paths.length > 1 ? `${paths.length} 个媒体资源` : "媒体"}，并写入 ${liveMarkers.length} 个打点`, 2500, "info");
+            if (splitPartsCount) showMessage(`已按 ${splitChunkMinutes} 分钟自动分片并保存 ${paths.length} 个 WAV 文件${marksWritten ? `，并写入 ${marksWritten} 个打点` : ""}`, 3500, "info");
+            else if (liveMarkers.length) showMessage(`已保存 ${paths.length > 1 ? `${paths.length} 个媒体资源` : "媒体"}，并写入 ${liveMarkers.length} 个打点`, 2500, "info");
             else showMessage(paths.length > 1 ? `已保存 ${paths.length} 个媒体资源` : "媒体已保存到资源", 2500, "info");
         } catch (e) {
             statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;

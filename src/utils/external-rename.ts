@@ -484,6 +484,11 @@ function createController(plugin: Plugin, deps: FileSystemDeps): ExternalRenameC
                 } catch (e) {
                     console.warn("[siyuan-file-editor] 迁移外部重命名音频媒体数据失败:", e);
                 }
+                try {
+                    window.dispatchEvent(new CustomEvent("syfe:audio-profile-paths-moved", {detail: {oldPath: r.oldPath, newPath: r.newPath}}));
+                } catch {
+                    // 非浏览器环境忽略
+                }
             }
             let result = {files: 0, links: 0, errors: [] as string[]};
             let repairFailed = "";

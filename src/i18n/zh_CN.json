@@ -177,6 +177,7 @@
   "obsidianCommunity": "Obsidian 社区插件市场",
   "siyuanBazaar": "思源集市",
   "pluginManager": "插件管理器",
+  "pluginManagerToggleDescriptions": "插件管理器：切换插件描述显示",
   "referenceResources": "参考资源管理",
   "newExcalidraw": "新建 Excalidraw 绘图",
   "newCanvas": "新建 Canvas 画布",

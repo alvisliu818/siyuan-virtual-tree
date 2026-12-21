@@ -61,6 +61,10 @@ function toView(raw: any, settings: PluginManagerSettings, selfId: string, runti
     const record = settings.records[id];
     const tags = (record?.tags || []).filter((tagId) => settings.tags.some((tag) => tag.id === tagId));
     const group = record?.group && settings.groups.some((item) => item.id === record.group) ? record.group : "";
+    const fronts = Array.isArray(raw?.frontends) ? raw.frontends.map((value: any) => String(value || "").toLowerCase()) : [];
+    const hasDesktop = fronts.some((value: string) => value.includes("desktop"));
+    const hasMobile = fronts.some((value: string) => value.includes("mobile"));
+    const isDesktopOnly = fronts.length > 0 && hasDesktop && !hasMobile;
     return {
         id,
         name: raw?.preferredName || localized(raw?.displayName) || id,
@@ -70,6 +74,7 @@ function toView(raw: any, settings: PluginManagerSettings, selfId: string, runti
         version: typeof raw?.version === "string" ? raw.version : "",
         url: typeof raw?.url === "string" ? raw.url : typeof raw?.repoURL === "string" ? raw.repoURL : "",
         iconURL: typeof raw?.iconURL === "string" ? raw.iconURL : "",
+        isDesktopOnly,
         enabled: raw?.enabled === true,
         running: runtime.has(id),
         isSelf: id === selfId,
@@ -77,6 +82,26 @@ function toView(raw: any, settings: PluginManagerSettings, selfId: string, runti
         tags,
         note: record?.note || "",
     };
+}
+
+/** 命令面板/快捷键入口：切换插件管理器列表是否显示插件描述。 */
+export async function togglePluginManagerShowDescriptions(plugin: any): Promise<boolean> {
+    let settings: PluginManagerSettings = {...DEFAULT_PLUGIN_MANAGER_SETTINGS, records: {}, groups: [], tags: []};
+    try {
+        const raw = await plugin?.loadData?.(PLUGIN_MANAGER_STORAGE_FILE);
+        settings = sanitizePluginManagerSettings(parseStoredData(raw));
+    } catch (err) {
+        console.warn("[plugin-manager] load settings failed", err);
+    }
+    settings.showDescriptions = !settings.showDescriptions;
+    try {
+        await plugin?.saveData?.(PLUGIN_MANAGER_STORAGE_FILE, settings);
+    } catch (err: any) {
+        showMessage(`保存插件管理器配置失败：${String(err?.message || err)}`, 4000, "error");
+        return settings.showDescriptions;
+    }
+    showMessage(settings.showDescriptions ? "插件管理器已开启列表描述显示" : "插件管理器已关闭列表描述显示", 2500, "info");
+    return settings.showDescriptions;
 }
 
 export function openPluginManagerDialog(plugin: any): void {
@@ -342,7 +367,7 @@ export function openPluginManagerDialog(plugin: any): void {
             ${item.description ? `<div class="syfe-pm__field"><div class="syfe-pm__fieldlabel">插件描述</div><div class="syfe-pm__readonly">${esc(item.description)}</div></div>` : ""}
             <div class="syfe-pm__field">
                 <div class="syfe-pm__fieldlabel">插件信息</div>
-                <div class="syfe-pm__readonly">${esc(item.author || "未知作者")} · ${item.isSelf ? "当前插件" : item.enabled ? (item.running ? "已加载" : "已启用未加载") : "未启用"}</div>
+                <div class="syfe-pm__readonly">${esc(item.author || "未知作者")} · ${item.isDesktopOnly ? "仅桌面端" : "桌面/移动端"} · ${item.isSelf ? "当前插件" : item.enabled ? (item.running ? "已加载" : "已启用未加载") : "未启用"}</div>
             </div>
             <div class="syfe-pm__detailfooter">
                 <button class="b3-button b3-button--outline" data-pm-act="clear-record" data-id="${esc(item.id)}" ${settings.records[item.id] ? "" : "disabled"}>清除本插件记录</button>

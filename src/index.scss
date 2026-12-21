@@ -13495,6 +13495,48 @@ span.syfe-cm-properties__star {
     min-width: 64px;
 }
 
+.syfe-recorder__meter {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 6px 0 2px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    font-variant-numeric: tabular-nums;
+}
+
+.syfe-recorder__meter-label {
+    color: var(--b3-theme-on-surface-light, var(--b3-theme-on-surface));
+    white-space: nowrap;
+}
+
+.syfe-recorder__levelbar {
+    flex: 1;
+    min-width: 90px;
+    height: 8px;
+    border-radius: 4px;
+    background: var(--b3-border-color);
+    overflow: hidden;
+}
+
+.syfe-recorder__levelfill {
+    display: block;
+    height: 100%;
+    width: 0;
+    background: #3da55c;
+    transition: width 0.08s linear;
+}
+
+.syfe-recorder__levelfill.is-hot {
+    background: #d9534f;
+}
+
+.syfe-recorder__metervalue {
+    min-width: 52px;
+    text-align: right;
+    white-space: nowrap;
+}
+
 .syfe-recorder__audio {
     width: 100%;
 }
