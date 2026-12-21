@@ -15,7 +15,7 @@ import {walkFiles} from "../utils/wikilink";
 
 const STORAGE_KEY = "quickadd.json";
 
-export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro" | "ai";
+export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro" | "ai" | "canvas";
 
 export interface QuickAddStep {
     id: string;
@@ -24,6 +24,7 @@ export interface QuickAddStep {
     title?: string;
     folder?: string;
     path?: string;
+    canvasNodeId?: string;
     prepend?: boolean;
     templatePath?: string;
     due?: string;
@@ -54,7 +55,7 @@ export interface QuickAddMultiChoice {
     options: QuickAddMultiOption[];
 }
 
-interface QuickAddPrefs {
+export interface QuickAddPrefs {
     mode?: string;
     dailyFolder?: string;
     targetPath?: string;
@@ -64,6 +65,49 @@ interface QuickAddPrefs {
     templatePath?: string;
     macros?: QuickAddMacro[];
     multiChoices?: QuickAddMultiChoice[];
+    globalVariables?: Record<string, string>;
+    dateAliases?: Record<string, string>;
+}
+
+/** 与上游 QuickAdd 一致的默认日期别名（VDATE 默认值 / 自然语言日期解析使用）。 */
+export const DEFAULT_QUICKADD_DATE_ALIASES: Record<string, string> = {
+    t: "today",
+    tm: "tomorrow",
+    yd: "yesterday",
+    nw: "next week",
+    nm: "next month",
+    ny: "next year",
+    lw: "last week",
+    lm: "last month",
+    ly: "last year",
+};
+
+/** 解析「名称 = 值」多行配置（# 注释、空行忽略、名称小写、后出现覆盖先出现）。 */
+export function parseQuickAddKeyValueLines(raw: unknown, lowerKeys = false): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+            const key = String(k ?? "").trim();
+            if (!key) continue;
+            const name = lowerKeys ? key.toLowerCase() : key;
+            out[name] = String(v ?? "");
+        }
+        return out;
+    }
+    for (const line of String(raw ?? "").split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith("#")) continue;
+        const i = t.indexOf("=");
+        if (i < 0) continue;
+        const key = t.slice(0, i).trim();
+        if (!key) continue;
+        out[lowerKeys ? key.toLowerCase() : key] = t.slice(i + 1).trim();
+    }
+    return out;
+}
+
+export function formatQuickAddKeyValueLines(map: Record<string, string> | undefined): string {
+    return Object.entries(map || {}).filter(([k, v]) => k && v).map(([k, v]) => `${k} = ${v}`).join("\n");
 }
 
 const QUICKADD_ACTIONS: {id: QuickAddAction; label: string}[] = [
@@ -73,6 +117,7 @@ const QUICKADD_ACTIONS: {id: QuickAddAction; label: string}[] = [
     {id: "template", label: "按模板新建笔记"},
     {id: "task", label: "加入待办收集箱"},
     {id: "selection", label: "捕获当前选区到笔记/当前笔记"},
+    {id: "canvas", label: "捕获到 Canvas 节点"},
     {id: "command", label: "执行插件命令"},
     {id: "wait", label: "等待（毫秒）"},
     {id: "macro", label: "执行已保存的宏"},
@@ -93,6 +138,7 @@ function normalizeStep(raw: any): QuickAddStep | null {
         title: typeof raw.title === "string" ? raw.title : "",
         folder: typeof raw.folder === "string" ? raw.folder : "",
         path: typeof raw.path === "string" ? raw.path : "",
+        canvasNodeId: typeof raw.canvasNodeId === "string" ? raw.canvasNodeId : "",
         prepend: raw.prepend === true,
         templatePath: typeof raw.templatePath === "string" ? raw.templatePath : "",
         due: typeof raw.due === "string" ? raw.due : "",
@@ -133,7 +179,13 @@ function normalizeQuickAddPrefs(raw: any): QuickAddPrefs {
                 : [],
         }))
         : [];
-    return {...src, macros, multiChoices};
+    const globalVariables = parseQuickAddKeyValueLines(src.globalVariables, false);
+    const customAliases = parseQuickAddKeyValueLines(src.dateAliases, true);
+    const dateAliases: Record<string, string> = {...DEFAULT_QUICKADD_DATE_ALIASES};
+    for (const [k, v] of Object.entries(customAliases)) {
+        if (v) dateAliases[k] = v;
+    }
+    return {...src, macros, multiChoices, globalVariables, dateAliases};
 }
 
 function esc(s: string): string {
@@ -179,6 +231,11 @@ export interface QuickAddFormatContext {
     clipboard?: string | null;
     variables?: Map<string, string>;
     macros?: QuickAddMacro[];
+    globalVariables?: Record<string, string>;
+    dateAliases?: Record<string, string>;
+    templateFolder?: string;
+    /** 内部递归展开栈（GLOBAL_VAR / TEMPLATE / MACRO），避免循环引用。 */
+    _stack?: string[];
 }
 
 function splitQuickAddModifiers(inner: string): string[] {
@@ -255,12 +312,65 @@ function endOfQuickAddPeriod(d: Date, period: string): Date {
     return new Date(start.getFullYear(), start.getMonth(), start.getDate(), 23, 59, 59, 999);
 }
 
-function parseQuickAddDefaultDate(raw: string, now = new Date()): Date | null {
-    const s = raw.trim().toLowerCase();
-    if (!s || s === "today") return new Date(now.getTime());
+/** 按别名表展开日期短语（短名优先，其次首词别名，最多 5 层防止循环）。 */
+export function expandQuickAddDateAlias(raw: string, aliases: Record<string, string> = DEFAULT_QUICKADD_DATE_ALIASES): string {
+    let s = String(raw ?? "").trim();
+    const table = aliases && typeof aliases === "object" ? aliases : DEFAULT_QUICKADD_DATE_ALIASES;
+    const lookup = (key: string): string | undefined => {
+        const lower = key.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(table, lower)) return table[lower];
+        const actual = Object.keys(table).find(k => k.toLowerCase() === lower);
+        return actual ? table[actual] : undefined;
+    };
+    for (let depth = 0; depth < 5; depth++) {
+        if (!s) break;
+        const direct = lookup(s);
+        if (direct && direct.trim() !== s) { s = direct.trim(); continue; }
+        const parts = s.split(/\s+/);
+        if (parts.length > 1) {
+            const head = lookup(parts[0]);
+            if (head) {
+                const merged = [head, ...parts.slice(1)].join(" ").trim();
+                if (merged !== s) { s = merged; continue; }
+            }
+        }
+        break;
+    }
+    return s;
+}
+
+/** 解析 VDATE 默认值 / 自然语言日期（支持别名与 next/last/in N/ago 等常见形式）。 */
+export function parseQuickAddDefaultDate(raw: string, now = new Date(), aliases?: Record<string, string>): Date | null {
+    const s = expandQuickAddDateAlias(raw, aliases || DEFAULT_QUICKADD_DATE_ALIASES).trim().toLowerCase();
+    if (!s || s === "today" || s === "now") return new Date(now.getTime());
     if (s === "tomorrow") return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
     if (s === "yesterday") return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-    const rel = /^(next|last)\s+(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/i.exec(s);
+    const shift = (unit: string, n: number): Date => {
+        const d = new Date(now.getTime());
+        if (unit === "day") d.setDate(d.getDate() + n);
+        else if (unit === "week") d.setDate(d.getDate() + n * 7);
+        else if (unit === "month") {
+            const day = d.getDate();
+            d.setDate(1);
+            d.setMonth(d.getMonth() + n);
+            const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+            d.setDate(Math.min(day, last));
+        } else if (unit === "year") {
+            const day = d.getDate();
+            d.setDate(1);
+            d.setFullYear(d.getFullYear() + n);
+            const last = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+            d.setDate(Math.min(day, last));
+        }
+        return d;
+    };
+    let m = /^(next|last|this)\s+(day|week|month|year)$/.exec(s);
+    if (m) return shift(m[2], m[1] === "next" ? 1 : m[1] === "last" ? -1 : 0);
+    m = /^in\s+(\d+)\s+(day|week|month|year)s?$/.exec(s);
+    if (m) return shift(m[2], Number(m[1]));
+    m = /^(\d+)\s+(day|week|month|year)s?\s+ago$/.exec(s);
+    if (m) return shift(m[2], -Number(m[1]));
+    const rel = /^(next|last)\s+(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/.exec(s);
     if (rel) {
         const map: Record<string, number> = {sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6};
         const target = map[rel[2].toLowerCase().slice(0, 3)];
@@ -270,7 +380,7 @@ function parseQuickAddDefaultDate(raw: string, now = new Date()): Date | null {
         } else if (diff >= 0) diff -= 7;
         return new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff);
     }
-    const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(s);
+    m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(s);
     if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
     return null;
 }
@@ -471,6 +581,32 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
     const activeTitle = activeName ? activeName.replace(/\.[^.]+$/, "") : "";
     const rawText = ctx.activeText ?? "";
     const selection = ctx.selection ?? (ctx.plugin ? getVisibleMarkdownSelection(ctx.plugin) : "");
+    let globalVariables = ctx.globalVariables;
+    let dateAliases = ctx.dateAliases;
+    let templateFolder = ctx.templateFolder;
+    let macros = ctx.macros;
+    let fallbackPrefs: QuickAddPrefs | null = null;
+    if (ctx.plugin && (globalVariables === undefined || dateAliases === undefined || macros === undefined || templateFolder === undefined)) {
+        try {
+            fallbackPrefs = await loadPrefs(ctx.plugin);
+            if (globalVariables === undefined) globalVariables = fallbackPrefs.globalVariables || {};
+            if (dateAliases === undefined) dateAliases = fallbackPrefs.dateAliases || DEFAULT_QUICKADD_DATE_ALIASES;
+            if (macros === undefined) macros = fallbackPrefs.macros || [];
+            if (templateFolder === undefined) templateFolder = fallbackPrefs.templateFolder || "";
+        } catch { /* ignore */ }
+    }
+    globalVariables = globalVariables || {};
+    dateAliases = dateAliases || DEFAULT_QUICKADD_DATE_ALIASES;
+    macros = macros || [];
+    const expandStack = ctx._stack || [];
+    const makeChildCtx = (extraStack: string): QuickAddFormatContext => ({
+        ...ctx,
+        globalVariables,
+        dateAliases,
+        templateFolder,
+        macros,
+        _stack: [...expandStack, extraStack],
+    });
     let clipboard = ctx.clipboard;
     const readClipboard = async () => {
         if (clipboard !== undefined) return clipboard ?? "";
@@ -604,6 +740,83 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
             const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (command === "TOMORROW" ? 1 : -1));
             return formatMomentDate(arg || "YYYY-MM-DD", d);
         }
+        if (command === "GLOBAL_VAR") {
+            const name = arg.trim();
+            if (!name) return "";
+            const key = Object.prototype.hasOwnProperty.call(globalVariables, name)
+                ? name
+                : Object.keys(globalVariables).find(k => k.toLowerCase() === name.toLowerCase()) || "";
+            if (!key) return `{{${inner}}}`;
+            const stackKey = `gv:${key}`;
+            if (expandStack.includes(stackKey) || expandStack.length >= 10) {
+                return `[QuickAdd: global variable cycle detected at "${name}"]`;
+            }
+            const rawValue = String(globalVariables[key] ?? "");
+            const expanded = await expandQuickAddVarsAsync(rawValue, makeChildCtx(stackKey));
+            return mods.case ? applyQuickAddCase(expanded, mods.case) : expanded;
+        }
+        if (command === "TEMPLATE") {
+            const rel = arg.trim();
+            if (!rel) return "";
+            const candidates: string[] = [];
+            if (/^\/data\//.test(rel)) candidates.push(normalizePath(rel));
+            else {
+                if (templateFolder) candidates.push(normalizePath(joinPath(normalizePath(templateFolder), rel)));
+                candidates.push(normalizePath(joinPath("/data", rel)));
+            }
+            let rawTpl = "";
+            let resolved = "";
+            for (const candidate of candidates) {
+                try {
+                    const data = await readTextFile(candidate);
+                    if (data === undefined || data === null || /^\s*\{\s*"code"\s*:\s*404\b/.test(String(data))) continue;
+                    rawTpl = String(data);
+                    resolved = candidate;
+                    break;
+                } catch { /* try next */ }
+            }
+            if (!resolved) return `[QuickAdd: template not found: ${rel}]`;
+            const stackKey = `tpl:${resolved}`;
+            if (expandStack.includes(stackKey) || expandStack.length >= 10) {
+                return `[QuickAdd: template inclusion cycle detected at "${rel}"]`;
+            }
+            const expanded = await expandQuickAddVarsAsync(rawTpl, makeChildCtx(stackKey));
+            return mods.case ? applyQuickAddCase(expanded, mods.case) : expanded;
+        }
+        if (command === "MACRO") {
+            const key = arg.trim();
+            if (!key) return "";
+            const macro = macros.find(m => m.name === key) || macros.find(m => m.id === key)
+                || macros.find(m => m.name.toLowerCase() === key.toLowerCase());
+            if (!macro || !ctx.plugin) return `{{${inner}}}`;
+            const stackKey = `macro:${macro.id}`;
+            if (expandStack.includes(stackKey)) return `[QuickAdd: macro recursion detected at "${macro.name}"]`;
+            if (expandStack.length >= 10) return `[QuickAdd: macro expansion depth exceeded at "${macro.name}"]`;
+            const prefsForMacro: QuickAddPrefs = fallbackPrefs || {
+                macros,
+                globalVariables,
+                dateAliases,
+                templateFolder,
+            };
+            const macroAncestors = expandStack.filter(s => s.startsWith("macro:")).map(s => s.slice(6));
+            const sub = await runQuickAddStepsInternal(ctx.plugin, macro.steps, prefsForMacro, undefined, {
+                vars: variables,
+                macroStack: [...macroAncestors, macro.id],
+            });
+            if (!sub.ok) throw new Error(sub.error || `宏「${macro.name}」执行失败`);
+            return "";
+        }
+        if (command === "MVALUE") {
+            const v = variables.get("MVALUE") || "";
+            return mods.case ? applyQuickAddCase(v, mods.case) : v;
+        }
+        if (command === "PROPERTY") {
+            const key = arg.trim() || "PROPERTY";
+            let value = variables.get(key) || "";
+            if (!value && rawText) value = quickAddFrontmatterField(rawText, key);
+            if (mods.case) value = applyQuickAddCase(value, mods.case);
+            return value;
+        }
         if (command === "VALUE") {
             if (arg.startsWith("date:") && !flags.has("text")) {
                 // QuickAdd 旧写法 {{VALUE:date:format}}
@@ -627,7 +840,7 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
             if (variables.has(cacheKey)) return variables.get(cacheKey) || "";
             let defaultDate: Date | null = null;
             if (flags.has("today")) defaultDate = new Date(now.getTime());
-            else if (mods.default) defaultDate = parseQuickAddDefaultDate(mods.default, now) || new Date(now.getTime());
+            else if (mods.default) defaultDate = parseQuickAddDefaultDate(mods.default, now, dateAliases) || new Date(now.getTime());
             else defaultDate = new Date(now.getTime());
             const picked = await openQuickAddDateModal(mods.label || varName, defaultDate, flags.has("optional"));
             if (picked === null) {
@@ -752,6 +965,183 @@ export async function loadQuickAddPrefs(plugin: Plugin | any): Promise<QuickAddP
     return loadPrefs(plugin);
 }
 
+export interface QuickAddPackageItem {
+    kind: "macro" | "multi";
+    choice: any;
+    pathHint: string[];
+    parentChoiceId: string | null;
+}
+
+export interface QuickAddPackage {
+    schemaVersion: number;
+    quickAddVersion: string;
+    createdAt: string;
+    rootChoiceIds: string[];
+    choices: QuickAddPackageItem[];
+    assets: any[];
+    globalVariables: Record<string, string>;
+    dateAliases: Record<string, string>;
+}
+
+/** 把当前快速添加配置打包成可移植的 `.quickadd.json` 包（宏/组合选择/全局变量/日期别名）。 */
+export function buildQuickAddPackage(prefs: QuickAddPrefs, quickAddVersion = ""): QuickAddPackage {
+    const choices: QuickAddPackageItem[] = [];
+    const rootChoiceIds: string[] = [];
+    for (const macro of prefs.macros || []) {
+        choices.push({kind: "macro", choice: JSON.parse(JSON.stringify(macro)), pathHint: ["macros", macro.name], parentChoiceId: null});
+        rootChoiceIds.push(macro.id);
+    }
+    for (const multi of prefs.multiChoices || []) {
+        choices.push({kind: "multi", choice: JSON.parse(JSON.stringify(multi)), pathHint: ["multiChoices", multi.name], parentChoiceId: null});
+        rootChoiceIds.push(multi.id);
+    }
+    const customAliases: Record<string, string> = {};
+    for (const [k, v] of Object.entries(prefs.dateAliases || {})) {
+        if (DEFAULT_QUICKADD_DATE_ALIASES[k] !== v) customAliases[k] = v;
+    }
+    return {
+        schemaVersion: 1,
+        quickAddVersion,
+        createdAt: new Date().toISOString(),
+        rootChoiceIds,
+        choices,
+        assets: [],
+        globalVariables: {...(prefs.globalVariables || {})},
+        dateAliases: customAliases,
+    };
+}
+
+/** 校验并解析快速添加包；非法 JSON/结构/重复 id 抛出明确错误。 */
+export function parseQuickAddPackage(input: string | QuickAddPackage): QuickAddPackage {
+    let pkg: any;
+    if (typeof input === "string") {
+        try {
+            pkg = JSON.parse(input);
+        } catch (e) {
+            throw new Error(`包内容不是有效 JSON：${(e as Error)?.message || e}`);
+        }
+    } else {
+        pkg = input;
+    }
+    if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error("不是有效的 QuickAdd 包");
+    if (!Number.isInteger(pkg.schemaVersion) || pkg.schemaVersion < 1) throw new Error("包缺少有效的 schemaVersion");
+    if (pkg.schemaVersion > 1) throw new Error(`包 schemaVersion ${pkg.schemaVersion} 高于当前支持的版本（1）`);
+    if (!Array.isArray(pkg.choices)) throw new Error("包缺少 choices 数组");
+    const seen = new Set<string>();
+    const choices: QuickAddPackageItem[] = [];
+    for (const raw of pkg.choices) {
+        if (!raw || typeof raw !== "object") throw new Error("包内包含无效的 choice 条目");
+        const kind = raw.kind;
+        if (kind !== "macro" && kind !== "multi") throw new Error(`不支持的 choice 类型：${String(kind)}`);
+        const choice = raw.choice;
+        if (!choice || typeof choice !== "object" || typeof choice.id !== "string" || !choice.id) {
+            throw new Error("包内 choice 缺少 id");
+        }
+        if (seen.has(choice.id)) throw new Error(`包内存在重复的 choice id：${choice.id}`);
+        seen.add(choice.id);
+        choices.push({
+            kind,
+            choice,
+            pathHint: Array.isArray(raw.pathHint) ? raw.pathHint.map((x: any) => String(x)) : [],
+            parentChoiceId: typeof raw.parentChoiceId === "string" ? raw.parentChoiceId : null,
+        });
+    }
+    const rootChoiceIds = Array.isArray(pkg.rootChoiceIds)
+        ? pkg.rootChoiceIds.map((x: any) => String(x)).filter((id: string) => seen.has(id))
+        : [];
+    const assets = Array.isArray(pkg.assets) ? pkg.assets : [];
+    return {
+        schemaVersion: pkg.schemaVersion,
+        quickAddVersion: String(pkg.quickAddVersion || ""),
+        createdAt: String(pkg.createdAt || new Date().toISOString()),
+        rootChoiceIds,
+        choices,
+        assets,
+        globalVariables: parseQuickAddKeyValueLines(pkg.globalVariables, false),
+        dateAliases: parseQuickAddKeyValueLines(pkg.dateAliases, true),
+    };
+}
+
+export interface QuickAddPackageMergeResult {
+    prefs: QuickAddPrefs;
+    macrosAdded: number;
+    macrosUpdated: number;
+    multisAdded: number;
+    multisUpdated: number;
+    globalVariables: number;
+    dateAliases: number;
+}
+
+/** 按 id 合并包内容：同 id 覆盖，新 id 追加；全局变量与日期别名按名称覆盖。 */
+export function mergeQuickAddPackage(prefs: QuickAddPrefs, pkgInput: string | QuickAddPackage): QuickAddPackageMergeResult {
+    const pkg = typeof pkgInput === "string" ? parseQuickAddPackage(pkgInput) : pkgInput;
+    const macros = (prefs.macros || []).slice();
+    const multis = (prefs.multiChoices || []).slice();
+    const globalVariables = {...(prefs.globalVariables || {})};
+    const dateAliases: Record<string, string> = {...DEFAULT_QUICKADD_DATE_ALIASES, ...(prefs.dateAliases || {})};
+    let macrosAdded = 0, macrosUpdated = 0, multisAdded = 0, multisUpdated = 0;
+    for (const item of pkg.choices) {
+        if (item.kind === "macro") {
+            const macro: QuickAddMacro = {
+                id: String(item.choice.id),
+                name: String(item.choice.name || "未命名宏"),
+                steps: normalizeSteps(item.choice.steps),
+            };
+            const idx = macros.findIndex(m => m.id === macro.id);
+            if (idx >= 0) { macros[idx] = macro; macrosUpdated++; }
+            else { macros.push(macro); macrosAdded++; }
+        } else {
+            const multi: QuickAddMultiChoice = {
+                id: String(item.choice.id),
+                name: String(item.choice.name || "未命名组合"),
+                options: Array.isArray(item.choice.options)
+                    ? item.choice.options.filter((o: any) => o && typeof o === "object").map((o: any) => ({
+                        id: typeof o.id === "string" && o.id ? o.id : newId("option"),
+                        label: String(o.label || "选项"),
+                        steps: normalizeSteps(o.steps),
+                    }))
+                    : [],
+            };
+            const idx = multis.findIndex(m => m.id === multi.id);
+            if (idx >= 0) { multis[idx] = multi; multisUpdated++; }
+            else { multis.push(multi); multisAdded++; }
+        }
+    }
+    let globalVariablesCount = 0;
+    for (const [k, v] of Object.entries(pkg.globalVariables)) {
+        if (!k) continue;
+        globalVariables[k] = v;
+        globalVariablesCount++;
+    }
+    let dateAliasesCount = 0;
+    for (const [k, v] of Object.entries(pkg.dateAliases)) {
+        if (!k || !v) continue;
+        dateAliases[k.toLowerCase()] = v;
+        dateAliasesCount++;
+    }
+    return {
+        prefs: {...prefs, macros, multiChoices: multis, globalVariables, dateAliases},
+        macrosAdded,
+        macrosUpdated,
+        multisAdded,
+        multisUpdated,
+        globalVariables: globalVariablesCount,
+        dateAliases: dateAliasesCount,
+    };
+}
+
+/** 导出包并写入 `/data/QuickAdd Packages/quickadd-package-<时间>.quickadd.json`。 */
+export async function exportQuickAddPackageToFile(prefs: QuickAddPrefs, quickAddVersion = ""): Promise<{path: string; pkg: QuickAddPackage; json: string}> {
+    const pkg = buildQuickAddPackage(prefs, quickAddVersion);
+    const json = JSON.stringify(pkg, null, 2);
+    const folder = "/data/QuickAdd Packages";
+    await ensureFolder(folder);
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const path = joinPath(folder, `quickadd-package-${stamp}.quickadd.json`);
+    await writeFile(path, json);
+    return {path, pkg, json};
+}
+
 async function savePrefs(plugin: Plugin | any, prefs: QuickAddPrefs): Promise<void> {
     try {
         await plugin.saveData(STORAGE_KEY, JSON.stringify(prefs));
@@ -799,6 +1189,84 @@ export interface QuickAddRunResult {
     createdPath?: string;
 }
 
+/** 读取当前可见 Canvas 页签里选中的节点（只返回唯一选中节点；用于捕获到 Canvas 节点）。 */
+function activeQuickAddCanvasSelection(): {path: string; nodeId: string; count: number} | null {
+    try {
+        const tabs = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab"));
+        for (const tab of tabs) {
+            if (!tab.getClientRects().length) continue;
+            const path = String(tab.dataset.syfePath || "");
+            if (!path) continue;
+            const selected = Array.from(tab.querySelectorAll<HTMLElement>(".syfe-canvas__node.is-selected"));
+            const nodeId = selected[0]?.dataset.nodeId || "";
+            return {path, nodeId, count: selected.length};
+        }
+    } catch { /* ignore */ }
+    return null;
+}
+
+async function captureQuickAddToCanvas(
+    plugin: Plugin | any,
+    step: QuickAddStep,
+    content: string,
+    rawCanvasPath: string,
+): Promise<{canvasPath: string; nodeId: string; targetPath?: string}> {
+    const active = activeQuickAddCanvasSelection();
+    let canvasPath = rawCanvasPath ? normalizePath(rawCanvasPath) : (active?.path || "");
+    if (!canvasPath) throw new Error("没有打开的 Canvas 页签，请填写 Canvas 文件路径");
+    if (!/\.canvas$/i.test(canvasPath)) canvasPath += ".canvas";
+    const explicitNodeId = String(step.canvasNodeId || "").trim();
+    if (!explicitNodeId && active && active.path === canvasPath && active.count > 1) {
+        throw new Error("当前 Canvas 选中了多个节点，请只选中一个节点或填写节点 id");
+    }
+    const nodeId = explicitNodeId || (active && active.path === canvasPath ? active.nodeId : "");
+    if (!nodeId) throw new Error("请先在 Canvas 中选中一个节点，或填写节点 id");
+    let raw = "";
+    try {
+        raw = await readTextFile(canvasPath);
+    } catch {
+        raw = "";
+    }
+    if (!raw || /^\s*\{\s*"code"\s*:\s*404\b/.test(raw)) throw new Error(`找不到 Canvas 文件：${canvasPath}`);
+    let root: any;
+    try {
+        root = JSON.parse(raw);
+    } catch {
+        throw new Error(`Canvas 文件不是有效 JSON：${canvasPath}`);
+    }
+    if (!root || !Array.isArray(root.nodes)) throw new Error(`Canvas 文件缺少 nodes：${canvasPath}`);
+    const node = root.nodes.find((n: any) => n && String(n.id) === nodeId);
+    if (!node) throw new Error(`Canvas 中找不到节点：${nodeId}`);
+    const text = content.trim();
+    if (!text) throw new Error("捕获内容为空");
+    const prepend = step.prepend === true;
+    if (node.type === "text") {
+        const old = String(node.text ?? "");
+        node.text = !old.trim()
+            ? text
+            : prepend ? `${text}\n\n${old}` : `${old.replace(/\s+$/, "")}\n\n${text}`;
+        await writeFile(canvasPath, JSON.stringify(root, null, 2));
+        try {
+            window.dispatchEvent(new CustomEvent("syfe:canvas-external-mutate", {
+                detail: {path: canvasPath, nodeId, text: node.text},
+            }));
+        } catch { /* ignore */ }
+        return {canvasPath, nodeId};
+    }
+    if (node.type === "file") {
+        const fileRel = String(node.file || "").trim();
+        if (!fileRel || !/\.md$/i.test(fileRel)) throw new Error("Canvas 文件节点仅支持 Markdown 文件");
+        if (/^[a-z]+:\/\//i.test(fileRel)) throw new Error("Canvas 文件节点不支持远程地址");
+        const targetPath = fileRel.startsWith("/data/")
+            ? normalizePath(fileRel)
+            : normalizePath(joinPath(dirname(canvasPath), fileRel));
+        await appendContent(targetPath, text, prepend);
+        plugin?.refreshFileTrees?.();
+        return {canvasPath, nodeId, targetPath};
+    }
+    throw new Error("Canvas 捕获目前仅支持文本卡片与 Markdown 文件卡片");
+}
+
 interface QuickAddExecContext {
     vars: Map<string, string>;
     macroStack: string[];
@@ -826,6 +1294,10 @@ function currentQuickAddFormatContext(
         selection: getVisibleMarkdownSelection(plugin),
         variables: exec.vars,
         macros: prefs.macros,
+        globalVariables: prefs.globalVariables,
+        dateAliases: prefs.dateAliases,
+        templateFolder: prefs.templateFolder,
+        _stack: (exec.macroStack || []).map(id => `macro:${id}`),
     };
 }
 
@@ -1002,6 +1474,13 @@ async function runQuickAddStepInternal(
             return {summary: `已捕获选区到当前笔记：${visible.path}`};
         }
         throw new Error("没有可见的当前笔记，请填写目标笔记路径");
+    }
+    if (action === "canvas") {
+        const rawPath = String(step.path || "").trim();
+        const expandedPath = rawPath ? await expandQuickAddVarsAsync(rawPath, fmtCtx) : "";
+        const captured = await captureQuickAddToCanvas(plugin, step, stepContent, expandedPath);
+        const targetNote = captured.targetPath ? `（文件卡片写入：${captured.targetPath}）` : "";
+        return {summary: `已捕获到 Canvas 节点：${captured.canvasPath}#${captured.nodeId}${targetNote}`};
     }
     if (action === "template") {
         const rawTemplatePath = String(step.templatePath || prefs.templatePath || "").trim();
@@ -1209,6 +1688,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 <button class="b3-button b3-button--outline" data-mode="task">加入待办</button>
                 <button class="b3-button b3-button--outline" data-mode="ai">AI 助手</button>
                 <button class="b3-button b3-button--outline" data-mode="macro">宏 / 组合选择</button>
+                <button class="b3-button b3-button--outline" data-mode="vars">变量与别名</button>
             </div>
 
             <div class="syfe-quickadd__panel" data-panel="daily">
@@ -1326,11 +1806,21 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                     <button class="b3-button b3-button--outline" data-act="macro-new">新建宏</button>
                     <button class="b3-button b3-button--outline" data-act="multi-new">新建组合选择</button>
                     <button class="b3-button b3-button--outline" data-act="macro-delete">删除</button>
+                    <button class="b3-button b3-button--outline" data-act="package-export" title="把宏、组合选择、全局变量与日期别名导出为 .quickadd.json">导出包</button>
+                    <button class="b3-button b3-button--outline" data-act="package-import" title="粘贴 .quickadd.json 包内容并合并">导入包</button>
                     <button class="b3-button" data-act="macro-run">运行</button>
                 </div>
-                <div class="syfe-quickadd__hint">宏 = 按顺序执行多个快速添加动作；组合选择 = 提供一组选项，运行时挑选其中一个动作组执行。所有步骤均会展开 <code>{{date}}</code> 等变量。</div>
+                <div class="syfe-quickadd__hint">宏 = 按顺序执行多个快速添加动作；组合选择 = 提供一组选项，运行时挑选其中一个动作组执行。所有步骤均会展开 <code>{{date}}</code> 等变量。包文件保存在 <code>/data/QuickAdd Packages/</code>。</div>
                 <div class="syfe-quickadd__macro-status" data-role="macro-status"></div>
                 <div class="syfe-quickadd__macro-editor" data-role="macro-editor"></div>
+            </div>
+
+            <div class="syfe-quickadd__panel" data-panel="vars" hidden>
+                <label class="syfe-quickadd__fieldblock"><span>全局变量（每行 名称 = 值；值可继续引用其他变量，用 <code>{{GLOBAL_VAR:名称}}</code> 插入）</span>
+                    <textarea class="b3-text-field syfe-quickadd__varsarea" data-role="global-vars" rows="6" placeholder="signature = —— {{TITLE}}，{{DATE}}"></textarea></label>
+                <label class="syfe-quickadd__fieldblock"><span>日期别名（每行 别名 = 短语；用于 <code>VDATE</code> 的 <code>|default:别名</code> 与自然语言日期）</span>
+                    <textarea class="b3-text-field syfe-quickadd__varsarea" data-role="date-aliases" rows="7" placeholder="t = today&#10;tm = tomorrow"></textarea></label>
+                <div class="syfe-quickadd__hint">支持 next week / last month / in 3 days / 2 weeks ago / next monday / YYYY-MM-DD 等；内置 <code>t</code>、<code>tm</code>、<code>yd</code>、<code>nw</code>、<code>nm</code>、<code>ny</code>、<code>lw</code>、<code>lm</code>、<code>ly</code>。</div>
             </div>
 
             <div class="syfe-quickadd__content-wrap" data-role="content-wrap">
@@ -1368,6 +1858,31 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
     const aiAppendModeEl = q<HTMLSelectElement>('[data-role="ai-append-mode"]');
     const statusEl = q<HTMLElement>('[data-role="status"]');
     const copyPreviewBtn = q<HTMLButtonElement>('[data-act="copy-preview"]');
+    const globalVarsEl = q<HTMLTextAreaElement>('[data-role="global-vars"]');
+    const dateAliasesEl = q<HTMLTextAreaElement>('[data-role="date-aliases"]');
+    globalVarsEl.value = formatQuickAddKeyValueLines(prefs.globalVariables);
+    dateAliasesEl.value = formatQuickAddKeyValueLines(prefs.dateAliases);
+    const prefsFormatBase = () => ({
+        plugin,
+        globalVariables: prefs.globalVariables,
+        dateAliases: prefs.dateAliases,
+        templateFolder: prefs.templateFolder,
+        macros: prefs.macros,
+    });
+
+    let varsSaveTimer = 0;
+    const scheduleVarsSave = () => {
+        window.clearTimeout(varsSaveTimer);
+        varsSaveTimer = window.setTimeout(() => { void savePrefs(plugin, {...prefs, mode}); }, 350);
+    };
+    globalVarsEl.addEventListener("input", () => {
+        prefs.globalVariables = parseQuickAddKeyValueLines(globalVarsEl.value, false);
+        scheduleVarsSave();
+    });
+    dateAliasesEl.addEventListener("input", () => {
+        prefs.dateAliases = parseQuickAddKeyValueLines(dateAliasesEl.value, true);
+        scheduleVarsSave();
+    });
 
     let templateItems: {path: string; name: string}[] = [];
     const refreshTemplates = async () => {
@@ -1397,13 +1912,13 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         root.querySelectorAll<HTMLElement>("[data-panel]").forEach(panel => {
             panel.hidden = panel.dataset.panel !== mode;
         });
-        contentWrap.hidden = mode === "task" || mode === "template" || mode === "macro";
-        copyPreviewBtn.hidden = mode === "task" || mode === "template" || mode === "macro";
+        contentWrap.hidden = mode === "task" || mode === "template" || mode === "macro" || mode === "vars";
+        copyPreviewBtn.hidden = mode === "task" || mode === "template" || mode === "macro" || mode === "vars";
         const contentLabel = contentWrap.querySelector(".syfe-quickadd__label");
         if (contentLabel) {
             contentLabel.textContent = mode === "ai"
-                ? "AI 提示词（支持 {{DATE}} / {{TITLE}} / {{SELECTION}} / {{VALUE}} 等变量）"
-                : "内容（支持 {{DATE}} / {{TIME}} / {{TITLE}} / {{VALUE}} / {{VALUE:选项1,选项2}} / {{VDATE:名称,YYYY-MM-DD}} / {{RANDOM:1,10}} / {{SELECTION}} / {{CLIPBOARD}} / {{FILE:文件夹}} / {{FIELD:字段}} 与 |case:lower 等修饰符）";
+                ? "AI 提示词（支持 {{DATE}} / {{TITLE}} / {{SELECTION}} / {{VALUE}} / {{GLOBAL_VAR:名称}} / {{TEMPLATE:路径}} / {{MACRO:名称}} 等变量）"
+                : "内容（支持 {{DATE}} / {{TIME}} / {{TITLE}} / {{VALUE}} / {{VALUE:选项1,选项2}} / {{VDATE:名称,YYYY-MM-DD}} / {{RANDOM:1,10}} / {{SELECTION}} / {{CLIPBOARD}} / {{FILE:文件夹}} / {{FIELD:字段}} / {{GLOBAL_VAR:名称}} / {{TEMPLATE:路径}} / {{MACRO:名称}} 与 |case:lower 等修饰符）";
         }
     };
     root.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach(btn => {
@@ -1469,7 +1984,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 }
                 const folder = normalizePath(tplFolderEl.value.trim() || "inbox");
                 if (/^\/data\//.test(folder)) await ensureFolder(folder);
-                const expandedTitle = await expandQuickAddVarsAsync(titleValue, {plugin, title: titleValue});
+                const expandedTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue});
                 const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
                 let text = "";
                 try {
@@ -1522,7 +2037,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 }
                 const rawTemplate = contentEl.value.trim() || "> {{SELECTION}}";
                 const fmtCtx: QuickAddFormatContext = {
-                    plugin,
+                    ...prefsFormatBase(),
                     selection,
                     title: getVisibleMarkdownContent(plugin)?.path ? basename(getVisibleMarkdownContent(plugin)!.path).replace(/\.md$/i, "") : "",
                     activePath: getVisibleMarkdownContent(plugin)?.path || "",
@@ -1559,7 +2074,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             const visibleNow = getVisibleMarkdownContent(plugin);
             const noteTitle = basename(notePathEl.value.trim()).replace(/\.[^.]+$/, "");
             const content = await expandQuickAddVarsAsync(contentEl.value, {
-                plugin,
+                ...prefsFormatBase(),
                 title: title || noteTitle || "笔记",
                 activePath: visibleNow?.path || "",
                 activeText: visibleNow?.text || "",
@@ -1601,7 +2116,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             }
             const folder = normalizePath(newFolderEl.value.trim() || "inbox");
             if (/^\/data\//.test(folder)) await ensureFolder(folder);
-            const expandedNewTitle = await expandQuickAddVarsAsync(titleValue, {plugin, title: titleValue});
+            const expandedNewTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue});
             const fileName = `${sanitizeFilename(expandedNewTitle)}.md`;
             const path = joinPath(folder, fileName);
             await writeFile(path, `${content.trim()}\n`);
@@ -1622,7 +2137,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         let text = "";
         try {
             text = await expandQuickAddVarsAsync(contentEl.value, {
-                plugin,
+                ...prefsFormatBase(),
                 title: title || noteTitle || "笔记",
                 activePath: visibleNow?.path || "",
                 activeText: visibleNow?.text || "",
@@ -1705,6 +2220,20 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                     </select></label>
                 <label class="syfe-quickadd__fieldblock"><span>捕获模板（留空默认 &gt; {{SELECTION}}；支持 {{SELECTION}} / {{DATE}} / {{VALUE}} 等）</span>
                 <textarea class="b3-text-field" data-field="content" rows="2">${esc(step.content || "")}</textarea></label>`;
+        } else if (step.action === "canvas") {
+            body.innerHTML = `<div class="syfe-quickadd__stepgrid">
+                    <label class="syfe-quickadd__fieldblock"><span>Canvas 文件路径（留空 = 当前打开的 Canvas 页签）</span>
+                        <input class="b3-text-field" data-field="path" value="${esc(step.path || "")}" placeholder="/data/board.canvas" /></label>
+                    <label class="syfe-quickadd__fieldblock"><span>节点 id（留空 = 当前选中的唯一节点）</span>
+                        <input class="b3-text-field" data-field="canvasNodeId" value="${esc(step.canvasNodeId || "")}" placeholder="可选" /></label>
+                </div>
+                <label class="syfe-quickadd__fieldblock"><span>写入位置</span>
+                    <select class="b3-select" data-field="prepend">
+                        <option value="false" ${step.prepend ? "" : "selected"}>追加到节点末尾</option>
+                        <option value="true" ${step.prepend ? "selected" : ""}>插入到节点开头</option>
+                    </select></label>
+                <label class="syfe-quickadd__fieldblock"><span>捕获内容（支持 {{DATE}} / {{VALUE}} / {{SELECTION}} 等变量）</span>
+                    <textarea class="b3-text-field" data-field="content" rows="2">${esc(step.content || "")}</textarea></label>`;
         } else if (step.action === "command") {
             body.innerHTML = `<label class="syfe-quickadd__fieldblock"><span>插件命令（langKey 或命令名，可在命令面板中查看）</span>
                 <input class="b3-text-field" data-field="command" value="${esc(step.command || "")}" placeholder="例如 openQuickAdd 或 打开快速添加" /></label>`;
@@ -2029,6 +2558,70 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             macroStatusEl.textContent = "组合选择包含多个选项，请点下方某个选项的「▶ 运行」";
             showMessage("请在下方选项里点「运行」选择要执行的动作", 3000, "info");
         }
+    });
+
+    // ===== 包导入导出 =====
+    root.querySelector('[data-act="package-export"]')?.addEventListener("click", async () => {
+        try {
+            const out = await exportQuickAddPackageToFile(prefs, String(plugin?.manifest?.version || ""));
+            macroStatusEl.textContent = `已导出包：${out.path}（${out.pkg.choices.length} 项）`;
+            plugin?.refreshFileTrees?.();
+            showMessage(`已导出快速添加包：${out.path}`, 4200, "info");
+        } catch (e) {
+            macroStatusEl.textContent = `导出失败：${(e as Error)?.message || e}`;
+            showMessage(macroStatusEl.textContent, 4500, "error");
+        }
+    });
+    root.querySelector('[data-act="package-import"]')?.addEventListener("click", () => {
+        let settled = false;
+        const dlg = new Dialog({
+            title: "导入 QuickAdd 包",
+            width: "580px",
+            content: `<div class="b3-dialog__content syfe-quickadd__pkgimport">
+                <div class="syfe-quickadd__hint">粘贴 <code>.quickadd.json</code> 包内容。同 id 的宏 / 组合选择会覆盖，新 id 追加；全局变量与日期别名按名称合并。</div>
+                <textarea class="b3-text-field syfe-quickadd__varsarea" id="syfe-qa-pkg-input" rows="12" placeholder="粘贴包 JSON…"></textarea>
+                <div class="syfe-quickadd-modal__actions">
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-qa-pkg-cancel">取消</button>
+                    <button type="button" class="b3-button" id="syfe-qa-pkg-ok">导入</button>
+                </div>
+            </div>`,
+        });
+        const input = dlg.element.querySelector("#syfe-qa-pkg-input") as HTMLTextAreaElement;
+        const finish = (ok: boolean) => {
+            if (settled) return;
+            settled = true;
+            let merged: QuickAddPackageMergeResult | null = null;
+            if (ok) {
+                try {
+                    merged = mergeQuickAddPackage(prefs, input.value);
+                } catch (e) {
+                    showMessage(`导入失败：${(e as Error)?.message || e}`, 4500, "error");
+                    settled = false;
+                    return;
+                }
+            }
+            try { dlg.destroy(); } catch { /* ignore */ }
+            if (!merged) return;
+            prefs.macros = merged.prefs.macros;
+            prefs.multiChoices = merged.prefs.multiChoices;
+            prefs.globalVariables = merged.prefs.globalVariables;
+            prefs.dateAliases = merged.prefs.dateAliases;
+            globalVarsEl.value = formatQuickAddKeyValueLines(prefs.globalVariables);
+            dateAliasesEl.value = formatQuickAddKeyValueLines(prefs.dateAliases);
+            void savePrefs(plugin, {...prefs, mode});
+            renderMacroSelect();
+            renderMacroEditor();
+            const summary = `宏 +${merged.macrosAdded}/改${merged.macrosUpdated}，组合 +${merged.multisAdded}/改${merged.multisUpdated}，全局变量 ${merged.globalVariables}，日期别名 ${merged.dateAliases}`;
+            macroStatusEl.textContent = `已导入：${summary}`;
+            showMessage(`已导入快速添加包：${summary}`, 4200, "info");
+        };
+        dlg.element.querySelector("#syfe-qa-pkg-ok")?.addEventListener("click", () => finish(true));
+        dlg.element.querySelector("#syfe-qa-pkg-cancel")?.addEventListener("click", () => finish(false));
+        input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") { ev.preventDefault(); finish(false); }
+            else if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); finish(true); }
+        });
+        window.setTimeout(() => input.focus(), 30);
     });
 
     if (opts?.title) {

@@ -6137,6 +6137,20 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 focusNodeById(String(detail.nodeId));
             };
             window.addEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
+    /** 外部模块（如 QuickAdd Canvas 捕获）已写回磁盘时，同步当前内存节点并重绘，避免后续保存覆盖外部修改。 */
+    const onCanvasExternalMutate = (ev: Event) => {
+        const detail = (ev as CustomEvent).detail;
+        if (!detail || detail.path !== path) return;
+        const node = detail.nodeId ? data.nodes.find(n => n.id === String(detail.nodeId)) : null;
+        if (!node) return;
+        if (typeof detail.text === "string") node.text = detail.text;
+        else if (typeof detail.mutate === "function") detail.mutate(data, node);
+        if (saveTimer) { window.clearTimeout(saveTimer); saveTimer = undefined; }
+        setDirty(false, "");
+        renderAll();
+        invalidateCanvasPortalCache(resolveCanvasFilePath("", path));
+    };
+    window.addEventListener("syfe:canvas-external-mutate", onCanvasExternalMutate);
 
             /** advanced-uri 的 canvasviewport 数字解析：- 不改，--N/++N 相对当前值调整。 */
             const resolveCanvasViewportValue = (raw: unknown, current: number): number | null => {
@@ -6283,6 +6297,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 this.element.removeEventListener("keydown", onKeyDown, true);
                 commandRoot.removeEventListener("syfe:canvas-command", onCanvasCommandEvent);
                 window.removeEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
+                window.removeEventListener("syfe:canvas-external-mutate", onCanvasExternalMutate);
                 window.removeEventListener("syfe:canvas-uri", onCanvasUriEvent);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);

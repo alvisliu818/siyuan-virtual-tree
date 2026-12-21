@@ -1258,7 +1258,7 @@ import {
     openTagQuickDialog,
     openTagCreateNoteDialog,
 } from "./components/native-tag-center-dialog";
-import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs} from "./components/quickadd-dialog";
+import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs, expandQuickAddVarsAsync, parseQuickAddDefaultDate, exportQuickAddPackageToFile, mergeQuickAddPackage, runQuickAddStep} from "./components/quickadd-dialog";
 import {formatPdfOutlineMarkdown, type PdfOutlineCopyMode} from "./utils/pdf-outline";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openExternalRenameDialog} from "./components/external-rename-dialog";
@@ -7961,6 +7961,62 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     runQuickAddFromTemplateFolderForTest(): Promise<void> {
         return runQuickAddFromTemplateFolder(this);
+    }
+
+    openQuickAddDialogForTest(opts?: any): void {
+        openQuickAddDialog(this, opts);
+    }
+
+    async saveQuickAddPrefsForTest(raw: any) {
+        await this.saveData("quickadd.json", JSON.stringify(raw ?? {}));
+        return loadQuickAddPrefs(this);
+    }
+
+    async quickAddExpandVarsForTest(text: string, overrides: Record<string, any> = {}) {
+        const prefs = await loadQuickAddPrefs(this);
+        return expandQuickAddVarsAsync(text, {
+            plugin: this,
+            title: "测试标题",
+            globalVariables: prefs.globalVariables,
+            dateAliases: prefs.dateAliases,
+            templateFolder: prefs.templateFolder,
+            macros: prefs.macros,
+            ...overrides,
+        } as any);
+    }
+
+    async quickAddResolveDateForTest(raw: string) {
+        const prefs = await loadQuickAddPrefs(this);
+        const d = parseQuickAddDefaultDate(raw, new Date(), prefs.dateAliases);
+        if (!d) return null;
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    }
+
+    async quickAddRunStepForTest(step: any) {
+        const prefs = await loadQuickAddPrefs(this);
+        return runQuickAddStep(this, step, prefs);
+    }
+
+    async quickAddExportPackageForTest() {
+        const prefs = await loadQuickAddPrefs(this);
+        const out = await exportQuickAddPackageToFile(prefs, String((this as any).manifest?.version || ""));
+        return {path: out.path, pkg: out.pkg, jsonLength: out.json.length};
+    }
+
+    async quickAddImportPackageForTest(raw: any) {
+        const prefs = await loadQuickAddPrefs(this);
+        const merged = mergeQuickAddPackage(prefs, typeof raw === "string" ? raw : JSON.stringify(raw));
+        await this.saveData("quickadd.json", JSON.stringify(merged.prefs));
+        return {
+            macrosAdded: merged.macrosAdded,
+            macrosUpdated: merged.macrosUpdated,
+            multisAdded: merged.multisAdded,
+            multisUpdated: merged.multisUpdated,
+            globalVariables: merged.globalVariables,
+            dateAliases: merged.dateAliases,
+            macrosTotal: (merged.prefs.macros || []).length,
+            multisTotal: (merged.prefs.multiChoices || []).length,
+        };
     }
 
     applyTemplateToActiveFileForTest(templatePath: string): Promise<boolean> {
