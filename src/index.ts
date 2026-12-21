@@ -575,16 +575,33 @@ import {
 import {parseKeyframes} from "./utils/media-keyframes";
 import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
 import {
+    AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
+    VOXTRAL_DIRECT_EXTENSIONS,
     describeQuickNoteTranscriptionSettings,
     loadAudioTranscribeSettings,
     normalizeAudioTranscribeSettings,
+    prepareVoxtralUpload,
     quickNoteTranscribeSettings,
     resolveTranscriptionDictionary,
     saveAudioTranscribeSettings,
+    transcribeAudioBlob,
     transcribeAudioFile as runAudioTranscribeFile,
     type AudioTranscribeSettings,
     type TranscribeFileResult,
 } from "./utils/audio-transcribe";
+import {
+    defaultPostProcessPrompt as defaultPostProcessPromptImpl,
+    deletePostProcessProfile as deletePostProcessProfileImpl,
+    loadPostProcessProfileConfig as loadPostProcessProfileConfigImpl,
+    normalizePostProcessProfileConfig,
+    resolvePostProcessPromptForTask as resolvePostProcessPromptForTaskImpl,
+    resolveSelectedPostProcessProfile as resolveSelectedPostProcessProfileImpl,
+    savePostProcessProfileConfig as savePostProcessProfileConfigImpl,
+    selectPostProcessProfile as selectPostProcessProfileImpl,
+    setPostProcessProfileSource as setPostProcessProfileSourceImpl,
+    upsertPostProcessProfile as upsertPostProcessProfileImpl,
+    type AudioPostProcessProfileConfig,
+} from "./utils/audio-postprocess-profiles";
 import {
     advancedTwoPassWillRun,
     buildContextFromExtractionReply,
@@ -8844,6 +8861,65 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     profileNoteHelpersForTest(raw: string) {
         return {normalized: normalizeProfileSourcePath(raw), body: profileNoteBody(raw)};
     }
+    audioVoxtralDefaultsForTest() {
+        return {
+            engine: AUDIO_TRANSCRIBE_ENGINE_DEFAULTS.voxtral,
+            directExtensions: [...VOXTRAL_DIRECT_EXTENSIONS],
+        };
+    }
+    async audioVoxtralUploadForTest(filename: string, bytes: number[]) {
+        try {
+            const prepared = await prepareVoxtralUpload(filename, new Uint8Array(bytes || []));
+            return {
+                ok: true,
+                filename: prepared.filename,
+                type: prepared.type,
+                converted: prepared.converted,
+                bytesLength: prepared.data.byteLength,
+                head: Array.from(prepared.data.slice(0, 4)),
+            };
+        } catch (e: any) {
+            return {ok: false, error: String(e?.message || e)};
+        }
+    }
+    async audioTranscribeBlobForTest(filename: string, bytes: number[], patch: Partial<AudioTranscribeSettings> = {}) {
+        const blob = new Blob([new Uint8Array(bytes || [])]);
+        const settings = normalizeAudioTranscribeSettings(patch);
+        return await transcribeAudioBlob(blob, filename, settings);
+    }
+    postProcessProfileDefaultConfigForTest() {
+        return {version: 1, profiles: [], selected: {}};
+    }
+    postProcessProfileNormalizeConfigForTest(input: any) {
+        return normalizePostProcessProfileConfig(input);
+    }
+    postProcessProfileUpsertForTest(config: AudioPostProcessProfileConfig, input: any) {
+        return upsertPostProcessProfileImpl(config, input);
+    }
+    postProcessProfileDeleteForTest(config: AudioPostProcessProfileConfig, profileId: string) {
+        return deletePostProcessProfileImpl(config, profileId);
+    }
+    postProcessProfileSelectForTest(config: AudioPostProcessProfileConfig, task: any, profileId: string) {
+        return selectPostProcessProfileImpl(config, task, profileId);
+    }
+    postProcessProfileResolveSelectedForTest(config: AudioPostProcessProfileConfig, task: any) {
+        return resolveSelectedPostProcessProfileImpl(config, task);
+    }
+    postProcessProfileSetSourceForTest(config: AudioPostProcessProfileConfig, profileId: string, sourcePath: string) {
+        return setPostProcessProfileSourceImpl(config, profileId, sourcePath);
+    }
+    postProcessProfileDefaultPromptForTest(task: any) {
+        return defaultPostProcessPromptImpl(task);
+    }
+    async postProcessProfileLoadConfigForTest(): Promise<AudioPostProcessProfileConfig> {
+        return await loadPostProcessProfileConfigImpl(this);
+    }
+    async postProcessProfileSaveConfigForTest(config: AudioPostProcessProfileConfig) {
+        return await savePostProcessProfileConfigImpl(this, config);
+    }
+    async postProcessProfileResolvePromptForTest(task: any, typedFallback = "") {
+        return await resolvePostProcessPromptForTaskImpl(this, task, typedFallback);
+    }
 
     // ===== WAV 位深/码率下限测试/脚本钩子 =====
     wavSampleFormatsForTest() {
@@ -9063,7 +9139,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return costFromTranscriptResults(settings, results as any, durationSeconds, attemptedPasses);
     }
 
-    audioUsageFromResultForTest(result: {engine: "openai" | "deepgram" | "gemini"; model: string; language: string; text: string; segments: any[]; duration?: number; raw?: any}): TranscribeUsage {
+    audioUsageFromResultForTest(result: {engine: "openai" | "deepgram" | "gemini" | "voxtral"; model: string; language: string; text: string; segments: any[]; duration?: number; raw?: any}): TranscribeUsage {
         return usageFromTranscriptResult(result as any);
     }
 

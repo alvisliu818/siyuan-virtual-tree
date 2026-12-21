@@ -7,7 +7,7 @@ import {mkdir, readBinaryFile, readTextFile, writeFile} from "../api/file";
 import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
-import {decodeAudioToBuffer} from "./audio-pcm";
+import {decodeAudioToBuffer, encodeDecodedRangeToWav, TRANSCRIBE_SAMPLE_RATE} from "./audio-pcm";
 import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
 import {applyStoredSpeakerNamesToTranscript} from "./audio-speaker-rename";
 import {loadAudioParticipantSettings, resolveRunParticipants} from "./audio-participants";
@@ -80,7 +80,12 @@ import {
     type LlmPostProcessTask,
 } from "./audio-transcribe-postprocess";
 
-export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini";
+import {
+    resolvePostProcessPromptForTask,
+    type ResolvedPostProcessPrompt,
+} from "./audio-postprocess-profiles";
+
+export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini" | "voxtral";
 export type AudioTranscriptFormat = "md" | "txt" | "srt" | "vtt" | "json";
 
 export interface AudioTranscribeSettings {
@@ -155,7 +160,7 @@ export interface AudioTranscribeSettings {
 export interface AudioTranscribeBias {
     prompt?: string;
     keyterms?: string[];
-    mechanism?: "prompt" | "keyterm" | "keywords";
+    mechanism?: "prompt" | "keyterm" | "keywords" | "context_bias";
 }
 
 export interface DictionaryRunInfo {
@@ -240,7 +245,13 @@ export const AUDIO_TRANSCRIBE_ENGINE_DEFAULTS: Record<AudioTranscribeEngine, {ba
     openai: {baseUrl: "https://api.openai.com/v1", model: "whisper-1", label: "OpenAI 兼容 Whisper"},
     deepgram: {baseUrl: "https://api.deepgram.com/v1", model: "nova-3", label: "Deepgram"},
     gemini: {baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", label: "Google Gemini"},
+    voxtral: {baseUrl: "https://api.mistral.ai/v1", model: "voxtral-mini-latest", label: "Mistral Voxtral"},
 };
+
+export const VOXTRAL_DIRECT_EXTENSIONS: ReadonlySet<string> = new Set(["mp3", "wav", "m4a", "flac", "ogg"]);
+export const VOXTRAL_MAX_REQUEST_BYTES = 1024 * 1024 * 1024;
+export const VOXTRAL_MAX_REQUEST_SECONDS = 3 * 60 * 60;
+export const VOXTRAL_TRANSCRIBE_MIN_TIMEOUT_MS = 20 * 60 * 1000;
 
 export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     version: 1,
@@ -285,13 +296,13 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
     const v = String(raw || "").toLowerCase();
-    if (v === "deepgram" || v === "gemini" || v === "openai") return v;
+    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral") return v;
     return "openai";
 }
 
 function normalizeOptionalEngine(raw: unknown): AudioTranscribeEngine | "" {
     const v = String(raw || "").toLowerCase();
-    if (v === "deepgram" || v === "gemini" || v === "openai") return v;
+    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral") return v;
     return "";
 }
 
@@ -636,6 +647,86 @@ async function transcribeOpenAi(
     throw new Error(`转写失败 (${lastStatus})：${errorSnippet(lastText)}`);
 }
 
+/** Voxtral 上传容器准备：Mistral 直接接受 mp3/m4a/ogg/flac/wav；webm 等容器先解码为 16 kHz 单声道 WAV。 */
+export async function prepareVoxtralUpload(
+    filename: string,
+    data: Uint8Array,
+): Promise<{filename: string; type: string; data: Uint8Array; converted: boolean}> {
+    if (data.byteLength > VOXTRAL_MAX_REQUEST_BYTES) {
+        throw new Error("音频文件超过 Voxtral 单次请求上限 1 GB");
+    }
+    const ext = extname(filename).toLowerCase().replace(/^\./, "");
+    if (VOXTRAL_DIRECT_EXTENSIONS.has(ext)) {
+        return {filename, type: audioMimeOf(filename), data, converted: false};
+    }
+    const decoded = await decodeAudioToBuffer(data);
+    const duration = Number(decoded?.duration) || 0;
+    if (duration > VOXTRAL_MAX_REQUEST_SECONDS) {
+        throw new Error("音频时长超过 Voxtral 单次请求上限 3 小时，请先分片或裁剪后再转写");
+    }
+    const {wav} = await encodeDecodedRangeToWav(decoded, 0, duration, TRANSCRIBE_SAMPLE_RATE);
+    if (wav.byteLength > VOXTRAL_MAX_REQUEST_BYTES) {
+        throw new Error("转换后的 WAV 超过 Voxtral 单次请求上限 1 GB");
+    }
+    const base = basename(filename).replace(/\.[^.]+$/, "") || filename;
+    return {filename: `${base}.wav`, type: "audio/wav", data: new Uint8Array(wav), converted: true};
+}
+
+async function transcribeVoxtral(
+    blob: Blob, filename: string, settings: AudioTranscribeSettings, bias?: AudioTranscribeBias,
+): Promise<AudioTranscriptResult> {
+    const uploaded = await prepareVoxtralUpload(filename, new Uint8Array(await blob.arrayBuffer()));
+    const base = settings.baseUrl.replace(/\/+$/, "");
+    const url = /\/audio\/transcriptions$/i.test(base) ? base : `${base}/audio/transcriptions`;
+    const boundary = `----syfeaudio${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+    // 只发 segment 粒度（不能与 word 同时发送）；不发送 language，Mistral 文档说明其与 timestamp_granularities 不兼容
+    const fields: Array<[string, string]> = [
+        ["model", settings.model],
+        ["timestamp_granularities", "segment"],
+    ];
+    if (settings.diarize) fields.push(["diarize", "true"]);
+    for (const term of bias?.keyterms || []) {
+        if (term.trim()) fields.push(["context_bias", term.trim()]);
+    }
+    const body = multipartBody(fields, {
+        name: "file",
+        filename: uploaded.filename,
+        type: uploaded.type,
+        data: uploaded.data,
+    }, boundary);
+    const headers: Record<string, string> = {"Content-Type": `multipart/form-data; boundary=${boundary}`};
+    if (settings.apiKey) headers.Authorization = `Bearer ${settings.apiKey}`;
+    const resp = await httpRequest(url, {
+        method: "POST",
+        headers,
+        body,
+        timeoutMs: VOXTRAL_TRANSCRIBE_MIN_TIMEOUT_MS,
+    });
+    const text = utf8Of(resp);
+    if (resp.status < 200 || resp.status >= 300) throw new Error(`转写失败 (${resp.status})：${errorSnippet(text)}`);
+    let json: any = null;
+    try {
+        json = JSON.parse(text);
+    } catch {
+        return {
+            engine: "voxtral",
+            model: settings.model,
+            language: "",
+            text: text.trim(),
+            segments: normalizeSegments([], text),
+            raw: text,
+        };
+    }
+    const parsed = parseOpenAiResponse(json, text);
+    return {
+        ...parsed,
+        engine: "voxtral",
+        model: parsed.model || settings.model,
+        language: parsed.language || "",
+        raw: json,
+    };
+}
+
 async function transcribeDeepgram(
     blob: Blob, filename: string, settings: AudioTranscribeSettings, bias?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
@@ -822,6 +913,12 @@ function buildAdvancedSecondPassBias(
             mechanism: plan.request.mechanism === "keywords" ? "keywords" : "keyterm",
         };
     }
+    if (settings.engine === "voxtral") {
+        const merged = dedupeTerms([...(context.keyterms || []), ...glossary]);
+        const plan = planDictionaryBias("voxtral", settings.model, merged);
+        if (!plan.request.keyterms?.length) return null;
+        return {keyterms: plan.request.keyterms, mechanism: "context_bias"};
+    }
     const planned = planAdvancedBias(settings.engine, context);
     let prompt = String(planned.prompt || "").trim();
     if (!prompt) return null;
@@ -849,6 +946,7 @@ export async function transcribeAudioBlob(
     onProgress?.(`正在调用 ${AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[engine].label} 转写…`);
     if (engine === "deepgram") return await transcribeDeepgram(blob, filename, settings, bias);
     if (engine === "gemini") return await transcribeGemini(blob, filename, settings, bias);
+    if (engine === "voxtral") return await transcribeVoxtral(blob, filename, settings, bias);
     return await transcribeOpenAi(blob, filename, settings, bias);
 }
 
@@ -1071,14 +1169,38 @@ async function runTranscriptPostProcess(
 ): Promise<PostProcessRun> {
     const ctx = await loadPostProcessModel(plugin);
     const language = result.language || settings.language || "";
+    const resolveTaskPrompt = async (typed: string): Promise<string> => {
+        const resolved: ResolvedPostProcessPrompt = await resolvePostProcessPromptForTask(plugin, task, typed);
+        if (resolved.source === "profile") {
+            if (resolved.error) {
+                onProgress?.(`提示词档案「${resolved.profileName}」来源笔记读取失败，沿用上次缓存正文：${resolved.error}`);
+            } else if (resolved.noteSource === "note") {
+                onProgress?.(`已读取提示词档案「${resolved.profileName}」来源笔记：${resolved.notePath}`);
+            } else {
+                onProgress?.(`使用提示词档案「${resolved.profileName}」`);
+            }
+        }
+        return resolved.source === "profile" ? resolved.prompt : typed;
+    };
     if (task !== "translate") {
+        const resolvedPrompt = await resolveTaskPrompt(
+            task === "cleanup"
+                ? settings.llmCleanupPrompt
+                : task === "summary"
+                    ? settings.llmSummaryPrompt
+                    : settings.llmCustomPrompt,
+        );
         const prompt = buildPostProcessPrompt(result.text.trim(), {
             task,
             language,
             glossary,
-            cleanupPrompt: settings.llmCleanupPrompt,
-            summaryPrompt: settings.llmSummaryPrompt || DEFAULT_LLM_SUMMARY_PROMPT,
-            customInstruction: settings.llmCustomPrompt || DEFAULT_LLM_CUSTOM_INSTRUCTION,
+            cleanupPrompt: task === "cleanup" ? resolvedPrompt : settings.llmCleanupPrompt,
+            summaryPrompt: task === "summary"
+                ? (resolvedPrompt || DEFAULT_LLM_SUMMARY_PROMPT)
+                : (settings.llmSummaryPrompt || DEFAULT_LLM_SUMMARY_PROMPT),
+            customInstruction: task === "custom"
+                ? (resolvedPrompt || DEFAULT_LLM_CUSTOM_INSTRUCTION)
+                : (settings.llmCustomPrompt || DEFAULT_LLM_CUSTOM_INSTRUCTION),
         });
         const text = await postProcessChat(ctx, settings, prompt.system, prompt.user, task === "summary" ? 0.2 : 0);
         return {kind: "text", task, text, model: ctx.modelName, calls: 1};
@@ -1087,10 +1209,11 @@ async function runTranscriptPostProcess(
     const rawSegments = result.segments.length
         ? result.segments.map(seg => ({...seg}))
         : normalizeSegments([], result.text, result.duration);
+    const resolvedTranslatePrompt = await resolveTaskPrompt(settings.llmTranslatePrompt);
     const systemPrompt = buildPostProcessPrompt("", {
         task: "translate",
         targetLanguage,
-        translatePrompt: settings.llmTranslatePrompt || DEFAULT_LLM_TRANSLATE_PROMPT,
+        translatePrompt: resolvedTranslatePrompt || DEFAULT_LLM_TRANSLATE_PROMPT,
     }).system;
     const chunks = planTranslationChunks(rawSegments, settings.llmMaxTokens);
     const translations: Record<number, string> = {};

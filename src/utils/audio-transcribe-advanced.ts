@@ -3,13 +3,15 @@
 // Gemini 指令上下文）；两遍转写的上下文提取解析、初稿模糊校验、偏置句生成与长度/语言保护。
 // 全部为纯函数，便于单元测试与在现有 audio-transcribe 管线中复用。
 
-export type TranscribeEngineId = "openai" | "deepgram" | "gemini";
+export type TranscribeEngineId = "openai" | "deepgram" | "gemini" | "voxtral";
+export type DictionaryBiasMechanismId = "prompt" | "keyterm" | "keywords" | "context_bias";
 export type DeepgramBiasMechanism = "keyterm" | "keywords" | null;
 
 export const WHISPER_PROMPT_TOKEN_LIMIT = 224;
 export const DEEPGRAM_KEYTERM_LIMIT = 100;
 export const DEEPGRAM_KEYTERM_TOKEN_LIMIT = 500;
 export const DEEPGRAM_KEYWORDS_LIMIT = 100;
+export const VOXTRAL_CONTEXT_BIAS_LIMIT = 100;
 export const DICTIONARY_JOIN_SEPARATOR = ", ";
 
 export const DEFAULT_ADVANCED_SECOND_PASS_MIN_RATIO = 0.8;
@@ -34,7 +36,7 @@ export type DictionaryOmissionReason =
 export interface DictionaryRequestBias {
     prompt?: string;
     keyterms?: string[];
-    mechanism?: "prompt" | "keyterm" | "keywords";
+    mechanism?: DictionaryBiasMechanismId;
 }
 
 export interface DictionaryBiasPlan {
@@ -42,7 +44,7 @@ export interface DictionaryBiasPlan {
     omitted: string[];
     reason?: DictionaryOmissionReason;
     request: DictionaryRequestBias;
-    mechanism?: "prompt" | "keyterm" | "keywords";
+    mechanism?: DictionaryBiasMechanismId;
 }
 
 export interface GeneratedContext {
@@ -154,6 +156,33 @@ export function termsWithinDeepgramKeyterm(terms: string[]): string[] {
     return termsWithinBudget(terms, DEEPGRAM_KEYTERM_TOKEN_LIMIT, false, DEEPGRAM_KEYTERM_LIMIT);
 }
 
+/** 单条词典词条编码为 Voxtral context_bias 形式：空白/逗号替换为下划线，纯下划线丢弃。 */
+function voxtralContextBiasEntry(term: string): string {
+    const encoded = String(term || "").trim().replace(/[,\s]+/g, "_");
+    return encoded && !/^_+$/.test(encoded) ? encoded : "";
+}
+
+/** Voxtral context_bias 最终发送的词条（编码、去重并截断到 100 条）。 */
+export function voxtralContextBiasTerms(terms: readonly string[]): string[] {
+    const encoded = (terms || []).map(voxtralContextBiasEntry).filter(entry => entry.length > 0);
+    return dedupeTerms(encoded).slice(0, VOXTRAL_CONTEXT_BIAS_LIMIT);
+}
+
+/** 取编码后不超过 Voxtral context_bias 100 条上限的前缀（返回用户原始拼写，供提示）。 */
+export function termsWithinVoxtralContextBias(terms: readonly string[]): string[] {
+    const entries = new Set<string>();
+    const applied: string[] = [];
+    for (const term of terms || []) {
+        const entry = voxtralContextBiasEntry(term).toLowerCase();
+        if (entry && !entries.has(entry)) {
+            if (entries.size === VOXTRAL_CONTEXT_BIAS_LIMIT) break;
+            entries.add(entry);
+        }
+        applied.push(term);
+    }
+    return applied;
+}
+
 /** 按引擎机制与限额规划词典偏置请求；被丢弃词条会带原因，供界面提示。 */
 export function planDictionaryBias(
     engine: TranscribeEngineId,
@@ -189,6 +218,20 @@ export function planDictionaryBias(
                 mechanism: "prompt",
             },
             mechanism: "prompt",
+        };
+    }
+    if (engine === "voxtral") {
+        const applied = termsWithinVoxtralContextBias(terms);
+        const omitted = terms.slice(applied.length);
+        const entries = voxtralContextBiasTerms(applied);
+        return {
+            applied,
+            omitted,
+            ...(omitted.length ? {reason: "context-bias-limit" as const} : {}),
+            request: entries.length
+                ? {keyterms: entries, mechanism: "context_bias"}
+                : {},
+            mechanism: "context_bias",
         };
     }
     const mechanism = deepgramBiasMechanism(model);
@@ -246,7 +289,7 @@ export function describeDictionaryOmission(plan: DictionaryBiasPlan): string | n
         case "keyterm-token-budget":
             return `自定义词典：仅发送前 ${plan.applied.length}/${total} 个词（Deepgram keyterm 总 token 上限 ${DEEPGRAM_KEYTERM_TOKEN_LIMIT}，请缩短长词）。`;
         case "context-bias-limit":
-            return `自定义词典：仅发送前 ${plan.applied.length}/${total} 个词（单次上下文偏置最多 100 个词）。`;
+            return `自定义词典：仅发送前 ${plan.applied.length}/${total} 个词（单次上下文偏置最多 ${VOXTRAL_CONTEXT_BIAS_LIMIT} 个词）。`;
         case "prompt-window":
             return `自定义词典：仅 ${plan.applied.length}/${total} 个词能放入 Whisper 提示窗口，其余未发送，请精简词典。`;
     }
@@ -296,6 +339,10 @@ export function keepsDetectedLanguage(baselineLanguage: string | undefined, seco
 /** 将上下文路由到引擎的偏置通道：Deepgram 用词条表，其余用自然语句。 */
 export function planAdvancedBias(engine: TranscribeEngineId, context: GeneratedContext): AdvancedBiasPlan {
     if (engine === "deepgram") {
+        const keyterms = dedupeTerms(context.keyterms || []);
+        return keyterms.length ? {keyterms} : {};
+    }
+    if (engine === "voxtral") {
         const keyterms = dedupeTerms(context.keyterms || []);
         return keyterms.length ? {keyterms} : {};
     }

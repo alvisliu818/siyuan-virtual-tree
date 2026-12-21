@@ -52,6 +52,12 @@ const DEEPGRAM_RATES: readonly [string, number][] = [
     ["base", 0.0145],
 ];
 
+// Mistral Voxtral Transcribe 公开价目（USD/分钟）：voxtral-mini-transcribe-realtime $0.006，voxtral-mini $0.003
+const VOXTRAL_RATES: readonly [string, number][] = [
+    ["voxtral-mini-transcribe-realtime", 0.006],
+    ["voxtral-mini", 0.003],
+];
+
 const GEMINI_TOKEN_RATES: readonly [string, {
     audioInput: number;
     textInput: number;
@@ -123,6 +129,10 @@ export function resolveTranscriptionPricing(engine: AudioTranscribeEngine, model
     }
     if (engine === "deepgram") {
         const rate = matchRate(DEEPGRAM_RATES, model);
+        return rate === undefined ? null : {kind: "perMinute", usdPerMinute: rate};
+    }
+    if (engine === "voxtral") {
+        const rate = matchRate(VOXTRAL_RATES, model);
         return rate === undefined ? null : {kind: "perMinute", usdPerMinute: rate};
     }
     const rate = matchRate(GEMINI_TOKEN_RATES, model);
@@ -356,6 +366,7 @@ export function formatCostEstimate(estimate: CostEstimate): string {
 export function engineLabel(engine: AudioTranscribeEngine): string {
     if (engine === "deepgram") return "Deepgram";
     if (engine === "gemini") return "Google Gemini";
+    if (engine === "voxtral") return "Mistral Voxtral";
     return "OpenAI 兼容 Whisper";
 }
 
@@ -372,6 +383,12 @@ export function usageFromTranscriptResult(result: AudioTranscriptResult): Transc
         const duration = raw?.metadata?.duration;
         return typeof duration === "number" && Number.isFinite(duration) && duration >= 0
             ? {audioSeconds: duration}
+            : {};
+    }
+    if (result.engine === "voxtral") {
+        const seconds = raw?.usage?.seconds ?? raw?.usage?.duration;
+        return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
+            ? {audioSeconds: seconds}
             : {};
     }
     if (result.engine === "gemini") {
