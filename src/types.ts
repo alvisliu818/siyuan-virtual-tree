@@ -1,5 +1,8 @@
 import {DEFAULT_INDEX_BLACKLIST, DEFAULT_INDEX_WHITELIST} from "./utils/index-filter";
 import {DEFAULT_SYNC_PROFILE, DEFAULT_SYNC_SCOPE, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
+import {DEFAULT_TERMINAL_KEYMAPS, type TerminalKeymap} from "./utils/terminal-keymaps";
+
+export type TerminalRightClickAction = "default" | "copyPaste" | "paste" | "nothing";
 
 // 思源内核 /api/file/readDir 返回的目录项
 export interface DirEntry {
@@ -71,6 +74,12 @@ export interface EditorConfig {
     terminalScrollback: number; // 终端回滚缓冲行数
     terminalTheme: "dark" | "light" | "solarized" | "contrast"; // 终端配色
     terminalRestoreHistory: boolean; // 关闭/重开终端时保存并恢复历史
+    /** 终端页签标题前加「终端: 」前缀（对齐参考 terminal 的 showTerminalTabPrefix） */
+    terminalShowTitlePrefix: boolean;
+    /** 终端右键行为：default=显示上下文菜单；copyPaste=有选中复制否则粘贴；paste=仅粘贴；nothing=不响应 */
+    terminalRightClickAction: TerminalRightClickAction;
+    /** 自定义终端按键映射（缺省使用默认映射，见 utils/terminal-keymaps） */
+    terminalKeymaps: TerminalKeymap[];
     siyuanWorkspacePath: string; // 思源工作空间系统路径(用于终端工作目录转换)
     colorTheme: string; // 代码主题:""=自动(优先扩展主题);"__siyuan__"=思源配色;其他=主题 name
     iconTheme: string; // 图标主题:""=自动(第一个);"__none__"=思源内置图标;其他=扩展 id
@@ -665,6 +674,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     terminalScrollback: 5000,
     terminalTheme: "dark",
     terminalRestoreHistory: true,
+    terminalShowTitlePrefix: false,
+    terminalRightClickAction: "default",
+    terminalKeymaps: DEFAULT_TERMINAL_KEYMAPS.map(m => ({...m})),
     siyuanWorkspacePath: "", // 留空则自动从思源配置获取
     colorTheme: "", // 自动
     iconTheme: "", // 自动

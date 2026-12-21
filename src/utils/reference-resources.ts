@@ -592,6 +592,19 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
         newFeatures: "无",
         newVersion: "无（obsidian-my-obsidian 仍 0.2.53 / find-unlinked-files 仍 1.11.0）",
     },
+    "terminal": {
+        status: "included",
+        note: "0.6.338 对照参考 modules/terminal（3.28.0）按功能补齐终端按键映射、输出 Markdown 链接、页签重命名/标题前缀、右键行为、AltScreen/同步输出稳定性与终端命令（新增 src/utils/terminal-keymaps.ts、src/components/terminal-keymap-dialog.ts，修改 src/types.ts、src/utils/terminal-profiles.ts、src/tabs/terminal-tab.ts、src/index.ts、src/i18n/*.json）：默认 12 条按键映射与 9 种动作/平台筛选/归一化/冲突检测/首条命中执行，设置页按键映射管理弹窗（新增/编辑/录制/参数/平台/排序/删除/冲突阻止/恢复默认/保存）；输出圆括号与裸 .md 路径识别（CJK 双宽列、相对 cwd 拼接）与 xterm registerLinkProvider 点击 openMarkdown；页签自定义标题 localStorage syfe-terminal-custom-titles-v1 按历史 key 持久化、重命名对话框与 parent.updateTitle 同步、标题「终端: 」前缀开关；terminalRightClickAction default/copyPaste/paste/nothing；DEC 2026 同步输出 viewportY/baseY 恢复与 ?1049l AltScreen 退出 scrollToBottom；命令 terminalRename/terminalClear/terminalRestart/terminalClose。实测独立测试库+syfe-test 专用虚拟桌面 CDP 通过（39 项单元断言、live keymap 发送 KEYMAP_338、双链接打开 Markdown 夹具、同步输出 21/31→41/51、AltScreen 51/51、右键分支剪贴板读取、设置 UI/按键映射弹窗/4 条命令）。参考完成 2026-12-21 17:08，任务类型：功能补齐/功能迁移。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-21T17:08",
+        referencedFeatures: "默认按键映射 12 条（Shift+Enter→ESC CR、PageUp/PageDown/Home/End 滚动、macOS Natural Text Editing 7 条）与动作 ignore/passthrough/scrollLines/scrollPages/scrollToBottom/scrollToTop/sendEscapeSequence/sendHexCode/sendText；平台 win32/darwin/linux/null；归一化/冲突检测/匹配/首条命中；按键映射管理弹窗（新增/编辑/按键录制/参数/平台/上移下移/删除/冲突阻止/恢复默认/保存）；终端输出圆括号允许空格与裸 .md 路径识别、CJK 双宽列、相对 cwd 解析、registerLinkProvider 点击打开 Markdown；页签自定义标题 localStorage syfe-terminal-custom-titles-v1 按历史 key 持久化与同 key 实例同步、重命名对话框、parent.updateTitle、标题「终端: 」前缀开关；右键行为 default/copyPaste/paste/nothing；DEC 2026 同步输出滚动位置保护与 AltScreen 退出回底；命令面板终端重命名/清空/重启/关闭及 i18n。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / terminal@3.28.0",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "0.6.338 未参考/简化：不迁移参考 Developer console 模拟 JS 控制台、外部系统终端 profile、完整 ConPTY prewarm/Win32 input mode/Win32 键盘编码、Win32 Python 探测、iTerm2 全量预设导入 UI、右键/按键焦点拦截与思源全局热键交互细节、完整 HTML 保存视图（保留目标既有导出历史文本）；未新增模块目录或独立插件。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53 / terminal 仍 3.28.0）",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

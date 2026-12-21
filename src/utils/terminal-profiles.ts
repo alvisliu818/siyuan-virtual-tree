@@ -169,6 +169,7 @@ export const TERMINAL_THEME_NAMES = Object.keys(TERMINAL_THEMES) as TerminalThem
 
 const PROFILE_FILE = "terminal-profiles.json";
 const HISTORY_FILE = "terminal-history.json";
+const CUSTOM_TITLES_KEY = "syfe-terminal-custom-titles-v1";
 export const MAX_TERMINAL_HISTORY_LINES = 2000;
 const MAX_HISTORY_ENTRIES = 30;
 
@@ -178,6 +179,7 @@ let historyCache: TerminalHistoryDocument | null = null;
 let historyLoadPromise: Promise<TerminalHistoryDocument> | null = null;
 let historyWriteChain: Promise<void> = Promise.resolve();
 let historyWriteTimer: number | null = null;
+let customTitlesCache: Record<string, string> | null = null;
 
 function makeId(): string {
     return `tp${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -386,6 +388,55 @@ export function resolveTerminalAppearance(
 
 export function terminalHistoryKey(cwd: string, shell: string, profileId?: string): string {
     return `${profileId || "default"}::${String(cwd || "")}::${String(shell || "auto")}`;
+}
+
+// 终端页签手动重命名：按历史 key（profile/cwd/shell）存在本地，刷新与重开页签后恢复
+function loadCustomTitles(): Record<string, string> {
+    if (customTitlesCache) return customTitlesCache;
+    let parsed: any = null;
+    try {
+        const raw = window.localStorage.getItem(CUSTOM_TITLES_KEY);
+        if (raw) parsed = JSON.parse(raw);
+    } catch {
+        parsed = null;
+    }
+    const out: Record<string, string> = {};
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+            const title = String(v ?? "").trim();
+            if (k && title) out[k] = title;
+        }
+    }
+    customTitlesCache = out;
+    return out;
+}
+
+function saveCustomTitles(map: Record<string, string>): void {
+    customTitlesCache = {...map};
+    try {
+        if (Object.keys(map).length) window.localStorage.setItem(CUSTOM_TITLES_KEY, JSON.stringify(map));
+        else window.localStorage.removeItem(CUSTOM_TITLES_KEY);
+    } catch {
+        // 本地存储不可用时仅保留内存态
+    }
+}
+
+export function getTerminalCustomTitle(key: string): string {
+    if (!key) return "";
+    return loadCustomTitles()[key] || "";
+}
+
+export function setTerminalCustomTitle(key: string, title: string): void {
+    if (!key) return;
+    const next = {...loadCustomTitles()};
+    const clean = String(title ?? "").trim();
+    if (clean) next[key] = clean;
+    else delete next[key];
+    saveCustomTitles(next);
+}
+
+export function resetTerminalCustomTitlesCacheForTest(): void {
+    customTitlesCache = null;
 }
 
 function sanitizeHistory(raw: any): TerminalHistoryDocument {

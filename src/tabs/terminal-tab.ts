@@ -12,15 +12,23 @@ import {getNativeRequire} from "../utils/native-require";
 import {spawnBuiltinTerminal, isBuiltinTerminalAvailable, isPtyAvailable, BuiltinTerminalSession} from "../utils/builtin-terminal";
 import {writeFile} from "../api/file";
 import {
+    getTerminalCustomTitle,
     getTerminalHistoryEntry,
     getTerminalProfile,
     MAX_TERMINAL_HISTORY_LINES,
     resolveTerminalAppearance,
     saveTerminalHistoryEntry,
+    setTerminalCustomTitle,
     terminalHistoryKey,
     type TerminalAppearance,
     type TerminalProfile,
 } from "../utils/terminal-profiles";
+import {
+    applyTerminalKeymap,
+    findTerminalKeymap,
+    getEffectiveTerminalKeymaps,
+    getTerminalPlatform,
+} from "../utils/terminal-keymaps";
 
 // 终端 Tab 所需的插件接口
 export interface IPluginForTerminalTab {
@@ -28,6 +36,7 @@ export interface IPluginForTerminalTab {
     name: string;
     config: EditorConfig;
     getOpenedTab(): { [key: string]: any[] };
+    openMarkdown?(path: string): void;
 }
 
 export interface TerminalFindMatch {
@@ -88,6 +97,12 @@ interface TerminalTabInstance {
     _findController?: TerminalFindController;
     _historyKey?: string;
     _historyTimer?: number;
+    _customTitle?: string;
+    _restart?: () => void;
+    _useBuiltin?: boolean;
+    _linkProviderReady?: boolean;
+    _markdownLinkProvider?: { provideLinks(line: number, cb: (links: any[] | undefined) => void): void };
+    _stabilityAddonsReady?: boolean;
     _closed?: boolean;
     _plugin?: IPluginForTerminalTab;
 }
@@ -166,6 +181,55 @@ export function applyTerminalAppearance(plugin: IPluginForTerminalTab): void {
             inst._fit?.fit();
         } catch {
             // 忽略已销毁实例的刷新异常
+        }
+    }
+}
+
+/** 终端基础标题：手动重命名 > profile 名称 > cwd basename。 */
+function terminalBaseTitle(self: TerminalTabInstance): string {
+    if (self._customTitle) return self._customTitle;
+    if (self._profile?.name) return self._profile.name;
+    const cwd = self._cwd || self.data?.cwd || "/data";
+    return basename(cwd) || cwd;
+}
+
+function terminalTabDisplayTitle(self: TerminalTabInstance): string {
+    const base = terminalBaseTitle(self);
+    return self._plugin?.config?.terminalShowTitlePrefix === true ? `终端: ${base}` : base;
+}
+
+function refreshTerminalTitle(self: TerminalTabInstance): void {
+    const titleEl = self.element?.querySelector(".syfe-terminal__title") as HTMLElement | null;
+    if (titleEl) titleEl.textContent = terminalBaseTitle(self);
+    try {
+        self.parent?.updateTitle?.(terminalTabDisplayTitle(self));
+    } catch {
+        // 页签可能已销毁
+    }
+}
+
+/** 设置保存后同步标题前缀到已打开的终端 */
+export function applyTerminalTitleSettings(plugin: IPluginForTerminalTab): void {
+    for (const inst of activeTerminalInstances) {
+        if (!inst._closed) refreshTerminalTitle(inst);
+    }
+    for (const inst of plugin.getOpenedTab()[TERMINAL_TAB_TYPE] || []) {
+        refreshTerminalTitle(inst as TerminalTabInstance);
+    }
+}
+
+/** 重命名终端（空字符串清除自定义标题恢复自动标题），持久化并按历史 key 同步同类终端 */
+export function renameTerminalInstance(self: TerminalTabInstance, title: string): void {
+    const clean = String(title ?? "").trim();
+    const key = self._historyKey || "";
+    self._customTitle = clean;
+    if (key) setTerminalCustomTitle(key, clean);
+    refreshTerminalTitle(self);
+    if (key) {
+        for (const inst of activeTerminalInstances) {
+            if (inst === self || inst._closed || inst._historyKey !== key) continue;
+            inst._customTitle = clean;
+            refreshTerminalTitle(inst);
         }
     }
 }
@@ -537,6 +601,226 @@ function openSaveHistoryDialog(self: TerminalTabInstance): void {
     });
 }
 
+function openTerminalRenameDialog(self: TerminalTabInstance): void {
+    const autoTitle = self._profile?.name || basename(self._cwd || self.data?.cwd || "/data") || "终端";
+    const dialog = new Dialog({
+        title: "重命名终端",
+        content: `<div class="b3-dialog__content">
+            <div class="b3-dialog__form">
+                <label class="b3-label">终端名称（留空恢复自动标题）</label>
+                <input class="b3-text-field fn__block syfe-terminal__rename-input" value="${escapeHTML(self._customTitle || "")}" placeholder="${escapeHTML(autoTitle)}">
+                <div class="b3-label__text">自定义标题会应用到当前终端页签并记住，重新打开同一配置/目录的终端后仍会恢复。</div>
+            </div>
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel">取消</button>
+            <button class="b3-button b3-button--text">确定</button>
+        </div>`,
+    });
+    const input = dialog.element.querySelector(".syfe-terminal__rename-input") as HTMLInputElement;
+    const cancelBtn = dialog.element.querySelector(".b3-button--cancel") as HTMLButtonElement;
+    const okBtn = dialog.element.querySelector(".b3-button--text") as HTMLButtonElement;
+    const submit = () => {
+        renameTerminalInstance(self, input?.value || "");
+        dialog.destroy();
+    };
+    cancelBtn?.addEventListener("click", () => dialog.destroy());
+    okBtn?.addEventListener("click", submit);
+    input?.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            submit();
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            dialog.destroy();
+        }
+    });
+    window.setTimeout(() => {
+        input?.focus();
+        input?.select();
+    }, 0);
+}
+
+// 终端缓冲区里识别库内 Markdown 路径（对齐参考 terminal 的 VaultFileLinksAddon）：
+//   1. 圆括号包裹（允许空格）：(notes/My File.md)
+//   2. 裸路径（不含空白）：notes/some/file.md
+export interface TerminalMarkdownLinkRange {
+    text: string;
+    start: number;
+    end: number;
+    path: string;
+}
+
+function charDisplayWidth(cp: number): number {
+    if (cp === 0) return 0;
+    if (cp < 32 || (cp >= 0x7f && cp < 0xa0)) return 0;
+    if (
+        (cp >= 0x1100 && cp <= 0x115f)
+        || (cp >= 0x2e80 && cp <= 0xa4cf)
+        || (cp >= 0xac00 && cp <= 0xd7a3)
+        || (cp >= 0xf900 && cp <= 0xfaff)
+        || (cp >= 0xfe10 && cp <= 0xfe19)
+        || (cp >= 0xfe30 && cp <= 0xfe6f)
+        || (cp >= 0xff00 && cp <= 0xff60)
+        || (cp >= 0xffe0 && cp <= 0xffe6)
+        || (cp >= 0x1f300 && cp <= 0x1faff)
+        || (cp >= 0x20000 && cp <= 0x3fffd)
+    ) return 2;
+    return 1;
+}
+
+export function terminalVisualColumn(text: string, charIndex: number): number {
+    let col = 0;
+    for (let i = 0; i < charIndex && i < text.length;) {
+        const cp = text.codePointAt(i) ?? 0;
+        col += charDisplayWidth(cp);
+        i += cp > 0xffff ? 2 : 1;
+    }
+    return col;
+}
+
+export function resolveTerminalMarkdownPath(rawPath: string, cwd?: string): string {
+    let path = String(rawPath ?? "").trim().replace(/\\/g, "/");
+    if (!path) return "";
+    if (/^[A-Za-z]:\//.test(path) || path.startsWith("/")) return path;
+    const base = String(cwd || "/data").trim().replace(/\\/g, "/").replace(/\/+$/, "") || "/data";
+    path = `${base}/${path}`;
+    return path.replace(/\/\.\//g, "/").replace(/\/{2,}/g, "/");
+}
+
+export function findTerminalMarkdownLinkRanges(lineText: string): TerminalMarkdownLinkRange[] {
+    const out: TerminalMarkdownLinkRange[] = [];
+    const parenRanges: Array<{start: number; end: number}> = [];
+    const parenRe = /\(([^)\n]+\.md)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = parenRe.exec(lineText)) !== null) {
+        if (!m[1]) continue;
+        const start = m.index + 1;
+        const end = start + m[1].length;
+        parenRanges.push({start, end});
+        out.push({text: m[1], start, end, path: m[1]});
+    }
+    const bareRe = /(?:^|[\s"'])([^\s"'()[\]{}<>|\\:]+\.md)(?=[\s"'()[\]{}<>|\\:,;]|$)/gm;
+    while ((m = bareRe.exec(lineText)) !== null) {
+        if (!m[1]) continue;
+        const prefixLen = m[0].length - m[1].length;
+        const start = m.index + prefixLen;
+        const end = start + m[1].length;
+        if (parenRanges.some(r => start >= r.start && end <= r.end)) continue;
+        out.push({text: m[1], start, end, path: m[1]});
+    }
+    out.sort((a, b) => a.start - b.start);
+    return out;
+}
+
+function installTerminalMarkdownLinks(term: Terminal, self: TerminalTabInstance): void {
+    if (!self._plugin || typeof self._plugin.openMarkdown !== "function") return;
+    try {
+        const providerDef = {
+            provideLinks(bufferLineNumber: number, callback: (links: any[] | undefined) => void) {
+                const line = term.buffer.active.getLine(bufferLineNumber - 1);
+                if (!line) {
+                    callback([]);
+                    return;
+                }
+                const lineText = line.translateToString(true);
+                const cwd = self._cwd || self.data?.cwd || "/data";
+                const links = findTerminalMarkdownLinkRanges(lineText).map(r => {
+                    const startX = terminalVisualColumn(lineText, r.start) + 1;
+                    const endX = terminalVisualColumn(lineText, r.end);
+                    return {
+                        range: {
+                            start: {x: startX, y: bufferLineNumber},
+                            end: {x: endX, y: bufferLineNumber},
+                        },
+                        text: r.text,
+                        activate(_event: MouseEvent, text: string): void {
+                            const target = resolveTerminalMarkdownPath(text || r.text, cwd);
+                            try {
+                                self._plugin?.openMarkdown?.(target);
+                            } catch (err) {
+                                console.warn("[terminal] 打开 Markdown 链接失败:", err);
+                            }
+                        },
+                    };
+                });
+                callback(links);
+            },
+        };
+        const disposable = term.registerLinkProvider(providerDef);
+        self._disposables?.push(() => disposable.dispose());
+        self._markdownLinkProvider = providerDef;
+        self._linkProviderReady = true;
+    } catch {
+        // 旧版 xterm 不支持 link provider 时忽略
+    }
+}
+
+// 全屏 TUI 退出 alt-screen 后回到缓冲区底部，并修复 DEC 2026 同步输出块内
+// xterm 6.x 滚动位置漂移（参考 terminal 的 AltScreenExitAddon / SynchronizedOutputScrollAddon）。
+function installTerminalStabilityAddons(term: Terminal, self: TerminalTabInstance): void {
+    try {
+        let syncDepth = 0;
+        let savedViewportY = 0;
+        let savedBaseY = 0;
+        let savedAtBottom = false;
+
+        const beginHandler = term.parser.registerCsiHandler({prefix: "?", final: "h"}, (params) => {
+            if (params[0] === 2026) {
+                if (syncDepth === 0) {
+                    const active = term.buffer.active;
+                    savedViewportY = active.viewportY;
+                    savedBaseY = active.baseY;
+                    savedAtBottom = active.viewportY >= active.baseY;
+                }
+                syncDepth++;
+            }
+            return false;
+        });
+        const endHandler = term.parser.registerCsiHandler({prefix: "?", final: "l"}, (params) => {
+            if (params[0] === 2026 && syncDepth > 0) {
+                syncDepth--;
+                if (syncDepth === 0) {
+                    const vY = savedViewportY;
+                    const bY = savedBaseY;
+                    const atBottom = savedAtBottom;
+                    queueMicrotask(() => {
+                        if (self._closed) return;
+                        try {
+                            if (atBottom) {
+                                term.scrollToBottom();
+                            } else {
+                                const active = term.buffer.active;
+                                const delta = active.baseY - bY;
+                                term.scrollToLine(Math.min(Math.max(0, vY + delta), active.baseY));
+                            }
+                        } catch {
+                            // 终端已销毁
+                        }
+                    });
+                }
+            } else if (params[0] === 1049) {
+                window.setTimeout(() => {
+                    if (self._closed) return;
+                    try {
+                        term.scrollToBottom();
+                    } catch {
+                        // 终端已销毁
+                    }
+                }, 0);
+            }
+            return false;
+        });
+        self._disposables?.push(() => {
+            beginHandler.dispose();
+            endHandler.dispose();
+        });
+        self._stabilityAddonsReady = true;
+    } catch {
+        // 旧版 xterm 没有 parser.registerCsiHandler 时忽略
+    }
+}
+
 function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBuiltin: boolean): void {
     e.preventDefault();
     e.stopPropagation();
@@ -565,9 +849,14 @@ function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBu
         click: () => self._term?.clear(),
     });
     menu.addItem({
+        label: "重命名终端…",
+        click: () => openTerminalRenameDialog(self),
+    });
+    menu.addItem({
         label: "重启终端",
         click: () => {
-            if (useBuiltin) connectBuiltin(self, true);
+            if (self._restart) self._restart();
+            else if (useBuiltin) connectBuiltin(self, true);
             else connectServer(self, true);
         },
     });
@@ -581,8 +870,14 @@ function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBu
 function installTerminalInteractions(self: TerminalTabInstance, container: HTMLElement, useBuiltin: boolean): void {
     const term = self._term;
     if (!term) return;
-    // Ctrl+Shift+F 查找 / K 清空 / C 复制 / V 粘贴
+    // 自定义按键映射（来自配置；按列表顺序首条命中）+ 内置终端快捷键
     term.attachCustomKeyEventHandler((e) => {
+        const keymaps = getEffectiveTerminalKeymaps(self._plugin?.config?.terminalKeymaps);
+        const mapping = findTerminalKeymap(e, keymaps, getTerminalPlatform());
+        if (mapping) {
+            if (e.type !== "keydown") return mapping.action === "passthrough";
+            return applyTerminalKeymap(term, mapping);
+        }
         if (e.type !== "keydown") return true;
         const mod = e.ctrlKey || e.metaKey;
         const key = String(e.key || "").toLowerCase();
@@ -611,9 +906,31 @@ function installTerminalInteractions(self: TerminalTabInstance, container: HTMLE
     const onMouseDown = () => setActiveTerminal(self);
     container.addEventListener("mousedown", onMouseDown);
     self._disposables?.push(() => container.removeEventListener("mousedown", onMouseDown));
-    const onContextMenu = (e: MouseEvent) => openTerminalContextMenu(self, e, useBuiltin);
+    const onContextMenu = (e: MouseEvent) => {
+        const action = self._plugin?.config?.terminalRightClickAction || "default";
+        if (action === "nothing") {
+            e.preventDefault();
+            e.stopPropagation();
+            return;
+        }
+        if (action === "copyPaste" || action === "paste") {
+            e.preventDefault();
+            e.stopPropagation();
+            setActiveTerminal(self);
+            if (action === "copyPaste" && term.hasSelection()) {
+                copyTerminalSelection(self);
+                term.clearSelection();
+            } else {
+                void pasteIntoTerminal(self, useBuiltin);
+            }
+            return;
+        }
+        openTerminalContextMenu(self, e, useBuiltin);
+    };
     container.addEventListener("contextmenu", onContextMenu);
     self._disposables?.push(() => container.removeEventListener("contextmenu", onContextMenu));
+    installTerminalMarkdownLinks(term, self);
+    installTerminalStabilityAddons(term, self);
 }
 
 // 创建终端 Tab 配置
@@ -627,6 +944,8 @@ export function createTerminalTabConfig(plugin: IPluginForTerminalTab) {
             const profile = this._profileId ? getTerminalProfile(this._profileId) : null;
             this._profile = profile;
             this._shellOverride = profile?.shell || this.data?.shell || "";
+            this._historyKey = terminalHistoryKey(siyuanCwd, this._shellOverride || "auto", this._profileId || undefined);
+            this._customTitle = getTerminalCustomTitle(this._historyKey);
             this._disposables = [];
             this._closed = false;
             this._plugin = plugin;
@@ -649,11 +968,12 @@ export function createTerminalTabConfig(plugin: IPluginForTerminalTab) {
             const backendLabel = useBuiltin ? (ptyAvailable ? "PTY" : "管道") : "服务";
             const appearance = resolveTerminalAppearance(plugin.config, profile);
             this._appearance = appearance;
+            this._useBuiltin = useBuiltin;
 
             this.element.innerHTML = `
                 <div class="syfe-terminal">
                     <div class="syfe-terminal__header">
-                        <span class="syfe-terminal__title">${escapeHTML(profile?.name || basename(siyuanCwd) || siyuanCwd)}</span>
+                        <span class="syfe-terminal__title">${escapeHTML(terminalBaseTitle(this))}</span>
                         <span class="syfe-terminal__status" data-status="connecting">连接中...</span>
                         <span class="syfe-terminal__backend">${backendLabel}</span>
                         <span class="fn__flex-1"></span>
@@ -702,7 +1022,6 @@ export function createTerminalTabConfig(plugin: IPluginForTerminalTab) {
                 theme: appearance.theme,
             });
             this._term = term;
-            this._historyKey = terminalHistoryKey(siyuanCwd, this._shellOverride || "auto", this._profileId || undefined);
             activeTerminalInstances.add(this);
             setActiveTerminal(this);
 
@@ -717,6 +1036,11 @@ export function createTerminalTabConfig(plugin: IPluginForTerminalTab) {
             }
 
             const self = this;
+            self._restart = () => {
+                if (useBuiltin) connectBuiltin(self, true);
+                else connectServer(self, true);
+            };
+            refreshTerminalTitle(self);
             // 本地引用,避免 self._disposables 的可选属性窄化报错
             const disposables: Array<() => void> = self._disposables || [];
             self._disposables = disposables;
@@ -762,11 +1086,9 @@ export function createTerminalTabConfig(plugin: IPluginForTerminalTab) {
                 const actionEl = target.closest("[data-action]") as HTMLElement;
                 if (!actionEl) return;
                 if (actionEl.dataset.action === "restart") {
-                    if (useBuiltin) {
-                        connectBuiltin(self, true);
-                    } else {
-                        connectServer(self, true);
-                    }
+                    if (self._restart) self._restart();
+                    else if (useBuiltin) connectBuiltin(self, true);
+                    else connectServer(self, true);
                 } else if (actionEl.dataset.action === "find") {
                     self._findController?.open();
                 }
@@ -1066,6 +1388,55 @@ export function openTerminalFindInActive(plugin?: IPluginForTerminalTab, query?:
     return inst._findController.open(query, caseSensitive);
 }
 
+export function openTerminalRenameInActive(plugin?: IPluginForTerminalTab): boolean {
+    const inst = getActiveTerminalInstance(plugin);
+    if (!inst) {
+        showMessage("没有打开的终端", 2200, "info");
+        return false;
+    }
+    setActiveTerminal(inst);
+    openTerminalRenameDialog(inst);
+    return true;
+}
+
+export function clearActiveTerminal(plugin?: IPluginForTerminalTab): boolean {
+    const inst = getActiveTerminalInstance(plugin);
+    if (!inst?._term) {
+        showMessage("没有打开的终端", 2200, "info");
+        return false;
+    }
+    setActiveTerminal(inst);
+    inst._term.clear();
+    return true;
+}
+
+export function restartActiveTerminal(plugin?: IPluginForTerminalTab): boolean {
+    const inst = getActiveTerminalInstance(plugin);
+    if (!inst) {
+        showMessage("没有打开的终端", 2200, "info");
+        return false;
+    }
+    setActiveTerminal(inst);
+    if (inst._restart) inst._restart();
+    else if (inst._useBuiltin) connectBuiltin(inst, true);
+    else connectServer(inst, true);
+    return true;
+}
+
+export function closeActiveTerminal(plugin?: IPluginForTerminalTab): boolean {
+    const inst = getActiveTerminalInstance(plugin);
+    if (!inst) {
+        showMessage("没有打开的终端", 2200, "info");
+        return false;
+    }
+    const parent: any = inst.parent;
+    if (parent && typeof parent.close === "function") {
+        parent.close();
+        return true;
+    }
+    return false;
+}
+
 export function getTerminalTestState(): any {
     const inst = getActiveTerminalInstance();
     if (!inst || !inst._term) return null;
@@ -1076,8 +1447,16 @@ export function getTerminalTestState(): any {
         shell: inst._shellOverride,
         profileId: inst._profileId || "",
         profileName: inst._profile?.name || "",
+        customTitle: inst._customTitle || "",
+        headerTitle: (inst.element?.querySelector(".syfe-terminal__title") as HTMLElement | null)?.textContent || "",
+        tabTitle: terminalTabDisplayTitle(inst),
+        linkProviderReady: inst._linkProviderReady === true,
+        stabilityAddonsReady: inst._stabilityAddonsReady === true,
         lines: serializeTerminalBuffer(term, 100000),
         lineCount: term.buffer.active.length,
+        viewportY: term.buffer.active.viewportY,
+        baseY: term.buffer.active.baseY,
+        atBottom: term.buffer.active.viewportY >= term.buffer.active.baseY,
         fontSize: opts.fontSize,
         fontFamily: opts.fontFamily,
         cursorStyle: opts.cursorStyle,
@@ -1087,6 +1466,77 @@ export function getTerminalTestState(): any {
         find: inst._findController?.state() || null,
         historyKey: inst._historyKey || "",
     };
+}
+
+export function renameActiveTerminalForTest(title: string): boolean {
+    const inst = getActiveTerminalInstance();
+    if (!inst) return false;
+    renameTerminalInstance(inst, title);
+    return true;
+}
+
+export function terminalMarkdownLinksForTest(lineText: string, cwd = "/data"): any[] {
+    return findTerminalMarkdownLinkRanges(lineText).map(r => ({
+        text: r.text,
+        start: r.start,
+        end: r.end,
+        path: resolveTerminalMarkdownPath(r.text, cwd),
+        startX: terminalVisualColumn(lineText, r.start) + 1,
+        endX: terminalVisualColumn(lineText, r.end),
+    }));
+}
+
+export function inspectActiveTerminalLinksForTest(lineNumber: number): Promise<any[]> {
+    const inst = getActiveTerminalInstance();
+    const provider = inst?._markdownLinkProvider;
+    if (!provider) return Promise.resolve([]);
+    return new Promise(resolve => {
+        provider.provideLinks(lineNumber, links => {
+            resolve((links || []).map((l: any) => ({
+                text: l.text,
+                startX: l.range?.start?.x,
+                startY: l.range?.start?.y,
+                endX: l.range?.end?.x,
+                endY: l.range?.end?.y,
+                activatable: typeof l.activate === "function",
+            })));
+        });
+    });
+}
+
+export function activateActiveTerminalLinkForTest(lineNumber: number, index = 0): Promise<boolean> {
+    const inst = getActiveTerminalInstance();
+    const provider = inst?._markdownLinkProvider;
+    if (!provider) return Promise.resolve(false);
+    return new Promise(resolve => {
+        provider.provideLinks(lineNumber, links => {
+            const link = (links || [])[index];
+            if (!link || typeof link.activate !== "function") {
+                resolve(false);
+                return;
+            }
+            try {
+                link.activate(new MouseEvent("click"), link.text);
+                resolve(true);
+            } catch {
+                resolve(false);
+            }
+        });
+    });
+}
+
+export function writeActiveTerminalOutputForTest(data: string): boolean {
+    const inst = getActiveTerminalInstance();
+    if (!inst?._term || inst._closed) return false;
+    inst._term.write(data);
+    return true;
+}
+
+export function scrollActiveTerminalForTest(lines: number): boolean {
+    const inst = getActiveTerminalInstance();
+    if (!inst?._term || inst._closed) return false;
+    inst._term.scrollLines(lines);
+    return true;
 }
 
 export function openFindInActiveTerminalForTest(query: string, caseSensitive = false): TerminalFindState | null {

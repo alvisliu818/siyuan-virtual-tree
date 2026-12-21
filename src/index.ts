@@ -163,7 +163,12 @@ import {
     openTerminalTab,
     applyTerminalStatusBarVisibility,
     applyTerminalAppearance,
+    applyTerminalTitleSettings,
     openTerminalFindInActive,
+    openTerminalRenameInActive,
+    clearActiveTerminal,
+    restartActiveTerminal,
+    closeActiveTerminal,
     openSaveActiveTerminalHistoryDialog,
     getTerminalTestState,
     openFindInActiveTerminalForTest,
@@ -171,6 +176,12 @@ import {
     closeFindInActiveTerminalForTest,
     saveActiveTerminalHistoryForTest,
     selectActiveTerminalFromPluginForTest,
+    renameActiveTerminalForTest,
+    terminalMarkdownLinksForTest,
+    inspectActiveTerminalLinksForTest,
+    activateActiveTerminalLinkForTest,
+    writeActiveTerminalOutputForTest,
+    scrollActiveTerminalForTest,
 } from "./tabs/terminal-tab";
 import {
     initTerminalProfiles,
@@ -181,7 +192,19 @@ import {
     resetTerminalHistoryCacheForTest,
     resetTerminalProfilesCacheForTest,
 } from "./utils/terminal-profiles";
+import {
+    applyTerminalKeymap,
+    decodeTerminalKeymapHex,
+    decodeTerminalKeymapText,
+    DEFAULT_TERMINAL_KEYMAPS,
+    findTerminalKeymap,
+    formatTerminalKeymapShortcut,
+    getEffectiveTerminalKeymaps,
+    sanitizeTerminalKeymaps,
+    terminalKeymapMatches,
+} from "./utils/terminal-keymaps";
 import {openTerminalProfileDialog, openTerminalProfilePicker} from "./components/terminal-profile-dialog";
+import {openTerminalKeymapDialog} from "./components/terminal-keymap-dialog";
 import {createMountTreeTabConfig, openMountTreeTab} from "./tabs/mount-tree-tab";
 import {initDocProperties, destroyDocProperties, notifyDocPropertiesConfigChanged, createDocPropertiesDockConfig, getCurrentDocId} from "./doc-properties";
 import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
@@ -1800,6 +1823,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private drawioFixedFolderInput?: HTMLInputElement;
     private drawioPngScaleSelect?: HTMLSelectElement;
     private terminalRestoreHistoryInput?: HTMLInputElement;
+    private terminalShowTitlePrefixInput?: HTMLInputElement;
+    private terminalRightClickSelect?: HTMLSelectElement;
     private colorThemeSelect?: HTMLSelectElement;
     private iconThemeSelect?: HTMLSelectElement;
     // 顶栏「扩展市场」图标:元素引用(显隐控制)+ 设置面板开关
@@ -4932,6 +4957,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "terminalSaveHistory",
             hotkey: "",
             callback: () => openSaveActiveTerminalHistoryDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "terminalRename",
+            hotkey: "",
+            callback: () => openTerminalRenameInActive(this as any),
+        });
+        this.addCommand({
+            langKey: "terminalClear",
+            hotkey: "",
+            callback: () => clearActiveTerminal(this as any),
+        });
+        this.addCommand({
+            langKey: "terminalRestart",
+            hotkey: "",
+            callback: () => restartActiveTerminal(this as any),
+        });
+        this.addCommand({
+            langKey: "terminalClose",
+            hotkey: "",
+            callback: () => closeActiveTerminal(this as any),
         });
 
         // 命令:打开习惯与目标面板(功能开关关闭时提示而不是静默)
@@ -8877,6 +8922,75 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     saveActiveTerminalHistoryForTest(path: string): Promise<string> {
         return saveActiveTerminalHistoryForTest(path);
+    }
+
+    getTerminalKeymapsForTest(): any[] {
+        return getEffectiveTerminalKeymaps(this.config.terminalKeymaps);
+    }
+
+    async saveTerminalKeymapsForTest(list: any[]): Promise<any[]> {
+        this.config.terminalKeymaps = sanitizeTerminalKeymaps(list);
+        await saveConfig(this as any, this.config);
+        return getEffectiveTerminalKeymaps(this.config.terminalKeymaps);
+    }
+
+    terminalKeymapHelpersForTest(): any {
+        return {
+            defaults: DEFAULT_TERMINAL_KEYMAPS,
+            sanitizeTerminalKeymaps,
+            getEffectiveTerminalKeymaps,
+            findTerminalKeymap,
+            terminalKeymapMatches,
+            formatTerminalKeymapShortcut,
+            decodeTerminalKeymapHex,
+            decodeTerminalKeymapText,
+            applyTerminalKeymap,
+        };
+    }
+
+    renameActiveTerminalForTest(title: string): boolean {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return renameActiveTerminalForTest(title);
+    }
+
+    terminalMarkdownLinksForTest(line: string, cwd = "/data"): any[] {
+        return terminalMarkdownLinksForTest(line, cwd);
+    }
+
+    inspectActiveTerminalLinksForTest(lineNumber: number): Promise<any[]> {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return inspectActiveTerminalLinksForTest(lineNumber);
+    }
+
+    activateActiveTerminalLinkForTest(lineNumber: number, index = 0): Promise<boolean> {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return activateActiveTerminalLinkForTest(lineNumber, index);
+    }
+
+    writeActiveTerminalOutputForTest(data: string): boolean {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return writeActiveTerminalOutputForTest(data);
+    }
+
+    scrollActiveTerminalForTest(lines: number): boolean {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return scrollActiveTerminalForTest(lines);
+    }
+
+    openTerminalRenameDialogForTest(): boolean {
+        return openTerminalRenameInActive(this as any);
+    }
+
+    clearActiveTerminalForTest(): boolean {
+        return clearActiveTerminal(this as any);
+    }
+
+    restartActiveTerminalForTest(): boolean {
+        return restartActiveTerminal(this as any);
+    }
+
+    closeActiveTerminalForTest(): boolean {
+        return closeActiveTerminal(this as any);
     }
 
     // 测试/诊断用:读取当前媒体页签状态、播放偏好与核心工具
@@ -13159,6 +13273,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.terminalRestoreHistoryInput.className = "b3-switch";
         addRow("terminal", "保存并恢复终端历史", "关闭或重开同一配置/目录的终端时自动恢复上次回滚缓冲区文本；可在终端内右键保存历史为文件", this.terminalRestoreHistoryInput);
 
+        this.terminalShowTitlePrefixInput = document.createElement("input");
+        this.terminalShowTitlePrefixInput.type = "checkbox";
+        this.terminalShowTitlePrefixInput.className = "b3-switch";
+        addRow("terminal", "页签标题加「终端: 」前缀", "对齐参考 terminal 的 showTerminalTabPrefix：终端页签标题显示为「终端: 名称」而非仅名称；保存后立即对所有已打开终端生效", this.terminalShowTitlePrefixInput);
+
+        this.terminalRightClickSelect = document.createElement("select");
+        this.terminalRightClickSelect.className = "b3-select";
+        this.terminalRightClickSelect.innerHTML = `
+            <option value="default">显示上下文菜单（默认）</option>
+            <option value="copyPaste">有选中则复制，否则粘贴</option>
+            <option value="paste">仅粘贴</option>
+            <option value="nothing">不响应右键</option>`;
+        addRow("terminal", "终端右键行为", "对齐参考 terminal 的 rightClickAction；默认保留插件的终端右键菜单（查找/复制/粘贴/重命名/清空/重启/保存历史）", this.terminalRightClickSelect);
+
+        const terminalKeymapsBtn = document.createElement("button");
+        terminalKeymapsBtn.className = "b3-button b3-button--outline";
+        terminalKeymapsBtn.textContent = "管理终端按键映射…";
+        terminalKeymapsBtn.addEventListener("click", () => {
+            void openTerminalKeymapDialog(
+                () => getEffectiveTerminalKeymaps(this.config.terminalKeymaps),
+                async (list) => {
+                    this.config.terminalKeymaps = sanitizeTerminalKeymaps(list);
+                    await saveConfig(this as any, this.config);
+                },
+            );
+        });
+        addRow("terminal", "终端按键映射", "对齐参考 terminal 的 keymappings：按平台配置按键组合→忽略/交给终端/滚动/发送 ESC 序列/十六进制字节/文本；内置 Shift+Enter→ESC CR 与 macOS Natural Text Editing 默认映射；可在终端中按 Ctrl+Shift+K 清空", terminalKeymapsBtn);
+
         // ---------- 外观 ----------
         this.colorThemeSelect = document.createElement("select");
         this.colorThemeSelect.className = "b3-select";
@@ -13954,6 +14096,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.terminalScrollbackInput) this.terminalScrollbackInput.value = String(this.config.terminalScrollback ?? 5000);
         if (this.terminalThemeSelect) this.terminalThemeSelect.value = this.config.terminalTheme || "dark";
         if (this.terminalRestoreHistoryInput) this.terminalRestoreHistoryInput.checked = this.config.terminalRestoreHistory !== false;
+        if (this.terminalShowTitlePrefixInput) this.terminalShowTitlePrefixInput.checked = this.config.terminalShowTitlePrefix === true;
+        if (this.terminalRightClickSelect) this.terminalRightClickSelect.value = this.config.terminalRightClickAction || "default";
         if (this.markdownModeSelect) this.markdownModeSelect.value = this.config.markdownDefaultMode || "live";
         if (this.markdownAutoSaveSelect) this.markdownAutoSaveSelect.value = String(this.config.markdownAutoSaveSeconds || 0);
         if (this.statusIndicatorEnabledInput) this.statusIndicatorEnabledInput.checked = this.config.statusIndicatorEnabled !== false;
@@ -14563,6 +14707,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             terminalScrollback: Math.max(100, Math.min(100000, parseInt(this.terminalScrollbackInput?.value || "5000", 10) || 5000)),
             terminalTheme: (this.terminalThemeSelect?.value as "dark" | "light" | "solarized" | "contrast") || "dark",
             terminalRestoreHistory: this.terminalRestoreHistoryInput?.checked ?? true,
+            terminalShowTitlePrefix: this.terminalShowTitlePrefixInput?.checked ?? false,
+            terminalRightClickAction: (this.terminalRightClickSelect?.value as EditorConfig["terminalRightClickAction"]) || "default",
+            terminalKeymaps: sanitizeTerminalKeymaps(this.config.terminalKeymaps),
             siyuanWorkspacePath: (this.siyuanWorkspacePathInput?.value || "").trim(),
             colorTheme: this.colorThemeSelect?.value || "",
             iconTheme: this.iconThemeSelect?.value || "",
@@ -15092,6 +15239,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 终端状态栏显隐与外观立即对所有已打开的终端生效
         applyTerminalStatusBarVisibility(this as any);
         applyTerminalAppearance(this as any);
+        applyTerminalTitleSettings(this as any);
         // 新标签页分区顺序 / 条目排序 / 速览卡片顺序:已打开的起始页立即重绘
         window.dispatchEvent(new CustomEvent(START_PAGE_CHANGED_EVENT));
         // 文档属性:文档内显隐重扫 + 所有面板按新 schema 重绘
