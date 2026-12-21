@@ -22,6 +22,8 @@ import {
     removeChapterProfile,
     saveAudioChapterSettings,
     selectedChapterProfile,
+    setChapterProfileSource,
+    syncChapterProfileNotes,
     upsertChapterProfile,
     type AudioChapterSettings,
     type ChapterGuidanceProfile,
@@ -29,6 +31,7 @@ import {
     type GeneratedChapter,
     type TimedLine,
 } from "../utils/audio-chapters";
+import {normalizeProfileSourcePath, readProfileNoteBody} from "../utils/audio-profile-notes";
 
 function esc(s: unknown): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -73,9 +76,17 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
                 <button class="b3-button b3-button--outline" data-act="save-profile">保存配置</button>
                 <button class="b3-button b3-button--text" data-act="delete-profile" disabled>删除配置</button>
             </div>
+            <div class="syfe-audio-chapters__profilesource">
+                <label>来源笔记（可选）
+                    <input class="b3-text-field" data-role="profile-source" placeholder="留空为手填指引；或填 .md 笔记路径，正文读取自笔记并忽略 frontmatter" autocomplete="off">
+                </label>
+                <button class="b3-button b3-button--outline" data-act="source-read">从笔记读取</button>
+                <button class="b3-button b3-button--outline" data-act="source-open">打开笔记</button>
+                <button class="b3-button b3-button--outline" data-act="source-clear">清除来源</button>
+            </div>
             <label class="syfe-audio-chapters__label" for="syfe-audio-chapters-guidance">章节划分提示（可选）</label>
-            <input id="syfe-audio-chapters-guidance" class="b3-text-field syfe-audio-chapters__guidance" data-role="guidance" placeholder="例如：按主题划分，每章 2–5 分钟；突出操作步骤" autocomplete="off">
-            <div class="syfe-audio-chapters__hint">选择「不使用配置」并填写名称可新建配置；选中已有配置时保存会更新它。选中的指引配置与章节模型会被记住，在转写弹窗勾选「转写完成后自动生成 AI 章节」后，后台自动生成也会沿用这套配置。</div>
+            <textarea id="syfe-audio-chapters-guidance" class="b3-text-field syfe-audio-chapters__guidance" data-role="guidance" rows="2" placeholder="例如：按主题划分，每章 2–5 分钟；突出操作步骤"></textarea>
+            <div class="syfe-audio-chapters__hint">选择「不使用配置」并填写名称可新建配置；选中已有配置时保存会更新它。指引正文可绑定到 .md 来源笔记，每次生成前读取最新正文（缺失时沿用上次正文）。选中的指引配置与章节模型会被记住，在转写弹窗勾选「转写完成后自动生成 AI 章节」后，后台自动生成也会沿用这套配置。</div>
             <div class="syfe-audio-chapters__status" data-role="status"></div>
             <div class="syfe-audio-chapters__preview" data-role="preview"></div>
             <div class="syfe-audio-chapters__actions">
@@ -93,8 +104,12 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
     const transcriptEl = el.querySelector("[data-role='transcript']") as HTMLTextAreaElement;
     const profileSelectEl = el.querySelector("[data-role='profile-select']") as HTMLSelectElement;
     const profileNameEl = el.querySelector("[data-role='profile-name']") as HTMLInputElement;
+    const profileSourceEl = el.querySelector("[data-role='profile-source']") as HTMLInputElement;
     const deleteProfileBtn = el.querySelector("[data-act='delete-profile']") as HTMLButtonElement;
-    const guidanceEl = el.querySelector("[data-role='guidance']") as HTMLInputElement;
+    const sourceReadBtn = el.querySelector("[data-act='source-read']") as HTMLButtonElement;
+    const sourceOpenBtn = el.querySelector("[data-act='source-open']") as HTMLButtonElement;
+    const sourceClearBtn = el.querySelector("[data-act='source-clear']") as HTMLButtonElement;
+    const guidanceEl = el.querySelector("[data-role='guidance']") as HTMLTextAreaElement;
     const statusEl = el.querySelector("[data-role='status']") as HTMLElement;
     const previewEl = el.querySelector("[data-role='preview']") as HTMLElement;
     const generateBtn = el.querySelector("[data-act='generate']") as HTMLButtonElement;
@@ -110,6 +125,8 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
     let loadedLines: TimedLine[] | null = null;
     let pending: GeneratedChapter[] = [];
     let mediaDuration: number | null = duration;
+    const profileUnread = new Set<string>();
+    let profileToken = 0;
     const baseName = String(path || "").split(/[\\/]/).pop() || path;
     mediaEl.textContent = `当前媒体：${baseName}`;
 
@@ -123,6 +140,16 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         return chapterSettings.profiles.find(p => p.id === id) || null;
     };
 
+    const updateProfileSourceUi = () => {
+        const profile = profileById(profileSelectEl.value);
+        profileSourceEl.value = profile?.sourcePath || "";
+        profileSourceEl.disabled = !profile;
+        sourceReadBtn.disabled = !profile;
+        sourceOpenBtn.disabled = !profile?.sourcePath;
+        sourceClearBtn.disabled = !profile?.sourcePath;
+        guidanceEl.disabled = !!profile?.sourcePath;
+    };
+
     const refreshProfileOptions = (preferredId?: string) => {
         const current = preferredId !== undefined ? preferredId : (profileSelectEl.value || chapterSettings.selectedProfileId);
         profileSelectEl.innerHTML = `<option value="">不使用配置（使用下方提示）</option>` +
@@ -132,6 +159,35 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         const profile = profileById(selected);
         deleteProfileBtn.disabled = !profile;
         profileNameEl.value = profile ? profile.name : "";
+        updateProfileSourceUi();
+    };
+
+    const loadProfileGuidance = (profile: ChapterGuidanceProfile | null, token = ++profileToken) => {
+        if (!profile) {
+            guidanceEl.value = "";
+            guidanceEl.disabled = false;
+            return;
+        }
+        guidanceEl.value = profile.guidance;
+        guidanceEl.disabled = !!profile.sourcePath;
+        if (!profile.sourcePath) return;
+        const sourcePath = profile.sourcePath;
+        void readProfileNoteBody(sourcePath).then(body => {
+            if (token !== profileToken) return;
+            const guidance = body.trim();
+            if (guidance) guidanceEl.value = guidance;
+            profileUnread.delete(profile.id);
+            if (guidance && guidance !== profile.guidance) {
+                chapterSettings = {
+                    ...chapterSettings,
+                    profiles: chapterSettings.profiles.map(p => p.id === profile.id ? {...p, guidance} : p),
+                };
+            }
+        }).catch(() => {
+            if (token !== profileToken) return;
+            profileUnread.add(profile.id);
+            setStatus(`无法读取来源笔记 ${sourcePath}，暂用上次正文`, "info");
+        });
     };
 
     const updateModelCaption = () => {
@@ -180,13 +236,41 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
     });
     profileSelectEl.addEventListener("change", () => {
         const profile = profileById(profileSelectEl.value);
-        guidanceEl.value = profile ? profile.guidance : "";
         profileNameEl.value = profile ? profile.name : "";
         deleteProfileBtn.disabled = !profile;
+        profileSourceEl.value = profile?.sourcePath || "";
+        updateProfileSourceUi();
+        loadProfileGuidance(profile);
         pending = [];
         renderPreview();
         updateButtons();
-        setStatus(profile ? `已加载指引配置「${profile.name}」。` : "", "info");
+        setStatus(profile
+            ? (profile.sourcePath ? `已加载指引配置「${profile.name}」（正文来自笔记 ${profile.sourcePath}）。` : `已加载指引配置「${profile.name}」。`)
+            : "", "info");
+    });
+    profileSourceEl.addEventListener("change", async () => {
+        const profile = profileById(profileSelectEl.value);
+        if (!profile) return;
+        const raw = profileSourceEl.value.trim();
+        if (raw && !normalizeProfileSourcePath(raw)) {
+            setStatus("来源必须是 .md 笔记路径", "error");
+            profileSourceEl.value = profile.sourcePath || "";
+            return;
+        }
+        try {
+            const result = setChapterProfileSource(chapterSettings, profile.id, raw);
+            if (!result.ok) {
+                setStatus(result.error || "设置来源失败", "error");
+                return;
+            }
+            chapterSettings = await saveAudioChapterSettings(plugin, result.settings);
+            const updated = profileById(profile.id);
+            updateProfileSourceUi();
+            loadProfileGuidance(updated);
+            setStatus(raw ? `已绑定章节指引来源笔记：${updated?.sourcePath || raw}` : "已清除来源笔记，正文改为手填（不会删除原笔记）", "info");
+        } catch (e: any) {
+            setStatus(`保存来源失败：${e?.message || e}`, "error");
+        }
     });
 
     const onSaveProfile = async () => {
@@ -198,10 +282,27 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         }
         try {
             const currentId = profileSelectEl.value || undefined;
+            const existing = currentId ? profileById(currentId) : null;
+            const rawSource = profileSourceEl.value.trim();
+            const sourcePath = rawSource ? normalizeProfileSourcePath(rawSource) : "";
+            if (rawSource && !sourcePath) throw new Error("来源必须是 .md 笔记路径");
+            let guidance = guidanceEl.value.trim();
+            if (sourcePath) {
+                try {
+                    const body = await readProfileNoteBody(sourcePath);
+                    guidance = body.trim() || guidance;
+                    guidanceEl.value = guidance;
+                    profileUnread.delete(currentId || "");
+                } catch {
+                    // 保留上次缓存正文
+                }
+            }
+            const sourceArg = sourcePath || (existing?.sourcePath ? "" : undefined);
             const result = upsertChapterProfile(chapterSettings, {
                 ...(currentId ? {id: currentId} : {}),
                 name,
-                guidance: guidanceEl.value.trim(),
+                guidance,
+                sourcePath: sourceArg,
             });
             const next: AudioChapterSettings = {...result.settings, selectedProfileId: result.profile.id};
             chapterSettings = await saveAudioChapterSettings(plugin, next);
@@ -210,7 +311,10 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
             deleteProfileBtn.disabled = false;
             profileNameEl.value = result.profile.name;
             guidanceEl.value = result.profile.guidance;
-            setStatus(`已保存指引配置「${result.profile.name}」。`, "ok");
+            updateProfileSourceUi();
+            setStatus(sourcePath
+                ? `已保存指引配置「${result.profile.name}」（正文来自笔记 ${sourcePath}）。`
+                : `已保存指引配置「${result.profile.name}」。`, "ok");
             updateButtons();
         } catch (e: any) {
             setStatus(`保存配置失败：${e?.message || e}`, "error");
@@ -229,6 +333,7 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
             deleteProfileBtn.disabled = true;
             profileNameEl.value = "";
             guidanceEl.value = "";
+            updateProfileSourceUi();
             pending = [];
             renderPreview();
             setStatus(`已删除指引配置「${profile.name}」。`, "info");
@@ -257,17 +362,33 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         try {
             // 记住本次运行的选择（默认指引配置 + 章节模型）；若改写了当前配置的提示词，一并保存
             const selectedProfile = profileById(profileSelectEl.value);
+            let runGuidance = guidanceEl.value.trim();
+            if (selectedProfile?.sourcePath) {
+                try {
+                    const body = await readProfileNoteBody(selectedProfile.sourcePath);
+                    const latest = body.trim();
+                    if (latest) {
+                        runGuidance = latest;
+                        guidanceEl.value = latest;
+                        profileUnread.delete(selectedProfile.id);
+                    }
+                } catch {
+                    profileUnread.add(selectedProfile.id);
+                    setStatus(`无法读取来源笔记 ${selectedProfile.sourcePath}，暂用上次正文`, "info");
+                }
+            }
             let nextSettings: AudioChapterSettings = {
                 ...chapterSettings,
                 selectedProfileId: selectedProfile ? selectedProfile.id : "",
                 modelRef: selectedModelKey || "",
             };
-            if (selectedProfile && selectedProfile.guidance !== guidanceEl.value.trim()) {
+            if (selectedProfile && (selectedProfile.guidance !== runGuidance || selectedProfile.guidance !== guidanceEl.value.trim())) {
                 try {
                     nextSettings = upsertChapterProfile(nextSettings, {
                         id: selectedProfile.id,
                         name: selectedProfile.name,
-                        guidance: guidanceEl.value.trim(),
+                        guidance: runGuidance,
+                        ...(selectedProfile.sourcePath ? {sourcePath: selectedProfile.sourcePath} : {}),
                     }).settings;
                     nextSettings.selectedProfileId = selectedProfile.id;
                     nextSettings.modelRef = selectedModelKey || "";
@@ -283,7 +404,7 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
             const res = await generateAudioChapters(plugin, {
                 lines: parsed.lines,
                 language: parsed.language || sourceLanguage || undefined,
-                guidance: guidanceEl.value.trim() || undefined,
+                guidance: runGuidance || undefined,
                 duration: mediaDuration,
                 modelRef: selectedModelKey || undefined,
             });
@@ -319,6 +440,78 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         }
     };
 
+    const onSourceRead = async () => {
+        if (busy) return;
+        const profile = profileById(profileSelectEl.value);
+        if (!profile) return;
+        const raw = profileSourceEl.value.trim();
+        const path = normalizeProfileSourcePath(raw);
+        if (!path) {
+            setStatus("请先填写有效的 .md 来源笔记路径", "error");
+            return;
+        }
+        try {
+            if (profile.sourcePath !== path) {
+                const applied = setChapterProfileSource(chapterSettings, profile.id, path);
+                if (!applied.ok) {
+                    setStatus(applied.error || "设置来源失败", "error");
+                    return;
+                }
+                chapterSettings = await saveAudioChapterSettings(plugin, applied.settings);
+            }
+            const body = await readProfileNoteBody(path);
+            const guidance = body.trim();
+            guidanceEl.value = guidance;
+            profileUnread.delete(profile.id);
+            chapterSettings = {
+                ...chapterSettings,
+                profiles: chapterSettings.profiles.map(p => p.id === profile.id
+                    ? {...p, sourcePath: path, guidance: guidance || p.guidance}
+                    : p),
+            };
+            chapterSettings = await saveAudioChapterSettings(plugin, chapterSettings);
+            updateProfileSourceUi();
+            setStatus(`已从来源笔记刷新章节指引正文：${path}`, "ok");
+        } catch (e: any) {
+            setStatus(`读取来源笔记失败：${e?.message || e}`, "error");
+        }
+    };
+
+    const onSourceOpen = () => {
+        const profile = profileById(profileSelectEl.value);
+        const raw = profileSourceEl.value.trim() || profile?.sourcePath || "";
+        const path = normalizeProfileSourcePath(raw);
+        if (!path) return;
+        try {
+            (plugin as any).openMarkdown?.(path, "live");
+        } catch (e: any) {
+            setStatus(`打开笔记失败：${e?.message || e}`, "error");
+        }
+    };
+
+    const onSourceClear = async () => {
+        if (busy) return;
+        const profile = profileById(profileSelectEl.value);
+        if (!profile) return;
+        if (!profile.sourcePath) {
+            profileSourceEl.value = "";
+            return;
+        }
+        try {
+            const result = setChapterProfileSource(chapterSettings, profile.id, "");
+            if (!result.ok) {
+                setStatus(result.error || "清除来源失败", "error");
+                return;
+            }
+            chapterSettings = await saveAudioChapterSettings(plugin, result.settings);
+            updateProfileSourceUi();
+            guidanceEl.disabled = false;
+            setStatus("已清除来源笔记，正文改为手填（不会删除原笔记）", "info");
+        } catch (e: any) {
+            setStatus(`清除来源失败：${e?.message || e}`, "error");
+        }
+    };
+
     el.addEventListener("click", (e: MouseEvent) => {
         const btn = (e.target as HTMLElement).closest("[data-act]") as HTMLElement | null;
         if (!btn) return;
@@ -328,18 +521,35 @@ export function openAudioChapterDialog(options: AudioChapterDialogOptions): Dial
         else if (act === "apply") void onApply();
         else if (act === "save-profile") void onSaveProfile();
         else if (act === "delete-profile") void onDeleteProfile();
+        else if (act === "source-read") void onSourceRead();
+        else if (act === "source-open") onSourceOpen();
+        else if (act === "source-clear") void onSourceClear();
     });
 
     renderPreview();
     updateButtons();
 
-    void loadAudioChapterSettings(plugin).then(settings => {
-        chapterSettings = settings;
+    void loadAudioChapterSettings(plugin).then(async settings => {
+        let synced = await syncChapterProfileNotes(settings);
+        chapterSettings = synced.settings;
+        if (synced.changed) {
+            try {
+                chapterSettings = await saveAudioChapterSettings(plugin, chapterSettings);
+            } catch {
+                // 刷新失败仍使用内存中的最新正文
+            }
+        }
+        for (const id of synced.unread) profileUnread.add(id);
         refreshProfileOptions();
-        const profile = selectedChapterProfile(settings);
-        if (profile && !guidanceEl.value.trim()) guidanceEl.value = profile.guidance;
+        const profile = selectedChapterProfile(chapterSettings);
+        if (profile) {
+            guidanceEl.value = profile.guidance;
+            guidanceEl.disabled = !!profile.sourcePath;
+        }
         profileNameEl.value = profile ? profile.name : "";
         deleteProfileBtn.disabled = !profile;
+        updateProfileSourceUi();
+        if (synced.unread.length) setStatus("部分章节指引来源笔记无法读取，暂用上次正文", "info");
         return loadModelHub(plugin);
     }).then(state => {
         modelOptions = listChapterModelOptions(state);

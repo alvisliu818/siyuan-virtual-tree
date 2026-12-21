@@ -502,11 +502,15 @@ import {
     migrateLegacyQuickNoteRewrite as migrateLegacyQuickNoteRewriteImpl,
     normalizeQuickNoteConfig,
     resolveQuickNoteProfile as resolveQuickNoteProfileImpl,
+    resolveQuickNoteProfileForRun as resolveQuickNoteProfileForRunImpl,
     saveQuickNoteConfig as saveQuickNoteConfigImpl,
     selectQuickNoteProfile as selectQuickNoteProfileImpl,
+    setQuickNoteProfileSource as setQuickNoteProfileSourceImpl,
+    syncQuickNoteProfileNotes as syncQuickNoteProfileNotesImpl,
     upsertQuickNoteProfile as upsertQuickNoteProfileImpl,
     type QuickNoteConfig,
 } from "./utils/audio-quicknote";
+import {normalizeProfileSourcePath, profileNoteBody} from "./utils/audio-profile-notes";
 import {openTranscriptNoteSplitDialog, openTranscriptNoteMergeDialog} from "./components/audio-transcript-note-dialog";
 import {
     applyNoteTranscriptMerge as applyNoteTranscriptMergeImpl,
@@ -571,8 +575,11 @@ import {
 import {parseKeyframes} from "./utils/media-keyframes";
 import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
 import {
+    describeQuickNoteTranscriptionSettings,
     loadAudioTranscribeSettings,
     normalizeAudioTranscribeSettings,
+    quickNoteTranscribeSettings,
+    resolveTranscriptionDictionary,
     saveAudioTranscribeSettings,
     transcribeAudioFile as runAudioTranscribeFile,
     type AudioTranscribeSettings,
@@ -699,7 +706,10 @@ import {
     getAutoChapterQueueStatus,
     loadAudioChapterSettings,
     removeChapterProfile,
+    resolveChapterGuidanceForRun,
     saveAudioChapterSettings,
+    setChapterProfileSource,
+    syncChapterProfileNotes,
     upsertChapterProfile,
     waitForAutoChapterQueueIdle,
     type AudioChapterSettings,
@@ -8815,6 +8825,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         await saveQuickNoteConfigImpl(this, config);
         return await loadQuickNoteConfigImpl(this);
     }
+    quickNoteSetSourceForTest(config: QuickNoteConfig, profileId: string, sourcePath: string) {
+        return setQuickNoteProfileSourceImpl(config, profileId, sourcePath);
+    }
+    async quickNoteSyncNotesForTest(config: QuickNoteConfig) {
+        return await syncQuickNoteProfileNotesImpl(config);
+    }
+    async quickNoteResolveForRunForTest(profile: any) {
+        return await resolveQuickNoteProfileForRunImpl(profile);
+    }
+    audioQuickNoteSettingsForTest(patch: Partial<AudioTranscribeSettings>) {
+        const settings = normalizeAudioTranscribeSettings(patch);
+        return {
+            effective: quickNoteTranscribeSettings(settings),
+            description: describeQuickNoteTranscriptionSettings(settings),
+        };
+    }
+    profileNoteHelpersForTest(raw: string) {
+        return {normalized: normalizeProfileSourcePath(raw), body: profileNoteBody(raw)};
+    }
 
     // ===== WAV 位深/码率下限测试/脚本钩子 =====
     wavSampleFormatsForTest() {
@@ -8952,6 +8981,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async saveAudioTranscribeSettingsForTest(settings: Partial<AudioTranscribeSettings>) {
         return await saveAudioTranscribeSettings(this, settings as AudioTranscribeSettings);
+    }
+    async resolveAudioDictionaryForTest(patch: Partial<AudioTranscribeSettings>) {
+        const settings = normalizeAudioTranscribeSettings(patch);
+        return await resolveTranscriptionDictionary(this, settings);
     }
 
     // 测试/脚本用:分片转写规划与 chunkMb 规范化
@@ -9175,7 +9208,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return await saveAudioChapterSettings(this, settings);
     }
 
-    async saveChapterProfileForTest(input: {id?: string; name: string; guidance: string}) {
+    async saveChapterProfileForTest(input: {id?: string; name: string; guidance: string; sourcePath?: string}) {
         const current = await loadAudioChapterSettings(this);
         const result = upsertChapterProfile(current, input);
         const selectedProfileId = input.id ? current.selectedProfileId : result.profile.id;
@@ -9185,6 +9218,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async deleteChapterProfileForTest(id: string) {
         const current = await loadAudioChapterSettings(this);
         return await saveAudioChapterSettings(this, removeChapterProfile(current, id));
+    }
+
+    async setChapterProfileSourceForTest(id: string, sourcePath: string) {
+        const current = await loadAudioChapterSettings(this);
+        const result = setChapterProfileSource(current, id, sourcePath);
+        if (!result.ok) return result;
+        return {ok: true, settings: await saveAudioChapterSettings(this, result.settings)};
+    }
+
+    async syncChapterProfileNotesForTest() {
+        const current = await loadAudioChapterSettings(this);
+        const synced = await syncChapterProfileNotes(current);
+        if (synced.changed) {
+            try {
+                synced.settings = await saveAudioChapterSettings(this, synced.settings);
+            } catch {
+                // 保留内存结果
+            }
+        }
+        return synced;
+    }
+
+    async resolveChapterGuidanceForRunForTest() {
+        const current = await loadAudioChapterSettings(this);
+        return await resolveChapterGuidanceForRun(current);
     }
 
     // 测试/脚本用:直接执行一次章节生成（带转写则用内存转写，否则读同名转写文件）

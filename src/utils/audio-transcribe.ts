@@ -11,6 +11,7 @@ import {decodeAudioToBuffer} from "./audio-pcm";
 import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
 import {applyStoredSpeakerNamesToTranscript} from "./audio-speaker-rename";
 import {loadAudioParticipantSettings, resolveRunParticipants} from "./audio-participants";
+import {normalizeProfileSourcePath, readProfileNoteBody} from "./audio-profile-notes";
 import {
     getVisibleMarkdownContent,
     insertMarkdownIntoVisibleEditableTab,
@@ -110,6 +111,14 @@ export interface AudioTranscribeSettings {
     transcriptSpeakerFormat: string;
     /** 行模板（{timestamp} {speaker} {text}） */
     transcriptLineFormat: string;
+    /** 快速口述独立转写引擎；空串表示沿用上方转写引擎（参考 audio-recorder 2.3.4 Quick note transcription engine） */
+    quickNoteEngine: AudioTranscribeEngine | "";
+    /** 快速口述独立接口地址（留空使用所选引擎默认值） */
+    quickNoteBaseUrl: string;
+    /** 快速口述独立 API Key（留空时仅在与转写引擎相同时沿用 apiKey） */
+    quickNoteApiKey: string;
+    /** 快速口述独立模型（留空使用所选引擎默认模型） */
+    quickNoteModel: string;
     llmSummary: boolean;
     /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
     autoChapters: boolean;
@@ -117,6 +126,8 @@ export interface AudioTranscribeSettings {
     chunkMb: number;
     /** 自定义词典（多行/Markdown 列表；每行一个专有名词或术语），按引擎限额注入偏置 */
     dictionary: string;
+    /** 自定义词典的来源笔记（可选 .md）；设置后每次转写前读取笔记正文替换 dictionary，失败沿用已保存词典 */
+    dictionaryNotePath: string;
     /** 是否启用两遍转写：先提取上下文，再用上下文偏置重转一次，并用长度/语言保护决定是否采纳 */
     advancedEnabled: boolean;
     /** 两遍转写长度保护阈值（0.5–1，默认 0.8） */
@@ -237,6 +248,10 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     baseUrl: AUDIO_TRANSCRIBE_ENGINE_DEFAULTS.openai.baseUrl,
     apiKey: "",
     model: AUDIO_TRANSCRIBE_ENGINE_DEFAULTS.openai.model,
+    quickNoteEngine: "",
+    quickNoteBaseUrl: "",
+    quickNoteApiKey: "",
+    quickNoteModel: "",
     language: "",
     diarize: false,
     outputFormat: "md",
@@ -254,6 +269,7 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     autoChapters: false,
     chunkMb: 24,
     dictionary: "",
+    dictionaryNotePath: "",
     advancedEnabled: false,
     advancedMinRatio: 0.8,
     showCostEstimates: true,
@@ -271,6 +287,12 @@ function normalizeEngine(raw: unknown): AudioTranscribeEngine {
     const v = String(raw || "").toLowerCase();
     if (v === "deepgram" || v === "gemini" || v === "openai") return v;
     return "openai";
+}
+
+function normalizeOptionalEngine(raw: unknown): AudioTranscribeEngine | "" {
+    const v = String(raw || "").toLowerCase();
+    if (v === "deepgram" || v === "gemini" || v === "openai") return v;
+    return "";
 }
 
 function normalizeFormat(raw: unknown): AudioTranscriptFormat {
@@ -303,6 +325,10 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         baseUrl: baseUrl.replace(/\/+$/, ""),
         apiKey: typeof raw?.apiKey === "string" ? raw.apiKey.trim() : "",
         model,
+        quickNoteEngine: normalizeOptionalEngine(raw?.quickNoteEngine),
+        quickNoteBaseUrl: typeof raw?.quickNoteBaseUrl === "string" ? raw.quickNoteBaseUrl.trim().replace(/\/+$/, "") : "",
+        quickNoteApiKey: typeof raw?.quickNoteApiKey === "string" ? raw.quickNoteApiKey.trim() : "",
+        quickNoteModel: typeof raw?.quickNoteModel === "string" ? raw.quickNoteModel.trim() : "",
         language: typeof raw?.language === "string" ? raw.language.trim() : "",
         diarize: raw?.diarize === true,
         outputFormat: normalizeFormat(raw?.outputFormat),
@@ -320,6 +346,7 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         autoChapters: raw?.autoChapters === true,
         chunkMb: normalizeTranscribeChunkMb(raw?.chunkMb),
         dictionary: typeof raw?.dictionary === "string" ? raw.dictionary : "",
+        dictionaryNotePath: normalizeProfileSourcePath(raw?.dictionaryNotePath),
         advancedEnabled: raw?.advancedEnabled === true,
         advancedMinRatio: normalizeAdvancedMinRatio(raw?.advancedMinRatio),
         showCostEstimates: raw?.showCostEstimates !== false,
@@ -361,6 +388,63 @@ export async function saveAudioTranscribeSettings(plugin: any, settings: AudioTr
     const normalized = normalizeAudioTranscribeSettings(settings);
     if (plugin?.saveData) await plugin.saveData(AUDIO_TRANSCRIBE_KEY, normalized);
     return normalized;
+}
+
+/**
+ * 快速口述实际使用的转写设置：配置了独立引擎时，用 quickNoteEngine/Model/BaseUrl/ApiKey 覆盖
+ * 录音转写设置（参考 audio-recorder 2.3.4「a quick note can be transcribed by an engine of its own」）。
+ */
+export function quickNoteTranscribeSettings(settings: AudioTranscribeSettings): AudioTranscribeSettings {
+    const normalized = normalizeAudioTranscribeSettings(settings);
+    const quickEngine = normalized.quickNoteEngine;
+    if (!quickEngine) return normalized;
+    const defaults = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[quickEngine];
+    const sameEngine = quickEngine === normalized.engine;
+    return {
+        ...normalized,
+        engine: quickEngine,
+        baseUrl: (normalized.quickNoteBaseUrl || defaults.baseUrl).replace(/\/+$/, ""),
+        apiKey: normalized.quickNoteApiKey || (sameEngine ? normalized.apiKey : ""),
+        model: normalized.quickNoteModel || defaults.model,
+    };
+}
+
+/** 快速口述当前生效引擎说明（用于对话框显示）。 */
+export function describeQuickNoteTranscriptionSettings(settings: AudioTranscribeSettings): {engine: AudioTranscribeEngine; label: string; model: string; independent: boolean} {
+    const effective = quickNoteTranscribeSettings(settings);
+    const defaults = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[effective.engine];
+    return {
+        engine: effective.engine,
+        label: defaults.label,
+        model: effective.model || defaults.model,
+        independent: !!settings.quickNoteEngine,
+    };
+}
+
+export interface ResolvedTranscriptionDictionary {
+    settings: AudioTranscribeSettings;
+    /** note=读取来源笔记成功；typed=未配置来源笔记；fallback=来源笔记读取失败沿用已保存词典 */
+    source: "typed" | "note" | "fallback";
+    notePath?: string;
+    error?: string;
+}
+
+/** 转写前刷新词典来源笔记：成功时用笔记正文（忽略 frontmatter）覆盖 dictionary，失败保留缓存词典。 */
+export async function resolveTranscriptionDictionary(plugin: any, settings: AudioTranscribeSettings): Promise<ResolvedTranscriptionDictionary> {
+    const normalized = normalizeAudioTranscribeSettings(settings);
+    const notePath = normalized.dictionaryNotePath;
+    if (!notePath) return {settings: normalized, source: "typed"};
+    try {
+        const body = await readProfileNoteBody(notePath);
+        return {settings: {...normalized, dictionary: body}, source: "note", notePath};
+    } catch (e: any) {
+        return {
+            settings: normalized,
+            source: "fallback",
+            notePath,
+            error: String(e?.message || e || "无法读取词典来源笔记"),
+        };
+    }
 }
 
 export function audioMimeOf(path: string): string {
@@ -1311,7 +1395,10 @@ export async function transcribeAudioFile(
     overrides?: Partial<AudioTranscribeSettings>,
     onProgress?: (message: string) => void,
 ): Promise<TranscribeFileResult> {
-    const settings = normalizeAudioTranscribeSettings({...(await loadAudioTranscribeSettings(plugin)), ...(overrides || {})});
+    let settings = normalizeAudioTranscribeSettings({...(await loadAudioTranscribeSettings(plugin)), ...(overrides || {})});
+    const dictionaryResolved = await resolveTranscriptionDictionary(plugin, settings);
+    settings = dictionaryResolved.settings;
+    if (dictionaryResolved.error) onProgress?.("词典来源笔记无法读取，沿用已保存的自定义词典");
     onProgress?.("读取音频文件…");
     const data = await readBinaryFile(audioPath);
     const glossary = parseDictionary(settings.dictionary);

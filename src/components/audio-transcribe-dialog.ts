@@ -7,7 +7,9 @@ import {
     AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
     DEFAULT_AUDIO_TRANSCRIBE_SETTINGS,
     audioMimeOf,
+    audioTranscribeReady,
     loadAudioTranscribeSettings,
+    normalizeAudioTranscribeSettings,
     saveAudioTranscribeSettings,
     transcribeAudioFile,
     type AudioTranscribeEngine,
@@ -42,6 +44,7 @@ import {
 import {enqueueAutoChapterGeneration, loadAudioChapterSettings, resolveChapterModel} from "../utils/audio-chapters";
 import {basename} from "../utils/path";
 import {normalizeTranscriptDestination} from "../utils/audio-transcribe-note";
+import {normalizeProfileSourcePath} from "../utils/audio-profile-notes";
 import {deriveSpeakerRoster, renameAudioTranscriptSpeakers, undoLastSpeakerRename} from "../utils/audio-speaker-rename";
 import {readSidecarTranscriptSection, addSidecarSpeakers, buildSidecarSpeakerRoster} from "../utils/media-sidecar";
 import {
@@ -132,18 +135,6 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 <label>语言（留空自动检测）
                     <input class="b3-text-field" id="syfe-transcribe-language" placeholder="zh / en / ja…">
                 </label>
-                <label>输出格式
-                    <select class="b3-select" id="syfe-transcribe-format">
-                        <option value="md">Markdown（含分段与链接）</option>
-                        <option value="txt">纯文本 TXT</option>
-                        <option value="srt">字幕 SRT</option>
-                        <option value="vtt">字幕 WebVTT</option>
-                        <option value="json">结构化 JSON</option>
-                    </select>
-                </label>
-                <label>输出目录（留空=音频同目录）
-                    <input class="b3-text-field" id="syfe-transcribe-outdir" placeholder="/data/transcripts">
-                </label>
                 <label title="仅保存为文件；插入当前笔记（无可见 Markdown 笔记时自动改存文件）；保存文件并插入当前笔记；保存文件并在当前笔记插入文件链接">
                     转写输出去向
                     <select class="b3-select" id="syfe-transcribe-destination">
@@ -153,20 +144,41 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                         <option value="link">保存文件并在当前笔记插入链接</option>
                     </select>
                 </label>
-                <label title="插入笔记时转写正文上方的标题；留空表示不插入标题">
-                    笔记内标题（留空=无标题）
-                    <input class="b3-text-field" id="syfe-transcribe-heading" placeholder="## 转写">
-                </label>
-                <label title="音频文件超过该大小时解码为 16 kHz 单声道 WAV 分片转写；失败分片记入录音 sidecar，可在录音面板「重试失败片段」补齐">
-                    分片大小上限（MB，1–24）
-                    <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
-                </label>
-                <label class="syfe-audio-transcribe__wide" title="每行一个专有名词/术语，也可直接粘贴 Markdown 列表；按引擎限额注入（Whisper 224 token 提示窗口、Deepgram Nova-3 keyterm / 旧模型 keywords、Gemini 指令上下文）">
-                    自定义词典（每行一个词，支持 Markdown 列表）
-                    <textarea class="b3-text-field" id="syfe-transcribe-dictionary" rows="2" placeholder="Kubernetes&#10;思源笔记"></textarea>
-                    <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-hint"></span>
-                </label>
             </div>
+            <details class="syfe-audio-transcribe__more" id="syfe-transcribe-more">
+                <summary>More options · 更多选项（输出格式、词典、说话人、LLM 后处理等）</summary>
+                <div class="syfe-audio-transcribe__grid">
+                    <label>输出格式
+                        <select class="b3-select" id="syfe-transcribe-format">
+                            <option value="md">Markdown（含分段与链接）</option>
+                            <option value="txt">纯文本 TXT</option>
+                            <option value="srt">字幕 SRT</option>
+                            <option value="vtt">字幕 WebVTT</option>
+                            <option value="json">结构化 JSON</option>
+                        </select>
+                    </label>
+                    <label>输出目录（留空=音频同目录）
+                        <input class="b3-text-field" id="syfe-transcribe-outdir" placeholder="/data/transcripts">
+                    </label>
+                    <label title="插入笔记时转写正文上方的标题；留空表示不插入标题">
+                        笔记内标题（留空=无标题）
+                        <input class="b3-text-field" id="syfe-transcribe-heading" placeholder="## 转写">
+                    </label>
+                    <label title="音频文件超过该大小时解码为 16 kHz 单声道 WAV 分片转写；失败分片记入录音 sidecar，可在录音面板「重试失败片段」补齐">
+                        分片大小上限（MB，1–24）
+                        <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
+                    </label>
+                    <label class="syfe-audio-transcribe__wide" title="每行一个专有名词/术语，也可直接粘贴 Markdown 列表；按引擎限额注入（Whisper 224 token 提示窗口、Deepgram Nova-3 keyterm / 旧模型 keywords、Gemini 指令上下文）">
+                        自定义词典（每行一个词，支持 Markdown 列表）
+                        <textarea class="b3-text-field" id="syfe-transcribe-dictionary" rows="2" placeholder="Kubernetes&#10;思源笔记"></textarea>
+                        <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-hint"></span>
+                    </label>
+                    <label class="syfe-audio-transcribe__wide" title="设置后每次转写前读取该 .md 笔记正文（忽略 frontmatter）作为自定义词典；读取失败时沿用上方已保存词典">
+                        词典来源笔记（可选，.md；设置后优先于上方手填词典）
+                        <input class="b3-text-field" id="syfe-transcribe-dict-source" placeholder="/data/notes/glossary.md" autocomplete="off">
+                        <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-source-hint"></span>
+                    </label>
+                </div>
             <div class="syfe-audio-transcribe__noteopts" id="syfe-transcribe-noteopts" hidden>
                 <div class="syfe-audio-transcribe__opts">
                     <label title="笔记内每行是否带时间码"><input type="checkbox" id="syfe-transcribe-includets"> 插入时间戳</label>
@@ -237,6 +249,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                     </div>
                 </details>
             </div>
+            </details>
             <div class="syfe-audio-transcribe__actions">
                 <button class="b3-button b3-button--outline" id="syfe-transcribe-save">保存设置</button>
                 <button class="b3-button b3-button--cta" id="syfe-transcribe-start">开始转写</button>
@@ -338,7 +351,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const lineFormatInput = el.querySelector("#syfe-transcribe-lineformat") as HTMLInputElement;
     const chunkMbInput = el.querySelector("#syfe-transcribe-chunkmb") as HTMLInputElement;
     const dictionaryInput = el.querySelector("#syfe-transcribe-dictionary") as HTMLTextAreaElement;
+    const dictSourceInput = el.querySelector("#syfe-transcribe-dict-source") as HTMLInputElement;
+    const dictSourceHintEl = el.querySelector("#syfe-transcribe-dict-source-hint") as HTMLElement;
     const dictHintEl = el.querySelector("#syfe-transcribe-dict-hint") as HTMLElement;
+    const moreEl = el.querySelector("#syfe-transcribe-more") as HTMLDetailsElement;
     const diarizeInput = el.querySelector("#syfe-transcribe-diarize") as HTMLInputElement;
     const summaryInput = el.querySelector("#syfe-transcribe-summary") as HTMLInputElement;
     const postTaskSel = el.querySelector("#syfe-transcribe-posttask") as HTMLSelectElement;
@@ -438,6 +454,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             baseUrl: baseInput.value.trim(),
             apiKey: keyInput.value.trim(),
             model: modelInput.value.trim(),
+            quickNoteEngine: loaded.quickNoteEngine || "",
+            quickNoteBaseUrl: loaded.quickNoteBaseUrl || "",
+            quickNoteApiKey: loaded.quickNoteApiKey || "",
+            quickNoteModel: loaded.quickNoteModel || "",
             language: langInput.value.trim(),
             diarize: diarizeInput.checked,
             outputFormat: formatSel.value as AudioTranscribeSettings["outputFormat"],
@@ -455,6 +475,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             autoChapters: autoChaptersInput.checked,
             chunkMb: Number(chunkMbInput.value),
             dictionary: dictionaryInput.value,
+            dictionaryNotePath: normalizeProfileSourcePath(dictSourceInput.value),
             advancedEnabled: advancedInput.checked,
             advancedMinRatio: Number(ratioInput.value),
             showCostEstimates: showCostInput.checked,
@@ -478,6 +499,35 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const updateNoteOptsVisibility = () => {
         const destination = normalizeTranscriptDestination(destinationSel.value);
         noteOptsEl.hidden = destination !== "note" && destination !== "both";
+    };
+
+    const updateDictSourceHint = () => {
+        if (!dictSourceHintEl) return;
+        const raw = dictSourceInput.value.trim();
+        if (!raw) {
+            dictSourceHintEl.textContent = "未设置来源笔记：使用上方手填词典";
+            return;
+        }
+        const path = normalizeProfileSourcePath(raw);
+        dictSourceHintEl.textContent = path
+            ? `每次转写前读取来源笔记 ${path} 正文（忽略 frontmatter）；读取失败沿用上方已保存词典`
+            : "来源必须是 .md 笔记路径，否则不会生效";
+    };
+
+    const currentFormEngineReady = () => {
+        const merged = normalizeAudioTranscribeSettings({
+            ...loaded,
+            engine: engineSel.value,
+            model: modelInput.value,
+            baseUrl: baseInput.value,
+            apiKey: keyInput.value,
+        });
+        return audioTranscribeReady(merged).ok;
+    };
+    const syncMoreAutoOpen = () => {
+        if (!moreEl) return;
+        // 参考 audio-recorder TranscriptionModal：More options 默认折叠；当前转写引擎不可用（缺 Key/模型）时自动展开。
+        moreEl.open = !currentFormEngineReady();
     };
 
     const fillForm = (s: AudioTranscribeSettings) => {
@@ -510,11 +560,14 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         autoChaptersInput.checked = s.autoChapters;
         chunkMbInput.value = String(s.chunkMb || 24);
         dictionaryInput.value = s.dictionary || "";
+        dictSourceInput.value = s.dictionaryNotePath || "";
+        updateDictSourceHint();
         advancedInput.checked = s.advancedEnabled === true;
         ratioInput.value = String(s.advancedMinRatio || 0.8);
         showCostInput.checked = s.showCostEstimates !== false;
         updatePostOptsVisibility();
         updateNoteOptsVisibility();
+        syncMoreAutoOpen();
     };
 
     const probeAudioDuration = (): Promise<number | null> => {
@@ -1319,6 +1372,17 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         void updateCostInfo();
     });
 
+    const keepMoreOpenWhenEngineBlocked = () => {
+        if (moreEl && !currentFormEngineReady()) moreEl.open = true;
+    };
+    if (moreEl) {
+        moreEl.addEventListener("toggle", () => {
+            // 引擎不可用时不能折叠隐藏原因
+            if (!moreEl.open && !currentFormEngineReady()) {
+                moreEl.open = true;
+            }
+        });
+    }
     engineSel.addEventListener("change", () => {
         const next = engineSel.value as AudioTranscribeEngine;
         const prev = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[loaded.engine];
@@ -1329,6 +1393,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         if (!modelNow || modelNow === prev.model) modelInput.value = nextDef.model;
         loaded = {...loaded, engine: next};
         statusEl.textContent = `已切换为 ${nextDef.label}`;
+        keepMoreOpenWhenEngineBlocked();
         void updateCostInfo();
     });
 
@@ -1337,8 +1402,15 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         void updateCostInfo();
     });
     destinationSel.addEventListener("change", () => updateNoteOptsVisibility());
-    modelInput.addEventListener("change", () => void updateCostInfo());
+    modelInput.addEventListener("change", () => {
+        keepMoreOpenWhenEngineBlocked();
+        void updateCostInfo();
+    });
+    baseInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
+    keyInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
     dictionaryInput.addEventListener("input", () => void updateCostInfo());
+    dictSourceInput.addEventListener("input", updateDictSourceHint);
+    dictSourceInput.addEventListener("change", updateDictSourceHint);
     postTaskSel.addEventListener("change", () => {
         updatePostOptsVisibility();
         void updateCostInfo();
