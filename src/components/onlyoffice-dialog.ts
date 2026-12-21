@@ -69,6 +69,9 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
         ${area("syfe-oo-folders", "只读目录（每行一个）", cfg.readOnlyFolders, "例如：资料/归档")}
         ${area("syfe-oo-white", "只读正则白名单（每行一个）", cfg.readOnlyWhitelist, "例如：^保密/")}
         ${area("syfe-oo-black", "可编辑正则黑名单（每行一个，优先级最高）", cfg.readOnlyBlacklist, "例如：^公开/")}
+        <div class="syfe-oo__hint"><b>新建与本地服务</b>：新建文档命令使用内嵌的 Start 模板（DOCX/XLSX/PPTX）；回调服务默认绑定 0.0.0.0 供 Document Server 容器访问，仅本机使用时才建议限制到 127.0.0.1。</div>
+        <label class="syfe-oo__check"><input id="syfe-oo-prompt-name" type="checkbox" class="b3-switch" ${cfg.promptNameOnCreate !== false ? "checked" : ""}/> 新建文档时询问文件名、类型与目录（关闭后用默认「未命名文档」直接创建 DOCX）</label>
+        <label class="syfe-oo__check"><input id="syfe-oo-restrict-local" type="checkbox" class="b3-switch" ${cfg.restrictToLocalhost ? "checked" : ""}/> 本地服务仅绑定 127.0.0.1（Docker 容器可能无法回调；局域网共享/容器访问时保持关闭）</label>
         <label class="syfe-oo__check"><input id="syfe-oo-debug" type="checkbox" class="b3-switch" ${cfg.debugLogging ? "checked" : ""}/> 输出调试日志</label>
         <div class="syfe-oo__actions">
             <button class="b3-button b3-button--outline" id="syfe-oo-test" type="button">测试连接</button>
@@ -134,6 +137,8 @@ export function createOnlyOfficeSettingsForm(plugin?: Plugin): OnlyOfficeSetting
         readOnlyWhitelist: q("syfe-oo-white").value,
         readOnlyBlacklist: q("syfe-oo-black").value,
         debugLogging: (q("syfe-oo-debug") as HTMLInputElement).checked,
+        promptNameOnCreate: (q("syfe-oo-prompt-name") as HTMLInputElement).checked,
+        restrictToLocalhost: (q("syfe-oo-restrict-local") as HTMLInputElement).checked,
     });
 
     root.querySelector("#syfe-oo-test")?.addEventListener("click", async () => {

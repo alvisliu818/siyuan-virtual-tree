@@ -93,6 +93,8 @@
   "openBrokenLinks": "Check Broken Links",
   "openFileProps": "Edit File Properties",
   "openFilePropsBrowser": "File Properties Browser",
+  "createNewOfficeDocument": "Create New Office Document",
+  "onlyOfficeListOfficeFilesDebug": "OnlyOffice: List Office Files (debug)",
   "editingToolbarConfig": "Editing Toolbar Settings (Custom / Regex / Import & Export)",
   "textToolPlainText": "Editing Toolbar: Copy as Plain Text",
   "textToolInsertBlankLines": "Editing Toolbar: Insert Blank Lines",

@@ -93,6 +93,8 @@
   "openBrokenLinks": "失效双链与修复",
   "openFileProps": "编辑文件属性",
   "openFilePropsBrowser": "文件属性浏览器",
+  "createNewOfficeDocument": "新建 Office 文档",
+  "onlyOfficeListOfficeFilesDebug": "OnlyOffice：列出 Office 文件（调试）",
   "editingToolbarConfig": "编辑工具条配置（自定义命令 / 正则 / 导入导出）",
   "textToolPlainText": "编辑工具条：复制为纯文本",
   "textToolInsertBlankLines": "编辑工具条：行间插入空行",

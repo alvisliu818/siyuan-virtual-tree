@@ -39,6 +39,10 @@ export interface OnlyOfficeSettings {
     readOnlyBlacklist: string;
     /** 调试日志 */
     debugLogging: boolean;
+    /** 新建文档时询问文件名与类型；关闭后使用默认「未命名文档」 */
+    promptNameOnCreate: boolean;
+    /** 仅绑定 127.0.0.1（关闭时绑定 0.0.0.0，供 Docker/局域网容器访问回调） */
+    restrictToLocalhost: boolean;
 }
 
 export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
@@ -55,6 +59,8 @@ export const DEFAULT_ONLYOFFICE_SETTINGS: OnlyOfficeSettings = {
     readOnlyWhitelist: "",
     readOnlyBlacklist: "",
     debugLogging: false,
+    promptNameOnCreate: true,
+    restrictToLocalhost: false,
 };
 
 const STORAGE_KEY = "onlyoffice.json";
@@ -72,6 +78,9 @@ export async function initOnlyOfficeSettings(plugin: Plugin): Promise<void> {
         if (raw) {
             const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
             cache = {...DEFAULT_ONLYOFFICE_SETTINGS, ...(parsed || {})};
+            // 旧配置没有这两个字段：保持参考实现的默认行为（新建时询问、绑定全部网卡供容器回调）
+            cache.promptNameOnCreate = cache.promptNameOnCreate !== false;
+            cache.restrictToLocalhost = cache.restrictToLocalhost === true;
         }
     } catch (e) {
         console.warn("[syfe-onlyoffice] 读取配置失败，使用默认值:", e);

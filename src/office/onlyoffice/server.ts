@@ -228,7 +228,9 @@ export class OnlyOfficeLocalServer {
         await new Promise<void>((resolve, reject) => {
             const onError = (e: Error) => reject(e);
             this.server.once("error", onError);
-            this.server.listen(0, "0.0.0.0", () => {
+            // 参考设置 restrictToLocalhost：开启后仅本机回环可访问；默认 0.0.0.0 供 Document Server 容器回调
+            const bindHost = this.opts.settings.restrictToLocalhost ? "127.0.0.1" : "0.0.0.0";
+            this.server.listen(0, bindHost, () => {
                 this.server.removeListener("error", onError);
                 const addr = this.server.address();
                 this.port = typeof addr === "object" && addr ? addr.port : 0;
@@ -236,7 +238,7 @@ export class OnlyOfficeLocalServer {
             });
         });
         if (!this.port) throw new Error("OnlyOffice 本地服务未能分配端口");
-        this.log("local server started", {port: this.port, fileUrl: this.fileUrl, callbackUrl: this.callbackUrl});
+        this.log("local server started", {port: this.port, bindHost: this.opts.settings.restrictToLocalhost ? "127.0.0.1" : "0.0.0.0", fileUrl: this.fileUrl, callbackUrl: this.callbackUrl});
     }
 
     stop(): void {

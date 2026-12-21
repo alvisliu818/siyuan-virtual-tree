@@ -442,6 +442,7 @@ import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
+import {createOfficeDocument, listOfficeFilesForDebug, openCreateOfficeDocumentDialog, runOnlyOfficeListOfficeFilesDebug} from "./office/onlyoffice/create-document";
 import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet, deleteActiveCssSnippet, toggleActiveCssSnippet, getActiveCssSnippet} from "./extensions/css-snippets";
 import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive, applyTemplateToActiveFileInteractive, applyTemplateToActiveFile} from "./extensions/templates";
@@ -3378,6 +3379,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openFilePropsBrowser",
             hotkey: "",
             callback: () => openFilePropsBrowserDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "createNewOfficeDocument",
+            hotkey: "",
+            callback: () => openCreateOfficeDocumentDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "onlyOfficeListOfficeFilesDebug",
+            hotkey: "",
+            callback: () => void runOnlyOfficeListOfficeFilesDebug(),
         });
         this.addCommand({
             langKey: "editingToolbarConfig",
@@ -7470,6 +7481,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             return;
         }
         openOnlyOfficeSettingsDialog(this as any);
+    }
+
+    /** 新建 Office 文档（对齐参考 create-new-onlyoffice-document）：按设置询问或直接创建默认 DOCX。 */
+    openNewOfficeDocument(): void {
+        openCreateOfficeDocumentDialog(this as any);
+    }
+
+    /** 脚本/测试入口：直接创建 Office 文档并返回实际路径。 */
+    createNewOfficeDocument(opts?: {name?: string; type?: string; dir?: string}) {
+        return createOfficeDocument(this as any, opts || {});
+    }
+
+    /** 调试入口：列出 /data 下 docx/xlsx/pptx/pdf（对齐参考 onlyoffice-list-office-files）。 */
+    listOnlyOfficeFilesForDebug(root?: string, maxEntries?: number) {
+        return listOfficeFilesForDebug(root, maxEntries);
     }
 
     openCssSnippetsSettings(): void {
