@@ -7,10 +7,12 @@ import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../util
 import {buildRefIndex, convertLinks, parseExcludeTargets, populateAliasIndex, type LinkConvertMode} from "../utils/links-convert";
 import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig, type AutoLinkTrigger} from "../utils/links-auto";
 import {
+    commitLinkBulkChanges,
     contentHash,
     flatBackupName,
     getLastUndoableLinkBulkOperation,
     loadLinkBulkOperations,
+    markLinkBulkOperationUndoCommit,
     recordLinkBulkOperation,
     undoLinkBulkOperation,
     type LinkBulkOperation,
@@ -112,6 +114,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-create-missing" /> 仍未解析的 Wikilink 在源目录创建缺失笔记（显式转换）</label>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-strict" /> 严格解析（仅源目录相对路径 / 库根精确路径，不全局同名兜底）</label>
             <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-leading-slash" /> 绝对路径保留前导 /（关闭则输出 data/…）</label>
+            <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-commit" /> 批量转换/撤销后自动在当前 Git 仓库提交改动（只提交本次涉及文件，不动其他已暂存改动）</label>
             <div class="syfe-links__excl">
                 <span class="syfe-orphan__status">排除链接目标</span>
                 <textarea class="b3-text-field" id="syfe-links-exclude" rows="2" placeholder="每行一条：路径片段、glob 或 /正则/（如 attachments/、*.pdf 或 /\\.excalidraw\\.md$/），命中目标保持原样"></textarea>
@@ -153,6 +156,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
     const createMissingEl = dialog.element.querySelector("#syfe-links-create-missing") as HTMLInputElement;
     const strictEl = dialog.element.querySelector("#syfe-links-strict") as HTMLInputElement;
     const leadingSlashEl = dialog.element.querySelector("#syfe-links-leading-slash") as HTMLInputElement;
+    const commitEl = dialog.element.querySelector("#syfe-links-commit") as HTMLInputElement;
     const excludeEl = dialog.element.querySelector("#syfe-links-exclude") as HTMLTextAreaElement;
     const includePathEl = dialog.element.querySelector("#syfe-links-include-path") as HTMLTextAreaElement;
     const excludePathEl = dialog.element.querySelector("#syfe-links-exclude-path") as HTMLTextAreaElement;
@@ -184,6 +188,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
     let createMissingNotes = autoCfg.createMissingNotes === true;
     let strictResolution = autoCfg.strictResolution === true;
     let leadingSlashAbsolute = autoCfg.leadingSlashAbsolute !== false;
+    let shouldCommitBulkOperations = autoCfg.shouldCommitBulkOperations === true;
     const persistOptions = (): void => {
         saveAutoLinkConfig({
             enabled: trigger !== "off",
@@ -205,6 +210,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
             createMissingNotes,
             strictResolution,
             leadingSlashAbsolute,
+            shouldCommitBulkOperations,
         });
     };
     const convertOptions = () => ({
@@ -380,6 +386,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
     createMissingEl.checked = createMissingNotes;
     strictEl.checked = strictResolution;
     leadingSlashEl.checked = leadingSlashAbsolute;
+    commitEl.checked = shouldCommitBulkOperations;
     excludeEl.value = excludeText;
     includePathEl.value = includePaths;
     excludePathEl.value = excludePaths;
@@ -435,6 +442,10 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
         leadingSlashAbsolute = leadingSlashEl.checked;
         persistOptions();
         void refresh();
+    });
+    commitEl.addEventListener("change", () => {
+        shouldCommitBulkOperations = commitEl.checked;
+        persistOptions();
     });
     excludeEl.addEventListener("change", () => {
         excludeText = excludeEl.value;
@@ -518,6 +529,23 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
                     resultHash: contentHash(entry.converted),
                 });
             }
+            let commitSha: string | undefined;
+            let commitNote = "";
+            if (shouldCommitBulkOperations) {
+                const commitPaths = Array.from(new Set([...entries.map(e => e.path), ...createdNotes]));
+                const commitMessage = `Bulk link conversion (${entries.length} files, ${changes} links) [${opId}]`;
+                const commitRes = await commitLinkBulkChanges(commitPaths, commitMessage);
+                if (commitRes.committed && commitRes.commitSha) {
+                    commitSha = commitRes.commitSha;
+                    commitNote = `，已 Git 提交 ${commitSha}`;
+                } else if (commitRes.reason === "error") {
+                    commitNote = `，Git 提交失败：${commitRes.error || "未知错误"}`;
+                } else if (commitRes.reason === "not-git") {
+                    commitNote = "，未检测到 Git 仓库（未提交）";
+                } else if (commitRes.reason === "no-changes") {
+                    commitNote = "，没有可提交的 Git 变更";
+                }
+            }
             try {
                 recordLinkBulkOperation({
                     id: opId,
@@ -526,6 +554,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
                     backupDir,
                     files: fileRecords,
                     createdNotes,
+                    ...(commitSha ? {commitSha} : {}),
                 });
             } catch {
                 // 历史记录失败不影响已完成写回
@@ -541,7 +570,7 @@ export function openLinkConvertDialog(path: string, initialScope: ConvertScope =
             const summary = entries.length === 1
                 ? `已转换 ${changes} 处链接：${entries[0].path}${createdCount ? `，新建 ${createdCount} 篇笔记` : ""}`
                 : `已转换 ${entries.length} 个文件，共 ${changes} 处链接${createdCount ? `，新建 ${createdCount} 篇笔记` : ""}`;
-            showMessage(`${summary}（可在「批量转换历史」中撤销）`, 4000, "info");
+            showMessage(`${summary}${commitNote}（可在「批量转换历史」中撤销）`, 4000, "info");
             dialog.destroy();
         } catch (e) {
             saveBtn.disabled = false;
@@ -621,6 +650,18 @@ export async function undoLinkBulkOperationWithNotice(op: LinkBulkOperation | nu
         if (res.removedNotes) parts.push(`移除 ${res.removedNotes} 篇新建笔记`);
         if (res.keptNotes) parts.push(`${res.keptNotes} 篇新建笔记已有内容，已保留`);
         if (res.skipped) parts.push(`跳过 ${res.skipped} 个已修改/缺失文件`);
+        if (loadAutoLinkConfig().shouldCommitBulkOperations) {
+            const commitPaths = Array.from(new Set([...res.op.files.map(f => f.path), ...res.op.createdNotes]));
+            const commitRes = await commitLinkBulkChanges(commitPaths, `Undo bulk link conversion [${res.op.id}]`);
+            if (commitRes.committed && commitRes.commitSha) {
+                markLinkBulkOperationUndoCommit(res.op.id, commitRes.commitSha);
+                parts.push(`已 Git 提交撤销 ${commitRes.commitSha}`);
+            } else if (commitRes.reason === "error") {
+                parts.push(`Git 提交撤销失败：${commitRes.error || "未知错误"}`);
+            } else if (commitRes.reason === "not-git") {
+                parts.push("未检测到 Git 仓库（未提交）");
+            }
+        }
         showMessage(parts.join("；"), 4500, "info");
         return true;
     } catch (e) {
@@ -668,6 +709,8 @@ export function openLinksBulkHistoryDialog(): void {
                 `${op.files.length} 个文件 / ${linkCount} 处链接`,
             ];
             if (op.createdNotes.length) metaParts.push(`新建 ${op.createdNotes.length} 篇笔记`);
+            if (op.commitSha) metaParts.push(`Git 提交 ${op.commitSha}`);
+            if (op.undoCommitSha) metaParts.push(`撤销提交 ${op.undoCommitSha}`);
             const status = op.undone
                 ? `已于 ${formatOpTime(op.undoneAt || 0)} 撤销（恢复 ${op.restoredCount ?? 0} 个文件${op.skippedCount ? `，跳过 ${op.skippedCount} 个` : ""}）`
                 : "可撤销";

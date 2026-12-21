@@ -19,6 +19,7 @@ import {decodeBase64} from "../utils/base64";
 export type LivesyncDirection = "both" | "push" | "pull";
 export type LivesyncConflictPolicy = "keep-both" | "prefer-local" | "prefer-remote" | "manual";
 export type LivesyncAuthMode = "basic" | "bearer";
+export type LivesyncChangesFeedMode = "poll" | "longpoll";
 
 export interface LivesyncSettings {
     enabled: boolean;
@@ -35,6 +36,8 @@ export interface LivesyncSettings {
     conflictPolicy: LivesyncConflictPolicy;
     syncIntervalSec: number;
     liveWatch: boolean;
+    /** 远端变更触发方式：poll=定时/本地监听轮询；longpoll=CouchDB _changes?feed=longpoll 长轮询 */
+    changesFeedMode: LivesyncChangesFeedMode;
     syncHiddenFiles: boolean;
     includePaths: string;
     excludeRules: string;
@@ -54,6 +57,8 @@ export interface LivesyncState {
     version: 1;
     identity: string;
     lastSyncAt: number;
+    /** 最近一次成功同步时远端数据库 update_seq，用于 _changes?feed=longpoll 续接 */
+    remoteSeq?: string | number;
     docs: Record<string, LivesyncStateEntry>;
 }
 
@@ -181,6 +186,7 @@ export const LIVESYNC_DEFAULT_SETTINGS: LivesyncSettings = {
     conflictPolicy: "keep-both",
     syncIntervalSec: 60,
     liveWatch: true,
+    changesFeedMode: "poll",
     syncHiddenFiles: false,
     includePaths: "",
     excludeRules: "",
@@ -229,6 +235,7 @@ export function normalizeLivesyncSettings(raw: any): LivesyncSettings {
     const direction = str("direction", base.direction);
     const policy = str("conflictPolicy", base.conflictPolicy);
     const authMode = str("authMode", base.authMode);
+    const changesFeedMode = str("changesFeedMode", base.changesFeedMode);
     return {
         enabled: bool("enabled", base.enabled),
         suspended: bool("suspended", false),
@@ -244,6 +251,7 @@ export function normalizeLivesyncSettings(raw: any): LivesyncSettings {
         conflictPolicy: policy === "prefer-local" || policy === "prefer-remote" || policy === "manual" ? policy : "keep-both",
         syncIntervalSec: num("syncIntervalSec", base.syncIntervalSec, 0, 86400),
         liveWatch: bool("liveWatch", base.liveWatch),
+        changesFeedMode: changesFeedMode === "longpoll" ? "longpoll" : "poll",
         syncHiddenFiles: bool("syncHiddenFiles", false),
         includePaths: str("includePaths", ""),
         excludeRules: str("excludeRules", ""),
@@ -636,7 +644,7 @@ async function scanLocalFiles(settings: LivesyncSettings, state: LivesyncState, 
 let currentSettings: LivesyncSettings = cloneSettings(LIVESYNC_DEFAULT_SETTINGS);
 
 function emptyState(identity: string): LivesyncState {
-    return {version: 1, identity, lastSyncAt: 0, docs: {}};
+    return {version: 1, identity, lastSyncAt: 0, remoteSeq: 0, docs: {}};
 }
 
 async function loadState(settings: LivesyncSettings): Promise<LivesyncState> {
@@ -644,7 +652,9 @@ async function loadState(settings: LivesyncSettings): Promise<LivesyncState> {
     try {
         const raw = await loadLocalStateJson<LivesyncState>(STATE_FILE);
         if (raw && raw.version === 1 && raw.identity === identity && raw.docs && typeof raw.docs === "object") {
-            return {version: 1, identity, lastSyncAt: Number(raw.lastSyncAt || 0), docs: raw.docs};
+            const state: LivesyncState = {version: 1, identity, lastSyncAt: Number(raw.lastSyncAt || 0), docs: raw.docs};
+            if (raw.remoteSeq !== undefined && raw.remoteSeq !== null && raw.remoteSeq !== "") state.remoteSeq = raw.remoteSeq;
+            return state;
         }
     } catch {
         // ignore
@@ -756,6 +766,7 @@ export async function listLivesyncLog(limit = 50): Promise<LivesyncLogEntry[]> {
 export async function clearLivesyncState(): Promise<void> {
     await removeLocalState(STATE_FILE);
     await removeLocalState(CONFLICTS_FILE);
+    runtimeFeedLastSeq = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -781,6 +792,7 @@ async function couchRequest(
     path: string,
     body?: any,
     timeoutMs = 20000,
+    externalSignal?: AbortSignal,
 ): Promise<{status: number; data: any; text: string}> {
     const base = normalizeRemoteUrl(settings.remoteUrl);
     if (!base) throw new Error("尚未配置 CouchDB 地址");
@@ -790,6 +802,17 @@ async function couchRequest(
     if (body !== undefined) headers["Content-Type"] = "application/json";
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+    const onExternalAbort = () => {
+        try {
+            ctrl?.abort();
+        } catch {
+            // ignore
+        }
+    };
+    if (externalSignal) {
+        if (externalSignal.aborted) onExternalAbort();
+        else externalSignal.addEventListener("abort", onExternalAbort, {once: true});
+    }
     let resp: Response;
     try {
         resp = await fetch(`${base}${path}`, {
@@ -800,10 +823,13 @@ async function couchRequest(
         });
     } catch (e: any) {
         if (timer) clearTimeout(timer);
+        externalSignal?.removeEventListener("abort", onExternalAbort);
+        if (externalSignal?.aborted) throw new Error("请求已取消");
         const msg = e?.name === "AbortError" ? "请求超时" : e?.message || String(e);
         throw new Error(`无法连接 CouchDB：${msg}`);
     }
     if (timer) clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
     const text = await resp.text().catch(() => "");
     let data: any = null;
     if (text) {
@@ -819,6 +845,32 @@ async function couchRequest(
 function dbPath(settings: LivesyncSettings, suffix = ""): string {
     const db = encodeURIComponent(settings.database);
     return `/${db}${suffix}`;
+}
+
+/** CouchDB 长轮询服务端挂起时长（毫秒）；客户端超时再额外放宽 10 秒 */
+export const LIVESYNC_CHANGES_FEED_TIMEOUT_MS = 25000;
+
+export function normalizeLivesyncChangesFeedMode(raw: any): LivesyncChangesFeedMode {
+    return raw === "longpoll" ? "longpoll" : "poll";
+}
+
+/** 构造 CouchDB _changes?feed=longpoll 请求路径（与上游 LiveSync 相同的长连接变更流接口） */
+export function buildLivesyncChangesFeedPath(
+    settings: Pick<LivesyncSettings, "database">,
+    since: any,
+    timeoutMs: number = LIVESYNC_CHANGES_FEED_TIMEOUT_MS,
+): string {
+    const seq = since === undefined || since === null || since === "" ? "0" : String(since);
+    const hold = Math.max(1000, Math.round(Number(timeoutMs) || LIVESYNC_CHANGES_FEED_TIMEOUT_MS));
+    return dbPath(settings as LivesyncSettings, `/_changes?feed=longpoll&since=${encodeURIComponent(seq)}&timeout=${hold}&include_docs=false`);
+}
+
+/** 解析长轮询响应：last_seq 用于下一轮续接，results 非空表示远端有变更 */
+export function parseLivesyncChangesFeed(data: any, fallbackSeq: any = 0): {lastSeq: any; changed: boolean; resultCount: number} {
+    const results: any[] = Array.isArray(data?.results) ? data.results : [];
+    const rawLast = data?.last_seq;
+    const lastSeq = rawLast !== undefined && rawLast !== null && rawLast !== "" ? rawLast : fallbackSeq;
+    return {lastSeq, changed: results.length > 0, resultCount: results.length};
 }
 
 async function ensureRemoteDatabase(settings: LivesyncSettings): Promise<{created: boolean; info: any}> {
@@ -1065,6 +1117,19 @@ let runtimeLastError = "";
 let runtimeLastSyncAt = 0;
 let runtimeStartedAt = 0;
 
+// _changes?feed=longpoll 长轮询运行态
+let runtimeFeedAbort: AbortController | null = null;
+let runtimeFeedTimer: any = null;
+let runtimeFeedWake: (() => void) | null = null;
+let runtimeFeedToken = 0;
+let runtimeFeedActive = false;
+let runtimeFeedStopped = true;
+let runtimeFeedIdentity = "";
+let runtimeFeedLastSeq: any = null;
+let runtimeFeedRequests = 0;
+let runtimeFeedErrors = 0;
+let runtimeFeedLastError = "";
+
 function emptyReport(settings: LivesyncSettings, trigger = "manual"): LivesyncReport {
     const now = Date.now();
     return {
@@ -1109,7 +1174,7 @@ async function runSyncInternal(settingsInput: any, trigger: string): Promise<Liv
         if (!isLivesyncConfigured(settings)) throw new Error("尚未配置 CouchDB 地址与数据库名");
         if (settings.e2ee && !settings.passphrase) throw new Error("已开启端到端加密，但未填写加密口令");
         getWorkspaceRootOrThrow();
-        await ensureRemoteDatabase(settings);
+        const ensured = await ensureRemoteDatabase(settings);
         const remoteMap = await fetchRemoteDocs(settings);
         const localMap = await scanLocalFiles(settings, state, report);
         report.scannedLocal = localMap.size;
@@ -1439,6 +1504,11 @@ async function runSyncInternal(settingsInput: any, trigger: string): Promise<Liv
         report.pendingConflicts = conflictStore.conflicts.length;
         report.ok = true;
         state.lastSyncAt = Date.now();
+        const latestSeq = ensured?.info?.update_seq;
+        if (latestSeq !== undefined && latestSeq !== null && latestSeq !== "") {
+            state.remoteSeq = latestSeq;
+            runtimeFeedLastSeq = latestSeq;
+        }
         await saveState(state);
         await saveHistory(history);
         await saveConflicts(conflictStore);
@@ -1703,12 +1773,134 @@ function startLivesyncWatcher(settings: LivesyncSettings): void {
     }
 }
 
+function feedSleep(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+        const timer = setTimeout(() => {
+            if (runtimeFeedTimer === timer) runtimeFeedTimer = null;
+            runtimeFeedWake = null;
+            resolve();
+        }, Math.max(1, ms));
+        runtimeFeedTimer = timer;
+        runtimeFeedWake = () => {
+            clearTimeout(timer);
+            if (runtimeFeedTimer === timer) runtimeFeedTimer = null;
+            runtimeFeedWake = null;
+            resolve();
+        };
+    });
+}
+
+function stopLivesyncChangesFeed(): void {
+    runtimeFeedToken++;
+    runtimeFeedStopped = true;
+    runtimeFeedActive = false;
+    if (runtimeFeedTimer) {
+        clearTimeout(runtimeFeedTimer);
+        runtimeFeedTimer = null;
+    }
+    const wake = runtimeFeedWake;
+    runtimeFeedWake = null;
+    if (wake) wake();
+    const abort = runtimeFeedAbort;
+    runtimeFeedAbort = null;
+    try {
+        abort?.abort();
+    } catch {
+        // ignore
+    }
+}
+
+async function persistLivesyncRemoteSeq(settings: LivesyncSettings, seq: any): Promise<void> {
+    try {
+        const state = await loadState(settings);
+        if (state.remoteSeq === seq) return;
+        state.remoteSeq = seq;
+        await saveState(state);
+    } catch {
+        // 记录 seq 失败不阻断长轮询
+    }
+}
+
+async function livesyncChangesFeedLoop(settings: LivesyncSettings, token: number): Promise<void> {
+    const stillActive = (): boolean => !runtimeFeedStopped
+        && token === runtimeFeedToken
+        && currentSettings.enabled
+        && !currentSettings.suspended
+        && currentSettings.changesFeedMode === "longpoll"
+        && isLivesyncConfigured(currentSettings);
+    while (stillActive()) {
+        runtimeFeedActive = true;
+        try {
+            await ensureRemoteDatabase(settings);
+            if (!stillActive()) break;
+            let since = runtimeFeedLastSeq;
+            if (since === undefined || since === null || since === "") {
+                const state = await loadState(settings);
+                since = state.remoteSeq ?? 0;
+            }
+            runtimeFeedLastSeq = since;
+            const ctrl = new AbortController();
+            runtimeFeedAbort = ctrl;
+            runtimeFeedRequests++;
+            const resp = await couchRequest(
+                settings,
+                "GET",
+                buildLivesyncChangesFeedPath(settings, since),
+                undefined,
+                LIVESYNC_CHANGES_FEED_TIMEOUT_MS + 10000,
+                ctrl.signal,
+            );
+            if (runtimeFeedAbort === ctrl) runtimeFeedAbort = null;
+            if (!stillActive()) break;
+            if (resp.status === 401 || resp.status === 403) throw new Error("CouchDB 认证失败（401/403）");
+            if (resp.status !== 200) throw new Error(`_changes 长轮询失败：HTTP ${resp.status} ${resp.data?.reason || resp.text.slice(0, 120)}`);
+            const parsed = parseLivesyncChangesFeed(resp.data, since);
+            runtimeFeedLastSeq = parsed.lastSeq;
+            runtimeFeedErrors = 0;
+            runtimeFeedLastError = "";
+            if (parsed.lastSeq !== since) void persistLivesyncRemoteSeq(settings, parsed.lastSeq);
+            if (parsed.changed) {
+                if (runtimeSyncing) runtimePending = true;
+                else void runLivesyncSync({settings, trigger: "changes"}).catch(() => undefined);
+            }
+            if (!stillActive()) break;
+            // 长轮询正常会挂起到有变更或超时；立即返回时做短暂退避，避免空转
+            await feedSleep(parsed.changed ? 250 : 800);
+        } catch (e: any) {
+            runtimeFeedAbort = null;
+            if (!stillActive()) break;
+            runtimeFeedErrors++;
+            runtimeFeedLastError = e?.message || String(e);
+            const backoff = Math.min(30000, 2000 * Math.max(1, Math.min(runtimeFeedErrors, 15)));
+            await feedSleep(backoff);
+        }
+    }
+    if (token === runtimeFeedToken) runtimeFeedActive = false;
+}
+
+function startLivesyncChangesFeed(settings: LivesyncSettings): void {
+    stopLivesyncChangesFeed();
+    if (!settings.enabled || settings.suspended || settings.changesFeedMode !== "longpoll" || !isLivesyncConfigured(settings)) return;
+    const identity = `${normalizeRemoteUrl(settings.remoteUrl)}|${settings.database}`;
+    if (runtimeFeedIdentity !== identity) {
+        runtimeFeedIdentity = identity;
+        runtimeFeedLastSeq = null;
+    }
+    runtimeFeedStopped = false;
+    runtimeFeedErrors = 0;
+    runtimeFeedLastError = "";
+    runtimeFeedActive = true;
+    const token = ++runtimeFeedToken;
+    void livesyncChangesFeedLoop(settings, token);
+}
+
 export function restartLivesyncRuntime(plugin?: any, settings?: LivesyncSettings): void {
     if (plugin) runtimePlugin = plugin;
     if (runtimeTimer) {
         clearInterval(runtimeTimer);
         runtimeTimer = null;
     }
+    stopLivesyncChangesFeed();
     if (runtimeWatcher) {
         try {
             runtimeWatcher.close();
@@ -1729,6 +1921,7 @@ export function restartLivesyncRuntime(plugin?: any, settings?: LivesyncSettings
         }, next.syncIntervalSec * 1000);
     }
     startLivesyncWatcher(next);
+    startLivesyncChangesFeed(next);
     // 首次自动同步：延迟 3 秒，避开思源启动高峰
     setTimeout(() => {
         if (currentSettings.enabled && !currentSettings.suspended) {
@@ -1749,6 +1942,7 @@ export function disposeLivesyncRuntime(): void {
         clearInterval(runtimeTimer);
         runtimeTimer = null;
     }
+    stopLivesyncChangesFeed();
     if (runtimeWatcher) {
         try {
             runtimeWatcher.close();
@@ -1774,13 +1968,20 @@ export async function toggleLivesyncEnabled(): Promise<LivesyncSettings> {
 }
 
 export function getLivesyncRuntimeStatus(): Record<string, any> {
+    const feeding = runtimeFeedActive || !!runtimeFeedAbort;
     return {
         enabled: currentSettings.enabled,
         suspended: !!currentSettings.suspended,
         configured: isLivesyncConfigured(currentSettings),
-        running: !!runtimeTimer || !!runtimeWatcher,
+        running: !!runtimeTimer || !!runtimeWatcher || feeding,
         polling: !!runtimeTimer,
         watching: !!runtimeWatcher,
+        feeding,
+        changesFeedMode: currentSettings.changesFeedMode,
+        changesFeedSeq: runtimeFeedLastSeq,
+        changesFeedRequests: runtimeFeedRequests,
+        changesFeedErrors: runtimeFeedErrors,
+        changesFeedLastError: runtimeFeedLastError,
         syncing: runtimeSyncing,
         pending: runtimePending,
         startedAt: runtimeStartedAt,

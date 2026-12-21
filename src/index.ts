@@ -335,6 +335,7 @@ import {openGdriveSyncDialog} from "./components/gdrive-sync-dialog";
 import {startGdriveAutoSync, stopGdriveAutoSync} from "./api/gdrive-sync";
 import {openLivesyncDialog} from "./components/livesync-dialog";
 import {
+    buildLivesyncChangesFeedPath,
     buildLivesyncSetupUri,
     clearLivesyncState,
     disposeLivesyncRuntime,
@@ -346,6 +347,8 @@ import {
     listLivesyncHistory,
     loadLivesyncConfig,
     maskLivesyncSettings,
+    normalizeLivesyncChangesFeedMode,
+    parseLivesyncChangesFeed,
     resolveLivesyncConflict,
     restartLivesyncRuntime,
     restoreLivesyncHistory,
@@ -354,6 +357,7 @@ import {
     setLivesyncSuspended,
     testLivesyncConnection,
 } from "./api/livesync";
+import {openRawMarkdownWindow, listRawMarkdownWindows, closeRawMarkdownWindows} from "./utils/raw-markdown-window";
 import {openOneDriveDialog} from "./components/onedrive-dialog";
 import {initOneDriveStore, isOneDriveConfigured, odAuthNeedsReauth} from "./api/onedrive";
 import {initOutlookMailStore} from "./api/outlook-mail";
@@ -1039,6 +1043,7 @@ import {openShareInboxDialog} from "./components/share-inbox-dialog";
 import {openAttachmentManagerDialog} from "./components/attachment-manager-dialog";
 import {openPdfInfoDialog} from "./components/pdf-info-dialog";
 import {formatRelativeTime as formatPBRTime, getPropertyBrowserPrefs, normalizePropertyBrowserPrefs, openPropertyBrowserDialog, resetPropertyBrowserPrefs, savePropertyBrowserPrefs} from "./components/property-browser-dialog";
+import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
@@ -15009,6 +15014,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async migrateAudioProfileSourcePathsForTest(oldPath: string, newPath: string) {
         return migrateAudioProfileSourcePaths(this as any, oldPath, newPath);
+    }
+
+    async openRawMarkdownWindowForTest(path: string, title = "") {
+        return openRawMarkdownWindow(path, title);
+    }
+
+    listRawMarkdownWindowsForTest(): string[] {
+        return listRawMarkdownWindows();
+    }
+
+    closeRawMarkdownWindowsForTest(): void {
+        closeRawMarkdownWindows();
+    }
+
+    async commitLinkBulkChangesForTest(paths: string[], message: string) {
+        return commitLinkBulkChanges(paths, message);
+    }
+
+    livesyncChangesFeedHelpersForTest() {
+        return {
+            normalizeMode: normalizeLivesyncChangesFeedMode,
+            buildPath: buildLivesyncChangesFeedPath,
+            parseResponse: parseLivesyncChangesFeed,
+        };
     }
 }
 
