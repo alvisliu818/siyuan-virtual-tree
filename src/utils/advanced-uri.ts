@@ -15,8 +15,10 @@
 //   frontmatterkey（读写 YAML frontmatter，支持 [key1,key2,0] 嵌套路径）、
 //   uid（按 frontmatter uid 查找/写入）、canvasnodes（选中节点并缩放）、
 //   canvasviewport（设置画布平移/缩放，支持 - 不改与 --N/++N 相对调整）、
-//   data + separator。Obsidian 专属的 workspace / saveworkspace / settingid /
-//   updateplugins / bookmark / eval 等宿主能力不在这里硬编，遇到时给出明确提示。
+//   data + separator、x-success/x-error 回调；
+//   workspace / saveworkspace（思源原生命名布局）、settingid / settingsection
+//   （打开插件设置页并定位设置项/搜索）、updateplugins（检查思源集市更新）、
+//   bookmark（打开浏览器书签面板中的书签）。上游已移除 eval，这里同样拒绝。
 import {Dialog, showMessage} from "siyuan";
 import {postJSON, readDir, readTextFile, writeFile, mkdir} from "../api/file";
 import {openFileTab, type OpenTabOptions} from "../tabs/editor-tab";
@@ -28,6 +30,8 @@ import {openCanvasTab} from "../tabs/canvas-tab";
 import {localDateKey, resolveJournalTarget, findJournalDoc, ensureJournalDoc} from "../journals/core";
 import {parseYamlSubset, stringifyYamlSubset} from "./nested-yaml";
 import {splitFrontmatter} from "./property-parse";
+import {openObsidianCommunityDialog} from "../components/obsidian-community-dialog";
+import {isMobileFrontend} from "./platform";
 
 export interface AdvancedUriParams {
     [key: string]: string;
@@ -60,7 +64,7 @@ function queryOf(raw: string): string {
     }
     if (s.startsWith("?")) return s.slice(1);
     // 允许直接粘贴 filepath=...&mode=append&data=...
-    if (/(^|&)(filepath|filename|daily|frontmatterkey|uid|canvasnodes|canvasviewport|exists|reveal|commandname|commandid)=/.test(s)) return s;
+    if (/(^|&)(filepath|filename|daily|frontmatterkey|uid|canvasnodes|canvasviewport|exists|reveal|commandname|commandid|workspace|saveworkspace|settingid|updateplugins|bookmark)=/.test(s)) return s;
     return "";
 }
 
@@ -635,15 +639,378 @@ async function runDailyUri(plugin: any, params: AdvancedUriParams): Promise<Adva
     return {action: "daily", message: `${created ? "已创建并打开" : "已打开"}今日日记 ${doc.hpath}`, path: doc.hpath};
 }
 
+// ===== x-success / x-error：外部回调 =====
+function callbackUrl(raw: string, options: Record<string, string | undefined>): string | null {
+    const text = String(raw || "").trim();
+    if (!text) return null;
+    let url: URL;
+    try {
+        url = new URL(text);
+    } catch {
+        return null;
+    }
+    if (["javascript:", "data:", "file:"].includes(url.protocol.toLowerCase())) return null;
+    for (const [key, value] of Object.entries(options)) {
+        if (value !== undefined && value !== "") url.searchParams.set(key, value);
+    }
+    return url.toString();
+}
+
+function successCallbackOptions(result: AdvancedUriResult, params: AdvancedUriParams): Record<string, string | undefined> {
+    const path = result.path || (params.filepath ? normalizeTargetPath(params.filepath) : "");
+    if (!path) return {urlkey: "advanceduri"};
+    const name = basename(path).replace(/\.[^.]+$/, "");
+    return {
+        title: name,
+        filepath: path,
+        advanceduri: buildAdvancedUri(path),
+        urlkey: "advanceduri",
+    };
+}
+
+function fireAdvancedUriHook(
+    params: AdvancedUriParams,
+    ok: boolean,
+    result?: AdvancedUriResult,
+    error?: unknown
+): void {
+    const raw = ok ? params["x-success"] : params["x-error"];
+    if (!raw) return;
+    const options = ok
+        ? successCallbackOptions(result as AdvancedUriResult, params)
+        : {errorMessage: String((error as Error)?.message || error || "未知错误")};
+    const url = callbackUrl(raw, options);
+    if (!url) return;
+    try {
+        window.open(url, "_blank");
+    } catch {
+        try {
+            window.open(url);
+        } catch {
+            /* 回调地址交给宿主/浏览器处理，失败不影响主动作 */
+        }
+    }
+}
+
+// ===== workspace / saveworkspace：思源原生命名布局（与宿主「布局」菜单互通） =====
+interface WorkspaceLayoutEntry {
+    name: string;
+    time: number;
+    layout: any;
+    filesPaths?: any;
+    windowGeometry?: any;
+}
+
+function cloneJson<T>(value: T): T {
+    return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function readSiyuanStorage<T>(key: string, fallback: T): T {
+    const storage = (window as any)?.siyuan?.storage;
+    return storage && storage[key] !== undefined ? storage[key] as T : fallback;
+}
+
+async function writeSiyuanStorage(key: string, value: any): Promise<void> {
+    const s = (window as any)?.siyuan;
+    if (s?.storage) s.storage[key] = value;
+    await postJSON("/api/storage/setLocalStorageVal", {app: "", key, val: value});
+}
+
+const DEFAULT_WORKSPACE_NAME = "默认布局";
+
+async function runWorkspaceUri(params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const rawLayouts = readSiyuanStorage<any>("local-layouts", []);
+    const layouts: WorkspaceLayoutEntry[] = Array.isArray(rawLayouts) ? rawLayouts : [];
+    const requested = decodeMaybe(String(params.workspace || "")).trim();
+    const activeName = String(readSiyuanStorage<string>("local-advuri-workspace", "") || "").trim();
+    const save = params.saveworkspace === "true";
+    const clipboard = !!params.clipboard && params.clipboard !== "false";
+
+    if (save) {
+        const name = requested || activeName || DEFAULT_WORKSPACE_NAME;
+        const uiLayout = (window as any)?.siyuan?.config?.uiLayout;
+        if (!uiLayout || !uiLayout.layout) throw new Error("当前窗口没有可保存的布局");
+        const snapshot = cloneJson(uiLayout);
+        const filesPaths = cloneJson(readSiyuanStorage<any>("local-filespaths", []));
+        const existing = layouts.find(x => x && x.name === name);
+        if (existing) {
+            existing.layout = snapshot;
+            existing.filesPaths = filesPaths;
+            existing.time = Date.now();
+        } else {
+            layouts.push({name, time: Date.now(), layout: snapshot, filesPaths});
+        }
+        await writeSiyuanStorage("local-layouts", layouts);
+        await writeSiyuanStorage("local-advuri-workspace", name);
+        return {action: "workspace", message: `已保存当前窗口布局到「${name}」`};
+    }
+
+    if (clipboard) {
+        const name = activeName || requested;
+        if (!name) throw new Error("尚无可复制的工作区布局，请先 saveworkspace=true 保存");
+        const uri = buildAdvancedUri(activePath() || "", {workspace: name});
+        try {
+            await navigator.clipboard.writeText(uri);
+        } catch (e) {
+            throw new Error(`复制工作区 URI 失败: ${(e as Error)?.message || e}`);
+        }
+        return {action: "workspace", message: `已复制工作区 URI: ${uri}`};
+    }
+
+    if (!requested) {
+        throw new Error("workspace 需要布局名称；保存当前布局请用 workspace=名称&saveworkspace=true");
+    }
+    const entry = layouts.find(x => x && x.name === requested) ||
+        layouts.find(x => x && String(x.name || "").toLowerCase() === requested.toLowerCase());
+    if (!entry || !entry.layout) throw new Error(`找不到工作区布局「${requested}」`);
+    await postJSON("/api/system/setUILayout", {layout: cloneJson(entry.layout), errorExit: false});
+    if (entry.filesPaths) await writeSiyuanStorage("local-filespaths", cloneJson(entry.filesPaths));
+    await writeSiyuanStorage("local-advuri-workspace", entry.name);
+    const silent = params.openmode === "silent";
+    if (!silent) {
+        setTimeout(() => {
+            try {
+                window.location.reload();
+            } catch {
+                /* ignore */
+            }
+        }, 320);
+    }
+    return {action: "workspace", message: `已切换工作区布局「${entry.name}」${silent ? "" : "，界面即将刷新"}`};
+}
+
+// ===== settingid / settingsection：打开设置页并定位设置项 =====
+const SETTING_PAGE_ALIASES: Record<string, string> = {
+    appearance: "appearance",
+    editor: "editor",
+    files: "openFiles",
+    file: "openFiles",
+    "siyuan-virtual-tree": "tools",
+    "advanced-uri": "tools",
+    advanceduri: "tools",
+    tools: "tools",
+    about: "tools",
+    plugins: "tools",
+    "browser-extensions": "browser",
+    "browser-extension": "browser",
+};
+
+async function runSettingUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const rawId = decodeMaybe(String(params.settingid || "")).trim();
+    const id = rawId.toLowerCase();
+    const section = decodeMaybe(String(params.settingsection || "")).trim();
+    if (!id) throw new Error("settingid 不能为空");
+    if (["community-plugins", "plugin-browser", "third-party-plugins", "plugin-store"].includes(id)) {
+        openObsidianCommunityDialog(plugin, "siyuan");
+        return {action: "settings", message: "已打开思源插件市场"};
+    }
+    if (typeof plugin?.openSettingsPage !== "function" && typeof plugin?.openSetting !== "function") {
+        throw new Error("当前环境不支持打开插件设置");
+    }
+    const targetId = SETTING_PAGE_ALIASES[id] || rawId;
+    if (typeof plugin.openSettingsPage === "function") plugin.openSettingsPage(targetId);
+    else plugin.openSetting();
+
+    // openPage/open 是同步建 DOM；给宿主一帧时间完成布局
+    await new Promise(r => setTimeout(r, 60));
+    const root = document.querySelector<HTMLElement>(".syfe-set") ||
+        document.querySelector<HTMLElement>("[data-key='syfe-settings'], .b3-dialog__content .syfe-set");
+    if (!root) throw new Error("设置面板未打开");
+
+    let matchedPage = targetId;
+    const navItems = Array.from(root.querySelectorAll<HTMLElement>(".syfe-set__navitem"));
+    const exactNav = navItems.find(n => n.dataset.page === targetId);
+    if (!exactNav) {
+        const byLabel = navItems.find(n => {
+            const label = (n.getAttribute("title") || n.textContent || "").trim().toLowerCase();
+            return label === id || label === rawId.toLowerCase() || label.includes(id);
+        });
+        if (byLabel?.dataset.page) {
+            byLabel.click();
+            matchedPage = byLabel.dataset.page;
+        } else {
+            matchedPage = "";
+        }
+    }
+
+    const search = root.querySelector<HTMLInputElement>(".syfe-set__search");
+    const query = section || (matchedPage ? "" : rawId);
+    if (query && search) {
+        search.value = query;
+        search.dispatchEvent(new Event("input", {bubbles: true}));
+        await new Promise(r => setTimeout(r, 30));
+    }
+
+    let located = false;
+    if (query) {
+        const rows = Array.from(root.querySelectorAll<HTMLElement>(
+            ".syfe-set__results [data-tags], .syfe-set__pages .syfe-set__row[data-tags]"
+        ));
+        const hit = rows.find(el => {
+            const textEl = el.querySelector<HTMLElement>(".syfe-set__rowtitle, .syfe-set__blocktitle");
+            const hay = ((el.dataset.tags || "") + " " + (textEl?.textContent || el.textContent || "")).toLowerCase();
+            return hay.includes(query.toLowerCase());
+        });
+        if (hit) {
+            hit.scrollIntoView({block: "center"});
+            const oldOutline = hit.style.outline;
+            hit.style.outline = "2px solid var(--b3-theme-primary)";
+            setTimeout(() => { hit.style.outline = oldOutline; }, 2200);
+            located = true;
+        }
+    }
+
+    const pageLabel = navItems.find(n => n.dataset.page === (matchedPage || targetId))?.getAttribute("title") ||
+        navItems.find(n => n.dataset.page === (matchedPage || targetId))?.textContent?.trim() || targetId;
+    const where = located && query ? `${pageLabel} · ${query}` : query && !matchedPage ? `搜索「${query}」` : pageLabel;
+    return {action: "settings", message: `已打开设置：${where}`};
+}
+
+// ===== updateplugins：检查思源集市插件更新 =====
+export interface PluginUpdateInfo {
+    name: string;
+    current: string;
+    latest: string;
+    repoURL?: string;
+}
+
+function packageList(data: any): any[] {
+    if (Array.isArray(data)) return data;
+    if (Array.isArray(data?.packages)) return data.packages;
+    return [];
+}
+
+function compareVersions(a: string, b: string): number {
+    const aa = String(a || "").replace(/^v/i, "").split(/[^\d]+/).filter(Boolean).map(Number);
+    const bb = String(b || "").replace(/^v/i, "").split(/[^\d]+/).filter(Boolean).map(Number);
+    const n = Math.max(aa.length, bb.length);
+    for (let i = 0; i < n; i++) {
+        const x = aa[i] || 0;
+        const y = bb[i] || 0;
+        if (x !== y) return x > y ? 1 : -1;
+    }
+    return 0;
+}
+
+function packageKey(pkg: any): string {
+    const repo = String(pkg?.repoURL || "").trim().toLowerCase().replace(/\/+$/, "");
+    if (repo) return repo;
+    return `name:${String(pkg?.name || "").trim().toLowerCase()}`;
+}
+
+export function computePluginUpdates(installedData: any, bazaarData: any): PluginUpdateInfo[] {
+    const catalog = packageList(bazaarData);
+    const byKey = new Map<string, any>();
+    for (const pkg of catalog) {
+        const key = packageKey(pkg);
+        if (key) byKey.set(key, pkg);
+    }
+    const updates: PluginUpdateInfo[] = [];
+    const seen = new Set<string>();
+    for (const pkg of packageList(installedData)) {
+        const key = packageKey(pkg);
+        const latestPkg = byKey.get(key) || catalog.find(p => p?.name && pkg?.name && p.name === pkg.name);
+        const current = String(pkg?.version || latestPkg?.current || "").trim();
+        const latest = String(latestPkg?.version || "").trim();
+        const newer = latest && (latestPkg?.outdated === true || (current ? compareVersions(latest, current) > 0 : true));
+        if (!newer || seen.has(key)) continue;
+        seen.add(key);
+        updates.push({
+            name: String(pkg?.preferredName || pkg?.name || latestPkg?.name || key).trim(),
+            current,
+            latest,
+            repoURL: String(pkg?.repoURL || latestPkg?.repoURL || ""),
+        });
+    }
+    return updates;
+}
+
+async function runUpdatePluginsUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const frontend = isMobileFrontend() ? "mobile" : "desktop";
+    const [installed, bazaar] = await Promise.all([
+        postJSON("/api/bazaar/getInstalledPlugin", {frontend}),
+        postJSON("/api/bazaar/getBazaarPlugin", {frontend}),
+    ]);
+    const updates = computePluginUpdates(installed, bazaar);
+    if (updates.length) {
+        if (params.openmode !== "silent") openObsidianCommunityDialog(plugin, "siyuan");
+        const preview = updates.slice(0, 4).map(u => `${u.name} ${u.current || "?"}→${u.latest}`).join("、");
+        return {
+            action: "updateplugins",
+            message: `发现 ${updates.length} 个插件可更新：${preview}${updates.length > 4 ? " 等" : ""}${params.openmode === "silent" ? "" : "（已打开思源插件市场）"}`,
+        };
+    }
+    return {action: "updateplugins", message: `已检查 ${packageList(installed).length} 个已安装插件，均为最新版本`};
+}
+
+// ===== bookmark：打开浏览器书签面板里的同名书签 =====
+async function loadBookmarkItems(plugin: any): Promise<any[]> {
+    const fromStore = plugin?.bookmarksStore?.list?.();
+    if (Array.isArray(fromStore) && fromStore.length) return fromStore;
+    try {
+        const raw = await plugin?.loadData?.("bookmarks.json");
+        const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+        if (Array.isArray(parsed)) return parsed;
+    } catch {
+        /* ignore */
+    }
+    return Array.isArray(fromStore) ? fromStore : [];
+}
+
+async function runBookmarkUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const wanted = decodeMaybe(String(params.bookmark || "")).trim();
+    if (!wanted) throw new Error("bookmark 不能为空");
+    const items = await loadBookmarkItems(plugin);
+    const lower = wanted.toLowerCase();
+    const item = items.find(b => String(b?.title || "").trim().toLowerCase() === lower) ||
+        items.find(b => String(b?.id || "") === wanted) ||
+        items.find(b => String(b?.url || "").trim().toLowerCase() === lower);
+    if (!item) throw new Error(`找不到书签「${wanted}」`);
+    if (!item.url) throw new Error(`书签「${wanted}」没有可打开的 URL`);
+    const silent = params.openmode === "silent";
+    if (!silent) {
+        try {
+            if (typeof plugin?.openUrl === "function") plugin.openUrl(item.url);
+            else window.open(item.url, "_blank", "noopener");
+        } catch {
+            window.open(item.url, "_blank", "noopener");
+        }
+    }
+    return {action: "bookmark", message: `已打开书签「${item.title || wanted}」${silent ? "（静默）" : ""}: ${item.url}`};
+}
+
 /** 执行一个 URI。params 里的 __line 是内部字段，不来自 URI。 */
 export async function runAdvancedUri(plugin: any, raw: string): Promise<AdvancedUriResult> {
     const params = parseAdvancedUri(raw);
     if (!params) throw new Error("不是 advanced-uri：需要 obsidian://advanced-uri?… 或 filepath=…&…");
+    try {
+        const result = await runAdvancedUriInner(plugin, params);
+        fireAdvancedUriHook(params, true, result);
+        return result;
+    } catch (e) {
+        fireAdvancedUriHook(params, false, undefined, e);
+        throw e;
+    }
+}
 
-    const unsupported = ["workspace", "saveworkspace", "settingid", "updateplugins", "bookmark", "eval"];
+async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const unsupported = ["eval"];
     const hit = unsupported.find(k => params[k] !== undefined);
     if (hit) {
-        throw new Error(`参数 ${hit} 是 Obsidian 宿主专属能力，思源侧未迁移；请使用对应思源功能`);
+        throw new Error(`参数 ${hit} 已由上游 advanced-uri 因安全原因移除，思源侧同样不执行`);
+    }
+
+    if (params.workspace !== undefined || params.saveworkspace === "true") {
+        return await runWorkspaceUri(params);
+    }
+    if (params.settingid !== undefined) {
+        return await runSettingUri(plugin, params);
+    }
+    if (params.updateplugins !== undefined) {
+        return await runUpdatePluginsUri(plugin, params);
+    }
+    if (params.bookmark !== undefined) {
+        return await runBookmarkUri(plugin, params);
     }
 
     const command = commandOf(plugin, params);
@@ -853,7 +1220,9 @@ export function installAdvancedUriLinkHandler(plugin: any): () => void {
             params.replace !== undefined || params.commandname !== undefined ||
             params.commandid !== undefined ||
             (params.frontmatterkey !== undefined && params.data !== undefined && params.data !== "") ||
-            (params.daily === "true" && params.data !== undefined && params.data !== "")
+            (params.daily === "true" && params.data !== undefined && params.data !== "") ||
+            params.saveworkspace === "true" ||
+            (params.workspace !== undefined && params.clipboard !== "true")
         );
         if (!destructive) {
             void run();
@@ -903,7 +1272,10 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
                 搜索替换、exists、reveal、执行插件命令、daily=true 按日记配置定位/创建今日日记、
                 frontmatterkey 读写 YAML 字段（支持 [key1,key2,0] 嵌套路径）、
                 uid 按 frontmatter uid 查找文件或写入 uid、canvasnodes 选中节点并缩放、
-                canvasviewport 设置画布平移/缩放（x,y,zoom，- 表示不改，--N/++N 相对调整）。写操作会立即落盘。
+                canvasviewport 设置画布平移/缩放（x,y,zoom，- 表示不改，--N/++N 相对调整）、
+                workspace/saveworkspace 保存或切换思源原生命名布局（openmode=silent 可只写不刷新）、
+                settingid/settingsection 打开插件设置并定位设置项、updateplugins 检查思源集市更新、
+                bookmark 打开浏览器书签、x-success/x-error 回调。写操作会立即落盘。
             </div>
             <textarea class="b3-text-field syfe-advuri__input" id="syfe-advuri-input" spellcheck="false" placeholder="${escapeHtml(sample)}"></textarea>
             <div class="fn__flex syfe-advuri__actions">
@@ -914,8 +1286,7 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
             </div>
             <pre class="syfe-advuri__result" id="syfe-advuri-result"></pre>
             <div class="syfe-advuri__hint">
-                未迁移的 Obsidian 宿主能力：workspace / saveworkspace / settingid / updateplugins /
-                bookmark / eval；这些会直接报错，不会静默改文件。
+                上游 advanced-uri 已移除的 eval 参数不会执行；插件启用/禁用等 Obsidian 生命周期接口仍由思源集市设置管理。
             </div>
         </div>`,
     });
