@@ -1322,11 +1322,15 @@ export function openAiChatDialog(plugin: Plugin): void {
                 const ragStatus = await getAiRagStatus();
                 if (ragStatus.hasIndex) {
                     ragSearchRunner = createRagSearchRunner(
-                        (q, topK) => searchLocalRag(q, {config: ragStatus.config, limit: topK}),
+                        (q, topK) => searchLocalRag(q, {config: ragStatus.config, limit: topK, plugin}),
                         paths => {
                             for (const p of paths) if (!ragToolSources.includes(p)) ragToolSources.push(p);
                         },
                         ragStatus.config.topK,
+                        {
+                            decisionEnabled: ragStatus.config.decisionMode !== "off",
+                            searchUntilFound: ragStatus.config.searchUntilFound,
+                        },
                     );
                     systemContent = systemContent ? `${systemContent}\n\n${ragSearchRunner.systemPrompt}` : ragSearchRunner.systemPrompt;
                     contextNote = [contextNote, "rag_search 可用"].filter(Boolean).join("，");

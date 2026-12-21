@@ -6772,8 +6772,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openUnlinkedFilesDialog(this as any, opts);
     }
 
-    scanUnlinkedFiles(opts?: {roots?: string[]; maxFiles?: number; maxDirs?: number; settings?: OrphanSettings}) {
+    scanUnlinkedFiles(opts?: {roots?: string[]; maxFiles?: number; maxDirs?: number; settings?: OrphanSettings; scope?: {mode?: "all" | "folder" | "parent" | "grandparent"; folder?: string}}) {
         return scanOrphanFiles(opts);
+    }
+
+    async linksBulkRevertHelpersForTest() {
+        const mod = await import("./utils/links-bulk-ops");
+        const git = await import("./api/git-local");
+        return {
+            getRevertibleLinkBulkOperations: mod.getRevertibleLinkBulkOperations,
+            revertLinkBulkOperationCommit: mod.revertLinkBulkOperationCommit,
+            abortLinkBulkRevert: mod.abortLinkBulkRevert,
+            loadLinkBulkOperations: mod.loadLinkBulkOperations,
+            gitLocalRevertCommit: git.gitLocalRevertCommit,
+            gitLocalRevertAbort: git.gitLocalRevertAbort,
+            gitLocalIsReverting: git.gitLocalIsReverting,
+        };
+    }
+
+    async orphanScopeHelpersForTest() {
+        const mod = await import("./utils/unlinked-files");
+        return {
+            isOrphanPathInside: mod.isOrphanPathInside,
+            resolveOrphanScopeRoot: mod.resolveOrphanScopeRoot,
+            orphanScopeLabel: mod.orphanScopeLabel,
+            normalizeOrphanSettings: mod.normalizeOrphanSettings,
+        };
     }
 
     parseCssStyleSettings(css: string, sourceName = "测试片段") {
@@ -10068,7 +10092,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return getAiRagStatus();
     }
 
-    async searchAiRagForTest(query: string, options: {limit?: number; scoreThreshold?: number; hybrid?: boolean; keywordFilter?: string; config?: Record<string, any>} = {}) {
+    async searchAiRagForTest(query: string, options: {limit?: number; scoreThreshold?: number; hybrid?: boolean; keywordFilter?: string; config?: Record<string, any>; decisionConfig?: any; searchUntilFound?: boolean; fetchImpl?: typeof fetch} = {}) {
         const config = options.config ? normalizeAiRagConfig(options.config) : undefined;
         return searchLocalRag(query, {
             config,
@@ -10076,6 +10100,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             scoreThreshold: options.scoreThreshold,
             hybrid: options.hybrid,
             keywordFilter: options.keywordFilter,
+            decisionConfig: options.decisionConfig,
+            searchUntilFound: options.searchUntilFound,
+            fetchImpl: options.fetchImpl,
+            plugin: this as any,
         });
     }
 
@@ -10090,11 +10118,45 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async runAiRagSearchToolForTest(query: string) {
         const config = await loadAiRagConfig();
         const runner = createRagSearchRunner(
-            (q, topK) => searchLocalRag(q, {config, limit: topK}),
+            (q, topK) => searchLocalRag(q, {config, limit: topK, plugin: this as any}),
             undefined,
             config.topK,
+            {
+                decisionEnabled: config.decisionMode !== "off",
+                searchUntilFound: config.searchUntilFound,
+            },
         );
         return {systemPrompt: runner.systemPrompt, result: await runner.run({query})};
+    }
+
+    async ragDecisionHelpersForTest() {
+        const mod = await import("./utils/rag-decision");
+        const aiRag = await import("./utils/ai-rag");
+        return {
+            constants: {
+                openRouterUrl: mod.OPENROUTER_DECISIONS_URL,
+                typeSafeUrl: mod.TYPESAFE_DECISIONS_URL,
+                geminiUrl: mod.GEMINI_DECISIONS_URL,
+                jevModel: mod.JEV_MODEL,
+                typeSafeModel: mod.TYPESAFE_JEV_MODEL,
+                geminiModel: mod.GEMINI_DECISION_MODEL,
+                rubricVersion: mod.JEV_RERANK_RUBRIC_VERSION,
+                timeoutMs: mod.JEV_RERANK_TIMEOUT_MS,
+            },
+            resolveRagDecisionConfig: mod.resolveRagDecisionConfig,
+            getRagDecisionModels: mod.getRagDecisionModels,
+            getJevRagMode: mod.getJevRagMode,
+            buildRagDecisionRequest: mod.buildRagDecisionRequest,
+            buildGeminiRagDecisionRequest: mod.buildGeminiRagDecisionRequest,
+            parseRagDecisionScores: mod.parseRagDecisionScores,
+            retryDelayMs: mod.retryDelayMs,
+            rerankRagResultsWithDecision: mod.rerankRagResultsWithDecision,
+            selectRagResultsUntilFound: mod.selectRagResultsUntilFound,
+            clearJevRerankCache: mod.clearJevRerankCache,
+            loadAiRagDecisionConfig: aiRag.loadAiRagDecisionConfig,
+            normalizeAiRagConfig: aiRag.normalizeAiRagConfig,
+            searchLocalRag: aiRag.searchLocalRag,
+        };
     }
 
     openAiRagSearchForTest(options?: {onInsert?: (text: string) => void; initialQuery?: string}) {

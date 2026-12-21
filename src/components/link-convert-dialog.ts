@@ -7,6 +7,7 @@ import {clearWikilinkIndex, collectScanRoots, normPath, walkFiles} from "../util
 import {buildRefIndex, convertLinks, parseExcludeTargets, populateAliasIndex, type LinkConvertMode} from "../utils/links-convert";
 import {clearAutoLinkIndexCache, loadAutoLinkConfig, rememberLinkIndex, saveAutoLinkConfig, type AutoLinkTrigger} from "../utils/links-auto";
 import {
+    abortLinkBulkRevert,
     commitLinkBulkChanges,
     contentHash,
     flatBackupName,
@@ -14,6 +15,7 @@ import {
     loadLinkBulkOperations,
     markLinkBulkOperationUndoCommit,
     recordLinkBulkOperation,
+    revertLinkBulkOperationCommit,
     undoLinkBulkOperation,
     type LinkBulkOperation,
 } from "../utils/links-bulk-ops";
@@ -675,11 +677,55 @@ export async function undoLastLinkBulkOperation(): Promise<void> {
     await undoLinkBulkOperationWithNotice(getLastUndoableLinkBulkOperation());
 }
 
+/** Git 回退一次批量操作的自动提交（git revert --no-edit；冲突保留 mid-revert）。 */
+export async function revertLinkBulkOperationWithNotice(op: LinkBulkOperation | null): Promise<boolean> {
+    if (!op) {
+        showMessage("没有可回退的批量操作提交", 3000, "info");
+        return false;
+    }
+    if (!op.commitSha) {
+        showMessage("该操作没有自动生成的 Git 提交，请使用「撤销此操作」", 3200, "info");
+        return false;
+    }
+    const res = await revertLinkBulkOperationCommit(op);
+    if (res.ok) {
+        refreshAfterBulkUndo();
+        showMessage(`已用 git revert 回退提交 ${op.commitSha}（${op.id}）`, 5000, "info");
+        return true;
+    }
+    if (res.reason === "conflict") {
+        refreshAfterBulkUndo();
+        showMessage(`回退 ${op.commitSha} 产生冲突，仓库已保留 mid-revert 状态；请在 Git 面板解决冲突，或点击「中止回退」恢复。`, 8000, "error");
+        return false;
+    }
+    if (res.reason === "not-git") {
+        showMessage("未检测到 Git 仓库，无法回退提交", 4000, "info");
+        return false;
+    }
+    showMessage(`回退失败：${res.error || res.reason}`, 6000, "error");
+    return false;
+}
+
+/** 中止因回退冲突停留在 mid-revert 的状态。 */
+export async function abortLinkBulkRevertWithNotice(op: LinkBulkOperation): Promise<void> {
+    const res = await abortLinkBulkRevert(op);
+    if (res.ok) {
+        refreshAfterBulkUndo();
+        showMessage(`已中止 ${op.id} 的回退，仓库恢复到回退前状态`, 4000, "info");
+    } else {
+        showMessage(`中止回退失败：${res.error || "未知错误"}`, 5000, "error");
+    }
+}
+
 /** 批量转换历史对话框：查看每次操作的文件/链接数，并可逐条撤销。 */
 export function openLinksBulkHistoryDialog(): void {
     const dialog = new Dialog({
         title: "批量转换历史",
         content: `<div class="b3-dialog__content syfe-links-history">
+            <div class="syfe-links-history__settings">
+                <label class="syfe-links__fm"><input type="checkbox" id="syfe-links-history-commit-setting" /> 批量操作自动 Git 提交（shouldCommitBulkOperations）</label>
+                <div class="syfe-orphan__hint">开启后，转换/撤销会自动提交本次改动；历史里可用「Git 回退提交」执行 <code>git revert --no-edit &lt;sha&gt;</code>。回退不自动中止冲突：仓库停留在 mid-revert 状态，需在 Git 面板解决或点「中止回退」。</div>
+            </div>
             <div class="syfe-orphan__hint">每次「转换并保存」都会记录文件清单并备份原文件到 /data/trash/links-convert/。撤销仅恢复转换后未被再次修改的文件，不会覆盖之后的新编辑。</div>
             <div id="syfe-links-history-list"></div>
             <div class="syfe-links__actions">
@@ -691,6 +737,14 @@ export function openLinksBulkHistoryDialog(): void {
     });
     const listEl = dialog.element.querySelector("#syfe-links-history-list") as HTMLElement;
     dialog.element.querySelector("#syfe-links-history-close")?.addEventListener("click", () => dialog.destroy());
+    const commitSettingEl = dialog.element.querySelector("#syfe-links-history-commit-setting") as HTMLInputElement | null;
+    if (commitSettingEl) {
+        commitSettingEl.checked = loadAutoLinkConfig().shouldCommitBulkOperations === true;
+        commitSettingEl.addEventListener("change", () => {
+            saveAutoLinkConfig({...loadAutoLinkConfig(), shouldCommitBulkOperations: commitSettingEl.checked});
+            render();
+        });
+    }
 
     const render = (): void => {
         const ops = loadLinkBulkOperations();
@@ -711,9 +765,15 @@ export function openLinksBulkHistoryDialog(): void {
             if (op.createdNotes.length) metaParts.push(`新建 ${op.createdNotes.length} 篇笔记`);
             if (op.commitSha) metaParts.push(`Git 提交 ${op.commitSha}`);
             if (op.undoCommitSha) metaParts.push(`撤销提交 ${op.undoCommitSha}`);
-            const status = op.undone
-                ? `已于 ${formatOpTime(op.undoneAt || 0)} 撤销（恢复 ${op.restoredCount ?? 0} 个文件${op.skippedCount ? `，跳过 ${op.skippedCount} 个` : ""}）`
-                : "可撤销";
+            if (op.reverted) metaParts.push(`Git 回退 ${formatOpTime(op.revertedAt || 0)}`);
+            if (op.revertConflict) metaParts.push("回退冲突（mid-revert）");
+            const status = op.reverted
+                ? `已于 ${formatOpTime(op.revertedAt || 0)} 用 git revert 回退提交`
+                : op.revertConflict
+                    ? `Git 回退停在冲突中${op.revertError ? `：${op.revertError.slice(0, 120)}` : ""}`
+                    : op.undone
+                        ? `已于 ${formatOpTime(op.undoneAt || 0)} 撤销（恢复 ${op.restoredCount ?? 0} 个文件${op.skippedCount ? `，跳过 ${op.skippedCount} 个` : ""}）`
+                        : "可撤销";
             const filePreview = op.files.slice(0, 4).map(f => f.path).join("、") + (op.files.length > 4 ? ` 等 ${op.files.length} 个文件` : "");
             row.innerHTML = `<div class="syfe-links-history__head">
                     <span class="syfe-links-history__time">${escapeHistoryHTML(formatOpTime(op.createdAt))}</span>
@@ -721,7 +781,32 @@ export function openLinksBulkHistoryDialog(): void {
                 </div>
                 <div class="syfe-links-history__meta">${escapeHistoryHTML(metaParts.join(" · "))}</div>
                 <div class="syfe-links-history__files" title="${escapeHistoryHTML(filePreview)}">${escapeHistoryHTML(filePreview)}</div>`;
-            if (!op.undone) {
+            const head = row.querySelector(".syfe-links-history__head");
+            if (op.revertConflict) {
+                const abortBtn = document.createElement("button");
+                abortBtn.type = "button";
+                abortBtn.className = "b3-button b3-button--outline syfe-links-history__abort-revert";
+                abortBtn.textContent = "中止回退";
+                abortBtn.addEventListener("click", async () => {
+                    abortBtn.disabled = true;
+                    await abortLinkBulkRevertWithNotice(op);
+                    render();
+                });
+                head?.appendChild(abortBtn);
+            } else if (!op.undone) {
+                if (op.commitSha && !op.reverted && loadAutoLinkConfig().shouldCommitBulkOperations) {
+                    const revertBtn = document.createElement("button");
+                    revertBtn.type = "button";
+                    revertBtn.className = "b3-button b3-button--outline syfe-links-history__revert";
+                    revertBtn.textContent = "Git 回退提交";
+                    revertBtn.title = `执行 git revert --no-edit ${op.commitSha}`;
+                    revertBtn.addEventListener("click", async () => {
+                        revertBtn.disabled = true;
+                        await revertLinkBulkOperationWithNotice(op);
+                        render();
+                    });
+                    head?.appendChild(revertBtn);
+                }
                 const btn = document.createElement("button");
                 btn.type = "button";
                 btn.className = "b3-button b3-button--outline syfe-links-history__undo";
@@ -731,7 +816,7 @@ export function openLinksBulkHistoryDialog(): void {
                     await undoLinkBulkOperationWithNotice(op);
                     render();
                 });
-                row.querySelector(".syfe-links-history__head")?.appendChild(btn);
+                head?.appendChild(btn);
             }
             listEl.appendChild(row);
         }

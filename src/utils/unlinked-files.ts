@@ -45,8 +45,19 @@ function fileSize(path: string, fallback: number): number {
     return fallback;
 }
 
+export type OrphanScopeMode = "all" | "folder" | "parent" | "grandparent";
+
+export interface OrphanScanScope {
+    mode: OrphanScopeMode;
+    /** 被点文件夹（候选范围）；留空视为整个挂载根。 */
+    folder: string;
+}
+
 export interface OrphanSettings {
     version: number;
+    /** 未链接扫描引用范围：all=整个库；folder/parent/grandparent=仅统计该范围来源的引用。 */
+    scopeMode: OrphanScopeMode;
+    scopeFolder: string;
     ignoreFiles: string;
     ignoreDirs: string;
     ignoreTags: string;
@@ -95,12 +106,21 @@ export interface OrphanScanResult {
     scannedDirs: number;
     truncated: boolean;
     roots: string[];
+    /** 作用域扫描信息：引用来源范围（all 时为整个挂载根）。 */
+    scopeMode: OrphanScopeMode;
+    scopeFolder: string;
+    scopeRoot: string | null;
+    scopeLabel: string;
+    scopeSources: number;
+    candidateEntries: number;
 }
 
 const STORAGE_KEY = "syfe-unlinked-files-settings-v1";
 
 export const DEFAULT_ORPHAN_SETTINGS: OrphanSettings = {
     version: 1,
+    scopeMode: "all",
+    scopeFolder: "",
     ignoreFiles: "",
     ignoreDirs: "",
     ignoreTags: "",
@@ -122,8 +142,13 @@ function asText(v: any, fallback: string): string {
 
 export function normalizeOrphanSettings(raw: any): OrphanSettings {
     const src = raw && typeof raw === "object" ? raw : {};
+    const rawScope = String(src.scopeMode || "all").toLowerCase();
+    const scopeMode: OrphanScopeMode = rawScope === "folder" || rawScope === "parent" || rawScope === "grandparent"
+        ? rawScope : "all";
     return {
         version: 1,
+        scopeMode,
+        scopeFolder: cleanPath(asText(src.scopeFolder, "").trim()),
         ignoreFiles: asText(src.ignoreFiles, DEFAULT_ORPHAN_SETTINGS.ignoreFiles),
         ignoreDirs: asText(src.ignoreDirs, DEFAULT_ORPHAN_SETTINGS.ignoreDirs),
         ignoreTags: asText(src.ignoreTags, DEFAULT_ORPHAN_SETTINGS.ignoreTags),
@@ -592,14 +617,51 @@ function sortFiles(files: OrphanFileItem[], sortBy: "name" | "size"): OrphanFile
     });
 }
 
+/** 路径大小写不敏感的前缀归属（root 本身也算）。 */
+export function isOrphanPathInside(path: string, root: string): boolean {
+    const p = cleanPath(path).toLowerCase();
+    const r = cleanPath(root).toLowerCase().replace(/\/+$/, "");
+    if (!r) return true;
+    return p === r || p.startsWith(`${r}/`);
+}
+
+/** 作用域根：all 或空文件夹返回 null；parent/grandparent 逐级向上取父目录。 */
+export function resolveOrphanScopeRoot(folder: string, mode: OrphanScopeMode): string | null {
+    const f = cleanPath(folder || "");
+    if (!f || mode === "all") return null;
+    if (mode === "folder") return f;
+    const parent = cleanPath(dirname(f));
+    if (mode === "parent") return parent && parent !== f ? parent : f;
+    const grand = cleanPath(dirname(parent));
+    if (parent === f) return f;
+    return grand && grand !== parent ? grand : parent || f;
+}
+
+export function orphanScopeLabel(folder: string, mode: OrphanScopeMode): string {
+    if (mode === "all" || !cleanPath(folder || "")) return "整个库（所有挂载根）";
+    const label: Record<Exclude<OrphanScopeMode, "all">, string> = {
+        folder: "当前文件夹",
+        parent: "父文件夹",
+        grandparent: "祖父文件夹",
+    };
+    return `${label[mode]}：${cleanPath(folder)}`;
+}
+
 export async function scanOrphanFiles(opts: {
     roots?: string[];
     maxFiles?: number;
     maxDirs?: number;
     settings?: OrphanSettings;
+    /** 作用域扫描：只在该文件夹内产生未链接候选，并且只统计指定范围的引用来源。 */
+    scope?: Partial<OrphanScanScope>;
 } = {}): Promise<OrphanScanResult> {
     const settings = normalizeOrphanSettings(opts.settings || loadOrphanSettings());
     const roots = (opts.roots && opts.roots.length ? opts.roots : collectScanRoots()).map(cleanPath).filter(Boolean);
+    const scopeMode: OrphanScopeMode = opts.scope?.mode ?? settings.scopeMode ?? "all";
+    const scopeFolder = cleanPath(String(opts.scope?.folder ?? settings.scopeFolder ?? "").trim());
+    const scoped = scopeMode !== "all" && !!scopeFolder;
+    const scopeRoot = scoped ? resolveOrphanScopeRoot(scopeFolder, scopeMode) : null;
+    let scopeSources = 0;
     const budget = {
         files: 0,
         dirs: 0,
@@ -632,6 +694,8 @@ export async function scanOrphanFiles(opts: {
     const mdFiles = walked.files.filter(f => /\.(md|markdown)$/i.test(f.name));
     for (const file of mdFiles) {
         const normSource = cleanPath(file.path);
+        const inRefScope = !scopeRoot || isOrphanPathInside(normSource, scopeRoot);
+        if (inRefScope) scopeSources++;
         let content = "";
         try {
             content = await readTextFile(file.path);
@@ -662,7 +726,7 @@ export async function scanOrphanFiles(opts: {
         } else {
             markedNonEmpty.add(normSource);
         }
-        const hits = parseRefs(content, file.path, index);
+        const hits = inRefScope ? parseRefs(content, file.path, index) : [];
         for (const hit of hits) {
             if (hit.exists) {
                 const targetNorm = cleanPath(hit.resolvedPath);
@@ -706,9 +770,12 @@ export async function scanOrphanFiles(opts: {
 
     const orphanFiles: OrphanFileItem[] = [];
     const emptyPathSet = new Set(emptyFiles.map(f => f.path.toLowerCase()));
+    let candidateEntries = 0;
     for (const file of walked.files) {
         const path = cleanPath(file.path);
         const key = path.toLowerCase();
+        if (scoped && !isOrphanPathInside(path, scopeFolder)) continue;
+        candidateEntries++;
         if (linkedByOther.has(key)) continue;
         if (hubLinkedSources.has(key)) continue;
         if (emptyPathSet.has(key)) continue;
@@ -770,6 +837,12 @@ export async function scanOrphanFiles(opts: {
         scannedDirs: walked.dirs.length,
         truncated,
         roots,
+        scopeMode: scoped ? scopeMode : "all",
+        scopeFolder: scoped ? scopeFolder : "",
+        scopeRoot,
+        scopeLabel: orphanScopeLabel(scopeFolder, scoped ? scopeMode : "all"),
+        scopeSources,
+        candidateEntries,
     };
 }
 

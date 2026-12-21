@@ -9,6 +9,14 @@ import {isNativeFsAvailable, nativeReadDir, nativeReadTextFile} from "../api/nat
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {vectorizeText, vectorQueryTerms, VECTOR_DIM} from "./vector-search";
 import {loadLocalStateJson, removeLocalState, saveLocalStateJson} from "./local-state";
+import {loadModelHub, type ModelProvider} from "../api/model-hub";
+import {
+    clearJevRerankCache,
+    rerankRagResultsWithDecision,
+    resolveRagDecisionConfig,
+    selectRagResultsUntilFound,
+    type RagDecisionConfig,
+} from "./rag-decision";
 
 export interface RagHit {
     path: string;
@@ -344,6 +352,16 @@ export interface AiRagConfig {
     targetFolders: string[];
     /** 排除路径的正则表达式字符串列表。 */
     excludePatterns: string[];
+    /** RAG 判定模型：off / jev-openrouter / jev-typesafe / gemini（给候选块 0-3 分重排）。 */
+    decisionMode: string;
+    /** Jev 判定 Key（OpenRouter/TypeSafe）；Gemini 可留空并使用模型管理里的 Gemini Provider Key。 */
+    decisionApiKey: string;
+    /** 优先使用的 Gemini Provider ID（留空取模型管理里第一个启用且有 Key 的 Gemini Provider）。 */
+    decisionGeminiProviderId: string;
+    /** 判定模型单次评估的候选块数量（searchUntilFound 时也是批次大小，至少 topK）。 */
+    decisionCandidateK: number;
+    /** 搜索直到找到答案：开启后继续评估下一批，直到出现 >=2 分的候选或候选耗尽。 */
+    searchUntilFound: boolean;
 }
 
 export interface RagChunk {
@@ -389,6 +407,8 @@ export interface LocalRagSearchResult {
     snippet: string;
     vectorScore?: number;
     lexicalScore?: number;
+    /** 判定模型给出的相关度评分（0-3）；回退或未启用时不存在 */
+    jevScore?: number;
 }
 
 export interface RagChunkContext {
@@ -415,6 +435,11 @@ export function defaultAiRagConfig(): AiRagConfig {
         hybrid: false,
         targetFolders: [],
         excludePatterns: [],
+        decisionMode: "off",
+        decisionApiKey: "",
+        decisionGeminiProviderId: "",
+        decisionCandidateK: 12,
+        searchUntilFound: false,
     };
 }
 
@@ -443,6 +468,14 @@ export function normalizeAiRagConfig(raw: any): AiRagConfig {
     const topK = clampInt(raw?.topK, 1, 30, def.topK);
     const thresholdRaw = Number(raw?.scoreThreshold);
     const scoreThreshold = Number.isFinite(thresholdRaw) ? Math.max(0, Math.min(1, thresholdRaw)) : def.scoreThreshold;
+    const allowedDecisionModes = new Set(["off", "jev-openrouter", "jev-typesafe", "gemini"]);
+    let rawDecision = raw?.decisionMode ?? raw?.jevMode;
+    if (!rawDecision && raw?.jevRagFilterEnabled === true) rawDecision = "jev-typesafe";
+    let decisionMode = String(rawDecision || "off").toLowerCase();
+    if (decisionMode === "filter" || decisionMode === "rerank" || decisionMode === "jev") decisionMode = "jev-typesafe";
+    if (!allowedDecisionModes.has(decisionMode)) {
+        decisionMode = raw?.jevRagFilterEnabled === true ? "jev-typesafe" : "off";
+    }
     return {
         version: 1,
         chunkSize,
@@ -452,6 +485,11 @@ export function normalizeAiRagConfig(raw: any): AiRagConfig {
         hybrid: raw?.hybrid === true,
         targetFolders: sanitizeStringList(raw?.targetFolders),
         excludePatterns: sanitizeStringList(raw?.excludePatterns),
+        decisionMode,
+        decisionApiKey: typeof raw?.decisionApiKey === "string" ? raw.decisionApiKey.trim() : "",
+        decisionGeminiProviderId: typeof raw?.decisionGeminiProviderId === "string" ? raw.decisionGeminiProviderId.trim() : "",
+        decisionCandidateK: clampInt(raw?.decisionCandidateK, 1, 60, def.decisionCandidateK),
+        searchUntilFound: raw?.searchUntilFound === true,
     };
 }
 
@@ -533,6 +571,7 @@ async function saveAiRagIndex(index: AiRagIndex): Promise<void> {
     ragIndexCache = index;
     ragLexicalCache = null;
     ragChunkVectorCache.clear();
+    clearJevRerankCache();
 }
 
 export async function clearAiRagIndex(): Promise<void> {
@@ -913,6 +952,26 @@ function chunkVector(entry: FlatRagChunk): Float32Array {
     return vec;
 }
 
+/** 从配置与模型管理 Provider 解析判定凭据；未配置或关闭时返回 null。 */
+export async function loadAiRagDecisionConfig(
+    config: AiRagConfig,
+    plugin?: any,
+): Promise<RagDecisionConfig | null> {
+    const normalized = normalizeAiRagConfig(config);
+    if (normalized.decisionMode === "off") return null;
+    let providers: ModelProvider[] = [];
+    try {
+        const host = plugin || (globalThis as any)?.window?.syfePlugin;
+        if (host && typeof loadModelHub === "function") {
+            const hub = await loadModelHub(host);
+            providers = Array.isArray(hub?.providers) ? hub.providers : [];
+        }
+    } catch {
+        // 模型管理读取失败时仍允许使用表单里直接填写的 Key
+    }
+    return resolveRagDecisionConfig(normalized, providers);
+}
+
 /** 混合/向量检索本地 RAG 索引。hybrid=true 时候选为 BM25 与向量 RRF 融合。 */
 export async function searchLocalRag(query: string, options: {
     config?: AiRagConfig;
@@ -920,6 +979,13 @@ export async function searchLocalRag(query: string, options: {
     scoreThreshold?: number;
     hybrid?: boolean;
     keywordFilter?: string;
+    /** 直接指定判定配置（测试/调用方自行解析）；不传时按配置与模型管理 Provider 自动解析。 */
+    decisionConfig?: RagDecisionConfig | null;
+    searchUntilFound?: boolean;
+    /** 判定模型请求函数（测试注入 mock fetch） */
+    fetchImpl?: typeof fetch;
+    decisionTimeoutMs?: number;
+    plugin?: any;
 } = {}): Promise<LocalRagSearchResult[]> {
     const index = await loadAiRagIndex();
     const q = String(query || "").trim();
@@ -929,6 +995,15 @@ export async function searchLocalRag(query: string, options: {
     const threshold = options.scoreThreshold ?? config.scoreThreshold;
     const hybrid = options.hybrid ?? config.hybrid;
     const filter = String(options.keywordFilter || "").trim().toLowerCase();
+    const decisionConfig = options.decisionConfig !== undefined
+        ? options.decisionConfig
+        : await loadAiRagDecisionConfig(config, options.plugin);
+    const repeat = Boolean(decisionConfig && (options.searchUntilFound ?? config.searchUntilFound));
+    const candidateK = clampInt(config.decisionCandidateK, 1, 60, 12);
+    // 判定模型需要比 topK 更多的候选（searchUntilFound 时还要保留多批候选供逐批评分）
+    const searchLimit = decisionConfig
+        ? Math.min(60, Math.max(limit, candidateK, repeat ? 60 : 0))
+        : limit;
     const flat = flattenRagIndex(index);
     const qVec = vectorizeText(q);
     const vectorScored: Array<{ordinal: number; score: number}> = [];
@@ -939,11 +1014,12 @@ export async function searchLocalRag(query: string, options: {
     vectorScored.sort((a, b) => b.score - a.score || a.ordinal - b.ordinal);
     let picked: Array<{ordinal: number; score: number; vectorScore?: number; lexicalScore?: number}> = [];
     if (!hybrid) {
-        picked = vectorScored.slice(0, limit).map(item => ({...item, vectorScore: item.score}));
+        picked = vectorScored.slice(0, searchLimit).map(item => ({...item, vectorScore: item.score}));
     } else {
-        const lexical = lexicalSearch(flat, index, q, HYBRID_CANDIDATE_K);
+        const hybridPool = Math.max(HYBRID_CANDIDATE_K, searchLimit);
+        const lexical = lexicalSearch(flat, index, q, hybridPool);
         const fused = new Map<number, {rrf: number; vectorScore?: number; lexicalScore?: number}>();
-        vectorScored.slice(0, HYBRID_CANDIDATE_K).forEach((item, rank) => {
+        vectorScored.slice(0, hybridPool).forEach((item, rank) => {
             const cur = fused.get(item.ordinal) || {rrf: 0};
             cur.rrf += 1 / (RRF_K + rank + 1);
             cur.vectorScore = item.score;
@@ -958,7 +1034,7 @@ export async function searchLocalRag(query: string, options: {
         picked = [...fused.entries()]
             .map(([ordinal, v]) => ({ordinal, score: v.rrf, vectorScore: v.vectorScore, lexicalScore: v.lexicalScore}))
             .sort((a, b) => b.score - a.score || a.ordinal - b.ordinal)
-            .slice(0, limit);
+            .slice(0, searchLimit);
     }
     const terms = termsOf(q);
     const out: LocalRagSearchResult[] = [];
@@ -976,7 +1052,14 @@ export async function searchLocalRag(query: string, options: {
             ...(item.lexicalScore !== undefined ? {lexicalScore: Number(item.lexicalScore.toFixed(6))} : {}),
         });
     }
-    return out;
+    if (!decisionConfig) return out;
+    const rerankOptions = {
+        config: decisionConfig,
+        fetchImpl: options.fetchImpl,
+        timeoutMs: options.decisionTimeoutMs,
+    };
+    if (repeat) return selectRagResultsUntilFound(q, out, limit, candidateK, rerankOptions);
+    return rerankRagResultsWithDecision(q, out, limit, rerankOptions);
 }
 
 /** 仅按 BM25 关键词检索索引块（不计算查询向量）。 */
@@ -1045,11 +1128,17 @@ export function createRagSearchRunner(
     search: (query: string, topK: number) => Promise<LocalRagSearchResult[]>,
     onSources?: (paths: string[]) => void,
     topK = 5,
+    options: {decisionEnabled?: boolean; searchUntilFound?: boolean} = {},
 ): RagSearchRunner {
     const candidateLimit = clampInt(topK, 1, 30, 5);
+    const decisionNote = options.decisionEnabled
+        ? options.searchUntilFound
+            ? "已开启判定模型重排与「搜索直到找到答案」：会继续检查后续候选批次，直到发现至少 2 分的候选或候选耗尽，返回最多 topK 条（可能更少）。"
+            : "已开启判定模型重排：候选会按相关度 0-3 分重新排序，可能返回少于 topK 条。"
+        : "";
     let count = 0;
     return {
-        systemPrompt: `\n\n已选择本地 RAG 索引，可通过 ${RAG_SEARCH_TOOL_NAME} 工具使用自包含、聚焦的语义查询检索库内相关笔记。每轮最多允许 ${MAX_RAG_SEARCHES_PER_TURN} 次 RAG 搜索，每次最多返回 ${candidateLimit} 个候选块；在检索前不要声称索引中没有相关信息，若结果不足可换更聚焦的查询。`,
+        systemPrompt: `\n\n已选择本地 RAG 索引，可通过 ${RAG_SEARCH_TOOL_NAME} 工具使用自包含、聚焦的语义查询检索库内相关笔记。每轮最多允许 ${MAX_RAG_SEARCHES_PER_TURN} 次 RAG 搜索，每次最多返回 ${candidateLimit} 个候选块；在检索前不要声称索引中没有相关信息，若结果不足可换更聚焦的查询。${decisionNote}`,
         async run(args: Record<string, unknown>) {
             if (count >= MAX_RAG_SEARCHES_PER_TURN) {
                 return {error: `已达到每轮 RAG 搜索上限（${MAX_RAG_SEARCHES_PER_TURN} 次）`};
@@ -1071,6 +1160,7 @@ export function createRagSearchRunner(
                     chunkIndex: r.chunkIndex,
                     chunkCount: r.chunkCount,
                     score: r.score,
+                    ...(r.jevScore !== undefined ? {jevScore: r.jevScore} : {}),
                     text: r.text,
                 })),
                 remainingSearches: MAX_RAG_SEARCHES_PER_TURN - count,

@@ -34,6 +34,7 @@ function formatScore(r: LocalRagSearchResult): string {
     const parts: string[] = [];
     if (r.vectorScore !== undefined) parts.push(`向量 ${r.vectorScore.toFixed(3)}`);
     if (r.lexicalScore !== undefined) parts.push(`BM25 ${r.lexicalScore.toFixed(3)}`);
+    if (r.jevScore !== undefined) parts.push(`判定 ${r.jevScore}`);
     const suffix = parts.length ? `（${parts.join("，")}）` : "";
     return `${r.score.toFixed(4)}${suffix}`;
 }
@@ -71,6 +72,16 @@ export function openAiRagSearchDialog(
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-hybrid" /> 混合检索（BM25 + 向量 RRF）</label>
                     <label>目标目录（逗号/换行分隔，留空为 /data）<input class="b3-text-field" id="syfe-rag-folders" placeholder="notes, projects" /></label>
                     <label>排除正则（每行一个）<textarea class="b3-text-field" id="syfe-rag-exclude" rows="2" placeholder="(^|/)archive/"></textarea></label>
+                    <label>判定模型<select class="b3-select" id="syfe-rag-decision-mode">
+                        <option value="off">关闭（仅本地检索）</option>
+                        <option value="jev-openrouter">Jev / OpenRouter</option>
+                        <option value="jev-typesafe">Jev / TypeSafe</option>
+                        <option value="gemini">Gemini / gemini-decision-1</option>
+                    </select></label>
+                    <label>判定 Key（Jev；Gemini 可留空复用模型管理）<input class="b3-text-field" id="syfe-rag-decision-key" type="password" autocomplete="off" /></label>
+                    <label>Gemini Provider<select class="b3-select" id="syfe-rag-gemini-provider"><option value="">自动（第一个可用）</option></select></label>
+                    <label>判定候选数 candidateK<input class="b3-text-field" id="syfe-rag-candidate-k" type="number" min="1" max="60" /></label>
+                    <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-until-found" /> 搜索直到找到答案（判定 >=2 分才返回，继续下一批）</label>
                 </div>
                 <div class="syfe-rag__config-actions">
                     <span class="syfe-rag__hint">支持 Markdown / HTML / TXT；索引保存在本机库外运行态。</span>
@@ -115,6 +126,11 @@ export function openAiRagSearchDialog(
         hybrid: $<HTMLInputElement>("#syfe-rag-hybrid").checked,
         targetFolders: $<HTMLInputElement>("#syfe-rag-folders").value.split(/[,\n]/),
         excludePatterns: $<HTMLTextAreaElement>("#syfe-rag-exclude").value.split(/\n/),
+        decisionMode: $<HTMLSelectElement>("#syfe-rag-decision-mode").value,
+        decisionApiKey: $<HTMLInputElement>("#syfe-rag-decision-key").value,
+        decisionGeminiProviderId: $<HTMLSelectElement>("#syfe-rag-gemini-provider").value,
+        decisionCandidateK: Number($<HTMLInputElement>("#syfe-rag-candidate-k").value),
+        searchUntilFound: $<HTMLInputElement>("#syfe-rag-until-found").checked,
     });
 
     const fillForm = (config: AiRagConfig) => {
@@ -125,6 +141,44 @@ export function openAiRagSearchDialog(
         $<HTMLInputElement>("#syfe-rag-hybrid").checked = config.hybrid;
         $<HTMLInputElement>("#syfe-rag-folders").value = config.targetFolders.join(", ");
         $<HTMLTextAreaElement>("#syfe-rag-exclude").value = config.excludePatterns.join("\n");
+        const modeEl = $<HTMLSelectElement>("#syfe-rag-decision-mode");
+        if (!Array.from(modeEl.options).some(o => o.value === config.decisionMode)) {
+            const opt = document.createElement("option");
+            opt.value = config.decisionMode;
+            opt.textContent = config.decisionMode;
+            modeEl.appendChild(opt);
+        }
+        modeEl.value = config.decisionMode;
+        $<HTMLInputElement>("#syfe-rag-decision-key").value = config.decisionApiKey;
+        const providerEl = $<HTMLSelectElement>("#syfe-rag-gemini-provider");
+        if (config.decisionGeminiProviderId && !Array.from(providerEl.options).some(o => o.value === config.decisionGeminiProviderId)) {
+            const opt = document.createElement("option");
+            opt.value = config.decisionGeminiProviderId;
+            opt.textContent = `${config.decisionGeminiProviderId}（未在当前模型管理找到）`;
+            providerEl.appendChild(opt);
+        }
+        if (Array.from(providerEl.options).some(o => o.value === config.decisionGeminiProviderId)) {
+            providerEl.value = config.decisionGeminiProviderId;
+        }
+        $<HTMLInputElement>("#syfe-rag-candidate-k").value = String(config.decisionCandidateK);
+        $<HTMLInputElement>("#syfe-rag-until-found").checked = config.searchUntilFound;
+    };
+
+    const populateGeminiProviders = async (selectedId = ""): Promise<void> => {
+        try {
+            const mod = await import("../api/model-hub");
+            const hub = await mod.loadModelHub(plugin as any);
+            const providerEl = $<HTMLSelectElement>("#syfe-rag-gemini-provider");
+            const current = selectedId || providerEl.value;
+            const providers = (hub?.providers || []).filter(p => p.protocol === "gemini");
+            providerEl.innerHTML = `<option value="">自动（第一个可用）</option>` + providers.map(p => {
+                const keyHint = String(p.apiKey || "").trim() ? "" : "（未填 Key）";
+                return `<option value="${esc(p.id)}">${esc((p.name || p.id) + keyHint)}</option>`;
+            }).join("");
+            if (current && Array.from(providerEl.options).some(o => o.value === current)) providerEl.value = current;
+        } catch {
+            // 模型管理不可用时保留自动选项
+        }
     };
 
     const refreshStatus = async () => {
@@ -271,7 +325,8 @@ export function openAiRagSearchDialog(
         summaryEl.textContent = "正在检索索引…";
         try {
             const config = configFromForm();
-            const hits = await searchLocalRag(query, {config, keywordFilter: filterEl.value});
+            await populateGeminiProviders(config.decisionGeminiProviderId);
+            const hits = await searchLocalRag(query, {config, keywordFilter: filterEl.value, plugin});
             results = hits;
             editedText.clear();
             expanded.clear();
@@ -344,8 +399,9 @@ export function openAiRagSearchDialog(
         }, () => {});
     });
 
-    void getAiRagStatus().then(status => {
+    void getAiRagStatus().then(async status => {
         fillForm(status.config);
+        await populateGeminiProviders(status.config.decisionGeminiProviderId);
         if (options.initialQuery) queryEl.value = options.initialQuery;
         return refreshStatus();
     }).then(status => {
