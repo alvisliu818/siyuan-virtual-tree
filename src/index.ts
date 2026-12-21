@@ -168,6 +168,7 @@ import {
     gitLocalSubmodules,
     gitLocalUpdateSubmodules,
     gitLocalVaultPathspec,
+    setGitExecutableOverride,
 } from "./api/git-local";
 import {openGitPanel} from "./utils/git-panel";
 import {createMediaTabConfig, getActiveMediaPath, openMediaTab, runActiveMediaAction, getActiveMediaState} from "./tabs/media-tab";
@@ -252,7 +253,12 @@ import {
     getDrawioReadonlyFileView,
     shouldDrawioShowLibraries,
     shouldDrawioUseDarkTheme,
+    getTimeMachineGitPath,
+    getIgnoredConflicts,
+    addIgnoredConflict,
+    removeIgnoredConflict,
 } from "./utils/config";
+import {conflictInfo, scanConflicts} from "./utils/conflicts";
 import {rewriteLinksInContent, collectLinkRewritesBatch} from "./utils/link-rewrite";
 import {isCleanupAttachmentPath, planDeleteCleanup, planAttachmentTravel, applyAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, applyDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
@@ -330,12 +336,12 @@ import {setTrashMode, configureTrashStorage, deleteToTrash} from "./utils/trash"
 import {configureLocalStateStorage} from "./utils/local-state";
 import {openTrashDialog} from "./components/trash-dialog";
 import {openDockOrganizerDialog} from "./components/dock-organizer-dialog";
-import {disposeDockOrganizer, initDockOrganizer} from "./utils/dock-organizer";
+import {disposeDockOrganizer, initDockOrganizer, isDockBarVisible, setDockBarVisible, toggleDockBarVisible} from "./utils/dock-organizer";
 import {openTopbarOrganizerDialog} from "./components/topbar-organizer-dialog";
 import {openQuickSwitcherDialog} from "./components/quick-switcher-dialog";
 import {disposeTopbarOrganizer, initTopbarOrganizer} from "./utils/topbar-organizer";
 import {openStatusOrganizerDialog} from "./components/status-organizer-dialog";
-import {disposeStatusOrganizer, initStatusOrganizer, listStatusItems} from "./utils/status-organizer";
+import {disposeStatusOrganizer, initStatusOrganizer, listStatusItems, getStatusBarLayout, setStatusBarLayout} from "./utils/status-organizer";
 import {buildRibbonDiagnostics, copyRibbonDiagnostics} from "./utils/ribbon-diagnostics";
 import {
     clearMessages as clearMessageCenter,
@@ -1350,7 +1356,7 @@ import {
 import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs, expandQuickAddVarsAsync, parseQuickAddDefaultDate, exportQuickAddPackageToFile, mergeQuickAddPackage, runQuickAddStep, collectQuickAddOnePageFields} from "./components/quickadd-dialog";
 import {parseYamlSubset, stringifyYamlSubset} from "./utils/nested-yaml";
 import {formatPdfOutlineMarkdown, type PdfOutlineCopyMode} from "./utils/pdf-outline";
-import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
+import {openConfigProfilesDialog, saveCurrentConfigAsNewProfile} from "./components/config-profiles-dialog";
 import {openExternalRenameDialog} from "./components/external-rename-dialog";
 import {initExternalRenameHandler} from "./utils/external-rename";
 import {openNestedPropertiesDialog} from "./components/nested-properties-dialog";
@@ -2177,6 +2183,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 自动快照:开关 + 间隔小时
     private snapshotAutoInput?: HTMLInputElement;
     private snapshotAutoHoursInput?: HTMLInputElement;
+    private timeMachineGitPathInput?: HTMLInputElement;
+    private timeMachineIgnoredConflictsInfo?: HTMLElement;
     private snapshotTimer?: number;
     private newTabSectionOrderInput?: HTMLInputElement;
     private newTabItemSortSelect?: HTMLSelectElement;
@@ -2549,6 +2557,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 恢复的页签初始化,那时才知道开关就来不及了。
         try {
             this.config = await loadConfig(this);
+            setGitExecutableOverride(getTimeMachineGitPath());
             setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
             configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         } catch {
@@ -3863,6 +3872,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openTriageDialog(this as any),
         });
         this.addCommand({
+            langKey: "scanConflictCopies",
+            hotkey: "",
+            callback: () => openTriageDialog(this as any),
+        });
+        this.addCommand({
             langKey: "triageScanLint",
             hotkey: "",
             callback: () => openTriageDialog(this as any, {autoScanLint: true}),
@@ -4009,6 +4023,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openStatusOrganizer",
             hotkey: "",
             callback: () => this.openStatusOrganizer(),
+        });
+        this.addCommand({
+            langKey: "toggleDockBars",
+            hotkey: "",
+            callback: () => {
+                void toggleDockBarVisible(this as any).then(visible => {
+                    showMessage(visible ? "已显示停靠栏竖条" : "已隐藏停靠栏竖条", 2000, "info");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "statusBarMax",
+            hotkey: "",
+            callback: () => {
+                void setStatusBarLayout(this as any, "max").then(() => showMessage("状态栏已切换为最大显示", 2000, "info"));
+            },
+        });
+        this.addCommand({
+            langKey: "statusBarDefault",
+            hotkey: "",
+            callback: () => {
+                void setStatusBarLayout(this as any, "default").then(() => showMessage("状态栏已恢复默认显示", 2000, "info"));
+            },
         });
         this.addCommand({
             langKey: "mediaPlayPause",
@@ -5240,6 +5277,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openConfigProfilesDialog(this),
         });
         this.addCommand({
+            langKey: "saveConfigProfileCurrent",
+            hotkey: "",
+            callback: () => void saveCurrentConfigAsNewProfile(this),
+        });
+        this.addCommand({
             langKey: "openExternalRenameSettings",
             hotkey: "",
             callback: () => openExternalRenameDialog(this as any),
@@ -6379,6 +6421,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             window.setTimeout(() => this.promptBrowserConflict(), 4000);
         }
         this.config = await loadConfig(this);
+        setGitExecutableOverride(getTimeMachineGitPath());
         configureLocalStateStorage(this);
         configureTrashStorage(this);
         configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
@@ -7752,6 +7795,93 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:打开停靠栏整理（隐藏/分组/快速菜单）
     openDockOrganizer(): void {
         openDockOrganizerDialog(this as any);
+    }
+
+    timeMachineConflictInfoForTest(path: string): any {
+        return conflictInfo(path);
+    }
+
+    async scanConflictCopiesForTest(ignored?: string[]): Promise<any> {
+        return scanConflicts(20000, ignored || getIgnoredConflicts());
+    }
+
+    timeMachineIgnoredConflictsForTest(): string[] {
+        return getIgnoredConflicts();
+    }
+
+    async addIgnoredConflictForTest(path: string): Promise<string[]> {
+        return addIgnoredConflict(this as any, path);
+    }
+
+    async removeIgnoredConflictForTest(path: string): Promise<string[]> {
+        return removeIgnoredConflict(this as any, path);
+    }
+
+    /** time-machine：管理已忽略的冲突副本（逐条恢复或全部恢复） */
+    async openIgnoredConflictsManager(): Promise<void> {
+        const dialog = new Dialog({
+            title: "已忽略的冲突副本",
+            width: "620px",
+            content: `<div class="b3-dialog__content">
+                <div class="syfe-cfgprof__hint">这些冲突副本不会出现在版本历史的冲突列表和待处理中心里。移出忽略列表后会重新显示；不会改动任何文件。</div>
+                <div class="fn__flex fn__flex-center fn__gap4" style="margin:8px 0;">
+                    <span id="syfe-ignored-count" class="fn__flex-1"></span>
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-ignored-clear">全部恢复</button>
+                </div>
+                <div id="syfe-ignored-list" style="max-height:360px;overflow:auto;"></div>
+            </div>
+            <div class="b3-dialog__action">
+                <button type="button" class="b3-button b3-button--cancel" id="syfe-ignored-close">关闭</button>
+            </div>`,
+        });
+        const listEl = dialog.element.querySelector("#syfe-ignored-list") as HTMLElement;
+        const countEl = dialog.element.querySelector("#syfe-ignored-count") as HTMLElement;
+        const syncInfo = () => {
+            const n = getIgnoredConflicts().length;
+            if (countEl) countEl.textContent = `共忽略 ${n} 个冲突副本`;
+            if (this.timeMachineIgnoredConflictsInfo) this.timeMachineIgnoredConflictsInfo.textContent = `已忽略 ${n} 个`;
+        };
+        const render = () => {
+            const list = getIgnoredConflicts();
+            syncInfo();
+            listEl.innerHTML = "";
+            if (!list.length) {
+                const empty = document.createElement("div");
+                empty.className = "syfe-orphan__empty";
+                empty.textContent = "目前没有已忽略的冲突副本。";
+                listEl.appendChild(empty);
+                return;
+            }
+            for (const path of list) {
+                const row = document.createElement("div");
+                row.className = "fn__flex fn__flex-center fn__gap4";
+                row.style.cssText = "padding:6px 0;border-bottom:1px solid var(--b3-border-color);";
+                const txt = document.createElement("span");
+                txt.className = "fn__flex-1";
+                txt.textContent = path;
+                txt.title = path;
+                txt.style.cssText = "word-break:break-all;";
+                const btn = document.createElement("button");
+                btn.type = "button";
+                btn.className = "b3-button b3-button--text";
+                btn.textContent = "恢复显示";
+                btn.addEventListener("click", async () => {
+                    btn.disabled = true;
+                    await removeIgnoredConflict(this as any, path);
+                    render();
+                });
+                row.append(txt, btn);
+                listEl.appendChild(row);
+            }
+        };
+        dialog.element.querySelector("#syfe-ignored-clear")?.addEventListener("click", async () => {
+            for (const path of getIgnoredConflicts()) {
+                await removeIgnoredConflict(this as any, path);
+            }
+            render();
+        });
+        dialog.element.querySelector("#syfe-ignored-close")?.addEventListener("click", () => dialog.destroy());
+        render();
     }
 
     // 命令/脚本用:打开状态栏整理（隐藏/排序/模式/改写规则/布局）
@@ -13729,6 +13859,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.snapshotAutoHoursInput.step = "1";
         addRow("tools", "快照间隔", "自动快照的间隔小时数（1~168，即 1 小时到 1 周），默认 24 小时；改完立即生效，不用重启", this.snapshotAutoHoursInput);
 
+        // time-machine 设置：gitPath（自定义 git 可执行文件）与已忽略冲突副本
+        this.timeMachineGitPathInput = document.createElement("input");
+        this.timeMachineGitPathInput.type = "text";
+        this.timeMachineGitPathInput.className = "b3-text-field fn__flex-1";
+        this.timeMachineGitPathInput.placeholder = "留空自动探测；例如 D:\\Programs\\Git\\bin\\git.exe";
+        this.timeMachineGitPathInput.value = this.config.timeMachineGitPath || "";
+        addRow("tools", "Git 可执行文件", "从 Obsidian time-machine 的 gitPath 设置迁移：版本历史里的 Git 历史默认自动探测 PATH/注册表/常见安装位置；填写后只使用该可执行文件（启动时校验，失败时不会悄悄回退到其它 git）。保存设置后立即生效", this.timeMachineGitPathInput);
+
+        const ignoredWrap = document.createElement("div");
+        ignoredWrap.className = "fn__flex fn__flex-center fn__gap4";
+        this.timeMachineIgnoredConflictsInfo = document.createElement("span");
+        this.timeMachineIgnoredConflictsInfo.textContent = `已忽略 ${getIgnoredConflicts().length} 个`;
+        const ignoredBtn = document.createElement("button");
+        ignoredBtn.type = "button";
+        ignoredBtn.className = "b3-button b3-button--outline";
+        ignoredBtn.textContent = "管理已忽略冲突副本…";
+        ignoredBtn.addEventListener("click", () => this.openIgnoredConflictsManager());
+        ignoredWrap.append(this.timeMachineIgnoredConflictsInfo, ignoredBtn);
+        addRow("tools", "已忽略的冲突副本", "从 Obsidian time-machine 的 ignoredConflicts 设置迁移：在版本历史里忽略的冲突副本不再出现在冲突列表/待处理中心，归档进回收站或 _trash/.trash 的副本也自动排除；可随时在这里恢复显示", ignoredWrap);
+
         const commandPaletteBtn = document.createElement("button");
         commandPaletteBtn.className = "b3-button b3-button--outline";
         commandPaletteBtn.textContent = "打开命令面板…";
@@ -15968,6 +16118,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.importMdSourceAssetInput) this.importMdSourceAssetInput.checked = this.config.importMdSourceAsset === true;
         if (this.snapshotAutoInput) this.snapshotAutoInput.checked = this.config.snapshotAuto === true;
         if (this.snapshotAutoHoursInput) this.snapshotAutoHoursInput.value = String(this.config.snapshotAutoHours || 24);
+        if (this.timeMachineGitPathInput) this.timeMachineGitPathInput.value = this.config.timeMachineGitPath || "";
+        if (this.timeMachineIgnoredConflictsInfo) this.timeMachineIgnoredConflictsInfo.textContent = `已忽略 ${getIgnoredConflicts().length} 个`;
         if (this.docOpenTakeoverSelect) this.docOpenTakeoverSelect.value = this.config.docOpenTakeover || "off";
         if (this.docOpenTakeoverExtsInput) this.docOpenTakeoverExtsInput.value = this.config.docOpenTakeoverExts || "";
         if (this.tableFormatPadCellsInput) this.tableFormatPadCellsInput.checked = this.config.tableFormatPadCells !== false;
@@ -16609,6 +16761,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             snapshotAuto: this.snapshotAutoInput?.checked ?? false,
             snapshotAutoHours: Math.max(1, Math.min(168,
                 parseInt(this.snapshotAutoHoursInput?.value || "24", 10) || 24)),
+            timeMachineGitPath: (this.timeMachineGitPathInput?.value || "").trim(),
+            timeMachineIgnoredConflicts: Array.isArray(this.config?.timeMachineIgnoredConflicts)
+                ? this.config.timeMachineIgnoredConflicts.filter(Boolean) : [],
             startSearchBlocks: this.startSearchBlocksInput?.checked ?? true,
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,
@@ -16794,6 +16949,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
+        setGitExecutableOverride(getTimeMachineGitPath());
         if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {
             const cleared = await clearAllImageAiCache(this);
             if (cleared > 0) showMessage(`识图提示词已变更，已清除 ${cleared} 张图片的旧 AI 索引`, 4000, "info");

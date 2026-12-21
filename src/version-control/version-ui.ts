@@ -13,6 +13,7 @@ import {Dialog, confirm, showMessage} from "siyuan";
 import {basename, dirname, joinPath} from "../utils/path";
 import {readDir, readTextFile} from "../api/file";
 import {conflictInfo, type ConflictFile} from "../utils/conflicts";
+import {addIgnoredConflict, getIgnoredConflicts} from "../utils/config";
 import {openConflictMergeDialog} from "../components/conflict-merge-dialog";
 import {getModel} from "../editor/model-manager";
 import {
@@ -243,6 +244,7 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
                 <div class="syfe-ver__conflict-actions">
                     <button class="b3-button b3-button--text" data-conflict-act="merge">合并</button>
                     <button class="b3-button b3-button--text" data-conflict-act="open">打开</button>
+                    <button class="b3-button b3-button--text" data-conflict-act="ignore" title="不再在冲突列表和待处理中心显示这个副本">忽略</button>
                 </div>
             </div>`).join("");
     };
@@ -481,6 +483,19 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
         }
         if (btn?.dataset.conflictAct === "open") {
             void plugin?.openFile?.(conflict.path);
+            return;
+        }
+        if (btn?.dataset.conflictAct === "ignore") {
+            void addIgnoredConflict(plugin, conflict.path).then(() => {
+                conflicts = conflicts.filter(c => c.path !== conflict.path);
+                if (selectedConflict === conflict.path) {
+                    selectedConflict = "";
+                    conflictText = "";
+                }
+                renderList();
+                renderPreview();
+                showMessage("已忽略该冲突副本，可在设置 → 工具 → 已忽略的冲突副本中恢复", 2500, "info");
+            });
             return;
         }
         selected = -1;
@@ -883,12 +898,13 @@ export function showVersionHistory(plugin: any, path: string, opts?: {onRestore?
             const targetName = basename(path);
             const stemOf = (s: string) => s.replace(/\.[^.]+$/, "").toLowerCase();
             const targetStem = stemOf(targetName);
+            const ignored = new Set(getIgnoredConflicts());
             const found: ConflictFile[] = [];
             const seen = new Set<string>();
             for (const ent of entries) {
                 if (ent.isDir) continue;
                 const full = joinPath(dir, ent.name);
-                if (full === path || seen.has(full)) continue;
+                if (full === path || seen.has(full) || ignored.has(full)) continue;
                 const info = conflictInfo(full);
                 if (!info) continue;
                 if (stemOf(info.originalPath) !== targetStem && info.originalPath.toLowerCase() !== targetName.toLowerCase()) continue;

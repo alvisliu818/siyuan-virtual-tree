@@ -78,6 +78,22 @@ let available: boolean | null = null;
 // 再按注册表 PATH、Git for Windows 安装记录、常见目录与各盘符查找(参考 obsidian-git)。
 let resolvedGitExe: string | null | undefined;
 let resolvingGit: Promise<string | null> | null = null;
+// time-machine 设置的 git 可执行文件覆盖；非空时只探测/使用它，失败不回退自动探测
+let gitExecutableOverride = "";
+
+/** 设置 time-machine 的 gitPath；改变后清空解析缓存，后续 git 调用立即生效 */
+export function setGitExecutableOverride(path: string | null | undefined): void {
+    const clean = String(path ?? "").trim();
+    if (clean === gitExecutableOverride) return;
+    gitExecutableOverride = clean;
+    resolvedGitExe = undefined;
+    resolvingGit = null;
+    available = null;
+}
+
+export function getGitExecutableOverride(): string {
+    return gitExecutableOverride;
+}
 
 function cp(): any {
     const req = getNativeRequire();
@@ -246,6 +262,10 @@ async function resolveGitExecutable(): Promise<string | null> {
         const req = getNativeRequire();
         if (!req) return null;
         const cpMod = req("child_process");
+        if (gitExecutableOverride) {
+            // 参考 time-machine gitPath：自定义可执行文件优先，配错时不悄悄回退其它 git
+            return (await probeGitExecutable(cpMod, gitExecutableOverride)) ? gitExecutableOverride : null;
+        }
         if (await probeGitExecutable(cpMod, "git")) return "git";
         if (!isWindowsPlatform()) return null;
         const candidates = await collectWindowsGitCandidates(cpMod);
@@ -276,7 +296,9 @@ async function runGit(cwd: string, args: string[], opts: RunOpts = {}): Promise<
     if (!getNativeRequire()) throw new Error("本地 Git 操作需要思源桌面端(移动端没有 Node)");
     const gitExe = await resolveGitExecutable();
     if (!gitExe) {
-        throw new Error("找不到 git 命令,请确认已安装 Git 并加入 PATH(Windows 也可直接安装 Git for Windows)");
+        throw new Error(gitExecutableOverride
+            ? `找不到 Git 可执行文件：${gitExecutableOverride}（请检查 time-machine 的 Git 路径设置）`
+            : "找不到 git 命令,请确认已安装 Git 并加入 PATH(Windows 也可直接安装 Git for Windows)");
     }
     return new Promise((resolve, reject) => {
         try {

@@ -416,6 +416,10 @@ export interface PlannerSettings {
     calShowWeekNumbers: boolean;
     /** 日历：隐藏周六周日 */
     calHideWeekends: boolean;
+    /** 日历当日明细：是否显示当天新增的文件（参考 life homeCalendarShowAdded） */
+    homeCalendarShowAdded: boolean;
+    /** 日历当日明细：是否显示当天修改的文件（参考 life homeCalendarShowModified） */
+    homeCalendarShowModified: boolean;
     /** 日历时间网格起始小时（0–23） */
     calStartHour: number;
     /** 日历时间网格结束小时（1–24） */
@@ -1086,6 +1090,8 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     heatmapWeeks: 15,
     calShowWeekNumbers: true,
     calHideWeekends: false,
+    homeCalendarShowAdded: true,
+    homeCalendarShowModified: true,
     calStartHour: 8,
     calEndHour: 22,
     calHourHeight: 46,

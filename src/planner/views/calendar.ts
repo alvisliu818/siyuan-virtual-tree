@@ -33,6 +33,8 @@ import {
 } from "../task-time";
 import {openTaskDialog} from "../dialogs";
 import {defaultGistFilename, loadGistConfig, publishIcsToGist, saveGistConfig, verifyGistToken, type GistIcsConfig} from "../../utils/gist-ics";
+import {openEntry} from "../../components/entry-menu";
+import {dayKeyOf, diffSnapshots, loadVaultLog, scanVaultSignatures} from "../../utils/vault-log";
 
 /** 浏览状态:当前月(以该月任意一天的 key 表示)与选中的日子 */
 let viewMonthAnchor = dateKey();
@@ -1256,4 +1258,80 @@ function renderDayDetail(plugin: any, host: HTMLElement, day: DateKey): void {
             completeTask(plugin, id, t.status !== "done");
         });
     });
+
+    // 当日文件变化（参考 life homeCalendarShowAdded/Modified）：今天实时 diff + 当天记录，历史日聚合库记录
+    const settings = getData().settings;
+    const showAdded = settings.homeCalendarShowAdded !== false;
+    const showModified = settings.homeCalendarShowModified !== false;
+    const token = (dayDetailSeq.get(host) || 0) + 1;
+    dayDetailSeq.set(host, token);
+    if (!showAdded && !showModified) return;
+
+    const filesHost = document.createElement("div");
+    filesHost.className = "syfe-pl__dayfiles";
+    host.appendChild(filesHost);
+    filesHost.addEventListener("click", (ev) => {
+        const item = (ev.target as HTMLElement).closest("[data-vault-file]") as HTMLElement | null;
+        if (!item) return;
+        ev.preventDefault();
+        const path = item.dataset.vaultFile || "";
+        if (path) openEntry(plugin, {kind: "file", path});
+    });
+    filesHost.innerHTML = `<div class="syfe-pl__dayfiles-title">文件变化</div><div class="syfe-pl__detail-empty">正在读取当天文件变化…</div>`;
+    void loadCalendarDayFiles(plugin, day).then(res => {
+        if (token !== dayDetailSeq.get(host) || !filesHost.isConnected) return;
+        const added = showAdded ? res.added : [];
+        const modified = showModified ? res.modified : [];
+        if (!added.length && !modified.length) {
+            filesHost.innerHTML = `<div class="syfe-pl__dayfiles-title">文件变化</div>
+                <div class="syfe-pl__detail-empty">${res.hasData ? "当天没有新增/修改的文件。" : "当天没有库记录，无法显示文件变化。"}</div>`;
+            return;
+        }
+        const groupHTML = (label: string, suffix: string, paths: string[]) => {
+            if (!paths.length) return "";
+            const shown = paths.slice(0, 60);
+            return `<div class="syfe-pl__dayfiles-group">
+                <div class="syfe-pl__dayfiles-sub">${label} ${paths.length}</div>
+                ${shown.map(p => `<button type="button" class="syfe-pl__dayfiles-item ${suffix}" data-vault-file="${escapeHTML(p)}" title="${escapeHTML(p)}">${escapeHTML(p.replace(/^\/data\//, ""))}</button>`).join("")}
+                ${paths.length > shown.length ? `<div class="syfe-pl__detail-empty">…还有 ${paths.length - shown.length} 个文件</div>` : ""}
+            </div>`;
+        };
+        filesHost.innerHTML = `<div class="syfe-pl__dayfiles-title">文件变化</div>
+            ${groupHTML("新增", "is-added", added)}
+            ${groupHTML("修改", "is-modified", modified)}`;
+    }).catch(() => {
+        if (token !== dayDetailSeq.get(host) || !filesHost.isConnected) return;
+        filesHost.innerHTML = `<div class="syfe-pl__dayfiles-title">文件变化</div><div class="syfe-pl__detail-empty">读取当天文件变化失败。</div>`;
+    });
+}
+
+const dayDetailSeq = new WeakMap<HTMLElement, number>();
+
+/** 某日新增/修改文件：今天 = 实时 diff（上次打点基线）+ 当天已落盘记录，历史日 = 聚合当天库记录（新增优先） */
+async function loadCalendarDayFiles(plugin: any, day: DateKey): Promise<{added: string[]; modified: string[]; hasData: boolean}> {
+    const data = await loadVaultLog(plugin);
+    const added = new Set<string>();
+    const modified = new Set<string>();
+    const today = todayKey();
+    if (day === today && data.latest?.files && Object.keys(data.latest.files).length) {
+        try {
+            const scan = await scanVaultSignatures(data.settings.ignoreOfficeLocks !== false);
+            const diff = diffSnapshots(data.latest.files as any, scan.files as any);
+            for (const p of diff.added) added.add(p);
+            for (const p of diff.modified) modified.add(p);
+        } catch {
+            // 扫描失败时继续用库记录兜底
+        }
+    }
+    let hasRecord = false;
+    for (const r of data.records || []) {
+        if (r.first) continue;
+        if (dayKeyOf(r.at) !== day) continue;
+        hasRecord = true;
+        for (const p of r.added || []) added.add(p);
+        for (const p of r.modified || []) modified.add(p);
+    }
+    for (const p of added) modified.delete(p);
+    const cmp = (a: string, b: string) => a.localeCompare(b, "zh-CN");
+    return {added: [...added].sort(cmp), modified: [...modified].sort(cmp), hasData: day === today || hasRecord};
 }

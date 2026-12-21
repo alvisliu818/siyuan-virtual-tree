@@ -1926,6 +1926,59 @@
     font-size: 12px;
 }
 
+.syfe-pl__dayfiles {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--b3-border-color);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+
+    &-title {
+        font-weight: 600;
+        font-size: 12px;
+    }
+
+    &-group {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+    }
+
+    &-sub {
+        font-size: 11px;
+        opacity: 0.65;
+    }
+
+    &-item {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 2px 6px;
+        border: 0;
+        border-radius: 4px;
+        background: transparent;
+        color: var(--b3-theme-on-surface);
+        cursor: pointer;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+
+        &:hover {
+            background: var(--b3-list-hover);
+        }
+
+        &.is-added {
+            color: var(--b3-font-color6, #2e7d32);
+        }
+
+        &.is-modified {
+            color: var(--b3-font-color4, #b26a00);
+        }
+    }
+}
+
 /* ===== Markdown 任务（planner 任务视图内） ===== */
 .syfe-md-sourcebar {
     gap: 10px;

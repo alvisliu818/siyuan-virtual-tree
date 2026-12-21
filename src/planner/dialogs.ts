@@ -2044,6 +2044,8 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
 
     body.appendChild(formRow("日历周号", checkboxRow("syfe-pl-calweeknum", "显示 ISO 周号", s.calShowWeekNumbers)));
     body.appendChild(formRow("隐藏周末", checkboxRow("syfe-pl-calhideweekend", "日历隐藏周六 / 周日", s.calHideWeekends)));
+    body.appendChild(formRow("当天新增文件", checkboxRow("syfe-pl-calshowadded", "日历当日明细显示当天新增的文件", s.homeCalendarShowAdded !== false)));
+    body.appendChild(formRow("当天修改文件", checkboxRow("syfe-pl-calshowmodified", "日历当日明细显示当天修改的文件", s.homeCalendarShowModified !== false)));
     const calHourRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
     calHourRow.appendChild(numberField("syfe-pl-calstarthour", s.calStartHour, 0, 23));
     calHourRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "点 至"));
@@ -2278,6 +2280,8 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 todaySectionOrder: normalizeTodaySectionOrder(val(root, "syfe-pl-today-order").split(",")),
                 calShowWeekNumbers: checked(root, "syfe-pl-calweeknum"),
                 calHideWeekends: checked(root, "syfe-pl-calhideweekend"),
+                homeCalendarShowAdded: checked(root, "syfe-pl-calshowadded"),
+                homeCalendarShowModified: checked(root, "syfe-pl-calshowmodified"),
                 calStartHour: Math.min(23, Math.max(0, Number(val(root, "syfe-pl-calstarthour")) || 0)),
                 calEndHour: Math.min(24, Math.max(1, Number(val(root, "syfe-pl-calendhour")) || 24)),
                 calHourHeight: Math.min(120, Math.max(28, Number(val(root, "syfe-pl-calhourheight")) || 46)),

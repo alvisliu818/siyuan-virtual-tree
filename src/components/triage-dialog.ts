@@ -5,6 +5,7 @@ import {openFileTab} from "../tabs/editor-tab";
 import {openVaultLintDialog} from "./vault-lint-dialog";
 import {openConflictMergeDialog} from "./conflict-merge-dialog";
 import {conflictInfo, scanConflicts} from "../utils/conflicts";
+import {getIgnoredConflicts} from "../utils/config";
 import {openMaintenanceOpsDialog} from "./maintenance-ops-dialog";
 import {loadMaintenanceOps} from "../utils/maintenance-ops";
 import {openDiagnosticsDialog, readLightRuntimeSnapshot} from "../extensions/diagnostics";
@@ -220,7 +221,7 @@ export function openTriageDialog(plugin: Plugin, opts: {autoScanLint?: boolean} 
             // 先渲染本地可立即得到的来源(运行期/保养/已缓存巡检),冲突扫描较慢时不让它们被“正在收集”挡住
             items = next.slice();
             render();
-            const conflicts = await scanConflicts();
+            const conflicts = await scanConflicts(20000, getIgnoredConflicts());
             const merged = next.slice();
             for (const c of conflicts.slice(0, 50)) {
                 merged.push({

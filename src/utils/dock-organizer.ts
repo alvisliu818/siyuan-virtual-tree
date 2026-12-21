@@ -20,6 +20,7 @@ let hidden = new Set<string>();
 let orders: Record<string, string[]> = {};
 let groups: Record<string, string> = {};
 let quickMenus: DockQuickMenu[] = [];
+let ribbonVisible = true;
 let baselineOrders: Record<string, string[]> = {};
 let observer: MutationObserver | null = null;
 let applyTimer: number | undefined;
@@ -143,6 +144,7 @@ function applyOrder(source: Record<string, string[]>): void {
 /** 把持久化的顺序与隐藏状态应用到当前 DOM;重复调用安全。 */
 export function applyDockVisibility(): void {
     if (disposed) return;
+    document.body?.classList.toggle("syfe-dock-bars-hidden", !ribbonVisible);
     applyOrder(orders);
     for (const container of dockContainers()) {
         let prevGroup = "";
@@ -318,8 +320,8 @@ function scheduleApply(): void {
     }, 120);
 }
 
-function statePayload(): {version: number; hidden: string[]; orders: Record<string, string[]>; groups: Record<string, string>; quickMenus: DockQuickMenu[]} {
-    return {version: 4, hidden: [...hidden], orders, groups, quickMenus: cloneQuickMenus(quickMenus)};
+function statePayload(): {version: number; hidden: string[]; orders: Record<string, string[]>; groups: Record<string, string>; quickMenus: DockQuickMenu[]; ribbonVisible: boolean} {
+    return {version: 4, hidden: [...hidden], orders, groups, quickMenus: cloneQuickMenus(quickMenus), ribbonVisible};
 }
 
 function updateState(plugin: Plugin): void {
@@ -329,6 +331,22 @@ function updateState(plugin: Plugin): void {
 
 export function isDockItemHidden(type: string): boolean {
     return hidden.has(type);
+}
+
+/** 停靠栏竖条（ribbon-organizer show/hide ribbon）当前是否显示 */
+export function isDockBarVisible(): boolean {
+    return ribbonVisible;
+}
+
+export async function setDockBarVisible(plugin: Plugin, visible: boolean): Promise<void> {
+    ribbonVisible = visible;
+    applyDockVisibility();
+    await plugin.saveData(STORAGE_KEY, statePayload());
+}
+
+export async function toggleDockBarVisible(plugin: Plugin): Promise<boolean> {
+    await setDockBarVisible(plugin, !ribbonVisible);
+    return ribbonVisible;
 }
 
 export async function setDockItemHidden(plugin: Plugin, type: string, value: boolean): Promise<void> {
@@ -375,6 +393,7 @@ export async function initDockOrganizer(plugin: Plugin): Promise<void> {
     orders = {};
     groups = {};
     quickMenus = [];
+    ribbonVisible = true;
     baselineOrders = captureOrders();
     try {
         const raw = await plugin.loadData(STORAGE_KEY);
@@ -395,6 +414,7 @@ export async function initDockOrganizer(plugin: Plugin): Promise<void> {
             }
         }
         quickMenus = normalizeQuickMenus(src?.quickMenus ?? src?.menus);
+        ribbonVisible = src?.ribbonVisible !== false;
     } catch {
         // 读不到配置就当作没有隐藏项/自定义顺序
     }
@@ -426,6 +446,8 @@ export function disposeDockOrganizer(): void {
     observer?.disconnect();
     observer = null;
     closeQuickMenuPopup();
+    document.body?.classList.remove("syfe-dock-bars-hidden");
+    ribbonVisible = true;
     document.querySelectorAll<HTMLElement>(".syfe-dock-quickmenus").forEach(el => el.remove());
     if (Object.keys(baselineOrders).length) {
         applyOrder(baselineOrders);

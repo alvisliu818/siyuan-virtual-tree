@@ -567,3 +567,64 @@ export async function openConfigProfilesDialog(plugin: any): Promise<void> {
 
     render();
 }
+
+/** 参考 config-profiles `save-config-profile` 命令：不打开主对话框，直接命名并保存当前整套配置为新方案。 */
+export async function saveCurrentConfigAsNewProfile(plugin: any): Promise<ConfigProfile | null> {
+    if (!plugin) return null;
+    const name = await new Promise<string | null>((resolve) => {
+        let settled = false;
+        const done = (v: string | null) => {
+            if (settled) return;
+            settled = true;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(v);
+        };
+        const dlg = new Dialog({
+            title: "配置方案：保存当前配置为新方案",
+            width: "440px",
+            content: `<div class="b3-dialog__content">
+                <div class="syfe-cfgprof__hint">把当前整套插件配置保存成一个独立方案，之后可在「配置方案」里比较、覆盖或应用。</div>
+                <input class="b3-text-field fn__flex-1" id="syfe-cfgprof-quick-name" type="text" placeholder="方案名称，例如：写作模式" />
+            </div>
+            <div class="b3-dialog__action">
+                <button class="b3-button b3-button--cancel" id="syfe-cfgprof-quick-cancel" type="button">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-cfgprof-quick-ok" type="button">保存方案</button>
+            </div>`,
+        });
+        const input = dlg.element.querySelector("#syfe-cfgprof-quick-name") as HTMLInputElement;
+        const submit = () => {
+            const value = input.value.trim();
+            if (!value) {
+                showMessage("请填写方案名称", 2200, "info");
+                input.focus();
+                return;
+            }
+            done(value);
+        };
+        dlg.element.querySelector("#syfe-cfgprof-quick-ok")?.addEventListener("click", submit);
+        dlg.element.querySelector("#syfe-cfgprof-quick-cancel")?.addEventListener("click", () => done(null));
+        input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                submit();
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                done(null);
+            }
+        });
+        setTimeout(() => {
+            try { input.focus(); } catch { /* ignore */ }
+        }, 0);
+    });
+    if (!name) return null;
+    try {
+        const store = await loadConfigProfiles(plugin);
+        const profile = addProfile(store, name, snapshotConfig(plugin), "");
+        await saveConfigProfiles(plugin, store);
+        showMessage(`已保存配置方案：${profile.name}`, 3000, "info");
+        return profile;
+    } catch (e) {
+        showMessage(`保存配置方案失败：${(e as Error)?.message || e}`, 4000, "error");
+        return null;
+    }
+}

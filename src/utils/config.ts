@@ -65,7 +65,48 @@ export function getDeleteCleanupAttachmentProperties(): string[] {
     return splitConfigList(raw);
 }
 
-/** 空文件夹处理行为（advanced-rename-and-delete-handler 的 EmptyFolderBehavior） */
+/** time-machine：git 可执行文件覆盖值；空 = 目标原有自动探测（PATH / 注册表 / 常见目录） */
+export function getTimeMachineGitPath(): string {
+    return String(configCache?.timeMachineGitPath ?? DEFAULT_CONFIG.timeMachineGitPath ?? "").trim();
+}
+
+/** time-machine：已忽略的冲突副本路径列表 */
+export function getIgnoredConflicts(): string[] {
+    const raw = configCache?.timeMachineIgnoredConflicts;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(p => typeof p === "string" && p.trim()).map(p => p.trim());
+}
+
+/** 保存当前配置，同时更新内存缓存（忽略冲突等即时操作复用） */
+export async function persistConfig(plugin: Plugin, patch: Partial<EditorConfig>): Promise<EditorConfig> {
+    const current = configCache || {...DEFAULT_CONFIG};
+    const next: EditorConfig = {...current, ...(patch as any)};
+    await saveConfig(plugin, next);
+    return next;
+}
+
+/** time-machine：把冲突副本加入忽略列表（持久化到主配置） */
+export async function addIgnoredConflict(plugin: Plugin, path: string): Promise<string[]> {
+    const clean = String(path || "").trim();
+    if (!clean) return getIgnoredConflicts();
+    const next = [...new Set([...getIgnoredConflicts(), clean])];
+    const cfg = {...((plugin as any)?.config || configCache || DEFAULT_CONFIG), timeMachineIgnoredConflicts: next};
+    if (plugin) (plugin as any).config = cfg;
+    await saveConfig(plugin, cfg);
+    return next;
+}
+
+/** time-machine：从忽略列表移出冲突副本（恢复显示） */
+export async function removeIgnoredConflict(plugin: Plugin, path: string): Promise<string[]> {
+    const clean = String(path || "").trim();
+    const next = getIgnoredConflicts().filter(p => p !== clean);
+    const cfg = {...((plugin as any)?.config || configCache || DEFAULT_CONFIG), timeMachineIgnoredConflicts: next};
+    if (plugin) (plugin as any).config = cfg;
+    await saveConfig(plugin, cfg);
+    return next;
+}
+
+/** 是否为空文件夹处理行为（advanced-rename-and-delete-handler 的 EmptyFolderBehavior） */
 export function getEmptyFolderBehavior(): "keep" | "delete" | "delete-with-parents" {
     const v = configCache?.emptyFolderBehavior ?? DEFAULT_CONFIG.emptyFolderBehavior;
     return v === "keep" || v === "delete" || v === "delete-with-parents" ? v : "delete-with-parents";

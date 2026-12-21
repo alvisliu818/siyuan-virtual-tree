@@ -1433,6 +1433,8 @@ function sanitize(raw: any): PlannerData {
             heatmapWeeks: Math.min(53, Math.max(4, Math.round(num(settings.heatmapWeeks, def.settings.heatmapWeeks)))),
             calShowWeekNumbers: bool(settings.calShowWeekNumbers, def.settings.calShowWeekNumbers),
             calHideWeekends: bool(settings.calHideWeekends, def.settings.calHideWeekends),
+            homeCalendarShowAdded: bool(settings.homeCalendarShowAdded, def.settings.homeCalendarShowAdded),
+            homeCalendarShowModified: bool(settings.homeCalendarShowModified, def.settings.homeCalendarShowModified),
             calStartHour: Math.min(23, Math.max(0, Math.round(num(settings.calStartHour, def.settings.calStartHour)))),
             calEndHour: Math.min(24, Math.max(1, Math.round(num(settings.calEndHour, def.settings.calEndHour)))),
             calHourHeight: Math.min(120, Math.max(28, Math.round(num(settings.calHourHeight, def.settings.calHourHeight)))),

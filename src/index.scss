@@ -18182,6 +18182,10 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .dock__item.syfe-dock-hidden {
     display: none !important;
 }
+body.syfe-dock-bars-hidden .layout__dockl,
+body.syfe-dock-bars-hidden .layout__dockr {
+    display: none !important;
+}
 .dock__item.syfe-dock-group-start {
     border-top: 1px solid var(--b3-border-color);
 }
