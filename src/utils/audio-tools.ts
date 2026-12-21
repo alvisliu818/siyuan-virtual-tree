@@ -116,8 +116,18 @@ export const AUDIO_ENCODING_FORMATS: readonly AudioEncodingFormatDescriptor[] = 
     {id: AudioEncodeFormat.Wav, label: "WAV（PCM 无损）", extension: "wav", mime: "audio/wav", codec: "pcm-s16", lossless: true, isPcm: true, requiresWebCodecs: false, offlineOnly: false, encoderLabel: "PCM（内置 WAV 封装）"},
 ];
 
-/** 常见可选码率（kbps，参考 audio-recorder 码率档位）。 */
-export const AUDIO_ENCODE_BITRATES_KBPS: readonly number[] = [32, 48, 64, 96, 128, 160, 192, 256, 320];
+/** 常见可选码率（kbps，参考 audio-recorder 码率档位，含 24 kbps 低码率档）。 */
+export const AUDIO_ENCODE_BITRATES_KBPS: readonly number[] = [24, 32, 48, 64, 96, 128, 160, 192, 256, 320];
+
+/** 各编码格式可接受的最低码率（kbps，参考 audio-recorder 2.3.0 的 codec floor）。 */
+export function getAudioEncodeBitrateFloorKbps(format: unknown): number {
+    const desc = getAudioEncodingDescriptor(format);
+    if (!desc || desc.lossless) return 0;
+    if (desc.id === AudioEncodeFormat.Mp3) return 32;
+    if (desc.id === AudioEncodeFormat.Aac || desc.id === AudioEncodeFormat.M4a || desc.id === AudioEncodeFormat.Mp4) return 24;
+    if (desc.id === AudioEncodeFormat.WebM || desc.id === AudioEncodeFormat.Ogg) return 16;
+    return 24;
+}
 
 export function listAudioEncodingFormats(): AudioEncodingFormatDescriptor[] {
     return AUDIO_ENCODING_FORMATS.map(item => ({...item}));
@@ -140,14 +150,15 @@ export function takesAudioEncodeBitrate(format: unknown): boolean {
     return !!desc && !desc.lossless;
 }
 
-/** 规范化码率（输入单位为 bit/s），按 1000 取整并限制在 8–512 kbps；非法值回退 128 kbps；无损/PCM 返回 0。 */
+/** 规范化码率（输入单位为 bit/s），按 1000 取整并限制在各编码格式下限–512 kbps；非法值回退 128 kbps；无损/PCM 返回 0。 */
 export function normalizeAudioEncodeBitrate(value: unknown, format?: unknown): number {
     const desc = getAudioEncodingDescriptor(format);
     if (desc?.lossless) return 0;
     const bps = Number(value);
     const safe = Number.isFinite(bps) && bps > 0 ? bps : 128000;
-    const roundedKbps = Math.round(Math.max(8000, Math.min(512000, safe)) / 1000);
-    return roundedKbps * 1000;
+    const floorKbps = desc ? getAudioEncodeBitrateFloorKbps(desc.id) : 8;
+    const roundedKbps = Math.round(Math.max(floorKbps * 1000, Math.min(512000, safe)) / 1000);
+    return Math.min(512, Math.max(floorKbps, roundedKbps)) * 1000;
 }
 
 /** 同步能力预估（参考 isOfflineEncodingSupported）：仅看全局 AudioEncoder 是否存在，最终以 probe 为准。 */
@@ -336,6 +347,8 @@ export interface AudioCleanupOptions {
     normalizeDb: number;
     /** 声道处理:保留源声道/混为单声道/仅左声道/仅右声道 */
     channelMode: ChannelMode;
+    /** WAV 输出位深（默认 16 位整数） */
+    wavFormat?: WavSampleFormat | string;
 }
 
 export const DEFAULT_AUDIO_CLEANUP: AudioCleanupOptions = {
@@ -395,43 +408,150 @@ export async function decodeAudioBuffer(data: ArrayBuffer): Promise<AudioBuffer>
     }
 }
 
-export function encodeWav(channels: Float32Array[], sampleRate: number): Uint8Array {
-    const channelCount = Math.max(1, channels.length);
-    const frames = channels[0]?.length || 0;
-    const dataBytes = frames * channelCount * 2;
-    const out = new ArrayBuffer(44 + dataBytes);
+export const WavSampleFormat = {
+    Int16: "int16",
+    Int24: "int24",
+    Float32: "float32",
+} as const;
+
+export type WavSampleFormat = (typeof WavSampleFormat)[keyof typeof WavSampleFormat];
+
+export interface WavSampleFormatDescriptor {
+    id: WavSampleFormat;
+    label: string;
+    shortLabel: string;
+    bits: number;
+    bytes: number;
+    /** WAVE fmt 格式标签：1 = PCM 整数，3 = IEEE float。 */
+    formatTag: 1 | 3;
+    floating: boolean;
+}
+
+export const WAV_SAMPLE_FORMATS: readonly WavSampleFormatDescriptor[] = [
+    {id: WavSampleFormat.Int16, label: "16 位整数 PCM（默认）", shortLabel: "16-bit", bits: 16, bytes: 2, formatTag: 1, floating: false},
+    {id: WavSampleFormat.Int24, label: "24 位整数 PCM", shortLabel: "24-bit", bits: 24, bytes: 3, formatTag: 1, floating: false},
+    {id: WavSampleFormat.Float32, label: "32 位浮点（IEEE float）", shortLabel: "32-bit float", bits: 32, bytes: 4, formatTag: 3, floating: true},
+];
+
+export function normalizeWavSampleFormat(value: unknown): WavSampleFormat {
+    const raw = String(value || "").trim().toLowerCase().replace(/[_\s-]/g, "");
+    if (raw === "24" || raw === "int24" || raw === "24bit" || raw === "pcm24") return WavSampleFormat.Int24;
+    if (raw === "32" || raw === "32f" || raw === "float" || raw === "float32" || raw === "32float" || raw === "f32") return WavSampleFormat.Float32;
+    return WavSampleFormat.Int16;
+}
+
+export function getWavSampleFormatDescriptor(value: unknown): WavSampleFormatDescriptor {
+    const id = normalizeWavSampleFormat(value);
+    return WAV_SAMPLE_FORMATS.find(item => item.id === id) || WAV_SAMPLE_FORMATS[0];
+}
+
+export function listWavSampleFormats(): WavSampleFormatDescriptor[] {
+    return WAV_SAMPLE_FORMATS.map(item => ({...item}));
+}
+
+/** 32 位浮点 WAV 头为 58 字节（含 fmt 扩展与 fact 块），其余为 44 字节。 */
+export function wavHeaderSize(format: unknown = "int16"): number {
+    return normalizeWavSampleFormat(format) === WavSampleFormat.Float32 ? 58 : 44;
+}
+
+export function createWavHeader(
+    numChannels: number,
+    sampleRate: number,
+    dataBytes: number,
+    format: unknown = "int16",
+): Uint8Array {
+    const desc = getWavSampleFormatDescriptor(format);
+    const channels = Math.max(1, Math.floor(Number(numChannels) || 1));
+    const rate = Math.max(1, Math.floor(Number(sampleRate) || 44100));
+    const bytes = Math.max(0, Math.floor(Number(dataBytes) || 0));
+    const blockAlign = channels * desc.bytes;
+    const header = wavHeaderSize(desc.id);
+    const pad = bytes % 2;
+    const out = new ArrayBuffer(header);
     const view = new DataView(out);
     const writeStr = (offset: number, text: string) => {
         for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
     };
     writeStr(0, "RIFF");
-    view.setUint32(4, 36 + dataBytes, true);
+    view.setUint32(4, header - 8 + bytes + pad, true);
     writeStr(8, "WAVE");
     writeStr(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true); // PCM
-    view.setUint16(22, channelCount, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * channelCount * 2, true);
-    view.setUint16(32, channelCount * 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, "data");
-    view.setUint32(40, dataBytes, true);
-    let offset = 44;
+    view.setUint32(16, desc.floating ? 18 : 16, true);
+    view.setUint16(20, desc.formatTag, true);
+    view.setUint16(22, channels, true);
+    view.setUint32(24, rate, true);
+    view.setUint32(28, rate * blockAlign, true);
+    view.setUint16(32, blockAlign, true);
+    view.setUint16(34, desc.bits, true);
+    let offset = 36;
+    if (desc.floating) {
+        view.setUint16(36, 0, true); // cbSize
+        offset = 38;
+        writeStr(offset, "fact");
+        view.setUint32(offset + 4, 4, true);
+        view.setUint32(offset + 8, Math.floor(bytes / blockAlign), true);
+        offset += 12;
+    }
+    writeStr(offset, "data");
+    view.setUint32(offset + 4, bytes, true);
+    return new Uint8Array(out);
+}
+
+/** 按指定位深把声道帧写入交错 PCM/float 数据区（audio-cleanup 分段直写复用）。 */
+export function writePcmFrames(
+    view: DataView,
+    pcmOffset: number,
+    channels: Float32Array[],
+    fromFrame: number,
+    frameCount: number,
+    targetFrame: number,
+    format: unknown = "int16",
+): void {
+    const desc = getWavSampleFormatDescriptor(format);
+    const numChannels = Math.max(1, channels.length);
     const clamp = (v: number) => Math.max(-1, Math.min(1, v));
-    for (let i = 0; i < frames; i++) {
-        for (let c = 0; c < channelCount; c++) {
-            const sample = clamp(channels[c]?.[i] ?? 0);
+    let offset = pcmOffset + targetFrame * numChannels * desc.bytes;
+    for (let i = 0; i < frameCount; i++) {
+        for (let c = 0; c < numChannels; c++) {
+            const raw = channels[c]?.[fromFrame + i] ?? 0;
+            if (desc.id === WavSampleFormat.Float32) {
+                view.setFloat32(offset, raw, true);
+                offset += 4;
+                continue;
+            }
+            const sample = clamp(raw);
+            if (desc.id === WavSampleFormat.Int24) {
+                const value = sample < 0 ? Math.round(sample * 0x800000) : Math.round(sample * 0x7fffff);
+                view.setUint8(offset, value & 0xff);
+                view.setUint8(offset + 1, (value >> 8) & 0xff);
+                view.setUint8(offset + 2, (value >> 16) & 0xff);
+                offset += 3;
+                continue;
+            }
             view.setInt16(offset, sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff), true);
             offset += 2;
         }
     }
-    return new Uint8Array(out);
+}
+
+export function encodeWav(channels: Float32Array[], sampleRate: number, format: unknown = "int16"): Uint8Array {
+    const desc = getWavSampleFormatDescriptor(format);
+    const channelCount = Math.max(1, channels.length);
+    const frames = channels[0]?.length || 0;
+    const dataBytes = frames * channelCount * desc.bytes;
+    const header = createWavHeader(channelCount, sampleRate, dataBytes, desc.id);
+    const pad = dataBytes % 2;
+    const out = new Uint8Array(header.length + dataBytes + pad);
+    out.set(header, 0);
+    const view = new DataView(out.buffer);
+    writePcmFrames(view, header.length, channels, 0, frames, 0, desc.id);
+    return out;
 }
 
 export function splitAudioChannels(
     buffer: AudioBuffer | AudioChannelData,
     partSeconds: number,
+    wavFormat: WavSampleFormat | string = WavSampleFormat.Int16,
 ): AudioSplitPart[] {
     if (!isFinite(partSeconds) || partSeconds <= 0) throw new Error("切分时长必须大于 0 秒");
     const sampleRate = sampleRateOf(buffer);
@@ -444,7 +564,7 @@ export function splitAudioChannels(
     for (let startFrame = 0; startFrame < totalFrames; startFrame += partFrames) {
         const endFrame = Math.min(totalFrames, startFrame + partFrames);
         const channels = source.map(ch => ch.subarray(startFrame, endFrame));
-        const bytes = encodeWav(channels, sampleRate);
+        const bytes = encodeWav(channels, sampleRate, wavFormat);
         parts.push({
             index,
             start: startFrame / sampleRate,
@@ -583,11 +703,12 @@ export async function convertAudioFileToWav(
     audioPath: string,
     outDir?: string,
     channelMode: ChannelMode | string = ChannelMode.Source,
+    wavFormat: WavSampleFormat | string = WavSampleFormat.Int16,
 ): Promise<{path: string; bytes: Uint8Array}> {
     const data = await readBinaryFile(audioPath);
     const buffer = await decodeAudioBuffer(data);
     const channels = downmixChannels(copyChannels(buffer), channelMode);
-    const bytes = encodeWav(channels, buffer.sampleRate);
+    const bytes = encodeWav(channels, buffer.sampleRate, wavFormat);
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     const target = `${resolveOutputDir(audioPath, outDir)}/${base}-wav.wav`;
     const path = await writeAudioBytes(target, bytes);
@@ -740,6 +861,7 @@ export async function mergeAudioFiles(
         pans?: number[];
         gainsDb?: number[];
         stereo?: boolean;
+        wavFormat?: WavSampleFormat | string;
     } = {},
 ): Promise<{path: string; bytes: Uint8Array; tracks: number; sampleRate: number; channels: number}> {
     const paths = audioPaths.map(p => String(p || "").trim()).filter(Boolean);
@@ -750,7 +872,7 @@ export async function mergeAudioFiles(
         buffers.push(await decodeAudioBuffer(data));
     }
     const merged = mergeAudioChannels(buffers, opts);
-    const bytes = encodeWav(merged.channels, merged.sampleRate);
+    const bytes = encodeWav(merged.channels, merged.sampleRate, opts.wavFormat);
     const first = paths[0];
     const base = basename(first).replace(/\.[^.]+$/, "") || "merged";
     const target = `${resolveOutputDir(first, outDir)}/${opts.outputName || `${base}-merged.wav`}`;
@@ -767,7 +889,7 @@ export async function cleanupAudioFile(
     const data = await readBinaryFile(audioPath);
     const buffer = await decodeAudioBuffer(data);
     const cleaned = cleanupAudioChannels(buffer, options);
-    const bytes = encodeWav(cleaned.channels, cleaned.sampleRate);
+    const bytes = encodeWav(cleaned.channels, cleaned.sampleRate, options.wavFormat);
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     const target = `${resolveOutputDir(audioPath, outDir)}/${base}-clean.wav`;
     const path = await writeAudioBytes(target, bytes);
@@ -778,10 +900,11 @@ export async function splitAudioFile(
     audioPath: string,
     partSeconds: number,
     outDir?: string,
+    wavFormat: WavSampleFormat | string = WavSampleFormat.Int16,
 ): Promise<string[]> {
     const data = await readBinaryFile(audioPath);
     const buffer = await decodeAudioBuffer(data);
-    const parts = splitAudioChannels(buffer, partSeconds);
+    const parts = splitAudioChannels(buffer, partSeconds, wavFormat);
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     const dir = resolveOutputDir(audioPath, outDir);
     const paths: string[] = [];

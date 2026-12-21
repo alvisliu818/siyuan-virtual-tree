@@ -6,9 +6,12 @@ import {
     ChannelMode,
     convertAudioFileToFormat,
     convertAudioFileToWav,
+    getAudioEncodeBitrateFloorKbps,
     getAudioEncodingDescriptor,
+    listWavSampleFormats,
     mergeAudioFiles,
     normalizeChannelMode,
+    WavSampleFormat,
     probeAudioEncodingSupport,
     splitAudioFile,
     takesAudioEncodeBitrate,
@@ -44,6 +47,9 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     const bitrateOptions = AUDIO_ENCODE_BITRATES_KBPS
         .map(kbps => `<option value="${kbps}"${kbps === 128 ? " selected" : ""}>${kbps} kbps</option>`)
         .join("");
+    const wavFormatOptions = listWavSampleFormats()
+        .map(item => `<option value="${esc(item.id)}"${item.id === WavSampleFormat.Int16 ? " selected" : ""}>${esc(item.label)}</option>`)
+        .join("");
     const dialog = new Dialog({
         title: "音频工具",
         content: `<div class="b3-dialog__content syfe-audio-tools">
@@ -59,6 +65,9 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                         <option value="${ChannelMode.MonoLeft}"${cleanupDefaults.channelMode === ChannelMode.MonoLeft ? " selected" : ""}>仅左声道（保留第 1 声道）</option>
                         <option value="${ChannelMode.MonoRight}"${cleanupDefaults.channelMode === ChannelMode.MonoRight ? " selected" : ""}>仅右声道（保留第 2 声道，单声道输入自动退化）</option>
                     </select>
+                </label>
+                <label>WAV 输出位深（转换/切分/合并/清理）
+                    <select class="b3-select" id="syfe-audiotools-wavfmt">${wavFormatOptions}</select>
                 </label>
             </div>
             <div class="syfe-audio-tools__card">
@@ -130,6 +139,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     const el = dialog.element;
     const outDirInput = el.querySelector("#syfe-audiotools-outdir") as HTMLInputElement;
     const channelSelect = el.querySelector("#syfe-audiotools-channel") as HTMLSelectElement;
+    const wavFormatSelect = el.querySelector("#syfe-audiotools-wavfmt") as HTMLSelectElement;
     const formatSelect = el.querySelector("#syfe-audiotools-format") as HTMLSelectElement;
     const bitrateSelect = el.querySelector("#syfe-audiotools-bitrate") as HTMLSelectElement;
     const bitrateWrap = el.querySelector("#syfe-audiotools-bitrate-wrap") as HTMLElement;
@@ -224,8 +234,19 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     };
     const outDir = () => outDirInput.value.trim();
     const channelMode = () => normalizeChannelMode(channelSelect?.value);
+    const wavFormat = () => wavFormatSelect?.value || WavSampleFormat.Int16;
+    const syncBitrateFloor = (fmt: string) => {
+        const floor = getAudioEncodeBitrateFloorKbps(fmt);
+        const previous = Number(bitrateSelect.value) || 128;
+        const allowed = AUDIO_ENCODE_BITRATES_KBPS.filter(kbps => kbps >= floor);
+        bitrateSelect.innerHTML = allowed.map(kbps => `<option value="${kbps}">${kbps} kbps</option>`).join("");
+        const wanted = Math.max(floor, previous);
+        const chosen = allowed.includes(wanted) ? wanted : (allowed.find(kbps => kbps === 128) || allowed[0] || 128);
+        bitrateSelect.value = String(chosen);
+    };
 
     formatSelect?.addEventListener("change", () => {
+        syncBitrateFloor(formatSelect.value);
         refreshEncodeState();
         void runEncodeProbe();
     });
@@ -235,6 +256,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     channelSelect?.addEventListener("change", () => {
         void runEncodeProbe();
     });
+    syncBitrateFloor(formatSelect.value);
     refreshEncodeState();
     void runEncodeProbe();
 
@@ -267,8 +289,9 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
         setBusy(true);
         statusEl.textContent = "正在解码并转换为 WAV…";
         try {
-            const res = await convertAudioFileToWav(audioPath, outDir(), channelMode());
-            statusEl.textContent = `转换完成：${res.path}`;
+            const res = await convertAudioFileToWav(audioPath, outDir(), channelMode(), wavFormat());
+            const fmtDesc = listWavSampleFormats().find(item => item.id === wavFormat());
+            statusEl.textContent = `转换完成：${res.path}（${fmtDesc?.shortLabel || wavFormat()}）`;
             addOutputs([res.path]);
         } catch (e: any) {
             statusEl.textContent = `转换失败：${e?.message || e}`;
@@ -287,7 +310,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
         setBusy(true);
         statusEl.textContent = `正在按每段 ${seconds} 秒切分…`;
         try {
-            const paths = await splitAudioFile(audioPath, seconds, outDir());
+            const paths = await splitAudioFile(audioPath, seconds, outDir(), wavFormat());
             statusEl.textContent = `切分完成：共 ${paths.length} 段 -> ${paths.join("，")}`;
             addOutputs(paths);
             showMessage(`已切分为 ${paths.length} 个 WAV 文件`, 2500, "info");
@@ -319,6 +342,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                 outDir: outDir(),
                 deleteSource,
                 linkNote: true,
+                wavFormat: wavFormat(),
             });
             const notes: string[] = [];
             if (res.linkedNotePath) notes.push(`已更新笔记嵌入：${res.linkedNotePath}`);
@@ -345,6 +369,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
             const res = await mergeAudioFiles(paths, outDir(), {
                 channelMode: channelMode(),
                 normalize: mergeNormInput.checked,
+                wavFormat: wavFormat(),
             });
             statusEl.textContent = `合并完成：${res.tracks} 轨 · ${res.channels} 声道 · ${res.sampleRate} Hz -> ${res.path}`;
             addOutputs([res.path]);

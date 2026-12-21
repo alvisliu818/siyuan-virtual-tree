@@ -33,6 +33,17 @@ import {
     type SilentChannelResult,
     type TrackProcessingMode,
 } from "../utils/audio-tools";
+import {
+    buildQuickNoteRewriteInstruction,
+    loadQuickNoteConfig,
+    migrateLegacyQuickNoteRewrite,
+    normalizeQuickNoteConfig,
+    resolveQuickNoteProfile,
+    saveQuickNoteConfig,
+    selectQuickNoteProfile,
+    type QuickNoteConfig,
+} from "../utils/audio-quicknote";
+import {openQuickNoteProfilesDialog} from "./quick-note-profiles-dialog";
 import {updateMarks} from "../utils/media-marks";
 import {
     appendRecoveryChunk,
@@ -1643,6 +1654,8 @@ export function openQuickNoteDialog(plugin?: any): void {
     let busy = false;
     let audioDeviceId = "";
     let quickRewrite = false;
+    let quickNoteCfg: QuickNoteConfig = normalizeQuickNoteConfig(null);
+    let quickNoteCfgReady = false;
 
     const dialog = new Dialog({
         title: "快速口述到笔记",
@@ -1655,7 +1668,10 @@ export function openQuickNoteDialog(plugin?: any): void {
                 <label class="syfe-recorder__device">麦克风
                     <select class="b3-select" id="syfe-quicknote-device"><option value="">系统默认</option></select>
                 </label>
-                <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-quicknote-rewrite"> 转写后用默认 AI 对话模型润色</label>
+                <label class="syfe-recorder__device">AI 润色档案
+                    <select class="b3-select" id="syfe-quicknote-profile"><option value="">不润色（直接插入转写）</option></select>
+                </label>
+                <button class="b3-button b3-button--outline" id="syfe-quicknote-manage" type="button">管理档案…</button>
             </div>
             <div class="syfe-quicknote__engine" id="syfe-quicknote-engine">转写引擎：等待设置…</div>
             <div class="syfe-quicknote__actions">
@@ -1684,7 +1700,8 @@ export function openQuickNoteDialog(plugin?: any): void {
     const statusEl = dialog.element.querySelector("#syfe-quicknote-status") as HTMLElement;
     const timeEl = dialog.element.querySelector("#syfe-quicknote-time") as HTMLElement;
     const deviceSelect = dialog.element.querySelector("#syfe-quicknote-device") as HTMLSelectElement;
-    const rewriteCheck = dialog.element.querySelector("#syfe-quicknote-rewrite") as HTMLInputElement;
+    const profileSelect = dialog.element.querySelector("#syfe-quicknote-profile") as HTMLSelectElement;
+    const manageBtn = dialog.element.querySelector("#syfe-quicknote-manage") as HTMLButtonElement;
     const engineEl = dialog.element.querySelector("#syfe-quicknote-engine") as HTMLElement;
     const toggleBtn = dialog.element.querySelector("#syfe-quicknote-toggle") as HTMLButtonElement;
     const outputEl = dialog.element.querySelector("#syfe-quicknote-output") as HTMLTextAreaElement;
@@ -1694,20 +1711,43 @@ export function openQuickNoteDialog(plugin?: any): void {
         if (!plugin?.saveData) return;
         void plugin.saveData(MEDIA_CONFIG_KEY, {...cfg, version: 2, audioDeviceId, quickNoteRewrite: quickRewrite});
     };
+    const renderQuickNoteProfiles = () => {
+        const selected = quickNoteCfg.selectedProfileId;
+        profileSelect.innerHTML = `<option value="">不润色（直接插入转写）</option>` + quickNoteCfg.profiles.map(p =>
+            `<option value="${String(p.id).replace(/"/g, "&quot;")}">${String(p.name).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</option>`,
+        ).join("");
+        profileSelect.value = quickNoteCfg.profiles.some(p => p.id === selected) ? selected : "";
+        profileSelect.disabled = !quickNoteCfgReady;
+        manageBtn.disabled = !quickNoteCfgReady;
+    };
 
     if (!hasPlugin) {
         deviceSelect.disabled = true;
-        rewriteCheck.disabled = true;
+        profileSelect.disabled = true;
+        manageBtn.disabled = true;
         toggleBtn.disabled = true;
         statusEl.textContent = "当前入口没有插件实例，无法读取转写设置";
     } else {
-        void loadMediaConfig(plugin).then(loaded => {
+        void loadMediaConfig(plugin).then(async loaded => {
             if (destroyed) return;
             cfg = loaded;
             audioDeviceId = loaded.audioDeviceId || "";
             quickRewrite = loaded.quickNoteRewrite;
-            rewriteCheck.checked = quickRewrite;
             void persistQuickConfig();
+            const loadedQuick = await loadQuickNoteConfig(plugin);
+            if (destroyed) return;
+            const migration = migrateLegacyQuickNoteRewrite(loadedQuick, quickRewrite);
+            quickNoteCfg = migration.config;
+            quickNoteCfgReady = true;
+            if (migration.migrated) {
+                quickRewrite = false;
+                cfg.quickNoteRewrite = false;
+                void persistQuickConfig();
+            }
+            if (migration.migrated || !loadedQuick.legacyMigrated) {
+                void saveQuickNoteConfig(plugin, quickNoteCfg).catch(() => undefined);
+            }
+            renderQuickNoteProfiles();
             void (async () => {
                 try {
                     const devices = await navigator.mediaDevices?.enumerateDevices?.() || [];
@@ -1740,9 +1780,20 @@ export function openQuickNoteDialog(plugin?: any): void {
         audioDeviceId = deviceSelect.value || "";
         persistQuickConfig();
     });
-    rewriteCheck.addEventListener("change", () => {
-        quickRewrite = rewriteCheck.checked;
-        persistQuickConfig();
+    profileSelect.addEventListener("change", () => {
+        if (!quickNoteCfgReady) return;
+        quickNoteCfg = selectQuickNoteProfile(quickNoteCfg, profileSelect.value);
+        void saveQuickNoteConfig(plugin, quickNoteCfg).catch(() => undefined);
+    });
+    manageBtn.addEventListener("click", () => {
+        if (!quickNoteCfgReady) return;
+        openQuickNoteProfilesDialog(plugin, {
+            getConfig: () => quickNoteCfg,
+            onChange: next => {
+                quickNoteCfg = normalizeQuickNoteConfig(next);
+                renderQuickNoteProfiles();
+            },
+        });
     });
 
     const tick = () => {
@@ -1787,10 +1838,11 @@ export function openQuickNoteDialog(plugin?: any): void {
             if (destroyed) return;
             let text = String(result.text || "").trim();
             if (!text) throw new Error("转写结果为空");
-            if (quickRewrite) {
-                statusEl.textContent = "正在 AI 润色…";
+            const profile = resolveQuickNoteProfile(quickNoteCfg, quickNoteCfg.selectedProfileId);
+            if (profile) {
+                statusEl.textContent = `正在按「${profile.name}」润色…`;
                 try {
-                    const rewritten = await rewriteTranscriptText(plugin, text);
+                    const rewritten = await rewriteTranscriptText(plugin, text, buildQuickNoteRewriteInstruction(profile));
                     if (destroyed) return;
                     if (rewritten) text = rewritten;
                 } catch (rewriteError) {

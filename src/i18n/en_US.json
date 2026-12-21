@@ -138,6 +138,7 @@
   "openBrowser": "Open Browser",
   "openRecorder": "Media recorder",
   "openQuickNote": "Quick dictation to note (audio not saved)",
+  "showReleaseNotes": "What's new",
   "transcribeActiveAudio": "Transcribe current audio",
   "editActiveAudioTranscript": "Edit current audio transcript (segments / split & merge / speakers)",
   "openAudioTools": "Audio tools (WAV / split / cleanup)",

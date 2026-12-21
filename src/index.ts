@@ -481,6 +481,32 @@ import {
 } from "./utils/audio-retry-failed-parts";
 import {openAudioToolsDialog} from "./components/audio-tools-dialog";
 import {openAudioFileInfoDialog, openAudioDiagnosticsDialog} from "./components/audio-info-dialogs";
+import {openReleaseNotesDialog} from "./components/release-notes-dialog";
+import {
+    collectAllReleaseNotes,
+    collectReleaseNotesSince,
+    compareReleaseNoteVersions,
+    currentPluginVersion,
+    formatReleaseNotesPlainText,
+    renderReleaseNotesHtml,
+    shouldAnnounceReleaseNotes,
+    sortReleaseNotes,
+    RELEASE_NOTES,
+    type ReleaseNote,
+} from "./utils/release-notes";
+import {
+    buildQuickNoteRewriteInstruction,
+    DEFAULT_QUICKNOTE_CONFIG,
+    deleteQuickNoteProfile as deleteQuickNoteProfileImpl,
+    loadQuickNoteConfig as loadQuickNoteConfigImpl,
+    migrateLegacyQuickNoteRewrite as migrateLegacyQuickNoteRewriteImpl,
+    normalizeQuickNoteConfig,
+    resolveQuickNoteProfile as resolveQuickNoteProfileImpl,
+    saveQuickNoteConfig as saveQuickNoteConfigImpl,
+    selectQuickNoteProfile as selectQuickNoteProfileImpl,
+    upsertQuickNoteProfile as upsertQuickNoteProfileImpl,
+    type QuickNoteConfig,
+} from "./utils/audio-quicknote";
 import {openTranscriptNoteSplitDialog, openTranscriptNoteMergeDialog} from "./components/audio-transcript-note-dialog";
 import {
     applyNoteTranscriptMerge as applyNoteTranscriptMergeImpl,
@@ -682,11 +708,19 @@ import {
 } from "./utils/audio-chapters";
 import {
     AUDIO_ENCODE_BITRATES_KBPS,
+    WAV_SAMPLE_FORMATS,
+    WavSampleFormat,
     cleanupAudioFile as runAudioCleanupFile,
     convertAudioFileToFormat as runAudioConvertFormat,
     convertAudioFileToWav as runAudioConvertWav,
+    createWavHeader as runCreateWavHeader,
+    encodeWav as runEncodeWav,
+    getAudioEncodeBitrateFloorKbps as runAudioBitrateFloor,
+    getWavSampleFormatDescriptor,
     listAudioEncodingFormats as runAudioEncodeFormats,
+    listWavSampleFormats,
     normalizeAudioEncodeBitrate as runAudioEncodeBitrate,
+    normalizeWavSampleFormat,
     probeAudioEncodingSupport as runAudioEncodeProbe,
     takesAudioEncodeBitrate as runAudioTakesBitrate,
     mergeAudioFiles as runAudioMergeFiles,
@@ -1400,6 +1434,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private cleanupNoiseGateThresholdDbInput?: HTMLInputElement;
     private cleanupLevelingEnabledInput?: HTMLInputElement;
     private cleanupLevelingMakeupDbInput?: HTMLInputElement;
+    private releaseNotesUpdateInput?: HTMLInputElement;
     private rememberScrollPositionInput?: HTMLInputElement;
     // 「接管打开用分栏」开关
     private takeoverSplitOpenInput?: HTMLInputElement;
@@ -3192,6 +3227,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioDiagnostics",
             hotkey: "",
             callback: () => this.openAudioDiagnostics(),
+        });
+        this.addCommand({
+            langKey: "showReleaseNotes",
+            hotkey: "",
+            callback: () => {
+                this.openReleaseNotes("all");
+            },
         });
         this.addCommand({
             langKey: "splitTranscriptLineSelection",
@@ -5310,6 +5352,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.config = await loadConfig(this);
         configureLocalStateStorage(this);
         configureTrashStorage(this);
+        void this.maybeShowReleaseNotesOnUpdate();
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
@@ -7596,6 +7639,37 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return openAudioDiagnosticsDialog(this);
     }
 
+    // 命令/设置/脚本用:打开更新说明(scope=update 只看上次版本之后的更新)
+    openReleaseNotes(scope: "all" | "update" = "all") {
+        const current = currentPluginVersion(this);
+        const notes: ReleaseNote[] = scope === "update"
+            ? collectReleaseNotesSince(this.config?.lastAnnouncedVersion, current, RELEASE_NOTES)
+            : collectAllReleaseNotes(RELEASE_NOTES);
+        return openReleaseNotesDialog(this, notes, {updateOnly: scope === "update"});
+    }
+
+    // 升级后按设置自动弹出更新说明；首次记录当前版本不弹窗，关闭开关时只记录版本
+    private async maybeShowReleaseNotesOnUpdate(): Promise<void> {
+        try {
+            const current = currentPluginVersion(this);
+            if (!current) return;
+            const previous = String(this.config?.lastAnnouncedVersion || "").trim();
+            if (!previous) {
+                this.config.lastAnnouncedVersion = current;
+                await saveConfig(this, this.config);
+                return;
+            }
+            if (!shouldAnnounceReleaseNotes(previous, current)) return;
+            const show = this.config?.showReleaseNotesOnUpdate !== false;
+            const notes = show ? collectReleaseNotesSince(previous, current, RELEASE_NOTES) : [];
+            this.config.lastAnnouncedVersion = current;
+            await saveConfig(this, this.config);
+            if (show && notes.length) openReleaseNotesDialog(this, notes, {updateOnly: true});
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 检查更新说明失败:", e);
+        }
+    }
+
     // 命令/右键菜单用:把当前笔记选中的文字拆分为另一位说话人
     async openTranscriptLineSplit(selection?: {from?: number; to?: number; start?: number; end?: number}) {
         return openTranscriptNoteSplitDialog(this as any, selection);
@@ -8381,10 +8455,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return rememberParticipantsInProfile(Array.isArray(profiles) ? profiles : [], String(profileId || ""), Array.isArray(names) ? names : []);
     }
 
-    // 测试/脚本用:切分音频文件为 WAV
-    async splitAudioFileForTest(audioPath: string, partSeconds: number, outDir?: string) {
-        const paths = await runAudioSplitFile(audioPath, partSeconds, outDir);
-        return {ok: true, count: paths.length, paths};
+    // 测试/脚本用:切分音频文件为 WAV（支持 16/24/32f 位深）
+    async splitAudioFileForTest(audioPath: string, partSeconds: number, outDir?: string, wavFormat: string = "int16") {
+        const paths = await runAudioSplitFile(audioPath, partSeconds, outDir, wavFormat);
+        return {ok: true, count: paths.length, paths, wavFormat: normalizeWavSampleFormat(wavFormat)};
     }
 
     // 测试/脚本用:清理音频文件并另存 WAV
@@ -8639,10 +8713,155 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return looksLikeSystemAudioLabelImpl(label);
     }
 
-    // 测试/脚本用:转换音频为 WAV(支持声道降混模式)
-    async convertAudioToWavForTest(audioPath: string, outDir?: string, channelMode: ChannelMode | string = "source") {
-        const res = await runAudioConvertWav(audioPath, outDir, channelMode);
-        return {ok: true, path: res.path, bytes: res.bytes.length};
+    // ===== 更新说明测试/脚本钩子 =====
+    releaseNotesForTest() {
+        return {
+            current: currentPluginVersion(this),
+            notes: RELEASE_NOTES.map(note => ({...note})),
+            setting: {
+                showReleaseNotesOnUpdate: this.config?.showReleaseNotesOnUpdate !== false,
+                lastAnnouncedVersion: this.config?.lastAnnouncedVersion || "",
+            },
+        };
+    }
+
+    releaseNotesSinceForTest(previous: string, current: string = currentPluginVersion(this)) {
+        return collectReleaseNotesSince(previous, current, RELEASE_NOTES).map(note => note.version);
+    }
+
+    releaseNotesAllForTest(maxVersions = 10) {
+        return collectAllReleaseNotes(RELEASE_NOTES, maxVersions).map(note => note.version);
+    }
+
+    releaseNotesCompareForTest(a: string, b: string) {
+        return compareReleaseNoteVersions(a, b);
+    }
+
+    shouldAnnounceReleaseNotesForTest(previous: string, current: string) {
+        return shouldAnnounceReleaseNotes(previous, current);
+    }
+
+    releaseNotesSortForTest(notes: ReleaseNote[]) {
+        return sortReleaseNotes(notes || []);
+    }
+
+    renderReleaseNotesHtmlForTest(markdown: string) {
+        return renderReleaseNotesHtml(markdown);
+    }
+
+    formatReleaseNotesTextForTest(notes?: ReleaseNote[]) {
+        return formatReleaseNotesPlainText(notes || collectAllReleaseNotes(RELEASE_NOTES));
+    }
+
+    openReleaseNotesForTest(scope: "all" | "update" = "all") {
+        this.openReleaseNotes(scope);
+        return true;
+    }
+
+    async setReleaseNotesStateForTest(lastAnnouncedVersion: string, showOnUpdate: boolean = true) {
+        this.config.lastAnnouncedVersion = String(lastAnnouncedVersion || "");
+        this.config.showReleaseNotesOnUpdate = showOnUpdate !== false;
+        await saveConfig(this, this.config);
+        if (this.releaseNotesUpdateInput) this.releaseNotesUpdateInput.checked = showOnUpdate !== false;
+        return {
+            showReleaseNotesOnUpdate: this.config.showReleaseNotesOnUpdate !== false,
+            lastAnnouncedVersion: this.config.lastAnnouncedVersion,
+        };
+    }
+
+    async maybeShowReleaseNotesOnUpdateForTest() {
+        await this.maybeShowReleaseNotesOnUpdate();
+        return this.config?.lastAnnouncedVersion || "";
+    }
+
+    // ===== 快速口述润色档案测试/脚本钩子 =====
+    quickNoteDefaultConfigForTest() {
+        return {...DEFAULT_QUICKNOTE_CONFIG, profiles: []};
+    }
+
+    quickNoteNormalizeConfigForTest(input: any) {
+        return normalizeQuickNoteConfig(input);
+    }
+
+    quickNoteUpsertProfileForTest(config: QuickNoteConfig, input: {id?: string; name: string; prompt: string}) {
+        return upsertQuickNoteProfileImpl(config, input);
+    }
+
+    quickNoteDeleteProfileForTest(config: QuickNoteConfig, profileId: string) {
+        return deleteQuickNoteProfileImpl(config, profileId);
+    }
+
+    quickNoteSelectProfileForTest(config: QuickNoteConfig, profileId: string) {
+        return selectQuickNoteProfileImpl(config, profileId);
+    }
+
+    quickNoteResolveProfileForTest(config: QuickNoteConfig, profileId?: string) {
+        return resolveQuickNoteProfileImpl(config, profileId);
+    }
+
+    quickNoteMigrateLegacyForTest(config: QuickNoteConfig, legacyEnabled: boolean) {
+        return migrateLegacyQuickNoteRewriteImpl(config, legacyEnabled);
+    }
+
+    quickNoteInstructionForTest(profile: any) {
+        return buildQuickNoteRewriteInstruction(profile);
+    }
+
+    async quickNoteLoadConfigForTest() {
+        return await loadQuickNoteConfigImpl(this);
+    }
+
+    async quickNoteSaveConfigForTest(config: QuickNoteConfig) {
+        await saveQuickNoteConfigImpl(this, config);
+        return await loadQuickNoteConfigImpl(this);
+    }
+
+    // ===== WAV 位深/码率下限测试/脚本钩子 =====
+    wavSampleFormatsForTest() {
+        return listWavSampleFormats();
+    }
+
+    wavHeaderForTest(numChannels: number, sampleRate: number, dataBytes: number, format: string = "int16") {
+        const bytes = runCreateWavHeader(numChannels, sampleRate, dataBytes, format);
+        return {format: normalizeWavSampleFormat(format), headerSize: bytes.length, bytes: Array.from(bytes)};
+    }
+
+    encodeWavForTest(channels: number[][], sampleRate: number, format: string = "int16") {
+        const normalized = normalizeWavSampleFormat(format);
+        const desc = getWavSampleFormatDescriptor(normalized);
+        const arrays = (channels || []).map(ch => Float32Array.from(ch || []));
+        const bytes = runEncodeWav(arrays, sampleRate, normalized);
+        const frames = arrays[0]?.length || 0;
+        return {
+            format: normalized,
+            desc,
+            bytesLength: bytes.length,
+            headerSize: bytes.length - frames * Math.max(1, arrays.length) * desc.bytes,
+            bytes: Array.from(bytes),
+        };
+    }
+
+    audioBitrateFloorsForTest() {
+        return {
+            list: [...AUDIO_ENCODE_BITRATES_KBPS],
+            mp3: runAudioBitrateFloor("mp3"),
+            aac: runAudioBitrateFloor("aac"),
+            m4a: runAudioBitrateFloor("m4a"),
+            webm: runAudioBitrateFloor("webm"),
+            ogg: runAudioBitrateFloor("ogg"),
+            flac: runAudioBitrateFloor("flac"),
+            normalized24Mp3: runAudioEncodeBitrate(24000, "mp3"),
+            normalized24Aac: runAudioEncodeBitrate(24000, "aac"),
+            normalized24Webm: runAudioEncodeBitrate(24000, "webm"),
+            normalized8Aac: runAudioEncodeBitrate(8000, "aac"),
+            normalized24Flac: runAudioEncodeBitrate(24000, "flac"),
+        };
+    }
+
+    // 测试/脚本用:转换音频为 WAV(支持声道降混模式与 16/24/32f 位深)
+    async convertAudioToWavForTest(audioPath: string, outDir?: string, channelMode: ChannelMode | string = "source", wavFormat: string = "int16") {
+        const res = await runAudioConvertWav(audioPath, outDir, channelMode, wavFormat);
+        return {ok: true, path: res.path, bytes: res.bytes.length, wavFormat: normalizeWavSampleFormat(wavFormat)};
     }
 
     // 测试/脚本用:离线转换为 MP3/FLAC/WebM/OGG/M4A/MP4/AAC/WAV(Mediabunny + WebCodecs)
@@ -8696,7 +8915,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 测试/脚本用:多轨合并音频为 WAV
-    async mergeAudioFilesForTest(audioPaths: string[], outDir?: string, opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string; pans?: number[]; gainsDb?: number[]; stereo?: boolean} = {}) {
+    async mergeAudioFilesForTest(audioPaths: string[], outDir?: string, opts: {normalize?: boolean; channelMode?: ChannelMode | string; outputName?: string; pans?: number[]; gainsDb?: number[]; stereo?: boolean; wavFormat?: string} = {}) {
         const res = await runAudioMergeFiles(audioPaths, outDir, opts);
         return {ok: true, path: res.path, bytes: res.bytes.length, tracks: res.tracks, sampleRate: res.sampleRate, channels: res.channels};
     }
@@ -12258,6 +12477,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             "汇总当前环境的 AudioContext / OfflineAudioContext 支持、AudioContext 采样率、MediaRecorder MIME 支持、可用音频输入/输出设备（标记系统声音）、WAV 16/24/32f 输出能力与音频清理桌面/移动上限；报告可一键复制用于排查问题。",
             audioDiagnosticsBtn,
         );
+        const releaseNotesUpdateInput = document.createElement("input");
+        releaseNotesUpdateInput.type = "checkbox";
+        releaseNotesUpdateInput.className = "b3-switch";
+        releaseNotesUpdateInput.checked = this.config.showReleaseNotesOnUpdate !== false;
+        addRow(
+            "media",
+            "更新后显示更新说明",
+            "升级到新版本后自动弹出本次更新内容（最多展示最近 10 个版本）；关闭后仅记录当前版本，仍可从下方按钮或命令面板查看更新说明。",
+            releaseNotesUpdateInput,
+        );
+        this.releaseNotesUpdateInput = releaseNotesUpdateInput;
+        const releaseNotesBtn = document.createElement("button");
+        releaseNotesBtn.className = "b3-button b3-button--outline";
+        releaseNotesBtn.textContent = "查看更新说明…";
+        releaseNotesBtn.addEventListener("click", () => this.openReleaseNotes("all"));
+        addRow(
+            "media",
+            "更新说明",
+            "查看插件最近 10 个版本的更新说明，支持一键复制；包含按功能迁移的新能力与重要修复。",
+            releaseNotesBtn,
+        );
 
         // ---------- 新标签页 ----------
         this.newTabReplacePlusInput = document.createElement("input");
@@ -12656,6 +12896,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.cleanupNoiseGateThresholdDbInput) this.cleanupNoiseGateThresholdDbInput.value = String(this.config.cleanupNoiseGateThresholdDb ?? DEFAULT_CONFIG.cleanupNoiseGateThresholdDb);
         if (this.cleanupLevelingEnabledInput) this.cleanupLevelingEnabledInput.checked = this.config.cleanupLevelingEnabled === true;
         if (this.cleanupLevelingMakeupDbInput) this.cleanupLevelingMakeupDbInput.value = String(this.config.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb);
+        if (this.releaseNotesUpdateInput) this.releaseNotesUpdateInput.checked = this.config.showReleaseNotesOnUpdate !== false;
         if (this.cleanupHighPassHzInput) this.cleanupHighPassHzInput.disabled = !(this.cleanupHighPassEnabledInput?.checked ?? true);
         if (this.cleanupNoiseGateThresholdDbInput) this.cleanupNoiseGateThresholdDbInput.disabled = !(this.cleanupNoiseGateEnabledInput?.checked ?? false);
         if (this.cleanupLevelingMakeupDbInput) this.cleanupLevelingMakeupDbInput.disabled = !(this.cleanupLevelingEnabledInput?.checked ?? false);
@@ -13361,6 +13602,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const n = Number(this.cleanupLevelingMakeupDbInput?.value ?? this.config?.cleanupLevelingMakeupDb ?? DEFAULT_CONFIG.cleanupLevelingMakeupDb);
                 return Number.isFinite(n) ? Math.max(0, Math.min(24, Math.round(n))) : DEFAULT_CONFIG.cleanupLevelingMakeupDb;
             })(),
+            showReleaseNotesOnUpdate: this.releaseNotesUpdateInput?.checked ?? (this.config?.showReleaseNotesOnUpdate !== false),
+            lastAnnouncedVersion: String(this.config?.lastAnnouncedVersion || ""),
             newTabReplacePlus: this.newTabReplacePlusInput?.checked ?? true,
             openHomeOnStartup: this.openHomeOnStartupInput?.checked ?? false,
             startTabTitle: (this.startTabTitleInput?.value || "").trim(),

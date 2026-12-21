@@ -1136,18 +1136,22 @@ export function audioTranscribeReady(settings: AudioTranscribeSettings): {ok: bo
     return {ok: true};
 }
 
-/** 快速口述的可选 AI 润色：交给默认对话模型整理为通顺书面段落，不添加新信息。 */
-export async function rewriteTranscriptText(plugin: any, transcript: string): Promise<string> {
+/** 快速口述的可选 AI 润色：交给默认对话模型整理为通顺书面段落/按指定档案要求整理，不添加新信息。 */
+export async function rewriteTranscriptText(plugin: any, transcript: string, instruction?: string): Promise<string> {
     const text = String(transcript || "").trim();
     if (!text) return "";
     const state = await loadModelHub(plugin);
     const model = chatModel(state);
     if (!model) throw new Error("未配置默认对话模型，无法进行 AI 润色");
     const cfg = toAiConfig(model);
+    const extra = String(instruction || "").trim();
+    const basePrompt = extra
+        ? `你是口述转写整理助手。请严格按以下整理要求处理用户的口述转写，保留原意和所有关键信息，修正口语重复和明显转写错误，不要添加转写中没有的内容，不要输出解释，只输出整理后的正文。\n\n整理要求：${extra}`
+        : "你是口述转写整理助手。请把用户的语音转写整理为通顺、简洁的书面段落，保留原意和所有关键信息，修正口语重复和明显转写错误，不要添加转写中没有的内容，不要输出解释或 Markdown 标题，只输出整理后的正文。";
     const out = await chatCompletion(cfg, [
         {
             role: "system",
-            content: "你是口述转写整理助手。请把用户的语音转写整理为通顺、简洁的书面段落，保留原意和所有关键信息，修正口语重复和明显转写错误，不要添加转写中没有的内容，不要输出解释或 Markdown 标题，只输出整理后的正文。",
+            content: basePrompt,
         },
         {
             role: "user",

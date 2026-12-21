@@ -407,6 +407,9 @@ export interface EditorConfig {
     cleanupNoiseGateThresholdDb: number;
     cleanupLevelingEnabled: boolean;
     cleanupLevelingMakeupDb: number;
+    // 更新说明（What's new）：升级后是否自动弹出，以及上次已展示/记录到的版本
+    showReleaseNotesOnUpdate: boolean;
+    lastAnnouncedVersion: string;
     // 全局搜索的「Everything」「AnyTXT」服务范围连接的本地服务地址
     searchEverythingUrl: string; // voidtools Everything HTTP 服务(需在 Everything 选项→HTTP 服务器 中启用)
     searchAnytxtUrl: string;     // AnyTXT Searcher 的 JSON-RPC SDK 服务(桌面端运行 AnyTXT 即有,默认 9920)
@@ -872,6 +875,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cleanupNoiseGateThresholdDb: -50,
     cleanupLevelingEnabled: false,
     cleanupLevelingMakeupDb: 6,
+    // 更新说明：升级后默认自动弹出；首次运行只记录当前版本不弹窗
+    showReleaseNotesOnUpdate: true,
+    lastAnnouncedVersion: "",
     // 本地搜索服务默认地址:Everything HTTP 端口 80;AnyTXT SDK 端口 9920(实测本机版本)
     searchEverythingUrl: "http://127.0.0.1:80",
     searchAnytxtUrl: "http://127.0.0.1:9920",
