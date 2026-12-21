@@ -4,16 +4,22 @@ import {Dialog, confirm, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
     clearAiRagIndex,
+    createAiRagProfile,
+    deleteAiRagProfile,
     getAiRagStatus,
     getRagChunkContext,
     listAiRagIndexedFiles,
+    listAiRagProfiles,
     normalizeAiRagConfig,
+    renameAiRagProfile,
     saveAiRagConfig,
     searchLocalRag,
+    setActiveAiRagProfile,
     syncAiRagIndex,
     type AiRagConfig,
     type LocalRagSearchResult,
 } from "../utils/ai-rag";
+import {aiPromptText} from "./ai-ui";
 
 function esc(s: string): string {
     return String(s || "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -26,8 +32,8 @@ function timeLabel(ts: number): string {
     return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function resultKey(r: {path: string; chunkIndex: number}): string {
-    return `${r.path}#${r.chunkIndex}`;
+function resultKey(r: {path: string; chunkIndex: number; profile?: string}): string {
+    return `${r.profile || "default"}::${r.path}#${r.chunkIndex}`;
 }
 
 function formatScore(r: LocalRagSearchResult): string {
@@ -57,8 +63,14 @@ export function openAiRagSearchDialog(
         height: "740px",
         content: `<div class="b3-dialog__content syfe-rag">
             <div class="syfe-rag__bar">
-                <span class="syfe-rag__status" id="syfe-rag-status">加载中…</span>
+                <label class="syfe-rag__profile-label">索引
+                    <select class="b3-select" id="syfe-rag-profile"></select>
+                </label>
+                <button class="b3-button b3-button--outline" id="syfe-rag-profile-new">新建</button>
+                <button class="b3-button b3-button--outline" id="syfe-rag-profile-rename">重命名</button>
+                <button class="b3-button b3-button--text" id="syfe-rag-profile-delete">删除</button>
                 <span class="fn__flex-1"></span>
+                <span class="syfe-rag__status" id="syfe-rag-status">加载中…</span>
                 <button class="b3-button b3-button--outline" id="syfe-rag-sync">同步索引</button>
                 <button class="b3-button b3-button--text" id="syfe-rag-clear">清空索引</button>
             </div>
@@ -71,6 +83,17 @@ export function openAiRagSearchDialog(
                     <label>相似度阈值（0-1）<input class="b3-text-field" id="syfe-rag-threshold" type="number" min="0" max="1" step="0.01" /></label>
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-hybrid" /> 混合检索（BM25 + 向量 RRF）</label>
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-index-attachments" /> 索引 PDF / Office 提取文本与图片 OCR 缓存</label>
+                    <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-search-all" /> 合并检索全部索引（RRF 融合）</label>
+                    <label>向量模式<select class="b3-select" id="syfe-rag-embedding-mode">
+                        <option value="local">本地特征哈希（离线）</option>
+                        <option value="openai">OpenAI 兼容 /embeddings</option>
+                        <option value="gemini">Gemini 原生 Embedding</option>
+                    </select></label>
+                    <label>Embedding Base URL<input class="b3-text-field" id="syfe-rag-embedding-base" placeholder="https://api.openai.com/v1 或 Gemini API base" /></label>
+                    <label>Embedding Key<input class="b3-text-field" id="syfe-rag-embedding-key" type="password" autocomplete="off" /></label>
+                    <label>Embedding 模型<input class="b3-text-field" id="syfe-rag-embedding-model" placeholder="text-embedding-3-small / gemini-embedding-001" /></label>
+                    <label>Embedding 维度（0=默认）<input class="b3-text-field" id="syfe-rag-embedding-dims" type="number" min="0" max="8192" /></label>
+                    <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-multimodal" /> Gemini Embedding 2 多模态索引（PDF/图片/音视频二进制嵌入）</label>
                     <label>目标目录（逗号/换行分隔，留空为 /data）<input class="b3-text-field" id="syfe-rag-folders" placeholder="notes, projects" /></label>
                     <label>排除正则（每行一个）<textarea class="b3-text-field" id="syfe-rag-exclude" rows="2" placeholder="(^|/)archive/"></textarea></label>
                     <label>判定模型<select class="b3-select" id="syfe-rag-decision-mode">
@@ -85,7 +108,7 @@ export function openAiRagSearchDialog(
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-until-found" /> 搜索直到找到答案（判定 >=2 分才返回，继续下一批）</label>
                 </div>
                 <div class="syfe-rag__config-actions">
-                    <span class="syfe-rag__hint">支持 Markdown / HTML / TXT；勾选附件后索引 PDF / Office 提取文本与已有 OCR 缓存的图片；索引保存在本机库外运行态。</span>
+                    <span class="syfe-rag__hint">支持多命名索引、合并检索、外部 OpenAI/Gemini Embedding 与 Gemini 多模态二进制索引；附件索引支持 PDF / Office / 图片 OCR / 音视频；索引保存在本机库外运行态。</span>
                     <span class="fn__flex-1"></span>
                     <button class="b3-button b3-button--outline" id="syfe-rag-save-config">保存设置</button>
                 </div>
@@ -133,6 +156,13 @@ export function openAiRagSearchDialog(
         decisionGeminiProviderId: $<HTMLSelectElement>("#syfe-rag-gemini-provider").value,
         decisionCandidateK: Number($<HTMLInputElement>("#syfe-rag-candidate-k").value),
         searchUntilFound: $<HTMLInputElement>("#syfe-rag-until-found").checked,
+        embeddingMode: $<HTMLSelectElement>("#syfe-rag-embedding-mode").value,
+        embeddingBaseUrl: $<HTMLInputElement>("#syfe-rag-embedding-base").value,
+        embeddingApiKey: $<HTMLInputElement>("#syfe-rag-embedding-key").value,
+        embeddingModel: $<HTMLInputElement>("#syfe-rag-embedding-model").value,
+        embeddingDimensions: Number($<HTMLInputElement>("#syfe-rag-embedding-dims").value),
+        multimodalIndex: $<HTMLInputElement>("#syfe-rag-multimodal").checked,
+        searchAllIndexes: $<HTMLInputElement>("#syfe-rag-search-all").checked,
     });
 
     const fillForm = (config: AiRagConfig) => {
@@ -165,6 +195,14 @@ export function openAiRagSearchDialog(
         }
         $<HTMLInputElement>("#syfe-rag-candidate-k").value = String(config.decisionCandidateK);
         $<HTMLInputElement>("#syfe-rag-until-found").checked = config.searchUntilFound;
+        const embeddingModeEl = $<HTMLSelectElement>("#syfe-rag-embedding-mode");
+        embeddingModeEl.value = config.embeddingMode || "local";
+        $<HTMLInputElement>("#syfe-rag-embedding-base").value = config.embeddingBaseUrl || "";
+        $<HTMLInputElement>("#syfe-rag-embedding-key").value = config.embeddingApiKey || "";
+        $<HTMLInputElement>("#syfe-rag-embedding-model").value = config.embeddingModel || "";
+        $<HTMLInputElement>("#syfe-rag-embedding-dims").value = String(config.embeddingDimensions || 0);
+        $<HTMLInputElement>("#syfe-rag-multimodal").checked = !!config.multimodalIndex;
+        $<HTMLInputElement>("#syfe-rag-search-all").checked = !!config.searchAllIndexes;
     };
 
     const populateGeminiProviders = async (selectedId = ""): Promise<void> => {
@@ -184,16 +222,37 @@ export function openAiRagSearchDialog(
         }
     };
 
+    const refreshProfiles = async (selected = ""): Promise<void> => {
+        const info = await listAiRagProfiles();
+        const selectEl = $<HTMLSelectElement>("#syfe-rag-profile");
+        selectEl.innerHTML = info.names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+        selectEl.value = selected && info.names.includes(selected) ? selected : info.active;
+    };
+
     const refreshStatus = async () => {
         const status = await getAiRagStatus();
+        await refreshProfiles(status.profile);
         statusEl.textContent = status.hasIndex
-            ? `已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}`
-            : "尚未建立索引，点击「同步索引」扫描库内 Markdown / HTML / TXT 与可选附件";
-        const indexed = await listAiRagIndexedFiles();
+            ? `[${status.profile}] 已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}`
+            : `[${status.profile}] 尚未建立索引，点击「同步索引」扫描库内文件`;
+        const indexed = await listAiRagIndexedFiles(status.profile);
         filesEl.innerHTML = indexed.length
             ? indexed.map(f => `<div class="syfe-rag__file"><span title="${esc(f.path)}">${esc(f.path)}</span><span>${f.chunks} 块</span></div>`).join("")
             : `<div class="syfe-rag__empty">暂无索引文件</div>`;
         return status;
+    };
+
+    const reloadActiveProfile = async () => {
+        const status = await getAiRagStatus();
+        fillForm(status.config);
+        await populateGeminiProviders(status.config.decisionGeminiProviderId);
+        results = [];
+        resultsEl.innerHTML = "";
+        editedText.clear();
+        expanded.clear();
+        chunkState.clear();
+        summaryEl.textContent = "同步索引后即可检索。";
+        await refreshProfiles(status.profile);
     };
 
     const renderResults = () => {
@@ -207,10 +266,13 @@ export function openAiRagSearchDialog(
             const chunkCount = active?.chunkCount ?? r.chunkCount;
             const typeBadge = r.contentType === "pdf" ? `<span class="syfe-rag__badge syfe-rag__badge--type">PDF</span>`
                 : r.contentType === "office" ? `<span class="syfe-rag__badge syfe-rag__badge--type">Office</span>`
-                : r.contentType === "image" ? `<span class="syfe-rag__badge syfe-rag__badge--type">图片 OCR</span>` : "";
+                : r.contentType === "image" ? `<span class="syfe-rag__badge syfe-rag__badge--type">图片</span>`
+                : r.contentType === "audio" ? `<span class="syfe-rag__badge syfe-rag__badge--type">音频</span>`
+                : r.contentType === "video" ? `<span class="syfe-rag__badge syfe-rag__badge--type">视频</span>` : "";
+            const profileBadge = r.profile ? `<span class="syfe-rag__badge" title="命中的索引">索引 ${esc(r.profile)}</span>` : "";
             return `<div class="syfe-rag__result" data-result-index="${i}" data-result-key="${esc(key)}">
                 <div class="syfe-rag__result-head">
-                    <div class="syfe-rag__result-path" title="${esc(r.path)}">${esc(r.path)} ${typeBadge}<span class="syfe-rag__badge">块 ${chunkIndex + 1}/${chunkCount}</span></div>
+                    <div class="syfe-rag__result-path" title="${esc(r.path)}">${esc(r.path)} ${typeBadge}${profileBadge}<span class="syfe-rag__badge">块 ${chunkIndex + 1}/${chunkCount}</span></div>
                     <div class="syfe-rag__result-score">${esc(formatScore(r))}</div>
                 </div>
                 <div class="syfe-rag__result-snippet">${esc(r.snippet)}</div>
@@ -238,11 +300,11 @@ export function openAiRagSearchDialog(
         if (!r) return;
         const key = resultKey(r);
         if (mergeNext) {
-            const next = await getRagChunkContext(r.path, chunkIndex + 1);
+            const next = await getRagChunkContext(r.path, chunkIndex + 1, r.profile);
             const currentText = editedText.get(key) ?? chunkState.get(key)?.text ?? r.text;
             if (next) {
                 editedText.set(key, mergeOverlap(currentText, next.text));
-                const cur = await getRagChunkContext(r.path, chunkIndex) || {
+                const cur = await getRagChunkContext(r.path, chunkIndex, r.profile) || {
                     path: r.path, chunkIndex, chunkCount: r.chunkCount, text: currentText, hasPrev: chunkIndex > 0, hasNext: true,
                 };
                 chunkState.set(key, {...cur, hasNext: next.hasNext, text: editedText.get(key) || currentText});
@@ -250,7 +312,7 @@ export function openAiRagSearchDialog(
             renderResults();
             return;
         }
-        const ctx = await getRagChunkContext(r.path, chunkIndex);
+        const ctx = await getRagChunkContext(r.path, chunkIndex, r.profile);
         if (!ctx) return;
         chunkState.set(key, ctx);
         editedText.set(key, ctx.text);
@@ -276,7 +338,7 @@ export function openAiRagSearchDialog(
                 expanded.delete(key);
             } else {
                 expanded.add(key);
-                const ctx = await getRagChunkContext(r.path, r.chunkIndex);
+                const ctx = await getRagChunkContext(r.path, r.chunkIndex, r.profile);
                 if (ctx) {
                     chunkState.set(key, ctx);
                     if (!editedText.has(key)) editedText.set(key, ctx.text);
@@ -332,6 +394,7 @@ export function openAiRagSearchDialog(
         try {
             const config = configFromForm();
             await populateGeminiProviders(config.decisionGeminiProviderId);
+            await saveAiRagConfig(config);
             const hits = await searchLocalRag(query, {config, keywordFilter: filterEl.value, plugin});
             results = hits;
             editedText.clear();
@@ -349,6 +412,84 @@ export function openAiRagSearchDialog(
     };
 
     $<HTMLButtonElement>("#syfe-rag-search").addEventListener("click", () => void runSearch());
+    $<HTMLSelectElement>("#syfe-rag-profile").addEventListener("change", async ev => {
+        const selectEl = ev.target as HTMLSelectElement;
+        const next = selectEl.value;
+        try {
+            const current = await listAiRagProfiles();
+            if (next === current.active) return;
+            await saveAiRagConfig(configFromForm(), current.active);
+            await setActiveAiRagProfile(next);
+            await reloadActiveProfile();
+            await refreshStatus();
+            showMessage(`已切换到索引「${next}」`, 1800, "info");
+        } catch (e) {
+            showMessage(`切换索引失败：${(e as Error)?.message || e}`, 2600, "error");
+            await refreshProfiles();
+        }
+    });
+    $<HTMLButtonElement>("#syfe-rag-profile-new").addEventListener("click", async () => {
+        const name = await aiPromptText({
+            title: "新建 RAG 索引",
+            message: "新索引会复制当前索引配置，但使用独立索引文件；可自定义收录目录与向量模式。",
+            placeholder: "索引名称，例如：项目笔记",
+            defaultValue: "",
+        });
+        if (name === null) return;
+        if (!name.trim()) {
+            showMessage("索引名称不能为空", 1800, "error");
+            return;
+        }
+        try {
+            const res = await createAiRagProfile(name, {config: configFromForm()});
+            if (!res.ok) {
+                showMessage(res.error || "新建索引失败", 2400, "error");
+                return;
+            }
+            await reloadActiveProfile();
+            await refreshStatus();
+            showMessage(`已创建并切换到索引「${res.name}」`, 2000, "info");
+        } catch (e) {
+            showMessage(`新建索引失败：${(e as Error)?.message || e}`, 2600, "error");
+        }
+    });
+    $<HTMLButtonElement>("#syfe-rag-profile-rename").addEventListener("click", async () => {
+        try {
+            const current = await listAiRagProfiles();
+            const name = await aiPromptText({
+                title: "重命名 RAG 索引",
+                message: "索引对应的配置与索引文件会一并重命名。",
+                placeholder: "新的索引名称",
+                defaultValue: current.active,
+            });
+            if (name === null || !name.trim() || name.trim() === current.active) return;
+            await saveAiRagConfig(configFromForm(), current.active);
+            const res = await renameAiRagProfile(current.active, name);
+            if (!res.ok) {
+                showMessage(res.error || "重命名失败", 2400, "error");
+                return;
+            }
+            await reloadActiveProfile();
+            await refreshStatus();
+            showMessage(`索引已重命名为「${res.name}」`, 2000, "info");
+        } catch (e) {
+            showMessage(`重命名失败：${(e as Error)?.message || e}`, 2600, "error");
+        }
+    });
+    $<HTMLButtonElement>("#syfe-rag-profile-delete").addEventListener("click", async () => {
+        const current = await listAiRagProfiles();
+        confirm("删除 RAG 索引", `确定删除索引「${current.active}」及其本地索引缓存吗？笔记文件不会被修改。`, () => {
+            void deleteAiRagProfile(current.active).then(async res => {
+                if (!res.ok) {
+                    showMessage(res.error || "删除失败", 2400, "error");
+                    return;
+                }
+                await reloadActiveProfile();
+                await refreshStatus();
+                showMessage("已删除索引", 1800, "info");
+            }).catch(e => showMessage(`删除失败：${(e as Error)?.message || e}`, 2600, "error"));
+        }, () => {});
+    });
     queryEl.addEventListener("keydown", ev => {
         if (ev.key === "Enter" && !ev.isComposing) {
             ev.preventDefault();
@@ -360,7 +501,8 @@ export function openAiRagSearchDialog(
         try {
             const saved = await saveAiRagConfig(configFromForm());
             fillForm(saved);
-            showMessage("RAG 设置已保存", 1600, "info");
+            const active = (await listAiRagProfiles()).active;
+            showMessage(`RAG 设置已保存（索引「${active}」）`, 1800, "info");
             await refreshStatus();
         } catch (e) {
             showMessage(`保存失败：${(e as Error)?.message || e}`, 2600, "error");
@@ -396,7 +538,7 @@ export function openAiRagSearchDialog(
     });
 
     $<HTMLButtonElement>("#syfe-rag-clear").addEventListener("click", () => {
-        confirm("清空 RAG 索引", "确定删除本地 RAG 索引文件吗？只删除索引缓存，不会改动任何笔记，之后可重新同步。", () => {
+        confirm("清空 RAG 索引", "确定删除当前索引的本地 RAG 索引文件吗？只删除索引缓存，不会改动任何笔记，之后可重新同步。", () => {
             void clearAiRagIndex().then(async () => {
                 results = [];
                 resultsEl.innerHTML = "";
@@ -409,6 +551,7 @@ export function openAiRagSearchDialog(
 
     void getAiRagStatus().then(async status => {
         fillForm(status.config);
+        await refreshProfiles(status.profile);
         await populateGeminiProviders(status.config.decisionGeminiProviderId);
         if (options.initialQuery) queryEl.value = options.initialQuery;
         return refreshStatus();

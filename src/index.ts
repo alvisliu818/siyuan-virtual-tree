@@ -990,16 +990,28 @@ import {openCodeProjectImportDialog, openCodeSymbolSearchDialog, sanitizeCodeImp
 import {setPendingRef} from "./utils/file-ref";
 import {
     clearAiRagIndex,
+    createAiRagProfile,
     createRagSearchRunner,
+    deleteAiRagProfile,
+    embedRagQuery,
+    embedRagTexts,
+    getActiveAiRagProfile,
     getAiRagStatus,
     getRagChunkContext,
+    isGeminiMultimodalEmbeddingModel,
+    listAiRagProfiles,
     loadAiRagConfig,
     normalizeAiRagConfig,
+    normalizeAiRagProfileName,
+    renameAiRagProfile,
+    resolveRagEmbeddingModel,
     retrieveRelevantNotes,
     saveAiRagConfig,
     searchLocalRag,
     searchLocalRagKeyword,
+    setActiveAiRagProfile,
     syncAiRagIndex,
+    useRagMultimodalIndex,
 } from "./utils/ai-rag";
 import {
     configureWebSearchProxyResolver,
@@ -10083,21 +10095,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 脚本/测试用:本地 RAG 索引同步/配置/检索/分块上下文
-    async syncAiRagIndexForTest(config?: Record<string, any>) {
-        const current = await loadAiRagConfig();
-        const saved = await saveAiRagConfig(normalizeAiRagConfig({...current, ...(config || {})}));
-        return syncAiRagIndex({config: saved, plugin: this as any});
+    async syncAiRagIndexForTest(config?: Record<string, any>, profile?: string) {
+        const current = await loadAiRagConfig(profile);
+        const saved = await saveAiRagConfig(normalizeAiRagConfig({...current, ...(config || {})}), profile);
+        return syncAiRagIndex({config: saved, plugin: this as any, profile});
     }
 
-    async clearAiRagIndexForTest(): Promise<void> {
-        await clearAiRagIndex();
+    async clearAiRagIndexForTest(profile?: string): Promise<void> {
+        await clearAiRagIndex(profile);
     }
 
-    async getAiRagStatusForTest() {
-        return getAiRagStatus();
+    async getAiRagStatusForTest(profile?: string) {
+        return getAiRagStatus(profile);
     }
 
-    async searchAiRagForTest(query: string, options: {limit?: number; scoreThreshold?: number; hybrid?: boolean; keywordFilter?: string; config?: Record<string, any>; decisionConfig?: any; searchUntilFound?: boolean; fetchImpl?: typeof fetch} = {}) {
+    async searchAiRagForTest(query: string, options: {limit?: number; scoreThreshold?: number; hybrid?: boolean; keywordFilter?: string; config?: Record<string, any>; decisionConfig?: any; searchUntilFound?: boolean; fetchImpl?: typeof fetch; profile?: string} = {}) {
         const config = options.config ? normalizeAiRagConfig(options.config) : undefined;
         return searchLocalRag(query, {
             config,
@@ -10109,15 +10121,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             searchUntilFound: options.searchUntilFound,
             fetchImpl: options.fetchImpl,
             plugin: this as any,
+            profile: options.profile,
         });
     }
 
-    async searchAiRagKeywordForTest(query: string, limit = 10) {
-        return searchLocalRagKeyword(query, limit);
+    async searchAiRagKeywordForTest(query: string, limit = 10, profile?: string) {
+        return searchLocalRagKeyword(query, limit, {profile});
     }
 
-    async getAiRagChunkForTest(path: string, chunkIndex: number) {
-        return getRagChunkContext(path, chunkIndex);
+    async getAiRagChunkForTest(path: string, chunkIndex: number, profile?: string) {
+        return getRagChunkContext(path, chunkIndex, profile);
+    }
+
+    async aiRagProfileHelpersForTest() {
+        return {
+            normalizeAiRagProfileName,
+            listAiRagProfiles,
+            getActiveAiRagProfile,
+            createAiRagProfile,
+            setActiveAiRagProfile,
+            renameAiRagProfile,
+            deleteAiRagProfile,
+            loadAiRagConfig,
+            saveAiRagConfig,
+            embedRagTexts,
+            embedRagQuery,
+            isGeminiMultimodalEmbeddingModel,
+            useRagMultimodalIndex,
+            resolveRagEmbeddingModel,
+            searchLocalRag,
+        };
     }
 
     async runAiRagSearchToolForTest(query: string) {
