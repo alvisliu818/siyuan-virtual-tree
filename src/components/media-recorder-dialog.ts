@@ -9,9 +9,13 @@ import {getAttachmentAssetsDirPath, normalizeAttachmentDir} from "../utils/attac
 import {
     AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
     audioTranscribeReady,
+    describeQuickNoteTranscriptionSettings,
     loadAudioTranscribeSettings,
+    quickNoteTranscribeSettings,
     rewriteTranscriptText,
+    saveAudioTranscribeSettings,
     transcribeAudioBlob,
+    type AudioTranscribeEngine,
     type AudioTranscribeSettings,
 } from "../utils/audio-transcribe";
 import {
@@ -39,6 +43,7 @@ import {
     migrateLegacyQuickNoteRewrite,
     normalizeQuickNoteConfig,
     resolveQuickNoteProfile,
+    resolveQuickNoteProfileForRun,
     saveQuickNoteConfig,
     selectQuickNoteProfile,
     type QuickNoteConfig,
@@ -1674,14 +1679,38 @@ export function openQuickNoteDialog(plugin?: any): void {
                 <button class="b3-button b3-button--outline" id="syfe-quicknote-manage" type="button">管理档案…</button>
             </div>
             <div class="syfe-quicknote__engine" id="syfe-quicknote-engine">转写引擎：等待设置…</div>
+            <details class="syfe-quicknote__enginebox" id="syfe-quicknote-engine-box">
+                <summary>快速口述转写引擎设置（可选，独立于录音转写）</summary>
+                <div class="syfe-quicknote__enginegrid">
+                    <label>转写引擎
+                        <select class="b3-select" id="syfe-quicknote-engine-select">
+                            <option value="">跟随录音转写引擎（默认）</option>
+                            <option value="openai">OpenAI 兼容 Whisper / Mistral</option>
+                            <option value="deepgram">Deepgram</option>
+                            <option value="gemini">Google Gemini</option>
+                        </select>
+                    </label>
+                    <label>模型
+                        <input class="b3-text-field" id="syfe-quicknote-engine-model" placeholder="留空使用所选引擎默认模型" autocomplete="off">
+                    </label>
+                    <label>接口地址 Base URL
+                        <input class="b3-text-field" id="syfe-quicknote-engine-baseurl" placeholder="留空使用所选引擎默认地址" autocomplete="off">
+                    </label>
+                    <label>API Key
+                        <input class="b3-text-field" id="syfe-quicknote-engine-apikey" type="password" placeholder="留空且同引擎时沿用录音转写 Key" autocomplete="off">
+                    </label>
+                    <button class="b3-button b3-button--outline" id="syfe-quicknote-engine-save" type="button">保存转写引擎</button>
+                </div>
+                <div class="syfe-quicknote__enginehint">快速口述可使用独立转写引擎，不影响音频面板的常规转写设置；选择「跟随」时沿用常规转写设置。</div>
+            </details>
             <div class="syfe-quicknote__actions">
                 <button class="b3-button b3-button--outline" id="syfe-quicknote-toggle">开始口述</button>
             </div>
             <textarea class="b3-text-field syfe-quicknote__output" id="syfe-quicknote-output" readonly rows="4" style="display:none"></textarea>
-            <div class="syfe-orphan__status">音频只在内存中用于转写，不保存到思源资源；再次点击按钮结束并转写，文字插入当前可见 Markdown 页签的光标处。若没有可见笔记，结果显示在下方文本框供手动复制。</div>
+            <div class="syfe-orphan__status">音频只在内存中用于转写，不保存到思源资源；再次点击按钮结束并转写，文字插入当前可见 Markdown 页签的光标处。若没有可见笔记，会自动复制到剪贴板并显示在下方文本框。</div>
         </div>`,
         width: "560px",
-        height: "360px",
+        height: "520px",
         destroyCallback: () => {
             destroyed = true;
             if (timer !== null) {
@@ -1703,6 +1732,11 @@ export function openQuickNoteDialog(plugin?: any): void {
     const profileSelect = dialog.element.querySelector("#syfe-quicknote-profile") as HTMLSelectElement;
     const manageBtn = dialog.element.querySelector("#syfe-quicknote-manage") as HTMLButtonElement;
     const engineEl = dialog.element.querySelector("#syfe-quicknote-engine") as HTMLElement;
+    const engineSelect = dialog.element.querySelector("#syfe-quicknote-engine-select") as HTMLSelectElement;
+    const engineModelInput = dialog.element.querySelector("#syfe-quicknote-engine-model") as HTMLInputElement;
+    const engineBaseInput = dialog.element.querySelector("#syfe-quicknote-engine-baseurl") as HTMLInputElement;
+    const engineKeyInput = dialog.element.querySelector("#syfe-quicknote-engine-apikey") as HTMLInputElement;
+    const engineSaveBtn = dialog.element.querySelector("#syfe-quicknote-engine-save") as HTMLButtonElement;
     const toggleBtn = dialog.element.querySelector("#syfe-quicknote-toggle") as HTMLButtonElement;
     const outputEl = dialog.element.querySelector("#syfe-quicknote-output") as HTMLTextAreaElement;
 
@@ -1772,9 +1806,70 @@ export function openQuickNoteDialog(plugin?: any): void {
         void loadAudioTranscribeSettings(plugin).then(settings => {
             if (destroyed) return;
             transSettings = settings;
-            const def = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[settings.engine];
-            engineEl.textContent = `转写引擎：${def.label} · ${settings.model || def.model}`;
+            renderEngineSettings();
         });
+    }
+    const syncEngineInputs = () => {
+        const independent = !!engineSelect.value;
+        engineModelInput.disabled = !independent;
+        engineBaseInput.disabled = !independent;
+        engineKeyInput.disabled = !independent;
+        engineSaveBtn.disabled = !hasPlugin;
+    };
+    const renderEngineSettings = () => {
+        if (!transSettings) return;
+        const effective = quickNoteTranscribeSettings(transSettings);
+        const selectedEngine = transSettings.quickNoteEngine || "";
+        engineSelect.value = selectedEngine;
+        engineModelInput.value = transSettings.quickNoteModel || "";
+        engineBaseInput.value = transSettings.quickNoteBaseUrl || "";
+        engineKeyInput.value = transSettings.quickNoteApiKey || "";
+        const defaults = AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[effective.engine];
+        engineModelInput.placeholder = `留空使用默认模型（${defaults.model}）`;
+        engineBaseInput.placeholder = `留空使用默认地址（${defaults.baseUrl}）`;
+        engineKeyInput.placeholder = selectedEngine && selectedEngine === transSettings.engine
+            ? "留空沿用常规转写 API Key"
+            : "已选独立引擎时请填写 API Key（本地端点可留空）";
+        syncEngineInputs();
+        const desc = describeQuickNoteTranscriptionSettings(transSettings);
+        engineEl.textContent = `转写引擎：${desc.label} · ${desc.model}${desc.independent ? "（快速口述独立引擎）" : ""}`;
+    };
+    if (hasPlugin) {
+        engineSelect.addEventListener("change", syncEngineInputs);
+        engineSaveBtn.addEventListener("click", async () => {
+            if (!hasPlugin || !plugin?.saveData) return;
+            if (!transSettings) {
+                statusEl.textContent = "转写设置尚未加载完成，请稍后再试";
+                return;
+            }
+            const engine = engineSelect.value as AudioTranscribeEngine | "";
+            const next: AudioTranscribeSettings = {
+                ...transSettings,
+                quickNoteEngine: engine || "",
+                quickNoteModel: engineModelInput.value.trim(),
+                quickNoteBaseUrl: engineBaseInput.value.trim(),
+                quickNoteApiKey: engineKeyInput.value.trim(),
+            };
+            try {
+                transSettings = await saveAudioTranscribeSettings(plugin, next);
+                if (destroyed) return;
+                renderEngineSettings();
+                statusEl.textContent = transSettings.quickNoteEngine
+                    ? "已保存快速口述独立转写引擎设置"
+                    : "已保存：快速口述将跟随常规转写引擎";
+                showMessage(statusEl.textContent, 2200, "info");
+            } catch (e: any) {
+                if (destroyed) return;
+                statusEl.textContent = `保存转写引擎失败：${e?.message || e}`;
+                showMessage(statusEl.textContent, 3200, "error");
+            }
+        });
+    } else {
+        engineSelect.disabled = true;
+        engineModelInput.disabled = true;
+        engineBaseInput.disabled = true;
+        engineKeyInput.disabled = true;
+        engineSaveBtn.disabled = true;
     }
     deviceSelect.addEventListener("change", () => {
         audioDeviceId = deviceSelect.value || "";
@@ -1829,10 +1924,11 @@ export function openQuickNoteDialog(plugin?: any): void {
         }
         statusEl.textContent = "正在转写…";
         try {
+            const effectiveTransSettings = quickNoteTranscribeSettings(transSettings);
             const result = await transcribeAudioBlob(
                 blob,
                 `quick-note.${extOf(blob.type)}`,
-                transSettings,
+                effectiveTransSettings,
                 msg => { if (!destroyed) statusEl.textContent = msg; },
             );
             if (destroyed) return;
@@ -1842,7 +1938,17 @@ export function openQuickNoteDialog(plugin?: any): void {
             if (profile) {
                 statusEl.textContent = `正在按「${profile.name}」润色…`;
                 try {
-                    const rewritten = await rewriteTranscriptText(plugin, text, buildQuickNoteRewriteInstruction(profile));
+                    const runProfile = await resolveQuickNoteProfileForRun(profile);
+                    if (runProfile.resolved.source === "note" && runProfile.profile.prompt !== profile.prompt) {
+                        quickNoteCfg = normalizeQuickNoteConfig({
+                            ...quickNoteCfg,
+                            profiles: quickNoteCfg.profiles.map(p => p.id === profile.id ? {...p, prompt: runProfile.profile.prompt} : p),
+                        });
+                        void saveQuickNoteConfig(plugin, quickNoteCfg).catch(() => undefined);
+                    } else if (runProfile.resolved.source === "fallback") {
+                        showMessage("润色档案来源笔记无法读取，沿用上次正文", 3000, "info");
+                    }
+                    const rewritten = await rewriteTranscriptText(plugin, text, buildQuickNoteRewriteInstruction(runProfile.profile));
                     if (destroyed) return;
                     if (rewritten) text = rewritten;
                 } catch (rewriteError) {
@@ -1857,8 +1963,23 @@ export function openQuickNoteDialog(plugin?: any): void {
                 statusEl.textContent = `已插入当前笔记（${text.length} 字）`;
                 showMessage("口述内容已插入当前笔记", 2500, "info");
             } else {
-                statusEl.textContent = "未找到可见 Markdown 页签，转写结果已显示在下方";
-                showMessage("未找到可见 Markdown 页签，请手动复制转写结果", 4000, "info");
+                let copied = false;
+                try {
+                    if (navigator.clipboard?.writeText) {
+                        await navigator.clipboard.writeText(text);
+                        copied = true;
+                    }
+                } catch {
+                    copied = false;
+                }
+                if (destroyed) return;
+                if (copied) {
+                    statusEl.textContent = "未找到可见 Markdown 页签，转写结果已复制到剪贴板";
+                    showMessage("未找到可见 Markdown 页签，已复制到剪贴板", 3000, "info");
+                } else {
+                    statusEl.textContent = "未找到可见 Markdown 页签，转写结果已显示在下方";
+                    showMessage("未找到可见 Markdown 页签，请手动复制转写结果", 4000, "info");
+                }
             }
         } catch (e) {
             if (destroyed) return;
@@ -1880,12 +2001,14 @@ export function openQuickNoteDialog(plugin?: any): void {
         toggleBtn.disabled = true;
         outputEl.style.display = "none";
         if (!transSettings) transSettings = await loadAudioTranscribeSettings(plugin);
-        const readiness = audioTranscribeReady(transSettings);
+        const effectiveTransSettings = quickNoteTranscribeSettings(transSettings);
+        const readiness = audioTranscribeReady(effectiveTransSettings);
         if (!readiness.ok) {
             busy = false;
             toggleBtn.disabled = false;
-            statusEl.textContent = readiness.reason || "请先配置转写引擎";
-            showMessage(readiness.reason || "请先配置转写引擎", 4000, "info");
+            const reason = readiness.reason || "请先配置转写引擎";
+            statusEl.textContent = transSettings.quickNoteEngine ? `快速口述独立转写引擎未就绪：${reason}` : reason;
+            showMessage(statusEl.textContent, 4000, "info");
             return;
         }
         statusEl.textContent = "请求麦克风权限…";

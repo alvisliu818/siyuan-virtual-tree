@@ -28,6 +28,11 @@ import {
     loadAudioTranscribeSettings,
     resolveTranscriptOutputPath,
 } from "./audio-transcribe";
+import {
+    normalizeProfileSourcePath,
+    resolveProfileText,
+    type ResolvedProfileText,
+} from "./audio-profile-notes";
 
 export interface TimedLine {
     /** 秒 */
@@ -68,6 +73,8 @@ export interface ChapterGuidanceProfile {
     id: string;
     name: string;
     guidance: string;
+    /** 可选：指引正文来源笔记（.md）；每次生成前读取最新正文并忽略 frontmatter，缺失时沿用缓存 guidance */
+    sourcePath?: string;
 }
 
 /**
@@ -128,10 +135,12 @@ export function normalizeAudioChapterSettings(raw: any): AudioChapterSettings {
             seenNames.add(key);
             let id = trimText(item.id);
             if (!id || profiles.some(p => p.id === id)) id = newChapterProfileId(profiles);
+            const sourcePath = normalizeProfileSourcePath(item.sourcePath);
             profiles.push({
                 id,
                 name,
                 guidance: trimText(item.guidance),
+                ...(sourcePath ? {sourcePath} : {}),
             });
         }
     }
@@ -178,25 +187,87 @@ export function resolveChapterGuidance(settings: AudioChapterSettings | null | u
  */
 export function upsertChapterProfile(
     settings: AudioChapterSettings,
-    input: {id?: string; name: string; guidance: string},
+    input: {id?: string; name: string; guidance: string; sourcePath?: string},
 ): {settings: AudioChapterSettings; profile: ChapterGuidanceProfile} {
     const base = normalizeAudioChapterSettings(settings);
     const name = trimText(input?.name);
     if (!name) throw new Error("请填写章节指引配置名称");
     const guidance = typeof input?.guidance === "string" ? input.guidance.trim() : "";
+    const rawSource = input?.sourcePath === undefined ? undefined : String(input.sourcePath || "").trim();
+    const sourcePath = rawSource === undefined ? undefined : normalizeProfileSourcePath(rawSource);
+    if (rawSource && !sourcePath) throw new Error("来源必须是 .md 笔记路径");
     const id = trimText(input?.id);
     const existingIndex = id ? base.profiles.findIndex(p => p.id === id) : -1;
     const duplicate = base.profiles.some((p, index) => index !== existingIndex && p.name.toLowerCase() === name.toLowerCase());
     if (duplicate) throw new Error(`已存在同名章节指引配置：${name}`);
     let profile: ChapterGuidanceProfile;
     if (existingIndex >= 0) {
-        profile = {id: base.profiles[existingIndex].id, name, guidance};
+        const existing = base.profiles[existingIndex];
+        const nextSource = sourcePath === undefined ? existing.sourcePath : (sourcePath || undefined);
+        profile = {id: existing.id, name, guidance, ...(nextSource ? {sourcePath: nextSource} : {})};
         base.profiles[existingIndex] = profile;
     } else {
-        profile = {id: newChapterProfileId(base.profiles), name, guidance};
+        profile = {id: newChapterProfileId(base.profiles), name, guidance, ...(sourcePath ? {sourcePath} : {})};
         base.profiles.push(profile);
     }
     return {settings: base, profile};
+}
+
+/** 设置/清除章节指引配置的来源笔记；非空路径必须是 .md 笔记。 */
+export function setChapterProfileSource(
+    settings: AudioChapterSettings,
+    id: string,
+    sourcePath: string,
+): {ok: boolean; settings: AudioChapterSettings; error?: string} {
+    const base = normalizeAudioChapterSettings(settings);
+    const target = trimText(id);
+    const index = base.profiles.findIndex(p => p.id === target);
+    if (index < 0) return {ok: false, settings: base, error: "找不到要设置来源的章节指引配置"};
+    const raw = trimText(sourcePath);
+    if (!raw) {
+        const current = base.profiles[index];
+        base.profiles[index] = {id: current.id, name: current.name, guidance: current.guidance};
+        return {ok: true, settings: base};
+    }
+    const normalized = normalizeProfileSourcePath(raw);
+    if (!normalized) return {ok: false, settings: base, error: "来源必须是 .md 笔记路径"};
+    base.profiles[index] = {...base.profiles[index], sourcePath: normalized};
+    return {ok: true, settings: base};
+}
+
+/** 运行前刷新所有 note-backed 章节指引正文；读取失败保留缓存正文并返回 unread。 */
+export async function syncChapterProfileNotes(settingsInput: AudioChapterSettings): Promise<{settings: AudioChapterSettings; changed: boolean; unread: string[]}> {
+    const settings = normalizeAudioChapterSettings(settingsInput);
+    const cache = new Map<string, ResolvedProfileText>();
+    const unread: string[] = [];
+    let changed = false;
+    const profiles = await Promise.all(settings.profiles.map(async profile => {
+        if (!profile.sourcePath) return profile;
+        let resolved = cache.get(profile.sourcePath);
+        if (!resolved) {
+            resolved = await resolveProfileText(profile.sourcePath, profile.guidance);
+            cache.set(profile.sourcePath, resolved);
+        }
+        if (resolved.source === "fallback") unread.push(profile.id);
+        if (resolved.source !== "note") return profile;
+        const guidance = resolved.text.trim();
+        if (!guidance || guidance === profile.guidance) return profile;
+        changed = true;
+        return {...profile, guidance};
+    }));
+    return {settings: normalizeAudioChapterSettings({...settings, profiles}), changed, unread};
+}
+
+/** 运行前解析默认章节指引：note-backed 时读取笔记最新正文，失败沿用缓存正文。 */
+export async function resolveChapterGuidanceForRun(settings: AudioChapterSettings | null | undefined): Promise<{guidance: string; resolved?: ResolvedProfileText; profileName?: string}> {
+    const profile = selectedChapterProfile(settings);
+    if (!profile) return {guidance: ""};
+    const resolved = await resolveProfileText(profile.sourcePath, profile.guidance);
+    if (resolved.source === "note") {
+        const guidance = resolved.text.trim();
+        return {guidance: guidance || profile.guidance || "", resolved, profileName: profile.name};
+    }
+    return {guidance: profile.guidance || "", resolved, profileName: profile.name};
 }
 
 export function removeChapterProfile(settings: AudioChapterSettings, id: string): AudioChapterSettings {
@@ -770,7 +841,16 @@ export async function generateChaptersForMedia(plugin: any, job: Omit<MediaChapt
         if (!duration || !Number.isFinite(Number(duration)) || Number(duration) <= 0) {
             duration = Math.max(0, ...lines.map(l => Number(l.time) || 0)) || null;
         }
-        const guidance = job.guidance !== undefined ? String(job.guidance || "").trim() : resolveChapterGuidance(settings);
+        let guidance: string;
+        if (job.guidance !== undefined) {
+            guidance = String(job.guidance || "").trim();
+        } else {
+            const resolvedGuidance = await resolveChapterGuidanceForRun(settings);
+            guidance = resolvedGuidance.guidance;
+            if (resolvedGuidance.resolved?.source === "fallback") {
+                notify("章节指引来源笔记无法读取，沿用上次正文");
+            }
+        }
         const modelRef = job.modelRef !== undefined ? job.modelRef : settings.modelRef;
         notify(`正在为 ${baseName} 生成 AI 章节…`);
         const res = await generateAudioChapters(plugin, {

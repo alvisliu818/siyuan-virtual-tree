@@ -34743,3 +34743,20 @@ body.syfe-statusbar-max #status {
 .syfe-quicknote-profiles__label { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 180px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
 .syfe-quicknote-profiles__label select, .syfe-quicknote-profiles__label input, .syfe-quicknote-profiles__label textarea { color: var(--b3-theme-on-surface); font-size: 13px; }
 .syfe-quicknote-profiles__actions { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+
+/* 0.6.322 快速口述独立引擎 / More options / note-backed 来源 */
+.syfe-quicknote__enginebox { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 6px 10px; background: var(--b3-theme-surface-lighter); }
+.syfe-quicknote__enginebox > summary { cursor: pointer; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-quicknote__enginegrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-top: 8px; align-items: end; }
+.syfe-quicknote__enginegrid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-quicknote__enginegrid input, .syfe-quicknote__enginegrid select { width: 100%; box-sizing: border-box; }
+.syfe-quicknote__enginehint { margin-top: 6px; font-size: 12px; color: var(--b3-theme-on-surface-light); line-height: 1.5; }
+.syfe-audio-transcribe__more { border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 8px 10px; background: var(--b3-theme-surface-lighter); display: flex; flex-direction: column; gap: 8px; }
+.syfe-audio-transcribe__more > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--b3-theme-on-surface); }
+.syfe-audio-chapters__profilesource { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.syfe-audio-chapters__profilesource label { display: inline-flex; align-items: center; gap: 4px; flex: 1 1 360px; color: var(--b3-theme-on-surface-light); }
+.syfe-audio-chapters__profilesource input { flex: 1; min-width: 180px; }
+.syfe-audio-chapters__guidance { width: 100%; box-sizing: border-box; min-height: 52px; resize: vertical; }
+@media (max-width: 720px) {
+  .syfe-quicknote__enginegrid { grid-template-columns: 1fr; }
+}
