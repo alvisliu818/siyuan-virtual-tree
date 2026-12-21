@@ -9030,6 +9030,12 @@ button.syfe-editor__arrow--exp:hover {
 .syfe-sync-embed {
     padding: 2px 0 4px;
     min-width: 0;
+    border-radius: 4px;
+
+    &.is-focused {
+        outline: 2px solid var(--b3-theme-primary);
+        outline-offset: 2px;
+    }
 
     & + & {
         border-top: 1px dashed var(--b3-border-color);
@@ -9218,6 +9224,49 @@ button.syfe-editor__arrow--exp:hover {
     pre {
         white-space: pre-wrap;
         word-break: break-word;
+    }
+}
+
+.syfe-sync-embed__placeholder {
+    padding: 10px 8px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 4px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 12px;
+    text-align: center;
+}
+
+.syfe-sync-embed__mentions {
+    margin-top: 8px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--b3-border-color);
+    font-size: 12px;
+    user-select: text;
+}
+
+.syfe-sync-embed__mentions-title {
+    margin-bottom: 4px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-sync-embed__mentions-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+}
+
+.syfe-sync-embed__mention {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 3px;
+    background: var(--b3-theme-background);
+    padding: 1px 6px;
+    color: var(--b3-theme-primary);
+    font-size: 12px;
+    line-height: 1.6;
+    cursor: pointer;
+
+    &:hover {
+        text-decoration: underline;
     }
 }
 

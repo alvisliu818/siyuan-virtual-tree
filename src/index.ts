@@ -100,7 +100,15 @@ import {
     resolveHoverCssDimension,
     DEFAULT_HOVER_EDITOR_SETTINGS,
 } from "./editor/cm6-hover-editor";
-import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync-embeds";
+import {
+    buildSyncEmbedSnippet,
+    requestSyncEmbedsRefresh,
+    findSectionHeadingViolation,
+    toggleHeadingLines,
+    toggleMarkdownWrap,
+    insertWikilinkAtSelection,
+    parseLazyLoadThreshold,
+} from "./editor/cm6-sync-embeds";
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
 import {syncCm6StyleVars, getActiveCm6View} from "./editor/cm6-markdown";
@@ -2092,9 +2100,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private syncEmbedsShowTitleInput?: HTMLInputElement;
     private syncEmbedsCalloutInput?: HTMLInputElement;
     private syncEmbedsCollapsePropsInput?: HTMLInputElement;
+    private syncEmbedsHeightInput?: HTMLInputElement;
     private syncEmbedsMaxHeightInput?: HTMLInputElement;
     private syncEmbedsGapInput?: HTMLInputElement;
     private syncEmbedsAutoRefreshInput?: HTMLInputElement;
+    private syncEmbedsShowFocusHighlightInput?: HTMLInputElement;
+    private syncEmbedsShowHeaderHintsInput?: HTMLInputElement;
+    private syncEmbedsLazyLoadThresholdSelect?: HTMLSelectElement;
+    private syncEmbedsCommandInterceptionInput?: HTMLInputElement;
+    private syncEmbedsHideLinkedMentionsInput?: HTMLInputElement;
+    private syncEmbedsDebugModeInput?: HTMLInputElement;
+    private syncEmbedsResetBtn?: HTMLButtonElement;
     private scrollingButtonsSelect?: HTMLSelectElement;
     private scrollingReadingKeysInput?: HTMLInputElement;
     private scrollingLineLengthEnabledInput?: HTMLInputElement;
@@ -7604,6 +7620,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return sanitizeMacroSteps(raw);
     }
 
+    syncEmbedToggleFormattingForTest(value: string, start: number, end: number, marker: string): any {
+        return toggleMarkdownWrap(value, start, end, marker);
+    }
+
+    syncEmbedInsertWikilinkForTest(value: string, start: number, end: number): any {
+        return insertWikilinkAtSelection(value, start, end);
+    }
+
+    syncEmbedToggleHeadingForTest(value: string, start: number, end: number, level: number, rootLevel: number | null): any {
+        return toggleHeadingLines(value, start, end, level, rootLevel);
+    }
+
+    syncEmbedHeadingViolationForTest(value: string, rootLevel: number): number | null {
+        return findSectionHeadingViolation(value, rootLevel);
+    }
+
+    syncEmbedLazyThresholdForTest(raw: string): number {
+        return parseLazyLoadThreshold(raw);
+    }
+
     flushTracetime(): Promise<void> {
         return flushTracetimeData();
     }
@@ -13000,7 +13036,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6CenteredCursorSelectionInput.className = "b3-switch";
         addRow("openFiles", "鼠标选区触发居中光标", "存在非空选区（如鼠标拖选文本）时也触发居中滚动（需先开启鼠标交互，默认关闭）", this.cm6CenteredCursorSelectionInput);
 
-        // sync-embeds：实时编辑同步与卡片显示设置
+        // sync-embeds：实时编辑同步与卡片显示设置（对照参考 settings.js / main.js 全量设置）
         this.syncEmbedsEditableInput = document.createElement("input");
         this.syncEmbedsEditableInput.type = "checkbox";
         this.syncEmbedsEditableInput.className = "b3-switch";
@@ -13021,6 +13057,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.syncEmbedsCollapsePropsInput.className = "b3-switch";
         addRow("openFiles", "同步嵌入默认折叠属性", "整篇嵌入时把 YAML frontmatter 放进「属性」折叠区，正文仍可直接编辑并写回原文件", this.syncEmbedsCollapsePropsInput);
 
+        this.syncEmbedsHeightInput = document.createElement("input");
+        this.syncEmbedsHeightInput.type = "text";
+        this.syncEmbedsHeightInput.className = "b3-text-field";
+        this.syncEmbedsHeightInput.style.width = "110px";
+        this.syncEmbedsHeightInput.placeholder = "auto";
+        addRow("openFiles", "同步嵌入默认高度", "对应参考 embedHeight：默认卡片高度（auto / 300px / 500px / 700px 或任意 CSS 长度）；单项可用 {height:...} 覆盖", this.syncEmbedsHeightInput);
+
         this.syncEmbedsMaxHeightInput = document.createElement("input");
         this.syncEmbedsMaxHeightInput.type = "text";
         this.syncEmbedsMaxHeightInput.className = "b3-text-field";
@@ -13039,6 +13082,63 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.syncEmbedsAutoRefreshInput.type = "checkbox";
         this.syncEmbedsAutoRefreshInput.className = "b3-switch";
         addRow("openFiles", "同步嵌入自动刷新", "每 3 秒检查目标文件是否被外部修改；未处于编辑/未保存状态时自动刷新卡片，编辑中不会覆盖当前输入", this.syncEmbedsAutoRefreshInput);
+
+        this.syncEmbedsShowFocusHighlightInput = document.createElement("input");
+        this.syncEmbedsShowFocusHighlightInput.type = "checkbox";
+        this.syncEmbedsShowFocusHighlightInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入聚焦描边", "聚焦某个嵌入卡片（点击编辑框、按钮）时给卡片加主题色描边；关闭后不显示", this.syncEmbedsShowFocusHighlightInput);
+
+        this.syncEmbedsShowHeaderHintsInput = document.createElement("input");
+        this.syncEmbedsShowHeaderHintsInput.type = "checkbox";
+        this.syncEmbedsShowHeaderHintsInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入标题层级提示", "标题段嵌入始终禁止 H≤父标题 的标题（如 H2 段只能出现 H3-H6）；开启后尝试输入或 Alt+2..6 越级时在卡片状态区显示可用层级", this.syncEmbedsShowHeaderHintsInput);
+
+        this.syncEmbedsLazyLoadThresholdSelect = document.createElement("select");
+        this.syncEmbedsLazyLoadThresholdSelect.className = "b3-select";
+        this.syncEmbedsLazyLoadThresholdSelect.innerHTML = `
+            <option value="0px">进入视口（0px）</option>
+            <option value="100px">提前 100px</option>
+            <option value="200px">提前 200px</option>
+            <option value="500px">提前 500px</option>`;
+        addRow("openFiles", "同步嵌入懒加载提前量", "对应参考 lazyLoadThreshold：卡片距离视口还有多远时开始读取磁盘并渲染（0px 仅进入视口时加载）", this.syncEmbedsLazyLoadThresholdSelect);
+
+        this.syncEmbedsCommandInterceptionInput = document.createElement("input");
+        this.syncEmbedsCommandInterceptionInput.type = "checkbox";
+        this.syncEmbedsCommandInterceptionInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入内拦截格式快捷键", "在嵌入编辑框内启用 Ctrl/Cmd+B（加粗）、Ctrl/Cmd+I（斜体）、Ctrl/Cmd+K（双链）、Ctrl/Cmd+`（行内代码）与 Alt+2..6（切换标题层级），不作用到外层文档", this.syncEmbedsCommandInterceptionInput);
+
+        this.syncEmbedsHideLinkedMentionsInput = document.createElement("input");
+        this.syncEmbedsHideLinkedMentionsInput.type = "checkbox";
+        this.syncEmbedsHideLinkedMentionsInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入隐藏关联提及", "对应参考 hideLinkedMentions：整篇嵌入预览底部不显示引用目标笔记的「关联提及」列表；关闭后列出反向链接来源并可点击打开", this.syncEmbedsHideLinkedMentionsInput);
+
+        this.syncEmbedsDebugModeInput = document.createElement("input");
+        this.syncEmbedsDebugModeInput.type = "checkbox";
+        this.syncEmbedsDebugModeInput.className = "b3-switch";
+        addRow("openFiles", "同步嵌入调试日志", "在开发者工具控制台输出 [Sync Embeds] 挂载/读取/保存日志，便于排查同步嵌入问题", this.syncEmbedsDebugModeInput);
+
+        this.syncEmbedsResetBtn = document.createElement("button");
+        this.syncEmbedsResetBtn.type = "button";
+        this.syncEmbedsResetBtn.className = "b3-button b3-button--outline";
+        this.syncEmbedsResetBtn.textContent = "恢复同步嵌入默认设置";
+        this.syncEmbedsResetBtn.addEventListener("click", () => {
+            if (this.syncEmbedsEditableInput) this.syncEmbedsEditableInput.checked = true;
+            if (this.syncEmbedsShowTitleInput) this.syncEmbedsShowTitleInput.checked = true;
+            if (this.syncEmbedsCalloutInput) this.syncEmbedsCalloutInput.checked = false;
+            if (this.syncEmbedsCollapsePropsInput) this.syncEmbedsCollapsePropsInput.checked = true;
+            if (this.syncEmbedsHeightInput) this.syncEmbedsHeightInput.value = "auto";
+            if (this.syncEmbedsMaxHeightInput) this.syncEmbedsMaxHeightInput.value = "360px";
+            if (this.syncEmbedsGapInput) this.syncEmbedsGapInput.value = "16px";
+            if (this.syncEmbedsAutoRefreshInput) this.syncEmbedsAutoRefreshInput.checked = true;
+            if (this.syncEmbedsShowFocusHighlightInput) this.syncEmbedsShowFocusHighlightInput.checked = true;
+            if (this.syncEmbedsShowHeaderHintsInput) this.syncEmbedsShowHeaderHintsInput.checked = true;
+            if (this.syncEmbedsLazyLoadThresholdSelect) this.syncEmbedsLazyLoadThresholdSelect.value = "100px";
+            if (this.syncEmbedsCommandInterceptionInput) this.syncEmbedsCommandInterceptionInput.checked = true;
+            if (this.syncEmbedsHideLinkedMentionsInput) this.syncEmbedsHideLinkedMentionsInput.checked = true;
+            if (this.syncEmbedsDebugModeInput) this.syncEmbedsDebugModeInput.checked = false;
+            void this.saveSettings();
+        });
+        addRow("openFiles", "重置同步嵌入设置", "把以上同步嵌入全部选项恢复为参考默认值并立即保存（auto / 360px / 16px / 100px / 全开、调试与 Callout 关）", this.syncEmbedsResetBtn);
 
         // scrolling 剩余辅助能力
         this.scrollingButtonsSelect = document.createElement("select");
@@ -15766,9 +15866,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.syncEmbedsShowTitleInput) this.syncEmbedsShowTitleInput.checked = this.config.syncEmbedsShowTitle !== false;
         if (this.syncEmbedsCalloutInput) this.syncEmbedsCalloutInput.checked = this.config.syncEmbedsCallout === true;
         if (this.syncEmbedsCollapsePropsInput) this.syncEmbedsCollapsePropsInput.checked = this.config.syncEmbedsCollapseProps !== false;
+        if (this.syncEmbedsHeightInput) this.syncEmbedsHeightInput.value = this.config.syncEmbedsHeight || "auto";
         if (this.syncEmbedsMaxHeightInput) this.syncEmbedsMaxHeightInput.value = this.config.syncEmbedsMaxHeight || "360px";
         if (this.syncEmbedsGapInput) this.syncEmbedsGapInput.value = this.config.syncEmbedsGap || "16px";
         if (this.syncEmbedsAutoRefreshInput) this.syncEmbedsAutoRefreshInput.checked = this.config.syncEmbedsAutoRefresh !== false;
+        if (this.syncEmbedsShowFocusHighlightInput) this.syncEmbedsShowFocusHighlightInput.checked = this.config.syncEmbedsShowFocusHighlight !== false;
+        if (this.syncEmbedsShowHeaderHintsInput) this.syncEmbedsShowHeaderHintsInput.checked = this.config.syncEmbedsShowHeaderHints !== false;
+        if (this.syncEmbedsLazyLoadThresholdSelect) {
+            const lazy = this.config.syncEmbedsLazyLoadThreshold || "100px";
+            this.syncEmbedsLazyLoadThresholdSelect.value = ["0px", "100px", "200px", "500px"].includes(lazy) ? lazy : "100px";
+        }
+        if (this.syncEmbedsCommandInterceptionInput) this.syncEmbedsCommandInterceptionInput.checked = this.config.syncEmbedsCommandInterception !== false;
+        if (this.syncEmbedsHideLinkedMentionsInput) this.syncEmbedsHideLinkedMentionsInput.checked = this.config.syncEmbedsHideLinkedMentions !== false;
+        if (this.syncEmbedsDebugModeInput) this.syncEmbedsDebugModeInput.checked = this.config.syncEmbedsDebugMode === true;
         if (this.scrollingButtonsSelect) this.scrollingButtonsSelect.value = this.config.scrollingButtonsPosition || "off";
         if (this.scrollingReadingKeysInput) this.scrollingReadingKeysInput.checked = this.config.scrollingReadingKeys === true;
         if (this.scrollingLineLengthEnabledInput) this.scrollingLineLengthEnabledInput.checked = this.config.scrollingLineLengthEnabled === true;
@@ -16394,9 +16504,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             syncEmbedsShowTitle: this.syncEmbedsShowTitleInput?.checked ?? this.config?.syncEmbedsShowTitle ?? true,
             syncEmbedsCallout: this.syncEmbedsCalloutInput?.checked ?? this.config?.syncEmbedsCallout ?? false,
             syncEmbedsCollapseProps: this.syncEmbedsCollapsePropsInput?.checked ?? this.config?.syncEmbedsCollapseProps ?? true,
+            syncEmbedsHeight: (this.syncEmbedsHeightInput?.value ?? this.config?.syncEmbedsHeight ?? "auto").trim() || "auto",
             syncEmbedsMaxHeight: (this.syncEmbedsMaxHeightInput?.value ?? this.config?.syncEmbedsMaxHeight ?? "360px").trim() || "360px",
             syncEmbedsGap: (this.syncEmbedsGapInput?.value ?? this.config?.syncEmbedsGap ?? "16px").trim() || "16px",
             syncEmbedsAutoRefresh: this.syncEmbedsAutoRefreshInput?.checked ?? this.config?.syncEmbedsAutoRefresh ?? true,
+            syncEmbedsShowFocusHighlight: this.syncEmbedsShowFocusHighlightInput?.checked ?? this.config?.syncEmbedsShowFocusHighlight ?? true,
+            syncEmbedsShowHeaderHints: this.syncEmbedsShowHeaderHintsInput?.checked ?? this.config?.syncEmbedsShowHeaderHints ?? true,
+            syncEmbedsLazyLoadThreshold: (() => {
+                const v = this.syncEmbedsLazyLoadThresholdSelect?.value ?? this.config?.syncEmbedsLazyLoadThreshold ?? "100px";
+                return ["0px", "100px", "200px", "500px"].includes(v) ? v : "100px";
+            })(),
+            syncEmbedsCommandInterception: this.syncEmbedsCommandInterceptionInput?.checked ?? this.config?.syncEmbedsCommandInterception ?? true,
+            syncEmbedsHideLinkedMentions: this.syncEmbedsHideLinkedMentionsInput?.checked ?? this.config?.syncEmbedsHideLinkedMentions ?? true,
+            syncEmbedsDebugMode: this.syncEmbedsDebugModeInput?.checked ?? this.config?.syncEmbedsDebugMode ?? false,
             scrollingButtonsPosition: (() => {
                 const v = this.scrollingButtonsSelect?.value ?? this.config?.scrollingButtonsPosition ?? "off";
                 return v === "top" || v === "bottom" ? v : "off";

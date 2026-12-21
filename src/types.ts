@@ -185,9 +185,16 @@ export interface EditorConfig {
     syncEmbedsShowTitle: boolean;
     syncEmbedsCallout: boolean;
     syncEmbedsCollapseProps: boolean;
+    syncEmbedsHeight: string;
     syncEmbedsMaxHeight: string;
     syncEmbedsGap: string;
     syncEmbedsAutoRefresh: boolean;
+    syncEmbedsShowFocusHighlight: boolean;
+    syncEmbedsShowHeaderHints: boolean;
+    syncEmbedsLazyLoadThreshold: string;
+    syncEmbedsCommandInterception: boolean;
+    syncEmbedsHideLinkedMentions: boolean;
+    syncEmbedsDebugMode: boolean;
     /** scrolling 剩余辅助：滚动按钮 / 阅读快捷键 / 可读行宽 / 滚动条 / 文件树横向滚动 */
     scrollingButtonsPosition: "off" | "top" | "bottom";
     scrollingReadingKeys: boolean;
@@ -774,9 +781,16 @@ export const DEFAULT_CONFIG: EditorConfig = {
     syncEmbedsShowTitle: true,
     syncEmbedsCallout: false,
     syncEmbedsCollapseProps: true,
+    syncEmbedsHeight: "auto",
     syncEmbedsMaxHeight: "360px",
     syncEmbedsGap: "16px",
     syncEmbedsAutoRefresh: true,
+    syncEmbedsShowFocusHighlight: true,
+    syncEmbedsShowHeaderHints: true,
+    syncEmbedsLazyLoadThreshold: "100px",
+    syncEmbedsCommandInterception: true,
+    syncEmbedsHideLinkedMentions: true,
+    syncEmbedsDebugMode: false,
     scrollingButtonsPosition: "off",
     scrollingReadingKeys: false,
     scrollingLineLengthEnabled: false,

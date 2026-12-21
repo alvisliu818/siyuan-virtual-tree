@@ -2401,9 +2401,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         showTitle: plugin.config.syncEmbedsShowTitle !== false,
                         callout: plugin.config.syncEmbedsCallout === true,
                         collapseProperties: plugin.config.syncEmbedsCollapseProps !== false,
+                        height: plugin.config.syncEmbedsHeight || "auto",
                         maxHeight: plugin.config.syncEmbedsMaxHeight || "360px",
                         gap: plugin.config.syncEmbedsGap || "16px",
                         autoRefresh: plugin.config.syncEmbedsAutoRefresh !== false,
+                        showFocusHighlight: plugin.config.syncEmbedsShowFocusHighlight !== false,
+                        showHeaderHints: plugin.config.syncEmbedsShowHeaderHints !== false,
+                        lazyLoadThreshold: plugin.config.syncEmbedsLazyLoadThreshold || "100px",
+                        enableCommandInterception: plugin.config.syncEmbedsCommandInterception !== false,
+                        hideLinkedMentions: plugin.config.syncEmbedsHideLinkedMentions !== false,
+                        debugMode: plugin.config.syncEmbedsDebugMode === true,
                     },
                     scrollingButtons: plugin.config.scrollingButtonsPosition === "top" || plugin.config.scrollingButtonsPosition === "bottom"
                         ? plugin.config.scrollingButtonsPosition
@@ -2588,9 +2595,16 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         showTitle: plugin.config.syncEmbedsShowTitle !== false,
                         callout: plugin.config.syncEmbedsCallout === true,
                         collapseProperties: plugin.config.syncEmbedsCollapseProps !== false,
+                        height: plugin.config.syncEmbedsHeight || "auto",
                         maxHeight: plugin.config.syncEmbedsMaxHeight || "360px",
                         gap: plugin.config.syncEmbedsGap || "16px",
                         autoRefresh: plugin.config.syncEmbedsAutoRefresh !== false,
+                        showFocusHighlight: plugin.config.syncEmbedsShowFocusHighlight !== false,
+                        showHeaderHints: plugin.config.syncEmbedsShowHeaderHints !== false,
+                        lazyLoadThreshold: plugin.config.syncEmbedsLazyLoadThreshold || "100px",
+                        enableCommandInterception: plugin.config.syncEmbedsCommandInterception !== false,
+                        hideLinkedMentions: plugin.config.syncEmbedsHideLinkedMentions !== false,
+                        debugMode: plugin.config.syncEmbedsDebugMode === true,
                     },
                     scrollingButtons: plugin.config.scrollingButtonsPosition === "top" || plugin.config.scrollingButtonsPosition === "bottom"
                         ? plugin.config.scrollingButtonsPosition

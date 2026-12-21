@@ -21,6 +21,7 @@ import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirro
 import Vditor from "vditor";
 import {readDir, readTextFile, writeFile} from "../api/file";
 import {resolveWikilink} from "../utils/wikilink";
+import {findBacklinksCached} from "../utils/backlink";
 import {basename, dirname, extname, joinPath} from "../utils/path";
 import {VDITOR_CDN, ensureVditorCSS} from "../utils/vditor-assets";
 
@@ -53,12 +54,26 @@ export interface SyncEmbedSettings {
     callout: boolean;
     /** 整篇嵌入时默认折叠 YAML 属性 */
     collapseProperties: boolean;
+    /** 全局默认高度（auto / 300px / 500px / 70vh 等） */
+    height: string;
     /** 全局最大高度（如 360px / 70vh / none） */
     maxHeight: string;
     /** 多个嵌入之间的间距（如 16px） */
     gap: string;
     /** 轮询目标文件变化并刷新未编辑的嵌入 */
     autoRefresh: boolean;
+    /** 聚焦嵌入卡片时显示描边 */
+    showFocusHighlight: boolean;
+    /** 标题层级被阻止时显示提示 */
+    showHeaderHints: boolean;
+    /** 懒加载提前量（如 0px / 100px / 200px / 500px） */
+    lazyLoadThreshold: string;
+    /** 在嵌入编辑框内拦截 Markdown 格式快捷键（Ctrl/Cmd+B/I/K/` 与 Alt+2..6 标题） */
+    enableCommandInterception: boolean;
+    /** 隐藏整篇嵌入底部的关联提及列表 */
+    hideLinkedMentions: boolean;
+    /** 调试日志（控制台输出同步嵌入操作） */
+    debugMode: boolean;
 }
 
 export const DEFAULT_SYNC_EMBED_SETTINGS: SyncEmbedSettings = {
@@ -66,9 +81,16 @@ export const DEFAULT_SYNC_EMBED_SETTINGS: SyncEmbedSettings = {
     showTitle: true,
     callout: false,
     collapseProperties: true,
+    height: "auto",
     maxHeight: "360px",
     gap: "16px",
     autoRefresh: true,
+    showFocusHighlight: true,
+    showHeaderHints: true,
+    lazyLoadThreshold: "100px",
+    enableCommandInterception: true,
+    hideLinkedMentions: true,
+    debugMode: false,
 };
 
 type EmbedOptionValue = string | boolean;
@@ -97,6 +119,8 @@ interface EmbedSlice {
     properties: string;
     /** 原文结构，用于把新正文拼回完整文件 */
     fullText: string;
+    /** kind=heading 时被嵌入标题本身的层级（正文内标题必须更深） */
+    headingLevel?: number;
     compose: (newBody: string) => string;
 }
 
@@ -106,6 +130,159 @@ function clampCssSize(raw: string | undefined, fallback: string): string {
     if (s === "auto" || s === "none") return s;
     if (/^\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%)?$/i.test(s)) return s;
     return fallback;
+}
+
+/** 解析懒加载提前量（px，允许 0），非法值回退 100px。 */
+export function parseLazyLoadThreshold(raw: string | undefined): number {
+    const s = String(raw ?? "").trim();
+    const m = /^(\d+(?:\.\d+)?)px$/i.exec(s);
+    if (!m) return 100;
+    const n = Number(m[1]);
+    if (!Number.isFinite(n)) return 100;
+    return Math.max(0, Math.min(5000, Math.round(n)));
+}
+
+/** 标题段嵌入正文里出现 <= 父标题层级的标题行时，返回首个违规行号（1 起）；用于阻止层级破坏。 */
+export function findSectionHeadingViolation(text: string, rootLevel: number): number | null {
+    const lines = String(text ?? "").split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+        const m = /^(\s*)(#{1,6})(?=\s|$)/.exec(lines[i]);
+        if (m && m[2].length <= rootLevel) return i + 1;
+    }
+    return null;
+}
+
+export interface TextEditResult {
+    value: string;
+    start: number;
+    end: number;
+    changed: boolean;
+}
+
+/** 与 sync-embeds 的 toggleMarkdownFormatting 一致：去包裹 / 包选区 / 插入成对标记并把光标放在中间。 */
+export function toggleMarkdownWrap(value: string, start: number, end: number, marker: string): TextEditResult {
+    const src = String(value ?? "");
+    const a = Math.max(0, Math.min(start, end, src.length));
+    const b = Math.max(0, Math.min(Math.max(start, end), src.length));
+    const selection = src.slice(a, b);
+    const len = marker.length;
+    if (selection && selection.startsWith(marker) && selection.endsWith(marker) && selection.length >= len * 2) {
+        const inner = selection.slice(len, selection.length - len);
+        return {
+            value: src.slice(0, a) + inner + src.slice(b),
+            start: a,
+            end: a + inner.length,
+            changed: true,
+        };
+    }
+    if (selection) {
+        return {
+            value: src.slice(0, a) + marker + selection + marker + src.slice(b),
+            start: a + len,
+            end: a + len + selection.length,
+            changed: true,
+        };
+    }
+    return {
+        value: src.slice(0, a) + marker + marker + src.slice(b),
+        start: a + len,
+        end: a + len,
+        changed: true,
+    };
+}
+
+/** 在文本框中插入 [[wikilink]]（有选区包住选区，无选区插入 [[]] 并把光标放到中间）。 */
+export function insertWikilinkAtSelection(value: string, start: number, end: number): TextEditResult {
+    const src = String(value ?? "");
+    const a = Math.max(0, Math.min(start, end, src.length));
+    const b = Math.max(0, Math.min(Math.max(start, end), src.length));
+    const selection = src.slice(a, b);
+    const inner = `[[${selection}]]`;
+    const next = src.slice(0, a) + inner + src.slice(b);
+    const cursorStart = selection ? a + 2 : a + 2;
+    const cursorEnd = selection ? a + 2 + selection.length : a + 2;
+    return {value: next, start: cursorStart, end: cursorEnd, changed: true};
+}
+
+export interface HeadingToggleResult extends TextEditResult {
+    blocked?: boolean;
+}
+
+/** 标题快捷命令（Alt+2..6）：选中行统一切换/改级；标题段嵌入中禁止 <= 父标题层级的标题。 */
+export function toggleHeadingLines(
+    value: string,
+    start: number,
+    end: number,
+    level: number,
+    rootLevel?: number | null,
+): HeadingToggleResult {
+    const src = String(value ?? "");
+    const lvl = Math.max(1, Math.min(6, Math.round(level)));
+    const a = Math.max(0, Math.min(start, end, src.length));
+    const b = Math.max(0, Math.min(Math.max(start, end), src.length));
+    if (rootLevel != null && lvl <= rootLevel) {
+        return {value: src, start: a, end: b, changed: false, blocked: true};
+    }
+    const eol = src.includes("\r\n") ? "\r\n" : "\n";
+    const lines = src.split(/\r?\n/);
+    const starts: number[] = [];
+    let offset = 0;
+    for (const line of lines) {
+        starts.push(offset);
+        offset += line.length + eol.length;
+    }
+    const locate = (pos: number): {line: number; col: number} => {
+        let line = 0;
+        while (line + 1 < starts.length && starts[line + 1] <= pos) line++;
+        return {line, col: Math.min(pos - starts[line], lines[line].length)};
+    };
+    const p1 = locate(a);
+    const p2 = locate(b);
+    const from = p1.line;
+    const to = p2.line;
+    const oldLines = [...lines];
+    const prefixMap = new Map<number, {oldPrefix: number; newPrefix: number; oldLen: number; newLen: number}>();
+    for (let i = from; i <= to; i++) {
+        const line = lines[i];
+        const m = /^(\s*)(#{1,6})(?=\s|$)\s*/.exec(line);
+        let nextLine: string;
+        let oldPrefix = 0;
+        let newPrefix = 0;
+        if (m) {
+            const indent = m[1];
+            const cur = m[2].length;
+            const rest = line.slice(m[0].length);
+            oldPrefix = m[0].length;
+            if (cur === lvl) {
+                nextLine = indent + rest;
+            } else {
+                nextLine = indent + "#".repeat(lvl) + " " + rest;
+            }
+            newPrefix = nextLine.length - rest.length;
+        } else {
+            nextLine = "#".repeat(lvl) + " " + line;
+            oldPrefix = 0;
+            newPrefix = lvl + 1;
+        }
+        lines[i] = nextLine;
+        prefixMap.set(i, {oldPrefix, newPrefix, oldLen: oldLines[i].length, newLen: nextLine.length});
+    }
+    const nextValue = lines.join(eol);
+    if (nextValue === src) return {value: src, start: a, end: b, changed: false};
+    const mapPosition = (p: {line: number; col: number}): number => {
+        const info = prefixMap.get(p.line);
+        let col = p.col;
+        if (info) {
+            if (col <= info.oldPrefix) col = info.newPrefix;
+            else col = info.newPrefix + (col - info.oldPrefix);
+            col = Math.max(0, Math.min(info.newLen, col));
+        }
+        // 行号结构不变，重新计算新文本中的行起点
+        let newStart = 0;
+        for (let i = 0; i < p.line; i++) newStart += lines[i].length + eol.length;
+        return newStart + col;
+    };
+    return {value: nextValue, start: mapPosition(p1), end: mapPosition(p2), changed: true};
 }
 
 function scanSyncBlocks(state: EditorState): SyncBlock[] {
@@ -469,6 +646,7 @@ function buildEmbedSlice(fullText: string, section: string): EmbedSlice | string
         body: lines.slice(bounds.contentStart, bounds.contentEnd).join(eol),
         properties: "",
         fullText,
+        headingLevel: bounds.heading.level,
         compose: (newBody) => [...before, ...newBody.split(/\r?\n/), ...after].join(eol),
     };
 }
@@ -485,6 +663,12 @@ class SyncEmbedCard {
     private readonly editorWrap: HTMLElement;
     private readonly previewEl: HTMLDivElement;
     private textarea: HTMLTextAreaElement | null = null;
+    private mentionsEl: HTMLElement | null = null;
+    private placeholderEl: HTMLElement | null = null;
+    private lazyObserver: IntersectionObserver | null = null;
+    private contentStarted = false;
+    private sectionHeadingLevel: number | null = null;
+    private lastValidBody = "";
 
     private path = "";
     private fullText = "";
@@ -521,11 +705,18 @@ class SyncEmbedCard {
 
         this.card = document.createElement("section");
         this.card.className = "syfe-sync-embed" + (this.callout ? " is-callout-style" : "");
-        const height = clampCssSize(this.embed.options.height as string | undefined, "auto");
+        const height = clampCssSize(this.embed.options.height as string | undefined, settings.height);
         const maxHeight = clampCssSize(this.embed.options.maxHeight as string | undefined, settings.maxHeight);
         this.card.style.setProperty("--syfe-sync-height", height);
         this.card.style.setProperty("--syfe-sync-max-height", maxHeight);
         if (this.embed.options.collapse === true) this.card.classList.add("is-collapsed");
+        if (settings.showFocusHighlight) {
+            this.card.addEventListener("focusin", () => this.card.classList.add("is-focused"));
+            this.card.addEventListener("focusout", (e) => {
+                const next = e.relatedTarget as Node | null;
+                if (!next || !this.card.contains(next)) this.card.classList.remove("is-focused");
+            });
+        }
 
         this.head = document.createElement("div");
         this.head.className = "syfe-sync-embed__head";
@@ -616,6 +807,10 @@ class SyncEmbedCard {
         this.bodyEl.appendChild(this.editorWrap);
         this.bodyEl.appendChild(this.previewEl);
         this.bodyEl.appendChild(this.conflictEl);
+        this.mentionsEl = document.createElement("div");
+        this.mentionsEl.className = "syfe-sync-embed__mentions";
+        this.mentionsEl.hidden = true;
+        this.bodyEl.appendChild(this.mentionsEl);
         this.label.textContent = "加载中…";
 
         // 事件隔离：按钮/输入框不让 CM6 把选区拉进围栏；textarea 保留默认编辑行为
@@ -635,6 +830,72 @@ class SyncEmbedCard {
         });
         this.card.addEventListener("wheel", (e) => e.stopPropagation(), {passive: true});
 
+        // 等待一帧让 CM6 把卡片插入文档并完成布局，再按 lazyLoadThreshold 决定是否延后加载
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+        if (this.destroyed) return;
+        const threshold = parseLazyLoadThreshold(this.cardSettings.lazyLoadThreshold);
+        if (typeof IntersectionObserver !== "undefined" && !this.isWithinLazyViewport(threshold)) {
+            this.showPlaceholder();
+            this.observeLazy(threshold);
+            return;
+        }
+        await this.mountContent();
+    }
+
+    private isWithinLazyViewport(threshold: number): boolean {
+        if (!this.card.isConnected) return true;
+        const rect = this.card.getBoundingClientRect();
+        if (!rect.width && !rect.height) return true;
+        const viewport = window.innerHeight || document.documentElement.clientHeight || 0;
+        return rect.bottom >= -threshold && rect.top <= viewport + threshold;
+    }
+
+    private showPlaceholder(): void {
+        if (this.placeholderEl) return;
+        this.placeholderEl = document.createElement("div");
+        this.placeholderEl.className = "syfe-sync-embed__placeholder";
+        this.placeholderEl.textContent = "滚动到附近时加载同步嵌入…";
+        this.bodyEl.appendChild(this.placeholderEl);
+        this.label.textContent = this.embed.alias || this.embed.rawTarget || this.rawLine;
+    }
+
+    private observeLazy(threshold: number): void {
+        if (this.lazyObserver) return;
+        try {
+            this.lazyObserver = new IntersectionObserver((entries) => {
+                if (entries.some((e) => e.isIntersecting)) {
+                    this.disconnectLazy();
+                    void this.enterLazyContent();
+                }
+            }, {rootMargin: `${threshold}px 0px`});
+            this.lazyObserver.observe(this.card);
+        } catch {
+            this.disconnectLazy();
+            void this.enterLazyContent();
+        }
+    }
+
+    private disconnectLazy(): void {
+        try {
+            this.lazyObserver?.disconnect();
+        } catch {
+            // ignore
+        }
+        this.lazyObserver = null;
+    }
+
+    private async enterLazyContent(): Promise<void> {
+        if (this.destroyed || this.contentStarted) return;
+        this.placeholderEl?.remove();
+        this.placeholderEl = null;
+        this.label.textContent = "加载中…";
+        await this.mountContent();
+    }
+
+    private async mountContent(): Promise<void> {
+        if (this.destroyed || this.contentStarted) return;
+        this.contentStarted = true;
+        this.debug("mount", this.embed.rawTarget);
         const rawTarget = this.embed.target;
         if (!rawTarget) {
             this.showError(`无法解析嵌入目标：${this.rawLine}`);
@@ -654,6 +915,16 @@ class SyncEmbedCard {
             || (this.embed.section ? `${basename(path)} › ${this.embed.section}` : basename(path));
         this.label.title = path + (this.embed.section ? `#${this.embed.section}` : "");
         await this.loadFromDisk(false);
+    }
+
+    private debug(...args: unknown[]): void {
+        if (this.cardSettings.debugMode) {
+            try {
+                console.debug("[Sync Embeds]", ...args);
+            } catch {
+                // ignore
+            }
+        }
     }
 
     private showError(message: string): void {
@@ -677,6 +948,7 @@ class SyncEmbedCard {
 
     private setStatus(text: string, kind: "ok" | "warn" | "error" | "" = ""): void {
         this.statusEl.textContent = text;
+        this.statusEl.title = text;
         this.statusEl.className = "syfe-sync-embed__status" + (kind ? ` is-${kind}` : "");
     }
 
@@ -688,6 +960,7 @@ class SyncEmbedCard {
 
     private async loadFromDisk(force: boolean): Promise<void> {
         try {
+            this.debug("load", this.path, force ? "force" : "");
             const text = await this.readDisk();
             if (text.length > MAX_EMBED_CHARS) {
                 this.showError(`内容过长（${text.length} 字符），超过嵌入编辑上限`);
@@ -716,6 +989,8 @@ class SyncEmbedCard {
         }
         this.slice = res;
         this.baseBody = res.body;
+        this.lastValidBody = res.body;
+        this.sectionHeadingLevel = res.kind === "heading" ? (res.headingLevel ?? null) : null;
         this.editorWrap.hidden = false;
         this.clearError();
         this.renderProperties(res.properties);
@@ -725,13 +1000,9 @@ class SyncEmbedCard {
                 this.textarea.className = "syfe-sync-embed__editor";
                 this.textarea.spellcheck = false;
                 this.textarea.setAttribute("aria-label", "同步嵌入正文编辑");
-                this.textarea.addEventListener("input", () => {
-                    this.dirty = true;
-                    this.setStatus("未保存", "warn");
-                    this.scheduleSave();
-                });
+                this.textarea.addEventListener("input", () => this.handleTextareaInput());
                 this.textarea.addEventListener("mousedown", (e) => e.stopPropagation());
-                this.textarea.addEventListener("keydown", (e) => e.stopPropagation());
+                this.textarea.addEventListener("keydown", (e) => this.handleTextareaKeydown(e));
                 this.textarea.addEventListener("wheel", (e) => e.stopPropagation(), {passive: true});
                 this.editorWrap.appendChild(this.textarea);
             }
@@ -753,6 +1024,106 @@ class SyncEmbedCard {
         this.setMode(this.allowEdit ? "edit" : "preview");
         this.setStatus("已同步", "ok");
         this.view.requestMeasure();
+    }
+
+    private handleTextareaInput(): void {
+        const ta = this.textarea;
+        if (!ta || this.destroyed) return;
+        const next = ta.value;
+        if (this.sectionHeadingLevel != null) {
+            const badLine = findSectionHeadingViolation(next, this.sectionHeadingLevel);
+            if (badLine != null) {
+                const selStart = ta.selectionStart;
+                const selEnd = ta.selectionEnd;
+                const prev = this.lastValidBody;
+                ta.value = prev;
+                try {
+                    ta.setSelectionRange(Math.min(selStart, prev.length), Math.min(selEnd, prev.length));
+                } catch {
+                    // ignore selection errors
+                }
+                const root = this.sectionHeadingLevel;
+                if (this.cardSettings.showHeaderHints) {
+                    const levels = Array.from({length: 6 - root}, (_, i) => `H${root + 1 + i}`).join("/");
+                    this.setStatus(`第 ${badLine} 行标题层级不能高于 H${root}（可用 ${levels}，Alt+2..6）`, "warn");
+                } else {
+                    this.setStatus("标题层级已阻止", "warn");
+                }
+                return;
+            }
+        }
+        this.lastValidBody = next;
+        this.dirty = true;
+        this.setStatus("未保存", "warn");
+        this.scheduleSave();
+    }
+
+    private handleTextareaKeydown(e: KeyboardEvent): void {
+        e.stopPropagation();
+        if (e.isComposing || !this.cardSettings.enableCommandInterception) return;
+        if (e.altKey && !e.ctrlKey && !e.metaKey && /^[2-6]$/.test(e.key)) {
+            e.preventDefault();
+            this.toggleHeading(Number(e.key));
+            return;
+        }
+        const mod = e.ctrlKey || e.metaKey;
+        if (!mod || e.altKey || e.shiftKey) return;
+        const key = e.key.toLowerCase();
+        if (key === "b") {
+            e.preventDefault();
+            this.formatSelection("**");
+        } else if (key === "i") {
+            e.preventDefault();
+            this.formatSelection("*");
+        } else if (key === "k") {
+            e.preventDefault();
+            this.insertWikilink();
+        } else if (e.key === "`") {
+            e.preventDefault();
+            this.formatSelection("`");
+        }
+    }
+
+    private applyTextEdit(edit: TextEditResult): void {
+        const ta = this.textarea;
+        if (!ta || !edit.changed) return;
+        ta.value = edit.value;
+        try {
+            ta.setSelectionRange(edit.start, edit.end);
+        } catch {
+            // ignore selection errors
+        }
+        this.handleTextareaInput();
+    }
+
+    private formatSelection(marker: string): void {
+        const ta = this.textarea;
+        if (!ta) return;
+        this.applyTextEdit(toggleMarkdownWrap(ta.value, ta.selectionStart, ta.selectionEnd, marker));
+    }
+
+    private insertWikilink(): void {
+        const ta = this.textarea;
+        if (!ta) return;
+        this.applyTextEdit(insertWikilinkAtSelection(ta.value, ta.selectionStart, ta.selectionEnd));
+    }
+
+    private toggleHeading(level: number): void {
+        const ta = this.textarea;
+        if (!ta) return;
+        const root = this.sectionHeadingLevel;
+        if (root != null && level <= root) {
+            if (this.cardSettings.showHeaderHints) {
+                const levels = Array.from({length: 6 - root}, (_, i) => `H${root + 1 + i}`);
+                this.setStatus(`H${level} 不能用于 H${root} 标题段，可用：${levels.join("/")}（Alt+${levels.map(s => s.slice(1)).join("/+")}）`, "warn");
+            } else {
+                this.setStatus("标题层级已阻止", "warn");
+            }
+            return;
+        }
+        const edit = toggleHeadingLines(ta.value, ta.selectionStart, ta.selectionEnd, level, root);
+        if (edit.blocked) return;
+        this.applyTextEdit(edit);
     }
 
     private renderProperties(properties: string): void {
@@ -811,6 +1182,7 @@ class SyncEmbedCard {
         this.previewEl.innerHTML = "";
         if (!body.trim()) {
             this.previewEl.textContent = "（空）";
+            void this.renderMentions(token);
             return;
         }
         try {
@@ -829,6 +1201,50 @@ class SyncEmbedCard {
             if (token === this.previewToken) this.previewEl.textContent = `预览失败：${(e as Error)?.message || e}`;
         } finally {
             if (!this.destroyed && this.card.isConnected) this.view.requestMeasure();
+        }
+        void this.renderMentions(token);
+    }
+
+    private async renderMentions(token: number): Promise<void> {
+        const host = this.mentionsEl;
+        if (!host) return;
+        host.hidden = true;
+        host.innerHTML = "";
+        if (this.cardSettings.hideLinkedMentions || !this.slice || this.slice.kind !== "whole" || !this.path) return;
+        try {
+            const items = await findBacklinksCached(this.path);
+            this.debug("mentions", this.path, items.length);
+            if (token !== this.previewToken || this.destroyed) return;
+            const shown = items
+                .filter(it => !(it.kind === "md-file" && it.sourcePath === this.path))
+                .slice(0, 30);
+            if (!shown.length) return;
+            host.hidden = false;
+            const title = document.createElement("div");
+            title.className = "syfe-sync-embed__mentions-title";
+            title.textContent = `关联提及（${shown.length}）`;
+            host.appendChild(title);
+            const list = document.createElement("div");
+            list.className = "syfe-sync-embed__mentions-list";
+            for (const it of shown) {
+                const row = document.createElement("button");
+                row.type = "button";
+                row.className = "syfe-sync-embed__mention";
+                const target = it.kind === "md-file" ? it.sourcePath : (it.docPath || it.title);
+                row.textContent = `${it.title || it.sourcePath}${it.lineNo ? `:${it.lineNo}` : ""}`;
+                row.title = it.snippet || target;
+                row.addEventListener("mousedown", (e) => e.preventDefault());
+                row.addEventListener("click", (e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (target && this.onOpenEmbed) this.onOpenEmbed(target);
+                });
+                list.appendChild(row);
+            }
+            host.appendChild(list);
+        } catch (e) {
+            // 反向链接扫描失败不影响嵌入预览
+            this.debug("mentions failed", this.path, (e as Error)?.message || String(e));
         }
     }
     private previewToken = 0;
@@ -876,7 +1292,10 @@ class SyncEmbedCard {
                         }
                     }
                     const nextFull = baseSlice.compose(body);
-                    if (nextFull !== disk) await writeFile(this.path, nextFull);
+                    if (nextFull !== disk) {
+                        this.debug("save", this.path, body.length);
+                        await writeFile(this.path, nextFull);
+                    }
                     this.baseDiskText = nextFull;
                     this.lastSavedFull = nextFull;
                     this.fullText = nextFull;
@@ -927,7 +1346,13 @@ class SyncEmbedCard {
     }
 
     async refreshFromDisk(): Promise<void> {
-        if (!this.path) return;
+        if (!this.path) {
+            if (this.placeholderEl && !this.contentStarted) {
+                this.disconnectLazy();
+                await this.enterLazyContent();
+            }
+            return;
+        }
         if (this.saveTimer) {
             window.clearTimeout(this.saveTimer);
             this.saveTimer = 0;
@@ -957,6 +1382,8 @@ class SyncEmbedCard {
             }
             this.slice = res;
             this.baseBody = res.body;
+            this.lastValidBody = res.body;
+            this.sectionHeadingLevel = res.kind === "heading" ? (res.headingLevel ?? null) : null;
             this.clearError();
             this.renderProperties(res.properties);
             if (this.textarea) this.textarea.value = res.body;
@@ -970,6 +1397,7 @@ class SyncEmbedCard {
     destroy(): void {
         this.destroyed = true;
         this.previewToken++;
+        this.disconnectLazy();
         if (this.saveTimer) window.clearTimeout(this.saveTimer);
         this.saveTimer = 0;
     }
@@ -987,8 +1415,15 @@ class SyncEmbedBlockWidget extends WidgetType {
     ) {
         super();
         this.settings = {...DEFAULT_SYNC_EMBED_SETTINGS, ...(settings || {})};
+        this.settings.height = clampCssSize(this.settings.height, DEFAULT_SYNC_EMBED_SETTINGS.height);
         this.settings.maxHeight = clampCssSize(this.settings.maxHeight, DEFAULT_SYNC_EMBED_SETTINGS.maxHeight);
         this.settings.gap = clampCssSize(this.settings.gap, DEFAULT_SYNC_EMBED_SETTINGS.gap);
+        this.settings.lazyLoadThreshold = `${parseLazyLoadThreshold(this.settings.lazyLoadThreshold)}px`;
+        this.settings.showFocusHighlight = this.settings.showFocusHighlight !== false;
+        this.settings.showHeaderHints = this.settings.showHeaderHints !== false;
+        this.settings.enableCommandInterception = this.settings.enableCommandInterception !== false;
+        this.settings.hideLinkedMentions = this.settings.hideLinkedMentions !== false;
+        this.settings.debugMode = this.settings.debugMode === true;
     }
 
     eq(other: SyncEmbedBlockWidget): boolean {
@@ -1003,6 +1438,7 @@ class SyncEmbedBlockWidget extends WidgetType {
         wrap.className = "syfe-sync-embeds";
         wrap.contentEditable = "false";
         wrap.setAttribute("aria-label", "同步嵌入");
+        wrap.style.setProperty("--syfe-sync-height", this.settings.height);
         wrap.style.setProperty("--syfe-sync-gap", this.settings.gap);
         wrap.style.setProperty("--syfe-sync-max-height", this.settings.maxHeight);
 
@@ -1068,6 +1504,13 @@ class SyncEmbedBlockWidget extends WidgetType {
     }
 
     private async render(body: HTMLElement, view: EditorView, controllers: SyncEmbedCard[]): Promise<void> {
+        if (this.settings.debugMode) {
+            try {
+                console.debug("[Sync Embeds] render", this.currentPath, this.source.split(/\r?\n/).length);
+            } catch {
+                // ignore
+            }
+        }
         const resolvedDate = new Date();
         const embeds: Array<{parsed: ParsedEmbed; raw: string}> = [];
         for (const line of this.source.split(/\r?\n/)) {
