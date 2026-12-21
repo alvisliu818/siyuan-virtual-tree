@@ -18,13 +18,21 @@ export interface TasksQueryPlan {
     errors: string[];
     groupBy?: string;
     groupByExpr?: string;
+    groupReverse: boolean;
     sorts: Array<{field: string; reverse: boolean; expr?: string}>;
     limit?: number;
-    layout: "list" | "table";
+    layout: "list" | "table" | "columns";
     columns: string[];
     shortMode: boolean;
     hideBacklinks: boolean;
     hideTaskCount: boolean;
+    hideGroupCount: boolean;
+    hideTags: boolean;
+    hideId: boolean;
+    hideDependsOn: boolean;
+    hidePriority: boolean;
+    hideRecurrence: boolean;
+    hiddenDates: string[];
     explain: boolean;
     instructions: string[];
 }
@@ -32,6 +40,7 @@ export interface TasksQueryPlan {
 export interface TaskFilterCtx {
     today: string;
     byId: Map<string, MdTask>;
+    allTasks: MdTask[];
     settings: MdTaskSettings;
 }
 
@@ -51,13 +60,21 @@ export interface TasksQueryResult {
     groups: TasksQueryGroup[] | null;
     groupBy?: string;
     groupByExpr?: string;
+    groupReverse: boolean;
     sorts: Array<{field: string; reverse: boolean; expr?: string}>;
     limit?: number;
-    layout: "list" | "table";
+    layout: "list" | "table" | "columns";
     columns: string[];
     shortMode: boolean;
     hideBacklinks: boolean;
     hideTaskCount: boolean;
+    hideGroupCount: boolean;
+    hideTags: boolean;
+    hideId: boolean;
+    hideDependsOn: boolean;
+    hidePriority: boolean;
+    hideRecurrence: boolean;
+    hiddenDates: string[];
     explain: boolean;
     instructions: string[];
     plan: TasksQueryPlan;
@@ -98,16 +115,32 @@ function emptyPlan(): TasksQueryPlan {
     return {
         filters: [],
         errors: [],
+        groupReverse: false,
         sorts: [],
         layout: "list",
         columns: [],
         shortMode: false,
         hideBacklinks: false,
         hideTaskCount: false,
+        hideGroupCount: false,
+        hideTags: false,
+        hideId: false,
+        hideDependsOn: false,
+        hidePriority: false,
+        hideRecurrence: false,
+        hiddenDates: [],
         explain: false,
         instructions: [],
     };
 }
+
+// Obsidian Tasks 内置预设（与上游文案一致，允许在查询里用 preset hide_date_fields 等）。
+const BUILTIN_TASK_QUERY_PRESETS: Record<string, string> = {
+    hide_date_fields: "hide due date\nhide scheduled date\nhide start date\nhide created date\nhide done date\nhide cancelled date",
+    hide_non_date_fields: "hide id\nhide depends on\nhide recurrence rule\nhide on completion\nhide priority",
+    hide_query_elements: "hide toolbar\nhide postpone button\nhide edit button\nhide backlinks\nhide task count",
+    hide_everything: "preset hide_date_fields\npreset hide_non_date_fields\npreset hide_query_elements",
+};
 
 function stripOuterParens(s: string): string {
     let out = String(s || "").trim();
@@ -133,6 +166,7 @@ function expandQueryLines(source: string, settings: MdTaskSettings): {lines: str
     const errors: string[] = [];
     const rawLines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
     const out: string[] = [];
+    const ignoreGlobalQuery = rawLines.some(l => /^ignore\s+global\s+query$/i.test(l.trim()));
     const presetMap = new Map<string, string>();
     for (const p of settings.queryPresets || []) {
         if (p && p.name && p.query) presetMap.set(p.name.trim().toLowerCase(), p.query);
@@ -142,10 +176,10 @@ function expandQueryLines(source: string, settings: MdTaskSettings): {lines: str
         for (const rawLine of String(text || "").split("\n")) {
             const line = rawLine.trim();
             if (!line || line.startsWith("#")) continue;
-            const pm = /^preset\s*:\s*(.+)$/i.exec(line);
+            const pm = /^preset(?:\s*:\s*|\s+)(.+)$/i.exec(line);
             if (pm) {
                 const name = pm[1].trim();
-                const preset = presetMap.get(name.toLowerCase());
+                const preset = presetMap.get(name.toLowerCase()) ?? BUILTIN_TASK_QUERY_PRESETS[name.toLowerCase()];
                 if (!preset) {
                     errors.push(`找不到任务查询预设：${name}`);
                     continue;
@@ -161,7 +195,7 @@ function expandQueryLines(source: string, settings: MdTaskSettings): {lines: str
         }
     };
     pushLines(rawLines.join("\n"), presetDepth);
-    if (settings.globalQuery) {
+    if (settings.globalQuery && !ignoreGlobalQuery) {
         for (const rawLine of settings.globalQuery.split("\n")) {
             const line = rawLine.trim();
             if (line && !line.startsWith("#")) out.push(line);
@@ -271,12 +305,12 @@ function makeSingleFilter(raw: string, ctx: {today: string}): {test?: (task: MdT
     const lower = line.toLowerCase();
 
     // not done / done / cancelled 等
-    if (lower === "not done") return {test: t => t.status !== "done"};
-    if (lower === "done") return {test: t => t.status === "done"};
-    if (lower === "not cancelled" || lower === "not canceled") return {test: t => t.status !== "cancelled"};
-    if (lower === "cancelled" || lower === "canceled") return {test: t => t.status === "cancelled"};
-    if (lower === "not doing" || lower === "not in progress") return {test: t => t.status !== "doing"};
-    if (lower === "doing" || lower === "in progress") return {test: t => t.status === "doing"};
+    if (lower === "not done" || lower === "is not done") return {test: t => t.status !== "done"};
+    if (lower === "done" || lower === "is done") return {test: t => t.status === "done"};
+    if (lower === "not cancelled" || lower === "not canceled" || lower === "is not cancelled" || lower === "is not canceled") return {test: t => t.status !== "cancelled"};
+    if (lower === "cancelled" || lower === "canceled" || lower === "is cancelled" || lower === "is canceled") return {test: t => t.status === "cancelled"};
+    if (lower === "not doing" || lower === "not in progress" || lower === "is not in progress") return {test: t => t.status !== "doing"};
+    if (lower === "doing" || lower === "in progress" || lower === "is in progress") return {test: t => t.status === "doing"};
     if (lower === "is task") return {test: () => true};
     if (lower === "is not task") return {test: () => false};
     if (lower === "is recurring" || lower === "recurring") return {test: t => !!t.recurrence};
@@ -299,15 +333,22 @@ function makeSingleFilter(raw: string, ctx: {today: string}): {test?: (task: MdT
             });
         }};
     }
+    if (lower === "is blocking") return {test: (t, c) => taskIsBlocking(t, c)};
+    if (lower === "is not blocking") return {test: (t, c) => !taskIsBlocking(t, c)};
     if (lower === "has priority") return {test: t => t.priority !== null};
     if (lower === "no priority") return {test: t => t.priority === null};
+    if (lower === "has id") return {test: t => !!t.taskId};
+    if (lower === "no id") return {test: t => !t.taskId};
+    if (lower === "has depends on") return {test: t => t.dependsOn.length > 0};
+    if (lower === "no depends on") return {test: t => t.dependsOn.length === 0};
+    if (lower === "exclude sub-items") return {test: t => !t.indent || t.indent.length === 0};
 
     // has/no <field> date
-    let m = /^(has|no)\s+(due|scheduled|start|starts|created|done|cancelled)\s+date$/.exec(lower);
+    let m = /^(has|no)\s+(due|scheduled|start|starts|created|done|cancelled|happens)\s+date$/.exec(lower);
     if (m) {
         const want = m[1] === "has";
         const field = m[2];
-        return {test: t => !!dateOfField(t, field) === want};
+        return {test: t => !!(field === "happens" ? taskHappensDate(t) : dateOfField(t, field)) === want};
     }
 
     // status.type / status.name / status.symbol
@@ -525,7 +566,7 @@ function normalizeStatusTypeToken(raw: string): MdTaskStatus | null {
     let s = String(raw || "").trim().toLowerCase();
     s = s.replace(/^(todo|done|doing|cancelled|canceled|in[-_ ]progress|in progress)$/i, m => m.toLowerCase());
     if (s === "not started" || s === "todo") return "todo";
-    if (s === "in-progress" || s === "in_progress" || s === "in progress" || s === "doing") return "doing";
+    if (s === "in-progress" || s === "in_progress" || s === "in progress" || s === "doing" || s === "on-hold" || s === "on_hold" || s === "on hold") return "doing";
     if (s === "done" || s === "complete" || s === "completed") return "done";
     if (s === "cancelled" || s === "canceled") return "cancelled";
     return null;
@@ -543,22 +584,169 @@ function normalizeTag(raw: string): string {
     return unquote(raw).replace(/^#+/, "").trim();
 }
 
-function parseFilterLine(line: string, ctx: {today: string}, plan: TasksQueryPlan): void {
-    const parts = line.split(/\s+OR\s+/);
-    if (parts.length > 1) {
-        const tests: Array<(t: MdTask, c: TaskFilterCtx) => boolean> = [];
-        for (const part of parts) {
-            const parsed = makeSingleFilter(part, ctx);
-            if (parsed.error || !parsed.test) {
-                plan.errors.push(parsed.error || `无法识别的任务查询指令：${part}`);
-                return;
+type TaskTest = (task: MdTask, ctx: TaskFilterCtx) => boolean;
+
+interface BooleanToken {
+    kind: "op" | "expr" | "group";
+    value: string;
+}
+
+function tokenizeBooleanQuery(line: string): {tokens?: BooleanToken[]; error?: string} {
+    const units: Array<{kind: "op" | "word" | "group"; value: string}> = [];
+    const closeOf: Record<string, string> = {"(": ")", "[": "]", "{": "}", '"': '"'};
+    let i = 0;
+    while (i < line.length) {
+        if (/\s/.test(line[i])) { i++; continue; }
+        const ch = line[i];
+        const atBoundary = i === 0 || /\s/.test(line[i - 1]);
+        if (atBoundary && (units.length === 0 || units[units.length - 1].kind === "op") && Object.prototype.hasOwnProperty.call(closeOf, ch)) {
+            const close = closeOf[ch];
+            let j = i + 1;
+            let depth = 1;
+            let inQuote = false;
+            if (ch === '"') {
+                while (j < line.length) {
+                    if (line[j] === '"' && line[j - 1] !== "\\") { j++; depth = 0; break; }
+                    j++;
+                }
+            } else {
+                while (j < line.length) {
+                    const c = line[j];
+                    if (c === '"') inQuote = !inQuote;
+                    else if (!inQuote) {
+                        if (c === ch) depth++;
+                        else if (c === close) {
+                            depth--;
+                            if (depth === 0) { j++; break; }
+                        }
+                    }
+                    j++;
+                }
             }
-            tests.push(parsed.test);
+            if (depth !== 0) return {error: "布尔查询缺少闭合括号或引号"};
+            const inner = line.slice(i + 1, j - 1).trim();
+            if (!inner) return {error: "布尔查询存在空条件"};
+            units.push({kind: "group", value: inner});
+            i = j;
+            continue;
         }
-        plan.filters.push({raw: line, test: (t, c) => tests.some(fn => fn(t, c))});
-        return;
+        let j = i;
+        while (j < line.length && !/\s/.test(line[j])) {
+            if (line[j] === '"') {
+                j++;
+                while (j < line.length) {
+                    if (line[j] === '"' && line[j - 1] !== "\\") { j++; break; }
+                    j++;
+                }
+                continue;
+            }
+            j++;
+        }
+        const word = line.slice(i, j);
+        if (/^(?:AND|OR|XOR|NOT)$/.test(word)) units.push({kind: "op", value: word});
+        else units.push({kind: "word", value: word});
+        i = j;
     }
-    const parsed = makeSingleFilter(line, ctx);
+    const tokens: BooleanToken[] = [];
+    let words: string[] = [];
+    const flushWords = () => {
+        if (words.length) {
+            tokens.push({kind: "expr", value: words.join(" ")});
+            words = [];
+        }
+    };
+    for (const u of units) {
+        if (u.kind === "word") words.push(u.value);
+        else {
+            flushWords();
+            if (u.kind === "op") tokens.push({kind: "op", value: u.value});
+            else tokens.push({kind: "group", value: u.value});
+        }
+    }
+    flushWords();
+    return {tokens};
+}
+
+function compileBooleanExpression(raw: string, ctx: {today: string}): {test?: TaskTest; error?: string} {
+    const tokenized = tokenizeBooleanQuery(raw);
+    if (tokenized.error || !tokenized.tokens) return {error: tokenized.error || "无效的布尔查询"};
+    const tokens = tokenized.tokens;
+    if (!tokens.length) return {error: "空的任务查询条件"};
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const isOp = (value: string) => peek()?.kind === "op" && peek().value === value;
+
+    const parsePrimary = (): {test?: TaskTest; error?: string} => {
+        const tok = peek();
+        if (!tok) return {error: "布尔查询缺少条件"};
+        if (tok.kind === "op") return {error: `布尔查询操作符位置错误：${tok.value}`};
+        pos++;
+        if (tok.kind === "group") return compileBooleanExpression(tok.value, ctx);
+        const parsed = makeSingleFilter(tok.value, ctx);
+        return parsed.test ? {test: parsed.test} : {error: parsed.error || `无法识别的任务查询指令：${tok.value}`};
+    };
+
+    const parseNot = (): {test?: TaskTest; error?: string} => {
+        if (isOp("NOT")) {
+            pos++;
+            const inner = parseNot();
+            if (inner.error || !inner.test) return inner;
+            const fn = inner.test;
+            return {test: (t, c) => !fn(t, c)};
+        }
+        return parsePrimary();
+    };
+
+    const parseAnd = (): {test?: TaskTest; error?: string} => {
+        let left = parseNot();
+        if (left.error || !left.test) return left;
+        while (isOp("AND")) {
+            pos++;
+            const right = parseNot();
+            if (right.error || !right.test) return right;
+            const l = left.test!;
+            const r = right.test;
+            left = {test: (t, c) => l(t, c) && r(t, c)};
+        }
+        return left;
+    };
+
+    const parseOr = (): {test?: TaskTest; error?: string} => {
+        let left = parseAnd();
+        if (left.error || !left.test) return left;
+        while (isOp("OR")) {
+            pos++;
+            const right = parseAnd();
+            if (right.error || !right.test) return right;
+            const l = left.test!;
+            const r = right.test;
+            left = {test: (t, c) => l(t, c) || r(t, c)};
+        }
+        return left;
+    };
+
+    const parseXor = (): {test?: TaskTest; error?: string} => {
+        let left = parseOr();
+        if (left.error || !left.test) return left;
+        while (isOp("XOR")) {
+            pos++;
+            const right = parseOr();
+            if (right.error || !right.test) return right;
+            const l = left.test!;
+            const r = right.test;
+            left = {test: (t, c) => l(t, c) !== r(t, c)};
+        }
+        return left;
+    };
+
+    const result = parseXor();
+    if (result.error || !result.test) return result;
+    if (pos < tokens.length) return {error: `布尔查询存在无法识别的部分：${tokens[pos].value}`};
+    return result;
+}
+
+function parseFilterLine(line: string, ctx: {today: string}, plan: TasksQueryPlan): void {
+    const parsed = compileBooleanExpression(line, ctx);
     if (parsed.error || !parsed.test) {
         plan.errors.push(parsed.error || `无法识别的任务查询指令：${line}`);
         return;
@@ -584,6 +772,13 @@ function taskIsBlocked(task: MdTask, byId: Map<string, MdTask>): boolean {
         const dep = byId.get(id);
         return !!dep && dep.status !== "done" && dep.status !== "cancelled";
     });
+}
+
+function taskIsBlocking(task: MdTask, ctx: TaskFilterCtx): boolean {
+    if (!task.taskId || task.status === "done" || task.status === "cancelled") return false;
+    return (ctx.allTasks || []).some(other => other.id !== task.id
+        && other.status !== "done" && other.status !== "cancelled"
+        && other.dependsOn.includes(task.taskId!));
 }
 
 function taskExprContext(task: MdTask, ctx: TaskFilterCtx): ExprContext {
@@ -619,6 +814,7 @@ function taskExprContext(task: MdTask, ctx: TaskFilterCtx): ExprContext {
                 case "isOverdue": case "isoverdue": return mdTaskOverdue(task, ctx.today);
                 case "isRecurring": case "isrecurring": return !!task.recurrence;
                 case "isBlocked": case "isblocked": return taskIsBlocked(task, ctx.byId);
+                case "isBlocking": case "isblocking": return taskIsBlocking(task, ctx);
                 case "priority": return task.priority || "none";
                 case "due": return task.due || "";
                 case "scheduled": return task.scheduled || "";
@@ -668,6 +864,37 @@ function isTaskExprTruthy(v: ExprValue): boolean {
     return !!s && s.toLowerCase() !== "false" && s !== "0";
 }
 
+function parseGroupExpression(raw: string): {field?: string; expr?: string; reverse: boolean; error?: string} {
+    let rest = String(raw || "").trim();
+    let reverse = false;
+    if (/^reverse\s+/i.test(rest)) {
+        reverse = true;
+        rest = rest.replace(/^reverse\s+/i, "").trim();
+    }
+    if (/^function\b/i.test(rest)) {
+        let expr = rest.replace(/^function\b/i, "").trim();
+        if (/^reverse\s+/i.test(expr)) {
+            reverse = true;
+            expr = expr.replace(/^reverse\s+/i, "").trim();
+        }
+        const trailing = /\s+(reverse|desc|descending|ascending|asc)$/i.exec(expr);
+        if (trailing) {
+            reverse = !/^asc/i.test(trailing[1]);
+            expr = expr.slice(0, trailing.index).trim();
+        }
+        if (!expr) return {reverse, error: "group by function 缺少表达式"};
+        return {expr, reverse};
+    }
+    const trailing = /\s+(reverse|desc|descending|ascending|asc)$/i.exec(rest);
+    if (trailing) {
+        reverse = !/^asc/i.test(trailing[1]);
+        rest = rest.slice(0, trailing.index).trim();
+    }
+    const field = normalizeFieldName(rest);
+    if (!isGroupableField(field)) return {reverse, error: `无法识别的分组字段：${rest}`};
+    return {field, reverse};
+}
+
 /** 解析 tasks 查询块为可执行计划。source 为围栏内文本。 */
 export function parseTasksQuery(source: string, settings: MdTaskSettings, today = todayKey()): TasksQueryPlan {
     const plan = emptyPlan();
@@ -683,23 +910,31 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
             plan.limit = n;
             continue;
         }
-        if ((m = /^group\s+by\s+function\s+(.+)$/i.exec(line))) {
-            const expr = m[1].trim();
-            if (!expr) plan.errors.push("group by function 缺少表达式");
-            else {
-                plan.groupBy = "function";
-                plan.groupByExpr = expr;
-            }
-            continue;
-        }
         if ((m = /^group\s+by\s+(.+)$/i.exec(line))) {
-            const field = normalizeFieldName(m[1]);
-            if (!isGroupableField(field)) {
-                plan.errors.push(`无法识别的分组字段：${m[1]}`);
+            const g = parseGroupExpression(m[1]);
+            if (g.error) {
+                plan.errors.push(g.error);
                 continue;
             }
-            plan.groupBy = field;
-            plan.groupByExpr = undefined;
+            plan.groupBy = g.expr ? "function" : g.field;
+            plan.groupByExpr = g.expr;
+            plan.groupReverse = g.reverse;
+            continue;
+        }
+        if ((m = /^view\s+columns\s+by\s+(.+)$/i.exec(line))) {
+            const g = parseGroupExpression(m[1]);
+            if (g.error) {
+                plan.errors.push(g.error);
+                continue;
+            }
+            plan.layout = "columns";
+            plan.groupBy = g.expr ? "function" : g.field;
+            plan.groupByExpr = g.expr;
+            plan.groupReverse = g.reverse;
+            continue;
+        }
+        if (/^view\s+(list|table)$/i.test(line)) {
+            plan.layout = lower.endsWith("table") ? "table" : "list";
             continue;
         }
         if ((m = /^sort\s+by\s+function\s+(.+)$/i.exec(line))) {
@@ -742,10 +977,29 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
             continue;
         }
         if (/^short(\s+mode)?$/i.test(line)) { plan.shortMode = true; continue; }
+        if (/^full\s+mode$/i.test(line)) { plan.shortMode = false; continue; }
+        if (/^(?:hide|show)\s+group\s+count$/i.test(line)) { plan.hideGroupCount = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+tags$/i.test(line)) { plan.hideTags = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+id$/i.test(line)) { plan.hideId = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+depends\s+on$/i.test(line)) { plan.hideDependsOn = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+priority$/i.test(line)) { plan.hidePriority = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+(?:recurrence(?:\s+rule)?|on\s+completion)$/i.test(line)) { plan.hideRecurrence = /^hide/i.test(line); continue; }
+        if ((m = /^(?:hide|show)\s+(due|scheduled|start|created|done|cancelled)\s+date$/i.exec(line))) {
+            const field = m[1].toLowerCase();
+            const hide = /^hide/i.test(line);
+            plan.hiddenDates = plan.hiddenDates.filter(x => x !== field);
+            if (hide) plan.hiddenDates.push(field);
+            continue;
+        }
+        if (/^(?:hide|show)\s+date\s+fields$/i.test(line)) {
+            plan.hiddenDates = /^hide/i.test(line) ? ["due", "scheduled", "start", "created", "done", "cancelled"] : [];
+            continue;
+        }
+        if (/^(?:hide|show)\s+(?:nested\s+backlinks?|toolbar|postpone\s+button|edit\s+button)$/i.test(line)) { continue; }
+        if (/^ignore\s+global\s+query$/i.test(line)) { continue; }
         if (/^hide\s+backlinks$/i.test(line)) { plan.hideBacklinks = true; continue; }
         if (/^hide\s+task\s+count$/i.test(line)) { plan.hideTaskCount = true; continue; }
         if (/^explain$/i.test(line)) { plan.explain = true; continue; }
-        if (/^(full mode)$/i.test(line)) { plan.shortMode = false; continue; }
         if (/^show\s+backlinks$/i.test(line)) { plan.hideBacklinks = false; continue; }
         if (/^show\s+task\s+count$/i.test(line)) { plan.hideTaskCount = false; continue; }
         if (/^(no )?hide\s+tree$/i.test(line)) { continue; }
@@ -775,7 +1029,9 @@ function normalizeFieldName(raw: string): string {
         .replace(/^status\.type$/, "status")
         .replace(/^starts?$/, "start")
         .replace(/^file\.path$/, "path")
-        .replace(/^file\.name$/, "filename");
+        .replace(/^file\.name$/, "filename")
+        .replace(/^file\.root$/, "root")
+        .replace(/^file\.(?:backlink|link)$/, "backlink");
 }
 
 function normalizeColumnName(raw: string): string {
@@ -793,13 +1049,15 @@ function isGroupableField(field: string): boolean {
     return [
         "path", "folder", "filename", "heading", "status", "status.name", "status.symbol",
         "priority", "due", "scheduled", "start", "created", "done", "cancelled", "tags", "recurrence",
+        "urgency", "id", "root", "backlink",
     ].includes(field);
 }
 
 function isSortableField(field: string): boolean {
     return [
         "due", "scheduled", "start", "created", "done", "cancelled", "priority", "status",
-        "description", "path", "folder", "filename", "heading", "tags", "urgency", "recurrence", "id",
+        "status.name", "status.symbol", "description", "path", "folder", "filename", "heading",
+        "tags", "urgency", "recurrence", "id", "root", "backlink", "random",
     ].includes(field);
 }
 
@@ -809,17 +1067,42 @@ export function taskFieldValue(task: MdTask, field: string, today: string): any 
     if (f === "path") return task.path;
     if (f === "folder") return dirname(task.path);
     if (f === "filename") return basename(task.path);
+    if (f === "root") return rootOfPath(task.path);
+    if (f === "backlink") return backlinkOfTask(task);
     if (f === "heading") return task.heading || "";
     if (f === "tags") return task.tags.join(" ");
     if (f === "recurrence") return task.recurrence || "";
     if (f === "id") return task.taskId || "";
     if (f === "priority") return task.priority || "none";
     if (f === "status") return task.status;
+    if (f === "status.name") return task.statusName || statusLabel(task.status);
+    if (f === "status.symbol") return task.statusChar || " ";
     if (f === "due" || f === "scheduled" || f === "start" || f === "created" || f === "done" || f === "cancelled") {
         return dateOfField(task, f) || "";
     }
     if (f === "urgency") return computeUrgency(task, today);
+    if (f === "random") return taskRandomHash(task, today);
     return "";
+}
+
+function rootOfPath(path: string): string {
+    const parts = String(path || "").replace(/\\/g, "/").split("/").filter(Boolean);
+    return parts[0] || "/";
+}
+
+function backlinkOfTask(task: MdTask): string {
+    const base = basename(task.path);
+    const heading = task.heading || "";
+    if (!heading) return `[[${base}]]`;
+    return `[[${base}#${heading}|${base} > ${heading}]]`;
+}
+
+// 与上游 Tasks random 排序相同的稳定哈希：date + task description。
+function taskRandomHash(task: MdTask, today: string): number {
+    const s = `${today} ${task.title}`;
+    let hash = 9;
+    for (let i = 0; i < s.length; i++) hash = Math.imul(hash ^ s.charCodeAt(i), 387420489);
+    return hash ^ (hash >>> 9);
 }
 
 function computeUrgency(task: MdTask, today: string): number {
@@ -981,32 +1264,20 @@ async function scanTasksShared(
     }
 }
 
-/** 运行 tasks 查询块：扫描工作区任务、过滤、排序、分组、限制。 */
-export async function runTasksQuery(
+/** 在已扫描的任务数组上执行查询（不读磁盘；供扫描入口和测试复用）。 */
+export function runTasksQueryOnTasks(
     source: string,
+    tasks: MdTask[],
     settings: MdTaskSettings,
-    opts: {today?: string; currentPath?: string; currentText?: string; scanned?: number; truncated?: boolean} = {},
-): Promise<TasksQueryResult> {
+    opts: {today?: string; scanned?: number; truncated?: boolean} = {},
+): TasksQueryResult {
     const today = opts.today || todayKey();
     const plan = parseTasksQuery(source, settings, today);
-    const overrides: Record<string, string> = {};
-    if (opts.currentPath && typeof opts.currentText === "string") {
-        overrides[normKey(opts.currentPath)] = opts.currentText;
-    }
-    let tasks: MdTask[] = [];
-    let scanned = opts.scanned ?? 0;
-    let truncated = !!opts.truncated;
-    try {
-        const scan = await scanTasksShared(settings, overrides, opts.currentPath);
-        tasks = scan.tasks;
-        scanned = scan.scanned;
-        truncated = scan.truncated;
-    } catch (e) {
-        plan.errors.push(`扫描任务失败：${(e as Error)?.message || e}`);
-    }
+    const scanned = opts.scanned ?? tasks.length;
+    const truncated = !!opts.truncated;
     const byId = new Map<string, MdTask>();
     for (const t of tasks) if (t.taskId) byId.set(t.taskId, t);
-    const ctx: TaskFilterCtx = {today, byId, settings};
+    const ctx: TaskFilterCtx = {today, byId, allTasks: tasks, settings};
     let filtered = tasks.filter(t => plan.filters.every(f => f.test(t, ctx)));
     if (plan.sorts.length) {
         filtered = [...filtered].sort((a, b) => compareTasks(a, b, plan.sorts, today, ctx));
@@ -1040,6 +1311,7 @@ export async function runTasksQuery(
                 groups.sort((a, b) => groupOrderValue(a.key, plan.groupBy) - groupOrderValue(b.key, plan.groupBy));
             }
         }
+        if (plan.groupReverse) groups.reverse();
     }
     return {
         ok: plan.errors.length === 0,
@@ -1051,6 +1323,7 @@ export async function runTasksQuery(
         groups,
         groupBy: plan.groupBy,
         groupByExpr: plan.groupByExpr,
+        groupReverse: plan.groupReverse,
         sorts: plan.sorts,
         limit: plan.limit,
         layout: plan.layout,
@@ -1058,10 +1331,48 @@ export async function runTasksQuery(
         shortMode: plan.shortMode,
         hideBacklinks: plan.hideBacklinks,
         hideTaskCount: plan.hideTaskCount,
+        hideGroupCount: plan.hideGroupCount,
+        hideTags: plan.hideTags,
+        hideId: plan.hideId,
+        hideDependsOn: plan.hideDependsOn,
+        hidePriority: plan.hidePriority,
+        hideRecurrence: plan.hideRecurrence,
+        hiddenDates: plan.hiddenDates,
         explain: plan.explain,
         instructions: plan.instructions,
         plan,
     };
+}
+
+/** 运行 tasks 查询块：扫描工作区任务、过滤、排序、分组、限制。 */
+export async function runTasksQuery(
+    source: string,
+    settings: MdTaskSettings,
+    opts: {today?: string; currentPath?: string; currentText?: string; scanned?: number; truncated?: boolean} = {},
+): Promise<TasksQueryResult> {
+    const today = opts.today || todayKey();
+    const overrides: Record<string, string> = {};
+    if (opts.currentPath && typeof opts.currentText === "string") {
+        overrides[normKey(opts.currentPath)] = opts.currentText;
+    }
+    let tasks: MdTask[] = [];
+    let scanned = opts.scanned ?? 0;
+    let truncated = !!opts.truncated;
+    let scanError = "";
+    try {
+        const scan = await scanTasksShared(settings, overrides, opts.currentPath);
+        tasks = scan.tasks;
+        scanned = scan.scanned;
+        truncated = scan.truncated;
+    } catch (e) {
+        scanError = `扫描任务失败：${(e as Error)?.message || e}`;
+    }
+    const result = runTasksQueryOnTasks(source, tasks, settings, {today, scanned, truncated});
+    if (scanError) {
+        result.errors.unshift(scanError);
+        result.ok = false;
+    }
+    return result;
 }
 
 function normKey(p: string): string {
@@ -1074,7 +1385,7 @@ export function taskMatchesQuery(task: MdTask, source: string, settings: MdTaskS
     const plan = parseTasksQuery(source, settings, today);
     const byId = new Map<string, MdTask>();
     if (task.taskId) byId.set(task.taskId, task);
-    const ctx: TaskFilterCtx = {today, byId, settings};
+    const ctx: TaskFilterCtx = {today, byId, allTasks: [task], settings};
     return plan.filters.every(f => f.test(task, ctx));
 }
 

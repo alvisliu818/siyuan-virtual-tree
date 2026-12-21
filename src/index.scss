@@ -28631,6 +28631,10 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .cm-editor .syfe-tq-group:first-child { margin-top: 0; }
 .cm-editor .syfe-tq-grouphead { display: flex; align-items: center; gap: 6px; padding: 3px 5px; margin-bottom: 2px; border-radius: 5px; background: var(--b3-theme-surface); font-weight: 600; font-size: 12px; }
 .cm-editor .syfe-tq-grouphead em { margin-left: auto; font-style: normal; font-weight: 400; opacity: 0.65; }
+.cm-editor .syfe-tq-cols { display: flex; align-items: flex-start; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+.cm-editor .syfe-tq-col { flex: 1 0 220px; min-width: 220px; max-width: 340px; padding: 6px; border: 1px solid var(--b3-border-color); border-radius: 7px; background: var(--b3-theme-surface); }
+.cm-editor .syfe-tq-colhead { display: flex; align-items: center; gap: 6px; padding: 2px 4px 5px; margin-bottom: 4px; border-bottom: 1px dashed var(--b3-border-color); font-weight: 600; font-size: 12px; }
+.cm-editor .syfe-tq-colhead em { margin-left: auto; font-style: normal; font-weight: 400; opacity: 0.65; }
 .cm-editor .syfe-tq-tablewrap { overflow-x: auto; }
 .cm-editor .syfe-tq-table { width: 100%; border-collapse: collapse; font-size: 12px; }
 .cm-editor .syfe-tq-table th, .cm-editor .syfe-tq-table td { padding: 4px 8px; border: 1px solid var(--b3-border-color); text-align: left; vertical-align: top; }

@@ -1338,6 +1338,8 @@ import {createPlannerContextDockConfig} from "./planner/context-dock";
 import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
 import {openNewMdTaskDialog, refreshMdTasksNow, runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
+import {DEFAULT_MD_TASK_SETTINGS, parseMdTaskLine, type MdTask, type MdTaskSettings} from "./planner/md-tasks";
+import {runTasksQueryOnTasks} from "./utils/tasks-query";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {normalizeTodaySectionOrder} from "./planner/today-sections";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
@@ -6868,6 +6870,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     autoConfirmDialogForTest(delayMs?: number): Promise<boolean> {
         return autoConfirmDialogForTest(delayMs);
+    }
+
+    runTasksQueryLinesForTest(source: string, rawTasks: string[], settingsPatch: Partial<MdTaskSettings> = {}, today = "2026-12-21", path = "/data/tasks-344.md"): any {
+        const settings: MdTaskSettings = {...DEFAULT_MD_TASK_SETTINGS, ...settingsPatch};
+        const tasks = rawTasks
+            .map((raw, i) => parseMdTaskLine(raw, path, i + 1, "", settings.customStatuses || []))
+            .filter(Boolean) as MdTask[];
+        const res = runTasksQueryOnTasks(source, tasks, settings, {today, scanned: tasks.length});
+        return {
+            ok: res.ok,
+            errors: res.errors,
+            tasks: res.tasks.map(t => t.title),
+            total: res.total,
+            layout: res.layout,
+            groupBy: res.groupBy,
+            groupByExpr: res.groupByExpr,
+            groupReverse: res.groupReverse,
+            groups: res.groups ? res.groups.map(g => ({label: g.label, count: g.tasks.length})) : null,
+            sorts: res.sorts,
+            hideGroupCount: res.hideGroupCount,
+            hideTags: res.hideTags,
+            hideId: res.hideId,
+            hideDependsOn: res.hideDependsOn,
+            hidePriority: res.hidePriority,
+            hideRecurrence: res.hideRecurrence,
+            hiddenDates: res.hiddenDates,
+            instructions: res.instructions,
+        };
     }
 
     flushTracetime(): Promise<void> {

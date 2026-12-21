@@ -11,7 +11,7 @@ import {
     type MdTask,
     type MdTaskSettings,
 } from "../planner/md-tasks";
-import {invalidateTasksQueryScanCache, runTasksQuery, statusLabel, taskFieldValue, type TasksQueryResult} from "../utils/tasks-query";
+import {invalidateTasksQueryScanCache, runTasksQuery, statusLabel, taskFieldValue, type TasksQueryGroup, type TasksQueryResult} from "../utils/tasks-query";
 import {basename} from "../utils/path";
 
 const OPEN_FENCE = /^\s*(`{3,}|~{3,})\s*tasks?\s*$/i;
@@ -89,27 +89,30 @@ function taskBadges(t: MdTask, today: string, result: TasksQueryResult, byId: Ma
     if (t.status !== "todo" || (t.statusChar && t.statusChar !== " ")) {
         out.push(`<span class="syfe-tq-badge syfe-tq-status ${statusClass(t)}">${esc(t.statusName || statusLabel(t.status))}</span>`);
     }
-    if (t.due) {
+    if (t.due && !result.hiddenDates.includes("due")) {
         const overdue = t.status !== "done" && t.status !== "cancelled" && t.due < today;
         out.push(`<span class="syfe-tq-badge syfe-tq-due${overdue ? " is-overdue" : ""}" title="📅 ${escAttr(t.due)}">📅 ${esc(shortDate(t.due, today))}</span>`);
     }
-    if (t.scheduled) {
+    if (t.scheduled && !result.hiddenDates.includes("scheduled")) {
         out.push(`<span class="syfe-tq-badge" title="⏳ ${escAttr(t.scheduled)}">⏳ ${esc(shortDate(t.scheduled, today))}</span>`);
     }
-    if (t.start) {
+    if (t.start && !result.hiddenDates.includes("start")) {
         out.push(`<span class="syfe-tq-badge" title="🛫 ${escAttr(t.start)}">🛫 ${esc(shortDate(t.start, today))}</span>`);
     }
-    if (t.priority) {
+    if (t.priority && !result.hidePriority) {
         const label = t.priority === "highest" ? "🔺" : t.priority === "high" ? "⏫" : t.priority === "medium" ? "🔼" : t.priority === "low" ? "🔽" : "⏬";
         out.push(`<span class="syfe-tq-badge syfe-tq-pri" title="优先级：${escAttr(t.priority)}">${label}</span>`);
     }
-    if (!result.shortMode && t.tags.length) {
+    if (!result.shortMode && !result.hideTags && t.tags.length) {
         out.push(t.tags.map(tag => `<span class="syfe-tq-badge syfe-tq-tag">#${esc(tag)}</span>`).join(""));
     }
-    if (!result.shortMode && t.recurrence) {
+    if (!result.shortMode && !result.hideId && t.taskId) {
+        out.push(`<span class="syfe-tq-badge syfe-tq-id" title="任务 ID">🆔 ${esc(t.taskId)}</span>`);
+    }
+    if (!result.shortMode && !result.hideRecurrence && t.recurrence) {
         out.push(`<span class="syfe-tq-badge" title="重复：${escAttr(t.recurrence)}">↻</span>`);
     }
-    if (!result.shortMode && t.dependsOn.length) {
+    if (!result.shortMode && !result.hideDependsOn && t.dependsOn.length) {
         const blocked = t.dependsOn.filter(id => {
             const dep = byId.get(id);
             return !!dep && dep.status !== "done" && dep.status !== "cancelled";
@@ -155,6 +158,8 @@ function tableCellHTML(t: MdTask, column: string, today: string): string {
     if (col === "tags") return esc(t.tags.map(x => `#${x}`).join(" "));
     if (col === "recurrence") return esc(t.recurrence || "");
     if (col === "id") return esc(t.taskId || "");
+    if (col === "root") return esc(String(taskFieldValue(t, "root", today) || ""));
+    if (col === "backlink") return esc(String(taskFieldValue(t, "backlink", today) || ""));
     if (col === "urgency") return esc(String(Math.round(Number(taskFieldValue(t, "urgency", today)) || 0)));
     return "";
 }
@@ -170,12 +175,21 @@ function renderTableView(tasks: MdTask[], today: string, result: TasksQueryResul
         created: "创建", done: "完成", cancelled: "取消", priority: "优先级", status: "状态",
         "status.name": "状态", "status.symbol": "符号", path: "路径", folder: "目录",
         filename: "文件", heading: "标题", tags: "标签", recurrence: "重复", id: "ID", urgency: "紧迫度",
+        root: "根目录", backlink: "回链",
     };
     const head = cols.map(c => `<th>${esc(headers[c] || c)}</th>`).join("");
     const rows = tasks.map(t => `<tr class="syfe-tq-trow${t.status === "done" ? " is-done" : ""}" data-tq-path="${escAttr(t.path)}" data-tq-line="${t.line}">
         ${cols.map(c => `<td>${tableCellHTML(t, c, today)}</td>`).join("")}
     </tr>`).join("");
     return `<div class="syfe-tq-tablewrap"><table class="syfe-tq-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+function renderColumnsHTML(groups: TasksQueryGroup[], today: string, result: TasksQueryResult, byId: Map<string, MdTask>): string {
+    const cols = groups.map(g => `<section class="syfe-tq-col" data-tq-group="${escAttr(g.label)}">
+        <div class="syfe-tq-colhead"><span>${esc(g.label)}</span>${result.hideGroupCount ? "" : `<em>${g.tasks.length}</em>`}</div>
+        ${renderListView(g.tasks, today, result, byId)}
+    </section>`).join("");
+    return `<div class="syfe-tq-cols">${cols}</div>`;
 }
 
 function renderBodyHTML(result: TasksQueryResult, today: string): string {
@@ -192,11 +206,13 @@ function renderBodyHTML(result: TasksQueryResult, today: string): string {
     for (const t of result.tasks) if (t.taskId) byId.set(t.taskId, t);
     if (!result.tasks.length) {
         parts.push(`<div class="syfe-tq-empty">没有匹配的任务</div>`);
+    } else if (result.layout === "columns" && result.groups && result.groups.length) {
+        parts.push(renderColumnsHTML(result.groups, today, result, byId));
     } else if (result.layout === "table") {
         parts.push(renderTableView(result.tasks, today, result));
     } else if (result.groups && result.groups.length) {
         parts.push(result.groups.map(g => `<section class="syfe-tq-group">
-            <div class="syfe-tq-grouphead"><span>${esc(g.label)}</span><em>${g.tasks.length}</em></div>
+            <div class="syfe-tq-grouphead"><span>${esc(g.label)}</span>${result.hideGroupCount ? "" : `<em>${g.tasks.length}</em>`}</div>
             ${renderListView(g.tasks, today, result, byId)}
         </section>`).join(""));
     } else {
