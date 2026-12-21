@@ -915,6 +915,145 @@ export async function splitAudioFile(
     return paths;
 }
 
+/** 按章节切分的一段：从 startSeconds 开始，产物文件名使用章节标题。 */
+export interface AudioSplitCut {
+    startSeconds: number;
+    title: string;
+}
+
+export interface AudioCutRange {
+    startFrame: number;
+    endFrame: number;
+    cut: AudioSplitCut | null;
+}
+
+/** 从媒体标记中取章节切点（忽略书签；按时间升序）。参考 SplitService.chapterCutsOf。 */
+export function chapterCutsFromMarks(
+    marks: ReadonlyArray<{t?: number; time?: number; kind?: string; label?: string; title?: string}>,
+): AudioSplitCut[] {
+    return (marks || [])
+        .filter(mark => String((mark as any)?.kind || "") === "chapter")
+        .map(mark => ({
+            startSeconds: Number((mark as any)?.t ?? (mark as any)?.time),
+            title: String((mark as any)?.label ?? (mark as any)?.title ?? "").trim(),
+        }))
+        .filter(cut => Number.isFinite(cut.startSeconds) && cut.startSeconds >= 0)
+        .sort((a, b) => a.startSeconds - b.startSeconds);
+}
+
+/** 把章节切点换算成帧区间：0 到首个章节也会成为独立片段；重复/越界切点忽略，0 秒章节可命名第一段。 */
+export function computeAudioCutRanges(
+    cuts: readonly AudioSplitCut[],
+    sampleRate: number,
+    totalFrames: number,
+): AudioCutRange[] {
+    const sr = Math.max(1, Math.floor(Number(sampleRate) || 1));
+    const total = Math.max(0, Math.floor(Number(totalFrames) || 0));
+    const byStart = new Map<number, AudioSplitCut | null>([[0, null]]);
+    for (const cut of cuts || []) {
+        const seconds = Number(cut?.startSeconds);
+        if (!Number.isFinite(seconds) || seconds < 0) continue;
+        const start = Math.floor(seconds * sr);
+        if (start < 0 || start >= total) continue;
+        const existing = byStart.get(start);
+        if (existing === undefined || (start === 0 && existing === null)) {
+            byStart.set(start, {startSeconds: Math.max(0, Number(cut.startSeconds) || 0), title: String(cut.title || "")});
+        }
+    }
+    const entries = [...byStart.entries()].sort(([a], [b]) => a - b);
+    return entries.map(([startFrame, cut], index) => ({
+        startFrame,
+        endFrame: entries[index + 1]?.[0] ?? total,
+        cut,
+    }));
+}
+
+/** 参考 audio-recorder utils/fileNames.toFileNameSegment：清洗章节标题为安全文件名片段。 */
+export function toAudioFileNameSegment(text: string, fallback: string): string {
+    const cleaned = String(text ?? "")
+        .replace(/[\\/:*?"<>|]/g, "-")
+        .replace(/\./g, "-")
+        .replace(/-+/g, "-")
+        .replace(/^[\s-]+|[\s-]+$/g, "")
+        .trim();
+    return cleaned || fallback;
+}
+
+function uniqueAudioFileNameSegment(name: string, taken: Set<string>): string {
+    let candidate = name;
+    let counter = 2;
+    while (taken.has(candidate)) {
+        candidate = `${name}-${counter}`;
+        counter++;
+    }
+    taken.add(candidate);
+    return candidate;
+}
+
+/** 按章节切点把已解码音频切成多段（WAV），每段带对应章节标题；没有有效切点时抛错。 */
+export function splitAudioChannelsByCuts(
+    buffer: AudioBuffer | AudioChannelData,
+    cuts: readonly AudioSplitCut[],
+    wavFormat: WavSampleFormat | string = WavSampleFormat.Int16,
+): AudioSplitPart[] {
+    if (!cuts || !cuts.length) throw new Error("当前音频没有可用于切分的章节");
+    const sampleRate = sampleRateOf(buffer);
+    const source = copyChannels(buffer);
+    const totalFrames = source[0]?.length || 0;
+    if (!totalFrames) throw new Error("音频没有可切分的内容");
+    const ranges = computeAudioCutRanges(cuts, sampleRate, totalFrames);
+    const validCuts = ranges.filter(range => range.startFrame < totalFrames && range.cut !== null);
+    if (!validCuts.length) {
+        throw new Error("章节切点都不在音频时长内");
+    }
+    const parts: AudioSplitPart[] = [];
+    let index = 1;
+    for (const range of ranges) {
+        if (range.startFrame >= totalFrames) continue;
+        const endFrame = Math.min(totalFrames, range.endFrame);
+        if (endFrame <= range.startFrame) continue;
+        const channels = source.map(ch => ch.subarray(range.startFrame, endFrame));
+        const bytes = encodeWav(channels, sampleRate, wavFormat);
+        parts.push({
+            index,
+            start: range.startFrame / sampleRate,
+            end: endFrame / sampleRate,
+            channels,
+            sampleRate,
+            bytes,
+        });
+        index += 1;
+    }
+    return parts;
+}
+
+/** 按章节切点切分音频文件：文件名用章节标题（非法字符替换/重名追加 -2），无标题回退 base-序号。 */
+export async function splitAudioFileByCuts(
+    audioPath: string,
+    cuts: readonly AudioSplitCut[],
+    outDir?: string,
+    wavFormat: WavSampleFormat | string = WavSampleFormat.Int16,
+): Promise<string[]> {
+    if (!cuts || !cuts.length) throw new Error("当前音频没有可用于切分的章节");
+    const data = await readBinaryFile(audioPath);
+    const buffer = await decodeAudioBuffer(data);
+    const parts = splitAudioChannelsByCuts(buffer, cuts, wavFormat);
+    const base = basename(audioPath).replace(/\.[^.]+$/, "");
+    const dir = resolveOutputDir(audioPath, outDir);
+    const ranges = computeAudioCutRanges(cuts, buffer.sampleRate, buffer.length);
+    const taken = new Set<string>();
+    const paths: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+        const cut = ranges[i]?.cut || null;
+        const fallback = `${base}-${i + 1}`;
+        const segment = toAudioFileNameSegment(cut?.title || "", fallback);
+        const uniqueSegment = uniqueAudioFileNameSegment(segment, taken);
+        const target = `${dir}/${uniqueSegment}.wav`;
+        paths.push(await writeAudioBytes(target, parts[i].bytes));
+    }
+    return paths;
+}
+
 export function audioDurationOf(buffer: AudioBuffer | AudioChannelData): number {
     const sr = sampleRateOf(buffer);
     const frames = isAudioBuffer(buffer)

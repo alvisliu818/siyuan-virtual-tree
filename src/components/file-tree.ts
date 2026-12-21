@@ -1,6 +1,7 @@
 import {Menu, Dialog, confirm, showMessage, IMenu} from "siyuan";
 import {readDir, renameFile, mkdir, writeFile, lsNotebooks, listDocsByPath, importStdMd, readBinaryFile, uploadAsset, insertBlockAtDocTop, removeFile, moveEntry, copyEntry} from "../api/file";
 import {renameVersionTracking, deleteVersionTracking} from "../version-control/file-versions";
+import {migrateAudioMediaPaths} from "../utils/audio-media-rename";
 import {openSafeRenameDialog} from "./safe-rename-dialog";
 import {collectNoteAttachments} from "../utils/delete-cleanup";
 import {maybeOfferDeleteCleanup} from "./delete-cleanup-dialog";
@@ -782,6 +783,15 @@ async function movePathWithReferenceUpdates(path: string, newPath: string, isDir
         renameVersionTracking(path, newPath, isDir);
     } catch (e) {
         console.warn("[siyuan-file-editor] 迁移本地版本历史失败:", e);
+    }
+    // 音频媒体数据（sidecar、媒体标记/章节、音乐库、转写队列）随重命名/移动迁移（失败不阻断移动）
+    try {
+        const migrated = await migrateAudioMediaPaths(path, newPath);
+        if (migrated.errors.length) {
+            console.warn("[siyuan-file-editor] 迁移音频媒体数据存在错误:", migrated.errors);
+        }
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 迁移音频媒体数据失败:", e);
     }
     let result = {files: 0, links: 0, errors: [] as string[]};
     if (sources.length) {
