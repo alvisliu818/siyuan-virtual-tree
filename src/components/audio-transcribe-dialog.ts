@@ -79,6 +79,15 @@ import {
     effectivePostProcessTask,
     normalizeLlmPostProcessTask,
 } from "../utils/audio-transcribe-postprocess";
+import {
+    isPostProcessPromptTask,
+    loadPostProcessProfileConfig,
+    postProcessPromptTaskLabel,
+    selectPostProcessProfile,
+    savePostProcessProfileConfig,
+    type AudioPostProcessProfileConfig,
+} from "../utils/audio-postprocess-profiles";
+import {openPostProcessProfilesDialog} from "./postprocess-profiles-dialog";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -118,7 +127,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             <div class="syfe-audio-transcribe__grid">
                 <label>转写引擎
                     <select class="b3-select" id="syfe-transcribe-engine">
-                        <option value="openai">OpenAI 兼容 Whisper / Mistral</option>
+                        <option value="openai">OpenAI 兼容 Whisper</option>
+                        <option value="voxtral">Mistral Voxtral</option>
                         <option value="deepgram">Deepgram</option>
                         <option value="gemini">Google Gemini</option>
                     </select>
@@ -168,7 +178,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                         分片大小上限（MB，1–24）
                         <input class="b3-text-field" id="syfe-transcribe-chunkmb" type="number" min="1" max="24" step="1" value="24">
                     </label>
-                    <label class="syfe-audio-transcribe__wide" title="每行一个专有名词/术语，也可直接粘贴 Markdown 列表；按引擎限额注入（Whisper 224 token 提示窗口、Deepgram Nova-3 keyterm / 旧模型 keywords、Gemini 指令上下文）">
+                    <label class="syfe-audio-transcribe__wide" title="每行一个专有名词/术语，也可直接粘贴 Markdown 列表；按引擎限额注入（Whisper 224 token 提示窗口、Deepgram Nova-3 keyterm / 旧模型 keywords、Gemini 指令上下文、Mistral Voxtral context_bias 最多 100 条）">
                         自定义词典（每行一个词，支持 Markdown 列表）
                         <textarea class="b3-text-field" id="syfe-transcribe-dictionary" rows="2" placeholder="Kubernetes&#10;思源笔记"></textarea>
                         <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-dict-hint"></span>
@@ -202,7 +212,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 </details>
             </div>
             <div class="syfe-audio-transcribe__opts">
-                <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini 支持）</label>
+                <label><input type="checkbox" id="syfe-transcribe-diarize"> 区分说话人（Deepgram / Gemini / Mistral Voxtral 支持）</label>
                 <label title="转写完成后用默认 AI 对话模型执行后处理；失败时保留原始转写。整理/自定义作用于 Markdown/TXT/JSON，翻译另存译文文件（支持全部格式）">
                     LLM 后处理
                     <select class="b3-select syfe-audio-transcribe__posttask" id="syfe-transcribe-posttask">
@@ -230,6 +240,18 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                         LLM 输出 token 上限
                         <input class="b3-text-field" id="syfe-transcribe-llmtokens" type="number" min="512" max="200000" step="1" value="4096">
                     </label>
+                </div>
+                <div class="syfe-audio-transcribe__grid">
+                    <label class="syfe-audio-transcribe__wide" title="每个任务可维护多个命名提示词档案并绑定 .md 来源笔记；选中档案后优先于下方手填提示词与内置默认">
+                        当前任务提示词档案
+                        <select class="b3-select" id="syfe-transcribe-postprofile">
+                            <option value="">不使用档案（沿用下方手填提示词/内置默认）</option>
+                        </select>
+                        <span class="syfe-audio-transcribe__hint" id="syfe-transcribe-postprofile-hint"></span>
+                    </label>
+                </div>
+                <div class="syfe-audio-transcribe__actions">
+                    <button class="b3-button b3-button--outline" id="syfe-transcribe-postprofile-manage">管理提示词档案…</button>
                 </div>
                 <details class="syfe-audio-transcribe__prompts">
                     <summary>高级：自定义后处理提示词（留空使用内置默认）</summary>
@@ -366,6 +388,9 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const summaryPromptInput = el.querySelector("#syfe-transcribe-summary-prompt") as HTMLTextAreaElement;
     const translatePromptInput = el.querySelector("#syfe-transcribe-translate-prompt") as HTMLTextAreaElement;
     const customPromptInput = el.querySelector("#syfe-transcribe-custom-prompt") as HTMLTextAreaElement;
+    const postProfileSel = el.querySelector("#syfe-transcribe-postprofile") as HTMLSelectElement;
+    const postProfileHintEl = el.querySelector("#syfe-transcribe-postprofile-hint") as HTMLElement;
+    const postProfileManageBtn = el.querySelector("#syfe-transcribe-postprofile-manage") as HTMLButtonElement;
     const autoChaptersInput = el.querySelector("#syfe-transcribe-autochapters") as HTMLInputElement;
     const advancedInput = el.querySelector("#syfe-transcribe-advanced") as HTMLInputElement;
     const ratioInput = el.querySelector("#syfe-transcribe-ratio") as HTMLInputElement;
@@ -442,6 +467,35 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     let probedDuration: number | null = null;
     let probedDurationPromise: Promise<number | null> | null = null;
     const costModels = {summaryModel: "", chapterModel: ""};
+    let postProcessConfig: AudioPostProcessProfileConfig = {version: 1, profiles: [], selected: {}};
+
+    const currentPromptTask = () => {
+        const raw = postTaskSel.value;
+        return isPostProcessPromptTask(raw) ? raw : null;
+    };
+    const renderPostProcessProfileSelect = () => {
+        const task = currentPromptTask();
+        if (!task) {
+            postProfileSel.innerHTML = `<option value="">先选择 LLM 后处理任务</option>`;
+            postProfileSel.disabled = true;
+            postProfileHintEl.textContent = "";
+            return;
+        }
+        postProfileSel.disabled = false;
+        const profiles = postProcessConfig.profiles.filter(p => p.task === task);
+        const selectedId = String(postProcessConfig.selected[task] || "");
+        postProfileSel.innerHTML = `<option value="">不使用档案（沿用下方手填提示词/内置默认）</option>` +
+            profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}${p.sourcePath ? "（来源笔记）" : ""}</option>`).join("");
+        postProfileSel.value = profiles.some(p => p.id === selectedId) ? selectedId : "";
+        const selected = profiles.find(p => p.id === selectedId);
+        if (!selected) {
+            postProfileHintEl.textContent = `未选择 ${postProcessPromptTaskLabel(task)} 档案：沿用下方手填提示词或内置默认`;
+        } else if (selected.sourcePath) {
+            postProfileHintEl.textContent = `每次后处理前读取来源笔记 ${selected.sourcePath} 正文（忽略 frontmatter）；失败沿用上次缓存`;
+        } else {
+            postProfileHintEl.textContent = `使用提示词档案「${selected.name}」（优先于下方手填提示词与内置默认）`;
+        }
+    };
 
     const readPostTask = () => postTaskSel.value === "off"
         ? null
@@ -567,6 +621,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         showCostInput.checked = s.showCostEstimates !== false;
         updatePostOptsVisibility();
         updateNoteOptsVisibility();
+        renderPostProcessProfileSelect();
         syncMoreAutoOpen();
     };
 
@@ -1365,6 +1420,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         renderParticipantProfileUI();
     };
     const participantReady = reloadParticipantState(false);
+    void loadPostProcessProfileConfig(plugin).then(cfg => {
+        postProcessConfig = cfg;
+        renderPostProcessProfileSelect();
+    });
     void loadAudioTranscribeSettings(plugin).then(s => {
         loaded = s;
         fillForm(s);
@@ -1413,7 +1472,26 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     dictSourceInput.addEventListener("change", updateDictSourceHint);
     postTaskSel.addEventListener("change", () => {
         updatePostOptsVisibility();
+        renderPostProcessProfileSelect();
         void updateCostInfo();
+    });
+    postProfileSel.addEventListener("change", () => {
+        const task = currentPromptTask();
+        if (!task) return;
+        postProcessConfig = selectPostProcessProfile(postProcessConfig, task, postProfileSel.value);
+        renderPostProcessProfileSelect();
+        void savePostProcessProfileConfig(plugin, postProcessConfig).catch(e => {
+            statusEl.textContent = `保存提示词档案选择失败：${e?.message || e}`;
+        });
+    });
+    postProfileManageBtn.addEventListener("click", () => {
+        openPostProcessProfilesDialog(plugin, {
+            task: currentPromptTask() || "cleanup",
+            onChange: next => {
+                postProcessConfig = next;
+                renderPostProcessProfileSelect();
+            },
+        });
     });
     targetLangInput.addEventListener("change", () => void updateCostInfo());
     llmTokensInput.addEventListener("change", () => void updateCostInfo());

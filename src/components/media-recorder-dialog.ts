@@ -1685,7 +1685,8 @@ export function openQuickNoteDialog(plugin?: any): void {
                     <label>转写引擎
                         <select class="b3-select" id="syfe-quicknote-engine-select">
                             <option value="">跟随录音转写引擎（默认）</option>
-                            <option value="openai">OpenAI 兼容 Whisper / Mistral</option>
+                            <option value="openai">OpenAI 兼容 Whisper</option>
+                            <option value="voxtral">Mistral Voxtral</option>
                             <option value="deepgram">Deepgram</option>
                             <option value="gemini">Google Gemini</option>
                         </select>
