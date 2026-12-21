@@ -9,7 +9,7 @@ import {
     DEFAULT_LLM_TRANSLATE_PROMPT,
     type LlmPostProcessTask,
 } from "./audio-transcribe-postprocess";
-import {normalizeProfileSourcePath, resolveProfileText} from "./audio-profile-notes";
+import {normalizeProfileSourcePath, resolveProfileText, type ResolvedProfileText} from "./audio-profile-notes";
 
 export const AUDIO_POSTPROCESS_PROFILES_KEY = "audio-postprocess-profiles.json";
 export const POSTPROCESS_PROMPT_TASKS: readonly LlmPostProcessTask[] = ["cleanup", "summary", "translate", "custom"];
@@ -223,6 +223,33 @@ export interface ResolvedPostProcessPrompt {
     noteSource?: "typed" | "note" | "fallback";
     notePath?: string;
     error?: string;
+}
+
+/** 运行前刷新所有 note-backed 后处理档案正文；读取失败保留缓存正文并返回 unread。 */
+export async function syncPostProcessProfileNotes(configInput: AudioPostProcessProfileConfig): Promise<{config: AudioPostProcessProfileConfig; changed: boolean; unread: string[]}> {
+    const config = normalizePostProcessProfileConfig(configInput);
+    const cache = new Map<string, ResolvedProfileText>();
+    const unread: string[] = [];
+    let changed = false;
+    const profiles = await Promise.all(config.profiles.map(async profile => {
+        if (!profile.sourcePath) return profile;
+        let resolved = cache.get(profile.sourcePath);
+        if (!resolved) {
+            resolved = await resolveProfileText(profile.sourcePath, profile.prompt);
+            cache.set(profile.sourcePath, resolved);
+        }
+        if (resolved.source === "fallback") unread.push(profile.id);
+        if (resolved.source !== "note") return profile;
+        const prompt = resolved.text.trim().slice(0, MAX_PROMPT_LENGTH);
+        if (!prompt || prompt === profile.prompt) return profile;
+        changed = true;
+        return {...profile, prompt};
+    }));
+    return {
+        config: normalizePostProcessProfileConfig({version: 1, profiles, selected: config.selected}),
+        changed,
+        unread,
+    };
 }
 
 /** 任务运行时解析提示词：所选档案若绑定 .md 来源笔记，先读取最新正文并写回缓存；失败沿用缓存并返回 error 提示。 */

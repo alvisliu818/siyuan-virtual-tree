@@ -1779,6 +1779,12 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     }
                     await saveModel(path, opts);
                     updateDirtyUI(false);
+                    // 音频档案来源笔记保存后刷新 note-backed 缓存（章节指引/润色/后处理/参与者/词典）
+                    try {
+                        window.dispatchEvent(new CustomEvent("syfe:note-saved", {detail: {path}}));
+                    } catch {
+                        // 非浏览器环境忽略
+                    }
                     // current-view:frontmatter/规则变化检测(off=不处理 / notify=提示 / auto=自动切换)
                     if (self._model && !self.data?.mode) {
                         const nextRule = resolveCurrentViewMode(path, self._model.getValue());
