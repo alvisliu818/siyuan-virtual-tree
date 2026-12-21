@@ -34886,3 +34886,48 @@ body.syfe-statusbar-max #status {
 .syfe-git-merge__steps { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.7; color: var(--b3-theme-on-surface); }
 .syfe-git-merge__ok { padding: 8px 10px; border-radius: 6px; background: color-mix(in srgb, #2e7d32 12%, transparent); font-size: 13px; color: var(--b3-theme-on-surface); }
 .syfe-git-merge__hint { margin-top: 10px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
+
+/* ===== Git 三窗格冲突合并对话框（obsidian-git 冲突侧栏按功能并入） ===== */
+.syfe-gitconf { display: flex; gap: 10px; height: min(70vh, 660px); min-height: 420px; font-size: 13px; color: var(--b3-theme-on-surface); }
+.syfe-gitconf__side { width: 230px; flex: 0 0 230px; display: flex; flex-direction: column; gap: 6px; border-right: 1px solid var(--b3-border-color); padding-right: 10px; overflow: hidden; }
+.syfe-gitconf__side-title { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface-light); }
+.syfe-gitconf__side-title--blocks { margin-top: 8px; }
+.syfe-gitconf__files, .syfe-gitconf__blocks { display: flex; flex-direction: column; gap: 4px; overflow: auto; }
+.syfe-gitconf__files { flex: 1 1 auto; }
+.syfe-gitconf__blocks { flex: 0 0 auto; max-height: 42%; }
+.syfe-gitconf__file, .syfe-gitconf__block { display: flex; align-items: center; justify-content: space-between; gap: 6px; text-align: left; border: 1px solid var(--b3-border-color); border-radius: 4px; padding: 5px 8px; font-size: 12px; cursor: pointer; color: var(--b3-theme-on-surface); background: var(--b3-theme-background); word-break: break-all; }
+.syfe-gitconf__file:hover, .syfe-gitconf__block:hover { border-color: var(--b3-theme-primary); }
+.syfe-gitconf__file.is-active, .syfe-gitconf__block.is-active { border-color: var(--b3-theme-primary); background: color-mix(in srgb, var(--b3-theme-primary) 12%, transparent); color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-gitconf__block-choice { flex: 0 0 auto; font-size: 11px; font-weight: 400; color: var(--b3-theme-on-surface-light); }
+.syfe-gitconf__main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.syfe-gitconf__head { display: flex; flex-direction: column; gap: 6px; }
+.syfe-gitconf__title { font-weight: 600; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-gitconf__nav { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.syfe-gitconf__pos { font-size: 12px; font-weight: 600; color: var(--b3-theme-on-surface-light); }
+.syfe-gitconf__spacer { flex: 1 1 auto; }
+.syfe-gitconf__btn { border: 1px solid var(--b3-border-color); border-radius: 4px; padding: 2px 8px; font-size: 12px; line-height: 1.6; cursor: pointer; color: var(--b3-theme-on-surface); background: var(--b3-theme-background); }
+.syfe-gitconf__btn:hover:not(:disabled) { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
+.syfe-gitconf__btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.syfe-gitconf__panes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; min-height: 170px; max-height: 240px; }
+.syfe-gitconf__pane { display: flex; flex-direction: column; border: 1px solid var(--b3-border-color); border-radius: 5px; overflow: hidden; background: var(--b3-theme-background); }
+.syfe-gitconf__pane-title { padding: 4px 8px; font-size: 12px; font-weight: 600; background: var(--b3-theme-surface-lighter); border-bottom: 1px solid var(--b3-border-color); }
+.syfe-gitconf__pane--ours .syfe-gitconf__pane-title { color: #2e7d32; }
+.syfe-gitconf__pane--base .syfe-gitconf__pane-title { color: #6d4c41; }
+.syfe-gitconf__pane--theirs .syfe-gitconf__pane-title { color: #1565c0; }
+.syfe-gitconf__pane pre { margin: 0; padding: 6px 8px; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; overflow: auto; flex: 1 1 auto; }
+.syfe-gitconf__missing { color: var(--b3-theme-on-surface-light); font-style: italic; }
+.syfe-gitconf__notice { grid-column: 1 / -1; padding: 14px; border: 1px dashed var(--b3-border-color); border-radius: 5px; color: var(--b3-theme-on-surface-light); font-size: 13px; }
+.syfe-gitconf__notice--error { color: var(--b3-theme-error, #c62828); border-color: color-mix(in srgb, #c62828 45%, var(--b3-border-color)); }
+.syfe-gitconf__choices { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.syfe-gitconf__choices-label { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-gitconf__choice { border: 1px solid var(--b3-border-color); border-radius: 4px; padding: 3px 10px; font-size: 12px; cursor: pointer; color: var(--b3-theme-on-surface); background: var(--b3-theme-background); }
+.syfe-gitconf__choice:hover:not(:disabled) { border-color: var(--b3-theme-primary); }
+.syfe-gitconf__choice.is-active { border-color: var(--b3-theme-primary); background: color-mix(in srgb, var(--b3-theme-primary) 14%, transparent); color: var(--b3-theme-primary); font-weight: 600; }
+.syfe-gitconf__choice:disabled { opacity: 0.4; cursor: not-allowed; }
+.syfe-gitconf__result-head { display: flex; align-items: center; gap: 8px; }
+.syfe-gitconf__result-title { font-size: 12px; font-weight: 600; }
+.syfe-gitconf__result-state { flex: 1 1 auto; font-size: 12px; color: var(--b3-theme-on-surface-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-gitconf__result { flex: 1 1 auto; min-height: 120px; width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--b3-border-color); border-radius: 5px; padding: 8px; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.55; color: var(--b3-theme-on-surface); background: var(--b3-theme-background); }
+.syfe-gitconf__foot { display: flex; align-items: center; gap: 8px; }
+.syfe-gitconf__hint { font-size: 12px; color: var(--b3-theme-on-surface-light); }
+.syfe-gitconf__empty { padding: 6px 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }

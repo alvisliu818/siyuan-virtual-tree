@@ -3,19 +3,23 @@
 // 不依赖外部向量库：在本地把 Markdown 读进内存，按查询词做词频/IDF 关键词打分，
 // 叠加 vector-search 的本地特征哈希向量余弦相似度，再按分数排序返回片段。
 // 用户勾选「引用相关笔记」、Vault 工具调用或 RAG 搜索面板时才会扫描。
-// 限制：只扫 Markdown、单文件 512KB、默认最多 600 个文件；不解析思源原生 .sy 文档。
-import {readDir, readTextFile} from "../api/file";
+// 支持 Markdown / HTML / TXT 与（可选）PDF / Office 提取文本、图片 OCR 缓存。
+// 限制：Markdown 等单文件 512KB、默认最多 600 个文本文件；不解析思源原生 .sy 文档。
+import {readBinaryFile, readDir, readTextFile} from "../api/file";
 import {isNativeFsAvailable, nativeReadDir, nativeReadTextFile} from "../api/native-fs";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {vectorizeText, vectorQueryTerms, VECTOR_DIM} from "./vector-search";
 import {loadLocalStateJson, removeLocalState, saveLocalStateJson} from "./local-state";
 import {loadModelHub, type ModelProvider} from "../api/model-hub";
+import {getMediaMime} from "../constants";
+import {extractTextFromFile, readTextCacheEntry, textExtractKindOf} from "./text-extractor";
 import {
     clearJevRerankCache,
     rerankRagResultsWithDecision,
     resolveRagDecisionConfig,
     selectRagResultsUntilFound,
     type RagDecisionConfig,
+    type RagDecisionImage,
 } from "./rag-decision";
 
 export interface RagHit {
@@ -362,13 +366,19 @@ export interface AiRagConfig {
     decisionCandidateK: number;
     /** 搜索直到找到答案：开启后继续评估下一批，直到出现 >=2 分的候选或候选耗尽。 */
     searchUntilFound: boolean;
+    /** 索引 PDF / Office 提取文本与已有 OCR 缓存的图片（默认开启）。 */
+    indexAttachments: boolean;
 }
+
+export type RagContentType = "text" | "pdf" | "office" | "image";
 
 export interface RagChunk {
     index: number;
     text: string;
     start: number;
     end: number;
+    /** 来源内容类型：图片可触发多模态判定，PDF/Office 使用提取文本 */
+    contentType?: RagContentType;
 }
 
 export interface AiRagFileEntry {
@@ -393,6 +403,8 @@ export interface AiRagSyncResult {
     updated: number;
     removed: number;
     unchanged: number;
+    /** 图片尚未建立 OCR 缓存等原因主动跳过的数量 */
+    skipped: number;
     failedFiles: string[];
     errors: string[];
     updatedAt: number;
@@ -407,6 +419,7 @@ export interface LocalRagSearchResult {
     snippet: string;
     vectorScore?: number;
     lexicalScore?: number;
+    contentType?: RagContentType;
     /** 判定模型给出的相关度评分（0-3）；回退或未启用时不存在 */
     jevScore?: number;
 }
@@ -440,6 +453,7 @@ export function defaultAiRagConfig(): AiRagConfig {
         decisionGeminiProviderId: "",
         decisionCandidateK: 12,
         searchUntilFound: false,
+        indexAttachments: true,
     };
 }
 
@@ -490,6 +504,7 @@ export function normalizeAiRagConfig(raw: any): AiRagConfig {
         decisionGeminiProviderId: typeof raw?.decisionGeminiProviderId === "string" ? raw.decisionGeminiProviderId.trim() : "",
         decisionCandidateK: clampInt(raw?.decisionCandidateK, 1, 60, def.decisionCandidateK),
         searchUntilFound: raw?.searchUntilFound === true,
+        indexAttachments: raw?.indexAttachments !== false,
     };
 }
 
@@ -525,6 +540,10 @@ export async function saveAiRagConfig(raw: AiRagConfig): Promise<AiRagConfig> {
     return config;
 }
 
+function normalizeRagContentType(raw: unknown): RagContentType {
+    return raw === "pdf" || raw === "office" || raw === "image" ? raw : "text";
+}
+
 function sanitizeRagIndex(raw: any): AiRagIndex | null {
     if (!raw || raw.version !== 1 || !Array.isArray(raw.files)) return null;
     const files: AiRagFileEntry[] = [];
@@ -534,11 +553,13 @@ function sanitizeRagIndex(raw: any): AiRagIndex | null {
         for (const c of item.chunks) {
             const text = String(c?.text || "").trim();
             if (!text) continue;
+            const contentType = normalizeRagContentType(c?.contentType);
             chunks.push({
                 index: chunks.length,
                 text,
                 start: Math.max(0, Number(c?.start) || 0),
                 end: Math.max(0, Number(c?.end) || 0),
+                ...(contentType !== "text" ? {contentType} : {}),
             });
         }
         if (!chunks.length) continue;
@@ -585,6 +606,19 @@ function isRagSource(path: string): boolean {
     return /\.(md|markdown|html|htm|txt)$/i.test(path);
 }
 
+/** 可由 text-extractor 提取文本的附件（PDF / Office / 图片 OCR 缓存等）。 */
+function isRagAttachment(path: string): boolean {
+    return !isRagSource(path) && textExtractKindOf(path) !== null;
+}
+
+function ragContentTypeOf(path: string): RagContentType {
+    const kind = textExtractKindOf(path);
+    if (kind === "pdf") return "pdf";
+    if (kind === "office") return "office";
+    if (kind === "image") return "image";
+    return "text";
+}
+
 function hashRagText(text: string): string {
     let h1 = 0x811c9dc5;
     let h2 = 0x01000193;
@@ -619,8 +653,9 @@ export function htmlToPlainTextText(html: string): string {
         .trim();
 }
 
-/** 扫描库内可索引文本文件（Markdown/HTML/TXT），按路径排序。 */
-export async function listRagSourceFiles(maxFiles = MAX_RAG_FILES): Promise<string[]> {
+/** 扫描库内可索引文件（Markdown/HTML/TXT，可选 PDF/Office/图片附件），按路径排序。 */
+export async function listRagSourceFiles(maxFiles = MAX_RAG_FILES, includeAttachments = true): Promise<string[]> {
+    const listed = (path: string) => isRagSource(path) || (includeAttachments && isRagAttachment(path));
     const paths: string[] = [];
     const seen = {done: 0};
     const ws = getWorkspacePath();
@@ -641,7 +676,7 @@ export async function listRagSourceFiles(maxFiles = MAX_RAG_FILES): Promise<stri
                     const name = ent.name.toLowerCase();
                     if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
                     await walkNative(full, `${sysDir}/${ent.name}`, depth + 1);
-                } else if (isRagSource(full)) {
+                } else if (listed(full)) {
                     seen.done++;
                     paths.push(full);
                 }
@@ -666,7 +701,7 @@ export async function listRagSourceFiles(maxFiles = MAX_RAG_FILES): Promise<stri
                 const name = ent.name.toLowerCase();
                 if (SKIP_DIRS.has(name) || ent.name.startsWith(".") || NATIVE_NOTEBOOK_RE.test(ent.name)) continue;
                 await walk(full, depth + 1);
-            } else if (isRagSource(full)) {
+            } else if (listed(full)) {
                 seen.done++;
                 paths.push(full);
             }
@@ -702,25 +737,57 @@ export function matchesRagFilters(path: string, config: AiRagConfig): boolean {
     return true;
 }
 
-async function readRagSourceText(path: string): Promise<string | null> {
-    try {
-        let raw = "";
-        const ws = getWorkspacePath();
-        if (ws && isNativeFsAvailable()) {
-            try {
-                raw = await nativeReadTextFile(toSystemPath(path, ws));
-            } catch {
+interface RagSourceRead {
+    text: string;
+    contentType: RagContentType;
+}
+
+type RagSourceReadResult = RagSourceRead | {skipped: true} | null;
+
+async function readRagSourceText(path: string, opts: {plugin?: any; includeAttachments?: boolean} = {}): Promise<RagSourceReadResult> {
+    if (isRagSource(path)) {
+        try {
+            let raw = "";
+            const ws = getWorkspacePath();
+            if (ws && isNativeFsAvailable()) {
+                try {
+                    raw = await nativeReadTextFile(toSystemPath(path, ws));
+                } catch {
+                    raw = await readTextFile(path);
+                }
+            } else {
                 raw = await readTextFile(path);
             }
-        } else {
-            raw = await readTextFile(path);
+            if (!raw || raw.length > MAX_FILE_BYTES) return null;
+            const text = /\.(html|htm)$/i.test(path) ? htmlToPlainTextText(raw) : raw.replace(/\r\n?/g, "\n");
+            return text.trim() ? {text, contentType: "text"} : null;
+        } catch {
+            return null;
         }
-        if (!raw || raw.length > MAX_FILE_BYTES) return null;
-        const text = /\.(html|htm)$/i.test(path) ? htmlToPlainTextText(raw) : raw.replace(/\r\n?/g, "\n");
-        return text.trim() ? text : null;
-    } catch {
-        return null;
     }
+    if (opts.includeAttachments === false) return null;
+    const kind = textExtractKindOf(path);
+    if (!kind) return null;
+    const host = opts.plugin || (globalThis as any)?.window?.syfePlugin;
+    if (kind === "image") {
+        // 图片不自动触发 OCR（避免同步索引时长时间占用），只索引已有 OCR 缓存。
+        try {
+            const cached = await readTextCacheEntry(host, path);
+            const text = String(cached?.text || "").replace(/\r\n?/g, "\n").trim();
+            if (!text) return {skipped: true};
+            if (text.length > MAX_FILE_BYTES) return {skipped: true};
+            return {text, contentType: "image"};
+        } catch {
+            return {skipped: true};
+        }
+    }
+    const entry = await extractTextFromFile(host, path, {
+        onStatus: () => undefined,
+    });
+    const text = String(entry?.text || "").replace(/\r\n?/g, "\n").trim();
+    if (!text) return null;
+    if (text.length > MAX_FILE_BYTES) throw new Error(`提取文本超过 ${MAX_FILE_BYTES} 字符`);
+    return {text, contentType: ragContentTypeOf(path)};
 }
 
 /** 按段落/句末边界切块，保留重叠；返回带字符区间的块列表。 */
@@ -772,6 +839,8 @@ export function chunkTextWithOffsets(text: string, chunkSize: number, chunkOverl
 export async function syncAiRagIndex(options: {
     config?: AiRagConfig;
     maxFiles?: number;
+    /** 文本提取与 OCR 缓存读取所需的插件实例；缺省取 window.syfePlugin。 */
+    plugin?: any;
     onProgress?: (done: number, total: number) => void;
 } = {}): Promise<AiRagSyncResult> {
     const config = normalizeAiRagConfig(options.config ?? await loadAiRagConfig());
@@ -781,7 +850,7 @@ export async function syncAiRagIndex(options: {
     if (old && paramsMatch) {
         for (const f of old.files) oldMap.set(f.path, f);
     }
-    const scanned = await listRagSourceFiles(Math.max(1, options.maxFiles || MAX_RAG_FILES));
+    const scanned = await listRagSourceFiles(Math.max(1, options.maxFiles || MAX_RAG_FILES), config.indexAttachments);
     const paths = scanned.filter(path => matchesRagFilters(path, config));
     const entries: AiRagFileEntry[] = [];
     const errors: string[] = [];
@@ -789,26 +858,48 @@ export async function syncAiRagIndex(options: {
     let added = 0;
     let updated = 0;
     let unchanged = 0;
+    let skipped = 0;
     const total = paths.length;
     for (let i = 0; i < paths.length; i++) {
         const path = paths[i];
         options.onProgress?.(i + 1, total);
-        const text = await readRagSourceText(path);
-        if (text === null) {
+        let read: RagSourceReadResult;
+        try {
+            read = await readRagSourceText(path, {
+                plugin: options.plugin,
+                includeAttachments: config.indexAttachments,
+            });
+        } catch (e: any) {
+            failedFiles.push(path);
+            errors.push(`${path}: ${e?.message || e}`);
+            const prev = oldMap.get(path);
+            if (prev) entries.push(prev);
+            continue;
+        }
+        if (read && "skipped" in read) {
+            skipped++;
+            const prev = oldMap.get(path);
+            if (prev) entries.push(prev);
+            continue;
+        }
+        if (read === null) {
             failedFiles.push(path);
             errors.push(`${path}: 读取失败/空文件/超过 ${MAX_FILE_BYTES} 字符`);
             const prev = oldMap.get(path);
             if (prev) entries.push(prev);
             continue;
         }
-        const hash = hashRagText(text);
+        const hash = hashRagText(read.text);
         const prev = oldMap.get(path);
         if (prev && prev.hash === hash) {
             entries.push(prev);
             unchanged++;
             continue;
         }
-        const chunks = chunkTextWithOffsets(text, config.chunkSize, config.chunkOverlap);
+        const chunks = chunkTextWithOffsets(read.text, config.chunkSize, config.chunkOverlap).map(chunk => ({
+            ...chunk,
+            ...(read.contentType !== "text" ? {contentType: read.contentType} : {}),
+        }));
         if (!chunks.length) {
             failedFiles.push(path);
             errors.push(`${path}: 没有可索引的正文`);
@@ -837,6 +928,7 @@ export async function syncAiRagIndex(options: {
         updated,
         removed,
         unchanged,
+        skipped,
         failedFiles,
         errors,
         updatedAt: index.updatedAt,
@@ -972,6 +1064,30 @@ export async function loadAiRagDecisionConfig(
     return resolveRagDecisionConfig(normalized, providers);
 }
 
+function bytesToBase64(bytes: Uint8Array): string {
+    let binary = "";
+    const step = 0x8000;
+    for (let i = 0; i < bytes.length; i += step) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + step));
+    }
+    return btoa(binary);
+}
+
+/** 读取图片附件为判定模型可用的 data_base64；过大或读取失败返回 null。 */
+export async function resolveRagDecisionImages(result: {path: string; contentType?: string}): Promise<RagDecisionImage[] | null> {
+    if (result.contentType !== "image") return null;
+    try {
+        const buf = await readBinaryFile(result.path);
+        if (!buf || buf.byteLength > 12 * 1024 * 1024) return null;
+        return [{
+            data_base64: bytesToBase64(new Uint8Array(buf)),
+            mime_type: getMediaMime(result.path),
+        }];
+    } catch {
+        return null;
+    }
+}
+
 /** 混合/向量检索本地 RAG 索引。hybrid=true 时候选为 BM25 与向量 RRF 融合。 */
 export async function searchLocalRag(query: string, options: {
     config?: AiRagConfig;
@@ -1050,6 +1166,7 @@ export async function searchLocalRag(query: string, options: {
             snippet: snippetAround(entry.chunk.text, terms.length ? terms : [q.toLowerCase()]),
             ...(item.vectorScore !== undefined ? {vectorScore: Number(item.vectorScore.toFixed(6))} : {}),
             ...(item.lexicalScore !== undefined ? {lexicalScore: Number(item.lexicalScore.toFixed(6))} : {}),
+            ...(entry.chunk.contentType && entry.chunk.contentType !== "text" ? {contentType: entry.chunk.contentType} : {}),
         });
     }
     if (!decisionConfig) return out;
@@ -1057,6 +1174,11 @@ export async function searchLocalRag(query: string, options: {
         config: decisionConfig,
         fetchImpl: options.fetchImpl,
         timeoutMs: options.decisionTimeoutMs,
+        resolvePdfText: async (result: any) => {
+            const text = String(result?.text || "");
+            return result?.contentType === "pdf" && !/^\[Pdf:/i.test(text.trim()) ? text : null;
+        },
+        resolveImages: async (result: any) => resolveRagDecisionImages(result),
     };
     if (repeat) return selectRagResultsUntilFound(q, out, limit, candidateK, rerankOptions);
     return rerankRagResultsWithDecision(q, out, limit, rerankOptions);
@@ -1080,6 +1202,7 @@ export async function searchLocalRagKeyword(query: string, limit = 10): Promise<
             text: entry.chunk.text,
             snippet: snippetAround(entry.chunk.text, terms.length ? terms : [q.toLowerCase()]),
             lexicalScore: Number(item.score.toFixed(6)),
+            ...(entry.chunk.contentType && entry.chunk.contentType !== "text" ? {contentType: entry.chunk.contentType} : {}),
         };
     });
 }

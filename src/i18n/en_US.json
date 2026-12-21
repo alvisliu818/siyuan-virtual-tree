@@ -240,6 +240,8 @@
   "canvasAnnotatePdf": "Canvas: Insert PDF Pages for Annotation",
   "canvasAiExpandNode": "Canvas: AI Expand Current Node",
   "canvasAiGlobalPrompt": "Canvas: AI Global Prompt",
+  "canvasAiArticle": "Canvas: AI Generate Article (Markdown Note)",
+  "canvasAiSlides": "Canvas: AI Generate Slides (Markdown Note)",
   "openAiChat": "AI chat",
   "openAiRagSearch": "AI knowledge base search",
   "openAiWebSearchSettings": "Web search settings",

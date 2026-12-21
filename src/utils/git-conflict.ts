@@ -163,3 +163,30 @@ export function resolveConflictsInText(
 export function countConflicts(text: string): number {
     return parseConflictBlocks(text).length;
 }
+
+/** 逐块选择解决方式（choices 与 blocks 顺序一致；缺省或 null 的块保持原样）。 */
+export function resolveConflictBlocksByChoices(
+    text: string,
+    blocks: ConflictBlock[],
+    choices: Array<ConflictChoice | null | undefined>,
+): string {
+    if (!blocks.length) return text;
+    const ordered = blocks
+        .map((block, index) => ({block, choice: choices[index]}))
+        .filter((item): item is {block: ConflictBlock; choice: ConflictChoice} => !!item.choice)
+        .sort((a, b) => b.block.from - a.block.from);
+    let out = text;
+    for (const item of ordered) {
+        out = out.slice(0, item.block.from) + resolveBlockText(item.block, item.choice) + out.slice(item.block.to);
+    }
+    return out;
+}
+
+export function conflictChoiceLabel(choice: ConflictChoice): string {
+    switch (choice) {
+        case "ours": return "保留本地（ours）";
+        case "theirs": return "保留传入（theirs）";
+        case "base": return "保留共同祖先（base）";
+        case "both": return "两者都保留";
+    }
+}
