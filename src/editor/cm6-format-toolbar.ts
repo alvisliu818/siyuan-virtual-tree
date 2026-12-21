@@ -13,14 +13,20 @@ import {openEditingToolbarConfigDialog} from "../components/editing-toolbar-dial
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {chatCompletion} from "../api/ai";
 import {
+    DEFAULT_TOOLBAR_FRONTMATTER_PROPERTIES,
     applyToolbarCommandToText,
     clearInlineFormatting,
     cloneEditingToolbarConfig,
+    createDefaultToolbarFrontmatterPromptSettings,
+    expandToolbarPromptTemplate,
     getEditingToolbarConfig,
     loadEditingToolbarConfig,
+    rememberToolbarPromptHistory,
+    renderToolbarFrontmatterPrompt,
     saveEditingToolbarConfig,
     type EditingToolbarConfig,
     type ToolbarCustomCommand,
+    type ToolbarPromptTemplate,
 } from "../utils/editing-toolbar-config";
 import {
     isTextToolDialog,
@@ -885,24 +891,101 @@ function replaceRange(view: EditorView, from: number, to: number, insert: string
     view.focus();
 }
 
-function promptCustomRewrite(): Promise<string | null> {
+function toolbarPromptTemplateContext(view: EditorView, plugin: any, selectionText?: string): {
+    selection: string;
+    fileContent: string;
+    filePath: string;
+    fileName: string;
+    vaultName: string;
+    date: string;
+    time: string;
+    datetime: string;
+} {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    const path = findActiveEditorPath(plugin) || "";
+    const workspaceDir = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+    const vaultName = workspaceDir.split(/[\\/]/).filter(Boolean).pop() || "思源笔记";
+    return {
+        selection: selectionText ?? rewriteRangeOf(view).text,
+        fileContent: view.state.doc.toString().slice(0, 20000),
+        filePath: path,
+        fileName: basename(path || "未命名"),
+        vaultName,
+        date,
+        time,
+        datetime: `${date} ${time}`,
+    };
+}
+
+interface CustomRewritePromptResult {
+    instruction: string;
+    historyEntry?: string;
+}
+
+function promptCustomRewrite(plugin: any, view: EditorView): Promise<CustomRewritePromptResult | null> {
     return new Promise((resolve) => {
+        const cfg = getEditingToolbarConfig(plugin);
+        const templates = Array.isArray(cfg.customPromptTemplates) ? cfg.customPromptTemplates : [];
+        const history = Array.isArray(cfg.customPromptHistory) ? cfg.customPromptHistory : [];
+        const context = toolbarPromptTemplateContext(view, plugin);
+        const templateHtml = templates.length
+            ? `<div class="syfe-ai-rewrite-templates">
+                <div class="syfe-orphan__hint" style="margin-bottom:6px;">提示词模板（点击填入，可继续编辑）：</div>
+                <div class="syfe-ai-rewrite-template-list">
+                    ${templates.map((tpl, idx) => `<button class="b3-button b3-button--outline syfe-ai-rewrite-tpl" type="button" data-tpl="${idx}" title="${escHtml(tpl.prompt.slice(0, 300))}">${escHtml(tpl.name)}</button>`).join("")}
+                </div>
+            </div>`
+            : "";
+        const historyHtml = history.length
+            ? `<select class="b3-select syfe-ai-rewrite-history" id="syfe-ai-rewrite-history" aria-label="最近使用的改写指令">
+                <option value="">历史记录（最近 ${history.length} 条）</option>
+                ${history.map((entry, idx) => `<option value="${idx}">${escHtml(entry.length > 80 ? `${entry.slice(0, 80)}…` : entry)}</option>`).join("")}
+            </select>`
+            : "";
         const dialog = new Dialog({
             title: "AI 自定义改写",
             content: `<div class="b3-dialog__content syfe-ai-rewrite-dialog">
-                <div class="syfe-orphan__hint">描述你想要的改写方式（例如：改成正式公文风格 / 转为要点清单 / 翻译成英文）。将作用于当前选区，未选中时作用于光标所在段落。</div>
-                <textarea class="b3-text-field fn__block" id="syfe-ai-rewrite-instruction" rows="4" placeholder="请把这段文字改写得更正式、条理更清晰"></textarea>
+                <div class="syfe-orphan__hint">描述你想要的改写方式（例如：改成正式公文风格 / 转为要点清单 / 翻译成英文）。将作用于当前选区，未选中时作用于光标所在段落。<br>可用变量：<code>{{selection}}</code> <code>{{file:content}}</code> <code>{{file:path}}</code> <code>{{file:name}}</code> <code>{{date}}</code> <code>{{time}}</code> <code>{{vault:name}}</code></div>
+                ${templateHtml}
+                ${historyHtml ? `<div class="syfe-ai-rewrite-history-row">${historyHtml}</div>` : ""}
+                <textarea class="b3-text-field fn__block" id="syfe-ai-rewrite-instruction" rows="6" placeholder="请把这段文字改写得更正式、条理更清晰"></textarea>
                 <div class="syfe-orphan__actions" style="margin-top:10px;display:flex;gap:8px;justify-content:flex-end;">
                     <button class="b3-button b3-button--cancel" id="syfe-ai-rewrite-cancel" type="button">取消</button>
                     <button class="b3-button b3-button--text" id="syfe-ai-rewrite-ok" type="button">开始改写</button>
                 </div>
             </div>`,
-            width: "520px",
-            height: "300px",
+            width: "560px",
+            height: templates.length || history.length ? "440px" : "330px",
         });
         const input = dialog.element.querySelector("#syfe-ai-rewrite-instruction") as HTMLTextAreaElement;
+        input.addEventListener("input", () => {
+            delete input.dataset.fromTemplate;
+        });
+        dialog.element.querySelectorAll<HTMLButtonElement>(".syfe-ai-rewrite-tpl").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const idx = Number(btn.dataset.tpl);
+                const tpl = templates[idx];
+                if (!tpl) return;
+                input.value = expandToolbarPromptTemplate(tpl.prompt, context);
+                input.dataset.fromTemplate = "1";
+                input.focus();
+            });
+        });
+        const historySelect = dialog.element.querySelector("#syfe-ai-rewrite-history") as HTMLSelectElement | null;
+        historySelect?.addEventListener("change", () => {
+            if (historySelect.value === "") return;
+            const entry = history[Number(historySelect.value)];
+            if (!entry) return;
+            input.value = entry;
+            delete input.dataset.fromTemplate;
+            input.focus();
+            input.setSelectionRange(input.value.length, input.value.length);
+        });
         let settled = false;
-        const finish = (value: string | null) => {
+        const finish = (value: CustomRewritePromptResult | null) => {
             if (settled) return;
             settled = true;
             try { dialog.destroy(); } catch { /* 已关闭 */ }
@@ -915,11 +998,65 @@ function promptCustomRewrite(): Promise<string | null> {
                 input.focus();
                 return;
             }
-            finish(v);
+            finish({instruction: v, historyEntry: input.dataset.fromTemplate === "1" ? undefined : v});
         });
         (dialog.element.querySelector("#syfe-ai-rewrite-cancel") as HTMLButtonElement).addEventListener("click", () => finish(null));
+        dialog.element.addEventListener("click", (ev) => {
+            if ((ev.target as HTMLElement)?.closest?.(".b3-dialog__close")) finish(null);
+        });
+        input.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") finish(null);
+        });
         setTimeout(() => input.focus(), 0);
     });
+}
+
+/** 直接执行一个 AI 提示词模板（工具条「模板」菜单与命令入口共用）。 */
+export async function runEditingToolbarPromptTemplate(view: EditorView, plugin: any, template: ToolbarPromptTemplate | string): Promise<void> {
+    if (!plugin) {
+        showMessage("未找到插件实例，无法调用 AI", 3000, "error");
+        return;
+    }
+    const resolved = resolveToolbarPromptTemplate(plugin, template);
+    if (!resolved) {
+        showMessage("未找到指定的 AI 提示词模板", 3000, "error");
+        return;
+    }
+    if (aiBusyViews.has(view)) {
+        showMessage("AI 正在处理，请稍候…", 2000, "info");
+        return;
+    }
+    const range = rewriteRangeOf(view);
+    if (!range.text.trim()) {
+        showMessage("没有可处理的文本：请先选中文字或把光标放在段落中", 3000, "info");
+        return;
+    }
+    aiBusyViews.add(view);
+    try {
+        const context = toolbarPromptTemplateContext(view, plugin, range.text);
+        const expanded = expandToolbarPromptTemplate(resolved.prompt, context).trim();
+        const system = `你是 Markdown 写作助手。请严格按以下提示词模板要求处理给定文本，只输出处理后的正文，不要解释。\n提示词模板（${resolved.name}）：\n${expanded}`;
+        showMessage(`AI 模板「${resolved.name}」处理中…`, 2000, "info");
+        const out = await generateAiText(plugin, system, `原文：\n${range.text}`);
+        if (!out) {
+            showMessage("AI 未返回模板处理结果", 3000, "info");
+            return;
+        }
+        replaceRange(view, range.from, range.to, out);
+        showMessage(`AI 模板「${resolved.name}」已应用`, 2500, "info");
+    } catch (e) {
+        showMessage(`AI 模板处理失败：${(e as Error)?.message || e}`, 5000, "error");
+    } finally {
+        aiBusyViews.delete(view);
+    }
+}
+
+function resolveToolbarPromptTemplate(plugin: any, templateOrId: ToolbarPromptTemplate | string): ToolbarPromptTemplate | null {
+    if (typeof templateOrId === "object" && templateOrId) return templateOrId;
+    const key = String(templateOrId || "").trim();
+    if (!key) return null;
+    const templates = getEditingToolbarConfig(plugin).customPromptTemplates || [];
+    return templates.find(tpl => tpl.id === key || tpl.name === key) || null;
 }
 
 async function runAiAction(view: EditorView, plugin: any, kind: AiActionKind): Promise<void> {
@@ -970,12 +1107,16 @@ async function runAiAction(view: EditorView, plugin: any, kind: AiActionKind): P
                 showMessage("当前笔记为空，无法生成 Frontmatter", 3000, "info");
                 return;
             }
+            const fmCfg = getEditingToolbarConfig(plugin).frontmatterPrompt || createDefaultToolbarFrontmatterPromptSettings();
+            const customFm = fmCfg.mode === "custom";
+            const fmSystem = customFm
+                ? renderToolbarFrontmatterPrompt(fmCfg)
+                : AI_EXTRA_PRESETS.to_frontmatter.system;
+            const fmUser = customFm
+                ? `请求属性：\n${fmCfg.properties.trim() || DEFAULT_TOOLBAR_FRONTMATTER_PROPERTIES}\n\n输出语言：${fmCfg.language.trim() || "auto"}\n\n当前 frontmatter：\n${existing ? existing[0].trim() : "（无）"}\n\n笔记正文：\n${body.slice(0, 12000)}`
+                : `当前 frontmatter：\n${existing ? existing[0].trim() : "（无）"}\n\n笔记正文：\n${body.slice(0, 12000)}`;
             showMessage("AI 生成 Frontmatter 中…", 2000, "info");
-            const out = await generateAiText(
-                plugin,
-                AI_EXTRA_PRESETS.to_frontmatter.system,
-                `当前 frontmatter：\n${existing ? existing[0].trim() : "（无）"}\n\n笔记正文：\n${body.slice(0, 12000)}`,
-            );
+            const out = await generateAiText(plugin, fmSystem, fmUser);
             if (!out) {
                 showMessage("AI 未返回 Frontmatter", 3000, "info");
                 return;
@@ -1026,8 +1167,14 @@ async function runAiAction(view: EditorView, plugin: any, kind: AiActionKind): P
             system = preset.system;
             showMessage(preset.toast, 2000, "info");
         } else {
-            const instruction = await promptCustomRewrite();
-            if (!instruction) return;
+            const result = await promptCustomRewrite(plugin, view);
+            if (!result) return;
+            const instruction = result.instruction;
+            if (result.historyEntry) {
+                try {
+                    await rememberToolbarPromptHistory(plugin, result.historyEntry);
+                } catch { /* 历史记录失败不影响本次改写 */ }
+            }
             system = `你是 Markdown 写作助手。请严格按用户要求改写给定文本，只输出改写后的正文，不要解释。\n改写要求：${instruction}`;
             user = `${user}\n\n改写要求：${instruction}`;
             showMessage("AI 改写中…", 2000, "info");
@@ -1144,13 +1291,18 @@ function sanitizeGhostSuggestion(raw: string): string {
     return out.replace(/^\n+/, "").trimEnd();
 }
 
-export async function triggerAiCompletion(view: EditorView, plugin: any): Promise<void> {
+export async function triggerAiCompletion(view: EditorView, plugin: any, options?: {silent?: boolean}): Promise<void> {
+    const silent = !!options?.silent;
+    const notify = (msg: string, ms: number, level: "info" | "error" = "info") => {
+        // 自动补全静默运行，避免输入过程反复弹出提示
+        if (!silent) showMessage(msg, ms, level);
+    };
     if (!plugin) {
-        showMessage("未找到插件实例，无法调用 AI", 3000, "error");
+        notify("未找到插件实例，无法调用 AI", 3000, "error");
         return;
     }
     if (aiGhostBusy.has(view)) {
-        showMessage("AI 正在生成补全建议，请稍候…", 2000, "info");
+        notify("AI 正在生成补全建议，请稍候…", 2000);
         return;
     }
     const sel = view.state.selection.main;
@@ -1158,31 +1310,31 @@ export async function triggerAiCompletion(view: EditorView, plugin: any): Promis
     const docText = view.state.doc.toString();
     const before = docText.slice(Math.max(0, head - 1800), head);
     if (!before.trim()) {
-        showMessage("请先输入一些内容，再使用 AI 补全", 3000, "info");
+        notify("请先输入一些内容，再使用 AI 补全", 3000);
         return;
     }
     const after = docText.slice(head, Math.min(docText.length, head + 400));
     aiGhostBusy.add(view);
     try {
-        showMessage("AI 补全中…", 1800, "info");
+        notify("AI 补全中…", 1800);
         const out = await generateAiText(
             plugin,
             "你是行内写作补全器。请根据光标前后的 Markdown 内容，只输出紧接 <光标> 处应插入的续写文本，沿用原文语言、语气与 Markdown 风格；不要重复光标前文，不要解释，不要输出代码围栏。",
             `光标前文：\n${before}\n<光标>\n光标后文：\n${after}`,
         );
         if (view.state.doc.toString() !== docText || view.state.selection.main.head !== head) {
-            showMessage("文档或光标已变化，已忽略本次补全建议", 2500, "info");
+            notify("文档或光标已变化，已忽略本次补全建议", 2500);
             return;
         }
         const suggestion = sanitizeGhostSuggestion(out);
         if (!suggestion) {
-            showMessage("AI 未返回补全内容", 2500, "info");
+            notify("AI 未返回补全内容", 2500);
             return;
         }
         view.dispatch({effects: setAiGhost.of({pos: head, text: suggestion})});
-        showMessage("AI 补全建议已生成：按 Tab 接受，Esc 取消", 2600, "info");
+        notify("AI 补全建议已生成：按 Tab 接受，Esc 取消", 2600);
     } catch (e) {
-        showMessage(`AI 补全失败：${(e as Error)?.message || e}`, 5000, "error");
+        notify(`AI 补全失败：${(e as Error)?.message || e}`, 5000, "error");
     } finally {
         aiGhostBusy.delete(view);
     }
@@ -1476,6 +1628,32 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                 }
             });
         };
+        const openAiTemplates = (anchor: HTMLButtonElement) => {
+            const templates = Array.isArray(config.customPromptTemplates) ? config.customPromptTemplates : [];
+            openPopover(anchor, "syfe-cm-formatbar__palette--menu", (box) => {
+                if (!templates.length) {
+                    const hint = document.createElement("div");
+                    hint.className = "syfe-cm-formatbar__menu-group";
+                    hint.textContent = "尚未配置提示词模板，可在 ⚙ 编辑工具条配置中添加";
+                    box.appendChild(hint);
+                    return;
+                }
+                for (const tpl of templates.slice(0, 9)) {
+                    const btn = document.createElement("button");
+                    btn.type = "button";
+                    btn.className = "syfe-cm-formatbar__menu-item";
+                    btn.dataset.templateId = tpl.id;
+                    btn.textContent = tpl.name;
+                    btn.title = tpl.prompt.slice(0, 500);
+                    btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+                    btn.addEventListener("click", () => {
+                        closePopover();
+                        void runEditingToolbarPromptTemplate(view, plugin, tpl);
+                    });
+                    box.appendChild(btn);
+                }
+            });
+        };
         const openTextTools = (anchor: HTMLButtonElement) => {
             openPopover(anchor, "syfe-cm-formatbar__palette--menu syfe-cm-formatbar__palette--tools", (box) => {
                 TEXT_TOOL_GROUPS.forEach((group, groupIndex) => {
@@ -1656,8 +1834,10 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                 }
             }
 
-            if (config.showAi !== false) {
-                appendSeparator();
+            const showRewrite = config.showAi !== false && config.enableRewrite !== false;
+            const showCompletion = config.showAi !== false && config.enableInlineCompletion !== false;
+            if (showRewrite || showCompletion) appendSeparator();
+            if (showRewrite) {
                 const baseAiActions: FormatAction[] = [
                     {label: "续写", title: "AI 续写：根据光标前文自然续写一段", ai: "continue", keepFocus: true, run: aiAction("continue", plugin)},
                     {label: "润色", title: "AI 润色：作用于选区或光标所在段落", ai: "polish", keepFocus: true, run: aiAction("polish", plugin)},
@@ -1674,11 +1854,26 @@ export function cm6FormatToolbar(plugin?: any): Extension {
                 moreBtn.addEventListener("mousedown", (e) => e.preventDefault());
                 moreBtn.addEventListener("click", () => openAiMore(moreBtn));
                 dom.appendChild(moreBtn);
-
+                if (Array.isArray(config.customPromptTemplates) && config.customPromptTemplates.length) {
+                    const tplBtn = document.createElement("button");
+                    tplBtn.type = "button";
+                    tplBtn.className = "syfe-cm-formatbar__btn is-aicmd is-aitemplate";
+                    tplBtn.title = "AI 提示词模板：一键套用自定义模板";
+                    tplBtn.textContent = "模板 ▾";
+                    tplBtn.addEventListener("mousedown", (e) => e.preventDefault());
+                    tplBtn.addEventListener("click", () => openAiTemplates(tplBtn));
+                    dom.appendChild(tplBtn);
+                }
+            }
+            if (showCompletion) {
                 const completeBtn = document.createElement("button");
                 completeBtn.type = "button";
                 completeBtn.className = "syfe-cm-formatbar__btn is-aicmd";
-                completeBtn.title = "AI 内联补全：生成 Ghost 建议，Tab 接受，Esc 取消";
+                let completionTitle = "AI 内联补全：生成 Ghost 建议，Tab 接受，Esc 取消";
+                if (config.completionTrigger === "auto") {
+                    completionTitle += `（自动触发已开启：停止输入 ${config.completionDelay}ms 后）`;
+                }
+                completeBtn.title = completionTitle;
                 completeBtn.textContent = "✨补全";
                 completeBtn.addEventListener("mousedown", (e) => e.preventDefault());
                 completeBtn.addEventListener("click", () => {
@@ -1757,5 +1952,26 @@ export function cm6FormatToolbar(plugin?: any): Extension {
             },
         };
     });
-    return [panel, aiGhostExtension];
+    let autoCompletionTimer: number | null = null;
+    const autoCompletionListener = EditorView.updateListener.of((update) => {
+        if (!update.docChanged) return;
+        if (autoCompletionTimer != null) {
+            window.clearTimeout(autoCompletionTimer);
+            autoCompletionTimer = null;
+        }
+        const cfg = getEditingToolbarConfig(plugin);
+        if (cfg.showAi === false || cfg.enableInlineCompletion === false || cfg.completionTrigger !== "auto") return;
+        const delay = Math.max(100, Math.min(5000, Number(cfg.completionDelay) || 500));
+        autoCompletionTimer = window.setTimeout(() => {
+            autoCompletionTimer = null;
+            if (!update.view.dom.isConnected) return;
+            const current = getEditingToolbarConfig(plugin);
+            if (current.showAi === false || current.enableInlineCompletion === false || current.completionTrigger !== "auto") return;
+            if (!update.view.state.selection.main.empty) return;
+            if (!update.view.state.doc.toString().trim()) return;
+            if (aiGhostBusy.has(update.view) || update.view.state.field(aiGhostField, false)) return;
+            void triggerAiCompletion(update.view, plugin, {silent: true});
+        }, delay);
+    });
+    return [panel, aiGhostExtension, autoCompletionListener];
 }

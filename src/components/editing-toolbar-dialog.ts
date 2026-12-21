@@ -5,14 +5,18 @@ import type {Plugin} from "siyuan";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {
     cloneEditingToolbarConfig,
+    createDefaultToolbarFrontmatterPromptSettings,
     defaultToolbarCommand,
+    defaultToolbarPromptTemplates,
     exportEditingToolbarConfig,
     getEditingToolbarConfig,
     importEditingToolbarConfig,
     newToolbarCommandId,
+    newToolbarPromptTemplateId,
     saveEditingToolbarConfig,
     type EditingToolbarConfig,
     type ToolbarCustomCommand,
+    type ToolbarPromptTemplate,
 } from "../utils/editing-toolbar-config";
 
 function esc(s: any): string {
@@ -27,6 +31,8 @@ function commandIcon(cmd: ToolbarCustomCommand): string {
 export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
     let config = cloneEditingToolbarConfig(getEditingToolbarConfig(plugin));
     let editingId: string | null = null;
+    let editingTemplateId: string | null = null;
+    let templateDraftId: string | null = null;
 
     const dialog = new Dialog({
         title: "编辑工具条配置",
@@ -39,6 +45,8 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
             <div class="syfe-editbar-config__options">
                 <label><input type="checkbox" data-opt="enabled"> 启用格式工具条</label>
                 <label><input type="checkbox" data-opt="showAi"> 显示 AI 操作</label>
+                <label><input type="checkbox" data-opt="enableRewrite"> 启用 AI 改写（续写/润色/精简/扩写/改写/更多/模板）</label>
+                <label><input type="checkbox" data-opt="enableInlineCompletion"> 启用 AI 内联补全</label>
                 <label><input type="checkbox" data-opt="useCurrentLineForRegex"> 正则无选区时仅作用于当前行（关闭则作用于全文）</label>
             </div>
             <div class="syfe-editbar-config__appearance">
@@ -69,6 +77,67 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
                     <button class="b3-button b3-button--outline" data-act="reset-appearance">恢复默认外观</button>
                 </div>
             </div>
+            <details class="syfe-editbar-config__ai" open>
+                <summary>AI 提示词、模板与补全触发</summary>
+                <div class="syfe-editbar-config__ai-grid">
+                    <div class="syfe-editbar-config__ai-block">
+                        <div class="syfe-editbar-config__field"><label>内联补全触发方式</label>
+                            <select class="b3-select" data-ai="completionTrigger">
+                                <option value="manual">手动（点击 ✨补全）</option>
+                                <option value="auto">自动（停止输入后延迟触发，静默生成）</option>
+                            </select>
+                        </div>
+                        <div class="syfe-editbar-config__field"><label>自动补全延迟（100–5000 ms）</label>
+                            <input class="b3-text-field" type="number" min="100" max="5000" step="50" data-ai="completionDelay">
+                        </div>
+                        <div class="syfe-editbar-config__hint">自动补全要求已配置可用的对话模型；触发后按 Tab 接受 Ghost 建议，Esc 取消。</div>
+                    </div>
+                    <div class="syfe-editbar-config__ai-block">
+                        <div class="syfe-editbar-config__field"><label>Frontmatter 生成提示词</label>
+                            <select class="b3-select" data-ai="frontmatterMode">
+                                <option value="auto">内置自动提示词</option>
+                                <option value="custom">自定义提示词</option>
+                            </select>
+                        </div>
+                        <div data-role="frontmatter-custom-fields">
+                            <div class="syfe-editbar-config__field"><label>请求属性（每行一条）</label>
+                                <textarea class="b3-text-field fn__block" data-ai="frontmatterProperties" rows="3"></textarea>
+                            </div>
+                            <div class="syfe-editbar-config__field"><label>输出语言</label>
+                                <input class="b3-text-field" data-ai="frontmatterLanguage" placeholder="auto / 中文 / English">
+                            </div>
+                            <div class="syfe-editbar-config__field"><label>自定义提示词（支持 {properties} / {language} / {note}）</label>
+                                <textarea class="b3-text-field fn__block" data-ai="frontmatterPrompt" rows="5"></textarea>
+                            </div>
+                            <button class="b3-button b3-button--outline" data-act="reset-frontmatter">恢复默认 Frontmatter 提示词</button>
+                        </div>
+                    </div>
+                </div>
+                <div class="syfe-editbar-config__templates">
+                    <div class="syfe-editbar-config__side-head">
+                        <b>自定义提示词模板（最多 9 个，在 AI 改写 / 工具条「模板」中一键套用）</b>
+                        <span>
+                            <button class="b3-button b3-button--outline" data-act="add-template">＋ 新增模板</button>
+                            <button class="b3-button b3-button--outline" data-act="reset-templates">恢复默认模板</button>
+                        </span>
+                    </div>
+                    <div class="syfe-editbar-config__tpl-list" data-role="template-list"></div>
+                    <div class="syfe-editbar-config__tpl-form" data-role="template-form" style="display:none;">
+                        <div class="syfe-editbar-config__field"><label>模板名称</label>
+                            <input class="b3-text-field" data-tpl-field="name" maxlength="80" placeholder="如：总结要点">
+                        </div>
+                        <div class="syfe-editbar-config__field"><label>提示词内容</label>
+                            <textarea class="b3-text-field fn__block" data-tpl-field="prompt" rows="5" placeholder="分析 {{file:content}}，重点关注 {{selection}}"></textarea>
+                        </div>
+                        <div class="syfe-editbar-config__hint">可用变量：{{selection}} {{file:content}} {{file:path}} {{file:name}} {{vault:name}} {{date}} {{time}} {{datetime}}</div>
+                        <div class="syfe-editbar-config__io-actions">
+                            <button class="b3-button b3-button--text" data-act="save-template">保存模板</button>
+                            <button class="b3-button b3-button--cancel" data-act="cancel-template">取消</button>
+                            <button class="b3-button b3-button--outline" data-act="delete-template">删除模板</button>
+                        </div>
+                    </div>
+                </div>
+            </details>
             <div class="syfe-editbar-config__cols">
                 <div class="syfe-editbar-config__side">
                     <div class="syfe-editbar-config__side-head">
@@ -102,11 +171,17 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
     const listEl = root.querySelector('[data-role="list"]') as HTMLElement;
     const formEl = root.querySelector('[data-role="form"]') as HTMLElement;
     const ioEl = root.querySelector('[data-role="io"]') as HTMLTextAreaElement;
+    const templateListEl = root.querySelector('[data-role="template-list"]') as HTMLElement;
+    const templateFormEl = root.querySelector('[data-role="template-form"]') as HTMLElement;
+    const aiEl = (name: string) => root.querySelector(`[data-ai="${name}"]`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null;
+    const tplEl = (name: string) => root.querySelector(`[data-tpl-field="${name}"]`) as HTMLInputElement | HTMLTextAreaElement | null;
 
     const settingEl = (name: string) => root.querySelector(`[data-setting="${name}"]`) as HTMLInputElement | HTMLSelectElement | null;
     const syncOptions = () => {
         (root.querySelector('[data-opt="enabled"]') as HTMLInputElement).checked = config.enabled;
         (root.querySelector('[data-opt="showAi"]') as HTMLInputElement).checked = config.showAi;
+        (root.querySelector('[data-opt="enableRewrite"]') as HTMLInputElement).checked = config.enableRewrite;
+        (root.querySelector('[data-opt="enableInlineCompletion"]') as HTMLInputElement).checked = config.enableInlineCompletion;
         (root.querySelector('[data-opt="useCurrentLineForRegex"]') as HTMLInputElement).checked = config.useCurrentLineForRegex;
         const position = settingEl("positionStyle");
         if (position) position.value = config.positionStyle;
@@ -118,16 +193,161 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
         if (bg) bg.value = config.toolbarBackgroundColor;
         const fg = settingEl("toolbarIconColor");
         if (fg) fg.value = config.toolbarIconColor;
-    };
-
-    const persist = async (message?: string) => {
-        try {
-            config = await saveEditingToolbarConfig(plugin as any, config);
-            if (message) showMessage(message, 2200, "info");
-        } catch (e: any) {
-            showMessage(`保存失败：${e?.message || e}`, 4000, "error");
+        const trigger = aiEl("completionTrigger") as HTMLSelectElement | null;
+        if (trigger) trigger.value = config.completionTrigger;
+        const delay = aiEl("completionDelay") as HTMLInputElement | null;
+        if (delay) delay.value = String(config.completionDelay);
+        const fmMode = aiEl("frontmatterMode") as HTMLSelectElement | null;
+        if (fmMode) fmMode.value = config.frontmatterPrompt.mode;
+        const fmProps = aiEl("frontmatterProperties") as HTMLTextAreaElement | null;
+        if (fmProps) fmProps.value = config.frontmatterPrompt.properties;
+        const fmLang = aiEl("frontmatterLanguage") as HTMLInputElement | null;
+        if (fmLang) fmLang.value = config.frontmatterPrompt.language;
+        const fmPrompt = aiEl("frontmatterPrompt") as HTMLTextAreaElement | null;
+        if (fmPrompt) fmPrompt.value = config.frontmatterPrompt.prompt;
+        updateFrontmatterVisibility();
+        renderTemplateList();
+        if (editingTemplateId) {
+            const tpl = config.customPromptTemplates.find(t => t.id === editingTemplateId);
+            if (tpl) renderTemplateForm(tpl); else closeTemplateForm();
         }
     };
+
+    let persistChain: Promise<void> = Promise.resolve();
+    const persist = (message?: string): Promise<void> => {
+        const run = async () => {
+            try {
+                await saveEditingToolbarConfig(plugin as any, cloneEditingToolbarConfig(config));
+                if (message) showMessage(message, 2200, "info");
+            } catch (e: any) {
+                showMessage(`保存失败：${e?.message || e}`, 4000, "error");
+            }
+        };
+        persistChain = persistChain.then(run, run);
+        return persistChain;
+    };
+
+    function updateFrontmatterVisibility() {
+        const mode = config.frontmatterPrompt.mode === "custom" ? "custom" : "auto";
+        const box = root.querySelector('[data-role="frontmatter-custom-fields"]') as HTMLElement | null;
+        if (box) box.style.display = mode === "custom" ? "" : "none";
+    }
+
+    function closeTemplateForm() {
+        editingTemplateId = null;
+        templateDraftId = null;
+        templateFormEl.style.display = "none";
+        templateFormEl.innerHTML = "";
+        renderTemplateList();
+    }
+
+    function renderTemplateList() {
+        const templates = Array.isArray(config.customPromptTemplates) ? config.customPromptTemplates : [];
+        const addBtn = root.querySelector('[data-act="add-template"]') as HTMLButtonElement | null;
+        if (addBtn) addBtn.disabled = templates.length >= 9;
+        if (!templates.length) {
+            templateListEl.innerHTML = `<div class="syfe-editbar-config__empty">还没有提示词模板。点击「＋ 新增模板」创建，或「恢复默认模板」载入 7 个内置模板。</div>`;
+            return;
+        }
+        templateListEl.innerHTML = templates.map((tpl, idx) => `
+            <div class="syfe-editbar-config__item${tpl.id === editingTemplateId ? " is-active" : ""}" data-template-id="${esc(tpl.id)}">
+                <span class="syfe-editbar-config__item-icon">${idx + 1}</span>
+                <span class="syfe-editbar-config__item-main">
+                    <b>${esc(tpl.name)}</b>
+                    <small>${esc(tpl.prompt.replace(/\s+/g, " ").slice(0, 100))}${tpl.prompt.length > 100 ? "…" : ""}</small>
+                </span>
+                <span class="syfe-editbar-config__item-actions">
+                    <button class="b3-button b3-button--outline" data-act="edit-template">编辑</button>
+                    <button class="b3-button b3-button--outline" data-act="delete-template-row">删除</button>
+                </span>
+            </div>
+        `).join("");
+        templateListEl.querySelectorAll<HTMLElement>(".syfe-editbar-config__item").forEach(row => {
+            const id = row.dataset.templateId || "";
+            row.addEventListener("click", (ev) => {
+                const act = (ev.target as HTMLElement).closest("[data-act]")?.getAttribute("data-act");
+                if (act === "delete-template-row") {
+                    config.customPromptTemplates = config.customPromptTemplates.filter(t => t.id !== id);
+                    if (editingTemplateId === id) closeTemplateForm();
+                    void persist("已删除提示词模板").then(() => {
+                        renderTemplateList();
+                        renderTemplateFormPlaceholder();
+                    });
+                    return;
+                }
+                const tpl = config.customPromptTemplates.find(t => t.id === id);
+                if (tpl) {
+                    editingTemplateId = tpl.id;
+                    renderTemplateList();
+                    renderTemplateForm(tpl);
+                }
+            });
+        });
+    }
+
+    function renderTemplateFormPlaceholder() {
+        if (!editingTemplateId) {
+            templateFormEl.style.display = "none";
+            templateFormEl.innerHTML = "";
+        }
+    }
+
+    function renderTemplateForm(tpl: ToolbarPromptTemplate) {
+        editingTemplateId = tpl.id;
+        templateFormEl.style.display = "";
+        templateFormEl.innerHTML = `
+            <div class="syfe-editbar-config__field"><label>模板名称</label>
+                <input class="b3-text-field" data-tpl-field="name" maxlength="80" value="${esc(tpl.name)}" placeholder="如：总结要点">
+            </div>
+            <div class="syfe-editbar-config__field"><label>提示词内容</label>
+                <textarea class="b3-text-field fn__block" data-tpl-field="prompt" rows="5" placeholder="分析 {{file:content}}，重点关注 {{selection}}">${esc(tpl.prompt)}</textarea>
+            </div>
+            <div class="syfe-editbar-config__hint">可用变量：{{selection}} {{file:content}} {{file:path}} {{file:name}} {{vault:name}} {{date}} {{time}} {{datetime}}</div>
+            <div class="syfe-editbar-config__io-actions">
+                <button class="b3-button b3-button--text" data-act="save-template">保存模板</button>
+                <button class="b3-button b3-button--cancel" data-act="cancel-template">取消</button>
+                <button class="b3-button b3-button--outline" data-act="delete-template">删除模板</button>
+            </div>
+        `;
+        templateFormEl.querySelector('[data-act="cancel-template"]')?.addEventListener("click", closeTemplateForm);
+        templateFormEl.querySelector('[data-act="delete-template"]')?.addEventListener("click", () => {
+            if (!editingTemplateId) return;
+            config.customPromptTemplates = config.customPromptTemplates.filter(t => t.id !== editingTemplateId);
+            closeTemplateForm();
+            void persist("已删除提示词模板").then(renderTemplateList);
+        });
+        templateFormEl.querySelector('[data-act="save-template"]')?.addEventListener("click", () => {
+            const name = String((tplEl("name") as HTMLInputElement | null)?.value ?? "").trim();
+            const prompt = String((tplEl("prompt") as HTMLTextAreaElement | null)?.value ?? "").trim();
+            if (!name) {
+                showMessage("请填写模板名称", 2500, "error");
+                return;
+            }
+            if (!prompt) {
+                showMessage("请填写提示词内容", 2500, "error");
+                return;
+            }
+            const next: ToolbarPromptTemplate = {id: editingTemplateId || templateDraftId || newToolbarPromptTemplateId(), name: name.slice(0, 80), prompt};
+            const idx = config.customPromptTemplates.findIndex(t => t.id === next.id);
+            if (idx >= 0) {
+                const current = config.customPromptTemplates[idx];
+                config.customPromptTemplates[idx] = {...current, name: next.name, prompt: next.prompt};
+            } else {
+                if (config.customPromptTemplates.length >= 9) {
+                    showMessage("提示词模板最多 9 个，请先删除不用的模板", 3000, "error");
+                    return;
+                }
+                config.customPromptTemplates.push(next);
+            }
+            editingTemplateId = next.id;
+            templateDraftId = null;
+            void persist("提示词模板已保存").then(() => {
+                renderTemplateList();
+                const saved = config.customPromptTemplates.find(t => t.id === next.id);
+                if (saved) renderTemplateForm(saved);
+            });
+        });
+    }
 
     const moveCommand = (id: string, delta: number) => {
         const idx = config.customCommands.findIndex(c => c.id === id);
@@ -312,11 +532,58 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
     root.querySelectorAll<HTMLInputElement>("[data-opt]").forEach(input => {
         input.addEventListener("change", () => {
             const key = input.getAttribute("data-opt") as keyof EditingToolbarConfig;
-            if (key === "enabled" || key === "showAi" || key === "useCurrentLineForRegex") {
+            if (key === "enabled" || key === "showAi" || key === "useCurrentLineForRegex" || key === "enableRewrite" || key === "enableInlineCompletion") {
                 (config as any)[key] = input.checked;
                 void persist("设置已保存");
             }
         });
+    });
+
+    // AI 补全 / Frontmatter 提示词设置
+    root.querySelectorAll<HTMLElement>("[data-ai]").forEach(input => {
+        input.addEventListener("change", () => {
+            const key = input.getAttribute("data-ai") || "";
+            const value = (input as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value;
+            if (key === "completionTrigger") {
+                config.completionTrigger = value === "auto" ? "auto" : "manual";
+            } else if (key === "completionDelay") {
+                config.completionDelay = Math.max(100, Math.min(5000, Math.round(Number(value) || 500)));
+                (input as HTMLInputElement).value = String(config.completionDelay);
+            } else if (key === "frontmatterMode") {
+                config.frontmatterPrompt.mode = value === "custom" ? "custom" : "auto";
+                updateFrontmatterVisibility();
+            } else if (key === "frontmatterProperties") {
+                config.frontmatterPrompt.properties = value;
+            } else if (key === "frontmatterLanguage") {
+                config.frontmatterPrompt.language = value.trim() || "auto";
+            } else if (key === "frontmatterPrompt") {
+                config.frontmatterPrompt.prompt = value;
+            } else {
+                return;
+            }
+            void persist();
+        });
+    });
+    root.querySelector('[data-act="reset-frontmatter"]')?.addEventListener("click", () => {
+        config.frontmatterPrompt = createDefaultToolbarFrontmatterPromptSettings();
+        void persist("已恢复默认 Frontmatter 提示词").then(() => syncOptions());
+    });
+    root.querySelector('[data-act="add-template"]')?.addEventListener("click", () => {
+        if (config.customPromptTemplates.length >= 9) {
+            showMessage("提示词模板最多 9 个，请先删除不用的模板", 3000, "info");
+            return;
+        }
+        editingTemplateId = null;
+        templateDraftId = newToolbarPromptTemplateId();
+        renderTemplateList();
+        renderTemplateForm({id: templateDraftId, name: "", prompt: ""});
+        (tplEl("name") as HTMLInputElement | null)?.focus();
+    });
+    root.querySelector('[data-act="reset-templates"]')?.addEventListener("click", () => {
+        if (!window.confirm("恢复 7 个默认提示词模板？当前自定义模板将被覆盖。")) return;
+        config.customPromptTemplates = defaultToolbarPromptTemplates();
+        closeTemplateForm();
+        void persist("已恢复默认提示词模板").then(renderTemplateList);
     });
 
     // 位置 / 外观选项
@@ -381,7 +648,10 @@ export function openEditingToolbarConfigDialog(plugin: Plugin): Dialog {
         try {
             config = importEditingToolbarConfig(config, ioEl.value, getIoMode());
             editingId = null;
+            editingTemplateId = null;
+            templateDraftId = null;
             await persist("配置已导入");
+            closeTemplateForm();
             syncOptions();
             renderList();
             renderForm(null);

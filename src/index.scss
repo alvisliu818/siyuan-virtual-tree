@@ -29447,6 +29447,21 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-editbar-config__checks { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-bottom: 8px; }
 .syfe-editbar-config__tip { font-size: 11px; opacity: .58; line-height: 1.6; margin: 4px 0 8px; }
 .syfe-editbar-config__form-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
+/* 0.6.351 editing-toolbar 自定义提示词模板 / Frontmatter 提示词 / 自动补全触发 */
+.syfe-editbar-config__ai { border: 1px solid var(--b3-border-color); border-radius: 7px; padding: 8px 10px; margin-bottom: 10px; }
+.syfe-editbar-config__ai > summary { cursor: pointer; font-size: 12px; font-weight: 600; margin-bottom: 8px; }
+.syfe-editbar-config__ai-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.syfe-editbar-config__ai-block { min-width: 0; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-editbar-config__ai-block .syfe-editbar-config__hint { margin-bottom: 0; }
+.syfe-editbar-config__templates { margin-top: 10px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; }
+.syfe-editbar-config__tpl-list { display: flex; flex-direction: column; gap: 5px; max-height: 190px; overflow: auto; margin-bottom: 8px; }
+.syfe-editbar-config__tpl-form { padding: 8px; border: 1px dashed var(--b3-border-color); border-radius: 6px; }
+.syfe-cm-formatbar__menu-item.is-template-item { color: var(--b3-theme-primary); }
+.syfe-ai-rewrite-dialog .syfe-ai-rewrite-template-list { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.syfe-ai-rewrite-dialog .syfe-ai-rewrite-tpl { padding: 3px 8px; font-size: 12px; }
+.syfe-ai-rewrite-dialog .syfe-ai-rewrite-history-row { margin-bottom: 8px; }
+.syfe-ai-rewrite-dialog .syfe-ai-rewrite-history { width: 100%; }
+.syfe-ai-rewrite-dialog code { font-size: 11px; opacity: .8; }
 .syfe-editbar-config__io { margin-top: 12px; border: 1px solid var(--b3-border-color); border-radius: 7px; padding: 8px 10px; }
 .syfe-editbar-config__io summary { cursor: pointer; font-size: 12px; font-weight: 600; }
 .syfe-editbar-config__textarea { width: 100%; margin-top: 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; }
