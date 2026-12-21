@@ -222,7 +222,20 @@ import {registerBlockPlanner, destroyBlockPlanner} from "./block-planner";
 import {createRecentDockConfig} from "./dock/recent-dock";
 import {createTagDockConfig} from "./dock/tag-dock";
 import {createSearchTabConfig, openSearchTab} from "./components/search-panel";
-import {loadConfig, saveConfig, getIndexFilterText, isRenameDeletePathIgnored, getRenameDeleteScopeFilter} from "./utils/config";
+import {
+    loadConfig,
+    saveConfig,
+    getIndexFilterText,
+    isRenameDeletePathIgnored,
+    getRenameDeleteScopeFilter,
+    buildDrawioEmbedUrl,
+    getDrawioEditButtonAction,
+    getDrawioPreviewAlignment,
+    getDrawioPreviewClickAction,
+    getDrawioReadonlyFileView,
+    shouldDrawioShowLibraries,
+    shouldDrawioUseDarkTheme,
+} from "./utils/config";
 import {rewriteLinksInContent, collectLinkRewritesBatch} from "./utils/link-rewrite";
 import {isCleanupAttachmentPath, planDeleteCleanup, planAttachmentTravel, applyAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, applyDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
@@ -516,7 +529,7 @@ import {openEmptyDirsDialog} from "./components/empty-dirs-dialog";
 import {openVaultLintDialog} from "./components/vault-lint-dialog";
 import {openTriageDialog} from "./components/triage-dialog";
 import {openLinkConvertDialog, openLinksBulkHistoryDialog, undoLastLinkBulkOperation} from "./components/link-convert-dialog";
-import {findLegacyDrawioSvgFiles, migrateLegacyDrawioSvgFile, openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog} from "./components/drawio-dialog";
+import {findLegacyDrawioSvgFiles, migrateLegacyDrawioSvgFile, openDrawioDialog, openDrawioFilePreview, openLegacyDrawioMigrationDialog, applyDrawioPreviewAlignment} from "./components/drawio-dialog";
 import {EMPTY_DRAWIO_XML, buildDrawioSvgFile, buildDrawioPngFile, exportDrawioPng, exportDrawioSvg} from "./utils/drawio";
 import {convertDrawioEmbedToCodeBlock, createAndInsertDrawioDiagram, editDrawioInCurrentImage, extractDrawioBlockToFile} from "./utils/drawio-actions";
 import {drawioExtensionForFormat, ensureDrawioFileName, resolveNewDrawioFolder} from "./utils/drawio-convert";
@@ -1918,6 +1931,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private terminalScrollbackInput?: HTMLInputElement;
     private terminalThemeSelect?: HTMLSelectElement;
     private drawioPreviewClickSelect?: HTMLSelectElement;
+    private drawioEditorSourceSelect?: HTMLSelectElement;
+    private drawioCustomUrlInput?: HTMLInputElement;
+    private drawioReadonlyViewInput?: HTMLInputElement;
+    private drawioPreviewAlignSelect?: HTMLSelectElement;
+    private drawioFollowThemeInput?: HTMLInputElement;
+    private drawioShowLibrariesInput?: HTMLInputElement;
+    private drawioEditButtonSelect?: HTMLSelectElement;
     private drawioNewLocationSelect?: HTMLSelectElement;
     private drawioNewFormatSelect?: HTMLSelectElement;
     private drawioFixedFolderInput?: HTMLInputElement;
@@ -2445,6 +2465,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config = {...DEFAULT_CONFIG};
             setTableFormatPadEnabled(true);
         }
+        applyDrawioPreviewAlignment();
         // 内置 Python 内核环境偏好：选中的 conda/venv/自定义解释器需在任何内核启动前就绪
         try {
             configureBuiltinPython(loadBuiltinPythonPrefs());
@@ -5902,6 +5923,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
+        applyDrawioPreviewAlignment();
         // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
         startGitAutoSync(this as any);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
@@ -9247,6 +9269,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     getDrawioPreviewClickActionForTest(): string {
         return this.config?.drawioPreviewClickAction || "editor";
+    }
+
+    getDrawioSettingsForTest(): Record<string, any> {
+        return {
+            previewClickAction: getDrawioPreviewClickAction(),
+            editorSource: this.config?.drawioEditorSource === "custom" ? "custom" : "online",
+            customUrl: this.config?.drawioCustomUrl || "",
+            readonlyFileView: getDrawioReadonlyFileView(),
+            previewAlignment: getDrawioPreviewAlignment(),
+            followTheme: this.config?.drawioFollowTheme !== false,
+            showLibraries: shouldDrawioShowLibraries(),
+            editButtonAction: getDrawioEditButtonAction(),
+            useDarkTheme: shouldDrawioUseDarkTheme(),
+            embedUrl: buildDrawioEmbedUrl(),
+            bodyAlignLeft: document.body?.classList.contains("syfe-drawio-align-left") === true,
+        };
     }
 
     // 测试/诊断用:CSS 片段编辑器（语法高亮 / 补全 / Vim）
@@ -13901,7 +13939,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const drawioClickSelect = document.createElement("select");
         drawioClickSelect.className = "b3-select fn__size200";
-        for (const [value, label] of [["editor", "打开 Draw.io 编辑器"], ["viewer", "打开只读预览器"], ["none", "不响应点击"]] as const) {
+        for (const [value, label] of [["editor", "打开 Draw.io 编辑器"], ["defaultApp", "用系统默认应用打开"], ["viewer", "打开只读预览器"], ["none", "不响应点击"]] as const) {
             const option = document.createElement("option");
             option.value = value;
             option.textContent = label;
@@ -13910,6 +13948,63 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         drawioClickSelect.value = this.config?.drawioPreviewClickAction || "editor";
         this.drawioPreviewClickSelect = drawioClickSelect;
         addRow("appearance", "Draw.io 预览点击", "点击内嵌 Draw.io 预览图时的行为（.drawio / .dio / .drawio.svg / .drawio.png 均适用）", drawioClickSelect);
+        const drawioEditorSourceSelect = document.createElement("select");
+        drawioEditorSourceSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["online", "在线 embed.diagrams.net"], ["custom", "自定义 Draw.io 嵌入地址"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioEditorSourceSelect.appendChild(option);
+        }
+        drawioEditorSourceSelect.value = this.config?.drawioEditorSource === "custom" ? "custom" : "online";
+        this.drawioEditorSourceSelect = drawioEditorSourceSelect;
+        addRow("appearance", "Draw.io 编辑器来源", "在线使用 embed.diagrams.net；自定义可指向自建 draw.io 嵌入页（上游离线内置 webapp 安装器未随插件分发，故提供在线/自定义两档）", drawioEditorSourceSelect);
+        const drawioCustomUrlInput = document.createElement("input");
+        drawioCustomUrlInput.className = "b3-text-field fn__size200";
+        drawioCustomUrlInput.placeholder = "https://embed.diagrams.net/";
+        drawioCustomUrlInput.value = this.config?.drawioCustomUrl || "";
+        this.drawioCustomUrlInput = drawioCustomUrlInput;
+        addRow("appearance", "Draw.io 自定义地址", "编辑器来源选「自定义」时使用；仅接受 http/https 地址，留空或非法时回退在线 embed.diagrams.net", drawioCustomUrlInput);
+        const drawioReadonlyViewInput = document.createElement("input");
+        drawioReadonlyViewInput.type = "checkbox";
+        drawioReadonlyViewInput.className = "b3-switch";
+        drawioReadonlyViewInput.checked = this.config?.drawioReadonlyFileView === true;
+        this.drawioReadonlyViewInput = drawioReadonlyViewInput;
+        addRow("appearance", "Draw.io 文件只读预览", "开启后从文件树打开 .drawio / .dio / .drawio.svg / .drawio.png 默认进入离线交互预览（只读），不再直接落入代码编辑器或图片页签；仍可通过「用 Draw.io 编辑」进入编辑器", drawioReadonlyViewInput);
+        const drawioPreviewAlignSelect = document.createElement("select");
+        drawioPreviewAlignSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["center", "居中"], ["left", "左对齐"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioPreviewAlignSelect.appendChild(option);
+        }
+        drawioPreviewAlignSelect.value = this.config?.drawioPreviewAlignment === "left" ? "left" : "center";
+        this.drawioPreviewAlignSelect = drawioPreviewAlignSelect;
+        addRow("appearance", "Draw.io 预览对齐", "内嵌预览与离线预览器初始画面的对齐方式（左对齐时预览器从左侧开始），保存后立即生效", drawioPreviewAlignSelect);
+        const drawioFollowThemeInput = document.createElement("input");
+        drawioFollowThemeInput.type = "checkbox";
+        drawioFollowThemeInput.className = "b3-switch";
+        drawioFollowThemeInput.checked = this.config?.drawioFollowTheme !== false;
+        this.drawioFollowThemeInput = drawioFollowThemeInput;
+        addRow("appearance", "Draw.io 跟随主题", "开启后深色主题下加载 Draw.io 时附带 dark=1 并发送 dark 加载消息；关闭则始终使用浅色编辑器", drawioFollowThemeInput);
+        const drawioShowLibrariesInput = document.createElement("input");
+        drawioShowLibrariesInput.type = "checkbox";
+        drawioShowLibrariesInput.className = "b3-switch";
+        drawioShowLibrariesInput.checked = this.config?.drawioShowLibraries !== false;
+        this.drawioShowLibrariesInput = drawioShowLibrariesInput;
+        addRow("appearance", "Draw.io 形状库", "开启后编辑器显示 Draw.io 左侧形状库（embed URL libraries=1）", drawioShowLibrariesInput);
+        const drawioEditButtonSelect = document.createElement("select");
+        drawioEditButtonSelect.className = "b3-select fn__size200";
+        for (const [value, label] of [["editor", "用内置 Draw.io 编辑器"], ["defaultApp", "用系统默认应用打开"]] as const) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            drawioEditButtonSelect.appendChild(option);
+        }
+        drawioEditButtonSelect.value = this.config?.drawioEditButtonAction === "defaultApp" ? "defaultApp" : "editor";
+        this.drawioEditButtonSelect = drawioEditButtonSelect;
+        addRow("appearance", "Draw.io 编辑按钮动作", "内嵌预览「编辑」按钮与只读文件预览器「编辑」按钮的动作：进入内置编辑器，或交给系统默认应用打开", drawioEditButtonSelect);
         const drawioLocationSelect = document.createElement("select");
         drawioLocationSelect.className = "b3-select fn__size200";
         for (const [value, label] of [["root", "data 根目录"], ["current", "当前笔记所在目录"], ["fixed", "固定目录"]] as const) {
@@ -15211,7 +15306,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             markdownReadingEngine: "cm6",
             excalidrawEmbeds: this.config?.excalidrawEmbeds !== false,
             excalidrawAutoExport: this.config?.excalidrawAutoExport || "none",
-            drawioPreviewClickAction: (this.drawioPreviewClickSelect?.value as any) || this.config?.drawioPreviewClickAction || "editor",
+            drawioPreviewClickAction: (() => {
+                const v = this.drawioPreviewClickSelect?.value ?? this.config?.drawioPreviewClickAction ?? "editor";
+                return v === "defaultApp" || v === "viewer" || v === "none" ? v : "editor";
+            })(),
+            drawioEditorSource: (this.drawioEditorSourceSelect?.value ?? this.config?.drawioEditorSource) === "custom" ? "custom" : "online",
+            drawioCustomUrl: (this.drawioCustomUrlInput?.value ?? this.config?.drawioCustomUrl ?? "").trim(),
+            drawioReadonlyFileView: this.drawioReadonlyViewInput?.checked ?? this.config?.drawioReadonlyFileView === true,
+            drawioPreviewAlignment: (this.drawioPreviewAlignSelect?.value ?? this.config?.drawioPreviewAlignment) === "left" ? "left" : "center",
+            drawioFollowTheme: this.drawioFollowThemeInput?.checked ?? this.config?.drawioFollowTheme !== false,
+            drawioShowLibraries: this.drawioShowLibrariesInput?.checked ?? this.config?.drawioShowLibraries !== false,
+            drawioEditButtonAction: (this.drawioEditButtonSelect?.value ?? this.config?.drawioEditButtonAction) === "defaultApp" ? "defaultApp" : "editor",
             drawioNewLocation: (() => {
                 const v = this.drawioNewLocationSelect?.value ?? this.config?.drawioNewLocation ?? "root";
                 return v === "current" || v === "fixed" ? v : "root";
@@ -15557,6 +15662,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
         setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
+        applyDrawioPreviewAlignment();
         startGitAutoSync(this as any);
         try {
             updateStartTabTitles(this as any);

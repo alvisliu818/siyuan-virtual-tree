@@ -31906,6 +31906,9 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
     line-height: 0;
     text-align: center;
 }
+body.syfe-drawio-align-left .syfe-drawio-embed__stage {
+    text-align: left;
+}
 .syfe-drawio-embed__stage.is-error {
     color: var(--b3-theme-error, #e5484d);
     font-size: 12px;

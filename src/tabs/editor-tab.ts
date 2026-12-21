@@ -53,6 +53,8 @@ import {toSystemPath} from "../utils/system-path";
 import {buildFileRefMd, consumePendingRef} from "../utils/file-ref";
 import {copyText} from "../components/file-tree";
 import {isDirectory} from "../utils/path-kind";
+import {getDrawioReadonlyFileView} from "../utils/config";
+import {openDrawioFilePreview} from "../components/drawio-dialog";
 import {isMobileFrontend} from "../utils/platform";
 import {openFileOnMobile} from "./mobile-open";
 import {revealInFileTree, showFileTreeMenu, findTreeRootEl, buildFileTreeActions} from "../components/file-tree";
@@ -232,6 +234,11 @@ export function openFileTab(plugin: IPluginForTab, rawPath: string, opts?: OpenT
     }
     // 记录最近打开(放到最前,去重),供斜杆命令文件选择器快速插入
     void addRecent(plugin as any, path);
+    // Draw.io 文件在开启「只读文件视图」时默认打开离线交互预览，不再落入文本编辑器/图片页签
+    if (/\.(drawio|dio|drawio\.svg|drawio\.png)$/i.test(path) && getDrawioReadonlyFileView()) {
+        openDrawioFilePreview(path);
+        return;
+    }
     // 图片文件交由独立的图片查看 Tab 处理
     if (isImageFile(path)) {
         openImageTab(plugin as any, path, opts);

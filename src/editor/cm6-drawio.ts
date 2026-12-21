@@ -5,6 +5,7 @@ import {EditorState, StateField, type Extension, type Range} from "@codemirror/s
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {basename, dirname} from "../utils/path";
 import {resolveWikilink} from "../utils/wikilink";
+import {openWithExternalApp} from "../utils/external-app";
 import {
     makeDrawioViewerHeightComment,
     parseDrawioXml,
@@ -128,6 +129,7 @@ class DrawioWidget extends WidgetType {
         readonly currentPath: string,
         readonly onOpen?: (path: string) => void,
         readonly getPreviewClickAction?: () => string,
+        readonly getEditButtonAction?: () => string,
     ) {
         super();
     }
@@ -236,11 +238,19 @@ class DrawioWidget extends WidgetType {
                 openPreview();
                 return;
             }
+            if (action === "defaultApp" && resolvedPath) {
+                void openWithExternalApp(resolvedPath);
+                return;
+            }
             openEditor();
         });
         editBtn.addEventListener("click", (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (resolvedPath && this.getEditButtonAction?.() === "defaultApp") {
+                void openWithExternalApp(resolvedPath);
+                return;
+            }
             openEditor();
         });
         resizeHandle.addEventListener("pointerdown", (e) => {
@@ -397,11 +407,11 @@ class DrawioWidget extends WidgetType {
     }
 }
 
-function buildDecorations(state: EditorState, currentPath: string, onOpen?: (path: string) => void, getPreviewClickAction?: () => string): DecorationSet {
+function buildDecorations(state: EditorState, currentPath: string, onOpen?: (path: string) => void, getPreviewClickAction?: () => string, getEditButtonAction?: () => string): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new DrawioWidget(block, currentPath, onOpen, getPreviewClickAction),
+            widget: new DrawioWidget(block, currentPath, onOpen, getPreviewClickAction, getEditButtonAction),
             block: true,
         }).range(block.from, block.to));
     }
@@ -412,11 +422,12 @@ export function cm6DrawioEmbed(opts: {
     currentPath: string;
     onOpen?: (path: string) => void;
     getPreviewClickAction?: () => string;
+    getEditButtonAction?: () => string;
 }): Extension[] {
     const field = StateField.define<DecorationSet>({
-        create: (state) => buildDecorations(state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction),
+        create: (state) => buildDecorations(state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction, opts.getEditButtonAction),
         update: (value, tr) => tr.docChanged
-            ? buildDecorations(tr.state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction)
+            ? buildDecorations(tr.state, opts.currentPath, opts.onOpen, opts.getPreviewClickAction, opts.getEditButtonAction)
             : value.map(tr.changes),
         provide: (f) => EditorView.decorations.from(f),
     });

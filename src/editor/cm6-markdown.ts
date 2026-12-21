@@ -1253,6 +1253,7 @@ export function createCm6MarkdownEditor(
                     currentPath: opts.currentPath,
                     onOpen: opts.onOpenEmbed,
                     getPreviewClickAction: () => opts.plugin?.config?.drawioPreviewClickAction || "editor",
+                    getEditButtonAction: () => opts.plugin?.config?.drawioEditButtonAction || "editor",
                 }))]
                 : []),
             ...(opts.canvasEmbeds !== false && opts.currentPath

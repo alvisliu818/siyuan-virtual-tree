@@ -92,8 +92,22 @@ export interface EditorConfig {
     // Excalidraw 集成：Markdown 嵌入预览、保存后自动导出、新建绘图默认子目录
     excalidrawEmbeds: boolean;
     excalidrawAutoExport: "none" | "svg" | "png" | "pdf" | "both" | "all";
-    /** 点击 Draw.io 内嵌预览时的行为：打开编辑器 / 打开只读预览器 / 无动作 */
-    drawioPreviewClickAction?: "editor" | "viewer" | "none";
+    /** 点击 Draw.io 内嵌预览时的行为：打开编辑器 / 打开系统默认应用 / 打开只读预览器 / 无动作 */
+    drawioPreviewClickAction?: "editor" | "defaultApp" | "viewer" | "none";
+    /** Draw.io 编辑器来源：在线 embed.diagrams.net / 自定义 Draw.io 嵌入地址 */
+    drawioEditorSource?: "online" | "custom";
+    /** Draw.io 自定义嵌入地址（drawioEditorSource=custom 时使用，需 http/https） */
+    drawioCustomUrl?: string;
+    /** Draw.io 文件页签默认以只读预览打开（对应 Drawio: Open diagram files read-only） */
+    drawioReadonlyFileView?: boolean;
+    /** Draw.io 预览对齐：居中 / 左对齐 */
+    drawioPreviewAlignment?: "center" | "left";
+    /** Draw.io 编辑器跟随思源明暗主题（embed URL dark=1 与 load 消息 dark） */
+    drawioFollowTheme?: boolean;
+    /** Draw.io 编辑器显示形状库（embed URL libraries=1） */
+    drawioShowLibraries?: boolean;
+    /** Draw.io 预览器/内嵌「编辑」按钮动作：内置编辑器 / 系统默认应用 */
+    drawioEditButtonAction?: "editor" | "defaultApp";
     /** Draw.io 新建图表保存位置：工作空间 data 根 / 当前笔记同目录 / 固定目录 */
     drawioNewLocation?: "root" | "current" | "fixed";
     /** Draw.io 新建图表格式：.drawio 纯 XML / .drawio.svg / .drawio.png 双格式 */
@@ -689,6 +703,13 @@ export const DEFAULT_CONFIG: EditorConfig = {
     excalidrawEmbeds: true,
     excalidrawAutoExport: "none",
     drawioPreviewClickAction: "editor",
+    drawioEditorSource: "online",
+    drawioCustomUrl: "",
+    drawioReadonlyFileView: false,
+    drawioPreviewAlignment: "center",
+    drawioFollowTheme: true,
+    drawioShowLibraries: true,
+    drawioEditButtonAction: "editor",
     drawioNewLocation: "root",
     drawioNewFormat: "drawio",
     drawioFixedFolder: "",

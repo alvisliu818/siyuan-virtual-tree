@@ -19,10 +19,42 @@ import {
     writeDrawioXmlToPath,
     type DrawioSvgResult,
 } from "../utils/drawio";
-import {getDrawioPngExportScale} from "../utils/config";
+import {
+    buildDrawioEmbedUrl,
+    getDrawioEditButtonAction,
+    getDrawioEmbedBaseUrl,
+    getDrawioPngExportScale,
+    getDrawioPreviewAlignment,
+    shouldDrawioUseDarkTheme,
+} from "../utils/config";
+import {openWithExternalApp} from "../utils/external-app";
 
-const EMBED_URL = "https://embed.diagrams.net/?embed=1&proto=json&spin=1&libraries=1&noSaveBtn=0&noExitBtn=1&lang=zh";
 const ALLOWED_ORIGINS = new Set(["https://embed.diagrams.net", "https://www.drawio.com", "https://app.diagrams.net"]);
+
+function allowedDrawioOrigins(): Set<string> {
+    const origins = new Set(ALLOWED_ORIGINS);
+    try {
+        origins.add(new URL(getDrawioEmbedBaseUrl()).origin);
+    } catch {
+        // 非法自定义地址回退在线源，允许列表保持内置三项
+    }
+    return origins;
+}
+
+/** 把预览对齐方式同步到 body 级 class（参考 Drawio previewAlignment 实时生效）。 */
+export function applyDrawioPreviewAlignment(): void {
+    if (typeof document === "undefined" || !document.body) return;
+    document.body.classList.toggle("syfe-drawio-align-left", getDrawioPreviewAlignment() === "left");
+}
+
+/** 按配置打开文件：内置 Draw.io 编辑器，或用系统默认应用打开。 */
+export function openDrawioEditTarget(path: string): void {
+    if (getDrawioEditButtonAction() === "defaultApp") {
+        void openWithExternalApp(path);
+        return;
+    }
+    openDrawioDialog(path);
+}
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -74,7 +106,7 @@ function openDrawioEditor(opts: {
                 <button class="b3-button b3-button--text" id="syfe-drawio-save">保存</button>
                 <button class="b3-button b3-button--text" id="syfe-drawio-close">关闭</button>
             </div>
-            <iframe class="syfe-drawio__frame" id="syfe-drawio-frame" src="${EMBED_URL}" allow="clipboard-read; clipboard-write"></iframe>
+            <iframe class="syfe-drawio__frame" id="syfe-drawio-frame" src="${esc(buildDrawioEmbedUrl())}" allow="clipboard-read; clipboard-write"></iframe>
         </div>`,
         width: "1100px",
         height: "760px",
@@ -83,6 +115,7 @@ function openDrawioEditor(opts: {
 
     const frame = dialog.element.querySelector("#syfe-drawio-frame") as HTMLIFrameElement;
     const statusEl = dialog.element.querySelector("#syfe-drawio-status") as HTMLElement;
+    const allowedOrigins = allowedDrawioOrigins();
     let xml = EMPTY_DRAWIO_XML;
     let loaded = false;
 
@@ -98,6 +131,8 @@ function openDrawioEditor(opts: {
         try {
             statusEl.textContent = "正在写回…";
             await opts.save(xml);
+            // 告知 Draw.io 前端已落盘，结束其保存中状态（对应上游 buildSavedMessage）
+            post({action: "status", message: "", modified: false});
             statusEl.textContent = `已保存 · ${new Date().toLocaleTimeString()}`;
         } catch (e) {
             statusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
@@ -106,7 +141,7 @@ function openDrawioEditor(opts: {
     };
 
     const onMessage = async (event: MessageEvent) => {
-        if (!ALLOWED_ORIGINS.has(event.origin)) return;
+        if (!allowedOrigins.has(event.origin)) return;
         let msg: any = event.data;
         if (typeof msg === "string") {
             try {
@@ -119,7 +154,14 @@ function openDrawioEditor(opts: {
         if (msg.event === "init") {
             await ready;
             loaded = true;
-            post({action: "load", xml, autosave: 1, title: opts.fileName});
+            post({
+                action: "load",
+                xml,
+                autosave: 1,
+                modified: 0,
+                dark: shouldDrawioUseDarkTheme(),
+                title: opts.fileName,
+            });
             statusEl.textContent = "已加载 · 编辑后点保存";
         } else if (msg.event === "autosave" || msg.event === "save") {
             if (typeof msg.xml === "string" && msg.xml.trim()) {
@@ -166,6 +208,8 @@ export interface DrawioPreviewOptions {
 /** 离线交互预览：分页、缩放、拖拽平移、适应、全屏、导出。 */
 export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
     const title = opts.title || (opts.path ? basename(opts.path) : "Draw.io 预览");
+    applyDrawioPreviewAlignment();
+    const leftAligned = () => getDrawioPreviewAlignment() === "left";
     let resizeHandler: (() => void) | null = null;
     const dialog = new Dialog({
         title: `Draw.io 预览：${title}`,
@@ -226,7 +270,7 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
         const sw = Math.max(100, rect.width - 24);
         const sh = Math.max(100, rect.height - 24);
         zoom = Math.min(1.6, Math.max(0.1, Math.min(sw / current.width, sh / current.height)));
-        panX = (rect.width - current.width * zoom) / 2;
+        panX = leftAligned() ? 12 : (rect.width - current.width * zoom) / 2;
         panY = (rect.height - current.height * zoom) / 2;
         applyTransform();
     };
@@ -300,7 +344,7 @@ export function openDrawioPreviewDialog(opts: DrawioPreviewOptions): void {
         if (!current) return;
         const rect = stage.getBoundingClientRect();
         zoom = 1;
-        panX = Math.max(0, (rect.width - current.width) / 2);
+        panX = leftAligned() ? 12 : Math.max(0, (rect.width - current.width) / 2);
         panY = Math.max(0, (rect.height - current.height) / 2);
         applyTransform();
     });
@@ -546,6 +590,6 @@ export function openDrawioFilePreview(path: string, pageAnchor?: string): void {
         path,
         title: basename(path),
         pageName,
-        onEdit: () => openDrawioDialog(path),
+        onEdit: () => openDrawioEditTarget(path),
     });
 }

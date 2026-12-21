@@ -107,6 +107,106 @@ export function getDrawioPngExportScale(): number {
     return Math.max(1, Math.min(4, Math.round(Number.isFinite(raw) ? raw : 2)));
 }
 
+/** Draw.io 编辑器来源（参考 Obsidian Drawio 设置：Online / Custom URL；离线内置 webapp 未随包分发） */
+export function getDrawioEditorSource(): "online" | "custom" {
+    return configCache?.drawioEditorSource === "custom" ? "custom" : "online";
+}
+
+/** 自定义 Draw.io 嵌入地址（仅接受 http/https，非法或留空时回退在线 embed.diagrams.net） */
+export function getDrawioCustomUrl(): string {
+    return String(configCache?.drawioCustomUrl ?? "").trim();
+}
+
+/** 当前实际使用的 Draw.io 嵌入基础地址 */
+export function getDrawioEmbedBaseUrl(): string {
+    if (getDrawioEditorSource() === "custom") {
+        const custom = getDrawioCustomUrl();
+        if (custom) {
+            try {
+                const u = new URL(custom);
+                if (u.protocol === "https:" || u.protocol === "http:") return custom;
+            } catch {
+                // 非法地址回退在线源
+            }
+        }
+    }
+    return "https://embed.diagrams.net/";
+}
+
+/** 思源当前是否为深色主题（body/html 的 theme-dark 或 data-theme-mode=dark） */
+export function isSiyuanDarkTheme(): boolean {
+    if (typeof document === "undefined") return false;
+    const body = document.body;
+    const html = document.documentElement;
+    return !!body?.classList.contains("theme-dark")
+        || body?.getAttribute("data-theme-mode") === "dark"
+        || !!html?.classList.contains("theme-dark")
+        || html?.getAttribute("data-theme-mode") === "dark";
+}
+
+/** Draw.io 是否应使用深色界面 */
+export function shouldDrawioUseDarkTheme(): boolean {
+    return configCache?.drawioFollowTheme !== false && isSiyuanDarkTheme();
+}
+
+/** Draw.io 编辑器是否显示形状库 */
+export function shouldDrawioShowLibraries(): boolean {
+    return configCache?.drawioShowLibraries !== false;
+}
+
+/** Draw.io 预览对齐方式 */
+export function getDrawioPreviewAlignment(): "center" | "left" {
+    return configCache?.drawioPreviewAlignment === "left" ? "left" : "center";
+}
+
+/** .drawio/.dio/.drawio.svg/.drawio.png 文件页签是否默认以只读预览打开 */
+export function getDrawioReadonlyFileView(): boolean {
+    return configCache?.drawioReadonlyFileView === true;
+}
+
+/** 预览器/内嵌的「编辑」按钮动作 */
+export function getDrawioEditButtonAction(): "editor" | "defaultApp" {
+    return configCache?.drawioEditButtonAction === "defaultApp" ? "defaultApp" : "editor";
+}
+
+/** 点击 Draw.io 内嵌预览图时的动作（兼容旧值 viewer） */
+export function getDrawioPreviewClickAction(): "editor" | "defaultApp" | "viewer" | "none" {
+    const v = configCache?.drawioPreviewClickAction;
+    return v === "defaultApp" || v === "viewer" || v === "none" ? v : "editor";
+}
+
+/** 组装 Draw.io embed URL（embed/proto/spin/configure、形状库、深色主题） */
+export function buildDrawioEmbedUrl(): string {
+    const base = getDrawioEmbedBaseUrl();
+    const params = new URLSearchParams({
+        embed: "1",
+        proto: "json",
+        spin: "1",
+        configure: "1",
+        noSaveBtn: "0",
+        noExitBtn: "1",
+        lang: "zh",
+    });
+    try {
+        const u = new URL(base);
+        u.searchParams.set("embed", "1");
+        u.searchParams.set("proto", "json");
+        u.searchParams.set("spin", "1");
+        u.searchParams.set("configure", "1");
+        if (!u.searchParams.has("noSaveBtn")) u.searchParams.set("noSaveBtn", "0");
+        if (!u.searchParams.has("noExitBtn")) u.searchParams.set("noExitBtn", "1");
+        if (!u.searchParams.has("lang")) u.searchParams.set("lang", "zh");
+        if (shouldDrawioShowLibraries()) u.searchParams.set("libraries", "1");
+        else u.searchParams.delete("libraries");
+        if (shouldDrawioUseDarkTheme()) u.searchParams.set("dark", "1");
+        else u.searchParams.delete("dark");
+        return u.toString();
+    } catch {
+        const query = params.toString();
+        return `${base}${base.includes("?") ? "&" : "?"}${query}`;
+    }
+}
+
 /** 共享附件转交用的笔记优先级条目（每行一条，去掉空行） */
 export function getNotePriorities(): string[] {
     const raw = configCache?.notePriorities ?? DEFAULT_CONFIG.notePriorities ?? "";
