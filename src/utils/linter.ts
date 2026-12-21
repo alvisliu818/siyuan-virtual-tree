@@ -27,6 +27,7 @@ export type LinterRuleId =
     | "fileNameHeading"
     | "taskMarker"
     | "tableFormat"
+    | "alignTableColumns"
     | "mathBlock"
     | "unorderedListStyle"
     | "bulletGlyphNormalize"
@@ -39,6 +40,7 @@ export type LinterRuleId =
     | "linkSpacing"
     | "noBareUrls"
     | "blockquoteSpace"
+    | "blockquoteStyle"
     | "blockquoteBlank"
     | "footnoteFormat"
     | "footnoteOrder"
@@ -46,6 +48,8 @@ export type LinterRuleId =
     | "footnoteReindex"
     | "footnoteAfterPunctuation"
     | "emphasisSpacing"
+    | "strongStyle"
+    | "emphasisStyle"
     | "paragraphBlankLines"
     | "twoSpacesLineBreak"
     | "properEllipsis"
@@ -67,6 +71,7 @@ export type LinterRuleId =
     | "removeHyphenatedLineBreaks"
     | "removeMultipleSpaces"
     | "removePunctuationSpaces"
+    | "removeSpaceBeforeOrAfterCharacters"
     | "horizontalRuleBlank"
     | "trailingSpace"
     | "blankLines"
@@ -92,7 +97,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "yamlTitleAlias", label: "把标题写入 YAML aliases", description: "取第一个 H1 标题（没有 H1 时取文件名）追加到 frontmatter 的 aliases 中；已有相同别名不重复添加", group: "YAML Frontmatter", defaultOn: false},
     {id: "yamlTitle", label: "把标题写入 YAML title", description: "取第一个 H1 标题（没有 H1 时取文件名）写入 frontmatter 的 title 字段；已有 title 则更新，无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
     {id: "escapeYamlSpecialCharacters", label: "YAML 值特殊字符转义", description: "对包含 `: `、单引号或双引号的 YAML 标量值自动加双引号并转义；跳过已加引号、数组与块标量", group: "YAML Frontmatter", defaultOn: false},
-    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入 `date created`（已有则保留）与 `date modified`（每次格式化更新），格式 `YYYY-MM-DDTHH:mm:ss` 本地时间；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入创建/修改时间键（可自定义键名与格式，已有创建时间则保留、修改时间每次格式化更新）；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
     {id: "moveInlineFieldsToYaml", label: "Dataview 行内字段移入 YAML", description: "把整行 `key:: value` 与正文里的 `[key:: value]` / `(key:: value)` 移入 frontmatter；跳过列表项、任务、引用块、代码与已存在的 YAML 键，多值合并为数组，tags/aliases 使用数组", group: "YAML Frontmatter", defaultOn: false},
     {id: "removeYamlKeys", label: "移除指定 YAML 键", description: "删除 frontmatter 中配置的顶层键及其缩进内容（在下方「YAML 键」中输入，逗号或换行分隔；支持带冒号的键名）", group: "YAML Frontmatter", defaultOn: false},
     {id: "forceYamlEscape", label: "强制给指定 YAML 值加引号", description: "把配置的 YAML 标量键值强制写成双引号或单引号（跳过数组、多行块、空值与嵌套结构）；在下方填写键名", group: "YAML Frontmatter", defaultOn: false},
@@ -100,16 +105,17 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "headingIncrement", label: "标题层级不跳级", description: "标题级别一次最多比上一个标题深一级，例如 H2 后直接出现 H4 会改为 H3", group: "标题与结构", defaultOn: true},
     {id: "headingStartLine", label: "标题从行首开始", description: "去掉标题 `#` 前面的空格/Tab，确保 Markdown 能将其识别为标题", group: "标题与结构", defaultOn: true},
     {id: "headingBlank", label: "标题前后留空行", description: "确保 ATX 标题前后各有一个空行（文首/文末与代码块内除外）", group: "标题与结构", defaultOn: true},
-    {id: "headingTrailingPunct", label: "去掉标题末尾标点", description: "去除 ATX 标题末尾的句号、逗号、分号、冒号、叹号、问号（中英文）", group: "标题与结构", defaultOn: false},
-    {id: "capitalizeHeadings", label: "标题英文标题式大小写", description: "按 Title Case 规范英文标题大小写：首尾词与小词（a/the/of 等）规则；保留全大写/混合大小写词、行内代码、链接与 URL", group: "标题与结构", defaultOn: false},
+    {id: "headingTrailingPunct", label: "去掉标题末尾标点", description: "去除 ATX 标题末尾配置的标点（默认含中英文句号、逗号、分号、冒号、叹号、问号）", group: "标题与结构", defaultOn: false},
+    {id: "capitalizeHeadings", label: "标题英文大小写规范", description: "按设置规范英文标题：Title Case、ALL CAPS 或仅首字母大写；保留行内代码、链接与 URL", group: "标题与结构", defaultOn: false},
     {id: "fileNameHeading", label: "无一级标题时插入文件名标题", description: "全文没有 H1 时，在正文开头插入 `# 文件名`（对话框会传入当前文件名）", group: "标题与结构", defaultOn: false},
     {id: "taskMarker", label: "任务复选框规范", description: "`[X]` 统一成 `[x]`，并保证复选框 `]` 后与任务内容之间有一个空格", group: "列表 / 表格", defaultOn: true},
     {id: "tableFormat", label: "表格管道对齐", description: "表格行统一为 `| 单元格 | 单元格 |`，分隔行连字符至少 3 个，并在表格前后留空行", group: "列表 / 表格", defaultOn: true},
+    {id: "alignTableColumns", label: "表格按列宽对齐", description: "按显示宽度（中文按 2 列）用空格填充单元格并遵循分隔行左/中/右对齐，输出等宽对齐的管道表格", group: "列表 / 表格", defaultOn: false},
     {id: "mathBlock", label: "数学块 $$ 规范", description: "`$$公式$$` 拆成独立的 `$$` 行，数学块前后留空行；块内公式不改动", group: "列表 / 表格", defaultOn: true},
     {id: "unorderedListStyle", label: "无序列表统一用 -", description: "把行首无序列表的 `*` / `+` 统一成 `-`；跳过 `* * *` 等分隔线", group: "列表 / 表格", defaultOn: false},
     {id: "bulletGlyphNormalize", label: "项目符号 • / § 转列表", description: "把行首的项目符号 `•` / `§` 规范成 Markdown 无序列表标记 `- `", group: "列表 / 表格", defaultOn: true},
     {id: "listMarkerSpace", label: "列表标记后只留一个空格", description: "把 `-   item`、`1.  item` 等标记后的多个空格/Tab 收成一个空格", group: "列表 / 表格", defaultOn: true},
-    {id: "orderedListRenumber", label: "有序列表顺序重新编号", description: "按同级列表顺序重排 `1.` / `1)` 编号，嵌套层级各自从 1 开始，保留原分隔符", group: "列表 / 表格", defaultOn: false},
+    {id: "orderedListRenumber", label: "有序列表顺序重新编号", description: "按同级列表顺序重排 `1.` / `1)` 编号；可保留每段列表的起始编号，嵌套层级各自从 1（或起始编号）开始，保留原分隔符", group: "列表 / 表格", defaultOn: false},
     {id: "orderedListDelimiter", label: "有序列表统一用 .", description: "把 `1)` / `2)` 这类右括号编号统一成 `1.` / `2.`，编号本身不变", group: "列表 / 表格", defaultOn: false},
     {id: "removeConsecutiveListMarkers", label: "移除连续重复列表标记", description: "把 `- - item`、`1. - item` 这类连续标记压成一个 `- item`", group: "列表 / 表格", defaultOn: false},
     {id: "removeEmptyListMarkers", label: "移除空列表项", description: "删除只有列表标记、没有内容的行", group: "列表 / 表格", defaultOn: true},
@@ -117,6 +123,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "linkSpacing", label: "清理 Markdown 链接内空格", description: "`[ 文本 ]( 地址 )` 规范成 `[文本](地址)`，保留标题与图片语法", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "noBareUrls", label: "裸 URL 包成自动链接", description: "把正文中的裸 `http(s)://` 地址改成 `<https://…>`，跳过代码、Markdown 链接与已有自动链接", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "blockquoteSpace", label: "引用块 > 后留空格", description: "把 `>文本`、`>>文本` 规范成 `> 文本`、`> > 文本`", group: "链接 / 引用 / 脚注", defaultOn: true},
+    {id: "blockquoteStyle", label: "引用块样式统一", description: "按设置把引用块统一为 `> 文本`（留空格）或 `>文本`（不留空格），支持嵌套引用", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "blockquoteBlank", label: "引用块前后留空行", description: "连续的引用块视为一个整体，在其前后各补一个空行（文首/文末与代码块内除外）", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "footnoteFormat", label: "脚注定义规范", description: "`[^id]: 内容` 冒号后统一一个空格；不改变脚注编号与内容", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "footnoteOrder", label: "脚注按引用顺序排列", description: "当脚注定义集中在文末连续区域时，按正文首次引用顺序重排定义块", group: "链接 / 引用 / 脚注", defaultOn: false},
@@ -124,10 +131,12 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "footnoteReindex", label: "脚注重新编号", description: "按正文首次引用顺序把脚注标签重排为 1、2、3…，并同步所有引用与定义", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "footnoteAfterPunctuation", label: "脚注引用放在标点之后", description: "把 `文本[^1].` 调整为 `文本.[^1]`，确保脚注引用位于句读标点之后", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "emphasisSpacing", label: "强调符号内部去空格", description: "`** 文本 **` → `**文本**`，`__文本__` → `**文本**`，`~~ 文本 ~~` 同步规范化；跳过行内代码", group: "正文格式", defaultOn: true},
+    {id: "strongStyle", label: "加粗标记样式统一", description: "把加粗标记统一为 `**文本**` 或 `__文本__`；选「自动」时跟随正文中首次出现的加粗写法", group: "正文格式", defaultOn: false},
+    {id: "emphasisStyle", label: "斜体标记样式统一", description: "把斜体标记统一为 `*文本*` 或 `_文本_`；选「自动」时跟随正文中首次出现的斜体写法，跳过加粗、行内代码与单词下划线", group: "正文格式", defaultOn: false},
     {id: "paragraphBlankLines", label: "段落前后留空行", description: "普通正文段落与相邻标题/列表/引用/表格/代码块之间保留一个空行；连续正文行保持同一段，跳过代码块", group: "正文格式", defaultOn: false},
     {id: "twoSpacesLineBreak", label: "段落续行补两个空格", description: "同一段落、引用块或列表项内换行续行时在行尾补两个空格；已有两个空格、`\\` 硬换行或后接新结构时跳过", group: "正文格式", defaultOn: false},
     {id: "properEllipsis", label: "三个点改省略号", description: "把正文中恰好三个连续的点 `...` 替换为 `…`；跳过代码块、行内代码、链接目标与 URL", group: "正文格式", defaultOn: false},
-    {id: "quoteStyle", label: "弯引号统一为直引号", description: "把正文中的弯双引号 `“”` 改为 `\"`、弯单引号 `‘’` 改为 `'`；跳过代码块与行内代码", group: "正文格式", defaultOn: false},
+    {id: "quoteStyle", label: "引号样式统一", description: "按设置把正文引号在直引号与中文弯引号之间转换（支持双引号、单引号或两者）；跳过代码块与行内代码", group: "正文格式", defaultOn: false},
     {id: "autoCorrectCommonMisspellings", label: "常见英文拼写纠错", description: "按内置词典与自定义纠错表（每行 `错误=正确`）纠正常见英文拼写错误，保留全大写/首字母大写样式；跳过代码、行内代码、链接与 URL", group: "正文格式", defaultOn: false},
     {id: "addBlockquoteIndentationOnPaste", label: "粘贴时延续引用块缩进", description: "光标所在行已是 `> ` 引用块时，粘贴的多行文本每一行都自动补上相同的引用前缀与缩进", group: "粘贴清理（Paste）", defaultOn: false},
     {id: "preventDoubleChecklistIndicatorOnPaste", label: "粘贴时避免重复待办标记", description: "光标前已有 `- [ ] ` 时，粘贴内容开头重复的 `- [ ] ` 等复选框标记会被去掉", group: "粘贴清理（Paste）", defaultOn: false},
@@ -146,6 +155,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "removeHyphenatedLineBreaks", label: "合并连字符断行", description: "把行尾 `-` / `‐` 后直接换行的英文单词重新拼成一个词（`ex-\\nample` → `example`）", group: "代码块与空白", defaultOn: false},
     {id: "removeMultipleSpaces", label: "压缩正文连续空格", description: "把正文里两个及以上连续普通空格压成一个；保留行首缩进、行尾硬换行、代码、引用块与表格", group: "代码块与空白", defaultOn: false},
     {id: "removePunctuationSpaces", label: "中文标点两侧去空格", description: "移除全角标点、中文标点及破折号两侧的空格/Tab；跳过行内代码、URL 与表格", group: "代码块与空白", defaultOn: false},
+    {id: "removeSpaceBeforeOrAfterCharacters", label: "自定义字符前后去空格", description: "按设置移除指定字符集合之前与之后的空格/Tab（字符集合在下方输入）；跳过行内代码、URL 与代码块", group: "代码块与空白", defaultOn: false},
     {id: "horizontalRuleBlank", label: "分隔线前后留空行", description: "在 `---`、`***`、`___` 等独立分隔线前后补空行；跳过 frontmatter 与代码块", group: "代码块与空白", defaultOn: false},
     {id: "trailingSpace", label: "清理行尾空白", description: "删除行尾空格/Tab；保留恰好两个空格（Markdown 硬换行），代码块内不动", group: "代码块与空白", defaultOn: true},
     {id: "blankLines", label: "压缩连续空行", description: "把连续多个空行压成一个，去掉文末多余空行；代码块内不动", group: "代码块与空白", defaultOn: true},
@@ -177,6 +187,26 @@ export interface LinterOptions {
     yamlArrayMultiKeys: string[];
     /** autoCorrectCommonMisspellings：自定义纠错行（错误=正确）。 */
     customMisspellings: string[];
+    /** blockquoteStyle：引用块 > 后是否留空格。 */
+    blockquoteStyle: "space" | "no-space";
+    /** strongStyle / emphasisStyle：标记样式；consistent 表示跟随全文首次出现。 */
+    strongStyle: "consistent" | "asterisk" | "underscore";
+    emphasisStyle: "consistent" | "asterisk" | "underscore";
+    /** capitalizeHeadings：英文标题大小写风格（title / all-caps / first-letter）。 */
+    capitalizeHeadingsStyle: "title" | "all-caps" | "first-letter";
+    /** headingTrailingPunct：要去掉的标题末尾标点集合。 */
+    headingTrailingPunctuation: string;
+    /** orderedListRenumber：是否保留每段列表的起始编号。 */
+    orderedListPreserveStart: boolean;
+    /** quoteStyle：直引号 / 中文弯双引号 / 中文弯单引号 / 两者。 */
+    quoteStyleMode: "straight" | "smart-double" | "smart-single" | "smart-both";
+    /** yamlTimestamps：创建时间键、修改时间键与时间格式（YYYY MM DD HH mm ss）。 */
+    yamlTimestampCreatedKey: string;
+    yamlTimestampModifiedKey: string;
+    yamlTimestampFormat: string;
+    /** removeSpaceBeforeOrAfterCharacters：要去空格的字符集合。 */
+    removeSpaceBeforeChars: string;
+    removeSpaceAfterChars: string;
 }
 
 export type LinterConfig = Record<LinterRuleId, boolean> & {
@@ -193,6 +223,18 @@ export function defaultLinterOptions(): LinterOptions {
         yamlArraySingleKeys: [],
         yamlArrayMultiKeys: [],
         customMisspellings: [],
+        blockquoteStyle: "space",
+        strongStyle: "consistent",
+        emphasisStyle: "consistent",
+        capitalizeHeadingsStyle: "title",
+        headingTrailingPunctuation: ".,;:!?，。；：！？、",
+        orderedListPreserveStart: false,
+        quoteStyleMode: "straight",
+        yamlTimestampCreatedKey: "date created",
+        yamlTimestampModifiedKey: "date modified",
+        yamlTimestampFormat: "YYYY-MM-DDTHH:mm:ss",
+        removeSpaceBeforeChars: "",
+        removeSpaceAfterChars: "",
     };
 }
 
@@ -209,6 +251,20 @@ function normalizeStringList(raw: unknown): string[] {
     return out;
 }
 
+function normalizeTimestampKey(raw: unknown, fallback: string): string {
+    const s = String(raw ?? "").trim().replace(/[:#\r\n]/g, "").slice(0, 80).trim();
+    return s || fallback;
+}
+
+function normalizeTimestampFormat(raw: unknown, fallback: string): string {
+    const s = String(raw ?? "").trim().slice(0, 80);
+    return /YYYY|YY|MM|DD|HH|mm|ss/.test(s) ? s : fallback;
+}
+
+function normalizeCharSet(raw: unknown): string {
+    return String(raw ?? "").replace(/\s+/g, "").slice(0, 128);
+}
+
 export function normalizeLinterOptions(raw: any): LinterOptions {
     const opt = defaultLinterOptions();
     if (!raw || typeof raw !== "object") return opt;
@@ -219,6 +275,20 @@ export function normalizeLinterOptions(raw: any): LinterOptions {
     opt.yamlArraySingleKeys = normalizeStringList(raw.yamlArraySingleKeys);
     opt.yamlArrayMultiKeys = normalizeStringList(raw.yamlArrayMultiKeys);
     opt.customMisspellings = normalizeStringList(raw.customMisspellings);
+    opt.blockquoteStyle = raw.blockquoteStyle === "no-space" ? "no-space" : "space";
+    opt.strongStyle = ["asterisk", "underscore"].includes(raw.strongStyle) ? raw.strongStyle : "consistent";
+    opt.emphasisStyle = ["asterisk", "underscore"].includes(raw.emphasisStyle) ? raw.emphasisStyle : "consistent";
+    opt.capitalizeHeadingsStyle = ["all-caps", "first-letter"].includes(raw.capitalizeHeadingsStyle) ? raw.capitalizeHeadingsStyle : "title";
+    opt.headingTrailingPunctuation = typeof raw.headingTrailingPunctuation === "string"
+        ? raw.headingTrailingPunctuation.replace(/[\r\n]/g, "").slice(0, 64)
+        : opt.headingTrailingPunctuation;
+    opt.orderedListPreserveStart = raw.orderedListPreserveStart === true;
+    opt.quoteStyleMode = ["smart-double", "smart-single", "smart-both"].includes(raw.quoteStyleMode) ? raw.quoteStyleMode : "straight";
+    opt.yamlTimestampCreatedKey = normalizeTimestampKey(raw.yamlTimestampCreatedKey, opt.yamlTimestampCreatedKey);
+    opt.yamlTimestampModifiedKey = normalizeTimestampKey(raw.yamlTimestampModifiedKey, opt.yamlTimestampModifiedKey);
+    opt.yamlTimestampFormat = normalizeTimestampFormat(raw.yamlTimestampFormat, opt.yamlTimestampFormat);
+    opt.removeSpaceBeforeChars = normalizeCharSet(raw.removeSpaceBeforeChars);
+    opt.removeSpaceAfterChars = normalizeCharSet(raw.removeSpaceAfterChars);
     return opt;
 }
 
@@ -893,13 +963,20 @@ function mapLineOutsideInlineCode(line: string, fn: (chunk: string) => string): 
     return parts.map((part, i) => (i % 2 === 1 ? part : fn(part))).join("");
 }
 
-function applyHeadingTrailingPunct(lines: string[]): string[] {
+function escapeCharClass(chars: string): string {
+    return Array.from(chars).map(ch => ch.replace(/[\\\]\[\-\^]/g, "\\$&")).join("");
+}
+
+function applyHeadingTrailingPunct(lines: string[], punctuation: string): string[] {
+    const cls = escapeCharClass(punctuation);
+    if (!cls) return lines;
+    const re = new RegExp(`[${cls}]+$`, "u");
     return mapOutsideFences(lines, (line) => {
         const m = /^(\s{0,3})(#{1,6})(\s+)(.+?)([ \t]*#*[ \t]*)$/.exec(line);
         if (!m) return line;
         const hashes = m[5] || "";
         const closed = hashes.trim() !== "";
-        const text = (closed ? m[4] : m[4]).replace(/[.,;:!?，。；：！？、]+$/u, "").replace(/[ \t]+$/, "");
+        const text = (closed ? m[4] : m[4]).replace(re, "").replace(/[ \t]+$/, "");
         if (!text.trim()) return line;
         return `${m[1]}${m[2]}${m[3]}${text}${closed ? hashes : ""}`;
     });
@@ -914,6 +991,19 @@ function applyBlockquoteSpace(lines: string[]): string[] {
         const rest = m[3].replace(/[ \t]+$/, "");
         if (!rest.trim()) return `${m[1]}${"> ".repeat(depth).trimEnd()}`;
         return `${m[1]}${Array(depth).fill(">").join(" ")} ${rest.trimStart()}`;
+    });
+}
+
+function applyBlockquoteStyle(lines: string[], style: "space" | "no-space"): string[] {
+    return mapOutsideFences(lines, (line) => {
+        const m = /^(\s{0,3})((?:>[ \t]*)+)(.*)$/.exec(line);
+        if (!m) return line;
+        const depth = (m[2].match(/>/g) || []).length;
+        if (depth < 1) return line;
+        const rest = m[3].trim();
+        if (style === "no-space") return `${m[1]}${">".repeat(depth)}${rest}`;
+        if (!rest) return `${m[1]}${"> ".repeat(depth).trimEnd()}`;
+        return `${m[1]}${"> ".repeat(depth)}${rest}`;
     });
 }
 
@@ -1052,7 +1142,7 @@ function applyRemoveListBlankLines(lines: string[]): string[] {
     return out;
 }
 
-function applyOrderedListRenumber(lines: string[]): string[] {
+function applyOrderedListRenumber(lines: string[], preserveStart: boolean): string[] {
     const counters = new Map<number, number>();
     return mapOutsideFences(lines, (line, index) => {
         if (line.trim() === "") return line;
@@ -1066,7 +1156,8 @@ function applyOrderedListRenumber(lines: string[]): string[] {
         for (const key of Array.from(counters.keys())) {
             if (key > indent) counters.delete(key);
         }
-        const next = (counters.get(indent) || 0) + 1;
+        const prev = counters.get(indent);
+        const next = prev === undefined ? (preserveStart ? Math.max(1, parseInt(m[2], 10) || 1) : 1) : prev + 1;
         counters.set(indent, next);
         return `${m[1]}${next}${m[3]}${m[4]}${m[5]}`;
     });
@@ -1403,6 +1494,78 @@ function applyEmphasisSpacing(lines: string[]): string[] {
     });
 }
 
+function mapOutsideProtectedInline(line: string, fn: (chunk: string) => string): string {
+    return mapLineOutsideInlineCode(line, (chunk) => {
+        const stash: string[] = [];
+        let work = chunk.replace(/!?\[\[[^\]\n]*\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/[^\s]+|<https?:\/\/[^>\s]+>|\$\$[^$\n]*\$\$|\$[^$\n]+\$/gi, (m) => {
+            const token = `\u0000SYFE_E_${stash.length}\u0000`;
+            stash.push(m);
+            return token;
+        });
+        work = fn(work);
+        return work.replace(/\u0000SYFE_E_(\d+)\u0000/g, (_m, i: string) => stash[Number(i)] ?? "");
+    });
+}
+
+function detectEmphasisMarker(lines: string[], kind: "strong" | "emphasis"): "asterisk" | "underscore" | null {
+    let found: "asterisk" | "underscore" | null = null;
+    mapOutsideFences(lines, (line) => {
+        if (found) return line;
+        mapOutsideProtectedInline(line, (chunk) => {
+            if (found) return chunk;
+            if (kind === "strong") {
+                const m = /(\*\*|__)(?=\S)([^\n]*?\S)\1/.exec(chunk);
+                if (m) found = m[1] === "**" ? "asterisk" : "underscore";
+            } else if (!/^\s*[*+-]\s/.test(chunk)) {
+                const star = /(^|[^*])\*(?!\*)(?=\S)([^*\n]*?\S)\*(?!\*)/.exec(chunk);
+                const under = /(^|[^A-Za-z0-9_])_(?!_)(?=\S)([^_\n]*?\S)_(?![A-Za-z0-9_])/.exec(chunk);
+                if (star && under) found = (star.index ?? 0) <= (under.index ?? 0) ? "asterisk" : "underscore";
+                else if (star) found = "asterisk";
+                else if (under) found = "underscore";
+            }
+            return chunk;
+        });
+        return line;
+    });
+    return found;
+}
+
+function applyStrongStyle(lines: string[], style: "consistent" | "asterisk" | "underscore"): string[] {
+    let mode = style;
+    if (mode === "consistent") mode = detectEmphasisMarker(lines, "strong") || "asterisk";
+    return mapOutsideFences(lines, (line) => {
+        if (!line.includes("*") && !line.includes("_")) return line;
+        return mapOutsideProtectedInline(line, (chunk) => {
+            if (mode === "asterisk") {
+                return chunk.replace(/(^|[^\\])__([^_\n]*?\S)__/g, (_m, pre: string, inner: string) => `${pre}**${inner}**`);
+            }
+            return chunk.replace(/(^|[^\\])\*\*([^*\n]*?\S)\*\*/g, (_m, pre: string, inner: string) => `${pre}__${inner}__`);
+        });
+    });
+}
+
+function applyEmphasisStyle(lines: string[], style: "consistent" | "asterisk" | "underscore"): string[] {
+    let mode = style;
+    if (mode === "consistent") mode = detectEmphasisMarker(lines, "emphasis") || "asterisk";
+    return mapOutsideFences(lines, (line) => {
+        if (!line.includes("*") && !line.includes("_")) return line;
+        return mapOutsideProtectedInline(line, (chunk) => {
+            const stash: string[] = [];
+            let work = chunk.replace(/(\*\*|__)(?=\S)([^\n]*?\S)\1/g, (m) => {
+                const token = `\u0000SYFE_S_${stash.length}\u0000`;
+                stash.push(m);
+                return token;
+            });
+            if (mode === "underscore") {
+                work = work.replace(/(^|[^*])\*(?!\*)(?=\S)([^*\n]*?\S)\*(?!\*)/g, (_m, pre: string, inner: string) => `${pre}_${inner}_`);
+            } else {
+                work = work.replace(/(^|[^A-Za-z0-9_])_(?!_)(?=\S)([^_\n]*?\S)_(?![A-Za-z0-9_])/g, (_m, pre: string, inner: string) => `${pre}*${inner}*`);
+            }
+            return work.replace(/\u0000SYFE_S_(\d+)\u0000/g, (_m, i: string) => stash[Number(i)] ?? "");
+        });
+    });
+}
+
 function applyFenceFormat(lines: string[]): string[] {
     const out: string[] = [];
     let fence: FenceState | null = null;
@@ -1470,6 +1633,100 @@ function applyRemoveMultipleSpaces(lines: string[]): string[] {
     });
 }
 
+function applyAlignTableColumns(lines: string[]): string[] {
+    const displayWidth = (s: string): number => {
+        let w = 0;
+        for (const ch of s) {
+            if (/[\u0300-\u036F\u200B-\u200D\uFE00-\uFE0F]/.test(ch)) continue;
+            if (/[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE10-\uFE19\uFE30-\uFE6F\uFF00-\uFF60\uFFE0-\uFFE6]/.test(ch)) w += 2;
+            else w += 1;
+        }
+        return w;
+    };
+    const padCell = (cell: string, width: number, align: "left" | "center" | "right"): string => {
+        const pad = Math.max(0, width - displayWidth(cell));
+        if (!pad) return cell;
+        if (align === "right") return " ".repeat(pad) + cell;
+        if (align === "center") {
+            const left = Math.floor(pad / 2);
+            return " ".repeat(left) + cell + " ".repeat(pad - left);
+        }
+        return cell + " ".repeat(pad);
+    };
+    const out: string[] = [];
+    let fence: FenceState | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const fm = fenceMarker(line);
+        if (fm) {
+            if (!fence) {
+                fence = {char: fm.char, len: fm.len};
+                out.push(line);
+                continue;
+            }
+            if (isClosingFence(line, fence)) {
+                fence = null;
+                out.push(line);
+                continue;
+            }
+        }
+        if (fence) {
+            out.push(line);
+            continue;
+        }
+        if (line.includes("|") && i + 1 < lines.length && isTableDelimiter(lines[i + 1])) {
+            let j = i;
+            const rawRows: string[] = [];
+            while (j < lines.length && lines[j].trim() !== "" && lines[j].includes("|")) {
+                rawRows.push(lines[j]);
+                j++;
+            }
+            const parsed = rawRows.map(splitTableCells);
+            const colCount = Math.max(1, ...parsed.map(r => r.length));
+            const aligns: Array<"left" | "center" | "right"> = [];
+            const leftColons: boolean[] = [];
+            const rightColons: boolean[] = [];
+            const delimCells = parsed[1] || [];
+            for (let c = 0; c < colCount; c++) {
+                const d = (delimCells[c] || "").trim();
+                const lc = d.startsWith(":");
+                const rc = d.endsWith(":");
+                leftColons.push(lc);
+                rightColons.push(rc);
+                if (lc && rc) aligns.push("center");
+                else if (rc) aligns.push("right");
+                else aligns.push("left");
+            }
+            const widths = new Array(colCount).fill(1);
+            parsed.forEach((row, rIdx) => {
+                if (rIdx === 1) return;
+                for (let c = 0; c < colCount; c++) widths[c] = Math.max(widths[c], displayWidth(row[c] || ""));
+            });
+            const finalWidths: number[] = [];
+            const delimRendered: string[] = [];
+            for (let c = 0; c < colCount; c++) {
+                const colons = (leftColons[c] ? 1 : 0) + (rightColons[c] ? 1 : 0);
+                const dashes = Math.max(3, widths[c] - colons);
+                const d = `${leftColons[c] ? ":" : ""}${"-".repeat(dashes)}${rightColons[c] ? ":" : ""}`;
+                delimRendered.push(d);
+                finalWidths.push(Math.max(widths[c], displayWidth(d)));
+            }
+            parsed.forEach((row, rIdx) => {
+                if (rIdx === 1) {
+                    out.push(`| ${delimRendered.map((d, c) => padCell(d, finalWidths[c], "left")).join(" | ")} |`);
+                    return;
+                }
+                const cells = Array.from({length: colCount}, (_v, c) => row[c] || "");
+                out.push(`| ${cells.map((cell, c) => padCell(cell, finalWidths[c], aligns[c])).join(" | ")} |`);
+            });
+            i = j - 1;
+            continue;
+        }
+        out.push(line);
+    }
+    return out;
+}
+
 function applyRemovePunctuationSpaces(lines: string[]): string[] {
     const punct = "\\u3000-\\u303F\\uFF01-\\uFF5E\\u2013\\u2014";
     const before = new RegExp(`[ \\t]+([${punct}])`, "g");
@@ -1479,6 +1736,27 @@ function applyRemovePunctuationSpaces(lines: string[]): string[] {
         return mapLineOutsideInlineCode(line, (chunk) => chunk
             .split(/(https?:\/\/[^\s]+)/gi)
             .map((part, i) => (i % 2 === 1 ? part : part.replace(before, "$1").replace(after, "$1")))
+            .join(""));
+    });
+}
+
+function applyRemoveSpaceBeforeOrAfterCharacters(lines: string[], beforeChars: string, afterChars: string): string[] {
+    const beforeCls = escapeCharClass(beforeChars);
+    const afterCls = escapeCharClass(afterChars);
+    if (!beforeCls && !afterCls) return lines;
+    const beforeRe = beforeCls ? new RegExp(`[ \\t]+([${beforeCls}])`, "g") : null;
+    const afterRe = afterCls ? new RegExp(`([${afterCls}])[ \\t]+`, "g") : null;
+    return mapOutsideFences(lines, (line) => {
+        if (/^\s*\|/.test(line) || isTableDelimiter(line)) return line;
+        return mapLineOutsideInlineCode(line, (chunk) => chunk
+            .split(/(https?:\/\/[^\s]+)/gi)
+            .map((part, i) => {
+                if (i % 2 === 1) return part;
+                let work = part;
+                if (beforeRe) work = work.replace(beforeRe, "$1");
+                if (afterRe) work = work.replace(afterRe, "$1");
+                return work;
+            })
             .join(""));
     });
 }
@@ -1582,27 +1860,42 @@ function applyEscapeYamlSpecialCharacters(fmLines: string[]): string[] {
     return serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks);
 }
 
-function formatLocalTimestamp(date: Date): string {
+function formatLocalTimestamp(date: Date, format = "YYYY-MM-DDTHH:mm:ss"): string {
     const pad = (n: number) => String(n).padStart(2, "0");
-    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+    const tokens: Record<string, string> = {
+        YYYY: String(date.getFullYear()),
+        YY: pad(date.getFullYear() % 100),
+        MM: pad(date.getMonth() + 1),
+        DD: pad(date.getDate()),
+        HH: pad(date.getHours()),
+        mm: pad(date.getMinutes()),
+        ss: pad(date.getSeconds()),
+    };
+    return (format || "YYYY-MM-DDTHH:mm:ss").replace(/\[([^\]]*)\]|YYYY|YY|MM|DD|HH|mm|ss/g, (_m, literal: string | undefined) => (
+        literal !== undefined ? literal : tokens[_m] ?? _m
+    ));
 }
 
-function applyYamlTimestamps(fmLines: string[], has: boolean, now: Date): {fmLines: string[]; has: boolean} {
-    const stamp = formatLocalTimestamp(now);
+function applyYamlTimestamps(fmLines: string[], has: boolean, now: Date, opt: LinterOptions): {fmLines: string[]; has: boolean} {
+    const stamp = formatLocalTimestamp(now, opt.yamlTimestampFormat);
+    const createdKey = opt.yamlTimestampCreatedKey || "date created";
+    const modifiedKey = opt.yamlTimestampModifiedKey || "date modified";
     if (!has) {
-        return {has: true, fmLines: ["---", `date created: ${stamp}`, `date modified: ${stamp}`, "---"]};
+        return {has: true, fmLines: ["---", `${createdKey}: ${stamp}`, `${modifiedKey}: ${stamp}`, "---"]};
     }
     const parts = parseFmParts(fmLines);
-    const setStamp = (key: string, onlyIfMissing: boolean) => {
-        const block = parts.blocks.find(b => b.key.toLowerCase() === key);
+    const setStamp = (rawKey: string, onlyIfMissing: boolean) => {
+        const key = rawKey || "date modified";
+        const lower = key.toLowerCase();
+        const block = parts.blocks.find(b => b.key.toLowerCase() === lower);
         if (block) {
             if (!onlyIfMissing) block.lines = [`${block.key}: ${stamp}`];
             return;
         }
         parts.blocks.push({key, lines: [`${key}: ${stamp}`]});
     };
-    setStamp("date created", true);
-    setStamp("date modified", false);
+    setStamp(createdKey, true);
+    setStamp(modifiedKey, false);
     return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks)};
 }
 
@@ -1767,7 +2060,29 @@ function titleCaseHeadingText(text: string): string {
     return work.replace(/\uE000(\d+)\uE001/g, (_m, i: string) => stash[Number(i)] ?? "");
 }
 
-function applyCapitalizeHeadings(lines: string[]): string[] {
+function capitalizeHeadingContent(text: string, style: "title" | "all-caps" | "first-letter"): string {
+    if (!/[A-Za-z]/.test(text)) return text;
+    if (style === "title") return titleCaseHeadingText(text);
+    const stash: string[] = [];
+    let work = text.replace(/(`+[^`]*`+|!?\[\[[^\]]*\]\]|!?\[[^\]]*\]\([^)]*\)|https?:\/\/[^\s]+|<[^>]+>)/g, m => {
+        const token = `\uE000${stash.length}\uE001`;
+        stash.push(m);
+        return token;
+    });
+    if (style === "all-caps") {
+        work = work.toUpperCase();
+    } else {
+        let done = false;
+        work = work.replace(/[A-Za-z]/, (ch) => {
+            if (done) return ch;
+            done = true;
+            return ch.toUpperCase();
+        });
+    }
+    return work.replace(/\uE000(\d+)\uE001/g, (_m, i: string) => stash[Number(i)] ?? "");
+}
+
+function applyCapitalizeHeadings(lines: string[], style: "title" | "all-caps" | "first-letter"): string[] {
     return mapOutsideFences(lines, (line) => {
         const m = /^(\s{0,3})(#{1,6})([ \t]+)(.*)$/.exec(line);
         if (!m) return line;
@@ -1778,7 +2093,7 @@ function applyCapitalizeHeadings(lines: string[]): string[] {
             content = cm[1];
             closing = cm[2];
         }
-        return `${m[1]}${m[2]}${m[3]}${titleCaseHeadingText(content)}${closing}`;
+        return `${m[1]}${m[2]}${m[3]}${capitalizeHeadingContent(content, style)}${closing}`;
     });
 }
 
@@ -1895,10 +2210,56 @@ function applyProperEllipsis(lines: string[]): string[] {
         .join("")));
 }
 
-function applyQuoteStyle(lines: string[]): string[] {
-    return mapOutsideFences(lines, (line) => mapLineOutsideInlineCode(line, (chunk) => chunk
-        .replace(/[“”]/g, '"')
-        .replace(/[‘’]/g, "'")));
+function applyQuoteStyle(lines: string[], mode: LinterOptions["quoteStyleMode"]): string[] {
+    const smarten = (text: string, doubleQuotes: boolean, singleQuotes: boolean): string => {
+        let out = "";
+        let doubleOpen = true;
+        let singleOpen = true;
+        for (let i = 0; i < text.length; i++) {
+            const ch = text[i];
+            const prev = i > 0 ? text[i - 1] : "";
+            const next = i + 1 < text.length ? text[i + 1] : "";
+            if (doubleQuotes && ch === '"') {
+                out += doubleOpen ? "“" : "”";
+                doubleOpen = !doubleOpen;
+                continue;
+            }
+            if (singleQuotes && ch === "'") {
+                if (/[A-Za-z0-9]/.test(prev) && /[A-Za-z0-9]/.test(next)) {
+                    out += "'";
+                    continue;
+                }
+                out += singleOpen ? "‘" : "’";
+                singleOpen = !singleOpen;
+                continue;
+            }
+            out += ch;
+        }
+        return out;
+    };
+    return mapOutsideFences(lines, (line) => mapLineOutsideInlineCode(line, (chunk) => {
+        const protect = (re: RegExp) => {
+            const stash: string[] = [];
+            const work = chunk.replace(re, (m) => {
+                const token = `\u0000SYFE_Q_${stash.length}\u0000`;
+                stash.push(m);
+                return token;
+            });
+            return {work, restore: (s: string) => s.replace(/\u0000SYFE_Q_(\d+)\u0000/g, (_m, i: string) => stash[Number(i)] ?? "")};
+        };
+        const p = protect(/!?\[\[[^\]\n]*\]\]|!?\[[^\]\n]*\]\([^)\n]*\)|https?:\/\/[^\s]+|<https?:\/\/[^>\s]+>/gi);
+        let work = p.work;
+        if (mode === "straight") {
+            work = work.replace(/[“”]/g, '"').replace(/[‘’]/g, "'");
+        } else if (mode === "smart-double") {
+            work = smarten(work, true, false);
+        } else if (mode === "smart-single") {
+            work = smarten(work, false, true);
+        } else if (mode === "smart-both") {
+            work = smarten(work, true, true);
+        }
+        return p.restore(work);
+    }));
 }
 
 // 内置常见英文拼写纠错表（键一律小写；不含容易误伤的人名/英式拼写）。
@@ -2063,6 +2424,7 @@ export interface LintMarkdownOptions {
 
 export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null | undefined, opts?: LintMarkdownOptions): LinterResult {
     const cfg = normalizeLinterConfig(cfgIn);
+    const options = cfg.options || defaultLinterOptions();
     const original = String(text ?? "");
     const hadFinalNewline = /\r?\n$/.test(original);
     let work = original;
@@ -2097,10 +2459,11 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.headingStartLine) body = applyHeadingStartLine(body);
     if (cfg.headingIncrement) body = applyHeadingIncrement(body);
     if (cfg.headingBlank) body = applyHeadingBlank(body);
-    if (cfg.headingTrailingPunct) body = applyHeadingTrailingPunct(body);
-    if (cfg.capitalizeHeadings) body = applyCapitalizeHeadings(body);
+    if (cfg.headingTrailingPunct) body = applyHeadingTrailingPunct(body, options.headingTrailingPunctuation);
+    if (cfg.capitalizeHeadings) body = applyCapitalizeHeadings(body, options.capitalizeHeadingsStyle);
     if (cfg.taskMarker) body = applyTaskMarker(body);
     if (cfg.tableFormat) body = applyTableFormat(body);
+    if (cfg.alignTableColumns) body = applyAlignTableColumns(body);
     if (cfg.mathBlock) body = applyMathBlock(body);
     if (cfg.footnoteBottom) body = applyFootnoteBottom(body);
     if (cfg.footnoteFormat) body = applyFootnoteFormat(body);
@@ -2111,19 +2474,22 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.unorderedListStyle) body = applyUnorderedListStyle(body);
     if (cfg.removeConsecutiveListMarkers) body = applyRemoveConsecutiveListMarkers(body);
     if (cfg.listMarkerSpace) body = applyListMarkerSpace(body);
-    if (cfg.orderedListRenumber) body = applyOrderedListRenumber(body);
+    if (cfg.orderedListRenumber) body = applyOrderedListRenumber(body, options.orderedListPreserveStart);
     if (cfg.orderedListDelimiter) body = applyOrderedListDelimiter(body);
     if (cfg.removeEmptyListMarkers) body = applyRemoveEmptyListMarkers(body);
     if (cfg.removeListBlankLines) body = applyRemoveListBlankLines(body);
     if (cfg.linkSpacing) body = applyLinkSpacing(body);
     if (cfg.noBareUrls) body = applyNoBareUrls(body);
     if (cfg.blockquoteSpace) body = applyBlockquoteSpace(body);
+    if (cfg.blockquoteStyle) body = applyBlockquoteStyle(body, options.blockquoteStyle);
     if (cfg.blockquoteBlank) body = applyBlockquoteBlank(body);
     if (cfg.emphasisSpacing) body = applyEmphasisSpacing(body);
+    if (cfg.strongStyle) body = applyStrongStyle(body, options.strongStyle);
+    if (cfg.emphasisStyle) body = applyEmphasisStyle(body, options.emphasisStyle);
     if (cfg.paragraphBlankLines) body = applyParagraphBlankLines(body);
     if (cfg.twoSpacesLineBreak) body = applyTwoSpacesLineBreak(body);
     if (cfg.properEllipsis) body = applyProperEllipsis(body);
-    if (cfg.quoteStyle) body = applyQuoteStyle(body);
+    if (cfg.quoteStyle) body = applyQuoteStyle(body, options.quoteStyleMode);
     if (cfg.autoCorrectCommonMisspellings) body = applyAutoCorrectMisspellings(body, cfg.options || defaultLinterOptions());
     if (cfg.defaultCodeFenceLanguage) body = applyDefaultCodeFenceLanguage(body);
     if (cfg.fenceFormat) body = applyFenceFormat(body);
@@ -2131,6 +2497,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.removeHyphenatedLineBreaks) body = applyRemoveHyphenatedLineBreaks(body);
     if (cfg.removeMultipleSpaces) body = applyRemoveMultipleSpaces(body);
     if (cfg.removePunctuationSpaces) body = applyRemovePunctuationSpaces(body);
+    if (cfg.removeSpaceBeforeOrAfterCharacters) body = applyRemoveSpaceBeforeOrAfterCharacters(body, options.removeSpaceBeforeChars, options.removeSpaceAfterChars);
     if (cfg.convertSpacesToTabs) body = applyConvertSpacesToTabs(body);
     if (cfg.horizontalRuleBlank) body = applyHorizontalRuleBlank(body);
     if (cfg.trailingSpace) body = applyTrailingSpace(body);
@@ -2148,7 +2515,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     }
     if (cfg.yamlTimestamps) {
         const now = opts?.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
-        const r = applyYamlTimestamps(fmOut, has, now);
+        const r = applyYamlTimestamps(fmOut, has, now, options);
         fmOut = r.fmLines;
         has = r.has;
     }
