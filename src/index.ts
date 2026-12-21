@@ -495,6 +495,16 @@ import {listPluginCommands, runPluginCommand, setCommandHost} from "./utils/comm
 import {installCommandHotkeys, uninstallCommandHotkeys} from "./utils/command-hotkeys";
 import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
+import {
+    buildSqlAiInstructionBlock,
+    loadSqlConsoleConfig,
+    loadSqlDictionaryFile,
+    runExternalSqlOnConfig,
+    runKernelSql,
+    validateReadOnlySql,
+    writeSqlAiInstructions as writeSqlAiInstructionsFile,
+    type SqlResultSet,
+} from "./utils/sql-console";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
 import {openMdHeadingCrumbSettingsDialog} from "./components/md-heading-crumbs";
@@ -3374,6 +3384,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openSqlConsole",
             hotkey: "",
             callback: () => openSqlConsoleDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "runSqlFromSelection",
+            hotkey: "",
+            callback: () => void this.runSqlFromSelection(),
+        });
+        this.addCommand({
+            langKey: "sqlCopyAiInstructions",
+            hotkey: "",
+            callback: () => void this.copySqlAiInstructions(),
+        });
+        this.addCommand({
+            langKey: "sqlWriteAiInstructions",
+            hotkey: "",
+            callback: () => void this.writeSqlAiInstructions(),
+        });
+        this.addCommand({
+            langKey: "sqlClearHistory",
+            hotkey: "",
+            callback: () => void this.clearSqlConsoleHistory(),
         });
         this.addCommand({
             langKey: "openDiagnostics",
@@ -7171,6 +7201,114 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     openSqlConsole(): void {
         openSqlConsoleDialog(this as any);
+    }
+
+    async runSqlFromSelection(): Promise<void> {
+        const selected = getVisibleMarkdownSelection(this as any).trim();
+        const text = selected || (getVisibleMarkdownContent(this as any)?.text || "").trim();
+        if (!text) {
+            showMessage("请先打开 Markdown 文档或选中 SQL", 3000, "error");
+            return;
+        }
+        openSqlConsoleDialog(this as any, {sql: text, autoRun: true});
+    }
+
+    private async rememberSqlConsoleHistory(
+        config: Awaited<ReturnType<typeof loadSqlConsoleConfig>>,
+        mode: "kernel" | "sqlite",
+        sql: string,
+        res: SqlResultSet,
+        db?: string,
+    ): Promise<void> {
+        if (config.historyLimit <= 0) {
+            config.history = [];
+            return;
+        }
+        config.history = [{
+            mode,
+            sql,
+            ts: Date.now(),
+            ...(db ? {db} : {}),
+            ...(res.error ? {error: true} : {ms: res.ms, rows: res.rows.length}),
+        }, ...config.history.filter(h => !(h.mode === mode && h.sql === sql))].slice(0, config.historyLimit);
+        try {
+            await (this as any).saveData("sql-console.json", config);
+        } catch {
+            // 历史保存失败不影响查询结果
+        }
+    }
+
+    /** 供 AI 助手/脚本调用的只读 SQL 入口：默认查询外部 SQLite，传 {mode:"kernel"} 查询思源内核。 */
+    async sqlQuery(sql: string, opts?: {mode?: "kernel" | "sqlite"; db?: string}): Promise<SqlResultSet> {
+        const config = await loadSqlConsoleConfig(this as any);
+        const mode = opts?.mode || "sqlite";
+        const text = String(sql || "").trim();
+        let res: SqlResultSet;
+        if (mode === "kernel") {
+            try {
+                const checked = validateReadOnlySql(text);
+                if ("error" in checked) {
+                    res = {columns: [], rows: [], ms: 0, truncated: false, warnings: [], error: checked.error};
+                } else {
+                    res = await runKernelSql(checked.sql, config.maxRows);
+                }
+            } catch (e) {
+                res = {columns: [], rows: [], ms: 0, truncated: false, warnings: [], error: String((e as Error)?.message || e)};
+            }
+        } else {
+            res = await runExternalSqlOnConfig(config, text, {db: opts?.db});
+        }
+        if (!res.error) {
+            const dbAlias = mode === "sqlite" ? (opts?.db || config.databases[0]?.alias) : undefined;
+            await this.rememberSqlConsoleHistory(config, mode, text, res, dbAlias);
+        }
+        return res;
+    }
+
+    async listSqlConsoleDatabases(): Promise<Array<{alias: string; path: string; engine: string}>> {
+        const config = await loadSqlConsoleConfig(this as any);
+        return config.databases.map(d => ({alias: d.alias, path: d.path, engine: d.engine || "sqlite"}));
+    }
+
+    async getSqlConsoleDictionary(): Promise<Awaited<ReturnType<typeof loadSqlDictionaryFile>>["entries"]> {
+        const config = await loadSqlConsoleConfig(this as any);
+        return (await loadSqlDictionaryFile(config)).entries;
+    }
+
+    async getSqlConsoleAiInstructions(): Promise<string> {
+        const config = await loadSqlConsoleConfig(this as any);
+        return buildSqlAiInstructionBlock(config);
+    }
+
+    async copySqlAiInstructions(): Promise<void> {
+        const text = await this.getSqlConsoleAiInstructions();
+        try {
+            await navigator.clipboard.writeText(text);
+            showMessage("已复制 AI 使用说明", 2000);
+        } catch (e) {
+            showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
+        }
+    }
+
+    async writeSqlAiInstructions(): Promise<void> {
+        const config = await loadSqlConsoleConfig(this as any);
+        try {
+            const path = await writeSqlAiInstructionsFile(config);
+            showMessage(`已写入 AI 使用说明：${path}`, 3000);
+        } catch (e) {
+            showMessage(`写入 AI 使用说明失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+    }
+
+    async clearSqlConsoleHistory(): Promise<void> {
+        const config = await loadSqlConsoleConfig(this as any);
+        config.history = [];
+        try {
+            await (this as any).saveData("sql-console.json", config);
+            showMessage("已清空 SQL 查询历史", 2000);
+        } catch (e) {
+            showMessage(`清空历史失败：${(e as Error)?.message || e}`, 3000, "error");
+        }
     }
 
     // 版本控制配置统一生效入口:保留条数、自动记录扩展名、关闭页签快照与定时自动快照
@@ -12293,7 +12431,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         sqlBtn.className = "b3-button b3-button--outline";
         sqlBtn.textContent = "打开 SQL 查询…";
         sqlBtn.addEventListener("click", () => openSqlConsoleDialog(this as any));
-        addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 迁移：思源内核模式直接查询 blocks / refs / attributes / assets / spans；外部 SQLite 模式通过 node:sqlite 只读连接注册库外 .db 文件并支持跨库 JOIN（别名.表名）、查询历史、数据字典与 Markdown/CSV 复制导出；只读，不改任何数据", sqlBtn);
+        addRow("tools", "SQL 查询", "从 Obsidian super-useful-sql 按功能迁移：思源内核模式查询 blocks / refs / attributes / assets / spans；外部 SQLite 只读连接注册库外 .db 文件，支持跨库 JOIN（别名.表名）、查询历史与历史上限、数据字典 Markdown 读取/解析/模板与列头说明、可配置渲染行数与硬行数上限、结果复制 Markdown/CSV/导出 CSV、导出 Markdown 笔记、AI 使用说明复制与幂等写入，以及 sqlQuery/listSqlConsoleDatabases/getSqlConsoleDictionary/getSqlConsoleAiInstructions 插件 API 与选区运行命令；只读，不改任何数据", sqlBtn);
 
         const maintBtn = document.createElement("button");
         maintBtn.className = "b3-button b3-button--outline";
