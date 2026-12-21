@@ -535,7 +535,7 @@ import {openCustomMenuEditor} from "./components/custom-menu-dialog";
 import {openMacroManagerDialog} from "./components/macro-manager-dialog";
 import {openDailyLogDialog} from "./components/daily-log-dialog";
 import {listPluginCommands, runPluginCommand, setCommandHost} from "./utils/command-registry";
-import {installCommandHotkeys, uninstallCommandHotkeys} from "./utils/command-hotkeys";
+import {installCommandHotkeys, sanitizeMacroSteps, uninstallCommandHotkeys} from "./utils/command-hotkeys";
 import {runStartupMacros, syncMacroCommands} from "./utils/commander-macros";
 import {openSqlConsoleDialog} from "./components/sql-console-dialog";
 import {
@@ -1421,7 +1421,7 @@ import {createPlannerTabConfig, openPlannerTab} from "./planner/tab";
 import {openPlannerSettingsDialog} from "./planner/dialogs";
 import {openNewMdTaskDialog, refreshMdTasksNow, runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {DEFAULT_MD_TASK_SETTINGS, parseMdTaskLine, type MdTask, type MdTaskSettings} from "./planner/md-tasks";
-import {runTasksQueryOnTasks} from "./utils/tasks-query";
+import {runTasksQueryOnTasks, editMdTaskTitle, postponeMdTaskLine} from "./utils/tasks-query";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {normalizeTodaySectionOrder} from "./planner/today-sections";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
@@ -7583,9 +7583,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hideDependsOn: res.hideDependsOn,
             hidePriority: res.hidePriority,
             hideRecurrence: res.hideRecurrence,
+            hideToolbar: res.hideToolbar,
+            hideEditButton: res.hideEditButton,
+            hidePostponeButton: res.hidePostponeButton,
+            hideNestedBacklinks: res.hideNestedBacklinks,
             hiddenDates: res.hiddenDates,
             instructions: res.instructions,
         };
+    }
+
+    editMdTaskTitleForTest(raw: string, title: string): string {
+        return editMdTaskTitle(raw, title);
+    }
+
+    postponeMdTaskLineForTest(raw: string, today = "2026-12-22"): string {
+        return postponeMdTaskLine(raw, today);
+    }
+
+    sanitizeMacroStepsForTest(raw: unknown): any {
+        return sanitizeMacroSteps(raw);
     }
 
     flushTracetime(): Promise<void> {

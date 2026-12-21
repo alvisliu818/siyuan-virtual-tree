@@ -125,6 +125,25 @@ export async function executeMacroById(
                 await sleep(step.ms);
                 continue;
             }
+            if (step.type === "loop") {
+                const times = Math.max(1, Math.min(100, Math.round(step.times || 1)));
+                for (let i = 0; i < times; i++) {
+                    if (isMacroCommandKey(step.langKey)) {
+                        const childId = step.langKey.slice(MACRO_COMMAND_PREFIX.length);
+                        const child = await executeMacroById(plugin, childId, depth + 1, stack);
+                        if (!child.ok && child.error) { missing.push(child.error); break; }
+                        if (child.missing?.length) { missing.push(...child.missing); break; }
+                        continue;
+                    }
+                    const ok = await runPluginCommand(plugin, step.langKey);
+                    if (!ok) {
+                        const command = listPluginCommands(plugin).find(cmd => cmd.langKey === step.langKey);
+                        missing.push(command?.name || step.langKey);
+                        break;
+                    }
+                }
+                continue;
+            }
             if (isMacroCommandKey(step.langKey)) {
                 const childId = step.langKey.slice(MACRO_COMMAND_PREFIX.length);
                 const child = await executeMacroById(plugin, childId, depth + 1, stack);

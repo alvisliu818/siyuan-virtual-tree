@@ -376,7 +376,17 @@ export function yamlTimestampAutoUpdateDelayMs(raw: unknown): number {
 }
 
 export function normalizeLinterExtraFilePath(raw: unknown): string {
-    let path = String(raw ?? "").trim().replace(/\\/g, "/").slice(0, 512);
+    const text = String(raw ?? "").trim();
+    if (/^https?:\/\//i.test(text)) {
+        if (/\s/.test(text) || text.length > 2048) return "";
+        try {
+            const url = new URL(text);
+            return url.protocol === "http:" || url.protocol === "https:" ? url.href : "";
+        } catch {
+            return "";
+        }
+    }
+    let path = text.replace(/\\/g, "/").slice(0, 512);
     if (!path || /\r|\n/.test(path)) return "";
     if (/^data\//i.test(path)) path = "/" + path;
     return path;
@@ -403,9 +413,18 @@ export function extractExtraMisspellingLines(text: string): string[] {
     return out;
 }
 
+async function defaultExtraWordListUrlReader(url: string): Promise<string> {
+    const resp = await fetch(url, {credentials: "omit"});
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const text = await resp.text();
+    if (text.length > 2_000_000) throw new Error("词表过大（超过 2 MB）");
+    return text;
+}
+
 export async function loadExtraMisspellings(
     files: string[],
     reader: (path: string) => Promise<string>,
+    urlReader: (url: string) => Promise<string> = defaultExtraWordListUrlReader,
 ): Promise<{lines: string[]; loaded: string[]; failed: {path: string; error: string}[]}> {
     const lines: string[] = [];
     const loaded: string[] = [];
@@ -416,7 +435,7 @@ export async function loadExtraMisspellings(
         if (!path || seen.has(path)) continue;
         seen.add(path);
         try {
-            const content = await reader(path);
+            const content = /^https?:\/\//i.test(path) ? await urlReader(path) : await reader(path);
             lines.push(...extractExtraMisspellingLines(content));
             loaded.push(path);
         } catch (e) {

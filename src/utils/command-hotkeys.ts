@@ -24,7 +24,13 @@ export interface MacroDelayStep {
     ms: number;
 }
 
-export type MacroStep = MacroCommandStep | MacroDelayStep;
+export interface MacroLoopStep {
+    type: "loop";
+    langKey: string;
+    times: number;
+}
+
+export type MacroStep = MacroCommandStep | MacroDelayStep | MacroLoopStep;
 
 export interface MacroDef {
     id: string;
@@ -89,10 +95,23 @@ export function sanitizeMacroSteps(raw: unknown): MacroStep[] {
         if (out.length >= MAX_MACRO_STEPS) break;
         if (!item || typeof item !== "object") continue;
         const step = item as Record<string, unknown>;
-        const kind = String(step.type ?? step.action ?? "").trim().toLowerCase();
+        // 兼容参考 Commander 的 Action 数值枚举：0=命令、1=延时、3=循环
+        const numericAction = typeof step.action === "number" ? step.action : null;
+        const kind = numericAction === 0 ? "command"
+            : numericAction === 1 ? "delay"
+            : numericAction === 3 ? "loop"
+            : String(step.type ?? step.action ?? "").trim().toLowerCase();
         if (kind === "delay") {
             const n = Number(step.ms ?? step.delay ?? 250);
             out.push({type: "delay", ms: Math.max(0, Math.min(60_000, Math.round(Number.isFinite(n) ? n : 250)))});
+            continue;
+        }
+        if (kind === "loop") {
+            const langKey = String(step.langKey ?? step.commandId ?? "").trim();
+            const n = Number(step.times ?? step.count ?? 1);
+            if (langKey && langKey.length <= 160) {
+                out.push({type: "loop", langKey, times: Math.max(1, Math.min(100, Math.round(Number.isFinite(n) ? n : 1)))});
+            }
             continue;
         }
         if (kind === "command") {

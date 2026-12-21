@@ -97,7 +97,7 @@ export function openLinterDialog(plugin: any): void {
                 </div>
                 <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>补齐 frontmatter 时插入的属性（每行一个 key: value，默认 aliases/tags）</span><textarea class="b3-text-field" id="syfe-opt-insert-attrs" rows="2" placeholder="aliases: []&#10;tags: []"></textarea></label>
                 <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>自定义拼写纠错（每行 错误=正确，或 Markdown 表格行 | 错误 | 正确 |）</span><textarea class="b3-text-field" id="syfe-opt-misspellings" rows="2" placeholder="obsidain=Obsidian&#10;| 错误 | 正确 |&#10;| --- | --- |&#10;| teh | the |"></textarea></label>
-                <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>拼写纠错额外词表文件（每行一个路径，支持 data/... 或 /data/...；读取 Markdown 两列表格或 错误=正确 行）</span><textarea class="b3-text-field" id="syfe-opt-misspell-files" rows="2" placeholder="/data/misspellings.md"></textarea><span class="syfe-linter__opt-note" id="syfe-opt-misspell-files-status"></span></label>
+                <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>拼写纠错额外词表文件（每行一个路径或 URL，支持 data/...、/data/... 或 http(s)://；读取 Markdown 两列表格或 错误=正确 行）</span><textarea class="b3-text-field" id="syfe-opt-misspell-files" rows="2" placeholder="/data/misspellings.md"></textarea><span class="syfe-linter__opt-note" id="syfe-opt-misspell-files-status"></span></label>
             </div>
             <div class="syfe-linter__custom" data-role="custom-panel">
                 <div class="syfe-linter__custom-head">

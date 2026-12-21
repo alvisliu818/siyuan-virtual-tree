@@ -32,6 +32,10 @@ export interface TasksQueryPlan {
     hideDependsOn: boolean;
     hidePriority: boolean;
     hideRecurrence: boolean;
+    hideToolbar: boolean;
+    hideEditButton: boolean;
+    hidePostponeButton: boolean;
+    hideNestedBacklinks: boolean;
     hiddenDates: string[];
     explain: boolean;
     instructions: string[];
@@ -74,6 +78,10 @@ export interface TasksQueryResult {
     hideDependsOn: boolean;
     hidePriority: boolean;
     hideRecurrence: boolean;
+    hideToolbar: boolean;
+    hideEditButton: boolean;
+    hidePostponeButton: boolean;
+    hideNestedBacklinks: boolean;
     hiddenDates: string[];
     explain: boolean;
     instructions: string[];
@@ -128,6 +136,10 @@ function emptyPlan(): TasksQueryPlan {
         hideDependsOn: false,
         hidePriority: false,
         hideRecurrence: false,
+        hideToolbar: false,
+        hideEditButton: false,
+        hidePostponeButton: false,
+        hideNestedBacklinks: false,
         hiddenDates: [],
         explain: false,
         instructions: [],
@@ -995,7 +1007,10 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
             plan.hiddenDates = /^hide/i.test(line) ? ["due", "scheduled", "start", "created", "done", "cancelled"] : [];
             continue;
         }
-        if (/^(?:hide|show)\s+(?:nested\s+backlinks?|toolbar|postpone\s+button|edit\s+button)$/i.test(line)) { continue; }
+        if (/^(?:hide|show)\s+nested\s+backlinks?$/i.test(line)) { plan.hideNestedBacklinks = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+toolbar$/i.test(line)) { plan.hideToolbar = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+postpone\s+button$/i.test(line)) { plan.hidePostponeButton = /^hide/i.test(line); continue; }
+        if (/^(?:hide|show)\s+edit\s+button$/i.test(line)) { plan.hideEditButton = /^hide/i.test(line); continue; }
         if (/^ignore\s+global\s+query$/i.test(line)) { continue; }
         if (/^hide\s+backlinks$/i.test(line)) { plan.hideBacklinks = true; continue; }
         if (/^hide\s+task\s+count$/i.test(line)) { plan.hideTaskCount = true; continue; }
@@ -1337,11 +1352,46 @@ export function runTasksQueryOnTasks(
         hideDependsOn: plan.hideDependsOn,
         hidePriority: plan.hidePriority,
         hideRecurrence: plan.hideRecurrence,
+        hideToolbar: plan.hideToolbar,
+        hideEditButton: plan.hideEditButton,
+        hidePostponeButton: plan.hidePostponeButton,
+        hideNestedBacklinks: plan.hideNestedBacklinks,
         hiddenDates: plan.hiddenDates,
         explain: plan.explain,
         instructions: plan.instructions,
         plan,
     };
+}
+
+/** 推迟任务行：有到期日改到期日，否则推迟计划日，都没有则补到期日为明天（参考 Tasks 推迟按钮）。 */
+export function postponeMdTaskLine(rawLine: string, today: string): string {
+    const m = /^(\s*)([-*+]|\d+[.)])\s+\[([^\]])\]\s+(.*)$/.exec(String(rawLine || ""));
+    if (!m) return rawLine;
+    let body = m[4];
+    const dueMatch = /(?:📅|📆|🗓️?)\s*(\d{4}-\d{2}-\d{2})/u.exec(body);
+    const scheduledMatch = /⏳\s*(\d{4}-\d{2}-\d{2})/u.exec(body);
+    if (dueMatch) {
+        body = body.replace(/((?:📅|📆|🗓️?)\s*)\d{4}-\d{2}-\d{2}/u, `$1${addDays(dueMatch[1], 1)}`);
+    } else if (scheduledMatch) {
+        body = body.replace(/(⏳\s*)\d{4}-\d{2}-\d{2}/u, `$1${addDays(scheduledMatch[1], 1)}`);
+    } else {
+        body = `${body.replace(/\s+$/, "")} 📅 ${addDays(today, 1)}`;
+    }
+    body = body.replace(/[ \t]{2,}/g, " ").trim();
+    return `${m[1]}${m[2]} [${m[3]}] ${body}`;
+}
+
+/** 仅修改任务标题，保留行内日期/优先级/标签/ID/依赖/重复规则等元数据。 */
+export function editMdTaskTitle(rawLine: string, title: string): string {
+    const m = /^(\s*)([-*+]|\d+[.)])\s+\[([^\]])\]\s+(.*)$/.exec(String(rawLine || ""));
+    if (!m) return rawLine;
+    const nextTitle = String(title ?? "").replace(/\s+/g, " ").trim();
+    if (!nextTitle) throw new Error("任务标题不能为空");
+    const body = m[4];
+    const metaRe = /(?:📅|📆|🗓️?|⏳|🛫|➕|✅|❌|🔺|⏫|🔼|🔽|⏬|🔁|🆔|⛔|🏁|\[[A-Za-z_\u4e00-\u9fa5][\w\u4e00-\u9fa5-]*\s*::\s*[^\]]*\]|(?:^|\s)#[^\s#]+)/u;
+    const mm = metaRe.exec(body);
+    const meta = mm ? body.slice(mm.index).trim() : "";
+    return `${m[1]}${m[2]} [${m[3]}] ${[nextTitle, meta].filter(Boolean).join(" ")}`;
 }
 
 /** 运行 tasks 查询块：扫描工作区任务、过滤、排序、分组、限制。 */

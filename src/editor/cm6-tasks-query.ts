@@ -1,7 +1,7 @@
 // CM6 tasks 围栏块：按功能并入 Obsidian Tasks 查询块（非上游完整查询引擎，覆盖常用过滤/排序/分组/表格/预设）。
 import {StateField, type EditorState, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
-import {showMessage} from "siyuan";
+import {Dialog, showMessage} from "siyuan";
 import {addDays, todayKey} from "../planner/dates";
 import {
     DEFAULT_MD_TASK_SETTINGS,
@@ -11,7 +11,7 @@ import {
     type MdTask,
     type MdTaskSettings,
 } from "../planner/md-tasks";
-import {invalidateTasksQueryScanCache, runTasksQuery, statusLabel, taskFieldValue, type TasksQueryGroup, type TasksQueryResult} from "../utils/tasks-query";
+import {editMdTaskTitle, invalidateTasksQueryScanCache, postponeMdTaskLine, runTasksQuery, statusLabel, taskFieldValue, type TasksQueryGroup, type TasksQueryResult} from "../utils/tasks-query";
 import {basename} from "../utils/path";
 
 const OPEN_FENCE = /^\s*(`{3,}|~{3,})\s*tasks?\s*$/i;
@@ -125,6 +125,17 @@ function taskBadges(t: MdTask, today: string, result: TasksQueryResult, byId: Ma
     return out.join("");
 }
 
+function taskActionsHTML(result: TasksQueryResult): string {
+    if (result.hideToolbar) return "";
+    const edit = result.hideEditButton
+        ? ""
+        : `<button type="button" class="syfe-tq-action" data-tq-edit="1" title="编辑任务标题">✎</button>`;
+    const postpone = result.hidePostponeButton
+        ? ""
+        : `<button type="button" class="syfe-tq-action" data-tq-postpone="1" title="推迟一天">⏭</button>`;
+    return edit || postpone ? `<span class="syfe-tq-actions" data-tq-actions="1">${edit}${postpone}</span>` : "";
+}
+
 function taskRowHTML(t: MdTask, today: string, result: TasksQueryResult, byId: Map<string, MdTask>): string {
     const done = t.status === "done" || t.status === "cancelled";
     const overdue = !!t.due && !done && t.due < today;
@@ -136,6 +147,7 @@ function taskRowHTML(t: MdTask, today: string, result: TasksQueryResult, byId: M
             ${!result.shortMode && desc.length ? `<div class="syfe-tq-desc">${esc(desc.join(" "))}</div>` : ""}
             <div class="syfe-tq-meta">${taskBadges(t, today, result, byId)}</div>
         </div>
+        ${taskActionsHTML(result)}
     </li>`;
 }
 
@@ -177,9 +189,10 @@ function renderTableView(tasks: MdTask[], today: string, result: TasksQueryResul
         filename: "文件", heading: "标题", tags: "标签", recurrence: "重复", id: "ID", urgency: "紧迫度",
         root: "根目录", backlink: "回链",
     };
-    const head = cols.map(c => `<th>${esc(headers[c] || c)}</th>`).join("");
+    const showActions = !result.hideToolbar && (!result.hideEditButton || !result.hidePostponeButton);
+    const head = cols.map(c => `<th>${esc(headers[c] || c)}</th>`).join("") + (showActions ? "<th>操作</th>" : "");
     const rows = tasks.map(t => `<tr class="syfe-tq-trow${t.status === "done" ? " is-done" : ""}" data-tq-path="${escAttr(t.path)}" data-tq-line="${t.line}">
-        ${cols.map(c => `<td>${tableCellHTML(t, c, today)}</td>`).join("")}
+        ${cols.map(c => `<td>${tableCellHTML(t, c, today)}</td>`).join("")}${showActions ? `<td>${taskActionsHTML(result)}</td>` : ""}
     </tr>`).join("");
     return `<div class="syfe-tq-tablewrap"><table class="syfe-tq-table"><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
@@ -273,6 +286,24 @@ class TasksBlockWidget extends WidgetType {
         });
         body.addEventListener("click", e => {
             const el = e.target as HTMLElement;
+            const editBtn = el.closest("[data-tq-edit]") as HTMLElement | null;
+            if (editBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const row = editBtn.closest("[data-tq-path]") as HTMLElement | null;
+                if (!row) return;
+                void this.editTask(row.dataset.tqPath || "", Number(row.dataset.tqLine || 0), view, body);
+                return;
+            }
+            const postponeBtn = el.closest("[data-tq-postpone]") as HTMLElement | null;
+            if (postponeBtn) {
+                e.preventDefault();
+                e.stopPropagation();
+                const row = postponeBtn.closest("[data-tq-path]") as HTMLElement | null;
+                if (!row) return;
+                void this.postponeTask(row.dataset.tqPath || "", Number(row.dataset.tqLine || 0), view, body);
+                return;
+            }
             const toggle = el.closest("[data-tq-toggle]") as HTMLElement | null;
             if (toggle) {
                 e.preventDefault();
@@ -347,6 +378,95 @@ class TasksBlockWidget extends WidgetType {
                     spawnRecurring: complete,
                     completedDate: today,
                 });
+            }
+            invalidateTasksQueryScanCache();
+            await this.renderBody(body, view);
+        } catch (e) {
+            showMessage(`更新任务失败：${(e as Error)?.message || e}`, 3500, "error");
+        }
+    }
+
+    private async editTask(path: string, line: number, view: EditorView, body: HTMLElement): Promise<void> {
+        if (view.state.readOnly) {
+            showMessage("阅读模式下请切回编辑模式再编辑任务", 2200, "info");
+            return;
+        }
+        if (!path || line <= 0) return;
+        const task = this.lastResult?.tasks.find(t => normPathKey(t.path) === normPathKey(path) && t.line === line);
+        if (!task) return;
+        const dialog = new Dialog({
+            title: "编辑任务标题",
+            width: "480px",
+            content: `<div class="b3-dialog__content syfe-tq-edit">
+                <input class="b3-text-field fn__block syfe-tq-edit__input" value="${escAttr(task.title)}" placeholder="任务标题">
+                <div class="syfe-tq-edit__foot">
+                    <button class="b3-button b3-button--cancel" type="button" data-act="cancel">取消</button>
+                    <button class="b3-button b3-button--text" type="button" data-act="save">保存</button>
+                </div>
+            </div>`,
+        });
+        const input = dialog.element.querySelector(".syfe-tq-edit__input") as HTMLInputElement;
+        const save = async () => {
+            const next = input.value.replace(/\s+/g, " ").trim();
+            if (!next) {
+                showMessage("任务标题不能为空", 2200, "error");
+                input.focus();
+                return;
+            }
+            dialog.destroy();
+            await this.commitTaskLine(path, line, view, body, raw => editMdTaskTitle(raw, next));
+        };
+        dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => dialog.destroy());
+        dialog.element.querySelector('[data-act="save"]')?.addEventListener("click", () => void save());
+        input.addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                void save();
+            }
+        });
+        setTimeout(() => {
+            try {
+                input.focus();
+                input.select();
+            } catch {
+                // ignore
+            }
+        }, 30);
+    }
+
+    private async postponeTask(path: string, line: number, view: EditorView, body: HTMLElement): Promise<void> {
+        if (view.state.readOnly) {
+            showMessage("阅读模式下请切回编辑模式再推迟任务", 2200, "info");
+            return;
+        }
+        if (!path || line <= 0) return;
+        const today = todayKey();
+        try {
+            await this.commitTaskLine(path, line, view, body, raw => postponeMdTaskLine(raw, today));
+            showMessage("已推迟一天", 1500, "info");
+        } catch (e) {
+            showMessage(`推迟任务失败：${(e as Error)?.message || e}`, 3500, "error");
+        }
+    }
+
+    private async commitTaskLine(
+        path: string,
+        line: number,
+        view: EditorView,
+        body: HTMLElement,
+        transform: (raw: string) => string,
+    ): Promise<void> {
+        const sameFile = normPathKey(path) === normPathKey(this.currentPath);
+        try {
+            if (sameFile) {
+                if (line > view.state.doc.lines) return;
+                const docLine = view.state.doc.line(line);
+                if (!/^(\s*)[-*+] \[[^\]]\]\s/.test(docLine.text)) return;
+                const next = transform(docLine.text);
+                if (next === docLine.text) return;
+                view.dispatch({changes: {from: docLine.from, to: docLine.to, insert: next}});
+            } else {
+                await updateMdTaskLineEx(path, line, raw => transform(raw));
             }
             invalidateTasksQueryScanCache();
             await this.renderBody(body, view);

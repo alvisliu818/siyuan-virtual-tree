@@ -26,11 +26,14 @@ function escapeAttr(text: string): string {
 
 function stepSummary(step: MacroStep, commandMap: Map<string, PluginCommandInfo>, macroNames: Map<string, string>): string {
     if (step.type === "delay") return `等待 ${step.ms} ms`;
-    if (isMacroCommandKey(step.langKey)) {
-        const id = step.langKey.replace(/^macro:/, "");
-        return `宏：${macroNames.get(id) || "已删除的宏"}`;
-    }
-    return commandMap.get(step.langKey)?.name || `命令已不存在（${step.langKey}）`;
+    const target = (() => {
+        if (isMacroCommandKey(step.langKey)) {
+            const id = step.langKey.replace(/^macro:/, "");
+            return `宏：${macroNames.get(id) || "已删除的宏"}`;
+        }
+        return commandMap.get(step.langKey)?.name || `命令已不存在（${step.langKey}）`;
+    })();
+    return step.type === "loop" ? `循环 ${step.times} 次：${target}` : target;
 }
 
 function openMacroBuilderDialog(
@@ -77,6 +80,8 @@ function openMacroBuilderDialog(
                 <button class="b3-button b3-button--outline" type="button" data-act="add-cmd">添加命令</button>
                 <input class="b3-text-field syfe-macro__delay" id="syfe-macro-delay" data-role="delay" type="number" min="0" max="60000" step="50" value="250" title="延时（毫秒）">
                 <button class="b3-button b3-button--outline" type="button" data-act="add-delay">添加延时</button>
+                <input class="b3-text-field syfe-macro__delay" id="syfe-macro-loop-times" data-role="loop-times" type="number" min="1" max="100" step="1" value="3" title="循环次数">
+                <button class="b3-button b3-button--outline" type="button" data-act="add-loop">添加循环</button>
             </div>
             <div class="syfe-macro__foot">
                 <span class="syfe-macro__hint" data-role="count"></span>
@@ -92,6 +97,7 @@ function openMacroBuilderDialog(
     const stepsEl = dialog.element.querySelector('[data-role="steps"]') as HTMLElement;
     const selectEl = dialog.element.querySelector('[data-role="cmd-select"]') as HTMLSelectElement;
     const delayEl = dialog.element.querySelector('[data-role="delay"]') as HTMLInputElement;
+    const loopTimesEl = dialog.element.querySelector('[data-role="loop-times"]') as HTMLInputElement;
     const countEl = dialog.element.querySelector('[data-role="count"]') as HTMLElement;
 
     nameEl.value = draft.name;
@@ -118,7 +124,12 @@ function openMacroBuilderDialog(
                     ? `<span class="syfe-macro__steplabel">等待</span>
                        <input class="b3-text-field syfe-macro__stepdelay" data-role="step-delay" type="number" min="0" max="60000" step="50" value="${step.ms}">
                        <span class="syfe-macro__unit">ms</span>`
-                    : `<span class="syfe-macro__steplabel${commandMap.has(step.langKey) || isMacroCommandKey(step.langKey) ? "" : " is-missing"}">${escapeHtml(stepSummary(step, commandMap, macroNames))}</span>`}
+                    : step.type === "loop"
+                        ? `<span class="syfe-macro__steplabel${commandMap.has(step.langKey) || isMacroCommandKey(step.langKey) ? "" : " is-missing"}">循环</span>
+                           <input class="b3-text-field syfe-macro__stepdelay" data-role="step-loop-times" type="number" min="1" max="100" step="1" value="${step.times}">
+                           <span class="syfe-macro__unit">次</span>
+                           <span class="syfe-macro__steplabel${commandMap.has(step.langKey) || isMacroCommandKey(step.langKey) ? "" : " is-missing"}">${escapeHtml(stepSummary(step, commandMap, macroNames))}</span>`
+                        : `<span class="syfe-macro__steplabel${commandMap.has(step.langKey) || isMacroCommandKey(step.langKey) ? "" : " is-missing"}">${escapeHtml(stepSummary(step, commandMap, macroNames))}</span>`}
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" type="button" data-role="up" ${idx === 0 ? "disabled" : ""} title="上移">↑</button>
                 <button class="b3-button b3-button--text" type="button" data-role="down" ${idx === draft.steps.length - 1 ? "disabled" : ""} title="下移">↓</button>
@@ -146,14 +157,21 @@ function openMacroBuilderDialog(
     });
     stepsEl.addEventListener("change", (e: Event) => {
         const target = e.target as HTMLInputElement;
-        if (target?.dataset?.role !== "step-delay") return;
+        const role = target?.dataset?.role;
+        if (role !== "step-delay" && role !== "step-loop-times") return;
         const row = target.closest(".syfe-macro__step") as HTMLElement | null;
         const idx = parseInt(row?.dataset.idx || "-1", 10);
         const step = draft.steps[idx];
-        if (!step || step.type !== "delay") return;
-        const n = Number(target.value);
-        step.ms = Math.max(0, Math.min(60_000, Math.round(Number.isFinite(n) ? n : 0)));
-        target.value = String(step.ms);
+        if (!step) return;
+        if (role === "step-delay" && step.type === "delay") {
+            const n = Number(target.value);
+            step.ms = Math.max(0, Math.min(60_000, Math.round(Number.isFinite(n) ? n : 0)));
+            target.value = String(step.ms);
+        } else if (role === "step-loop-times" && step.type === "loop") {
+            const n = Number(target.value);
+            step.times = Math.max(1, Math.min(100, Math.round(Number.isFinite(n) ? n : 1)));
+            target.value = String(step.times);
+        }
     });
 
     dialog.element.querySelector('[data-act="add-cmd"]')?.addEventListener("click", () => {
@@ -179,6 +197,21 @@ function openMacroBuilderDialog(
         draft.steps.push({type: "delay", ms});
         renderSteps();
     });
+    dialog.element.querySelector('[data-act="add-loop"]')?.addEventListener("click", () => {
+        const key = selectEl.value;
+        if (!key) {
+            showMessage("没有可添加的命令", 2500, "info");
+            return;
+        }
+        if (draft.steps.length >= MAX_MACRO_STEPS) {
+            showMessage(`最多添加 ${MAX_MACRO_STEPS} 个步骤`, 2500, "info");
+            return;
+        }
+        const n = Number(loopTimesEl.value);
+        const times = Math.max(1, Math.min(100, Math.round(Number.isFinite(n) ? n : 1)));
+        draft.steps.push({type: "loop", langKey: key, times});
+        renderSteps();
+    });
     dialog.element.querySelector('[data-act="cancel"]')?.addEventListener("click", () => dialog.destroy());
     dialog.element.querySelector('[data-act="save"]')?.addEventListener("click", () => {
         syncDraftFromInputs();
@@ -198,7 +231,9 @@ function openMacroBuilderDialog(
             startup: draft.startup,
             steps: draft.steps.map(step => step.type === "delay"
                 ? {type: "delay", ms: step.ms}
-                : {type: "command", langKey: step.langKey}),
+                : step.type === "loop"
+                    ? {type: "loop", langKey: step.langKey, times: step.times}
+                    : {type: "command", langKey: step.langKey}),
         };
         dialog.destroy();
         void Promise.resolve(onSave(saved));
@@ -260,11 +295,13 @@ export async function openMacroManagerDialog(plugin: any, onChanged?: () => void
             return;
         }
         listEl.innerHTML = macros.map((macro, idx) => {
-            const cmdCount = macro.steps.filter(step => step.type === "command").length;
-            const delayCount = macro.steps.length - cmdCount;
+            const cmdCount = macro.steps.filter(step => step.type === "command" || step.type === "loop").length;
+            const delayCount = macro.steps.filter(step => step.type === "delay").length;
+            const loopCount = macro.steps.filter(step => step.type === "loop").length;
             const meta = [
                 `${macro.steps.length} 步`,
                 cmdCount ? `${cmdCount} 个命令` : "",
+                loopCount ? `${loopCount} 个循环` : "",
                 delayCount ? `${delayCount} 个延时` : "",
                 macro.startup ? "启动时运行" : "",
             ].filter(Boolean).join(" · ");

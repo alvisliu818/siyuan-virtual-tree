@@ -145,7 +145,10 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
 
     const persistSettings = async (): Promise<void> => {
         try {
-            await plugin?.saveData?.(SETTINGS_KEY, JSON.stringify(settings));
+            await plugin?.saveData?.(SETTINGS_KEY, JSON.stringify({
+                ...settings,
+                maxVaultFiles: settings.maxFiles,
+            }));
         } catch (e) {
             showMessage(`保存速览设置失败：${(e as Error)?.message || e}`, 3500, "error");
         }
@@ -247,7 +250,7 @@ export function openNoteInsightsDialog(plugin: any, initialScope?: Scope): void 
             listEl.innerHTML = `<div class="syfe-insights__empty">${scanning ? "正在扫描…" : "当前筛选下没有内容"}</div>`;
             return;
         }
-        const renderLimit = Math.min(5000, Math.max(800, settings.maxItemsPerKind));
+        const renderLimit = Math.min(5000, Math.max(20, settings.maxItemsPerKind * 5));
         const frag = document.createDocumentFragment();
         let rendered = 0;
         const groups = kind === "all"

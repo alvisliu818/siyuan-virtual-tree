@@ -99,7 +99,8 @@ export function normalizeNoteInsightsSettings(raw: any): NoteInsightsSettings {
         folderRecursive: typeof raw.folderRecursive === "boolean" ? raw.folderRecursive : def.folderRecursive,
         tagLineText: typeof raw.tagLineText === "boolean" ? raw.tagLineText : def.tagLineText,
         codePreviewLines: clampInt(raw.codePreviewLines, 3, 80, def.codePreviewLines),
-        maxFiles: clampInt(raw.maxFiles, 20, 5000, def.maxFiles),
+        // 兼容参考 note-insights 的 maxVaultFiles 字段名，同时保留目标既有 maxFiles。
+        maxFiles: clampInt(raw.maxFiles ?? raw.maxVaultFiles, 20, 5000, def.maxFiles),
         maxItemsPerKind: clampInt(raw.maxItemsPerKind, 20, 5000, def.maxItemsPerKind),
     };
 }
