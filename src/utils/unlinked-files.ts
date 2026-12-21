@@ -113,9 +113,77 @@ export interface OrphanScanResult {
     scopeLabel: string;
     scopeSources: number;
     candidateEntries: number;
+    /** 落盘增量索引命中/重读的 Markdown 文件数 */
+    cacheHits: number;
+    cacheMisses: number;
 }
 
 const STORAGE_KEY = "syfe-unlinked-files-settings-v1";
+const INDEX_CACHE_KEY = "syfe-unlinked-files-index-v1";
+const INDEX_CACHE_VERSION = 1;
+const INDEX_CACHE_MAX_FILES = 6000;
+
+interface RawLinkRef {
+    line: number;
+    target: string;
+    kind: "wiki" | "markdown";
+}
+
+interface OrphanExtractEntry {
+    stamp: string;
+    tags: string[];
+    empty: boolean;
+    refs: RawLinkRef[];
+}
+
+interface OrphanExtractCache {
+    version: number;
+    entries: Record<string, OrphanExtractEntry>;
+}
+
+function loadOrphanExtractCache(): Record<string, OrphanExtractEntry> {
+    try {
+        const raw = JSON.parse(localStorage.getItem(INDEX_CACHE_KEY) || "null");
+        if (!raw || raw.version !== INDEX_CACHE_VERSION || !raw.entries || typeof raw.entries !== "object") return {};
+        return raw.entries as Record<string, OrphanExtractEntry>;
+    } catch {
+        return {};
+    }
+}
+
+function saveOrphanExtractCache(entries: Record<string, OrphanExtractEntry>): void {
+    try {
+        const keys = Object.keys(entries);
+        let kept = entries;
+        if (keys.length > INDEX_CACHE_MAX_FILES) {
+            kept = {};
+            for (const key of keys.slice(keys.length - INDEX_CACHE_MAX_FILES)) kept[key] = entries[key];
+        }
+        localStorage.setItem(INDEX_CACHE_KEY, JSON.stringify({version: INDEX_CACHE_VERSION, entries: kept} satisfies OrphanExtractCache));
+    } catch {
+        // localStorage 不可用或容量不足时退化为每次重读
+    }
+}
+
+function orphanFileStamp(file: WalkedFile): string {
+    try {
+        if (isNativeFsAvailable()) {
+            const st = nativeStat(toSystemPath(file.path));
+            if (st) return `${Number(st.mtimeMs) || 0}|${Number(st.size) || file.size}`;
+        }
+    } catch {
+        // 退回目录项 updated/size
+    }
+    return `${file.updated || ""}|${file.size}`;
+}
+
+export function clearOrphanExtractCache(): void {
+    try {
+        localStorage.removeItem(INDEX_CACHE_KEY);
+    } catch {
+        // ignore
+    }
+}
 
 export const DEFAULT_ORPHAN_SETTINGS: OrphanSettings = {
     version: 1,
@@ -337,13 +405,18 @@ export function extractMarkdownTags(content: string): string[] {
     return out;
 }
 
-function hasIgnoredTag(content: string, ignoreTags: string[]): boolean {
-    if (!ignoreTags.length) return false;
-    const tags = extractMarkdownTags(content).map(t => t.toLowerCase());
+function hasIgnoredTags(tags: string[], ignoreTags: string[]): boolean {
+    if (!ignoreTags.length || !tags.length) return false;
+    const lowerTags = tags.map(t => t.toLowerCase());
     return ignoreTags.some(raw => {
         const target = raw.replace(/^#/, "").toLowerCase();
-        return tags.some(tag => tag === target || tag.startsWith(target + "/"));
+        return lowerTags.some(tag => tag === target || tag.startsWith(target + "/"));
     });
+}
+
+function hasIgnoredTag(content: string, ignoreTags: string[]): boolean {
+    if (!ignoreTags.length) return false;
+    return hasIgnoredTags(extractMarkdownTags(content), ignoreTags);
 }
 
 function isEmptyMarkdown(content: string): boolean {
@@ -556,12 +629,8 @@ function resolveMarkdownTarget(raw: string, sourcePath: string, index: FileIndex
     return {path: cleanPath(fallback), exists: false};
 }
 
-function parseRefs(
-    content: string,
-    sourcePath: string,
-    index: FileIndex,
-): RefHit[] {
-    const hits: RefHit[] = [];
+function extractRawRefs(content: string): RawLinkRef[] {
+    const refs: RawLinkRef[] = [];
     const lines = content.replace(/\r\n?/g, "\n").split("\n");
     let fence = "";
     for (let i = 0; i < lines.length; i++) {
@@ -584,30 +653,50 @@ function parseRefs(
             if (!target) continue;
             // 跳过明显的命名空间/外部协议
             if (/^[a-z][a-z0-9+.-]*:\/\//i.test(target)) continue;
-            const resolved = resolveWikiTarget(target, sourcePath, index);
-            if (!resolved.path) continue;
-            hits.push({line: i + 1, target, kind: "wiki", resolvedPath: resolved.path, exists: resolved.exists});
+            refs.push({line: i + 1, target, kind: "wiki"});
         }
         // markdown link/image
         const mdRe = /!?\[[^\]\n]*\]\(\s*(?:<([^<>\n]*)>|([^)\s]+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
         while ((m = mdRe.exec(line)) !== null) {
             const target = (m[1] ?? m[2] ?? "").trim();
             if (!target || /^(?:https?:|mailto:|data:|blob:|siyuan:|javascript:|tel:|\/\/)/i.test(target)) continue;
-            const resolved = resolveMarkdownTarget(target, sourcePath, index);
-            if (!resolved.path) continue;
-            hits.push({line: i + 1, target, kind: "markdown", resolvedPath: resolved.path, exists: resolved.exists});
+            refs.push({line: i + 1, target, kind: "markdown"});
         }
         // HTML src/href
         const attrRe = /\b(?:src|href)\s*=\s*["']([^"'#?]+)(?:[#?][^"']*)?["']/gi;
         while ((m = attrRe.exec(line)) !== null) {
             const target = m[1].trim();
             if (!target || /^(?:https?:|mailto:|data:|blob:|siyuan:|javascript:|tel:|\/\/|#)/i.test(target)) continue;
-            const resolved = resolveMarkdownTarget(target, sourcePath, index);
-            if (!resolved.path) continue;
-            hits.push({line: i + 1, target, kind: "markdown", resolvedPath: resolved.path, exists: resolved.exists});
+            refs.push({line: i + 1, target, kind: "markdown"});
         }
     }
+    return refs;
+}
+
+function resolveRawRefs(rawRefs: RawLinkRef[], sourcePath: string, index: FileIndex): RefHit[] {
+    const hits: RefHit[] = [];
+    for (const ref of rawRefs) {
+        const resolved = ref.kind === "wiki"
+            ? resolveWikiTarget(ref.target, sourcePath, index)
+            : resolveMarkdownTarget(ref.target, sourcePath, index);
+        if (!resolved.path) continue;
+        hits.push({
+            line: ref.line,
+            target: ref.target,
+            kind: ref.kind,
+            resolvedPath: resolved.path,
+            exists: resolved.exists,
+        });
+    }
     return hits;
+}
+
+function parseRefs(
+    content: string,
+    sourcePath: string,
+    index: FileIndex,
+): RefHit[] {
+    return resolveRawRefs(extractRawRefs(content), sourcePath, index);
 }
 
 function sortFiles(files: OrphanFileItem[], sortBy: "name" | "size"): OrphanFileItem[] {
@@ -692,19 +781,39 @@ export async function scanOrphanFiles(opts: {
     const withoutTags: OrphanFileItem[] = [];
 
     const mdFiles = walked.files.filter(f => /\.(md|markdown)$/i.test(f.name));
+    const extractCache = loadOrphanExtractCache();
+    const nextExtractCache: Record<string, OrphanExtractEntry> = {};
+    let cacheHits = 0;
+    let cacheMisses = 0;
     for (const file of mdFiles) {
         const normSource = cleanPath(file.path);
         const inRefScope = !scopeRoot || isOrphanPathInside(normSource, scopeRoot);
         if (inRefScope) scopeSources++;
-        let content = "";
-        try {
-            content = await readTextFile(file.path);
-        } catch {
-            continue;
+        const cacheKey = normSource.toLowerCase();
+        const stamp = orphanFileStamp(file);
+        const cached = extractCache[cacheKey];
+        let extract: OrphanExtractEntry;
+        if (cached && cached.stamp === stamp && Array.isArray(cached.tags) && Array.isArray(cached.refs)) {
+            extract = cached;
+            cacheHits++;
+        } else {
+            let content = "";
+            try {
+                content = await readTextFile(file.path);
+            } catch {
+                continue;
+            }
+            if (content.length > 2_000_000) continue;
+            extract = {
+                stamp,
+                tags: extractMarkdownTags(content),
+                empty: isEmptyMarkdown(content),
+                refs: extractRawRefs(content),
+            };
+            cacheMisses++;
         }
-        if (content.length > 2_000_000) continue;
-        const tags = extractMarkdownTags(content);
-        if (!tags.length
+        nextExtractCache[cacheKey] = extract;
+        if (!extract.tags.length
             && !patternMatches(normSource, noTagsIgnoreFiles, false)
             && !patternMatches(normSource, noTagsIgnoreDirs, false)) {
             withoutTags.push({
@@ -714,9 +823,9 @@ export async function scanOrphanFiles(opts: {
                 ext: extname(file.name).toLowerCase(),
             });
         }
-        if (hasIgnoredTag(content, ignoreTags)) {
+        if (hasIgnoredTags(extract.tags, ignoreTags)) {
             hubLinkedSources.add(normSource); // 使用了忽略标签：不进入未链接列表
-        } else if (isEmptyMarkdown(content)) {
+        } else if (extract.empty) {
             emptyFiles.push({
                 path: normSource,
                 name: file.name,
@@ -726,7 +835,7 @@ export async function scanOrphanFiles(opts: {
         } else {
             markedNonEmpty.add(normSource);
         }
-        const hits = inRefScope ? parseRefs(content, file.path, index) : [];
+        const hits = inRefScope ? resolveRawRefs(extract.refs, file.path, index) : [];
         for (const hit of hits) {
             if (hit.exists) {
                 const targetNorm = cleanPath(hit.resolvedPath);
@@ -826,6 +935,12 @@ export async function scanOrphanFiles(opts: {
     }
     emptyFolders.sort((a, b) => b.path.length - a.path.length || a.path.localeCompare(b.path, "zh-CN"));
     broken.sort((a, b) => a.sourcePath.localeCompare(b.sourcePath, "zh-CN") || a.line - b.line);
+    if (!scopeRoot && walked.files.length) {
+        saveOrphanExtractCache(nextExtractCache);
+    } else if (Object.keys(nextExtractCache).length) {
+        for (const [key, value] of Object.entries(nextExtractCache)) extractCache[key] = value;
+        saveOrphanExtractCache(extractCache);
+    }
 
     return {
         files: sortFiles(orphanFiles, settings.sortBy),
@@ -843,6 +958,8 @@ export async function scanOrphanFiles(opts: {
         scopeLabel: orphanScopeLabel(scopeFolder, scoped ? scopeMode : "all"),
         scopeSources,
         candidateEntries,
+        cacheHits,
+        cacheMisses,
     };
 }
 

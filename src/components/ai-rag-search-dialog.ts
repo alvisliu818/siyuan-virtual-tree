@@ -6,6 +6,7 @@ import {
     clearAiRagIndex,
     createAiRagProfile,
     deleteAiRagProfile,
+    exportRagIndexToExternalDir,
     getAiRagStatus,
     getRagChunkContext,
     listAiRagIndexedFiles,
@@ -96,6 +97,7 @@ export function openAiRagSearchDialog(
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-multimodal" /> Gemini Embedding 2 多模态索引（PDF/图片/音视频二进制嵌入）</label>
                     <label>目标目录（逗号/换行分隔，留空为 /data）<input class="b3-text-field" id="syfe-rag-folders" placeholder="notes, projects" /></label>
                     <label>排除正则（每行一个）<textarea class="b3-text-field" id="syfe-rag-exclude" rows="2" placeholder="(^|/)archive/"></textarea></label>
+                    <label>外部索引目录（只读，每行一个，含 index.json + vectors.bin）<textarea class="b3-text-field" id="syfe-rag-external-paths" rows="2" placeholder="E:/RAG/external-index"></textarea></label>
                     <label>判定模型<select class="b3-select" id="syfe-rag-decision-mode">
                         <option value="off">关闭（仅本地检索）</option>
                         <option value="jev-openrouter">Jev / OpenRouter</option>
@@ -108,8 +110,9 @@ export function openAiRagSearchDialog(
                     <label class="syfe-rag__check"><input type="checkbox" id="syfe-rag-until-found" /> 搜索直到找到答案（判定 >=2 分才返回，继续下一批）</label>
                 </div>
                 <div class="syfe-rag__config-actions">
-                    <span class="syfe-rag__hint">支持多命名索引、合并检索、外部 OpenAI/Gemini Embedding 与 Gemini 多模态二进制索引；附件索引支持 PDF / Office / 图片 OCR / 音视频；索引保存在本机库外运行态。</span>
+                    <span class="syfe-rag__hint">支持多命名索引、合并检索、外部索引目录（参考格式 index.json + vectors.bin）只读检索与导出、外部 OpenAI/Gemini Embedding 与 Gemini 多模态二进制索引；附件索引支持 PDF / Office / 图片 OCR / 音视频；索引保存在本机库外运行态。</span>
                     <span class="fn__flex-1"></span>
+                    <button class="b3-button b3-button--outline" id="syfe-rag-export-external" title="把当前索引导出为 index.json + vectors.bin 目录">导出外部索引…</button>
                     <button class="b3-button b3-button--outline" id="syfe-rag-save-config">保存设置</button>
                 </div>
             </details>
@@ -163,6 +166,7 @@ export function openAiRagSearchDialog(
         embeddingDimensions: Number($<HTMLInputElement>("#syfe-rag-embedding-dims").value),
         multimodalIndex: $<HTMLInputElement>("#syfe-rag-multimodal").checked,
         searchAllIndexes: $<HTMLInputElement>("#syfe-rag-search-all").checked,
+        externalIndexPaths: $<HTMLTextAreaElement>("#syfe-rag-external-paths").value.split(/\n/),
     });
 
     const fillForm = (config: AiRagConfig) => {
@@ -203,6 +207,7 @@ export function openAiRagSearchDialog(
         $<HTMLInputElement>("#syfe-rag-embedding-dims").value = String(config.embeddingDimensions || 0);
         $<HTMLInputElement>("#syfe-rag-multimodal").checked = !!config.multimodalIndex;
         $<HTMLInputElement>("#syfe-rag-search-all").checked = !!config.searchAllIndexes;
+        $<HTMLTextAreaElement>("#syfe-rag-external-paths").value = (config.externalIndexPaths || []).join("\n");
     };
 
     const populateGeminiProviders = async (selectedId = ""): Promise<void> => {
@@ -232,9 +237,17 @@ export function openAiRagSearchDialog(
     const refreshStatus = async () => {
         const status = await getAiRagStatus();
         await refreshProfiles(status.profile);
+        const sourceLabel = status.external ? `外部索引（只读，${status.externalDimension || "?"} 维） · ` : "";
+        const errText = status.externalErrors?.length ? ` · ⚠ ${status.externalErrors[0]}` : "";
         statusEl.textContent = status.hasIndex
-            ? `[${status.profile}] 已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}`
-            : `[${status.profile}] 尚未建立索引，点击「同步索引」扫描库内文件`;
+            ? `[${status.profile}] ${sourceLabel}已索引 ${status.files} 个文件 / ${status.chunks} 个分块 · 更新于 ${timeLabel(status.updatedAt)}${errText}`
+            : `[${status.profile}] ${sourceLabel || errText ? `${sourceLabel}${errText.replace(/^ · /, " ")}` : "尚未建立索引，点击「同步索引」扫描库内文件"}`;
+        statusEl.title = status.externalErrors?.join("\n") || "";
+        const syncBtn = $<HTMLButtonElement>("#syfe-rag-sync");
+        syncBtn.disabled = !!status.external;
+        syncBtn.title = status.external ? "外部索引为只读，清空外部索引路径后可同步本地索引" : "";
+        $<HTMLButtonElement>("#syfe-rag-clear").disabled = !!status.external;
+        $<HTMLButtonElement>("#syfe-rag-clear").title = status.external ? "外部索引目录不会被删除" : "";
         const indexed = await listAiRagIndexedFiles(status.profile);
         filesEl.innerHTML = indexed.length
             ? indexed.map(f => `<div class="syfe-rag__file"><span title="${esc(f.path)}">${esc(f.path)}</span><span>${f.chunks} 块</span></div>`).join("")
@@ -497,6 +510,30 @@ export function openAiRagSearchDialog(
         }
     });
 
+    $<HTMLButtonElement>("#syfe-rag-export-external").addEventListener("click", async () => {
+        const dir = await aiPromptText({
+            title: "导出外部 RAG 索引",
+            message: "把当前索引写成参考格式 index.json + vectors.bin，可填入外部索引目录只读加载。",
+            placeholder: "绝对目录路径，例如 E:/RAG/external-index",
+            defaultValue: "",
+        });
+        if (dir === null) return;
+        if (!dir.trim()) {
+            showMessage("导出目录不能为空", 1800, "error");
+            return;
+        }
+        try {
+            const saved = await saveAiRagConfig(configFromForm());
+            fillForm(saved);
+            const active = (await listAiRagProfiles()).active;
+            const res = await exportRagIndexToExternalDir(dir.trim(), active);
+            showMessage(`已导出外部索引：${res.files} 个文件 / ${res.chunks} 个分块 / ${res.dimension} 维 → ${res.dir}（index.json + vectors.bin）`, 3600, "info");
+            await refreshStatus();
+        } catch (e) {
+            showMessage(`导出失败：${(e as Error)?.message || e}`, 3200, "error");
+        }
+    });
+
     $<HTMLButtonElement>("#syfe-rag-save-config").addEventListener("click", async () => {
         try {
             const saved = await saveAiRagConfig(configFromForm());
@@ -532,7 +569,7 @@ export function openAiRagSearchDialog(
             showMessage(`同步失败：${(e as Error)?.message || e}`, 3000, "error");
             await refreshStatus();
         } finally {
-            btn.disabled = false;
+            btn.disabled = $<HTMLButtonElement>("#syfe-rag-clear").disabled;
             btn.textContent = "同步索引";
         }
     });

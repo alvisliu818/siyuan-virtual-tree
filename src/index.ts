@@ -6814,6 +6814,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             resolveOrphanScopeRoot: mod.resolveOrphanScopeRoot,
             orphanScopeLabel: mod.orphanScopeLabel,
             normalizeOrphanSettings: mod.normalizeOrphanSettings,
+            clearOrphanExtractCache: mod.clearOrphanExtractCache,
         };
     }
 
@@ -10134,7 +10135,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async aiRagProfileHelpersForTest() {
+        const aiRagMod = await import("./utils/ai-rag");
         return {
+            parseExternalIndexPaths: aiRagMod.parseExternalIndexPaths,
+            loadExternalRagPackFromDir: aiRagMod.loadExternalRagPackFromDir,
+            exportRagIndexToExternalDir: aiRagMod.exportRagIndexToExternalDir,
             normalizeAiRagProfileName,
             listAiRagProfiles,
             getActiveAiRagProfile,

@@ -35,8 +35,10 @@ export function openPdfInfoDialog(plugin: any, path: string): void {
             ["标题", m.title || "—"],
             ["作者", m.author || "—"],
             ["主题", m.subject || "—"],
+            ["关键词", m.keywords?.length ? m.keywords.join("、") : "—"],
             ["生成器", m.producer || "—"],
             ["创建时间", m.creationDate || "—"],
+            ["修改时间", m.modificationDate || "—"],
             ["体积", formatFileSize(m.bytes)],
         ];
         tableEl.innerHTML = "";
