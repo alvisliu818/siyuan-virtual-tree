@@ -606,6 +606,7 @@
   "kanbanViewList": "Kanban：切换为列表视图",
   "kanbanSettings": "Kanban：打开看板设置",
   "hoverOpenCurrent": "悬浮编辑：打开当前笔记悬浮窗",
+    "hoverOpenCurrentFileInNewPopover": "悬浮编辑：在新悬浮窗中打开当前笔记",
   "hoverOpenNew": "悬浮编辑：打开新悬浮窗（空白悬浮笔记）",
   "hoverOpenLink": "悬浮编辑：把光标处链接打开到新悬浮窗",
   "hoverConvertActive": "悬浮编辑：把当前页签转为悬浮窗",

@@ -8,6 +8,7 @@ import {getCommandHost} from "../utils/command-registry";
 import {basename, dirname, joinPath, normalizePath} from "../utils/path";
 import {
     defaultValueForField,
+    formatMetaBindDisplay,
     getMetaBindValue,
     normalizeMetaBindKey,
     parseMetaBindButtonConfig,
@@ -28,6 +29,8 @@ const BUTTON_INLINE_RE = /`?BUTTON\[([^\]]+)\]`?/g;
 
 export interface MetaBindInlineOptions {
     path?: string;
+    onOpen?: (rawUrl: string) => void;
+    resolveImageSrc?: (src: string) => Promise<string | null>;
 }
 
 interface InlineMetaItem {
@@ -37,6 +40,7 @@ interface InlineMetaItem {
     field?: MetaBindField;
     display?: MetaBindDisplay;
     value?: any;
+    values?: Record<string, any>;
     button?: MetaBindButtonConfig;
     buttons?: {id: string; config: MetaBindButtonConfig | null}[];
     blockLineStart?: number;
@@ -187,7 +191,9 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
             } else {
                 const display = parseMetaBindDisplays(raw)[0];
                 if (!display) continue;
-                out.push({from, to, kind: "view", display, value: getMetaBindValue(root, display.key)});
+                const values: Record<string, any> = {};
+                for (const key of display.keys) values[key] = getMetaBindValue(root, key);
+                out.push({from, to, kind: "view", display, value: values[display.key], values});
             }
         }
     }
@@ -472,8 +478,58 @@ class MetaBindInputWidget extends WidgetType {
     }
 }
 
+function appendMetaBindInlineMarkdown(parent: HTMLElement, text: string): void {
+    const src = String(text ?? "");
+    const tokenRe = /(\*\*[^*\n]+\*\*|__[^_\n]+__|~~[^~\n]+~~|`[^`\n]+`|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\))/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    const appendText = (s: string) => {
+        const parts = s.split("\n");
+        parts.forEach((part, idx) => {
+            if (idx > 0) parent.appendChild(document.createElement("br"));
+            if (part) parent.appendChild(document.createTextNode(part));
+        });
+    };
+    while ((m = tokenRe.exec(src))) {
+        if (m.index > last) appendText(src.slice(last, m.index));
+        const tok = m[0];
+        let el: HTMLElement;
+        if (tok.startsWith("**") || tok.startsWith("__")) {
+            el = document.createElement("strong");
+            el.textContent = tok.slice(2, -2);
+        } else if (tok.startsWith("~~")) {
+            el = document.createElement("del");
+            el.textContent = tok.slice(2, -2);
+        } else if (tok.startsWith("`")) {
+            el = document.createElement("code");
+            el.textContent = tok.slice(1, -1);
+        } else if (tok.startsWith("[")) {
+            const lm = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(tok);
+            const href = lm?.[2] || "";
+            if (/^(https?:|mailto:|siyuan:|obsidian:)/i.test(href)) {
+                const a = document.createElement("a");
+                a.href = href;
+                a.target = "_blank";
+                a.rel = "noopener noreferrer";
+                a.textContent = lm?.[1] || href;
+                el = a;
+            } else {
+                el = document.createElement("span");
+                el.textContent = lm?.[1] || tok;
+                if (href) el.title = href;
+            }
+        } else {
+            el = document.createElement("em");
+            el.textContent = tok.slice(1, -1);
+        }
+        parent.appendChild(el);
+        last = m.index + tok.length;
+    }
+    if (last < src.length) appendText(src.slice(last));
+}
+
 class MetaBindViewWidget extends WidgetType {
-    constructor(readonly display: MetaBindDisplay, readonly value: any) {
+    constructor(readonly display: MetaBindDisplay, readonly values: Record<string, any>, readonly opts: MetaBindInlineOptions = {}) {
         super();
     }
 
@@ -481,43 +537,105 @@ class MetaBindViewWidget extends WidgetType {
         return other.display.raw === this.display.raw
             && other.display.key === this.display.key
             && other.display.label === this.display.label
-            && JSON.stringify(other.value) === JSON.stringify(this.value);
+            && JSON.stringify(other.values) === JSON.stringify(this.values);
     }
 
     toDOM(): HTMLElement {
         const span = document.createElement("span");
         span.className = "syfe-mb-view";
         span.dataset.mbKey = this.display.key;
+        span.dataset.mbView = this.display.viewType;
         span.title = this.display.raw;
-        const label = document.createElement("span");
-        label.className = "syfe-mb-view__label";
-        label.textContent = this.display.label || this.display.key;
+        for (const cls of this.display.classes) span.classList.add(cls);
+        const result = formatMetaBindDisplay(this.display, this.values);
+        if (result.hidden) {
+            span.hidden = true;
+            span.classList.add("is-hidden");
+            return span;
+        }
+        if (result.showLabel) {
+            const label = document.createElement("span");
+            label.className = "syfe-mb-view__label";
+            label.textContent = result.label || this.display.key;
+            span.appendChild(label);
+        }
         const value = document.createElement("span");
         value.className = "syfe-mb-view__value";
-        const val = this.value;
-        if (val === undefined || val === null || val === "") {
+        if (!result.ok) {
             value.textContent = "—";
-            value.classList.add("is-empty");
-        } else if (Array.isArray(val)) {
-            if (!val.length) {
-                value.textContent = "—";
-                value.classList.add("is-empty");
-            } else {
-                for (const item of val) {
-                    const chip = document.createElement("span");
-                    chip.className = "syfe-mb-view__chip";
-                    chip.textContent = String(item ?? "");
-                    value.appendChild(chip);
-                }
-            }
-        } else if (typeof val === "boolean") {
-            value.textContent = val ? "✓" : "✗";
-        } else if (typeof val === "object") {
-            value.textContent = JSON.stringify(val);
-        } else {
-            value.textContent = String(val);
+            value.classList.add("is-empty", "is-invalid");
+            span.appendChild(value);
+            return span;
         }
-        span.append(label, value);
+        if (result.viewType === "math") {
+            value.classList.add("syfe-mb-view__value--math");
+            value.textContent = result.text;
+        } else if (result.viewType === "link" && result.href) {
+            const isUrl = !!result.linkIsUrl;
+            const link = document.createElement(isUrl ? "a" : "span");
+            link.className = "syfe-mb-view__link";
+            link.textContent = result.text;
+            link.title = result.href;
+            if (isUrl) {
+                (link as HTMLAnchorElement).href = result.href!;
+                (link as HTMLAnchorElement).target = "_blank";
+                (link as HTMLAnchorElement).rel = "noopener noreferrer";
+            } else {
+                link.setAttribute("role", "link");
+                link.tabIndex = 0;
+                const open = () => this.opts.onOpen?.(result.href!);
+                link.addEventListener("click", ev => { ev.preventDefault(); ev.stopPropagation(); open(); });
+                link.addEventListener("keydown", (ev) => {
+                    const key = (ev as KeyboardEvent).key;
+                    if (key === "Enter" || key === " ") { ev.preventDefault(); ev.stopPropagation(); open(); }
+                });
+            }
+            value.appendChild(link);
+        } else if (result.viewType === "image" && result.imageSrc) {
+            value.classList.add("syfe-mb-view__value--image");
+            const img = document.createElement("img");
+            img.className = "syfe-mb-view__image";
+            img.alt = result.label || this.display.key;
+            img.title = result.imageSrc;
+            if (this.opts.resolveImageSrc) {
+                void this.opts.resolveImageSrc(result.imageSrc).then(url => {
+                    if (url && img.isConnected) img.src = url;
+                    else if (!img.isConnected) return;
+                    else { value.textContent = result.imageSrc!; value.classList.add("is-empty"); }
+                }).catch(() => {
+                    if (img.isConnected) { value.textContent = result.imageSrc!; value.classList.add("is-empty"); }
+                });
+            } else {
+                img.src = /^assets\//i.test(result.imageSrc) ? `/${result.imageSrc}` : result.imageSrc;
+            }
+            if (this.opts.onOpen) {
+                img.style.cursor = "zoom-in";
+                img.addEventListener("click", ev => { ev.preventDefault(); ev.stopPropagation(); this.opts.onOpen?.(result.imageSrc!); });
+            }
+            value.appendChild(img);
+        } else if (result.renderMarkdown) {
+            value.classList.add("syfe-mb-view__value--md");
+            appendMetaBindInlineMarkdown(value, result.text);
+        } else {
+            const val = this.values[this.display.key];
+            if (Array.isArray(val) && String(this.display.template).replace(/\s+/g, "") === `{${this.display.key}}`) {
+                if (!val.length) {
+                    value.textContent = "—";
+                    value.classList.add("is-empty");
+                } else {
+                    for (const item of val) {
+                        const chip = document.createElement("span");
+                        chip.className = "syfe-mb-view__chip";
+                        chip.textContent = String(item ?? "");
+                        value.appendChild(chip);
+                    }
+                }
+            } else {
+                value.textContent = result.text;
+                if (result.text === "—") value.classList.add("is-empty");
+            }
+        }
+        span.appendChild(value);
         return span;
     }
 }
@@ -1134,7 +1252,8 @@ class MetaBindEmbedWidget extends WidgetType {
     }
 }
 
-function buildMetaBindDecorations(state: EditorView["state"], path?: string): DecorationSet {
+function buildMetaBindDecorations(state: EditorView["state"], opts: MetaBindInlineOptions = {}): DecorationSet {
+    const path = opts.path;
     const decos = scanInlineMetaFields(state).map(item => {
         if (item.kind === "embed-block") {
             const widget = new MetaBindEmbedWidget(item.embedContent || "", {
@@ -1160,18 +1279,17 @@ function buildMetaBindDecorations(state: EditorView["state"], path?: string): De
         }
         const widget = item.kind === "input"
             ? new MetaBindInputWidget(item.field!, item.value)
-            : new MetaBindViewWidget(item.display!, item.value);
+            : new MetaBindViewWidget(item.display!, item.values || {[item.display!.key]: item.value}, opts);
         return Decoration.replace({widget}).range(item.from, item.to);
     });
     return Decoration.set(decos, true);
 }
 
 export function cm6MetaBindInline(opts: MetaBindInlineOptions = {}): Extension {
-    const path = opts.path;
     const field = StateField.define<DecorationSet>({
-        create: state => buildMetaBindDecorations(state, path),
+        create: state => buildMetaBindDecorations(state, opts),
         update(value, tr) {
-            if (tr.docChanged) return buildMetaBindDecorations(tr.state, path);
+            if (tr.docChanged) return buildMetaBindDecorations(tr.state, opts);
             return value.map(tr.changes);
         },
         provide: f => EditorView.decorations.from(f),

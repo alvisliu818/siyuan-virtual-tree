@@ -105,6 +105,19 @@ export interface EditorConfig {
     cm6FoldRememberState: boolean;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现） */
     hoverEditor: boolean;
+    /** Hover Editor 高级设置（参考 obsidian hover-editor 设置项） */
+    hoverEditorTriggerDelay: number;
+    hoverEditorCloseDelay: number;
+    hoverEditorAutoPin: "onMove" | "always";
+    hoverEditorInitialWidth: string;
+    hoverEditorInitialHeight: string;
+    hoverEditorAutoFocus: boolean;
+    hoverEditorRollDown: boolean;
+    hoverEditorTriggerEmbeds: boolean;
+    hoverEditorTriggerHeadings: boolean;
+    hoverEditorTriggerBlocks: boolean;
+    hoverEditorTriggerFootnotes: boolean;
+    hoverEditorImageZoom: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
     cm6ChineseWordSelect: boolean;
     /** 代码/文本文件只读嵌入（code-link 按功能实现） */
@@ -672,6 +685,18 @@ export const DEFAULT_CONFIG: EditorConfig = {
     cm6FoldAutoFold: true,
     cm6FoldRememberState: true,
     hoverEditor: true,            // 链接悬停编辑窗默认开
+    hoverEditorTriggerDelay: 300,
+    hoverEditorCloseDelay: 600,
+    hoverEditorAutoPin: "onMove" as "onMove" | "always",
+    hoverEditorInitialWidth: "400px",
+    hoverEditorInitialHeight: "340px",
+    hoverEditorAutoFocus: true,
+    hoverEditorRollDown: false,
+    hoverEditorTriggerEmbeds: false,
+    hoverEditorTriggerHeadings: true,
+    hoverEditorTriggerBlocks: true,
+    hoverEditorTriggerFootnotes: false,
+    hoverEditorImageZoom: true,
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
     codeEmbeds: true,             // 代码文件嵌入预览默认开
     codeTagSearch: true,          // 代码链接后符号补全默认开

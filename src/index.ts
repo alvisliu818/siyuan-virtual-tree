@@ -76,7 +76,13 @@ import {createImageTabConfig, openImageTab, getActiveImagePath} from "./tabs/ima
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
 import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
-import {runHoverEditorCommand} from "./editor/cm6-hover-editor";
+import {
+    runHoverEditorCommand,
+    normalizeHoverEditorSettings,
+    readHoverEditorSettings,
+    resolveHoverCssDimension,
+    DEFAULT_HOVER_EDITOR_SETTINGS,
+} from "./editor/cm6-hover-editor";
 import {buildSyncEmbedSnippet, requestSyncEmbedsRefresh} from "./editor/cm6-sync-embeds";
 import {applyScrollingPreferences} from "./utils/scrolling-prefs";
 import {scrollActiveViewTo} from "./editor/cm6-scrolling";
@@ -1220,6 +1226,13 @@ import {openFilePicker} from "./components/file-picker";
 import {extractPdfNativeAnnotations, renderPdfNativeAnnotationBlock} from "./utils/pdf-extract";
 import {buildPdfCitation, normalizePdfCitationFormat} from "./utils/pdf-studio";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
+import {
+    evaluateMetaBindMath,
+    extractMetaBindTemplateKeys,
+    formatMetaBindDisplay,
+    interpolateMetaBindTemplate,
+    parseMetaBindDisplays,
+} from "./utils/meta-bind";
 import {openKanbanBoardDialog, createKanbanBoardDialog, convertActiveNoteToKanban, archiveActiveKanban} from "./components/kanban-board-dialog";
 import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
 import {registerSlashCommands, emitBacklinkRefresh} from "./protyle/slash-commands";
@@ -1836,6 +1849,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private gitSubmoduleRecurseCheckoutInput?: HTMLInputElement;
     private gitLimitToVaultInput?: HTMLInputElement;
     private hoverEditorInput?: HTMLInputElement;
+    private hoverEditorTriggerDelayInput?: HTMLInputElement;
+    private hoverEditorCloseDelayInput?: HTMLInputElement;
+    private hoverEditorAutoPinInput?: HTMLSelectElement;
+    private hoverEditorInitialWidthInput?: HTMLInputElement;
+    private hoverEditorInitialHeightInput?: HTMLInputElement;
+    private hoverEditorAutoFocusInput?: HTMLInputElement;
+    private hoverEditorRollDownInput?: HTMLInputElement;
+    private hoverEditorTriggerEmbedsInput?: HTMLInputElement;
+    private hoverEditorTriggerHeadingsInput?: HTMLInputElement;
+    private hoverEditorTriggerBlocksInput?: HTMLInputElement;
+    private hoverEditorTriggerFootnotesInput?: HTMLInputElement;
+    private hoverEditorImageZoomInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
     private codeEmbedsInput?: HTMLInputElement;
     private codeTagSearchInput?: HTMLInputElement;
@@ -4734,11 +4759,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openKanbanBoardDialog(this, undefined, {action: "settings"}),
         });
         const runHoverAction = (action: string) => {
-            const visible = action === "open-current" || action === "convert-active-pane-to-popover" || action === "open-new-popover" || action === "open-link-in-new-popover"
+            const visible = action === "open-current" || action === "open-current-file-in-new-popover" || action === "convert-active-pane-to-popover" || action === "open-new-popover" || action === "open-link-in-new-popover"
                 ? getVisibleMarkdownContent(this as any)
                 : null;
             const path = visible?.path && !/^[a-z]+:\/\//i.test(visible.path) ? visible.path : "";
-            if (action === "open-current" && !path) {
+            if ((action === "open-current" || action === "open-current-file-in-new-popover") && !path) {
                 showMessage("请先打开一篇 Markdown 笔记", 2600, "info");
                 return;
             }
@@ -4772,7 +4797,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
             void runHoverEditorCommand(action, path || undefined).then(ok => {
                 if (!ok) {
-                    const msg = action === "open-current" || action === "open-new-popover" || action === "convert-active-pane-to-popover"
+                    const msg = action === "open-current" || action === "open-current-file-in-new-popover" || action === "open-new-popover" || action === "convert-active-pane-to-popover"
                         ? "当前页签未挂载悬停编辑器"
                         : "当前没有打开的悬浮编辑窗";
                     showMessage(msg, 2600, "info");
@@ -4788,6 +4813,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
         const hoverPaletteCommands: Array<[string, string]> = [
             ["hoverOpenCurrent", "open-current"],
+            ["hoverOpenCurrentFileInNewPopover", "open-current-file-in-new-popover"],
             ["hoverOpenNew", "open-new-popover"],
             ["hoverOpenLink", "open-link-in-new-popover"],
             ["hoverConvertActive", "convert-active-pane-to-popover"],
@@ -11254,7 +11280,56 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.hoverEditorInput = document.createElement("input");
         this.hoverEditorInput.type = "checkbox";
         this.hoverEditorInput.className = "b3-switch";
-        addRow("openFiles", "链接悬停编辑窗（Hover Editor）", "鼠标停在 Markdown 编辑/阅读态的双链或链接上约 0.4 秒，浮出目标笔记悬浮窗，可直接编辑并自动保存；支持预览/编辑切换、固定、打开完整页签；图片链接显示缩略预览", this.hoverEditorInput);
+        addRow("openFiles", "链接悬停编辑窗（Hover Editor）", "鼠标停在 Markdown 编辑/阅读态的双链或链接上约 0.3 秒，浮出目标笔记悬浮窗，可直接编辑并自动保存；支持预览/编辑切换、固定、打开完整页签；图片链接显示缩略预览", this.hoverEditorInput);
+
+        const mkNumInput = (placeholder: string) => {
+            const el = document.createElement("input");
+            el.type = "number";
+            el.className = "b3-text-field";
+            el.style.width = "110px";
+            el.placeholder = placeholder;
+            return el;
+        };
+        const mkTextInput = (placeholder: string) => {
+            const el = document.createElement("input");
+            el.type = "text";
+            el.className = "b3-text-field";
+            el.style.width = "110px";
+            el.placeholder = placeholder;
+            return el;
+        };
+        const mkCheckInput = () => {
+            const el = document.createElement("input");
+            el.type = "checkbox";
+            el.className = "b3-switch";
+            return el;
+        };
+        this.hoverEditorTriggerDelayInput = mkNumInput("300");
+        addRow("openFiles", "Hover Editor：悬停触发延迟 (ms)", "鼠标停在链接上多久后显示悬浮窗，0-10000，默认 300", this.hoverEditorTriggerDelayInput);
+        this.hoverEditorCloseDelayInput = mkNumInput("600");
+        addRow("openFiles", "Hover Editor：关闭延迟 (ms)", "鼠标移出悬浮窗后多久自动关闭，0-10000，默认 600", this.hoverEditorCloseDelayInput);
+        this.hoverEditorAutoPinInput = document.createElement("select");
+        this.hoverEditorAutoPinInput.className = "b3-select";
+        this.hoverEditorAutoPinInput.innerHTML = `<option value="onMove">拖动/缩放后固定</option><option value="always">总是固定</option>`;
+        addRow("openFiles", "Hover Editor：自动固定", "拖动或缩放悬浮窗后自动固定（默认），或打开即固定", this.hoverEditorAutoPinInput);
+        this.hoverEditorInitialWidthInput = mkTextInput("400px");
+        addRow("openFiles", "Hover Editor：初始宽度", "支持 px / vw / vh / % / rem，默认 400px", this.hoverEditorInitialWidthInput);
+        this.hoverEditorInitialHeightInput = mkTextInput("340px");
+        addRow("openFiles", "Hover Editor：初始高度", "支持 px / vw / vh / % / rem，默认 340px", this.hoverEditorInitialHeightInput);
+        this.hoverEditorAutoFocusInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：打开时聚焦", "悬浮窗打开时成为当前活动窗格并接收键盘焦点（默认开启）", this.hoverEditorAutoFocusInput);
+        this.hoverEditorRollDownInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：向下收起", "最小化时窗口向下滚动收起而不是向上折叠（默认关闭）", this.hoverEditorRollDownInput);
+        this.hoverEditorTriggerEmbedsInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：悬停触发嵌入", "鼠标停在渲染后的图片/嵌入内容上时也弹出悬浮窗（默认关闭）", this.hoverEditorTriggerEmbedsInput);
+        this.hoverEditorTriggerHeadingsInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：悬停触发子标题链接", "链接目标包含 #标题 时使用悬浮窗预览/编辑（默认开启）", this.hoverEditorTriggerHeadingsInput);
+        this.hoverEditorTriggerBlocksInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：悬停触发块链接", "链接目标包含 ^块 ID 或 siyuan://blocks 时使用悬浮窗（默认开启）", this.hoverEditorTriggerBlocksInput);
+        this.hoverEditorTriggerFootnotesInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：悬停触发脚注", "鼠标停在脚注引用上时弹出脚注悬浮窗（默认关闭）", this.hoverEditorTriggerFootnotesInput);
+        this.hoverEditorImageZoomInput = mkCheckInput();
+        addRow("openFiles", "Hover Editor：点击/按住放大图片", "在悬浮窗内按住图片临时放大，松开还原；图片文件卡片点击放大/还原（默认开启）", this.hoverEditorImageZoomInput);
 
         this.cm6ChineseWordSelectInput = document.createElement("input");
         this.cm6ChineseWordSelectInput.type = "checkbox";
@@ -13835,6 +13910,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.gitSubmoduleRecurseCheckoutInput) this.gitSubmoduleRecurseCheckoutInput.checked = this.config.gitSubmoduleRecurseCheckout === true;
         if (this.gitLimitToVaultInput) this.gitLimitToVaultInput.checked = this.config.gitLimitToVault === true;
         if (this.hoverEditorInput) this.hoverEditorInput.checked = this.config.hoverEditor !== false;
+        if (this.hoverEditorTriggerDelayInput) this.hoverEditorTriggerDelayInput.value = String(this.config.hoverEditorTriggerDelay ?? 300);
+        if (this.hoverEditorCloseDelayInput) this.hoverEditorCloseDelayInput.value = String(this.config.hoverEditorCloseDelay ?? 600);
+        if (this.hoverEditorAutoPinInput) this.hoverEditorAutoPinInput.value = this.config.hoverEditorAutoPin === "always" ? "always" : "onMove";
+        if (this.hoverEditorInitialWidthInput) this.hoverEditorInitialWidthInput.value = this.config.hoverEditorInitialWidth || "400px";
+        if (this.hoverEditorInitialHeightInput) this.hoverEditorInitialHeightInput.value = this.config.hoverEditorInitialHeight || "340px";
+        if (this.hoverEditorAutoFocusInput) this.hoverEditorAutoFocusInput.checked = this.config.hoverEditorAutoFocus !== false;
+        if (this.hoverEditorRollDownInput) this.hoverEditorRollDownInput.checked = this.config.hoverEditorRollDown === true;
+        if (this.hoverEditorTriggerEmbedsInput) this.hoverEditorTriggerEmbedsInput.checked = this.config.hoverEditorTriggerEmbeds === true;
+        if (this.hoverEditorTriggerHeadingsInput) this.hoverEditorTriggerHeadingsInput.checked = this.config.hoverEditorTriggerHeadings !== false;
+        if (this.hoverEditorTriggerBlocksInput) this.hoverEditorTriggerBlocksInput.checked = this.config.hoverEditorTriggerBlocks !== false;
+        if (this.hoverEditorTriggerFootnotesInput) this.hoverEditorTriggerFootnotesInput.checked = this.config.hoverEditorTriggerFootnotes === true;
+        if (this.hoverEditorImageZoomInput) this.hoverEditorImageZoomInput.checked = this.config.hoverEditorImageZoom !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
         if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
         if (this.codeTagSearchInput) this.codeTagSearchInput.checked = this.config.codeTagSearch !== false;
@@ -14423,6 +14510,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             gitSubmoduleRecurseCheckout: this.gitSubmoduleRecurseCheckoutInput?.checked ?? this.config?.gitSubmoduleRecurseCheckout ?? false,
             gitLimitToVault: this.gitLimitToVaultInput?.checked ?? this.config?.gitLimitToVault ?? false,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
+            hoverEditorTriggerDelay: String(this.hoverEditorTriggerDelayInput?.value || "").trim() !== ""
+                ? Math.max(0, Math.min(10000, Math.round(Number(this.hoverEditorTriggerDelayInput?.value) || 0)))
+                : Number(this.config?.hoverEditorTriggerDelay ?? 300),
+            hoverEditorCloseDelay: String(this.hoverEditorCloseDelayInput?.value || "").trim() !== ""
+                ? Math.max(0, Math.min(10000, Math.round(Number(this.hoverEditorCloseDelayInput?.value) || 0)))
+                : Number(this.config?.hoverEditorCloseDelay ?? 600),
+            hoverEditorAutoPin: this.hoverEditorAutoPinInput?.value === "always" ? "always" : "onMove",
+            hoverEditorInitialWidth: String(this.hoverEditorInitialWidthInput?.value || this.config?.hoverEditorInitialWidth || "400px").trim() || "400px",
+            hoverEditorInitialHeight: String(this.hoverEditorInitialHeightInput?.value || this.config?.hoverEditorInitialHeight || "340px").trim() || "340px",
+            hoverEditorAutoFocus: this.hoverEditorAutoFocusInput?.checked ?? this.config?.hoverEditorAutoFocus ?? true,
+            hoverEditorRollDown: this.hoverEditorRollDownInput?.checked ?? this.config?.hoverEditorRollDown ?? false,
+            hoverEditorTriggerEmbeds: this.hoverEditorTriggerEmbedsInput?.checked ?? this.config?.hoverEditorTriggerEmbeds ?? false,
+            hoverEditorTriggerHeadings: this.hoverEditorTriggerHeadingsInput?.checked ?? this.config?.hoverEditorTriggerHeadings ?? true,
+            hoverEditorTriggerBlocks: this.hoverEditorTriggerBlocksInput?.checked ?? this.config?.hoverEditorTriggerBlocks ?? true,
+            hoverEditorTriggerFootnotes: this.hoverEditorTriggerFootnotesInput?.checked ?? this.config?.hoverEditorTriggerFootnotes ?? false,
+            hoverEditorImageZoom: this.hoverEditorImageZoomInput?.checked ?? this.config?.hoverEditorImageZoom ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
             codeEmbeds: this.codeEmbedsInput?.checked ?? true,
             codeTagSearch: this.codeTagSearchInput?.checked ?? true,
@@ -15340,6 +15443,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             detectCanvasDocumentMode,
             normalizeCanvasDocumentMarkdown,
             defaultCanvasDocumentName,
+        };
+    }
+
+    metaBindViewHelpersForTest() {
+        return {
+            parseMetaBindDisplays,
+            extractMetaBindTemplateKeys,
+            interpolateMetaBindTemplate,
+            evaluateMetaBindMath,
+            formatMetaBindDisplay,
+        };
+    }
+
+    hoverEditorHelpersForTest() {
+        return {
+            normalizeHoverEditorSettings,
+            resolveHoverCssDimension,
+            readHoverEditorSettings: () => readHoverEditorSettings(this as any),
+            defaults: DEFAULT_HOVER_EDITOR_SETTINGS,
         };
     }
 }

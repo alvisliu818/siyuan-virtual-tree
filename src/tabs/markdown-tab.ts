@@ -44,6 +44,7 @@ import {highlightMatches, clearFindHighlights, setCurrentFindHit} from "../compo
 import {installMarkdownClipboard, getVditorLute, type MdClipboardHandle} from "../editor/md-clipboard";
 // CM6 编辑面(设置「Markdown 编辑器 = CM6」时的实时预览/编辑面)
 import {createCm6MarkdownEditor, type Cm6MarkdownHandle} from "../editor/cm6-markdown";
+import {readHoverEditorSettings} from "../editor/cm6-hover-editor";
 import {getScrollPosition, rememberScrollPosition} from "../extensions/scroll-positions";
 import {createStructuredEditor, type StructuredHandle} from "../editor/structured";
 import {createPropertiesElement} from "../editor/cm6-render";
@@ -2254,6 +2255,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     currentPath: path,
                     loadTasksSettings: () => loadMdTaskSettings(plugin),
                     hoverEditor: plugin.config.hoverEditor !== false,
+                    hoverEditorSettings: readHoverEditorSettings(plugin),
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     // 思源块只读预览:设置开关 + app 实例(卡片「在思源中打开」用)
                     siyuanBlockPreview: plugin.config.siyuanBlockPreview !== false,
@@ -2434,6 +2436,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     currentPath: path,
                     loadTasksSettings: () => loadMdTaskSettings(plugin),
                     hoverEditor: plugin.config.hoverEditor !== false,
+                    hoverEditorSettings: readHoverEditorSettings(plugin),
                     onOpenEmbed: (p: string) => openFileTab(plugin, p),
                     foldAnywhere: plugin.config.cm6FoldAnywhere !== false,
                     foldAnywhereConfig: {
