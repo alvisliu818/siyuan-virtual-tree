@@ -11,11 +11,20 @@ import {
     listWavSampleFormats,
     mergeAudioFiles,
     normalizeChannelMode,
+    splitAudioFileByCuts,
+    chapterCutsFromMarks,
+    type AudioSplitCut,
     WavSampleFormat,
     probeAudioEncodingSupport,
     splitAudioFile,
     takesAudioEncodeBitrate,
 } from "../utils/audio-tools";
+import {
+    finalizeAudioOutputLinks,
+    normalizeAudioLinkAction,
+    type FinalizeAudioOutputResult,
+} from "../utils/audio-vault-links";
+import {loadMarks} from "../utils/media-marks";
 import {
     CLEANUP_GATE_STEP_DB,
     CLEANUP_HIGHPASS_STEP_HZ,
@@ -69,7 +78,18 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                 <label>WAV 输出位深（转换/切分/合并/清理）
                     <select class="b3-select" id="syfe-audiotools-wavfmt">${wavFormatOptions}</select>
                 </label>
+                <label>笔记链接处理（转换/切分/清理）
+                    <select class="b3-select" id="syfe-audiotools-linkaction">
+                        <option value="replace" selected>替换源链接</option>
+                        <option value="after">保留源链接，并在其后追加新链接</option>
+                        <option value="none">不改动笔记链接</option>
+                    </select>
+                </label>
             </div>
+            <div class="syfe-audio-tools__row">
+                <label style="display:flex;flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="syfe-audiotools-delete-source"> 处理后删除源文件（转换/切分/清理共用；仅“替换源链接”且笔记链接全部更新时删除）</label>
+            </div>
+            <div class="syfe-audio-tools__hint">链接处理会扫描工作空间下所有 .md 文件（不读写 .sy 文档），覆盖未打开的笔记；frontmatter 属性链接只计数不改写。</div>
             <div class="syfe-audio-tools__card">
                 <div class="syfe-audio-tools__title">转换音频格式（离线编码）</div>
                 <div class="syfe-audio-tools__row">
@@ -82,11 +102,11 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                     <button class="b3-button b3-button--outline" id="syfe-audiotools-encode" disabled>转换格式</button>
                 </div>
                 <div class="syfe-audio-tools__hint" id="syfe-audiotools-encode-cap">正在探测编码能力…</div>
-                <div class="syfe-audio-tools__hint">离线使用 Mediabunny + WebCodecs 编码，不依赖 ffmpeg；MP3/FLAC 使用内置扩展编码器，Opus/AAC 需要当前内核支持 WebCodecs AudioEncoder。WAV 请使用下方专用按钮；不修改原文件。</div>
+                <div class="syfe-audio-tools__hint">离线使用 Mediabunny + WebCodecs 编码，不依赖 ffmpeg；MP3/FLAC 使用内置扩展编码器，Opus/AAC 需要当前内核支持 WebCodecs AudioEncoder。WAV 请使用下方专用按钮；默认不修改原文件，勾选上方删除源文件时按笔记链接动作收尾。</div>
             </div>
             <div class="syfe-audio-tools__card">
                 <div class="syfe-audio-tools__title">转换为 WAV</div>
-                <div class="syfe-audio-tools__hint">将当前音频解码后另存为标准 PCM WAV（可按上方声道处理降混），不修改原文件。</div>
+                <div class="syfe-audio-tools__hint">将当前音频解码后另存为标准 PCM WAV（可按上方声道处理降混），默认不改原文件。</div>
                 <button class="b3-button b3-button--outline" id="syfe-audiotools-convert">转换为 WAV</button>
             </div>
             <div class="syfe-audio-tools__card">
@@ -107,6 +127,10 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                     <button class="b3-button b3-button--outline" id="syfe-audiotools-split">按段切分为 WAV</button>
                 </div>
                 <div class="syfe-audio-tools__hint">按固定秒数切成 <code>原名-part1.wav</code>、<code>原名-part2.wav</code>…，适合长录音、会议与课程录音。</div>
+                <div class="syfe-audio-tools__row">
+                    <button class="b3-button b3-button--outline" id="syfe-audiotools-split-chapters" disabled>按章节切分为 WAV</button>
+                </div>
+                <div class="syfe-audio-tools__hint" id="syfe-audiotools-chapter-hint">正在读取章节…</div>
             </div>
             <div class="syfe-audio-tools__card">
                 <div class="syfe-audio-tools__title">清理音频（另存处理后 WAV 副本）</div>
@@ -125,10 +149,10 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                     </label>
                 </div>
                 <div class="syfe-audio-tools__row">
-                    <label style="display:flex;flex-direction:row;align-items:center;gap:6px;"><input type="checkbox" id="syfe-audiotools-delete-source"> 处理后删除源文件（先在当前笔记中替换源嵌入；删除失败保留源文件）</label>
+                    <span class="syfe-audio-tools__hint">删源时替换全库 .md 源链接；不删源时可替换或追加，具体由上方“笔记链接处理”决定。</span>
                 </div>
                 <button class="b3-button b3-button--outline" id="syfe-audiotools-clean">清理并另存处理后 WAV</button>
-                <div class="syfe-audio-tools__hint">高通滤波去除低频轰鸣（20–300 Hz）；噪声门压低阈值以下底噪（-80–-20 dBFS，带滞回和平滑）；响度电平使用动态压缩并加补偿增益（0–24 dB）；至少启用一个阶段或选择单声道选项。处理后若当前笔记嵌入源音频：删源时替换所有源嵌入，不删源时把新嵌入插到首个源嵌入后。</div>
+                <div class="syfe-audio-tools__hint">高通滤波去除低频轰鸣（20–300 Hz）；噪声门压低阈值以下底噪（-80–-20 dBFS，带滞回和平滑）；响度电平使用动态压缩并加补偿增益（0–24 dB）；至少启用一个阶段或选择单声道选项。处理后按上方链接动作更新工作空间 .md 笔记中的源音频链接。</div>
             </div>
             <div class="syfe-audio-tools__status" id="syfe-audiotools-status">准备就绪</div>
             <div class="syfe-audio-tools__outputs" id="syfe-audiotools-outputs"></div>
@@ -153,6 +177,9 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     const levelInput = el.querySelector("#syfe-audiotools-norm") as HTMLInputElement;
     const levelEnabledInput = el.querySelector("#syfe-audiotools-level-enabled") as HTMLInputElement;
     const deleteSourceInput = el.querySelector("#syfe-audiotools-delete-source") as HTMLInputElement;
+    const linkActionSelect = el.querySelector("#syfe-audiotools-linkaction") as HTMLSelectElement;
+    const splitChaptersBtn = el.querySelector("#syfe-audiotools-split-chapters") as HTMLButtonElement;
+    const chapterHintEl = el.querySelector("#syfe-audiotools-chapter-hint") as HTMLElement;
     const mergePathsInput = el.querySelector("#syfe-audiotools-merge-paths") as HTMLTextAreaElement;
     const mergeNormInput = el.querySelector("#syfe-audiotools-merge-norm") as HTMLInputElement;
     const convertBtn = el.querySelector("#syfe-audiotools-convert") as HTMLButtonElement;
@@ -166,6 +193,55 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
     let busy = false;
     let encodeCapSupported = false;
     let probeSeq = 0;
+    let chapterCuts: AudioSplitCut[] = [];
+
+    const linkAction = () => normalizeAudioLinkAction(linkActionSelect?.value);
+    const deleteSource = () => deleteSourceInput?.checked === true;
+    const refreshChapterButton = () => {
+        if (!splitChaptersBtn) return;
+        splitChaptersBtn.disabled = busy || chapterCuts.length === 0;
+    };
+    const collectLinkNotes = (fin: FinalizeAudioOutputResult, requestedDelete: boolean): string[] => {
+        const notes: string[] = [];
+        if (fin.linkAction !== "none" && fin.updatedPaths.length > 0) {
+            notes.push(`已更新 ${fin.updatedPaths.length} 篇笔记链接`);
+        }
+        const frontmatter = fin.vaultLink?.frontmatterReferences || 0;
+        if (frontmatter > 0) notes.push(`${frontmatter} 个属性链接未改写`);
+        const failed = fin.vaultLink?.failedNotes || 0;
+        if (failed > 0) notes.push(`${failed} 篇笔记更新失败`);
+        if (fin.linkError) notes.push(`链接更新失败：${fin.linkError}`);
+        if (requestedDelete) {
+            notes.push(fin.sourceKept ? (fin.sourceKeptReason || "源文件已保留") : "已删除源文件");
+        }
+        return notes;
+    };
+    const finalizeOutputs = async (paths: string[]): Promise<string[]> => {
+        const requestedDelete = deleteSource();
+        const fin = await finalizeAudioOutputLinks(plugin, audioPath, paths, {
+            linkAction: linkAction(),
+            deleteSource: requestedDelete,
+        });
+        return collectLinkNotes(fin, requestedDelete);
+    };
+
+    void (async () => {
+        try {
+            const marks = await loadMarks(plugin, audioPath);
+            chapterCuts = chapterCutsFromMarks(marks as any);
+            if (chapterCuts.length > 0) {
+                const preview = chapterCuts.slice(0, 4).map(cut => `${cut.title || "未命名章节"} @ ${cut.startSeconds}s`).join("，");
+                chapterHintEl.textContent = `已读取 ${chapterCuts.length} 个章节：${preview}${chapterCuts.length > 4 ? "…" : ""}`;
+            } else {
+                chapterHintEl.textContent = "当前音频尚无章节，请先在媒体页签的标记面板添加章节。";
+            }
+        } catch (e: any) {
+            chapterCuts = [];
+            chapterHintEl.textContent = `读取章节失败：${e?.message || e}`;
+        }
+        refreshChapterButton();
+    })();
+    refreshChapterButton();
 
     const refreshEncodeState = () => {
         const lossless = !takesAudioEncodeBitrate(formatSelect.value);
@@ -179,6 +255,7 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
             btn.disabled = value;
         });
         refreshEncodeState();
+        refreshChapterButton();
     };
 
     const runEncodeProbe = async () => {
@@ -274,7 +351,8 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
                     statusEl.textContent = `正在编码为 ${label}… ${Math.round(percent)}%`;
                 },
             });
-            statusEl.textContent = `转换完成：${res.path}（${label}，${res.bytes.length} 字节）`;
+            const notes = await finalizeOutputs([res.path]);
+            statusEl.textContent = `转换完成：${res.path}（${label}，${res.bytes.length} 字节）${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
             addOutputs([res.path]);
             showMessage(`已转换为 ${label}`, 2500, "info");
         } catch (e: any) {
@@ -291,7 +369,8 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
         try {
             const res = await convertAudioFileToWav(audioPath, outDir(), channelMode(), wavFormat());
             const fmtDesc = listWavSampleFormats().find(item => item.id === wavFormat());
-            statusEl.textContent = `转换完成：${res.path}（${fmtDesc?.shortLabel || wavFormat()}）`;
+            const notes = await finalizeOutputs([res.path]);
+            statusEl.textContent = `转换完成：${res.path}（${fmtDesc?.shortLabel || wavFormat()}）${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
             addOutputs([res.path]);
         } catch (e: any) {
             statusEl.textContent = `转换失败：${e?.message || e}`;
@@ -311,12 +390,35 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
         statusEl.textContent = `正在按每段 ${seconds} 秒切分…`;
         try {
             const paths = await splitAudioFile(audioPath, seconds, outDir(), wavFormat());
-            statusEl.textContent = `切分完成：共 ${paths.length} 段 -> ${paths.join("，")}`;
+            const notes = await finalizeOutputs(paths);
+            statusEl.textContent = `切分完成：共 ${paths.length} 段 -> ${paths.join("，")}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
             addOutputs(paths);
             showMessage(`已切分为 ${paths.length} 个 WAV 文件`, 2500, "info");
         } catch (e: any) {
             statusEl.textContent = `切分失败：${e?.message || e}`;
             showMessage(`切分失败：${e?.message || e}`, 4000, "error");
+        } finally {
+            setBusy(false);
+        }
+    });
+
+    splitChaptersBtn.addEventListener("click", async () => {
+        if (!chapterCuts.length) {
+            statusEl.textContent = "当前音频没有章节，无法按章节切分";
+            showMessage("当前音频没有章节，请先在媒体页签添加章节", 3000, "info");
+            return;
+        }
+        setBusy(true);
+        statusEl.textContent = `正在按 ${chapterCuts.length} 个章节切分…`;
+        try {
+            const paths = await splitAudioFileByCuts(audioPath, chapterCuts, outDir(), wavFormat());
+            const notes = await finalizeOutputs(paths);
+            statusEl.textContent = `按章节切分完成：共 ${paths.length} 段 -> ${paths.join("，")}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
+            addOutputs(paths);
+            showMessage(`已按章节切分为 ${paths.length} 个 WAV 文件`, 2500, "info");
+        } catch (e: any) {
+            statusEl.textContent = `按章节切分失败：${e?.message || e}`;
+            showMessage(`按章节切分失败：${e?.message || e}`, 4000, "error");
         } finally {
             setBusy(false);
         }
@@ -337,16 +439,19 @@ export function openAudioToolsDialog(plugin: any, audioPath: string): Dialog {
         setBusy(true);
         statusEl.textContent = "正在应用高通滤波、噪声门与响度电平…";
         try {
-            const deleteSource = deleteSourceInput?.checked === true;
+            const deleteRequested = deleteSource();
             const res = await runAudioCleanupFlow(plugin, audioPath, config, {
                 outDir: outDir(),
-                deleteSource,
+                deleteSource: deleteRequested,
                 linkNote: true,
+                linkAction: linkAction(),
                 wavFormat: wavFormat(),
             });
             const notes: string[] = [];
-            if (res.linkedNotePath) notes.push(`已更新笔记嵌入：${res.linkedNotePath}`);
-            if (deleteSource) notes.push(res.sourceKept ? "源文件删除失败，已保留" : "已删除源文件");
+            if (res.linkedNotePaths.length > 0) notes.push(`已更新 ${res.linkedNotePaths.length} 篇笔记链接`);
+            const frontmatter = res.vaultLink?.frontmatterReferences || 0;
+            if (frontmatter > 0) notes.push(`${frontmatter} 个属性链接未改写`);
+            if (deleteRequested) notes.push(res.sourceKept ? (res.sourceKeptReason || "源文件已保留") : "已删除源文件");
             statusEl.textContent = `清理完成：${res.outputPath}${notes.length ? ` · ${notes.join(" · ")}` : ""}`;
             addOutputs([res.outputPath]);
             showMessage(describeAudioCleanupResult(res), 3000, res.sourceKept ? "error" : "info");

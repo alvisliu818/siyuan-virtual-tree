@@ -752,6 +752,11 @@ import {
     takesAudioEncodeBitrate as runAudioTakesBitrate,
     mergeAudioFiles as runAudioMergeFiles,
     splitAudioFile as runAudioSplitFile,
+    chapterCutsFromMarks,
+    computeAudioCutRanges,
+    splitAudioChannelsByCuts,
+    splitAudioFileByCuts as runAudioSplitFileByCuts,
+    toAudioFileNameSegment,
     clampTrackGainDb,
     trackGainFactor,
     clampTrackPan,
@@ -793,6 +798,22 @@ import {
     type CleanupSegmentOptions,
     type ProcessedAudioNoteEditOptions,
 } from "./utils/audio-cleanup";
+import {
+    findAudioReferences,
+    planAudioLinkRewrite,
+    updateAudioLinksInVault as updateAudioLinksInVaultTask,
+    finalizeAudioOutputLinks as finalizeAudioOutputLinksTask,
+    normalizeAudioLinkAction,
+    AUDIO_LINK_ACTION,
+} from "./utils/audio-vault-links";
+import {
+    remapAudioTrackingPath,
+    mergeAudioMarkLists,
+    remapAudioMarksStore,
+    remapMusicPlayerState,
+    remapTranscribeQueueState,
+    migrateAudioMediaPaths,
+} from "./utils/audio-media-rename";
 import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/style-settings-dialog";
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
@@ -14291,6 +14312,79 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     aiSelectItemsForTest(options: any) {
         return aiSelectItems(options);
+    }
+
+    // audio-recorder 0.6.324：全库 .md 音频链接动作、按章节切分与媒体路径重命名迁移
+    findAudioReferencesForTest(text: string, notePath: string, sourcePath: string) {
+        return findAudioReferences(text, notePath, sourcePath);
+    }
+
+    planAudioLinkRewriteForTest(content: string, options: any) {
+        return planAudioLinkRewrite(content, options);
+    }
+
+    normalizeAudioLinkActionForTest(value: unknown) {
+        return normalizeAudioLinkAction(value);
+    }
+
+    audioLinkActionsForTest() {
+        return AUDIO_LINK_ACTION;
+    }
+
+    async updateAudioLinksInVaultForTest(sourcePath: string, newPaths: string[], action: any, options: any = {}) {
+        return updateAudioLinksInVaultTask(this as any, sourcePath, newPaths, action, options);
+    }
+
+    async finalizeAudioOutputLinksForTest(sourcePath: string, newPaths: string[], options: any = {}) {
+        return finalizeAudioOutputLinksTask(this as any, sourcePath, newPaths, options);
+    }
+
+    async runAudioCleanupFlowForTest(audioPath: string, config: any, options: any = {}) {
+        return runAudioCleanupFlowTask(this as any, audioPath, config, options);
+    }
+
+    chapterCutsFromMarksForTest(marks: any[]) {
+        return chapterCutsFromMarks(marks);
+    }
+
+    computeAudioCutRangesForTest(cuts: any[], sampleRate: number, totalFrames: number) {
+        return computeAudioCutRanges(cuts, sampleRate, totalFrames);
+    }
+
+    splitAudioChannelsByCutsForTest(buffer: AudioBuffer, cuts: any[], wavFormat: any = "int16") {
+        return splitAudioChannelsByCuts(buffer, cuts, wavFormat);
+    }
+
+    toAudioFileNameSegmentForTest(text: string, fallback = "part") {
+        return toAudioFileNameSegment(text, fallback);
+    }
+
+    async splitAudioFileByCutsForTest(audioPath: string, cuts: any[], outDir: string, wavFormat: any = "int16") {
+        return runAudioSplitFileByCuts(audioPath, cuts, outDir, wavFormat);
+    }
+
+    remapAudioTrackingPathForTest(path: string, oldPath: string, newPath: string) {
+        return remapAudioTrackingPath(path, oldPath, newPath);
+    }
+
+    mergeAudioMarkListsForTest(primary: any[], incoming: any[]) {
+        return mergeAudioMarkLists(primary, incoming);
+    }
+
+    remapAudioMarksStoreForTest(raw: any, oldPath: string, newPath: string) {
+        return remapAudioMarksStore(raw, oldPath, newPath);
+    }
+
+    remapMusicPlayerStateForTest(raw: any, oldPath: string, newPath: string) {
+        return remapMusicPlayerState(raw, oldPath, newPath);
+    }
+
+    remapTranscribeQueueStateForTest(raw: any, oldPath: string, newPath: string) {
+        return remapTranscribeQueueState(raw, oldPath, newPath);
+    }
+
+    async migrateAudioMediaPathsForTest(oldPath: string, newPath: string, options: any = {}) {
+        return migrateAudioMediaPaths(oldPath, newPath, options);
     }
 }
 

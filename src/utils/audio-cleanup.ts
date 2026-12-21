@@ -22,6 +22,14 @@ import {
     getVisibleEditableMarkdownContent,
     saveMarkdownTabInstance,
 } from "../tabs/markdown-tab";
+import {
+    AUDIO_LINK_ACTION,
+    audioReferenceTargetMatchesSource,
+    finalizeAudioOutputLinks,
+    normalizeAudioLinkAction,
+    type AudioLinkAction,
+    type VaultAudioLinkUpdateResult,
+} from "./audio-vault-links";
 
 export const DEFAULT_CLEANUP_HIGHPASS_HZ = 80;
 export const MIN_CLEANUP_HIGHPASS_HZ = 20;
@@ -677,26 +685,7 @@ function collapseSegments(path: string): string {
 }
 
 function embedTargetMatchesSource(targetRaw: string, notePath: string, sourcePath: string): boolean {
-    const raw = String(targetRaw || "").trim();
-    if (!raw) return false;
-    const target = normalizeEmbedPath(raw);
-    const source = normalizeEmbedPath(sourcePath);
-    if (!target || !source) return false;
-    const tl = target.toLowerCase();
-    const sl = source.toLowerCase();
-    if (tl === sl) return true;
-    if (!target.includes("/")) return basename(source).toLowerCase() === tl;
-    if (/^[a-zA-Z]:\//.test(target) || target.startsWith("/")) {
-        const noLead = tl.replace(/^\/+/, "");
-        return sl === tl || sl.endsWith(`/${noLead}`) || sl.endsWith(tl);
-    }
-    const noteNorm = normalizeEmbedPath(notePath);
-    const dir = dirNameOf(noteNorm);
-    const combined = collapseSegments(`${dir}/${target}`);
-    if (combined.toLowerCase() === sl) return true;
-    // 笔记目录相对找不到时,与 Obsidian 一样回退到仓库根相对路径解析。
-    const noLead = tl.replace(/^\/+/, "");
-    return sl.endsWith(`/${combined.replace(/^\/+/, "").toLowerCase()}`) || sl.endsWith(`/${noLead}`);
+    return audioReferenceTargetMatchesSource(targetRaw, notePath, sourcePath);
 }
 
 /** 找出笔记中解析到 sourcePath 的音频嵌入（![[...]]、![](...)、<audio>/<video> src）。 */
@@ -817,6 +806,11 @@ export interface AudioCleanupFlowOptions {
     outDir?: string;
     deleteSource?: boolean;
     linkNote?: boolean;
+    /** 笔记链接动作；缺省按旧行为：删源用 replace，不删源用 after */
+    linkAction?: AudioLinkAction | string;
+    /** 全库 .md 扫描根目录（默认 /data） */
+    vaultRoot?: string;
+    maxVaultFiles?: number;
     wavFormat?: WavSampleFormat | string;
     onProcessed?: (info: {outputPath: string; replaceSource: boolean}) => void | Promise<void>;
 }
@@ -825,8 +819,12 @@ export interface AudioCleanupFlowResult {
     sourcePath: string;
     outputPath: string;
     sourceKept: boolean;
+    sourceKeptReason?: string;
     linkedNotePath: string | null;
+    linkedNotePaths: string[];
     noteEdit: VisibleNoteLinkResult | null;
+    linkAction: AudioLinkAction;
+    vaultLink: VaultAudioLinkUpdateResult | null;
     config: AudioDspConfig;
     sampleRate: number;
     channels: number;
@@ -835,8 +833,8 @@ export interface AudioCleanupFlowResult {
 }
 
 /**
- * 一次完整清理：写处理后副本 → 链接/替换笔记嵌入（源仍存在时做）→ 按需删除源文件。
- * 链接失败只记录日志不使清理失败；删除失败返回 sourceKept=true。
+ * 一次完整清理：写处理后副本 → 更新可见笔记与全库 .md 链接 → 按需安全删除源文件。
+ * 链接失败只记录日志不使清理失败；删除失败或链接未全部更新时保留源文件并返回原因。
  */
 export async function runAudioCleanupFlow(
     plugin: any,
@@ -851,41 +849,85 @@ export async function runAudioCleanupFlow(
     const processed = await processAudioCleanupFile(audioPath, config, options.outDir, {
         wavFormat: options.wavFormat,
     });
+    const deleteSource = options.deleteSource === true;
+    const linkAction = normalizeAudioLinkAction(
+        options.linkAction ?? (deleteSource ? AUDIO_LINK_ACTION.Replace : AUDIO_LINK_ACTION.After),
+    );
     let linkedNotePath: string | null = null;
+    let linkedNotePaths: string[] = [];
     let noteEdit: VisibleNoteLinkResult | null = null;
-    const replaceSource = options.deleteSource === true;
+    let vaultLink: VaultAudioLinkUpdateResult | null = null;
+    let sourceKept = false;
+    let sourceKeptReason: string | undefined;
     if (options.onProcessed) {
         try {
-            await options.onProcessed({outputPath: processed.path, replaceSource});
+            await options.onProcessed({outputPath: processed.path, replaceSource: deleteSource});
         } catch (e) {
             console.warn("[siyuan-virtual-tree] Failed to link the processed audio:", e);
         }
-    } else if (options.linkNote !== false) {
+        if (deleteSource) {
+            try {
+                await removeFile(audioPath);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] Failed to delete source audio after processing:", e);
+                sourceKept = true;
+                sourceKeptReason = "源文件删除失败，已保留源文件";
+            }
+        }
+    } else if (options.linkNote === false) {
+        if (deleteSource) {
+            try {
+                await removeFile(audioPath);
+            } catch (e) {
+                sourceKept = true;
+                sourceKeptReason = "源文件删除失败，已保留源文件";
+            }
+        }
+    } else {
         try {
-            const edit = await applyProcessedAudioEmbedToVisibleNote(plugin, audioPath, processed.path, replaceSource);
-            if (edit) {
-                noteEdit = edit;
-                linkedNotePath = edit.path;
+            const fin = await finalizeAudioOutputLinks(plugin, audioPath, [processed.path], {
+                linkAction,
+                deleteSource,
+                baseDir: options.vaultRoot,
+                maxFiles: options.maxVaultFiles,
+            });
+            vaultLink = fin.vaultLink;
+            linkedNotePaths = fin.updatedPaths;
+            sourceKept = fin.sourceKept;
+            sourceKeptReason = fin.sourceKeptReason;
+            if (fin.linkError) {
+                console.warn("[siyuan-virtual-tree] Failed to update audio links:", fin.linkError);
+            }
+            if (fin.visibleNote) {
+                noteEdit = {
+                    path: fin.visibleNote.path,
+                    matched: fin.visibleNote.matched,
+                    replaced: fin.visibleNote.rewritten,
+                    inserted: fin.visibleNote.inserted,
+                    saved: fin.visibleNote.saved,
+                };
+                linkedNotePath = fin.visibleNote.path;
+            } else if (linkedNotePaths.length) {
+                linkedNotePath = linkedNotePaths[0];
             }
         } catch (e) {
-            console.warn("[siyuan-virtual-tree] Failed to link the processed audio into the note:", e);
-        }
-    }
-    let sourceKept = false;
-    if (replaceSource) {
-        try {
-            await removeFile(audioPath);
-        } catch (e) {
-            console.warn("[siyuan-virtual-tree] Failed to delete source audio after processing:", e);
-            sourceKept = true;
+            console.warn("[siyuan-virtual-tree] Failed to link the processed audio into notes:", e);
+            if (deleteSource) {
+                sourceKept = true;
+                sourceKeptReason = "更新笔记链接失败，已保留源文件";
+            }
         }
     }
     return {
         sourcePath: audioPath,
         outputPath: processed.path,
         sourceKept,
+        sourceKeptReason,
         linkedNotePath,
+        linkedNotePaths,
         noteEdit,
+        linkAction,
+        vaultLink,
         config: processed.config,
         sampleRate: processed.sampleRate,
         channels: processed.channels,
@@ -894,7 +936,9 @@ export async function runAudioCleanupFlow(
     };
 }
 
-export function describeAudioCleanupResult(result: Pick<AudioCleanupFlowResult, "outputPath" | "sourceKept" | "sourcePath">): string {
-    const kept = result.sourceKept ? "，但源文件删除失败，已保留源文件" : "";
+export function describeAudioCleanupResult(result: Pick<AudioCleanupFlowResult, "outputPath" | "sourceKept" | "sourceKeptReason" | "sourcePath">): string {
+    const kept = result.sourceKept
+        ? `，${result.sourceKeptReason || "源文件已保留"}`
+        : "";
     return `处理后音频已保存到 ${result.outputPath}${kept}`;
 }

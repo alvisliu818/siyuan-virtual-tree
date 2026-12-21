@@ -14,6 +14,7 @@ import {collectLinkRewritesBatch, applyLinkRewrites} from "./link-rewrite";
 import {collectScanRoots} from "./wikilink";
 import {readTextFile} from "../api/file";
 import {recordVersion} from "../version-control/file-versions";
+import {migrateAudioMediaPaths} from "./audio-media-rename";
 
 const STORAGE_KEY = "external-rename.json";
 const MAX_EVENTS = 60;
@@ -473,6 +474,17 @@ function createController(plugin: Plugin, deps: FileSystemDeps): ExternalRenameC
         const offlineAllowed = source !== "init" || store.settings.detectOffline;
         if (renames.length && offlineAllowed) {
             const kind: "live" | "offline" = source === "init" ? "offline" : "live";
+            // 外部重命名后同步迁移音频媒体数据（sidecar、媒体标记/章节、音乐库收藏与歌单、转写队列）
+            for (const r of renames) {
+                try {
+                    const migrated = await migrateAudioMediaPaths(r.oldPath, r.newPath);
+                    if (migrated.errors.length) {
+                        console.warn("[siyuan-file-editor] 迁移外部重命名音频媒体数据存在错误:", migrated.errors);
+                    }
+                } catch (e) {
+                    console.warn("[siyuan-file-editor] 迁移外部重命名音频媒体数据失败:", e);
+                }
+            }
             let result = {files: 0, links: 0, errors: [] as string[]};
             let repairFailed = "";
             if (store.settings.autoUpdateLinks) {
