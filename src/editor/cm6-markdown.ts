@@ -49,6 +49,7 @@ import {cm6MetaBindInline} from "./cm6-metabind";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
+import {cm6MarkdownVideoEmbeds} from "./cm6-video-embed";
 import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
 import {cm6DrawioEmbed} from "./cm6-drawio";
 import {cm6CanvasEmbed} from "./cm6-canvas-embed";
@@ -1290,12 +1291,17 @@ export function createCm6MarkdownEditor(
                 : []),
             // MyST 指令和 sync 一样要先于通用代码块渲染接管
             ...(opts.mystDirectives && opts.currentPath
-                ? [Prec.highest(cm6MystDirectives({currentPath: opts.currentPath, resolveImageSrc: opts.resolveImageSrc}))]
+                ? [Prec.highest(cm6MystDirectives({
+                    currentPath: opts.currentPath,
+                    resolveImageSrc: opts.resolveImageSrc,
+                    editable: !readOnly,
+                }))]
                 : []),
             // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
             ...(opts.lmath ? [Prec.highest(cm6LmathPlots())] : []),
             // 媒体块只认 ```media / ```playlist，先于通用代码块接管
             ...(opts.mediaEmbed ? [
+                Prec.highest(cm6MarkdownVideoEmbeds({resolveSrc: opts.resolveImageSrc})),
                 Prec.highest(cm6MediaPlaylist({resolveSrc: opts.resolveImageSrc, resolvePath: opts.resolveMediaPath})),
                 Prec.highest(cm6MediaEmbed({resolveSrc: opts.resolveImageSrc, resolvePath: opts.resolveMediaPath})),
             ] : []),

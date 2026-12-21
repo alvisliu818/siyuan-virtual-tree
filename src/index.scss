@@ -9517,9 +9517,38 @@ html.syfe-scroll-mathjax .protyle-wysiwyg .katex {
 
 /* ===== CM6 MyST 指令块(myst-reader 有界子集) ===== */
 .syfe-myst {
+    position: relative;
     padding: 2px 0;
     cursor: default;
     user-select: none;
+}
+
+.syfe-myst__edit {
+    position: absolute;
+    top: 4px;
+    right: 6px;
+    z-index: 3;
+    padding: 1px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    line-height: 1.55;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity .15s ease;
+}
+
+.syfe-myst:hover .syfe-myst__edit,
+.syfe-myst:focus-within .syfe-myst__edit,
+.syfe-myst__edit:focus {
+    opacity: 1;
+}
+
+.syfe-myst__edit:hover {
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
 }
 
 .syfe-myst__content {
@@ -13480,6 +13509,74 @@ span.syfe-cm-properties__star {
     font-size: 12px;
     color: var(--b3-theme-on-surface);
     cursor: pointer;
+}
+
+.syfe-recorder__embed-width {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface);
+    white-space: nowrap;
+
+    input {
+        width: 72px;
+        height: 26px;
+        padding: 2px 6px;
+        font-size: 12px;
+    }
+}
+
+/* ===== CM6 Markdown 视频嵌入（media-journal 按功能合入） ===== */
+.syfe-cm-video-embed {
+    position: relative;
+    display: inline-block;
+    max-width: 100%;
+    margin: 6px 0;
+    line-height: 0;
+    vertical-align: top;
+}
+
+.syfe-cm-video-embed__media {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 6px;
+    background: #000;
+}
+
+.syfe-cm-video-embed__resize {
+    position: absolute;
+    right: -5px;
+    bottom: -5px;
+    z-index: 2;
+    width: 20px;
+    height: 20px;
+    border-radius: 4px;
+    cursor: nwse-resize;
+    touch-action: none;
+    opacity: 0;
+    background: color-mix(in srgb, var(--b3-theme-primary) 16%, transparent);
+    transition: opacity .15s ease;
+}
+
+.syfe-cm-video-embed__resize::after {
+    content: "";
+    position: absolute;
+    right: 4px;
+    bottom: 4px;
+    width: 9px;
+    height: 9px;
+    border-right: 2px solid var(--b3-theme-on-surface);
+    border-bottom: 2px solid var(--b3-theme-on-surface);
+    opacity: .65;
+    pointer-events: none;
+}
+
+.syfe-cm-video-embed:hover .syfe-cm-video-embed__resize,
+.syfe-cm-video-embed:focus-within .syfe-cm-video-embed__resize,
+.syfe-cm-video-embed.is-resizing .syfe-cm-video-embed__resize {
+    opacity: 1;
 }
 
 .syfe-recorder__mode.is-active {

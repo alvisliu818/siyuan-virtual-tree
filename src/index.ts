@@ -21,6 +21,8 @@ import {
     DASH_CARD_DOCK_TYPE,
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
+import {parseVideoEmbedLine, rewriteVideoEmbedWidth, videoEmbedMarkdown} from "./utils/media-video-embed";
+import {mystRawFileTargets, resolveMystRawFile} from "./editor/myst";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
 import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, resolveConflictBlocksByChoices, conflictChoiceLabel, countConflicts, applyGitConflictStyle, GIT_CONFLICT_DEFAULT_COLORS} from "./utils/git-conflict";
 import {
@@ -7347,6 +7349,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     writeFileForTest(path: string, content: string): Promise<void> {
         return writeFile(path, content);
+    }
+
+    videoEmbedParseForTest(raw: string): any {
+        return parseVideoEmbedLine(raw);
+    }
+
+    videoEmbedRewriteForTest(raw: string, width: unknown): string {
+        return rewriteVideoEmbedWidth(raw, width);
+    }
+
+    videoEmbedMarkdownForTest(path: string, alt: string, width?: unknown): string {
+        return videoEmbedMarkdown(path, alt, width);
+    }
+
+    mystRawResolveForTest(currentPath: string, file: string): string | null {
+        return resolveMystRawFile(currentPath, file);
+    }
+
+    mystRawTargetsForTest(source: string, currentPath: string): string[] {
+        return mystRawFileTargets(source, currentPath);
     }
 
     runAdvancedUriForTest(raw: string): Promise<{action: string; message: string; path?: string}> {

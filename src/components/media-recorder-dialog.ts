@@ -59,6 +59,7 @@ import {
 import {openQuickNoteProfilesDialog} from "./quick-note-profiles-dialog";
 import {updateMarks} from "../utils/media-marks";
 import {loadMediaPrefs} from "../utils/media-prefs";
+import {videoEmbedMarkdown} from "../utils/media-video-embed";
 import {
     formatMediaClock,
     recordingPlaceholder,
@@ -451,6 +452,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <button class="b3-button b3-button--text" id="syfe-recorder-quicknote" type="button">快速口述…</button>
                 <button class="b3-button b3-button--outline" id="syfe-recorder-mono-fix" type="button" style="display:none"></button>
                 <label class="syfe-recorder__auto"><input type="checkbox" id="syfe-recorder-auto"> 保存后插入当前笔记</label>
+                <label class="syfe-recorder__embed-width" title="插入笔记的视频嵌入宽度（120–2000px，留空自适应）">嵌入宽度 <input class="b3-text-field" type="number" id="syfe-recorder-embed-width" min="120" max="2000" step="10" placeholder="自动"> px</label>
             </div>
             <div class="syfe-orphan__status">屏幕/系统音频录制会弹出系统选择器；录制分块持续写入本机 IndexedDB，异常关闭或未保存关闭后可在下次打开恢复；保存成功后清理恢复数据。保存目录留空时跟随附件保存目录。</div>
         </div>`,
@@ -478,6 +480,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const systemPanInput = dialog.element.querySelector("#syfe-recorder-system-pan") as HTMLInputElement;
     const pipBtn = dialog.element.querySelector("#syfe-recorder-pip") as HTMLButtonElement;
     const autoInsert = dialog.element.querySelector("#syfe-recorder-auto") as HTMLInputElement;
+    const embedWidthInput = dialog.element.querySelector("#syfe-recorder-embed-width") as HTMLInputElement | null;
     const timeEl = dialog.element.querySelector("#syfe-recorder-time") as HTMLElement;
     const statusEl = dialog.element.querySelector("#syfe-recorder-status") as HTMLElement;
     const saveBtn = dialog.element.querySelector("#syfe-recorder-save") as HTMLButtonElement;
@@ -1733,7 +1736,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
 
     const mediaMarkdownFor = (path: string, videoMode = mode !== "audio"): string => {
         const name = path.split("/").pop() || "media";
-        return videoMode ? `![${name}](${path})` : `[${name}](${path})`;
+        if (videoMode) return videoEmbedMarkdown(path, name, embedWidthInput?.value);
+        return `[${name}](${path})`;
     };
 
     const detectAndOfferMonoFix = async (tracks: RecoveryTrackBlob[]) => {

@@ -6,7 +6,8 @@
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import Vditor from "vditor";
-import {renderMyst, sanitizeMystHTML} from "./myst";
+import {renderMyst, sanitizeMystHTML, mystRawFileTargets} from "./myst";
+import {readTextFile} from "../api/file";
 import {ensureVditorCSS, VDITOR_CDN} from "../utils/vditor-assets";
 
 const OPENING = /^ {0,3}(`{3,}|:{3,})\{([a-zA-Z][\w-]*)\}(?:[ \t]+(.*))?[ \t]*$/;
@@ -24,7 +25,7 @@ function ensureRawFrameResizeListener(): void {
         const frames = document.querySelectorAll<HTMLIFrameElement>("iframe.syfe-myst-raw-frame[data-syfe-myst-raw='1']");
         for (const frame of Array.from(frames)) {
             if (frame.contentWindow !== event.source) continue;
-            frame.style.height = `${Math.min(900, Math.max(60, Math.ceil(height) + 2))}px`;
+            frame.style.height = `${Math.min(12000, Math.max(160, Math.ceil(height) + 2))}px`;
             break;
         }
     });
@@ -114,13 +115,18 @@ class MystDirectiveWidget extends WidgetType {
     constructor(
         readonly source: string,
         readonly currentPath: string,
-        readonly resolveImageSrc?: (src: string) => Promise<string | null>,
+        readonly resolveImageSrc: ((src: string) => Promise<string | null>) | undefined,
+        readonly from: number,
+        readonly sourceEditable: boolean,
     ) {
         super();
     }
 
     eq(other: MystDirectiveWidget): boolean {
-        return other.source === this.source && other.currentPath === this.currentPath;
+        return other.source === this.source
+            && other.currentPath === this.currentPath
+            && other.from === this.from
+            && other.sourceEditable === this.sourceEditable;
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -134,23 +140,113 @@ class MystDirectiveWidget extends WidgetType {
             e.stopPropagation();
         });
 
+        const content = document.createElement("div");
+        content.className = "syfe-myst__content";
+        wrap.appendChild(content);
+
+        if (this.sourceEditable) {
+            const editBtn = document.createElement("button");
+            editBtn.type = "button";
+            editBtn.className = "syfe-myst__edit";
+            editBtn.title = "展开 MyST 源码";
+            editBtn.textContent = "编辑";
+            editBtn.addEventListener("mousedown", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+            });
+            editBtn.addEventListener("click", (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                view.dispatch({selection: {anchor: this.from}});
+                view.focus();
+            });
+            wrap.appendChild(editBtn);
+        }
+
         ensureVditorCSS();
-        void (async () => {
+        let disposed = false;
+        let renderSeq = 0;
+
+        const renderNow = async () => {
+            const seq = ++renderSeq;
             try {
                 const html = await renderMyst(this.source, {
                     currentPath: this.currentPath,
                     resolveImageSrc: this.resolveImageSrc,
                 });
-                if (!wrap.isConnected) return;
-                wrap.innerHTML = `<div class="syfe-myst__content">${sanitizeMystHTML(html)}</div>`;
-                await renderKatex(wrap);
-                await this.resolveImages(wrap);
+                if (disposed || seq !== renderSeq || !content.isConnected) return;
+                content.innerHTML = sanitizeMystHTML(html);
+                await renderKatex(content);
+                await this.resolveImages(content);
                 view.requestMeasure();
             } catch (e) {
-                wrap.textContent = `MyST 渲染失败：${(e as Error)?.message || e}`;
+                if (!disposed && seq === renderSeq) {
+                    content.textContent = `MyST 渲染失败：${(e as Error)?.message || e}`;
+                }
             }
-        })();
+        };
+
+        const rawTargets = mystRawFileTargets(this.source, this.currentPath);
+        let cleanup: (() => void) | undefined;
+
+        if (rawTargets.length) {
+            const snapshots = new Map<string, string>();
+            let timer: number | undefined;
+            let polling: number | undefined;
+            const readAll = async (): Promise<Array<[string, string]>> => {
+                const out: Array<[string, string]> = [];
+                for (const path of rawTargets) {
+                    let text = "";
+                    try {
+                        text = await readTextFile(path);
+                    } catch { /* 文件不存在时按空内容处理 */ }
+                    out.push([path, text]);
+                }
+                return out;
+            };
+            const check = async () => {
+                if (disposed) return;
+                const next = await readAll();
+                if (disposed) return;
+                let changed = false;
+                for (const [path, text] of next) {
+                    if (snapshots.get(path) !== text) changed = true;
+                    snapshots.set(path, text);
+                }
+                if (changed) await renderNow();
+            };
+            const schedule = () => {
+                if (disposed) return;
+                if (timer !== undefined) window.clearTimeout(timer);
+                timer = window.setTimeout(() => {
+                    timer = undefined;
+                    void check();
+                }, 150);
+            };
+            cleanup = () => {
+                disposed = true;
+                if (timer !== undefined) window.clearTimeout(timer);
+                if (polling !== undefined) window.clearInterval(polling);
+                window.removeEventListener("syfe:files-changed", schedule);
+                window.removeEventListener("syfe:note-saved", schedule);
+            };
+            (wrap as HTMLElement & {__syfeMystCleanup?: () => void}).__syfeMystCleanup = cleanup;
+            window.addEventListener("syfe:files-changed", schedule);
+            window.addEventListener("syfe:note-saved", schedule);
+            polling = window.setInterval(() => { void check(); }, 2000);
+            void readAll().then((items) => {
+                if (disposed) return;
+                // 只在首次快照尚未填充时写入，避免与并发轮询互相覆盖。
+                if (!snapshots.size) for (const [path, text] of items) snapshots.set(path, text);
+            });
+        }
+
+        void renderNow();
         return wrap;
+    }
+
+    destroy(dom: HTMLElement): void {
+        (dom as HTMLElement & {__syfeMystCleanup?: () => void}).__syfeMystCleanup?.();
     }
 
     private async resolveImages(root: HTMLElement): Promise<void> {
@@ -173,9 +269,18 @@ class MystDirectiveWidget extends WidgetType {
 
 function buildDecorations(state: EditorState, opts: Cm6MystOptions): DecorationSet {
     const ranges: Array<Range<Decoration>> = [];
+    const sel = state.selection.main;
     for (const block of scanDirectives(state)) {
+        // 参考 myst-reader/live-preview：选中或光标进入指令块时展示源码，不替换。
+        if (opts.editable && sel.from <= block.to && sel.to >= block.from) continue;
         ranges.push(Decoration.replace({
-            widget: new MystDirectiveWidget(block.source, opts.currentPath, opts.resolveImageSrc),
+            widget: new MystDirectiveWidget(
+                block.source,
+                opts.currentPath,
+                opts.resolveImageSrc,
+                block.from,
+                !!opts.editable,
+            ),
             block: true,
         }).range(block.from, block.to));
     }
@@ -185,6 +290,7 @@ function buildDecorations(state: EditorState, opts: Cm6MystOptions): DecorationS
 export interface Cm6MystOptions {
     currentPath: string;
     resolveImageSrc?: (src: string) => Promise<string | null>;
+    editable?: boolean;
 }
 
 export function cm6MystDirectives(opts: Cm6MystOptions): Extension[] {
@@ -192,7 +298,7 @@ export function cm6MystDirectives(opts: Cm6MystOptions): Extension[] {
         create: (state) => buildDecorations(state, opts),
         update: (value, tr) => tr.docChanged
             ? buildDecorations(tr.state, opts)
-            : value.map(tr.changes),
+            : (opts.editable && tr.selection ? buildDecorations(tr.state, opts) : value.map(tr.changes)),
         provide: (f) => EditorView.decorations.from(f),
     });
     return [field];

@@ -6,7 +6,6 @@
 import Vditor from "vditor";
 import {VDITOR_CDN} from "../utils/vditor-assets";
 import {readTextFile} from "../api/file";
-import {dirname, joinPath} from "../utils/path";
 
 export interface MystDirective {
     kind: "directive";
@@ -274,22 +273,63 @@ export function rawHtmlSrcdoc(html: string): string {
 }
 
 export function rawHtmlFrameHTML(srcdoc: string, title = "MyST raw HTML"): string {
-    return `<iframe class="syfe-myst-raw-frame" data-syfe-myst-raw="1" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="${escapeAttr(title)}" style="width:100%;min-height:120px;border:0" srcdoc="${escapeAttr(srcdoc)}"></iframe>`;
+    return `<iframe class="syfe-myst-raw-frame" data-syfe-myst-raw="1" sandbox="allow-scripts" referrerpolicy="no-referrer" loading="lazy" title="${escapeAttr(title)}" style="width:100%;min-height:160px;border:0" srcdoc="${escapeAttr(srcdoc)}"></iframe>`;
 }
 
-/** 解析 :file: 相对 HTML 路径；禁止越出当前笔记所在根目录、非 html/htm 或绝对路径。 */
+/** 解析 MyST raw 的 `:file:` 相对 HTML 路径；允许库内 `..`，但不能越出库根、非 html/htm 或绝对路径。 */
 export function resolveMystRawFile(currentPath: string, file: string): string | null {
     const raw = String(file || "").trim().replace(/\\/g, "/");
     if (!raw || raw.startsWith("/") || /^[A-Za-z]:/.test(raw) || raw.startsWith("//")) return null;
-    const parts = raw.split("/");
-    if (parts.some((part) => part === "..")) return null;
-    if (!/\.html?$/i.test(raw)) return null;
-    const base = currentPath ? dirname(currentPath) : "";
-    if (!base) return null;
-    const resolved = joinPath(base, raw).replace(/\\/g, "/");
-    const normRoot = base.replace(/\\/g, "/").replace(/\/+$/, "");
-    if (resolved === normRoot || !resolved.startsWith(normRoot + "/")) return null;
+    if (/[\u0000-\u001f\u007f]/.test(raw)) return null;
+    const note = String(currentPath || "").trim().replace(/\\/g, "/");
+    let root = "";
+    if (note.startsWith("/data/")) {
+        root = "/data/";
+    } else {
+        let ws = "";
+        try {
+            ws = String((globalThis as any)?.window?.siyuan?.config?.system?.workspaceDir || "")
+                .replace(/\\/g, "/")
+                .replace(/\/+$/, "");
+        } catch { /* 非窗口环境忽略 */ }
+        if (ws && note.toLowerCase().startsWith((ws + "/data/").toLowerCase())) {
+            root = ws + "/data/";
+        } else if (/^[A-Za-z]:\//.test(note)) {
+            root = note.slice(0, 3);
+        } else if (note.startsWith("/")) {
+            root = "/";
+        }
+    }
+    const relativeNote = root ? note.slice(root.length) : note;
+    const parts = relativeNote.split("/").slice(0, -1).filter((part) => part && part !== ".");
+    for (const part of raw.split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") {
+            // 与参考 myst-reader 一致：允许 .. 指向库内其他目录，但不能越出库根。
+            if (!parts.length) return null;
+            parts.pop();
+            continue;
+        }
+        parts.push(part);
+    }
+    const resolved = root + parts.join("/");
+    if (!resolved || !/\.html?$/i.test(resolved)) return null;
     return resolved;
+}
+
+/** 列出 MyST raw 指令引用的库内 HTML 文件（用于文件变更后自动重载）。 */
+export function mystRawFileTargets(source: string, currentPath: string): string[] {
+    const out = new Set<string>();
+    for (const block of parseMyst(source)) {
+        if (block.kind !== "directive" || block.name !== "raw") continue;
+        const format = block.argument.trim().toLowerCase();
+        if (format && format !== "html") continue;
+        const file = block.options.file?.trim();
+        if (!file) continue;
+        const target = resolveMystRawFile(currentPath, file);
+        if (target) out.add(target);
+    }
+    return Array.from(out);
 }
 
 async function renderRawDirective(block: MystDirective, opts: MystRenderOptions): Promise<string> {
@@ -303,7 +343,7 @@ async function renderRawDirective(block: MystDirective, opts: MystRenderOptions)
         }
         const target = resolveMystRawFile(opts.currentPath, file);
         if (!target) {
-            return `<div class="syfe-myst-raw-error">MyST raw HTML 文件路径无效：${escapeHTML(file)}（仅支持当前笔记目录下的 .html/.htm 相对路径）</div>`;
+            return `<div class="syfe-myst-raw-error">MyST raw HTML 文件路径无效：${escapeHTML(file)}（仅支持库内 .html/.htm 相对路径）</div>`;
         }
         try {
             source = await readTextFile(target);
