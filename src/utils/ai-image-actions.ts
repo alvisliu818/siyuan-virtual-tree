@@ -5,6 +5,8 @@ import {normalizeAiConfig, type AiConfig} from "../api/ai";
 import {analyzeImageStructured} from "../api/ai-vision";
 import {
     buildImageAiIndex,
+    clearAllImageAiIndexes,
+    imageIndexPromptSignature,
     loadImageAiIndex,
     loadImageIndexManifest,
     removeImageAiIndex,
@@ -60,12 +62,39 @@ export interface EnsureImageIndexResult {
 
 /** 读取或生成图片 AI 索引；force=true 时跳过缓存重新调用视觉模型。 */
 export async function ensureImageAiIndex(plugin: any, path: string, opts: {force?: boolean; extraPrompt?: string} = {}): Promise<EnsureImageIndexResult> {
+    const configuredPrompt = typeof plugin?.config?.imageAiPrompt === "string" ? plugin.config.imageAiPrompt : "";
+    const autoClear = plugin?.config?.imageAiAutoClearCache !== false;
+    const promptSignature = imageIndexPromptSignature(configuredPrompt);
+    let resolved: VisionConfigResult | null = null;
+    const resolveCfg = async (): Promise<VisionConfigResult> => {
+        if (!resolved) resolved = await resolveVisionAiConfig(plugin);
+        return resolved;
+    };
     if (!opts.force) {
-        const cached = await loadCachedIndex(plugin, path);
+        let cached = await loadCachedIndex(plugin, path);
+        if (cached && autoClear) {
+            const promptMismatch = cached.promptSignature !== promptSignature
+                && (!!cached.promptSignature || !!configuredPrompt.trim());
+            let modelMismatch = false;
+            if (!promptMismatch) {
+                try {
+                    const {cfg, providerName} = await resolveCfg();
+                    if (cached.model && cfg.model && cached.model !== cfg.model) modelMismatch = true;
+                    if (cached.provider && providerName && cached.provider !== providerName) modelMismatch = true;
+                } catch {
+                    // 未配置可用模型时仍可返回旧缓存，避免查看已有索引失败
+                }
+            }
+            if (promptMismatch || modelMismatch) {
+                try { await removeImageAiIndex(plugin, path); } catch { /* 清理失败不阻止重新分析 */ }
+                cached = null;
+            }
+        }
         if (cached) return {index: cached, cached: true};
     }
-    const {cfg, providerName} = await resolveVisionAiConfig(plugin);
-    const {raw, content} = await analyzeImageStructured(cfg, path, opts.extraPrompt || "");
+    const {cfg, providerName} = await resolveCfg();
+    const extraPrompt = [configuredPrompt.trim(), String(opts.extraPrompt || "").trim()].filter(Boolean).join("\n");
+    const {raw, content} = await analyzeImageStructured(cfg, path, extraPrompt);
     let finalContent = content;
     if (!finalContent) {
         // 模型返回非 JSON：退化为纯文本描述，仍生成可搜索索引，避免整次分析白费
@@ -86,6 +115,7 @@ export async function ensureImageAiIndex(plugin: any, path: string, opts: {force
         libVersion: plugin?.manifest?.version ? `siyuan-virtual-tree@${plugin.manifest.version}` : "siyuan-virtual-tree",
         provider: providerName || "",
         model: cfg.model,
+        promptSignature,
     });
     try {
         await upsertImageIndexManifest(plugin, path, saved.index);
@@ -138,6 +168,16 @@ export async function reanalyzeImageAiIndex(plugin: any, path: string, opts: {co
     } catch (e) {
         showMessage(`分析失败：${(e as Error)?.message || e}`, 4000, "error");
         return null;
+    }
+}
+
+/** 清除全部图片 AI 索引缓存并返回清理数量（修改识图提示词时可自动调用）。 */
+export async function clearAllImageAiCache(plugin: any): Promise<number> {
+    try {
+        return await clearAllImageAiIndexes(plugin);
+    } catch (e) {
+        console.warn("[syfe-ai-image-actions] clear all cache failed", e);
+        return 0;
     }
 }
 

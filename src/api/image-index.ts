@@ -52,6 +52,8 @@ export interface ImageAiIndex extends ImageIndexContent {
     analyzedAt: string;
     provider: string;
     model: string;
+    /** 生成索引时使用的自定义提示词签名；用于提示词变更后的缓存失效 */
+    promptSignature?: string;
     /** 汇总后的检索文本，兼容 Omnisearch 的 AnalyzedText.text */
     text: string;
 }
@@ -61,6 +63,18 @@ export interface ImageIndexMeta {
     provider?: string;
     model?: string;
     analyzedAt?: string;
+    promptSignature?: string;
+}
+
+/** 自定义识图提示词签名（空值也有稳定签名；不存提示词原文到索引里）。 */
+export function imageIndexPromptSignature(prompt = ""): string {
+    const clean = String(prompt || "").trim().replace(/\s+/g, " ");
+    let hash = 2166136261;
+    for (let i = 0; i < clean.length; i++) {
+        hash ^= clean.charCodeAt(i);
+        hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    return `v1:${hash.toString(16)}:${clean.length}`;
 }
 
 function textOf(value: unknown): string {
@@ -194,6 +208,7 @@ export function buildImageAiIndex(imagePath: string, content: ImageIndexContent,
         analyzedAt: meta.analyzedAt || new Date().toISOString(),
         provider: meta.provider || "",
         model: meta.model || "",
+        promptSignature: meta.promptSignature || "",
         ...normalized,
         text: buildImageIndexSearchText(normalized),
     };
@@ -248,6 +263,7 @@ async function readIndexAt(indexPath: string, imagePath: string): Promise<ImageA
             provider: textOf(parsed?.provider),
             model: textOf(parsed?.model),
             analyzedAt: textOf(parsed?.analyzedAt) || undefined,
+            promptSignature: textOf(parsed?.promptSignature) || undefined,
         });
     } catch {
         return null;
@@ -309,6 +325,7 @@ export async function loadImageIndexManifest(plugin: any): Promise<Map<string, I
                         provider: textOf((value as any).provider),
                         model: textOf((value as any).model),
                         analyzedAt: textOf((value as any).analyzedAt) || undefined,
+                        promptSignature: textOf((value as any).promptSignature) || undefined,
                     });
                     st.map.set(path, index);
                 }

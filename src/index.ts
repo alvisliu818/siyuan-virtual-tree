@@ -1211,11 +1211,13 @@ import {openImageKeywordSearchDialog} from "./components/image-search-dialog";
 import {
     analyzeImageToClipboard as aiAnalyzeImageToClipboard,
     clearImageAiCache as aiClearImageAiCache,
+    clearAllImageAiCache,
     reanalyzeImageAiIndex as aiReanalyzeImageAiIndex,
 } from "./utils/ai-image-actions";
 import {
     clearAllImageAiIndexes,
     clearImageIndexManifestCache,
+    imageIndexPromptSignature,
     listAllImageAiIndexes,
     searchImageAiIndexes,
 } from "./api/image-index";
@@ -1267,6 +1269,7 @@ import {
     type DictionarySettings,
     type LocalDictionaryFormat,
 } from "./utils/local-dictionary";
+import {registerFleurdictReading} from "./utils/fleurdict-reading";
 import {
     lookupDictionary as lookupDictionaryData,
     clearDictionaryCache,
@@ -2188,6 +2191,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private imageAutoIndexOnlyNewInput?: HTMLInputElement;
     private imageAutoIndexWhitelistInput?: HTMLTextAreaElement;
     private imageAutoIndexBlacklistInput?: HTMLTextAreaElement;
+    private imageAiPromptInput?: HTMLTextAreaElement;
+    private imageAiAutoClearCacheInput?: HTMLInputElement;
     // 接管思源文档内文件打开:模式下拉 + 扩展名白名单
     private docOpenTakeoverSelect?: HTMLSelectElement;
     private docOpenTakeoverExtsInput?: HTMLInputElement;
@@ -2861,6 +2866,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch { /* ignore */ }
             await initWordbook(this);
             await initLocalDictionary(this);
+            try {
+                (this as any).__fleurReadingDispose = registerFleurdictReading(this as any);
+            } catch (e) {
+                console.warn("[syfe-fleurdict] register reading/pdf handlers failed", e);
+            }
         void initTextExtractorSettings(this);
             initDiagnostics();
             // 库变更日志:启动后按需自动打点(距上次超过 20 小时),再挂每小时检查
@@ -6781,6 +6791,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 自动快照的定时器由插件自己持有,停用时必须显式清掉
         this.stopSnapshotScheduler();
+        try {
+            (this as any).__fleurReadingDispose?.();
+            (this as any).__fleurReadingDispose = null;
+        } catch { /* ignore */ }
         try { stopMaintenanceOpsScheduler(); } catch { /* ignore */ }
         try { stopVersionAutoSave(); } catch { /* ignore */ }
         // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
@@ -7774,6 +7788,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     clearImageIndexManifestCacheForTest(): void {
         clearImageIndexManifestCache();
+    }
+
+    imageIndexPromptSignatureForTest(prompt: string): string {
+        return imageIndexPromptSignature(prompt);
     }
 
     // 脚本/测试用:读取图片尺寸与 EXIF
@@ -13743,6 +13761,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.imageAutoIndexBlacklistInput = makeRuleTextarea("每行一条规则,如 \\.gif$ 或 ^/data/assets/表情/");
         addRow("imageAi", "自动识图黑名单", "语法同白名单,命中即跳过;黑名单优先于白名单。可用来排除表情包、图标、截图等不需要 AI 索引的图片。只作用于后台自动识图,手动识图不受影响", this.imageAutoIndexBlacklistInput);
 
+        this.imageAiPromptInput = document.createElement("textarea");
+        this.imageAiPromptInput.className = "b3-text-field fn__block";
+        this.imageAiPromptInput.rows = 3;
+        this.imageAiPromptInput.placeholder = "例如：重点关注画面里的菜品名称与菜单价格，用于餐饮素材检索";
+        addRow("imageAi", "识图提示词", "追加到内置结构化索引提示词后的补充要求，影响手动识图与后台自动识图;留空回退默认内置提示词，不会改变索引 JSON 字段", this.imageAiPromptInput);
+
+        this.imageAiAutoClearCacheInput = document.createElement("input");
+        this.imageAiAutoClearCacheInput.type = "checkbox";
+        this.imageAiAutoClearCacheInput.className = "b3-switch";
+        this.imageAiAutoClearCacheInput.checked = true;
+        addRow("imageAi", "提示词/模型变更自动清缓存", "开启后，修改识图提示词或识图模型会让旧 AI 图片索引失效并在下次分析时重新生成；保存设置时修改识图提示词会立即清空全部旧图片索引。关闭后继续复用旧索引。默认开启", this.imageAiAutoClearCacheInput);
+
         const imageModelBtn = document.createElement("button");
         imageModelBtn.className = "b3-button b3-button--outline";
         imageModelBtn.textContent = "打开模型管理…";
@@ -15603,6 +15633,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.imageAutoIndexOnlyNewInput) this.imageAutoIndexOnlyNewInput.checked = this.config.imageAutoIndexOnlyNew !== false;
         if (this.imageAutoIndexWhitelistInput) this.imageAutoIndexWhitelistInput.value = this.config.imageAutoIndexWhitelist ?? "";
         if (this.imageAutoIndexBlacklistInput) this.imageAutoIndexBlacklistInput.value = this.config.imageAutoIndexBlacklist ?? "";
+        if (this.imageAiPromptInput) this.imageAiPromptInput.value = this.config.imageAiPrompt ?? "";
+        if (this.imageAiAutoClearCacheInput) this.imageAiAutoClearCacheInput.checked = this.config.imageAiAutoClearCache !== false;
         if (this.backlinkPanelHiddenInput) this.backlinkPanelHiddenInput.checked = this.config.backlinkPanelHidden === true;
         if (this.backlinkScanBlacklistInput) this.backlinkScanBlacklistInput.value = this.config.backlinkScanBlacklist ?? "";
         if (this.backlinkScanWhitelistInput) this.backlinkScanWhitelistInput.value = this.config.backlinkScanWhitelist ?? "";
@@ -16202,6 +16234,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const prevRelation = {...(this.config.mountTreeRelation || {})};
         const prevImageAutoIndex = this.config.imageAutoIndex === true;
         const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
+        const prevImageAiPrompt = String(this.config.imageAiPrompt || "");
         delete (prevRelation as Record<string, unknown>).customOrder;
         const mobileMaxMb = parseInt(this.lanSyncMobileMaxInput?.value || "20", 10);
         if (this.syncProfiles.length === 0) {
@@ -16392,6 +16425,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             imageAutoIndexOnlyNew: this.imageAutoIndexOnlyNewInput?.checked ?? true,
             imageAutoIndexWhitelist: this.imageAutoIndexWhitelistInput?.value ?? "",
             imageAutoIndexBlacklist: this.imageAutoIndexBlacklistInput?.value ?? "",
+            imageAiPrompt: this.imageAiPromptInput?.value ?? "",
+            imageAiAutoClearCache: this.imageAiAutoClearCacheInput?.checked ?? true,
             backlinkPanelHidden: this.backlinkPanelHiddenInput?.checked ?? false,
             backlinkPanelHiddenMigrated: true,
             backlinkScanBlacklist: this.backlinkScanBlacklistInput?.value ?? "",
@@ -16623,6 +16658,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
+        if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {
+            const cleared = await clearAllImageAiCache(this);
+            if (cleared > 0) showMessage(`识图提示词已变更，已清除 ${cleared} 张图片的旧 AI 索引`, 4000, "info");
+        }
         configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         configureLocalStateStorage(this as any);
         configureTrashStorage(this as any);

@@ -1043,6 +1043,32 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
         newFeatures: "无",
         newVersion: "无（obsidian-my-obsidian 仍 0.2.53、modules/scrolling 仍 1.4.0）",
     },
+    fleurdict: {
+        status: "included",
+        note: "0.6.369 对照参考 modules/fleurdict 1.5.11 按功能补齐划词阅读/PDF 查词与 AI 翻译详解（参考完成 2026-12-22 06:22，任务类型：功能补齐/功能迁移，参考版本 obsidian-my-obsidian 0.2.53 提交 49c6f4bd3）：新增 src/utils/fleurdict-ai.ts（通用 AI 翻译/AI 详解 prompt 构造与弹窗，展示原文、复制结果、插入当前可见 Markdown 笔记，支持 aiDetailPrompt 自定义系统提示词与 {word} 替换）；新增 src/utils/fleurdict-reading.ts（normalizePdfSelection 清洗软连字符/跨行连字符/Unicode 破折号/连字/空白并限 8 词，extractWordAtOffset 提取英文词，buildFleurSelectionMenuModel 生成短文本查词/加入生词本/AI 翻译/AI 详解与长文本仅 AI 翻译/详解菜单，阅读模式双击查词与可选右键菜单，PDF 文本层双击查词与选区右键，阅读与 PDF 文本层 CSS Custom Highlight 红/黄/绿三级生词高亮，全局注册与 MutationObserver 节流刷新/卸载清理）；local-dictionary.ts 扩充设置 readingModeContextMenu/highlightEnabled/pdfLookupEnabled/pdfContextMenu/pdfHighlightEnabled/dailyReviewLimit/aiDetailPrompt 并保持默认值，updateDictionarySettings 派发 syfe:dict-settings-changed；local-dict-manager-dialog.ts 新增「划词、阅读与复习」设置区及回填保存；wordbook-dialog.ts 按 dailyReviewLimit 截断复习队列与预览；cm6-dict-actions.ts 编辑器选区右键新增 AI 翻译/AI 详解；dict-dialog.ts AI 详解使用公共 prompt 与自定义提示词；pdfjs-viewer.ts 复用选区清洗与 AI 详解；index.scss 增加 ::highlight(syfe-wordbook-*) 三色与 AI 弹窗样式；index.ts 注册 registerFleurdictReading 并卸载清理。实测（独立测试库+syfe-test 专用虚拟桌面 CDP）：PDF 清洗、词偏移、生词高亮 3 处级别、短/长菜单模型、自定义详解 prompt、AI 弹窗复制/插入、阅读与 PDF 高亮及开关恢复、阅读与 PDF 双击查词和右键菜单、每日复习上限 1 截断均通过；tsc --noEmit 与 main/kernel/daemon/excalidraw 四套 production 构建通过；测试夹具/临时脚本/测试存储/syfe-test 桌面清理，当前桌面未切换；主库部署并提交推送。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-22T06:22",
+        referencedFeatures: "阅读模式双击查词与可选右键菜单；PDF 文本层双击查词、选区右键与选区清洗；短/长选区菜单模型（查词、加入生词本、AI 翻译、AI 详解）；AI 翻译/AI 详解 prompt、自定义 aiDetailPrompt 与结果弹窗（原文、复制、插入可见 Markdown 笔记）；阅读与 PDF 文本层 CSS Custom Highlight 三级生词高亮及独立开关；划词/阅读/PDF/复习设置与每日复习上限；编辑器选区右键 AI 翻译/AI 详解；PDF 选区浮条 AI 详解；测试钩子。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / modules/fleurdict 1.5.11",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "Obsidian 视图/ribbon/命令面板/设置页与内置服务商直连 UI 不照搬，沿用目标词典弹窗、设置面板与既有 AI 模型配置；SM-2 生词本与本地词典既有能力沿用；不新增模块目录或独立插件，不编辑 .sy。",
+        newCommits: "无（本轮检查：本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；领先提交 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53、modules/fleurdict 仍 1.5.11）",
+    },
+    "ai-image-analyzer": {
+        status: "included",
+        note: "0.6.369 对照参考 modules/ai-image-analyzer 1.2.1 按功能补齐识图提示词与缓存自动清理（参考完成 2026-12-22 06:22，任务类型：功能补齐/功能迁移，参考版本 obsidian-my-obsidian 0.2.53 提交 49c6f4bd3）：EditorConfig/DEFAULT_CONFIG 新增 imageAiPrompt（默认空）与 imageAiAutoClearCache（默认 true）；src/api/image-index.ts 新增 imageIndexPromptSignature（空白折叠的稳定 FNV 签名）并为 ImageAiIndex/ImageIndexMeta 增加 promptSignature 随侧车与清单读写；src/utils/ai-image-actions.ts ensureImageAiIndex 合并配置提示词与临时 extraPrompt，开启自动清理时提示词签名或模型/provider 不匹配会移除旧缓存并重分析，新增 clearAllImageAiCache；src/index.ts AI 图片设置页新增「识图提示词」textarea 与「提示词/模型变更自动清缓存」开关并回填保存，保存设置时非空提示词变更且自动清理开启会清除缓存并提示数量；新增 imageIndexPromptSignatureForTest 测试钩子。实测（独立测试库+syfe-test 专用虚拟桌面 CDP）：设置控件默认值与属性正确，提示词改为「识别菜品和价格」保存后 config.imageAiPrompt 持久化且预置 image-ai-index.json 清单清空为 0 条，恢复空提示词保存成功；签名对空白折叠一致、对不同提示词不同；tsc --noEmit 与 main/kernel/daemon/excalidraw 四套 production 构建通过；测试夹具/临时脚本/测试存储/syfe-test 桌面清理，当前桌面未切换；主库部署并提交推送。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-22T06:22",
+        referencedFeatures: "识图提示词 imageAiPrompt 设置与持久化；提示词/模型变更自动清缓存 imageAiAutoClearCache 开关；提示词稳定签名（空白折叠）并写入图片 AI 索引侧车与清单；索引生成合并配置提示词与临时 extraPrompt；签名或模型/provider 变化时自动移除旧缓存并重分析；手动清空全部图片 AI 缓存；AI 图片设置页控件与保存回填；测试钩子。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / modules/ai-image-analyzer 1.2.1",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "Obsidian 图片视图/状态栏/文件菜单外壳与设置页外观不照搬，沿用目标 AI 图片设置区、图片索引与既有右键/面板入口；第三方视觉服务直连适配沿用目标 AI provider 配置；不新增模块目录或独立插件，不编辑 .sy。",
+        newCommits: "无（本轮检查：本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；领先提交 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53、modules/ai-image-analyzer 仍 1.2.1）",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

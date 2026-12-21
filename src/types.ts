@@ -449,6 +449,10 @@ export interface EditorConfig {
     // 白名单非空时只识别命中路径；黑名单命中即跳过，黑名单优先。
     imageAutoIndexWhitelist: string;
     imageAutoIndexBlacklist: string;
+    // AI 识图自定义补充提示词（留空使用内置结构化索引提示词；空值回退默认）
+    imageAiPrompt: string;
+    // 关闭缓存自动清理后，更换提示词或识图模型不会让已有 AI 图片索引失效
+    imageAiAutoClearCache: boolean;
     // 音视频播放器自定义快捷键(规范串见 utils/hotkey.ts;空 = 禁用)
     mediaHotkeyMark: string;   // 在当前时间打点
     mediaHotkeyInsert: string; // 时间戳链接插入可见笔记页签的光标处
@@ -948,6 +952,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     imageAutoIndexOnlyNew: true,
     imageAutoIndexWhitelist: "",
     imageAutoIndexBlacklist: "",
+    imageAiPrompt: "",
+    imageAiAutoClearCache: true,
     // 音视频播放器快捷键默认值(K 打点;Shift+K 把时间戳链接插入可见笔记)
     mediaHotkeyMark: "K",
     mediaHotkeyInsert: "Shift+K",

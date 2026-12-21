@@ -10,8 +10,8 @@ import {PLUGIN_NAME} from "../constants";
 import {mkdir, readBinaryFile, readDir, readTextFile, writeBinaryFile, writeFile} from "../api/file";
 import {openDictDialog} from "../components/dict-dialog";
 import {addWordbookEntry, findWordbookEntry} from "./wordbook";
-import {chatCompletion} from "../api/ai";
-import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
+import {normalizePdfSelection} from "./fleurdict-reading";
+import {openFleurAiDialog} from "./fleurdict-ai";
 import {
     BUILT_IN_PDF_COLOR_PROFILES,
     PDF_CITATION_FORMATS,
@@ -357,54 +357,7 @@ function loadCitationFormat(): PdfCitationFormat {
 }
 
 function openTranslateDialog(plugin: any, text: string, context: string): void {
-    const dlg = new Dialog({
-        title: "AI 翻译",
-        width: "580px",
-        height: "66vh",
-        content: `<div class="b3-dialog__content syfe-pdf-translate">
-            <div class="syfe-pdf-translate__src">${escapeHTML(text.slice(0, 1200))}</div>
-            <div class="syfe-pdf-translate__out" id="syfe-pdf-translate-out">正在请求模型…</div>
-            <div class="syfe-pdf-translate__foot">
-                <button class="b3-button b3-button--outline" id="syfe-pdf-translate-copy">复制译文</button>
-                <button class="b3-button b3-button--cancel" id="syfe-pdf-translate-close">关闭</button>
-            </div>
-        </div>`,
-    });
-    const root = dlg.element;
-    const outEl = root.querySelector("#syfe-pdf-translate-out") as HTMLElement;
-    root.querySelector("#syfe-pdf-translate-close")?.addEventListener("click", () => dlg.destroy());
-    root.querySelector("#syfe-pdf-translate-copy")?.addEventListener("click", () => {
-        const value = outEl.dataset.answer || "";
-        if (!value) return;
-        void navigator.clipboard.writeText(value).then(
-            () => showMessage("已复制译文", 1600, "info"),
-            () => showMessage("复制失败", 2200, "error"),
-        );
-    });
-
-    void (async () => {
-        try {
-            if (!plugin) throw new Error("找不到插件实例，无法读取模型配置");
-            const hub = await loadModelHub(plugin);
-            const model = chatModel(hub);
-            if (!model) throw new Error("还没有可用的对话模型，请先在「AI 模型管理」里配置");
-            const toChinese = !hasCjk(text) || /[A-Za-z]{3,}/.test(text);
-            const prompt = [
-                `请把下面的划词内容翻译成${toChinese ? "简体中文" : "英文"}，只输出译文，不要解释：`,
-                text.slice(0, 3000),
-                context && context !== text ? `\n上下文（仅供理解，不要翻译）：\n${context.slice(0, 400)}` : "",
-            ].filter(Boolean).join("\n");
-            const answer = await chatCompletion(toAiConfig(model), [
-                {role: "system", content: "你是精准的翻译助手，保留原文语气与专有名词，只输出译文。"},
-                {role: "user", content: prompt},
-            ], {temperature: 0.2});
-            const clean = answer.trim();
-            outEl.dataset.answer = clean;
-            outEl.textContent = clean;
-        } catch (err: any) {
-            outEl.textContent = `翻译失败：${err?.message || String(err)}`;
-        }
-    })();
+    openFleurAiDialog(plugin, "translate", text, context);
 }
 
 async function resolvePdfDestPage(doc: any, dest: any): Promise<number | null> {
@@ -2377,6 +2330,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             <div class="syfe-pdfview-selbar__row">
                 ${word ? `<button class="b3-button b3-button--text" data-sel-act="lookup">查词</button>` : ""}
                 <button class="b3-button b3-button--text" data-sel-act="translate">AI 翻译</button>
+                <button class="b3-button b3-button--text" data-sel-act="detail">AI 详解</button>
                 ${canWordbook ? `<button class="b3-button b3-button--text" data-sel-act="wordbook">${word ? "生词本" : "加入生词本"}</button>` : ""}
                 <button class="b3-button b3-button--text" data-sel-act="highlight" title="用当前颜色高亮选中文本并写入 PDF 标注">高亮</button>
                 <button class="b3-button b3-button--text" data-sel-act="underline" title="给选中文本加下划线并写入 PDF 标注">下划线</button>
@@ -2435,6 +2389,10 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 window.getSelection()?.removeAllRanges();
             } else if (act === "translate") {
                 openTranslateDialog(plugin, text, context);
+                hideSelectionBar();
+                window.getSelection()?.removeAllRanges();
+            } else if (act === "detail") {
+                openFleurAiDialog(plugin, "detail", text, context);
                 hideSelectionBar();
                 window.getSelection()?.removeAllRanges();
             } else if (act === "wordbook") {
@@ -2523,7 +2481,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         const containerNode = range.commonAncestorContainer;
         const el = containerNode.nodeType === 3 ? containerNode.parentElement : containerNode as HTMLElement;
         if (!el || !viewerEl.contains(el)) return;
-        const text = sel.toString().replace(/\s+/g, " ").trim();
+        const text = normalizePdfSelection(sel.toString()) || sel.toString().replace(/\s+/g, " ").trim();
         if (!text) {
             hideSelectionBar();
             return;

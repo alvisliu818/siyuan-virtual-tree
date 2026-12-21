@@ -7,6 +7,7 @@ import {Menu, showMessage} from "siyuan";
 import {lookupDictionary, normalizeWord} from "../utils/dictionary";
 import {addWordbookEntry, findWordbookEntry} from "../utils/wordbook";
 import {openDictDialog} from "../components/dict-dialog";
+import {openFleurAiDialog} from "../utils/fleurdict-ai";
 import {appendCustomMenuItems} from "../utils/custom-menu";
 import {foldAnywhereMenuItems} from "./cm6-fold";
 import {appendTranscriptMenuItems} from "./cm6-custom-menu";
@@ -64,7 +65,7 @@ export async function addTermToWordbook(raw: string, context = ""): Promise<void
     showMessage(`已加入生词本「${word}」`, 1800, "info");
 }
 
-/** 右键选区菜单:查词 / 加入生词本(仅在选区含英文时接管)。 */
+/** 右键选区菜单:查词 / 加入生词本 / AI 翻译 / AI 详解(仅在选区含英文时接管)。 */
 export function cm6DictSelectionMenu(): Extension {
     return EditorView.domEventHandlers({
         contextmenu(event, view) {
@@ -85,6 +86,15 @@ export function cm6DictSelectionMenu(): Extension {
             menu.addItem({
                 label: "加入生词本",
                 click: () => void addTermToWordbook(word, line),
+            });
+            menu.addSeparator();
+            menu.addItem({
+                label: "AI 翻译",
+                click: () => { openFleurAiDialog((window as any).syfePlugin, "translate", raw, line); },
+            });
+            menu.addItem({
+                label: "AI 详解",
+                click: () => { openFleurAiDialog((window as any).syfePlugin, "detail", raw, line); },
             });
             if (appendTranscriptMenuItems(menu, view, raw)) menu.addSeparator();
             // 划词查词菜单里同样追加用户自定义的「编辑器右键」命令与任意位置折叠子菜单

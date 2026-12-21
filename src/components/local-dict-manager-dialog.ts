@@ -54,6 +54,21 @@ export function openLocalDictionaryManager(onChange?: () => void): void {
     </div>
 
     <div class="syfe-ldm__section">
+        <div class="syfe-ldm__title">划词、阅读与复习</div>
+        <div class="syfe-ldm__grid">
+            <label class="syfe-ldm__check"><input type="checkbox" id="syfe-ldm-reading-menu" ${settings.readingModeContextMenu ? "checked" : ""} /> 阅读模式右键菜单（查词 / 生词本 / AI）</label>
+            <label class="syfe-ldm__check"><input type="checkbox" id="syfe-ldm-highlight-enabled" ${settings.highlightEnabled ? "checked" : ""} /> 阅读模式高亮生词（红 / 黄 / 绿三级）</label>
+            <label class="syfe-ldm__check"><input type="checkbox" id="syfe-ldm-pdf-lookup" ${settings.pdfLookupEnabled ? "checked" : ""} /> PDF 双击英文查词</label>
+            <label class="syfe-ldm__check"><input type="checkbox" id="syfe-ldm-pdf-menu" ${settings.pdfContextMenu ? "checked" : ""} /> PDF 选区右键菜单（查词 / 生词本 / AI）</label>
+            <label class="syfe-ldm__check"><input type="checkbox" id="syfe-ldm-pdf-highlight" ${settings.pdfHighlightEnabled ? "checked" : ""} /> PDF 高亮生词（红 / 黄 / 绿三级）</label>
+            <label class="syfe-ldm__field"><span>每次复习上限（0 = 不限）</span><input type="number" class="b3-text-field" id="syfe-ldm-review-limit" min="0" max="9999" value="${settings.dailyReviewLimit}" /></label>
+        </div>
+        <label class="syfe-ldm__field syfe-ldm__prompt"><span>AI 详解自定义提示词（留空使用内置提示词；支持 <code>{word}</code> 占位符）</span>
+            <textarea class="b3-text-field fn__block" id="syfe-ldm-ai-detail-prompt" rows="3" placeholder="例如：你是一位雅思老师，请用中英双语讲解 {word}，并给出两个例句。">${escapeHTML(settings.aiDetailPrompt)}</textarea>
+        </label>
+    </div>
+
+    <div class="syfe-ldm__section">
         <div class="syfe-ldm__title">导入本地词典</div>
         <div class="syfe-ldm__hint">支持 JSON / CSV / TSV / TXT：JSON 可为 <code>{"apple":"苹果"}</code> 或 <code>[{"word":"apple","definition":"苹果","phonetic":"/ˈæpl/","pos":"noun"}]</code>；CSV/TSV 可带表头 <code>word,definition,phonetic,pos,example</code>；TXT 每行 <code>word&lt;Tab&gt;释义</code> 或 <code>word=释义</code>。MDX 为二进制压缩格式，暂不解析，请先转换为文本格式。</div>
         <div class="syfe-ldm__import-grid">
@@ -143,6 +158,13 @@ export function openLocalDictionaryManager(onChange?: () => void): void {
                 autoAddToWordbook: (root.querySelector("#syfe-ldm-auto-add") as HTMLInputElement).checked,
                 autoAddThreshold: Number((root.querySelector("#syfe-ldm-auto-threshold") as HTMLInputElement).value) || 3,
                 defaultCategory: (root.querySelector("#syfe-ldm-default-category") as HTMLInputElement).value.trim() || "未分类",
+                readingModeContextMenu: (root.querySelector("#syfe-ldm-reading-menu") as HTMLInputElement).checked,
+                highlightEnabled: (root.querySelector("#syfe-ldm-highlight-enabled") as HTMLInputElement).checked,
+                pdfLookupEnabled: (root.querySelector("#syfe-ldm-pdf-lookup") as HTMLInputElement).checked,
+                pdfContextMenu: (root.querySelector("#syfe-ldm-pdf-menu") as HTMLInputElement).checked,
+                pdfHighlightEnabled: (root.querySelector("#syfe-ldm-pdf-highlight") as HTMLInputElement).checked,
+                dailyReviewLimit: Number((root.querySelector("#syfe-ldm-review-limit") as HTMLInputElement).value) || 0,
+                aiDetailPrompt: (root.querySelector("#syfe-ldm-ai-detail-prompt") as HTMLTextAreaElement).value,
             };
             const saved = updateDictionarySettings(patch);
             await flushLocalDictionary();
@@ -150,6 +172,8 @@ export function openLocalDictionaryManager(onChange?: () => void): void {
             (root.querySelector("#syfe-ldm-cache-days") as HTMLInputElement).value = String(saved.cacheDays);
             (root.querySelector("#syfe-ldm-auto-threshold") as HTMLInputElement).value = String(saved.autoAddThreshold);
             (root.querySelector("#syfe-ldm-default-category") as HTMLInputElement).value = saved.defaultCategory;
+            (root.querySelector("#syfe-ldm-review-limit") as HTMLInputElement).value = String(saved.dailyReviewLimit);
+            (root.querySelector("#syfe-ldm-ai-detail-prompt") as HTMLTextAreaElement).value = saved.aiDetailPrompt;
             onChange?.();
             showMessage("词典设置已保存", 2200, "info");
         } catch (e: any) {

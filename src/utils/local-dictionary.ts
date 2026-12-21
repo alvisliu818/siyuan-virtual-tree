@@ -23,6 +23,20 @@ export interface DictionarySettings {
     autoAddToWordbook: boolean;
     autoAddThreshold: number;
     defaultCategory: string;
+    /** 阅读模式划词右键菜单（双击查词不受此开关影响） */
+    readingModeContextMenu: boolean;
+    /** 阅读模式生词本高亮 */
+    highlightEnabled: boolean;
+    /** PDF 双击查词 */
+    pdfLookupEnabled: boolean;
+    /** PDF 选区右键菜单 */
+    pdfContextMenu: boolean;
+    /** PDF 生词本高亮 */
+    pdfHighlightEnabled: boolean;
+    /** 每次复习会话最多抽取的生词数；0 表示不限制 */
+    dailyReviewLimit: number;
+    /** 「AI 详解」自定义系统提示词；支持 {word} 占位符；留空使用内置提示词 */
+    aiDetailPrompt: string;
 }
 
 export interface LocalDictionaryEntry {
@@ -78,6 +92,13 @@ export const DEFAULT_DICTIONARY_SETTINGS: DictionarySettings = {
     autoAddToWordbook: true,
     autoAddThreshold: 3,
     defaultCategory: DEFAULT_DICTIONARY_CATEGORY,
+    readingModeContextMenu: false,
+    highlightEnabled: true,
+    pdfLookupEnabled: true,
+    pdfContextMenu: true,
+    pdfHighlightEnabled: true,
+    dailyReviewLimit: 200,
+    aiDetailPrompt: "",
 };
 
 const MAX_DICTIONARIES = 50;
@@ -133,13 +154,20 @@ function sanitizeSettings(raw: any): DictionarySettings {
         ? src.onlineSource
         : DEFAULT_DICTIONARY_SETTINGS.onlineSource;
     return {
-        preferLocal: typeof src.preferLocal === "boolean" ? src.preferLocal : true,
+        preferLocal: typeof src.preferLocal === "boolean" ? src.preferLocal : DEFAULT_DICTIONARY_SETTINGS.preferLocal,
         onlineSource: online,
-        cacheEnabled: typeof src.cacheEnabled === "boolean" ? src.cacheEnabled : true,
-        cacheDays: clampInt(src.cacheDays, 7, 1, 365),
-        autoAddToWordbook: typeof src.autoAddToWordbook === "boolean" ? src.autoAddToWordbook : true,
-        autoAddThreshold: clampInt(src.autoAddThreshold, 3, 1, 99),
+        cacheEnabled: typeof src.cacheEnabled === "boolean" ? src.cacheEnabled : DEFAULT_DICTIONARY_SETTINGS.cacheEnabled,
+        cacheDays: clampInt(src.cacheDays, DEFAULT_DICTIONARY_SETTINGS.cacheDays, 1, 365),
+        autoAddToWordbook: typeof src.autoAddToWordbook === "boolean" ? src.autoAddToWordbook : DEFAULT_DICTIONARY_SETTINGS.autoAddToWordbook,
+        autoAddThreshold: clampInt(src.autoAddThreshold, DEFAULT_DICTIONARY_SETTINGS.autoAddThreshold, 1, 99),
         defaultCategory: cleanText(src.defaultCategory, 40) || DEFAULT_DICTIONARY_CATEGORY,
+        readingModeContextMenu: typeof src.readingModeContextMenu === "boolean" ? src.readingModeContextMenu : DEFAULT_DICTIONARY_SETTINGS.readingModeContextMenu,
+        highlightEnabled: typeof src.highlightEnabled === "boolean" ? src.highlightEnabled : DEFAULT_DICTIONARY_SETTINGS.highlightEnabled,
+        pdfLookupEnabled: typeof src.pdfLookupEnabled === "boolean" ? src.pdfLookupEnabled : DEFAULT_DICTIONARY_SETTINGS.pdfLookupEnabled,
+        pdfContextMenu: typeof src.pdfContextMenu === "boolean" ? src.pdfContextMenu : DEFAULT_DICTIONARY_SETTINGS.pdfContextMenu,
+        pdfHighlightEnabled: typeof src.pdfHighlightEnabled === "boolean" ? src.pdfHighlightEnabled : DEFAULT_DICTIONARY_SETTINGS.pdfHighlightEnabled,
+        dailyReviewLimit: clampInt(src.dailyReviewLimit, DEFAULT_DICTIONARY_SETTINGS.dailyReviewLimit, 0, 9999),
+        aiDetailPrompt: cleanMultiline(src.aiDetailPrompt, 2000),
     };
 }
 
@@ -276,6 +304,9 @@ export function getDictionarySettings(): DictionarySettings {
 export function updateDictionarySettings(patch: Partial<DictionarySettings>): DictionarySettings {
     data.settings = sanitizeSettings({...data.settings, ...patch});
     scheduleSave();
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:dict-settings-changed"));
+    } catch { /* ignore */ }
     return getDictionarySettings();
 }
 

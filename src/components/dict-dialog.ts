@@ -6,6 +6,7 @@ import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {lookupDictionary, normalizeWord, type DictionaryResult} from "../utils/dictionary";
 import {getDictionarySettings, listLocalDictionaries} from "../utils/local-dictionary";
+import {buildFleurdictAiPrompt} from "../utils/fleurdict-ai";
 import {addWordbookEntry, findWordbookEntry, removeWordbookEntry, wordbookDueCount} from "../utils/wordbook";
 import {openLocalDictionaryManager} from "./local-dict-manager-dialog";
 import {openWordbookDialog} from "./wordbook-dialog";
@@ -93,16 +94,19 @@ export function openDictDialog(rawWord = "", context = "", plugin?: Plugin): voi
             const model = chatModel(hub);
             if (!model) throw new Error("还没有可用的对话模型，请先在「AI 模型管理」里配置");
             const cfg = toAiConfig(model);
-            const prompt = [
-                `请用中文解释英文单词「${word}」。`,
-                current.phonetic ? `音标：${current.phonetic}` : "",
-                `词典释义：${summaryOf(current)}`,
-                context ? `当前语境：${context.slice(0, 300)}` : "",
-                "请给出：1) 在这个语境下的准确含义；2) 词性与常见搭配；3) 一个自然例句；4) 易混词辨析（如有）。控制在 260 字以内，不要编造词典里没有的义项。",
-            ].filter(Boolean).join("\n");
+            const pair = buildFleurdictAiPrompt(
+                "detail",
+                word,
+                [
+                    current.phonetic ? `音标：${current.phonetic}` : "",
+                    `词典释义：${summaryOf(current)}`,
+                    context ? `当前语境：${context.slice(0, 300)}` : "",
+                ].filter(Boolean).join("\n"),
+                getDictionarySettings().aiDetailPrompt,
+            );
             const answer = await chatCompletion(cfg, [
-                {role: "system", content: "你是严谨的英语词典助手，回答简洁、准确，使用简体中文。"},
-                {role: "user", content: prompt},
+                {role: "system", content: pair.system},
+                {role: "user", content: pair.prompt},
             ], {temperature: 0.3});
             box.querySelector(".syfe-dict__ai-body")!.textContent = answer;
         } catch (err: any) {

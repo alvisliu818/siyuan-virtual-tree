@@ -2,6 +2,7 @@
 import {Dialog, confirm, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {openEudicSyncDialog} from "./eudic-sync-dialog";
+import {getDictionarySettings} from "../utils/local-dictionary";
 import {
     DEFAULT_WORDBOOK_CATEGORY,
     addWordbookEntry,
@@ -32,6 +33,15 @@ function dueLabel(entry: WordbookEntry, now: number): string {
     const d = new Date(entry.due);
     const p = (n: number) => String(n).padStart(2, "0");
     return `下次 ${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function reviewLimitOption(): {limit?: number} {
+    try {
+        const limit = getDictionarySettings().dailyReviewLimit;
+        return limit > 0 ? {limit} : {};
+    } catch {
+        return {};
+    }
 }
 
 function isPhrase(word: string): boolean {
@@ -134,7 +144,7 @@ export function openWordbookDialog(plugin?: Plugin): void {
         queryEl.disabled = false;
         categoryFilterEl.disabled = false;
         reviewModeEl.disabled = false;
-        const previewQueue = wordbookReviewQueue(reviewMode, {category: selectedCategory, now});
+        const previewQueue = wordbookReviewQueue(reviewMode, {category: selectedCategory, now, ...reviewLimitOption()});
         reviewBtn.disabled = previewQueue.length === 0;
         reviewBtn.title = previewQueue.length ? `当前模式可复习 ${previewQueue.length} 个词` : "当前筛选下没有可复习的词";
         addBtn.disabled = false;
@@ -412,7 +422,7 @@ export function openWordbookDialog(plugin?: Plugin): void {
         void openEudicSyncDialog(host);
     });
     reviewBtn.addEventListener("click", () => {
-        const queue = wordbookReviewQueue(reviewMode, {category: selectedCategory});
+        const queue = wordbookReviewQueue(reviewMode, {category: selectedCategory, ...reviewLimitOption()});
         if (!queue.length) {
             showMessage(reviewMode === "due" ? "当前筛选下没有到期生词" : "当前筛选下没有可复习的词", 2200, "info");
             return;
