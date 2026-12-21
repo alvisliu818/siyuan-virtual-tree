@@ -123,6 +123,7 @@ const TASK_OUTPUT_RATIO: Record<string, number> = {
 };
 
 export function resolveTranscriptionPricing(engine: AudioTranscribeEngine, model: string): EnginePricing | null {
+    if (engine === "local") return {kind: "free"};
     if (engine === "openai") {
         const rate = matchRate(WHISPER_API_RATES, model);
         return rate === undefined ? null : {kind: "perMinute", usdPerMinute: rate};
@@ -364,6 +365,7 @@ export function formatCostEstimate(estimate: CostEstimate): string {
 }
 
 export function engineLabel(engine: AudioTranscribeEngine): string {
+    if (engine === "local") return "本地 whisper.cpp";
     if (engine === "deepgram") return "Deepgram";
     if (engine === "gemini") return "Google Gemini";
     if (engine === "voxtral") return "Mistral Voxtral";

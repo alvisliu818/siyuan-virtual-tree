@@ -465,6 +465,24 @@ import {
 import {openWebBrowserDialog} from "./components/web-browser-dialog";
 import {openMediaRecorderDialog, openQuickNoteDialog} from "./components/media-recorder-dialog";
 import {openAudioTranscribeDialog} from "./components/audio-transcribe-dialog";
+import {openLiveTranscribeDialog} from "./components/live-transcribe-dialog";
+import {
+    buildLocalWhisperArgs,
+    DEFAULT_LOCAL_WHISPER_TIMEOUT_MINUTES,
+    LOCAL_WHISPER_MAX_BUFFER_BYTES,
+    mapWhisperCppJson,
+    normalizeLocalWhisperTimeoutMinutes,
+    parseLocalWhisperExtraArgs,
+} from "./utils/audio-local-whisper";
+import {
+    buildLiveMultipartBody,
+    formatLiveLine,
+    formatMarkerTag,
+    isLikelyHallucination,
+    longestCommonPrefix,
+    PauseSegmenter,
+    resolveWhisperServerPath,
+} from "./utils/audio-live-transcribe";
 import {openAudioTranscribeQueueDialog} from "./components/audio-transcribe-queue-dialog";
 import {
     AUDIO_TRANSCRIBE_QUEUE_KEY,
@@ -3357,6 +3375,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAudioTranscribeQueue",
             hotkey: "",
             callback: () => this.openAudioTranscribeQueue(),
+        });
+        this.addCommand({
+            langKey: "openLiveTranscribe",
+            hotkey: "",
+            callback: () => this.openLiveTranscribe(),
         });
         this.addCommand({
             langKey: "openMediaShortcuts",
@@ -7828,6 +7851,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 命令/脚本用:打开转写队列弹窗
     openAudioTranscribeQueue(): void {
         openAudioTranscribeQueueDialog(this as any);
+    }
+
+    // 命令/菜单用:打开实时转写弹窗(本地 whisper.cpp / whisper-server)
+    openLiveTranscribe(): Dialog {
+        return openLiveTranscribeDialog(this as any);
+    }
+
+    // 测试/脚本用:本地 whisper.cpp 引擎与实时转写纯函数测试钩子
+    liveTranscribeHelpersForTest() {
+        return {
+            buildLocalWhisperArgs,
+            mapWhisperCppJson,
+            normalizeLocalWhisperTimeoutMinutes,
+            parseLocalWhisperExtraArgs,
+            defaultTimeout: DEFAULT_LOCAL_WHISPER_TIMEOUT_MINUTES,
+            maxBufferBytes: LOCAL_WHISPER_MAX_BUFFER_BYTES,
+            resolveWhisperServerPath,
+            buildLiveMultipartBody,
+            isLikelyHallucination,
+            formatLiveLine,
+            formatMarkerTag,
+            longestCommonPrefix,
+            createSegmenter: () => new PauseSegmenter(),
+        };
+    }
+
+    // 测试/脚本用:打开实时转写弹窗并返回 Dialog 实例
+    openLiveTranscribeForTest(): Dialog {
+        return openLiveTranscribeDialog(this as any);
     }
 
     // 命令/脚本用:把音频文件或文件夹（递归）加入转写队列，返回找到/新增数量

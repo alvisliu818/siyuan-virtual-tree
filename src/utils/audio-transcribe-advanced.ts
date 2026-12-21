@@ -3,7 +3,7 @@
 // Gemini 指令上下文）；两遍转写的上下文提取解析、初稿模糊校验、偏置句生成与长度/语言保护。
 // 全部为纯函数，便于单元测试与在现有 audio-transcribe 管线中复用。
 
-export type TranscribeEngineId = "openai" | "deepgram" | "gemini" | "voxtral";
+export type TranscribeEngineId = "openai" | "deepgram" | "gemini" | "voxtral" | "local";
 export type DictionaryBiasMechanismId = "prompt" | "keyterm" | "keywords" | "context_bias";
 export type DeepgramBiasMechanism = "keyterm" | "keywords" | null;
 
@@ -193,7 +193,7 @@ export function planDictionaryBias(
     if (!terms.length) {
         return {applied: [], omitted: [], request: {}};
     }
-    if (engine === "openai") {
+    if (engine === "openai" || engine === "local") {
         const applied = termsWithinWhisperPrompt(terms);
         const omitted = terms.slice(applied.length);
         const request: DictionaryRequestBias = applied.length

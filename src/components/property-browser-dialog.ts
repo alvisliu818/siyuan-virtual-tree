@@ -48,6 +48,7 @@ interface PbsPrefs {
     view: ViewMode;
     sort: "updated" | "created" | "title" | "path" | "random";
     dir: "asc" | "desc";
+    titleWrapping: "normal" | "break-word";
     pageSize: number;
     logic: "and" | "or";
     rules: FilterRule[];
@@ -114,6 +115,7 @@ const DEFAULT_PREFS: PbsPrefs = {
     view: "grid",
     sort: "updated",
     dir: "desc",
+    titleWrapping: "normal",
     pageSize: 24,
     logic: "and",
     rules: [],
@@ -266,6 +268,7 @@ export function normalizePropertyBrowserPrefs(raw: any): PbsPrefs {
         view: (VIEW_KEYS.includes(raw.view) ? raw.view : "grid") as ViewMode,
         sort: (["updated", "created", "title", "path", "random"].includes(raw.sort) ? raw.sort : "updated") as PbsPrefs["sort"],
         dir: raw.dir === "asc" ? "asc" : "desc",
+        titleWrapping: raw.titleWrapping === "break-word" ? "break-word" : "normal",
         pageSize: PAGE_SIZES.includes(Number(raw.pageSize)) ? Number(raw.pageSize) : 24,
         logic: raw.logic === "or" ? "or" : "and",
         rules,
@@ -581,6 +584,12 @@ function settingsPanelHtml(prefs: PbsPrefs): string {
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showSearchFilter" ${prefs.showSearchFilter ? "checked" : ""}> 显示搜索框</label>
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showSortFilter" ${prefs.showSortFilter ? "checked" : ""}> 显示排序栏</label>
             <label class="syfe-pbrowser__setcheck"><input type="checkbox" data-setting="showCustomFilter" ${prefs.showCustomFilter ? "checked" : ""}> 显示自定义筛选</label>
+            <label>标题换行
+                <select class="b3-select" data-setting="titleWrapping" id="syfe-pbrowser-titlewrapping" title="超长标题在卡片/列表/表格/动态视图中的断词方式">
+                    <option value="normal" ${prefs.titleWrapping === "normal" ? "selected" : ""}>正常换行 (normal)</option>
+                    <option value="break-word" ${prefs.titleWrapping === "break-word" ? "selected" : ""}>长词断行 (break-word)</option>
+                </select>
+            </label>
             <label>Feed 折叠方式
                 <select class="b3-select" data-setting="feedCollapse">
                     <option value="no-new-lines" ${prefs.feedCollapse === "no-new-lines" ? "selected" : ""}>折叠为单行</option>
@@ -1085,6 +1094,7 @@ export function openPropertyBrowserDialog(plugin: any): void {
         const start = page * prefs.pageSize;
         const shown = list.slice(start, start + prefs.pageSize);
         contentEl.className = `syfe-pbrowser__content syfe-pbrowser__content--${prefs.view}`;
+        contentEl.dataset.titleWrapping = prefs.titleWrapping;
         if (!total) {
             contentEl.innerHTML = `<div class="syfe-pbrowser__empty">没有匹配的笔记。可以调整搜索/筛选规则，或为 Markdown 添加 YAML frontmatter，例如 <code>status: reading</code>。</div>`;
         } else if (prefs.view === "list") {

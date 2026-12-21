@@ -131,6 +131,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                         <option value="voxtral">Mistral Voxtral</option>
                         <option value="deepgram">Deepgram</option>
                         <option value="gemini">Google Gemini</option>
+                        <option value="local">本地 whisper.cpp（桌面，离线）</option>
                     </select>
                 </label>
                 <label>模型
@@ -142,6 +143,21 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
                 <label>API Key
                     <input class="b3-text-field" id="syfe-transcribe-apikey" type="password" placeholder="sk-…">
                 </label>
+                <div class="syfe-audio-transcribe__local" id="syfe-transcribe-local" hidden>
+                    <label>whisper-cli 可执行文件路径
+                        <input class="b3-text-field" id="syfe-transcribe-local-bin" placeholder="D:\\tools\\whisper.cpp\\whisper-cli.exe" autocomplete="off">
+                    </label>
+                    <label>whisper.cpp 模型路径（ggml）
+                        <input class="b3-text-field" id="syfe-transcribe-local-model" placeholder="D:\\models\\ggml-base.bin" autocomplete="off">
+                    </label>
+                    <label>本地运行超时（分钟，1–720）
+                        <input class="b3-text-field" id="syfe-transcribe-local-timeout" type="number" min="1" max="720" step="1" value="120">
+                    </label>
+                    <label>额外参数（可选，如 --threads 8）
+                        <input class="b3-text-field" id="syfe-transcribe-local-extra" placeholder="--threads 8" autocomplete="off">
+                    </label>
+                    <div class="syfe-audio-transcribe__hint">本地 whisper.cpp 仅桌面端可用：调用本机 whisper-cli 离线转写，无需 API Key 与网络；实时转写复用同一目录下的 whisper-server.exe 与所选模型。</div>
+                </div>
                 <label>语言（留空自动检测）
                     <input class="b3-text-field" id="syfe-transcribe-language" placeholder="zh / en / ja…">
                 </label>
@@ -348,7 +364,7 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             </div>
             <div class="syfe-audio-transcribe__preview-head">输出预览 <span>随上方「输出格式」与编辑内容更新</span></div>
             <textarea class="b3-text-field syfe-audio-transcribe__result" id="syfe-transcribe-result" readonly placeholder="转写结果会显示在这里…"></textarea>
-            <div class="syfe-audio-transcribe__hint">OpenAI 兼容：POST <code>/audio/transcriptions</code>（OpenAI / Groq / Mistral Voxtral 等）；Deepgram：<code>/listen</code>；Gemini：<code>:generateContent</code>。转写结果会另存为新文件，不修改原音频。</div>
+            <div class="syfe-audio-transcribe__hint">OpenAI 兼容：POST <code>/audio/transcriptions</code>（OpenAI / Groq 等）；Deepgram：<code>/listen</code>；Gemini：<code>:generateContent</code>；本地 whisper.cpp：调用本机 whisper-cli（离线、免费）。转写结果会另存为新文件，不修改原音频。</div>
         </div>`,
         width: "920px",
         height: "88vh",
@@ -358,6 +374,11 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
     const modelInput = el.querySelector("#syfe-transcribe-model") as HTMLInputElement;
     const baseInput = el.querySelector("#syfe-transcribe-baseurl") as HTMLInputElement;
     const keyInput = el.querySelector("#syfe-transcribe-apikey") as HTMLInputElement;
+    const localBoxEl = el.querySelector("#syfe-transcribe-local") as HTMLElement;
+    const localBinInput = el.querySelector("#syfe-transcribe-local-bin") as HTMLInputElement;
+    const localModelInput = el.querySelector("#syfe-transcribe-local-model") as HTMLInputElement;
+    const localTimeoutInput = el.querySelector("#syfe-transcribe-local-timeout") as HTMLInputElement;
+    const localExtraInput = el.querySelector("#syfe-transcribe-local-extra") as HTMLInputElement;
     const langInput = el.querySelector("#syfe-transcribe-language") as HTMLInputElement;
     const formatSel = el.querySelector("#syfe-transcribe-format") as HTMLSelectElement;
     const outDirInput = el.querySelector("#syfe-transcribe-outdir") as HTMLInputElement;
@@ -512,6 +533,10 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             quickNoteBaseUrl: loaded.quickNoteBaseUrl || "",
             quickNoteApiKey: loaded.quickNoteApiKey || "",
             quickNoteModel: loaded.quickNoteModel || "",
+            localWhisperBinaryPath: localBinInput.value.trim(),
+            localWhisperModelPath: localModelInput.value.trim(),
+            localWhisperExtraArgs: localExtraInput.value.trim(),
+            localWhisperTimeoutMinutes: Number(localTimeoutInput.value),
             language: langInput.value.trim(),
             diarize: diarizeInput.checked,
             outputFormat: formatSel.value as AudioTranscribeSettings["outputFormat"],
@@ -542,6 +567,17 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             llmCustomPrompt: customPromptInput.value.trim(),
             llmMaxTokens: Number(llmTokensInput.value),
         };
+    };
+
+    const syncEngineFields = () => {
+        const local = engineSel.value === "local";
+        if (localBoxEl) localBoxEl.hidden = !local;
+        baseInput.disabled = local;
+        keyInput.disabled = local;
+        modelInput.disabled = local;
+        baseInput.placeholder = local ? "本地引擎无需接口地址" : "https://api.openai.com/v1";
+        keyInput.placeholder = local ? "本地引擎无需 API Key" : "sk-…";
+        modelInput.placeholder = local ? "local" : "whisper-1";
     };
 
     const updatePostOptsVisibility = () => {
@@ -589,6 +625,11 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         baseInput.value = s.baseUrl;
         keyInput.value = s.apiKey;
         modelInput.value = s.model;
+        localBinInput.value = s.localWhisperBinaryPath || "";
+        localModelInput.value = s.localWhisperModelPath || "";
+        localTimeoutInput.value = String(s.localWhisperTimeoutMinutes || 120);
+        localExtraInput.value = s.localWhisperExtraArgs || "";
+        syncEngineFields();
         langInput.value = s.language;
         formatSel.value = s.outputFormat;
         outDirInput.value = s.outputDir;
@@ -1451,10 +1492,16 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
         if (!baseNow || baseNow === prev.baseUrl) baseInput.value = nextDef.baseUrl;
         if (!modelNow || modelNow === prev.model) modelInput.value = nextDef.model;
         loaded = {...loaded, engine: next};
+        syncEngineFields();
         statusEl.textContent = `已切换为 ${nextDef.label}`;
         keepMoreOpenWhenEngineBlocked();
         void updateCostInfo();
     });
+
+    localBinInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
+    localModelInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
+    localTimeoutInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
+    localExtraInput.addEventListener("change", keepMoreOpenWhenEngineBlocked);
 
     formatSel.addEventListener("change", () => {
         renderPreview();
