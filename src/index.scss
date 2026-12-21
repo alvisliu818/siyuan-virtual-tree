@@ -31212,6 +31212,17 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
     cursor: pointer;
 }
 .syfe-media-embed__rewind:hover { background: var(--b3-theme-primary-lightest); }
+.syfe-media-embed__step-mode { min-width: 34px; font-variant-numeric: tabular-nums; }
+.syfe-media-embed__insert-timestamp {
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 11px;
+    padding: 2px 6px;
+    cursor: pointer;
+}
+.syfe-media-embed__insert-timestamp:hover { background: var(--b3-theme-primary-lightest); }
 
 /* 0.6.166 Templater 完整 API 弹窗 */
 .syfe-tpl-suggester__item.is-active { background: var(--b3-list-hover); }

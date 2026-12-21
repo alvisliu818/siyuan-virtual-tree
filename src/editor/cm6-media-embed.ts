@@ -14,8 +14,17 @@
 // 其余 URL 显示可打开的链接卡片。不下载媒体，不解析平台元数据。
 import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+import {showMessage} from "siyuan";
 import {parseMediaEmbedBlock, type MediaEmbedSpec} from "../utils/media-embed";
 import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
+import {parseKeyframes} from "../utils/media-keyframes";
+import {
+    computeMediaStepTarget,
+    cycleMediaStepMode,
+    mediaStepLabel,
+    type MediaStepMode,
+} from "../utils/media-player-step";
+import {planMediaQueueInsertion} from "../utils/media-timestamp-queue";
 
 const OPEN_FENCE = /^\s*```\s*media\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -165,18 +174,111 @@ function makeControlButton(className: string, text: string, title: string): HTML
     return btn;
 }
 
+interface MediaControlOptions {
+    /** 惰性读取视频容器字节（用于解析关键帧时间表） */
+    loadKeyframes?: () => Promise<ArrayBuffer | null>;
+    /** 将当前播放时间插入笔记内媒体嵌入行下方的时间戳队列 */
+    onInsertTimestamp?: () => void;
+}
+
+function readLocalBytes(path: string | null | undefined): Promise<ArrayBuffer | null> {
+    if (!path) return Promise.resolve(null);
+    try {
+        const fs = (window as any).require?.("fs");
+        if (!fs?.promises?.readFile) return Promise.resolve(null);
+        return Promise.resolve(fs.promises.readFile(path)).then((buf: any) => {
+            const bytes: Uint8Array = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+            return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+        }).catch(() => null);
+    } catch {
+        return Promise.resolve(null);
+    }
+}
+
+/** 找到当前媒体块在文档中对应的结束围栏行（0-based）；用块源码匹配并尽量靠近点击位置。 */
+function findMediaBlockEndLine(view: EditorView, wrap: HTMLElement, source: string): number {
+    const doc = view.state.doc;
+    const sourceLines = String(source || "").split("\n");
+    let pos = 0;
+    try {
+        pos = view.posAtDOM(wrap);
+    } catch {
+        pos = 0;
+    }
+    let best = -1;
+    let bestDistance = Infinity;
+    for (let n = 1; n <= doc.lines; n++) {
+        if (!OPEN_FENCE.test(doc.line(n).text)) continue;
+        const closeLine = n + sourceLines.length + 1;
+        if (closeLine > doc.lines) continue;
+        let matched = true;
+        for (let j = 0; j < sourceLines.length; j++) {
+            if (doc.line(n + 1 + j).text !== sourceLines[j]) {
+                matched = false;
+                break;
+            }
+        }
+        if (!matched || !CLOSE_FENCE.test(doc.line(closeLine).text)) continue;
+        const start = doc.line(n).from;
+        const end = doc.line(closeLine).to;
+        const distance = pos >= start && pos <= end ? 0 : Math.min(Math.abs(pos - start), Math.abs(pos - end));
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            best = closeLine - 1;
+        }
+    }
+    return best;
+}
+
+function insertTimestampToQueue(view: EditorView, wrap: HTMLElement, media: HTMLMediaElement, source: string): void {
+    if (!view || !view.state) return;
+    const mediaLine = findMediaBlockEndLine(view, wrap, source);
+    if (mediaLine < 0) {
+        showMessage("无法定位媒体嵌入行，未插入时间戳", 2200, "error");
+        return;
+    }
+    const seconds = Number.isFinite(media.currentTime) ? media.currentTime : 0;
+    const plan = planMediaQueueInsertion(view.state.doc.toString(), mediaLine, seconds);
+    if (!plan.foundMedia) {
+        showMessage("无法定位媒体嵌入行，未插入时间戳", 2200, "error");
+        return;
+    }
+    if (plan.duplicate) {
+        showMessage(`${plan.timeText} 已在时间戳队列中`, 1800, "info");
+        return;
+    }
+    if (!plan.changed) {
+        showMessage("未插入时间戳", 1800, "info");
+        return;
+    }
+    view.dispatch({
+        changes: {from: plan.insertPos, insert: plan.insert},
+        selection: {anchor: plan.insertPos + plan.insert.length},
+    });
+    showMessage(`已插入时间戳 ${plan.timeText}`, 1800, "info");
+}
+
 function buildMediaControls(
     media: HTMLMediaElement,
     spec: MediaEmbedSpec,
     kind: "video" | "audio",
     wrap: HTMLElement,
     rangeState: {loop: boolean},
+    options: MediaControlOptions = {},
 ): {bar: HTMLElement; settingsBtn: HTMLButtonElement} {
     const bar = document.createElement("div");
     bar.className = "syfe-media-embed__controls";
     bar.dataset.kind = kind;
 
     const playBtn = makeControlButton("syfe-media-embed__play", "▶", "播放");
+    let stepMode: MediaStepMode = "5s";
+    let keyframes: number[] | null = null;
+    let keyframesLoading = false;
+    let measuredFrameDuration: number | null = null;
+    let frameTrackingBound = false;
+    const stepBackBtn = kind === "video" ? makeControlButton("syfe-media-embed__step-back", "«", "步进后退") : null;
+    const stepModeBtn = kind === "video" ? makeControlButton("syfe-media-embed__step-mode", "5秒", "切换步进：5秒 → 帧 → 关键帧") : null;
+    const stepFwdBtn = kind === "video" ? makeControlButton("syfe-media-embed__step-fwd", "»", "步进前进") : null;
     const curEl = document.createElement("span");
     curEl.className = "syfe-media-embed__time syfe-media-embed__time--cur";
     curEl.textContent = "0:00";
@@ -253,6 +355,23 @@ function buildMediaControls(
         syncTime();
     });
     panel.appendChild(rewindBtn);
+    let insertTimestampBtn: HTMLButtonElement | null = null;
+    if (options.onInsertTimestamp) {
+        insertTimestampBtn = document.createElement("button");
+        insertTimestampBtn.type = "button";
+        insertTimestampBtn.className = "syfe-media-embed__insert-timestamp";
+        insertTimestampBtn.textContent = "⏱ 插入当前时间戳";
+        insertTimestampBtn.title = "把当前播放时间按顺序插入本媒体行下方的时间戳队列";
+        insertTimestampBtn.addEventListener("mousedown", (e) => e.preventDefault());
+        insertTimestampBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            options.onInsertTimestamp?.();
+            panel.hidden = true;
+            settingsBtn.classList.remove("is-on");
+        });
+        panel.appendChild(insertTimestampBtn);
+    }
 
     const syncTime = () => {
         const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
@@ -283,6 +402,60 @@ function buildMediaControls(
             rate.appendChild(opt);
         }
         rate.value = String(curRate);
+    };
+    const syncStepMode = () => {
+        if (!stepModeBtn) return;
+        stepModeBtn.textContent = mediaStepLabel(stepMode);
+        stepModeBtn.title = `当前步进：${mediaStepLabel(stepMode)}；点击切换（5秒 → 帧 → 关键帧）`;
+        stepModeBtn.dataset.mode = stepMode;
+    };
+    const ensureKeyframes = () => {
+        if (keyframes !== null || keyframesLoading || !options.loadKeyframes) return;
+        keyframesLoading = true;
+        void Promise.resolve(options.loadKeyframes()).then((bytes) => {
+            keyframes = bytes ? parseKeyframes(bytes).sort((a, b) => a - b) : [];
+        }).catch(() => {
+            keyframes = [];
+        }).finally(() => {
+            keyframesLoading = false;
+        });
+    };
+    const stepBy = (dir: 1 | -1) => {
+        const duration = Number.isFinite(media.duration) && media.duration > 0 ? media.duration : 0;
+        if (duration <= 0) return;
+        if (stepMode === "keyframe") ensureKeyframes();
+        const target = computeMediaStepTarget({
+            currentTime: media.currentTime,
+            duration,
+            mode: stepMode,
+            dir,
+            keyframes,
+            frameDuration: measuredFrameDuration,
+        });
+        try { media.currentTime = target; } catch { /* 元数据未就绪 */ }
+        syncTime();
+    };
+    const bindFrameTracking = () => {
+        if (kind !== "video" || frameTrackingBound) return;
+        const video = media as HTMLVideoElement & {
+            requestVideoFrameCallback?: (cb: (now: number, metadata: {mediaTime?: number}) => void) => number;
+        };
+        if (typeof video.requestVideoFrameCallback !== "function") return;
+        frameTrackingBound = true;
+        let lastMediaTime: number | null = null;
+        const onFrame = (_now: number, metadata: {mediaTime?: number}) => {
+            if (!wrap.isConnected) return;
+            const mt = Number(metadata?.mediaTime);
+            if (Number.isFinite(mt)) {
+                if (lastMediaTime !== null && mt > lastMediaTime) {
+                    const delta = mt - lastMediaTime;
+                    if (delta > 0.004 && delta < 0.2) measuredFrameDuration = delta;
+                }
+                lastMediaTime = mt;
+            }
+            try { video.requestVideoFrameCallback?.(onFrame); } catch { /* 忽略 */ }
+        };
+        try { video.requestVideoFrameCallback(onFrame); } catch { /* 忽略 */ }
     };
 
     playBtn.addEventListener("click", (e) => {
@@ -341,19 +514,46 @@ function buildMediaControls(
         settingsBtn.classList.toggle("is-on", !panel.hidden);
     });
     panel.addEventListener("click", (e) => e.stopPropagation());
+    if (stepBackBtn) {
+        stepBackBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stepBy(-1);
+        });
+    }
+    if (stepFwdBtn) {
+        stepFwdBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stepBy(1);
+        });
+    }
+    if (stepModeBtn) {
+        stepModeBtn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            stepMode = cycleMediaStepMode(stepMode, 1);
+            if (stepMode === "keyframe") ensureKeyframes();
+            syncStepMode();
+        });
+    }
 
     media.addEventListener("loadedmetadata", () => { syncTime(); syncRate(); });
     media.addEventListener("durationchange", syncTime);
     media.addEventListener("timeupdate", syncTime);
     media.addEventListener("seeked", syncTime);
-    media.addEventListener("play", syncPlay);
+    media.addEventListener("play", () => { syncPlay(); bindFrameTracking(); });
     media.addEventListener("pause", syncPlay);
     media.addEventListener("ended", syncPlay);
+    media.addEventListener("playing", bindFrameTracking);
     media.addEventListener("volumechange", syncVolume);
     media.addEventListener("ratechange", syncRate);
     media.playbackRate = preferredEmbedRate;
 
     bar.appendChild(playBtn);
+    if (stepBackBtn) bar.appendChild(stepBackBtn);
+    if (stepModeBtn) bar.appendChild(stepModeBtn);
+    if (stepFwdBtn) bar.appendChild(stepFwdBtn);
     bar.appendChild(curEl);
     bar.appendChild(seekWrap);
     bar.appendChild(durEl);
@@ -389,7 +589,23 @@ function buildMediaControls(
     syncPlay();
     syncVolume();
     syncRate();
-    (wrap as any).__syfeMediaControls = {bar, settingsBtn, playBtn, seek, volume, rate};
+    syncStepMode();
+    (wrap as any).__syfeMediaControls = {
+        bar,
+        settingsBtn,
+        playBtn,
+        seek,
+        volume,
+        rate,
+        stepBackBtn,
+        stepModeBtn,
+        stepFwdBtn,
+        insertTimestampBtn,
+        getStepMode: () => stepMode,
+        getKeyframes: () => keyframes,
+        getMeasuredFrameDuration: () => measuredFrameDuration,
+        stepBy,
+    };
     return {bar, settingsBtn};
 }
 
@@ -439,7 +655,7 @@ class MediaEmbedWidget extends WidgetType {
         });
     }
 
-    toDOM(): HTMLElement {
+    toDOM(view: EditorView): HTMLElement {
         const wrap = document.createElement("div");
         wrap.className = "syfe-media-embed";
         wrap.contentEditable = "false";
@@ -564,7 +780,12 @@ class MediaEmbedWidget extends WidgetType {
             });
             media.addEventListener("timeupdate", () => rangeEnded(media));
             stage.appendChild(media);
-            const controls = buildMediaControls(media, spec, kind, wrap, rangeState);
+            const controls = buildMediaControls(media, spec, kind, wrap, rangeState, {
+                loadKeyframes: spec.local
+                    ? () => readLocalBytes(this.resolvePath?.(spec.url))
+                    : undefined,
+                onInsertTimestamp: () => insertTimestampToQueue(view, wrap, media, this.source),
+            });
             controlsBar = controls.bar;
             settingsBtn = controls.settingsBtn;
             wrap.appendChild(stage);

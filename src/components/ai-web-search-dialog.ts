@@ -17,10 +17,17 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
         title: "联网搜索设置",
         width: "620px",
         content: `<div class="b3-dialog__content syfe-websearch">
-            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的服务。内置搜索无需 API Key（DuckDuckGo → Wikipedia）；Tavily / Brave 使用各自 API Key，失败时不会自动回退。桌面端会优先复用「AI 模型管理 → 网络代理」中的显式代理与排除列表；未配置时沿用系统 / 环境 / 思源代理。</div>
-            <label class="syfe-websearch__field">搜索服务
+            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的模式与服务。内置搜索无需 API Key（DuckDuckGo → Wikipedia）；Tavily / Brave 使用各自 API Key，失败时不会自动回退。桌面端会优先复用「AI 模型管理 → 网络代理」中的显式代理与排除列表；未配置时沿用系统 / 环境 / 思源代理。</div>
+            <label class="syfe-websearch__field">搜索模式
+                <select class="b3-select fn__block" id="syfe-websearch-mode">
+                    <option value="auto">自动（按下方搜索服务；旧配置兼容）</option>
+                    <option value="native">仅内置免 Key（native）</option>
+                    <option value="external">仅外部提供商（external：Tavily / Brave）</option>
+                </select>
+            </label>
+            <label class="syfe-websearch__field">外部搜索服务
                 <select class="b3-select fn__block" id="syfe-websearch-provider">
-                    <option value="auto">内置免 Key（DuckDuckGo / Wikipedia）</option>
+                    <option value="auto">自动：内置模式忽略；外部模式取已填 Key 的提供商</option>
                     <option value="tavily">Tavily Search</option>
                     <option value="brave">Brave Search</option>
                 </select>
@@ -45,6 +52,7 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
     });
     const root = dialog.element;
     const $ = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
+    const modeEl = $<HTMLSelectElement>("#syfe-websearch-mode");
     const providerEl = $<HTMLSelectElement>("#syfe-websearch-provider");
     const tavilyEl = $<HTMLInputElement>("#syfe-websearch-tavily-key");
     const braveEl = $<HTMLInputElement>("#syfe-websearch-brave-key");
@@ -54,15 +62,30 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
 
     const configFromForm = (): AiWebSearchConfig => normalizeAiWebSearchConfig({
         version: 1,
+        mode: modeEl.value,
         provider: providerEl.value,
         tavilyApiKey: tavilyEl.value,
         braveApiKey: braveEl.value,
     });
 
     const fill = (config: AiWebSearchConfig) => {
+        modeEl.value = config.mode || "auto";
         providerEl.value = config.provider;
         tavilyEl.value = config.tavilyApiKey;
         braveEl.value = config.braveApiKey;
+    };
+
+    const validate = (config: AiWebSearchConfig): string | null => {
+        if (config.mode === "native") return null;
+        if (config.mode === "external") {
+            if (config.provider === "tavily" && !config.tavilyApiKey) return "外部模式选择 Tavily 时请填写 Tavily API Key";
+            if (config.provider === "brave" && !config.braveApiKey) return "外部模式选择 Brave 时请填写 Brave Search API Key";
+            if (config.provider === "auto" && !config.tavilyApiKey && !config.braveApiKey) return "外部模式至少填写 Tavily 或 Brave 的 API Key";
+            return null;
+        }
+        if (config.provider === "tavily" && !config.tavilyApiKey) return "请填写 Tavily API Key，或将搜索服务切回内置搜索";
+        if (config.provider === "brave" && !config.braveApiKey) return "请填写 Brave Search API Key，或将搜索服务切回内置搜索";
+        return null;
     };
 
     void loadAiWebSearchConfig().then(fill).catch(e => {
@@ -71,12 +94,9 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
 
     $<HTMLButtonElement>("#syfe-websearch-save").addEventListener("click", async () => {
         const config = configFromForm();
-        if (config.provider === "tavily" && !config.tavilyApiKey) {
-            showMessage("请填写 Tavily API Key，或将搜索服务切回内置搜索", 2400, "error");
-            return;
-        }
-        if (config.provider === "brave" && !config.braveApiKey) {
-            showMessage("请填写 Brave Search API Key，或将搜索服务切回内置搜索", 2400, "error");
+        const invalid = validate(config);
+        if (invalid) {
+            showMessage(invalid, 2600, "error");
             return;
         }
         try {
@@ -96,12 +116,9 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
             return;
         }
         const config = configFromForm();
-        if (config.provider === "tavily" && !config.tavilyApiKey) {
-            statusEl.textContent = "Tavily API Key 未填写";
-            return;
-        }
-        if (config.provider === "brave" && !config.braveApiKey) {
-            statusEl.textContent = "Brave Search API Key 未填写";
+        const invalid = validate(config);
+        if (invalid) {
+            statusEl.textContent = invalid;
             return;
         }
         testBtn.disabled = true;

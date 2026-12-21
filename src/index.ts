@@ -348,7 +348,9 @@ import {
     loadLivesyncConfig,
     maskLivesyncSettings,
     normalizeLivesyncChangesFeedMode,
+    normalizeLivesyncCustomHeaders,
     parseLivesyncChangesFeed,
+    parseLivesyncCustomHeaders,
     resolveLivesyncConflict,
     restartLivesyncRuntime,
     restoreLivesyncHistory,
@@ -636,7 +638,8 @@ import {
     serializeSidecarMarkers,
 } from "./utils/media-sidecar";
 import {parseKeyframes} from "./utils/media-keyframes";
-import {insertTimestampIntoMediaQueue, extractTimestampQueue} from "./utils/media-timestamp-queue";
+import {insertTimestampIntoMediaQueue, extractTimestampQueue, planMediaQueueInsertion} from "./utils/media-timestamp-queue";
+import {computeMediaStepTarget, cycleMediaStepMode, mediaStepLabel} from "./utils/media-player-step";
 import {
     AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
     VOXTRAL_DIRECT_EXTENSIONS,
@@ -964,6 +967,8 @@ import {
     parseBraveResponse,
     parseTavilyResponse,
     requestTextSmart,
+    resolveAiWebSearchExternalProvider,
+    resolveAiWebSearchMode,
     resolveWebSearchProxy,
     saveAiWebSearchConfig,
     searchWebConfigured,
@@ -10071,6 +10076,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return searchWebConfigured(query, max, config ? normalizeAiWebSearchConfig(config) : undefined);
     }
 
+    webSearchModeResolveForTest(raw: Record<string, any>) {
+        const config = normalizeAiWebSearchConfig(raw || {});
+        return {
+            config,
+            mode: resolveAiWebSearchMode(config),
+            externalProvider: resolveAiWebSearchExternalProvider(config),
+        };
+    }
+
     // 测试/诊断用:联网搜索显式代理覆盖与受控文本请求（不改变持久化配置）
     setWebSearchProxyForTest(proxyUrl: string, proxyBypass = "", proxyTls: {proxyCaPath?: string; proxyClientCertPath?: string; proxyClientKeyPath?: string} = {}): void {
         setWebSearchProxyOverrideForTest(proxyUrl, proxyBypass, proxyTls);
@@ -15038,6 +15052,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             buildPath: buildLivesyncChangesFeedPath,
             parseResponse: parseLivesyncChangesFeed,
         };
+    }
+
+    livesyncCustomHeadersHelpersForTest() {
+        return {
+            parse: parseLivesyncCustomHeaders,
+            normalize: normalizeLivesyncCustomHeaders,
+            mask: (settings: any) => maskLivesyncSettings(settings),
+        };
+    }
+
+    mediaStepHelpersForTest(input: any) {
+        const mode = input?.mode === "frame" || input?.mode === "keyframe" || input?.mode === "5s" ? input.mode : "5s";
+        return {
+            target: computeMediaStepTarget({...input, mode}),
+            label: mediaStepLabel(mode),
+            next: cycleMediaStepMode(mode, 1),
+            prev: cycleMediaStepMode(mode, -1),
+        };
+    }
+
+    planMediaQueueInsertionForTest(text: string, mediaLine: number, seconds: number) {
+        return planMediaQueueInsertion(text, mediaLine, seconds);
     }
 }
 
