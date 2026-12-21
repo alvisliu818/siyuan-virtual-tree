@@ -620,10 +620,12 @@ export async function createAttachmentSidecar(plugin: Plugin, path: string, opti
             if (pdfMeta.title) pdfLines.push(`pdf_title: ${yamlString(pdfMeta.title)}`);
             if (pdfMeta.author) pdfLines.push(`pdf_author: ${yamlString(pdfMeta.author)}`);
             if (pdfMeta.subject) pdfLines.push(`pdf_subject: ${yamlString(pdfMeta.subject)}`);
+            if (pdfMeta.keywords?.length) pdfLines.push(`pdf_keywords: [${pdfMeta.keywords.map(yamlString).join(", ")}]`);
             if (pdfMeta.producer) pdfLines.push(`pdf_producer: ${yamlString(pdfMeta.producer)}`);
             if (pdfMeta.creationDate) pdfLines.push(`pdf_created: ${yamlString(pdfMeta.creationDate)}`);
+            if (pdfMeta.modificationDate) pdfLines.push(`pdf_modified: ${yamlString(pdfMeta.modificationDate)}`);
         }
-        const tags = dedupeTags([...(options.tags || []), ...exifTags]);
+        const tags = dedupeTags([...(options.tags || []), ...exifTags, ...(pdfMeta?.keywords || [])]);
         const source = String(options.source || "").trim();
         let description = String(options.description || "").trim() || exifDescription;
         const title = exifTitle || (pdfMeta?.title || "").trim() || name;

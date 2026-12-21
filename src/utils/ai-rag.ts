@@ -8,7 +8,15 @@
 import {readBinaryFile, readDir, readTextFile} from "../api/file";
 import {httpRequest} from "../api/http";
 import {PDFDocument} from "pdf-lib";
-import {isNativeFsAvailable, nativeReadDir, nativeReadTextFile} from "../api/native-fs";
+import {
+    isNativeFsAvailable,
+    nativeReadBinaryFile,
+    nativeReadDir,
+    nativeReadTextFile,
+    nativeStat,
+    nativeWriteBinaryFile,
+    nativeWriteFile,
+} from "../api/native-fs";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {vectorizeText, vectorQueryTerms, VECTOR_DIM} from "./vector-search";
 import {loadLocalStateJson, removeLocalState, saveLocalStateJson} from "./local-state";
@@ -383,6 +391,8 @@ export interface AiRagConfig {
     multimodalIndex: boolean;
     /** 是否在当前检索中合并检索全部内部索引。 */
     searchAllIndexes: boolean;
+    /** 外部只读索引目录（每项包含参考格式 index.json + vectors.bin）；非空时禁用本地同步。 */
+    externalIndexPaths: string[];
 }
 
 export interface AiRagConfigStore {
@@ -400,6 +410,8 @@ export interface RagChunk {
     end: number;
     /** 来源内容类型：图片可触发多模态判定，PDF/Office 使用提取文本 */
     contentType?: RagContentType;
+    /** 外部索引携带的页码/范围标签 */
+    pageLabel?: string;
 }
 
 export interface AiRagFileEntry {
@@ -418,6 +430,11 @@ export interface AiRagIndex {
     embeddingMode?: string;
     embeddingModel?: string;
     multimodal?: boolean;
+    /** 外部只读索引标记与向量维度 */
+    external?: boolean;
+    dimension?: number;
+    externalPaths?: string[];
+    externalErrors?: string[];
     files: AiRagFileEntry[];
 }
 
@@ -489,6 +506,7 @@ export function defaultAiRagConfig(): AiRagConfig {
         embeddingDimensions: 0,
         multimodalIndex: false,
         searchAllIndexes: false,
+        externalIndexPaths: [],
     };
 }
 
@@ -506,6 +524,24 @@ function sanitizeStringList(raw: unknown, max = 40): string[] {
         if (!s || out.includes(s)) continue;
         out.push(s.slice(0, 240));
         if (out.length >= max) break;
+    }
+    return out;
+}
+
+export function parseExternalIndexPaths(value: unknown): string[] {
+    const items: string[] = [];
+    if (Array.isArray(value)) {
+        for (const v of value) items.push(String(v ?? ""));
+    } else if (typeof value === "string") {
+        items.push(...value.split(/[\r\n;]+/));
+    }
+    const out: string[] = [];
+    for (const item of items) {
+        const raw = item.trim().replace(/^["']|["']$/g, "").trim();
+        const path = raw.replace(/\\/g, "/").replace(/\/+$/, "").slice(0, 500);
+        if (!path || out.includes(path)) continue;
+        out.push(path);
+        if (out.length >= 20) break;
     }
     return out;
 }
@@ -551,6 +587,9 @@ export function normalizeAiRagConfig(raw: any): AiRagConfig {
         embeddingDimensions: clampInt(raw?.embeddingDimensions, 0, 8192, def.embeddingDimensions),
         multimodalIndex: raw?.multimodalIndex === true || raw?.indexMultimodal === true,
         searchAllIndexes: raw?.searchAllIndexes === true,
+        externalIndexPaths: parseExternalIndexPaths(
+            Array.isArray(raw?.externalIndexPaths) ? raw.externalIndexPaths : (raw?.externalIndexPath ?? raw?.externalIndexPaths),
+        ),
     };
 }
 
@@ -637,10 +676,14 @@ export async function saveAiRagConfig(raw: AiRagConfig, profile?: string): Promi
     const name = profile ? normalizeAiRagProfileName(profile) : store.active;
     const config = normalizeAiRagConfig(raw);
     const profiles = {...store.profiles};
-    if (!profiles[name] && Object.keys(profiles).length && name !== DEFAULT_RAG_PROFILE) {
+    const prevConfig = profiles[name];
+    if (!prevConfig && Object.keys(profiles).length && name !== DEFAULT_RAG_PROFILE) {
         profiles[name] = config;
     } else {
         profiles[name] = config;
+    }
+    if (!prevConfig || JSON.stringify(prevConfig.externalIndexPaths || []) !== JSON.stringify(config.externalIndexPaths || [])) {
+        dropProfileRagCaches(name);
     }
     const active = store.active || DEFAULT_RAG_PROFILE;
     await saveAiRagStore({version: 2, active: profiles[active] ? active : name, profiles});
@@ -676,8 +719,12 @@ export async function renameAiRagProfile(oldName: string, newName: string): Prom
     if (store.profiles[to]) return {ok: false, name: to, error: "索引名称已存在"};
     const profiles: Record<string, AiRagConfig> = {};
     for (const [key, value] of Object.entries(store.profiles)) profiles[key === from ? to : key] = value;
-    const oldIndex = await loadAiRagIndex(true, from);
-    if (oldIndex) await saveAiRagIndex(oldIndex, to);
+    const fromConfig = store.profiles[from];
+    const usesExternal = (fromConfig?.externalIndexPaths?.length || 0) > 0;
+    if (!usesExternal) {
+        const oldIndex = await loadAiRagIndex(true, from);
+        if (oldIndex) await saveAiRagIndex(oldIndex, to);
+    }
     await removeLocalState(ragIndexFileFor(from));
     dropProfileRagCaches(from);
     await saveAiRagStore({version: 2, active: store.active === from ? to : store.active, profiles});
@@ -749,9 +796,302 @@ function sanitizeRagIndex(raw: any): AiRagIndex | null {
     };
 }
 
-export async function loadAiRagIndex(force = false, profile?: string): Promise<AiRagIndex | null> {
+export interface ExternalRagPackSummary {
+    dir: string;
+    files: number;
+    chunks: number;
+    dimension: number;
+    embeddingModel: string;
+    indexMultimodal: boolean;
+}
+
+interface ExternalRagPack {
+    index: AiRagIndex;
+    rawEmbeddingModel: string;
+    updatedAt: number;
+}
+
+function externalIndexPathsOf(config: AiRagConfig): string[] {
+    return parseExternalIndexPaths(config.externalIndexPaths || []);
+}
+
+function externalPathsStamp(paths: string[]): number {
+    let stamp = 0;
+    for (const dir of paths) {
+        for (const name of ["index.json", "vectors.bin"]) {
+            const st = nativeStat(`${dir}/${name}`);
+            if (st && Number.isFinite(st.mtimeMs)) stamp = Math.max(stamp, st.mtimeMs);
+        }
+    }
+    return stamp;
+}
+
+function normalizeExternalRagJson(raw: any): {
+    meta: Array<{filePath: string; chunkIndex: number; text: string; contentType?: RagContentType; pageLabel?: string}>;
+    dimension: number;
+    fileChecksums: Record<string, string>;
+    embeddingModel: string;
+    chunkSize: number;
+    chunkOverlap: number;
+    indexMultimodal: boolean;
+} | null {
+    if (!raw || typeof raw !== "object" || !Array.isArray(raw.meta)) return null;
+    const dimRaw = Math.floor(Number(raw.dimension));
+    if (!Number.isFinite(dimRaw) || dimRaw <= 0 || dimRaw > 8192) return null;
+    const dimension = dimRaw;
+    const meta: Array<{filePath: string; chunkIndex: number; text: string; contentType?: RagContentType; pageLabel?: string}> = [];
+    for (const item of raw.meta) {
+        const filePath = String(item?.filePath ?? item?.file_path ?? "").trim();
+        const text = String(item?.text ?? "").trim();
+        if (!filePath || !text) continue;
+        const contentType = normalizeRagContentType(item?.contentType ?? item?.content_type);
+        const pageLabel = String(item?.pageLabel ?? item?.page_label ?? "").trim();
+        meta.push({
+            filePath,
+            chunkIndex: clampInt(item?.chunkIndex ?? item?.chunk_index, 0, 1_000_000, meta.length),
+            text,
+            ...(contentType !== "text" ? {contentType} : {}),
+            ...(pageLabel ? {pageLabel} : {}),
+        });
+    }
+    if (!meta.length) return null;
+    const checksums: Record<string, string> = {};
+    const rawChecksums = raw.fileChecksums ?? raw.file_checksums;
+    if (rawChecksums && typeof rawChecksums === "object") {
+        for (const [k, v] of Object.entries<any>(rawChecksums)) checksums[String(k)] = String(v ?? "");
+    }
+    return {
+        meta,
+        dimension,
+        fileChecksums: checksums,
+        embeddingModel: String(raw.embeddingModel ?? raw.embedding_model ?? "").trim(),
+        chunkSize: clampInt(raw.chunkSize ?? raw.chunk_size, MIN_CHUNK_SIZE, MAX_CHUNK_SIZE, 500),
+        chunkOverlap: clampInt(raw.chunkOverlap ?? raw.chunk_overlap, 0, MAX_CHUNK_OVERLAP, 100),
+        indexMultimodal: raw.indexMultimodal === true || raw.index_multimodal === true,
+    };
+}
+
+function readLittleEndianFloat32(buf: ArrayBuffer): Float32Array {
+    const count = Math.floor(buf.byteLength / 4);
+    const out = new Float32Array(count);
+    const view = new DataView(buf);
+    for (let i = 0; i < count; i++) out[i] = view.getFloat32(i * 4, true);
+    return out;
+}
+
+function writeLittleEndianFloat32(values: number[]): Uint8Array {
+    const buf = new ArrayBuffer(values.length * 4);
+    const view = new DataView(buf);
+    for (let i = 0; i < values.length; i++) view.setFloat32(i * 4, Number(values[i]) || 0, true);
+    return new Uint8Array(buf);
+}
+
+/** 读取参考 llm-hub 外部索引目录（index.json + vectors.bin），兼容 snake_case 元数据。 */
+export async function loadExternalRagPackFromDir(dirPath: string): Promise<ExternalRagPack> {
+    if (!isNativeFsAvailable()) throw new Error("当前环境不支持读取外部索引目录");
+    const dir = String(dirPath || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!dir) throw new Error("外部索引目录为空");
+    const sep = dir.endsWith("/") ? "" : "/";
+    const indexJsonPath = `${dir}${sep}index.json`;
+    const vectorsPath = `${dir}${sep}vectors.bin`;
+    let raw: any;
+    try {
+        raw = JSON.parse(await nativeReadTextFile(indexJsonPath));
+    } catch (e: any) {
+        throw new Error(`读取 index.json 失败：${e?.message || e}`);
+    }
+    const parsed = normalizeExternalRagJson(raw);
+    if (!parsed) throw new Error("index.json 缺少有效 meta 或 dimension");
+    let vectorsBuf: ArrayBuffer;
+    try {
+        vectorsBuf = await nativeReadBinaryFile(vectorsPath);
+    } catch (e: any) {
+        throw new Error(`读取 vectors.bin 失败：${e?.message || e}`);
+    }
+    const expectedFloats = parsed.meta.length * parsed.dimension;
+    if (vectorsBuf.byteLength < expectedFloats * 4) {
+        throw new Error(`vectors.bin 长度不足：需要 ${expectedFloats * 4} 字节，实际 ${vectorsBuf.byteLength} 字节`);
+    }
+    const floats = readLittleEndianFloat32(vectorsBuf);
+    const fileMap = new Map<string, {entry: AiRagFileEntry; texts: string[]}>();
+    for (let ordinal = 0; ordinal < parsed.meta.length; ordinal++) {
+        const meta = parsed.meta[ordinal];
+        let record = fileMap.get(meta.filePath);
+        if (!record) {
+            record = {entry: {path: meta.filePath, hash: "", chunks: [], vectors: []}, texts: []};
+            fileMap.set(meta.filePath, record);
+        }
+        const start = ordinal * parsed.dimension;
+        const vec = normalizeEmbeddingVector(Array.from(floats.subarray(start, start + parsed.dimension)));
+        const chunkPos = record.entry.chunks.length;
+        record.entry.chunks.push({
+            index: chunkPos,
+            text: meta.text,
+            start: 0,
+            end: meta.text.length,
+            ...(meta.contentType && meta.contentType !== "text" ? {contentType: meta.contentType} : {}),
+            ...(meta.pageLabel ? {pageLabel: meta.pageLabel} : {}),
+        });
+        (record.entry.vectors ||= [])[chunkPos] = vec;
+        record.texts.push(meta.text);
+    }
+    const files: AiRagFileEntry[] = [];
+    for (const {entry, texts} of fileMap.values()) {
+        entry.hash = parsed.fileChecksums[entry.path] || hashRagText(texts.join("\n"));
+        files.push(entry);
+    }
+    const idxStat = nativeStat(indexJsonPath);
+    const vecStat = nativeStat(vectorsPath);
+    const updatedAt = Math.max(Number(idxStat?.mtimeMs) || 0, Number(vecStat?.mtimeMs) || 0) || Date.now();
+    return {
+        index: {
+            version: 1,
+            updatedAt,
+            chunkSize: parsed.chunkSize,
+            chunkOverlap: parsed.chunkOverlap,
+            external: true,
+            dimension: parsed.dimension,
+            externalPaths: [dir],
+            ...(parsed.indexMultimodal ? {multimodal: true} : {}),
+            files: files.sort((a, b) => a.path.localeCompare(b.path)),
+        },
+        rawEmbeddingModel: parsed.embeddingModel,
+        updatedAt,
+    };
+}
+
+async function loadExternalRagIndexForPaths(paths: string[], config: AiRagConfig): Promise<AiRagIndex | null> {
+    const cleanPaths = parseExternalIndexPaths(paths);
+    if (!cleanPaths.length) return null;
+    const errors: string[] = [];
+    let rawModel = "";
+    let dimension = 0;
+    const fileMap = new Map<string, AiRagFileEntry>();
+    let maxUpdated = 0;
+    for (const dir of cleanPaths) {
+        let pack: ExternalRagPack;
+        try {
+            pack = await loadExternalRagPackFromDir(dir);
+        } catch (e: any) {
+            errors.push(`${dir}: ${e?.message || e}`);
+            continue;
+        }
+        const packDim = pack.index.dimension || 0;
+        if (!packDim || !pack.index.files.length) {
+            errors.push(`${dir}: 索引为空`);
+            continue;
+        }
+        if (dimension && packDim !== dimension) {
+            errors.push(`${dir}: 向量维度 ${packDim} 与已有外部索引 ${dimension} 不一致，已跳过`);
+            continue;
+        }
+        if (!dimension) dimension = packDim;
+        if (!rawModel && pack.rawEmbeddingModel) rawModel = pack.rawEmbeddingModel;
+        maxUpdated = Math.max(maxUpdated, pack.updatedAt);
+        for (const file of pack.index.files) {
+            let target = fileMap.get(file.path);
+            if (!target) {
+                target = {path: file.path, hash: file.hash, chunks: [], vectors: []};
+                fileMap.set(file.path, target);
+            }
+            for (let i = 0; i < file.chunks.length; i++) {
+                const chunkPos = target.chunks.length;
+                target.chunks.push({...file.chunks[i], index: chunkPos});
+                (target.vectors ||= [])[chunkPos] = file.vectors?.[i] || [];
+            }
+        }
+    }
+    if (!dimension || !fileMap.size) {
+        if (!errors.length) return null;
+        return {
+            version: 1,
+            updatedAt: Date.now(),
+            chunkSize: config.chunkSize,
+            chunkOverlap: config.chunkOverlap,
+            external: true,
+            dimension: 0,
+            externalPaths: cleanPaths,
+            files: [],
+            externalErrors: errors,
+        };
+    }
+    let mode = config.embeddingMode;
+    if (mode === "local" && rawModel) {
+        mode = /^(?:models\/)?gemini/i.test(rawModel) ? "gemini" : "openai";
+    }
+    const model = rawModel || (mode === "openai" ? "text-embedding-3-small" : mode === "gemini" ? "gemini-embedding-001" : "");
+    const files = [...fileMap.values()].sort((a, b) => a.path.localeCompare(b.path));
+    const anyMultimodal = files.some(f => f.chunks.some(c => !!c.contentType && c.contentType !== "text"));
+    const merged: AiRagIndex = {
+        version: 1,
+        updatedAt: maxUpdated || Date.now(),
+        chunkSize: config.chunkSize || 500,
+        chunkOverlap: config.chunkOverlap ?? 100,
+        external: true,
+        dimension,
+        externalPaths: cleanPaths,
+        embeddingMode: mode,
+        ...(model ? {embeddingModel: model} : {}),
+        ...(anyMultimodal ? {multimodal: true} : {}),
+        files,
+        ...(errors.length ? {externalErrors: errors} : {}),
+    };
+    return merged;
+}
+
+async function loadAiRagIndex(force = false, profile?: string): Promise<AiRagIndex | null> {
     const name = profile ? normalizeAiRagProfileName(profile) : (await loadAiRagStore()).active;
-    if (!force && ragIndexCache.has(name)) return ragIndexCache.get(name) ?? null;
+    const config = await loadAiRagConfig(name);
+    const externalPaths = externalIndexPathsOf(config);
+    if (!force && ragIndexCache.has(name)) {
+        const cached = ragIndexCache.get(name) ?? null;
+        if (externalPaths.length) {
+            const stamp = externalPathsStamp(externalPaths);
+            if (
+                cached?.external === true
+                && JSON.stringify(cached.externalPaths || []) === JSON.stringify(externalPaths)
+                && stamp > 0
+                && cached.updatedAt >= stamp
+            ) return cached;
+        } else if (!cached || !cached.external) {
+            return cached;
+        }
+    }
+    if (externalPaths.length) {
+        let externalIndex: AiRagIndex | null = null;
+        try {
+            externalIndex = await loadExternalRagIndexForPaths(externalPaths, config);
+        } catch (e: any) {
+            externalIndex = {
+                version: 1,
+                updatedAt: Date.now(),
+                chunkSize: config.chunkSize,
+                chunkOverlap: config.chunkOverlap,
+                external: true,
+                dimension: 0,
+                externalPaths,
+                files: [],
+                externalErrors: [String(e?.message || e)],
+            };
+        }
+        if (!externalIndex) {
+            externalIndex = {
+                version: 1,
+                updatedAt: Date.now(),
+                chunkSize: config.chunkSize,
+                chunkOverlap: config.chunkOverlap,
+                external: true,
+                dimension: 0,
+                externalPaths,
+                files: [],
+                externalErrors: [`外部索引未加载：${externalPaths.join("、")}`],
+            };
+        }
+        ragIndexCache.set(name, externalIndex);
+        ragLexicalCache.delete(name);
+        for (const key of [...ragChunkVectorCache.keys()]) if (key.startsWith(`${name}:`)) ragChunkVectorCache.delete(key);
+        return externalIndex;
+    }
     try {
         const raw = await loadLocalStateJson<any>(ragIndexFileFor(name));
         ragIndexCache.set(name, raw ? sanitizeRagIndex(raw) : null);
@@ -761,6 +1101,68 @@ export async function loadAiRagIndex(force = false, profile?: string): Promise<A
     ragLexicalCache.delete(name);
     for (const key of [...ragChunkVectorCache.keys()]) if (key.startsWith(`${name}:`)) ragChunkVectorCache.delete(key);
     return ragIndexCache.get(name) ?? null;
+}
+
+/** 把当前索引导出为参考 llm-hub 外部索引目录格式（index.json + vectors.bin）。 */
+export async function exportRagIndexToExternalDir(dirPath: string, profile?: string): Promise<ExternalRagPackSummary> {
+    if (!isNativeFsAvailable()) throw new Error("当前环境不支持写入外部索引目录");
+    const dir = String(dirPath || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!dir) throw new Error("导出目录不能为空");
+    const name = profile ? normalizeAiRagProfileName(profile) : await getActiveAiRagProfile();
+    const config = await loadAiRagConfig(name);
+    const index = await loadAiRagIndex(false, name);
+    if (!index || !index.files.length) throw new Error("当前索引为空，请先同步或加载外部索引");
+    const meta: Array<Record<string, unknown>> = [];
+    const flatVectors: number[][] = [];
+    const fileChecksums: Record<string, string> = {};
+    let dimension = 0;
+    for (const file of index.files) {
+        fileChecksums[file.path] = file.hash || "";
+        for (let i = 0; i < file.chunks.length; i++) {
+            const chunk = file.chunks[i];
+            let vec = file.vectors?.[i];
+            if (!vec || !vec.length) vec = Array.from(vectorizeText(chunk.text));
+            if (!dimension) dimension = vec.length;
+            if (!vec.length || vec.length !== dimension) {
+                throw new Error(`向量维度不一致：${file.path} 分块 ${chunk.index} 为 ${vec.length}，期望 ${dimension}`);
+            }
+            flatVectors.push(vec);
+            meta.push({
+                filePath: file.path,
+                chunkIndex: chunk.index,
+                text: chunk.text,
+                ...(chunk.contentType && chunk.contentType !== "text" ? {contentType: chunk.contentType} : {}),
+                ...(chunk.pageLabel ? {pageLabel: chunk.pageLabel} : {}),
+            });
+        }
+    }
+    if (!flatVectors.length) throw new Error("当前索引没有可分块导出的内容");
+    const embeddingModel = (index.embeddingModel || "").trim()
+        || (config.embeddingMode === "local" ? "" : resolveRagEmbeddingModel(config));
+    const payload = {
+        meta,
+        dimension,
+        fileChecksums,
+        embeddingModel,
+        chunkSize: index.chunkSize,
+        chunkOverlap: index.chunkOverlap,
+        pdfChunkPages: RAG_PDF_PAGES_PER_CHUNK,
+        indexMultimodal: index.multimodal === true,
+    };
+    const sep = dir.endsWith("/") ? "" : "/";
+    const indexPath = `${dir}${sep}index.json`;
+    const vectorsPath = `${dir}${sep}vectors.bin`;
+    await nativeWriteFile(indexPath, JSON.stringify(payload, null, 2));
+    const flat = flatVectors.flat();
+    await nativeWriteBinaryFile(vectorsPath, writeLittleEndianFloat32(flat));
+    return {
+        dir,
+        files: index.files.length,
+        chunks: meta.length,
+        dimension,
+        embeddingModel,
+        indexMultimodal: index.multimodal === true,
+    };
 }
 
 async function saveAiRagIndex(index: AiRagIndex, profile?: string): Promise<void> {
@@ -774,8 +1176,13 @@ async function saveAiRagIndex(index: AiRagIndex, profile?: string): Promise<void
 
 export async function clearAiRagIndex(profile?: string): Promise<void> {
     const name = profile ? normalizeAiRagProfileName(profile) : (await loadAiRagStore()).active;
-    await removeLocalState(ragIndexFileFor(name));
+    const config = await loadAiRagConfig(name);
     dropProfileRagCaches(name);
+    if (config.externalIndexPaths.length) {
+        clearJevRerankCache();
+        return;
+    }
+    await removeLocalState(ragIndexFileFor(name));
 }
 
 function isRagSource(path: string): boolean {
@@ -1264,6 +1671,9 @@ export async function syncAiRagIndex(options: {
 } = {}): Promise<AiRagSyncResult> {
     const profile = options.profile ? normalizeAiRagProfileName(options.profile) : await getActiveAiRagProfile();
     const config = normalizeAiRagConfig(options.config ?? await loadAiRagConfig(profile));
+    if (config.externalIndexPaths.length) {
+        throw new Error("当前索引已配置外部索引目录（只读），请先清空外部索引路径再同步本地索引");
+    }
     const old = await loadAiRagIndex(true, profile);
     const multimodalActive = useRagMultimodalIndex(config);
     const externalEmbedding = config.embeddingMode !== "local";
@@ -1579,7 +1989,21 @@ async function searchSingleRagProfile(
     const index = await loadAiRagIndex(false, profileName);
     const q = String(query || "").trim();
     if (!index || !index.files.length || !q) return [];
-    const config = normalizeAiRagConfig(configInput);
+    const baseConfig = normalizeAiRagConfig(configInput);
+    let config = baseConfig;
+    if (index.external === true) {
+        const mode = index.embeddingMode === "openai" || index.embeddingMode === "gemini"
+            ? index.embeddingMode
+            : baseConfig.embeddingMode;
+        const model = (index.embeddingModel || "").trim()
+            || (mode === "openai" ? "text-embedding-3-small" : mode === "gemini" ? "gemini-embedding-001" : "");
+        config = normalizeAiRagConfig({
+            ...baseConfig,
+            embeddingMode: mode,
+            embeddingModel: model || baseConfig.embeddingModel,
+            embeddingDimensions: index.dimension || baseConfig.embeddingDimensions,
+        });
+    }
     const limit = clampInt(options.limit ?? config.topK, 1, 30, config.topK);
     const threshold = options.scoreThreshold ?? config.scoreThreshold;
     const hybrid = options.hybrid ?? config.hybrid;
@@ -1603,12 +2027,20 @@ async function searchSingleRagProfile(
     if (externalReady) {
         qVecExternal = await embedRagQuery(config, q);
     }
+    const localStoredVectors = !qVecExternal && index.external === true
+        && flat.some(entry => entry.vector?.length === VECTOR_DIM);
     const vectorScored: Array<{ordinal: number; score: number}> = [];
     for (let i = 0; i < flat.length; i++) {
         let rawScore = 0;
         if (qVecExternal) {
             const vec = flat[i].vector;
             if (vec && vec.length === qVecExternal.length) rawScore = dot(new Float32Array(vec), qVecExternal);
+        } else if (localStoredVectors) {
+            if (!qVecLocal) qVecLocal = vectorizeText(q);
+            const vec = flat[i].vector;
+            rawScore = vec && vec.length === qVecLocal.length
+                ? dot(new Float32Array(vec), qVecLocal)
+                : dot(chunkVector(profileName, flat[i]), qVecLocal);
         } else {
             if (!qVecLocal) qVecLocal = vectorizeText(q);
             rawScore = dot(chunkVector(profileName, flat[i]), qVecLocal);
@@ -1754,6 +2186,9 @@ export async function getAiRagStatus(profile?: string): Promise<{
     config: AiRagConfig;
     profile: string;
     profiles: string[];
+    external: boolean;
+    externalDimension: number;
+    externalErrors: string[];
 }> {
     const active = profile ? normalizeAiRagProfileName(profile) : await getActiveAiRagProfile();
     const index = await loadAiRagIndex(false, active);
@@ -1767,6 +2202,9 @@ export async function getAiRagStatus(profile?: string): Promise<{
         config,
         profile: active,
         profiles: profiles.names,
+        external: index?.external === true,
+        externalDimension: index?.dimension || 0,
+        externalErrors: index?.externalErrors || [],
     };
 }
 

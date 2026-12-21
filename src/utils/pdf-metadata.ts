@@ -9,7 +9,22 @@ export interface PdfMetadata {
     author: string;
     subject: string;
     producer: string;
+    keywords: string[];
     creationDate: string;
+    modificationDate: string;
+}
+
+function parsePdfKeywords(raw: string): string[] {
+    const text = String(raw || "").trim();
+    if (!text) return [];
+    const out: string[] = [];
+    for (const part of text.split(/[,;]+/)) {
+        for (const word of part.trim().split(/\s+/)) {
+            const clean = word.trim();
+            if (clean && !out.includes(clean)) out.push(clean);
+        }
+    }
+    return out;
 }
 
 function decodeBytes(bytes: number[]): string {
@@ -85,7 +100,9 @@ export async function readPdfMetadata(path: string): Promise<PdfMetadata> {
         title: infoValue(text, "Title"),
         author: infoValue(text, "Author"),
         subject: infoValue(text, "Subject"),
+        keywords: parsePdfKeywords(infoValue(text, "Keywords")),
         producer: infoValue(text, "Producer"),
         creationDate: pdfDate(infoValue(text, "CreationDate")),
+        modificationDate: pdfDate(infoValue(text, "ModDate")),
     };
 }

@@ -32,6 +32,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
     let result: OrphanScanResult | null = null;
     let activeTab: UnlinkedFilesTab = opts?.initialTab || "orphan";
     let scanning = false;
+    const listLimits = new Map<SelectTab, number>();
     const selected: Record<SelectTab, Set<string>> = {
         orphan: new Set<string>(),
         broken: new Set<string>(),
@@ -217,8 +218,12 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         const status = document.createElement("span");
         status.className = "syfe-orphan__status";
         status.id = "syfe-orphan-status";
-        if (!result) status.textContent = scanning ? "扫描中…" : "";
-        else status.textContent = `扫描 ${result.scannedFiles} 文件 / ${result.scannedDirs} 目录${result.truncated ? "（已截断）" : ""} · ${result.scopeLabel || "整个库"}（引用来源 ${result.scopeSources ?? "—"}，候选 ${result.candidateEntries ?? "—"}）`;
+        if (!result) {
+            status.textContent = scanning ? "扫描中…" : "";
+        } else {
+            const cacheTotal = (result.cacheHits || 0) + (result.cacheMisses || 0);
+            status.textContent = `扫描 ${result.scannedFiles} 文件 / ${result.scannedDirs} 目录${result.truncated ? "（已截断）" : ""} · ${result.scopeLabel || "整个库"}（引用来源 ${result.scopeSources ?? "—"}，候选 ${result.candidateEntries ?? "—"}${cacheTotal ? `，增量命中 ${result.cacheHits}/${cacheTotal}` : ""}）`;
+        }
         actionsEl.appendChild(status);
 
         if (activeTab === "orphan") {
@@ -277,8 +282,10 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         });
         selectAll.append(selectAllCb, document.createTextNode(" 全选本页"));
         listEl.appendChild(selectAll);
+        const pageLimit = listLimits.get(tab) || 240;
+        const visibleItems = items.slice(0, pageLimit);
 
-        for (const item of items) {
+        for (const item of visibleItems) {
             const row = document.createElement("div");
             row.className = "syfe-orphan__item";
             row.dataset.key = item.key;
@@ -308,6 +315,17 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
                 row.appendChild(btn);
             }
             listEl.appendChild(row);
+        }
+        if (items.length > visibleItems.length) {
+            const more = document.createElement("button");
+            more.id = "syfe-orphan-more";
+            more.className = "b3-button b3-button--outline syfe-orphan__more";
+            more.textContent = `显示更多（已显示 ${visibleItems.length} / ${items.length}）`;
+            more.addEventListener("click", () => {
+                listLimits.set(tab, pageLimit + 240);
+                renderList();
+            });
+            listEl.appendChild(more);
         }
     };
 
@@ -385,6 +403,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
     const scan = async () => {
         if (scanning) return;
         scanning = true;
+        listLimits.clear();
         selected.orphan.clear();
         selected.broken.clear();
         selected.emptyFiles.clear();
