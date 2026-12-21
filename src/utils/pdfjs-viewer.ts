@@ -14,9 +14,9 @@ import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {
     BUILT_IN_PDF_COLOR_PROFILES,
+    PDF_CITATION_FORMATS,
     ZOTERO_DEFAULT_PROFILE,
     buildPdfAnnotationsMarkdown,
-    buildPdfCitation,
     buildPdfDeepLink,
     clonePdfColorProfile,
     ensureValidPdfColorProfile,
@@ -30,15 +30,31 @@ import {openPdfCitationDialog} from "../components/pdf-citation-dialog";
 import {openPdfColorSchemeDialog} from "../components/pdf-color-scheme-dialog";
 import {formatPdfOutlineMarkdown, type PdfOutlineEntry} from "./pdf-outline";
 import {
+    PDF_AUTO_FOCUS_KEY,
+    PDF_AUTO_PASTE_KEY,
+    PDF_DISPLAY_TEXT_FORMATS,
     appendPdfOutlineBookmark,
     buildPdfAnnotationsLinksMarkdown,
     buildPdfRectEmbedLink,
+    buildPdfSelectionCitation,
     buildPdfViewLink,
+    loadPdfBoolPref,
+    loadPdfDisplayTextFormat,
     loadPdfPageLabelOverrides,
     mergePdfPageLabels,
+    normalizePdfDisplayTextFormat,
+    savePdfBoolPref,
+    savePdfDisplayTextFormat,
     savePdfPageLabelOverrides,
+    type PdfDisplayTextFormat,
 } from "./pdf-plus-extras";
-import {insertMarkdownIntoVisibleTab, openMarkdownTab} from "../tabs/markdown-tab";
+import {
+    focusLastActiveMarkdownTab,
+    insertMarkdownIntoLastActiveOrVisibleTab,
+    insertMarkdownIntoVisibleTab,
+    openMarkdownTab,
+    saveMarkdownTabInstance,
+} from "../tabs/markdown-tab";
 import {basename, dirname, joinPath, normalizePath} from "./path";
 import {
     addAnnotationToPdf,
@@ -101,6 +117,27 @@ export interface PdfViewerHandle {
     openPageLabelsDialog(): void;
     /** 当前生效的页码标签（含用户覆盖，测试/命令用）。 */
     getPageLabels(): string[];
+    // ===== PDF++ 剩余能力：缩放命令 / 查找 / 缩略图与大纲侧栏 / 自动聚焦粘贴 / 格式菜单 =====
+    zoomIn(): void;
+    zoomOut(): void;
+    fitHeight(): void;
+    openFind(): void;
+    findNext(): void;
+    findPrev(): void;
+    closeFind(): void;
+    getSearchState(): {open: boolean; query: string; total: number; index: number; page: number};
+    toggleSidebar(mode?: "thumbnails" | "outline"): string | null;
+    openThumbnailSidebar(): string | null;
+    openOutlineSidebar(): string | null;
+    closeSidebar(): void;
+    getSidebarState(): {open: boolean; mode: "thumbnails" | "outline" | null};
+    copyOutlineAs(mode: "list" | "heading"): Promise<boolean>;
+    toggleAutoFocus(): boolean;
+    toggleAutoPaste(): boolean;
+    getAutoModes(): {autoFocus: boolean; autoPaste: boolean};
+    openCopyFormatMenu(): void;
+    openDisplayTextFormatMenu(): void;
+    getCitationPrefs(): {format: PdfCitationFormat; displayFormat: PdfDisplayTextFormat; autoFocus: boolean; autoPaste: boolean};
 }
 
 interface PageSlot {
@@ -249,6 +286,66 @@ function clearPdfTextHighlight(): void {
     } catch { /* ignore */ }
 }
 
+// ===== PDF++ 文本查找（跨页检索 + CSS Custom Highlight API 高亮当前页） =====
+const PDF_SEARCH_HIGHLIGHT_NAME = "syfe-pdf-search";
+const PDF_SEARCH_ACTIVE_HIGHLIGHT_NAME = "syfe-pdf-search-active";
+type PdfSearchHit = {page: number; occurrence: number};
+
+function normalizePdfSearchText(raw: string): string {
+    let out = "";
+    const text = String(raw || "");
+    for (let i = 0; i < text.length; i++) {
+        const ch = text[i];
+        if (/\s/.test(ch)) continue;
+        out += ch.toLowerCase();
+    }
+    return out;
+}
+
+function buildPdfTextLayerMap(textLayer: HTMLElement): {hay: string; map: Array<{node: Text; offset: number}>} {
+    const walker = document.createTreeWalker(textLayer, NodeFilter.SHOW_TEXT);
+    const map: Array<{node: Text; offset: number}> = [];
+    let hay = "";
+    let current: Node | null;
+    while ((current = walker.nextNode())) {
+        const node = current as Text;
+        const txt = node.textContent || "";
+        for (let i = 0; i < txt.length; i++) {
+            const ch = txt[i];
+            if (/\s/.test(ch)) continue;
+            const low = ch.toLowerCase();
+            for (let k = 0; k < low.length; k++) {
+                hay += low[k];
+                map.push({node, offset: i});
+            }
+        }
+    }
+    return {hay, map};
+}
+
+function makePdfTextRange(map: Array<{node: Text; offset: number}>, start: number, length: number): Range | null {
+    if (start < 0 || length <= 0 || start + length > map.length) return null;
+    const startPos = map[start];
+    const endPos = map[start + length - 1];
+    if (!startPos || !endPos) return null;
+    try {
+        const range = document.createRange();
+        range.setStart(startPos.node, startPos.offset);
+        range.setEnd(endPos.node, Math.min(endPos.node.textContent?.length || endPos.offset + 1, endPos.offset + 1));
+        return range;
+    } catch {
+        return null;
+    }
+}
+
+function clearPdfSearchHighlights(): void {
+    try {
+        const highlights = (window as any).CSS?.highlights;
+        highlights?.delete(PDF_SEARCH_HIGHLIGHT_NAME);
+        highlights?.delete(PDF_SEARCH_ACTIVE_HIGHLIGHT_NAME);
+    } catch { /* ignore */ }
+}
+
 function loadCitationFormat(): PdfCitationFormat {
     try {
         const stored = localStorage.getItem("syfe-pdf-cite-format");
@@ -345,6 +442,28 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
     let observer: ResizeObserver | null = null;
     let viewerEl: HTMLElement | null = null;
     let pagesEl: HTMLElement | null = null;
+    let shellEl: HTMLElement | null = null;
+    let sidebarEl: HTMLElement | null = null;
+    let sidebarBodyEl: HTMLElement | null = null;
+    let sidebarMode: "thumbnails" | "outline" | null = null;
+    let thumbObserver: IntersectionObserver | null = null;
+    let sidebarToken = 0;
+    let outlineCache: PdfOutlineEntry[] | null = null;
+    let searchBarEl: HTMLElement | null = null;
+    let searchInputEl: HTMLInputElement | null = null;
+    let searchCountEl: HTMLElement | null = null;
+    let searchQuery = "";
+    let searchHits: PdfSearchHit[] = [];
+    let searchIndex = -1;
+    let searchRunToken = 0;
+    let searchDebounceTimer = 0;
+    let searchJumpTimer = 0;
+    let activeSearchRange: Range | null = null;
+    const pageSearchTextCache = new Map<number, string>();
+    let autoFocusEnabled = loadPdfBoolPref(PDF_AUTO_FOCUS_KEY, false);
+    let autoPasteEnabled = loadPdfBoolPref(PDF_AUTO_PASTE_KEY, false);
+    let onPageRenderedSearchHook: (() => void) | null = null;
+    let syncSidebarActiveHook: () => void = () => { /* assigned after sidebar helpers */ };
     let citationFormat: PdfCitationFormat = loadCitationFormat();
     const onPdfSettingsChanged = (ev: Event) => {
         const detail = (ev as CustomEvent)?.detail;
@@ -370,6 +489,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
 
     const emitState = () => {
         opts.onState?.({...state, pageLabel: pageLabelFor(state.page)});
+        syncSidebarActiveHook();
     };
 
     const hideSelectionBar = () => {
@@ -543,6 +663,22 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             autoCopyBtn.textContent = `选择即复制: ${autoCopyEnabled ? "开" : "关"}`;
             autoCopyBtn.classList.toggle("is-active", autoCopyEnabled);
         }
+        const autoFocusBtn = toolbarEl.querySelector("[data-pdf-action='auto-focus']") as HTMLElement | null;
+        if (autoFocusBtn) {
+            autoFocusBtn.textContent = `自动聚焦: ${autoFocusEnabled ? "开" : "关"}`;
+            autoFocusBtn.classList.toggle("is-active", autoFocusEnabled);
+        }
+        const autoPasteBtn = toolbarEl.querySelector("[data-pdf-action='auto-paste']") as HTMLElement | null;
+        if (autoPasteBtn) {
+            autoPasteBtn.textContent = `自动粘贴: ${autoPasteEnabled ? "开" : "关"}`;
+            autoPasteBtn.classList.toggle("is-active", autoPasteEnabled);
+        }
+        toolbarEl.querySelectorAll<HTMLElement>("[data-pdf-action='thumb-sidebar'], [data-pdf-action='outline-sidebar']").forEach(btn => {
+            const mode = btn.dataset.pdfAction === "thumb-sidebar" ? "thumbnails" : "outline";
+            btn.classList.toggle("is-active", sidebarMode === mode);
+        });
+        const searchBtn = toolbarEl.querySelector("[data-pdf-action='search']") as HTMLElement | null;
+        if (searchBtn) searchBtn.classList.toggle("is-active", !!searchBarEl && !searchBarEl.hidden);
         const rectSelBtn = toolbarEl.querySelector("[data-pdf-action='rect-select']") as HTMLElement | null;
         if (rectSelBtn) rectSelBtn.classList.toggle("is-active", rectSelectArmed);
         if (toolbarEl) toolbarEl.classList.toggle("is-rect-selecting", rectSelectArmed);
@@ -1608,6 +1744,11 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             else if (act === "copy-annotations") void copyAnnotationsMarkdown();
             else if (act === "add-outline") openAddOutlineDialog();
             else if (act === "page-labels") openPageLabelsDialog();
+            else if (act === "search") openSearchBar();
+            else if (act === "thumb-sidebar") toggleSidebar("thumbnails");
+            else if (act === "outline-sidebar") toggleSidebar("outline");
+            else if (act === "auto-focus") toggleAutoFocus();
+            else if (act === "auto-paste") toggleAutoPaste();
         });
         toolbarEl.addEventListener("change", (e: Event) => {
             const target = e.target as HTMLInputElement | HTMLSelectElement | null;
@@ -2014,6 +2155,33 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         statusEl = null;
         clearRevealTimers();
         clearPdfTextHighlight();
+        clearPdfSearchHighlights();
+        activeSearchRange = null;
+        searchHits = [];
+        searchIndex = -1;
+        searchQuery = "";
+        searchRunToken += 1;
+        if (searchDebounceTimer) {
+            window.clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = 0;
+        }
+        if (searchJumpTimer) {
+            window.clearTimeout(searchJumpTimer);
+            searchJumpTimer = 0;
+        }
+        thumbObserver?.disconnect();
+        thumbObserver = null;
+        sidebarToken += 1;
+        sidebarMode = null;
+        outlineCache = null;
+        pageSearchTextCache.clear();
+        sidebarEl = null;
+        sidebarBodyEl = null;
+        searchBarEl = null;
+        searchInputEl = null;
+        searchCountEl = null;
+        shellEl = null;
+        onPageRenderedSearchHook = null;
         if (scrollTimer) {
             window.clearTimeout(scrollTimer);
             scrollTimer = 0;
@@ -2141,6 +2309,7 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             slot.errorEl = undefined;
             slot.shell.classList.remove("is-error");
             renderAnnotationsForSlot(slot);
+            onPageRenderedSearchHook?.();
         } catch (err: any) {
             if (slot.token !== pageToken || destroyed) return;
             if (err?.name === "RenderingCancelledException") return;
@@ -2198,7 +2367,12 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         bar.className = "syfe-pdfview-selbar";
         const word = isEnglishWord(text);
         const canWordbook = word || (hasLatinLetters(text) && text.length <= 80);
-        const makeCitation = (format = citationFormat) => buildPdfCitation(path, {page, selection: text, format});
+        const makeCitation = (format = citationFormat) => buildPdfSelectionCitation(path, {
+            page,
+            selection: text,
+            pageLabel: pageLabelFor(page),
+            format,
+        });
         bar.innerHTML = `
             <div class="syfe-pdfview-selbar__row">
                 ${word ? `<button class="b3-button b3-button--text" data-sel-act="lookup">查词</button>` : ""}
@@ -2301,8 +2475,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
             } else if (act === "cite-copy") {
                 const snippet = makeCitation(citationFormat);
                 void navigator.clipboard.writeText(snippet).then(
-                    () => showMessage("已复制 PDF 引用", 1800, "info"),
-                    () => showMessage("复制失败", 2200, "error"),
+                    () => void handleCopiedPdfCitation(snippet),
+                    () => showMessage("复制失败，请检查剪贴板权限后重试", 3200, "error"),
                 );
                 hideSelectionBar();
             } else if (act === "cite-insert") {
@@ -2611,6 +2785,9 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 </select>
                 <span class="syfe-pdfview-toolbar__sep"></span>
                 <button class="b3-button b3-button--outline" data-pdf-action="outline" title="浏览 PDF 书签 / 大纲目录并跳转页码">大纲</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="thumb-sidebar" title="打开/关闭缩略图侧栏">缩略图</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="outline-sidebar" title="打开/关闭大纲侧栏">大纲栏</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="search" title="在 PDF 全文查找并高亮匹配 (Ctrl+F)">查找</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="cite" title="生成 APA / MLA / Chicago / BibTeX / Markdown 学术引用">引用</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="copy-deeplink" title="复制当前页深链接 [[file.pdf#page=N]]">本页深链</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="copy-view-link" title="复制指向当前页与滚动/缩放位置的视图链接 [[file.pdf#page=N&offset=...]]">视图链接</button>
@@ -2619,20 +2796,55 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
                 <button class="b3-button b3-button--outline" data-pdf-action="copy-annotations" title="把当前 PDF 的标注提取为 Markdown 列表并复制，每条带标注跳转链接">复制标注</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="export-note" title="把当前 PDF 的所有标注导出为 Markdown 笔记">导出笔记</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="auto-copy" title="开启后，在页面上选中文字即自动复制到剪贴板">选择即复制: 关</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="auto-focus" title="复制 PDF 链接后聚焦上次编辑的 Markdown 笔记">自动聚焦: 关</button>
+                <button class="b3-button b3-button--outline" data-pdf-action="auto-paste" title="复制 PDF 链接后自动粘贴到上次编辑的 Markdown 笔记">自动粘贴: 关</button>
                 <button class="b3-button b3-button--outline" data-pdf-action="autosave" title="修改后自动写回 PDF">自动保存: 开</button>
                 <span class="syfe-pdfview-toolbar__sep"></span>
                 <button class="b3-button" data-pdf-action="save" title="把标注与页面修改写回原 PDF 文件">保存到 PDF</button>
                 <span class="syfe-pdfview-toolbar__status" data-pdf-status></span>
             </div>
-            <div class="syfe-pdfview" tabindex="0"><div class="syfe-pdfview__pages"></div></div>
+            <div class="syfe-pdfview-searchbar" data-pdf-searchbar hidden>
+                <input class="b3-text-field syfe-pdfview-searchbar__input" data-pdf-search-input placeholder="在 PDF 中查找…" />
+                <span class="syfe-pdfview-searchbar__count" data-pdf-search-count></span>
+                <button class="b3-button b3-button--outline" data-pdf-search-prev title="上一个匹配 (Shift+Enter)">↑</button>
+                <button class="b3-button b3-button--outline" data-pdf-search-next title="下一个匹配 (Enter)">↓</button>
+                <button class="b3-button b3-button--outline" data-pdf-search-close title="关闭查找 (Esc)">✕</button>
+            </div>
+            <div class="syfe-pdfview-main">
+                <aside class="syfe-pdfview-sidebar" data-pdf-sidebar hidden>
+                    <div class="syfe-pdfview-sidebar__tabs">
+                        <button class="syfe-pdfview-sidebar__tab" data-sidebar-tab="thumbnails" title="页面缩略图">缩略图</button>
+                        <button class="syfe-pdfview-sidebar__tab" data-sidebar-tab="outline" title="PDF 书签 / 大纲">大纲</button>
+                        <button class="syfe-pdfview-sidebar__close" data-sidebar-close title="关闭侧栏">✕</button>
+                    </div>
+                    <div class="syfe-pdfview-sidebar__body" data-pdf-sidebar-body></div>
+                </aside>
+                <div class="syfe-pdfview" tabindex="0"><div class="syfe-pdfview__pages"></div></div>
+            </div>
         </div>`;
+        shellEl = container.querySelector(".syfe-pdfview-shell") as HTMLElement;
         viewerEl = container.querySelector(".syfe-pdfview") as HTMLElement;
         pagesEl = container.querySelector(".syfe-pdfview__pages") as HTMLElement;
         toolbarEl = container.querySelector(".syfe-pdfview-toolbar") as HTMLElement;
         statusEl = container.querySelector("[data-pdf-status]") as HTMLElement;
+        sidebarEl = container.querySelector("[data-pdf-sidebar]") as HTMLElement;
+        sidebarBodyEl = container.querySelector("[data-pdf-sidebar-body]") as HTMLElement;
+        searchBarEl = container.querySelector("[data-pdf-searchbar]") as HTMLElement;
+        searchInputEl = container.querySelector("[data-pdf-search-input]") as HTMLInputElement;
+        searchCountEl = container.querySelector("[data-pdf-search-count]") as HTMLElement;
+        sidebarMode = null;
+        outlineCache = null;
+        pageSearchTextCache.clear();
+        searchQuery = "";
+        searchHits = [];
+        searchIndex = -1;
+        activeSearchRange = null;
+        clearPdfSearchHighlights();
         const loadingEl = document.createElement("div");
         loadingEl.className = "syfe-pdf__loading syfe-pdfview__preparing";
         pagesEl.appendChild(loadingEl);
+        bindSearchBar();
+        bindSidebarEvents();
 
         const created: PageSlot[] = [];
         for (let i = 1; i <= total; i++) {
@@ -2686,6 +2898,8 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         pagesEl.addEventListener("pointerdown", onPagesPointerDown);
         bindPdfToolbar();
         applyReaderThemeClass();
+        onPageRenderedSearchHook = handlePageRenderedForSearch;
+        shellEl?.addEventListener("keydown", onShellKeyDown);
         updateToolbarState();
         void renderAllPageLinks(token, created);
 
@@ -3234,6 +3448,635 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         window.setTimeout(() => filterEl.focus(), 30);
     };
 
+    const persistCitationFormatPref = async (fmt: PdfCitationFormat) => {
+        citationFormat = normalizePdfCitationFormat(fmt);
+        try { localStorage.setItem("syfe-pdf-cite-format", citationFormat); } catch { /* ignore */ }
+        try {
+            const raw = await plugin?.loadData?.("pdf-center-settings.json");
+            const cur = raw && typeof raw === "object" ? raw : {};
+            await plugin?.saveData?.("pdf-center-settings.json", {...cur, selectionFormat: citationFormat});
+        } catch { /* ignore */ }
+        document.querySelectorAll<HTMLSelectElement>(".syfe-pdfview-selbar [data-sel-format]").forEach(sel => {
+            sel.value = citationFormat;
+        });
+    };
+
+    const openCopyFormatDialog = () => {
+        const copyDescriptions: Record<string, string> = {
+            link: "仅 [[文件.pdf#page=N|别名]] 链接",
+            quote: "Markdown 引用块 + 跳转链接",
+            callout: "Obsidian Callout 引用 + 跳转链接",
+        };
+        const dlg = new Dialog({
+            title: "复制格式菜单（PDF++）",
+            width: "460px",
+            content: `<div class="b3-dialog__content syfe-pdf-format-menu">
+                <div class="syfe-pdf-format-menu__hint">选择把 PDF 选区复制到 Markdown 时使用的引用格式：</div>
+                ${PDF_CITATION_FORMATS.map(fmt => `<button type="button" class="syfe-pdf-format-menu__item${fmt.id === citationFormat ? " is-active" : ""}" data-pdf-copy-format="${escapeHTML(fmt.id)}">
+                    <span class="syfe-pdf-format-menu__label">${escapeHTML(fmt.label)}</span>
+                    <span class="syfe-pdf-format-menu__desc">${escapeHTML(copyDescriptions[fmt.id] || "")}</span>
+                </button>`).join("")}
+            </div>`,
+        });
+        dlg.element.querySelectorAll<HTMLElement>("[data-pdf-copy-format]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const id = normalizePdfCitationFormat(btn.dataset.pdfCopyFormat);
+                void persistCitationFormatPref(id);
+                showMessage(`复制格式已切换为：${PDF_CITATION_FORMATS.find(f => f.id === id)?.label || id}`, 2000, "info");
+                dlg.destroy();
+            });
+        });
+    };
+
+    const openDisplayTextFormatMenu = () => {
+        const current = loadPdfDisplayTextFormat();
+        const dlg = new Dialog({
+            title: "显示文本格式菜单（PDF++）",
+            width: "460px",
+            content: `<div class="b3-dialog__content syfe-pdf-format-menu">
+                <div class="syfe-pdf-format-menu__hint">控制 PDF 引用链接在 Markdown 中显示的别名文本：</div>
+                ${PDF_DISPLAY_TEXT_FORMATS.map(fmt => `<button type="button" class="syfe-pdf-format-menu__item${fmt.id === current ? " is-active" : ""}" data-pdf-display-format="${escapeHTML(fmt.id)}">
+                    <span class="syfe-pdf-format-menu__label">${escapeHTML(fmt.label)}</span>
+                    <span class="syfe-pdf-format-menu__desc">${escapeHTML(fmt.description)}</span>
+                </button>`).join("")}
+            </div>`,
+        });
+        dlg.element.querySelectorAll<HTMLElement>("[data-pdf-display-format]").forEach(btn => {
+            btn.addEventListener("click", () => {
+                const fmt = savePdfDisplayTextFormat(btn.dataset.pdfDisplayFormat as PdfDisplayTextFormat);
+                const item = PDF_DISPLAY_TEXT_FORMATS.find(f => f.id === fmt);
+                showMessage(`显示文本格式已切换为：${item?.label || fmt}`, 2000, "info");
+                dlg.destroy();
+            });
+        });
+    };
+
+    const getCitationPrefs = () => ({
+        format: citationFormat,
+        displayFormat: loadPdfDisplayTextFormat(),
+        autoFocus: autoFocusEnabled,
+        autoPaste: autoPasteEnabled,
+    });
+
+    const handleCopiedPdfCitation = async (text: string): Promise<void> => {
+        if (autoPasteEnabled) {
+            const target = insertMarkdownIntoLastActiveOrVisibleTab(plugin, text);
+            if (target) {
+                await saveMarkdownTabInstance(target.tab);
+                showMessage(`已复制 PDF 引用并自动粘贴到 ${target.path || "Markdown 笔记"}`, 2400, "info");
+                return;
+            }
+            showMessage("已复制 PDF 引用（未找到可写入的 Markdown 笔记）", 2600, "info");
+            return;
+        }
+        if (autoFocusEnabled) {
+            const ok = focusLastActiveMarkdownTab();
+            showMessage(ok ? "已复制 PDF 引用并聚焦上次编辑的笔记" : "已复制 PDF 引用（未找到可聚焦的 Markdown 笔记）", 2400, "info");
+            return;
+        }
+        showMessage("已复制 PDF 引用", 1800, "info");
+    };
+
+    const toggleAutoFocus = (): boolean => {
+        autoFocusEnabled = savePdfBoolPref(PDF_AUTO_FOCUS_KEY, !autoFocusEnabled);
+        updateToolbarState(autoFocusEnabled ? "自动聚焦已开启" : "自动聚焦已关闭");
+        showMessage(autoFocusEnabled ? "自动聚焦已开启：复制 PDF 引用后聚焦上次编辑的笔记" : "自动聚焦已关闭", 2400, "info");
+        return autoFocusEnabled;
+    };
+
+    const toggleAutoPaste = (): boolean => {
+        autoPasteEnabled = savePdfBoolPref(PDF_AUTO_PASTE_KEY, !autoPasteEnabled);
+        updateToolbarState(autoPasteEnabled ? "自动粘贴已开启" : "自动粘贴已关闭");
+        showMessage(autoPasteEnabled ? "自动粘贴已开启：复制 PDF 引用后自动粘贴到上次编辑的笔记" : "自动粘贴已关闭", 2400, "info");
+        return autoPasteEnabled;
+    };
+
+    const getAutoModes = () => ({autoFocus: autoFocusEnabled, autoPaste: autoPasteEnabled});
+
+    const getPdfOutlineEntries = async (): Promise<PdfOutlineEntry[]> => {
+        if (outlineCache) return outlineCache;
+        if (!pdfDoc) return [];
+        let outline: any[] = [];
+        try {
+            outline = (await pdfDoc.getOutline()) || [];
+        } catch {
+            outline = [];
+        }
+        const entries: PdfOutlineEntry[] = [];
+        const walk = async (items: any[], depth: number) => {
+            for (const item of items || []) {
+                if (!item) continue;
+                let targetPage = 0;
+                try {
+                    if (item.dest) {
+                        targetPage = (await resolvePdfDestPage(pdfDoc, item.dest)) || 0;
+                    } else if (typeof item.url === "string" && /^#page=\d+$/i.test(item.url)) {
+                        targetPage = Number(item.url.replace(/^#page=/i, ""));
+                    }
+                } catch {
+                    targetPage = 0;
+                }
+                entries.push({
+                    title: String(item.title || "未命名书签"),
+                    depth,
+                    page: targetPage > 0 ? targetPage : null,
+                    url: typeof item.url === "string" ? item.url : undefined,
+                    bold: !!item.bold,
+                    italic: !!item.italic,
+                });
+                if (Array.isArray(item.items) && item.items.length) {
+                    await walk(item.items, depth + 1);
+                }
+            }
+        };
+        await walk(outline, 0);
+        outlineCache = entries;
+        return entries;
+    };
+
+    const copyOutlineAs = async (mode: "list" | "heading"): Promise<boolean> => {
+        const entries = await getPdfOutlineEntries();
+        if (!entries.length) {
+            showMessage("当前 PDF 没有可复制的书签 / 大纲", 2600, "info");
+            return false;
+        }
+        const md = formatPdfOutlineMarkdown(entries, mode, path);
+        if (!md || !md.trim()) {
+            showMessage("当前 PDF 大纲为空，无法复制", 2400, "info");
+            return false;
+        }
+        try {
+            await navigator.clipboard.writeText(md);
+            showMessage(mode === "heading" ? `已复制大纲为 Markdown 标题（${entries.length} 项）` : `已复制大纲为 Markdown 列表（${entries.length} 项）`, 2400, "info");
+            updateToolbarState("已复制 PDF 大纲");
+            return true;
+        } catch {
+            showMessage("复制失败，请检查剪贴板权限后重试", 3200, "error");
+            return false;
+        }
+    };
+
+    const renderSidebarOutline = async (token: number) => {
+        const entries = await getPdfOutlineEntries();
+        if (token !== sidebarToken || sidebarMode !== "outline" || !sidebarBodyEl) return;
+        if (!entries.length) {
+            sidebarBodyEl.innerHTML = `<div class="syfe-pdfview-sidebar__empty">此 PDF 没有书签 / 大纲</div>`;
+            return;
+        }
+        const rows = entries.map((entry, idx) => {
+            const page = entry.page ? Math.max(1, Math.round(entry.page)) : 0;
+            const right = page ? `第 ${page} 页` : (entry.url ? "外部链接" : "");
+            const weight = entry.bold ? "font-weight:600;" : "";
+            const style = `padding-left:${10 + Math.min(entry.depth, 8) * 14}px;${weight}${entry.italic ? "font-style:italic;" : ""}`;
+            return `<button type="button" class="syfe-pdfview-outline-item" style="${style}" data-pdf-outline-index="${idx}" data-pdf-outline-page="${page}" data-pdf-outline-url="${escapeHTML(entry.url || "")}" title="${escapeHTML(entry.title)}">
+                <span class="syfe-pdfview-outline-item__title">${escapeHTML(entry.title)}</span>
+                <span class="syfe-pdfview-outline-item__page">${escapeHTML(right)}</span>
+            </button>`;
+        }).join("");
+        sidebarBodyEl.innerHTML = `<div class="syfe-pdfview-outline-toolbar">
+                <button type="button" class="b3-button b3-button--outline" data-pdf-outline-copy="heading" title="把 PDF 大纲复制为 Markdown 标题">复制为标题</button>
+                <button type="button" class="b3-button b3-button--outline" data-pdf-outline-copy="list" title="把 PDF 大纲复制为 Markdown 列表">复制为列表</button>
+            </div>
+            <div class="syfe-pdfview-outline-list">${rows}</div>`;
+    };
+
+    const renderSidebarThumbnails = (token: number) => {
+        if (!pdfDoc || !sidebarBodyEl) return;
+        thumbObserver?.disconnect();
+        thumbObserver = null;
+        const total = state.total || 0;
+        const items: string[] = [];
+        for (let i = 1; i <= total; i++) {
+            const slot = slots[i - 1];
+            const w = Math.max(1, slot?.baseWidth || 612);
+            const h = Math.max(1, slot?.baseHeight || 792);
+            const cssW = 112;
+            const cssH = Math.max(40, Math.round(cssW * h / w));
+            items.push(`<button type="button" class="syfe-pdfview-thumb${i === state.page ? " is-active" : ""}" data-pdf-thumb-page="${i}" title="第 ${escapeHTML(pageLabelFor(i))} 页">
+                <canvas class="syfe-pdfview-thumb__canvas" width="${cssW}" height="${cssH}" style="width:${cssW}px;height:${cssH}px"></canvas>
+                <span class="syfe-pdfview-thumb__label">${escapeHTML(pageLabelFor(i))}</span>
+            </button>`);
+        }
+        sidebarBodyEl.innerHTML = `<div class="syfe-pdfview-thumbs">${items.join("")}</div>`;
+        const renderThumb = async (btn: HTMLElement) => {
+            if (btn.dataset.rendered === "1" || btn.dataset.rendering === "1" || !pdfDoc) return;
+            const pageNum = Number(btn.dataset.pdfThumbPage || 0);
+            if (!pageNum) return;
+            const canvas = btn.querySelector("canvas") as HTMLCanvasElement | null;
+            if (!canvas) return;
+            btn.dataset.rendering = "1";
+            try {
+                const page = await pdfDoc.getPage(pageNum);
+                if (token !== sidebarToken || sidebarMode !== "thumbnails" || !btn.isConnected) return;
+                const baseViewport = page.getViewport({scale: 1});
+                const scale = 112 / Math.max(1, baseViewport.width);
+                const viewport = page.getViewport({scale});
+                const dpr = Math.min(window.devicePixelRatio || 1, 2);
+                canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+                canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+                canvas.style.width = `${Math.floor(viewport.width)}px`;
+                canvas.style.height = `${Math.floor(viewport.height)}px`;
+                const ctx = canvas.getContext("2d", {alpha: false});
+                if (!ctx) return;
+                await page.render({
+                    canvasContext: ctx,
+                    viewport,
+                    transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null,
+                }).promise;
+                btn.dataset.rendered = "1";
+            } catch {
+                /* ignore thumbnail render failures */
+            } finally {
+                delete btn.dataset.rendering;
+            }
+        };
+        const buttons = Array.from(sidebarBodyEl.querySelectorAll<HTMLElement>("[data-pdf-thumb-page]"));
+        if (typeof IntersectionObserver !== "undefined") {
+            thumbObserver = new IntersectionObserver(entries => {
+                for (const entry of entries) {
+                    if (entry.isIntersecting) void renderThumb(entry.target as HTMLElement);
+                }
+            }, {root: sidebarBodyEl, rootMargin: "240px 0px"});
+            for (const btn of buttons) thumbObserver.observe(btn);
+        }
+        const initial = buttons.filter((btn, idx) => idx < 3 || Number(btn.dataset.pdfThumbPage) === state.page).slice(0, 6);
+        for (const btn of initial) void renderThumb(btn);
+    };
+
+    const setSidebarMode = (mode: "thumbnails" | "outline") => {
+        if (!sidebarEl || !sidebarBodyEl) return;
+        sidebarMode = mode;
+        sidebarEl.hidden = false;
+        const token = ++sidebarToken;
+        sidebarEl.querySelectorAll<HTMLElement>("[data-sidebar-tab]").forEach(btn => {
+            btn.classList.toggle("is-active", btn.dataset.sidebarTab === mode);
+        });
+        if (mode === "thumbnails") {
+            renderSidebarThumbnails(token);
+        } else {
+            sidebarBodyEl.innerHTML = `<div class="syfe-pdfview-sidebar__empty">正在读取大纲…</div>`;
+            void renderSidebarOutline(token);
+        }
+        updateToolbarState();
+    };
+
+    const closeSidebar = () => {
+        thumbObserver?.disconnect();
+        thumbObserver = null;
+        sidebarToken += 1;
+        sidebarMode = null;
+        if (sidebarEl) sidebarEl.hidden = true;
+        if (sidebarBodyEl) sidebarBodyEl.innerHTML = "";
+        updateToolbarState();
+    };
+
+    const toggleSidebar = (mode?: "thumbnails" | "outline"): "thumbnails" | "outline" | null => {
+        const next = mode || sidebarMode || "thumbnails";
+        if (sidebarMode === next && sidebarEl && !sidebarEl.hidden) {
+            closeSidebar();
+            return null;
+        }
+        setSidebarMode(next);
+        return sidebarMode;
+    };
+
+    const getSidebarState = () => ({
+        open: !!(sidebarEl && !sidebarEl.hidden && sidebarMode),
+        mode: sidebarMode,
+    });
+
+    const bindSidebarEvents = () => {
+        if (!sidebarEl || sidebarEl.dataset.bound === "1") return;
+        sidebarEl.dataset.bound = "1";
+        sidebarEl.addEventListener("click", (ev: MouseEvent) => {
+            const target = ev.target as HTMLElement | null;
+            if (!target) return;
+            if (target.closest("[data-sidebar-close]")) {
+                closeSidebar();
+                return;
+            }
+            const tabBtn = target.closest("[data-sidebar-tab]") as HTMLElement | null;
+            if (tabBtn?.dataset.sidebarTab === "thumbnails" || tabBtn?.dataset.sidebarTab === "outline") {
+                if (sidebarMode === tabBtn.dataset.sidebarTab) closeSidebar();
+                else setSidebarMode(tabBtn.dataset.sidebarTab);
+                return;
+            }
+            const copyBtn = target.closest("[data-pdf-outline-copy]") as HTMLElement | null;
+            if (copyBtn) {
+                const mode = copyBtn.dataset.pdfOutlineCopy === "heading" ? "heading" : "list";
+                void copyOutlineAs(mode);
+                return;
+            }
+            const thumbBtn = target.closest("[data-pdf-thumb-page]") as HTMLElement | null;
+            if (thumbBtn) {
+                const pageNum = Number(thumbBtn.dataset.pdfThumbPage || 0);
+                if (pageNum > 0) goToPage(pageNum);
+                return;
+            }
+            const outlineBtn = target.closest("[data-pdf-outline-page]") as HTMLElement | null;
+            if (outlineBtn) {
+                const pageNum = Number(outlineBtn.dataset.pdfOutlinePage || 0);
+                if (pageNum > 0) {
+                    goToPage(pageNum);
+                } else {
+                    const idx = Number(outlineBtn.dataset.pdfOutlineIndex || -1);
+                    const url = outlineBtn.dataset.pdfOutlineUrl || outlineCache?.[idx]?.url;
+                    if (url) window.open(url, "_blank", "noopener");
+                }
+            }
+        });
+    };
+
+    const syncSidebarActive = () => {
+        if (!sidebarEl || sidebarMode !== "thumbnails") return;
+        sidebarEl.querySelectorAll<HTMLElement>("[data-pdf-thumb-page]").forEach(btn => {
+            btn.classList.toggle("is-active", Number(btn.dataset.pdfThumbPage) === state.page);
+        });
+    };
+    syncSidebarActiveHook = syncSidebarActive;
+
+    const getPageSearchText = async (pageNum: number): Promise<string> => {
+        if (pageSearchTextCache.has(pageNum)) return pageSearchTextCache.get(pageNum) || "";
+        if (!pdfDoc) return "";
+        let norm = "";
+        try {
+            const page = await pdfDoc.getPage(pageNum);
+            const content = await page.getTextContent();
+            const raw = (content?.items || []).map((it: any) => String(it?.str || "")).join("");
+            norm = normalizePdfSearchText(raw);
+        } catch {
+            norm = "";
+        }
+        pageSearchTextCache.set(pageNum, norm);
+        return norm;
+    };
+
+    const updateSearchUI = () => {
+        if (searchCountEl) {
+            if (!searchBarEl || searchBarEl.hidden || !searchQuery.trim()) {
+                searchCountEl.textContent = "";
+            } else if (!searchHits.length) {
+                searchCountEl.textContent = "0 个匹配";
+            } else {
+                const hit = searchHits[Math.max(0, searchIndex)];
+                searchCountEl.textContent = `${searchIndex + 1} / ${searchHits.length} · 第 ${hit?.page || state.page} 页`;
+            }
+        }
+        updateToolbarState();
+    };
+
+    const applySearchHighlights = () => {
+        const highlights = (window as any).CSS?.highlights;
+        const HighlightCtor = (window as any).Highlight;
+        if (!highlights || typeof HighlightCtor !== "function") {
+            activeSearchRange = null;
+            return;
+        }
+        const normQuery = normalizePdfSearchText(searchQuery);
+        if (!normQuery || !searchHits.length) {
+            clearPdfSearchHighlights();
+            activeSearchRange = null;
+            return;
+        }
+        const activeHit = searchIndex >= 0 ? searchHits[searchIndex] : null;
+        const normalRanges: Range[] = [];
+        const activeRanges: Range[] = [];
+        for (const slot of slots) {
+            if (!slot.textLayer?.isConnected || !slot.textLayer.textContent?.trim()) continue;
+            const {hay, map} = buildPdfTextLayerMap(slot.textLayer);
+            if (!hay) continue;
+            let from = 0;
+            let occ = 0;
+            while (from <= hay.length) {
+                const idx = hay.indexOf(normQuery, from);
+                if (idx < 0) break;
+                const range = makePdfTextRange(map, idx, normQuery.length);
+                if (range) {
+                    if (activeHit && activeHit.page === slot.index && activeHit.occurrence === occ) activeRanges.push(range);
+                    else normalRanges.push(range);
+                }
+                occ += 1;
+                from = idx + Math.max(1, normQuery.length);
+            }
+        }
+        try {
+            if (normalRanges.length) highlights.set(PDF_SEARCH_HIGHLIGHT_NAME, new HighlightCtor(...normalRanges));
+            else highlights.delete(PDF_SEARCH_HIGHLIGHT_NAME);
+            if (activeRanges.length) {
+                highlights.set(PDF_SEARCH_ACTIVE_HIGHLIGHT_NAME, new HighlightCtor(...activeRanges));
+                activeSearchRange = activeRanges[0];
+            } else {
+                highlights.delete(PDF_SEARCH_ACTIVE_HIGHLIGHT_NAME);
+                activeSearchRange = null;
+            }
+        } catch {
+            activeSearchRange = null;
+        }
+    };
+
+    const scrollToActiveSearchHit = () => {
+        if (!viewerEl || !activeSearchRange) return;
+        try {
+            const rect = activeSearchRange.getBoundingClientRect();
+            if (!rect.width && !rect.height) return;
+            const viewerRect = viewerEl.getBoundingClientRect();
+            if (rect.top < viewerRect.top || rect.bottom > viewerRect.bottom) {
+                viewerEl.scrollTop += rect.top - viewerRect.top - Math.max(60, viewerRect.height * 0.3);
+            }
+        } catch { /* ignore */ }
+    };
+
+    const runPdfSearch = async (rawQuery: string) => {
+        const query = String(rawQuery ?? "");
+        searchQuery = query;
+        const token = ++searchRunToken;
+        if (searchJumpTimer) {
+            window.clearTimeout(searchJumpTimer);
+            searchJumpTimer = 0;
+        }
+        searchHits = [];
+        searchIndex = -1;
+        activeSearchRange = null;
+        clearPdfSearchHighlights();
+        const norm = normalizePdfSearchText(query);
+        if (!norm || !pdfDoc) {
+            updateSearchUI();
+            return;
+        }
+        const total = state.total || pdfDoc.numPages || 0;
+        const hits: PdfSearchHit[] = [];
+        for (let p = 1; p <= total; p++) {
+            if (token !== searchRunToken || destroyed) return;
+            const text = await getPageSearchText(p);
+            let from = 0;
+            let occ = 0;
+            while (from <= text.length) {
+                const idx = text.indexOf(norm, from);
+                if (idx < 0) break;
+                hits.push({page: p, occurrence: occ});
+                occ += 1;
+                from = idx + Math.max(1, norm.length);
+            }
+            if (p % 4 === 0) await new Promise<void>(resolve => window.setTimeout(resolve, 0));
+        }
+        if (token !== searchRunToken || destroyed) return;
+        searchHits = hits;
+        searchIndex = hits.length ? 0 : -1;
+        updateSearchUI();
+        if (hits.length) jumpToSearchHit();
+    };
+
+    const jumpToSearchHit = () => {
+        const hit = searchHits[searchIndex];
+        if (!hit) {
+            updateSearchUI();
+            return;
+        }
+        if (searchJumpTimer) window.clearTimeout(searchJumpTimer);
+        searchJumpTimer = 0;
+        if (state.page !== hit.page) goToPage(hit.page);
+        let attempts = 0;
+        const tryApply = () => {
+            if (destroyed) return;
+            const slot = slots[hit.page - 1];
+            if (!slot) return;
+            if (slot.renderedZoom === state.zoom && !!slot.textLayer.textContent?.trim()) {
+                applySearchHighlights();
+                updateSearchUI();
+                scrollToActiveSearchHit();
+                return;
+            }
+            if (attempts++ < 80) searchJumpTimer = window.setTimeout(tryApply, 80);
+        };
+        searchJumpTimer = window.setTimeout(tryApply, 40);
+    };
+
+    const handlePageRenderedForSearch = () => {
+        const hit = searchHits[searchIndex];
+        if (!hit || !searchQuery.trim()) return;
+        const slot = slots[hit.page - 1];
+        if (slot?.renderedZoom !== state.zoom) return;
+        applySearchHighlights();
+        scrollToActiveSearchHit();
+    };
+
+    const openSearchBar = () => {
+        if (!searchBarEl) return;
+        searchBarEl.hidden = false;
+        if (searchInputEl) {
+            if (searchInputEl.value !== searchQuery) searchInputEl.value = searchQuery;
+            searchInputEl.focus();
+            searchInputEl.select();
+        }
+        updateSearchUI();
+    };
+
+    const closeSearchBar = () => {
+        if (searchDebounceTimer) {
+            window.clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = 0;
+        }
+        if (searchJumpTimer) {
+            window.clearTimeout(searchJumpTimer);
+            searchJumpTimer = 0;
+        }
+        searchRunToken += 1;
+        searchQuery = "";
+        searchHits = [];
+        searchIndex = -1;
+        activeSearchRange = null;
+        clearPdfSearchHighlights();
+        if (searchBarEl) searchBarEl.hidden = true;
+        if (searchInputEl) searchInputEl.value = "";
+        updateSearchUI();
+    };
+
+    const findNext = (dir: 1 | -1 = 1) => {
+        if (!searchBarEl || searchBarEl.hidden) {
+            openSearchBar();
+            if (normalizePdfSearchText(searchQuery)) void runPdfSearch(searchQuery);
+            return;
+        }
+        if (!normalizePdfSearchText(searchQuery)) return;
+        if (!searchHits.length) {
+            void runPdfSearch(searchQuery);
+            return;
+        }
+        const len = searchHits.length;
+        searchIndex = (searchIndex + dir + len) % len;
+        updateSearchUI();
+        jumpToSearchHit();
+    };
+
+    const findPrev = () => findNext(-1);
+
+    const getSearchState = () => ({
+        open: !!(searchBarEl && !searchBarEl.hidden),
+        query: searchQuery,
+        total: searchHits.length,
+        index: searchIndex,
+        page: searchHits[searchIndex]?.page || 0,
+    });
+
+    const bindSearchBar = () => {
+        if (!searchBarEl || !searchInputEl || searchBarEl.dataset.bound === "1") return;
+        const input = searchInputEl;
+        searchBarEl.dataset.bound = "1";
+        input.addEventListener("input", () => {
+            const value = input.value;
+            if (searchDebounceTimer) window.clearTimeout(searchDebounceTimer);
+            searchDebounceTimer = window.setTimeout(() => {
+                searchDebounceTimer = 0;
+                void runPdfSearch(value);
+            }, 180);
+        });
+        input.addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+                e.preventDefault();
+                if (searchDebounceTimer) {
+                    window.clearTimeout(searchDebounceTimer);
+                    searchDebounceTimer = 0;
+                    void runPdfSearch(input.value).then(() => {
+                        if (searchHits.length) {
+                            searchIndex = e.shiftKey ? searchHits.length - 1 : 0;
+                            updateSearchUI();
+                            jumpToSearchHit();
+                        }
+                    });
+                    return;
+                }
+                if (e.shiftKey) findPrev();
+                else findNext(1);
+            } else if (e.key === "Escape") {
+                e.preventDefault();
+                closeSearchBar();
+                viewerEl?.focus();
+            }
+        });
+        searchBarEl.addEventListener("click", (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (target?.closest("[data-pdf-search-next]")) {
+                findNext(1);
+            } else if (target?.closest("[data-pdf-search-prev]")) {
+                findPrev();
+            } else if (target?.closest("[data-pdf-search-close]")) {
+                closeSearchBar();
+            }
+        });
+    };
+
+    const onShellKeyDown = (e: KeyboardEvent) => {
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "f") {
+            e.preventDefault();
+            openSearchBar();
+            return;
+        }
+        if (e.key === "Escape" && searchBarEl && !searchBarEl.hidden) {
+            e.preventDefault();
+            closeSearchBar();
+        }
+    };
+
     const handle: PdfViewerHandle = {
         destroy() {
             destroyed = true;
@@ -3318,6 +4161,68 @@ export function mountPdfJsViewer(opts: PdfViewerOptions): PdfViewerHandle {
         },
         getPageLabels() {
             return pageLabels.slice();
+        },
+        zoomIn() {
+            applyZoom(state.zoom + 0.1);
+        },
+        zoomOut() {
+            applyZoom(state.zoom - 0.1);
+        },
+        fitHeight() {
+            fitPage();
+        },
+        openFind() {
+            openSearchBar();
+        },
+        findNext() {
+            findNext(1);
+        },
+        findPrev() {
+            findPrev();
+        },
+        closeFind() {
+            closeSearchBar();
+        },
+        getSearchState() {
+            return getSearchState();
+        },
+        toggleSidebar(mode?: "thumbnails" | "outline") {
+            return toggleSidebar(mode);
+        },
+        openThumbnailSidebar() {
+            setSidebarMode("thumbnails");
+            return sidebarMode;
+        },
+        openOutlineSidebar() {
+            setSidebarMode("outline");
+            return sidebarMode;
+        },
+        closeSidebar() {
+            closeSidebar();
+        },
+        getSidebarState() {
+            return getSidebarState();
+        },
+        copyOutlineAs(mode: "list" | "heading") {
+            return copyOutlineAs(mode);
+        },
+        toggleAutoFocus() {
+            return toggleAutoFocus();
+        },
+        toggleAutoPaste() {
+            return toggleAutoPaste();
+        },
+        getAutoModes() {
+            return getAutoModes();
+        },
+        openCopyFormatMenu() {
+            openCopyFormatDialog();
+        },
+        openDisplayTextFormatMenu() {
+            openDisplayTextFormatMenu();
+        },
+        getCitationPrefs() {
+            return getCitationPrefs();
         },
     };
 

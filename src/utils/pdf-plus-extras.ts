@@ -11,6 +11,7 @@ import {
 } from "pdf-lib";
 import type {PdfAnnotation} from "./pdf-annotations";
 import {basename} from "./path";
+import {buildPdfCitation, normalizePdfCitationFormat, type PdfCitationFormat} from "./pdf-studio";
 
 export interface PdfViewLinkState {
     page: number;
@@ -161,4 +162,99 @@ export function mergePdfPageLabels(rawLabels: string[], overrides: string[] | nu
         out.push(custom || raw);
     }
     return out;
+}
+
+// ==================== PDF++ 显示文本格式 / 复制格式菜单 / 自动聚焦与自动粘贴 ====================
+export type PdfDisplayTextFormat = "title-page" | "page" | "text" | "emoji" | "none";
+
+export const PDF_DISPLAY_TEXT_FORMAT_KEY = "syfe-pdf-display-text-format";
+export const PDF_AUTO_FOCUS_KEY = "syfe-pdf-autofocus";
+export const PDF_AUTO_PASTE_KEY = "syfe-pdf-autopaste";
+
+export const PDF_DISPLAY_TEXT_FORMATS: Array<{id: PdfDisplayTextFormat; label: string; description: string}> = [
+    {id: "title-page", label: "文件名 + 页码", description: "如 论文, p.3"},
+    {id: "page", label: "仅页码", description: "如 p.3"},
+    {id: "text", label: "选区文字", description: "使用复制时的选中文字（默认）"},
+    {id: "emoji", label: "书本图标", description: "显示为 📖"},
+    {id: "none", label: "不显示别名", description: "只输出 [[文件.pdf#page=3]]"},
+];
+
+export function normalizePdfDisplayTextFormat(raw: any): PdfDisplayTextFormat {
+    return raw === "title-page" || raw === "page" || raw === "emoji" || raw === "none" ? raw : "text";
+}
+
+export function loadPdfDisplayTextFormat(): PdfDisplayTextFormat {
+    try {
+        return normalizePdfDisplayTextFormat(localStorage.getItem(PDF_DISPLAY_TEXT_FORMAT_KEY));
+    } catch {
+        return "text";
+    }
+}
+
+export function savePdfDisplayTextFormat(format: PdfDisplayTextFormat): PdfDisplayTextFormat {
+    const normalized = normalizePdfDisplayTextFormat(format);
+    try { localStorage.setItem(PDF_DISPLAY_TEXT_FORMAT_KEY, normalized); } catch { /* ignore */ }
+    return normalized;
+}
+
+export function loadPdfBoolPref(key: string, fallback = false): boolean {
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw === null) return fallback;
+        return raw === "1" || raw === "true";
+    } catch {
+        return fallback;
+    }
+}
+
+export function savePdfBoolPref(key: string, value: boolean): boolean {
+    try { localStorage.setItem(key, value ? "1" : "0"); } catch { /* ignore */ }
+    return !!value;
+}
+
+export function formatPdfDisplayText(
+    format: PdfDisplayTextFormat,
+    opts: {path: string; page: number; pageLabel?: string; text?: string},
+): string {
+    const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+    const label = String(opts.pageLabel || "").trim() || String(page);
+    const stem = basename(String(opts.path || "").replace(/\\/g, "/")).replace(/\.pdf$/i, "");
+    switch (normalizePdfDisplayTextFormat(format)) {
+        case "title-page":
+            return `${stem}, p.${label}`;
+        case "page":
+            return `p.${label}`;
+        case "emoji":
+            return "📖";
+        case "none":
+            return "";
+        case "text":
+        default:
+            return String(opts.text || "").replace(/\s+/g, " ").trim();
+    }
+}
+
+/** 按 PDF++ display-text-format + copy-format 生成选区引用（命令面板与选区浮条共用）。 */
+export function buildPdfSelectionCitation(
+    target: string,
+    opts: {
+        page: number;
+        pageLabel?: string;
+        selection?: string;
+        format?: PdfCitationFormat;
+        displayFormat?: PdfDisplayTextFormat;
+    },
+): string {
+    const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+    const selection = String(opts.selection || "").trim();
+    const format = normalizePdfCitationFormat(opts.format);
+    const displayFormat = normalizePdfDisplayTextFormat(opts.displayFormat ?? loadPdfDisplayTextFormat());
+    if (displayFormat === "none") {
+        return buildPdfCitation(target, {page, selection, format, noAlias: true});
+    }
+    if (displayFormat === "text") {
+        return buildPdfCitation(target, {page, selection, format});
+    }
+    const alias = formatPdfDisplayText(displayFormat, {path: target, page, pageLabel: opts.pageLabel, text: selection});
+    return buildPdfCitation(target, {page, selection, format, alias: alias || undefined});
 }

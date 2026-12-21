@@ -241,6 +241,9 @@ export interface MarkdownTabInstance {
     _applyRuleMode?: (mode: CurrentViewMode | undefined, source?: string) => void;
 }
 
+// 最近一次被用户点击/聚焦的 Markdown 页签（PDF++ 自动聚焦/自动粘贴目标）
+let lastActiveMarkdownTab: MarkdownTabInstance | null = null;
+
 // Vditor 静态资源目录(webpack 已复制 vditor/dist 到插件目录)
 // Vditor 资源路径/样式注入移到 utils/vditor-assets.ts(独立模块),这里 re-export
 // 保持 Notebook Tab 等既有引用不变;CM6 图表渲染也用同一处常量,不产生循环依赖。
@@ -1161,6 +1164,67 @@ export function insertMarkdownIntoVisibleEditableTab(
     return null;
 }
 
+/**
+ * PDF++ 自动粘贴：优先插入当前可见的可编辑 Markdown 页签；
+ * 当前只看得到 PDF 时回退到最近一次点击/聚焦过的 Markdown 页签。
+ */
+export function insertMarkdownIntoLastActiveOrVisibleTab(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+    md: string,
+): {path: string; tab: MarkdownTabInstance; source: "visible" | "last"} | null {
+    // 优先最近一次交互过的 Markdown 页签：分屏时右侧也可能有可见笔记，但用户意图是刚离开的那篇
+    const inst = lastActiveMarkdownTab;
+    if (inst?.element?.isConnected && inst._mode !== "reading") {
+        try {
+            if (inst._insertMarkdown?.(md)) {
+                return {path: inst.data?.path || inst._path || "", tab: inst, source: "last"};
+            }
+        } catch {
+            // 最近页签不可写时回退到当前可见的可编辑页签
+        }
+    }
+    const visible = insertMarkdownIntoVisibleEditableTab(plugin, md);
+    if (visible) return {...visible, source: "visible"};
+    return null;
+}
+
+/** PDF++ 自动聚焦：把键盘焦点移回最近一次点击/聚焦过的 Markdown 页签。 */
+export function focusLastActiveMarkdownTab(): boolean {
+    const inst = lastActiveMarkdownTab;
+    if (!inst?.element?.isConnected) return false;
+    try {
+        // 目标笔记在后台页签时先激活它的页签头，浏览器不允许聚焦 display:none 的元素
+        if (!inst.element.offsetParent) {
+            inst.parent?.headElement?.click?.();
+        }
+        const hasFocus = () => inst.element === document.activeElement || inst.element.contains(document.activeElement);
+        if (inst._mode !== "reading") {
+            const cm = inst._cm6 as any;
+            if (cm && typeof cm.focus === "function") {
+                cm.focus();
+                if (hasFocus()) return true;
+            }
+            if (inst._editor && typeof inst._editor.focus === "function") {
+                inst._editor.focus();
+                if (hasFocus()) return true;
+            }
+            const input = inst.element.querySelector("textarea, .cm-content, [contenteditable='true']") as HTMLElement | null;
+            if (input) {
+                input.focus();
+                if (hasFocus()) return true;
+            }
+        }
+        // 阅读态/无编辑器焦点时让整页容器可聚焦，至少把键盘焦点落到目标页签
+        if (!inst.element.hasAttribute("tabindex")) {
+            inst.element.tabIndex = -1;
+        }
+        inst.element.focus();
+        return hasFocus();
+    } catch {
+        return false;
+    }
+}
+
 /** 保存指定的 Markdown 页签实例（不依赖「第一个可见页签」的遍历顺序）。 */
 export async function saveMarkdownTabInstance(inst: any): Promise<boolean> {
     try {
@@ -1388,6 +1452,10 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return;
             }
             this._path = path;
+            // 记住最近交互过的 Markdown 页签，供 PDF++ 自动聚焦/自动粘贴定位目标笔记
+            const rememberActive = () => { lastActiveMarkdownTab = this; };
+            this.element.addEventListener("pointerdown", rememberActive, {capture: true, passive: true});
+            this.element.addEventListener("focusin", rememberActive, true);
             // 版本快照(定时/关闭页签)读取活动编辑面内容，避免 live 模式下 CM6 未同步到 model
             setLiveContentProvider(path, () => {
                 if (this._mode === "live") {

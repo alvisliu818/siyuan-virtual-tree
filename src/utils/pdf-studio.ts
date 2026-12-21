@@ -172,6 +172,8 @@ export interface BuildPdfLinkOptions {
     color?: string;
     kind?: PdfAnnotationKind;
     alias?: string;
+    /** PDF++ display-text-format = none：链接不写 `|别名`。 */
+    noAlias?: boolean;
 }
 
 export function buildPdfLink(target: string, options: BuildPdfLinkOptions): string {
@@ -181,6 +183,8 @@ export function buildPdfLink(target: string, options: BuildPdfLinkOptions): stri
     if (options.comment?.trim()) params.push(`note=${encodeURIComponent(options.comment.trim())}`);
     if (options.color?.trim()) params.push(`color=${encodeURIComponent(options.color.trim())}`);
     if (options.kind && options.kind !== "link") params.push(`kind=${options.kind}`);
+    const base = `[[${cleanTarget}#${params.join("&")}]]`;
+    if (options.noAlias) return base;
     const aliasSource = options.alias?.trim() || options.selection?.trim() || options.comment?.trim() || `第 ${Math.max(1, Math.floor(options.page || 1))} 页`;
     const alias = aliasSource.replace(/\|/g, "｜").replace(/\]/g, "）").replace(/\r?\n/g, " ").slice(0, 160);
     return `[[${cleanTarget}#${params.join("&")}|${alias}]]`;

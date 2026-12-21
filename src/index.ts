@@ -75,7 +75,18 @@ import {createEditorTabConfig, openFileTab} from "./tabs/editor-tab";
 import {createImageTabConfig, openImageTab, getActiveImagePath} from "./tabs/image-tab";
 import {createOfficeTabConfig, openOfficeTab} from "./tabs/office-tab";
 import {createDocxPreviewTabConfig, openDocxPreviewTab} from "./tabs/docx-preview-tab";
-import {createMarkdownTabConfig, openMarkdownTab, insertMarkdownIntoVisibleTab, getVisibleMarkdownContent, getVisibleMarkdownSelection, MarkdownMode, MarkdownTabInstance} from "./tabs/markdown-tab";
+import {
+    createMarkdownTabConfig,
+    openMarkdownTab,
+    insertMarkdownIntoVisibleTab,
+    insertMarkdownIntoLastActiveOrVisibleTab,
+    focusLastActiveMarkdownTab,
+    saveMarkdownTabInstance,
+    getVisibleMarkdownContent,
+    getVisibleMarkdownSelection,
+    MarkdownMode,
+    MarkdownTabInstance,
+} from "./tabs/markdown-tab";
 import {
     runHoverEditorCommand,
     normalizeHoverEditorSettings,
@@ -1247,7 +1258,17 @@ import {openPdfAnnotationDialog, refreshOpenPdfAnnotationDialogs, generatePdfAnn
 import {openPdfExtractDialog} from "./components/pdf-extract-dialog";
 import {openFilePicker} from "./components/file-picker";
 import {extractPdfNativeAnnotations, renderPdfNativeAnnotationBlock} from "./utils/pdf-extract";
-import {buildPdfCitation, normalizePdfCitationFormat} from "./utils/pdf-studio";
+import {normalizePdfCitationFormat} from "./utils/pdf-studio";
+import {
+    PDF_AUTO_FOCUS_KEY,
+    PDF_AUTO_PASTE_KEY,
+    PDF_DISPLAY_TEXT_FORMATS,
+    buildPdfSelectionCitation,
+    loadPdfBoolPref,
+    loadPdfDisplayTextFormat,
+    normalizePdfDisplayTextFormat,
+    savePdfDisplayTextFormat,
+} from "./utils/pdf-plus-extras";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
 import {
     evaluateMetaBindMath,
@@ -1508,13 +1529,39 @@ async function copyActivePdfSelectionCitation(plugin: any): Promise<void> {
         showMessage("请先在 PDF 中选中要引用的文字", 3000, "info");
         return;
     }
-    const text = buildPdfCitation(info.path, {
+    const viewer = (info.tab as any)?._viewer;
+    const pageLabel = viewer?.getState?.()?.pageLabel || String(info.page);
+    const autoFocus = typeof viewer?.getAutoModes === "function"
+        ? !!viewer.getAutoModes()?.autoFocus
+        : loadPdfBoolPref(PDF_AUTO_FOCUS_KEY, false);
+    const autoPaste = typeof viewer?.getAutoModes === "function"
+        ? !!viewer.getAutoModes()?.autoPaste
+        : loadPdfBoolPref(PDF_AUTO_PASTE_KEY, false);
+    const displayFormat = typeof viewer?.getCitationPrefs === "function"
+        ? viewer.getCitationPrefs()?.displayFormat
+        : loadPdfDisplayTextFormat();
+    const text = buildPdfSelectionCitation(info.path, {
         page: info.page,
         selection: info.selection,
+        pageLabel,
         format: currentPdfCitationFormat(),
+        displayFormat,
     });
     try {
         await navigator.clipboard.writeText(text);
+        if (autoPaste) {
+            const target = insertMarkdownIntoLastActiveOrVisibleTab(plugin, text);
+            if (target) {
+                await saveMarkdownTabInstance(target.tab);
+                showMessage(`已复制并自动粘贴 PDF 引用到 ${target.path || "Markdown 笔记"}`, 2600, "info");
+                return;
+            }
+        } else if (autoFocus) {
+            if (focusLastActiveMarkdownTab()) {
+                showMessage(`已复制第 ${info.page} 页选区引用并聚焦笔记`, 2600, "info");
+                return;
+            }
+        }
         showMessage(`已复制第 ${info.page} 页选区引用`, 2500, "info");
     } catch (e) {
         showMessage(`复制失败：${(e as Error)?.message || e}`, 3000, "error");
@@ -1596,6 +1643,28 @@ function openActivePdfPageLabels(plugin: any): void {
     if (!viewer) return;
     if (typeof viewer.openPageLabelsDialog === "function") viewer.openPageLabelsDialog();
     else showMessage("当前 PDF 页签不支持编辑页码标签", 2800, "info");
+}
+
+function callActivePdfViewer(plugin: any, label: string, action: (viewer: any) => void): void {
+    const viewer = activePdfViewer(plugin);
+    if (!viewer) return;
+    try {
+        action(viewer);
+    } catch (e) {
+        showMessage(`${label}失败：${(e as Error)?.message || e}`, 3000, "error");
+    }
+}
+
+function focusActivePdfPageInput(plugin: any): void {
+    const info = activePdfTabOrToast(plugin);
+    if (!info) return;
+    const input = (info.tab as any)?.element?.querySelector?.("[data-pdf-input='page']") as HTMLInputElement | null;
+    if (!input) {
+        showMessage("当前 PDF 页签没有页码输入框", 2600, "info");
+        return;
+    }
+    input.focus();
+    input.select();
 }
 
 async function insertPdfNativeAnnotationsIntoNote(plugin: any): Promise<void> {
@@ -4716,6 +4785,113 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openActivePdfPageLabels(this),
         });
         this.addCommand({
+            langKey: "pdfZoomIn",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "放大 PDF", viewer => viewer.zoomIn?.()),
+        });
+        this.addCommand({
+            langKey: "pdfZoomOut",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "缩小 PDF", viewer => viewer.zoomOut?.()),
+        });
+        this.addCommand({
+            langKey: "pdfFitHeight",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "适配 PDF 页面高度", viewer => viewer.fitHeight?.()),
+        });
+        this.addCommand({
+            langKey: "pdfGoToPage",
+            hotkey: "",
+            callback: () => focusActivePdfPageInput(this),
+        });
+        this.addCommand({
+            langKey: "pdfFind",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "打开 PDF 查找", viewer => {
+                if (typeof viewer.openFind === "function") viewer.openFind();
+                else showMessage("当前 PDF 页签不支持全文查找", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfFindNext",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "查找下一个匹配", viewer => viewer.findNext?.()),
+        });
+        this.addCommand({
+            langKey: "pdfFindPrev",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "查找上一个匹配", viewer => viewer.findPrev?.()),
+        });
+        this.addCommand({
+            langKey: "pdfThumbnailSidebar",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "打开 PDF 缩略图侧栏", viewer => {
+                if (typeof viewer.toggleSidebar === "function") viewer.toggleSidebar("thumbnails");
+                else showMessage("当前 PDF 页签不支持缩略图侧栏", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfOutlineSidebar",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "打开 PDF 大纲侧栏", viewer => {
+                if (typeof viewer.toggleSidebar === "function") viewer.toggleSidebar("outline");
+                else showMessage("当前 PDF 页签不支持大纲侧栏", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfCloseSidebar",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "关闭 PDF 侧栏", viewer => viewer.closeSidebar?.()),
+        });
+        this.addCommand({
+            langKey: "pdfCopyOutlineList",
+            hotkey: "",
+            callback: () => void callActivePdfViewer(this, "复制 PDF 大纲为列表", viewer => {
+                if (typeof viewer.copyOutlineAs === "function") void viewer.copyOutlineAs("list");
+                else showMessage("当前 PDF 页签不支持复制大纲", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfCopyOutlineHeadings",
+            hotkey: "",
+            callback: () => void callActivePdfViewer(this, "复制 PDF 大纲为标题", viewer => {
+                if (typeof viewer.copyOutlineAs === "function") void viewer.copyOutlineAs("heading");
+                else showMessage("当前 PDF 页签不支持复制大纲", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfToggleAutoFocus",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "切换 PDF 自动聚焦", viewer => {
+                if (typeof viewer.toggleAutoFocus === "function") viewer.toggleAutoFocus();
+                else showMessage("当前 PDF 页签不支持自动聚焦", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfToggleAutoPaste",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "切换 PDF 自动粘贴", viewer => {
+                if (typeof viewer.toggleAutoPaste === "function") viewer.toggleAutoPaste();
+                else showMessage("当前 PDF 页签不支持自动粘贴", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfCopyFormatMenu",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "打开 PDF 复制格式菜单", viewer => {
+                if (typeof viewer.openCopyFormatMenu === "function") viewer.openCopyFormatMenu();
+                else showMessage("当前 PDF 页签不支持复制格式菜单", 2600, "info");
+            }),
+        });
+        this.addCommand({
+            langKey: "pdfDisplayTextFormatMenu",
+            hotkey: "",
+            callback: () => callActivePdfViewer(this, "打开 PDF 显示文本格式菜单", viewer => {
+                if (typeof viewer.openDisplayTextFormatMenu === "function") viewer.openDisplayTextFormatMenu();
+                else showMessage("当前 PDF 页签不支持显示文本格式菜单", 2600, "info");
+            }),
+        });
+        this.addCommand({
             langKey: "pdfExtractActive",
             hotkey: "",
             callback: () => {
@@ -7617,6 +7793,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     formatPdfOutlineForTest(entries: any[], mode: PdfOutlineCopyMode, pdfPath: string): string {
         return formatPdfOutlineMarkdown(entries, mode, pdfPath);
+    }
+
+    buildPdfSelectionCitationForTest(pdfPath: string, opts: any): string {
+        return buildPdfSelectionCitation(pdfPath, opts || {});
+    }
+
+    getPdfDisplayTextFormatsForTest(): Array<{id: string; label: string; description: string}> {
+        return PDF_DISPLAY_TEXT_FORMATS.map(item => ({...item}));
+    }
+
+    setPdfDisplayTextFormatForTest(format: string): string {
+        return savePdfDisplayTextFormat(normalizePdfDisplayTextFormat(format));
     }
 
     // 命令/测试用:欧路词典生词本同步
