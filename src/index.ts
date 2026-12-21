@@ -1294,7 +1294,8 @@ import {
     openTagQuickDialog,
     openTagCreateNoteDialog,
 } from "./components/native-tag-center-dialog";
-import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs, expandQuickAddVarsAsync, parseQuickAddDefaultDate, exportQuickAddPackageToFile, mergeQuickAddPackage, runQuickAddStep} from "./components/quickadd-dialog";
+import {openQuickAddDialog, runQuickAddSavedChoice, runQuickAddFromTemplateFolder, loadQuickAddPrefs, expandQuickAddVarsAsync, parseQuickAddDefaultDate, exportQuickAddPackageToFile, mergeQuickAddPackage, runQuickAddStep, collectQuickAddOnePageFields} from "./components/quickadd-dialog";
+import {parseYamlSubset, stringifyYamlSubset} from "./utils/nested-yaml";
 import {formatPdfOutlineMarkdown, type PdfOutlineCopyMode} from "./utils/pdf-outline";
 import {openConfigProfilesDialog} from "./components/config-profiles-dialog";
 import {openExternalRenameDialog} from "./components/external-rename-dialog";
@@ -8338,6 +8339,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async quickAddRunStepForTest(step: any) {
         const prefs = await loadQuickAddPrefs(this);
         return runQuickAddStep(this, step, prefs);
+    }
+
+    async quickAddCollectOnePageFieldsForTest(texts: string | string[], overrides: Record<string, any> = {}) {
+        const prefs = await loadQuickAddPrefs(this);
+        return collectQuickAddOnePageFields(prefs, {
+            texts: Array.isArray(texts) ? texts : [texts],
+            inheritedEnabled: false,
+            title: "测试标题",
+            ...overrides,
+        });
+    }
+
+    nestedYamlParseForTest(raw: string) {
+        return parseYamlSubset(raw);
+    }
+
+    nestedYamlStringifyForTest(root: Record<string, any>) {
+        return stringifyYamlSubset(root);
     }
 
     async quickAddExportPackageForTest() {

@@ -29482,6 +29482,31 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-quickadd__empty { font-size: 12px; opacity: .55; padding: 18px 8px; text-align: center; }
 .syfe-quickadd__varsarea { width: 100%; box-sizing: border-box; font-family: var(--b3-font-family-code); font-size: 12px; line-height: 1.55; resize: vertical; }
 .syfe-quickadd__pkgimport { display: flex; flex-direction: column; gap: 8px; }
+.syfe-quickadd__check { display: flex; align-items: flex-start; gap: 6px; font-size: 12px; line-height: 1.55; margin: 8px 0 4px; cursor: pointer; }
+.syfe-quickadd__check input { margin-top: 2px; flex: 0 0 auto; }
+.syfe-quickadd__step-onepage { margin-top: 4px; padding-top: 4px; border-top: 1px dashed var(--b3-border-color); }
+.syfe-quickadd__step-onepage .syfe-quickadd__row { margin: 0; font-size: 11px; }
+.syfe-quickadd-onepage { display: flex; flex-direction: column; gap: 8px; height: 100%; box-sizing: border-box; }
+.syfe-quickadd-onepage__hint { font-size: 11px; opacity: .65; }
+.syfe-quickadd-onepage__fields { display: flex; flex-direction: column; gap: 10px; overflow: auto; padding-right: 3px; flex: 1 1 auto; }
+.syfe-quickadd-onepage__field { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); }
+.syfe-quickadd-onepage__field--error { border-color: var(--b3-theme-error, #d33); }
+.syfe-quickadd-onepage__label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.syfe-quickadd-onepage__name { font-weight: 600; }
+.syfe-quickadd-onepage__optional { font-size: 10px; opacity: .6; border: 1px solid var(--b3-border-color); border-radius: 999px; padding: 0 5px; }
+.syfe-quickadd-onepage__token { font-size: 10px; opacity: .55; margin-left: auto; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-quickadd-onepage__textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+.syfe-quickadd-onepage__slider { display: flex; align-items: center; gap: 8px; }
+.syfe-quickadd-onepage__slider input[type="range"] { flex: 1 1 auto; }
+.syfe-quickadd-onepage__slider input[type="number"] { width: 88px; flex: 0 0 auto; }
+.syfe-quickadd-onepage__check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.syfe-quickadd-onepage__choices { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.syfe-quickadd-onepage__choice { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
+.syfe-quickadd-onepage__custom { margin-top: 4px; }
+.syfe-quickadd-onepage__multiselect { min-height: 120px; }
+.syfe-quickadd-onepage__subhint { font-size: 10px; opacity: .58; line-height: 1.5; }
+.syfe-quickadd-onepage__error { min-height: 0; font-size: 11px; color: var(--b3-theme-error, #d33); }
+.syfe-quickadd-onepage__actions { display: flex; justify-content: flex-end; gap: 8px; padding-top: 4px; flex: 0 0 auto; }
 
 /* 0.6.86 Markdown 任务中心：提醒条与设置 */
 .syfe-md-tasks__alert { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; margin: 6px 0 8px; padding: 6px 10px; border: 1px solid var(--b3-theme-primary); border-radius: 6px; background: var(--b3-theme-primary-lightest, #eef4ff); color: var(--b3-theme-primary); font-size: 12px; cursor: pointer; text-align: left; }

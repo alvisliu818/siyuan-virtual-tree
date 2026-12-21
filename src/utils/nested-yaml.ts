@@ -1,6 +1,7 @@
 // 嵌套属性编辑（Obsidian nested-properties 的思源移植）使用的 YAML 子集解析与路径操作。
-// 覆盖 frontmatter 常见结构：对象、数组、对象数组、标量、行内 [] / {}、块标量（| / >）
-// 与未加引号 ISO 日期；不处理锚点/别名等高级语法，解析失败时明确报错而不是猜测。
+// 覆盖 frontmatter 常见结构：对象、数组、对象数组、标量、行内 [] / {}、块标量（| / >）、
+// 锚点 &anchor / 别名 *alias / 合并键 <<，以及未加引号 ISO 日期；解析失败时明确报错而不是猜测。
+// 锚点与合并键在解析时展开为实际值（保存时会规范化为展开后的 YAML，不保留锚点名称）。
 
 export type NestedPath = Array<string | number>;
 export type NestedKind = "object" | "array" | "string" | "number" | "boolean" | "null" | "date";
@@ -105,26 +106,94 @@ function findColon(text: string): number {
     return -1;
 }
 
-export function parseYamlScalar(raw: string): any {
+interface YamlParseState {
+    anchors: Map<string, any>;
+}
+
+function createYamlParseState(): YamlParseState {
+    return {anchors: new Map()};
+}
+
+function cloneYamlValue(value: any): any {
+    if (Array.isArray(value)) return value.map(cloneYamlValue);
+    if (value instanceof Date) return new Date(value.getTime());
+    if (isPlainObject(value)) {
+        const out: Record<string, any> = {};
+        for (const [k, v] of Object.entries(value)) out[k] = cloneYamlValue(v);
+        return out;
+    }
+    return value;
+}
+
+/** 解析行首 `&anchor` 前缀，返回锚点名与剩余内容；不是锚点时返回 null。 */
+function splitLeadingAnchor(raw: string): {name: string; rest: string} | null {
+    const s = raw.trim();
+    if (!s.startsWith("&")) return null;
+    const m = /^&([^\s,\[\]{}]+)(?:\s+([\s\S]*))?$/.exec(s);
+    if (!m) return null;
+    return {name: m[1], rest: (m[2] || "").trim()};
+}
+
+function parseYamlAlias(raw: string, state: YamlParseState): {found: boolean; value?: any} {
+    const m = /^\*([^\s,\[\]{}]+)$/.exec(raw.trim());
+    if (!m) return {found: false};
+    const name = m[1];
+    if (!state.anchors.has(name)) throw new Error(`未知的 YAML 别名 *${name}`);
+    return {found: true, value: cloneYamlValue(state.anchors.get(name))};
+}
+
+function applyYamlMerges(merges: any[], explicit: Record<string, any>): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const merge of merges) {
+        const sources = Array.isArray(merge) ? merge : [merge];
+        for (const source of sources) {
+            if (!isPlainObject(source)) throw new Error("YAML 合并键 << 只能引用对象映射");
+            for (const [key, value] of Object.entries(source)) {
+                // 多个合并源按从左到右优先；显式键最后覆盖。
+                if (!Object.prototype.hasOwnProperty.call(out, key)) out[key] = cloneYamlValue(value);
+            }
+        }
+    }
+    for (const [key, value] of Object.entries(explicit)) out[key] = value;
+    return out;
+}
+
+export function parseYamlScalar(raw: string, state: YamlParseState = createYamlParseState()): any {
     const s = raw.trim();
     if (!s) return null;
+    const alias = parseYamlAlias(s, state);
+    if (alias.found) return alias.value;
+    const leadingAnchor = splitLeadingAnchor(s);
+    if (leadingAnchor) {
+        if (!leadingAnchor.rest) {
+            state.anchors.set(leadingAnchor.name, null);
+            return null;
+        }
+        const anchored = parseYamlScalar(leadingAnchor.rest, state);
+        state.anchors.set(leadingAnchor.name, anchored);
+        return anchored;
+    }
     if (s.startsWith("[") && s.endsWith("]")) {
         const inner = s.slice(1, -1).trim();
         if (!inner) return [];
         const parts = splitTopLevel(inner, ",").map(p => p.trim()).filter(Boolean);
-        return parts.map(parseYamlScalar);
+        return parts.map(part => parseYamlScalar(part, state));
     }
     if (s.startsWith("{") && s.endsWith("}")) {
         const inner = s.slice(1, -1).trim();
         const obj: Record<string, any> = {};
+        const merges: any[] = [];
         if (!inner) return obj;
         for (const part of splitTopLevel(inner, ",")) {
             const idx = findColon(part);
             if (idx <= 0) continue;
-            const key = unquoteScalar(part.slice(0, idx));
-            obj[key] = parseYamlScalar(part.slice(idx + 1));
+            const rawKey = part.slice(0, idx).trim();
+            const key = unquoteScalar(rawKey);
+            const value = parseYamlScalar(part.slice(idx + 1), state);
+            if (rawKey === "<<") merges.push(value);
+            else obj[key] = value;
         }
-        return obj;
+        return merges.length ? applyYamlMerges(merges, obj) : obj;
     }
     if (s.startsWith('"') || s.startsWith("'")) return unquoteScalar(s);
     if (s === "true" || s === "True" || s === "TRUE") return true;
@@ -153,8 +222,8 @@ export function parseYamlScalar(raw: string): any {
 function foldYamlBlockScalars(source: string): string {
     const lines = source.split("\n");
     const out: string[] = [];
-    const keyBlockRe = /^(\s*(?:-\s+)?(?:[^:#][^:]*?|"[^"]*"|'[^']*')\s*:\s*)([|>])([+-]?)\d*[ \t]*$/;
-    const seqBlockRe = /^(\s*-\s*)([|>])([+-]?)\d*[ \t]*$/;
+    const keyBlockRe = /^(\s*(?:-\s+)?(?:[^:#][^:]*?|"[^"]*"|'[^']*')\s*:\s*)(?:(&\S+)\s+)?([|>])([+-]?)\d*[ \t]*$/;
+    const seqBlockRe = /^(\s*-\s*)(?:(&\S+)\s+)?([|>])([+-]?)\d*[ \t]*$/;
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         const m = keyBlockRe.exec(line) || seqBlockRe.exec(line);
@@ -163,8 +232,9 @@ function foldYamlBlockScalars(source: string): string {
             continue;
         }
         const prefix = m[1];
-        const style = m[2];
-        const chomp = m[3] || "";
+        const anchor = m[2] || "";
+        const style = m[3];
+        const chomp = m[4] || "";
         const baseIndent = (line.match(/^ */) || [""])[0].length;
         const block: string[] = [];
         let minIndent = Infinity;
@@ -210,7 +280,7 @@ function foldYamlBlockScalars(source: string): string {
         } else if (content) {
             content = `${content.replace(/\n+$/, "")}\n`;
         }
-        out.push(`${prefix}${JSON.stringify(content)}`);
+        out.push(`${prefix}${anchor ? `${anchor} ` : ""}${JSON.stringify(content)}`);
         i = j - 1;
     }
     return out.join("\n");
@@ -220,8 +290,9 @@ function isSeqLine(text: string): boolean {
     return /^-(?:\s|$)/.test(text);
 }
 
-function parseMap(lines: YamlLine[], start: number, indent: number): [Record<string, any>, number] {
+function parseMap(lines: YamlLine[], start: number, indent: number, state: YamlParseState): [Record<string, any>, number] {
     const obj: Record<string, any> = {};
+    const merges: any[] = [];
     let i = start;
     while (i < lines.length) {
         const line = lines[i];
@@ -236,22 +307,28 @@ function parseMap(lines: YamlLine[], start: number, indent: number): [Record<str
             i++;
             continue;
         }
-        const key = unquoteScalar(line.text.slice(0, idx));
+        const rawKey = line.text.slice(0, idx).trim();
+        const key = unquoteScalar(rawKey);
+        const isMergeKey = rawKey === "<<";
         const rest = line.text.slice(idx + 1).trim();
         i++;
-        if (rest) {
-            obj[key] = parseYamlScalar(rest);
-            continue;
-        }
-        if (i < lines.length && lines[i].indent > indent) {
-            const [child, next] = parseNode(lines, i, lines[i].indent);
-            obj[key] = child;
+        let value: any;
+        const anchorOnly = rest ? /^&([^\s,\[\]{}]+)\s*$/.exec(rest) : null;
+        if (rest && !anchorOnly) {
+            value = parseYamlScalar(rest, state);
+        } else if (lines[i] && (lines[i].indent > indent || (lines[i].indent === indent && isSeqLine(lines[i].text)))) {
+            const [child, next] = parseNode(lines, i, lines[i].indent, state);
+            value = child;
             i = next;
+            if (anchorOnly) state.anchors.set(anchorOnly[1], value);
         } else {
-            obj[key] = null;
+            value = null;
+            if (anchorOnly) state.anchors.set(anchorOnly[1], value);
         }
+        if (isMergeKey) merges.push(value);
+        else obj[key] = value;
     }
-    return [obj, i];
+    return [merges.length ? applyYamlMerges(merges, obj) : obj, i];
 }
 
 function isMapItemContent(text: string): boolean {
@@ -261,7 +338,7 @@ function isMapItemContent(text: string): boolean {
     return after === undefined || after === " " || after === "\t";
 }
 
-function parseSeq(lines: YamlLine[], start: number, indent: number): [any[], number] {
+function parseSeq(lines: YamlLine[], start: number, indent: number, state: YamlParseState): [any[], number] {
     const arr: any[] = [];
     let i = start;
     while (i < lines.length) {
@@ -271,7 +348,7 @@ function parseSeq(lines: YamlLine[], start: number, indent: number): [any[], num
         i++;
         if (!content) {
             if (i < lines.length && lines[i].indent > indent) {
-                const [child, next] = parseNode(lines, i, lines[i].indent);
+                const [child, next] = parseNode(lines, i, lines[i].indent, state);
                 arr.push(child);
                 i = next;
             } else {
@@ -279,30 +356,46 @@ function parseSeq(lines: YamlLine[], start: number, indent: number): [any[], num
             }
             continue;
         }
-        if (isMapItemContent(content)) {
+        const leadingAnchor = splitLeadingAnchor(content);
+        if (leadingAnchor && !leadingAnchor.rest) {
+            let child: any = null;
+            if (i < lines.length && lines[i].indent > indent) {
+                const [nested, next] = parseNode(lines, i, lines[i].indent, state);
+                child = nested;
+                i = next;
+            }
+            state.anchors.set(leadingAnchor.name, child);
+            arr.push(child);
+            continue;
+        }
+        const itemText = leadingAnchor ? leadingAnchor.rest : content;
+        if (isMapItemContent(itemText)) {
             // `- key: value` 后面可能跟着同级的 `  key2: value2`
-            const sub: YamlLine[] = [{indent: indent + 2, text: content}];
+            const sub: YamlLine[] = [{indent: indent + 2, text: itemText}];
             let j = i;
             while (j < lines.length && lines[j].indent > indent) {
                 sub.push(lines[j]);
                 j++;
             }
-            const [item] = parseMap(sub, 0, indent + 2);
+            const [item] = parseMap(sub, 0, indent + 2, state);
+            if (leadingAnchor) state.anchors.set(leadingAnchor.name, item);
             arr.push(item);
             i = j;
             continue;
         }
-        arr.push(parseYamlScalar(content));
+        const scalarItem = parseYamlScalar(itemText, state);
+        if (leadingAnchor) state.anchors.set(leadingAnchor.name, scalarItem);
+        arr.push(scalarItem);
     }
     return [arr, i];
 }
 
-function parseNode(lines: YamlLine[], start: number, indent: number): [any, number] {
+function parseNode(lines: YamlLine[], start: number, indent: number, state: YamlParseState): [any, number] {
     if (start >= lines.length) return [null, start];
     const first = lines[start];
     if (first.indent < indent) return [null, start];
     const actualIndent = first.indent;
-    return isSeqLine(first.text) ? parseSeq(lines, start, actualIndent) : parseMap(lines, start, actualIndent);
+    return isSeqLine(first.text) ? parseSeq(lines, start, actualIndent, state) : parseMap(lines, start, actualIndent, state);
 }
 
 export type ParseYamlResult =
@@ -328,7 +421,7 @@ export function parseYamlSubset(raw: string): ParseYamlResult {
         if (isSeqLine(lines[0].text)) {
             return {ok: false, error: "顶层必须是键值对（对象）"};
         }
-        const [value, next] = parseMap(lines, 0, lines[0].indent);
+        const [value, next] = parseMap(lines, 0, lines[0].indent, createYamlParseState());
         if (next < lines.length) {
             return {ok: false, error: `第 ${next + 1} 行缩进或语法无法解析`};
         }

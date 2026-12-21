@@ -16,6 +16,7 @@ import {walkFiles} from "../utils/wikilink";
 const STORAGE_KEY = "quickadd.json";
 
 export type QuickAddAction = "daily" | "note" | "new" | "template" | "task" | "selection" | "command" | "wait" | "macro" | "ai" | "canvas";
+export type QuickAddOnePageInputMode = "" | "always" | "never";
 
 export interface QuickAddStep {
     id: string;
@@ -35,6 +36,8 @@ export interface QuickAddStep {
     systemPrompt?: string;
     aiOutput?: "append" | "new" | "clipboard" | "insert";
     aiAction?: "generate" | "summarize" | "rewrite" | "continue" | "custom";
+    /** 单页输入覆盖：空 = 跟随全局，always / never 单独覆盖。 */
+    onePageInput?: QuickAddOnePageInputMode;
 }
 
 export interface QuickAddMacro {
@@ -67,6 +70,8 @@ export interface QuickAddPrefs {
     multiChoices?: QuickAddMultiChoice[];
     globalVariables?: Record<string, string>;
     dateAliases?: Record<string, string>;
+    /** 单页收集输入：把一个动作/宏里的所有交互变量集中到一个表单中。 */
+    onePageInputEnabled?: boolean;
 }
 
 /** 与上游 QuickAdd 一致的默认日期别名（VDATE 默认值 / 自然语言日期解析使用）。 */
@@ -149,6 +154,7 @@ function normalizeStep(raw: any): QuickAddStep | null {
         systemPrompt: typeof raw.systemPrompt === "string" ? raw.systemPrompt : "",
         aiOutput: raw.aiOutput === "new" || raw.aiOutput === "clipboard" || raw.aiOutput === "insert" ? raw.aiOutput : "append",
         aiAction: raw.aiAction === "summarize" || raw.aiAction === "rewrite" || raw.aiAction === "continue" || raw.aiAction === "custom" ? raw.aiAction : "generate",
+        onePageInput: raw.onePageInput === "always" || raw.onePageInput === "never" ? raw.onePageInput : "",
     };
     return step;
 }
@@ -185,7 +191,7 @@ function normalizeQuickAddPrefs(raw: any): QuickAddPrefs {
     for (const [k, v] of Object.entries(customAliases)) {
         if (v) dateAliases[k] = v;
     }
-    return {...src, macros, multiChoices, globalVariables, dateAliases};
+    return {...src, onePageInputEnabled: src.onePageInputEnabled === true, macros, multiChoices, globalVariables, dateAliases};
 }
 
 function esc(s: string): string {
@@ -556,6 +562,698 @@ function openQuickAddChoiceModal(
     });
 }
 
+export type QuickAddOnePageFieldType =
+    | "text" | "textarea" | "number" | "slider" | "checkbox"
+    | "select" | "multiselect" | "date" | "file";
+
+export interface QuickAddOnePageField {
+    id: string;
+    label: string;
+    description?: string;
+    type: QuickAddOnePageFieldType;
+    defaultValue?: string;
+    placeholder?: string;
+    optional?: boolean;
+    options?: string[];
+    displayOptions?: string[];
+    allowCustomInput?: boolean;
+    multi?: boolean;
+    min?: number;
+    max?: number;
+    step?: number;
+    dateFormat?: string;
+    process?: "value" | "date" | "file" | "field";
+    trim?: boolean;
+    caseStyle?: string;
+    join?: string;
+    flags?: string[];
+    token?: string;
+}
+
+interface QuickAddTokenParts {
+    command: string;
+    arg: string;
+    mods: Record<string, string>;
+    flags: Set<string>;
+    inner: string;
+}
+
+function parseQuickAddTokenParts(inner: string): QuickAddTokenParts {
+    const chunks = splitQuickAddModifiers(inner);
+    const headRaw = (chunks.shift() || "").trim();
+    const colon = headRaw.indexOf(":");
+    const command = (colon >= 0 ? headRaw.slice(0, colon).trim() : headRaw.trim()).toUpperCase();
+    const arg = colon >= 0 ? headRaw.slice(colon + 1) : "";
+    const mods: Record<string, string> = {};
+    const flags = new Set<string>();
+    for (const mod of chunks) {
+        const t = mod.trim();
+        if (!t) continue;
+        const ci = t.indexOf(":");
+        if (ci >= 0) mods[t.slice(0, ci).trim().toLowerCase()] = t.slice(ci + 1).trim();
+        else flags.add(t.toLowerCase());
+    }
+    return {command, arg, mods, flags, inner};
+}
+
+function formatLocalIsoDay(d: Date): string {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function parseOptionalFiniteNumber(raw: string | undefined): number | undefined {
+    if (raw === undefined) return undefined;
+    const s = String(raw).trim();
+    if (!s) return undefined;
+    const n = Number(s);
+    return Number.isFinite(n) ? n : undefined;
+}
+
+async function readQuickAddTemplateForScan(rel: string, templateFolder: string): Promise<{path: string; text: string} | null> {
+    const trimmed = String(rel || "").trim();
+    if (!trimmed) return null;
+    const candidates: string[] = [];
+    if (/^\/data\//.test(trimmed)) candidates.push(normalizePath(trimmed));
+    else {
+        if (templateFolder) candidates.push(normalizePath(joinPath(normalizePath(templateFolder), trimmed)));
+        candidates.push(normalizePath(joinPath("/data", trimmed)));
+    }
+    for (const candidate of candidates) {
+        try {
+            const data = await readTextFile(candidate);
+            if (data === undefined || data === null || /^\s*\{\s*"code"\s*:\s*404\b/.test(String(data))) continue;
+            return {path: candidate, text: String(data)};
+        } catch { /* try next */ }
+    }
+    return null;
+}
+
+/** 按当前已有变量过滤单页输入字段（供测试与设置预览）。 */
+export class QuickAddOnePageScanner {
+    readonly fields: QuickAddOnePageField[] = [];
+    private seen = new Set<string>();
+    private activeSources = new Set<string>();
+
+    constructor(
+        private prefs: QuickAddPrefs,
+        private options: {
+            title?: string;
+            activeText?: string;
+            activePath?: string;
+            templateFolder?: string;
+            dateAliases?: Record<string, string>;
+            existingVars?: Map<string, string>;
+        } = {},
+        private now = new Date(),
+    ) {}
+
+    private alreadyProvided(id: string): boolean {
+        return this.options.existingVars?.has(id) ?? false;
+    }
+
+    private addField(field: QuickAddOnePageField): void {
+        if (!field.id || this.seen.has(field.id) || this.alreadyProvided(field.id)) return;
+        this.seen.add(field.id);
+        this.fields.push(field);
+    }
+
+    async scanSteps(steps: QuickAddStep[], inheritedEnabled: boolean, macroStack: string[] = []): Promise<void> {
+        for (const step of steps) {
+            const enabled = step.onePageInput === "always"
+                ? true
+                : step.onePageInput === "never"
+                    ? false
+                    : inheritedEnabled;
+            if (!enabled) continue;
+            for (const raw of [step.title, step.content, step.folder, step.path, step.due, step.command, step.systemPrompt]) {
+                if (raw) await this.scanText(String(raw));
+            }
+            if (step.action === "template") {
+                const rel = String(step.templatePath || this.prefs.templatePath || "").trim();
+                if (rel) {
+                    const found = await readQuickAddTemplateForScan(rel, this.options.templateFolder ?? String(this.prefs.templateFolder || ""));
+                    if (found) await this.scanText(found.text, 0, `tpl:${found.path}`);
+                }
+            }
+            if (step.action === "macro") {
+                const key = String(step.macroId || step.path || "").trim();
+                const macro = (this.prefs.macros || []).find(m => m.id === key || m.name === key);
+                if (macro && !macroStack.includes(macro.id)) {
+                    await this.scanSteps(macro.steps, enabled, [...macroStack, macro.id]);
+                }
+            }
+        }
+    }
+
+    async scanText(text: string, depth = 0, sourceKey = ""): Promise<void> {
+        const input = String(text || "");
+        if (!input || depth > 10) return;
+        if (sourceKey) {
+            if (this.activeSources.has(sourceKey)) return;
+            this.activeSources.add(sourceKey);
+        }
+        try {
+            const tokenRe = /\{\{\s*([^{}]+?)\s*\}\}/g;
+            let m: RegExpExecArray | null;
+            while ((m = tokenRe.exec(input))) {
+                await this.scanToken(m[1], depth);
+            }
+        } finally {
+            if (sourceKey) this.activeSources.delete(sourceKey);
+        }
+    }
+
+    private async scanToken(inner: string, depth: number): Promise<void> {
+        const parts = parseQuickAddTokenParts(inner);
+        const {command, arg, mods, flags} = parts;
+        if (command === "VALUE") {
+            if (arg.startsWith("date:") || arg.startsWith("time:")) return;
+            const spec = arg.trim();
+            const hasOptions = spec.includes(",");
+            const options = hasOptions ? splitTopLevelComma(spec) : [];
+            const id = mods.name || spec || `__VALUE__:${inner}`;
+            if (this.alreadyProvided(id)) return;
+            const optional = flags.has("optional");
+            const label = mods.label || (hasOptions ? (mods.name || "请选择") : (spec || "输入值"));
+            const defaultValue = mods.default;
+            const placeholder = mods.placeholder || (mods.custom && !["true", "false"].includes(mods.custom.toLowerCase()) ? mods.custom : undefined);
+            if (hasOptions && options.length > 1) {
+                const multi = flags.has("multi");
+                const allowCustom = flags.has("custom") || flags.has("other");
+                const displayRaw = mods.text;
+                let displayOptions: string[] | undefined;
+                if (displayRaw !== undefined) {
+                    const parsed = splitTopLevelComma(displayRaw);
+                    if (parsed.length === options.length && new Set(parsed).size === parsed.length) displayOptions = parsed;
+                }
+                this.addField({
+                    id, label, type: multi ? "multiselect" : "select",
+                    defaultValue,
+                    placeholder,
+                    optional,
+                    options,
+                    displayOptions,
+                    allowCustomInput: allowCustom,
+                    multi,
+                    trim: flags.has("trim"),
+                    caseStyle: mods.case,
+                    join: mods.join || (multi ? "\n" : ""),
+                    process: "value",
+                    token: `{{${inner}}}`,
+                });
+                return;
+            }
+            const requestedType = (mods.type || ["multiline", "number", "slider", "checkbox", "boolean", "textarea"].find(t => flags.has(t)) || "").toLowerCase();
+            let type: QuickAddOnePageFieldType = "text";
+            if (requestedType === "multiline" || requestedType === "textarea" || flags.has("multiline")) type = "textarea";
+            else if (requestedType === "number") type = "number";
+            else if (requestedType === "slider") type = "slider";
+            else if (requestedType === "checkbox" || requestedType === "boolean") type = "checkbox";
+            let min = parseOptionalFiniteNumber(mods.min);
+            let max = parseOptionalFiniteNumber(mods.max);
+            let step = parseOptionalFiniteNumber(mods.step);
+            if (min !== undefined && max !== undefined && max < min) {
+                min = undefined;
+                max = undefined;
+            }
+            if (type === "slider") {
+                if (min === undefined || max === undefined || max <= min) type = "number";
+                else if (step === undefined || step <= 0) step = 1;
+            } else if (step !== undefined && step <= 0) {
+                step = undefined;
+            }
+            this.addField({
+                id,
+                label,
+                type,
+                defaultValue,
+                placeholder,
+                optional,
+                min,
+                max,
+                step,
+                trim: flags.has("trim"),
+                caseStyle: mods.case,
+                process: "value",
+                token: `{{${inner}}}`,
+            });
+            return;
+        }
+        if (command === "VDATE" || command === "DATE_VARIABLE") {
+            const comma = arg.indexOf(",");
+            const varName = (comma >= 0 ? arg.slice(0, comma) : arg).trim() || "date";
+            const fmt = (comma >= 0 ? arg.slice(comma + 1) : "").trim() || "YYYY-MM-DD";
+            const id = mods.name || varName;
+            if (this.alreadyProvided(id)) return;
+            const optional = flags.has("optional");
+            let defaultDate: Date | null = null;
+            if (flags.has("today")) defaultDate = new Date(this.now.getTime());
+            else if (mods.default) defaultDate = parseQuickAddDefaultDate(mods.default, this.now, this.options.dateAliases) || new Date(this.now.getTime());
+            else defaultDate = new Date(this.now.getTime());
+            const defaultValue = optional && !mods.default && !flags.has("today") ? "" : formatLocalIsoDay(defaultDate);
+            this.addField({
+                id,
+                label: mods.label || varName,
+                type: "date",
+                defaultValue,
+                optional,
+                dateFormat: fmt,
+                caseStyle: mods.case,
+                process: "date",
+                token: `{{${inner}}}`,
+            });
+            return;
+        }
+        if (command === "FIELD") {
+            const key = (arg || mods.key || "").trim();
+            if (!key) return;
+            const activeText = String(this.options.activeText || "");
+            if (quickAddFrontmatterField(activeText, key)) return;
+            if (!flags.has("custom") && !flags.has("other")) return;
+            const id = mods.name || key;
+            if (this.alreadyProvided(id)) return;
+            this.addField({
+                id,
+                label: mods.label || key,
+                type: "text",
+                defaultValue: mods.default || "",
+                placeholder: mods.placeholder || (mods.custom && !["true", "false"].includes(mods.custom.toLowerCase()) ? mods.custom : undefined),
+                optional: flags.has("optional"),
+                process: "field",
+                trim: flags.has("trim"),
+                caseStyle: mods.case,
+                token: `{{${inner}}}`,
+            });
+            return;
+        }
+        if (command === "FILE" || command === "FILEPATH") {
+            if (command === "FILEPATH" && !arg.trim()) return;
+            const folderArg = arg.trim();
+            const id = mods.name || `FILE:${folderArg}`;
+            if (this.alreadyProvided(id)) return;
+            const labels = await collectQuickAddFileLabels(folderArg);
+            const allowCustom = flags.has("custom") || flags.has("other");
+            const multi = flags.has("multi");
+            if (!labels.length && !allowCustom) return;
+            const optional = flags.has("optional");
+            const type: QuickAddOnePageFieldType = labels.length
+                ? (multi ? "multiselect" : "select")
+                : "text";
+            const defaultVal = mods.default || (labels.length && !optional && !multi ? labels[0] : undefined);
+            const fileFlags = ["link", "alias", "path", "multi", "custom", "other"].filter(f => flags.has(f));
+            this.addField({
+                id,
+                label: mods.label || "选择文件",
+                type,
+                defaultValue: defaultVal,
+                placeholder: mods.placeholder || "自定义路径",
+                optional,
+                options: labels.length ? labels : undefined,
+                displayOptions: labels.length ? labels : undefined,
+                allowCustomInput: allowCustom || !labels.length,
+                multi,
+                join: mods.join || (multi ? "\n" : ""),
+                process: "file",
+                flags: fileFlags,
+                token: `{{${inner}}}`,
+            });
+            return;
+        }
+        if (command === "GLOBAL_VAR") {
+            const name = arg.trim();
+            if (!name || depth >= 10) return;
+            const globals = this.prefs.globalVariables || {};
+            const key = Object.prototype.hasOwnProperty.call(globals, name)
+                ? name
+                : Object.keys(globals).find(k => k.toLowerCase() === name.toLowerCase()) || "";
+            if (!key) return;
+            await this.scanText(String(globals[key] ?? ""), depth + 1, `gv:${key}`);
+            return;
+        }
+        if (command === "TEMPLATE") {
+            const rel = arg.trim();
+            if (!rel || depth >= 10) return;
+            const found = await readQuickAddTemplateForScan(rel, this.options.templateFolder ?? String(this.prefs.templateFolder || ""));
+            if (found) await this.scanText(found.text, depth + 1, `tpl:${found.path}`);
+            return;
+        }
+        if (command === "MACRO") {
+            const key = arg.trim();
+            if (!key || depth >= 10) return;
+            const macro = (this.prefs.macros || []).find(m => m.name === key) || (this.prefs.macros || []).find(m => m.id === key)
+                || (this.prefs.macros || []).find(m => m.name.toLowerCase() === key.toLowerCase());
+            if (!macro) return;
+            const sourceKey = `macro:${macro.id}`;
+            if (this.activeSources.has(sourceKey)) return;
+            this.activeSources.add(sourceKey);
+            try {
+                await this.scanSteps(macro.steps, true, [macro.id]);
+            } finally {
+                this.activeSources.delete(sourceKey);
+            }
+        }
+    }
+}
+
+function defaultListValues(field: QuickAddOnePageField): string[] {
+    const raw = String(field.defaultValue || "").trim();
+    if (!raw) return [];
+    if (field.join && field.join !== "\n") return raw.split(field.join).map(x => x.trim()).filter(Boolean);
+    return raw.split(/[\n,]/).map(x => x.trim()).filter(Boolean);
+}
+
+function renderQuickAddOnePageFieldHTML(field: QuickAddOnePageField, index: number): string {
+    const label = `<div class="syfe-quickadd-onepage__label"><span class="syfe-quickadd-onepage__name">${esc(field.label)}</span>${field.optional ? `<span class="syfe-quickadd-onepage__optional">可留空</span>` : ""}${field.token ? `<code class="syfe-quickadd-onepage__token">${esc(field.token)}</code>` : ""}</div>`;
+    let control = "";
+    const placeholder = esc(field.placeholder || "");
+    if (field.type === "textarea") {
+        control = `<textarea class="b3-text-field syfe-quickadd-onepage__textarea" data-fi="${index}" rows="3" placeholder="${placeholder}">${esc(field.defaultValue || "")}</textarea>`;
+    } else if (field.type === "number") {
+        const attrs = `${field.min !== undefined ? ` min="${field.min}"` : ""}${field.max !== undefined ? ` max="${field.max}"` : ""}${field.step !== undefined ? ` step="${field.step}"` : " step=\"any\""}`;
+        control = `<input class="b3-text-field" type="number" data-fi="${index}"${attrs} value="${esc(field.defaultValue || "")}" placeholder="${placeholder}">`;
+    } else if (field.type === "slider") {
+        const min = field.min ?? 0;
+        const max = field.max ?? 100;
+        const step = field.step ?? 1;
+        const def = field.defaultValue || (field.optional ? "" : String(min));
+        control = `<div class="syfe-quickadd-onepage__slider">
+            <input type="range" data-slider-range="${index}" min="${min}" max="${max}" step="${step}" value="${esc(def || String(min))}">
+            <input class="b3-text-field" type="number" data-fi="${index}" data-slider-num="${index}" min="${min}" max="${max}" step="${step}" value="${esc(def)}" placeholder="${placeholder}">
+        </div>`;
+    } else if (field.type === "checkbox") {
+        const checked = field.defaultValue === "true" || field.defaultValue === "1";
+        control = `<label class="syfe-quickadd-onepage__check"><input type="checkbox" data-fi="${index}" ${checked ? "checked" : ""}> ${esc(field.placeholder || "勾选后为 true，否则为 false")}</label>`;
+    } else if (field.type === "date") {
+        control = `<input class="b3-text-field" type="text" data-fi="${index}" value="${esc(field.defaultValue || "")}" placeholder="today / tomorrow / 2026-12-25" autocomplete="off">
+            <div class="syfe-quickadd-onepage__subhint">支持自然语言日期、日期别名或 YYYY-MM-DD</div>`;
+    } else if (field.type === "select") {
+        const options = field.options || [];
+        const displays = field.displayOptions || options;
+        let def = field.defaultValue || "";
+        if (!options.includes(def)) def = field.optional ? "" : (options[0] || "");
+        const optionHTML = [
+            field.optional ? `<option value="" ${def === "" ? "selected" : ""}>（留空）</option>` : "",
+            ...options.map((opt, oi) => `<option value="${esc(opt)}" ${opt === def ? "selected" : ""}>${esc(displays[oi] ?? opt)}</option>`),
+        ].join("");
+        control = `<select class="b3-select" data-fi="${index}">${optionHTML}</select>
+            ${field.allowCustomInput ? `<input class="b3-text-field syfe-quickadd-onepage__custom" data-custom="${index}" value="${esc(!options.includes(field.defaultValue || "") ? field.defaultValue || "" : "")}" placeholder="${placeholder || "自定义输入（可留空）"}" autocomplete="off">` : ""}`;
+    } else if (field.type === "multiselect") {
+        const options = field.options || [];
+        const displays = field.displayOptions || options;
+        const defs = defaultListValues(field);
+        if (options.length > 8) {
+            const optionHTML = options.map((opt, oi) => `<option value="${esc(opt)}" ${defs.includes(opt) ? "selected" : ""}>${esc(displays[oi] ?? opt)}</option>`).join("");
+            control = `<select class="b3-select syfe-quickadd-onepage__multiselect" multiple size="6" data-fi="${index}">${optionHTML}</select>
+                ${field.allowCustomInput ? `<input class="b3-text-field syfe-quickadd-onepage__custom" data-custom="${index}" placeholder="${placeholder || "自定义值（逗号或换行分隔）"}" autocomplete="off">` : ""}`;
+        } else {
+            const items = options.map((opt, oi) =>
+                `<label class="syfe-quickadd-onepage__choice"><input type="checkbox" data-fi="${index}" data-opt="${esc(opt)}" ${defs.includes(opt) ? "checked" : ""}> ${esc(displays[oi] ?? opt)}</label>`,
+            ).join("");
+            control = `<div class="syfe-quickadd-onepage__choices">${items}</div>
+                ${field.allowCustomInput ? `<input class="b3-text-field syfe-quickadd-onepage__custom" data-custom="${index}" placeholder="${placeholder || "自定义值（逗号或换行分隔）"}" autocomplete="off">` : ""}`;
+        }
+    } else if (field.type === "file") {
+        control = `<input class="b3-text-field" type="text" data-fi="${index}" value="${esc(field.defaultValue || "")}" placeholder="${placeholder || "文件路径"}" autocomplete="off">`;
+    } else {
+        control = `<input class="b3-text-field" type="text" data-fi="${index}" value="${esc(field.defaultValue || "")}" placeholder="${placeholder}" autocomplete="off">`;
+    }
+    return `<div class="syfe-quickadd-onepage__field" data-row="${index}" data-field-id="${esc(field.id)}" data-field-type="${esc(field.type)}">
+        ${label}
+        ${control}
+        ${field.description ? `<div class="syfe-quickadd-onepage__subhint">${esc(field.description)}</div>` : ""}
+        <div class="syfe-quickadd-onepage__error" data-error="${index}"></div>
+    </div>`;
+}
+
+function openQuickAddOnePageModal(
+    fields: QuickAddOnePageField[],
+    dateAliases?: Record<string, string>,
+): Promise<Record<string, string | string[]> | null> {
+    return new Promise(resolve => {
+        let settled = false;
+        const rows = fields.map((field, index) => renderQuickAddOnePageFieldHTML(field, index)).join("");
+        const dlg = new Dialog({
+            title: `QuickAdd 单页输入（${fields.length} 项）`,
+            width: "620px",
+            height: "640px",
+            content: `<div class="b3-dialog__content syfe-quickadd-onepage">
+                <div class="syfe-quickadd-onepage__hint">一次填写以下全部变量，确认后按顺序执行；Esc 取消。</div>
+                <div class="syfe-quickadd-onepage__fields">${rows}</div>
+                <div class="syfe-quickadd-onepage__actions">
+                    <button type="button" class="b3-button b3-button--outline" id="syfe-qa-onepage-cancel">取消</button>
+                    <button type="button" class="b3-button" id="syfe-qa-onepage-ok">确定并执行</button>
+                </div>
+            </div>`,
+        });
+        const root = dlg.element;
+        const finish = (ok: boolean, values: Record<string, string | string[]> | null = null) => {
+            if (settled) return;
+            settled = true;
+            try { dlg.destroy(); } catch { /* ignore */ }
+            resolve(ok ? values : null);
+        };
+        const clearErrors = () => {
+            root.querySelectorAll<HTMLElement>("[data-error]").forEach(el => { el.textContent = ""; });
+            root.querySelectorAll<HTMLElement>(".syfe-quickadd-onepage__field--error").forEach(el => el.classList.remove("syfe-quickadd-onepage__field--error"));
+        };
+        const setError = (index: number, message: string) => {
+            const el = root.querySelector<HTMLElement>(`[data-error="${index}"]`);
+            if (el) el.textContent = message;
+            root.querySelector<HTMLElement>(`[data-row="${index}"]`)?.classList.add("syfe-quickadd-onepage__field--error");
+        };
+        fields.forEach((field, index) => {
+            if (field.type !== "slider") return;
+            const range = root.querySelector<HTMLInputElement>(`[data-slider-range="${index}"]`);
+            const num = root.querySelector<HTMLInputElement>(`[data-slider-num="${index}"]`);
+            if (!range || !num) return;
+            range.addEventListener("input", () => { num.value = range.value; });
+            num.addEventListener("input", () => {
+                const n = Number(num.value);
+                if (Number.isFinite(n)) range.value = String(n);
+            });
+        });
+        const collect = (): Record<string, string | string[]> | null => {
+            clearErrors();
+            const out: Record<string, string | string[]> = {};
+            let valid = true;
+            for (let index = 0; index < fields.length; index++) {
+                const field = fields[index];
+                const row = root.querySelector<HTMLElement>(`[data-row="${index}"]`);
+                const customEl = root.querySelector<HTMLInputElement>(`[data-custom="${index}"]`);
+                let value: string | string[] = "";
+                if (field.type === "checkbox") {
+                    const el = row?.querySelector<HTMLInputElement>(`[data-fi="${index}"]`);
+                    value = el?.checked ? "true" : "false";
+                } else if (field.type === "multiselect") {
+                    const list: string[] = [];
+                    const selectEl = row?.querySelector<HTMLSelectElement>(`select[data-fi="${index}"]`);
+                    if (selectEl) {
+                        for (const opt of Array.from(selectEl.options)) if (opt.selected && opt.value) list.push(opt.value);
+                    } else {
+                        row?.querySelectorAll<HTMLInputElement>(`input[type="checkbox"][data-fi="${index}"]`).forEach(el => {
+                            if (el.checked) list.push(el.dataset.opt || "");
+                        });
+                    }
+                    if (customEl?.value.trim()) {
+                        list.push(...customEl.value.split(/[\r\n,]/).map(x => x.trim()).filter(Boolean));
+                    }
+                    value = list.filter(Boolean);
+                    if (!field.optional && !(value as string[]).length) {
+                        setError(index, "请至少选择或填写一项");
+                        valid = false;
+                        continue;
+                    }
+                } else if (field.type === "select") {
+                    const sel = row?.querySelector<HTMLSelectElement>(`select[data-fi="${index}"]`);
+                    const custom = customEl?.value.trim() || "";
+                    value = custom || sel?.value || "";
+                    if (!field.optional && !value) {
+                        setError(index, "请选择一项");
+                        valid = false;
+                        continue;
+                    }
+                } else if (field.type === "date") {
+                    const el = row?.querySelector<HTMLInputElement>(`input[data-fi="${index}"]`);
+                    const raw = el?.value.trim() || "";
+                    if (!raw) {
+                        if (!field.optional) {
+                            setError(index, "请填写日期");
+                            valid = false;
+                            continue;
+                        }
+                        value = "";
+                    } else {
+                        const parsed = parseQuickAddDefaultDate(raw, new Date(), dateAliases);
+                        if (!parsed) {
+                            setError(index, "无法解析日期，请使用 today / tomorrow / YYYY-MM-DD 等");
+                            valid = false;
+                            continue;
+                        }
+                        value = formatLocalIsoDay(parsed);
+                    }
+                } else if (field.type === "number" || field.type === "slider") {
+                    const el = root.querySelector<HTMLInputElement>(`[data-fi="${index}"]`);
+                    const raw = el?.value.trim() || "";
+                    if (!raw) {
+                        if (!field.optional) {
+                            setError(index, "请填写数字");
+                            valid = false;
+                            continue;
+                        }
+                        value = "";
+                    } else {
+                        let n = Number(raw);
+                        if (!Number.isFinite(n)) {
+                            setError(index, "请输入有效数字");
+                            valid = false;
+                            continue;
+                        }
+                        if (field.min !== undefined) n = Math.max(field.min, n);
+                        if (field.max !== undefined) n = Math.min(field.max, n);
+                        if (field.step !== undefined && field.step > 0) {
+                            const base = field.min ?? 0;
+                            n = base + Math.round((n - base) / field.step) * field.step;
+                            if (field.min !== undefined) n = Math.max(field.min, n);
+                            if (field.max !== undefined) n = Math.min(field.max, n);
+                        }
+                        value = String(n);
+                        if (el) el.value = value;
+                        if (field.type === "slider") {
+                            const range = root.querySelector<HTMLInputElement>(`[data-slider-range="${index}"]`);
+                            if (range) range.value = value;
+                        }
+                    }
+                } else {
+                    const el = row?.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[data-fi="${index}"]`);
+                    value = el?.value ?? "";
+                }
+                out[field.id] = value;
+            }
+            return valid ? out : null;
+        };
+        root.querySelector("#syfe-qa-onepage-ok")?.addEventListener("click", () => {
+            const values = collect();
+            if (values) finish(true, values);
+        });
+        root.querySelector("#syfe-qa-onepage-cancel")?.addEventListener("click", () => finish(false));
+        root.addEventListener("keydown", (ev) => {
+            if ((ev as KeyboardEvent).key === "Escape") {
+                ev.preventDefault();
+                ev.stopPropagation();
+                finish(false);
+            }
+        });
+        const origDestroy = dlg.destroy?.bind(dlg);
+        if (origDestroy) {
+            (dlg as any).destroy = () => {
+                if (!settled) { settled = true; resolve(null); }
+                origDestroy();
+            };
+        }
+        window.setTimeout(() => {
+            const first = root.querySelector<HTMLElement>("input:not([type=checkbox]), textarea, select");
+            first?.focus();
+        }, 30);
+    });
+}
+
+function applyQuickAddOnePageValues(
+    fields: QuickAddOnePageField[],
+    rawValues: Record<string, string | string[]>,
+    dateAliases?: Record<string, string>,
+): Map<string, string> {
+    const out = new Map<string, string>();
+    for (const field of fields) {
+        const raw = rawValues[field.id];
+        let value = "";
+        if (field.process === "file") {
+            const list = Array.isArray(raw) ? raw.map(x => String(x)) : (raw ? [String(raw)] : []);
+            const flagSet = new Set(field.flags || []);
+            if (field.multi) flagSet.add("multi");
+            value = convertQuickAddFileSelections(list, {join: field.join || (field.multi ? "\n" : "")}, flagSet);
+        } else if (field.process === "date") {
+            const rawText = Array.isArray(raw) ? raw.join(",") : String(raw ?? "").trim();
+            if (rawText) {
+                const d = parseQuickAddDefaultDate(rawText, new Date(), dateAliases);
+                if (d) {
+                    value = formatMomentDate(field.dateFormat || "YYYY-MM-DD", d);
+                    if (field.caseStyle) value = applyQuickAddCase(value, field.caseStyle);
+                }
+            }
+        } else {
+            value = Array.isArray(raw) ? raw.join(field.join || (field.multi ? "\n" : "")) : String(raw ?? "");
+            if (field.process !== "field") {
+                if (field.trim) value = value.trim();
+                if (field.caseStyle) value = applyQuickAddCase(value, field.caseStyle);
+            }
+        }
+        out.set(field.id, value);
+    }
+    return out;
+}
+
+/** 收集文本里的 QuickAdd 单页输入字段（模板/文本模式与测试共用）。 */
+export async function collectQuickAddOnePageFields(
+    prefs: QuickAddPrefs,
+    opts: {
+        texts?: string[];
+        steps?: QuickAddStep[];
+        inheritedEnabled?: boolean;
+        title?: string;
+        activeText?: string;
+        activePath?: string;
+        templateFolder?: string;
+        existingVars?: Map<string, string>;
+    } = {},
+): Promise<QuickAddOnePageField[]> {
+    const scanner = new QuickAddOnePageScanner(prefs, {
+        title: opts.title,
+        activeText: opts.activeText,
+        activePath: opts.activePath,
+        templateFolder: opts.templateFolder ?? prefs.templateFolder,
+        dateAliases: prefs.dateAliases || DEFAULT_QUICKADD_DATE_ALIASES,
+        existingVars: opts.existingVars,
+    });
+    if (opts.steps) await scanner.scanSteps(opts.steps, opts.inheritedEnabled ?? prefs.onePageInputEnabled === true);
+    for (const text of opts.texts || []) await scanner.scanText(String(text || ""));
+    return scanner.fields;
+}
+
+/** 执行单页 preflight：有交互字段时弹一次表单并把结果写入共享变量表；取消时抛错。 */
+export async function preflightQuickAddOnePage(
+    prefs: QuickAddPrefs,
+    vars: Map<string, string>,
+    opts: {
+        texts?: string[];
+        steps?: QuickAddStep[];
+        inheritedEnabled?: boolean;
+        title?: string;
+        activeText?: string;
+        activePath?: string;
+        templateFolder?: string;
+    } = {},
+): Promise<boolean> {
+    const enabledBySetting = opts.inheritedEnabled ?? prefs.onePageInputEnabled === true;
+    const hasAlwaysStep = (opts.steps || []).some(step => step.onePageInput === "always");
+    if (!enabledBySetting && !hasAlwaysStep) return false;
+    const fields = await collectQuickAddOnePageFields(prefs, {
+        texts: opts.texts,
+        steps: opts.steps,
+        inheritedEnabled: enabledBySetting,
+        title: opts.title,
+        activeText: opts.activeText,
+        activePath: opts.activePath,
+        templateFolder: opts.templateFolder ?? prefs.templateFolder,
+        existingVars: vars,
+    });
+    if (!fields.length) return false;
+    const aliases = prefs.dateAliases || DEFAULT_QUICKADD_DATE_ALIASES;
+    const rawValues = await openQuickAddOnePageModal(fields, aliases);
+    if (!rawValues) throw new Error("用户取消了输入");
+    const processed = applyQuickAddOnePageValues(fields, rawValues, aliases);
+    for (const [id, value] of processed) vars.set(id, value);
+    return true;
+}
+
 function quickAddFrontmatterField(text: string, key: string): string {
     const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text || ""));
     if (!m) return "";
@@ -568,6 +1266,39 @@ function quickAddFrontmatterField(text: string, key: string): string {
         return val.slice(1, -1).split(",").map(x => x.trim().replace(/^["']|["']$/g, "")).filter(Boolean).join(", ");
     }
     return val;
+}
+
+function normalizeQuickAddFileFolder(folderArg: string): string {
+    let folder = folderArg.trim();
+    if (!folder) folder = "/data";
+    else if (!folder.startsWith("/data/") && folder !== "/data") folder = joinPath("/data", folder.replace(/^\/+/, ""));
+    return normalizePath(folder);
+}
+
+async function collectQuickAddFileLabels(folderArg: string): Promise<string[]> {
+    const folder = normalizeQuickAddFileFolder(folderArg);
+    const out: {path: string; name: string; size: number; updated: string}[] = [];
+    try { await walkFiles(folder, out, {maxDirs: 200, maxFiles: 1200, exts: new Set([".md"])}); } catch { /* ignore */ }
+    return out.filter(f => !f.path.includes("/.siyuan/")).map(f => f.path.replace(/^\/data\/?/, ""));
+}
+
+function convertQuickAddFileSelections(
+    picked: string | string[],
+    mods: Record<string, string>,
+    flags: Set<string>,
+): string {
+    const list = Array.isArray(picked) ? picked : [picked];
+    const converted = list.filter(p => String(p ?? "").trim() !== "").map((p: string) => {
+        const raw = String(p).trim();
+        const norm = normalizePath(raw.startsWith("/data/") ? raw : joinPath("/data", raw.replace(/^\/+/, "")));
+        if (flags.has("link")) {
+            const name = basename(norm).replace(/\.md$/i, "");
+            return flags.has("alias") ? `[[${norm.replace(/^\/data\/?/, "")}|${name}]]` : `[[${norm.replace(/^\/data\/?/, "")}]]`;
+        }
+        if (flags.has("path")) return norm.replace(/^\/data\/?/, "");
+        return norm;
+    });
+    return converted.join(mods.join || (flags.has("multi") ? "\n" : ""));
 }
 
 /** QuickAdd 上游格式变量异步解析：支持 DATE/TIME/VDATE/VALUE/RANDOM/FIELD/SELECTION/CLIPBOARD/FILE 及修饰符。 */
@@ -614,11 +1345,12 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
         catch { clipboard = ""; }
         return clipboard ?? "";
     };
-    const resolveValueToken = async (spec: string, mods: Record<string, string>, flags: Set<string>): Promise<string> => {
+    const resolveValueToken = async (spec: string, mods: Record<string, string>, flags: Set<string>, tokenKey = ""): Promise<string> => {
         const label = mods.label || spec || "输入值";
         const optional = flags.has("optional");
-        const cacheKey = mods.name || spec || "";
-        if (cacheKey && !spec.includes(",") && variables.has(cacheKey)) {
+        const cacheKey = mods.name || spec || (tokenKey ? `__VALUE__:${tokenKey}` : "__VALUE__");
+        const hadCached = cacheKey ? variables.has(cacheKey) : false;
+        if (hadCached) {
             return variables.get(cacheKey) || "";
         }
         let value: string | null = null;
@@ -644,17 +1376,14 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
         let v = String(value ?? "");
         if (flags.has("trim")) v = v.trim();
         if (mods.case) v = applyQuickAddCase(v, mods.case);
-        if (cacheKey && v !== "") variables.set(cacheKey, v);
+        const canPersist = !!mods.name || (!!spec && !spec.includes(","));
+        if (cacheKey && v !== "" && (hadCached || canPersist)) variables.set(cacheKey, v);
         return v;
     };
     const resolveFileToken = async (folderArg: string, mods: Record<string, string>, flags: Set<string>): Promise<string> => {
-        let folder = folderArg.trim();
-        if (!folder) folder = "/data";
-        else if (!folder.startsWith("/data/") && folder !== "/data") folder = joinPath("/data", folder.replace(/^\/+/, ""));
-        const out: {path: string; name: string; size: number; updated: string}[] = [];
-        try { await walkFiles(normalizePath(folder), out, {maxDirs: 200, maxFiles: 1200, exts: new Set(["md"])}); } catch { /* ignore */ }
-        const candidates = out.filter(f => !f.path.includes("/.siyuan/"));
-        const labels = candidates.map(f => f.path.replace(/^\/data\/?/, ""));
+        const cacheKey = mods.name || `FILE:${folderArg.trim()}`;
+        if (variables.has(cacheKey)) return variables.get(cacheKey) || "";
+        const labels = await collectQuickAddFileLabels(folderArg);
         if (!labels.length) return "";
         const picked: any = await openQuickAddChoiceModal("选择文件", labels, {
             custom: flags.has("custom"),
@@ -666,17 +1395,7 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
             if (flags.has("optional")) return "";
             throw new Error("用户取消了选择");
         }
-        const list = Array.isArray(picked) ? picked : [picked];
-        const converted = list.map((p: string) => {
-            const norm = normalizePath(String(p).startsWith("/data/") ? String(p) : joinPath("/data", String(p)));
-            if (flags.has("link")) {
-                const name = basename(norm).replace(/\.md$/i, "");
-                return flags.has("alias") ? `[[${norm.replace(/^\/data\/?/, "")}|${name}]]` : `[[${norm.replace(/^\/data\/?/, "")}]]`;
-            }
-            if (flags.has("path")) return norm.replace(/^\/data\/?/, "");
-            return norm;
-        });
-        return converted.join(mods.join || (flags.has("multi") ? "\n" : ""));
+        return convertQuickAddFileSelections(picked, mods, flags);
     };
     const resolveToken = async (inner: string): Promise<string> => {
         const chunks = splitQuickAddModifiers(inner);
@@ -830,7 +1549,7 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
             // 无参数：直接弹输入；带值：变量名或选项列表，由 resolveValueToken 判断逗号
             let spec = arg.trim();
             if (!spec && !flags.has("label")) spec = "";
-            return resolveValueToken(spec, mods, flags);
+            return resolveValueToken(spec, mods, flags, inner);
         }
         if (command === "VDATE" || command === "DATE_VARIABLE") {
             const comma = arg.indexOf(",");
@@ -870,8 +1589,13 @@ export async function expandQuickAddVarsAsync(text: string, ctx: QuickAddFormatC
             if (!key) return "";
             let value = quickAddFrontmatterField(rawText, key);
             if (flags.has("custom") && !value) {
-                value = await resolveValueToken("", {label: key, ...mods}, flags);
+                const fieldMods = {...mods};
+                delete fieldMods.case;
+                const fieldFlags = new Set(flags);
+                fieldFlags.delete("trim");
+                value = await resolveValueToken(key, {label: key, ...fieldMods, name: mods.name || key}, fieldFlags);
             }
+            if (flags.has("trim")) value = value.trim();
             if (mods.case) value = applyQuickAddCase(value, mods.case);
             return value;
         }
@@ -981,6 +1705,7 @@ export interface QuickAddPackage {
     assets: any[];
     globalVariables: Record<string, string>;
     dateAliases: Record<string, string>;
+    onePageInputEnabled?: boolean;
 }
 
 /** 把当前快速添加配置打包成可移植的 `.quickadd.json` 包（宏/组合选择/全局变量/日期别名）。 */
@@ -1008,6 +1733,7 @@ export function buildQuickAddPackage(prefs: QuickAddPrefs, quickAddVersion = "")
         assets: [],
         globalVariables: {...(prefs.globalVariables || {})},
         dateAliases: customAliases,
+        onePageInputEnabled: prefs.onePageInputEnabled === true,
     };
 }
 
@@ -1059,6 +1785,7 @@ export function parseQuickAddPackage(input: string | QuickAddPackage): QuickAddP
         assets,
         globalVariables: parseQuickAddKeyValueLines(pkg.globalVariables, false),
         dateAliases: parseQuickAddKeyValueLines(pkg.dateAliases, true),
+        onePageInputEnabled: typeof pkg.onePageInputEnabled === "boolean" ? pkg.onePageInputEnabled : undefined,
     };
 }
 
@@ -1120,7 +1847,14 @@ export function mergeQuickAddPackage(prefs: QuickAddPrefs, pkgInput: string | Qu
         dateAliasesCount++;
     }
     return {
-        prefs: {...prefs, macros, multiChoices: multis, globalVariables, dateAliases},
+        prefs: {
+            ...prefs,
+            macros,
+            multiChoices: multis,
+            globalVariables,
+            dateAliases,
+            onePageInputEnabled: typeof pkg.onePageInputEnabled === "boolean" ? pkg.onePageInputEnabled : prefs.onePageInputEnabled,
+        },
         macrosAdded,
         macrosUpdated,
         multisAdded,
@@ -1303,7 +2037,16 @@ function currentQuickAddFormatContext(
 
 /** 执行一个快速添加动作（常规模式与宏步骤共用）。 */
 export async function runQuickAddStep(plugin: Plugin | any, step: QuickAddStep, prefs: QuickAddPrefs): Promise<QuickAddRunResult> {
-    return runQuickAddStepInternal(plugin, step, prefs, {vars: new Map(), macroStack: []});
+    const exec: QuickAddExecContext = {vars: new Map(), macroStack: []};
+    const visible = getVisibleMarkdownContent(plugin);
+    await preflightQuickAddOnePage(prefs, exec.vars, {
+        steps: [step],
+        inheritedEnabled: prefs.onePageInputEnabled === true,
+        activeText: visible?.text || "",
+        activePath: visible?.path || "",
+        templateFolder: prefs.templateFolder,
+    });
+    return runQuickAddStepInternal(plugin, step, prefs, exec);
 }
 
 async function runQuickAddStepInternal(
@@ -1494,6 +2237,9 @@ async function runQuickAddStepInternal(
         let text = "";
         try {
             text = await renderTemplateForQuickAdd(templatePath, plugin, path);
+            if (text.trim()) {
+                text = await expandQuickAddVarsAsync(text, {...fmtCtx, title: expandedTitle, activePath: path, activeText: text});
+            }
         } catch (e) {
             throw new Error(`模板读取/渲染失败：${(e as Error)?.message || e}`);
         }
@@ -1576,7 +2322,20 @@ async function runQuickAddSteps(
     prefs: QuickAddPrefs,
     onProgress?: (message: string) => void,
 ): Promise<QuickAddRunAllResult> {
-    return runQuickAddStepsInternal(plugin, steps, prefs, onProgress);
+    const exec: QuickAddExecContext = {vars: new Map(), macroStack: []};
+    const visible = getVisibleMarkdownContent(plugin);
+    try {
+        await preflightQuickAddOnePage(prefs, exec.vars, {
+            steps,
+            inheritedEnabled: prefs.onePageInputEnabled === true,
+            activeText: visible?.text || "",
+            activePath: visible?.path || "",
+            templateFolder: prefs.templateFolder,
+        });
+    } catch (e) {
+        return {ok: false, summaries: [], error: `单页输入：${(e as Error)?.message || e}`};
+    }
+    return runQuickAddStepsInternal(plugin, steps, prefs, onProgress, exec);
 }
 
 /** 命令面板：选择已保存的宏 / 组合选择并直接运行（对应上游 runQuickAdd 的已配置 choice 入口）。 */
@@ -1729,7 +2488,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 <label class="syfe-quickadd__row"><span>笔记标题</span>
                     <input class="b3-text-field fn__flex-1" data-role="tpl-title" placeholder="例如：周报 2026-12-17" />
                 </label>
-                <div class="syfe-quickadd__hint">读取设置「模板」里配置的模板文件夹，按目标路径渲染 Templater 变量/用户脚本（<code>tp.file.title</code>、<code>tp.date.now()</code> 等）。</div>
+                <div class="syfe-quickadd__hint">读取设置「模板」里配置的模板文件夹，按目标路径渲染 Templater 变量/用户脚本（<code>tp.file.title</code>、<code>tp.date.now()</code> 等），并继续展开模板正文里的 QuickAdd 格式变量（<code>{{VALUE}}</code>、<code>{{VDATE}}</code> 等）。</div>
             </div>
 
             <div class="syfe-quickadd__panel" data-panel="selection" hidden>
@@ -1820,6 +2579,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                     <textarea class="b3-text-field syfe-quickadd__varsarea" data-role="global-vars" rows="6" placeholder="signature = —— {{TITLE}}，{{DATE}}"></textarea></label>
                 <label class="syfe-quickadd__fieldblock"><span>日期别名（每行 别名 = 短语；用于 <code>VDATE</code> 的 <code>|default:别名</code> 与自然语言日期）</span>
                     <textarea class="b3-text-field syfe-quickadd__varsarea" data-role="date-aliases" rows="7" placeholder="t = today&#10;tm = tomorrow"></textarea></label>
+                <label class="syfe-quickadd__check"><input type="checkbox" data-role="one-page-input" ${prefs.onePageInputEnabled ? "checked" : ""}> <span>单页收集输入（One-Page Input）：把一次动作/宏中的 <code>{{VALUE}}</code>、<code>{{VALUE:选项1,选项2}}</code>、<code>{{VDATE}}</code>、<code>{{FIELD:字段|custom}}</code>、<code>{{FILE}}</code> 集中到一个表单中一次填写；步骤里可单独覆盖。</span></label>
                 <div class="syfe-quickadd__hint">支持 next week / last month / in 3 days / 2 weeks ago / next monday / YYYY-MM-DD 等；内置 <code>t</code>、<code>tm</code>、<code>yd</code>、<code>nw</code>、<code>nm</code>、<code>ny</code>、<code>lw</code>、<code>lm</code>、<code>ly</code>。</div>
             </div>
 
@@ -1860,6 +2620,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
     const copyPreviewBtn = q<HTMLButtonElement>('[data-act="copy-preview"]');
     const globalVarsEl = q<HTMLTextAreaElement>('[data-role="global-vars"]');
     const dateAliasesEl = q<HTMLTextAreaElement>('[data-role="date-aliases"]');
+    const onePageInputEl = q<HTMLInputElement>('[data-role="one-page-input"]');
     globalVarsEl.value = formatQuickAddKeyValueLines(prefs.globalVariables);
     dateAliasesEl.value = formatQuickAddKeyValueLines(prefs.dateAliases);
     const prefsFormatBase = () => ({
@@ -1882,6 +2643,10 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
     dateAliasesEl.addEventListener("input", () => {
         prefs.dateAliases = parseQuickAddKeyValueLines(dateAliasesEl.value, true);
         scheduleVarsSave();
+    });
+    onePageInputEl.addEventListener("change", () => {
+        prefs.onePageInputEnabled = onePageInputEl.checked;
+        void savePrefs(plugin, {...prefs, mode});
     });
 
     let templateItems: {path: string; name: string}[] = [];
@@ -1937,6 +2702,24 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         statusEl.textContent = "处理中…";
         try {
             const today = todayKey();
+            const visibleNow = getVisibleMarkdownContent(plugin);
+            const onePageVars = new Map<string, string>();
+            const preflightTexts = async (texts: string[], titleForScan = "", templatePath = ""): Promise<void> => {
+                if (!prefs.onePageInputEnabled) return;
+                const scanTexts = texts.filter(x => x && String(x).trim()).map(String);
+                if (templatePath) {
+                    const found = await readQuickAddTemplateForScan(templatePath, prefs.templateFolder || "");
+                    if (found) scanTexts.push(found.text);
+                }
+                await preflightQuickAddOnePage(prefs, onePageVars, {
+                    texts: scanTexts,
+                    inheritedEnabled: true,
+                    title: titleForScan,
+                    activeText: visibleNow?.text || "",
+                    activePath: visibleNow?.path || "",
+                    templateFolder: prefs.templateFolder,
+                });
+            };
             if (mode === "ai") {
                 const aiAction = aiActionEl.value as QuickAddStep["aiAction"];
                 if (!contentEl.value.trim() && aiAction === "generate") {
@@ -1984,11 +2767,21 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 }
                 const folder = normalizePath(tplFolderEl.value.trim() || "inbox");
                 if (/^\/data\//.test(folder)) await ensureFolder(folder);
-                const expandedTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue});
+                await preflightTexts([titleValue], titleValue, templatePath);
+                const expandedTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue, variables: onePageVars});
                 const path = joinPath(folder, `${sanitizeFilename(expandedTitle)}.md`);
                 let text = "";
                 try {
                     text = await renderTemplateForQuickAdd(templatePath, plugin, path);
+                    if (text.trim()) {
+                        text = await expandQuickAddVarsAsync(text, {
+                            ...prefsFormatBase(),
+                            title: expandedTitle,
+                            activePath: path,
+                            activeText: text,
+                            variables: onePageVars,
+                        });
+                    }
                 } catch (e) {
                     // 模板缺失时内核可能返回空内容（HTTP 202），给出明确提示
                     throw new Error(`模板读取/渲染失败：${(e as Error)?.message || e}`);
@@ -2036,16 +2829,18 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                     return;
                 }
                 const rawTemplate = contentEl.value.trim() || "> {{SELECTION}}";
+                const targetRaw = q<HTMLInputElement>('[data-role="sel-path"]').value.trim();
+                await preflightTexts([rawTemplate, targetRaw], visibleNow?.path ? basename(visibleNow.path).replace(/\.md$/i, "") : "");
                 const fmtCtx: QuickAddFormatContext = {
                     ...prefsFormatBase(),
                     selection,
-                    title: getVisibleMarkdownContent(plugin)?.path ? basename(getVisibleMarkdownContent(plugin)!.path).replace(/\.md$/i, "") : "",
-                    activePath: getVisibleMarkdownContent(plugin)?.path || "",
-                    activeText: getVisibleMarkdownContent(plugin)?.text || "",
+                    title: visibleNow?.path ? basename(visibleNow.path).replace(/\.md$/i, "") : "",
+                    activePath: visibleNow?.path || "",
+                    activeText: visibleNow?.text || "",
+                    variables: onePageVars,
                 };
                 let content = await expandQuickAddVarsAsync(rawTemplate, fmtCtx);
                 if (!content.trim()) content = selection;
-                const targetRaw = q<HTMLInputElement>('[data-role="sel-path"]').value.trim();
                 if (targetRaw) {
                     const path = normalizePath(await expandQuickAddVarsAsync(targetRaw, fmtCtx));
                     await appendContent(path, content, false);
@@ -2071,13 +2866,14 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 throw new Error("没有可见的当前笔记，请填写目标笔记路径");
             }
             const title = mode === "new" ? newTitleEl.value.trim() : mode === "daily" ? today : "";
-            const visibleNow = getVisibleMarkdownContent(plugin);
             const noteTitle = basename(notePathEl.value.trim()).replace(/\.[^.]+$/, "");
+            await preflightTexts([contentEl.value, mode === "new" ? title : ""], title || noteTitle || "笔记");
             const content = await expandQuickAddVarsAsync(contentEl.value, {
                 ...prefsFormatBase(),
                 title: title || noteTitle || "笔记",
                 activePath: visibleNow?.path || "",
                 activeText: visibleNow?.text || "",
+                variables: onePageVars,
             });
             if (!content.trim()) {
                 showMessage("先输入要添加的内容", 3000, "info");
@@ -2116,7 +2912,7 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
             }
             const folder = normalizePath(newFolderEl.value.trim() || "inbox");
             if (/^\/data\//.test(folder)) await ensureFolder(folder);
-            const expandedNewTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue});
+            const expandedNewTitle = await expandQuickAddVarsAsync(titleValue, {...prefsFormatBase(), title: titleValue, variables: onePageVars});
             const fileName = `${sanitizeFilename(expandedNewTitle)}.md`;
             const path = joinPath(folder, fileName);
             await writeFile(path, `${content.trim()}\n`);
@@ -2136,11 +2932,21 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
         const noteTitle = mode === "note" ? basename(notePathEl.value.trim()).replace(/\.[^.]+$/, "") : "";
         let text = "";
         try {
+            const previewVars = new Map<string, string>();
+            await preflightQuickAddOnePage(prefs, previewVars, {
+                texts: [contentEl.value, mode === "new" ? title : ""].filter(Boolean),
+                inheritedEnabled: prefs.onePageInputEnabled === true,
+                title: title || noteTitle || "笔记",
+                activeText: visibleNow?.text || "",
+                activePath: visibleNow?.path || "",
+                templateFolder: prefs.templateFolder,
+            });
             text = await expandQuickAddVarsAsync(contentEl.value, {
                 ...prefsFormatBase(),
                 title: title || noteTitle || "笔记",
                 activePath: visibleNow?.path || "",
                 activeText: visibleNow?.text || "",
+                variables: previewVars,
             });
         } catch (e) {
             statusEl.textContent = `展开失败：${(e as Error)?.message || e}`;
@@ -2349,6 +3155,20 @@ export async function openQuickAddDialog(plugin: Plugin | any, opts?: {mode?: Qu
                 refresh();
             });
             renderStepFields(card.querySelector(".syfe-quickadd__step-body") as HTMLElement, step);
+            const onePageRow = document.createElement("div");
+            onePageRow.className = "syfe-quickadd__step-onepage";
+            onePageRow.innerHTML = `<label class="syfe-quickadd__row"><span>单页输入</span>
+                <select class="b3-select" data-role="step-one-page">
+                    <option value="" ${!step.onePageInput ? "selected" : ""}>跟随全局设置</option>
+                    <option value="always" ${step.onePageInput === "always" ? "selected" : ""}>总是单页收集</option>
+                    <option value="never" ${step.onePageInput === "never" ? "selected" : ""}>从不单页（逐项询问）</option>
+                </select></label>`;
+            const onePageSel = onePageRow.querySelector('[data-role="step-one-page"]') as HTMLSelectElement;
+            onePageSel.addEventListener("change", () => {
+                step.onePageInput = onePageSel.value === "always" || onePageSel.value === "never" ? onePageSel.value : "";
+                scheduleMacroSave();
+            });
+            card.querySelector(".syfe-quickadd__step-body")?.appendChild(onePageRow);
             container.appendChild(card);
         }
         const addBtn = document.createElement("button");
