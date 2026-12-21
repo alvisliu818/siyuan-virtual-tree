@@ -157,6 +157,7 @@
   "deleteCssSnippet": "删除当前 CSS 片段",
   "toggleCssSnippetEnabled": "启用/停用当前 CSS 片段",
   "openEmptyDirs": "空文件夹清理",
+  "deleteEmptyFolders": "删除空文件夹",
   "openVaultLint": "库巡检",
   "vaultLintReportNow": "库巡检：扫描并导出报告",
   "openTriage": "待处理中心",

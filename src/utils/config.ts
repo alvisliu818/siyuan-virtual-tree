@@ -86,6 +86,11 @@ export function shouldRenameAttachmentFiles(): boolean {
     return configCache?.shouldRenameAttachmentFiles === true;
 }
 
+/** 重命名笔记时是否同步更新链接显示文字（与旧文件名/去扩展名相同的部分；默认开） */
+export function shouldUpdateFileNameAliases(): boolean {
+    return configCache?.shouldUpdateFileNameAliases !== false;
+}
+
 /** 随迁附件撞名时是否把目标同名文件移入回收站并替换（默认关=自动加后缀） */
 export function shouldDeleteConflictingAttachments(): boolean {
     return configCache?.shouldDeleteConflictingAttachments === true;

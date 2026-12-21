@@ -43,6 +43,8 @@ export interface MusicPlayerState {
     defaultMode: MusicPlayMode;
     musicFolder: string;
     autoplayOnOpen: boolean;
+    /** 打开时自动播放的曲目完整路径；留空或扫描结果中找不到时退回第一首（参考 music-player 的 autoPlayOpenTrackPath） */
+    autoPlayOpenTrackPath: string;
     metadata: Record<string, MusicTrackMetadataCache>;
     lastPath?: string;
 }
@@ -166,6 +168,7 @@ export function defaultMusicPlayerState(): MusicPlayerState {
         defaultMode: "order",
         musicFolder: "",
         autoplayOnOpen: false,
+        autoPlayOpenTrackPath: "",
         metadata: {},
     };
 }
@@ -236,6 +239,7 @@ export function normalizeMusicPlayerState(raw: any): MusicPlayerState {
         defaultMode,
         musicFolder: typeof raw.musicFolder === "string" ? raw.musicFolder.trim() : "",
         autoplayOnOpen: raw.autoplayOnOpen === true,
+        autoPlayOpenTrackPath: typeof raw.autoPlayOpenTrackPath === "string" ? raw.autoPlayOpenTrackPath.trim() : "",
         metadata: normalizeMetadata(raw.metadata),
         lastPath: typeof raw.lastPath === "string" ? raw.lastPath : undefined,
     };

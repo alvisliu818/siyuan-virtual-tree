@@ -9,7 +9,7 @@
 import {readTextFile, writeFile} from "../api/file";
 import {dirname, basename} from "./path";
 import {collectScanRoots, walkFiles, isDataRootPath, getLinkIndex, lookupInIndex, normPath} from "./wikilink";
-import {getBacklinkScanFilter, isRenameDeletePathIgnored} from "./config";
+import {getBacklinkScanFilter, isRenameDeletePathIgnored, shouldUpdateFileNameAliases} from "./config";
 
 const MD_EXTS = new Set([".md", ".markdown"]);
 const MAX_SCAN_BYTES = 2 * 1024 * 1024;
@@ -133,7 +133,7 @@ function rewriteWiki(raw: string, sourcePath: string, oldPath: string, newPath: 
     const resolved = resolveWikiTarget(sourcePath, target, oldPath, oldStem, bareIsOld, index);
     if (!resolved || resolved !== normPath(oldPath)) return null;
     // 嵌入的别名常是尺寸（![[img|300]]），不当作显示文字改写
-    if (!bang && pipe >= 0) {
+    if (!bang && pipe >= 0 && shouldUpdateFileNameAliases()) {
         const aliasText = body.slice(pipe + 1);
         const nextAlias = rewriteSelfDisplayText(aliasText, oldPath, newPath, oldStem);
         if (nextAlias !== null) alias = `|${nextAlias}`;
@@ -163,7 +163,7 @@ function rewriteMarkdownLink(raw: string, sourcePath: string, oldPath: string, n
     rel = rel.replace(/ /g, "%20");
     const prefix = target.startsWith("./") ? "./" : "";
     let label = m[2];
-    if (!m[1].startsWith("!")) {
+    if (!m[1].startsWith("!") && shouldUpdateFileNameAliases()) {
         const nextLabel = rewriteSelfDisplayText(label, oldPath, newPath, oldStem);
         if (nextLabel !== null) label = nextLabel;
     }

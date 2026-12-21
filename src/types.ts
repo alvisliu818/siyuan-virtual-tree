@@ -279,6 +279,8 @@ export interface EditorConfig {
     shouldRenameAttachmentFolder: boolean;
     /** 重命名/移动笔记时是否同步重命名随迁附件文件（按收录命名模板，否则把文件名里的旧笔记名前缀替换成新笔记名） */
     shouldRenameAttachmentFiles: boolean;
+    /** 重命名笔记时，链接显示文字若等于旧文件名/旧去扩展名，是否同步改为新名字（参考 shouldUpdateFileNameAliases，默认开） */
+    shouldUpdateFileNameAliases: boolean;
     /** 随迁附件在目标位置撞到同名文件时：开启 = 把目标旧文件移入回收站后覆盖，关闭 = 自动给随迁附件加 -1 后缀 */
     shouldDeleteConflictingAttachments: boolean;
     /** 删除笔记后，仍被其他笔记引用的共享附件是否转交给仍在引用它的笔记 */
@@ -823,6 +825,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     deleteEmptyNoteFolders: true,
     shouldRenameAttachmentFolder: true,
     shouldRenameAttachmentFiles: false,
+    shouldUpdateFileNameAliases: true,
     shouldDeleteConflictingAttachments: false,
     shouldRescueSharedAttachments: false,
     rescueSharedAttachmentMode: "prompt",

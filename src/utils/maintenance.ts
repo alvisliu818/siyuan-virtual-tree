@@ -18,14 +18,19 @@ const SKIP_NAMES = new Set([
 ]);
 const MAX_DIRS = 12000;
 const MAX_DEPTH = 24;
+// 思源工作空间 /data 下由内核维护的骨架目录：空文件夹清理不应把它们当成用户空目录删掉（相当于参考排除 .obsidian/.trash）
+const DATA_SKELETON_DIRS = new Set(["emojis", "snippets", "themes", "widgets", "icons", "av"]);
 
 interface ScanState {
     dirs: number;
     truncated: boolean;
 }
 
-function shouldSkip(name: string): boolean {
-    return !name || name.startsWith(".") || SKIP_NAMES.has(name.toLowerCase());
+function shouldSkip(name: string, parentDir = ""): boolean {
+    if (!name || name.startsWith(".")) return true;
+    const lower = name.toLowerCase();
+    if (SKIP_NAMES.has(lower)) return true;
+    return normPath(parentDir) === "/data" && DATA_SKELETON_DIRS.has(lower);
 }
 
 async function scanDir(dir: string, depth: number, state: ScanState): Promise<{empty: boolean; list: EmptyDir[]}> {
@@ -41,7 +46,7 @@ async function scanDir(dir: string, depth: number, state: ScanState): Promise<{e
         return {empty: false, list: []};
     }
     if (!Array.isArray(entries)) return {empty: false, list: []};
-    const visible = entries.filter(e => e.name && !shouldSkip(e.name));
+    const visible = entries.filter(e => e.name && !shouldSkip(e.name, dir));
     const hasFile = visible.some(e => !e.isDir);
     const childDirs = visible.filter(e => e.isDir);
     let allEmpty = !hasFile;

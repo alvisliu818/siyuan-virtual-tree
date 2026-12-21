@@ -256,6 +256,10 @@ class MusicPlayerController {
             </label>
             <button class="b3-button b3-button--outline" id="syfe-musiclib-enrich">读取音频标签</button>
         </div>
+        <div class="syfe-musiclib__setrow" id="syfe-musiclib-autoplay-path-row">
+            <label for="syfe-musiclib-autoplay-path">自动播放曲目</label>
+            <input id="syfe-musiclib-autoplay-path" class="b3-text-field fn__flex-1" placeholder="音频完整路径；留空或匹配不到时播放第一首" />
+        </div>
         <div class="syfe-musiclib__sethint">读取 MP3(ID3v2/ID3v1)、FLAC、M4A 的标题、歌手、专辑、封面与内嵌歌词；外部同名 cover.* / 同名图片 / .lrc/.srt/.vtt 优先。</div>
     </div>
     <div class="syfe-musiclib__hint" id="syfe-musiclib-status">准备扫描…</div>
@@ -289,7 +293,21 @@ class MusicPlayerController {
         root.querySelector("#syfe-musiclib-autoplay")?.addEventListener("change", () => {
             const cb = root.querySelector("#syfe-musiclib-autoplay") as HTMLInputElement | null;
             this.state.autoplayOnOpen = !!cb?.checked;
+            this.syncAutoplayPathVisibility();
             this.persist();
+        });
+        const autoplayPathInput = root.querySelector("#syfe-musiclib-autoplay-path") as HTMLInputElement | null;
+        autoplayPathInput?.addEventListener("change", () => {
+            this.state.autoPlayOpenTrackPath = autoplayPathInput.value.trim();
+            autoplayPathInput.value = this.state.autoPlayOpenTrackPath;
+            this.persist();
+        });
+        autoplayPathInput?.addEventListener("keydown", e => {
+            if (e.key === "Enter") {
+                this.state.autoPlayOpenTrackPath = autoplayPathInput.value.trim();
+                autoplayPathInput.value = this.state.autoPlayOpenTrackPath;
+                this.persist();
+            }
         });
         root.querySelector("#syfe-musiclib-defaultmode")?.addEventListener("change", () => {
             const sel = root.querySelector("#syfe-musiclib-defaultmode") as HTMLSelectElement | null;
@@ -326,8 +344,19 @@ class MusicPlayerController {
         if (folder && document.activeElement !== folder) folder.value = this.state.musicFolder;
         const cb = root.querySelector("#syfe-musiclib-autoplay") as HTMLInputElement | null;
         if (cb) cb.checked = !!this.state.autoplayOnOpen;
+        const autoplayPathInput = root.querySelector("#syfe-musiclib-autoplay-path") as HTMLInputElement | null;
+        if (autoplayPathInput && document.activeElement !== autoplayPathInput) {
+            autoplayPathInput.value = this.state.autoPlayOpenTrackPath || "";
+        }
+        this.syncAutoplayPathVisibility();
         const sel = root.querySelector("#syfe-musiclib-defaultmode") as HTMLSelectElement | null;
         if (sel) sel.value = this.state.defaultMode;
+    }
+
+    /** 参考 music-player：仅开启「打开时自动播放」时显示指定曲目输入框 */
+    private syncAutoplayPathVisibility(): void {
+        const row = this.dialog?.element.querySelector("#syfe-musiclib-autoplay-path-row") as HTMLElement | null;
+        if (row) row.hidden = !this.state.autoplayOnOpen;
     }
 
     private saveMusicFolder(): void {
@@ -868,7 +897,9 @@ class MusicPlayerController {
         if (this.current || this.disposed) return;
         const list = this.folderTracks();
         if (!list.length) return;
-        await this.playTrack(list[0], list);
+        const wanted = String(this.state.autoPlayOpenTrackPath || "").trim();
+        const picked = wanted ? list.find(t => t.path === wanted) : undefined;
+        await this.playTrack(picked || list[0], list);
     }
 
     private async enrichAllMetadata(): Promise<void> {

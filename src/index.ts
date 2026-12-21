@@ -2102,6 +2102,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private deleteEmptyNoteFoldersInput?: HTMLInputElement;
     private shouldRenameAttachmentFolderInput?: HTMLInputElement;
     private shouldRenameAttachmentFilesInput?: HTMLInputElement;
+    private shouldUpdateFileNameAliasesInput?: HTMLInputElement;
     private shouldDeleteConflictingAttachmentsInput?: HTMLInputElement;
     private shouldRescueSharedAttachmentsInput?: HTMLInputElement;
     private rescueSharedAttachmentModeSelect?: HTMLSelectElement;
@@ -3759,6 +3760,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openEmptyDirs",
             hotkey: "",
             callback: () => openEmptyDirsDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "deleteEmptyFolders",
+            hotkey: "",
+            callback: () => void this.deleteEmptyFoldersNow(),
         });
         this.addCommand({
             langKey: "openVaultLint",
@@ -8784,6 +8790,30 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return findEmptyDirs();
     }
 
+    // 参考 advanced-rename-and-delete-handler 的 delete-empty-folders 命令：直接清扫全库空文件夹（不打开面板，最深层优先语义由 findEmptyDirs 的父级汇总等价实现）；仍走统一回收站，并遵守重命名/删除处理器范围过滤
+    async deleteEmptyFoldersNow(): Promise<{deleted: number; failed: number; total: number; truncated: boolean}> {
+        const result = await findEmptyDirs();
+        const targets = result.items.filter(item => !isRenameDeletePathIgnored(item.path));
+        let deleted = 0;
+        let failed = 0;
+        for (const item of targets) {
+            try {
+                await deleteToTrash(item.path, true);
+                deleted++;
+            } catch {
+                failed++;
+            }
+        }
+        if (deleted > 0) this.refreshFileTrees();
+        const base = targets.length === 0
+            ? "没有可清理的空文件夹"
+            : failed > 0
+                ? `已移除 ${deleted} 个空文件夹，${failed} 个失败`
+                : `已移除 ${deleted} 个空文件夹`;
+        showMessage(result.truncated ? `${base}（扫描达到上限，结果可能不完整）` : base, 3000, failed > 0 ? "error" : "info");
+        return {deleted, failed, total: targets.length, truncated: result.truncated};
+    }
+
     // 设置/命令用:打开库巡检
     openVaultLint(): void {
         openVaultLintDialog(this as any);
@@ -12798,6 +12828,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.shouldRenameAttachmentFilesInput.className = "b3-switch";
         addRow("openFiles", "附件随笔记改名", "从 advanced-rename-and-delete-handler 迁移：随迁附件文件名同步跟新笔记名——优先用附件管理的「收录命名模板」渲染；未配置时把文件名里的旧笔记名前缀替换成新笔记名（保留扩展名与剩余后缀）；关闭则只搬目录不改文件名。默认关", this.shouldRenameAttachmentFilesInput);
 
+        this.shouldUpdateFileNameAliasesInput = document.createElement("input");
+        this.shouldUpdateFileNameAliasesInput.type = "checkbox";
+        this.shouldUpdateFileNameAliasesInput.className = "b3-switch";
+        addRow("openFiles", "重命名时同步显示文字别名", "从 advanced-rename-and-delete-handler 迁移：重命名笔记时，若双链的 |显示文字 或 Markdown 链接的 [显示文字] 恰好等于旧文件名（含/不含 .md），同步改成新名字；自定义的别名保持不变。关闭后只改链接目标、不动显示文字（默认开）", this.shouldUpdateFileNameAliasesInput);
+
         this.shouldDeleteConflictingAttachmentsInput = document.createElement("input");
         this.shouldDeleteConflictingAttachmentsInput.type = "checkbox";
         this.shouldDeleteConflictingAttachmentsInput.className = "b3-switch";
@@ -15351,6 +15386,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.deleteEmptyNoteFoldersInput) this.deleteEmptyNoteFoldersInput.checked = this.config.deleteEmptyNoteFolders !== false;
         if (this.shouldRenameAttachmentFolderInput) this.shouldRenameAttachmentFolderInput.checked = this.config.shouldRenameAttachmentFolder !== false;
         if (this.shouldRenameAttachmentFilesInput) this.shouldRenameAttachmentFilesInput.checked = this.config.shouldRenameAttachmentFiles === true;
+        if (this.shouldUpdateFileNameAliasesInput) this.shouldUpdateFileNameAliasesInput.checked = this.config.shouldUpdateFileNameAliases !== false;
         if (this.shouldDeleteConflictingAttachmentsInput) this.shouldDeleteConflictingAttachmentsInput.checked = this.config.shouldDeleteConflictingAttachments === true;
         if (this.shouldRescueSharedAttachmentsInput) this.shouldRescueSharedAttachmentsInput.checked = this.config.shouldRescueSharedAttachments === true;
         if (this.rescueSharedAttachmentModeSelect) this.rescueSharedAttachmentModeSelect.value = this.config.rescueSharedAttachmentMode === "skip" ? "skip" : "prompt";
@@ -16016,6 +16052,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             deleteEmptyNoteFolders: this.deleteEmptyNoteFoldersInput?.checked ?? true,
             shouldRenameAttachmentFolder: this.shouldRenameAttachmentFolderInput?.checked ?? true,
             shouldRenameAttachmentFiles: this.shouldRenameAttachmentFilesInput?.checked ?? false,
+            shouldUpdateFileNameAliases: this.shouldUpdateFileNameAliasesInput?.checked ?? true,
             shouldDeleteConflictingAttachments: this.shouldDeleteConflictingAttachmentsInput?.checked ?? false,
             shouldRescueSharedAttachments: this.shouldRescueSharedAttachmentsInput?.checked ?? false,
             rescueSharedAttachmentMode: this.rescueSharedAttachmentModeSelect?.value === "skip" ? "skip" : "prompt",

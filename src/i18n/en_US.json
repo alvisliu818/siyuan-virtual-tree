@@ -157,6 +157,7 @@
   "deleteCssSnippet": "Delete active CSS snippet",
   "toggleCssSnippetEnabled": "Toggle active CSS snippet enabled state",
   "openEmptyDirs": "Empty Folders",
+  "deleteEmptyFolders": "Delete empty folders",
   "openVaultLint": "Vault Lint",
   "vaultLintReportNow": "Vault Lint: Scan and Export Report",
   "openTriage": "Triage",
