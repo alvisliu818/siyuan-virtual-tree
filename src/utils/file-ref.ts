@@ -16,6 +16,8 @@
 import {basename, isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {toPasteableUrl, fileUrlToPath, urlNeedsAngleBracket} from "./system-path";
 
+export type FileRefViewMode = "source" | "preview" | "live";
+
 export interface FileRef {
     /** 文件绝对路径(正斜杠) */
     path: string;
@@ -23,6 +25,12 @@ export interface FileRef {
     anchor?: string;
     /** 行号(1-based;源码模式/纯文本) */
     line?: number;
+    /** 列号(1-based;与 line 配合,缺省第 1 列) */
+    column?: number;
+    /** 文档字符偏移(0-based;优先级高于 line/column) */
+    offset?: number;
+    /** 打开时的视图模式(source=源码 / preview=阅读 / live=实时预览) */
+    viewmode?: FileRefViewMode;
     /** 音视频时间点(秒) */
     t?: number;
     /** 音视频 A-B 循环终点(秒) */
@@ -98,6 +106,47 @@ function parseTime(raw: string): number | undefined {
 }
 
 /**
+ * 归一化 URI/链接里的 viewmode。Obsidian advanced-uri 的 preview 对应阅读态，
+ * source 对应源码态，live 对应实时预览态；兼容 reading/read 等写法。
+ */
+export function normalizeFileRefViewMode(raw: unknown): FileRefViewMode | undefined {
+    const s = String(raw ?? "").trim().toLowerCase();
+    if (s === "source") return "source";
+    if (s === "preview" || s === "reading" || s === "read") return "preview";
+    if (s === "live") return "live";
+    return undefined;
+}
+
+/**
+ * 把 line/column/offset 解析成 1-based 行列位置。
+ * offset 是整篇文档的 0-based 字符偏移（对应 Obsidian editor.offsetToPos），优先于 line/column；
+ * line/column 越界时按文档实际行数与行宽收敛。
+ */
+export function resolveFileRefPosition(
+    text: string,
+    ref: Pick<FileRef, "line" | "column" | "offset">,
+): {line: number; column: number} | null {
+    const raw = String(text ?? "");
+    const offsetNum = ref.offset !== undefined ? Number(ref.offset) : NaN;
+    if (isFinite(offsetNum)) {
+        const off = Math.max(0, Math.min(Math.floor(offsetNum), raw.length));
+        const before = raw.slice(0, off);
+        const seg = before.split("\n");
+        return {line: seg.length, column: (seg[seg.length - 1] || "").length + 1};
+    }
+    const lineNum = ref.line !== undefined ? Number(ref.line) : NaN;
+    const colNum = ref.column !== undefined ? Number(ref.column) : NaN;
+    const hasLine = isFinite(lineNum) && lineNum > 0;
+    const hasCol = isFinite(colNum) && colNum > 0;
+    if (!hasLine && !hasCol) return null;
+    const lines = raw.split(/\r?\n/);
+    const line = hasLine ? Math.max(1, Math.min(Math.floor(lineNum), lines.length)) : 1;
+    const lineText = lines[line - 1] || "";
+    const column = hasCol ? Math.max(1, Math.min(Math.floor(colNum), lineText.length + 1)) : 1;
+    return {line, column};
+}
+
+/**
  * 生成带位置的 file:// 链接。
  * 拿不到工作空间(思源虚拟路径无法还原)时退化为裸路径,至少保证片段可用。
  */
@@ -109,6 +158,9 @@ export function buildFileRefUrl(ref: FileRef): string {
     if (!base) return "";
     const q: string[] = [];
     if (ref.line && ref.line > 0) q.push("line=" + ref.line);
+    if (ref.offset !== undefined && isFinite(ref.offset) && ref.offset >= 0) q.push("offset=" + Math.floor(ref.offset));
+    else if (ref.column && isFinite(ref.column) && ref.column > 0) q.push("column=" + Math.floor(ref.column));
+    if (ref.viewmode) q.push("viewmode=" + ref.viewmode);
     if (ref.t !== undefined && isFinite(ref.t)) q.push("t=" + fmtTime(ref.t));
     if (ref.end !== undefined && isFinite(ref.end) && ref.end > (ref.t || 0)) q.push("end=" + fmtTime(ref.end));
     if (ref.loop && ref.end !== undefined && ref.end > (ref.t || 0)) q.push("loop=1");
@@ -168,6 +220,15 @@ export function parseFileRef(raw: string): FileRef | null {
         const params = new URLSearchParams(query);
         const line = Number(params.get("line"));
         if (isFinite(line) && line > 0) ref.line = Math.floor(line);
+        const column = Number(params.get("column"));
+        if (isFinite(column) && column > 0) ref.column = Math.floor(column);
+        const offsetRaw = params.get("offset");
+        if (offsetRaw !== null && offsetRaw !== "") {
+            const offset = Number(offsetRaw);
+            if (isFinite(offset) && offset >= 0) ref.offset = Math.floor(offset);
+        }
+        const viewmode = normalizeFileRefViewMode(params.get("viewmode") || "");
+        if (viewmode) ref.viewmode = viewmode;
         const t = parseTime(params.get("t") || "");
         if (t !== undefined) ref.t = t;
         const end = parseTime(params.get("end") || "");
@@ -182,7 +243,7 @@ export function parseFileRef(raw: string): FileRef | null {
             if (av !== undefined) ref.t = av;
         }
     }
-    return (ref.anchor || ref.line || ref.t !== undefined) ? ref : null;
+    return (ref.anchor || ref.line || ref.column || ref.offset !== undefined || ref.viewmode || ref.t !== undefined) ? ref : null;
 }
 
 /** 剥掉位置片段,只留文件路径(给 openFileTab 用) */

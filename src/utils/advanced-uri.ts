@@ -18,11 +18,14 @@
 //   data + separator、x-success/x-error 回调；
 //   workspace / saveworkspace（思源原生命名布局）、settingid / settingsection
 //   （打开插件设置页并定位设置项/搜索）、updateplugins（检查思源集市更新）、
-//   bookmark（打开浏览器书签面板中的书签）。上游已移除 eval，这里同样拒绝。
+//   bookmark（打开书签面板中的书签）、enable-plugin / disable-plugin（启停已安装插件）、
+//   column / offset / viewmode（行内列、字符偏移与打开视图模式）、
+//   confirm（命令执行后自动确认对话框）、await-sync（等待思源同步空闲）。
+//   上游已移除 eval，这里同样拒绝。
 import {Dialog, showMessage} from "siyuan";
 import {postJSON, readDir, readTextFile, writeFile, mkdir} from "../api/file";
 import {openFileTab, type OpenTabOptions} from "../tabs/editor-tab";
-import {setPendingRef} from "./file-ref";
+import {setPendingRef, normalizeFileRefViewMode, type FileRef} from "./file-ref";
 import {basename, dirname, normalizePath} from "./path";
 import {revealInFileTree} from "../components/file-tree";
 import {openSiyuanDoc} from "../components/entry-menu";
@@ -64,7 +67,7 @@ function queryOf(raw: string): string {
     }
     if (s.startsWith("?")) return s.slice(1);
     // 允许直接粘贴 filepath=...&mode=append&data=...
-    if (/(^|&)(filepath|filename|daily|frontmatterkey|uid|canvasnodes|canvasviewport|exists|reveal|commandname|commandid|workspace|saveworkspace|settingid|updateplugins|bookmark)=/.test(s)) return s;
+    if (/(^|&)(filepath|filename|daily|frontmatterkey|uid|canvasnodes|canvasviewport|exists|reveal|commandname|commandid|workspace|saveworkspace|settingid|updateplugins|bookmark|enable-plugin|disable-plugin|await-sync|viewmode|offset|column)=/.test(s)) return s;
     return "";
 }
 
@@ -444,10 +447,186 @@ function openOptions(params: AdvancedUriParams): OpenTabOptions {
     return opts;
 }
 
+function parseNonNegativeInt(raw: string | undefined): number | undefined {
+    if (raw === undefined) return undefined;
+    const n = Number(String(raw).trim());
+    if (!isFinite(n) || n < 0) return undefined;
+    return Math.floor(n);
+}
+
 function openPath(plugin: any, path: string, params: AdvancedUriParams): void {
-    const line = params.__line ? Number(params.__line) : 0;
-    if (line > 0) setPendingRef(path, {path, line});
+    const ref: FileRef = {path};
+    let hasPending = false;
+    const lineNum = parseNonNegativeInt(params.__line ?? params.line);
+    if (lineNum !== undefined && lineNum > 0) {
+        ref.line = lineNum;
+        hasPending = true;
+    }
+    const columnNum = parseNonNegativeInt(params.column);
+    if (columnNum !== undefined && columnNum > 0) {
+        ref.column = columnNum;
+        hasPending = true;
+    }
+    const offsetNum = parseNonNegativeInt(params.offset);
+    if (offsetNum !== undefined) {
+        ref.offset = offsetNum;
+        hasPending = true;
+    }
+    const viewmode = normalizeFileRefViewMode(params.viewmode);
+    if (viewmode) {
+        ref.viewmode = viewmode;
+        hasPending = true;
+    }
+    if (hasPending) setPendingRef(path, ref);
     openFileTab(plugin, path, openOptions(params));
+}
+
+// ===== 插件启停 / 同步等待 / 自动确认 =====
+
+interface InstalledPluginPackage {
+    id: string;
+    name: string;
+}
+
+async function resolveInstalledPlugin(wanted: string): Promise<InstalledPluginPackage | null> {
+    const frontend = isMobileFrontend() ? "mobile" : "desktop";
+    const data = await postJSON<{packages?: any[]}>("/api/bazaar/getInstalledPlugin", {frontend, keyword: ""});
+    const packages = Array.isArray(data?.packages) ? data.packages : [];
+    const needle = String(wanted || "").trim().toLowerCase();
+    if (!needle) return null;
+    const pick = packages.find((raw: any) => {
+        const id = String(raw?.name || "");
+        const preferred = String(raw?.preferredName || "").trim().toLowerCase();
+        const display = typeof raw?.displayName === "string" ? raw.displayName.trim().toLowerCase() : "";
+        const localized = raw?.displayName && typeof raw.displayName === "object"
+            ? Object.values(raw.displayName).map((v: any) => String(v ?? "").trim().toLowerCase())
+            : [];
+        return id.toLowerCase() === needle || (!!preferred && preferred === needle) ||
+            (!!display && display === needle) || localized.includes(needle);
+    });
+    if (!pick || !pick.name) return null;
+    const displayName = String(pick.preferredName || (typeof pick.displayName === "string" ? pick.displayName : "") || pick.name);
+    return {id: String(pick.name), name: displayName};
+}
+
+async function runPluginToggleUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+    const enable = params["enable-plugin"] !== undefined;
+    const raw = String(enable ? params["enable-plugin"] : params["disable-plugin"] || "").trim();
+    if (!raw) throw new Error(`${enable ? "enable-plugin" : "disable-plugin"} 需要插件 id 或名称`);
+    const found = await resolveInstalledPlugin(raw);
+    if (!found) throw new Error(`找不到已安装插件: ${raw}`);
+    const selfName = String(plugin?.name || "siyuan-virtual-tree");
+    if (!enable && (found.id === selfName || found.id === "siyuan-virtual-tree")) {
+        throw new Error("不能通过高级 URI 停用当前插件自身");
+    }
+    const app = (window as any)?.siyuan?.ws?.app?.appId || "PIPI";
+    await postJSON("/api/petal/setPetalEnabled", {packageName: found.id, enabled: enable, app});
+    const extra = found.name !== found.id ? `（${found.id}）` : "";
+    return {action: "plugin", message: `已${enable ? "启用" : "停用"}插件: ${found.name}${extra}`};
+}
+
+export interface AwaitSyncOptions {
+    getConfig?: () => {enabled?: boolean} | undefined;
+    fetchState?: () => Promise<{stat?: string; pending?: boolean}>;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+    timeoutMs?: number;
+    intervalMs?: number;
+}
+
+export interface AwaitSyncResult {
+    waited: boolean;
+    reason: "disabled" | "idle" | "timeout";
+    polls: number;
+}
+
+function syncStatLooksActive(stat: string): boolean {
+    const s = String(stat || "").trim();
+    if (!s) return false;
+    if (/尚未|未启用|未开启|未同步|空闲|完成|成功|失败|错误|disabled|not\s*enabled|idle|done|complete|finished|error|failed/i.test(s)) return false;
+    return /同步|上传|下载|正在|等待|处理中|sync|upload|download|syncing|uploading|downloading|processing|connecting/i.test(s);
+}
+
+/** 等待思源内置同步从「同步中」转为空闲（最多 60s；未启用同步时立即返回）。 */
+export async function awaitSiyuanSyncCompletion(opts: AwaitSyncOptions = {}): Promise<AwaitSyncResult> {
+    const getConfig = opts.getConfig || (() => (window as any)?.siyuan?.config?.sync);
+    const syncCfg = getConfig() || {};
+    if (syncCfg.enabled !== true) return {waited: false, reason: "disabled", polls: 0};
+    const now = opts.now || (() => Date.now());
+    const sleep = opts.sleep || ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
+    const timeoutMs = Math.max(0, opts.timeoutMs ?? 60000);
+    const intervalMs = Math.max(1, opts.intervalMs ?? 250);
+    const fetchState = opts.fetchState || (async () => {
+        try {
+            const info = await postJSON<any>("/api/sync/getSyncInfo", {});
+            let pending = false;
+            try {
+                const state = await postJSON<any>("/api/sync/getSyncSourceState", {});
+                pending = state?.pending === true;
+            } catch {
+                // 旧内核没有该接口时仅看 getSyncInfo.stat
+            }
+            return {stat: String(info?.stat || ""), pending};
+        } catch {
+            return {stat: "", pending: false};
+        }
+    });
+    const deadline = now() + timeoutMs;
+    let polls = 0;
+    while (true) {
+        const state = await fetchState();
+        polls++;
+        if (!state.pending && !syncStatLooksActive(String(state.stat || ""))) {
+            return {waited: true, reason: "idle", polls};
+        }
+        if (now() >= deadline) return {waited: true, reason: "timeout", polls};
+        await sleep(intervalMs);
+    }
+}
+
+/** 测试钩子：用可控状态序列验证 await-sync 轮询逻辑，不触发真实同步。 */
+export async function awaitSiyuanSyncCompletionForTest(scenario: {
+    enabled?: boolean;
+    states?: Array<{stat?: string; pending?: boolean}>;
+    timeoutMs?: number;
+    intervalMs?: number;
+}): Promise<AwaitSyncResult> {
+    const states = Array.isArray(scenario.states) && scenario.states.length
+        ? scenario.states
+        : [{stat: "", pending: false}];
+    let index = 0;
+    let clock = 0;
+    return awaitSiyuanSyncCompletion({
+        getConfig: () => ({enabled: scenario.enabled !== false}),
+        fetchState: async () => states[Math.min(index++, states.length - 1)] || {stat: "", pending: false},
+        now: () => clock,
+        sleep: async (ms: number) => { clock += ms; },
+        timeoutMs: scenario.timeoutMs ?? 60000,
+        intervalMs: scenario.intervalMs ?? 10,
+    });
+}
+
+/** 对应 Obsidian advanced-uri 的 confirm：延时后点击当前最上层对话框的主按钮。 */
+async function autoConfirmDialog(delayMs = 750): Promise<boolean> {
+    await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+    const visible = (el: Element) => {
+        const rect = (el as HTMLElement).getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && getComputedStyle(el as HTMLElement).display !== "none";
+    };
+    const dialogs = Array.from(document.querySelectorAll<HTMLElement>(".b3-dialog__container .b3-dialog, .b3-dialog"))
+        .filter(visible);
+    const root: ParentNode | null = dialogs.length ? dialogs[dialogs.length - 1] : null;
+    if (!root) return false;
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>(".mod-cta, .b3-button--text, button[type='button']"))
+        .filter(btn => visible(btn) && !btn.disabled);
+    const primary = buttons.find(btn => btn.classList.contains("mod-cta")) || buttons.find(btn => btn.classList.contains("b3-button--text")) || buttons[0];
+    if (!primary) return false;
+    primary.click();
+    return true;
+}
+
+export function autoConfirmDialogForTest(delayMs = 10): Promise<boolean> {
+    return autoConfirmDialog(delayMs);
 }
 
 // ===== frontmatterkey：嵌套 YAML 读写 =====
@@ -999,7 +1178,13 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
     if (hit) {
         throw new Error(`参数 ${hit} 已由上游 advanced-uri 因安全原因移除，思源侧同样不执行`);
     }
+    if (String(params["await-sync"] || "").toLowerCase() === "true") {
+        await awaitSiyuanSyncCompletion();
+    }
 
+    if (params["enable-plugin"] !== undefined || params["disable-plugin"] !== undefined) {
+        return await runPluginToggleUri(plugin, params);
+    }
     if (params.workspace !== undefined || params.saveworkspace === "true") {
         return await runWorkspaceUri(params);
     }
@@ -1017,7 +1202,12 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
     if (command) {
         if (typeof command.callback !== "function") throw new Error(`命令不可执行: ${params.commandname || params.commandid}`);
         await command.callback();
-        return {action: "command", message: `已执行命令: ${command.name || command.langKey || params.commandname || params.commandid}`};
+        let suffix = "";
+        if (params.confirm && params.confirm !== "false") {
+            const clicked = await autoConfirmDialog(750);
+            suffix = clicked ? "，已自动确认对话框" : "";
+        }
+        return {action: "command", message: `已执行命令: ${command.name || command.langKey || params.commandname || params.commandid}${suffix}`};
     }
 
     if (params.canvasnodes !== undefined || params.canvasviewport !== undefined) {
@@ -1219,6 +1409,7 @@ export function installAdvancedUriLinkHandler(plugin: any): () => void {
             params.mode === "overwrite" || params.mode === "new" ||
             params.replace !== undefined || params.commandname !== undefined ||
             params.commandid !== undefined ||
+            params["enable-plugin"] !== undefined || params["disable-plugin"] !== undefined ||
             (params.frontmatterkey !== undefined && params.data !== undefined && params.data !== "") ||
             (params.daily === "true" && params.data !== undefined && params.data !== "") ||
             params.saveworkspace === "true" ||
@@ -1275,7 +1466,9 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
                 canvasviewport 设置画布平移/缩放（x,y,zoom，- 表示不改，--N/++N 相对调整）、
                 workspace/saveworkspace 保存或切换思源原生命名布局（openmode=silent 可只写不刷新）、
                 settingid/settingsection 打开插件设置并定位设置项、updateplugins 检查思源集市更新、
-                bookmark 打开浏览器书签、x-success/x-error 回调。写操作会立即落盘。
+                bookmark 打开书签、x-success/x-error 回调；enable-plugin/disable-plugin 启停已安装插件、
+                column/offset/viewmode 控制行内列、字符偏移与打开视图模式、
+                confirm 在命令后自动确认对话框、await-sync 等待思源同步空闲。写操作会立即落盘。
             </div>
             <textarea class="b3-text-field syfe-advuri__input" id="syfe-advuri-input" spellcheck="false" placeholder="${escapeHtml(sample)}"></textarea>
             <div class="fn__flex syfe-advuri__actions">
@@ -1286,7 +1479,8 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
             </div>
             <pre class="syfe-advuri__result" id="syfe-advuri-result"></pre>
             <div class="syfe-advuri__hint">
-                上游 advanced-uri 已移除的 eval 参数不会执行；插件启用/禁用等 Obsidian 生命周期接口仍由思源集市设置管理。
+                上游 advanced-uri 已移除的 eval 参数不会执行；插件启停走思源插件接口（不能停用当前插件自身），
+                await-sync 对接思源内置同步状态（未启用同步时直接继续）。
             </div>
         </div>`,
     });

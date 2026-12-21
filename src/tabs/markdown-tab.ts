@@ -23,7 +23,7 @@ import {showFileTreeMenu, findTreeRootEl, buildFileTreeActions, copyText} from "
 import {buildCustomCommandEntries} from "../utils/custom-menu";
 import {enableHeadingCrumbs, flashHeading, scrollToTopOf, scrollParentOf, findRelatedPagesByTags, type HeadingCrumbsHandle, type HeadingCrumb} from "../components/md-heading-crumbs";
 // 带位置的文件链接:标题锚点 / 行号(详见 utils/file-ref.ts)
-import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, setPendingRef, type FileRef} from "../utils/file-ref";
+import {buildFileRefMd, slugifyHeading, headingLineOfAnchor, consumePendingRef, peekPendingRef, setPendingRef, resolveFileRefPosition, normalizeFileRefViewMode, type FileRef} from "../utils/file-ref";
 // 渲染态行号槽(实时预览/阅读),行级定位的块映射也在这里
 import {installMdLineGutter, mdBlockStarts, type MdLineGutterHandle} from "../editor/md-line-gutter";
 // 反链:面板展示 + 行号槽标记共用同一份扫描结果(带缓存)
@@ -922,8 +922,11 @@ function applyRefToVditor(tab: MarkdownTabInstance, ref: FileRef): void {
     flashHeading(el);
 }
 
-// 按当前模式应用位置(源码态走 Monaco 的行定位;CM6 live 同为源码态语义)
+// 按当前模式应用位置(源码态走 Monaco 的行/列定位;CM6 live 同为源码态语义)
 function applyFileRef(tab: MarkdownTabInstance, ref: FileRef): void {
+    const text = tab._model?.getValue() ?? "";
+    const pos = resolveFileRefPosition(text, ref);
+    if (pos) ref = {...ref, line: pos.line, column: pos.column};
     // 结构化内核:行号走 revealLine,锚点走标题 DOM 匹配(h1-h6)
     if ((tab._mode === "live" || tab._mode === "reading") && tab._structured) {
         if (ref.line) { tab._structured.revealLine(ref.line, false); return; }
@@ -933,23 +936,22 @@ function applyFileRef(tab: MarkdownTabInstance, ref: FileRef): void {
     }
     if (tab._mode === "live" && tab._cm6) {
         let line = ref.line ?? 0;
-        if (!line && ref.anchor) {
-            line = headingLineOfAnchor(tab._model?.getValue() ?? "", ref.anchor) ?? 0;
-        }
-        if (line > 0) tab._cm6.revealLine(line, true);
+        if (!line && ref.anchor) line = headingLineOfAnchor(text, ref.anchor) ?? 0;
+        if (line > 0) tab._cm6.revealLine(line, true, pos?.column ?? 1);
         return;
     }
     if (tab._mode === "source") {
         let line = ref.line ?? 0;
-        if (!line && ref.anchor) line = headingLineOfAnchor(tab._model?.getValue() ?? "", ref.anchor) ?? 0;
+        if (!line && ref.anchor) line = headingLineOfAnchor(text, ref.anchor) ?? 0;
         if (line > 0 && tab._editor) {
             // 刚 createEditor 时视图还没布局完,50ms 的单次 reveal 会静默丢失(实测),
             // 这里做两次兜底(幂等,重复 reveal 无副作用)
+            const column = pos?.column ?? 1;
             const doReveal = (focus: boolean) => {
                 const ed = tab._editor;
                 if (!ed) return;
                 ed.revealLineInCenter(line);
-                ed.setPosition({lineNumber: line, column: 1});
+                ed.setPosition({lineNumber: line, column});
                 if (focus) {
                     ed.focus();
                     flashEditorLine(ed, line);
@@ -1078,12 +1080,21 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
             // 页签还在初始化(_mode 未定 / Vditor 未渲染)时**不能**把位置消费掉 ——
             // 那会让位置凭空消失;留在队列里,由它自己的 after 回调消费。
             const ref = peekPendingRef(path);
-            if (ref && typeof inst?._applyFileRef === "function" && inst._mode) {
-                consumePendingRef(path);
-                try {
-                    inst._applyFileRef(ref);
-                } catch {
-                    // 定位失败不影响聚焦
+            if (ref && inst?._mode) {
+                const wanted = normalizeFileRefViewMode(ref.viewmode);
+                const wantedMode = wanted === "preview" ? "reading" : wanted;
+                if (wantedMode && inst._mode !== wantedMode && typeof inst._applyRuleMode === "function") {
+                    // 视图模式不同:切到目标模式,待消费位置留给新引擎初始化时应用
+                    inst._applyRuleMode(wantedMode, "rule");
+                    return;
+                }
+                if (typeof inst?._applyFileRef === "function") {
+                    consumePendingRef(path);
+                    try {
+                        inst._applyFileRef(ref);
+                    } catch {
+                        // 定位失败不影响聚焦
+                    }
                 }
             }
             return;
@@ -2108,13 +2119,19 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 editor.onDidChangeCursorPosition(() => self._hcrumbsHandle?.refresh());
                 // 初次进入源码态也补一次(此时面包屑可能还停留在 Vditor 的旧路径上)
                 self._hcrumbsHandle?.refresh();
-                // 搜索结果跳转;没有显式行号时看链接带来的位置(标题锚点在此换算成行)
+                // 搜索结果跳转;没有显式行号时看链接/URI 带来的位置(标题锚点在此换算成行)
                 let revealLine = reveal !== undefined ? reveal : consumePendingReveal(path);
+                let revealColumn = 1;
                 if (reveal === undefined) {
                     const ref = consumePendingRef(path);
                     if (ref) {
-                        revealLine = ref.line
-                            ?? (ref.anchor ? (headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) ?? null) : null);
+                        const pos = resolveFileRefPosition(self._model?.getValue() ?? "", ref);
+                        if (pos) {
+                            revealLine = pos.line;
+                            revealColumn = pos.column;
+                        } else if (ref.anchor) {
+                            revealLine = headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) ?? null;
+                        }
                     }
                 }
                 if (revealLine !== null) {
@@ -2123,7 +2140,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     const doReveal = (focus: boolean) => {
                         if (self._editor !== editor) return;   // 已切走,别对旧编辑器操作
                         editor.revealLineInCenter(revealLine);
-                        editor.setPosition({lineNumber: revealLine, column: 1});
+                        editor.setPosition({lineNumber: revealLine, column: revealColumn});
                         if (focus) {
                             editor.focus();
                             flashEditorLine(editor, revealLine);
@@ -2421,17 +2438,23 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);
                 // 搜索结果跳转 / 链接位置:行号直跳,标题锚点换算成行(与 Monaco 源码态同款)
                 let revealLine = reveal !== undefined ? reveal : consumePendingReveal(path);
+                let revealColumn = 1;
                 if (reveal === undefined) {
                     const ref = consumePendingRef(path);
                     if (ref) {
-                        revealLine = ref.line
-                            ?? (ref.anchor ? (headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) ?? null) : null);
+                        const pos = resolveFileRefPosition(self._model?.getValue() ?? "", ref);
+                        if (pos) {
+                            revealLine = pos.line;
+                            revealColumn = pos.column;
+                        } else if (ref.anchor) {
+                            revealLine = headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) ?? null;
+                        }
                     }
                 }
                 if (revealLine !== null) {
                     const doReveal = (focus: boolean) => {
                         if (self._cm6 !== cm) return;   // 已切走,别对旧编辑器操作
-                        cm.revealLine(revealLine!, focus);
+                        cm.revealLine(revealLine!, focus, revealColumn);
                     };
                     setTimeout(() => doReveal(true), 300);
                     setTimeout(() => doReveal(false), 1100);
@@ -2555,10 +2578,11 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 // 链接带来的位置(行号 / 标题锚点换算成行):滚动定位,不抢焦点
                 const ref = consumePendingRef(path);
                 if (ref) {
-                    const line = ref.line
+                    const pos = resolveFileRefPosition(self._model?.getValue() ?? "", ref);
+                    const line = pos?.line
                         ?? (ref.anchor ? headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) : null);
                     if (line) {
-                        setTimeout(() => { if (self._cm6 === cm) cm.revealLine(line, false); }, 300);
+                        setTimeout(() => { if (self._cm6 === cm) cm.revealLine(line, false, pos?.column ?? 1); }, 300);
                     }
                 } else if (plugin.config.rememberScrollPosition !== false) {
                     restoreCm6ScrollPosition(self._contentEl!, cm, plugin, path, () => self._cm6 === cm);
@@ -2604,7 +2628,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 if (reveal === undefined) {
                     const ref = consumePendingRef(path);
                     if (ref) {
-                        revealLine = ref.line
+                        const pos = resolveFileRefPosition(self._model?.getValue() ?? "", ref);
+                        revealLine = pos?.line
                             ?? (ref.anchor ? headingLineOfAnchor(self._model?.getValue() ?? "", ref.anchor) ?? null : null);
                     }
                 }
@@ -2944,21 +2969,30 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 }
                 updateDirtyUI(isDirty(path));
 
-                // 初始模式:显式指定 > 待跳转行(强制源码) > 大文件强制源码(仅 Vditor
+                // 初始模式:显式指定 > URI 的 viewmode > 待跳转行(强制源码) > 大文件强制源码(仅 Vditor
                 // 渲染吃力;CM6 是源码态编辑,视口虚拟化,大文件无压力) > 配置默认
                 const revealLine = consumePendingReveal(path);
                 let initialMode = self._mode;
+                const pendingViewMode = normalizeFileRefViewMode(peekPendingRef(path)?.viewmode);
                 const bigFile = mdEditorKind() === "vditor" && (self._model.getValue().length) > WYSIWYG_MAX_SIZE;
-                if (revealLine !== null) {
+                let bigFileDowngraded = false;
+                if (pendingViewMode) {
+                    initialMode = pendingViewMode === "preview" ? "reading" : pendingViewMode;
+                    if (bigFile && initialMode !== "source") {
+                        initialMode = "source";
+                        bigFileDowngraded = true;
+                    }
+                } else if (revealLine !== null) {
                     initialMode = "source";
                 } else if (bigFile) {
                     initialMode = "source";
-                    showMessage("文件较大,已使用源码模式打开", 3000, "info");
+                    bigFileDowngraded = true;
                 } else if (!this.data?.mode) {
                     // tag:/fm: 规则需要正文才能判断;路径/目录规则已在构造时命中。
                     const contentMode = resolveCurrentViewMode(path, self._model.getValue());
                     if (contentMode) initialMode = contentMode;
                 }
+                if (bigFileDowngraded) showMessage("文件较大,已使用源码模式打开", 3000, "info");
                 if (initialMode === "source") {
                     enterSource(revealLine ?? undefined);
                 } else if (initialMode === "reading") {

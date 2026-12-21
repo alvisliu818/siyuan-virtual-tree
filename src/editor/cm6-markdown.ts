@@ -219,8 +219,8 @@ export interface Cm6MarkdownHandle {
     jumpTemplateCursor?(): boolean;
     /** 整行替换（任务中心「切换当前行」等命令用）；只读或越界返回 false */
     replaceLine(line: number, text: string): boolean;
-    /** 跳到某行并置中(搜索跳转 / ?line= 链接);focus=false 不抢焦点 */
-    revealLine(line: number, focus: boolean): void;
+    /** 跳到某行某列并置中(搜索跳转 / ?line=&column=&offset= 链接);focus=false 不抢焦点 */
+    revealLine(line: number, focus: boolean, column?: number): void;
     /** 打开内置查找面板 */
     openSearch(): void;
     /** 同步媒体播放态到裸时间戳:当前时间高亮、播放/暂停图标随 playing 切换;seconds<0 清除 */
@@ -1560,14 +1560,16 @@ export function createCm6MarkdownEditor(
                 return false;
             }
         },
-        revealLine(line: number, focus: boolean) {
+        revealLine(line: number, focus: boolean, column = 1) {
             try {
                 const l = view.state.doc.line(
                     Math.max(1, Math.min(line, view.state.doc.lines)),
                 );
+                const col = Math.max(0, Math.min(Math.round(column) - 1, l.length));
+                const target = l.from + col;
                 view.dispatch({
-                    selection: {anchor: l.from},
-                    effects: EditorView.scrollIntoView(l.from, {y: "center"}),
+                    selection: {anchor: target},
+                    effects: EditorView.scrollIntoView(target, {y: "center"}),
                 });
                 if (focus) view.focus();
             } catch {
