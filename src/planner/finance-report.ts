@@ -2,6 +2,7 @@
 import {FinanceData, FinanceEntry} from "./types";
 import type {MonthWorkEarnings} from "./task-pay";
 import {incomeModeLabel, type MonthIncomeBreakdown} from "./finance-income";
+import {formatFinanceMoney} from "./finance-format";
 
 export interface FinanceMonthReportInput {
     monthKey: string;
@@ -13,8 +14,7 @@ export interface FinanceMonthReportInput {
 }
 
 function fmt(n: number): string {
-    const value = Math.round((Number(n) || 0) * 100) / 100;
-    return `¥${value.toLocaleString("zh-CN", {minimumFractionDigits: 0, maximumFractionDigits: 2})}`;
+    return formatFinanceMoney(n, 0, 2);
 }
 
 function cell(s: string): string {

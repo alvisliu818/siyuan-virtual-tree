@@ -7,6 +7,7 @@
 // 只读、不联网、不改文件;找不到歌词返回 null。
 import {readDir, readTextFile} from "../api/file";
 import {basename, dirname} from "../utils/path";
+import {mediaLanguageCandidates, normalizeMediaSubtitleFolderPath} from "./media-prefs";
 
 export interface LyricWord {
     time: number;
@@ -222,40 +223,63 @@ export function parseEmbeddedLyrics(text: string): LyricLine[] {
     return parseByFormat(text, format);
 }
 
+export interface LyricsLoadOptions {
+    /** 额外字幕目录（参考 media-extended subtitleFolderPath）；空 = 只查媒体同目录 */
+    subtitleFolderPath?: string;
+    /** 优先语言（参考 defaultLanguage，如 zh-CN / en）；空 = 跟随系统 */
+    language?: string;
+}
+
 /** 按同名规则找 .lrc/.srt/.vtt;先精确小写再扫目录做大小写不敏感匹配。 */
-export async function loadLyricsForAudio(path: string, embeddedText?: string): Promise<LoadedLyrics | null> {
+export async function loadLyricsForAudio(path: string, embeddedText?: string, options?: LyricsLoadOptions): Promise<LoadedLyrics | null> {
     const stem = basename(path).replace(/\.[^.]+$/, "");
     const dir = dirname(path);
-    const candidates: string[] = [];
+    const dirs = [dir];
+    const extraDir = normalizeMediaSubtitleFolderPath(options?.subtitleFolderPath);
+    if (extraDir && extraDir.replace(/\/+$/, "") !== dir.replace(/\/+$/, "")) dirs.push(extraDir);
+    const langs = mediaLanguageCandidates(options?.language);
     const exts: Array<LoadedLyrics["format"]> = ["lrc", "srt", "vtt", "ass"];
-    for (const ext of exts) {
-        candidates.push(`${dir}/${stem}.${ext}`);
+    const namesFor = (lower = false): string[] => {
+        const base = lower ? stem.toLowerCase() : stem;
+        const names: string[] = [];
+        for (const lang of langs) {
+            for (const ext of exts) names.push(`${base}.${lang}.${ext}`);
+        }
+        for (const ext of exts) names.push(`${base}.${ext}`);
+        return names;
+    };
+    const candidateNames = namesFor(false);
+    for (const d of dirs) {
+        for (const name of candidateNames) {
+            const p = `${d}/${name}`;
+            try {
+                const text = await readTextFile(p);
+                if (!text || text.length > MAX_LYRICS_BYTES) continue;
+                const format = name.slice(name.lastIndexOf(".") + 1).toLowerCase() as LoadedLyrics["format"];
+                const lines = parseByFormat(text, format);
+                if (lines.length) return {path: p, format, lines, source: "file"};
+            } catch {
+                // 精确路径不存在时继续扫目录
+            }
+        }
     }
-    for (const p of candidates) {
+    for (const d of dirs) {
         try {
-            const text = await readTextFile(p);
-            if (!text || text.length > MAX_LYRICS_BYTES) continue;
-            const format = p.slice(p.lastIndexOf(".") + 1).toLowerCase() as LoadedLyrics["format"];
-            const lines = parseByFormat(text, format);
-            if (lines.length) return {path: p, format, lines, source: "file"};
+            const entries = await readDir(d);
+            const lowerNames = namesFor(true);
+            for (const wanted of lowerNames) {
+                const hit = entries.find(e => !e.isDir && e.name.toLowerCase() === wanted);
+                if (!hit) continue;
+                const p = `${d}/${hit.name}`;
+                const text = await readTextFile(p);
+                if (!text || text.length > MAX_LYRICS_BYTES) continue;
+                const format = hit.name.slice(hit.name.lastIndexOf(".") + 1).toLowerCase() as LoadedLyrics["format"];
+                const lines = parseByFormat(text, format);
+                if (lines.length) return {path: p, format, lines, source: "file"};
+            }
         } catch {
-            // 精确路径不存在时继续扫目录
+            // 目录读不到就当作没有外部歌词
         }
-    }
-    try {
-        const entries = await readDir(dir);
-        const lowerStem = stem.toLowerCase();
-        for (const ext of exts) {
-            const hit = entries.find(e => !e.isDir && e.name.toLowerCase() === `${lowerStem}.${ext}`);
-            if (!hit) continue;
-            const p = `${dir}/${hit.name}`;
-            const text = await readTextFile(p);
-            if (!text || text.length > MAX_LYRICS_BYTES) continue;
-            const lines = parseByFormat(text, ext);
-            if (lines.length) return {path: p, format: ext, lines, source: "file"};
-        }
-    } catch {
-        // 目录读不到就当作没有外部歌词
     }
     if (embeddedText && embeddedText.trim() && embeddedText.length <= MAX_LYRICS_BYTES) {
         const format = detectLyricsFormat(embeddedText);

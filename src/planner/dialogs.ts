@@ -66,6 +66,7 @@ import {applyScheduleOps, askPlannerAi, describeScheduleOp, extractTasksFromText
 import {refreshNtfySchedules, sendNtfyDigestNow, systemNotify, testNtfyImmediate} from "./remind";
 import {normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {webSearchSourceLabel} from "./web-search";
+import {normalizeFinanceExportFolder} from "./finance-format";
 import {DEFAULT_TODAY_SECTION_ORDER, TODAY_SECTIONS, normalizeTodaySectionOrder, type TodaySectionId} from "./today-sections";
 import {loadPlannerGistConfig, savePlannerGistConfig, testPlannerGistConnection, uploadPlannerBackup} from "./gist-sync";
 import {
@@ -1828,6 +1829,31 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
     leadRow.appendChild(numberField("syfe-pl-lead", s.reminderLeadMinutes, 0, 120));
     leadRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "分钟 · 计划时段开始前提前提醒（0 = 不提前）"));
     body.appendChild(formRow("提前提醒", leadRow));
+    body.appendChild(formRow("提醒事项", checkboxRow("syfe-pl-notify-reminders", "任务到点 / 计划开始前 / 习惯每日提醒（关闭后仍保留下方超时、预计、倒数日通知）", s.notifyReminders)));
+    const checkIntervalRow = el("div", "syfe-pl__formctrl syfe-pl__inline");
+    checkIntervalRow.appendChild(numberField("syfe-pl-check-interval", Math.round((Number(s.reminderCheckIntervalMs) || 60000) / 1000), 5, 600));
+    checkIntervalRow.appendChild(el("span", "syfe-pl__formhint syfe-pl__inlinehint", "秒 · 提醒/超时检查间隔（Momentum checkIntervalMs，默认 60）"));
+    body.appendChild(formRow("检查间隔", checkIntervalRow));
+
+    // —— 财务：货币符号 / 月报笔记目录 / Excel 导出目录（Momentum financeCurrency / financeExportFolder / financeExcelExportFolder） ——
+    const currencyInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    currencyInput.id = "syfe-pl-finance-currency";
+    currencyInput.placeholder = "留空 = ¥；可填 $、€、£、₽ 等";
+    currencyInput.value = s.financeCurrency || "";
+    currencyInput.maxLength = 8;
+    body.appendChild(formRow("财务", el("div", "syfe-pl__formhint", "以下设置作用于财务视图、任务计费金额、月报/笔记导出与可读笔记。")));
+    body.appendChild(formRow("货币符号", currencyInput));
+    const exportFolderInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    exportFolderInput.id = "syfe-pl-finance-export-folder";
+    exportFolderInput.placeholder = "留空 = 财务月报；例如 归档/财务";
+    exportFolderInput.value = s.financeExportFolder || "";
+    body.appendChild(formRow("月报笔记目录", exportFolderInput));
+    const excelFolderInput = el("input", "b3-text-field fn__block") as HTMLInputElement;
+    excelFolderInput.id = "syfe-pl-finance-excel-folder";
+    excelFolderInput.placeholder = "留空回退月报笔记目录；两者都留空 = 浏览器下载";
+    excelFolderInput.value = s.financeExcelExportFolder || "";
+    body.appendChild(formRow("Excel 导出目录", excelFolderInput));
+    body.appendChild(formRow("", el("div", "syfe-pl__formhint", "目录相对思源 /data；设置 Excel 目录后，导出月度/年度 Excel 会直接写入该目录，不再走浏览器下载。")));
 
     // —— ntfy.sh 推送通知（Momentum NotificationService：延时推送 / 每日摘要，关闭思源也能送达） ——
     const ntfyEnableRow = checkboxRow("syfe-pl-ntfy-enabled", "启用 ntfy.sh 推送（手机等设备即使思源关闭也可收到）", s.ntfyEnabled);
@@ -2242,6 +2268,11 @@ export function openPlannerSettingsDialog(plugin: IPlannerPlugin, onDone?: () =>
                 notifyEstimateExceeded: checked(root, "syfe-pl-estimate"),
                 notifyDeadlines: checked(root, "syfe-pl-deadlines"),
                 reminderLeadMinutes: Math.min(120, Math.max(0, Number(val(root, "syfe-pl-lead")) || 0)),
+                notifyReminders: checked(root, "syfe-pl-notify-reminders"),
+                reminderCheckIntervalMs: Math.min(600, Math.max(5, Number(val(root, "syfe-pl-check-interval")) || 60)) * 1000,
+                financeCurrency: val(root, "syfe-pl-finance-currency").trim().slice(0, 8),
+                financeExportFolder: normalizeFinanceExportFolder(val(root, "syfe-pl-finance-export-folder")),
+                financeExcelExportFolder: normalizeFinanceExportFolder(val(root, "syfe-pl-finance-excel-folder")),
                 weekStart: val(root, "syfe-pl-weekstart") === "0" ? 0 : 1,
                 heatmapWeeks: Math.min(53, Math.max(4, Number(val(root, "syfe-pl-heat")) || 15)),
                 todaySectionOrder: normalizeTodaySectionOrder(val(root, "syfe-pl-today-order").split(",")),

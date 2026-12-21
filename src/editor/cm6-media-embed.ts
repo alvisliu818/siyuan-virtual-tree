@@ -17,6 +17,7 @@ import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirro
 import {showMessage} from "siyuan";
 import {parseMediaEmbedBlock, type MediaEmbedSpec} from "../utils/media-embed";
 import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
+import {loadMediaPrefs} from "../utils/media-prefs";
 import {parseKeyframes} from "../utils/media-keyframes";
 import {
     computeMediaStepTarget,
@@ -740,7 +741,7 @@ class MediaEmbedWidget extends WidgetType {
                     const on = subtitleHandle?.toggle();
                     btn.classList.toggle("is-on", on !== false);
                 });
-                btn.classList.add("is-on");
+                btn.classList.toggle("is-on", handle.isEnabled());
                 subtitleBtn = btn;
                 if (controlsBar) controlsBar.insertBefore(btn, settingsBtn);
                 else head.insertBefore(btn, open);
@@ -769,7 +770,9 @@ class MediaEmbedWidget extends WidgetType {
             const media = document.createElement(kind);
             media.className = "syfe-media-embed__media";
             media.controls = false;
-            media.preload = "metadata";
+            const mediaPrefs = loadMediaPrefs();
+            media.preload = mediaPrefs.loadStrategy === "play" ? "none" : "auto";
+            media.volume = Math.max(0, Math.min(1, mediaPrefs.defaultVolume / 100));
             if (media instanceof HTMLVideoElement) media.playsInline = true;
             this.applySource(media, spec, stage);
             media.addEventListener("loadedmetadata", () => {

@@ -4,6 +4,7 @@
 import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../api/file";
 import {getFinance, getFitness, getNutrition} from "./store";
 import type {FinanceData, FinanceKind, FitnessData, NutritionData} from "./types";
+import {financeCurrencySymbol} from "./finance-format";
 
 /** Characters that are illegal in Obsidian/OS filenames (mirrors safeName's set). */
 export const INVALID_FILENAME_CHARS = /[\\/:*?"<>|#^[\]]/g;
@@ -140,7 +141,7 @@ function assignUniqueTitles(raw: DraftNote[]): DraftNote[] {
 function financeHubBody(notes: DraftNote[], monthKey: string): string {
     const items = notes.filter((n) => n.module === "Finance" && n.monthKey === monthKey);
     const money = (n: number) =>
-        `¥${(Math.round(n * 100) / 100).toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+        `${financeCurrencySymbol()}${(Math.round(n * 100) / 100).toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
     const income = items.reduce((s, n) => s + (n.finance?.kind === "income" ? n.finance.amount : 0), 0);
     const expense = items.reduce((s, n) => s + (n.finance?.kind === "expense" ? n.finance.amount : 0), 0);
     const year = monthKey.slice(0, 4);

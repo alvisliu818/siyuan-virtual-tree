@@ -58,6 +58,7 @@ import {extractTasksFromText, parseQuickTasksLocal, type ParsedQuickTask} from "
 import {findFreeSlot, fmtDuration, fmtHHMM, isTaskSlotOverdue, parseHHMM} from "../task-time";
 import {formatGoogleTasksSyncResult, syncGoogleTasks} from "../google-tasks-sync";
 import {openTaskMailLink, openTaskWebLink, taskLinkChipsHTML} from "../task-links";
+import {financeCurrencySymbol} from "../finance-format";
 
 export type TasksMode = "tasks" | "todo";
 
@@ -750,7 +751,7 @@ function renderBuckets(rows: Task[], mode: TasksMode): string {
 }
 
 function fmtPay(amount: number): string {
-    return `¥${Math.round(amount).toLocaleString("zh-CN")}`;
+    return `${financeCurrencySymbol()}${Math.round(amount).toLocaleString("zh-CN")}`;
 }
 
 function taskPayBadge(t: Task): string {

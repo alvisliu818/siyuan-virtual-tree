@@ -5,6 +5,7 @@ import {calculateTaskEarnings, taskEffectiveMinutes, taskHasBilling, taskWorkDat
 import {addDays, formatDuration, todayKey} from "./dates";
 import {escapeHTML} from "./ui-common";
 import {isTaskSlotOverdue} from "./task-time";
+import {financeCurrencySymbol} from "./finance-format";
 
 export interface ProjectAnalyticsRow {
     projectId: string | null;
@@ -22,7 +23,7 @@ export interface ProjectAnalyticsRow {
 
 export function fmtYuan(amount: number): string {
     const v = Math.round((Number(amount) || 0) * 100) / 100;
-    return `¥${v.toLocaleString("zh-CN", {maximumFractionDigits: 2})}`;
+    return `${financeCurrencySymbol()}${v.toLocaleString("zh-CN", {maximumFractionDigits: 2})}`;
 }
 
 export function collectLogSecondsByTask(logs: Array<Pick<TimeLog, "taskId" | "duration">>): Map<string, number> {

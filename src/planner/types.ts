@@ -392,6 +392,10 @@ export interface PlannerSettings {
     notify: boolean;
     /** 任务到期 / 习惯打卡提醒(系统通知);总开关,关掉后 remindAt 一律不发 */
     remindersEnabled: boolean;
+    /** Momentum notifyReminders：是否发任务到点 / 计划开始前 / 习惯每日提醒（关闭后仍保留超时、预计、倒数日通知） */
+    notifyReminders: boolean;
+    /** 提醒轮询间隔（毫秒，Momentum checkIntervalMs；默认 60000，限制 5000–600000） */
+    reminderCheckIntervalMs: number;
     /** Momentum 通知服务：计划时段超时未完成时提醒 */
     notifyOverdue: boolean;
     /** Momentum 通知服务：任务累计计时超过预计时长时提醒 */
@@ -434,6 +438,12 @@ export interface PlannerSettings {
     ntfyDigestTime: string;
     /** true=用 ntfy X-Delay 预排（关闭思源也能收到）；false=仅思源开着时本地定时发送 */
     ntfyDigestDelayed: boolean;
+    /** Momentum financeCurrency：货币符号覆盖（留空 = ¥） */
+    financeCurrency: string;
+    /** Momentum financeExportFolder：财务月报笔记目录相对 /data 的路径（留空 = 财务月报） */
+    financeExportFolder: string;
+    /** Momentum financeExcelExportFolder：Excel 直接保存目录（留空回退 financeExportFolder；两者都空=浏览器下载） */
+    financeExcelExportFolder: string;
     /** 默认打开的任务看板 id（"default" 为内置看板） */
     defaultKanbanBoardId: string;
     /** Momentum Google Tasks 双向同步：总开关（默认关闭） */
@@ -1064,6 +1074,8 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     clockCities: [],
     notify: true,
     remindersEnabled: true,
+    notifyReminders: true,
+    reminderCheckIntervalMs: 60000,
     notifyOverdue: true,
     notifyEstimateExceeded: true,
     notifyDeadlines: true,
@@ -1085,6 +1097,9 @@ export const DEFAULT_SETTINGS: PlannerSettings = {
     ntfyDailyDigestEnabled: false,
     ntfyDigestTime: "06:00",
     ntfyDigestDelayed: true,
+    financeCurrency: "",
+    financeExportFolder: "",
+    financeExcelExportFolder: "",
     defaultKanbanBoardId: "default",
     googleTasksEnabled: false,
     googleTasksSyncOnStartup: false,

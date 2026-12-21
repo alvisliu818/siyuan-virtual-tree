@@ -87,7 +87,8 @@ import {
 } from "../finance-income";
 import {buildFinanceWorkbook, buildFinanceYearWorkbook, entriesToFinanceCsv, financeWorkbookFileName, financeYearWorkbookFileName, parseFinanceCsv} from "../finance-excel";
 import {buildFinanceMonthReportMarkdown} from "../finance-report";
-import {createDocWithMd, lsNotebooks, postJSON, querySQL} from "../../api/file";
+import {financeCurrencySymbol, financeExcelExportFolder, financeNoteFolder} from "../finance-format";
+import {createDocWithMd, lsNotebooks, postJSON, querySQL, writeFile} from "../../api/file";
 
 let currentMonth = yearMonthOf(todayKey());
 let financeInsights: {month: string; text: string; usedAi: boolean} | null = null;
@@ -222,19 +223,49 @@ function guessCategory(kind: FinanceKind, text: string): string {
 
 function fmtMoney(n: number): string {
     const v = Math.round((Number(n) || 0) * 100) / 100;
-    return `¥${v.toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
+    return `${financeCurrencySymbol()}${v.toLocaleString("zh-CN", {minimumFractionDigits: 2, maximumFractionDigits: 2})}`;
 }
 
 function fmtShort(n: number): string {
     const v = Number(n) || 0;
-    if (Math.abs(v) >= 10000) return `¥${(v / 10000).toFixed(1)}万`;
-    if (Math.abs(v) >= 1000) return `¥${(v / 1000).toFixed(1)}k`;
+    const symbol = financeCurrencySymbol();
+    if (Math.abs(v) >= 10000) return `${symbol}${(v / 10000).toFixed(1)}万`;
+    if (Math.abs(v) >= 1000) return `${symbol}${(v / 1000).toFixed(1)}k`;
     return fmtMoney(v);
 }
 
 function monthTitle(key: string): string {
     const [y, m] = key.split("-");
     return `${y} 年 ${Number(m)} 月`;
+}
+
+function downloadWorkbook(xml: string, filename: string): void {
+    const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+async function saveFinanceWorkbook(xml: string, filename: string, label: string): Promise<void> {
+    const folder = financeExcelExportFolder();
+    if (folder) {
+        const targetPath = `/data/${folder}/${filename}`;
+        try {
+            await writeFile(targetPath, xml);
+            showMessage(`已保存${label}到 ${targetPath}`, 2600, "info");
+            return;
+        } catch (e) {
+            showMessage(`保存到 ${targetPath} 失败，改为浏览器下载：${(e as Error)?.message || e}`, 3600, "error");
+        }
+    }
+    downloadWorkbook(xml, filename);
+    showMessage(`已导出${label}`, 1800, "info");
 }
 
 function changeMonth(ctx: ViewCtx, delta: number): void {
@@ -1659,17 +1690,7 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             income,
             incomeByMonth,
         });
-        const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = financeWorkbookFileName(currentMonth);
-        a.style.display = "none";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-        showMessage(`已导出财务 Excel 月报（7 个工作表）`, 1800, "info");
+        void saveFinanceWorkbook(xml, financeWorkbookFileName(currentMonth), "财务 Excel 月报（7 个工作表）");
     });
 
     // 导出年度 Excel（当前年份 1-12 月汇总 + 7 个工作表）
@@ -1696,17 +1717,7 @@ function bindFinanceEvents(ctx: ViewCtx): void {
             incomeByMonth,
             incomeBreakdowns,
         });
-        const blob = new Blob([xml], {type: "application/vnd.ms-excel;charset=utf-8"});
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = financeYearWorkbookFileName(year);
-        a.style.display = "none";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.setTimeout(() => URL.revokeObjectURL(url), 5000);
-        showMessage(`已导出 ${year} 年度财务 Excel（7 个工作表）`, 1800, "info");
+        void saveFinanceWorkbook(xml, financeYearWorkbookFileName(year), ` ${year} 年度财务 Excel（7 个工作表）`);
     });
 
     // 复制月报 / 保存为笔记（共用 Markdown 月报）
@@ -1743,21 +1754,29 @@ function bindFinanceEvents(ctx: ViewCtx): void {
                 }
                 const title = `${currentMonth} 财务月报`;
                 const md = buildReport();
+                const folder = financeNoteFolder();
+                const hpath = `/${folder}/${title}`;
                 const safeTitle = title.replace(/'/g, "''");
+                const safeHpath = hpath.replace(/'/g, "''");
                 let docId = "";
                 try {
-                    const rows = await querySQL(`select id from blocks where type='d' and box='${notebook.id}' and content='${safeTitle}' limit 1`);
+                    const rows = await querySQL(`select id from blocks where type='d' and box='${notebook.id}' and content='${safeTitle}' and hpath='${safeHpath}' limit 1`);
                     docId = rows?.[0]?.id || "";
                 } catch {
-                    docId = "";
+                    try {
+                        const rows = await querySQL(`select id from blocks where type='d' and box='${notebook.id}' and content='${safeTitle}' limit 1`);
+                        docId = rows?.[0]?.id || "";
+                    } catch {
+                        docId = "";
+                    }
                 }
                 if (docId) {
                     await postJSON("/api/block/updateBlock", {id: docId, dataType: "markdown", data: md});
                 } else {
-                    docId = await createDocWithMd(notebook.id, `/财务月报/${title}`, md);
+                    docId = await createDocWithMd(notebook.id, hpath, md);
                 }
                 window.open(`siyuan://blocks/${docId}`, "_blank");
-                showMessage(`已保存到笔记：${title}`, 2400, "info");
+                showMessage(`已保存到笔记：${folder}/${title}`, 2400, "info");
             } catch (e) {
                 showMessage(`保存月报失败：${(e as Error)?.message || e}`, 3200, "error");
             }

@@ -3,6 +3,8 @@ import {Dialog, showMessage} from "siyuan";
 import {
     DEFAULT_FLOAT_VIDEO_HEIGHT,
     DEFAULT_FLOAT_VIDEO_WIDTH,
+    DEFAULT_MEDIA_SPEED_STEP,
+    DEFAULT_MEDIA_VOLUME,
     MAX_FLOAT_VIDEO_HEIGHT,
     MAX_FLOAT_VIDEO_WIDTH,
     MEDIA_SHORTCUT_DEFS,
@@ -12,8 +14,12 @@ import {
     clampFloatVideoWidth,
     defaultMediaShortcuts,
     loadMediaPrefs,
+    normalizeMediaLanguage,
+    normalizeMediaSpeedStep,
+    normalizeMediaVolume,
     saveMediaPrefs,
     type MediaLeaveBehavior,
+    type MediaLoadStrategy,
     type MediaPrefs,
     type MediaScreenshotFormat,
     type MediaShortcutAction,
@@ -85,6 +91,39 @@ export function openMediaShortcutDialog(): Dialog {
                 </label>
             </div>
             <div class="syfe-media-shortcuts__hint">悬浮视频宽 ${MIN_FLOAT_VIDEO_WIDTH}–${MAX_FLOAT_VIDEO_WIDTH}px、高 ${MIN_FLOAT_VIDEO_HEIGHT}–${MAX_FLOAT_VIDEO_HEIGHT}px，默认 ${DEFAULT_FLOAT_VIDEO_WIDTH}×${DEFAULT_FLOAT_VIDEO_HEIGHT}；拖动缩放后会记住当时尺寸。</div>
+            <div class="syfe-media-shortcuts__section">播放与字幕</div>
+            <div class="syfe-media-shortcuts__row">
+                <span class="syfe-media-shortcuts__label">默认音量（%）</span>
+                <input class="b3-text-field syfe-media-shortcuts__size-input" id="syfe-media-default-volume" type="number"
+                    min="0" max="100" step="1" value="${prefs.defaultVolume}">
+                <span class="syfe-media-shortcuts__label">倍速微调步长（x）</span>
+                <input class="b3-text-field syfe-media-shortcuts__size-input" id="syfe-media-speed-step" type="number"
+                    min="0.05" max="2" step="0.05" value="${prefs.speedStep}">
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--select">
+                <span class="syfe-media-shortcuts__label">加载策略</span>
+                <select class="b3-select" id="syfe-media-load-strategy">
+                    <option value="eager"${prefs.loadStrategy === "eager" ? " selected" : ""}>立即预加载（eager）</option>
+                    <option value="play"${prefs.loadStrategy === "play" ? " selected" : ""}>点击播放后再加载（play）</option>
+                </select>
+            </div>
+            <div class="syfe-media-shortcuts__row">
+                <label class="syfe-media-shortcuts__check">
+                    <input type="checkbox" id="syfe-media-enable-subtitle"${prefs.enableSubtitle ? " checked" : ""}>
+                    有字幕 / 歌词时默认显示（关闭时仍可点击字幕按钮开启）
+                </label>
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">默认字幕语言</span>
+                <input class="b3-text-field syfe-media-shortcuts__template-input" id="syfe-media-default-language" type="text"
+                    value="${esc(prefs.defaultLanguage)}" placeholder="留空跟随系统；如 zh-CN、en" spellcheck="false">
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">字幕目录</span>
+                <input class="b3-text-field syfe-media-shortcuts__template-input" id="syfe-media-subtitle-folder" type="text"
+                    value="${esc(prefs.subtitleFolderPath)}" placeholder="留空 = 只找媒体同目录；如 assets/subtitles" spellcheck="false">
+            </div>
+            <div class="syfe-media-shortcuts__hint">先按默认语言查找「媒体名.语言.srt」（如 lesson.zh.srt、lesson.en.vtt），未命中再回退同名文件；字幕目录会作为媒体同目录之外的第二查找位置。默认音量作用于新打开/嵌入的媒体，悬浮恢复时优先保留上次音量。</div>
             <div class="syfe-media-shortcuts__section">记笔记模板</div>
             <div class="syfe-media-shortcuts__row">
                 <label class="syfe-media-shortcuts__check">
@@ -145,6 +184,12 @@ export function openMediaShortcutDialog(): Dialog {
     const floatWidthInput = root.querySelector("#syfe-media-float-width") as HTMLInputElement;
     const floatHeightInput = root.querySelector("#syfe-media-float-height") as HTMLInputElement;
     const floatResizeInput = root.querySelector("#syfe-media-float-resize") as HTMLInputElement;
+    const defaultVolumeInput = root.querySelector("#syfe-media-default-volume") as HTMLInputElement;
+    const speedStepInput = root.querySelector("#syfe-media-speed-step") as HTMLInputElement;
+    const loadStrategySelect = root.querySelector("#syfe-media-load-strategy") as HTMLSelectElement;
+    const enableSubtitleInput = root.querySelector("#syfe-media-enable-subtitle") as HTMLInputElement;
+    const defaultLanguageInput = root.querySelector("#syfe-media-default-language") as HTMLInputElement;
+    const subtitleFolderInput = root.querySelector("#syfe-media-subtitle-folder") as HTMLInputElement;
     const insertBeforeInput = root.querySelector("#syfe-media-insert-before") as HTMLInputElement;
     const tsOffsetInput = root.querySelector("#syfe-media-ts-offset") as HTMLInputElement;
     const tsTemplateInput = root.querySelector("#syfe-media-ts-template") as HTMLTextAreaElement;
@@ -205,6 +250,12 @@ export function openMediaShortcutDialog(): Dialog {
         floatWidthInput.value = String(DEFAULT_FLOAT_VIDEO_WIDTH);
         floatHeightInput.value = String(DEFAULT_FLOAT_VIDEO_HEIGHT);
         floatResizeInput.checked = true;
+        defaultVolumeInput.value = String(DEFAULT_MEDIA_VOLUME);
+        speedStepInput.value = String(DEFAULT_MEDIA_SPEED_STEP);
+        loadStrategySelect.value = "eager";
+        enableSubtitleInput.checked = false;
+        defaultLanguageInput.value = "";
+        subtitleFolderInput.value = "";
         insertBeforeInput.checked = false;
         tsOffsetInput.value = "0";
         tsTemplateInput.value = DEFAULT_TIMESTAMP_TEMPLATE;
@@ -248,6 +299,12 @@ export function openMediaShortcutDialog(): Dialog {
             floatVideoWidth: clampFloatVideoWidth(floatWidthInput.value),
             floatVideoHeight: clampFloatVideoHeight(floatHeightInput.value),
             videoResizeEnabled: floatResizeInput.checked,
+            defaultVolume: normalizeMediaVolume(defaultVolumeInput.value),
+            speedStep: normalizeMediaSpeedStep(speedStepInput.value),
+            loadStrategy: (loadStrategySelect.value === "play" ? "play" : "eager") as MediaLoadStrategy,
+            enableSubtitle: enableSubtitleInput.checked,
+            defaultLanguage: normalizeMediaLanguage(defaultLanguageInput.value),
+            subtitleFolderPath: subtitleFolderInput.value.trim(),
             insertBefore: insertBeforeInput.checked,
             timestampOffset: Number(tsOffsetInput.value || 0),
             timestampTemplate: tsTemplateInput.value,

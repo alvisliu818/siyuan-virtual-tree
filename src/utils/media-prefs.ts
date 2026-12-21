@@ -9,6 +9,7 @@ export type MediaVideoRatio = "auto" | "4:3" | "16:9";
 export type MediaOrientation = "landscape" | "portrait";
 export type MediaLeaveBehavior = "keep" | "pause" | "stop";
 export type MediaScreenshotFormat = "png" | "jpeg" | "webp";
+export type MediaLoadStrategy = "eager" | "play";
 
 export type MediaShortcutAction =
     | "togglePlay"
@@ -90,6 +91,18 @@ export interface MediaPrefs {
     screenshotQuality: number;
     /** 截图保存目录（参考 screenshotFolderPath；空 = 沿用附件位置设置） */
     screenshotFolderPath: string;
+    /** 新打开媒体的默认音量 0–100（参考 media-extended defaultVolume，默认 80） */
+    defaultVolume: number;
+    /** 细步进倍速增减步长（参考 speedStep，默认 0.1） */
+    speedStep: number;
+    /** 有字幕/歌词时默认开启（参考 enableSubtitle；默认关闭，仍可手动点字幕按钮） */
+    enableSubtitle: boolean;
+    /** 默认字幕语言（参考 defaultLanguage；空 = 跟随浏览器/系统语言） */
+    defaultLanguage: string;
+    /** 媒体加载策略（参考 loadStrategy：eager 立即预加载，play 等用户播放再加载） */
+    loadStrategy: MediaLoadStrategy;
+    /** 字幕目录（参考 subtitleFolderPath；空 = 只在媒体同目录查找） */
+    subtitleFolderPath: string;
 }
 
 const STORAGE_KEY = "syfe-media-prefs-v1";
@@ -101,6 +114,53 @@ export const MIN_FLOAT_VIDEO_WIDTH = 120;
 export const MAX_FLOAT_VIDEO_WIDTH = 1200;
 export const MIN_FLOAT_VIDEO_HEIGHT = 192;
 export const MAX_FLOAT_VIDEO_HEIGHT = 800;
+export const DEFAULT_MEDIA_VOLUME = 80;
+export const DEFAULT_MEDIA_SPEED_STEP = 0.1;
+
+export function normalizeMediaVolume(value: unknown): number {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return DEFAULT_MEDIA_VOLUME;
+    return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+export function normalizeMediaSpeedStep(value: unknown): number {
+    const n = Math.abs(Number(value));
+    if (!Number.isFinite(n) || n === 0) return DEFAULT_MEDIA_SPEED_STEP;
+    return Math.round(Math.min(2, Math.max(0.05, n)) * 100) / 100;
+}
+
+export function normalizeMediaLanguage(value: unknown): string {
+    const raw = String(value ?? "").trim().replace(/_/g, "-").toLowerCase();
+    if (!raw) return "";
+    return raw.slice(0, 40);
+}
+
+export function effectiveMediaLanguage(preference: unknown): string {
+    const preferred = normalizeMediaLanguage(preference);
+    if (preferred) return preferred;
+    try {
+        return normalizeMediaLanguage(navigator.language);
+    } catch {
+        return "";
+    }
+}
+
+export function mediaLanguageCandidates(preference: unknown): string[] {
+    const lang = effectiveMediaLanguage(preference);
+    if (!lang) return [];
+    const out = [lang];
+    const base = lang.split("-")[0];
+    if (base && !out.includes(base)) out.push(base);
+    return out;
+}
+
+/** 字幕目录归一成思源 /data 路径；空串返回空串（只在媒体同目录查找）。 */
+export function normalizeMediaSubtitleFolderPath(value: unknown): string {
+    const p = String(value ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!p) return "";
+    if (/^data(\/|$)/i.test(p)) return `/${p}`;
+    return `/data/${p}`;
+}
 
 function normalizeFloatDimension(value: unknown, min: number, max: number, fallback: number): number {
     let n: number;
@@ -139,6 +199,12 @@ export const DEFAULT_MEDIA_PREFS: MediaPrefs = {
     screenshotFormat: "png",
     screenshotQuality: 0.92,
     screenshotFolderPath: "",
+    defaultVolume: DEFAULT_MEDIA_VOLUME,
+    speedStep: DEFAULT_MEDIA_SPEED_STEP,
+    enableSubtitle: false,
+    defaultLanguage: "",
+    loadStrategy: "eager",
+    subtitleFolderPath: "",
 };
 
 export function normalizeMediaPrefs(raw: any): MediaPrefs {
@@ -175,6 +241,12 @@ export function normalizeMediaPrefs(raw: any): MediaPrefs {
     const q = Number(raw.screenshotQuality);
     if (Number.isFinite(q)) out.screenshotQuality = Math.max(0.1, Math.min(1, Math.round(q * 100) / 100));
     if (typeof raw.screenshotFolderPath === "string") out.screenshotFolderPath = raw.screenshotFolderPath.trim().slice(0, 300);
+    out.defaultVolume = normalizeMediaVolume(raw.defaultVolume);
+    out.speedStep = normalizeMediaSpeedStep(raw.speedStep);
+    if (typeof raw.enableSubtitle === "boolean") out.enableSubtitle = raw.enableSubtitle;
+    out.defaultLanguage = normalizeMediaLanguage(raw.defaultLanguage);
+    if (raw.loadStrategy === "eager" || raw.loadStrategy === "play") out.loadStrategy = raw.loadStrategy;
+    if (typeof raw.subtitleFolderPath === "string") out.subtitleFolderPath = raw.subtitleFolderPath.trim().slice(0, 300);
     return out;
 }
 

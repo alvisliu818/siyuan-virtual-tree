@@ -277,6 +277,19 @@ function bool(v: any, dflt = false): boolean {
     return typeof v === "boolean" ? v : dflt;
 }
 
+function cleanFinanceFolder(v: any): string {
+    return String(v ?? "")
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^\/+/, "")
+        .replace(/^data(\/|$)/i, "")
+        .split("/")
+        .map(seg => seg.trim())
+        .filter(seg => seg && seg !== "." && seg !== "..")
+        .join("/")
+        .slice(0, 240);
+}
+
 function sanitizeHabit(h: any): Habit | null {
     if (!h || typeof h !== "object") return null;
     const id = str(h.id);
@@ -1396,6 +1409,8 @@ function sanitize(raw: any): PlannerData {
         },
         settings: {
             remindersEnabled: settings.remindersEnabled !== false,
+            notifyReminders: bool(settings.notifyReminders, def.settings.notifyReminders),
+            reminderCheckIntervalMs: Math.min(600000, Math.max(5000, Math.round(num(settings.reminderCheckIntervalMs, def.settings.reminderCheckIntervalMs)))),
             notifyOverdue: bool(settings.notifyOverdue, def.settings.notifyOverdue),
             notifyEstimateExceeded: bool(settings.notifyEstimateExceeded, def.settings.notifyEstimateExceeded),
             notifyDeadlines: bool(settings.notifyDeadlines, def.settings.notifyDeadlines),
@@ -1431,6 +1446,9 @@ function sanitize(raw: any): PlannerData {
             ntfyDailyDigestEnabled: bool(settings.ntfyDailyDigestEnabled, def.settings.ntfyDailyDigestEnabled),
             ntfyDigestTime: /^\d{1,2}:\d{2}$/.test(String(settings.ntfyDigestTime || "")) ? String(settings.ntfyDigestTime) : def.settings.ntfyDigestTime,
             ntfyDigestDelayed: bool(settings.ntfyDigestDelayed, def.settings.ntfyDigestDelayed),
+            financeCurrency: String(settings.financeCurrency ?? "").trim().slice(0, 8),
+            financeExportFolder: cleanFinanceFolder(settings.financeExportFolder),
+            financeExcelExportFolder: cleanFinanceFolder(settings.financeExcelExportFolder),
             defaultKanbanBoardId: defaultBoardId,
             googleTasksEnabled: bool(settings.googleTasksEnabled, def.settings.googleTasksEnabled),
             googleTasksSyncOnStartup: bool(settings.googleTasksSyncOnStartup, def.settings.googleTasksSyncOnStartup),

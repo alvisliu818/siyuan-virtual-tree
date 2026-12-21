@@ -78,6 +78,7 @@ import {
 } from "./media-floating";
 import {
     loadMediaPrefs,
+    effectiveMediaLanguage,
     nextOrientation,
     nextVideoRatio,
     saveMediaPrefs,
@@ -898,7 +899,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
     async function loadSubtitle(media: HTMLMediaElement, target: string, loadSeq: number, embeddedLyrics?: string): Promise<void> {
         let loaded: LoadedLyrics | null = null;
         try {
-            loaded = await loadLyricsForAudio(target, embeddedLyrics);
+            loaded = await loadLyricsForAudio(target, embeddedLyrics, {
+                subtitleFolderPath: prefs.subtitleFolderPath,
+                language: prefs.defaultLanguage,
+            });
         } catch {
             loaded = null;
         }
@@ -917,7 +921,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const trackEl = document.createElement("track");
         trackEl.kind = "subtitles";
         trackEl.label = loaded.format.toUpperCase();
-        trackEl.srclang = "zh";
+        trackEl.srclang = effectiveMediaLanguage(prefs.defaultLanguage) || "zh";
         trackEl.default = true;
         trackEl.src = subtitleUrl;
         media.appendChild(trackEl);
@@ -1177,7 +1181,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
 
         // 先释放上一个文件,避免多个大文件同时驻留内存
         releaseObjectUrl(tab);
-        subtitleOn = true;
+        subtitleOn = !!prefs.enableSubtitle;
         releaseSubtitle();
         videoBuffer = null;
         keyframes = null;
@@ -1245,11 +1249,11 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         const media: HTMLMediaElement = document.createElement(kind === "audio" ? "audio" : "video");
         media.className = "syfe-media__el";
         media.controls = true;
-        media.preload = "metadata";
+        media.preload = prefs.loadStrategy === "play" ? "none" : "auto";
         media.loop = prefs.endMode === "loop";
         media.playbackRate = resume?.rate || (PLAYBACK_RATES[rateIndex] ?? 1);
+        media.volume = Math.max(0, Math.min(1, resume?.volume !== undefined ? resume.volume : prefs.defaultVolume / 100));
         if (resume) {
-            if (resume.volume !== undefined) media.volume = Math.max(0, Math.min(1, resume.volume));
             media.muted = !!resume.muted;
         }
         if (kind === "video") {
@@ -1278,7 +1282,7 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
                     // 忽略
                 }
                 media.playbackRate = resume.rate || 1;
-                media.volume = Math.max(0, Math.min(1, resume.volume));
+                media.volume = Math.max(0, Math.min(1, resume.volume !== undefined ? resume.volume : prefs.defaultVolume / 100));
                 media.muted = !!resume.muted;
                 if (!resume.paused) {
                     void media.play().catch(() => {
@@ -1510,12 +1514,13 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
         return setRate(prev);
     }
 
-    /** 按 0.1 步进微调倍速（increase-speed-granular / decrease-speed-granular），四舍五入到两位小数 */
+    /** 按 speedStep 步进微调倍速（increase-speed-granular / decrease-speed-granular），四舍五入到两位小数 */
     function stepFineRate(dir: 1 | -1): boolean {
         const media = currentMedia();
         if (!media) return false;
         const curr = Number(media.playbackRate) || 1;
-        const next = Math.round((curr + dir * 0.1) * 100) / 100;
+        const step = Math.max(0.05, Number(prefs.speedStep) || 0.1);
+        const next = Math.round((curr + dir * step) * 100) / 100;
         if (next < 0.05 || next > 16) return false;
         return setRate(next);
     }

@@ -5,12 +5,14 @@
 //  - 音频：显示当前一句歌词（相当于单行歌词条）
 // 不联网、不修改文件；查找逻辑复用 utils/lyrics.ts（先精确路径再大小写不敏感目录匹配）。
 import {activeLyricIndex, loadLyricsForAudio, type LyricLine} from "./lyrics";
+import {loadMediaPrefs} from "./media-prefs";
 
 export interface MediaSubtitleHandle {
     readonly lines: LyricLine[];
     readonly format: string;
     readonly source: string;
     has(): boolean;
+    isEnabled(): boolean;
     toggle(): boolean;
     setEnabled(on: boolean): void;
     dispose(): void;
@@ -44,16 +46,20 @@ export async function attachMediaSubtitles(
     opts: AttachMediaSubtitlesOptions = {},
 ): Promise<MediaSubtitleHandle | null> {
     if (!media || !targetPath) return null;
+    const prefs = loadMediaPrefs();
     let loaded = null;
     try {
-        loaded = await loadLyricsForAudio(targetPath, opts.embeddedLyrics);
+        loaded = await loadLyricsForAudio(targetPath, opts.embeddedLyrics, {
+            subtitleFolderPath: prefs.subtitleFolderPath,
+            language: prefs.defaultLanguage,
+        });
     } catch {
         loaded = null;
     }
     if (!loaded?.lines.length) return null;
     if (!media.isConnected) return null;
 
-    let enabled = opts.enabled !== false;
+    let enabled = opts.enabled !== undefined ? opts.enabled : prefs.enableSubtitle;
     const caption = buildCaptionEl();
     caption.dataset.source = loaded.source || "file";
     caption.dataset.format = loaded.format;
@@ -86,6 +92,7 @@ export async function attachMediaSubtitles(
         format: loaded.format,
         source: loaded.source || "file",
         has: () => loaded!.lines.length > 0,
+        isEnabled: () => enabled,
         toggle() {
             enabled = !enabled;
             sync();

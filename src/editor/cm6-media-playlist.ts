@@ -11,6 +11,7 @@ import {EditorState, StateField, type Extension, type Range} from "@codemirror/s
 import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
 import {parseMediaPlaylistBlock, downloadPlaylistM3U8, type MediaPlaylistItem, type MediaPlaylistSpec} from "../utils/media-playlist";
 import {attachMediaSubtitles, type MediaSubtitleHandle} from "../utils/media-subtitles";
+import {loadMediaPrefs} from "../utils/media-prefs";
 
 const OPEN_FENCE = /^\s*```\s*playlist\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -254,7 +255,9 @@ class MediaPlaylistWidget extends WidgetType {
             const el = document.createElement(item.kind === "audio" ? "audio" : "video");
             el.className = "syfe-media-playlist__media";
             el.controls = true;
-            el.preload = "metadata";
+            const mediaPrefs = loadMediaPrefs();
+            el.preload = mediaPrefs.loadStrategy === "play" ? "none" : "auto";
+            el.volume = Math.max(0, Math.min(1, mediaPrefs.defaultVolume / 100));
             if (item.kind === "video") (el as HTMLVideoElement).playsInline = true;
             el.addEventListener("ended", () => {
                 if (currentIndex === index && index < spec.items.length - 1) play(index + 1);

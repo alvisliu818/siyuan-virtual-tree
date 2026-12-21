@@ -6,27 +6,48 @@
 //  - 习惯:当天被排程(isHabitScheduled)且当天计数未达标时,到点提醒。
 // 去重:每个 remindKey(实体+日期)一天只发一次,状态记在 planner.json 的 notified
 // 段 —— 重启后也不会对同一天的同一实体重发。
-import {getCheckin, getCountdowns, getData, getFinance, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks, recordNotificationHistory} from "./store";
+import {getCheckin, getCountdowns, getData, getFinance, getHabits, getSettings, markNotified, maybeCarryOverOverdue, openTasks, recordNotificationHistory, PLANNER_CHANGED_EVENT} from "./store";
 import {habitPeriod, habitWeekDoneCount, habitWeekMet, habitWeekStartKey, habitWeekTarget, habitWeeklyTarget, isHabitScheduled} from "./stats";
 import {diffDays, todayKey} from "./dates";
 import {isTaskSlotOverdue, parseHHMM} from "./task-time";
 import {openPlannerTab} from "./tab";
 import {requestTextSmart} from "./web-search";
 
-/** 轮询间隔:分钟级提醒精度下 30s 足够,且几乎无开销 */
-const CHECK_INTERVAL = 30 * 1000;
+/** Momentum checkIntervalMs：提醒轮询间隔（默认 60s，界面上可调 5–600s） */
+const DEFAULT_CHECK_INTERVAL = 60 * 1000;
 
 let tickerId: ReturnType<typeof setInterval> | null = null;
+let tickerIntervalMs = 0;
 let hostRef: any = null;
+let listenPlannerChanged = false;
 let ntfyScheduling = false;
 let ntfyNextAttemptAt = 0;
 let localDigestTimer: ReturnType<typeof setTimeout> | null = null;
 const NTFY_SCHEDULE_KEY = "planner-ntfy-schedule";
 
+function reminderCheckInterval(): number {
+    const ms = Number(getSettings().reminderCheckIntervalMs);
+    if (!Number.isFinite(ms)) return DEFAULT_CHECK_INTERVAL;
+    return Math.min(600000, Math.max(5000, Math.round(ms)));
+}
+
+function armTicker(): void {
+    if (tickerId) clearInterval(tickerId);
+    tickerIntervalMs = reminderCheckInterval();
+    tickerId = setInterval(tick, tickerIntervalMs);
+}
+
+function onPlannerChanged(): void {
+    if (!hostRef) return;
+    if (reminderCheckInterval() !== tickerIntervalMs) armTicker();
+}
+
 export function initReminders(host: any): void {
     hostRef = host;
-    if (!tickerId) {
-        tickerId = setInterval(tick, CHECK_INTERVAL);
+    if (!tickerId) armTicker();
+    if (!listenPlannerChanged) {
+        listenPlannerChanged = true;
+        window.addEventListener(PLANNER_CHANGED_EVENT, onPlannerChanged);
     }
     void refreshNtfySchedules(host, true);
 }
@@ -35,6 +56,11 @@ export function disposeReminders(): void {
     if (tickerId) {
         clearInterval(tickerId);
         tickerId = null;
+    }
+    tickerIntervalMs = 0;
+    if (listenPlannerChanged) {
+        listenPlannerChanged = false;
+        window.removeEventListener(PLANNER_CHANGED_EVENT, onPlannerChanged);
     }
     if (localDigestTimer) {
         clearTimeout(localDigestTimer);
@@ -64,8 +90,9 @@ function tick(): void {
         const hm = nowHM();
         const now = Date.now();
         const activeTimer = getData().activeTaskTimer;
+        const remindersOn = settings.notifyReminders !== false;
         for (const t of openTasks()) {
-            if (t.remindAt && hm >= t.remindAt) {
+            if (remindersOn && t.remindAt && hm >= t.remindAt) {
                 // 设了截止日 → 只在截止当天提醒;没设 → 每天提醒直到完成
                 if (!t.due || t.due === day) {
                     fireOnce(`task:${t.id}:${t.due ?? day}`, "任务提醒", `⏰ ${t.title}${t.due ? "(今天截止)" : ""}`);
@@ -73,7 +100,7 @@ function tick(): void {
             }
 
             // Operon 提醒偏移：提前 remindBefore 分钟，相对 due (+dueTime，缺省 09:00) 触发一次
-            if (t.remindBefore && t.remindBefore > 0 && t.due) {
+            if (remindersOn && t.remindBefore && t.remindBefore > 0 && t.due) {
                 const hhmm = t.dueTime || "09:00";
                 const at = parseHHMM(hhmm);
                 if (at !== null) {
@@ -90,7 +117,7 @@ function tick(): void {
 
             // 计划时段开始前提醒（Momentum NotificationService remindBefore）
             const lead = Math.max(0, Number(settings.reminderLeadMinutes) || 0);
-            if (lead > 0 && t.due && t.scheduledTime) {
+            if (remindersOn && lead > 0 && t.due && t.scheduledTime) {
                 const startMin = parseHHMM(t.scheduledTime);
                 if (startMin !== null) {
                     const startMs = new Date(`${t.due}T00:00:00`).getTime() + startMin * 60_000;
@@ -164,12 +191,14 @@ function tick(): void {
             }
         }
 
-        for (const h of getHabits()) {
-            if (h.archived || h.kind === "quit" || !h.remindAt || hm < h.remindAt) continue;
-            if (!isHabitScheduled(h, day)) continue;
-            if (habitWeekMet(h, day)) continue;   // 每周 N 次本周已达标：剩余天数不再催打卡
-            if ((getCheckin(h.id, day)?.count ?? 0) >= h.target) continue;
-            fireOnce(`habit:${h.id}:${day}`, "习惯提醒", `${h.icon || "⭐"} ${h.name} 今天还没完成`);
+        if (remindersOn) {
+            for (const h of getHabits()) {
+                if (h.archived || h.kind === "quit" || !h.remindAt || hm < h.remindAt) continue;
+                if (!isHabitScheduled(h, day)) continue;
+                if (habitWeekMet(h, day)) continue;   // 每周 N 次本周已达标：剩余天数不再催打卡
+                if ((getCheckin(h.id, day)?.count ?? 0) >= h.target) continue;
+                fireOnce(`habit:${h.id}:${day}`, "习惯提醒", `${h.icon || "⭐"} ${h.name} 今天还没完成`);
+            }
         }
     } catch {
         // 提醒失败不影响主流程
