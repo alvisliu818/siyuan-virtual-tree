@@ -117,6 +117,46 @@ function buildDiagramRenderers(): Record<string, CodeRenderer> {
     return renderers;
 }
 
+const imageHoverAnnotator = ViewPlugin.fromClass(class {
+    observer: MutationObserver;
+    frame = 0;
+
+    constructor(readonly view: EditorView) {
+        this.observer = new MutationObserver(() => this.schedule());
+        this.observer.observe(view.contentDOM, {childList: true, subtree: true, attributes: true, attributeFilter: ["src"]});
+        this.annotate();
+    }
+
+    update(u: any) {
+        if (u.docChanged || u.viewportChanged) this.annotate();
+    }
+
+    destroy() {
+        this.observer.disconnect();
+        if (this.frame) cancelAnimationFrame(this.frame);
+    }
+
+    schedule() {
+        if (this.frame) return;
+        this.frame = requestAnimationFrame(() => {
+            this.frame = 0;
+            this.annotate();
+        });
+    }
+
+    annotate() {
+        const widgets = Array.from(this.view.contentDOM.querySelectorAll<HTMLElement>(".cm-image-widget:not([data-hover-src])"));
+        for (const w of widgets) {
+            let pos = 0;
+            try { pos = this.view.posAtDOM(w); } catch { continue; }
+            const line = this.view.state.doc.lineAt(pos);
+            const m = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'][^"']*["'])?\s*\)|!\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/.exec(line.text);
+            const src = (m && (m[1] || m[2] || m[3]) || "").trim();
+            if (src) w.setAttribute("data-hover-src", src);
+        }
+    }
+});
+
 /** 返回 @conql/codemirror-live-markdown 的渲染扩展集合(单一 CM6 栈) */
 export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extension[] {
     const mode = opts.readOnly ? "reading" : "live";
@@ -146,6 +186,7 @@ export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extensi
         codePreviewPlugin(buildDiagramRenderers()),
         tableEditorPlugin(),
         imageField(imageOptions),
+        imageHoverAnnotator,
         linkPlugin({
             openInNewTab: false,
             onWikiLinkClick: (link: string) => opts.onOpenLink?.(link),

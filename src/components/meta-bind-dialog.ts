@@ -13,6 +13,7 @@ import {
     buildMetaBindView,
     coerceFieldValue,
     defaultValueForField,
+    formatMetaBindDisplay,
     getMetaBindValue,
     parseMetaBindDisplays,
     parseMetaBindFields,
@@ -129,10 +130,12 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         }
         displaysEl.innerHTML = `<div class="syfe-metabind__display-title">只读展示（VIEW[...] · 共 ${displays.length} 项）</div>` +
             displays.map(d => {
-                const val = values[d.key] !== undefined ? values[d.key] : getMetaBindValue(frontmatterRoot, d.key);
-                const shown = val === undefined || val === null || val === ""
-                    ? "（未设置）"
-                    : Array.isArray(val) ? val.join(", ") : typeof val === "object" ? JSON.stringify(val) : String(val);
+                const map: Record<string, any> = {};
+                for (const key of d.keys) {
+                    map[key] = values[key] !== undefined ? values[key] : getMetaBindValue(frontmatterRoot, key);
+                }
+                const res = formatMetaBindDisplay(d, map);
+                const shown = res.ok ? res.text : "（无法计算）";
                 return `<div class="syfe-metabind__display-row"><span class="syfe-metabind__display-label">${esc(d.label || d.key)}</span><span class="syfe-metabind__display-value">${esc(shown)}</span></div>`;
             }).join("");
     };

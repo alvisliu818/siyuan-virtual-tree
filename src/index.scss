@@ -31399,6 +31399,17 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
     background: var(--b3-theme-primary-lightest, rgba(74,138,244,.14));
     color: var(--b3-theme-primary, #4a8af4);
 }
+.syfe-mb-view[data-mb-view="math"] { font-variant-numeric: tabular-nums; }
+.syfe-mb-view__value--math { font-family: var(--b3-font-family-code, ui-monospace, monospace); color: var(--b3-theme-primary); }
+.syfe-mb-view__value.is-invalid { color: var(--b3-theme-error); }
+.syfe-mb-view__link { color: var(--b3-theme-primary); text-decoration: underline; cursor: pointer; }
+.syfe-mb-view__link:hover { opacity: .85; }
+.syfe-mb-view__value--image { display: inline-flex; align-items: center; }
+.syfe-mb-view__image { display: block; max-width: 220px; max-height: 140px; border-radius: 4px; object-fit: contain; }
+.syfe-mb-view__value--md { display: inline; font-weight: 500; }
+.syfe-mb-view__value--md code { font-family: var(--b3-font-family-code, monospace); font-size: .9em; padding: 0 3px; border-radius: 3px; background: var(--b3-theme-background); }
+.syfe-mb-view__value--md a { color: var(--b3-theme-primary); text-decoration: underline; }
+.syfe-mb-view[hidden] { display: none !important; }
 
 /* --- Draw.io 预览 / 嵌入 --- */
 .syfe-drawio__toolbar {

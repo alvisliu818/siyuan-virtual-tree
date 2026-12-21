@@ -477,6 +477,7 @@ class ImageWidget extends WidgetType {
     toDOM(view: EditorView): HTMLElement {
         const wrap = document.createElement("span");
         wrap.className = "syfe-cm-img";
+        wrap.dataset.hoverSrc = /^assets\//i.test(this.src) ? `/data/${this.src}` : this.src;
         // blob 图片异步加载会改变行高 → 通知 CM6 重新测量,否则行号槽错位
         observeWidgetResize(wrap, view);
         const img = document.createElement("img");

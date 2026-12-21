@@ -64,7 +64,7 @@ import {getLinkIndex} from "../utils/wikilink";
 import {readTextFile} from "../api/file";
 import {searchBlocksForRef} from "../utils/backlink";
 import {getBoolSetting} from "../settings/user-settings";
-import {attachHoverEditor} from "./cm6-hover-editor";
+import {attachHoverEditor, type HoverEditorSettings} from "./cm6-hover-editor";
 import {cm6GitLineAuthoring} from "./cm6-git-blame";
 import {cm6GitSigns} from "./cm6-git-signs";
 import {cm6GitConflicts} from "./cm6-git-conflicts";
@@ -171,6 +171,7 @@ export interface Cm6MarkdownOptions {
     currentPath?: string;
     /** 链接悬停编辑悬浮窗（hover-editor 按功能实现）；需要 currentPath，缺省开启 */
     hoverEditor?: boolean;
+    hoverEditorSettings?: Partial<HoverEditorSettings>;
     /** frontmatter 源码态可点击链接（Wikilink 与 Markdown 链接），缺省开启 */
     frontmatterLinks?: boolean;
     onOpenEmbed?: (path: string) => void;
@@ -1242,7 +1243,7 @@ export function createCm6MarkdownEditor(
                 }))]
                 : []),
             // Meta Bind 内联 INPUT[...] / VIEW[...] 实时控件（写回 frontmatter）
-            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline({path: opts.currentPath}))] : []),
+            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline({path: opts.currentPath, onOpen: opts.onOpenLink, resolveImageSrc: opts.resolveImageSrc}))] : []),
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
@@ -1420,6 +1421,7 @@ export function createCm6MarkdownEditor(
             container,
             getPath: () => opts.currentPath,
             onOpen: (raw) => opts.onOpenLink?.(raw),
+            settings: opts.hoverEditorSettings,
         })
         : null;
 

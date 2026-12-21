@@ -240,10 +240,24 @@ export function parseMetaBindFields(text: string): MetaBindField[] {
     return out;
 }
 
+export type MetaBindViewType = "text" | "math" | "link" | "image" | "invalid";
+
 export interface MetaBindDisplay {
     raw: string;
     key: string;
     label?: string;
+    /** 模板原文（VIEW[...] 第一个方括号内的完整内容，支持多个 {key} 与字面文本）。 */
+    template: string;
+    /** 模板中引用的全部字段名（按出现顺序去重）。 */
+    keys: string[];
+    /** 视图类型：[text] / [math] / [link] / [image]；旧式 [标签] 仍按 text 处理。 */
+    viewType: MetaBindViewType;
+    /** 是否在第二个方括号里显式写了视图类型（而不是旧式标签）。 */
+    explicitViewType: boolean;
+    /** text 视图选项：renderMarkdown / hidden / class(...)。 */
+    renderMarkdown: boolean;
+    hidden: boolean;
+    classes: string[];
     line: number;
     index: number;
 }
@@ -268,8 +282,81 @@ export function buildMetaBindView(key: string, label?: string): string {
 }
 
 const VIEW_RE = /VIEW\[([^\]]+)\](?:\[([^\]]*)\])?/g;
+const VIEW_SPEC_RE = /^(text|math|link|image|invalid)(?:\((.*)\))?$/i;
 
-/** 解析笔记里的只读展示声明 `VIEW[{key}]` / `VIEW[{key}][标签]`。 */
+function splitViewSpecArgs(raw: string): string[] {
+    const out: string[] = [];
+    let depth = 0;
+    let quote = "";
+    let buf = "";
+    for (const ch of String(raw || "")) {
+        if (quote) {
+            buf += ch;
+            if (ch === quote) quote = "";
+            continue;
+        }
+        if (ch === "\"" || ch === "'") { quote = ch; buf += ch; continue; }
+        if (ch === "(") { depth++; buf += ch; continue; }
+        if (ch === ")") { depth = Math.max(0, depth - 1); buf += ch; continue; }
+        if (ch === "," && depth === 0) { out.push(buf.trim()); buf = ""; continue; }
+        buf += ch;
+    }
+    if (buf.trim()) out.push(buf.trim());
+    return out;
+}
+
+function parseBoolOption(raw: string | undefined): boolean {
+    if (raw === undefined) return true;
+    const v = raw.trim().toLowerCase().replace(/^["']|["']$/g, "");
+    return !(v === "false" || v === "0" || v === "off" || v === "no");
+}
+
+function sanitizeViewClasses(raw: string): string[] {
+    return String(raw || "").split(/[\s,]+/).map(s => s.trim()).filter(s => /^[A-Za-z_][\w-]{0,48}$/.test(s));
+}
+
+function parseViewSpec(spec: string | undefined): {viewType: MetaBindViewType; renderMarkdown: boolean; hidden: boolean; classes: string[]; label?: string} {
+    const raw = String(spec ?? "").trim();
+    const m = VIEW_SPEC_RE.exec(raw);
+    if (!m) {
+        const label = raw ? unquote(raw) : undefined;
+        return {viewType: "invalid", renderMarkdown: false, hidden: false, classes: [], label};
+    }
+    const viewType = m[1].toLowerCase() as MetaBindViewType;
+    let renderMarkdown = false;
+    let hidden = false;
+    const classes: string[] = [];
+    for (const arg of splitViewSpecArgs(m[2] || "")) {
+        const opt = /^([A-Za-z][\w-]*)(?:\((.*)\))?$/.exec(arg);
+        if (!opt) continue;
+        const name = opt[1].toLowerCase();
+        const value = opt[2];
+        if (name === "rendermarkdown") renderMarkdown = parseBoolOption(value);
+        else if (name === "hidden") hidden = parseBoolOption(value);
+        else if (name === "class") classes.push(...sanitizeViewClasses(value || ""));
+    }
+    return {viewType, renderMarkdown, hidden, classes};
+}
+
+/** 解析模板里的 {key} 列表；无花括号时把整个 inner 当作单一字段名（兼容 VIEW[key]）。 */
+export function extractMetaBindTemplateKeys(template: string): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const raw = String(template ?? "");
+    for (const m of raw.matchAll(/\{([^{}]+)\}/g)) {
+        const key = normalizeMetaBindKey(m[1]);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(key);
+    }
+    if (!out.length) {
+        const key = normalizeMetaBindKey(raw);
+        if (key) out.push(key);
+    }
+    return out;
+}
+
+/** 解析笔记里的只读展示声明 `VIEW[{key}]` / `VIEW[{key}][标签]` / `VIEW[模板 {a}+{b}][text(renderMarkdown)]`。 */
 export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
     const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
     const out: MetaBindDisplay[] = [];
@@ -287,14 +374,222 @@ export function parseMetaBindDisplays(text: string): MetaBindDisplay[] {
         let m: RegExpExecArray | null;
         while ((m = VIEW_RE.exec(line))) {
             const inner = m[1].trim();
-            const brace = /\{([^{}]+)\}/.exec(inner);
-            const key = normalizeMetaBindKey(brace ? brace[1] : inner);
-            if (!key) continue;
-            const label = m[2] ? unquote(m[2]) : undefined;
-            out.push({raw: m[0], key, label, line: i + 1, index: out.length});
+            const keys = extractMetaBindTemplateKeys(inner);
+            if (!keys.length) continue;
+            const spec = parseViewSpec(m[2]);
+            // 旧式 VIEW[{key}][标签]：只写标签文本，不写类型时仍按 text 视图 + 标签展示。
+            const hasTypedSpec = VIEW_SPEC_RE.test(String(m[2] ?? "").trim());
+            const viewType: MetaBindViewType = hasTypedSpec ? spec.viewType : "text";
+            const label = hasTypedSpec ? undefined : spec.label;
+            out.push({
+                raw: m[0],
+                key: keys[0],
+                label,
+                template: inner,
+                keys,
+                viewType,
+                explicitViewType: hasTypedSpec,
+                renderMarkdown: hasTypedSpec ? spec.renderMarkdown : false,
+                hidden: hasTypedSpec ? spec.hidden : false,
+                classes: hasTypedSpec ? spec.classes : [],
+                line: i + 1,
+                index: out.length,
+            });
         }
     }
     return out;
+}
+
+function metaBindValueToText(value: any, numeric = false): string {
+    if (value === undefined || value === null || value === "") return numeric ? "NaN" : "—";
+    if (Array.isArray(value)) return numeric ? "NaN" : value.map(v => metaBindValueToText(v)).join(", ");
+    if (typeof value === "boolean") return numeric ? (value ? "1" : "0") : (value ? "✓" : "✗");
+    if (typeof value === "object") return numeric ? "NaN" : JSON.stringify(value);
+    if (typeof value === "number") return Number.isFinite(value) ? String(value) : "NaN";
+    const s = String(value);
+    return numeric ? (s.trim() === "" ? "NaN" : s.trim()) : s;
+}
+
+export function interpolateMetaBindTemplate(template: string, values: Record<string, any>, numeric = false): string {
+    const raw = String(template ?? "");
+    if (!/\{[^{}]+\}/.test(raw)) {
+        const key = normalizeMetaBindKey(raw);
+        return metaBindValueToText(values[key], numeric);
+    }
+    return raw.replace(/\{([^{}]+)\}/g, (_m, k) => metaBindValueToText(values[normalizeMetaBindKey(k)], numeric));
+}
+
+/** 安全算术求值（不使用 eval）：支持 + - * / % ^、括号、pi/e 与常用函数。 */
+export function evaluateMetaBindMath(expression: string): number | null {
+    const src = String(expression ?? "").trim();
+    if (!src || src.length > 2000) return null;
+    const tokens: Array<{type: "num" | "id" | "op"; value: string}> = [];
+    let i = 0;
+    while (i < src.length) {
+        const ch = src[i];
+        if (/\s/.test(ch)) { i++; continue; }
+        if (/[0-9.]/.test(ch)) {
+            const m = /^(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/.exec(src.slice(i));
+            if (!m) return null;
+            tokens.push({type: "num", value: m[0]});
+            i += m[0].length;
+            continue;
+        }
+        if (/[A-Za-z_]/.test(ch)) {
+            const m = /^[A-Za-z_][A-Za-z0-9_]*/.exec(src.slice(i));
+            if (!m) return null;
+            tokens.push({type: "id", value: m[0].toLowerCase()});
+            i += m[0].length;
+            continue;
+        }
+        if ("+-*/%^(),".includes(ch)) {
+            tokens.push({type: "op", value: ch});
+            i++;
+            continue;
+        }
+        return null;
+    }
+    const roundWithDigits = (x: number, digits = 0): number => {
+        const d = Math.max(0, Math.min(15, Math.trunc(Number(digits) || 0)));
+        const f = Math.pow(10, d);
+        return Math.round((x + Number.EPSILON) * f) / f;
+    };
+    const functions: Record<string, (...args: number[]) => number> = {
+        abs: Math.abs, round: roundWithDigits, floor: Math.floor, ceil: Math.ceil,
+        sqrt: Math.sqrt, min: Math.min, max: Math.max, pow: Math.pow,
+        log: (x: number, base?: number) => base === undefined ? Math.log10(x) : Math.log(x) / Math.log(base),
+        ln: Math.log, sin: Math.sin, cos: Math.cos, tan: Math.tan,
+    };
+    const constants: Record<string, number> = {pi: Math.PI, e: Math.E};
+    let pos = 0;
+    const peek = () => tokens[pos];
+    const isOp = (v: string) => peek()?.type === "op" && peek().value === v;
+    const eat = (v: string) => { if (!isOp(v)) throw new Error("expected " + v); pos++; };
+    const parsePrimary = (): number => {
+        const tok = tokens[pos++];
+        if (!tok) throw new Error("eof");
+        if (tok.type === "num") return Number(tok.value);
+        if (tok.type === "id") {
+            if (tok.value in constants) return constants[tok.value];
+            const fn = functions[tok.value];
+            if (!fn) throw new Error("unknown id");
+            eat("(");
+            const args: number[] = [];
+            if (!isOp(")")) {
+                args.push(parseExpression());
+                while (isOp(",")) { pos++; args.push(parseExpression()); }
+            }
+            eat(")");
+            return fn(...args);
+        }
+        if (tok.value === "(") {
+            const v = parseExpression();
+            eat(")");
+            return v;
+        }
+        throw new Error("unexpected token");
+    };
+    const parseUnary = (): number => {
+        if (isOp("-")) { pos++; return -parseUnary(); }
+        if (isOp("+")) { pos++; return parseUnary(); }
+        return parsePrimary();
+    };
+    const parsePower = (): number => {
+        const base = parseUnary();
+        if (isOp("^")) { pos++; return Math.pow(base, parsePower()); }
+        return base;
+    };
+    const parseTerm = (): number => {
+        let v = parsePower();
+        while (isOp("*") || isOp("/") || isOp("%")) {
+            const op = tokens[pos++].value;
+            const r = parsePower();
+            v = op === "*" ? v * r : op === "/" ? v / r : v % r;
+        }
+        return v;
+    };
+    const parseExpression = (): number => {
+        let v = parseTerm();
+        while (isOp("+") || isOp("-")) {
+            const op = tokens[pos++].value;
+            const r = parseTerm();
+            v = op === "+" ? v + r : v - r;
+        }
+        return v;
+    };
+    try {
+        const v = parseExpression();
+        if (pos !== tokens.length || !Number.isFinite(v)) return null;
+        return v;
+    } catch {
+        return null;
+    }
+}
+
+export interface MetaBindDisplayResult {
+    ok: boolean;
+    viewType: MetaBindViewType;
+    text: string;
+    label?: string;
+    showLabel: boolean;
+    href?: string;
+    linkIsUrl?: boolean;
+    imageSrc?: string;
+    classes: string[];
+    hidden: boolean;
+    renderMarkdown: boolean;
+}
+
+function formatMathNumber(n: number): string {
+    if (Object.is(n, -0) || Math.abs(n) < 1e-12) return "0";
+    if (Number.isInteger(n)) return String(n);
+    return String(parseFloat(n.toFixed(10)));
+}
+
+/** 计算 VIEW 展示结果（模板插值 + 类型渲染），同时供 CM6 与元数据对话框复用。 */
+export function formatMetaBindDisplay(display: MetaBindDisplay, values: Record<string, any>): MetaBindDisplayResult {
+    const singleKeyTemplate = display.template.replace(/\s+/g, "") === `{${display.key}}`;
+    const showLabel = display.viewType === "text" && singleKeyTemplate
+        && (!!display.label || !display.explicitViewType);
+    const base = {
+        viewType: display.viewType,
+        showLabel,
+        label: display.label,
+        classes: display.classes,
+        hidden: display.hidden,
+        renderMarkdown: display.renderMarkdown,
+        ok: true,
+        text: "",
+    };
+    if (display.viewType === "math") {
+        const expr = interpolateMetaBindTemplate(display.template, values, true);
+        const n = evaluateMetaBindMath(expr);
+        return n === null
+            ? {...base, ok: false, text: "—"}
+            : {...base, text: formatMathNumber(n)};
+    }
+    if (display.viewType === "link") {
+        const text = interpolateMetaBindTemplate(display.template, values);
+        let raw = singleKeyTemplate ? metaBindValueToText(values[display.key]) : text;
+        let label = text;
+        const wiki = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(raw.trim());
+        if (wiki) { raw = wiki[1].trim(); label = wiki[2]?.trim() || raw; }
+        const md = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(raw.trim());
+        if (md) { label = md[1]; raw = md[2]; }
+        const isEmpty = raw === "—" || raw === "";
+        const isUrl = /^(https?:|mailto:|siyuan:|obsidian:)/i.test(raw);
+        return isEmpty
+            ? {...base, ok: false, text: "—"}
+            : {...base, text: label === "—" ? raw : label, href: raw, linkIsUrl: isUrl};
+    }
+    if (display.viewType === "image") {
+        const raw = singleKeyTemplate ? metaBindValueToText(values[display.key]) : interpolateMetaBindTemplate(display.template, values);
+        if (!raw || raw === "—") return {...base, ok: false, text: "—"};
+        const src = /^(https?:|data:|blob:|file:|\/)/i.test(raw) ? raw : raw.replace(/^\.?\//, "");
+        return {...base, text: raw, imageSrc: src};
+    }
+    const text = interpolateMetaBindTemplate(display.template, values);
+    return {...base, text};
 }
 
 export function buildMetaBindInput(options: MetaBindBuildOptions): string {
