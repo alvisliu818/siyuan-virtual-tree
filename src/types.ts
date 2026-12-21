@@ -147,6 +147,10 @@ export interface EditorConfig {
     hoverEditorImageZoom: boolean;
     // CM6 双击中文按词语选择(Obsidian cm-chs-patch 最小版)
     cm6ChineseWordSelect: boolean;
+    /** cm-chs-patch：Ctrl/Alt + 方向键/退格按中文词移动与删除 */
+    cm6ChineseWordMove: boolean;
+    /** cm-chs-patch：自定义中文词典（逗号/空格/换行分隔） */
+    cm6ChineseWordDict: string;
     /** 代码/文本文件只读嵌入（code-link 按功能实现） */
     codeEmbeds: boolean;
     /** code-link：代码链接后输入触发符号补全 */
@@ -745,6 +749,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     hoverEditorTriggerFootnotes: false,
     hoverEditorImageZoom: true,
     cm6ChineseWordSelect: true,   // 双击中文按词选择默认开
+    cm6ChineseWordMove: true,     // 按中文词移动/删除默认开
+    cm6ChineseWordDict: "",       // 自定义中文词典默认空
     codeEmbeds: true,             // 代码文件嵌入预览默认开
     codeTagSearch: true,          // 代码链接后符号补全默认开
     codeHoverPreview: true,       // 普通代码链接悬停预览默认开

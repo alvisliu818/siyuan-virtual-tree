@@ -11,6 +11,44 @@ const HAN = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 let segmenter: any;
 
+export interface ChineseWordSegmentOptions {
+    moveEnabled: boolean;
+    dictWords: string[];
+}
+
+const DEFAULT_OPTIONS: ChineseWordSegmentOptions = {moveEnabled: true, dictWords: []};
+let currentOptions: ChineseWordSegmentOptions = {...DEFAULT_OPTIONS, dictWords: []};
+
+/** 自定义词典按换行/逗号/空格/顿号/分号切分，去重并按长度倒序（最长匹配优先）。 */
+export function parseChineseDictWords(input: string): string[] {
+    const seen = new Set<string>();
+    const words: string[] = [];
+    for (const raw of String(input ?? "").split(/[\s,，、;；|]+/)) {
+        const word = raw.trim();
+        if (!word || word.length < 2 || seen.has(word)) continue;
+        seen.add(word);
+        words.push(word);
+    }
+    return words.sort((a, b) => b.length - a.length || a.localeCompare(b));
+}
+
+/** 应用 cm-chs-patch 的中文分词设置（按词移动/删除开关与自定义词典）。 */
+export function configureChineseWordSegmentation(opts: {moveEnabled?: boolean; customDict?: string}): {
+    moveEnabled: boolean;
+    customDict: string;
+    dictWords: string[];
+} {
+    const moveEnabled = opts?.moveEnabled !== false;
+    const customDict = String(opts?.customDict ?? "");
+    const dictWords = parseChineseDictWords(customDict);
+    currentOptions = {moveEnabled, dictWords};
+    return {moveEnabled, customDict, dictWords};
+}
+
+export function getChineseWordOptions(): {moveEnabled: boolean; dictWords: string[]} {
+    return {moveEnabled: currentOptions.moveEnabled, dictWords: currentOptions.dictWords.slice()};
+}
+
 function getSegmenter(): any {
     if (segmenter !== undefined) return segmenter;
     try {
@@ -22,11 +60,32 @@ function getSegmenter(): any {
     return segmenter;
 }
 
+/** 在自定义词典中找最长匹配项（覆盖 Intl.Segmenter 的分词结果）。 */
+function dictWordAt(text: string, safe: number, dictWords: string[]): {from: number; to: number} | null {
+    for (const word of dictWords) {
+        if (!word) continue;
+        let from = text.indexOf(word);
+        while (from >= 0) {
+            const to = from + word.length;
+            if (safe >= from && safe < to) return {from, to};
+            from = text.indexOf(word, from + 1);
+        }
+    }
+    return null;
+}
+
 /** 找到 pos 所在的中文词；点在中英文/标点上返回 null，交回 CM6 默认逻辑。 */
-export function chineseWordAt(text: string, offset: number): {from: number; to: number} | null {
-    const seg = getSegmenter();
-    if (!seg || !text || !HAN.test(text)) return null;
+export function chineseWordAtWithOptions(
+    text: string,
+    offset: number,
+    options: {dictWords?: string[]} = {},
+): {from: number; to: number} | null {
+    if (!text) return null;
     const safe = Math.max(0, Math.min(text.length, offset));
+    const dictHit = dictWordAt(text, safe, options.dictWords || []);
+    if (dictHit) return dictHit;
+    const seg = getSegmenter();
+    if (!seg || !HAN.test(text)) return null;
     let hit: {index: number; segment: string} | null = null;
     for (const part of seg.segment(text)) {
         const start = part.index;
@@ -41,6 +100,10 @@ export function chineseWordAt(text: string, offset: number): {from: number; to: 
     }
     if (!hit || !HAN.test(hit.segment)) return null;
     return {from: hit.index, to: hit.index + hit.segment.length};
+}
+
+export function chineseWordAt(text: string, offset: number): {from: number; to: number} | null {
+    return chineseWordAtWithOptions(text, offset, {dictWords: currentOptions.dictWords});
 }
 
 /** 行内按词计算下一个光标位置；返回 null 表示交给 CM6 默认逻辑。 */
@@ -63,6 +126,7 @@ function wordTarget(state: EditorState, pos: number, dir: -1 | 1): number | null
 }
 
 function moveByWord(view: EditorView, dir: -1 | 1, extend: boolean): boolean {
+    if (!currentOptions.moveEnabled) return false;
     const state = view.state;
     const targets: Array<{head: number; anchor: number} | null> = state.selection.ranges.map(range => {
         const head = wordTarget(state, range.head, dir);
@@ -78,6 +142,7 @@ function moveByWord(view: EditorView, dir: -1 | 1, extend: boolean): boolean {
 }
 
 function deleteWord(view: EditorView, dir: -1 | 1): boolean {
+    if (!currentOptions.moveEnabled) return false;
     const state = view.state;
     if (state.selection.ranges.some(r => !r.empty)) return false;
     const changes: Array<{from: number; to: number}> = [];
@@ -107,7 +172,7 @@ const delBack: Command = view => deleteWord(view, -1);
 const delForward: Command = view => deleteWord(view, 1);
 
 export function cm6ChineseWordSelect(): Extension {
-    if (!getSegmenter()) return [];
+    if (!getSegmenter() && currentOptions.dictWords.length === 0) return [];
     return [
         EditorView.mouseSelectionStyle.of((view, event) => {
             if (event.button !== 0 || event.detail !== 2) return null;

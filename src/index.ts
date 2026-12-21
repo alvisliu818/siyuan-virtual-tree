@@ -23,6 +23,9 @@ import {
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {parseVideoEmbedLine, rewriteVideoEmbedWidth, videoEmbedMarkdown} from "./utils/media-video-embed";
 import {mystRawFileTargets, resolveMystRawFile} from "./editor/myst";
+import {chineseWordAtWithOptions, configureChineseWordSegmentation, parseChineseDictWords} from "./editor/cm6-chinese-word";
+import {buildConflictMergeModel, conflictMergeStats, defaultConflictMergeChoices, isConflictMergeTextPath, mergeConflictModel, parseConflictCopyEntry} from "./utils/sync-conflict-merge";
+import {openSyncConflictMergeDialog} from "./components/sync-conflict-merge-dialog";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
 import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, resolveConflictBlocksByChoices, conflictChoiceLabel, countConflicts, applyGitConflictStyle, GIT_CONFLICT_DEFAULT_COLORS} from "./utils/git-conflict";
 import {
@@ -2067,6 +2070,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private hoverEditorTriggerFootnotesInput?: HTMLInputElement;
     private hoverEditorImageZoomInput?: HTMLInputElement;
     private cm6ChineseWordSelectInput?: HTMLInputElement;
+    private cm6ChineseWordMoveInput?: HTMLInputElement;
+    private cm6ChineseWordDictInput?: HTMLInputElement;
     private codeEmbedsInput?: HTMLInputElement;
     private codeTagSearchInput?: HTMLInputElement;
     private codeHoverPreviewInput?: HTMLInputElement;
@@ -2524,6 +2529,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         try {
             this.config = await loadConfig(this);
             setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
+            configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         } catch {
             this.config = {...DEFAULT_CONFIG};
             setTableFormatPadEnabled(true);
@@ -6349,6 +6355,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.config = await loadConfig(this);
         configureLocalStateStorage(this);
         configureTrashStorage(this);
+        configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         void this.maybeShowReleaseNotesOnUpdate();
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
@@ -7369,6 +7376,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     mystRawTargetsForTest(source: string, currentPath: string): string[] {
         return mystRawFileTargets(source, currentPath);
+    }
+
+    chineseWordAtForTest(text: string, offset: number, customDict = ""): {from: number; to: number} | null {
+        return chineseWordAtWithOptions(text, offset, {dictWords: parseChineseDictWords(customDict)});
+    }
+
+    chineseWordConfigureForTest(moveEnabled: boolean, customDict = ""): {moveEnabled: boolean; customDict: string; dictWords: string[]} {
+        return configureChineseWordSegmentation({moveEnabled, customDict});
+    }
+
+    syncConflictParseForTest(entry: string): any {
+        return parseConflictCopyEntry(entry);
+    }
+
+    syncConflictTextForTest(path: string): boolean {
+        return isConflictMergeTextPath(path);
+    }
+
+    syncConflictModelForTest(localText: string, remoteText: string): any {
+        const model = buildConflictMergeModel(localText, remoteText);
+        return {
+            model,
+            stats: conflictMergeStats(model),
+            defaultChoices: defaultConflictMergeChoices(model),
+            mergedLocal: mergeConflictModel(model, model.hunks.map(() => "local")),
+        };
+    }
+
+    syncConflictMergedForTest(localText: string, remoteText: string, choices: Array<"local" | "remote">): string {
+        return mergeConflictModel(buildConflictMergeModel(localText, remoteText), choices);
+    }
+
+    openSyncConflictMergeForTest(localRoot: string, entries: string[]): boolean {
+        return openSyncConflictMergeDialog({localRoot, entries}) !== null;
     }
 
     runAdvancedUriForTest(raw: string): Promise<{action: string; message: string; path?: string}> {
@@ -12830,6 +12871,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.cm6ChineseWordSelectInput.className = "b3-switch";
         addRow("openFiles", "CM6 双击中文分词选择", "Markdown 编辑器 = cm6 时生效:双击中文按词语选择(Intl.Segmenter),而不是按字/整段;单击、三击、拖拽保持原行为。默认开启", this.cm6ChineseWordSelectInput);
 
+        this.cm6ChineseWordMoveInput = document.createElement("input");
+        this.cm6ChineseWordMoveInput.type = "checkbox";
+        this.cm6ChineseWordMoveInput.className = "b3-switch";
+        addRow("openFiles", "CM6 中文按词移动/删除", "Ctrl/Alt + ←/→ 按中文词移动光标，Ctrl/Alt + Backspace/Delete 删除整个中文词；关闭后交回编辑器默认按字符/英文单词行为。默认开启", this.cm6ChineseWordMoveInput);
+
+        this.cm6ChineseWordDictInput = document.createElement("input");
+        this.cm6ChineseWordDictInput.type = "text";
+        this.cm6ChineseWordDictInput.className = "b3-text-field";
+        this.cm6ChineseWordDictInput.style.width = "300px";
+        this.cm6ChineseWordDictInput.placeholder = "如: 思源笔记, 虚拟树, 知识管理";
+        addRow("openFiles", "CM6 中文自定义词典", "双击选词与按词移动优先按词典最长匹配（参考 cm-chs-patch 自定义词典）；多个词用逗号、空格或换行分隔，至少 2 个字", this.cm6ChineseWordDictInput);
+
         this.codeEmbedsInput = document.createElement("input");
         this.codeEmbedsInput.type = "checkbox";
         this.codeEmbedsInput.className = "b3-switch";
@@ -15646,6 +15699,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.hoverEditorTriggerFootnotesInput) this.hoverEditorTriggerFootnotesInput.checked = this.config.hoverEditorTriggerFootnotes === true;
         if (this.hoverEditorImageZoomInput) this.hoverEditorImageZoomInput.checked = this.config.hoverEditorImageZoom !== false;
         if (this.cm6ChineseWordSelectInput) this.cm6ChineseWordSelectInput.checked = this.config.cm6ChineseWordSelect !== false;
+        if (this.cm6ChineseWordMoveInput) this.cm6ChineseWordMoveInput.checked = this.config.cm6ChineseWordMove !== false;
+        if (this.cm6ChineseWordDictInput) this.cm6ChineseWordDictInput.value = String(this.config.cm6ChineseWordDict || "");
         if (this.codeEmbedsInput) this.codeEmbedsInput.checked = this.config.codeEmbeds !== false;
         if (this.codeTagSearchInput) this.codeTagSearchInput.checked = this.config.codeTagSearch !== false;
         if (this.codeHoverPreviewInput) this.codeHoverPreviewInput.checked = this.config.codeHoverPreview !== false;
@@ -16269,6 +16324,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hoverEditorTriggerFootnotes: this.hoverEditorTriggerFootnotesInput?.checked ?? this.config?.hoverEditorTriggerFootnotes ?? false,
             hoverEditorImageZoom: this.hoverEditorImageZoomInput?.checked ?? this.config?.hoverEditorImageZoom ?? true,
             cm6ChineseWordSelect: this.cm6ChineseWordSelectInput?.checked ?? true,
+            cm6ChineseWordMove: this.cm6ChineseWordMoveInput?.checked ?? true,
+            cm6ChineseWordDict: this.cm6ChineseWordDictInput?.value ?? this.config?.cm6ChineseWordDict ?? "",
             codeEmbeds: this.codeEmbedsInput?.checked ?? true,
             codeTagSearch: this.codeTagSearchInput?.checked ?? true,
             codeHoverPreview: this.codeHoverPreviewInput?.checked ?? true,
@@ -16566,6 +16623,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
+        configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
         configureLocalStateStorage(this as any);
         configureTrashStorage(this as any);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);

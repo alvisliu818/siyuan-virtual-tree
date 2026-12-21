@@ -83,6 +83,8 @@ export interface OdSyncTask {
     autoMinutes?: number;   // 自动同步间隔(分钟;0/空 = 关闭)
     /** 本地文件变化后自动推送(实时同步;桌面端) */
     liveSync?: boolean;
+    /** 两侧都改过同一文本文件且改动不重叠时自动合并(默认开启;关闭后一律保留冲突副本) */
+    autoMergeText?: boolean;
     maxFileBytes?: number;  // 本任务单文件上限(空 = 用 odMaxFileBytes 默认)
     /** 引用的同步内容配置 id；空 = 用全局默认配置 */
     scopeId?: string;
@@ -984,6 +986,17 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
     try {
         resetOdDirCache();
         const {fs: localFs, root: localRoot} = pickSyncFs(task);
+        const contentHooks: any = {
+            onSyncedVersion: (rel: string, dataBase64: string, size: number) => recordOdVersion(plugin, task, rel, dataBase64, "base", `同步内容 ${size} B`),
+            onDiscardedLocal: (rel: string, dataBase64: string, size: number, note: string) => recordOdVersion(plugin, task, rel, dataBase64, "discardedLocal", note),
+            onLocalDelete: (rel: string, dataBase64: string, size: number) => recordOdVersion(plugin, task, rel, dataBase64, "localDeleted", `云端已删,删除本机前留档 ${size} B`),
+        };
+        if (task.autoMergeText !== false) {
+            contentHooks.autoMergeText = {
+                maxBytes: 2 * 1024 * 1024,
+                loadBase: (rel: string) => getOdBaseText(plugin, task.id, rel),
+            };
+        }
         const report = await runThreeWaySync(plugin, {
             taskId: task.id,
             localRoot,
@@ -1009,15 +1022,7 @@ export async function runOdSyncTask(plugin: PluginWithConfig, task: OdSyncTask, 
             mirrorDeletes: task.mirrorDeletes === true,
             baselineFlushMs: 5000,
             pathFilter: odScopeFilter(task, resolveTaskSyncScope(plugin.config, task.scopeId, task.scope)),
-            contentHooks: {
-                autoMergeText: {
-                    maxBytes: 2 * 1024 * 1024,
-                    loadBase: (rel: string) => getOdBaseText(plugin, task.id, rel),
-                },
-                onSyncedVersion: (rel, dataBase64, size) => recordOdVersion(plugin, task, rel, dataBase64, "base", `同步内容 ${size} B`),
-                onDiscardedLocal: (rel, dataBase64, size, note) => recordOdVersion(plugin, task, rel, dataBase64, "discardedLocal", note),
-                onLocalDelete: (rel, dataBase64, size) => recordOdVersion(plugin, task, rel, dataBase64, "localDeleted", `云端已删,删除本机前留档 ${size} B`),
-            },
+            contentHooks,
             onRemoteDeleted: (rel: string, remoteId?: string) => {
                 if (remoteId) deletedItems.push({rel, remoteId: String(remoteId)});
             },

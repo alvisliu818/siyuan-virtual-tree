@@ -22,6 +22,7 @@ import {clearSyncBaseline} from "../api/lan-sync";
 import {isOneDriveConfigured, odAuthNeedsReauth, getOdAuthIssue} from "../api/onedrive";
 import {openOneDriveDialog} from "./onedrive-dialog";
 import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
+import {openSyncConflictMergeDialog} from "./sync-conflict-merge-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
@@ -149,6 +150,13 @@ export function openOdSyncDialog(plugin: any): void {
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>文本冲突</span>
+                                <label class="syfe-lansync__check" title="两侧都改过同一文本文件且改动不重叠时自动合并；关闭后一律保留冲突副本">
+                                    <input id="syfe-od-auto-merge" type="checkbox" />
+                                    自动合并无重叠文本改动（默认开启）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>跟随删除</span>
                                 <label class="syfe-lansync__check" title="云端删掉某个文件后，本端没改动过的同路径文件也移入插件回收站（可恢复），不用逐条确认">
                                     <input id="syfe-od-mirror-deletes" type="checkbox" />
@@ -208,6 +216,7 @@ export function openOdSyncDialog(plugin: any): void {
                             <button class="b3-button b3-button--text" id="syfe-od-pause" style="display:none">暂停</button>
                             <button class="b3-button b3-button--text" id="syfe-od-cancel" style="display:none">取消同步</button>
                             <button class="b3-button b3-button--text" id="syfe-od-reset" title="只清空比对基线，不删除本机或云端文件">重置基线…</button>
+                            <button class="b3-button b3-button--outline" id="syfe-od-merge-conflicts" style="display:none" title="逐块对比本地版本与冲突副本，合并后写回原文件并清理副本">解决冲突…</button>
                         </div>
                         <div class="syfe-gitrepo__status" id="syfe-od-status"></div>
                         <pre class="syfe-lansync__report" id="syfe-od-report"></pre>
@@ -225,6 +234,15 @@ export function openOdSyncDialog(plugin: any): void {
     const runBtn = q("#syfe-od-run") as HTMLButtonElement;
     const pauseBtn = q("#syfe-od-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-od-cancel") as HTMLButtonElement;
+    const mergeConflictsBtn = q("#syfe-od-merge-conflicts") as HTMLButtonElement;
+    let pendingConflictCopies: string[] = [];
+    const setConflictCopies = (entries: string[] | undefined): void => {
+        pendingConflictCopies = Array.isArray(entries) ? entries.slice() : [];
+        mergeConflictsBtn.style.display = pendingConflictCopies.length > 0 ? "" : "none";
+        mergeConflictsBtn.textContent = pendingConflictCopies.length > 0
+            ? `解决冲突(${pendingConflictCopies.length})…`
+            : "解决冲突…";
+    };
 
     const pickScopeTree = (mode: "include" | "exclude"): void => {
         const root = inputOf("#syfe-od-root").value.trim();
@@ -311,6 +329,7 @@ export function openOdSyncDialog(plugin: any): void {
         (q("#syfe-od-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-od-auto").value = t ? String(t.autoMinutes || 0) : "";
         inputOf("#syfe-od-live").checked = t?.liveSync === true;
+        inputOf("#syfe-od-auto-merge").checked = t?.autoMergeText !== false;
         inputOf("#syfe-od-mirror-deletes").checked = t?.mirrorDeletes === true;
         inputOf("#syfe-od-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-od-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -321,6 +340,7 @@ export function openOdSyncDialog(plugin: any): void {
 
     const setReport = (text: string): void => {
         reportEl.textContent = text;
+        if (!text) setConflictCopies([]);
     };
 
     const collectEditor = (): OdSyncTask => {
@@ -338,6 +358,7 @@ export function openOdSyncDialog(plugin: any): void {
             excludeRules: taOf("#syfe-od-exclude").value,
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-od-auto").value) || 0)),
             liveSync: inputOf("#syfe-od-live").checked,
+            autoMergeText: inputOf("#syfe-od-auto-merge").checked,
             mirrorDeletes: inputOf("#syfe-od-mirror-deletes").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-od-scope-profile") as HTMLSelectElement).value !== "__new__"
@@ -552,6 +573,7 @@ export function openOdSyncDialog(plugin: any): void {
         const report = await previewOdSyncTask(plugin, t, msg => (statusEl.textContent = msg));
         statusEl.textContent = "差异预览(未做任何修改)";
         setReport(formatReport(report));
+        setConflictCopies((report as any).conflictCopies);
     }));
 
     // 云端独有：只读扫描远端清单，勾选后单向拉取；不在面板里做全量同步
@@ -595,11 +617,13 @@ export function openOdSyncDialog(plugin: any): void {
                 ? "已暂停，可点「继续同步」接着跑"
                 : "已取消，已完成部分保留";
             setReport(formatReport(report, paused ? "paused" : "cancelled"));
+            setConflictCopies((report as any).conflictCopies);
         } else {
             t.lastSyncTs = Date.now();
             await saveOdSyncTasks(plugin, tasks);
             statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
             setReport(formatReport(report));
+            setConflictCopies((report as any).conflictCopies);
         }
     }));
 
@@ -619,6 +643,23 @@ export function openOdSyncDialog(plugin: any): void {
             return;
         }
         statusEl.textContent = "正在取消：当前文件完成后停止…";
+    });
+
+    mergeConflictsBtn.addEventListener("click", () => {
+        const t = cur();
+        if (!t) return;
+        if (!pendingConflictCopies.length) {
+            showMessage("当前报告里没有可合并的冲突副本", 2500, "info");
+            return;
+        }
+        openSyncConflictMergeDialog({
+            localRoot: deviceLocalRoot(t),
+            entries: pendingConflictCopies,
+            onResolved: (entry) => {
+                setConflictCopies(pendingConflictCopies.filter(item => item !== entry));
+            },
+            onAllResolved: () => setConflictCopies([]),
+        });
     });
 
     // 报告文本(与局域网同步同款分类;从 report 对象本地拼装,避免引 lan-sync 的展示函数)

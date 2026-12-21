@@ -1,0 +1,320 @@
+// 同步冲突合并对话框（参考 easy-sync conflict-merge-modal 按功能并入）。
+// 读取冲突报告中的「原路径 → 冲突副本」，逐块选择本地/副本内容，写回原文件并清理已处理的副本。
+import {Dialog, showMessage} from "siyuan";
+import {readTextFile, removeFile, writeFile} from "../api/file";
+import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {isKernelPath, joinPath, sepFor} from "../utils/path";
+import {
+    buildConflictMergeModel,
+    defaultConflictMergeChoices,
+    isConflictMergeTextPath,
+    mergeConflictModel,
+    parseConflictCopyEntry,
+    type ConflictCopyPair,
+    type ConflictMergeChoice,
+    type ConflictMergeModel,
+} from "../utils/sync-conflict-merge";
+
+export interface SyncConflictMergeDialogOptions {
+    localRoot: string;
+    entries: string[];
+    onResolved?: (entry: string, originalPath: string, copyPath: string) => void;
+    onAllResolved?: () => void;
+}
+
+interface ConflictPairState {
+    pair: ConflictCopyPair;
+    originalPath: string;
+    copyPath: string;
+    status: "pending" | "loading" | "ready" | "unsupported" | "error" | "resolved";
+    error?: string;
+    localText?: string;
+    remoteText?: string;
+    model?: ConflictMergeModel;
+    choices?: ConflictMergeChoice[];
+}
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function isSafeRelative(rel: string): boolean {
+    if (!rel || rel.startsWith("/") || /^[A-Za-z]:/.test(rel) || rel.startsWith("\\\\")) return false;
+    const parts = rel.replace(/\\/g, "/").split("/");
+    return parts.every(p => p !== "..");
+}
+
+function resolveRoot(localRoot: string): string {
+    const raw = String(localRoot ?? "").trim();
+    if (!raw) return "";
+    if (isKernelPath(raw)) return toSystemPath(raw, getWorkspacePath());
+    return raw;
+}
+
+function joinRel(root: string, rel: string): string {
+    const sep = sepFor(root);
+    return joinPath(root, rel.replace(/\\/g, "/").replace(/\//g, sep));
+}
+
+function fileLabel(rel: string): string {
+    const clean = rel.replace(/\\/g, "/").replace(/\/+$/, "");
+    const idx = clean.lastIndexOf("/");
+    return idx >= 0 ? clean.slice(idx + 1) : clean;
+}
+
+export function openSyncConflictMergeDialog(opts: SyncConflictMergeDialogOptions): Dialog | null {
+    const root = resolveRoot(opts.localRoot);
+    if (!root) {
+        showMessage("未找到本端同步目录，无法解决冲突", 3500, "error");
+        return null;
+    }
+    const seen = new Set<string>();
+    const states: ConflictPairState[] = [];
+    for (const entry of opts.entries || []) {
+        const pair = parseConflictCopyEntry(entry);
+        if (!pair || !isSafeRelative(pair.originalRel) || !isSafeRelative(pair.copyRel)) continue;
+        const key = `${pair.originalRel}\u0000${pair.copyRel}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const originalPath = joinRel(root, pair.originalRel);
+        const copyPath = joinRel(root, pair.copyRel);
+        states.push({
+            pair,
+            originalPath,
+            copyPath,
+            status: isConflictMergeTextPath(pair.originalRel) && isConflictMergeTextPath(pair.copyRel) ? "pending" : "unsupported",
+        });
+    }
+    if (states.length === 0) {
+        showMessage("没有可处理的冲突副本", 3000, "info");
+        return null;
+    }
+
+    let selected = states.findIndex(s => s.status !== "resolved");
+    let loadingToken = 0;
+    const dialog = new Dialog({
+        title: "同步冲突合并",
+        width: "880px",
+        height: "640px",
+        content: `
+            <div class="b3-dialog__content syfe-cfm">
+                <div class="syfe-cfm__side">
+                    <div class="syfe-cfm__list" id="syfe-cfm-list"></div>
+                    <div class="syfe-cfm__hint">逐块选择本地版本或冲突副本内容，保存后写回原文件并删除该冲突副本。</div>
+                </div>
+                <div class="syfe-cfm__main">
+                    <div class="syfe-cfm__head" id="syfe-cfm-head"></div>
+                    <div class="syfe-cfm__toolbar">
+                        <button class="b3-button b3-button--text" id="syfe-cfm-all-local">全部选本地</button>
+                        <button class="b3-button b3-button--text" id="syfe-cfm-all-remote">全部选副本</button>
+                        <span class="syfe-cfm__stats" id="syfe-cfm-stats"></span>
+                    </div>
+                    <div class="syfe-cfm__hunks" id="syfe-cfm-hunks"></div>
+                    <div class="syfe-cfm__preview-wrap">
+                        <div class="syfe-cfm__preview-title">合并预览</div>
+                        <pre class="syfe-cfm__preview" id="syfe-cfm-preview"></pre>
+                    </div>
+                </div>
+                <div class="syfe-cfm__actions">
+                    <button class="b3-button b3-button--text" id="syfe-cfm-cancel">关闭</button>
+                    <button class="b3-button b3-button--outline" id="syfe-cfm-save">保存合并结果</button>
+                </div>
+            </div>`,
+    });
+    const q = (sel: string): HTMLElement => dialog.element.querySelector(sel) as HTMLElement;
+    const listEl = q("#syfe-cfm-list");
+    const headEl = q("#syfe-cfm-head");
+    const hunksEl = q("#syfe-cfm-hunks");
+    const previewEl = q("#syfe-cfm-preview");
+    const statsEl = q("#syfe-cfm-stats");
+    const saveBtn = q("#syfe-cfm-save") as HTMLButtonElement;
+
+    const statusLabel = (s: ConflictPairState): string => {
+        switch (s.status) {
+            case "pending": return "待处理";
+            case "loading": return "读取中…";
+            case "ready": return s.model?.truncated ? "文本过大" : `${s.model?.changeCount ?? 0} 处差异`;
+            case "unsupported": return "非文本";
+            case "resolved": return "已合并";
+            case "error": return "读取失败";
+            default: return "";
+        }
+    };
+
+    const renderList = (): void => {
+        listEl.innerHTML = states.map((s, i) => `
+            <div class="syfe-cfm__item${i === selected ? " is-active" : ""}${s.status === "resolved" ? " is-done" : ""}" data-idx="${i}">
+                <div class="syfe-cfm__item-name">${esc(fileLabel(s.pair.originalRel))}</div>
+                <div class="syfe-cfm__item-path">${esc(s.pair.originalRel)}</div>
+                <div class="syfe-cfm__item-status">${esc(statusLabel(s))}</div>
+            </div>`).join("");
+    };
+
+    const renderEmpty = (text: string): void => {
+        headEl.innerHTML = "";
+        hunksEl.innerHTML = `<div class="syfe-cfm__empty">${esc(text)}</div>`;
+        previewEl.textContent = "";
+        statsEl.textContent = "";
+        saveBtn.disabled = true;
+    };
+
+    const renderDetail = (): void => {
+        const s = states[selected];
+        if (!s) {
+            const left = states.filter(x => x.status !== "resolved").length;
+            renderEmpty(left === 0 ? "全部冲突已处理完成" : "请在左侧选择冲突文件");
+            return;
+        }
+        if (s.status === "pending" || s.status === "loading") {
+            renderEmpty("正在读取本地版本与冲突副本…");
+            return;
+        }
+        if (s.status === "unsupported") {
+            renderEmpty("该冲突为非文本文件，不支持逐块合并；可保留原文件并在同步后手动处理副本。");
+            return;
+        }
+        if (s.status === "error") {
+            renderEmpty(`读取失败：${s.error || "未知错误"}`);
+            return;
+        }
+        if (s.status === "resolved") {
+            renderEmpty("该冲突已合并并清理副本。");
+            return;
+        }
+        const model = s.model;
+        const choices = s.choices || [];
+        if (!model || model.truncated) {
+            renderEmpty("文件行数超过合并上限（4000 行），请直接用版本历史/差异工具手动处理。");
+            return;
+        }
+        headEl.innerHTML = `
+            <div class="syfe-cfm__title">${esc(s.pair.originalRel)}</div>
+            <div class="syfe-cfm__sub">冲突副本：${esc(s.pair.copyRel)}</div>`;
+        statsEl.textContent = `共 ${model.changeCount} 处差异 · 本地 ${model.localTotalLines} 行 · 副本 ${model.remoteTotalLines} 行`;
+        saveBtn.disabled = false;
+
+        const parts: string[] = [];
+        model.hunks.forEach((hunk, idx) => {
+            if (hunk.type === "same") {
+                const lines = hunk.left;
+                const shown = lines.slice(0, 4);
+                parts.push(`<div class="syfe-cfm__same">${shown.map(line => `<div class="syfe-cfm__line">${esc(line)}</div>`).join("")}${lines.length > shown.length ? `<div class="syfe-cfm__more">… 省略 ${lines.length - shown.length} 行相同内容</div>` : ""}</div>`);
+                return;
+            }
+            const chosen = choices[idx] === "remote" ? "remote" : "local";
+            const side = (choice: ConflictMergeChoice, label: string, lines: string[]) => `
+                <div class="syfe-cfm__side-pick${chosen === choice ? " is-selected" : ""}" data-hunk="${idx}" data-choice="${choice}" role="button" tabindex="0">
+                    <div class="syfe-cfm__pick-label">${label}</div>
+                    <div class="syfe-cfm__pick-lines">${(lines.length ? lines : [""]).map(line => `<div class="syfe-cfm__line">${esc(line)}</div>`).join("")}</div>
+                </div>`;
+            parts.push(`<div class="syfe-cfm__change">${side("local", "本地版本", hunk.left)}${side("remote", "冲突副本", hunk.right)}</div>`);
+        });
+        hunksEl.innerHTML = parts.join("");
+        previewEl.textContent = mergeConflictModel(model, choices);
+    };
+
+    const select = async (idx: number): Promise<void> => {
+        if (idx < 0 || idx >= states.length) return;
+        selected = idx;
+        renderList();
+        const s = states[selected];
+        if (s.status === "pending") {
+            s.status = "loading";
+            renderDetail();
+            const token = ++loadingToken;
+            try {
+                const [localText, remoteText] = await Promise.all([
+                    readTextFile(s.originalPath),
+                    readTextFile(s.copyPath),
+                ]);
+                if (token !== loadingToken) return;
+                s.localText = localText;
+                s.remoteText = remoteText;
+                s.model = buildConflictMergeModel(localText, remoteText);
+                s.choices = defaultConflictMergeChoices(s.model);
+                s.status = "ready";
+            } catch (e) {
+                if (token !== loadingToken) return;
+                s.error = (e as Error)?.message || String(e);
+                s.status = "error";
+            }
+            if (selected === idx) {
+                renderList();
+                renderDetail();
+            }
+            return;
+        }
+        renderDetail();
+    };
+
+    const applyAll = (choice: ConflictMergeChoice): void => {
+        const s = states[selected];
+        if (!s || s.status !== "ready" || !s.model) return;
+        s.choices = s.model.hunks.map(h => h.type === "change" ? choice : "local");
+        renderDetail();
+    };
+
+    listEl.addEventListener("click", (e) => {
+        const item = (e.target as HTMLElement).closest("[data-idx]") as HTMLElement | null;
+        if (!item) return;
+        void select(Number(item.dataset.idx));
+    });
+    hunksEl.addEventListener("click", (e) => {
+        const pick = (e.target as HTMLElement).closest("[data-hunk]") as HTMLElement | null;
+        if (!pick) return;
+        const s = states[selected];
+        if (!s || s.status !== "ready" || !s.choices) return;
+        const idx = Number(pick.dataset.hunk);
+        const choice = pick.dataset.choice === "remote" ? "remote" : "local";
+        if (!Number.isFinite(idx) || idx < 0 || idx >= s.choices.length) return;
+        s.choices[idx] = choice;
+        renderDetail();
+    });
+    hunksEl.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const pick = (e.target as HTMLElement).closest("[data-hunk]") as HTMLElement | null;
+        if (!pick) return;
+        e.preventDefault();
+        pick.click();
+    });
+    q("#syfe-cfm-all-local").addEventListener("click", () => applyAll("local"));
+    q("#syfe-cfm-all-remote").addEventListener("click", () => applyAll("remote"));
+    q("#syfe-cfm-cancel").addEventListener("click", () => dialog.destroy());
+
+    saveBtn.addEventListener("click", () => {
+        const s = states[selected];
+        if (!s || s.status !== "ready" || !s.model || !s.choices) return;
+        const merged = mergeConflictModel(s.model, s.choices);
+        saveBtn.disabled = true;
+        void (async () => {
+            try {
+                await writeFile(s.originalPath, merged);
+                try {
+                    await removeFile(s.copyPath);
+                } catch (e) {
+                    showMessage(`原文件已保存，但删除冲突副本失败：${(e as Error)?.message || e}`, 5000, "error");
+                }
+                s.status = "resolved";
+                opts.onResolved?.(s.pair.raw, s.originalPath, s.copyPath);
+                showMessage(`已合并：${s.pair.originalRel}`, 3000, "info");
+                const next = states.findIndex((x, i) => i > selected && x.status !== "resolved");
+                const fallback = states.findIndex(x => x.status !== "resolved");
+                const target = next >= 0 ? next : fallback;
+                renderList();
+                if (target >= 0) {
+                    void select(target);
+                } else {
+                    renderDetail();
+                    opts.onAllResolved?.();
+                }
+            } catch (e) {
+                saveBtn.disabled = false;
+                showMessage(`保存合并结果失败：${(e as Error)?.message || e}`, 4500, "error");
+            }
+        })();
+    });
+
+    renderList();
+    void select(selected >= 0 ? selected : 0);
+    return dialog;
+}
