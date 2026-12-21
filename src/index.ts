@@ -1264,6 +1264,8 @@ import {setCloseUnsavedAction} from "./utils/close-guard";
 import {registerPythonLsp, disposePythonLsp, setupBlockSemanticBridge} from "./utils/python-lsp-bridge";
 import {disposePythonKernel} from "./utils/python-kernel";
 import {disposeAllKernels, disposeAllKernelsSync, getGlobalDefaultChoice, getKernelChoice, loadKernelChoices, registerKernelChoicePersistence, setKernelChoice, DEFAULT_KERNEL_ID} from "./utils/kernel/registry";
+import {configureBuiltinPython, discoverPythonEnvs, getActiveEnv as getActiveBuiltinPythonEnv, getPythonInterpreterOverride, loadBuiltinPythonPrefs, resetBuiltinPythonForTest, spawnEnvFor as buildBuiltinPythonSpawnEnv} from "./utils/kernel/python-envs";
+import {resolvePythonInterpreter as resolveBuiltinPythonInterpreter} from "./utils/kernel/legacy-python";
 import {listKernelSpecs} from "./utils/kernel/interpreter";
 import {stopPythonLanguageServer, maybeRestartForInterpreterChange} from "./utils/python-lsp";
 // vditor 会用自己的 lute 覆写 window.Lute,使思源之后新建的文档编辑器全部失效。
@@ -2018,6 +2020,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mediaHotkeyInsertInput?: HTMLInputElement;
     // 默认运行内核(代码块/代码文件/ipynb 共用的全局兜底)
     private kernelDefaultSelect?: HTMLSelectElement;
+    // 内置 Python 内核解释器环境(conda/venv/系统)与 Notebook 换行
+    private builtinPythonEnvSelect?: HTMLSelectElement;
+    private builtinPythonPathInput?: HTMLInputElement;
+    private builtinPythonRescanBtn?: HTMLButtonElement;
+    private notebookWrapInput?: HTMLInputElement;
     // 引用关系树(移植自 siyuan-virtual-tree)
     private mountTreeRelationEnabledInput?: HTMLInputElement;
     private mountTreeRelationSortSelect?: HTMLSelectElement;
@@ -2308,6 +2315,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config = await loadConfig(this);
         } catch {
             this.config = {...DEFAULT_CONFIG};
+        }
+        // 内置 Python 内核环境偏好：选中的 conda/venv/自定义解释器需在任何内核启动前就绪
+        try {
+            configureBuiltinPython(loadBuiltinPythonPrefs());
+        } catch {
+            // 首次运行或环境异常时回到自动探测
         }
         // editing-toolbar 扩展配置提前载入缓存，工具条与配置浮层共享同一份内存态
         try {
@@ -13727,6 +13740,83 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         })();
 
+        // ---------- 内置 Python 环境 / Notebook 换行(对齐参考 jupyter 设置页) ----------
+        this.builtinPythonEnvSelect = document.createElement("select");
+        this.builtinPythonEnvSelect.className = "b3-select";
+        const fillBuiltinPythonEnvOptions = (selectedId: string): number => {
+            const sel = this.builtinPythonEnvSelect!;
+            sel.innerHTML = `<option value="">自动探测（PATH → py.exe → Program Files）</option>`;
+            let envs: Array<{id: string; name: string; cmd: string; args: string[]}> = [];
+            try {
+                envs = discoverPythonEnvs();
+            } catch {
+                envs = [];
+            }
+            for (const env of envs) {
+                const opt = document.createElement("option");
+                opt.value = env.id;
+                opt.textContent = env.name;
+                opt.title = `${env.cmd}${env.args?.length ? " " + env.args.join(" ") : ""}`;
+                sel.appendChild(opt);
+            }
+            sel.value = selectedId;
+            if (sel.value !== selectedId) sel.value = "";
+            return envs.length;
+        };
+        const initialBuiltinPythonPrefs = loadBuiltinPythonPrefs();
+        fillBuiltinPythonEnvOptions(initialBuiltinPythonPrefs.envId);
+        addRow("jupyter", "内置 Python 环境", "内置 Python 内核（代码块内核模式、py 文件 ▶ 运行、ipynb 默认环境）使用的解释器：自动发现 conda / venv / 系统 Python。选中环境优先于自定义解释器路径；切换环境会自动重启正在运行的内置内核，避免旧解释器里的变量状态被悄悄沿用", this.builtinPythonEnvSelect);
+
+        this.builtinPythonPathInput = document.createElement("input");
+        this.builtinPythonPathInput.type = "text";
+        this.builtinPythonPathInput.className = "b3-text-field";
+        this.builtinPythonPathInput.placeholder = "例如 C:\\Python312\\python.exe";
+        this.builtinPythonPathInput.value = initialBuiltinPythonPrefs.interpreterPath;
+        this.builtinPythonPathInput.title = "留空 = 自动探测；若上方选中了环境，以选中的环境为准";
+        addRow("jupyter", "自定义 Python 解释器路径", "留空自动探测（PATH → py.exe → Program Files）。未在上方选择环境时生效；修改后自动重启已运行的内置内核，下次启动即使用新解释器", this.builtinPythonPathInput);
+
+        this.builtinPythonRescanBtn = document.createElement("button");
+        this.builtinPythonRescanBtn.className = "b3-button b3-button--outline";
+        this.builtinPythonRescanBtn.textContent = "重新扫描 Python 环境";
+        addRow("jupyter", "重新扫描环境", "重新读取 conda 注册表、常见 conda 根目录、当前激活虚拟环境与 ~/.virtualenvs、~/.venvs，刷新上方环境下拉选项", this.builtinPythonRescanBtn);
+
+        this.notebookWrapInput = document.createElement("input");
+        this.notebookWrapInput.type = "checkbox";
+        this.notebookWrapInput.className = "b3-switch";
+        this.notebookWrapInput.checked = this.config.notebookWrap !== false;
+        addRow("jupyter", "Notebook 代码自动换行", "控制 Jupyter Notebook 代码单元格与原始 JSON 编辑器的自动换行（默认开，对齐参考 jupyter 设置）；关闭后超宽代码横向滚动，对之后创建或重新打开的单元格生效", this.notebookWrapInput);
+
+        const applyBuiltinPythonFromSettings = () => {
+            const before = JSON.stringify(loadBuiltinPythonPrefs());
+            const next = configureBuiltinPython({
+                envId: this.builtinPythonEnvSelect?.value || "",
+                interpreterPath: this.builtinPythonPathInput?.value || "",
+            });
+            const changed = before !== JSON.stringify(next.prefs);
+            if (!changed) return next;
+            void disposeAllKernels();
+            if (next.activeEnv) {
+                showMessage(`已切换内置 Python 环境：${next.activeEnv.name}，正在重启内核`, 3200, "info");
+            } else if (next.interpreterOverride) {
+                showMessage(`已使用自定义 Python 解释器：${next.interpreterOverride}`, 3200, "info");
+            } else {
+                showMessage(next.resolved ? "内置 Python 内核已恢复自动探测" : "所选 Python 环境当前不存在，已恢复自动探测", 3200, "info");
+            }
+            return next;
+        };
+        this.builtinPythonEnvSelect.addEventListener("change", applyBuiltinPythonFromSettings);
+        this.builtinPythonPathInput.addEventListener("change", applyBuiltinPythonFromSettings);
+        this.builtinPythonRescanBtn.addEventListener("click", () => {
+            const prefs = loadBuiltinPythonPrefs();
+            const count = fillBuiltinPythonEnvOptions(prefs.envId);
+            const effectiveId = this.builtinPythonEnvSelect?.value || "";
+            if (effectiveId !== prefs.envId) {
+                configureBuiltinPython({envId: effectiveId, interpreterPath: this.builtinPythonPathInput?.value || prefs.interpreterPath});
+                void disposeAllKernels();
+            }
+            showMessage(count > 0 ? `已扫描到 ${count} 个 Python 环境` : "未发现额外的 Python 环境，将使用自动探测", 3200, "info");
+        });
+
         // ---------- 页面注册(树顺序) ----------
         addRowsPage("appearance", "外观");
         addRowsPage("messages", "消息中心");
@@ -14445,6 +14535,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             fontSize: getNumberSetting("editor.fontSize", 14),
             tabSize: getNumberSetting("editor.tabSize", 4),
             wordWrap: (getResolved("editor.wordWrap") === "off" ? "off" : "on") as "on" | "off",
+            notebookWrap: this.notebookWrapInput ? this.notebookWrapInput.checked : this.config.notebookWrap !== false,
             formatOnSave: getResolved("editor.formatOnSave") === true,
             showMinimap: getResolved("editor.minimap.enabled") !== false,
             searchMaxFileSize: (parseInt(this.searchMaxSizeInput?.value || "1024", 10)) * 1024,
@@ -14808,6 +14899,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (changed && prev) await disposeAllKernels();
         } catch {
             // 解析失败保留原默认
+        }
+        // 内置 Python 环境偏好:设置页可能直接改下拉/输入框后点保存，再兜底同步一次
+        try {
+            const prevPrefs = JSON.stringify(loadBuiltinPythonPrefs());
+            const savedPython = configureBuiltinPython({
+                envId: this.builtinPythonEnvSelect ? this.builtinPythonEnvSelect.value : loadBuiltinPythonPrefs().envId,
+                interpreterPath: this.builtinPythonPathInput ? this.builtinPythonPathInput.value : loadBuiltinPythonPrefs().interpreterPath,
+            });
+            if (prevPrefs !== JSON.stringify(savedPython.prefs)) await disposeAllKernels();
+        } catch {
+            // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
         configureLocalStateStorage(this as any);
@@ -15327,6 +15429,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             parse: parseLivesyncCustomHeaders,
             normalize: normalizeLivesyncCustomHeaders,
             mask: (settings: any) => maskLivesyncSettings(settings),
+        };
+    }
+
+    builtinPythonEnvHelpersForTest() {
+        return {
+            discoverPythonEnvs,
+            configureBuiltinPython,
+            loadBuiltinPythonPrefs,
+            getActiveEnv: () => getActiveBuiltinPythonEnv(),
+            getInterpreterOverride: () => getPythonInterpreterOverride(),
+            spawnEnvFor: buildBuiltinPythonSpawnEnv,
+            resolvePythonInterpreter: resolveBuiltinPythonInterpreter,
+            reset: (clearPrefs = false) => resetBuiltinPythonForTest(clearPrefs),
         };
     }
 

@@ -169,7 +169,7 @@ function codeEditorOptions(cfg: EditorConfig | undefined, readonly: boolean): mo
         lineNumbers: "on",
         lineNumbersMinChars: 3,
         glyphMargin: false,
-        wordWrap: "on",
+        wordWrap: cfg?.notebookWrap === false ? "off" : "on",
         fontSize: cfg?.fontSize ?? 13,
         lineHeight: CODE_LINE_HEIGHT,
         tabSize: cfg?.tabSize ?? 4,
@@ -1136,6 +1136,7 @@ export function createNotebookTabConfig(_plugin: IPluginForNotebookTab) {
                     automaticLayout: true,
                     minimap: {enabled: true},
                     scrollBeyondLastLine: false,
+                    wordWrap: _plugin.config?.notebookWrap === false ? "off" : "on",
                     fontSize: _plugin.config?.fontSize ?? 13,
                 });
                 model.onDidChangeContent(() => {

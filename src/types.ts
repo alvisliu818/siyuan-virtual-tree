@@ -48,6 +48,8 @@ export interface EditorConfig {
     fontSize: number;
     tabSize: number;
     wordWrap: "on" | "off";
+    /** Jupyter Notebook 代码单元格自动换行（默认开，对齐参考 jupyter 设置） */
+    notebookWrap: boolean;
     // 代码编辑器右侧的导航窗格(Monaco 的 minimap 缩略图,点击可跳转)。
     // 默认开(与改动前一致);关掉后编辑区变宽,适合窄屏或不需要缩略导航的场景
     showMinimap: boolean;
@@ -645,6 +647,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     fontSize: 14,
     tabSize: 4,
     wordWrap: "off",
+    notebookWrap: true,
     showMinimap: true,
     formatOnSave: false,
     searchMaxFileSize: 1024 * 1024, // 1MB

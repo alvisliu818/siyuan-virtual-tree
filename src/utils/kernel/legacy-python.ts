@@ -30,6 +30,7 @@
 // >    所以这段重放逻辑是 Legacy 后端独有的,不要指望第二个后端也这么干。
 
 import {getNativeRequire} from "../native-require";
+import {getActiveEnv, getPythonInterpreterOverride, spawnEnvFor} from "./python-envs";
 import {
     CompleteOutcome,
     ExecuteOutcome,
@@ -177,9 +178,7 @@ export class LegacyPythonKernel implements KernelClient {
             child = req("child_process").spawn(python.cmd, [...python.args, "-u", script], {
                 cwd: this.workspaceCwd || undefined,
                 env: {
-                    ...process.env,
-                    // 内核自己会把 stdout/stderr 改成 UTF-8,这里是双保险
-                    PYTHONIOENCODING: "utf-8",
+                    ...spawnEnvFor(getActiveEnv(), process.env),
                     // 去掉用户 site-packages 里的 .pth 影响,保证启动可预测
                     PYTHONNOUSERSITE: "1",
                 },
@@ -613,6 +612,10 @@ export class LegacyPythonKernel implements KernelClient {
 /** 探测可用的 Python 解释器;找不到返回 null。
  *  内核启动与「编辑器 ▶ 运行」共用这一份候选逻辑,避免两处探测结果不一致。 */
 export function resolvePythonInterpreter(): {cmd: string; args: string[]} | null {
+    // 设置页选中的环境 / 自定义解释器路径优先于自动探测。
+    // getPythonInterpreterOverride 会懒初始化并读取已持久化的内置 Python 偏好。
+    const override = getPythonInterpreterOverride();
+    if (override) return {cmd: override, args: []};
     const req = getNativeRequire();
     if (!req) return null;
     const fs = req("fs") as typeof import("fs");
