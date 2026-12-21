@@ -30,6 +30,8 @@ export interface AutoLinkConfig {
     createMissingNotes: boolean;
     strictResolution: boolean;
     leadingSlashAbsolute: boolean;
+    /** 批量转换/撤销后在当前 Git 仓库自动提交改动（参考 better-markdown-links 的 shouldCommitBulkOperations） */
+    shouldCommitBulkOperations: boolean;
 }
 
 const STORAGE_KEY = "syfe-links-auto-v1";
@@ -55,6 +57,7 @@ const defaultConfig: AutoLinkConfig = {
     createMissingNotes: false,
     strictResolution: false,
     leadingSlashAbsolute: true,
+    shouldCommitBulkOperations: false,
 };
 
 function normalizeTrigger(raw: any): AutoLinkTrigger {
@@ -87,6 +90,7 @@ export function loadAutoLinkConfig(): AutoLinkConfig {
             createMissingNotes: raw.createMissingNotes === true,
             strictResolution: raw.strictResolution === true,
             leadingSlashAbsolute: raw.leadingSlashAbsolute !== false,
+            shouldCommitBulkOperations: raw.shouldCommitBulkOperations === true,
         };
     } catch {
         return {...defaultConfig};
@@ -115,6 +119,7 @@ export function saveAutoLinkConfig(cfg: Partial<AutoLinkConfig>): AutoLinkConfig
         createMissingNotes: cfg.createMissingNotes === true,
         strictResolution: cfg.strictResolution === true,
         leadingSlashAbsolute: cfg.leadingSlashAbsolute !== false,
+        shouldCommitBulkOperations: cfg.shouldCommitBulkOperations === true,
     };
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(next));

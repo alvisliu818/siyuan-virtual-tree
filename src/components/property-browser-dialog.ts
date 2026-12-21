@@ -11,6 +11,7 @@
 import {confirm, Dialog, Menu, showMessage} from "siyuan";
 import {readTextFile, writeFile} from "../api/file";
 import {deleteToTrash} from "../utils/trash";
+import {openRawMarkdownWindow} from "../utils/raw-markdown-window";
 import {
     formatPropertyValue,
     propertyFieldEntries,
@@ -1651,6 +1652,23 @@ export function openPropertyBrowserDialog(plugin: any): void {
             },
         });
         if (/\.md$/i.test(path)) {
+            menu.addItem({
+                icon: "iconOpen",
+                label: "在新窗口打开原始 Markdown",
+                click: () => {
+                    void (async () => {
+                        const res = await openRawMarkdownWindow(path, title);
+                        if (!res.ok) {
+                            showMessage(`新窗口打开失败：${res.error || "未知错误"}，已改为新标签页打开`, 3200, "info");
+                            if (typeof plugin?.openFileNewTab === "function") plugin.openFileNewTab(path);
+                            else if (typeof plugin?.openFile === "function") plugin.openFile(path);
+                            statusText(`已在新标签页打开：${title}`);
+                            return;
+                        }
+                        statusText(res.reused ? `已聚焦原始 Markdown 窗口：${title}` : `已在新窗口打开原始 Markdown：${title}`);
+                    })();
+                },
+            });
             menu.addSeparator();
             const currentFit = note ? coverFitOf(note, prefs) : (prefs.coverFitOverrides[path] || prefs.coverImageFit);
             menu.addItem({

@@ -579,6 +579,22 @@ export async function gitLocalCommit(root: string, message: string, opts: {amend
     return out.trim();
 }
 
+/**
+ * 只提交指定路径（先 git add 再 git commit -- <paths>）。
+ * 用于批量操作自动提交：不会把索引里其他无关的已暂存改动一起提交。
+ */
+export async function gitLocalCommitPaths(root: string, message: string, paths: string[]): Promise<string> {
+    const msg = (message || "").trim();
+    if (!msg) throw new Error("提交信息不能为空");
+    const clean = Array.from(new Set((paths || []).filter(Boolean)));
+    if (clean.length === 0) throw new Error("没有可提交的文件");
+    await gitLocalStage(root, clean);
+    await runGit(root, ["commit", "-m", msg, "--", ...clean], {timeout: 60000});
+    // 返回短哈希，供操作历史/提示直接展示
+    const sha = await runGit(root, ["rev-parse", "--short", "HEAD"], {timeout: 10000, readOnly: true});
+    return sha.trim();
+}
+
 /** 获取远端更新(不合并工作区):fetch --all --prune */
 export async function gitLocalFetch(root: string, remote?: string): Promise<string> {
     const args = remote ? ["fetch", remote, "--prune"] : ["fetch", "--all", "--prune"];

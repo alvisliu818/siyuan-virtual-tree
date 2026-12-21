@@ -2,6 +2,9 @@
 // 不依赖宿主是否为 Git 仓库：每次批量转换前已把原文件备份到 /data/trash/links-convert/<id>/，
 // 这里只记录操作清单与转换后内容指纹；撤销时只恢复“转换后未被再次修改”的文件，避免覆盖用户新编辑。
 import {readTextFile, removeFile, writeFile} from "../api/file";
+import {findRepoRoot, gitLocalCommitPaths, gitLocalRead, isGitLocalAvailable} from "../api/git-local";
+import {getNativeRequire} from "./native-require";
+import {toSystemPath} from "./system-path";
 
 export interface LinkBulkFileRecord {
     path: string;
@@ -22,6 +25,10 @@ export interface LinkBulkOperation {
     createdNotes: string[];
     undone?: boolean;
     undoneAt?: number;
+    /** 批量转换后自动生成的 Git 提交短哈希（未开启自动提交或不在 Git 仓库时为空） */
+    commitSha?: string;
+    /** 撤销批量转换后自动生成的 Git 提交短哈希 */
+    undoCommitSha?: string;
     restoredCount?: number;
     skippedCount?: number;
     removedNotes?: number;
@@ -81,6 +88,8 @@ function normalizeOp(raw: any): LinkBulkOperation | null {
             : [],
         undone: raw.undone === true,
         undoneAt: Number.isFinite(Number(raw.undoneAt)) ? Number(raw.undoneAt) : undefined,
+        commitSha: typeof raw.commitSha === "string" && raw.commitSha ? raw.commitSha : undefined,
+        undoCommitSha: typeof raw.undoCommitSha === "string" && raw.undoCommitSha ? raw.undoCommitSha : undefined,
         restoredCount: Number.isFinite(Number(raw.restoredCount)) ? Number(raw.restoredCount) : undefined,
         skippedCount: Number.isFinite(Number(raw.skippedCount)) ? Number(raw.skippedCount) : undefined,
         removedNotes: Number.isFinite(Number(raw.removedNotes)) ? Number(raw.removedNotes) : undefined,
@@ -118,6 +127,7 @@ export function recordLinkBulkOperation(input: {
     backupDir: string;
     files: LinkBulkFileRecord[];
     createdNotes: string[];
+    commitSha?: string;
 }): LinkBulkOperation {
     const op: LinkBulkOperation = {
         id: input.id,
@@ -127,6 +137,7 @@ export function recordLinkBulkOperation(input: {
         backupDir: input.backupDir,
         files: input.files.map(f => ({...f})),
         createdNotes: [...input.createdNotes],
+        ...(input.commitSha ? {commitSha: input.commitSha} : {}),
     };
     const ops = loadLinkBulkOperations();
     ops.unshift(op);
@@ -149,6 +160,76 @@ function updateOperation(opId: string, patch: Partial<LinkBulkOperation>): LinkB
     ops[idx] = {...ops[idx], ...patch};
     saveLinkBulkOperations(ops);
     return ops[idx];
+}
+
+export interface LinkBulkCommitResult {
+    committed: boolean;
+    reason: "ok" | "not-git" | "no-files" | "no-changes" | "error";
+    files: number;
+    commitSha?: string;
+    error?: string;
+}
+
+/**
+ * 把本次批量转换涉及的路径在所属 Git 仓库里提交（只加/只提交这些路径，不动其他暂存改动）。
+ * 不在仓库里或没有 Git 时返回 committed=false，不抛错；真正执行失败返回 reason="error"。
+ */
+export async function commitLinkBulkChanges(paths: string[], message: string): Promise<LinkBulkCommitResult> {
+    const clean = Array.from(new Set((paths || []).map(p => String(p || "").trim()).filter(Boolean)));
+    if (clean.length === 0) return {committed: false, reason: "no-files", files: 0};
+    try {
+        if (!(await isGitLocalAvailable())) return {committed: false, reason: "not-git", files: 0};
+        const absList = clean.map(p => toSystemPath(p).replace(/\\/g, "/"));
+        let root: string | null = null;
+        for (const abs of absList) {
+            root = await findRepoRoot(abs);
+            if (root) break;
+        }
+        if (!root) return {committed: false, reason: "not-git", files: 0};
+        const normRoot = root.replace(/\\/g, "/").replace(/\/+$/, "");
+        const lowerRoot = normRoot.toLowerCase();
+        const fs = getNativeRequire()?.("fs");
+        const rels: string[] = [];
+        for (const abs of absList) {
+            const lowerAbs = abs.toLowerCase();
+            if (!lowerAbs.startsWith(lowerRoot + "/")) continue;
+            const rel = abs.slice(normRoot.length + 1).replace(/^\/+|\/+$/g, "");
+            if (!rel) continue;
+            const exists = (() => {
+                try {
+                    return !!fs?.existsSync?.(abs);
+                } catch {
+                    return false;
+                }
+            })();
+            if (!exists) {
+                // 撤销时新建笔记可能已被删且从未提交过：不在索引里的缺失路径直接跳过
+                let tracked = false;
+                try {
+                    await gitLocalRead(root, ["ls-files", "--error-unmatch", "--", rel], 5000);
+                    tracked = true;
+                } catch {
+                    tracked = false;
+                }
+                if (!tracked) continue;
+            }
+            rels.push(rel);
+        }
+        if (rels.length === 0) return {committed: false, reason: "no-files", files: 0};
+        const sha = await gitLocalCommitPaths(root, message, Array.from(new Set(rels)));
+        return {committed: true, reason: "ok", files: rels.length, commitSha: sha || undefined};
+    } catch (e: any) {
+        const text = String(e?.message || e || "");
+        if (/nothing (?:added )?to commit|no changes added to commit|nothing to commit/i.test(text)) {
+            return {committed: false, reason: "no-changes", files: clean.length};
+        }
+        return {committed: false, reason: "error", files: clean.length, error: text};
+    }
+}
+
+export function markLinkBulkOperationUndoCommit(opId: string, commitSha: string): LinkBulkOperation | null {
+    if (!commitSha) return null;
+    return updateOperation(opId, {undoCommitSha: commitSha});
 }
 
 /**

@@ -76,6 +76,12 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
                     <div class="syfe-gitrepo__field"><span>加密口令</span><input class="b3-text-field" id="syfe-ls-passphrase" type="password" placeholder="开启 E2EE 时必填，只保存在本机配置" /></div>
                     <div class="syfe-gitrepo__field"><span>自动同步间隔(秒)</span><input class="b3-text-field" id="syfe-ls-interval" type="number" min="0" step="1" placeholder="0 = 仅手动 / 实时监听" /></div>
                     <div class="syfe-gitrepo__field"><span>实时监听改动</span><input type="checkbox" class="b3-switch" id="syfe-ls-watch" /></div>
+        <div class="syfe-gitrepo__field"><span>远端变更监听</span>
+            <select class="b3-select" id="syfe-ls-changefeed">
+                <option value="poll">按同步间隔轮询（默认）</option>
+                <option value="longpoll">CouchDB _changes 长轮询（实时）</option>
+            </select>
+        </div>
                     <div class="syfe-gitrepo__field"><span>同步隐藏配置</span><input type="checkbox" class="b3-switch" id="syfe-ls-hidden" /></div>
                     <div class="syfe-gitrepo__field"><span>同步范围</span><textarea class="b3-text-field" id="syfe-ls-include" rows="2" placeholder="每行/逗号一条工作空间相对路径或通配，如 data/笔记/**；留空 = 整个 data" style="flex:1"></textarea></div>
                     <div class="syfe-gitrepo__field"><span>排除规则</span><textarea class="b3-text-field" id="syfe-ls-exclude" rows="2" placeholder="每行一条正则，匹配工作空间相对路径（/ 分隔）；.sy 文件始终排除" style="flex:1"></textarea></div>
@@ -141,6 +147,7 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
         input("#syfe-ls-passphrase").value = s.passphrase || "";
         input("#syfe-ls-interval").value = String(s.syncIntervalSec ?? 60);
         input("#syfe-ls-watch").checked = !!s.liveWatch;
+        sel("#syfe-ls-changefeed").value = s.changesFeedMode === "longpoll" ? "longpoll" : "poll";
         input("#syfe-ls-hidden").checked = !!s.syncHiddenFiles;
         ta("#syfe-ls-include").value = s.includePaths || "";
         ta("#syfe-ls-exclude").value = s.excludeRules || "";
@@ -164,6 +171,7 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
         conflictPolicy: sel("#syfe-ls-policy").value as any,
         syncIntervalSec: Number(input("#syfe-ls-interval").value) || 0,
         liveWatch: input("#syfe-ls-watch").checked,
+        changesFeedMode: sel("#syfe-ls-changefeed").value === "longpoll" ? "longpoll" : "poll",
         syncHiddenFiles: input("#syfe-ls-hidden").checked,
         includePaths: ta("#syfe-ls-include").value,
         excludeRules: ta("#syfe-ls-exclude").value,
@@ -183,12 +191,15 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
         const flags = [
             rt.enabled ? "自动同步开" : "自动同步关",
             rt.suspended ? "已挂起" : "未挂起",
-            rt.running ? (rt.polling ? "轮询中" : "运行中") : "未运行",
+            rt.feeding
+                ? `长轮询中${rt.changesFeedSeq !== null && rt.changesFeedSeq !== undefined ? ` #${rt.changesFeedSeq}` : ""}${rt.changesFeedErrors ? `（错误 ${rt.changesFeedErrors}）` : ""}`
+                : rt.running ? (rt.polling ? "轮询中" : "运行中") : "未运行",
             rt.watching ? "实时监听中" : "未监听",
             rt.lastSyncAt ? `上次同步 ${fmtTime(rt.lastSyncAt)}` : "尚未同步",
             rt.lastError ? `最近错误：${rt.lastError}` : "",
+            rt.changesFeedLastError ? `长轮询错误：${rt.changesFeedLastError}` : "",
         ].filter(Boolean);
-        setStatus(flags.join(" · "), !!rt.lastError);
+        setStatus(flags.join(" · "), !!(rt.lastError || rt.changesFeedLastError));
     };
 
     const renderReport = (): void => {
