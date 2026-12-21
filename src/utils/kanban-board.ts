@@ -48,6 +48,18 @@ export interface KanbanMetadataKey {
     hideLabel?: boolean;
 }
 
+export interface KanbanTagColor {
+    tagKey: string;
+    color: string;
+    backgroundColor: string;
+}
+
+export interface KanbanDateColor {
+    key: string;
+    color: string;
+    backgroundColor: string;
+}
+
 export interface KanbanBoardSettings {
     laneWidth: number;
     hideCardCount: boolean;
@@ -58,6 +70,7 @@ export interface KanbanBoardSettings {
     dateFormat: string;
     timeFormat: string;
     dateDisplayFormat: string;
+    dateTimeDisplayFormat: string;
     linkDatesToDailyNote: boolean;
     showRelativeDate: boolean;
     archiveWithDate: boolean;
@@ -68,6 +81,13 @@ export interface KanbanBoardSettings {
     newNoteFolder: string;
     newNoteTemplate: string;
     metadataKeys: KanbanMetadataKey[];
+    moveDates: boolean;
+    moveTags: boolean;
+    tagColors: KanbanTagColor[];
+    dateColors: KanbanDateColor[];
+    collapsedLanes: boolean[];
+    inlineMetadataPosition: "body" | "footer";
+    fullListLaneWidth: boolean;
 }
 
 export const DEFAULT_KANBAN_SETTINGS: KanbanBoardSettings = {
@@ -80,6 +100,7 @@ export const DEFAULT_KANBAN_SETTINGS: KanbanBoardSettings = {
     dateFormat: "YYYY-MM-DD",
     timeFormat: "HH:mm",
     dateDisplayFormat: "YYYY-MM-DD",
+    dateTimeDisplayFormat: "YYYY-MM-DD HH:mm",
     linkDatesToDailyNote: false,
     showRelativeDate: false,
     archiveWithDate: false,
@@ -90,6 +111,13 @@ export const DEFAULT_KANBAN_SETTINGS: KanbanBoardSettings = {
     newNoteFolder: "",
     newNoteTemplate: "",
     metadataKeys: [],
+    moveDates: true,
+    moveTags: true,
+    tagColors: [],
+    dateColors: [],
+    collapsedLanes: [],
+    inlineMetadataPosition: "body",
+    fullListLaneWidth: false,
 };
 
 const FRONTMATTER_RE = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -326,6 +354,105 @@ function numberSetting(raw: Record<string, any>, key: string, fallback: number, 
     return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+function sanitizeKanbanColor(raw: unknown): string {
+    const value = String(raw ?? "").trim();
+    if (!value) return "";
+    if (/^#[0-9a-fA-F]{3,8}$/.test(value)) return value;
+    if (/^(?:rgb|rgba|hsl|hsla)\(\s*[-0-9.%,\s/]+\)$/i.test(value)) return value;
+    if (/^[a-zA-Z]{3,20}$/.test(value)) return value;
+    return "";
+}
+
+export function normalizeKanbanTagKey(raw: unknown): string {
+    return String(raw ?? "").trim().replace(/^#+/, "").replace(/[。，、；：！？…·"'“”‘’（）()\[\]【】《》〈〉「」『』.,;:!?]+$/u, "").toLocaleLowerCase();
+}
+
+function normalizeKanbanTagColors(raw: unknown): KanbanTagColor[] {
+    if (!Array.isArray(raw)) return [];
+    const out: KanbanTagColor[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const tagKey = normalizeKanbanTagKey((item as any).tagKey ?? (item as any).tag ?? (item as any).key ?? "");
+        if (!tagKey || seen.has(tagKey)) continue;
+        const color = sanitizeKanbanColor((item as any).color ?? (item as any).textColor);
+        const backgroundColor = sanitizeKanbanColor((item as any).backgroundColor ?? (item as any).background ?? (item as any).bg);
+        if (!color && !backgroundColor) continue;
+        seen.add(tagKey);
+        out.push({tagKey, color, backgroundColor});
+    }
+    return out;
+}
+
+function normalizeKanbanDateColors(raw: unknown): KanbanDateColor[] {
+    if (!Array.isArray(raw)) return [];
+    const out: KanbanDateColor[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+        if (!item || typeof item !== "object") continue;
+        const obj = item as Record<string, any>;
+        let key = String(obj.key ?? obj.match ?? obj.value ?? "").trim().toLocaleLowerCase();
+        if (!key) {
+            if (obj.isToday === true) key = "today";
+            else if (obj.isBefore === true) key = "overdue";
+            else if (obj.isAfter === true) key = "upcoming";
+            else if (obj.direction === "before") key = "overdue";
+            else if (obj.direction === "after") key = "upcoming";
+        }
+        if (!key) continue;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(key) === false) {
+            if (key === "before" || key === "past" || key === "expired" || key === "late") key = "overdue";
+            else if (key === "after" || key === "future") key = "upcoming";
+        }
+        const color = sanitizeKanbanColor(obj.color ?? obj.textColor);
+        const backgroundColor = sanitizeKanbanColor(obj.backgroundColor ?? obj.background ?? obj.bg);
+        if (!color && !backgroundColor) continue;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({key, color, backgroundColor});
+    }
+    return out;
+}
+
+function normalizeKanbanCollapsedLanes(raw: unknown): boolean[] {
+    if (!Array.isArray(raw)) return [];
+    return raw.map((v) => v === true || v === "true" || v === 1);
+}
+
+function splitKanbanColorLine(line: string): [string, string, string] {
+    const parts = line.split(/[|｜]/).map((p) => p.trim());
+    const name = parts[0] || "";
+    if (parts.length >= 3) return [name, parts[1] || "", parts[2] || ""];
+    if (parts.length === 2) return [name, "", parts[1] || ""];
+    return [name, "", ""];
+}
+
+export function parseKanbanTagColorLines(text: string): KanbanTagColor[] {
+    const raw = String(text ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("//"))
+        .map((line) => {
+            const [tag, color, backgroundColor] = splitKanbanColorLine(line);
+            return {tagKey: tag, color, backgroundColor};
+        });
+    return normalizeKanbanTagColors(raw);
+}
+
+export function formatKanbanTagColorLines(colors: KanbanTagColor[]): string {
+    return (colors || []).map((c) => `#${c.tagKey} | ${c.color} | ${c.backgroundColor}`).join("\n");
+}
+
+export function parseKanbanDateColorLines(text: string): KanbanDateColor[] {
+    const raw = String(text ?? "").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("//"))
+        .map((line) => {
+            const [key, color, backgroundColor] = splitKanbanColorLine(line);
+            return {key, color, backgroundColor};
+        });
+    return normalizeKanbanDateColors(raw);
+}
+
+export function formatKanbanDateColorLines(colors: KanbanDateColor[]): string {
+    return (colors || []).map((c) => `${c.key} | ${c.color} | ${c.backgroundColor}`).join("\n");
+}
+
 export function normalizeKanbanSettings(rawInput: Record<string, any>): KanbanBoardSettings {
     const raw = rawInput && typeof rawInput === "object" ? rawInput : {};
     const def = DEFAULT_KANBAN_SETTINGS;
@@ -359,6 +486,7 @@ export function normalizeKanbanSettings(rawInput: Record<string, any>): KanbanBo
         dateFormat: stringSetting(raw, "date-format", def.dateFormat) || def.dateFormat,
         timeFormat: stringSetting(raw, "time-format", def.timeFormat) || def.timeFormat,
         dateDisplayFormat: stringSetting(raw, "date-display-format", def.dateDisplayFormat) || def.dateDisplayFormat,
+        dateTimeDisplayFormat: stringSetting(raw, "date-time-display-format", def.dateTimeDisplayFormat) || def.dateTimeDisplayFormat,
         linkDatesToDailyNote: boolSetting(raw, "link-date-to-daily-note", def.linkDatesToDailyNote),
         showRelativeDate: boolSetting(raw, "show-relative-date", def.showRelativeDate),
         archiveWithDate: boolSetting(raw, "archive-with-date", def.archiveWithDate),
@@ -369,6 +497,13 @@ export function normalizeKanbanSettings(rawInput: Record<string, any>): KanbanBo
         newNoteFolder: stringSetting(raw, "new-note-folder", def.newNoteFolder),
         newNoteTemplate: stringSetting(raw, "new-note-template", def.newNoteTemplate),
         metadataKeys,
+        moveDates: boolSetting(raw, "move-dates", def.moveDates),
+        moveTags: boolSetting(raw, "move-tags", def.moveTags),
+        tagColors: normalizeKanbanTagColors(raw["tag-colors"]),
+        dateColors: normalizeKanbanDateColors(raw["date-colors"]),
+        collapsedLanes: normalizeKanbanCollapsedLanes(raw["list-collapse"]),
+        inlineMetadataPosition: raw["inline-metadata-position"] === "footer" ? "footer" : "body",
+        fullListLaneWidth: boolSetting(raw, "full-list-lane-width", def.fullListLaneWidth),
     };
 }
 
@@ -615,6 +750,146 @@ export function formatKanbanCardDisplay(
             .replace(new RegExp(`${escapeRegExp(dTrigger)}\\[\\[[^\\]]+\\]\\]`, "gi"), label);
     }
     return out;
+}
+
+const KANBAN_TAG_RE = /(^|[\s([{>"'，。；：！？、])#([\p{L}\p{N}_\-/]+)/gu;
+
+function mapKanbanTagsOutsideInlineCode(text: string, fn: (match: string, prefix: string, rawTag: string) => string): string {
+    const source = String(text ?? "");
+    let out = "";
+    let i = 0;
+    let inCode = false;
+    while (i < source.length) {
+        if (source[i] === "`") {
+            let j = i;
+            while (j < source.length && source[j] === "`") j++;
+            out += source.slice(i, j);
+            inCode = !inCode;
+            i = j;
+            continue;
+        }
+        let j = i;
+        while (j < source.length && source[j] !== "`") j++;
+        const segment = source.slice(i, j);
+        if (inCode) {
+            out += segment;
+        } else {
+            out += segment.replace(KANBAN_TAG_RE, (match, prefix: string, rawTag: string, offset: number) => {
+                // `[文字](#foo)` 是链接目标，不是标签
+                if (prefix === "(" && segment[Math.max(0, offset - 1)] === "]") return match;
+                return fn(match, prefix, rawTag);
+            });
+        }
+        i = j;
+    }
+    return out;
+}
+
+/** 提取卡片正文中反引号外的 `#标签`（保留原顺序、去重）。 */
+export function parseKanbanCardTags(text: string): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    mapKanbanTagsOutsideInlineCode(text, (match, _prefix, rawTag) => {
+        const key = normalizeKanbanTagKey(rawTag);
+        if (key && !seen.has(key)) {
+            seen.add(key);
+            out.push(key);
+        }
+        return match;
+    });
+    return out;
+}
+
+/** 从卡片显示标题中移除 `#标签`（标签改由彩色标签行展示）。 */
+export function stripKanbanCardTags(text: string): string {
+    const replaced = mapKanbanTagsOutsideInlineCode(text, (_match, prefix) => prefix);
+    return replaced.replace(/[ \t]{2,}/g, " ").replace(/ +$/gm, "").trim();
+}
+
+/** 从卡片显示标题中移除日期/时间令牌（日期改由独立徽章展示）。 */
+export function stripKanbanCardDateTokens(
+    text: string,
+    settings: Pick<KanbanBoardSettings, "dateTrigger" | "timeTrigger">,
+): string {
+    const dTrigger = escapeRegExp(settings.dateTrigger || "@");
+    const tTrigger = escapeRegExp(settings.timeTrigger || "@@");
+    let out = String(text ?? "");
+    out = out.replace(new RegExp(`${tTrigger}(?:\\{[^}]+\\}|\\[\\[[^\\]]+\\]\\])`, "gi"), " ");
+    out = out.replace(new RegExp(`${dTrigger}(?:\\{[^}]+\\}|\\[\\[[^\\]]+\\]\\])`, "gi"), " ");
+    return out.replace(/[ \t]{2,}/g, " ").replace(/ +$/gm, "").trim();
+}
+
+/** 按 tag-colors 查找标签颜色：先精确匹配，再逐级回退到父标签。 */
+export function resolveKanbanTagColor(tag: string, colors: KanbanTagColor[]): KanbanTagColor | null {
+    let key = normalizeKanbanTagKey(tag);
+    while (key) {
+        const hit = (colors || []).find((c) => c.tagKey === key);
+        if (hit) return hit;
+        const slash = key.lastIndexOf("/");
+        if (slash < 0) break;
+        key = key.slice(0, slash);
+    }
+    return null;
+}
+
+/** 日期徽章使用的语义键：today / overdue / upcoming 或精确日期。 */
+export function kanbanDateToneKey(due: string | undefined, now: Date = new Date()): string {
+    const value = String(due || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return "";
+    const today = formatKanbanDate("YYYY-MM-DD", now);
+    if (value === today) return "today";
+    return value < today ? "overdue" : "upcoming";
+}
+
+/** 按 date-colors 查找日期颜色：精确日期(及日期时间)优先，其次今天/逾期/即将到期。 */
+export function resolveKanbanDateColor(
+    due: string | undefined,
+    time: string | undefined,
+    settings: Pick<KanbanBoardSettings, "dateColors">,
+    now: Date = new Date(),
+): KanbanDateColor | null {
+    const rules = settings.dateColors || [];
+    if (!rules.length) return null;
+    const date = String(due || "").trim();
+    const clock = String(time || "").trim();
+    const exactKeys = [date && clock ? `${date} ${clock}` : "", date, clock].filter(Boolean);
+    for (const key of exactKeys) {
+        const hit = rules.find((r) => r.key === key.toLocaleLowerCase());
+        if (hit) return hit;
+    }
+    const tone = kanbanDateToneKey(date, now);
+    return tone ? rules.find((r) => r.key === tone) || null : null;
+}
+
+/** 日期/时间徽章的显示文本（同时存在日期与时间时使用 date-time-display-format）。 */
+export function formatKanbanDateBadge(
+    due: string | undefined,
+    time: string | undefined,
+    settings: Pick<KanbanBoardSettings, "dateDisplayFormat" | "dateTimeDisplayFormat" | "showRelativeDate">,
+    now: Date = new Date(),
+): string {
+    const date = String(due || "").trim();
+    const clock = String(time || "").trim();
+    if (!date && !clock) return "";
+    if (date && clock) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}/.test(clock)) {
+            const d = new Date(`${date}T${clock.slice(0, 5)}:00`);
+            if (!Number.isNaN(d.getTime())) {
+                return formatKanbanDate(settings.dateTimeDisplayFormat || "YYYY-MM-DD HH:mm", d);
+            }
+        }
+        return `${date} ${clock}`;
+    }
+    if (clock) return clock;
+    let label = date;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        label = formatKanbanDate(settings.dateDisplayFormat || "YYYY-MM-DD", new Date(`${date}T00:00:00`));
+        if (settings.showRelativeDate) {
+            const rel = kanbanCardRelativeDateLabel(date, now);
+            if (rel) label += `（${rel}）`;
+        }
+    }
+    return label;
 }
 
 export function countKanbanCards(board: KanbanBoard, done?: boolean): number {

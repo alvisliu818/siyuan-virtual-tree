@@ -8,7 +8,7 @@ import {
     listDocTags,
     listNativeTagStats,
     listDocsForNativeTag,
-    renameNativeTag,
+    renameNativeTagDetailed,
     openOrCreateNativeTagPage,
     syncNativeTagPage,
     createNativeNoteWithTag,
@@ -21,24 +21,24 @@ import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
 
 const META_KEY = "native-tag-meta.json";
 
-interface TagMeta {
+export interface TagMeta {
     color?: string;
     group?: string;
 }
 
-interface TagGroupRule {
+export interface TagGroupRule {
     name: string;
     color?: string;
     patterns: string[];
 }
 
-interface TagPageSettings {
+export interface TagPageSettings {
     pageFolder?: string;
     newNoteFolder?: string;
     autoRefresh?: boolean;
 }
 
-interface MetaStore {
+export interface MetaStore {
     tags: Record<string, TagMeta>;
     groupRules?: TagGroupRule[];
     settings?: TagPageSettings;
@@ -76,6 +76,49 @@ function normalizeMeta(raw: any): MetaStore {
         if (typeof raw.settings.newNoteFolder === "string" && raw.settings.newNoteFolder.trim()) settings.newNoteFolder = raw.settings.newNoteFolder.trim();
         if (typeof raw.settings.autoRefresh === "boolean") settings.autoRefresh = raw.settings.autoRefresh;
         if (Object.keys(settings).length) out.settings = settings;
+    }
+    return out;
+}
+
+// 重命名/合并后迁移标签颜色、分组与分组规则中的标签模式；目标标签已有的元数据优先保留。
+export function migrateTagMetaKeys(source: MetaStore, oldTag: string, newTag: string, includeChildren = false): MetaStore {
+    const from = normalizeTag(oldTag);
+    const to = normalizeTag(newTag);
+    const originalTags = source?.tags && typeof source.tags === "object" ? source.tags : {};
+    if (!from || !to || from === to) return {...source, tags: {...originalTags}};
+    const mapKey = (key: string): string => {
+        if (key === from) return to;
+        if (includeChildren && key.startsWith(`${from}/`)) return `${to}${key.slice(from.length)}`;
+        return key;
+    };
+    const tags: Record<string, TagMeta> = {};
+    // 先复制不变的键（包含目标标签自身的元数据）
+    for (const [key, val] of Object.entries(originalTags)) {
+        if (mapKey(key) === key) tags[key] = {...(val || {})};
+    }
+    // 再合并被重命名的键：目标已有字段优先，缺失字段由旧标签补齐
+    for (const [key, val] of Object.entries(originalTags)) {
+        const mapped = mapKey(key);
+        if (mapped === key) continue;
+        const oldMeta = val || {};
+        const targetMeta = tags[mapped] || {};
+        const merged: TagMeta = {...oldMeta, ...targetMeta};
+        if (!merged.color) delete merged.color;
+        if (!merged.group) delete merged.group;
+        if (merged.color || merged.group) tags[mapped] = merged;
+        else delete tags[mapped];
+    }
+    const out: MetaStore = {...source, tags};
+    if (Array.isArray(source.groupRules)) {
+        out.groupRules = source.groupRules.map(rule => {
+            const patterns: string[] = [];
+            for (const rawPattern of rule.patterns || []) {
+                const p = String(rawPattern || "");
+                const mapped = mapKey(p);
+                if (mapped && !patterns.includes(mapped)) patterns.push(mapped);
+            }
+            return {...rule, patterns};
+        });
     }
     return out;
 }
@@ -685,8 +728,11 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
                 void (async () => {
                     busy = true; renderList();
                     try {
-                        const n = await renameNativeTag(tag, next, withChildren);
-                        showMessage(`已把 #${tag} 重命名为 #${next}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3200, "info");
+                        const res = await renameNativeTagDetailed(tag, next, withChildren);
+                        meta = migrateTagMetaKeys(meta, tag, next, withChildren);
+                        await saveMeta();
+                        const extra = `${res.pages.length ? `，迁移标签页 ${res.pages.length} 篇` : ""}${res.errors.length ? `，失败 ${res.errors.length} 处` : ""}`;
+                        showMessage(`已把 #${tag} 重命名为 #${next}（${res.blocks} 处${withChildren ? "，含子标签" : ""}${extra}）`, 3600, res.errors.length ? "error" : "info");
                         onChanged?.();
                     } catch (e) {
                         showMessage(`重命名失败：${(e as Error)?.message || e}`, 5000, "error");
@@ -702,8 +748,11 @@ export function openNativeTagCenterDialog(plugin: any, onChanged?: () => void): 
                 void (async () => {
                     busy = true; renderList();
                     try {
-                        const n = await renameNativeTag(tag, next, withChildren);
-                        showMessage(`已把 #${tag} 合并到 #${next}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3200, "info");
+                        const res = await renameNativeTagDetailed(tag, next, withChildren);
+                        meta = migrateTagMetaKeys(meta, tag, next, withChildren);
+                        await saveMeta();
+                        const extra = `${res.pages.length ? `，迁移标签页 ${res.pages.length} 篇` : ""}${res.errors.length ? `，失败 ${res.errors.length} 处` : ""}`;
+                        showMessage(`已把 #${tag} 合并到 #${next}（${res.blocks} 处${withChildren ? "，含子标签" : ""}${extra}）`, 3600, res.errors.length ? "error" : "info");
                         onChanged?.();
                     } catch (e) {
                         showMessage(`合并失败：${(e as Error)?.message || e}`, 5000, "error");
@@ -779,7 +828,7 @@ export function openTagPageDialog(plugin: any, onChanged?: () => void): void {
 }
 
 /** 重命名或合并标签…（两步输入：源标签 → 目标标签，可选包含子标签） */
-export function openTagRenameDialog(_plugin: any, onChanged?: () => void): void {
+export function openTagRenameDialog(plugin: any, onChanged?: () => void): void {
     promptInput("重命名或合并标签", "源标签名（可带 #）", "", value => {
         const from = normalizeTag(value);
         if (!from) { showMessage("标签名不能为空", 2400, "error"); return; }
@@ -787,10 +836,15 @@ export function openTagRenameDialog(_plugin: any, onChanged?: () => void): void 
             const to = normalizeTag(targetValue);
             if (!to) { showMessage("目标标签名不能为空", 2400, "error"); return; }
             if (to === from) { showMessage("目标标签与源标签相同", 2400, "info"); return; }
-            void renameNativeTag(from, to, withChildren).then(n => {
-                showMessage(`已把 #${from} 重命名/合并到 #${to}（${n} 处${withChildren ? "，含子标签" : ""}）`, 3400, "info");
+            void (async () => {
+                const res = await renameNativeTagDetailed(from, to, withChildren);
+                const meta = await loadTagMeta(plugin);
+                const migrated = migrateTagMetaKeys(meta, from, to, withChildren);
+                try { await plugin?.saveData?.(META_KEY, migrated); } catch { /* ignore */ }
+                const extra = `${res.pages.length ? `，迁移标签页 ${res.pages.length} 篇` : ""}${res.errors.length ? `，失败 ${res.errors.length} 处` : ""}`;
+                showMessage(`已把 #${from} 重命名/合并到 #${to}（${res.blocks} 处${withChildren ? "，含子标签" : ""}${extra}）`, 3600, res.errors.length ? "error" : "info");
                 onChanged?.();
-            }).catch(e => showMessage(`重命名/合并失败：${(e as Error)?.message || e}`, 5000, "error"));
+            })().catch(e => showMessage(`重命名/合并失败：${(e as Error)?.message || e}`, 5000, "error"));
         }, false, {checkboxLabel: `同时处理子标签（#${from}/…）`});
     }, false);
 }

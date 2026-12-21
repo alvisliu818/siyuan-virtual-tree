@@ -1,6 +1,6 @@
 // 嵌套属性编辑（Obsidian nested-properties 的思源移植）使用的 YAML 子集解析与路径操作。
-// 覆盖 frontmatter 常见结构：对象、数组、对象数组、标量与行内 [] / {}；不处理锚点/
-// 多行块字符串等高级语法，解析失败时明确报错而不是猜测。
+// 覆盖 frontmatter 常见结构：对象、数组、对象数组、标量、行内 [] / {}、块标量（| / >）
+// 与未加引号 ISO 日期；不处理锚点/别名等高级语法，解析失败时明确报错而不是猜测。
 
 export type NestedPath = Array<string | number>;
 export type NestedKind = "object" | "array" | "string" | "number" | "boolean" | "null" | "date";
@@ -134,7 +134,86 @@ export function parseYamlScalar(raw: string): any {
         const n = Number(s);
         if (Number.isFinite(n)) return n;
     }
+    // 对齐 js-yaml 默认 schema：未加引号的日期/时间戳解析为 Date，序列化时再还原。
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+        const d = new Date(`${s}T00:00:00.000Z`);
+        if (!Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s) return d;
+    }
+    if (/^\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?$/.test(s)) {
+        const d = new Date(s.replace(/^(\d{4}-\d{2}-\d{2}) /, "$1T"));
+        if (!Number.isNaN(d.getTime())) return d;
+    }
     return s;
+}
+
+/**
+ * 把 `key: |` / `key: >-` / `- |` 块标量折叠成单行 JSON 字符串，让后续行式解析器可以处理。
+ * 支持字面量(|)与折叠(>)风格、缩进裁剪及 `-` / `+` chomping 指示符。
+ */
+function foldYamlBlockScalars(source: string): string {
+    const lines = source.split("\n");
+    const out: string[] = [];
+    const keyBlockRe = /^(\s*(?:-\s+)?(?:[^:#][^:]*?|"[^"]*"|'[^']*')\s*:\s*)([|>])([+-]?)\d*[ \t]*$/;
+    const seqBlockRe = /^(\s*-\s*)([|>])([+-]?)\d*[ \t]*$/;
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const m = keyBlockRe.exec(line) || seqBlockRe.exec(line);
+        if (!m) {
+            out.push(line);
+            continue;
+        }
+        const prefix = m[1];
+        const style = m[2];
+        const chomp = m[3] || "";
+        const baseIndent = (line.match(/^ */) || [""])[0].length;
+        const block: string[] = [];
+        let minIndent = Infinity;
+        let j = i + 1;
+        while (j < lines.length) {
+            const raw = lines[j];
+            if (!raw.trim()) {
+                block.push(raw);
+                j++;
+                continue;
+            }
+            const ind = (raw.match(/^ */) || [""])[0].length;
+            if (ind <= baseIndent) break;
+            minIndent = Math.min(minIndent, ind);
+            block.push(raw);
+            j++;
+        }
+        let trailingBlanks = 0;
+        while (block.length && !block[block.length - 1].trim()) {
+            block.pop();
+            trailingBlanks++;
+        }
+        const trimmedLines = block.map((raw) => raw.trim() ? raw.slice(Math.min(minIndent === Infinity ? 0 : minIndent, raw.length)) : "");
+        let content: string;
+        if (style === ">") {
+            let folded = "";
+            for (const part of trimmedLines) {
+                if (!part) {
+                    folded += "\n";
+                } else {
+                    if (folded && !folded.endsWith("\n")) folded += " ";
+                    folded += part;
+                }
+            }
+            content = folded;
+        } else {
+            content = trimmedLines.join("\n");
+        }
+        if (chomp === "-") {
+            content = content.replace(/\n+$/, "");
+        } else if (chomp === "+") {
+            if (content || trailingBlanks) content += "\n".repeat(trailingBlanks + 1);
+        } else if (content) {
+            content = `${content.replace(/\n+$/, "")}\n`;
+        }
+        out.push(`${prefix}${JSON.stringify(content)}`);
+        i = j - 1;
+    }
+    return out.join("\n");
 }
 
 function isSeqLine(text: string): boolean {
@@ -231,8 +310,9 @@ export type ParseYamlResult =
     | {ok: false; error: string};
 
 export function parseYamlSubset(raw: string): ParseYamlResult {
-    const source = String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
-    if (!source.trim()) return {ok: true, value: {}};
+    const original = String(raw ?? "").replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    if (!original.trim()) return {ok: true, value: {}};
+    const source = foldYamlBlockScalars(original);
     const lines: YamlLine[] = [];
     for (const rawLine of source.split("\n")) {
         if (!rawLine.trim()) continue;
@@ -269,7 +349,10 @@ function formatYamlKey(key: string): string {
 
 function dumpScalar(value: unknown): string {
     if (value === null || value === undefined) return "null";
-    if (value instanceof Date) return value.toISOString().slice(0, 10);
+    if (value instanceof Date) {
+        const iso = value.toISOString();
+        return iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+    }
     if (typeof value === "boolean") return value ? "true" : "false";
     if (typeof value === "number") return Number.isFinite(value) ? String(value) : JSON.stringify(String(value));
     const text = String(value);
@@ -419,7 +502,15 @@ export function coerceScalar(input: string, originalKind: NestedKind): any {
         const n = Number(text.trim());
         return Number.isFinite(n) ? n : text;
     }
-    if (originalKind === "boolean") return /^(true|1|yes|on)$/i.test(text.trim());
-    if (originalKind === "null") return text.trim() === "" || text.trim() === "null" ? null : text;
+    if (originalKind === "boolean") {
+        if (/^true$/i.test(text.trim())) return true;
+        if (/^false$/i.test(text.trim())) return false;
+        return text;
+    }
+    if (originalKind === "null") return null;
+    if (originalKind === "date") {
+        const parsed = parseYamlScalar(text);
+        return parsed instanceof Date ? parsed : text;
+    }
     return text;
 }

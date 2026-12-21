@@ -90,10 +90,22 @@ export async function openNestedPropertiesDialog(plugin: any): Promise<void> {
             select.addEventListener("change", () => onChange(select.value));
             return select;
         }
-        const input = document.createElement("input");
+        const multiline = kind === "string" && typeof value === "string" && /\r?\n/.test(value);
+        const input: HTMLInputElement | HTMLTextAreaElement = multiline ? document.createElement("textarea") : document.createElement("input");
         input.className = "b3-text-field syfe-nestedprops__scalar";
-        input.value = value === null || value === undefined ? "" : String(value);
-        input.placeholder = kind === "null" ? "null" : "";
+        if (multiline) {
+            (input as HTMLTextAreaElement).rows = 3;
+            input.style.width = "100%";
+            input.style.minHeight = "54px";
+            input.style.resize = "vertical";
+        }
+        if (value instanceof Date) {
+            const iso = Number.isNaN(value.getTime()) ? "" : value.toISOString();
+            input.value = iso.endsWith("T00:00:00.000Z") ? iso.slice(0, 10) : iso;
+        } else {
+            input.value = value === null || value === undefined ? "" : String(value);
+        }
+        input.placeholder = kind === "null" ? "null" : kind === "date" ? "YYYY-MM-DD" : "";
         input.addEventListener("change", () => onChange(input.value));
         return input;
     };

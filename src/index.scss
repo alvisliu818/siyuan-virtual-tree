@@ -29109,8 +29109,20 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-kanban__view { height: 30px; padding: 2px 6px; font-size: 12px; flex: none; }
 .syfe-kanban__filter { width: 190px; flex: none; height: 30px; padding: 2px 8px; font-size: 12px; }
 .syfe-kanban__lanewrap.is-list { flex-direction: column; align-items: stretch; }
-.syfe-kanban__lanewrap.is-list .syfe-kanban__lane { width: 100%; max-height: none; }
+.syfe-kanban__lanewrap.is-list .syfe-kanban__lane { width: var(--syfe-kanban-lane-width, 272px); max-height: none; }
+.syfe-kanban__lanewrap.is-list.is-full-list .syfe-kanban__lane { width: 100%; }
 .syfe-kanban__lanewrap.is-list .syfe-kanban__cards { max-height: none; }
+.syfe-kanban__lane.is-collapsed .syfe-kanban__cards,
+.syfe-kanban__lane.is-collapsed .syfe-kanban__add { display: none; }
+.syfe-kanban__collapsed-hint { padding: 6px 4px; text-align: center; font-size: 12px; color: var(--b3-theme-on-surface-variant, #807a75); border: 1px dashed var(--b3-border-color); border-radius: 5px; }
+.syfe-kanban__tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.syfe-kanban__tag { border: 1px solid transparent; border-radius: 10px; padding: 0 7px; font-size: 11px; line-height: 18px; cursor: pointer; color: var(--b3-theme-primary, #3575f0); background: color-mix(in srgb, var(--b3-theme-primary, #3575f0) 12%, transparent); }
+.syfe-kanban__tag:hover { border-color: currentColor; }
+.syfe-kanban__tag.has-color { border-color: color-mix(in srgb, currentColor 28%, transparent); }
+.syfe-kanban__dates { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.syfe-kanban__date { display: inline-flex; align-items: center; gap: 3px; border-radius: 4px; padding: 0 5px; font-size: 11px; line-height: 18px; color: var(--b3-theme-on-surface-variant, #807a75); background: var(--b3-theme-surface, #f6f7f9); }
+.syfe-kanban__date.has-color { font-weight: 600; }
+.syfe-kanban__cardbody .syfe-kanban__meta { margin-top: 4px; }
 .syfe-kanban__lanewrap.is-table { display: block; overflow: auto; }
 .syfe-kanban__lane.is-wip-exceeded { border-color: var(--b3-theme-error, #e03131); }
 .syfe-kanban__lane.is-archive-lane { opacity: .86; border-style: dashed; }

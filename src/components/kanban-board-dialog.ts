@@ -17,22 +17,33 @@ import {
     ensureKanbanBoard,
     formatKanbanCardDisplay,
     formatKanbanDate,
+    formatKanbanDateBadge,
+    formatKanbanDateColorLines,
+    formatKanbanTagColorLines,
     getKanbanSettings,
     insertKanbanCard,
     isKanbanArchiveLane,
     isKanbanCompleteMarker,
     isKanbanLaneComplete,
     isKanbanMarkdown,
+    kanbanDateToneKey,
     matchesKanbanCardFilter,
     moveKanbanLane,
     parseKanbanBoard,
     parseKanbanCardDates,
+    parseKanbanCardTags,
+    parseKanbanDateColorLines,
+    parseKanbanTagColorLines,
     resolveKanbanCardTriggers,
+    resolveKanbanDateColor,
+    resolveKanbanTagColor,
     serializeKanbanBoard,
     setKanbanCardDate,
     setKanbanCardTime,
     setKanbanLaneComplete,
     setKanbanSettings,
+    stripKanbanCardDateTokens,
+    stripKanbanCardTags,
     type KanbanBoard,
     type KanbanBoardSettings,
     type KanbanCard,
@@ -409,16 +420,50 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
 
     const renderCardHtml = (card: KanbanCard, itemIndex: number, cfg: KanbanBoardSettings): string => {
         const key = keyOf(card);
-        const display = formatKanbanCardDisplay(card.text, cfg);
+        let display = formatKanbanCardDisplay(card.text, cfg);
+        if (cfg.moveDates) display = stripKanbanCardDateTokens(card.text, cfg);
+        if (cfg.moveTags) display = stripKanbanCardTags(display);
+        if (!display.trim()) display = "";
         const sub = card.sublines?.length
             ? `<div class="syfe-kanban__sublines">${card.sublines.map(s => `<div>${esc(s.trim())}</div>`).join("")}</div>`
             : "";
         const dates = parseKanbanCardDates(card.text, cfg);
+        const tags = cfg.moveTags ? parseKanbanCardTags(card.text) : [];
+        const tagHtml = tags.length
+            ? `<div class="syfe-kanban__tags">${tags.map(tag => {
+                const hit = resolveKanbanTagColor(tag, cfg.tagColors);
+                const style = [
+                    hit?.color ? `color:${hit.color}` : "",
+                    hit?.backgroundColor ? `background:${hit.backgroundColor}` : "",
+                ].filter(Boolean).join(";");
+                return `<button class="syfe-kanban__tag${hit ? " has-color" : ""}" data-kanban-act="filter-tag" data-tag="${esc(tag)}"${style ? ` style="${esc(style)}"` : ""} title="#${esc(tag)}（点击筛选）">#${esc(tag)}</button>`;
+            }).join("")}</div>`
+            : "";
+        const dateBadge = (due?: string, time?: string): string => {
+            if (!due && !time) return "";
+            const label = formatKanbanDateBadge(due, time, cfg);
+            if (!label) return "";
+            const hit = resolveKanbanDateColor(due, time, cfg);
+            const style = [
+                hit?.color ? `color:${hit.color}` : "",
+                hit?.backgroundColor ? `background:${hit.backgroundColor}` : "",
+            ].filter(Boolean).join(";");
+            const tone = due ? kanbanDateToneKey(due) : "time";
+            return `<span class="syfe-kanban__date${hit ? " has-color" : ""}" data-date-kind="${esc(tone || "date")}"${style ? ` style="${esc(style)}"` : ""} title="${due ? `到期日 ${esc(due)}` : `时间 ${esc(time || "")}`}">${due ? "📅" : "⏱"} ${esc(label)}</span>`;
+        };
+        const dateHtml = cfg.moveDates && (dates.due || dates.time)
+            ? `<div class="syfe-kanban__dates">${dateBadge(dates.due || undefined, dates.time || undefined)}</div>`
+            : "";
+        const metaHtml = `<div class="syfe-kanban__meta" hidden></div>`;
+        const metaBody = cfg.inlineMetadataPosition === "body" ? metaHtml : "";
+        const metaFooter = cfg.inlineMetadataPosition === "footer" ? metaHtml : "";
         return `<div class="syfe-kanban__card${card.done ? " is-done" : ""}" draggable="true" data-card-key="${esc(key)}" data-card-text="${esc(card.text)}" data-item-index="${itemIndex}">
             ${cfg.showCheckboxes ? `<input type="checkbox" class="syfe-kanban__check" data-kanban-act="toggle-card" ${card.done ? "checked" : ""} title="完成/取消完成" />` : ""}
             <div class="syfe-kanban__cardbody">
                 <div class="syfe-kanban__cardtext" data-kanban-act="edit-card" title="双击编辑卡片">${esc(display)}</div>
-                <div class="syfe-kanban__meta" hidden></div>
+                ${tagHtml}
+                ${dateHtml}
+                ${metaBody}
                 ${sub}
                 <div class="syfe-kanban__cardacts">
                     <button class="syfe-kanban__mini" data-kanban-act="edit-date" title="${dates.due ? `到期日 ${esc(dates.due)}（点击修改）` : "添加到期日"}">📅</button>
@@ -427,6 +472,7 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
                     <button class="syfe-kanban__mini" data-kanban-act="duplicate-card" title="复制卡片">⧉</button>
                     <button class="syfe-kanban__mini" data-kanban-act="archive-card" title="归档卡片">🗄</button>
                 </div>
+                ${metaFooter}
             </div>
             <button class="b3-button b3-button--text syfe-kanban__del" data-kanban-act="del-card" title="删除卡片">×</button>
         </div>`;
@@ -443,6 +489,7 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
             const archiveLane = isKanbanArchiveLane(lane);
             const wip = Number(lane.wipLimit) > 0 ? Math.round(Number(lane.wipLimit)) : 0;
             const over = wip > 0 && allCards.length > wip;
+            const collapsed = cfg.collapsedLanes[li] === true;
             const countText = cfg.hideCardCount && !wip ? "" : `${allCards.length}${wip ? `/${wip}` : ""}`;
             const itemsHtml = lane.items.map((item, ii) => {
                 if (item.kind === "raw") {
@@ -458,18 +505,21 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
                 complete ? "is-complete-lane" : "",
                 archiveLane ? "is-archive-lane" : "",
                 over ? "is-wip-exceeded" : "",
+                collapsed ? "is-collapsed" : "",
             ].filter(Boolean).join(" ");
             return `<div class="${laneClass}" data-lane-index="${li}">
                 <div class="syfe-kanban__lanehead">
                     <input class="syfe-kanban__lanetitle" data-kanban-act="lane-title" value="${esc(lane.title)}" title="修改分组名" />
                     <span class="syfe-kanban__lanecount${over ? " is-over" : ""}" title="${allCards.length} 张卡片${wip ? ` / WIP 上限 ${wip}` : ""}">${esc(countText)}</span>
                     <input class="syfe-kanban__wip" type="number" min="0" max="999" step="1" data-kanban-act="lane-wip" value="${wip || ""}" placeholder="WIP" title="WIP 上限（留空不限）" />
+                    <button class="syfe-kanban__laneact${collapsed ? " is-active" : ""}" data-kanban-act="lane-collapse" title="${collapsed ? "展开分组" : "折叠分组"}">${collapsed ? "▸" : "▾"}</button>
                     <button class="syfe-kanban__laneact${complete ? " is-active" : ""}" data-kanban-act="lane-complete" title="完成列标记（**Complete**）">✓</button>
                     <button class="syfe-kanban__laneact" data-kanban-act="lane-left" title="左移分组" ${li === 0 ? "disabled" : ""}>‹</button>
                     <button class="syfe-kanban__laneact" data-kanban-act="lane-right" title="右移分组" ${li === board.lanes.length - 1 ? "disabled" : ""}>›</button>
                     <button class="b3-button b3-button--text syfe-kanban__del" data-kanban-act="del-lane" title="删除分组">×</button>
                 </div>
                 <div class="syfe-kanban__cards">${itemsHtml || (emptyVisible ? `<div class="syfe-kanban__empty">暂无卡片</div>` : "")}</div>
+                ${collapsed ? `<div class="syfe-kanban__collapsed-hint">已折叠 · ${allCards.length} 张卡片</div>` : ""}
                 <div class="syfe-kanban__add">
                     <input class="b3-text-field syfe-kanban__addinput" data-kanban-act="add-input" placeholder="${esc(`添加卡片，支持 ${cfg.dateTrigger}today / ${cfg.timeTrigger}14:30`)}" />
                     <button class="b3-button b3-button--text" data-kanban-act="add-card">+</button>
@@ -510,6 +560,7 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
         lanesEl.style.setProperty("--syfe-kanban-lane-width", `${cfg.laneWidth}px`);
         viewEl.value = viewMode;
         lanesEl.classList.toggle("is-list", viewMode === "list");
+        lanesEl.classList.toggle("is-full-list", viewMode === "list" && cfg.fullListLaneWidth);
         lanesEl.classList.toggle("is-table", viewMode === "table");
         if (viewMode === "table") {
             lanesEl.innerHTML = renderTableHtml(cfg);
@@ -614,6 +665,11 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
                     <label>存储日期格式<input class="b3-text-field" data-set="date-format" value="${esc(cfg.dateFormat)}" /></label>
                     <label>存储时间格式<input class="b3-text-field" data-set="time-format" value="${esc(cfg.timeFormat)}" /></label>
                     <label>显示日期格式<input class="b3-text-field" data-set="date-display-format" value="${esc(cfg.dateDisplayFormat)}" /></label>
+                    <label>日期时间显示格式<input class="b3-text-field" data-set="date-time-display-format" value="${esc(cfg.dateTimeDisplayFormat)}" /></label>
+                    <label class="syfe-kanban__check"><input type="checkbox" data-set="move-dates"${cfg.moveDates ? " checked" : ""} /> 日期从卡片标题剥离为日期徽章</label>
+                    <label class="syfe-kanban__check"><input type="checkbox" data-set="move-tags"${cfg.moveTags ? " checked" : ""} /> 标签从卡片标题剥离为独立标签行</label>
+                    <label class="syfe-kanban__check"><input type="checkbox" data-set="full-list-lane-width"${cfg.fullListLaneWidth ? " checked" : ""} /> 列表视图泳道占满宽度</label>
+                    <label>元数据位置<select class="b3-select" data-set="inline-metadata-position"><option value="body"${cfg.inlineMetadataPosition === "body" ? " selected" : ""}>卡片正文下方</option><option value="footer"${cfg.inlineMetadataPosition === "footer" ? " selected" : ""}>卡片操作栏下方</option></select></label>
                     <label>归档日期格式<input class="b3-text-field" data-set="archive-date-format" value="${esc(cfg.archiveDateFormat)}" /></label>
                     <label>归档日期分隔符<input class="b3-text-field" data-set="archive-date-separator" value="${esc(cfg.archiveDateSeparator)}" /></label>
                     <label>最大归档卡片数（0=不限）<input class="b3-text-field" data-set="max-archive-size" type="number" min="0" value="${cfg.maxArchiveSize}" /></label>
@@ -625,6 +681,12 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
                 <datalist id="syfe-kanban-tpl"></datalist>
                 <label class="syfe-kanban__settings-wide">链接笔记属性（每行 \`key|显示名\`，卡片含 [[笔记]] 时显示属性）
                     <textarea class="b3-text-field" data-set="metadata-keys" rows="3" placeholder="status|状态&#10;priority|优先级">${esc(cfg.metadataKeys.map(m => `${m.key}|${m.label || ""}`).join("\n"))}</textarea>
+                </label>
+                <label class="syfe-kanban__settings-wide">标签颜色（每行 \`#标签 | 文字色 | 背景色\`，支持父标签继承与 CSS 颜色值）
+                    <textarea class="b3-text-field" data-set="tag-colors" rows="3" placeholder="#project | #ffffff | #3575f0&#10;#urgent | #e03131 | #fff0f0">${esc(formatKanbanTagColorLines(cfg.tagColors))}</textarea>
+                </label>
+                <label class="syfe-kanban__settings-wide">日期颜色（每行 \`today / overdue / upcoming / YYYY-MM-DD [HH:mm] | 文字色 | 背景色\`）
+                    <textarea class="b3-text-field" data-set="date-colors" rows="3" placeholder="today | #ffffff | #2f9e44&#10;overdue | #ffffff | #e03131&#10;upcoming | #1971c2 | #e7f5ff">${esc(formatKanbanDateColorLines(cfg.dateColors))}</textarea>
                 </label>
                 <div class="syfe-kanban__settings-actions">
                     <button class="b3-button" data-set-act="ok">保存设置</button>
@@ -666,6 +728,13 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
                 "date-format": inputVal("date-format").trim() || "YYYY-MM-DD",
                 "time-format": inputVal("time-format").trim() || "HH:mm",
                 "date-display-format": inputVal("date-display-format").trim() || "YYYY-MM-DD",
+                "date-time-display-format": inputVal("date-time-display-format").trim() || "YYYY-MM-DD HH:mm",
+                "move-dates": inputChecked("move-dates"),
+                "move-tags": inputChecked("move-tags"),
+                "full-list-lane-width": inputChecked("full-list-lane-width"),
+                "inline-metadata-position": inputVal("inline-metadata-position") === "footer" ? "footer" : "body",
+                "tag-colors": parseKanbanTagColorLines(inputVal("tag-colors")),
+                "date-colors": parseKanbanDateColorLines(inputVal("date-colors")),
                 "archive-date-format": inputVal("archive-date-format").trim() || "YYYY-MM-DD",
                 "archive-date-separator": inputVal("archive-date-separator"),
                 "max-archive-size": Math.max(0, parseInt(inputVal("max-archive-size"), 10) || 0),
@@ -697,6 +766,19 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
         if (act === "add-card" && laneIndex >= 0) {
             ev.preventDefault();
             addCard(laneIndex, laneEl);
+        } else if (act === "filter-tag") {
+            ev.preventDefault();
+            const tag = actEl.dataset.tag || "";
+            if (!tag) return;
+            filterEl.value = `#${tag}`;
+            filterQuery = filterEl.value;
+            renderBoard();
+        } else if (act === "lane-collapse" && laneIndex >= 0) {
+            const cfg = settings();
+            const next = board.lanes.map((_, idx) => idx === laneIndex ? !cfg.collapsedLanes[idx] : cfg.collapsedLanes[idx] === true);
+            setKanbanSettings(board, { "list-collapse": next });
+            dirty = true;
+            renderBoard();
         } else if (act === "edit-card" && cardLoc) {
             const next = await promptDialog("编辑卡片", cardLoc.item.card.text);
             if (next === null) return;
@@ -747,6 +829,8 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
             const count = countKanbanCards({...board, lanes: [lane]});
             if (count > 0 && !window.confirm(`分组「${lane.title}」里还有 ${count} 张卡片，确定删除该分组及卡片？`)) return;
             board.lanes.splice(laneIndex, 1);
+            const collapsedAfterDelete = board.lanes.map((_, idx) => settings().collapsedLanes[idx + (idx >= laneIndex ? 1 : 0)] === true);
+            if (collapsedAfterDelete.some(Boolean)) setKanbanSettings(board, { "list-collapse": collapsedAfterDelete });
             dirty = true;
             renderBoard();
         } else if (act === "lane-complete" && laneIndex >= 0) {
@@ -760,13 +844,19 @@ export async function openKanbanBoardDialog(plugin: any, initialPath?: string, o
             }
             dirty = true;
             renderBoard();
-        } else if (act === "lane-left" && laneIndex >= 0) {
+        } else if (act === "lane-left" && laneIndex > 0) {
+            const collapsed = [...settings().collapsedLanes];
+            [collapsed[laneIndex - 1], collapsed[laneIndex]] = [collapsed[laneIndex] === true, collapsed[laneIndex - 1] === true];
             if (moveKanbanLane(board, laneIndex, laneIndex - 1)) {
+                if (collapsed.some(Boolean)) setKanbanSettings(board, { "list-collapse": collapsed });
                 dirty = true;
                 renderBoard();
             }
-        } else if (act === "lane-right" && laneIndex >= 0) {
+        } else if (act === "lane-right" && laneIndex >= 0 && laneIndex < board.lanes.length - 1) {
+            const collapsed = [...settings().collapsedLanes];
+            [collapsed[laneIndex + 1], collapsed[laneIndex]] = [collapsed[laneIndex] === true, collapsed[laneIndex + 1] === true];
             if (moveKanbanLane(board, laneIndex, laneIndex + 1)) {
+                if (collapsed.some(Boolean)) setKanbanSettings(board, { "list-collapse": collapsed });
                 dirty = true;
                 renderBoard();
             }

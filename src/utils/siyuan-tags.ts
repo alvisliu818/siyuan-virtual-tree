@@ -5,7 +5,7 @@
 // 在 blocks.content 中表现为内联的 `#标签名#`（可出现在段落/标题/列表/表格等块里）。
 // 本文件统一通过 /api/tag/getTag 读标签树、用 SQL LIKE 找包含标签的块/文档，
 // 写标签则通过插入 `#标签#`（块级）来完成，不另存一套标签数据。
-import {querySQL} from "../api/file";
+import {querySQL, renameDocByID} from "../api/file";
 
 function authHeaders(): Record<string, string> {
     const w = window as any;
@@ -39,9 +39,6 @@ export function normalizeTag(raw: string): string {
     return String(raw || "").trim().replace(/^#+/, "").replace(/#+$/, "").trim();
 }
 
-function escapeRegExp(s: string): string {
-    return String(s || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 interface RawTagNode {
     name?: string;
@@ -250,34 +247,197 @@ export async function listDocsForNativeTag(tag: string, includeChildren = true):
     return out;
 }
 
+// 把非标签区域替换为同长占位符，保证后续扫描的偏移量与原文一致：
+// 围栏代码块（``` / ~~~）、行内代码（`...`）、HTML 注释、Markdown 链接目标、块引用标题。
+export function maskNonTagRegions(text: string): string {
+    const source = String(text ?? "");
+    const chars = source.split("");
+    const maskRange = (start: number, end: number) => {
+        for (let i = start; i < end && i < chars.length; i++) {
+            if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = "\u0000";
+        }
+    };
+    // 1) 围栏代码块（按行扫描）
+    let offset = 0;
+    let fenceChar = "";
+    let fenceLen = 0;
+    for (const rawLine of source.split("\n")) {
+        const lineStart = offset;
+        const lineEnd = offset + rawLine.length;
+        offset = lineEnd + 1;
+        if (!fenceChar) {
+            const open = /^\s{0,3}(`{3,}|~{3,})/.exec(rawLine);
+            if (open) {
+                fenceChar = open[1][0];
+                fenceLen = open[1].length;
+                maskRange(lineStart, lineEnd);
+            }
+            continue;
+        }
+        maskRange(lineStart, lineEnd);
+        const close = new RegExp(`^\\s{0,3}${fenceChar === "`" ? "`" : "~"}{${fenceLen},}\\s*$`);
+        if (close.test(rawLine)) {
+            fenceChar = "";
+            fenceLen = 0;
+        }
+    }
+    let masked = chars.join("");
+    // 2) HTML 注释
+    masked = masked.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\r\n]/g, "\u0000"));
+    // 3) 行内代码（成对同长度反引号）
+    {
+        const out = masked.split("");
+        let i = 0;
+        while (i < masked.length) {
+            if (masked[i] !== "`") { i++; continue; }
+            let run = 0;
+            while (i + run < masked.length && masked[i + run] === "`") run++;
+            const ticks = "`".repeat(run);
+            let close = masked.indexOf(ticks, i + run);
+            while (close >= 0 && close + run < masked.length && masked[close + run] === "`") {
+                close = masked.indexOf(ticks, close + run + 1);
+            }
+            if (close < 0) { i += run; continue; }
+            for (let k = i; k < close + run; k++) {
+                if (out[k] !== "\n" && out[k] !== "\r") out[k] = "\u0000";
+            }
+            i = close + run;
+        }
+        masked = out.join("");
+    }
+    // 4) Markdown 链接/图片目标 `](...)` 与 `](...) "title"`，以及块引用 `((id "标题"))`
+    masked = masked.replace(/\]\([^)\n]*\)/g, (m) => "](" + "\u0000".repeat(Math.max(0, m.length - 3)) + ")");
+    masked = masked.replace(/\(\([^)\n]*\)\)/g, (m) => "((" + "\u0000".repeat(Math.max(0, m.length - 4)) + "))");
+    return masked;
+}
+
+export interface ReplaceNativeTagResult {
+    text: string;
+    count: number;
+}
+
+/** 仅替换标签区域之外的思源原生 `#标签#`；includeChildren 时连同 `#from/子标签#` 一起替换。 */
+export function replaceNativeTagTokens(text: string, from: string, to: string, includeChildren = false): ReplaceNativeTagResult {
+    const source = String(text ?? "");
+    const oldTag = normalizeTag(from);
+    const newTag = normalizeTag(to);
+    if (!oldTag || !newTag || oldTag === newTag) return {text: source, count: 0};
+    const masked = maskNonTagRegions(source);
+    const re = /#([^#\n]+?)#/g;
+    let out = "";
+    let last = 0;
+    let count = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(masked))) {
+        const inner = m[1];
+        let mapped: string | null = null;
+        if (inner === oldTag) mapped = newTag;
+        else if (includeChildren && inner.startsWith(`${oldTag}/`)) mapped = `${newTag}${inner.slice(oldTag.length)}`;
+        if (mapped === null) continue;
+        // 原始文本里对应位置必须真的是标签（占位区内的 # 已被清零，不会命中）
+        const start = m.index;
+        const end = m.index + m[0].length;
+        out += source.slice(last, start) + `#${mapped}#`;
+        last = end;
+        count++;
+    }
+    out += source.slice(last);
+    return {text: out, count};
+}
+
+export interface RenameNativeTagResult {
+    blocks: number;
+    pages: string[];
+    errors: string[];
+}
+
+async function renameLegacyTagPageDocs(from: string, to: string, includeChildren: boolean): Promise<string[]> {
+    const oldTitle = safeDocTitle(from);
+    const newTitle = safeDocTitle(to);
+    const renamed: string[] = [];
+    try {
+        const rows = await querySQL(
+            `SELECT id, content FROM blocks WHERE type = 'd' AND (content = '${esc(oldTitle)}'${includeChildren ? ` OR content LIKE '${esc(oldTitle)}%'` : ""}) LIMIT 500`);
+        for (const row of Array.isArray(rows) ? rows : []) {
+            const id = String(row?.id || "");
+            const title = String(row?.content || "");
+            if (!id || !title) continue;
+            if (title !== oldTitle && !(includeChildren && title.startsWith(oldTitle) && title.length > oldTitle.length)) continue;
+            const nextTitle = title === oldTitle ? newTitle : `${newTitle}${title.slice(oldTitle.length)}`;
+            if (nextTitle === title) continue;
+            if (nextTitle !== newTitle) {
+                // 子标签页重命名前检查目标标题是否已被占用（例如旧标签页已存在）
+                const clash = await querySQL(`SELECT id FROM blocks WHERE type = 'd' AND content = '${esc(nextTitle)}' LIMIT 1`);
+                if (Array.isArray(clash) && clash.length && String(clash[0]?.id || "") !== id) continue;
+            } else {
+                const clash = await querySQL(`SELECT id FROM blocks WHERE type = 'd' AND content = '${esc(nextTitle)}' LIMIT 1`);
+                if (Array.isArray(clash) && clash.length && String(clash[0]?.id || "") !== id) continue;
+            }
+            await renameDocByID(id, nextTitle);
+            renamed.push(`${title} → ${nextTitle}`);
+        }
+    } catch {
+        // 标签页迁移失败不影响正文标签重命名
+    }
+    return renamed;
+}
+
+/** 去掉 getBlockKramdown 附带的块 IAL 属性行（`{: id="..." ...}`），只保留 Markdown 正文。 */
+export function stripKramdownBlockIAL(kramdown: string): string {
+    const lines = String(kramdown ?? "").replace(/\r\n?/g, "\n").split("\n");
+    while (lines.length && /^\s*\{:[^}]*\}\s*$/.test(lines[lines.length - 1])) lines.pop();
+    return lines.join("\n").replace(/\s+$/, "");
+}
+
 // 重命名 / 合并：把旧标签的所有出现改成新标签（目标已存在即等价于合并）
 // includeChildren=true 时同时处理后缀子标签（例如 old/子标签 → new/子标签）
-export async function renameNativeTag(oldTag: string, newTag: string, includeChildren = false): Promise<number> {
+// 仅替换反引号/围栏代码/HTML 注释/链接目标之外的 `#标签#`，并迁移同名标签页文档标题。
+export async function renameNativeTagDetailed(oldTag: string, newTag: string, includeChildren = false): Promise<RenameNativeTagResult> {
     const from = normalizeTag(oldTag);
     const to = normalizeTag(newTag);
     if (!from) throw new Error("原标签名为空");
     if (!to) throw new Error("新标签名为空");
-    if (from === to) return 0;
+    if (from === to) return {blocks: 0, pages: [], errors: []};
     const rows = await querySQL(
         `SELECT id, type, content FROM blocks WHERE content LIKE '%#${likeEsc(from)}%' ESCAPE '\\' LIMIT 5000`);
-    if (!Array.isArray(rows) || rows.length === 0) return 0;
-    const re = new RegExp(`#${escapeRegExp(from)}(?:/([^#\\n]+))?#`, "g");
     let changed = 0;
-    for (const r of rows) {
-        // 代码块/数学块/嵌入 HTML 中的 `#...#` 不是真实标签，跳过
-        if (["c", "m", "html"].includes(String(r?.type || ""))) continue;
+    const errors: string[] = [];
+    for (const r of Array.isArray(rows) ? rows : []) {
+        const type = String(r?.type || "");
+        // 代码块/数学块/嵌入 HTML 不是可改写的标签文本；容器块（文档/列表/列表项/引用/超级块）
+        // 的内容与子块重复，只改写叶子正文块，避免同一处标签被重复替换。
+        if (["c", "m", "html", "av", "d", "l", "i", "b", "s"].includes(type)) continue;
         const content = String(r?.content || "");
-        const hasExact = content.includes(`#${from}#`);
-        const reChildren = includeChildren && new RegExp(`#${escapeRegExp(from)}/[^#\\n]+#`).test(content);
-        if (!hasExact && !reChildren) continue;
-        const next = content.replace(re, (_m, child) => (child ? `#${to}/${child}#` : `#${to}#`));
-        if (next === content) continue;
-        await post("/api/block/updateBlock", {id: String(r.id), dataType: "markdown", data: next});
-        changed++;
+        if (!content.includes(`#${from}`)) continue;
+        // SQL 的 blocks.content 会丢失行内代码/链接等 Markdown 结构，优先读取 kramdown 原文替换。
+        let raw = content;
+        try {
+            const k: any = await post("/api/block/getBlockKramdown", {id: String(r.id)});
+            if (k && typeof k.kramdown === "string" && k.kramdown.trim()) {
+                raw = stripKramdownBlockIAL(k.kramdown);
+            }
+        } catch {
+            // 读取不到 kramdown 时退回纯文本内容
+        }
+        if (!raw.includes(`#${from}`)) continue;
+        const res = replaceNativeTagTokens(raw, from, to, includeChildren);
+        if (!res.count || res.text === raw) continue;
+        try {
+            await post("/api/block/updateBlock", {id: String(r.id), dataType: "markdown", data: res.text});
+            changed += res.count;
+        } catch (e) {
+            errors.push(`${String(r.id)}: ${(e as Error)?.message || String(e)}`);
+        }
     }
+    const pages = await renameLegacyTagPageDocs(from, to, includeChildren);
     tagTreeCache = null;
     docCountCache = new Map();
-    return changed;
+    return {blocks: changed, pages, errors};
+}
+
+export async function renameNativeTag(oldTag: string, newTag: string, includeChildren = false): Promise<number> {
+    const res = await renameNativeTagDetailed(oldTag, newTag, includeChildren);
+    return res.blocks;
 }
 
 function safeDocTitle(tag: string): string {
