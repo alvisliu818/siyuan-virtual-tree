@@ -46,6 +46,7 @@
   "openTerminalProfile": "Open Terminal with Profile...",
   "terminalFind": "Terminal: Find",
   "terminalSaveHistory": "Terminal: Save History to File...",
+    "terminalSaveHtml": "Terminal: Save History as HTML...",
   "terminalRename": "Terminal: Rename...",
   "terminalClear": "Terminal: Clear",
   "terminalRestart": "Terminal: Restart",

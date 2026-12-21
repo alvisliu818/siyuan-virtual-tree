@@ -111,7 +111,7 @@ const activeTerminalInstances = new Set<TerminalTabInstance>();
 let lastActiveTerminal: TerminalTabInstance | null = null;
 
 function escapeHTML(s: string): string {
-    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 // 推断插件在磁盘上的目录,供 node-pty 定位其预构建二进制。
@@ -547,6 +547,156 @@ export function buildTerminalTranscript(self: TerminalTabInstance, maxLines = MA
     return lines.length ? lines.join("\n") + "\n" : "";
 }
 
+const TERMINAL_HTML_FG = "#d4d4d4";
+const TERMINAL_HTML_BG = "#111111";
+const ANSI_16_COLORS = [
+    "#000000", "#cd3131", "#0dbc79", "#e5e510", "#2472c8", "#bc3fbc", "#11a8cd", "#e5e5e5",
+    "#666666", "#f14c4c", "#23d18b", "#f5f543", "#3b8eea", "#d670d6", "#29b8db", "#ffffff",
+];
+
+function rgbToHex(r: number, g: number, b: number): string {
+    const hex = (n: number) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, "0");
+    return `#${hex(r)}${hex(g)}${hex(b)}`;
+}
+
+function ansi256ToHex(index: number): string {
+    if (index < 16) return ANSI_16_COLORS[index] || TERMINAL_HTML_FG;
+    if (index < 232) {
+        const n = index - 16;
+        const steps = [0, 95, 135, 175, 215, 255];
+        return rgbToHex(steps[Math.floor(n / 36) % 6], steps[Math.floor(n / 6) % 6], steps[n % 6]);
+    }
+    const v = 8 + (index - 232) * 10;
+    return rgbToHex(v, v, v);
+}
+
+function cellColor(cell: any, which: "fg" | "bg"): string | null {
+    try {
+        const isDefault = which === "fg" ? cell.isFgDefault?.() : cell.isBgDefault?.();
+        if (isDefault !== false) return null;
+        const isRGB = which === "fg" ? cell.isFgRGB?.() : cell.isBgRGB?.();
+        const isPalette = which === "fg" ? cell.isFgPalette?.() : cell.isBgPalette?.();
+        const raw = Number(which === "fg" ? cell.getFgColor?.() : cell.getBgColor?.());
+        if (!Number.isFinite(raw)) return null;
+        if (isRGB) return rgbToHex((raw >> 16) & 255, (raw >> 8) & 255, raw & 255);
+        if (isPalette) return ansi256ToHex(raw);
+    } catch {
+        // 旧版/异常 cell 忽略颜色
+    }
+    return null;
+}
+
+function terminalCellStyle(cell: any): string {
+    let style = "";
+    let fg = cellColor(cell, "fg");
+    let bg = cellColor(cell, "bg");
+    if (cell.isInverse?.()) {
+        const nextFg = bg ?? TERMINAL_HTML_BG;
+        const nextBg = fg ?? TERMINAL_HTML_FG;
+        fg = nextFg;
+        bg = nextBg;
+    }
+    if (cell.isBold?.()) style += "font-weight:700;";
+    if (cell.isItalic?.()) style += "font-style:italic;";
+    if (cell.isDim?.()) style += "opacity:.65;";
+    const decorations: string[] = [];
+    if (cell.isUnderline?.()) decorations.push("underline");
+    if (cell.isStrikethrough?.()) decorations.push("line-through");
+    if (decorations.length) style += `text-decoration:${decorations.join(" ")};`;
+    if (fg) style += `color:${fg};`;
+    if (bg) style += `background-color:${bg};`;
+    return style;
+}
+
+function bufferLineToHtml(line: any): string {
+    const cells: Array<{cell: any; text: string}> = [];
+    const length = Number(line?.length) || 0;
+    for (let x = 0; x < length; x++) {
+        const cell = line.getCell?.(x);
+        if (!cell) continue;
+        const width = cell.getWidth?.();
+        if (width === 0) continue;
+        cells.push({cell, text: String(cell.getChars?.() ?? "") || " "});
+    }
+    let end = cells.length;
+    while (end > 0 && !cells[end - 1].text.trim()) end--;
+    let html = "";
+    let currentStyle = "";
+    let currentText = "";
+    const flush = () => {
+        if (!currentText) return;
+        html += currentStyle
+            ? `<span style="${currentStyle}">${escapeHTML(currentText)}</span>`
+            : escapeHTML(currentText);
+        currentText = "";
+    };
+    for (let i = 0; i < end; i++) {
+        const {cell, text} = cells[i];
+        const style = terminalCellStyle(cell);
+        if (style !== currentStyle) {
+            flush();
+            currentStyle = style;
+        }
+        currentText += text;
+    }
+    flush();
+    return html;
+}
+
+/** 把终端回滚缓冲区导出为保留 ANSI 配色/粗斜体/下划线/反显的独立 HTML（参考 terminal Save as HTML）。 */
+export function buildTerminalTranscriptHtml(self: TerminalTabInstance, maxLines = 100000): string {
+    if (!self._term) return "";
+    const buf = self._term.buffer.active;
+    const rows: Array<{html: string; blank: boolean; wrapped: boolean}> = [];
+    for (let i = 0; i < buf.length; i++) {
+        const line = buf.getLine(i);
+        if (!line) continue;
+        const blank = !String(line.translateToString?.(true) ?? "").trim();
+        rows.push({html: blank ? "" : bufferLineToHtml(line), blank, wrapped: !!line.isWrapped});
+    }
+    while (rows.length && rows[rows.length - 1].blank) rows.pop();
+    if (!rows.length) return "";
+    const logical: string[] = [];
+    for (const row of rows) {
+        if (row.wrapped && logical.length) {
+            if (row.html) logical[logical.length - 1] += row.html;
+        } else {
+            logical.push(row.html);
+        }
+    }
+    const limit = maxLines > 0 ? maxLines : 100000;
+    const lines = logical.length > limit ? logical.slice(-limit) : logical;
+    if (!lines.length) return "";
+    const rawTitle = self._customTitle || self._profile?.name || basename(self._cwd || self.data?.cwd || "/data") || "终端";
+    const title = escapeHTML(rawTitle);
+    const exportedAt = new Date().toLocaleString("zh-CN", {hour12: false});
+    const body = lines.map(line => `<div class="term-line">${line || "<br>"}</div>`).join("\n");
+    return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} - 终端历史</title>
+<style>
+html, body { margin: 0; padding: 0; background: ${TERMINAL_HTML_BG}; }
+body { color: ${TERMINAL_HTML_FG}; padding: 16px; }
+.term-wrap { max-width: 100%; overflow-x: auto; }
+.term-lines {
+    margin: 0; padding: 0; color: ${TERMINAL_HTML_FG}; background: ${TERMINAL_HTML_BG};
+    font-family: "Cascadia Mono", "Consolas", "SFMono-Regular", "Menlo", "DejaVu Sans Mono", monospace;
+    font-size: 13px; line-height: 1.38; tab-size: 4; white-space: pre;
+}
+.term-line { min-height: 1.38em; }
+.term-footer { margin-top: 12px; color: #888; font: 11px/1.5 system-ui, sans-serif; }
+</style>
+</head>
+<body>
+<div class="term-wrap"><div class="term-lines" role="log" aria-label="${title}">${body}</div></div>
+<div class="term-footer">siyuan-virtual-tree · 终端快照 · ${escapeHTML(exportedAt)}</div>
+</body>
+</html>`;
+}
+
 export async function saveTerminalTranscriptToFile(self: TerminalTabInstance, path: string): Promise<string> {
     const text = buildTerminalTranscript(self, 100000);
     if (!text) throw new Error("终端当前没有可保存的内容");
@@ -555,7 +705,19 @@ export async function saveTerminalTranscriptToFile(self: TerminalTabInstance, pa
     return normalized;
 }
 
-function openSaveHistoryDialog(self: TerminalTabInstance): void {
+export async function saveTerminalTranscriptHtmlToFile(self: TerminalTabInstance, path: string): Promise<string> {
+    const html = buildTerminalTranscriptHtml(self, 100000);
+    if (!html) throw new Error("终端当前没有可保存的内容");
+    let normalized = String(path || "").trim() || "terminal-history.html";
+    if (!normalized.startsWith("/")) normalized = `/data/${normalized}`;
+    if (!/\.html?$/i.test(normalized)) normalized += ".html";
+    await writeFile(normalized, html);
+    return normalized;
+}
+
+type TerminalSaveFormat = "text" | "html";
+
+function openSaveHistoryDialog(self: TerminalTabInstance, initialFormat: TerminalSaveFormat = "text"): void {
     if (!self._term) {
         showMessage("终端尚未初始化", 2000, "error");
         return;
@@ -568,14 +730,25 @@ function openSaveHistoryDialog(self: TerminalTabInstance): void {
     const d = new Date();
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
-    const defaultPath = `/data/terminal-history-${stamp}.txt`;
+    let format: TerminalSaveFormat = initialFormat;
+    const ext = () => format === "html" ? "html" : "txt";
+    const defaultBase = `/data/terminal-history-${stamp}`;
+    const defaultPath = `${defaultBase}.${ext()}`;
+    const descFor = () => format === "html"
+        ? `将导出全部回滚缓冲区（保留 ANSI 配色/粗斜体/下划线/反显）为独立 HTML，共 ${count} 行。`
+        : `将导出全部回滚缓冲区文本，共 ${count} 行。`;
     const dialog = new Dialog({
-        title: "保存终端历史为文件",
+        title: initialFormat === "html" ? "保存终端历史为 HTML" : "保存终端历史为文件",
         content: `<div class="b3-dialog__content">
             <div class="b3-dialog__form">
+                <label class="b3-label">保存格式</label>
+                <select class="b3-select fn__block syfe-terminal__save-format">
+                    <option value="text"${format === "text" ? " selected" : ""}>纯文本 (.txt)</option>
+                    <option value="html"${format === "html" ? " selected" : ""}>HTML (.html，保留终端配色)</option>
+                </select>
                 <label class="b3-label">保存路径（/data 下相对路径或完整路径）</label>
                 <input class="b3-text-field fn__block syfe-terminal__save-path" value="${escapeHTML(defaultPath)}">
-                <div class="b3-label__text">将导出全部回滚缓冲区文本，共 ${count} 行。</div>
+                <div class="b3-label__text syfe-terminal__save-desc">${escapeHTML(descFor())}</div>
             </div>
         </div>
         <div class="b3-dialog__action">
@@ -583,15 +756,28 @@ function openSaveHistoryDialog(self: TerminalTabInstance): void {
             <button class="b3-button b3-button--text">保存</button>
         </div>`,
     });
+    const formatSelect = dialog.element.querySelector(".syfe-terminal__save-format") as HTMLSelectElement;
     const pathInput = dialog.element.querySelector(".syfe-terminal__save-path") as HTMLInputElement;
+    const descEl = dialog.element.querySelector(".syfe-terminal__save-desc") as HTMLElement;
     const cancelBtn = dialog.element.querySelector(".b3-button--cancel") as HTMLButtonElement;
     const saveBtn = dialog.element.querySelector(".b3-button--text") as HTMLButtonElement;
+    formatSelect?.addEventListener("change", () => {
+        const next = formatSelect.value === "html" ? "html" : "text";
+        if (next === format) return;
+        format = next;
+        const current = pathInput?.value.trim() || defaultPath;
+        const base = current.replace(/\.(?:txt|html?)$/i, "") || defaultBase;
+        if (pathInput) pathInput.value = `${base}.${ext()}`;
+        if (descEl) descEl.textContent = descFor();
+    });
     cancelBtn?.addEventListener("click", () => dialog.destroy());
     saveBtn?.addEventListener("click", async () => {
         const target = pathInput?.value.trim() || defaultPath;
         saveBtn.disabled = true;
         try {
-            const saved = await saveTerminalTranscriptToFile(self, target);
+            const saved = format === "html"
+                ? await saveTerminalTranscriptHtmlToFile(self, target)
+                : await saveTerminalTranscriptToFile(self, target);
             dialog.destroy();
             showMessage(`终端历史已保存：${saved}`, 3000, "info");
         } catch (e: any) {
@@ -863,6 +1049,10 @@ function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBu
     menu.addItem({
         label: "保存历史为文件…",
         click: () => openSaveHistoryDialog(self),
+    });
+    menu.addItem({
+        label: "保存为 HTML…",
+        click: () => openSaveHistoryDialog(self, "html"),
     });
     menu.open({x: e.clientX, y: e.clientY});
 }
@@ -1563,6 +1753,18 @@ export async function saveActiveTerminalHistoryForTest(path: string): Promise<st
     return saveTerminalTranscriptToFile(inst, path);
 }
 
+export async function saveActiveTerminalHtmlForTest(path: string): Promise<string> {
+    const inst = getActiveTerminalInstance();
+    if (!inst) throw new Error("没有活动终端");
+    return saveTerminalTranscriptHtmlToFile(inst, path);
+}
+
+export function buildActiveTerminalHtmlForTest(): string {
+    const inst = getActiveTerminalInstance();
+    if (!inst) throw new Error("没有活动终端");
+    return buildTerminalTranscriptHtml(inst, 100000);
+}
+
 export function openSaveActiveTerminalHistoryDialog(plugin?: IPluginForTerminalTab): void {
     const inst = getActiveTerminalInstance(plugin);
     if (!inst) {
@@ -1570,6 +1772,15 @@ export function openSaveActiveTerminalHistoryDialog(plugin?: IPluginForTerminalT
         return;
     }
     openSaveHistoryDialog(inst);
+}
+
+export function openSaveActiveTerminalHtmlDialog(plugin?: IPluginForTerminalTab): void {
+    const inst = getActiveTerminalInstance(plugin);
+    if (!inst) {
+        showMessage("没有打开的终端", 2200, "info");
+        return;
+    }
+    openSaveHistoryDialog(inst, "html");
 }
 
 export function selectActiveTerminalFromPluginForTest(plugin: IPluginForTerminalTab): boolean {

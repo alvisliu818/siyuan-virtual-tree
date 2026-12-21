@@ -181,11 +181,14 @@ import {
     restartActiveTerminal,
     closeActiveTerminal,
     openSaveActiveTerminalHistoryDialog,
+    openSaveActiveTerminalHtmlDialog,
     getTerminalTestState,
     openFindInActiveTerminalForTest,
     stepFindInActiveTerminalForTest,
     closeFindInActiveTerminalForTest,
     saveActiveTerminalHistoryForTest,
+    saveActiveTerminalHtmlForTest,
+    buildActiveTerminalHtmlForTest,
     selectActiveTerminalFromPluginForTest,
     renameActiveTerminalForTest,
     terminalMarkdownLinksForTest,
@@ -5354,6 +5357,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openSaveActiveTerminalHistoryDialog(this as any),
         });
         this.addCommand({
+            langKey: "terminalSaveHtml",
+            hotkey: "",
+            callback: () => openSaveActiveTerminalHtmlDialog(this as any),
+        });
+        this.addCommand({
             langKey: "terminalRename",
             hotkey: "",
             callback: () => openTerminalRenameInActive(this as any),
@@ -9746,6 +9754,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     scrollActiveTerminalForTest(lines: number): boolean {
         selectActiveTerminalFromPluginForTest(this as any);
         return scrollActiveTerminalForTest(lines);
+    }
+
+    buildActiveTerminalHtmlForTest(): string {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return buildActiveTerminalHtmlForTest();
+    }
+
+    saveActiveTerminalHtmlForTest(path: string): Promise<string> {
+        selectActiveTerminalFromPluginForTest(this as any);
+        return saveActiveTerminalHtmlForTest(path);
     }
 
     openTerminalRenameDialogForTest(): boolean {

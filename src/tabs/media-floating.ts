@@ -7,7 +7,7 @@
 //     <video>/<audio> 节点移动到悬浮窗里继续播放；可返回原页签、在新页签续播或关闭。
 import {showMessage} from "siyuan";
 import type {MediaKind} from "../constants";
-import {loadMediaPrefs, saveMediaPrefs} from "../utils/media-prefs";
+import {clampFloatVideoHeight, clampFloatVideoWidth, loadMediaPrefs, MIN_FLOAT_VIDEO_WIDTH, saveMediaPrefs} from "../utils/media-prefs";
 
 export interface FloatingOwner {
     /** 媒体页签实例（可选；关闭页签后被移出文档时仍会保留引用） */
@@ -277,6 +277,23 @@ export function hasFloatingForTab(tab: any): boolean {
     return !!(current && current.owner.tab === tab);
 }
 
+function applyFloatingVideoGeometry(root: HTMLElement, stage: HTMLElement): void {
+    const prefs = loadMediaPrefs();
+    const width = clampFloatVideoWidth(prefs.floatVideoWidth);
+    const maxWidth = Math.max(MIN_FLOAT_VIDEO_WIDTH, window.innerWidth - 16);
+    root.style.width = `${Math.min(width, maxWidth)}px`;
+    stage.style.height = `${clampFloatVideoHeight(prefs.floatVideoHeight)}px`;
+    stage.style.maxHeight = "none";
+}
+
+/** 媒体设置保存后即时应用到当前独占悬浮视频（尺寸与右下角缩放开关，参考 audio-player refreshPresentation）。 */
+export function applyFloatingMediaPrefs(): void {
+    if (!current || current.mode !== "owned" || current.owner.kind !== "video") return;
+    applyFloatingVideoGeometry(current.root, current.stage);
+    const handle = current.root.querySelector<HTMLElement>(".syfe-media-float__resize");
+    if (handle) handle.hidden = !loadMediaPrefs().videoResizeEnabled;
+}
+
 function buildOverlay(mode: "owned" | "controller", owner: FloatingOwner): FloatingEntry {
     const root = document.createElement("div");
     root.className = `syfe-media-float syfe-media-float--${mode}`;
@@ -366,27 +383,25 @@ function buildOverlay(mode: "owned" | "controller", owner: FloatingOwner): Float
     // 独占视频悬浮窗支持拖动右下角缩放，并记住尺寸（audio-player Floating Player）
     if (mode === "owned" && owner.kind === "video") {
         root.classList.add("syfe-media-float--resizable");
-        const savedSize = loadMediaPrefs();
-        if (savedSize.floatVideoWidth) root.style.width = `${savedSize.floatVideoWidth}px`;
-        if (savedSize.floatVideoHeight) {
-            entry.stage.style.height = `${savedSize.floatVideoHeight}px`;
-            entry.stage.style.maxHeight = "none";
-        }
+        const savedPrefs = loadMediaPrefs();
+        applyFloatingVideoGeometry(root, entry.stage);
         const resizeHandle = document.createElement("div");
         resizeHandle.className = "syfe-media-float__resize";
         resizeHandle.dataset.floatResize = "1";
         resizeHandle.title = "拖动调整悬浮视频大小";
+        resizeHandle.hidden = !savedPrefs.videoResizeEnabled;
         root.appendChild(resizeHandle);
         let resizing = false;
         let rx = 0, ry = 0, startW = 0, startH = 0;
         const onResizeDown = (e: PointerEvent) => {
+            if (!loadMediaPrefs().videoResizeEnabled) return;
             resizing = true;
             rx = e.clientX;
             ry = e.clientY;
             const rect = root.getBoundingClientRect();
             const stageRect = entry.stage.getBoundingClientRect();
             startW = rect.width;
-            startH = stageRect.height || 240;
+            startH = stageRect.height || loadMediaPrefs().floatVideoHeight;
             resizeHandle.setPointerCapture?.(e.pointerId);
             e.preventDefault();
             e.stopPropagation();

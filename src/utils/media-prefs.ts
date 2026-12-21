@@ -63,9 +63,11 @@ export interface MediaPrefs {
     leaveVideo: MediaLeaveBehavior;
     /** 动作 id → 规范化后的键位（空串 = 禁用该快捷键） */
     shortcuts: Record<MediaShortcutAction, string>;
-    /** 悬浮视频窗口尺寸（拖动缩放手柄后记忆） */
-    floatVideoWidth?: number;
-    floatVideoHeight?: number;
+    /** 悬浮视频窗口尺寸（与参考 audio-player videoPlayerWidth/Height 对齐，默认 480×320） */
+    floatVideoWidth: number;
+    floatVideoHeight: number;
+    /** 是否允许拖拽悬浮视频右下角调整尺寸（参考 videoResizeEnabled） */
+    videoResizeEnabled: boolean;
     /** 音频页签是否显示增强波形（参考 audio-recorder Waveform） */
     showWaveform: boolean;
     /** 音频页签是否开启实时语音增强（参考 audio-recorder LiveVoiceBoost） */
@@ -75,6 +77,30 @@ export interface MediaPrefs {
 const STORAGE_KEY = "syfe-media-prefs-v1";
 const VALID_LEAVE: MediaLeaveBehavior[] = ["keep", "pause", "stop"];
 
+export const DEFAULT_FLOAT_VIDEO_WIDTH = 480;
+export const DEFAULT_FLOAT_VIDEO_HEIGHT = 320;
+export const MIN_FLOAT_VIDEO_WIDTH = 120;
+export const MAX_FLOAT_VIDEO_WIDTH = 1200;
+export const MIN_FLOAT_VIDEO_HEIGHT = 192;
+export const MAX_FLOAT_VIDEO_HEIGHT = 800;
+
+function normalizeFloatDimension(value: unknown, min: number, max: number, fallback: number): number {
+    let n: number;
+    if (typeof value === "number") n = value;
+    else if (typeof value === "string" && value.trim()) n = Number(value);
+    else return fallback;
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+}
+
+export function clampFloatVideoWidth(value: unknown): number {
+    return normalizeFloatDimension(value, MIN_FLOAT_VIDEO_WIDTH, MAX_FLOAT_VIDEO_WIDTH, DEFAULT_FLOAT_VIDEO_WIDTH);
+}
+
+export function clampFloatVideoHeight(value: unknown): number {
+    return normalizeFloatDimension(value, MIN_FLOAT_VIDEO_HEIGHT, MAX_FLOAT_VIDEO_HEIGHT, DEFAULT_FLOAT_VIDEO_HEIGHT);
+}
+
 export const DEFAULT_MEDIA_PREFS: MediaPrefs = {
     endMode: "pause",
     videoRatio: "auto",
@@ -82,6 +108,9 @@ export const DEFAULT_MEDIA_PREFS: MediaPrefs = {
     leaveAudio: "keep",
     leaveVideo: "keep",
     shortcuts: defaultMediaShortcuts(),
+    floatVideoWidth: DEFAULT_FLOAT_VIDEO_WIDTH,
+    floatVideoHeight: DEFAULT_FLOAT_VIDEO_HEIGHT,
+    videoResizeEnabled: true,
     showWaveform: true,
     voiceBoost: false,
 };
@@ -104,12 +133,9 @@ export function normalizeMediaPrefs(raw: any): MediaPrefs {
             out.shortcuts[def.id] = typeof saved === "string" ? normalizeHotkeyText(saved) : def.defaultKey;
         }
     }
-    if (typeof raw.floatVideoWidth === "number" && isFinite(raw.floatVideoWidth) && raw.floatVideoWidth > 0) {
-        out.floatVideoWidth = Math.max(160, Math.round(raw.floatVideoWidth));
-    }
-    if (typeof raw.floatVideoHeight === "number" && isFinite(raw.floatVideoHeight) && raw.floatVideoHeight > 0) {
-        out.floatVideoHeight = Math.max(80, Math.round(raw.floatVideoHeight));
-    }
+    out.floatVideoWidth = clampFloatVideoWidth(raw.floatVideoWidth);
+    out.floatVideoHeight = clampFloatVideoHeight(raw.floatVideoHeight);
+    if (typeof raw.videoResizeEnabled === "boolean") out.videoResizeEnabled = raw.videoResizeEnabled;
     if (typeof raw.showWaveform === "boolean") out.showWaveform = raw.showWaveform;
     if (typeof raw.voiceBoost === "boolean") out.voiceBoost = raw.voiceBoost;
     return out;
