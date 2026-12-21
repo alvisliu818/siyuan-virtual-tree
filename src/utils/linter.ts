@@ -88,16 +88,16 @@ export interface LinterRuleDef {
 export const LINTER_RULES: LinterRuleDef[] = [
     {id: "frontmatterSpacing", label: "YAML 冒号/空白规范", description: "frontmatter 的 `键:值` 规范成 `键: 值`，去掉行尾空白；不改变嵌套结构", group: "YAML Frontmatter", defaultOn: true},
     {id: "frontmatterDuplicate", label: "移除重复 YAML 键", description: "同一个顶层键出现多次时只保留最后一项（含其缩进内容）", group: "YAML Frontmatter", defaultOn: true},
-    {id: "frontmatterSort", label: "YAML 键按字母排序", description: "对 frontmatter 顶层键排序；缩进内容与注释随所属键一起移动", group: "YAML Frontmatter", defaultOn: false},
-    {id: "frontmatterCompact", label: "YAML 压缩空行与行尾空白", description: "去掉 frontmatter 内部的空行和行尾空白，关闭 `---` 后统一保留一个空行", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterSort", label: "YAML 键排序（优先键/升降序）", description: "按配置把优先键置顶（按列表顺序），其余键可按字母升序/降序或保持原序；缩进内容与注释随所属键一起移动", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterCompact", label: "YAML 压缩边界空行与行尾空白", description: "压缩 frontmatter 首尾多余空行并清理行尾空白；开启「删除内部空行」后再移除 YAML 内部空行", group: "YAML Frontmatter", defaultOn: false},
     {id: "frontmatterTagsFormat", label: "YAML tags 去掉 #", description: "移除 frontmatter 的 tags / tag 数组值前面的 `#`，避免 Obsidian 将 `#tag` 识别为无效标签", group: "YAML Frontmatter", defaultOn: true},
     {id: "frontmatterArrayDedupe", label: "YAML 数组去重", description: "对 YAML 数组与块列表（如 tags / aliases）按区分大小写去重，保留首次出现的值", group: "YAML Frontmatter", defaultOn: false},
     {id: "frontmatterArraySort", label: "YAML 数组排序", description: "对 YAML 数组与块列表按字母顺序排序，保留原有单行/多行写法", group: "YAML Frontmatter", defaultOn: false},
-    {id: "frontmatterInsertAttributes", label: "补齐 aliases / tags 字段", description: "在已有 frontmatter 中补上缺失的 `aliases: []` 与 `tags: []` 字段，不创建新的 frontmatter", group: "YAML Frontmatter", defaultOn: false},
+    {id: "frontmatterInsertAttributes", label: "补齐 frontmatter 属性", description: "按配置的属性行（默认 `aliases: []` / `tags: []`，可自定义多行 `key: value`）在已有 frontmatter 顶部补上缺失键；不创建新的 frontmatter", group: "YAML Frontmatter", defaultOn: false},
     {id: "yamlTitleAlias", label: "把标题写入 YAML aliases", description: "取第一个 H1 标题（没有 H1 时取文件名）追加到 frontmatter 的 aliases 中；可保留原数组写法、移除与文件名相同的别名、通过辅助键追踪旧标题，以及清空后删除 aliases 键", group: "YAML Frontmatter", defaultOn: false},
     {id: "yamlTitle", label: "把标题写入 YAML title", description: "按设置取第一个 H1 或文件名写入 frontmatter 的标题键（默认 title，可自定义键名与模式）；已有则更新，无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
     {id: "escapeYamlSpecialCharacters", label: "YAML 值特殊字符转义", description: "对包含 `: `、单引号或双引号的 YAML 标量值自动加双引号并转义；可额外转义单行数组元素；跳过已加引号与块标量", group: "YAML Frontmatter", defaultOn: false},
-    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入创建/修改时间键（可自定义键名与格式、分别开关创建/修改时间、支持转成 UTC；已有创建时间则保留、修改时间每次格式化更新）；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入创建/修改时间键（可自定义键名与格式、分别开关创建/修改时间、支持转成 UTC 与 file-system/frontmatter、user-or-linter-edits 来源口径）；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
     {id: "moveInlineFieldsToYaml", label: "Dataview 行内字段移入 YAML", description: "把整行 `key:: value` 与正文里的 `[key:: value]` / `(key:: value)` 移入 frontmatter；可选择移入后删除/保留原文/保留值，已存在键可跳过/合并到列表/覆盖，并支持忽略指定键；跳过列表项、任务、引用块、代码", group: "YAML Frontmatter", defaultOn: false},
     {id: "removeYamlKeys", label: "移除指定 YAML 键", description: "删除 frontmatter 中配置的顶层键及其缩进内容（在下方「YAML 键」中输入，逗号或换行分隔；支持带冒号的键名）", group: "YAML Frontmatter", defaultOn: false},
     {id: "forceYamlEscape", label: "强制给指定 YAML 值加引号", description: "把配置的 YAML 标量键值强制写成双引号或单引号（跳过数组、多行块、空值与嵌套结构）；在下方填写键名", group: "YAML Frontmatter", defaultOn: false},
@@ -233,6 +233,17 @@ export interface LinterOptions {
     yamlTimestampConvertUtc: boolean;
     yamlTimestampWriteCreated: boolean;
     yamlTimestampWriteModified: boolean;
+    /** yamlTimestamps（参考 yaml-timestamp sourceOfTruth）：创建/修改时间的取值口径。 */
+    yamlTimestampCreatedSourceOfTruth: "file-system" | "frontmatter";
+    yamlTimestampModifiedSourceOfTruth: "file-system" | "user-or-linter-edits";
+    /** compact-yaml.innerNewLines：是否删除 YAML 内部空行（false 时只压边界空行）。 */
+    compactYamlInnerNewLines: boolean;
+    /** insert-yaml-attributes.textToInsert：补齐 frontmatter 缺失属性时插入的 `key: value` 行。 */
+    yamlInsertAttributes: string[];
+    /** yaml-key-sort：优先置顶键顺序、其他键排序方式与优先键是否置顶。 */
+    yamlSortPriorityKeys: string[];
+    yamlSortOrderOtherKeys: "none" | "ascending" | "descending";
+    yamlSortPriorityAtStart: boolean;
     /** moveTagsToYaml：正文标签保留方式与忽略标签列表。 */
     moveTagsHandleExisting: "nothing" | "remove-hashtag" | "remove-tag";
     moveTagsIgnore: string[];
@@ -283,6 +294,13 @@ export function defaultLinterOptions(): LinterOptions {
         yamlTimestampConvertUtc: false,
         yamlTimestampWriteCreated: true,
         yamlTimestampWriteModified: true,
+        yamlTimestampCreatedSourceOfTruth: "file-system",
+        yamlTimestampModifiedSourceOfTruth: "file-system",
+        compactYamlInnerNewLines: false,
+        yamlInsertAttributes: ["aliases: []", "tags: []"],
+        yamlSortPriorityKeys: [],
+        yamlSortOrderOtherKeys: "ascending",
+        yamlSortPriorityAtStart: true,
         moveTagsHandleExisting: "nothing",
         moveTagsIgnore: [],
     };
@@ -365,6 +383,28 @@ export function normalizeLinterOptions(raw: any): LinterOptions {
     opt.yamlTimestampConvertUtc = raw.yamlTimestampConvertUtc === true;
     opt.yamlTimestampWriteCreated = raw.yamlTimestampWriteCreated !== false;
     opt.yamlTimestampWriteModified = raw.yamlTimestampWriteModified !== false;
+    opt.yamlTimestampCreatedSourceOfTruth = raw.yamlTimestampCreatedSourceOfTruth === "frontmatter" ? "frontmatter" : "file-system";
+    opt.yamlTimestampModifiedSourceOfTruth = raw.yamlTimestampModifiedSourceOfTruth === "user-or-linter-edits"
+        ? "user-or-linter-edits"
+        : "file-system";
+    opt.compactYamlInnerNewLines = raw.compactYamlInnerNewLines === true;
+    if (raw.yamlInsertAttributes !== undefined) {
+        const rawAttrs = Array.isArray(raw.yamlInsertAttributes)
+            ? raw.yamlInsertAttributes
+            : typeof raw.yamlInsertAttributes === "string"
+                ? raw.yamlInsertAttributes.split(/\r?\n/)
+                : [];
+        opt.yamlInsertAttributes = rawAttrs
+            .map((line: unknown) => String(line ?? "").trim())
+            .filter((line: string) => !!line)
+            .map((line: string) => (line.includes(":") ? line : `${line}:`))
+            .slice(0, 40);
+    }
+    opt.yamlSortPriorityKeys = normalizeStringList(raw.yamlSortPriorityKeys).map(k => k.replace(/:$/, "").trim()).filter(Boolean);
+    opt.yamlSortOrderOtherKeys = ["none", "descending"].includes(raw.yamlSortOrderOtherKeys)
+        ? raw.yamlSortOrderOtherKeys
+        : "ascending";
+    opt.yamlSortPriorityAtStart = raw.yamlSortPriorityAtStart !== false;
     opt.moveTagsHandleExisting = ["remove-hashtag", "remove-tag"].includes(raw.moveTagsHandleExisting)
         ? raw.moveTagsHandleExisting
         : "nothing";
@@ -667,14 +707,20 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
     if (fmLines.length < 2) return fmLines;
     const open = fmLines[0];
     const close = fmLines[fmLines.length - 1];
-    const inner = fmLines.slice(1, -1);
+    let inner = fmLines.slice(1, -1);
+    const opt = cfg.options || defaultLinterOptions();
+    if (cfg.frontmatterCompact) {
+        // 参考 compact-yaml：始终压缩 frontmatter 边界空行；内部空行仅在 innerNewLines=true 时删除。
+        while (inner.length && inner[0].trim() === "") inner.shift();
+        while (inner.length && inner[inner.length - 1].trim() === "") inner.pop();
+    }
 
     const preamble: string[] = [];
     let blocks: FmBlock[] = [];
     let cur: FmBlock | null = null;
 
     for (const raw of inner) {
-        if (cfg.frontmatterCompact && raw.trim() === "") continue;
+        if (cfg.frontmatterCompact && opt.compactYamlInnerNewLines && raw.trim() === "") continue;
         let line = raw;
         if (cfg.frontmatterCompact) line = line.replace(/[ \t]+$/, "");
         if (cfg.frontmatterSpacing) {
@@ -703,17 +749,30 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
         blocks = blocks.filter((b, i) => lastIndex.get(b.key.toLowerCase()) === i);
     }
     if (cfg.removeYamlKeys) {
-        const remove = new Set((cfg.options?.yamlKeysToRemove || []).map(k => k.replace(/:$/, "").trim().toLowerCase()));
+        const remove = new Set((opt.yamlKeysToRemove || []).map(k => k.replace(/:$/, "").trim().toLowerCase()));
         if (remove.size) blocks = blocks.filter(b => !remove.has(b.key.toLowerCase()));
     }
     if (cfg.frontmatterInsertAttributes) {
         const present = new Set(blocks.map(b => b.key.toLowerCase()));
-        if (!present.has("aliases") && !present.has("alias")) {
-            blocks.push({key: "aliases", lines: ["aliases: []"]});
+        const hasKey = (lower: string) => {
+            if (present.has(lower)) return true;
+            if (lower === "aliases" || lower === "alias") return present.has("aliases") || present.has("alias");
+            if (lower === "tags" || lower === "tag") return present.has("tags") || present.has("tag");
+            return false;
+        };
+        const additions: FmBlock[] = [];
+        for (const rawAttr of opt.yamlInsertAttributes || []) {
+            const line = String(rawAttr || "").trim();
+            if (!line || line.startsWith("#")) continue;
+            const m = /^([^:#]+?)\s*:/.exec(line);
+            if (!m) continue;
+            const key = m[1].trim();
+            const lower = key.toLowerCase();
+            if (!key || hasKey(lower)) continue;
+            additions.push({key, lines: [line.includes(":") ? line : `${key}:`]});
+            present.add(lower);
         }
-        if (!present.has("tags") && !present.has("tag")) {
-            blocks.push({key: "tags", lines: ["tags: []"]});
-        }
+        if (additions.length) blocks = [...additions, ...blocks];
     }
     if (cfg.frontmatterTagsFormat) {
         for (const block of blocks) {
@@ -722,7 +781,35 @@ function applyFrontmatter(fmLines: string[], cfg: LinterConfig): string[] {
         }
     }
     if (cfg.frontmatterSort) {
-        blocks = blocks.slice().sort((a, b) => a.key.localeCompare(b.key, "en"));
+        const cmp = (a: FmBlock, b: FmBlock) => a.key.localeCompare(b.key, "en");
+        const order = opt.yamlSortOrderOtherKeys;
+        const priority = (opt.yamlSortPriorityKeys || []).map(k => k.replace(/:$/, "").trim().toLowerCase()).filter(Boolean);
+        if (!priority.length) {
+            if (order !== "none") blocks = blocks.slice().sort(order === "descending" ? (a, b) => cmp(b, a) : cmp);
+        } else if (opt.yamlSortPriorityAtStart !== false) {
+            const used = new Set<FmBlock>();
+            const top: FmBlock[] = [];
+            for (const key of priority) {
+                const found = blocks.find(b => !used.has(b) && b.key.toLowerCase() === key);
+                if (found) {
+                    used.add(found);
+                    top.push(found);
+                }
+            }
+            let rest = blocks.filter(b => !used.has(b));
+            if (order !== "none") rest = rest.slice().sort(order === "descending" ? (a, b) => cmp(b, a) : cmp);
+            blocks = [...top, ...rest];
+        } else {
+            const prioritySet = new Set(priority);
+            const priorityBlocks = blocks.filter(b => prioritySet.has(b.key.toLowerCase())).sort((a, b) => {
+                return priority.indexOf(a.key.toLowerCase()) - priority.indexOf(b.key.toLowerCase());
+            });
+            let rest = blocks.filter(b => !prioritySet.has(b.key.toLowerCase()));
+            if (order !== "none") rest = rest.slice().sort(order === "descending" ? (a, b) => cmp(b, a) : cmp);
+            let pi = 0;
+            let ri = 0;
+            blocks = blocks.map(b => (prioritySet.has(b.key.toLowerCase()) ? priorityBlocks[pi++] : rest[ri++]));
+        }
     }
     for (const block of blocks) {
         if (!(cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort)) break;
@@ -2086,33 +2173,136 @@ function formatLocalTimestamp(date: Date, format = "YYYY-MM-DDTHH:mm:ss", utc = 
     ));
 }
 
-function applyYamlTimestamps(fmLines: string[], has: boolean, now: Date, opt: LinterOptions): {fmLines: string[]; has: boolean} {
+function parseLocalTimestamp(value: string, format = "YYYY-MM-DDTHH:mm:ss", utc = false): Date | null {
+    const fmt = format || "YYYY-MM-DDTHH:mm:ss";
+    const trimmed = String(value ?? "").trim();
+    if (!trimmed) return null;
+    const order: string[] = [];
+    let pattern = "^";
+    let i = 0;
+    while (i < fmt.length) {
+        if (fmt[i] === "[") {
+            const end = fmt.indexOf("]", i + 1);
+            if (end >= 0) {
+                pattern += fmt.slice(i + 1, end).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                i = end + 1;
+                continue;
+            }
+        }
+        let token = "";
+        for (const candidate of ["YYYY", "YY", "MM", "DD", "HH", "mm", "ss"]) {
+            if (fmt.startsWith(candidate, i)) {
+                token = candidate;
+                break;
+            }
+        }
+        if (token) {
+            order.push(token);
+            pattern += token === "YYYY" ? "(\\d{4})" : "(\\d{1,2})";
+            i += token.length;
+        } else {
+            pattern += fmt[i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            i++;
+        }
+    }
+    pattern += "$";
+    const m = new RegExp(pattern).exec(trimmed);
+    if (!m) return null;
+    const parts: Record<string, number> = {};
+    order.forEach((token, idx) => {
+        parts[token] = Number(m[idx + 1]);
+    });
+    const yearRaw = parts.YYYY !== undefined ? parts.YYYY : parts.YY !== undefined ? (parts.YY >= 70 ? 1900 + parts.YY : 2000 + parts.YY) : 1970;
+    const month = (parts.MM ?? 1) - 1;
+    const day = parts.DD ?? 1;
+    const hour = parts.HH ?? 0;
+    const minute = parts.mm ?? 0;
+    const second = parts.ss ?? 0;
+    if (month < 0 || month > 11 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+    const date = utc
+        ? new Date(Date.UTC(yearRaw, month, day, hour, minute, second))
+        : new Date(yearRaw, month, day, hour, minute, second);
+    if (Number.isNaN(date.getTime())) return null;
+    if (formatLocalTimestamp(date, fmt, utc) !== trimmed) return null;
+    return date;
+}
+
+function applyYamlTimestamps(
+    fmLines: string[],
+    has: boolean,
+    now: Date,
+    opt: LinterOptions,
+    extra?: {fileCreatedTime?: Date; fileModifiedTime?: Date; alreadyModified?: boolean},
+): {fmLines: string[]; has: boolean} {
     const writeCreated = opt.yamlTimestampWriteCreated !== false;
     const writeModified = opt.yamlTimestampWriteModified !== false;
     if (!writeCreated && !writeModified) return {fmLines, has};
-    const stamp = formatLocalTimestamp(now, opt.yamlTimestampFormat, opt.yamlTimestampConvertUtc === true);
+    const utc = opt.yamlTimestampConvertUtc === true;
+    const fmt = opt.yamlTimestampFormat;
+    const stamp = formatLocalTimestamp(now, fmt, utc);
+    const createdTime = extra?.fileCreatedTime instanceof Date && !Number.isNaN(extra.fileCreatedTime.getTime())
+        ? extra.fileCreatedTime
+        : now;
+    const modifiedTime = extra?.fileModifiedTime instanceof Date && !Number.isNaN(extra.fileModifiedTime.getTime())
+        ? extra.fileModifiedTime
+        : now;
+    const createdStamp = formatLocalTimestamp(createdTime, fmt, utc);
     const createdKey = opt.yamlTimestampCreatedKey || "date created";
     const modifiedKey = opt.yamlTimestampModifiedKey || "date modified";
     if (!has) {
         const next = ["---"];
-        if (writeCreated) next.push(`${createdKey}: ${stamp}`);
+        if (writeCreated) next.push(`${createdKey}: ${createdStamp}`);
         if (writeModified) next.push(`${modifiedKey}: ${stamp}`);
         next.push("---");
         return {has: true, fmLines: next};
     }
     const parts = parseFmParts(fmLines);
-    const setStamp = (rawKey: string, onlyIfMissing: boolean) => {
-        const key = rawKey || "date modified";
-        const lower = key.toLowerCase();
-        const block = parts.blocks.find(b => b.key.toLowerCase() === lower);
-        if (block) {
-            if (!onlyIfMissing) block.lines = [`${block.key}: ${stamp}`];
-            return;
-        }
-        parts.blocks.push({key, lines: [`${key}: ${stamp}`]});
+    const getValue = (block: FmBlock) => {
+        const first = block.lines[0] || "";
+        const colon = first.indexOf(":");
+        return colon >= 0 ? first.slice(colon + 1).trim() : "";
     };
-    if (writeCreated) setStamp(createdKey, true);
-    if (writeModified) setStamp(modifiedKey, false);
+    if (writeCreated) {
+        const lower = createdKey.toLowerCase();
+        const block = parts.blocks.find(b => b.key.toLowerCase() === lower);
+        if (!block) {
+            parts.blocks.push({key: createdKey, lines: [`${createdKey}: ${createdStamp}`]});
+        } else {
+            const value = getValue(block);
+            if (!value) {
+                block.lines = [`${block.key}: ${createdStamp}`];
+            } else if (opt.yamlTimestampCreatedSourceOfTruth === "frontmatter") {
+                const parsed = parseLocalTimestamp(value, fmt, utc);
+                if (parsed) {
+                    const formatted = formatLocalTimestamp(parsed, fmt, utc);
+                    if (formatted !== value) block.lines = [`${block.key}: ${formatted}`];
+                }
+            } else if (!parseLocalTimestamp(value, fmt, utc)) {
+                block.lines = [`${block.key}: ${createdStamp}`];
+            }
+        }
+    }
+    if (writeModified) {
+        const lower = modifiedKey.toLowerCase();
+        const block = parts.blocks.find(b => b.key.toLowerCase() === lower);
+        if (!block) {
+            parts.blocks.push({key: modifiedKey, lines: [`${modifiedKey}: ${stamp}`]});
+        } else {
+            const value = getValue(block);
+            let replace = !value;
+            if (!replace) {
+                const existing = parseLocalTimestamp(value, fmt, utc);
+                if (extra?.alreadyModified) replace = true;
+                else if (opt.yamlTimestampModifiedSourceOfTruth === "user-or-linter-edits") replace = !existing;
+                else if (!existing) replace = true;
+                else {
+                    const diffSec = Math.abs(existing.getTime() - modifiedTime.getTime()) / 1000;
+                    if (diffSec > 5) replace = true;
+                }
+            }
+            if (replace) block.lines = [`${block.key}: ${stamp}`];
+        }
+    }
     return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks)};
 }
 
@@ -2708,6 +2898,9 @@ export interface LintMarkdownOptions {
     fileName?: string;
     /** yamlTimestamps 使用的当前时间（测试可注入固定时间）。 */
     now?: Date;
+    /** yamlTimestamps：可选的文件创建/修改时间，用于 file-system 口径。 */
+    fileCreatedTime?: Date;
+    fileModifiedTime?: Date;
 }
 
 export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null | undefined, opts?: LintMarkdownOptions): LinterResult {
@@ -2725,6 +2918,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     const parsed = splitFrontmatter(lines);
     let has = parsed.has;
     let fmOut = has ? parsed.fm : [];
+    const initialFmSig = has ? fmOut.join("\n") : "";
     let body = has ? parsed.body : lines;
     if (has && (cfg.frontmatterSpacing || cfg.frontmatterDuplicate || cfg.frontmatterSort || cfg.frontmatterCompact
         || cfg.frontmatterTagsFormat || cfg.frontmatterArrayDedupe || cfg.frontmatterArraySort || cfg.frontmatterInsertAttributes
@@ -2803,7 +2997,12 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     }
     if (cfg.yamlTimestamps) {
         const now = opts?.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
-        const r = applyYamlTimestamps(fmOut, has, now, options);
+        const alreadyModified = (has ? fmOut.join("\n") : "") !== initialFmSig;
+        const r = applyYamlTimestamps(fmOut, has, now, options, {
+            fileCreatedTime: opts?.fileCreatedTime,
+            fileModifiedTime: opts?.fileModifiedTime,
+            alreadyModified,
+        });
         fmOut = r.fmLines;
         has = r.has;
     }

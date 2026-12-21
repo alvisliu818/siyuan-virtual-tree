@@ -40,8 +40,28 @@ export interface CssSnippet {
 }
 
 const STORAGE_KEY = "css-snippets.json";
+const ACTIVE_KEY = "syfe-css-active-snippet-v1";
 let snippets: CssSnippet[] = [];
 let saver: ((data: string) => Promise<void>) | null = null;
+let activeSnippetId: string | null = null;
+
+function loadActiveSnippetId(): string | null {
+    try {
+        return localStorage.getItem(ACTIVE_KEY);
+    } catch {
+        return null;
+    }
+}
+
+function setActiveSnippetId(id: string | null): void {
+    activeSnippetId = id;
+    try {
+        if (id) localStorage.setItem(ACTIVE_KEY, id);
+        else localStorage.removeItem(ACTIVE_KEY);
+    } catch {
+        // ignore storage failures
+    }
+}
 
 function newId(): string {
     return `css-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -76,7 +96,35 @@ export async function initCssSnippets(plugin: Plugin): Promise<void> {
         console.warn("[syfe-css] 读取 CSS 片段失败:", e);
         snippets = [];
     }
+    activeSnippetId = loadActiveSnippetId();
+    if (!activeSnippetId || !snippets.some(s => s.id === activeSnippetId)) {
+        setActiveSnippetId(snippets[0]?.id || null);
+    }
     applyCssSnippets();
+}
+
+export function getActiveCssSnippet(): CssSnippet | null {
+    if (!activeSnippetId) return null;
+    const item = snippets.find(s => s.id === activeSnippetId);
+    return item ? {...item} : null;
+}
+
+export async function toggleActiveCssSnippet(plugin: Plugin): Promise<{item: CssSnippet; enabled: boolean} | null> {
+    const active = getActiveCssSnippet();
+    if (!active) return null;
+    const enabled = await toggleCssSnippet(plugin, active.id);
+    if (enabled === null) return null;
+    return {item: active, enabled};
+}
+
+export async function deleteActiveCssSnippet(plugin: Plugin): Promise<CssSnippet | null> {
+    const active = getActiveCssSnippet();
+    if (!active) return null;
+    const ok = await deleteCssSnippet(plugin, active.id);
+    if (!ok) return null;
+    const next = getCssSnippets()[0] || null;
+    setActiveSnippetId(next ? next.id : null);
+    return active;
 }
 
 export async function saveCssSnippets(plugin: Plugin, next: CssSnippet[]): Promise<void> {
@@ -104,7 +152,12 @@ export async function toggleCssSnippet(plugin: Plugin, id: string): Promise<bool
 export async function deleteCssSnippet(plugin: Plugin, id: string): Promise<boolean> {
     const list = getCssSnippets();
     if (!list.some(s => s.id === id)) return false;
-    await saveCssSnippets(plugin, list.filter(s => s.id !== id));
+    const next = list.filter(s => s.id !== id);
+    await saveCssSnippets(plugin, next);
+    if (activeSnippetId === id) {
+        const replacement = getCssSnippets()[0] || null;
+        setActiveSnippetId(replacement ? replacement.id : null);
+    }
     return true;
 }
 
@@ -128,6 +181,7 @@ function esc(s: string): string {
 export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
     let list = getCssSnippets();
     let current: CssSnippet | null = (focusId && list.find(s => s.id === focusId)) || list[0] || null;
+    if (current) setActiveSnippetId(current.id);
     const dialog = new Dialog({
         title: "CSS 片段",
         content: `<div class="b3-dialog__content syfe-cssdlg">
@@ -322,10 +376,12 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
         if (!list.length) {
             listEl.innerHTML = `<div class="syfe-cssdlg__empty">还没有片段</div>`;
             current = null;
+            setActiveSnippetId(null);
             loadCurrent();
             return;
         }
         if (!current || !list.some(s => s.id === current!.id)) current = list[0];
+        setActiveSnippetId(current.id);
         for (const s of list) {
             const row = document.createElement("div");
             row.className = "syfe-cssdlg__item" + (current && current.id === s.id ? " syfe-cssdlg__item--active" : "");
@@ -334,6 +390,7 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
             row.addEventListener("click", () => {
                 persistCurrent();
                 current = s;
+                setActiveSnippetId(current.id);
                 renderList();
                 loadCurrent();
             });
@@ -348,6 +405,7 @@ export function openCssSnippetsDialog(plugin: Plugin, focusId?: string): void {
         const item: CssSnippet = {id: newId(), name: "未命名片段", code: "", enabled: true, updatedAt: Date.now()};
         list.push(item);
         current = item;
+        setActiveSnippetId(item.id);
         renderList();
         nameEl.focus();
         nameEl.select();
@@ -384,6 +442,8 @@ export function openCssSnippetSwitcher(plugin: Plugin): void {
     let list = getCssSnippets();
     let query = "";
     let active = 0;
+    const currentIndex = list.findIndex(s => s.id === activeSnippetId);
+    if (currentIndex >= 0) active = currentIndex;
 
     const dialog = new Dialog({
         title: "CSS 片段快速切换",
@@ -405,6 +465,7 @@ export function openCssSnippetSwitcher(plugin: Plugin): void {
     };
 
     const openEditor = (id: string) => {
+        setActiveSnippetId(id);
         dialog.destroy();
         openCssSnippetsDialog(plugin, id);
     };
@@ -468,6 +529,7 @@ export function openCssSnippetSwitcher(plugin: Plugin): void {
             e.preventDefault();
             const item = items[active];
             if (!item) return;
+            setActiveSnippetId(item.id);
             void toggleCssSnippet(plugin, item.id).then(() => {
                 list = getCssSnippets();
                 render();
@@ -479,6 +541,7 @@ export function openCssSnippetSwitcher(plugin: Plugin): void {
             const item = items[active];
             if (!item) return;
             if (!window.confirm(`删除 CSS 片段「${item.name}」？`)) return;
+            setActiveSnippetId(item.id);
             void deleteCssSnippet(plugin, item.id).then(() => {
                 list = getCssSnippets();
                 render();

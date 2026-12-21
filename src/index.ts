@@ -442,7 +442,7 @@ import {initLibraryStore} from "./api/library";
 import {openGitRepoDialog} from "./components/git-repo-dialog";
 import {createOnlyOfficeSettingsForm, openOnlyOfficeSettingsDialog} from "./components/onlyoffice-dialog";
 import {initOnlyOfficeSettings} from "./office/onlyoffice/settings";
-import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet} from "./extensions/css-snippets";
+import {initCssSnippets, openCssSnippetsDialog, openCssSnippetSwitcher, createCssSnippet, deleteActiveCssSnippet, toggleActiveCssSnippet, getActiveCssSnippet} from "./extensions/css-snippets";
 import {getLastCssEditorApi} from "./utils/css-editor";
 import {initTemplates, openTemplatesDialog, renderTemplateForQuickAdd, replaceTemplatesInActiveFile, jumpToNextCursorLocation, createNoteFromTemplateInteractive, applyTemplateToActiveFileInteractive, applyTemplateToActiveFile} from "./extensions/templates";
 import {initSpacedRepetition, openNextNoteReview, openSpacedRepetitionDialog} from "./extensions/spaced-repetition";
@@ -3711,6 +3711,38 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 void createCssSnippet(this as any)
                     .then(item => openCssSnippetsDialog(this as any, item.id))
                     .catch((e: any) => showMessage(`新建 CSS 片段失败：${e?.message || e}`, 4000, "error"));
+            },
+        });
+        this.addCommand({
+            langKey: "deleteCssSnippet",
+            hotkey: "",
+            callback: () => {
+                const active = getActiveCssSnippet();
+                if (!active) {
+                    showMessage("没有可删除的 CSS 片段：请先打开 CSS 片段面板或快速切换器选择一个片段", 3000, "info");
+                    return;
+                }
+                if (!window.confirm(`删除 CSS 片段「${active.name}」？`)) return;
+                void deleteActiveCssSnippet(this as any)
+                    .then(item => {
+                        if (item) showMessage(`已删除 CSS 片段「${item.name}」`, 2200, "info");
+                    })
+                    .catch((e: any) => showMessage(`删除 CSS 片段失败：${e?.message || e}`, 4000, "error"));
+            },
+        });
+        this.addCommand({
+            langKey: "toggleCssSnippetEnabled",
+            hotkey: "",
+            callback: () => {
+                if (!getActiveCssSnippet()) {
+                    showMessage("没有活动 CSS 片段：请先打开 CSS 片段面板或快速切换器选择一个片段", 3000, "info");
+                    return;
+                }
+                void toggleActiveCssSnippet(this as any)
+                    .then(res => {
+                        if (res) showMessage(`「${res.item.name}」已${res.enabled ? "启用" : "停用"}`, 2200, "info");
+                    })
+                    .catch((e: any) => showMessage(`切换 CSS 片段状态失败：${e?.message || e}`, 4000, "error"));
             },
         });
         this.addCommand({
@@ -8003,8 +8035,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 脚本/测试用:直接调用规则化格式化与规则清单
-    lintMarkdownText(text: string, cfg?: Partial<LinterConfig> | null, fileName?: string) {
-        return lintMarkdown(text, cfg ?? defaultLinterConfig(), {fileName});
+    lintMarkdownText(text: string, cfg?: Partial<LinterConfig> | null, fileName?: string, opts?: {now?: Date | string | number; fileCreatedTime?: Date | string | number; fileModifiedTime?: Date | string | number}) {
+        const toDate = (v: any): Date | undefined => {
+            if (v instanceof Date) return v;
+            if (typeof v === "string" || typeof v === "number") {
+                const d = new Date(v);
+                if (!Number.isNaN(d.getTime())) return d;
+            }
+            return undefined;
+        };
+        return lintMarkdown(text, cfg ?? defaultLinterConfig(), {
+            fileName,
+            now: toDate(opts?.now),
+            fileCreatedTime: toDate(opts?.fileCreatedTime),
+            fileModifiedTime: toDate(opts?.fileModifiedTime),
+        });
     }
 
     getLinterRules(): LinterRuleDef[] {

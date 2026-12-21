@@ -32110,6 +32110,13 @@ body.syfe-drawio-align-left .syfe-drawio-embed__stage {
 .syfe-orphan__field input,
 .syfe-orphan__field select,
 .syfe-orphan__field textarea { box-sizing: border-box; width: 100%; }
+.syfe-orphan__field-row { display: flex; align-items: center; gap: 6px; }
+.syfe-orphan__field-row input { flex: 1 1 auto; min-width: 0; }
+.syfe-orphan__picker-bar { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.syfe-orphan__picker-list { flex: 1 1 auto; min-height: 260px; max-height: 330px; overflow: auto; border: 1px solid var(--b3-border-color); border-radius: 6px; padding: 4px; background: var(--b3-theme-surface); }
+.syfe-orphan__picker-row { padding: 6px 10px; border-radius: 4px; cursor: pointer; color: var(--b3-theme-on-surface); }
+.syfe-orphan__picker-row:hover { background: var(--b3-list-hover); }
+.syfe-orphan__picker-empty { padding: 12px; opacity: .7; text-align: center; }
 
 /* --- Style Settings @settings --- */
 .syfe-cssset { margin-top: 14px; }

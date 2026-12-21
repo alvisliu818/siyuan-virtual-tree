@@ -2,6 +2,8 @@
 // 扫描复用统一遍历，不依赖 Obsidian；可打开、创建缺失文件、写报告、删除到回收站、归档保留原路径。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
+import {readDir} from "../api/file";
+import {joinPath} from "../utils/path";
 import {openFileTab} from "../tabs/editor-tab";
 import {
     archiveOrphanPaths,
@@ -25,6 +27,96 @@ type SelectTab = Exclude<UnlinkedFilesTab, "settings">;
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** 文件夹选择器（参考 find-unlinked-files 的 folder suggest）：按 /data 目录树选择，也支持手输路径。 */
+function openVaultFolderPicker(initial: string, onPick: (path: string) => void): void {
+    const normalizeDir = (raw: string) => {
+        let p = String(raw || "").replace(/\\/g, "/").trim();
+        if (!p) return "/data";
+        if (!p.startsWith("/")) p = `/data/${p}`;
+        p = p.replace(/\/+$/g, "");
+        return p || "/data";
+    };
+    let current = normalizeDir(initial);
+    const dialog = new Dialog({
+        title: "选择库内文件夹",
+        width: "560px",
+        height: "500px",
+        content: `<div class="b3-dialog__content syfe-orphan__picker">
+            <div class="syfe-orphan__picker-bar">
+                <button class="b3-button b3-button--outline" id="syfe-orphan-picker-up">上一级</button>
+                <input class="b3-text-field fn__flex-1" id="syfe-orphan-picker-path" value="${esc(current)}" />
+            </div>
+            <div class="syfe-orphan__picker-list" id="syfe-orphan-picker-list"></div>
+            <div class="syfe-orphan__actions">
+                <button class="b3-button" id="syfe-orphan-picker-ok">选择当前文件夹</button>
+                <button class="b3-button b3-button--outline" id="syfe-orphan-picker-cancel">取消</button>
+                <span class="syfe-orphan__status" id="syfe-orphan-picker-status"></span>
+            </div>
+        </div>`,
+    });
+    const pathEl = dialog.element.querySelector("#syfe-orphan-picker-path") as HTMLInputElement;
+    const listEl = dialog.element.querySelector("#syfe-orphan-picker-list") as HTMLElement;
+    const statusEl = dialog.element.querySelector("#syfe-orphan-picker-status") as HTMLElement;
+    const render = async () => {
+        pathEl.value = current;
+        listEl.innerHTML = `<div class="syfe-orphan__picker-empty">加载中…</div>`;
+        try {
+            const entries = await readDir(current);
+            const dirs = (Array.isArray(entries) ? entries : [])
+                .filter((e: any) => e && e.isDir && !String(e.name || "").startsWith("."))
+                .sort((a: any, b: any) => String(a.name).localeCompare(String(b.name), "zh-CN"));
+            listEl.innerHTML = "";
+            if (current !== "/data") {
+                const up = document.createElement("div");
+                up.className = "syfe-orphan__picker-row";
+                up.dataset.path = current.split("/").slice(0, -1).join("/") || "/data";
+                up.textContent = ".. 上一级";
+                up.addEventListener("click", () => {
+                    current = up.dataset.path || "/data";
+                    void render();
+                });
+                listEl.appendChild(up);
+            }
+            if (!dirs.length) {
+                const empty = document.createElement("div");
+                empty.className = "syfe-orphan__picker-empty";
+                empty.textContent = "此文件夹下没有子文件夹";
+                listEl.appendChild(empty);
+            }
+            for (const d of dirs) {
+                const row = document.createElement("div");
+                row.className = "syfe-orphan__picker-row";
+                row.dataset.path = joinPath(current, d.name);
+                row.textContent = d.name;
+                row.addEventListener("click", () => {
+                    current = row.dataset.path || current;
+                    void render();
+                });
+                listEl.appendChild(row);
+            }
+            statusEl.textContent = `当前：${current}`;
+        } catch (e) {
+            listEl.innerHTML = `<div class="syfe-orphan__picker-empty">无法读取目录：${esc((e as Error)?.message || String(e))}</div>`;
+        }
+    };
+    dialog.element.querySelector("#syfe-orphan-picker-up")?.addEventListener("click", () => {
+        if (current === "/data") return;
+        current = current.split("/").slice(0, -1).join("/") || "/data";
+        void render();
+    });
+    pathEl.addEventListener("change", () => {
+        current = normalizeDir(pathEl.value);
+        void render();
+    });
+    dialog.element.querySelector("#syfe-orphan-picker-ok")?.addEventListener("click", () => {
+        const picked = normalizeDir(pathEl.value);
+        onPick(picked);
+        dialog.destroy();
+    });
+    dialog.element.querySelector("#syfe-orphan-picker-cancel")?.addEventListener("click", () => dialog.destroy());
+    void render();
 }
 
 export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: UnlinkedFilesTab; roots?: string[]}): void {
@@ -104,7 +196,10 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
                         <option value="grandparent"${s.scopeMode === "grandparent" ? " selected" : ""}>祖父文件夹</option>
                     </select></label>
                 <label class="syfe-orphan__field"><span>当前文件夹路径（候选范围；留空=全部）</span>
-                    <input class="b3-text-field" id="syfe-orphan-set-scope-folder" value="${esc(s.scopeFolder)}" placeholder="/data/notes/project"></label>
+                    <span class="syfe-orphan__field-row">
+                        <input class="b3-text-field fn__flex-1" id="syfe-orphan-set-scope-folder" value="${esc(s.scopeFolder)}" placeholder="/data/notes/project">
+                        <button class="b3-button b3-button--outline" type="button" id="syfe-orphan-set-scope-folder-browse">选择…</button>
+                    </span></label>
                 <label class="syfe-orphan__field"><span>输出文件名（相对首个扫描根；或以 / 开头）</span>
                     <input class="b3-text-field" id="syfe-orphan-set-output" value="${esc(s.outputFile)}"></label>
                 <label class="syfe-orphan__field"><span>无标签文件输出文件名（不含 .md）</span>
@@ -139,6 +234,12 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
                 <button class="b3-button" id="syfe-orphan-settings-save">保存设置并重新扫描</button>
                 <span class="syfe-orphan__status" id="syfe-orphan-settings-status"></span>
             </div>`;
+        settingsEl.querySelector("#syfe-orphan-set-scope-folder-browse")?.addEventListener("click", () => {
+            const input = settingsEl.querySelector("#syfe-orphan-set-scope-folder") as HTMLInputElement | null;
+            openVaultFolderPicker(input?.value || "", picked => {
+                if (input) input.value = picked;
+            });
+        });
         settingsEl.querySelector("#syfe-orphan-settings-save")?.addEventListener("click", () => {
             const val = (id: string) => (settingsEl.querySelector(`#${id}`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)?.value || "";
             settings = saveOrphanSettings({
@@ -207,7 +308,19 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             };
             folderInput.addEventListener("change", syncScope);
             modeSel.addEventListener("change", syncScope);
-            scopeWrap.append(folderInput, modeSel);
+            const browseBtn = document.createElement("button");
+            browseBtn.type = "button";
+            browseBtn.className = "b3-button b3-button--outline syfe-orphan__scope-browse";
+            browseBtn.id = "syfe-orphan-scope-folder-browse";
+            browseBtn.textContent = "选择…";
+            browseBtn.title = "从库内文件夹树选择候选范围";
+            browseBtn.addEventListener("click", () => {
+                openVaultFolderPicker(folderInput.value, picked => {
+                    folderInput.value = picked;
+                    syncScope();
+                });
+            });
+            scopeWrap.append(folderInput, browseBtn, modeSel);
             actionsEl.appendChild(scopeWrap);
         }
         const scanBtn = button("syfe-orphan-scan", scanning ? "扫描中…" : "重新扫描");

@@ -81,9 +81,16 @@ export function openLinterDialog(plugin: any): void {
                     <label class="syfe-linter__opt-item"><span>YAML 时间转成 UTC</span><select class="b3-select" id="syfe-opt-yaml-utc"><option value="false">否（本地时间）</option><option value="true">是（UTC）</option></select></label>
                     <label class="syfe-linter__opt-item"><span>写入创建时间</span><select class="b3-select" id="syfe-opt-yaml-write-created"><option value="true">是</option><option value="false">否</option></select></label>
                     <label class="syfe-linter__opt-item"><span>写入修改时间</span><select class="b3-select" id="syfe-opt-yaml-write-modified"><option value="true">是</option><option value="false">否</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 压缩时删除内部空行</span><select class="b3-select" id="syfe-opt-compact-inner"><option value="false">否（只压首尾空行）</option><option value="true">是（删除内部空行）</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 优先置顶键（按顺序，逗号分隔）</span><input class="b3-text-field" id="syfe-opt-yaml-sort-priority" placeholder="tags, aliases, title"></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 其他键排序方式</span><select class="b3-select" id="syfe-opt-yaml-sort-other"><option value="ascending">字母升序</option><option value="descending">字母降序</option><option value="none">保持原序</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 优先键置顶</span><select class="b3-select" id="syfe-opt-yaml-sort-priority-start"><option value="true">是（移到最前）</option><option value="false">否（只按优先键顺序）</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 创建时间来源</span><select class="b3-select" id="syfe-opt-yaml-created-source"><option value="file-system">file system（文件创建时间）</option><option value="frontmatter">frontmatter（保留已有值）</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 修改时间来源</span><select class="b3-select" id="syfe-opt-yaml-modified-source"><option value="file-system">file system（按文件修改时间校验）</option><option value="user-or-linter-edits">user or Linter edits（无其他改动时保留）</option></select></label>
                     <label class="syfe-linter__opt-item"><span>正文标签移入后处理</span><select class="b3-select" id="syfe-opt-move-tags-handle"><option value="nothing">正文保留原样</option><option value="remove-hashtag">去掉 # 保留标签名</option><option value="remove-tag">移除整个标签</option></select></label>
                     <label class="syfe-linter__opt-item"><span>移入标签时忽略</span><input class="b3-text-field" id="syfe-opt-move-tags-ignore" placeholder="daily, todo"></label>
                 </div>
+                <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>补齐 frontmatter 时插入的属性（每行一个 key: value，默认 aliases/tags）</span><textarea class="b3-text-field" id="syfe-opt-insert-attrs" rows="2" placeholder="aliases: []&#10;tags: []"></textarea></label>
                 <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>自定义拼写纠错（每行 错误=正确，或 Markdown 表格行 | 错误 | 正确 |）</span><textarea class="b3-text-field" id="syfe-opt-misspellings" rows="2" placeholder="obsidain=Obsidian&#10;| 错误 | 正确 |&#10;| --- | --- |&#10;| teh | the |"></textarea></label>
             </div>
             <div class="syfe-linter__custom" data-role="custom-panel">
@@ -161,6 +168,13 @@ export function openLinterDialog(plugin: any): void {
     const optYamlUtc = dialog.element.querySelector("#syfe-opt-yaml-utc") as HTMLSelectElement;
     const optYamlWriteCreated = dialog.element.querySelector("#syfe-opt-yaml-write-created") as HTMLSelectElement;
     const optYamlWriteModified = dialog.element.querySelector("#syfe-opt-yaml-write-modified") as HTMLSelectElement;
+    const optCompactInner = dialog.element.querySelector("#syfe-opt-compact-inner") as HTMLSelectElement;
+    const optInsertAttrs = dialog.element.querySelector("#syfe-opt-insert-attrs") as HTMLTextAreaElement;
+    const optYamlSortPriority = dialog.element.querySelector("#syfe-opt-yaml-sort-priority") as HTMLInputElement;
+    const optYamlSortOther = dialog.element.querySelector("#syfe-opt-yaml-sort-other") as HTMLSelectElement;
+    const optYamlSortPriorityStart = dialog.element.querySelector("#syfe-opt-yaml-sort-priority-start") as HTMLSelectElement;
+    const optYamlCreatedSource = dialog.element.querySelector("#syfe-opt-yaml-created-source") as HTMLSelectElement;
+    const optYamlModifiedSource = dialog.element.querySelector("#syfe-opt-yaml-modified-source") as HTMLSelectElement;
     const optMoveTagsHandle = dialog.element.querySelector("#syfe-opt-move-tags-handle") as HTMLSelectElement;
     const optMoveTagsIgnore = dialog.element.querySelector("#syfe-opt-move-tags-ignore") as HTMLInputElement;
     const splitOptList = (value: string) => Array.from(new Set(value.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean)));
@@ -204,6 +218,13 @@ export function openLinterDialog(plugin: any): void {
         optYamlUtc.value = opt.yamlTimestampConvertUtc ? "true" : "false";
         optYamlWriteCreated.value = opt.yamlTimestampWriteCreated ? "true" : "false";
         optYamlWriteModified.value = opt.yamlTimestampWriteModified ? "true" : "false";
+        optCompactInner.value = opt.compactYamlInnerNewLines ? "true" : "false";
+        optInsertAttrs.value = (opt.yamlInsertAttributes || []).join("\n");
+        optYamlSortPriority.value = opt.yamlSortPriorityKeys.join(", ");
+        optYamlSortOther.value = opt.yamlSortOrderOtherKeys;
+        optYamlSortPriorityStart.value = opt.yamlSortPriorityAtStart ? "true" : "false";
+        optYamlCreatedSource.value = opt.yamlTimestampCreatedSourceOfTruth;
+        optYamlModifiedSource.value = opt.yamlTimestampModifiedSourceOfTruth;
         optMoveTagsHandle.value = opt.moveTagsHandleExisting;
         optMoveTagsIgnore.value = opt.moveTagsIgnore.join(", ");
     };
@@ -308,6 +329,22 @@ export function openLinterDialog(plugin: any): void {
     bindBoolOpt(optYamlUtc, v => { cfg.options!.yamlTimestampConvertUtc = v; });
     bindBoolOpt(optYamlWriteCreated, v => { cfg.options!.yamlTimestampWriteCreated = v; });
     bindBoolOpt(optYamlWriteModified, v => { cfg.options!.yamlTimestampWriteModified = v; });
+    bindBoolOpt(optCompactInner, v => { cfg.options!.compactYamlInnerNewLines = v; });
+    bindOptInput(optInsertAttrs, v => {
+        cfg.options!.yamlInsertAttributes = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+            .map(line => (line.includes(":") ? line : `${line}:`));
+    });
+    bindOptInput(optYamlSortPriority, v => { cfg.options!.yamlSortPriorityKeys = splitOptList(v); });
+    bindSelectOpt(optYamlSortOther, v => {
+        cfg.options!.yamlSortOrderOtherKeys = v === "none" || v === "descending" ? v : "ascending";
+    });
+    bindBoolOpt(optYamlSortPriorityStart, v => { cfg.options!.yamlSortPriorityAtStart = v; });
+    bindSelectOpt(optYamlCreatedSource, v => {
+        cfg.options!.yamlTimestampCreatedSourceOfTruth = v === "frontmatter" ? "frontmatter" : "file-system";
+    });
+    bindSelectOpt(optYamlModifiedSource, v => {
+        cfg.options!.yamlTimestampModifiedSourceOfTruth = v === "user-or-linter-edits" ? "user-or-linter-edits" : "file-system";
+    });
     bindSelectOpt(optMoveTagsHandle, v => {
         cfg.options!.moveTagsHandleExisting = v === "remove-hashtag" || v === "remove-tag" ? v : "nothing";
     });

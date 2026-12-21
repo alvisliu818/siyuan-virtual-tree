@@ -154,6 +154,8 @@
   "openCssSnippets": "CSS Snippets",
   "cssSnippetSwitcher": "CSS snippet quick switcher",
   "newCssSnippet": "Create CSS snippet",
+  "deleteCssSnippet": "Delete active CSS snippet",
+  "toggleCssSnippetEnabled": "Toggle active CSS snippet enabled state",
   "openEmptyDirs": "Empty Folders",
   "openVaultLint": "Vault Lint",
   "vaultLintReportNow": "Vault Lint: Scan and Export Report",
