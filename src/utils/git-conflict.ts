@@ -190,3 +190,43 @@ export function conflictChoiceLabel(choice: ConflictChoice): string {
         case "both": return "两者都保留";
     }
 }
+
+export const GIT_CONFLICT_DEFAULT_COLORS = {
+    ours: "#2e7d32",
+    base: "#6d4c41",
+    theirs: "#1565c0",
+} as const;
+
+function normalizeConflictColor(value: unknown, fallback: string): string {
+    const raw = typeof value === "string" ? value.trim() : "";
+    if (!raw || raw.length > 80) return fallback;
+    if (/[;{}<>]/.test(raw)) return fallback;
+    if (/^#[0-9a-f]{3,8}$/i.test(raw)) return raw;
+    if (/^(?:rgb|rgba|hsl|hsla|oklch|color-mix)\([0-9a-zA-Z.%,\s/+-]+\)$/i.test(raw)) return raw;
+    if (/^var\(--[a-z0-9-]+\)$/i.test(raw)) return raw;
+    if (/^[a-z]{3,20}$/i.test(raw)) return raw;
+    return fallback;
+}
+
+/** obsidian-git 冲突标记配色：以 CSS 变量暴露，并支持外部主题用同名变量覆盖。 */
+export function applyGitConflictStyle(config?: Partial<{gitConflictOursColor: string; gitConflictBaseColor: string; gitConflictTheirsColor: string}> | null): void {
+    const root = document.documentElement;
+    if (!root) return;
+    const ours = normalizeConflictColor(config?.gitConflictOursColor, GIT_CONFLICT_DEFAULT_COLORS.ours);
+    const base = normalizeConflictColor(config?.gitConflictBaseColor, GIT_CONFLICT_DEFAULT_COLORS.base);
+    const theirs = normalizeConflictColor(config?.gitConflictTheirsColor, GIT_CONFLICT_DEFAULT_COLORS.theirs);
+    const vars: Record<string, string> = {
+        "--git-conflict-ours": ours,
+        "--git-conflict-base": base,
+        "--git-conflict-theirs": theirs,
+        "--git-conflict-ours-bg": `color-mix(in srgb, ${ours} 9%, transparent)`,
+        "--git-conflict-base-bg": `color-mix(in srgb, ${base} 8%, transparent)`,
+        "--git-conflict-theirs-bg": `color-mix(in srgb, ${theirs} 9%, transparent)`,
+        "--git-conflict-ours-header-bg": `color-mix(in srgb, ${ours} 16%, transparent)`,
+        "--git-conflict-base-header-bg": `color-mix(in srgb, ${base} 15%, transparent)`,
+        "--git-conflict-theirs-header-bg": `color-mix(in srgb, ${theirs} 16%, transparent)`,
+        "--git-conflict-ours-button-bg": `color-mix(in srgb, ${ours} 12%, transparent)`,
+        "--git-conflict-theirs-button-bg": `color-mix(in srgb, ${theirs} 12%, transparent)`,
+    };
+    for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+}

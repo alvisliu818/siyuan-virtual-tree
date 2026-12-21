@@ -12,10 +12,12 @@ import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {openPdfInfoDialog} from "../components/pdf-info-dialog";
 import {openPdfAnnotationDialog} from "../components/pdf-annotation-center-dialog";
 import {mountPdfJsViewer, type PdfViewerHandle, type PdfViewerState} from "../utils/pdfjs-viewer";
+import {getScrollPosition, rememberScrollPosition} from "../extensions/scroll-positions";
 
 export interface IPluginForPdfTab {
     app: any;
     name: string;
+    config?: any;
     getOpenedTab(): { [key: string]: any[] };
 }
 
@@ -26,6 +28,7 @@ interface PdfTabInstance {
     _path?: string;
     _backlink?: BacklinkPanel;
     _viewer?: PdfViewerHandle;
+    _scrollCleanup?: () => void;
 }
 
 function escapeHTML(s: string): string {
@@ -105,6 +108,91 @@ export function openPdfTab(plugin: IPluginForPdfTab, path: string, opts?: { posi
     } as any);
 }
 
+const pdfRestoredInitialPaths = new Set<string>();
+
+// 桌面扩展：把 Obsidian scrolling 的 PDF 滚动位置恢复接到本插件 PDF 页签的
+// .syfe-pdf__body 容器（上游仅在移动端 PDF 视图容器上启用 restoreScrollPdf）。
+function installPdfScrollMemory(plugin: IPluginForPdfTab, path: string, bodyEl: HTMLElement): () => void {
+    const config = plugin?.config || {};
+    if (config.scrollingRestorePdf !== true || config.rememberScrollPosition === false) return () => {};
+    // .syfe-pdfview 由 mountPdfJsViewer 在 PDF 文档异步加载完成后才生成；这里
+    // 在 bodyEl 上以捕获阶段监听 scroll（scroll 不冒泡，但捕获阶段可到祖先），
+    // 每次按需解析真正的滚动容器。
+    let scrollEl: HTMLElement | null = null;
+    const getScroller = (): HTMLElement | null => {
+        if (scrollEl?.isConnected) return scrollEl;
+        const found = bodyEl.querySelector(".syfe-pdfview") as HTMLElement | null;
+        if (found) scrollEl = found;
+        return found;
+    };
+    const initialOnly = config.scrollingRestoreInitialOnly === true;
+    if (initialOnly && pdfRestoredInitialPaths.has(path)) return () => {};
+    const mode = typeof config.scrollingRestoreMode === "string" ? config.scrollingRestoreMode : "cursor";
+    const saved = getScrollPosition(path);
+    let target: number | null = null;
+    if (mode === "top") target = 0;
+    else if (mode === "bottom") target = Number.MAX_SAFE_INTEGER;
+    else if (saved?.scrollTop !== undefined && Number.isFinite(saved.scrollTop)) target = Math.max(0, Math.round(saved.scrollTop));
+    const delay = Math.max(0, Math.min(3000, Math.round(Number(config.scrollingRestoreDelay ?? 300) || 0)));
+    let active = true;
+    let saveTimer: number | undefined;
+    let restoreTimer: number | undefined;
+    let applied = false;
+
+    const scheduleSave = () => {
+        if (!active) return;
+        if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(() => {
+            saveTimer = undefined;
+            const targetEl = getScroller();
+            if (!active || !targetEl) return;
+            rememberScrollPosition(path, 1, Math.max(0, Math.round(targetEl.scrollTop)));
+        }, 220);
+    };
+    const onScroll = (e: Event) => {
+        if (!active) return;
+        const targetEl = getScroller();
+        if (!targetEl || e.target !== targetEl) return;
+        if (applied) scheduleSave();
+    };
+    bodyEl.addEventListener("scroll", onScroll, {passive: true, capture: true});
+
+    const applyTarget = (attempt: number): void => {
+        if (!active || target === null) return;
+        const targetEl = getScroller();
+        if (!targetEl) {
+            if (attempt < 60) restoreTimer = window.setTimeout(() => applyTarget(attempt + 1), 100);
+            return;
+        }
+        const max = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+        if (max <= 0 && attempt < 60) {
+            restoreTimer = window.setTimeout(() => applyTarget(attempt + 1), 100);
+            return;
+        }
+        const desired = target === Number.MAX_SAFE_INTEGER ? max : Math.min(target, max);
+        targetEl.scrollTop = desired;
+        const actual = targetEl.scrollTop;
+        if (Math.abs(actual - desired) > 2 && attempt < 60) {
+            restoreTimer = window.setTimeout(() => applyTarget(attempt + 1), 100);
+            return;
+        }
+        applied = true;
+        if (initialOnly) pdfRestoredInitialPaths.add(path);
+    };
+    if (target !== null) {
+        restoreTimer = window.setTimeout(() => applyTarget(0), delay);
+    } else {
+        applied = true;
+    }
+
+    return () => {
+        active = false;
+        if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+        if (restoreTimer !== undefined) window.clearTimeout(restoreTimer);
+        bodyEl.removeEventListener("scroll", onScroll, true);
+    };
+}
+
 export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
     return {
         type: PDF_TAB_TYPE,
@@ -182,6 +270,7 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
                 initialColor: this.data?.pdfColor,
             });
             this._viewer = viewer;
+            this._scrollCleanup = installPdfScrollMemory(_plugin, path, bodyEl);
 
             this.element.querySelector("[data-act='prev-page']")?.addEventListener("click", () => {
                 viewer.goToPage(viewer.getState().page - 1);
@@ -258,6 +347,8 @@ export function createPdfTabConfig(_plugin: IPluginForPdfTab) {
             syncState(viewer.getState());
         },
         destroy(this: PdfTabInstance) {
+            try { this._scrollCleanup?.(); } catch { /* 忽略清理异常 */ }
+            this._scrollCleanup = undefined;
             this._viewer?.destroy();
             this._viewer = undefined;
             this._backlink?.dispose();

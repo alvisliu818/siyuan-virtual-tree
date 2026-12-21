@@ -5,7 +5,9 @@
 // previewTabs:文件树单击先开预览页签(标题斜体),再点另一个文件时替换;
 // 双击或与页签交互后常驻。Markdown/代码/图片/音视频/PDF/Office/Notebook 都适用。
 // newTabPlacement:新页签放在末尾 / 开头 / 当前页签之后 / 固定页签之后。
-// modClickBehavior:Ctrl/Cmd/中键点击行为（默认 / 新页签 / 右侧分栏 / 当前页签 / 允许重复 / 普通页签 / 新页签位置覆盖）。
+// newTabTabGroupPlacement:新页签放到哪个分屏标签组（当前组 / 另一标签组 / 第一个 / 最后一个）。
+// modClickBehavior:Ctrl/Cmd/中键点击行为（默认 / 新页签 / 右侧分栏 / 当前页签 / 另一标签组 / 允许重复 / 普通页签 / 新页签位置覆盖）。
+// focusNewTabs:Mod 点击打开的新页签立即聚焦（等价于关闭 modClickBackground 的旧开关）。
 // reuseUnmodifiedTab:同一页签打开新文件时，只有当前页签没有未保存修改才复用；有修改则新开页签保护内容。
 // tabMaxWidth:标签页按标题内容自适应宽度，只设最大宽度（默认 320px，0 = 不限）。
 // tabWheelScroll:标签栏溢出时滚轮横向滚动（默认开启）。
@@ -14,7 +16,8 @@ import type {Plugin} from "siyuan";
 const STORAGE_KEY = "open-tab.json";
 const DISABLED_ON_DEVICE_KEY = "open-tab-settings:disabled-on-device";
 export type NewTabPlacement = "end" | "start" | "afterCurrent" | "afterPinned";
-export type ModClickBehavior = "default" | "newTab" | "splitRight" | "currentTab" | "allowDuplicate" | "noPreview" | "placeAfterActive" | "placeAtEnd" | "placeAtBeginning";
+export type NewTabTabGroupPlacement = "same" | "opposite" | "first" | "last";
+export type ModClickBehavior = "default" | "newTab" | "splitRight" | "currentTab" | "opposite" | "allowDuplicate" | "noPreview" | "placeAfterActive" | "placeAtEnd" | "placeAtBeginning";
 const DEFAULT_TAB_MAX_WIDTH = 320;
 const MAX_TAB_MAX_WIDTH = 2000;
 
@@ -25,6 +28,7 @@ let preventDuplicateTabs = true;
 let deduplicateAcrossTabGroups = true;
 let reuseUnmodifiedTab = false;
 let newTabPlacement: NewTabPlacement = "end";
+let newTabTabGroupPlacement: NewTabTabGroupPlacement = "same";
 let modClickBehavior: ModClickBehavior = "default";
 let modClickBackground = false;
 let tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
@@ -39,8 +43,12 @@ function clampTabMaxWidth(value: unknown): number {
 
 function isModClickBehavior(value: unknown): value is ModClickBehavior {
     return value === "default" || value === "newTab" || value === "splitRight" || value === "currentTab"
-        || value === "allowDuplicate" || value === "noPreview"
+        || value === "opposite" || value === "allowDuplicate" || value === "noPreview"
         || value === "placeAfterActive" || value === "placeAtEnd" || value === "placeAtBeginning";
+}
+
+function isNewTabTabGroupPlacement(value: unknown): value is NewTabTabGroupPlacement {
+    return value === "same" || value === "opposite" || value === "first" || value === "last";
 }
 
 /** 本机停用时保留已保存配置，但所有页签打开增强退回宿主默认行为。 */
@@ -88,6 +96,15 @@ export function getNewTabPlacement(): NewTabPlacement {
     return disabledOnDevice ? "end" : newTabPlacement;
 }
 
+export function getNewTabTabGroupPlacement(): NewTabTabGroupPlacement {
+    return disabledOnDevice ? "same" : newTabTabGroupPlacement;
+}
+
+/** 上游 open-tab-settings focusNewTabs 的等价读取（由 modClickBackground 取反得到）。 */
+export function isFocusNewTabs(): boolean {
+    return !disabledOnDevice && !modClickBackground;
+}
+
 export function isReuseUnmodifiedTab(): boolean {
     return !disabledOnDevice && reuseUnmodifiedTab;
 }
@@ -115,8 +132,10 @@ export interface OpenTabState {
     deduplicateAcrossTabGroups: boolean;
     reuseUnmodifiedTab: boolean;
     newTabPlacement: NewTabPlacement;
+    newTabTabGroupPlacement: NewTabTabGroupPlacement;
     modClickBehavior: ModClickBehavior;
     modClickBackground: boolean;
+    focusNewTabs: boolean;
     tabMaxWidth: number;
     tabWheelScroll: boolean;
 }
@@ -130,14 +149,22 @@ export function getOpenTabStoredState(): OpenTabState {
         deduplicateAcrossTabGroups,
         reuseUnmodifiedTab,
         newTabPlacement,
+        newTabTabGroupPlacement,
         modClickBehavior,
         modClickBackground,
+        focusNewTabs: !modClickBackground,
         tabMaxWidth,
         tabWheelScroll,
     };
 }
 
-async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<void> {
+type OpenTabPatch = Partial<Omit<OpenTabState, "focusNewTabs">> & {focusNewTabs?: boolean};
+
+async function saveState(plugin: Plugin, patch: OpenTabPatch): Promise<void> {
+    const {focusNewTabs: focusPatch, ...rest} = patch;
+    const nextModClickBackground = focusPatch !== undefined
+        ? !focusPatch
+        : (rest.modClickBackground ?? modClickBackground);
     const next: OpenTabState = {
         alwaysNewTab,
         previewTabs,
@@ -145,19 +172,24 @@ async function saveState(plugin: Plugin, patch: Partial<OpenTabState>): Promise<
         deduplicateAcrossTabGroups,
         reuseUnmodifiedTab,
         newTabPlacement,
+        newTabTabGroupPlacement,
         modClickBehavior,
-        modClickBackground,
+        modClickBackground: nextModClickBackground,
+        focusNewTabs: !nextModClickBackground,
         tabMaxWidth,
         tabWheelScroll,
-        ...patch,
+        ...rest,
     };
-    await plugin.saveData(STORAGE_KEY, {version: 8, ...next});
+    next.modClickBackground = nextModClickBackground;
+    next.focusNewTabs = !nextModClickBackground;
+    await plugin.saveData(STORAGE_KEY, {version: 9, ...next});
     alwaysNewTab = next.alwaysNewTab;
     previewTabs = next.previewTabs;
     preventDuplicateTabs = next.preventDuplicateTabs;
     deduplicateAcrossTabGroups = next.deduplicateAcrossTabGroups;
     reuseUnmodifiedTab = next.reuseUnmodifiedTab;
     newTabPlacement = next.newTabPlacement;
+    newTabTabGroupPlacement = next.newTabTabGroupPlacement;
     modClickBehavior = next.modClickBehavior;
     modClickBackground = next.modClickBackground;
     tabMaxWidth = next.tabMaxWidth;
@@ -203,6 +235,7 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
     deduplicateAcrossTabGroups = true;
     reuseUnmodifiedTab = false;
     newTabPlacement = "end";
+    newTabTabGroupPlacement = "same";
     modClickBehavior = "default";
     modClickBackground = false;
     tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
@@ -220,10 +253,17 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         if (src?.newTabPlacement === "start" || src?.newTabPlacement === "afterCurrent" || src?.newTabPlacement === "afterPinned") {
             newTabPlacement = src.newTabPlacement;
         }
+        if (isNewTabTabGroupPlacement(src?.newTabTabGroupPlacement)) {
+            newTabTabGroupPlacement = src.newTabTabGroupPlacement;
+        }
         if (isModClickBehavior(src?.modClickBehavior)) {
             modClickBehavior = src.modClickBehavior;
         }
-        modClickBackground = src?.modClickBackground === true;
+        if (typeof src?.modClickBackground === "boolean") {
+            modClickBackground = src.modClickBackground;
+        } else if (typeof src?.focusNewTabs === "boolean") {
+            modClickBackground = !src.focusNewTabs;
+        }
         if (src && typeof src === "object" && "tabMaxWidth" in src) {
             tabMaxWidth = clampTabMaxWidth(src.tabMaxWidth);
         }
@@ -235,6 +275,7 @@ export async function initOpenTabSettings(plugin: Plugin): Promise<void> {
         deduplicateAcrossTabGroups = true;
         reuseUnmodifiedTab = false;
         newTabPlacement = "end";
+        newTabTabGroupPlacement = "same";
         modClickBehavior = "default";
         modClickBackground = false;
         tabMaxWidth = DEFAULT_TAB_MAX_WIDTH;
@@ -281,12 +322,20 @@ export async function setNewTabPlacement(plugin: Plugin, value: NewTabPlacement)
     await saveState(plugin, {newTabPlacement: value});
 }
 
+export async function setNewTabTabGroupPlacement(plugin: Plugin, value: NewTabTabGroupPlacement): Promise<void> {
+    await saveState(plugin, {newTabTabGroupPlacement: value});
+}
+
 export async function setModClickBehavior(plugin: Plugin, value: ModClickBehavior): Promise<void> {
     await saveState(plugin, {modClickBehavior: value});
 }
 
 export async function setModClickBackground(plugin: Plugin, value: boolean): Promise<void> {
     await saveState(plugin, {modClickBackground: value});
+}
+
+export async function setFocusNewTabs(plugin: Plugin, value: boolean): Promise<void> {
+    await saveState(plugin, {focusNewTabs: value});
 }
 
 export async function setTabMaxWidth(plugin: Plugin, value: number): Promise<void> {

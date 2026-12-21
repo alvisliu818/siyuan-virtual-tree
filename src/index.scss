@@ -35315,18 +35315,18 @@ body.syfe-statusbar-max #status {
 /* ===== Git 合并冲突（obsidian-git conflicts 按功能并入） ===== */
 .syfe-git-conflict__marker-line { background: var(--b3-theme-surface-lighter); }
 .syfe-git-conflict__marker { font-family: var(--b3-font-family-code, monospace); font-size: 12px; font-weight: 600; }
-.syfe-git-conflict__marker--ours { color: #2e7d32; }
-.syfe-git-conflict__marker--base { color: #6d4c41; }
+.syfe-git-conflict__marker--ours { color: var(--git-conflict-ours, var(--syfe-git-conflict-ours, #2e7d32)); }
+.syfe-git-conflict__marker--base { color: var(--git-conflict-base, var(--syfe-git-conflict-base, #6d4c41)); }
 .syfe-git-conflict__marker--separator { color: var(--b3-theme-on-surface-light); }
-.syfe-git-conflict__marker--theirs { color: #1565c0; }
-.syfe-git-conflict__line--ours { background: color-mix(in srgb, #2e7d32 9%, transparent); }
-.syfe-git-conflict__line--base { background: color-mix(in srgb, #6d4c41 8%, transparent); }
-.syfe-git-conflict__line--theirs { background: color-mix(in srgb, #1565c0 9%, transparent); }
+.syfe-git-conflict__marker--theirs { color: var(--git-conflict-theirs, var(--syfe-git-conflict-theirs, #1565c0)); }
+.syfe-git-conflict__line--ours { background: var(--git-conflict-ours-bg, color-mix(in srgb, var(--git-conflict-ours, var(--syfe-git-conflict-ours, #2e7d32)) 9%, transparent)); }
+.syfe-git-conflict__line--base { background: var(--git-conflict-base-bg, color-mix(in srgb, var(--git-conflict-base, var(--syfe-git-conflict-base, #6d4c41)) 8%, transparent)); }
+.syfe-git-conflict__line--theirs { background: var(--git-conflict-theirs-bg, color-mix(in srgb, var(--git-conflict-theirs, var(--syfe-git-conflict-theirs, #1565c0)) 9%, transparent)); }
 .syfe-git-conflict__actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: 8px; vertical-align: middle; }
 .syfe-git-conflict__btn { border: 1px solid var(--b3-border-color); border-radius: 4px; padding: 1px 7px; font-size: 11px; line-height: 1.6; cursor: pointer; color: var(--b3-theme-on-surface); background: var(--b3-theme-background); }
 .syfe-git-conflict__btn:hover { border-color: var(--b3-theme-primary); color: var(--b3-theme-primary); }
-.syfe-git-conflict__btn--ours { border-color: color-mix(in srgb, #2e7d32 45%, var(--b3-border-color)); }
-.syfe-git-conflict__btn--theirs { border-color: color-mix(in srgb, #1565c0 45%, var(--b3-border-color)); }
+.syfe-git-conflict__btn--ours { border-color: color-mix(in srgb, var(--git-conflict-ours, var(--syfe-git-conflict-ours, #2e7d32)) 45%, var(--b3-border-color)); }
+.syfe-git-conflict__btn--theirs { border-color: color-mix(in srgb, var(--git-conflict-theirs, var(--syfe-git-conflict-theirs, #1565c0)) 45%, var(--b3-border-color)); }
 .syfe-git-conflict__panel { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 10px; border-bottom: 1px solid var(--b3-border-color); background: var(--b3-theme-surface-lighter); font-size: 12px; }
 .syfe-git-conflict__count { font-weight: 600; color: var(--b3-theme-on-surface); }
 .syfe-git-conflict__actions--panel { margin-left: auto; }

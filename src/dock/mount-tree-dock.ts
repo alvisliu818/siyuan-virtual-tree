@@ -54,7 +54,7 @@ import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../c
 import {openSiyuanTagDialog} from "../components/siyuan-tag-dialog";
 import {openFileTab as openFileTabRaw, syncOpenEditors} from "../tabs/editor-tab";
 import {isPreviewTabs, getModClickBehavior, isModClickBackground} from "../utils/open-tab-settings";
-import {withNewTabPlacementOverride} from "../utils/open-tab-placement";
+import {withNewTabPlacementOverride, withNewTabTabGroupPlacementOverride} from "../utils/open-tab-placement";
 import {requestPermanentPreview} from "../tabs/preview-tab";
 import {mountPayload, promptMountPathDialog, pickBlockDialog, showMountTargetMenu, ensureTargetMountItem, ensureFileMountItem, ensureFileMountItemInChain, MountChainStep} from "../components/mount-menu";
 import {openMergeMountDialog} from "../components/merge-mount-dialog";
@@ -2338,17 +2338,27 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 不轮询新页签的创建过程,只观察 .item--focus 的变化,openTab 失败时不会误点。
             const captureActiveHead = (): HTMLElement | null => {
                 if (!isModClickBackground()) return null;
-                return document.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+                const activeWnd = document.querySelector(".layout__wnd--active");
+                return (activeWnd?.querySelector(".layout-tab-bar .item--focus")
+                    || document.querySelector(".layout-tab-bar .item--focus")) as HTMLElement | null;
             };
             const restoreActiveHead = (prev: HTMLElement | null): void => {
                 if (!prev) return;
+                const prevWnd = prev.closest('[data-type="wnd"]') as HTMLElement | null;
                 const started = Date.now();
                 const tick = () => {
                     if (!prev.isConnected) return;
-                    const active = document.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
-                    if (active && active !== prev) {
+                    const activeWnd = document.querySelector(".layout__wnd--active") as HTMLElement | null;
+                    if (activeWnd && prevWnd && activeWnd !== prevWnd) {
                         prev.click();
                         return;
+                    }
+                    if (activeWnd && activeWnd === prevWnd) {
+                        const focus = activeWnd.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+                        if (focus && focus !== prev) {
+                            prev.click();
+                            return;
+                        }
                     }
                     if (Date.now() - started < 2500) window.setTimeout(tick, 80);
                 };
@@ -2361,6 +2371,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 }
                 if (behavior === "currentTab") {
                     openFileTab(plugin as any, path, {forceSameTab: true, preview});
+                    return;
+                }
+                if (behavior === "opposite") {
+                    withNewTabTabGroupPlacementOverride("opposite", () => {
+                        openFileTab(plugin as any, path, {forceNewTab: true, preview});
+                    });
                     return;
                 }
                 if (behavior === "noPreview") {

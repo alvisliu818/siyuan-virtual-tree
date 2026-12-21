@@ -209,6 +209,8 @@ export interface EditorConfig {
     scrollingRememberLimit: number;
     /** scrolling remember file state：超过上限时保留最旧记录（默认保留最近使用） */
     scrollingRememberKeepOldest: boolean;
+    /** scrolling remember file state：PDF 阅读页签也恢复上次滚动位置 */
+    scrollingRestorePdf: boolean;
     // CM6 实时预览顶部常驻格式工具条(Obsidian editing-toolbar 最小版)
     cm6FormatToolbar: boolean;
     /** CM6 Git 行作者信息(obsidian-git Line Authoring):行尾显示作者首字母与提交日期，点击复制提交哈希 */
@@ -229,6 +231,10 @@ export interface EditorConfig {
     gitSubmoduleRecurseCheckout: boolean;
     /** 状态/暂存/取消暂存/丢弃/子模块更新限制在当前库（工作空间）范围 */
     gitLimitToVault: boolean;
+    /** obsidian-git 合并冲突标记颜色（ours / base / theirs，写入 CSS 变量，可被主题同名变量覆盖） */
+    gitConflictOursColor: string;
+    gitConflictBaseColor: string;
+    gitConflictTheirsColor: string;
     // CM6 源码态:输入围栏标记后按 Enter 自动补出闭合围栏、光标落在中间空行
     // (Obsidian 同款);只对「尚未配对的开栅栏」生效,块内/闭栅栏行不拦 Enter
     cm6AutoCloseFence: boolean;
@@ -774,6 +780,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     scrollingRememberSaveOnExitOnly: false,
     scrollingRememberLimit: 2000,
     scrollingRememberKeepOldest: false,
+    scrollingRestorePdf: false,
     cm6FormatToolbar: false,      // CM6 顶部格式工具条默认关,避免占编辑高度
     gitLineAuthoring: false,      // Git 行作者信息默认关,按需在设置/命令面板开启
     gitEditorSigns: false,        // Git 编辑区变更标记默认关,按需开启
@@ -784,6 +791,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     gitUpdateSubmodules: false,   // 子模块自动更新/推送默认关（桌面端 opt-in）
     gitSubmoduleRecurseCheckout: false, // 切换分支递归子模块默认关
     gitLimitToVault: false,       // 文件操作限制在当前库默认关
+    gitConflictOursColor: "#2e7d32",
+    gitConflictBaseColor: "#6d4c41",
+    gitConflictTheirsColor: "#1565c0",
     cm6AutoCloseFence: true,      // 围栏 + Enter 自动补闭合围栏(默认开)
     cm6CodeBlockExtraOptions: "", // 代码块内嵌 CM6 附加选项(默认空)
     cm6GutterOpacity: 0.4,

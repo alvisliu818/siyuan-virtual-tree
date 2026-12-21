@@ -3,9 +3,15 @@
 // 只调整本插件通过 openTab 打开的页签:末尾 / 开头 / 当前页签之后。
 // 复用思源 TabPanel 的 children 数组与页签头/面板的 DOM 顺序,不修改页签内容。
 import {openTab} from "siyuan";
-import {getNewTabPlacement, type NewTabPlacement} from "./open-tab-settings";
+import {
+    getNewTabPlacement,
+    getNewTabTabGroupPlacement,
+    type NewTabPlacement,
+    type NewTabTabGroupPlacement,
+} from "./open-tab-settings";
 
 let placementOverrideStack: NewTabPlacement[] = [];
+let tabGroupPlacementOverrideStack: NewTabTabGroupPlacement[] = [];
 
 /** 临时覆盖下一次（及其嵌套）openTabWithPlacement 的新页签位置，供修饰键点击行为使用。 */
 export function withNewTabPlacementOverride<T>(placement: NewTabPlacement, fn: () => T): T {
@@ -17,26 +23,112 @@ export function withNewTabPlacementOverride<T>(placement: NewTabPlacement, fn: (
     }
 }
 
+/** 临时覆盖下一次（及其嵌套）打开所属的分屏标签组，供修饰键「另一标签组」使用。 */
+export function withNewTabTabGroupPlacementOverride<T>(placement: NewTabTabGroupPlacement, fn: () => T): T {
+    tabGroupPlacementOverrideStack.push(placement);
+    try {
+        return fn();
+    } finally {
+        tabGroupPlacementOverrideStack.pop();
+    }
+}
+
 function effectivePlacement(): NewTabPlacement {
     return placementOverrideStack.length ? placementOverrideStack[placementOverrideStack.length - 1] : getNewTabPlacement();
 }
 
-function activeHead(): HTMLElement | null {
-    return document.querySelector(".layout-tab-bar .item--focus");
+function effectiveTabGroupPlacement(): NewTabTabGroupPlacement {
+    return tabGroupPlacementOverrideStack.length
+        ? tabGroupPlacementOverrideStack[tabGroupPlacementOverrideStack.length - 1]
+        : getNewTabTabGroupPlacement();
 }
 
-/** 包装思源 openTab:打开后按设置放置新页签。 */
+function activeHead(): HTMLElement | null {
+    const active = document.querySelector(".layout__wnd--active");
+    const scoped = active?.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+    if (scoped) return scoped;
+    return document.querySelector(".layout-tab-bar .item--focus") as HTMLElement | null;
+}
+
+function collectCenterWnds(): HTMLElement[] {
+    const scope = document.querySelector(".layout__center") || document;
+    return Array.from(scope.querySelectorAll<HTMLElement>('[data-type="wnd"]'))
+        .filter((el) => !el.parentElement?.closest('[data-type="wnd"]'));
+}
+
+function activeWndElement(): HTMLElement | null {
+    const active = document.querySelector(".layout__wnd--active") as HTMLElement | null;
+    if (active) {
+        // 思源 Wnd 模型 element 是外层包裹 div；layout__wnd--active 可能挂在
+        // 内层 data-type="wnd" 上，也可能直接就是内层节点。
+        if (active.matches('[data-type="wnd"]')) return active;
+        const inner = active.querySelector(":scope > [data-type='wnd']") as HTMLElement | null;
+        if (inner) return inner;
+    }
+    const wnds = collectCenterWnds();
+    return wnds[0] || null;
+}
+
+function pickTargetWnd(mode: NewTabTabGroupPlacement): HTMLElement | null {
+    if (mode === "same") return null;
+    const wnds = collectCenterWnds();
+    if (wnds.length < 2) return null;
+    const active = activeWndElement();
+    if (mode === "first") return wnds[0] !== active ? wnds[0] : null;
+    if (mode === "last") return wnds[wnds.length - 1] !== active ? wnds[wnds.length - 1] : null;
+    if (mode === "opposite") {
+        const other = [...wnds].reverse().find((wnd) => wnd !== active);
+        return other || null;
+    }
+    return null;
+}
+
+function firstTabHeadInWnd(wnd: HTMLElement): HTMLElement | null {
+    return wnd.querySelector<HTMLElement>(".layout-tab-bar .item")
+        || wnd.querySelector<HTMLElement>(".layout-tab-bar .item--focus");
+}
+
+/** 包装思源 openTab:打开后按设置放置新页签（可先切到目标分屏标签组）。 */
 export function openTabWithPlacement(options: any): Promise<any> {
     const placement = effectivePlacement();
-    const prevHead = placement === "afterCurrent" ? activeHead() : null;
-    const result: any = openTab(options);
-    // 移动端 openTab 可能是空实现并返回 undefined,不能直接 .then。
-    if (!result || typeof result.then !== "function") {
-        return Promise.resolve(result);
+    const targetMode = effectiveTabGroupPlacement();
+    const targetWnd = pickTargetWnd(targetMode);
+    const targetHead = targetWnd ? firstTabHeadInWnd(targetWnd) : null;
+
+    const openInCurrentContext = (): Promise<any> => {
+        const prevHead = placement === "afterCurrent" ? activeHead() : null;
+        const result: any = openTab(options);
+        // 移动端 openTab 可能是空实现并返回 undefined,不能直接 .then。
+        if (!result || typeof result.then !== "function") {
+            return Promise.resolve(result);
+        }
+        return result.then((tab: any) => {
+            placeNewTab(tab, prevHead, placement);
+            return tab;
+        });
+    };
+
+    if (!targetHead || !targetWnd) return openInCurrentContext();
+
+    // 思源 openTab 始终落在当前活动 Wnd；先点目标标签组的页签使其成为活动组，
+    // 再等一帧让 Wnd 的 active 状态/焦点完成切换。
+    const beforeHead = activeHead();
+    try {
+        targetHead.click();
+    } catch {
+        return openInCurrentContext();
     }
-    return result.then((tab: any) => {
-        placeNewTab(tab, prevHead, placement);
-        return tab;
+    return new Promise<void>((resolve) => {
+        window.setTimeout(resolve, 16);
+    }).then(() => {
+        if (!targetWnd.isConnected) {
+            if (beforeHead?.isConnected) beforeHead.click();
+            return openInCurrentContext();
+        }
+        return openInCurrentContext().catch((err: unknown) => {
+            if (beforeHead?.isConnected) beforeHead.click();
+            throw err;
+        });
     });
 }
 

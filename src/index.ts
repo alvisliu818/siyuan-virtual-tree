@@ -22,7 +22,7 @@ import {
 } from "./constants";
 import {EditorConfig, DEFAULT_CONFIG} from "./types";
 import {SYNC_SCOPE_ITEMS, type SyncContentProfile, type SyncScope} from "./utils/sync-scope";
-import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, resolveConflictBlocksByChoices, conflictChoiceLabel, countConflicts} from "./utils/git-conflict";
+import {parseConflictBlocks, resolveBlockText, resolveConflictsInText, resolveConflictBlocksByChoices, conflictChoiceLabel, countConflicts, applyGitConflictStyle, GIT_CONFLICT_DEFAULT_COLORS} from "./utils/git-conflict";
 import {
     applyCanvasLayoutDrafts,
     buildDeterministicCanvasReorganizationPlan,
@@ -1107,7 +1107,7 @@ import {
     resolveVoiceSubmitText,
 } from "./utils/ai-voice-chat";
 import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
-import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, getOpenTabStoredState, isOpenTabDisabledOnDevice as readOpenTabDisabledOnDevice, setOpenTabDisabledOnDevice as saveOpenTabDisabledOnDevice, type NewTabPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
+import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getNewTabTabGroupPlacement, setNewTabTabGroupPlacement as saveNewTabTabGroupPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, isFocusNewTabs, setFocusNewTabs as saveFocusNewTabs, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, getOpenTabStoredState, isOpenTabDisabledOnDevice as readOpenTabDisabledOnDevice, setOpenTabDisabledOnDevice as saveOpenTabDisabledOnDevice, type NewTabPlacement, type NewTabTabGroupPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
     addCurrentViewLock as addCurrentViewLockData,
@@ -2059,6 +2059,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private scrollingRememberSaveOnExitInput?: HTMLInputElement;
     private scrollingRememberLimitInput?: HTMLInputElement;
     private scrollingRememberKeepOldestInput?: HTMLInputElement;
+    private scrollingRestorePdfInput?: HTMLInputElement;
+    private gitConflictOursColorInput?: HTMLInputElement;
+    private gitConflictBaseColorInput?: HTMLInputElement;
+    private gitConflictTheirsColorInput?: HTMLInputElement;
     private cm6FormatToolbarInput?: HTMLInputElement;
     private cm6GutterOpacityInput?: HTMLInputElement;
     private cm6HighlightActiveLineInput?: HTMLInputElement;
@@ -2511,6 +2515,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
+        applyGitConflictStyle(this.config);
         // 托盘命令信箱尽早挂上：冷启动期间点击托盘写入的命令会留在持久化队列里，
         // 等 onLayoutReady 后按游标只消费一次；若原生 require / 工作区尚未就绪，
         // attachDaemonUiCommands 会每秒重试，直到信箱真正挂上。
@@ -6055,6 +6060,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void this.maybeShowReleaseNotesOnUpdate();
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
+        applyGitConflictStyle(this.config);
         setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
         applyDrawioPreviewAlignment();
         // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
@@ -7695,6 +7701,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return getNewTabPlacement();
     }
 
+    // 脚本/测试用:新页签所属标签组 same / opposite / first / last
+    async setNewTabTabGroupPlacement(value: NewTabTabGroupPlacement): Promise<void> {
+        await saveNewTabTabGroupPlacement(this as any, value);
+    }
+
+    getNewTabTabGroupPlacement(): NewTabTabGroupPlacement {
+        return getNewTabTabGroupPlacement();
+    }
+
     // 脚本/测试用:Mod 点击行为 default / newTab / splitRight
     async setModClickBehavior(value: ModClickBehavior): Promise<void> {
         await saveModClickBehavior(this as any, value);
@@ -7711,6 +7726,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     isModClickBackground(): boolean {
         return isModClickBackground();
+    }
+
+    // 脚本/测试用:focusNewTabs（与 modClickBackground 互为反向）
+    async setFocusNewTabs(value: boolean): Promise<void> {
+        await saveFocusNewTabs(this as any, value);
+    }
+
+    isFocusNewTabs(): boolean {
+        return isFocusNewTabs();
     }
 
     // 脚本/测试用:总是新开页签 / 避免重复页签 / 跨分屏去重
@@ -12084,6 +12108,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.scrollingRememberSaveOnExitInput.className = "b3-switch";
         addRow("openFiles", "位置只在退出时落盘", "开启后滚动位置只保存在内存，等插件卸载/思源退出时再写入本地文件（减少磁盘写入；异常退出可能丢失）", this.scrollingRememberSaveOnExitInput);
 
+        this.scrollingRestorePdfInput = document.createElement("input");
+        this.scrollingRestorePdfInput.type = "checkbox";
+        this.scrollingRestorePdfInput.className = "b3-switch";
+        addRow("openFiles", "记住 PDF 阅读位置", "Obsidian scrolling restoreScrollPdf 的桌面扩展：开启后重新打开 PDF 页签时恢复上次滚动位置，并沿用上面的恢复方式（回顶/到底/恢复滚动）、延迟与位置落盘策略", this.scrollingRestorePdfInput);
+
         // 全局阅读模式:Markdown 默认只读打开(优先级高于上面的默认模式)
         this.globalReadingModeInput = document.createElement("input");
         this.globalReadingModeInput.type = "checkbox";
@@ -12716,6 +12745,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 placementSelect.value = getOpenTabStoredState().newTabPlacement;
             });
         });
+        const tabGroupSelect = document.createElement("select");
+        tabGroupSelect.className = "b3-select fn__size200";
+        const tabGroupOptions: Array<[NewTabTabGroupPlacement, string]> = [
+            ["same", "当前标签组"],
+            ["opposite", "另一标签组（已有多个分屏时）"],
+            ["first", "第一个标签组"],
+            ["last", "最后一个标签组"],
+        ];
+        for (const [value, label] of tabGroupOptions) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = label;
+            tabGroupSelect.append(option);
+        }
+        tabGroupSelect.value = openTabStored.newTabTabGroupPlacement;
+        tabGroupSelect.addEventListener("change", () => {
+            const value = tabGroupSelect.value as NewTabTabGroupPlacement;
+            void saveNewTabTabGroupPlacement(this, value).catch(() => {
+                tabGroupSelect.value = getOpenTabStoredState().newTabTabGroupPlacement;
+            });
+        });
         const modSelect = document.createElement("select");
         modSelect.className = "b3-select fn__size200";
         const modOptions: Array<[ModClickBehavior, string]> = [
@@ -12723,6 +12773,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             ["newTab", "新页签"],
             ["splitRight", "右侧分栏"],
             ["currentTab", "当前页签（覆盖当前页签）"],
+            ["opposite", "另一标签组（相反分屏）"],
             ["allowDuplicate", "允许重复页签"],
             ["noPreview", "普通页签（非预览）"],
             ["placeAfterActive", "新页签放在当前页签之后"],
@@ -12742,12 +12793,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 modSelect.value = getOpenTabStoredState().modClickBehavior;
             });
         });
-        const modBackgroundCheck = document.createElement("input");
-        modBackgroundCheck.type = "checkbox";
-        modBackgroundCheck.checked = openTabStored.modClickBackground;
-        modBackgroundCheck.addEventListener("change", () => {
-            void saveModClickBackground(this, modBackgroundCheck.checked).catch(() => {
-                modBackgroundCheck.checked = !modBackgroundCheck.checked;
+        const focusNewTabsCheck = document.createElement("input");
+        focusNewTabsCheck.type = "checkbox";
+        focusNewTabsCheck.checked = openTabStored.focusNewTabs;
+        focusNewTabsCheck.addEventListener("change", () => {
+            void saveFocusNewTabs(this, focusNewTabsCheck.checked).catch(() => {
+                focusNewTabsCheck.checked = !focusNewTabsCheck.checked;
             });
         });
         const disabledOnDeviceCheck = document.createElement("input");
@@ -12784,13 +12835,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             settingLine(reuseCheck, " 未修改才复用当前页签（当前页签有未保存修改时自动新开，避免覆盖）"),
             settingLine(previewCheck, " 文件树单击用预览页签（标题斜体；双击或与页签交互后常驻）"),
             settingLine("新页签位置：", placementSelect),
+            settingLine("新页签所在标签组：", tabGroupSelect),
             settingLine("Ctrl/Cmd/中键点击：", modSelect),
-            settingLine(modBackgroundCheck, " 新页签在后台打开（保持当前页签焦点）"),
+            settingLine(focusNewTabsCheck, " Mod 点击打开的新页签立即聚焦（focusNewTabs；取消勾选则后台打开、保持当前页签焦点）"),
             settingLine("标签页最大宽度（px，0=不限）：", tabMaxWidthInput),
             settingLine(tabWheelCheck, " 标签栏溢出时滚轮横向滚动"),
             settingLine(disabledOnDeviceCheck, " 在本机停用页签打开增强（保留配置；本机不再应用以上规则与标签宽度/滚轮样式）"),
         );
-        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。「未修改才复用当前页签」在当前页签有未保存修改时强制新开页签，避免切换文件覆盖正在编辑的内容。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后（只调整本插件打开的页签；跨分屏时保持末尾）。Ctrl/Cmd/中键点击文件树文件可选默认行为、新页签、右侧分栏、当前页签、允许重复页签、普通页签（非预览），或新页签放在当前页签之后/末尾/开头；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。勾选后台打开后，Mod 点击创建的新页签不会抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动（可关闭）。勾选「在本机停用」只写本机 localStorage，所有页签打开增强退回宿主默认且撤掉标签宽度样式，已保存配置仍保留", openTabLabel);
+        addRow("openFiles", "页签打开方式", "从 Obsidian open-tab-settings 迁移：总是新开页签开启后，打开 Markdown、代码、图片、音视频、PDF、Office、Notebook 文件时默认新建页签；勾选「避免重复页签」后，若已有同路径页签则直接切换过去（关闭则总是新建）。「跨分屏去重」控制去重时是否检查其它分屏/标签组；关闭后只复用当前分屏的页签。「未修改才复用当前页签」在当前页签有未保存修改时强制新开页签，避免切换文件覆盖正在编辑的内容。预览页签开启后，文件树单击先开临时页签，再点另一个文件会复用替换，双击文件或点击页签内容/标题后转为常驻。新页签位置可选末尾、开头、当前页签之后或固定页签之后；新页签所在标签组可选当前标签组、另一标签组（相反分屏，取最后一个非当前组，不存在时回退当前组）、第一个或最后一个标签组（已有多个分屏时生效）。Ctrl/Cmd/中键点击文件树文件可选默认行为、新页签、右侧分栏、当前页签、另一标签组、允许重复页签、普通页签（非预览），或新页签放在当前页签之后/末尾/开头；默认下 Ctrl/Cmd 与单击一致，中键强制新页签。「Mod 点击打开的新页签立即聚焦」对应上游 focusNewTabs：开启时 Mod 点击创建的新页签立即切过去，关闭时在后台打开且不抢走当前页签焦点。标签页宽度按标题内容自适应，仅受此处最大宽度限制（默认 320px，0 不限）；标签栏溢出时可用滚轮横向滚动（可关闭）。勾选「在本机停用」只写本机 localStorage，所有页签打开增强退回宿主默认且撤掉标签宽度样式，已保存配置仍保留", openTabLabel);
 
         const viewRulesBtn = document.createElement("button");
         viewRulesBtn.className = "b3-button b3-button--outline";
@@ -13753,6 +13805,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.gitLimitToVaultInput.type = "checkbox";
         this.gitLimitToVaultInput.className = "b3-switch";
         addRow("gitRepo", "文件操作限制在当前库（工作空间）", "当工作空间只是 Git 仓库的子目录时，状态、暂存/取消暂存、丢弃、提交全部与子模块更新只作用于当前库范围内；仓库历史与远端操作仍针对整个仓库。工作空间等于仓库根或不在仓库内时自动按整仓库处理", this.gitLimitToVaultInput);
+
+        const makeGitConflictColorInput = (value: string, placeholder: string): HTMLInputElement => {
+            const input = document.createElement("input");
+            input.type = "text";
+            input.className = "b3-text-field";
+            input.style.width = "120px";
+            input.placeholder = placeholder;
+            input.value = value;
+            return input;
+        };
+        this.gitConflictOursColorInput = makeGitConflictColorInput(
+            this.config?.gitConflictOursColor || GIT_CONFLICT_DEFAULT_COLORS.ours,
+            GIT_CONFLICT_DEFAULT_COLORS.ours,
+        );
+        addRow("gitRepo", "冲突标记颜色：本地（ours）", "obsidian-git 合并冲突配色：本地/保留侧标记与行背景色，写入 CSS 变量 --git-conflict-ours（行背景 --git-conflict-ours-bg）；支持 #hex / rgb() / hsl() / CSS 颜色名，外部主题可覆盖同名变量", this.gitConflictOursColorInput);
+        this.gitConflictBaseColorInput = makeGitConflictColorInput(
+            this.config?.gitConflictBaseColor || GIT_CONFLICT_DEFAULT_COLORS.base,
+            GIT_CONFLICT_DEFAULT_COLORS.base,
+        );
+        addRow("gitRepo", "冲突标记颜色：共同祖先（base）", "obsidian-git 三窗格/冲突块共同祖先配色，写入 CSS 变量 --git-conflict-base 与 --git-conflict-base-bg；留空或非法值回退默认 #6d4c41", this.gitConflictBaseColorInput);
+        this.gitConflictTheirsColorInput = makeGitConflictColorInput(
+            this.config?.gitConflictTheirsColor || GIT_CONFLICT_DEFAULT_COLORS.theirs,
+            GIT_CONFLICT_DEFAULT_COLORS.theirs,
+        );
+        addRow("gitRepo", "冲突标记颜色：传入（theirs）", "obsidian-git 合并冲突传入/对方侧配色，写入 CSS 变量 --git-conflict-theirs 与 --git-conflict-theirs-bg；留空或非法值回退默认 #1565c0", this.gitConflictTheirsColorInput);
 
         const gitAutoNowBtn = document.createElement("button");
         gitAutoNowBtn.className = "b3-button b3-button--outline";
@@ -14943,6 +15020,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.scrollingRememberSaveOnExitInput) this.scrollingRememberSaveOnExitInput.checked = this.config.scrollingRememberSaveOnExitOnly === true;
         if (this.scrollingRememberLimitInput) this.scrollingRememberLimitInput.value = String(this.config.scrollingRememberLimit ?? 2000);
         if (this.scrollingRememberKeepOldestInput) this.scrollingRememberKeepOldestInput.checked = this.config.scrollingRememberKeepOldest === true;
+        if (this.scrollingRestorePdfInput) this.scrollingRestorePdfInput.checked = this.config.scrollingRestorePdf === true;
         if (this.markdownEditorSelect) this.markdownEditorSelect.value = "cm6";
         if (this.markdownReadingEngineSelect) this.markdownReadingEngineSelect.value = "cm6";
                 if (this.cm6FoldAnywhereInput) this.cm6FoldAnywhereInput.checked = this.config.cm6FoldAnywhere !== false;
@@ -14954,6 +15032,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.cm6FoldRememberStateInput) this.cm6FoldRememberStateInput.checked = this.config.cm6FoldRememberState !== false;
                 if (this.gitLineAuthoringInput) this.gitLineAuthoringInput.checked = this.config.gitLineAuthoring === true;
         if (this.gitEditorSignsInput) this.gitEditorSignsInput.checked = this.config.gitEditorSigns === true;
+        if (this.gitConflictOursColorInput) this.gitConflictOursColorInput.value = this.config.gitConflictOursColor || GIT_CONFLICT_DEFAULT_COLORS.ours;
+        if (this.gitConflictBaseColorInput) this.gitConflictBaseColorInput.value = this.config.gitConflictBaseColor || GIT_CONFLICT_DEFAULT_COLORS.base;
+        if (this.gitConflictTheirsColorInput) this.gitConflictTheirsColorInput.value = this.config.gitConflictTheirsColor || GIT_CONFLICT_DEFAULT_COLORS.theirs;
         if (this.gitAutoBackupMinutesInput) this.gitAutoBackupMinutesInput.value = String(Math.max(0, Number(this.config.gitAutoBackupMinutes) || 0));
         if (this.gitAutoBackupRootInput) this.gitAutoBackupRootInput.value = this.config.gitAutoBackupRoot || "";
         if (this.gitAutoBackupMessageInput) this.gitAutoBackupMessageInput.value = this.config.gitAutoBackupMessage || "";
@@ -15576,6 +15657,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             gitUpdateSubmodules: this.gitUpdateSubmodulesInput?.checked ?? this.config?.gitUpdateSubmodules ?? false,
             gitSubmoduleRecurseCheckout: this.gitSubmoduleRecurseCheckoutInput?.checked ?? this.config?.gitSubmoduleRecurseCheckout ?? false,
             gitLimitToVault: this.gitLimitToVaultInput?.checked ?? this.config?.gitLimitToVault ?? false,
+            gitConflictOursColor: (this.gitConflictOursColorInput?.value ?? this.config?.gitConflictOursColor ?? GIT_CONFLICT_DEFAULT_COLORS.ours).trim() || GIT_CONFLICT_DEFAULT_COLORS.ours,
+            gitConflictBaseColor: (this.gitConflictBaseColorInput?.value ?? this.config?.gitConflictBaseColor ?? GIT_CONFLICT_DEFAULT_COLORS.base).trim() || GIT_CONFLICT_DEFAULT_COLORS.base,
+            gitConflictTheirsColor: (this.gitConflictTheirsColorInput?.value ?? this.config?.gitConflictTheirsColor ?? GIT_CONFLICT_DEFAULT_COLORS.theirs).trim() || GIT_CONFLICT_DEFAULT_COLORS.theirs,
             hoverEditor: this.hoverEditorInput?.checked ?? true,
             hoverEditorTriggerDelay: String(this.hoverEditorTriggerDelayInput?.value || "").trim() !== ""
                 ? Math.max(0, Math.min(10000, Math.round(Number(this.hoverEditorTriggerDelayInput?.value) || 0)))
@@ -15819,6 +15903,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             scrollingRememberSaveOnExitOnly: this.scrollingRememberSaveOnExitInput?.checked ?? this.config?.scrollingRememberSaveOnExitOnly ?? false,
             scrollingRememberLimit: Math.max(0, Math.min(50000, parseInt(this.scrollingRememberLimitInput?.value ?? String(this.config?.scrollingRememberLimit ?? 2000), 10) || 0)),
             scrollingRememberKeepOldest: this.scrollingRememberKeepOldestInput?.checked ?? this.config?.scrollingRememberKeepOldest ?? false,
+            scrollingRestorePdf: this.scrollingRestorePdfInput?.checked ?? this.config?.scrollingRestorePdf ?? false,
             takeoverSplitOpen: this.takeoverSplitOpenInput?.checked ?? false,
             treeBacklinkIcon: this.treeBacklinkIconInput?.checked ?? true,
             fakeDocBreadcrumbEnabled: this.fakeDocBreadcrumbEnabledInput?.checked ?? true,
@@ -15893,6 +15978,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         configureTrashStorage(this as any);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
+        applyGitConflictStyle(this.config);
         setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
         applyDrawioPreviewAlignment();
         startGitAutoSync(this as any);
