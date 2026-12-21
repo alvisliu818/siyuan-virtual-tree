@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.360 参考 my obsidian（参考完成 2026-12-22 03:05，仓库 `obsidian-my-obsidian` 0.2.53 提交 `49c6f4bd3`；按功能并入现有源码，不新增模块目录）补齐 advanced-canvas 画布锁定持久化与演示缩放开关**：
+  - **缩放/平移锁定持久化（`src/tabs/canvas-tab.ts`）**：`CanvasUiSettings` 新增 `disableZoom`、`disablePan`（默认 `false`，读完配置做布尔归一）；打开画布时用设置初始化 `lockZoom`/`lockPan`，画布设置页新增「默认锁定缩放」「默认锁定平移」复选框，保存后立即同步锁状态；工具栏「锁缩放」「锁平移」切换时写回 `localStorage`，重开画布保持锁定状态。
+  - **演示最大缩放倍率豁免（`src/tabs/canvas-tab.ts`）**：`CanvasUiSettings` 新增 `useUnclampedZoomWhilePresenting`（默认 `false`）；开启后演示渲染使用上限 10 而不是 `presentMaxZoom` 截断，设置页新增「演示时不受最大缩放倍率限制」复选框并持久化回显。
+  - **实测（独立测试库 + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：真实画布页签设置弹窗出现 3 个新控件；设置 `presentMaxZoom=0.5`、锁定缩放/平移后回读正确，锁缩放时点击放大按钮画布 transform 不变，演示缩放倍率被限制为 `0.5`；开启不限倍率后演示缩放测得 `8.96`（>0.5）；工具栏解锁平移/缩放后设置写回 `disablePan=false`/`disableZoom=false`；恢复默认并清理本地设置；`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；测试夹具/临时脚本/测试配置与 `syfe-test` 桌面清理；主库部署并提交推送。
 - **0.6.359 参考 my obsidian（参考完成 2026-12-22 02:48，仓库 `obsidian-my-obsidian` 0.2.53 提交 `49c6f4bd3`；按功能并入现有源码，不新增模块目录）补齐 Linter 额外纠错词表文件与保存后延迟自动更新 YAML 时间戳**：
   - **额外纠错词表文件（`src/utils/linter.ts`、`src/components/linter-dialog.ts`、`src/index.ts`）**：`LinterOptions` 新增 `autoCorrectExtraFiles`（路径规范化、去重、最多 20 项）；新增 `extractExtraMisspellingLines` 读取工作空间文件中 Markdown 两列表格或 `错误=正确` 行，`loadExtraMisspellings` 逐文件读取并汇总成功/失败，`withExtraMisspellingLines` 为预览/格式化补充纠错表副本；对话框新增「拼写纠错额外词表文件」多行输入（支持 `data/...` 与 `/data/...`）和读取状态提示，输入后异步加载并即时刷新预览，配置持久化回显。
   - **保存后延迟自动更新时间戳（`src/utils/linter.ts`、`src/index.ts`、`src/components/linter-dialog.ts`）**：新增 `YamlTimestampAutoUpdate`、`normalizeYamlTimestampAutoUpdate`、`yamlTimestampAutoUpdateDelayMs` 与 `LinterOptions.yamlTimestampUpdateOnFileContentUpdated`（`never` / `after 5 seconds` / `after 10 seconds` / `after 15 seconds` / `after 30 seconds` / `after 1 minute`）；新增 `buildYamlTimestampOnlyConfig`、`updateYamlTimestampsForSavedText`（保存内容视为用户/Linter 编辑，仅运行 `yamlTimestamps` 并刷新修改时间，保留创建时间与正文）；`src/index.ts` 监听 `syfe:note-saved`，按路径防抖调度 `applyScheduledYamlTimestampUpdate`（有变化才写回），`onunload` 移除监听并清理定时器；对话框新增「YAML 保存后自动更新时间」下拉并持久化。

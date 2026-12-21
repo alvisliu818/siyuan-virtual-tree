@@ -193,6 +193,8 @@ export interface CanvasUiSettings {
     maxNodeWidth: number;
     disableFontSizeRelativeToZoom: boolean;
     hideGridWhenReadonly: boolean;
+    disableZoom: boolean;
+    disablePan: boolean;
     defaultTextShape: CanvasNodeShape;
     defaultTextBorder: "solid" | "dashed" | "dotted" | "invisible";
     defaultTextAlign: "left" | "center" | "right";
@@ -206,6 +208,7 @@ export interface CanvasUiSettings {
     presentPgUpPgDown: boolean;
     presentDirectionalNav: boolean;
     presentFullscreenEnabled: boolean;
+    useUnclampedZoomWhilePresenting: boolean;
     combineCustomStylesInDropdown: boolean;
     pdfAnnotationFeatureEnabled: boolean;
     pdfPagesGap: number;
@@ -258,6 +261,8 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     maxNodeWidth: -1,
     disableFontSizeRelativeToZoom: false,
     hideGridWhenReadonly: true,
+    disableZoom: false,
+    disablePan: false,
     defaultTextShape: "rectangle",
     defaultTextBorder: "solid",
     defaultTextAlign: "left",
@@ -271,6 +276,7 @@ const DEFAULT_CANVAS_UI_SETTINGS: CanvasUiSettings = {
     presentPgUpPgDown: true,
     presentDirectionalNav: true,
     presentFullscreenEnabled: true,
+    useUnclampedZoomWhilePresenting: false,
     combineCustomStylesInDropdown: false,
     pdfAnnotationFeatureEnabled: false,
     pdfPagesGap: 60,
@@ -351,6 +357,8 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             maxNodeWidth: Number.isFinite(maxW) && maxW > 0 ? Math.max(60, Math.min(2000, Math.round(maxW))) : -1,
             disableFontSizeRelativeToZoom: !!raw.disableFontSizeRelativeToZoom,
             hideGridWhenReadonly: raw.hideGridWhenReadonly === undefined ? DEFAULT_CANVAS_UI_SETTINGS.hideGridWhenReadonly : !!raw.hideGridWhenReadonly,
+            disableZoom: !!raw.disableZoom,
+            disablePan: !!raw.disablePan,
             defaultTextShape: textShape,
             defaultTextBorder: textBorder as CanvasUiSettings["defaultTextBorder"],
             defaultTextAlign: textAlign as CanvasUiSettings["defaultTextAlign"],
@@ -364,6 +372,7 @@ function loadCanvasUiSettings(): CanvasUiSettings {
             presentPgUpPgDown: raw.presentPgUpPgDown === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentPgUpPgDown : !!raw.presentPgUpPgDown,
             presentDirectionalNav: raw.presentDirectionalNav === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentDirectionalNav : !!raw.presentDirectionalNav,
             presentFullscreenEnabled: raw.presentFullscreenEnabled === undefined ? DEFAULT_CANVAS_UI_SETTINGS.presentFullscreenEnabled : !!raw.presentFullscreenEnabled,
+            useUnclampedZoomWhilePresenting: !!raw.useUnclampedZoomWhilePresenting,
             combineCustomStylesInDropdown: !!raw.combineCustomStylesInDropdown,
             pdfAnnotationFeatureEnabled: !!raw.pdfAnnotationFeatureEnabled,
             pdfPagesGap: Number.isFinite(Number(raw.pdfPagesGap)) ? Math.max(0, Math.min(400, Math.round(Number(raw.pdfPagesGap)))) : DEFAULT_CANVAS_UI_SETTINGS.pdfPagesGap,
@@ -1688,12 +1697,15 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-autodef"${current.autoResizeByDefault ? " checked" : ""} /><span>新建文本节点默认开启自动适应高度</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-fixed-font"${current.disableFontSizeRelativeToZoom ? " checked" : ""} /><span>缩放时固定节点字号（文字不随画布缩放变大变小，始终保持屏幕字号）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-hide-grid"${current.hideGridWhenReadonly ? " checked" : ""} /><span>只读模式下隐藏背景网格</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-disable-zoom"${current.disableZoom ? " checked" : ""} /><span>默认锁定缩放（工具栏「锁缩放」可切换并持久化）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-disable-pan"${current.disablePan ? " checked" : ""} /><span>默认锁定平移（工具栏「锁平移」可切换并持久化）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-align-new"${current.alignNewNodesToGrid ? " checked" : ""} /><span>新建节点位置自动对齐 24px 网格（拖动吸附关闭时也生效）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-auto-edges"${current.autoFileNodeEdges ? " checked" : ""} /><span>打开画布时根据文件节点 frontmatter 自动建立文件节点连线</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-arrows"${current.presentArrowKeys ? " checked" : ""} /><span>演示支持方向键翻页</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-pg"${current.presentPgUpPgDown ? " checked" : ""} /><span>演示支持 PageUp / PageDown 翻页</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-dir"${current.presentDirectionalNav ? " checked" : ""} /><span>演示方向键按空间方向跳转最近一页（关闭则按顺序上一页/下一页）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-fs"${current.presentFullscreenEnabled ? " checked" : ""} /><span>演示允许切换全屏（F 键与全屏按钮）</span></label>
+                <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pres-unclamped"${current.useUnclampedZoomWhilePresenting ? " checked" : ""} /><span>演示时不受最大缩放倍率限制（忽略上方演示最大缩放倍率）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-combine-styles"${current.combineCustomStylesInDropdown ? " checked" : ""} /><span>自定义样式合并为单一入口（关闭时右键菜单按属性逐项循环切换）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-pdf-enable"${current.pdfAnnotationFeatureEnabled ? " checked" : ""} /><span>启用 PDF 页面固定与整份 PDF 页面导入画布（PDF 文件节点右键菜单）</span></label>
                 <label class="syfe-canvas__export-check"><input type="checkbox" data-role="canvas-set-zoom-clone"${current.zoomToClonedNode ? " checked" : ""} /><span>克隆节点后自动居中定位到新节点</span></label>
@@ -1776,6 +1788,8 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 })(),
                 disableFontSizeRelativeToZoom: !!(q("canvas-set-fixed-font") as HTMLInputElement | null)?.checked,
                 hideGridWhenReadonly: !!(q("canvas-set-hide-grid") as HTMLInputElement | null)?.checked,
+                disableZoom: !!(q("canvas-set-disable-zoom") as HTMLInputElement | null)?.checked,
+                disablePan: !!(q("canvas-set-disable-pan") as HTMLInputElement | null)?.checked,
                 defaultTextShape: (q("canvas-set-text-shape")?.value || "rectangle") as CanvasNodeShape,
                 defaultTextBorder: (q("canvas-set-text-border")?.value || "solid") as CanvasUiSettings["defaultTextBorder"],
                 defaultTextAlign: (q("canvas-set-text-align")?.value || "left") as CanvasUiSettings["defaultTextAlign"],
@@ -1792,6 +1806,7 @@ function openCanvasSettingsDialog(current: CanvasUiSettings): Promise<CanvasUiSe
                 presentPgUpPgDown: !!(q("canvas-set-pres-pg") as HTMLInputElement | null)?.checked,
                 presentDirectionalNav: !!(q("canvas-set-pres-dir") as HTMLInputElement | null)?.checked,
                 presentFullscreenEnabled: !!(q("canvas-set-pres-fs") as HTMLInputElement | null)?.checked,
+                useUnclampedZoomWhilePresenting: !!(q("canvas-set-pres-unclamped") as HTMLInputElement | null)?.checked,
                 combineCustomStylesInDropdown: !!(q("canvas-set-combine-styles") as HTMLInputElement | null)?.checked,
                 pdfAnnotationFeatureEnabled: !!(q("canvas-set-pdf-enable") as HTMLInputElement | null)?.checked,
                 pdfPagesGap: num("canvas-set-pdf-gap", current.pdfPagesGap, 0, 400),
@@ -2179,8 +2194,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             let dirty = false;
             let focusMode = false;
             let styleClipboard: CanvasStyleClipboard | null = null;
-            let lockZoom = false;
-            let lockPan = false;
+            let lockZoom = canvasUiSettings.disableZoom;
+            let lockPan = canvasUiSettings.disablePan;
             let readOnly = false;
             let edgeHighlightMode: "all" | "incoming" | "outgoing" | "none" = "all";
             let syncNodeBreakpoints: () => void = () => undefined;
@@ -4435,7 +4450,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const bw = Math.max(1, maxX - minX);
                     const bh = Math.max(1, maxY - minY);
                     const slidePad = Math.max(0, canvasUiSettings.slidePadding);
-                    const z = Math.max(0.1, Math.min(canvasUiSettings.presentMaxZoom, Math.min((rect.width - slidePad * 2) / bw, (rect.height - slidePad * 2) / bh)));
+                    const presentMaxZoom = canvasUiSettings.useUnclampedZoomWhilePresenting ? 10 : canvasUiSettings.presentMaxZoom;
+                    const z = Math.max(0.1, Math.min(presentMaxZoom, Math.min((rect.width - slidePad * 2) / bw, (rect.height - slidePad * 2) / bh)));
                     const tx = (rect.width - bw * z) / 2 - minX * z;
                     const ty = (rect.height - bh * z) / 2 - minY * z;
                     world.style.transform = `translate(${tx}px, ${ty}px) scale(${z})`;
@@ -4673,11 +4689,13 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             bindAct("sync-file-edges", () => void syncAutoFileEdges());
             bindAct("lock-zoom", () => {
                 lockZoom = !lockZoom;
+                persistCanvasUiSettings({...canvasUiSettings, disableZoom: lockZoom});
                 renderAll();
                 showMessage(lockZoom ? "已锁定缩放：滚轮与缩放按钮暂不生效" : "已解锁缩放", 1600, "info");
             });
             bindAct("lock-pan", () => {
                 lockPan = !lockPan;
+                persistCanvasUiSettings({...canvasUiSettings, disablePan: lockPan});
                 renderAll();
                 showMessage(lockPan ? "已锁定平移：拖动画布空白处不移动视图" : "已解锁平移", 1600, "info");
             });
@@ -4721,6 +4739,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             bindAct("canvas-settings", async () => {
         const next = await openCanvasSettingsDialog(canvasUiSettings);
         if (!next) return;
+        lockZoom = next.disableZoom;
+        lockPan = next.disablePan;
         persistCanvasUiSettings(next);
         applyTransform();
         renderAll();
