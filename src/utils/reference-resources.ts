@@ -527,6 +527,32 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
         newFeatures: "无",
         newVersion: "无（obsidian-my-obsidian 0.2.53 / vault-explorer 1.47.4 无新版本）",
     },
+    "obsidian-git": {
+        status: "included",
+        note: "0.6.331 对照参考 modules/obsidian-git 2.41.1 按功能补齐合并冲突解决：新增 src/utils/git-conflict.ts（parseConflictBlocks 支持 two-way 与 diff3、CRLF、偏移量精确、不完整块忽略；resolveBlockText 支持 ours/theirs/base/both；resolveConflictsInText 单块/全部倒序替换；countConflicts）；新增 src/editor/cm6-git-conflicts.ts（conflictBlocksField/conflictMarkersField/cm6GitConflicts，行背景与行标记高亮、行内保留本地/共同祖先/传入/两者按钮、顶部汇总面板统计与全部解决，无冲突零装饰、只读不挂载）；新增 src/components/git-merge-help-dialog.ts（合并说明弹窗、冲突文件列表打开与中止合并提示）；src/dock/git-dock.ts 冲突分组增加合并说明入口、点击冲突行改用 Markdown 页签打开；src/index.scss 增加样式；src/index.ts 暴露 gitConflictHelpersForTest。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-21T13:12",
+        referencedFeatures: "合并冲突块解析（two-way/diff3/CRLF）、冲突选择 ours/theirs/base/both、CM6 冲突行内标记与操作按钮/顶部汇总面板、冲突文件打开与合并说明弹窗。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / obsidian-git@2.41.1",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "未迁移参考的独立冲突侧栏/三窗格合并视图、冲突文件逐块侧栏导航与自定义冲突标记样式设置；沿用目标 Git 面板与 CM6 内联解决流程，不迁移 Obsidian 插件宿主 API；base 解析仅支持 diff3 标记。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53 / obsidian-git 仍 2.41.1）",
+    },
+    "editing-toolbar": {
+        status: "included",
+        note: "0.6.331 对照参考 modules/editing-toolbar 4.1.15 按功能补齐 Canvas AI 知识地图/指令布局与确定性重排：新增 src/utils/canvas-ai.ts（extractCanvasWikiRefs、isCanvasKnowledgeMapInstruction、isCanvasReorganizeInstruction、parseCanvasKnowledgeMapResponse、parseCanvasInstructionResponse、buildDeterministicCanvasReorganizationPlan、mergeCanvasReorganizationPlans、applyCanvasLayoutDrafts、layoutCanvasKnowledgeMap）；src/tabs/canvas-tab.ts 的 AI 画布全局指令接入 [[笔记]] 引用读取并生成知识地图节点/连线（支持选中笔记文件节点）、layoutNodes/replaceExistingEdges 应用、整理画布关键词确定性树形重排与 AI 规划失败本地回退，画布右键/更多菜单新增「AI 知识地图」「AI 整理画布布局」及 ai-knowledge-map/ai-reorganize 命令；src/index.ts 暴露 canvasAiHelpersForTest。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-21T13:12",
+        referencedFeatures: "Canvas AI 引用笔记生成知识地图蓝图与排版落盘、AI 全局指令 layoutNodes/replaceExistingEdges 应用、整理画布确定性树形重排与 AI 失败回退、画布菜单/命令入口。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / editing-toolbar@4.1.15",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "未迁移参考的 Canvas AI article/slides 派生 Markdown 模式、独立编辑工具条 Canvas AI 浮层与全部预设提示词面板；沿用目标画布页签菜单/全局指令弹窗，不引入 Obsidian 编辑工具条宿主与命令注册体系。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；本地领先 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53 / editing-toolbar 仍 4.1.15）",
+    },
 };
 
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [

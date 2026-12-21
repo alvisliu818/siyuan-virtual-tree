@@ -15,6 +15,23 @@ import {readDir, readTextFile, writeFile} from "../api/file";
 import {chatCompletion} from "../api/ai";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {aiPromptText} from "../components/ai-ui";
+import {
+    applyCanvasLayoutDrafts,
+    buildDeterministicCanvasReorganizationPlan,
+    canvasAiString,
+    extractCanvasAiJson,
+    extractCanvasWikiRefs,
+    isCanvasKnowledgeMapInstruction,
+    isCanvasReorganizeInstruction,
+    layoutCanvasKnowledgeMap,
+    mergeCanvasReorganizationPlans,
+    normalizeCanvasAiColor,
+    normalizeCanvasAiDraft,
+    parseCanvasInstructionResponse,
+    parseCanvasKnowledgeMapResponse,
+    type CanvasAiDraft,
+    type CanvasAiInstructionPlan,
+} from "../utils/canvas-ai";
 import {findBacklinksCached} from "../utils/backlink";
 import {listMarkdownFiles} from "../utils/markdown-files";
 import {collectScanRoots, normPath, resolveWikilink} from "../utils/wikilink";
@@ -2781,6 +2798,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         menu.addSeparator();
                         menu.addItem({id: "ai-expand-node", label: "AI 扩展当前节点…", click: () => void openCanvasAiExpand()});
                         menu.addItem({id: "ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                        menu.addItem({id: "ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
+                        menu.addItem({id: "ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
                         menu.addSeparator();
                         menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
                         menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
@@ -5124,60 +5143,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 renderAll();
                 showMessage(`已选中 ${ids.length} 条连线（Delete 可批量删除）`, 1800, "info");
             };
-            // ===== Canvas AI：扩展当前节点 / 画布全局指令（按功能并入现有画布页签） =====
-            interface CanvasAiDraft {
-                text: string;
-                relation: string;
-                color: string;
-                rawId: string;
-                connectTo: string;
-            }
-            const CANVAS_AI_COLOR_ALIASES: Record<string, string> = {
-                red: "1", orange: "2", yellow: "3", green: "4", cyan: "5", blue: "5", purple: "6", pink: "1",
-            };
-            const normalizeCanvasAiColor = (raw: unknown): string => {
-                const value = String(raw ?? "").trim().toLowerCase();
-                if (["1", "2", "3", "4", "5", "6"].includes(value)) return value;
-                return CANVAS_AI_COLOR_ALIASES[value] || "";
-            };
-            const canvasAiString = (raw: unknown): string => typeof raw === "string" ? raw.trim() : "";
-            const extractCanvasAiJson = (raw: string): any => {
-                let out = String(raw || "").trim();
-                const fence = /```(?:json)?\s*([\s\S]*?)```/i.exec(out);
-                if (fence) out = fence[1].trim();
-                const objStart = out.indexOf("{");
-                const arrStart = out.indexOf("[");
-                let start = objStart;
-                if (start < 0 || (arrStart >= 0 && arrStart < start)) start = arrStart;
-                if (start >= 0) {
-                    const open = out[start];
-                    const end = out.lastIndexOf(open === "{" ? "}" : "]");
-                    if (end > start) out = out.slice(start, end + 1);
-                }
-                try {
-                    return JSON.parse(out);
-                } catch (e: any) {
-                    throw new Error(`AI 返回的画布 JSON 无法解析：${e?.message || e}`);
-                }
-            };
-            const normalizeCanvasAiDraft = (raw: any): CanvasAiDraft | null => {
-                if (typeof raw === "string") {
-                    const text = raw.trim();
-                    return text ? {text: text.slice(0, 4000), relation: "", color: "", rawId: "", connectTo: ""} : null;
-                }
-                if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-                const title = canvasAiString(raw.title ?? raw.name ?? raw.heading);
-                const body = canvasAiString(raw.body ?? raw.content ?? raw.text ?? raw.markdown);
-                const text = (title && body ? `${title}\n\n${body}` : (title || body)).trim();
-                if (!text) return null;
-                return {
-                    text: text.slice(0, 4000),
-                    relation: canvasAiString(raw.relation ?? raw.label ?? raw.edgeLabel).slice(0, 80),
-                    color: normalizeCanvasAiColor(raw.color),
-                    rawId: canvasAiString(raw.id ?? raw.key ?? raw.ref).slice(0, 64),
-                    connectTo: canvasAiString(raw.connectTo ?? raw.connect ?? raw.parent ?? raw.after).slice(0, 120),
-                };
-            };
+            // ===== Canvas AI：扩展当前节点 / 画布全局指令 / 知识地图 / 确定性整理（按功能并入现有画布页签） =====
             const canvasNodeAiText = async (node: CanvasNode): Promise<string> => {
                 if (node.type === "text") return String(node.text || "").trim();
                 if (node.type === "link") return String(node.url || node.text || "").trim();
@@ -5301,6 +5267,47 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 );
                 return hit?.id || null;
             };
+            const canvasAiBoardAnchor = (): CanvasNode | null => {
+                const nodes = data.nodes.filter(n => n.type !== "group");
+                if (!nodes.length) return null;
+                const minX = Math.min(...nodes.map(n => n.x));
+                const minY = Math.min(...nodes.map(n => n.y));
+                const maxX = Math.max(...nodes.map(n => n.x + n.width));
+                const maxY = Math.max(...nodes.map(n => n.y + n.height));
+                return {id: "__board__", type: "group", x: minX, y: minY, width: maxX - minX, height: maxY - minY};
+            };
+            const selectedCanvasNoteRefs = (): string[] => {
+                const out: string[] = [];
+                for (const id of selected) {
+                    const node = nodeById(id);
+                    if (!node || node.type !== "file" || !node.file) continue;
+                    if (!/\.(md|markdown)$/i.test(node.file)) continue;
+                    const name = basename(node.file.replace(/\\/g, "/")).replace(/\.(md|markdown)$/i, "").trim();
+                    if (name && !out.includes(name)) out.push(name);
+                }
+                return out;
+            };
+            const applyCanvasLayoutPlan = (plan: CanvasAiInstructionPlan): number => {
+                const layoutDrafts = plan.layoutNodes || [];
+                if (!layoutDrafts.length) return 0;
+                const ids = new Set(layoutDrafts.map(item => item.nodeId));
+                const scopeNodes = data.nodes.filter(n => ids.has(n.id));
+                if (!scopeNodes.length) return 0;
+                const originX = Math.min(...scopeNodes.map(n => n.x));
+                const originY = Math.min(...scopeNodes.map(n => n.y));
+                const positions = applyCanvasLayoutDrafts(data.nodes as any, layoutDrafts, {originX, originY});
+                let moved = 0;
+                positions.forEach((pos, id) => {
+                    const node = nodeById(id);
+                    if (!node) return;
+                    if (node.x !== pos.x || node.y !== pos.y) {
+                        node.x = pos.x;
+                        node.y = pos.y;
+                        moved++;
+                    }
+                });
+                return moved;
+            };
             const openCanvasAiExpand = async (): Promise<void> => {
                 if (readOnly) {
                     showMessage("只读模式下不能使用 AI 修改画布", 1800, "info");
@@ -5376,17 +5383,38 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     showMessage(`AI 扩展失败：${e?.message || e}`, 4200, "error");
                 }
             };
-            const openCanvasAiGlobalPrompt = async (): Promise<void> => {
+            const openCanvasAiGlobalPrompt = async (modeOpts?: {knowledgeMap?: boolean; reorganize?: boolean}): Promise<void> => {
                 if (readOnly) {
                     showMessage("只读模式下不能使用 AI 修改画布", 1800, "info");
                     return;
                 }
                 const selectedIds = Array.from(selected).filter(id => !!nodeById(id));
+                const noteRefs = selectedCanvasNoteRefs();
+                const modeTitle = modeOpts?.knowledgeMap ? "AI 知识地图" : modeOpts?.reorganize ? "AI 整理画布布局" : "AI 画布全局指令";
+                const modeMessage = modeOpts?.knowledgeMap
+                    ? "读取指令中 [[笔记]] 或选中笔记文件节点的内容，生成概念/细节分层并自动连线的知识地图。"
+                    : modeOpts?.reorganize
+                        ? "按连线关系把选中节点（未选中则整张画布）确定性分层重排；AI 可补充连线，规划失败时自动回退本地布局。"
+                        : (selectedIds.length ? `将基于选中的 ${selectedIds.length} 个节点与整个画布执行指令。` : "将基于整个画布执行指令。");
+                const modePlaceholder = modeOpts?.knowledgeMap
+                    ? "例如：把 [[项目概览]] 整理为知识地图"
+                    : modeOpts?.reorganize
+                        ? "例如：整理画布结构、按主题重排节点"
+                        : "例如：整理画布结构、补充缺失分支、连接相关节点、生成下一步行动";
+                const modeDefault = modeOpts?.knowledgeMap
+                    ? (noteRefs.length ? `把 ${noteRefs.map(r => `[[${r}]]`).join(" ")} 整理为知识地图` : "把 [[笔记名]] 整理为知识地图")
+                    : modeOpts?.reorganize ? "整理画布结构" : "";
+                const modeSuggestions = modeOpts?.knowledgeMap
+                    ? ["整理为知识地图", "换成思维导图结构", "提炼概念与细节层级"]
+                    : modeOpts?.reorganize
+                        ? ["整理画布结构", "按主题重排节点", "按依赖关系分层布局"]
+                        : ["整理画布结构", "补充缺失分支", "连接相关节点", "生成下一步行动", "找出风险与依赖"];
                 const input = await aiPromptText({
-                    title: "AI 画布全局指令",
-                    message: selectedIds.length ? `将基于选中的 ${selectedIds.length} 个节点与整个画布执行指令。` : "将基于整个画布执行指令。",
-                    placeholder: "例如：整理画布结构、补充缺失分支、连接相关节点、生成下一步行动",
-                    suggestions: ["整理画布结构", "补充缺失分支", "连接相关节点", "生成下一步行动", "找出风险与依赖"],
+                    title: modeTitle,
+                    message: modeMessage,
+                    placeholder: modePlaceholder,
+                    defaultValue: modeDefault,
+                    suggestions: modeSuggestions,
                 });
                 if (input === null) return;
                 const instruction = input.trim();
@@ -5394,8 +5422,146 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     showMessage("请输入要执行的画布指令", 1800, "info");
                     return;
                 }
-                showMessage("AI 正在处理画布指令…", 1800, "info");
+                showMessage(modeOpts?.knowledgeMap ? "AI 正在整理知识地图…" : modeOpts?.reorganize ? "正在整理画布布局…" : "AI 正在处理画布指令…", 1800, "info");
                 try {
+                    const wantsKnowledgeMap = !!modeOpts?.knowledgeMap || isCanvasKnowledgeMapInstruction(instruction);
+                    const wikiRefs = extractCanvasWikiRefs(instruction);
+                    const refs = wikiRefs.length ? wikiRefs : (wantsKnowledgeMap ? noteRefs : []);
+                    if (wantsKnowledgeMap && refs.length) {
+                        const notes: {ref: string; path: string; content: string}[] = [];
+                        for (const ref of refs.slice(0, 6)) {
+                            try {
+                                const resolved = await resolveWikilink(ref, dirname(path));
+                                const resolvedPath = resolved?.path ? String(resolved.path).replace(/\\/g, "/") : "";
+                                if (!resolvedPath) continue;
+                                const content = String(await readTextFile(resolvedPath) || "").trim();
+                                if (content) notes.push({ref, path: resolvedPath, content: content.slice(0, 12000)});
+                            } catch { /* 单篇读取失败不阻塞其余引用 */ }
+                        }
+                        if (!notes.length) throw new Error("未找到指令中 [[...]] 引用的笔记，请检查笔记名或选中画布中的笔记文件节点");
+                        const boardContext = await buildCanvasAiContext(24, 140);
+                        const system = [
+                            "你是 Obsidian / 思源 JSON Canvas 知识地图助手。只输出一个 JSON 对象，不要解释，不要输出 Markdown 代码围栏。",
+                            "任务：把引用的笔记内容整理成结构化知识地图（概念→细节分层），并尽量连接到画布已有节点。",
+                            "输出 schema：",
+                            '{"nodes":[{"id":"k1","type":"concept|detail","title":"简短标题","content":"要点/说明","level":1,"group":"可选分组"}],"edges":[{"from":"k1","to":"k2","relation":"可选关系标签"}],"boardConnections":[{"nodeId":"k1","existingNodeId":"画布已有节点 id","relation":"可选关系标签"}]}',
+                            "规则：",
+                            "- 通常 4 到 12 个节点；concept 为一级主题（level 1），detail 为支撑细节（level 2+）。",
+                            "- 每个节点必须给出唯一 id；edges 只能引用这些 id，且不要自环。",
+                            "- 只有确实相关时才用 boardConnections 把新节点连到画布已有节点（existingNodeId 必须来自画布上下文）。",
+                            "- 标题简洁，正文用短要点；不要输出坐标、尺寸或额外说明。",
+                        ].join("\n");
+                        const user = [
+                            "画布已有节点（id / 类型 / 标签 / 摘要）：",
+                            boardContext.nodes,
+                            "",
+                            "引用笔记内容：",
+                            notes.map(item => `### [[${item.ref}]]\n${item.content}`).join("\n\n").slice(0, 26000),
+                            "",
+                            selectedIds.length ? `当前选中节点 id：${selectedIds.join(", ")}` : "当前没有选中节点。",
+                            "",
+                            "用户指令：",
+                            instruction,
+                        ].join("\n");
+                        const blueprint = parseCanvasKnowledgeMapResponse(await callCanvasAi(system, user), {
+                            existingNodeIds: data.nodes.filter(n => n.type !== "group").map(n => n.id),
+                        });
+                        const anchor = selectionBoundingAnchor() || canvasAiBoardAnchor();
+                        const layout = layoutCanvasKnowledgeMap(blueprint, {
+                            measure: (text: string) => canvasAiNodeSize(text),
+                            makeId: () => newId("n"),
+                            existingNodeIds: new Set(data.nodes.map(n => n.id)),
+                            anchor,
+                        });
+                        if (!layout.nodes.length) throw new Error("知识地图没有可添加的节点");
+                        const addedIds: string[] = [];
+                        layout.nodes.forEach(node => {
+                            const item: CanvasNode = {
+                                id: node.id,
+                                type: "text",
+                                x: node.x,
+                                y: node.y,
+                                width: node.width,
+                                height: node.height,
+                                text: node.text || "",
+                            };
+                            data.nodes.push(item);
+                            addedIds.push(item.id);
+                        });
+                        let addedEdges = 0;
+                        layout.edges.forEach(edge => {
+                            const duplicate = data.edges.some(e => e.fromNode === edge.fromNode && e.toNode === edge.toNode && (e.label || "") === edge.label);
+                            if (duplicate) return;
+                            data.edges.push(canvasAiEdge(edge.fromNode, edge.toNode, edge.label));
+                            addedEdges++;
+                        });
+                        selected = new Set(addedIds);
+                        selectedEdge = null;
+                        markDirty();
+                        renderAll();
+                        await saveNow(false);
+                        showMessage(`AI 已生成知识地图：新增 ${addedIds.length} 个节点、${addedEdges} 条连线`, 3200, "info");
+                        return;
+                    }
+                    if (modeOpts?.reorganize || isCanvasReorganizeInstruction(instruction)) {
+                        const fallbackPlan = buildDeterministicCanvasReorganizationPlan(data.nodes as any, data.edges as any, {
+                            selectedIds,
+                            instruction,
+                        });
+                        if (!fallbackPlan.layoutNodes.length) throw new Error("当前画布没有可整理的节点");
+                        let plan = fallbackPlan;
+                        try {
+                            const context = await buildCanvasAiContext(40, 180);
+                            const system = [
+                                "你是 Obsidian / 思源 JSON Canvas 画布整理助手。只输出一个 JSON 对象，不要解释，不要输出 Markdown 代码围栏。",
+                                "任务：为画布节点规划清晰的分层布局（column 从左到右，row 从上到下），可补充/重建有意义的连线。",
+                                "输出 schema：",
+                                '{"addNodes":[],"addEdges":[{"fromNode":"已有节点 id","toNode":"已有节点 id","label":"可选"}],"layoutNodes":[{"nodeId":"已有节点 id","column":0,"row":0}],"replaceExistingEdges":false}',
+                                "规则：",
+                                "- nodeId / fromNode / toNode 必须使用画布上下文中的精确 id。",
+                                "- column、row 为从 0 开始的整数；同一列节点按 row 从上到下排列，避免重叠与少交叉。",
+                                "- 不要新增节点（addNodes 保持空数组）；不需要连线时 addEdges 为空数组。",
+                                "- 优先保持原有连接语义与分组关系，只调整布局和必要连线。",
+                            ].join("\n");
+                            const user = [
+                                "画布节点（id / 类型 / 尺寸 / 标签 / 摘要）：",
+                                data.nodes.filter(n => n.type !== "group").slice(0, 80).map(n => `- ${n.id} | ${n.type} | ${Math.round(n.width)}x${Math.round(n.height)} | ${canvasNodeLabel(n)}`).join("\n") || "（无）",
+                                "",
+                                "画布现有连线：",
+                                context.edges,
+                                "",
+                                selectedIds.length ? `本次整理范围（选中节点）：${selectedIds.join(", ")}` : "本次整理范围：整张画布",
+                                "",
+                                "用户指令：",
+                                instruction,
+                            ].join("\n");
+                            const reviewed = parseCanvasInstructionResponse(await callCanvasAi(system, user));
+                            plan = mergeCanvasReorganizationPlans(reviewed, fallbackPlan);
+                        } catch (e) {
+                            console.warn("[Canvas AI] 整理规划不可用，使用确定性布局回退:", e);
+                        }
+                        const scopeIds = selectedIds.length ? selectedIds : data.nodes.filter(n => n.type !== "group").map(n => n.id);
+                        if (plan.replaceExistingEdges && scopeIds.length > 1) {
+                            const scopeSet = new Set(scopeIds);
+                            data.edges = data.edges.filter(edge => !(scopeSet.has(edge.fromNode) && scopeSet.has(edge.toNode)));
+                        }
+                        const moved = applyCanvasLayoutPlan(plan);
+                        let addedEdges = 0;
+                        for (const rawEdge of plan.addEdges || []) {
+                            const from = resolveCanvasAiNodeRef(rawEdge.fromNode, selectedIds);
+                            const to = resolveCanvasAiNodeRef(rawEdge.toNode, selectedIds);
+                            if (!from || !to || from === to) continue;
+                            const duplicate = data.edges.some(e => e.fromNode === from && e.toNode === to && (e.label || "") === rawEdge.label);
+                            if (duplicate) continue;
+                            data.edges.push(canvasAiEdge(from, to, rawEdge.label));
+                            addedEdges++;
+                        }
+                        markDirty();
+                        renderAll();
+                        await saveNow(false);
+                        showMessage(`AI 已整理画布：移动 ${moved} 个节点、调整 ${addedEdges} 条连线`, 3200, "info");
+                        return;
+                    }
                     const context = await buildCanvasAiContext(40, 240);
                     const system = [
                         "你是 Obsidian / 思源 JSON Canvas 画布助手。只输出一个 JSON 对象，不要解释，不要输出 Markdown 代码围栏。",
@@ -5424,18 +5590,20 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     const parsed = await callCanvasAi(system, user);
                     let rawNodes: any[] = [];
                     let rawEdges: any[] = [];
+                    let rawLayouts: any[] = [];
                     if (Array.isArray(parsed)) {
                         rawNodes = parsed.filter(item => !(item && typeof item === "object" && ("fromNode" in item || "from" in item) && ("toNode" in item || "to" in item)));
                         rawEdges = parsed.filter(item => item && typeof item === "object" && ("fromNode" in item || "from" in item) && ("toNode" in item || "to" in item));
                     } else if (parsed && typeof parsed === "object") {
                         rawNodes = Array.isArray(parsed.addNodes) ? parsed.addNodes : (Array.isArray(parsed.nodes) ? parsed.nodes : (Array.isArray(parsed.items) ? parsed.items : []));
                         rawEdges = Array.isArray(parsed.addEdges) ? parsed.addEdges : (Array.isArray(parsed.edges) ? parsed.edges : []);
+                        rawLayouts = Array.isArray(parsed.layoutNodes) ? parsed.layoutNodes : [];
                     }
                     const drafts = rawNodes
                         .map(item => normalizeCanvasAiDraft(item))
                         .filter((item: CanvasAiDraft | null): item is CanvasAiDraft => !!item)
                         .slice(0, 10);
-                    if (!drafts.length && !rawEdges.length) throw new Error("AI 没有返回可应用的节点或连线");
+                    if (!drafts.length && !rawEdges.length && !rawLayouts.length) throw new Error("AI 没有返回可应用的节点或连线");
                     const rawIdMap = new Map<string, string>();
                     const grouped = new Map<string, CanvasAiDraft[]>();
                     for (const draft of drafts) {
@@ -5477,7 +5645,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         data.edges.push(canvasAiEdge(from, to, label));
                         addedEdges++;
                     }
-                    if (!addedNodeIds.length && addedEdges === 0) throw new Error("AI 返回的节点或连线无法应用到当前画布");
+                    let movedNodes = 0;
+                    if (rawLayouts.length) {
+                        try {
+                            const plan = parseCanvasInstructionResponse(JSON.stringify({layoutNodes: rawLayouts}));
+                            movedNodes = applyCanvasLayoutPlan(plan);
+                        } catch { /* 忽略不可用的布局项 */ }
+                    }
+                    if (!addedNodeIds.length && addedEdges === 0 && !movedNodes) throw new Error("AI 返回的节点或连线无法应用到当前画布");
                     if (addedNodeIds.length) {
                         selected = new Set(addedNodeIds);
                         selectedEdge = null;
@@ -5485,7 +5660,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                     markDirty();
                     renderAll();
                     await saveNow(false);
-                    showMessage(`AI 已应用画布指令：新增 ${addedNodeIds.length} 个节点、${addedEdges} 条连线`, 3200, "info");
+                    showMessage(`AI 已应用画布指令：新增 ${addedNodeIds.length} 个节点、${addedEdges} 条连线${movedNodes ? `、移动 ${movedNodes} 个节点` : ""}`, 3200, "info");
                 } catch (e: any) {
                     showMessage(`AI 画布指令失败：${e?.message || e}`, 4200, "error");
                 }
@@ -5493,6 +5668,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
             const DIRECT_CANVAS_COMMANDS: Record<string, () => void | Promise<void>> = {
                 "ai-expand-node": openCanvasAiExpand,
                 "ai-global-prompt": openCanvasAiGlobalPrompt,
+                "ai-knowledge-map": () => openCanvasAiGlobalPrompt({knowledgeMap: true}),
+                "ai-reorganize": () => openCanvasAiGlobalPrompt({reorganize: true}),
                 "swap-nodes": swapSelectedNodes,
                 "zoom-to-selection": zoomToSelection,
                 "select-all-edges": () => selectEdgesByMode("all"),
@@ -5791,6 +5968,8 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (readOnly) return;
                 const menu = new Menu("syfe-canvas-stage-menu");
                 menu.addItem({id: "stage-ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                menu.addItem({id: "stage-ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
+                menu.addItem({id: "stage-ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
                 menu.addSeparator();
                 menu.addItem({
                     id: "stage-new-slide",

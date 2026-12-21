@@ -67,6 +67,7 @@ import {getBoolSetting} from "../settings/user-settings";
 import {attachHoverEditor} from "./cm6-hover-editor";
 import {cm6GitLineAuthoring} from "./cm6-git-blame";
 import {cm6GitSigns} from "./cm6-git-signs";
+import {cm6GitConflicts} from "./cm6-git-conflicts";
 import {toSystemPath} from "../utils/system-path";
 
 // 局域网协作等「远端内容写入」专用事务标记：这类 docChanged 不再回调 onInput，
@@ -1170,6 +1171,7 @@ export function createCm6MarkdownEditor(
             ...(opts.foldAnywhere ? [cm6FoldAnywhere(opts.foldAnywhereConfig, opts.foldPersistence)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitLineAuthoring(gitBlamePath)] : []),
             ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
+            ...(!readOnly ? [cm6GitConflicts()] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar(opts.plugin)] : []),
             ...(opts.onOpenMediaHash || (opts.showMediaTimestamps && opts.onOpenMediaTime)
