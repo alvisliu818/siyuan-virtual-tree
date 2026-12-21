@@ -734,6 +734,8 @@ function openSettingsDialog(ctx: ViewCtx): void {
             <textarea class="b3-text-field fn__block" id="syfe-md-folders" rows="4" placeholder="/data">${escapeHTML(s.folders.join("\n"))}</textarea>
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">最多扫描文件数</div>
             <input class="b3-text-field fn__block" id="syfe-md-max" type="number" min="50" max="20000" value="${s.maxFiles}" />
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">最多任务数（扫描结果超过后只保留前 N 条）</div>
+            <input class="b3-text-field fn__block" id="syfe-md-max-tasks" type="number" min="100" max="20000" value="${s.maxTasks}" />
             <div class="b3-form__label" style="display:block;margin:10px 0 4px;">全局过滤（Obsidian Tasks global filter，仅收含该文本的任务，留空=全部）</div>
             <input class="b3-text-field fn__block" id="syfe-md-filter" value="${escapeHTML(s.globalFilter || "")}" placeholder="#task" />
             <div class="syfe-md-tasks__settings-row">
@@ -773,6 +775,7 @@ function openSettingsDialog(ctx: ViewCtx): void {
         const doneDate = (dialog.element.querySelector("#syfe-md-donedate") as HTMLInputElement).checked;
         const folders = (dialog.element.querySelector("#syfe-md-folders") as HTMLTextAreaElement).value.split(/\n+/).map(x => x.trim()).filter(Boolean);
         const max = Number((dialog.element.querySelector("#syfe-md-max") as HTMLInputElement).value) || DEFAULT_MD_TASK_SETTINGS.maxFiles;
+        const maxTasks = Number((dialog.element.querySelector("#syfe-md-max-tasks") as HTMLInputElement).value) || DEFAULT_MD_TASK_SETTINGS.maxTasks;
         const globalFilter = (dialog.element.querySelector("#syfe-md-filter") as HTMLInputElement).value.trim();
         const reminders = (dialog.element.querySelector("#syfe-md-reminders") as HTMLInputElement).checked;
         const reminderHourRaw = Number((dialog.element.querySelector("#syfe-md-reminder-hour") as HTMLInputElement).value);
@@ -791,6 +794,7 @@ function openSettingsDialog(ctx: ViewCtx): void {
             doneDate,
             folders,
             maxFiles: max,
+            maxTasks,
             globalFilter,
             reminders,
             reminderHour,

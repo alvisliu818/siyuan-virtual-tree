@@ -36,6 +36,8 @@ export interface MdTaskSettings {
     doneDate: boolean;
     folders: string[];
     maxFiles: number;
+    /** 扫描结果超过后只保留前 N 条，避免大库卡顿（参考 task-center maxTasks）。 */
+    maxTasks: number;
     globalFilter: string;
     reminders: boolean;
     reminderHour: number;
@@ -60,6 +62,7 @@ export const DEFAULT_MD_TASK_SETTINGS: MdTaskSettings = {
     doneDate: true,
     folders: [],
     maxFiles: 2000,
+    maxTasks: 2000,
     globalFilter: "",
     reminders: false,
     reminderHour: 9,
@@ -197,6 +200,7 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         ? src.folders.map((x: any) => String(x || "").trim()).filter(Boolean)
         : [];
     const maxFiles = Math.max(50, Math.min(20000, Number(src.maxFiles) || DEFAULT_MD_TASK_SETTINGS.maxFiles));
+    const maxTasks = Math.max(100, Math.min(20000, Number(src.maxTasks) || DEFAULT_MD_TASK_SETTINGS.maxTasks));
     const rawHour = Number(src.reminderHour);
     const reminderHour = Number.isFinite(rawHour)
         ? Math.max(0, Math.min(23, Math.round(rawHour)))
@@ -223,6 +227,7 @@ export function normalizeMdTaskSettings(raw: any): MdTaskSettings {
         doneDate: src.doneDate !== false,
         folders: folders.map((f: string) => (f.startsWith("/") ? f : `/${f}`)),
         maxFiles,
+        maxTasks,
         globalFilter: String(src.globalFilter || "").trim(),
         reminders: src.reminders === true,
         reminderHour,
@@ -537,7 +542,8 @@ export async function scanMdTasks(
         if (ad !== bd) return ad < bd ? -1 : 1;
         return a.path.localeCompare(b.path) || a.line - b.line;
     });
-    return {tasks, scanned: files.length, truncated};
+    const tasksTruncated = tasks.length > settings.maxTasks;
+    return {tasks: tasksTruncated ? tasks.slice(0, settings.maxTasks) : tasks, scanned: files.length, truncated: truncated || tasksTruncated};
 }
 
 function rebuildLine(task: MdTask, next: {statusChar?: string; body?: string}): string {

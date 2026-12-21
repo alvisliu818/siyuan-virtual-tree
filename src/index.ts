@@ -465,7 +465,27 @@ import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShell
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
-import {openAdvancedUriDialog, installAdvancedUriLinkHandler, runAdvancedUri, awaitSiyuanSyncCompletionForTest, autoConfirmDialogForTest} from "./utils/advanced-uri";
+import {
+    openAdvancedUriDialog,
+    installAdvancedUriLinkHandler,
+    runAdvancedUri,
+    awaitSiyuanSyncCompletionForTest,
+    autoConfirmDialogForTest,
+    runAdvancedUriCopyCommand,
+    copyAdvancedUriForFile,
+    loadAdvancedUriSettings,
+    saveAdvancedUriSettings,
+    generateAdvancedUri,
+    expandAdvancedUriLinkFormat,
+    getCanvasUriContext,
+    advancedUriSettingsToText,
+    parseAdvancedUriLinkFormatsText,
+    readAdvancedFileMeta,
+    DEFAULT_ADVANCED_URI_SETTINGS,
+    type AdvancedUriSettings,
+    type AdvancedUriParams,
+    type CopyAdvancedUriOptions,
+} from "./utils/advanced-uri";
 import {openObsidianCommunityDialog} from "./components/obsidian-community-dialog";
 import {openPluginManagerDialog, togglePluginManagerShowDescriptions} from "./components/plugin-manager-dialog";
 import {openReferenceResourcesDialog} from "./components/reference-resources-dialog";
@@ -4063,6 +4083,114 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openAdvancedUriDialog(this as any),
         });
+        this.addCommand({
+            langKey: "advancedUriCopyFileWithOptions",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-current-file").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyFile",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-current-file-simple").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyFileFormattedWithOptions",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-current-file-with-format").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyFileFormatted",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-current-file-simple-with-format").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyDaily",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-daily").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopySearchReplace",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-search-and-replace").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyCommand",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-command").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyBlock",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-block").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyBlockFormatted",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-block-with-format").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyWorkspace",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-workspace").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyCanvasNode",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-canvas-node").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
+            langKey: "advancedUriCopyCanvasViewport",
+            hotkey: "",
+            callback: () => {
+                void runAdvancedUriCopyCommand(this as any, "copy-uri-canvas-viewport").catch((e: any) => {
+                    showMessage(`复制高级 URI 失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
         // 命令:社区插件市场(Obsidian 社区 / 思源集市目录 + 克隆源码)
         this.addCommand({
             langKey: "obsidianCommunity",
@@ -7207,6 +7335,60 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     runAdvancedUriForTest(raw: string): Promise<{action: string; message: string; path?: string}> {
         return runAdvancedUri(this as any, raw);
+    }
+
+    getAdvancedUriSettings(): Promise<AdvancedUriSettings> {
+        return loadAdvancedUriSettings(this as any);
+    }
+
+    setAdvancedUriSettings(patch: Partial<AdvancedUriSettings>): Promise<AdvancedUriSettings> {
+        return saveAdvancedUriSettings(this as any, patch);
+    }
+
+    generateAdvancedUriForTest(params: Record<string, string | undefined>, settingsPatch?: Partial<AdvancedUriSettings>): Promise<string> {
+        return (async () => {
+            let settings: AdvancedUriSettings | undefined;
+            if (settingsPatch) {
+                const current = await loadAdvancedUriSettings(this as any);
+                settings = {...current, ...settingsPatch};
+            }
+            return generateAdvancedUri(this as any, params, {settings});
+        })();
+    }
+
+    expandAdvancedUriFormatForTest(format: string, uri: string, filePath: string, params: Record<string, string | undefined> = {}, settingsPatch?: Partial<AdvancedUriSettings>): Promise<string> {
+        return (async () => {
+            const current = await loadAdvancedUriSettings(this as any);
+            const settings = settingsPatch ? {...current, ...settingsPatch} : current;
+            let meta: {root: Record<string, unknown>} | null = null;
+            if (filePath && /\.md$/i.test(filePath)) {
+                try {
+                    const loaded = await readAdvancedFileMeta(this as any, filePath);
+                    meta = loaded ? {root: loaded.root} : null;
+                } catch { meta = null; }
+            }
+            return expandAdvancedUriLinkFormat(format, uri, filePath, meta, params, settings);
+        })();
+    }
+
+    copyAdvancedUriForFile(path: string, formatted = false, extra: Record<string, string | undefined> = {}, opts: CopyAdvancedUriOptions = {}): Promise<string | null> {
+        return copyAdvancedUriForFile(this as any, path, formatted, extra, opts);
+    }
+
+    runAdvancedUriCopyCommandForTest(commandId: string): Promise<string | null> {
+        return runAdvancedUriCopyCommand(this as any, commandId);
+    }
+
+    getCanvasUriContextForTest(): Promise<{path: string; selectedNodes: string[]; viewport?: {x: string; y: string; zoom: string}} | null> {
+        return getCanvasUriContext(this as any);
+    }
+
+    advancedUriSettingsToTextForTest(settings: AdvancedUriSettings = DEFAULT_ADVANCED_URI_SETTINGS): string {
+        return advancedUriSettingsToText(settings);
+    }
+
+    parseAdvancedUriLinkFormatsTextForTest(text: string): ReturnType<typeof parseAdvancedUriLinkFormatsText> {
+        return parseAdvancedUriLinkFormatsText(text);
     }
 
     awaitAdvancedUriSyncForTest(scenario: {enabled?: boolean; states?: Array<{stat?: string; pending?: boolean}>; timeoutMs?: number; intervalMs?: number}): Promise<{waited: boolean; reason: string; polls: number}> {

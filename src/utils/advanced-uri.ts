@@ -35,6 +35,8 @@ import {parseYamlSubset, stringifyYamlSubset} from "./nested-yaml";
 import {splitFrontmatter} from "./property-parse";
 import {openObsidianCommunityDialog} from "../components/obsidian-community-dialog";
 import {isMobileFrontend} from "./platform";
+import {openFilePicker} from "../components/file-picker";
+import {getVisibleMarkdownContent, getVisibleMarkdownCursorLine} from "../tabs/markdown-tab";
 
 export interface AdvancedUriParams {
     [key: string]: string;
@@ -44,6 +46,83 @@ export interface AdvancedUriResult {
     action: string;
     message: string;
     path?: string;
+}
+
+export const ADVANCED_URI_STORAGE_KEY = "advanced-uri.json";
+
+export interface AdvancedUriLinkFormat {
+    name: string;
+    format: string;
+}
+
+export interface AdvancedUriSettings {
+    openFileOnWrite: boolean;
+    openDailyInNewPane: boolean;
+    openFileOnWriteInNewPane: boolean;
+    openFileWithoutWriteInNewPane: boolean;
+    idField: string;
+    useUID: boolean;
+    addFilepathWhenUsingUID: boolean;
+    includeVaultName: boolean;
+    vaultParam: "name" | "id";
+    linkFormats: AdvancedUriLinkFormat[];
+}
+
+export const DEFAULT_ADVANCED_URI_SETTINGS: AdvancedUriSettings = {
+    openFileOnWrite: true,
+    openDailyInNewPane: false,
+    openFileOnWriteInNewPane: false,
+    openFileWithoutWriteInNewPane: false,
+    idField: "id",
+    useUID: false,
+    addFilepathWhenUsingUID: false,
+    includeVaultName: true,
+    vaultParam: "name",
+    linkFormats: [{name: "Markdown", format: "[{{name}}]({{uri}})"}],
+};
+
+export function normalizeAdvancedUriSettings(raw: any): AdvancedUriSettings {
+    const src = raw && typeof raw === "object"
+        ? (raw.settings && typeof raw.settings === "object" ? raw.settings : raw)
+        : {};
+    const idField = typeof src.idField === "string" && src.idField.trim()
+        ? src.idField.trim()
+        : DEFAULT_ADVANCED_URI_SETTINGS.idField;
+    let linkFormats = DEFAULT_ADVANCED_URI_SETTINGS.linkFormats.map(x => ({...x}));
+    if (Array.isArray(src.linkFormats)) {
+        linkFormats = src.linkFormats.map((item: any) => ({
+            name: String(item?.name ?? "").trim(),
+            format: String(item?.format ?? "").trim(),
+        })).filter((item: AdvancedUriLinkFormat) => !!item.name && !!item.format);
+    }
+    return {
+        openFileOnWrite: src.openFileOnWrite !== false,
+        openDailyInNewPane: src.openDailyInNewPane === true,
+        openFileOnWriteInNewPane: src.openFileOnWriteInNewPane === true,
+        openFileWithoutWriteInNewPane: src.openFileWithoutWriteInNewPane === true,
+        idField,
+        useUID: src.useUID === true,
+        addFilepathWhenUsingUID: src.addFilepathWhenUsingUID === true,
+        includeVaultName: src.includeVaultName !== false,
+        vaultParam: src.vaultParam === "id" ? "id" : "name",
+        linkFormats,
+    };
+}
+
+export async function loadAdvancedUriSettings(plugin: any): Promise<AdvancedUriSettings> {
+    try {
+        return normalizeAdvancedUriSettings(await plugin?.loadData?.(ADVANCED_URI_STORAGE_KEY));
+    } catch {
+        return normalizeAdvancedUriSettings(undefined);
+    }
+}
+
+export async function saveAdvancedUriSettings(plugin: any, patch: Partial<AdvancedUriSettings>): Promise<AdvancedUriSettings> {
+    const current = await loadAdvancedUriSettings(plugin);
+    const next = normalizeAdvancedUriSettings({...current, ...(patch || {})});
+    await plugin?.saveData?.(ADVANCED_URI_STORAGE_KEY, next);
+    uidCache = null;
+    return next;
 }
 
 const URI_RE = /^obsidian:\/\/(advanced-uri|adv-uri)(?:\?|$)/i;
@@ -264,14 +343,30 @@ async function findFileByName(filename: string): Promise<string | null> {
 
 const UID_SCAN_SKIP_DIRS = new Set(["storage", "plugins", "widgets", "assets", "emojis", "snippets", "themes", "appearance", "av"]);
 
-let uidCache: {at: number; map: Map<string, string>} | null = null;
+let uidCache: {at: number; idField: string; map: Map<string, string>} | null = null;
 const UID_CACHE_TTL_MS = 3000;
+
+function uidValuesOf(value: unknown): string[] {
+    if (typeof value === "string" || typeof value === "number") return [String(value)];
+    if (Array.isArray(value)) {
+        return value.flatMap(item => (typeof item === "string" || typeof item === "number") ? [String(item)] : []);
+    }
+    return [];
+}
+
+function readUidField(root: Record<string, unknown>, idField: string): string[] {
+    const configured = uidValuesOf(root[idField]);
+    if (configured.length) return configured;
+    // 兼容旧版本固定使用 uid 字段的数据（仅默认 idField 时回退）。
+    if (idField === "id") return uidValuesOf(root.uid);
+    return [];
+}
 
 function rememberResolvedUid(uid: string, path: string): void {
     if (uid && path && uidCache) uidCache.map.set(uid, path);
 }
 
-async function buildUidMap(): Promise<Map<string, string>> {
+async function buildUidMap(idField: string): Promise<Map<string, string>> {
     const map = new Map<string, string>();
     const stack: string[] = ["/data"];
     let seen = 0;
@@ -300,13 +395,8 @@ async function buildUidMap(): Promise<Map<string, string>> {
                 if (!split || !split.raw) continue;
                 const parsed = parseYamlSubset(split.raw);
                 if (!parsed.ok || !parsed.value || typeof parsed.value !== "object" || Array.isArray(parsed.value)) continue;
-                const rawUid = (parsed.value as Record<string, unknown>).uid;
-                if (rawUid === undefined || rawUid === null) continue;
-                if (typeof rawUid === "object") {
-                    map.set(JSON.stringify(rawUid), p);
-                } else {
-                    const key = String(rawUid);
-                    if (!map.has(key)) map.set(key, p);
+                for (const key of readUidField(parsed.value as Record<string, unknown>, idField)) {
+                    if (key && !map.has(key)) map.set(key, p);
                 }
             } catch {
                 // 忽略无法读取或解析的文件，继续查找
@@ -317,18 +407,18 @@ async function buildUidMap(): Promise<Map<string, string>> {
     return map;
 }
 
-/** /data 下按 Markdown frontmatter 的 uid 字段查找文件；与参考仓库 getFrontmatterUIDs 语义一致（短 TTL 缓存）。 */
-async function findFileByUid(uid: string): Promise<string | null> {
+/** /data 下按 Markdown frontmatter 的 idField 字段查找文件；与参考仓库 getFrontmatterUIDs 语义一致（短 TTL 缓存）。 */
+async function findFileByUid(uid: string, idField = "id"): Promise<string | null> {
     const want = String(uid || "").trim();
     if (!want) return null;
-    if (!uidCache || Date.now() - uidCache.at > UID_CACHE_TTL_MS) {
-        uidCache = {at: Date.now(), map: await buildUidMap()};
+    if (!uidCache || uidCache.idField !== idField || Date.now() - uidCache.at > UID_CACHE_TTL_MS) {
+        uidCache = {at: Date.now(), idField, map: await buildUidMap(idField)};
     }
     return uidCache.map.get(want) || null;
 }
 
-/** 把 uid 写入/更新到 Markdown frontmatter 的顶层 uid 字段，正文与其余字段保持不变。 */
-function withFrontmatterUid(content: string, uid: string): string {
+/** 把 uid 写入/更新到 Markdown frontmatter 的顶层 idField 字段，正文与其余字段保持不变。 */
+function withFrontmatterUid(content: string, uid: string, idField = "id"): string {
     const want = String(uid || "").trim();
     if (!want) return content;
     const split = splitFrontmatter(content);
@@ -336,11 +426,11 @@ function withFrontmatterUid(content: string, uid: string): string {
     const parsed = rawYaml ? parseYamlSubset(rawYaml) : {ok: true, value: {} as Record<string, unknown>};
     if (!parsed.ok) throw new Error(`frontmatter 解析失败: ${(parsed as {error?: string}).error || "格式错误"}`);
     const parsedValue = parsed.ok ? parsed.value : undefined;
-    let root: Record<string, unknown> = parsedValue && typeof parsedValue === "object" && !Array.isArray(parsedValue)
+    const root: Record<string, unknown> = parsedValue && typeof parsedValue === "object" && !Array.isArray(parsedValue)
         ? {...(parsedValue as Record<string, unknown>)}
         : {};
-    if (root.uid !== undefined && root.uid !== null && String(root.uid) === want) return content;
-    root.uid = want;
+    if (root[idField] !== undefined && root[idField] !== null && String(root[idField]) === want) return content;
+    root[idField] = want;
     const yaml = stringifyYamlSubset(root);
     const body = split ? split.body : content.replace(/^\uFEFF/, "");
     return yaml ? `---\n${yaml}\n---\n${body}` : body;
@@ -358,7 +448,7 @@ async function waitForCanvasDom(path: string, tries = 40): Promise<boolean> {
 
 const CANVAS_URI_EVENT = "syfe:canvas-uri";
 
-async function runCanvasUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+async function runCanvasUri(plugin: any, params: AdvancedUriParams, settings?: AdvancedUriSettings): Promise<AdvancedUriResult> {
     let path = params.filepath ? normalizeTargetPath(params.filepath) : "";
     if (!path) {
         const els = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab[data-syfe-path]"))
@@ -395,7 +485,7 @@ async function runCanvasUri(plugin: any, params: AdvancedUriParams): Promise<Adv
     const alreadyOpen = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab"))
         .some(el => el.dataset.syfePath === path);
     if (!alreadyOpen) {
-        openCanvasTab(plugin, path, {forceNewTab: params.newpane === "true" || String(params.openmode || "").toLowerCase() === "new"});
+        openCanvasTab(plugin, path, {forceNewTab: params.newpane === "true" || String(params.openmode || "").toLowerCase() === "new" || settings?.openFileWithoutWriteInNewPane === true});
         await waitForCanvasDom(path);
     }
     window.dispatchEvent(new CustomEvent(CANVAS_URI_EVENT, {detail}));
@@ -439,9 +529,10 @@ function searchLineOf(content: string, search: string, regex: boolean): number |
     return null;
 }
 
-function openOptions(params: AdvancedUriParams): OpenTabOptions {
+function openOptions(params: AdvancedUriParams, forceNew = false): OpenTabOptions {
     const mode = String(params.openmode || "").toLowerCase();
     const opts: OpenTabOptions = {};
+    if (forceNew) opts.forceNewTab = true;
     if (params.newpane === "true" || mode === "true" || mode === "new" || mode === "tab") opts.forceNewTab = true;
     if (mode === "split" || mode === "split-or-focus") opts.position = "right";
     return opts;
@@ -454,7 +545,7 @@ function parseNonNegativeInt(raw: string | undefined): number | undefined {
     return Math.floor(n);
 }
 
-function openPath(plugin: any, path: string, params: AdvancedUriParams): void {
+function openPath(plugin: any, path: string, params: AdvancedUriParams, forceNew = false): void {
     const ref: FileRef = {path};
     let hasPending = false;
     const lineNum = parseNonNegativeInt(params.__line ?? params.line);
@@ -478,7 +569,7 @@ function openPath(plugin: any, path: string, params: AdvancedUriParams): void {
         hasPending = true;
     }
     if (hasPending) setPendingRef(path, ref);
-    openFileTab(plugin, path, openOptions(params));
+    openFileTab(plugin, path, openOptions(params, forceNew));
 }
 
 // ===== 插件启停 / 同步等待 / 自动确认 =====
@@ -733,7 +824,7 @@ function parseFrontmatterData(raw: string): unknown {
     }
 }
 
-async function runFrontmatterKey(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+async function runFrontmatterKey(plugin: any, params: AdvancedUriParams, settings?: AdvancedUriSettings): Promise<AdvancedUriResult> {
     let path = "";
     if (params.filepath) path = normalizeTargetPath(params.filepath);
     else if (params.filename) path = await findFileByName(params.filename) || "";
@@ -757,7 +848,7 @@ async function runFrontmatterKey(plugin: any, params: AdvancedUriParams): Promis
         await writeTarget(path, next);
         if (params.openmode !== "silent") {
             if (params.line) params.__line = String(Math.max(1, Number(params.line) || 1));
-            openPath(plugin, path, params);
+            openPath(plugin, path, params, settings?.openFileWithoutWriteInNewPane === true);
         }
         return {action: "frontmatter", message: `已写入 ${path} 的 ${Array.isArray(keyPath) ? JSON.stringify(keyPath) : keyPath}`, path};
     }
@@ -772,14 +863,14 @@ async function runFrontmatterKey(plugin: any, params: AdvancedUriParams): Promis
     }
     if (params.openmode !== "silent") {
         if (params.line) params.__line = String(Math.max(1, Number(params.line) || 1));
-        openPath(plugin, path, params);
+        openPath(plugin, path, params, settings?.openFileWithoutWriteInNewPane === true);
     }
     return {action: "frontmatter", message: `已复制 ${path} 的 ${Array.isArray(keyPath) ? JSON.stringify(keyPath) : keyPath}: ${clipboardValue}`, path};
 }
 
 // ===== daily=true：按思源日记配置定位/创建日记文档 =====
 
-async function runDailyUri(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+async function runDailyUri(plugin: any, params: AdvancedUriParams, settings?: AdvancedUriSettings): Promise<AdvancedUriResult> {
     const config = plugin?.config || {};
     const target = await resolveJournalTarget(config);
     if (!target) throw new Error("daily=true 找不到可用的笔记本，请先在思源中创建/打开笔记本");
@@ -1163,7 +1254,8 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
     const params = parseAdvancedUri(raw);
     if (!params) throw new Error("不是 advanced-uri：需要 obsidian://advanced-uri?… 或 filepath=…&…");
     try {
-        const result = await runAdvancedUriInner(plugin, params);
+        const settings = await loadAdvancedUriSettings(plugin);
+        const result = await runAdvancedUriInner(plugin, params, settings);
         fireAdvancedUriHook(params, true, result);
         return result;
     } catch (e) {
@@ -1172,7 +1264,7 @@ export async function runAdvancedUri(plugin: any, raw: string): Promise<Advanced
     }
 }
 
-async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Promise<AdvancedUriResult> {
+async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams, settings: AdvancedUriSettings): Promise<AdvancedUriResult> {
     const unsupported = ["eval"];
     const hit = unsupported.find(k => params[k] !== undefined);
     if (hit) {
@@ -1211,7 +1303,7 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
     }
 
     if (params.canvasnodes !== undefined || params.canvasviewport !== undefined) {
-        return await runCanvasUri(plugin, params);
+        return await runCanvasUri(plugin, params, settings);
     }
 
     // uid：参考 onUriCall —— 先按 frontmatter uid 查文件并覆盖 filepath；查不到时若有 filepath 则稍后写入 uid。
@@ -1219,7 +1311,7 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
     let uidNeedsWrite = false;
     let resolvedPath = "";
     if (uidParam) {
-        const found = await findFileByUid(uidParam);
+        const found = await findFileByUid(uidParam, settings.idField);
         if (found) {
             resolvedPath = found;
             params.filepath = found;
@@ -1231,10 +1323,10 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
     }
 
     if (params.frontmatterkey !== undefined) {
-        return await runFrontmatterKey(plugin, params);
+        return await runFrontmatterKey(plugin, params, settings);
     }
     if (params.daily === "true") {
-        return await runDailyUri(plugin, params);
+        return await runDailyUri(plugin, params, settings);
     }
 
     let path = resolvedPath;
@@ -1287,9 +1379,9 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         }
         await writeTarget(path, next);
         const line = searchLineOf(next, params.search || params.searchregex || "", !!params.searchregex);
-        if (params.openmode !== "silent") {
+        if (params.openmode !== "silent" && settings.openFileOnWrite) {
             if (line) params.__line = String(line);
-            openPath(plugin, path, params);
+            openPath(plugin, path, params, settings.openFileOnWriteInNewPane);
         }
         return {action: "replace", message: `已替换 ${path}`, path};
     }
@@ -1301,13 +1393,13 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         if (!mode && exists) {
             const existingText = await readTextFile(path);
             if (uidNeedsWrite) {
-                const withUid = withFrontmatterUid(existingText, uidParam);
+                const withUid = withFrontmatterUid(existingText, uidParam, settings.idField);
                 if (withUid !== existingText) await writeTarget(path, withUid);
                 rememberResolvedUid(uidParam, path);
             }
             const line = searchLineOf(existingText, params.search || "", !!params.searchregex);
             if (line) params.__line = String(line);
-            if (params.openmode !== "silent") openPath(plugin, path, params);
+            if (params.openmode !== "silent" && settings.openFileOnWrite) openPath(plugin, path, params, settings.openFileOnWriteInNewPane);
             return {action: "open", message: `文件已存在，未写入（需要覆盖请加 mode=overwrite）: ${path}`, path};
         }
         let target = path;
@@ -1331,13 +1423,13 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         } else {
             const line = searchLineOf(await readTextFile(target), params.search || "", !!params.searchregex);
             if (line) params.__line = String(line);
-            if (params.openmode !== "silent") openPath(plugin, target, params);
+            if (params.openmode !== "silent" && settings.openFileOnWrite) openPath(plugin, target, params, settings.openFileOnWriteInNewPane);
             return {action: "open", message: `未知 mode=${mode}，按打开处理: ${target}`, path: target};
         }
-        if (uidNeedsWrite) next = withFrontmatterUid(next, uidParam);
+        if (uidNeedsWrite) next = withFrontmatterUid(next, uidParam, settings.idField);
         await writeTarget(target, next);
         if (uidNeedsWrite) rememberResolvedUid(uidParam, target);
-        if (params.openmode !== "silent") openPath(plugin, target, params);
+        if (params.openmode !== "silent" && settings.openFileOnWrite) openPath(plugin, target, params, settings.openFileOnWriteInNewPane);
         return {action: "write", message: `已写入 ${target}${mode ? `（${mode}）` : ""}`, path: target};
     }
 
@@ -1347,7 +1439,7 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         const line = searchLineOf(content, params.search || params.searchregex || "", !!params.searchregex);
         if (!line) throw new Error(`未找到: ${params.search || params.searchregex}`);
         params.__line = String(line);
-        openPath(plugin, path, params);
+        openPath(plugin, path, params, settings.openFileWithoutWriteInNewPane);
         return {action: "search", message: `已定位到 ${path}:${line}`, path};
     }
 
@@ -1355,7 +1447,7 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         if (!(await pathExists(path))) throw new Error(`文件不存在: ${path}`);
         let content = await readTextFile(path);
         if (uidNeedsWrite) {
-            const withUid = withFrontmatterUid(content, uidParam);
+            const withUid = withFrontmatterUid(content, uidParam, settings.idField);
             if (withUid !== content) {
                 await writeTarget(path, withUid);
                 content = withUid;
@@ -1373,7 +1465,7 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
         } else if (params.line) {
             params.__line = String(Math.max(1, Number(params.line) || 1));
         }
-        openPath(plugin, path, params);
+        openPath(plugin, path, params, settings.openFileWithoutWriteInNewPane);
         return {action: "open", message: `已打开 ${path}`, path};
     }
 
@@ -1383,6 +1475,598 @@ async function runAdvancedUriInner(plugin: any, params: AdvancedUriParams): Prom
 export function buildAdvancedUri(path: string, extra?: Record<string, string>): string {
     const params = new URLSearchParams({vault: "siyuan", filepath: path, ...(extra || {})});
     return `obsidian://advanced-uri?${params.toString()}`;
+}
+
+// ===== 链接生成 / 设置 / 复制命令（对齐 Obsidian advanced-uri 设置与命令） =====
+function workspaceDirOf(): string {
+    return String((window as any)?.siyuan?.config?.system?.workspaceDir || "").replace(/[\\/]+$/, "");
+}
+
+function advancedUriVaultName(): string {
+    const dir = workspaceDirOf();
+    return (dir ? basename(dir.replace(/\\/g, "/")) : "") || "siyuan";
+}
+
+function advancedUriVaultId(): string {
+    const sys = (window as any)?.siyuan?.config?.system || {};
+    const appId = (window as any)?.siyuan?.ws?.app?.appId || "";
+    return String(sys.id || appId || workspaceDirOf() || "siyuan");
+}
+
+function visiblePluginFilePath(): string {
+    const md = activePath();
+    if (md) return md;
+    const activeEl = (document.activeElement as HTMLElement | null)?.closest?.("[data-syfe-path]") as HTMLElement | null;
+    if (activeEl?.dataset?.syfePath) return activeEl.dataset.syfePath;
+    const els = Array.from(document.querySelectorAll<HTMLElement>("[data-syfe-path]"))
+        .filter(el => el.isConnected && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0 && el.dataset.syfePath);
+    return els.length ? String(els[els.length - 1].dataset.syfePath || "") : "";
+}
+
+export async function readAdvancedFileMeta(plugin: any, path: string): Promise<{text: string; root: Record<string, unknown>} | null> {
+    if (!path) return null;
+    let text = "";
+    try {
+        const visible = getVisibleMarkdownContent(plugin);
+        if (visible && visible.path === path) text = visible.text;
+    } catch {
+        // 忽略页签读取失败，按磁盘内容处理
+    }
+    if (!text) {
+        try {
+            text = await readTextFile(path);
+        } catch {
+            return null;
+        }
+    }
+    let root: Record<string, unknown> = {};
+    try {
+        const split = splitFrontmatter(text);
+        if (split?.raw) {
+            const parsed = parseYamlSubset(split.raw);
+            if (parsed.ok && parsed.value && typeof parsed.value === "object" && !Array.isArray(parsed.value)) {
+                root = parsed.value as Record<string, unknown>;
+            }
+        }
+    } catch {
+        // frontmatter 无法解析时不影响链接生成
+    }
+    return {text, root};
+}
+
+function frontmatterAliasOf(root: Record<string, unknown>): string {
+    const raw = root.aliases ?? root.alias;
+    if (typeof raw === "string") return raw.trim();
+    if (Array.isArray(raw)) {
+        const first = raw.find(item => typeof item === "string" || typeof item === "number");
+        return first !== undefined ? String(first).trim() : "";
+    }
+    return "";
+}
+
+function advancedUriParamOrder(keys: string[]): string[] {
+    const first = ["filepath", "filename", "uid", "daily"];
+    const last = ["data", "eval"];
+    const rank = (key: string): number => {
+        if (first.includes(key)) return 0;
+        if (last.includes(key)) return 2;
+        return 1;
+    };
+    return keys.slice().sort((a, b) => rank(a) - rank(b));
+}
+
+export async function generateAdvancedUri(
+    plugin: any,
+    params: Record<string, string | undefined>,
+    opts: {settings?: AdvancedUriSettings} = {},
+): Promise<string> {
+    const settings = opts.settings || await loadAdvancedUriSettings(plugin);
+    const p: Record<string, string | undefined> = {...(params || {})};
+    delete p.vault;
+    if (p.filepath !== undefined) p.filepath = normalizeTargetPath(p.filepath);
+    const filePath = p.filepath || "";
+    if (settings.useUID && filePath && /\.md$/i.test(filePath)) {
+        const meta = await readAdvancedFileMeta(plugin, filePath);
+        let uid = meta ? readUidField(meta.root, settings.idField)[0] || "" : "";
+        if (!uid && meta) {
+            uid = typeof crypto?.randomUUID === "function" ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+            const next = withFrontmatterUid(meta.text, uid, settings.idField);
+            if (next !== meta.text) await writeTarget(filePath, next);
+        }
+        if (uid) {
+            p.uid = uid;
+            rememberResolvedUid(uid, filePath);
+            if (!settings.addFilepathWhenUsingUID) delete p.filepath;
+        }
+    }
+    let suffix = "";
+    if (settings.includeVaultName) {
+        const vaultValue = settings.vaultParam === "id" ? advancedUriVaultId() : advancedUriVaultName();
+        suffix += "?vault=" + encodeURIComponent(vaultValue);
+    }
+    const keys = advancedUriParamOrder(Object.keys(p).filter(key => p[key] !== undefined));
+    for (const key of keys) {
+        const value = p[key];
+        if (value === undefined) continue;
+        suffix += suffix ? "&" : "?";
+        suffix += `${key}=${encodeURIComponent(String(value))}`;
+    }
+    if (suffix.endsWith("%20")) suffix += "&";
+    return "obsidian://adv-uri" + suffix;
+}
+
+export function expandAdvancedUriLinkFormat(
+    format: string,
+    uri: string,
+    filePath: string,
+    meta: {root: Record<string, unknown>} | null,
+    params: Record<string, string | undefined>,
+    settings: AdvancedUriSettings,
+): string {
+    const root = meta?.root || {};
+    const normalizedPath = filePath ? normalizeTargetPath(filePath) : "";
+    const name = normalizedPath ? basename(normalizedPath).replace(/\.[^.]+$/, "") : "";
+    const folder = normalizedPath ? dirname(normalizedPath) : "";
+    let uid = String(params.uid || "");
+    if (!uid && root) uid = readUidField(root, settings.idField)[0] || "";
+    const alias = meta ? frontmatterAliasOf(root) : "";
+    return String(format || "")
+        .replace(/\{\{uri\}\}/g, uri)
+        .replace(/\{\{path\}\}/g, normalizedPath)
+        .replace(/\{\{folder\}\}/g, folder)
+        .replace(/\{\{name\}\}/g, name)
+        .replace(/\{\{vaultName\}\}/g, advancedUriVaultName())
+        .replace(/\{\{vaultId\}\}/g, advancedUriVaultId())
+        .replace(/\{\{uid\}\}/g, uid || name)
+        .replace(/\{\{alias\}\}/g, alias || name);
+}
+
+async function writeClipboardText(text: string): Promise<void> {
+    if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+        const ok = document.execCommand("copy");
+        if (!ok) throw new Error("execCommand copy failed");
+    } finally {
+        ta.remove();
+    }
+}
+
+function chooseLinkFormat(plugin: any, formats: AdvancedUriLinkFormat[]): Promise<AdvancedUriLinkFormat | null> {
+    return new Promise(resolve => {
+        let done = false;
+        const finish = (value: AdvancedUriLinkFormat | null) => {
+            if (done) return;
+            done = true;
+            resolve(value);
+        };
+        const dialog = new Dialog({
+            title: "选择链接格式",
+            width: "460px",
+            content: `<div class="b3-dialog__content syfe-advuri__formats">
+                <div class="syfe-advuri__hint">选择要使用的链接格式模板：</div>
+                <div class="fn__flex-column" style="gap:8px">
+                    ${formats.map((f, i) => `<button class="b3-button b3-button--outline" data-format-index="${i}">${escapeHtml(f.name)}<span style="opacity:.7;margin-left:8px">${escapeHtml(f.format)}</span></button>`).join("")}
+                </div>
+                <div class="fn__flex" style="justify-content:flex-end;margin-top:10px">
+                    <button class="b3-button b3-button--cancel" data-format-cancel="true">取消</button>
+                </div>
+            </div>`,
+        });
+        const rawDestroy = dialog.destroy.bind(dialog);
+        dialog.destroy = () => {
+            rawDestroy();
+            finish(null);
+        };
+        dialog.element.addEventListener("click", (ev) => {
+            const target = ev.target as HTMLElement;
+            const idx = target.closest<HTMLElement>("[data-format-index]")?.dataset.formatIndex;
+            if (idx !== undefined) {
+                const picked = formats[Number(idx)] || null;
+                finish(picked);
+                dialog.destroy();
+                return;
+            }
+            if (target.closest("[data-format-cancel]")) {
+                dialog.destroy();
+            }
+        });
+    });
+}
+
+export interface CopyAdvancedUriOptions {
+    formatIndex?: number;
+    silent?: boolean;
+}
+
+export async function copyAdvancedUri(
+    plugin: any,
+    params: Record<string, string | undefined>,
+    withFormat = false,
+    opts: CopyAdvancedUriOptions = {},
+): Promise<string | null> {
+    const settings = await loadAdvancedUriSettings(plugin);
+    const uri = await generateAdvancedUri(plugin, params, {settings});
+    let output = uri;
+    if (withFormat) {
+        if (!settings.linkFormats.length) {
+            showMessage("设置中未定义链接格式", 3500, "error");
+            return null;
+        }
+        let format: AdvancedUriLinkFormat | null;
+        if (typeof opts.formatIndex === "number") {
+            format = settings.linkFormats[opts.formatIndex] || null;
+        } else if (settings.linkFormats.length === 1) {
+            format = settings.linkFormats[0];
+        } else {
+            format = await chooseLinkFormat(plugin, settings.linkFormats);
+            if (!format) {
+                showMessage("未选择链接格式", 2400, "info");
+                return null;
+            }
+        }
+        if (!format) {
+            showMessage("未找到指定的链接格式", 3000, "error");
+            return null;
+        }
+        const filePath = params.filepath ? normalizeTargetPath(params.filepath) : "";
+        const meta = filePath ? await readAdvancedFileMeta(plugin, filePath) : null;
+        output = expandAdvancedUriLinkFormat(format.format, uri, filePath, meta, params, settings);
+    }
+    await writeClipboardText(output);
+    if (!opts.silent) {
+        showMessage(withFormat ? `已复制高级 URI 格式化链接：${output}` : "已复制高级 URI", 2600, "info");
+    }
+    return output;
+}
+
+export async function copyAdvancedUriForFile(
+    plugin: any,
+    filePath: string,
+    withFormat = false,
+    extra: Record<string, string | undefined> = {},
+    opts: CopyAdvancedUriOptions = {},
+): Promise<string | null> {
+    return copyAdvancedUri(plugin, {filepath: filePath, ...(extra || {})}, withFormat, opts);
+}
+
+function findBlockIdNearCursor(lines: string[], cursorLine: number): string {
+    const re = /(?:^|\s)\^([A-Za-z0-9-]+)\s*$/;
+    if (cursorLine < 0 || cursorLine >= lines.length) return "";
+    const direct = re.exec(lines[cursorLine] || "");
+    if (direct) return direct[1];
+    for (let i = cursorLine; i >= 0 && i >= cursorLine - 20; i--) {
+        const line = lines[i];
+        if (!line.trim() && i !== cursorLine) break;
+        const m = re.exec(line);
+        if (m) return m[1];
+    }
+    for (let i = cursorLine + 1; i < lines.length && i <= cursorLine + 20; i++) {
+        const line = lines[i];
+        if (!line.trim()) break;
+        const m = re.exec(line);
+        if (m) return m[1];
+    }
+    return "";
+}
+
+function activeMarkdownUriParams(plugin: any, path: string): AdvancedUriParams {
+    const params: AdvancedUriParams = {filepath: path};
+    const visible = getVisibleMarkdownContent(plugin);
+    if (!visible || visible.path !== path) return params;
+    const cursor = getVisibleMarkdownCursorLine(plugin);
+    if (cursor === null || cursor < 0) return params;
+    const lines = visible.text.split(/\r?\n/);
+    for (let i = Math.min(cursor, lines.length - 1); i >= 0; i--) {
+        const h = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(lines[i] || "");
+        if (h) {
+            params.heading = h[2].trim();
+            return params;
+        }
+    }
+    const blockId = findBlockIdNearCursor(lines, cursor);
+    if (blockId) params.block = blockId;
+    return params;
+}
+
+export async function getCanvasUriContext(plugin?: any): Promise<{path: string; selectedNodes: string[]; viewport?: {x: string; y: string; zoom: string}} | null> {
+    const els = Array.from(document.querySelectorAll<HTMLElement>(".syfe-canvas-tab[data-syfe-path]"))
+        .filter(el => el.isConnected && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0);
+    const path = els.length ? String(els[els.length - 1].dataset.syfePath || "") : "";
+    if (!path) return null;
+    const detail: any = {path, requestId: String(Date.now())};
+    window.dispatchEvent(new CustomEvent("syfe:canvas-uri-context", {detail}));
+    if (!detail.ready) return {path, selectedNodes: [], viewport: detail.viewport};
+    return {
+        path,
+        selectedNodes: Array.isArray(detail.selectedNodes) ? detail.selectedNodes.map((x: any) => String(x)) : [],
+        viewport: detail.viewport,
+    };
+}
+
+function pickFileThen(plugin: any, title: string, onPick: (path: string) => void): void {
+    openFilePicker({
+        rootPath: "/data",
+        title,
+        allowDir: false,
+        onPick: (path, isDir) => {
+            if (!isDir) onPick(path);
+        },
+    });
+}
+
+function openAdvancedUriEnterDataDialog(plugin: any, withFormat: boolean, filePath: string, daily = false): void {
+    const dialog = new Dialog({
+        title: "配置高级 URI",
+        width: "560px",
+        content: `<div class="b3-dialog__content syfe-advuri__builder">
+            <div class="b3-form__label" style="display:block;margin-bottom:4px;">写入内容（留空 = 只打开${daily ? "今日日记" : "文件"}）</div>
+            <textarea class="b3-text-field fn__block" id="syfe-advuri-builder-data" rows="4" placeholder="写入文本"></textarea>
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">写入模式</div>
+            <div class="syfe-advuri__modes">
+                <label><input type="radio" name="syfe-advuri-builder-mode" value="" checked> 默认</label>
+                <label><input type="radio" name="syfe-advuri-builder-mode" value="overwrite"> 覆盖</label>
+                <label><input type="radio" name="syfe-advuri-builder-mode" value="append"> 追加</label>
+                <label><input type="radio" name="syfe-advuri-builder-mode" value="prepend"> 前置</label>
+            </div>
+            <div class="syfe-advuri__hint">${daily ? "生成今日日记的高级 URI；filepath 会被替换为 daily=true。" : escapeHtml(filePath)}</div>
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel" id="syfe-advuri-builder-cancel">取消</button>
+            <button class="b3-button b3-button--text" id="syfe-advuri-builder-copy">${withFormat ? "复制格式化 URI" : "复制 URI"}</button>
+        </div>`,
+    });
+    const dataEl = dialog.element.querySelector("#syfe-advuri-builder-data") as HTMLTextAreaElement;
+    const modeEls = Array.from(dialog.element.querySelectorAll<HTMLInputElement>('input[name="syfe-advuri-builder-mode"]'));
+    dialog.element.querySelector("#syfe-advuri-builder-cancel")?.addEventListener("click", () => dialog.destroy());
+    dialog.element.querySelector("#syfe-advuri-builder-copy")?.addEventListener("click", () => {
+        const data = dataEl.value;
+        const mode = modeEls.find(el => el.checked)?.value || "";
+        if (mode === "overwrite" && !data.length) {
+            showMessage("覆盖模式需要输入写入内容", 2600, "error");
+            return;
+        }
+        const params: Record<string, string | undefined> = daily
+            ? {daily: "true"}
+            : {filepath: filePath};
+        if (data.length) params.data = data;
+        if (mode) params.mode = mode;
+        void copyAdvancedUri(plugin, params, withFormat).then(res => {
+            if (res !== null) dialog.destroy();
+        });
+    });
+    setTimeout(() => dataEl.focus(), 50);
+}
+
+function openAdvancedUriSearchReplaceDialog(plugin: any, filePath: string): void {
+    const dialog = new Dialog({
+        title: "配置搜索替换 URI",
+        width: "560px",
+        content: `<div class="b3-dialog__content syfe-advuri__builder">
+            <div class="b3-form__label" style="display:block;margin-bottom:4px;">搜索内容</div>
+            <textarea class="b3-text-field fn__block" id="syfe-advuri-sr-search" rows="3" placeholder="要查找的文本或正则"></textarea>
+            <div class="syfe-advuri__modes" style="margin:8px 0">
+                <label><input type="radio" name="syfe-advuri-sr-mode" value="text" checked> 普通文本</label>
+                <label><input type="radio" name="syfe-advuri-sr-mode" value="regex"> 正则表达式</label>
+            </div>
+            <div class="b3-form__label" style="display:block;margin:10px 0 4px;">替换为（留空 = 删除匹配）</div>
+            <textarea class="b3-text-field fn__block" id="syfe-advuri-sr-replace" rows="4"></textarea>
+            <div class="syfe-advuri__hint">${escapeHtml(filePath)}</div>
+        </div>
+        <div class="b3-dialog__action">
+            <button class="b3-button b3-button--cancel" id="syfe-advuri-sr-cancel">取消</button>
+            <button class="b3-button b3-button--text" id="syfe-advuri-sr-copy">复制 URI</button>
+        </div>`,
+    });
+    const searchEl = dialog.element.querySelector("#syfe-advuri-sr-search") as HTMLTextAreaElement;
+    const replaceEl = dialog.element.querySelector("#syfe-advuri-sr-replace") as HTMLTextAreaElement;
+    const modeEls = Array.from(dialog.element.querySelectorAll<HTMLInputElement>('input[name="syfe-advuri-sr-mode"]'));
+    dialog.element.querySelector("#syfe-advuri-sr-cancel")?.addEventListener("click", () => dialog.destroy());
+    dialog.element.querySelector("#syfe-advuri-sr-copy")?.addEventListener("click", () => {
+        const search = searchEl.value;
+        if (!search.length) {
+            showMessage("请输入搜索内容", 2400, "error");
+            return;
+        }
+        const mode = modeEls.find(el => el.checked)?.value || "text";
+        if (mode === "regex") {
+            try {
+                const m = search.match(/(\/?)(.+)\1([a-z]*)/i);
+                if (!m) throw new Error("invalid");
+                new RegExp(m[2], m[3]);
+            } catch {
+                showMessage("正则表达式无效", 2600, "error");
+                return;
+            }
+        }
+        const params: Record<string, string | undefined> = {
+            filepath: filePath,
+            replace: replaceEl.value,
+        };
+        if (mode === "regex") params.searchregex = search;
+        else params.search = search;
+        void copyAdvancedUri(plugin, params, false).then(res => {
+            if (res !== null) dialog.destroy();
+        });
+    });
+    setTimeout(() => searchEl.focus(), 50);
+}
+
+function openAdvancedUriCommandPicker(plugin: any, filePath: string): void {
+    const commands: Array<{id: string; name: string}> = (Array.isArray(plugin?.commands) ? plugin.commands : [])
+        .map((c: any) => ({
+            id: String(c?.langKey || c?.name || c?.id || ""),
+            name: String(c?.name || c?.langKey || c?.id || ""),
+        }))
+        .filter((c: any) => !!c.id);
+    const dialog = new Dialog({
+        title: "选择命令",
+        width: "620px",
+        height: "70%",
+        content: `<div class="b3-dialog__content syfe-advuri__cmdlist">
+            <input class="b3-text-field fn__block" id="syfe-advuri-cmd-filter" placeholder="搜索命令…" />
+            <div class="syfe-advuri__cmditems" id="syfe-advuri-cmd-items" style="max-height:52vh;overflow:auto;margin-top:8px"></div>
+        </div>`,
+    });
+    const filterEl = dialog.element.querySelector("#syfe-advuri-cmd-filter") as HTMLInputElement;
+    const itemsEl = dialog.element.querySelector("#syfe-advuri-cmd-items") as HTMLElement;
+    const paint = () => {
+        const kw = filterEl.value.trim().toLowerCase();
+        const list = commands.filter(c => !kw || c.name.toLowerCase().includes(kw) || c.id.toLowerCase().includes(kw)).slice(0, 120);
+        itemsEl.innerHTML = list.length
+            ? list.map((c, i) => `<button class="b3-button b3-button--outline fn__block" style="justify-content:flex-start;margin-bottom:4px" data-cmd-idx="${commands.indexOf(c)}">${escapeHtml(c.name)}<span style="opacity:.55;margin-left:8px">${escapeHtml(c.id)}</span></button>`).join("")
+            : `<div class="syfe-advuri__hint">没有匹配命令</div>`;
+    };
+    itemsEl.addEventListener("click", (ev) => {
+        const idx = (ev.target as HTMLElement).closest<HTMLElement>("[data-cmd-idx]")?.dataset.cmdIdx;
+        if (idx === undefined) return;
+        const picked = commands[Number(idx)];
+        if (!picked) return;
+        void copyAdvancedUri(plugin, {filepath: filePath, commandid: picked.id}, false).then(res => {
+            if (res !== null) dialog.destroy();
+        });
+    });
+    filterEl.addEventListener("input", paint);
+    paint();
+    setTimeout(() => filterEl.focus(), 50);
+}
+
+function openAdvancedUriWorkspacePicker(plugin: any): void {
+    const raw = readSiyuanStorage<any>("local-layouts", []);
+    const layouts = Array.isArray(raw) ? raw : [];
+    const names = layouts.map((x: any) => String(x?.name || "").trim()).filter(Boolean);
+    if (!names.length) {
+        showMessage("还没有命名工作区布局，请先用 workspace 参数保存布局", 3500, "info");
+        return;
+    }
+    const dialog = new Dialog({
+        title: "选择工作区布局",
+        width: "460px",
+        content: `<div class="b3-dialog__content syfe-advuri__workspaces">
+            ${names.map((name: string) => `<button class="b3-button b3-button--outline fn__block" style="justify-content:flex-start;margin-bottom:6px" data-workspace-name="${escapeHtml(name)}">${escapeHtml(name)}</button>`).join("")}
+        </div>`,
+    });
+    dialog.element.addEventListener("click", (ev) => {
+        const name = (ev.target as HTMLElement).closest<HTMLElement>("[data-workspace-name]")?.dataset.workspaceName;
+        if (!name) return;
+        void copyAdvancedUri(plugin, {workspace: name}, false).then(res => {
+            if (res !== null) dialog.destroy();
+        });
+    });
+}
+
+/** 命令面板 / 文件上下文菜单入口。commandId 对应参考 advanced-uri 的命令 id。 */
+export async function runAdvancedUriCopyCommand(plugin: any, commandId: string): Promise<string | null> {
+    switch (commandId) {
+        case "copy-uri-current-file": {
+            const path = visiblePluginFilePath();
+            if (!path) {
+                showMessage("当前没有打开插件文件", 3000, "error");
+                return null;
+            }
+            return copyAdvancedUri(plugin, activeMarkdownUriParams(plugin, path), false);
+        }
+        case "copy-uri-current-file-simple": {
+            const path = visiblePluginFilePath();
+            if (!path) {
+                showMessage("当前没有打开插件文件", 3000, "error");
+                return null;
+            }
+            return copyAdvancedUri(plugin, activeMarkdownUriParams(plugin, path), false);
+        }
+        case "copy-uri-current-file-with-format": {
+            const path = visiblePluginFilePath();
+            if (!path) {
+                showMessage("当前没有打开插件文件", 3000, "error");
+                return null;
+            }
+            return copyAdvancedUri(plugin, activeMarkdownUriParams(plugin, path), true);
+        }
+        case "copy-uri-current-file-simple-with-format": {
+            const path = visiblePluginFilePath();
+            if (!path) {
+                showMessage("当前没有打开插件文件", 3000, "error");
+                return null;
+            }
+            return copyAdvancedUri(plugin, activeMarkdownUriParams(plugin, path), true);
+        }
+        case "copy-uri-daily":
+            openAdvancedUriEnterDataDialog(plugin, false, "", true);
+            return null;
+        case "copy-uri-search-and-replace":
+            pickFileThen(plugin, "选择搜索替换要作用的文件", path => openAdvancedUriSearchReplaceDialog(plugin, path));
+            return null;
+        case "copy-uri-command":
+            pickFileThen(plugin, "选择执行命令前打开的文件", path => openAdvancedUriCommandPicker(plugin, path));
+            return null;
+        case "copy-uri-block":
+        case "copy-uri-block-with-format": {
+            const visible = getVisibleMarkdownContent(plugin);
+            if (!visible?.path) {
+                showMessage("当前没有可见的 Markdown 页签", 3000, "error");
+                return null;
+            }
+            const cursor = getVisibleMarkdownCursorLine(plugin);
+            const blockId = cursor !== null && cursor >= 0 ? findBlockIdNearCursor(visible.text.split(/\r?\n/), cursor) : "";
+            if (!blockId) {
+                showMessage("当前光标不在带 ^blockId 的块中", 3400, "info");
+                return null;
+            }
+            return copyAdvancedUri(plugin, {filepath: visible.path, block: blockId}, commandId === "copy-uri-block-with-format");
+        }
+        case "copy-uri-workspace":
+            openAdvancedUriWorkspacePicker(plugin);
+            return null;
+        case "copy-uri-canvas-node": {
+            const ctx = await getCanvasUriContext(plugin);
+            if (!ctx) {
+                showMessage("当前没有可见的 Canvas 页签", 3000, "error");
+                return null;
+            }
+            if (!ctx.selectedNodes.length) {
+                showMessage("当前画布没有选中节点", 3000, "info");
+                return null;
+            }
+            return copyAdvancedUri(plugin, {filepath: ctx.path, canvasnodes: ctx.selectedNodes.join(",")}, false);
+        }
+        case "copy-uri-canvas-viewport": {
+            const ctx = await getCanvasUriContext(plugin);
+            if (!ctx || !ctx.viewport) {
+                showMessage("当前没有可见的 Canvas 页签", 3000, "error");
+                return null;
+            }
+            const viewport = `${Number(ctx.viewport.x).toFixed(0)},${Number(ctx.viewport.y).toFixed(0)},${Number(ctx.viewport.zoom).toFixed(3)}`;
+            return copyAdvancedUri(plugin, {filepath: ctx.path, canvasviewport: viewport}, false);
+        }
+        default:
+            return null;
+    }
+}
+
+export function advancedUriSettingsToText(settings: AdvancedUriSettings): string {
+    return settings.linkFormats.map(f => `${f.name} = ${f.format}`).join("\n");
+}
+
+export function parseAdvancedUriLinkFormatsText(text: string): AdvancedUriLinkFormat[] {
+    const out: AdvancedUriLinkFormat[] = [];
+    for (const raw of String(text || "").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        const idx = line.indexOf("=");
+        if (idx <= 0) continue;
+        const name = line.slice(0, idx).trim();
+        const format = line.slice(idx + 1).trim();
+        if (name && format) out.push({name, format});
+    }
+    return out;
 }
 
 // ===== 文档内链接捕获 =====
@@ -1453,8 +2137,8 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
         : "obsidian://advanced-uri?vault=siyuan&filepath=/data/笔记.md&mode=append&data=Hello";
     const dialog = new Dialog({
         title: "高级 URI",
-        width: "720px",
-        height: "560px",
+        width: "760px",
+        height: "720px",
         content: `<div class="b3-dialog__content syfe-advuri">
             <div class="syfe-advuri__hint">
                 支持 <code>obsidian://advanced-uri?…</code> 与 <code>obsidian://adv-uri?…</code>，也可直接粘贴
@@ -1478,9 +2162,31 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
                 <button class="b3-button b3-button--cancel" id="syfe-advuri-example">填入示例</button>
             </div>
             <pre class="syfe-advuri__result" id="syfe-advuri-result"></pre>
+            <details class="syfe-advuri__settings" id="syfe-advuri-settings">
+                <summary>高级 URI 设置</summary>
+                <div class="syfe-advuri__settings-grid" style="display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin-top:8px">
+                    <label><input type="checkbox" data-adv-setting="openFileOnWrite" /> 写入后自动打开文件</label>
+                    <label><input type="checkbox" data-adv-setting="openFileOnWriteInNewPane" /> 写入后在新页签打开</label>
+                    <label><input type="checkbox" data-adv-setting="openDailyInNewPane" /> 打开今日日记时新建页签</label>
+                    <label><input type="checkbox" data-adv-setting="openFileWithoutWriteInNewPane" /> 只打开文件时新建页签</label>
+                    <label><input type="checkbox" data-adv-setting="useUID" /> 生成 URI 时使用 UID 代替路径</label>
+                    <label><input type="checkbox" data-adv-setting="addFilepathWhenUsingUID" /> 使用 UID 时同时保留 filepath</label>
+                    <label><input type="checkbox" data-adv-setting="includeVaultName" /> URI 包含工作区参数（vault）</label>
+                    <label>UID frontmatter 字段名 <input class="b3-text-field" style="width:110px" data-adv-setting="idField" placeholder="id" /></label>
+                    <label>vault 参数取值
+                        <select class="b3-select" data-adv-setting="vaultParam">
+                            <option value="name">工作区名称</option>
+                            <option value="id">工作区 ID</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="b3-form__label" style="display:block;margin:10px 0 4px;">链接格式模板（每行一个：名称 = 模板；可用 {{uri}} {{path}} {{folder}} {{name}} {{vaultName}} {{vaultId}} {{uid}} {{alias}}）</div>
+                <textarea class="b3-text-field fn__block" id="syfe-advuri-linkformats" rows="3" placeholder="Markdown = [{{name}}]({{uri}})"></textarea>
+                <div class="syfe-advuri__hint" id="syfe-advuri-settings-status">修改后自动保存到 advanced-uri.json</div>
+            </details>
             <div class="syfe-advuri__hint">
                 上游 advanced-uri 已移除的 eval 参数不会执行；插件启停走思源插件接口（不能停用当前插件自身），
-                await-sync 对接思源内置同步状态（未启用同步时直接继续）。
+                await-sync 对接思源内置同步状态（未启用同步时直接继续）。命令面板另有复制文件/块/搜索替换/命令/工作区/画布节点/视口 URI 等命令。
             </div>
         </div>`,
     });
@@ -1489,13 +2195,74 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
     input.value = initial || "";
     setTimeout(() => input.focus(), 50);
 
-    const copyText = async (text: string) => {
-        try {
-            await navigator.clipboard.writeText(text);
-            showMessage("已复制", 1800, "info");
-        } catch {
-            showMessage("复制失败", 2500, "error");
+    const formatTextarea = dialog.element.querySelector("#syfe-advuri-linkformats") as HTMLTextAreaElement;
+    const statusEl = dialog.element.querySelector("#syfe-advuri-settings-status") as HTMLElement;
+    const checkboxSetting = (name: keyof AdvancedUriSettings): HTMLInputElement =>
+        dialog.element.querySelector(`[data-adv-setting="${name}"]`) as HTMLInputElement;
+    const idFieldInput = dialog.element.querySelector('[data-adv-setting="idField"]') as HTMLInputElement;
+    const vaultParamSelect = dialog.element.querySelector('[data-adv-setting="vaultParam"]') as HTMLSelectElement;
+    let settingsReady = false;
+    let saveTimer: number | undefined;
+    const runSave = () => {
+        saveTimer = undefined;
+        const next: Partial<AdvancedUriSettings> = {
+            openFileOnWrite: checkboxSetting("openFileOnWrite").checked,
+            openFileOnWriteInNewPane: checkboxSetting("openFileOnWriteInNewPane").checked,
+            openDailyInNewPane: checkboxSetting("openDailyInNewPane").checked,
+            openFileWithoutWriteInNewPane: checkboxSetting("openFileWithoutWriteInNewPane").checked,
+            useUID: checkboxSetting("useUID").checked,
+            addFilepathWhenUsingUID: checkboxSetting("addFilepathWhenUsingUID").checked,
+            includeVaultName: checkboxSetting("includeVaultName").checked,
+            idField: idFieldInput.value.trim() || DEFAULT_ADVANCED_URI_SETTINGS.idField,
+            vaultParam: vaultParamSelect.value === "id" ? "id" : "name",
+            linkFormats: parseAdvancedUriLinkFormatsText(formatTextarea.value),
+        };
+        void saveAdvancedUriSettings(plugin, next).then(() => {
+            statusEl.textContent = `已保存 · ${new Date().toLocaleTimeString()}`;
+        }).catch((e: any) => {
+            statusEl.textContent = `保存失败：${e?.message || e}`;
+        });
+    };
+    const persistSettings = () => {
+        if (!settingsReady) return;
+        if (saveTimer) window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(runSave, 160);
+    };
+    const bindChange = (el: Element | null, ev = "change") => {
+        el?.addEventListener(ev, persistSettings);
+    };
+    bindChange(checkboxSetting("openFileOnWrite"));
+    bindChange(checkboxSetting("openFileOnWriteInNewPane"));
+    bindChange(checkboxSetting("openDailyInNewPane"));
+    bindChange(checkboxSetting("openFileWithoutWriteInNewPane"));
+    bindChange(checkboxSetting("useUID"));
+    bindChange(checkboxSetting("addFilepathWhenUsingUID"));
+    bindChange(checkboxSetting("includeVaultName"));
+    bindChange(idFieldInput, "input");
+    bindChange(vaultParamSelect);
+    bindChange(formatTextarea, "input");
+    void loadAdvancedUriSettings(plugin).then(loaded => {
+        checkboxSetting("openFileOnWrite").checked = loaded.openFileOnWrite;
+        checkboxSetting("openFileOnWriteInNewPane").checked = loaded.openFileOnWriteInNewPane;
+        checkboxSetting("openDailyInNewPane").checked = loaded.openDailyInNewPane;
+        checkboxSetting("openFileWithoutWriteInNewPane").checked = loaded.openFileWithoutWriteInNewPane;
+        checkboxSetting("useUID").checked = loaded.useUID;
+        checkboxSetting("addFilepathWhenUsingUID").checked = loaded.addFilepathWhenUsingUID;
+        checkboxSetting("includeVaultName").checked = loaded.includeVaultName;
+        idFieldInput.value = loaded.idField;
+        vaultParamSelect.value = loaded.vaultParam;
+        formatTextarea.value = advancedUriSettingsToText(loaded);
+        settingsReady = true;
+        statusEl.textContent = "修改后自动保存到 advanced-uri.json";
+    });
+    const oldDestroy = dialog.destroy.bind(dialog);
+    dialog.destroy = () => {
+        if (saveTimer) {
+            window.clearTimeout(saveTimer);
+            saveTimer = undefined;
+            runSave();
         }
+        oldDestroy();
     };
 
     dialog.element.querySelector("#syfe-advuri-run")?.addEventListener("click", () => {
@@ -1519,14 +2286,14 @@ export function openAdvancedUriDialog(plugin: any, initial?: string): void {
         input.focus();
     });
     dialog.element.querySelector("#syfe-advuri-copy")?.addEventListener("click", () => {
-        if (!current) {
+        const path = visiblePluginFilePath() || current;
+        if (!path) {
             showMessage("当前没有打开插件文件", 3000, "error");
             return;
         }
-        void copyText(buildAdvancedUri(current));
+        void copyAdvancedUri(plugin, activeMarkdownUriParams(plugin, path), false);
     });
     dialog.element.querySelector("#syfe-advuri-copy-daily")?.addEventListener("click", () => {
-        const q = new URLSearchParams({vault: "siyuan", daily: "true"});
-        void copyText(`obsidian://advanced-uri?${q.toString()}`);
+        void copyAdvancedUri(plugin, {daily: "true"}, false);
     });
 }

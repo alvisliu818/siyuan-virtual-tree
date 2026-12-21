@@ -92,6 +92,8 @@ export interface IFileTreeActions {
     sendToDevice?(path: string, isDir: boolean): void;
     // 任意文件/文件夹的自定义 key/value 属性编辑（file-props.json）
     openFileProps?(path: string, isDir: boolean): void;
+    // 复制高级 URI / 格式化链接（advanced-uri）
+    copyAdvancedUri?(path: string, formatted: boolean): void;
 }
 
 // 统一构建 IFileTreeActions:全部委托给插件实例的同名方法。
@@ -125,6 +127,9 @@ export function buildFileTreeActions(plugin: any, onTagsChanged?: () => void): I
         openFileProps: (p, isDir) => {
             if (typeof plugin.openFilePropsFor === "function") plugin.openFilePropsFor(p, isDir);
             else if (typeof plugin.openFilePropsDialog === "function") plugin.openFilePropsDialog(p, isDir);
+        },
+        copyAdvancedUri: (p, formatted) => {
+            void plugin.copyAdvancedUriForFile?.(p, formatted);
         },
     };
 }
@@ -2145,6 +2150,18 @@ export function showFileTreeMenu(
             );
         },
     });
+    if (!isDir && !isVirtualPath(path) && actions.copyAdvancedUri) {
+        menu.addItem({
+            icon: "iconLink",
+            label: "复制高级 URI",
+            click: () => actions.copyAdvancedUri!(path, false),
+        });
+        menu.addItem({
+            icon: "iconLink",
+            label: "复制格式化高级 URI",
+            click: () => actions.copyAdvancedUri!(path, true),
+        });
+    }
     // 复制 file:// 链接:思源虚拟路径还原为工作空间绝对路径,外部路径原样转换
     menu.addItem({
         icon: "iconLink",

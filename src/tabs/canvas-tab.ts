@@ -6206,6 +6206,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
             };
             window.addEventListener("syfe:canvas-uri", onCanvasUriEvent);
+            const onCanvasUriContextEvent = (ev: Event) => {
+                const detail = (ev as CustomEvent).detail;
+                if (!detail || detail.path !== path) return;
+                detail.ready = true;
+                detail.selectedNodes = Array.from(selected).filter(id => !!nodeById(id));
+                detail.viewport = {x: String(Math.round(panX)), y: String(Math.round(panY)), zoom: zoom.toFixed(3)};
+            };
+            window.addEventListener("syfe:canvas-uri-context", onCanvasUriContextEvent);
 
             const onKeyDown = (ev: KeyboardEvent) => {
                 if (presentCleanup) return;
@@ -6319,6 +6327,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 window.removeEventListener("syfe:canvas-focus-node", onFocusNodeEvent);
                 window.removeEventListener("syfe:canvas-external-mutate", onCanvasExternalMutate);
                 window.removeEventListener("syfe:canvas-uri", onCanvasUriEvent);
+                window.removeEventListener("syfe:canvas-uri-context", onCanvasUriContextEvent);
                 window.removeEventListener("beforeunload", onBeforeUnload);
                 if (saveTimer) window.clearTimeout(saveTimer);
                 if (dirty) {
