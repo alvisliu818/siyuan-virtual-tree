@@ -54,6 +54,14 @@ import {MediaWaveformView, type WaveformMarkOverlay} from "../utils/media-wavefo
 import {VoiceBoostController} from "../utils/audio-voice-boost";
 import {parseKeyframes} from "../utils/media-keyframes";
 import {copyVideoFrameToClipboard, saveVideoFrameAsAsset} from "../utils/media-screenshot";
+import {
+    applyTimestampOffset,
+    buildMediaTimestampLink,
+    formatMediaClock,
+    renderScreenshotEmbedTemplate,
+    renderScreenshotTemplate,
+    renderTimestampTemplate,
+} from "../utils/media-note-templates";
 import {insertTimestampIntoMediaQueue} from "../utils/media-timestamp-queue";
 import {
     adoptMediaOnClose,
@@ -2094,16 +2102,17 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             showMessage("媒体尚未加载", 2000, "info");
             return;
         }
-        const t = media.currentTime || 0;
-        const label = `${basename(path)} ${formatDuration(t)}`;
-        const md = buildFileRefMd({path, t, label});
-        if (insertMarkdownIntoVisibleTab(plugin, md)) {
-            showMessage(`已插入时间戳 ${formatDuration(t)}`, 2000, "info");
+        const prefs = loadMediaPrefs();
+        const t = applyTimestampOffset(media.currentTime || 0, prefs.timestampOffset, media.duration);
+        const link = buildMediaTimestampLink(path, t, formatMediaClock(t));
+        const md = renderTimestampTemplate(prefs.timestampTemplate, link);
+        if (insertMarkdownIntoVisibleTab(plugin, md, {before: prefs.insertBefore})) {
+            showMessage(`已插入时间戳 ${formatMediaClock(t)}`, 2000, "info");
             return;
         }
-        const ok = await copyText(md);
+        const ok = await copyText(md.trim() || link);
         showMessage(
-            ok ? "当前没有可编辑的笔记页签,时间戳链接已复制" : "复制失败",
+            ok ? "当前没有可编辑的笔记页签,时间戳 Markdown 已复制" : "复制失败",
             3000, ok ? "info" : "error",
         );
     }
@@ -2115,9 +2124,10 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             showMessage("当前不是视频页签", 2200, "info");
             return false;
         }
+        const prefs = loadMediaPrefs();
         try {
-            await copyVideoFrameToClipboard(video);
-            showMessage("已复制当前视频帧到剪贴板", 2200, "info");
+            await copyVideoFrameToClipboard(video, {format: prefs.screenshotFormat, quality: prefs.screenshotQuality});
+            showMessage(`已复制当前视频帧到剪贴板（${prefs.screenshotFormat.toUpperCase()}）`, 2200, "info");
             return true;
         } catch (e: any) {
             showMessage(`复制视频帧失败：${e?.message || e}`, 3500, "error");
@@ -2131,14 +2141,26 @@ function createPlayer(dom: PlayerDOM, plugin: IPluginForMediaTab, tab: MediaTabI
             showMessage("当前不是视频页签", 2200, "info");
             return false;
         }
+        const prefs = loadMediaPrefs();
         try {
-            const url = await saveVideoFrameAsAsset(video, path);
+            const t = applyTimestampOffset(video.currentTime || 0, prefs.timestampOffset, video.duration);
+            const url = await saveVideoFrameAsAsset(video, path, {
+                format: prefs.screenshotFormat,
+                quality: prefs.screenshotQuality,
+                folderPath: prefs.screenshotFolderPath,
+                seconds: video.currentTime || 0,
+            });
             lastScreenshotUrl = url;
-            const md = `![${basename(path)} ${formatDuration(video.currentTime || 0)}](${url})`;
-            if (insertMarkdownIntoVisibleTab(plugin, md)) {
+            const title = basename(path).replace(/\.[^.]+$/, "");
+            const durationLabel = t > 0 ? ` - ${formatMediaClock(t, true)}` : "";
+            const alt = renderScreenshotEmbedTemplate(prefs.screenshotEmbedTemplate, title, durationLabel);
+            const shot = `[${alt}](${url})`;
+            const timestamp = renderTimestampTemplate("{{TIMESTAMP}}", buildMediaTimestampLink(path, t, formatMediaClock(t)));
+            const md = renderScreenshotTemplate(prefs.screenshotTemplate, shot, timestamp);
+            if (insertMarkdownIntoVisibleTab(plugin, md, {before: prefs.insertBefore})) {
                 showMessage(`已保存当前视频帧并插入笔记：${basename(url)}`, 2600, "info");
             } else {
-                const ok = await copyText(md);
+                const ok = await copyText(md.trim() || `![${alt}](${url})`);
                 showMessage(
                     ok ? `已保存视频帧：${basename(url)}；当前无笔记页签，Markdown 已复制` : `已保存视频帧：${basename(url)}`,
                     3200, ok ? "info" : "error",

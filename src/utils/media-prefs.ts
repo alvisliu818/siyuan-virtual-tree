@@ -2,11 +2,13 @@
 // 播放结束处理（暂停/循环）、画面比例（自动/4:3/16:9）、方向（横屏/竖屏）、
 // 切换新闻页签时的处理策略，以及可自定义的播放器快捷键。
 import {normalizeHotkeyText} from "./hotkey";
+import {DEFAULT_SCREENSHOT_EMBED_TEMPLATE, DEFAULT_SCREENSHOT_TEMPLATE, DEFAULT_TIMESTAMP_TEMPLATE, normalizeMediaTemplate, normalizeTimestampOffset} from "./media-note-templates";
 
 export type MediaEndMode = "pause" | "loop";
 export type MediaVideoRatio = "auto" | "4:3" | "16:9";
 export type MediaOrientation = "landscape" | "portrait";
 export type MediaLeaveBehavior = "keep" | "pause" | "stop";
+export type MediaScreenshotFormat = "png" | "jpeg" | "webp";
 
 export type MediaShortcutAction =
     | "togglePlay"
@@ -72,6 +74,22 @@ export interface MediaPrefs {
     showWaveform: boolean;
     /** 音频页签是否开启实时语音增强（参考 audio-recorder LiveVoiceBoost） */
     voiceBoost: boolean;
+    /** 记笔记时间戳模板：{{TIMESTAMP}} 指向当前媒体时间链接（参考 media-extended timestampTemplate） */
+    timestampTemplate: string;
+    /** 当前帧截图模板：{{SCREENSHOT}} 截图嵌入，{{TIMESTAMP}} 时间链接（参考 screenshotTemplate） */
+    screenshotTemplate: string;
+    /** 截图嵌入 alt 模板：{{TITLE}} 媒体名，{{DURATION}} 时间（参考 screenshotEmbedTemplate） */
+    screenshotEmbedTemplate: string;
+    /** 时间戳整体前后偏移秒数 [-10, 10]（参考 timestampOffset） */
+    timestampOffset: number;
+    /** 在选区前插入（默认选区后追加；参考 insertBefore） */
+    insertBefore: boolean;
+    /** 截图格式（参考 screenshotFormat；默认保持历史 PNG） */
+    screenshotFormat: MediaScreenshotFormat;
+    /** 有损截图质量 0.1–1（参考 screenshotQuality，仅 jpeg/webp 生效） */
+    screenshotQuality: number;
+    /** 截图保存目录（参考 screenshotFolderPath；空 = 沿用附件位置设置） */
+    screenshotFolderPath: string;
 }
 
 const STORAGE_KEY = "syfe-media-prefs-v1";
@@ -113,6 +131,14 @@ export const DEFAULT_MEDIA_PREFS: MediaPrefs = {
     videoResizeEnabled: true,
     showWaveform: true,
     voiceBoost: false,
+    timestampTemplate: DEFAULT_TIMESTAMP_TEMPLATE,
+    screenshotTemplate: DEFAULT_SCREENSHOT_TEMPLATE,
+    screenshotEmbedTemplate: DEFAULT_SCREENSHOT_EMBED_TEMPLATE,
+    timestampOffset: 0,
+    insertBefore: false,
+    screenshotFormat: "png",
+    screenshotQuality: 0.92,
+    screenshotFolderPath: "",
 };
 
 export function normalizeMediaPrefs(raw: any): MediaPrefs {
@@ -138,6 +164,17 @@ export function normalizeMediaPrefs(raw: any): MediaPrefs {
     if (typeof raw.videoResizeEnabled === "boolean") out.videoResizeEnabled = raw.videoResizeEnabled;
     if (typeof raw.showWaveform === "boolean") out.showWaveform = raw.showWaveform;
     if (typeof raw.voiceBoost === "boolean") out.voiceBoost = raw.voiceBoost;
+    out.timestampTemplate = normalizeMediaTemplate(raw.timestampTemplate, DEFAULT_TIMESTAMP_TEMPLATE);
+    out.screenshotTemplate = normalizeMediaTemplate(raw.screenshotTemplate, DEFAULT_SCREENSHOT_TEMPLATE);
+    out.screenshotEmbedTemplate = normalizeMediaTemplate(raw.screenshotEmbedTemplate, DEFAULT_SCREENSHOT_EMBED_TEMPLATE);
+    out.timestampOffset = normalizeTimestampOffset(raw.timestampOffset);
+    if (typeof raw.insertBefore === "boolean") out.insertBefore = raw.insertBefore;
+    if (raw.screenshotFormat === "png" || raw.screenshotFormat === "jpeg" || raw.screenshotFormat === "webp") {
+        out.screenshotFormat = raw.screenshotFormat;
+    }
+    const q = Number(raw.screenshotQuality);
+    if (Number.isFinite(q)) out.screenshotQuality = Math.max(0.1, Math.min(1, Math.round(q * 100) / 100));
+    if (typeof raw.screenshotFolderPath === "string") out.screenshotFolderPath = raw.screenshotFolderPath.trim().slice(0, 300);
     return out;
 }
 

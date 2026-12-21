@@ -13,7 +13,7 @@ import {EditorConfig} from "../types";
 import {createEditor, getCurrentMode, flashEditorLine} from "../editor/monaco";
 import {getModel, saveModel, markDirty, isDirty, consumePendingReveal, onDidReloadModel, setLiveContentProvider, revertModelToSessionBaseline} from "../editor/model-manager";
 import {cancelPendingSave} from "../editor/pending-save-queue";
-import {readBinaryFile} from "../api/file";
+import {readBinaryFile, readTextFile, writeFile} from "../api/file";
 import {nativeStat} from "../api/native-fs";
 import {createBacklinkPanel, navigateBacklink, BacklinkPanel} from "../components/backlink-panel";
 import {renderPathSegments, showPathSwitchMenu, enableCrumbScroll} from "../components/path-crumbs";
@@ -31,6 +31,7 @@ import {BacklinkItem, findBacklinksCached} from "../utils/backlink";
 // 双链:链接点击打开 + 插入双链(文件选择器 → [[wikilink]])+ 行内检测(ir 渲染态点击)
 import {openLinkFromEditor, buildWikilink, findLinkInLine} from "../utils/wikilink";
 import {findMediaEmbeddings, mediaEmbeddingForPath} from "../utils/media-timestamp";
+import {replaceRecordingPlaceholders} from "../utils/media-note-templates";
 import {currentPreviewTheme, parseExcalidrawEmbed, readExcalidrawEmbed, renderExcalidrawEmbed} from "../utils/excalidraw-preview";
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
@@ -221,7 +222,7 @@ export interface MarkdownTabInstance {
     // 剪贴板增强(阅读态连图复制 / 粘贴图片落盘)
     _clipboard?: MdClipboardHandle;
     // 外部(媒体页签 Shift+K 打时间戳)把 Markdown 片段插入光标处；第二个参数是模板光标落点偏移，第三个是多个模板光标偏移
-    _insertMarkdown?: (md: string, cursorOffset?: number, cursorOffsets?: number[]) => boolean;
+    _insertMarkdown?: (md: string, cursorOffset?: number, cursorOffsets?: number[], before?: boolean) => boolean;
     /** 页签保存入口（挂在实例上，供外部插入内容后立即落盘） */
     save?: (silent?: boolean) => Promise<void> | void;
     /** 在当前笔记的模板多光标位置之间循环跳转（Templater jump-to-next-cursor-location） */
@@ -1123,6 +1124,7 @@ export function openMarkdownTab(plugin: IPluginForMarkdownTab, rawPath: string, 
 export function insertMarkdownIntoVisibleTab(
     plugin: {getOpenedTab(): { [key: string]: any[] }},
     md: string,
+    opts?: {before?: boolean},
 ): boolean {
     const TPL_CURSOR_MARKER = "\uE000SYFE_CURSOR\uE000";
     // 支持多个 tp.file.cursor() 标记：正文移除全部标记，同时记录每个标记在正文里的偏移
@@ -1143,8 +1145,8 @@ export function insertMarkdownIntoVisibleTab(
         if (!el || !el.isConnected || el.offsetParent === null) continue;
         try {
             const ok = cursorOffset === undefined
-                ? inst._insertMarkdown?.(cleanMd)
-                : inst._insertMarkdown?.(cleanMd, cursorOffset, cursorOffsets);
+                ? inst._insertMarkdown?.(cleanMd, undefined, undefined, opts?.before === true)
+                : inst._insertMarkdown?.(cleanMd, cursorOffset, cursorOffsets, opts?.before === true);
             if (ok) return true;
         } catch {
             // 单个页签插入失败,继续尝试下一个可见页签
@@ -1161,6 +1163,7 @@ export function insertMarkdownIntoVisibleTab(
 export function insertMarkdownIntoVisibleEditableTab(
     plugin: {getOpenedTab(): { [key: string]: any[] }},
     md: string,
+    opts?: {before?: boolean},
 ): {path: string; tab: MarkdownTabInstance} | null {
     const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
     for (const inst of opened as MarkdownTabInstance[]) {
@@ -1168,13 +1171,98 @@ export function insertMarkdownIntoVisibleEditableTab(
         if (!el || !el.isConnected || el.offsetParent === null) continue;
         if (inst._mode === "reading") continue;
         try {
-            const ok = inst._insertMarkdown?.(md);
+            const ok = inst._insertMarkdown?.(md, undefined, undefined, opts?.before === true);
             if (ok) return {path: inst.data?.path || inst._path || "", tab: inst};
         } catch {
             // 单个页签插入失败,继续尝试下一个可见页签
         }
     }
     return null;
+}
+
+/**
+ * 把本次录制写入的 %%REC_<start>_<offset>%% 占位符回填成媒体时间链接。
+ * 已打开的页签走编辑器整篇替换并保存；未打开/只读页签回退读写文件。
+ */
+export async function replaceRecordingPlaceholdersInMarkdown(
+    plugin: {getOpenedTab(): { [key: string]: any[] }},
+    startMarker: number,
+    resolver: (offsetMs: number) => string,
+    notePaths: string[],
+): Promise<{notes: number; placeholders: number}> {
+    const targets = new Set((notePaths || []).filter((p): p is string => typeof p === "string" && !!p));
+    if (!targets.size) return {notes: 0, placeholders: 0};
+    let notes = 0;
+    let placeholders = 0;
+    const handled = new Set<string>();
+    const opened = plugin.getOpenedTab()[MARKDOWN_TAB_TYPE] || [];
+    for (const inst of opened as MarkdownTabInstance[]) {
+        const p = inst?.data?.path || inst?._path || "";
+        if (!p || !targets.has(p)) continue;
+        handled.add(p);
+        let text = "";
+        try {
+            text = inst._cm6?.getValue()
+                ?? inst._structured?.getValue()
+                ?? inst._model?.getValue()
+                ?? inst._vditor?.getValue?.()
+                ?? "";
+        } catch {
+            text = "";
+        }
+        if (!text) {
+            try {
+                text = await readTextFile(p);
+            } catch {
+                continue;
+            }
+        }
+        const result = replaceRecordingPlaceholders(text, startMarker, resolver);
+        if (!result.replaced) continue;
+        let updated = false;
+        if (inst._mode !== "reading") {
+            try {
+                updated = !!inst._replaceMarkdown?.(result.text);
+            } catch {
+                updated = false;
+            }
+        }
+        if (updated) {
+            const saved = await saveMarkdownTabInstance(inst);
+            if (!saved) {
+                try {
+                    await writeFile(p, result.text);
+                } catch {
+                    // 编辑器内已是回填后的文本，落盘失败留给后续保存
+                }
+            }
+        } else {
+            try {
+                await writeFile(p, result.text);
+                updated = true;
+            } catch {
+                updated = false;
+            }
+        }
+        if (updated) {
+            notes++;
+            placeholders += result.replaced;
+        }
+    }
+    for (const p of targets) {
+        if (handled.has(p)) continue;
+        try {
+            const text = await readTextFile(p);
+            const result = replaceRecordingPlaceholders(text, startMarker, resolver);
+            if (!result.replaced) continue;
+            await writeFile(p, result.text);
+            notes++;
+            placeholders += result.replaced;
+        } catch {
+            // 单篇读取/写入失败不影响其他笔记
+        }
+    }
+    return {notes, placeholders};
 }
 
 /**
@@ -2806,7 +2894,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
             // 阅读 / 实时预览态:Vditor 自带的 copy 只写 Markdown、text/html 置空,
             // 图片跟不过去 —— md-clipboard 在 capture 阶段接管,补写内联了 data URI 的富文本。
             // 光标处插入 Markdown(live → vditor,source → Monaco);reading 只读返回 false
-            const insertMd = (md: string, cursorOffset?: number, cursorOffsets?: number[]): boolean => {
+            const insertMd = (md: string, cursorOffset?: number, cursorOffsets?: number[], before = false): boolean => {
                 // 结构化内核编辑面:插到光标处
                 if (self._mode === "live" && self._structured) {
                     return typeof cursorOffset === "number"
@@ -2818,7 +2906,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     if (Array.isArray(cursorOffsets) && cursorOffsets.length > 0 && typeof (self._cm6 as any).insertTemplateAtCursor === "function") {
                         return (self._cm6 as any).insertTemplateAtCursor(md, cursorOffsets);
                     }
-                    return self._cm6.insertAtCursor(md, cursorOffset);
+                    return self._cm6.insertAtCursor(md, cursorOffset, before ? "before" : "after");
                 }
                 if (self._mode === "live" && self._vditor) {
                     try {
@@ -2842,9 +2930,22 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                                 cursorPos = null;
                             }
                         }
-                        self._editor.executeEdits("syfe-paste-image", [
-                            {range: sel, text: md, forceMoveMarkers: true},
-                        ]);
+                        if (before) {
+                            const sp = sel.getStartPosition();
+                            const zero = {
+                                startLineNumber: sp.lineNumber,
+                                startColumn: sp.column,
+                                endLineNumber: sp.lineNumber,
+                                endColumn: sp.column,
+                            };
+                            self._editor.executeEdits("syfe-paste-image", [
+                                {range: zero, text: md, forceMoveMarkers: true},
+                            ]);
+                        } else {
+                            self._editor.executeEdits("syfe-paste-image", [
+                                {range: sel, text: md, forceMoveMarkers: true},
+                            ]);
+                        }
                         if (cursorPos) self._editor.setPosition(cursorPos);
                         self._editor.pushUndoStop();
                         return true;
@@ -2855,8 +2956,8 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                 return false;
             };
             // 供外部(媒体页签 Shift+K 打时间戳)调用:插入 + 打脏标记 + 刷新面包屑
-            self._insertMarkdown = (md: string, cursorOffset?: number, cursorOffsets?: number[]) => {
-                if (!insertMd(md, cursorOffset, cursorOffsets)) return false;
+            self._insertMarkdown = (md: string, cursorOffset?: number, cursorOffsets?: number[], before?: boolean) => {
+                if (!insertMd(md, cursorOffset, cursorOffsets, before === true)) return false;
                 markDirty(path, true);
                 updateDirtyUI(true);
                 self._hcrumbsHandle?.refresh();

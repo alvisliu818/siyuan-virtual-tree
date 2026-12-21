@@ -25,6 +25,7 @@ import {openExternalUrl} from "../utils/link-mount";
 import {openPluginManagerDialog} from "./plugin-manager-dialog";
 import {openReferenceResourcesDialog} from "./reference-resources-dialog";
 import {fetchObsidianReadme, renderObsidianReadme} from "../utils/obsidian-readme";
+import {MERGED_PLUGIN_BADGE_TEXT, MERGED_PLUGIN_BADGE_TITLE, isMergedPlugin} from "../utils/obsidian-merged-plugins";
 import {isMobileFrontend} from "../utils/platform";
 import {
     bazaarCloneTarget,
@@ -223,8 +224,12 @@ export function openObsidianCommunityDialog(plugin: any, initialSource: MarketSo
             const meta = source === "siyuan"
                 ? `${esc(p.author || "未知作者")} · ★ ${p.stars ?? 0} · v${esc(p.version || "—")}${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}`
                 : `${esc(p.author || "未知作者")} · ${formatDownloads(p.downloads)} 次下载${tags.length ? ` · ${tags.map(esc).join(" / ")}` : ""}`;
-            return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}" data-id="${esc(p.id)}" title="${esc(description)}">
-                <span class="syfe-occ__item-name">${esc(p.name)}</span>
+            const merged = source === "obsidian" && isMergedPlugin(p.id);
+            const mergedBadge = merged
+                ? `<span class="syfe-occ__item-merged" title="${esc(MERGED_PLUGIN_BADGE_TITLE)}">${esc(MERGED_PLUGIN_BADGE_TEXT)}</span>`
+                : "";
+            return `<button class="syfe-occ__item${selected?.id === p.id ? " is-on" : ""}${merged ? " is-merged" : ""}" data-id="${esc(p.id)}" title="${esc(description)}">
+                <span class="syfe-occ__item-top"><span class="syfe-occ__item-name">${esc(p.name)}</span>${mergedBadge}</span>
                 <span class="syfe-occ__item-meta">${meta}</span>
                 <span class="syfe-occ__item-desc">${esc(description)}</span>
             </button>`;
@@ -272,8 +277,11 @@ export function openObsidianCommunityDialog(plugin: any, initialSource: MarketSo
         const statsHTML = source === "siyuan"
             ? `<span>★ ${p.stars ?? 0}</span><span>更新 ${formatUpdated(p.updated)}</span><span>版本 ${esc(p.version || "—")}</span><span>ID <code>${esc(p.id)}</code></span>${p.minAppVersion ? `<span>最低思源 ${esc(p.minAppVersion)}</span>` : ""}${p.installSize ? `<span>安装体积 ${formatSize(p.installSize)}</span>` : ""}`
             : `<span>下载 ${formatDownloads(p.downloads)}</span><span>更新 ${formatUpdated(p.updated)}</span><span>ID <code>${esc(p.id)}</code></span>`;
+        const mergedBadge = source === "obsidian" && isMergedPlugin(p.id)
+            ? `<span class="syfe-occ__detail-merged" title="${esc(MERGED_PLUGIN_BADGE_TITLE)}">${esc(MERGED_PLUGIN_BADGE_TEXT)}</span>`
+            : "";
         detailEl.innerHTML = `<div class="syfe-occ__detailhead">
-            <div class="syfe-occ__detailname">${esc(p.name)}</div>
+            <div class="syfe-occ__detailname"><span>${esc(p.name)}</span>${mergedBadge}</div>
             <div class="syfe-occ__detailby">${esc(p.author || "未知作者")}${source === "siyuan" && p.version ? ` · v${esc(p.version)}` : ""}</div>
         </div>
         <div class="syfe-occ__stats">

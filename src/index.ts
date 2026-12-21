@@ -80,6 +80,7 @@ import {
     openMarkdownTab,
     insertMarkdownIntoVisibleTab,
     insertMarkdownIntoLastActiveOrVisibleTab,
+    replaceRecordingPlaceholdersInMarkdown,
     focusLastActiveMarkdownTab,
     saveMarkdownTabInstance,
     getVisibleMarkdownContent,
@@ -726,6 +727,21 @@ import {buildPlaylistM3U8, parseMediaPlaylistBlock} from "./utils/media-playlist
 import {parseMediaSwitcherInput as parseMediaSwitcherInputForTest} from "./utils/media-switcher";
 import {loadMediaPrefs, normalizeMediaPrefs, saveMediaPrefs, MEDIA_SHORTCUT_DEFS} from "./utils/media-prefs";
 import {loadMarks as loadMediaMarks, updateMarks as updateMediaMarks} from "./utils/media-marks";
+import {MERGED_PLUGIN_IDS, isMergedPlugin, mergedPluginIds} from "./utils/obsidian-merged-plugins";
+import {
+    applyTimestampOffset as applyMediaTimestampOffset,
+    buildMediaTimestampLink,
+    formatMediaClock,
+    normalizeMediaTemplate,
+    normalizeTimestampOffset,
+    recordingPlaceholder,
+    renderScreenshotEmbedTemplate,
+    renderScreenshotTemplate,
+    renderTimestampTemplate,
+    replaceRecordingPlaceholders,
+    resolveRecordingPlaceholderLink,
+} from "./utils/media-note-templates";
+import {buildScreenshotName, normalizeScreenshotFolderPath} from "./utils/media-screenshot";
 import {
     loadPlaybackPosition,
     parseSidecarMarkers,
@@ -7397,6 +7413,74 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     autoConfirmDialogForTest(delayMs?: number): Promise<boolean> {
         return autoConfirmDialogForTest(delayMs);
+    }
+
+    isObsidianMergedPluginForTest(id: string): boolean {
+        return isMergedPlugin(id);
+    }
+
+    mergedPluginStatsForTest(): {count: number; sample: string[]} {
+        return {count: MERGED_PLUGIN_IDS.size, sample: mergedPluginIds().slice(0, 8)};
+    }
+
+    mediaNoteTemplatesForTest(input: any = {}): any {
+        const offset = normalizeTimestampOffset(input.offset);
+        const prefs = normalizeMediaPrefs(input.prefsRaw ?? {});
+        const path = String(input.path || "/data/assets/demo.mp3");
+        const seconds = Number(input.seconds ?? 12.5);
+        const duration = Number.isFinite(Number(input.duration)) ? Number(input.duration) : undefined;
+        const t = applyMediaTimestampOffset(seconds, offset, duration);
+        const clock = formatMediaClock(t, input.showHours === true);
+        const link = buildMediaTimestampLink(path, t, input.label || clock);
+        const template = input.template === undefined
+            ? prefs.timestampTemplate
+            : normalizeMediaTemplate(input.template, prefs.timestampTemplate);
+        const embedTemplate = input.embedTemplate === undefined
+            ? prefs.screenshotEmbedTemplate
+            : normalizeMediaTemplate(input.embedTemplate, prefs.screenshotEmbedTemplate);
+        const screenshotTemplate = input.screenshotTemplate === undefined
+            ? prefs.screenshotTemplate
+            : normalizeMediaTemplate(input.screenshotTemplate, prefs.screenshotTemplate);
+        const screenshot = `[${renderScreenshotEmbedTemplate(embedTemplate, String(input.title || "demo"), input.durationLabel || "")}](${String(input.imageUrl || "assets/demo-1.png")})`;
+        const start = Number(input.startMarker ?? 1700000000000);
+        const offsetMs = Number(input.offsetMs ?? 12500);
+        const placeholder = recordingPlaceholder(start, offsetMs);
+        const resolved = replaceRecordingPlaceholders(input.text ?? `A\n- ${placeholder} `, start, ms => resolveRecordingPlaceholderLink(ms, {
+            path,
+            timestampOffset: offset,
+            duration,
+            partStartSeconds: Number(input.partStartSeconds || 0),
+        })).text;
+        return {
+            offset,
+            prefs,
+            t,
+            clock,
+            link,
+            timestampText: renderTimestampTemplate(template, link),
+            screenshotText: renderScreenshotTemplate(screenshotTemplate, screenshot, link),
+            placeholder,
+            resolved,
+            screenshotName: buildScreenshotName(path, seconds, input.format || prefs.screenshotFormat),
+            folder: normalizeScreenshotFolderPath(input.folderPath),
+        };
+    }
+
+    replaceRecordingPlaceholdersInMarkdownForTest(
+        startMarker: number,
+        notePaths: string[],
+        media: {path: string; timestampOffset?: number; duration?: number; partStartSeconds?: number},
+    ): Promise<{notes: number; placeholders: number}> {
+        return replaceRecordingPlaceholdersInMarkdown(
+            this as any,
+            startMarker,
+            offsetMs => resolveRecordingPlaceholderLink(offsetMs, media),
+            notePaths,
+        );
+    }
+
+    insertMarkdownIntoVisibleTabForTest(md: string, before = false): boolean {
+        return insertMarkdownIntoVisibleTab(this as any, md, {before});
     }
 
     runTasksQueryLinesForTest(source: string, rawTasks: string[], settingsPatch: Partial<MdTaskSettings> = {}, today = "2026-12-21", path = "/data/tasks-344.md"): any {

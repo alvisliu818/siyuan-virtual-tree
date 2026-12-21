@@ -20410,13 +20410,41 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     }
 }
 
+.syfe-occ__item-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+}
+
 .syfe-occ__item-name {
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 13px;
     font-weight: 600;
+}
+
+.syfe-occ__item-merged,
+.syfe-occ__detail-merged {
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border: 1px solid var(--b3-theme-primary-lighter, var(--b3-border-color));
+    border-radius: 999px;
+    background: var(--b3-theme-primary-lightest, var(--b3-theme-surface));
+    color: var(--b3-theme-primary);
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 1.45;
+    white-space: nowrap;
+}
+
+.syfe-occ__item.is-merged {
+    border-left-color: var(--b3-theme-primary-lighter, var(--b3-border-color));
 }
 
 .syfe-occ__item-meta {
@@ -20458,6 +20486,10 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 }
 
 .syfe-occ__detailname {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
     font-size: 19px;
     font-weight: 650;
     line-height: 1.3;
@@ -33343,6 +33375,10 @@ body.syfe-drawio-align-left .syfe-drawio-embed__stage {
 .syfe-media-shortcuts__input { width: 150px !important; text-align: center; cursor: pointer; }
 .syfe-media-shortcuts__row--select select { width: 280px; max-width: 55%; }
 .syfe-media-shortcuts__size-input { width: 84px !important; text-align: center; }
+.syfe-media-shortcuts__row--template { align-items: flex-start; }
+.syfe-media-shortcuts__row--template .syfe-media-shortcuts__label { padding-top: 6px; }
+.syfe-media-shortcuts__textarea { flex: 1; min-width: 0; resize: vertical; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.45; }
+.syfe-media-shortcuts__template-input { flex: 1; min-width: 0; font-family: var(--b3-font-family-code, monospace); font-size: 12px; }
 .syfe-media-shortcuts__check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .syfe-media-shortcuts__section { margin-top: 8px; font-weight: 600; font-size: 13px; }
 .syfe-media-shortcuts__status { min-height: 18px; color: var(--b3-theme-error, #d32f2f); font-size: 12px; }

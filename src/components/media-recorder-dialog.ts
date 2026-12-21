@@ -4,7 +4,7 @@
 // 不依赖第三方库;屏幕/系统音频会走系统选择器,取消或权限被拒时只提示,不产生文件。
 import {Dialog, showMessage} from "siyuan";
 import {uploadAsset} from "../api/file";
-import {insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
+import {insertMarkdownIntoVisibleTab, insertMarkdownIntoVisibleEditableTab, replaceRecordingPlaceholdersInMarkdown} from "../tabs/markdown-tab";
 import {getAttachmentAssetsDirPath, normalizeAttachmentDir} from "../utils/attachment-location";
 import {
     AUDIO_TRANSCRIBE_ENGINE_DEFAULTS,
@@ -58,6 +58,13 @@ import {
 } from "../utils/audio-quicknote";
 import {openQuickNoteProfilesDialog} from "./quick-note-profiles-dialog";
 import {updateMarks} from "../utils/media-marks";
+import {loadMediaPrefs} from "../utils/media-prefs";
+import {
+    formatMediaClock,
+    recordingPlaceholder,
+    renderTimestampTemplate,
+    resolveRecordingPlaceholderLink,
+} from "../utils/media-note-templates";
 import {
     clampSplitMinutes,
     formatInputLevelDb,
@@ -425,6 +432,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 <button class="b3-button b3-button--outline" id="syfe-recorder-toggle">开始录制</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-pause" disabled>暂停</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-mark" type="button" disabled title="在当前录音时间点打一个书签标记，保存后写入 media-marks.json，并镜像到录音同目录的 <录音>.markers.json">打点</button>
+                <button class="b3-button b3-button--text" id="syfe-recorder-timestamp" type="button" disabled title="向当前可见 Markdown 笔记插入时间戳占位符；保存录音后自动回填为录音时间链接">时间戳</button>
                 <button class="b3-button b3-button--text" id="syfe-recorder-pip" disabled>画中画</button>
                 <span class="syfe-recorder__time" id="syfe-recorder-time">00:00</span>
                 <span class="syfe-orphan__status" id="syfe-recorder-status">准备就绪</span>
@@ -462,6 +470,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const toggleBtn = dialog.element.querySelector("#syfe-recorder-toggle") as HTMLButtonElement;
     const pauseBtn = dialog.element.querySelector("#syfe-recorder-pause") as HTMLButtonElement;
     const markBtn = dialog.element.querySelector("#syfe-recorder-mark") as HTMLButtonElement;
+    const tsBtn = dialog.element.querySelector("#syfe-recorder-timestamp") as HTMLButtonElement;
     const markersEl = dialog.element.querySelector("#syfe-recorder-markers") as HTMLElement;
     const inputGainInput = dialog.element.querySelector("#syfe-recorder-input-gain") as HTMLInputElement;
     const inputPanInput = dialog.element.querySelector("#syfe-recorder-input-pan") as HTMLInputElement;
@@ -536,6 +545,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
     let recordedBytesTotal = 0;
     let silentFix: {blob: Blob; keepMode: ChannelMode; silentChannel: 0 | 1; label: string} | null = null;
     let liveMarkers: Array<{t: number; label: string}> = [];
+    /** 本次录制唯一毫秒起点与写入占位符的笔记路径（保存时回填）。 */
+    let sessionStartWall = 0;
+    const recordingNotePaths = new Set<string>();
 
     let captureTracks: CaptureTrack[] = [];
     let previewTracks: RecoveryTrackBlob[] = [];
@@ -1017,8 +1029,11 @@ export function openMediaRecorderDialog(plugin?: any): void {
         timeEl.textContent = "00:00";
         liveMarkers = [];
         renderLiveMarkers();
+        sessionStartWall = 0;
+        recordingNotePaths.clear();
         resetMeter();
         markBtn.disabled = true;
+        tsBtn.disabled = true;
         syncPip();
     };
 
@@ -1055,6 +1070,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         activeAnalyser = null;
         captureTracks = [];
         markBtn.disabled = true;
+        tsBtn.disabled = true;
         previewObjectUrls.forEach(url => {
             try { URL.revokeObjectURL(url); } catch { /* ignore */ }
         });
@@ -1221,6 +1237,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         lockControls(false);
         pauseBtn.disabled = true;
         markBtn.disabled = true;
+        tsBtn.disabled = true;
         qualitySelect.disabled = false;
         renderLevelMeter(0);
         renderRecordedSize(blobs.reduce((sum, t) => sum + t.blob.size, 0));
@@ -1597,7 +1614,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         busy = false;
         lockControls(true);
         showLive(live || acquired[0].stream);
-        startedAt = Date.now();
+        sessionStartWall = Date.now();
+        recordingNotePaths.clear();
+        startedAt = sessionStartWall;
         elapsed = 0;
         tick();
         timer = window.setInterval(tick, 500);
@@ -1605,6 +1624,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         pauseBtn.disabled = false;
         pauseBtn.textContent = "暂停";
         markBtn.disabled = false;
+        tsBtn.disabled = false;
         statusEl.textContent = mode === "audio" && (multiTrack || captureSystemAudio)
             ? `正在录制…（${captureTracks.length} 轨）`
             : "正在录制…";
@@ -1622,6 +1642,7 @@ export function openMediaRecorderDialog(plugin?: any): void {
         toggleBtn.textContent = "开始录制";
         pauseBtn.disabled = true;
         markBtn.disabled = true;
+        tsBtn.disabled = true;
     };
 
     const applyModeVisual = (next: MediaMode) => {
@@ -1693,6 +1714,21 @@ export function openMediaRecorderDialog(plugin?: any): void {
         liveMarkers.push({t, label: `标记 ${liveMarkers.length + 1}`});
         renderLiveMarkers();
         statusEl.textContent = `正在录制… · 已打点 ${liveMarkers.length} 个（${formatMarkerTime(t)}）`;
+    });
+
+    tsBtn.addEventListener("click", () => {
+        if (!captureTracks.length || !sessionStartWall) return;
+        const offsetMs = Math.max(0, Math.round(elapsed + (startedAt ? Date.now() - startedAt : 0)));
+        const placeholder = recordingPlaceholder(sessionStartWall, offsetMs);
+        const prefs = loadMediaPrefs();
+        const md = renderTimestampTemplate(prefs.timestampTemplate, placeholder);
+        const target = insertMarkdownIntoVisibleEditableTab(plugin as any, md, {before: prefs.insertBefore});
+        if (!target) {
+            showMessage("请先分屏打开可编辑的 Markdown 笔记页签，再插入时间戳占位符", 3000, "info");
+            return;
+        }
+        if (target.path) recordingNotePaths.add(target.path);
+        statusEl.textContent = `正在录制… · 已插入时间戳占位符（${formatMediaClock(offsetMs / 1000)}），保存后回填`;
     });
 
     const mediaMarkdownFor = (path: string, videoMode = mode !== "audio"): string => {
@@ -1871,6 +1907,34 @@ export function openMediaRecorderDialog(plugin?: any): void {
                     statusEl.textContent += " · 当前没有可见 Markdown 笔记";
                     showMessage("未找到可见 Markdown 页签，链接未插入", 3500, "info");
                 }
+            }
+            if (sessionStartWall && recordingNotePaths.size) {
+                const mediaPrefs = loadMediaPrefs();
+                const primaryTargets = targets.filter(t => t.trackIndex === 0);
+                const candidates = primaryTargets.length ? primaryTargets : targets;
+                const resolved = await replaceRecordingPlaceholdersInMarkdown(
+                    plugin as any,
+                    sessionStartWall,
+                    (offsetMs) => {
+                        const sec = offsetMs / 1000;
+                        const target = candidates.find(t => !t.part || (sec >= t.part.start - 0.001 && sec < t.part.end + 0.001)) || candidates[0];
+                        if (!target) return "";
+                        const partStart = target.part ? target.part.start : 0;
+                        const partDuration = target.part ? Math.max(0, target.part.end - target.part.start) : undefined;
+                        return resolveRecordingPlaceholderLink(offsetMs, {
+                            path: target.path,
+                            timestampOffset: mediaPrefs.timestampOffset,
+                            partStartSeconds: partStart,
+                            duration: partDuration,
+                        });
+                    },
+                    [...recordingNotePaths],
+                );
+                if (resolved.placeholders) statusEl.textContent += ` · 已回填 ${resolved.placeholders} 处时间戳`;
+                else showMessage("录音已保存，但未能在已记录笔记中找到时间戳占位符（可能已手动删除）", 3200, "info");
+                recordingNotePaths.clear();
+                sessionStartWall = 0;
+                tsBtn.disabled = true;
             }
             if (detectSilentChannelOnSave && mode === "audio" && !splitPartsCount) {
                 void detectAndOfferMonoFix(previewTracks.slice());

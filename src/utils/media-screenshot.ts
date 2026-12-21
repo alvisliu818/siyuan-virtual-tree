@@ -1,11 +1,47 @@
 // 视频当前帧截图（media-extended 的 Copy screenshot / Save screenshot 按功能并入）。
 // 用 canvas 抓取当前 <video> 帧：支持复制到剪贴板，或上传为思源资源并插入笔记。
+// 另并入 screenshotFormat / screenshotQuality / screenshotFolderPath 设置。
 import {uploadAsset} from "../api/file";
 import {basename} from "./path";
+import type {MediaScreenshotFormat} from "./media-prefs";
 
-export async function captureVideoFrameBlob(video: HTMLVideoElement): Promise<Blob> {
+const SCREENSHOT_MIME: Record<MediaScreenshotFormat, string> = {
+    png: "image/png",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+};
+
+const SCREENSHOT_EXT: Record<MediaScreenshotFormat, string> = {
+    png: "png",
+    jpeg: "jpg",
+    webp: "webp",
+};
+
+export interface ScreenshotOptions {
+    format?: MediaScreenshotFormat;
+    /** 0.1–1，仅 jpeg/webp 生效 */
+    quality?: number;
+}
+
+function resolveFormat(format: unknown): MediaScreenshotFormat {
+    return format === "jpeg" || format === "webp" ? format : "png";
+}
+
+/** 截图目录归一成思源 uploadAsset 的 assetsDirPath；空返回空串（沿用附件位置设置）。 */
+export function normalizeScreenshotFolderPath(raw: unknown): string {
+    const p = String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!p) return "";
+    if (/^data(\/|$)/i.test(p)) return `/${p}`;
+    if (/^assets(\/|$)/i.test(p)) return `/data/${p}`;
+    return `/data/${p}`;
+}
+
+export async function captureVideoFrameBlob(video: HTMLVideoElement, options?: ScreenshotOptions): Promise<Blob> {
     if (!video) throw new Error("没有可用的视频元素");
     if (!video.videoWidth || !video.videoHeight) throw new Error("视频画面尚未就绪");
+    const format = resolveFormat(options?.format);
+    const mime = SCREENSHOT_MIME[format];
+    const quality = Math.max(0.1, Math.min(1, Number(options?.quality) || 0.92));
     const canvas = document.createElement("canvas");
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
@@ -20,29 +56,30 @@ export async function captureVideoFrameBlob(video: HTMLVideoElement): Promise<Bl
         try {
             canvas.toBlob((blob) => {
                 if (blob) resolve(blob);
-                else reject(new Error("生成 PNG 失败"));
-            }, "image/png");
+                else reject(new Error(`生成 ${format.toUpperCase()} 失败`));
+            }, mime, format === "png" ? undefined : quality);
         } catch (e) {
-            reject(new Error(`导出 PNG 失败: ${(e as Error)?.message || e}`));
+            reject(new Error(`导出 ${format.toUpperCase()} 失败: ${(e as Error)?.message || e}`));
         }
     });
 }
 
-export async function copyVideoFrameToClipboard(video: HTMLVideoElement): Promise<void> {
-    const blob = await captureVideoFrameBlob(video);
+export async function copyVideoFrameToClipboard(video: HTMLVideoElement, options?: ScreenshotOptions): Promise<void> {
+    const format = resolveFormat(options?.format);
+    const blob = await captureVideoFrameBlob(video, options);
     const clipboard = navigator.clipboard as any;
     const ClipboardItemCtor = (window as any).ClipboardItem;
     if (!clipboard?.write || !ClipboardItemCtor) {
         throw new Error("当前环境不支持写入图片剪贴板，请改用「截图保存到笔记」");
     }
-    await clipboard.write([new ClipboardItemCtor({"image/png": blob})]);
+    await clipboard.write([new ClipboardItemCtor({[SCREENSHOT_MIME[format]]: blob})]);
 }
 
 function pad(n: number, w = 2): string {
     return String(n).padStart(w, "0");
 }
 
-export function buildScreenshotName(path: string, seconds: number): string {
+export function buildScreenshotName(path: string, seconds: number, format: MediaScreenshotFormat = "png"): string {
     const stem = basename(path).replace(/\.[^.]+$/, "");
     const t = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
     const totalMs = Math.round(t * 1000);
@@ -50,12 +87,18 @@ export function buildScreenshotName(path: string, seconds: number): string {
     const m = Math.floor((totalMs % 3600000) / 60000);
     const s = Math.floor((totalMs % 60000) / 1000);
     const ms = totalMs % 1000;
-    return `${stem}-${pad(h)}-${pad(m)}-${pad(s)}-${pad(ms, 3)}.png`;
+    return `${stem}-${pad(h)}-${pad(m)}-${pad(s)}-${pad(ms, 3)}.${SCREENSHOT_EXT[resolveFormat(format)]}`;
 }
 
-export async function saveVideoFrameAsAsset(video: HTMLVideoElement, mediaPath: string): Promise<string> {
-    const blob = await captureVideoFrameBlob(video);
-    const name = buildScreenshotName(mediaPath, video.currentTime || 0);
-    const url = await uploadAsset(name, blob, undefined, mediaPath);
-    return url;
+export async function saveVideoFrameAsAsset(
+    video: HTMLVideoElement,
+    mediaPath: string,
+    options?: ScreenshotOptions & {seconds?: number; folderPath?: string},
+): Promise<string> {
+    const format = resolveFormat(options?.format);
+    const seconds = options?.seconds ?? video.currentTime ?? 0;
+    const blob = await captureVideoFrameBlob(video, options);
+    const name = buildScreenshotName(mediaPath, seconds, format);
+    const folder = normalizeScreenshotFolderPath(options?.folderPath);
+    return await uploadAsset(name, blob, folder || undefined, mediaPath);
 }

@@ -212,7 +212,7 @@ export interface Cm6MarkdownHandle {
     /** 当前光标行/列/偏移(Shell 变量 {{caret_position}} / {{caret_paragraph}} 用) */
     getCaret(): {text: string; line: number; column: number; offset: number};
     /** 插入 Markdown 到光标处(媒体页签时间戳 / 图片粘贴落盘)；cursorOffset 指定插入后光标落点(模板光标) */
-    insertAtCursor(md: string, cursorOffset?: number): boolean;
+    insertAtCursor(md: string, cursorOffset?: number, placement?: "before" | "after"): boolean;
     /** 插入含多个 tp.file.cursor() 标记的模板：正文去掉标记后插入，记录所有绝对光标位供 jumpTemplateCursor 循环跳转 */
     insertTemplateAtCursor?(md: string, cursorOffsets: number[]): boolean;
     /** 在当前文档的模板光标位之间循环跳转；没有待跳转位置返回 false */
@@ -1491,10 +1491,11 @@ export function createCm6MarkdownEditor(
             const line = view.state.doc.lineAt(pos);
             return {text: line.text, line: line.number, column: pos - line.from + 1, offset: pos};
         },
-        insertAtCursor(md: string, cursorOffset?: number): boolean {
+        insertAtCursor(md: string, cursorOffset?: number, placement?: "before" | "after"): boolean {
             if (readOnly) return false;
             try {
-                const pos = view.state.selection.main.head;
+                const sel = view.state.selection.main;
+                const pos = placement === "before" ? sel.from : placement === "after" ? sel.to : sel.head;
                 const caret = typeof cursorOffset === "number"
                     ? Math.max(0, Math.min(md.length, cursorOffset))
                     : md.length;

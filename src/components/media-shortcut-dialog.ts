@@ -15,9 +15,17 @@ import {
     saveMediaPrefs,
     type MediaLeaveBehavior,
     type MediaPrefs,
+    type MediaScreenshotFormat,
     type MediaShortcutAction,
 } from "../utils/media-prefs";
 import {normalizeHotkeyText} from "../utils/hotkey";
+import {
+    DEFAULT_SCREENSHOT_EMBED_TEMPLATE,
+    DEFAULT_SCREENSHOT_TEMPLATE,
+    DEFAULT_TIMESTAMP_TEMPLATE,
+    TIMESTAMP_OFFSET_MAX,
+    TIMESTAMP_OFFSET_MIN,
+} from "../utils/media-note-templates";
 import {applyFloatingMediaPrefs} from "../tabs/media-floating";
 
 function esc(s: string): string {
@@ -77,6 +85,49 @@ export function openMediaShortcutDialog(): Dialog {
                 </label>
             </div>
             <div class="syfe-media-shortcuts__hint">悬浮视频宽 ${MIN_FLOAT_VIDEO_WIDTH}–${MAX_FLOAT_VIDEO_WIDTH}px、高 ${MIN_FLOAT_VIDEO_HEIGHT}–${MAX_FLOAT_VIDEO_HEIGHT}px，默认 ${DEFAULT_FLOAT_VIDEO_WIDTH}×${DEFAULT_FLOAT_VIDEO_HEIGHT}；拖动缩放后会记住当时尺寸。</div>
+            <div class="syfe-media-shortcuts__section">记笔记模板</div>
+            <div class="syfe-media-shortcuts__row">
+                <label class="syfe-media-shortcuts__check">
+                    <input type="checkbox" id="syfe-media-insert-before"${prefs.insertBefore ? " checked" : ""}>
+                    在光标 / 选区前插入（关闭时在光标 / 选区后插入）
+                </label>
+            </div>
+            <div class="syfe-media-shortcuts__row">
+                <span class="syfe-media-shortcuts__label">时间戳偏移（秒）</span>
+                <input class="b3-text-field syfe-media-shortcuts__size-input" id="syfe-media-ts-offset" type="number"
+                    min="${TIMESTAMP_OFFSET_MIN}" max="${TIMESTAMP_OFFSET_MAX}" step="0.01" value="${prefs.timestampOffset}">
+                <span>支持 ${TIMESTAMP_OFFSET_MIN} 到 +${TIMESTAMP_OFFSET_MAX}，负数提前、正数延后</span>
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">时间戳模板</span>
+                <textarea class="b3-text-field syfe-media-shortcuts__textarea" id="syfe-media-ts-template" rows="2" spellcheck="false"></textarea>
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">截图模板</span>
+                <textarea class="b3-text-field syfe-media-shortcuts__textarea" id="syfe-media-shot-template" rows="2" spellcheck="false"></textarea>
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">截图嵌入描述</span>
+                <input class="b3-text-field syfe-media-shortcuts__template-input" id="syfe-media-shot-embed" type="text"
+                    value="${esc(prefs.screenshotEmbedTemplate)}" spellcheck="false">
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">截图格式</span>
+                <select class="b3-select syfe-media-shortcuts__template-input" id="syfe-media-shot-format">
+                    <option value="png"${prefs.screenshotFormat === "png" ? " selected" : ""}>PNG（无损）</option>
+                    <option value="jpeg"${prefs.screenshotFormat === "jpeg" ? " selected" : ""}>JPEG</option>
+                    <option value="webp"${prefs.screenshotFormat === "webp" ? " selected" : ""}>WebP</option>
+                </select>
+                <input class="b3-text-field syfe-media-shortcuts__size-input" id="syfe-media-shot-quality" type="number"
+                    min="10" max="100" step="1" value="${Math.round(prefs.screenshotQuality * 100)}" title="有损格式（JPEG/WebP）质量 10–100，PNG 忽略">
+                <span>质量 %</span>
+            </div>
+            <div class="syfe-media-shortcuts__row syfe-media-shortcuts__row--template">
+                <span class="syfe-media-shortcuts__label">截图目录</span>
+                <input class="b3-text-field syfe-media-shortcuts__template-input" id="syfe-media-shot-folder" type="text"
+                    value="${esc(prefs.screenshotFolderPath)}" placeholder="留空 = 沿用附件位置设置；如 assets/screenshots" spellcheck="false">
+            </div>
+            <div class="syfe-media-shortcuts__hint">时间戳模板可用 {{TIMESTAMP}}；截图模板可用 {{SCREENSHOT}} 与 {{TIMESTAMP}}；截图嵌入描述可用 {{TITLE}} 与 {{DURATION}}（最终写成 ![描述](图片)）。录制中插入的时间戳占位符会在保存录音后按同样模板回填为当前录音的时间链接。</div>
             <div class="syfe-media-shortcuts__status" id="syfe-media-shortcuts-status"></div>
             <div class="syfe-media-shortcuts__actions">
                 <button type="button" class="b3-button b3-button--outline" id="syfe-media-shortcuts-defaults">全部恢复默认</button>
@@ -94,7 +145,18 @@ export function openMediaShortcutDialog(): Dialog {
     const floatWidthInput = root.querySelector("#syfe-media-float-width") as HTMLInputElement;
     const floatHeightInput = root.querySelector("#syfe-media-float-height") as HTMLInputElement;
     const floatResizeInput = root.querySelector("#syfe-media-float-resize") as HTMLInputElement;
+    const insertBeforeInput = root.querySelector("#syfe-media-insert-before") as HTMLInputElement;
+    const tsOffsetInput = root.querySelector("#syfe-media-ts-offset") as HTMLInputElement;
+    const tsTemplateInput = root.querySelector("#syfe-media-ts-template") as HTMLTextAreaElement;
+    const shotTemplateInput = root.querySelector("#syfe-media-shot-template") as HTMLTextAreaElement;
+    const shotEmbedInput = root.querySelector("#syfe-media-shot-embed") as HTMLInputElement;
+    const shotFormatInput = root.querySelector("#syfe-media-shot-format") as HTMLSelectElement;
+    const shotQualityInput = root.querySelector("#syfe-media-shot-quality") as HTMLInputElement;
+    const shotFolderInput = root.querySelector("#syfe-media-shot-folder") as HTMLInputElement;
     const statusEl = root.querySelector("#syfe-media-shortcuts-status") as HTMLElement;
+    // textarea 由 JS 赋值：HTML 解析会吞掉紧跟在 <textarea> 后的首个换行，导致默认 \n 前缀丢失
+    tsTemplateInput.value = prefs.timestampTemplate;
+    shotTemplateInput.value = prefs.screenshotTemplate;
     const defaults = defaultMediaShortcuts();
 
     for (const input of inputs) {
@@ -143,6 +205,14 @@ export function openMediaShortcutDialog(): Dialog {
         floatWidthInput.value = String(DEFAULT_FLOAT_VIDEO_WIDTH);
         floatHeightInput.value = String(DEFAULT_FLOAT_VIDEO_HEIGHT);
         floatResizeInput.checked = true;
+        insertBeforeInput.checked = false;
+        tsOffsetInput.value = "0";
+        tsTemplateInput.value = DEFAULT_TIMESTAMP_TEMPLATE;
+        shotTemplateInput.value = DEFAULT_SCREENSHOT_TEMPLATE;
+        shotEmbedInput.value = DEFAULT_SCREENSHOT_EMBED_TEMPLATE;
+        shotFormatInput.value = "png";
+        shotQualityInput.value = "92";
+        shotFolderInput.value = "";
         statusEl.textContent = "已填入默认值，点击保存生效";
     });
     root.querySelector("#syfe-media-float-reset")?.addEventListener("click", () => {
@@ -178,15 +248,23 @@ export function openMediaShortcutDialog(): Dialog {
             floatVideoWidth: clampFloatVideoWidth(floatWidthInput.value),
             floatVideoHeight: clampFloatVideoHeight(floatHeightInput.value),
             videoResizeEnabled: floatResizeInput.checked,
+            insertBefore: insertBeforeInput.checked,
+            timestampOffset: Number(tsOffsetInput.value || 0),
+            timestampTemplate: tsTemplateInput.value,
+            screenshotTemplate: shotTemplateInput.value,
+            screenshotEmbedTemplate: shotEmbedInput.value,
+            screenshotFormat: (shotFormatInput.value as MediaScreenshotFormat) || "png",
+            screenshotQuality: Math.max(0.1, Math.min(1, Math.round(Number(shotQualityInput.value || 92)) / 100)),
+            screenshotFolderPath: shotFolderInput.value.trim(),
         };
-        saveMediaPrefs(next);
+        const saved = saveMediaPrefs(next);
         try {
             window.dispatchEvent(new CustomEvent("syfe-media-prefs-changed"));
         } catch {
             // 忽略
         }
         applyFloatingMediaPrefs();
-        showMessage("媒体快捷键与切换策略已保存", 2000, "info");
+        showMessage(`媒体快捷键、切换策略与记笔记模板已保存（偏移 ${saved.timestampOffset}s）`, 2200, "info");
         dialog.destroy();
     });
     return dialog;
