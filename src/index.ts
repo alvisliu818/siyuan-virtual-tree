@@ -12487,7 +12487,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         shellCommandsBtn.className = "b3-button b3-button--outline";
         shellCommandsBtn.textContent = "管理 Shell 命令…";
         shellCommandsBtn.addEventListener("click", () => openShellCommandsDialog(this as any));
-        addRow("tools", "Shell 命令", "完整移植 Obsidian shellcommands 的主要能力：多命令管理、平台专属命令与 Shell、自定义 Shell/PATH、文件/编辑器/日期/环境变量与 {{!变量}} 不转义、Prompt 输入字段（含默认值变量展开）、10 种输出通道与实时输出、启动/退出/切换/文件新建/修改/删除/移动/重命名/定时事件，文档与文件夹右键 Shell 子菜单、命令面板、URI 与设置 JSON 导入导出；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
+        addRow("tools", "Shell 命令", "完整移植 Obsidian shellcommands 的主要能力：多命令管理、平台专属命令与 Shell、自定义 Shell/PATH、文件/编辑器/日期/环境变量与 {{!变量}} 不转义、Prompt 输入字段（含默认值变量展开）、10 种输出通道与实时输出、启动/退出/切换/光标移动/文件与文件夹新建/修改/删除/移动/重命名/定时事件、事件变量与新建笔记目录变量、文档/文件夹/编辑器右键 Shell 子菜单（文档菜单支持扩展名过滤）、命令面板、URI 与设置 JSON 导入导出；仅桌面端，命令由你自己定义并承担风险", shellCommandsBtn);
 
         this.scriptMenuFolderInput = document.createElement("input");
         this.scriptMenuFolderInput.type = "text";

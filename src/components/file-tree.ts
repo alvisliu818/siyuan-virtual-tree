@@ -663,6 +663,14 @@ export function notifyFilesChanged(): void {
     }
 }
 
+function notifyFileOperation(kind: string, path: string, oldPath = ""): void {
+    try {
+        window.dispatchEvent(new CustomEvent("syfe:file-operation", {detail: {kind, path, oldPath}}));
+    } catch {
+        // 非浏览器环境忽略
+    }
+}
+
 // 新建文件
 export async function createNewFile(parentDir: string, rootEl: HTMLElement | null, rootPath: string): Promise<void> {
     const name = await promptDialog("新建文件", "untitled.md");
@@ -673,6 +681,7 @@ export async function createNewFile(parentDir: string, rootEl: HTMLElement | nul
         showMessage("文件已创建", 2000, "info");
         await refreshPath(rootEl, parentDir, rootPath);
         await syncDirToggleInParent(rootEl, parentDir, rootPath);
+        notifyFileOperation("file-created", fullPath);
         notifyFilesChanged();
     } catch (e) {
         showMessage(`创建失败: ${e}`, 5000, "error");
@@ -689,6 +698,7 @@ export async function createNewFolder(parentDir: string, rootEl: HTMLElement | n
         showMessage("文件夹已创建", 2000, "info");
         await refreshPath(rootEl, parentDir, rootPath);
         await syncDirToggleInParent(rootEl, parentDir, rootPath);
+        notifyFileOperation("folder-created", fullPath);
         notifyFilesChanged();
     } catch (e) {
         showMessage(`创建失败: ${e}`, 5000, "error");
@@ -843,6 +853,7 @@ export async function renameEntry(path: string, rootEl: HTMLElement | null, root
             await renameFile(oldPath, newPath);
         });
         showMessage(applied.links > 0 ? `重命名成功，已更新 ${applied.links} 处引用` : "重命名成功", 2500, "info");
+        notifyFileOperation(isDir ? "folder-renamed" : "file-renamed", newPath, oldPath);
         await refreshPath(rootEl, dirname(oldPath), rootPath);
         await refreshPath(rootEl, dirname(newPath), rootPath);
         await syncDirToggleInParent(rootEl, dirname(oldPath), rootPath);
@@ -869,6 +880,7 @@ function moveCopyEntry(path: string, isDir: boolean, mode: "move" | "copy", root
                         const applied = await movePathWithReferenceUpdates(path, newPath, isDir, async () => {
                             await moveEntry(path, destDir, isDir);
                         });
+                        notifyFileOperation(isDir ? "folder-moved" : "file-moved", newPath, path);
                         showMessage(applied.links > 0 ? `${verb}完成，已更新 ${applied.links} 处引用` : `${verb}完成`, 2500, "info");
                     } else {
                         await copyEntry(path, destDir, isDir);
@@ -940,6 +952,7 @@ export function deleteEntry(path: string, isDir: boolean, rootEl: HTMLElement | 
                     console.warn("[siyuan-file-editor] 清理本地版本历史失败:", e);
                 }
                 showMessage(r.note || "已删除", 3000, "info");
+                notifyFileOperation(isDir ? "folder-deleted" : "file-deleted", path);
                 await refreshPath(rootEl, dirname(path), rootPath);
                 await syncDirToggleInParent(rootEl, dirname(path), rootPath);
                 notifyFilesChanged();
@@ -2202,13 +2215,18 @@ export function showFileTreeMenu(
         menu.addSeparator();
         for (const it of extra) menu.addItem(it);
     }
-    appendCustomCommands(menu, isDir);
+    appendCustomCommands(menu, path, isDir);
     menu.open({x: e.clientX, y: e.clientY});
 }
 
 // 用户自定义的命令项(Commander 核心子集):命令已被删时 appendCustomMenuItems 会自带过滤
-function appendCustomCommands(menu: Menu, isDir: boolean): void {
+function appendCustomCommands(menu: Menu, path: string, isDir: boolean): void {
     appendCustomMenuItems(menu, "file", isDir);
+    // Shell 命令文件/文件夹右键子菜单（由 shell-integration 注册钩子，避免循环依赖）
+    try {
+        const shellHook = (window as any).__syfeShellFileMenu;
+        if (typeof shellHook?.append === "function") shellHook.append(menu, path, isDir);
+    } catch { /* ignore */ }
 }
 
 // 视图锁定变化后刷新已挂载的文件树锁徽标(保留展开状态)

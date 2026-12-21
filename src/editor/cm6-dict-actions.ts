@@ -89,6 +89,11 @@ export function cm6DictSelectionMenu(): Extension {
             if (appendTranscriptMenuItems(menu, view, raw)) menu.addSeparator();
             // 划词查词菜单里同样追加用户自定义的「编辑器右键」命令与任意位置折叠子菜单
             appendCustomMenuItems(menu, "editor");
+            const shellHook = (window as any).__syfeShellEditorMenu;
+            if (shellHook && typeof shellHook.hasCommands === "function" && shellHook.hasCommands()) {
+                menu.addSeparator();
+                shellHook.append?.(menu, view);
+            }
             const foldItems = foldAnywhereMenuItems(view);
             if (foldItems) {
                 menu.addSeparator();

@@ -3,6 +3,8 @@ import type {Plugin} from "siyuan";
 import {Dialog, showMessage} from "siyuan";
 import {getVisibleMarkdownContent} from "../tabs/markdown-tab";
 import {activeNativeFilePath, warmActiveNativeDocPath} from "./active-doc";
+import {exportMdContent, getBlockInfo} from "../api/file";
+import {basename, dirname, extname} from "./path";
 import {
     currentPlatform,
     defaultCommand,
@@ -17,6 +19,7 @@ import {
     normalizeCommand,
     normalizePrompt,
     normalizeShellData,
+    parseFileMenuExtensions,
     saveCustomShells,
     saveCustomVariables,
     saveShellData,
@@ -69,6 +72,8 @@ export function refreshShellCommandPalette(plugin: Plugin): void {
 
 // ===== 事件 =====
 
+let lastCaretLocation: {line: number; column: number} | null = null;
+
 function scheduleDebounced(key: string, delay: number, fn: () => void): void {
     const map = (scheduleDebounced as any)._map as Map<string, number> || new Map<string, number>();
     (scheduleDebounced as any)._map = map;
@@ -81,9 +86,30 @@ function scheduleDebounced(key: string, delay: number, fn: () => void): void {
     map.set(key, timer);
 }
 
+function stripExtension(name: string): string {
+    return name ? basename(name).replace(/\.[^.]+$/, "") : "";
+}
+
+function matchesFileMenuExtension(def: ShellCommandDef, file: string): boolean {
+    const exts = def.events?.fileMenuExtensions || [];
+    if (!exts.length || exts.includes("*")) return true;
+    if (!file) return true;
+    const raw = extname(file).replace(/^\./, "").toLowerCase();
+    const candidates = raw === "sy" ? [raw, "md", "markdown"] : [raw];
+    return candidates.some(ext => exts.includes(ext));
+}
+
+function isFileMenuEventAllowed(kind: keyof ShellCommandDef["events"], def: ShellCommandDef, eventData: Record<string, any>): boolean {
+    if (kind !== "caretMoved") return true;
+    const mode = def.events?.caretMoveMode || "any";
+    if (mode === "line") return !!eventData.lineChanged;
+    if (mode === "column") return !!eventData.columnChanged;
+    return true;
+}
+
 async function runEventCommands(plugin: Plugin, kind: keyof ShellCommandDef["events"], eventType: string, eventData: Record<string, any> = {}): Promise<void> {
     if (!getShellSettings().eventsEnabled) return;
-    const commands = getShellCommands().filter(c => c.events?.[kind]);
+    const commands = getShellCommands().filter(c => c.events?.[kind] && isFileMenuEventAllowed(kind, c, eventData));
     for (const def of commands) {
         const debounce = def.events?.debounceMs ?? 500;
         const key = `${def.id}:${eventType}`;
@@ -104,6 +130,184 @@ function visibleFilePath(plugin: Plugin): string {
     return getVisibleMarkdownContent(plugin as any)?.path || activeNativeFilePath() || "";
 }
 
+function getNotebookName(id: string): string {
+    try {
+        const notebooks = (window as any)?.siyuan?.notebooks;
+        if (Array.isArray(notebooks)) {
+            const found = notebooks.find((n: any) => n?.id === id);
+            if (found?.name) return String(found.name);
+        }
+    } catch { /* ignore */ }
+    return id;
+}
+
+function currentCaretLocation(plugin: Plugin): {line: number; column: number} | null {
+    try {
+        const opened = getVisibleMarkdownContent(plugin as any);
+        const tab: any = opened?.tab;
+        if (tab) {
+            const cm6 = tab._cm6;
+            if (typeof cm6?.getCaret === "function") {
+                const caret = cm6.getCaret();
+                if (caret && Number.isFinite(caret.line) && Number.isFinite(caret.column)) {
+                    return {line: Number(caret.line), column: Number(caret.column)};
+                }
+            }
+            const structured = tab._structured ?? tab._editor;
+            const state = structured?.view?.state ?? structured?.state;
+            const head = state?.selection?.main?.head;
+            if (typeof head === "number" && state?.doc?.lineAt) {
+                const line = state.doc.lineAt(head);
+                const column = head - (line?.from || 0) + 1;
+                return {line: Number(line?.number || 1), column};
+            }
+            const monacoPos = structured?.getPosition?.();
+            if (monacoPos && Number.isFinite(monacoPos.lineNumber)) {
+                return {line: Number(monacoPos.lineNumber), column: Number(monacoPos.column || 1)};
+            }
+        }
+    } catch { /* fallback native */ }
+    try {
+        const sel = window.getSelection();
+        if (!sel || !sel.rangeCount) return null;
+        const anchor = sel.anchorNode;
+        const el = anchor?.nodeType === 1 ? anchor as Element : anchor?.parentElement;
+        if (!el) return null;
+        const root = el.closest(".protyle-wysiwyg") || el.closest(".protyle");
+        if (!root) return null;
+        const blocks = Array.from(root.querySelectorAll("[data-node-id]"));
+        const block = el.closest("[data-node-id]");
+        const line = block ? Math.max(1, blocks.indexOf(block) + 1) : 1;
+        return {line, column: Math.max(1, sel.anchorOffset || 0)};
+    } catch {
+        return null;
+    }
+}
+
+interface ShellMenuContext {
+    eventType: string;
+    eventData: Record<string, any>;
+    file?: string;
+    selection?: string;
+}
+
+function getMenuCommands(kind: "fileMenu" | "folderMenu" | "editorMenu", filePath?: string): ShellCommandDef[] {
+    return getShellCommands().filter(c => {
+        if (!c.events?.[kind]) return false;
+        if (kind === "fileMenu") return matchesFileMenuExtension(c, filePath || "");
+        return true;
+    });
+}
+
+function attachShellSubmenu(
+    menu: any,
+    plugin: Plugin,
+    commands: ShellCommandDef[],
+    provider: (def: ShellCommandDef) => Promise<ShellMenuContext | null> | ShellMenuContext | null,
+): boolean {
+    if (!commands.length || !menu?.addItem) return false;
+    try {
+        menu.addItem({
+            icon: "iconTerminal",
+            label: "Shell 命令",
+            type: "submenu",
+            submenu: commands.map(c => ({
+                label: c.alias || c.name || "Shell 命令",
+                click: () => {
+                    void (async () => {
+                        const ctx = await provider(c);
+                        if (!ctx) return;
+                        await runShellCommandInteractive(plugin, c, {
+                            eventType: ctx.eventType,
+                            eventData: ctx.eventData,
+                            file: ctx.file,
+                            selection: ctx.selection,
+                        });
+                    })().catch(e => {
+                        showMessage(`Shell 执行失败：${(e as Error)?.message || e}`, 5000, "error");
+                    });
+                },
+            })),
+        });
+        return true;
+    } catch (e) {
+        if (getShellSettings().debug) console.warn("[syfe-shellcmd] context menu failed:", e);
+        return false;
+    }
+}
+
+async function resolveNativeDocTarget(id: string): Promise<{file: string; title: string; folder: string; folderName: string; content?: string} | null> {
+    if (!id) return null;
+    try {
+        const info: any = await getBlockInfo(id);
+        if (!info?.box || !info?.path) return null;
+        const rel = String(info.path).startsWith("/") ? String(info.path) : `/${info.path}`;
+        const file = `/data/${info.box}${rel}`;
+        const title = String(info.rootTitle || stripExtension(file));
+        const folder = dirname(file);
+        let content: string | undefined;
+        try {
+            const exported: any = await exportMdContent(id);
+            if (exported && typeof exported.content === "string") content = exported.content;
+        } catch { /* ignore content read failure */ }
+        return {file, title, folder, folderName: getNotebookName(String(info.box)) || basename(folder), content};
+    } catch {
+        return null;
+    }
+}
+
+function installShellMenuHooks(plugin: Plugin): void {
+    const fileMenuHook = {
+        plugin,
+        append(menu: any, path: string, isDir: boolean): boolean {
+            const commands = getMenuCommands(isDir ? "folderMenu" : "fileMenu", path);
+            return attachShellSubmenu(menu, plugin, commands, () => {
+                if (isDir) {
+                    return {
+                        eventType: "folder-menu-item",
+                        eventData: {folder: path, folderName: basename(path), title: basename(path)},
+                    };
+                }
+                return {
+                    eventType: "file-menu-item",
+                    eventData: {
+                        file: path,
+                        title: stripExtension(path),
+                        folder: dirname(path),
+                        folderName: basename(dirname(path)),
+                    },
+                    file: path,
+                };
+            });
+        },
+    };
+    const editorMenuHook = {
+        plugin,
+        hasCommands(): boolean {
+            return getMenuCommands("editorMenu").length > 0;
+        },
+        append(menu: any, view?: any): boolean {
+            const commands = getMenuCommands("editorMenu");
+            let selection: string | undefined;
+            try {
+                const sel = view?.state?.selection?.main;
+                if (sel) {
+                    selection = view.state.sliceDoc(Math.min(sel.from, sel.to), Math.max(sel.from, sel.to));
+                }
+            } catch { /* ignore */ }
+            const file = visibleFilePath(plugin);
+            return attachShellSubmenu(menu, plugin, commands, () => ({
+                eventType: "editor-menu-item",
+                eventData: {file},
+                file,
+                selection,
+            }));
+        },
+    };
+    (window as any).__syfeShellFileMenu = fileMenuHook;
+    (window as any).__syfeShellEditorMenu = editorMenuHook;
+}
+
 export function disposeShellCommandEvents(): void {
     for (const t of eventTimers) window.clearInterval(t);
     eventTimers = [];
@@ -116,6 +320,12 @@ export function disposeShellCommandEvents(): void {
         try { off(); } catch { /* ignore */ }
     }
     eventOffs = [];
+    try {
+        const w = window as any;
+        if (w.__syfeShellFileMenu?.plugin === eventPlugin) w.__syfeShellFileMenu = null;
+        if (w.__syfeShellEditorMenu?.plugin === eventPlugin) w.__syfeShellEditorMenu = null;
+    } catch { /* ignore */ }
+    lastCaretLocation = null;
     eventPlugin = null;
 }
 
@@ -124,30 +334,7 @@ export function refreshShellCommandEvents(plugin: Plugin): void {
     eventPlugin = plugin;
     if (!getShellSettings().eventsEnabled) return;
 
-    // 右键菜单：文档/文件夹菜单里挂一个 Shell 命令子菜单。
-    const addContextMenu = (event: any, folder: boolean) => {
-        const commands = getShellCommands().filter(c => folder ? c.events?.folderMenu : c.events?.fileMenu);
-        if (!commands.length) return;
-        const menu = event?.detail?.menu || event?.menu;
-        if (!menu?.addItem) return;
-        try {
-            menu.addItem({
-                icon: "iconTerminal",
-                label: "Shell 命令",
-                type: "submenu",
-                submenu: commands.map(c => ({
-                    label: c.alias || c.name || "Shell 命令",
-                    click: () => {
-                        void runShellCommandInteractive(plugin, c).catch(e => {
-                            showMessage(`Shell 执行失败：${(e as Error)?.message || e}`, 5000, "error");
-                        });
-                    },
-                })),
-            });
-        } catch (e) {
-            if (getShellSettings().debug) console.warn("[syfe-shellcmd] context menu failed:", e);
-        }
-    };
+    installShellMenuHooks(plugin);
 
     // 启动完成：只在插件首次加载时触发；保存/刷新命令不应重复触发。
     if (!startupScheduled) {
@@ -165,6 +352,73 @@ export function refreshShellCommandEvents(plugin: Plugin): void {
     window.addEventListener("beforeunload", onBeforeUnload);
     eventOffs.push(() => window.removeEventListener("beforeunload", onBeforeUnload));
 
+    // 插件文件树里的新建/重命名/移动/删除操作（含文件夹），不依赖内核事务广播。
+    const fileOpMap: Record<string, {kind: keyof ShellCommandDef["events"]; folder: boolean}> = {
+        "file-created": {kind: "fileCreated", folder: false},
+        "file-deleted": {kind: "fileDeleted", folder: false},
+        "file-moved": {kind: "fileMoved", folder: false},
+        "file-renamed": {kind: "fileRenamed", folder: false},
+        "folder-created": {kind: "folderCreated", folder: true},
+        "folder-deleted": {kind: "folderDeleted", folder: true},
+        "folder-moved": {kind: "folderMoved", folder: true},
+        "folder-renamed": {kind: "folderRenamed", folder: true},
+    };
+    const onFileOperation = (event: any) => {
+        const detail = event?.detail || {};
+        const meta = fileOpMap[String(detail.kind || "")];
+        const path = String(detail.path || "");
+        if (!meta || !path) return;
+        const oldPath = String(detail.oldPath || "");
+        const data: Record<string, any> = meta.folder
+            ? {folder: path, folderName: basename(path), title: basename(path)}
+            : {file: path, title: stripExtension(path), folder: dirname(path), folderName: basename(dirname(path))};
+        if (oldPath) {
+            data.oldPath = oldPath;
+            if (meta.folder) {
+                data.oldFolder = oldPath;
+                data.oldFolderName = basename(oldPath);
+                data.oldTitle = basename(oldPath);
+            } else {
+                data.oldFile = oldPath;
+                data.oldTitle = stripExtension(oldPath);
+            }
+        }
+        void runEventCommands(plugin, meta.kind, String(detail.kind), data);
+    };
+    window.addEventListener("syfe:file-operation", onFileOperation as any);
+    eventOffs.push(() => window.removeEventListener("syfe:file-operation", onFileOperation as any));
+
+    // 光标移动事件（Markdown 页签与原生思源编辑器）
+    if (getShellCommands().some(c => c.events?.caretMoved)) {
+        let lastDispatch = 0;
+        const onCaretMoved = () => {
+            const caret = currentCaretLocation(plugin);
+            if (!caret) return;
+            const prev = lastCaretLocation;
+            if (!prev || (prev.line === caret.line && prev.column === caret.column)) {
+                lastCaretLocation = caret;
+                return;
+            }
+            lastCaretLocation = caret;
+            const now = Date.now();
+            if (now - lastDispatch < 80) return;
+            lastDispatch = now;
+            void runEventCommands(plugin, "caretMoved", "caret-moved", {
+                file: visibleFilePath(plugin),
+                lineChanged: prev.line !== caret.line,
+                columnChanged: prev.column !== caret.column,
+                caretLine: caret.line,
+                caretColumn: caret.column,
+            });
+        };
+        document.addEventListener("selectionchange", onCaretMoved);
+        window.addEventListener("keyup", onCaretMoved, true);
+        window.addEventListener("mouseup", onCaretMoved, true);
+        eventOffs.push(() => document.removeEventListener("selectionchange", onCaretMoved));
+        eventOffs.push(() => window.removeEventListener("keyup", onCaretMoved, true));
+        eventOffs.push(() => window.removeEventListener("mouseup", onCaretMoved, true));
+    }
+
     const bus: any = (plugin as any).eventBus;
     if (bus?.on) {
         const onSwitch = () => {
@@ -178,13 +432,60 @@ export function refreshShellCommandEvents(plugin: Plugin): void {
         eventOffs.push(() => { try { bus.off?.("switch-protyle", onSwitch); } catch { /* ignore */ } });
 
         const onDocTreeMenu = (event: any) => {
-            const type = String(event?.detail?.type || "");
-            addContextMenu(event, type === "notebook" || type === "notebooks");
+            const detail = event?.detail || event || {};
+            const menu = detail.menu || event?.menu;
+            const type = String(detail.type || "");
+            const el = detail.elements?.[0];
+            const id = String(detail.items?.[0]?.id || el?.getAttribute?.("data-node-id") || el?.dataset?.nodeId || "");
+            if (type === "notebook" || type === "notebooks") {
+                if (!id) return;
+                const folder = `/data/${id}`;
+                const folderName = getNotebookName(id);
+                const commands = getMenuCommands("folderMenu");
+                attachShellSubmenu(menu, plugin, commands, () => ({
+                    eventType: "folder-menu-item",
+                    eventData: {folder, folderName, title: folderName},
+                }));
+                return;
+            }
+            if (!id) return;
+            // 原生思源文档按逻辑 Markdown 文档匹配扩展名（.sy 同时兼容 md/markdown）。
+            const commands = getMenuCommands("fileMenu", "/data/doc.sy");
+            attachShellSubmenu(menu, plugin, commands, async (c) => {
+                const target = await resolveNativeDocTarget(id);
+                if (!target) {
+                    const file = visibleFilePath(plugin);
+                    if (!file || !matchesFileMenuExtension(c, file)) return null;
+                    return {eventType: "file-menu-item", eventData: {file}, file};
+                }
+                if (!matchesFileMenuExtension(c, target.file)) return null;
+                return {
+                    eventType: "file-menu-item",
+                    eventData: {
+                        file: target.file,
+                        title: target.title,
+                        folder: target.folder,
+                        folderName: target.folderName,
+                        content: target.content,
+                    },
+                    file: target.file,
+                };
+            });
         };
         bus.on("open-menu-doctree", onDocTreeMenu);
         eventOffs.push(() => { try { bus.off?.("open-menu-doctree", onDocTreeMenu); } catch { /* ignore */ } });
 
-        const onContentMenu = (event: any) => addContextMenu(event, false);
+        const onContentMenu = (event: any) => {
+            const detail = event?.detail || event || {};
+            const menu = detail.menu || event?.menu;
+            const commands = getMenuCommands("editorMenu");
+            const file = visibleFilePath(plugin);
+            attachShellSubmenu(menu, plugin, commands, () => ({
+                eventType: "editor-menu-item",
+                eventData: {file},
+                file,
+            }));
+        };
         bus.on("open-menu-content", onContentMenu);
         eventOffs.push(() => { try { bus.off?.("open-menu-content", onContentMenu); } catch { /* ignore */ } });
 
@@ -447,17 +748,26 @@ function convertObsidianData(root: any): ObsidianImport {
         def.prompts = promptDefs;
         // 事件
         const ev = sc.events || {};
+        const caretModeRaw = String(ev["caret-moved"]?.lineOrColumn || "any").toLowerCase();
         def.events = {
             layoutReady: !!ev["application-started"]?.enabled,
             quit: !!ev["application-quit"]?.enabled,
             activeLeafChange: !!ev["active-leaf-switched"]?.enabled,
+            caretMoved: !!ev["caret-moved"]?.enabled,
+            caretMoveMode: caretModeRaw === "line" || caretModeRaw === "column" ? caretModeRaw : "any",
             fileModified: !!ev["file-content-modified"]?.enabled,
             fileCreated: !!ev["file-created"]?.enabled,
             fileDeleted: !!ev["file-deleted"]?.enabled,
             fileMoved: !!ev["file-moved"]?.enabled,
             fileRenamed: !!ev["file-renamed"]?.enabled,
+            folderCreated: !!ev["folder-created"]?.enabled,
+            folderDeleted: !!ev["folder-deleted"]?.enabled,
+            folderMoved: !!ev["folder-moved"]?.enabled,
+            folderRenamed: !!ev["folder-renamed"]?.enabled,
             fileMenu: !!ev["file-menu-item"]?.enabled,
+            fileMenuExtensions: parseFileMenuExtensions(ev["file-menu-item"]?.extensions),
             folderMenu: !!ev["folder-menu-item"]?.enabled,
+            editorMenu: !!ev["editor-menu-item"]?.enabled,
             intervalSeconds: Number(ev["every-n-seconds"]?.seconds) || 0,
             debounceMs: Number(sc.debounce?.wait) || 500,
         };

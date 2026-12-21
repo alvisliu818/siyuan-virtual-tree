@@ -51,13 +51,22 @@ export interface ShellCommandEvents {
     layoutReady: boolean;
     quit: boolean;
     activeLeafChange: boolean;
+    caretMoved: boolean;
+    caretMoveMode: "any" | "line" | "column";
     fileModified: boolean;
     fileCreated: boolean;
     fileDeleted: boolean;
     fileMoved: boolean;
     fileRenamed: boolean;
+    folderCreated: boolean;
+    folderDeleted: boolean;
+    folderMoved: boolean;
+    folderRenamed: boolean;
     fileMenu: boolean;
+    /** 文档右键菜单仅对指定扩展名显示（不含点；空数组/含 * = 全部） */
+    fileMenuExtensions: string[];
     folderMenu: boolean;
+    editorMenu: boolean;
     intervalSeconds: number;
     debounceMs: number;
 }
@@ -203,13 +212,21 @@ export function defaultEvents(): ShellCommandEvents {
         layoutReady: false,
         quit: false,
         activeLeafChange: false,
+        caretMoved: false,
+        caretMoveMode: "any",
         fileModified: false,
         fileCreated: false,
         fileDeleted: false,
         fileMoved: false,
         fileRenamed: false,
+        folderCreated: false,
+        folderDeleted: false,
+        folderMoved: false,
+        folderRenamed: false,
         fileMenu: false,
+        fileMenuExtensions: [],
         folderMenu: false,
+        editorMenu: false,
         intervalSeconds: 0,
         debounceMs: 500,
     };
@@ -336,6 +353,24 @@ export function normalizePrompt(raw: any, variableNames?: Map<string, string>): 
     };
 }
 
+function normalizeCaretMoveMode(value: any): "any" | "line" | "column" {
+    const mode = asString(value, "any").trim().toLowerCase();
+    return mode === "line" || mode === "column" ? mode : "any";
+}
+
+function normalizeExtensionList(value: any): string[] {
+    const list = Array.isArray(value)
+        ? value
+        : String(value ?? "").split(/[,;\s]+/);
+    return Array.from(new Set(
+        list.map((x: any) => asString(x).trim().replace(/^\.+/, "").toLowerCase()).filter(Boolean),
+    ));
+}
+
+export function parseFileMenuExtensions(value: any): string[] {
+    return normalizeExtensionList(value);
+}
+
 export function normalizeCommand(raw: any): ShellCommandDef {
     const base = defaultCommand();
     if (!raw || typeof raw !== "object") return base;
@@ -386,17 +421,25 @@ export function normalizeCommand(raw: any): ShellCommandDef {
             ? asString(raw.execution_notification_mode ?? raw.executionNotification) as ShellCommandDef["executionNotification"]
             : "disabled",
         events: {
-            layoutReady: asBool(events.layoutReady ?? events.layout_ready ?? events.onLayoutReady, false),
-            quit: asBool(events.quit ?? events.onQuit, false),
-            activeLeafChange: asBool(events.activeLeafChange ?? events.active_leaf_change ?? events.onActiveLeafChange, false),
-            fileModified: asBool(events.fileModified ?? events.file_modified ?? events.onFileModified, false),
+            layoutReady: asBool(events.layoutReady ?? events.layout_ready ?? events.onLayoutReady ?? events["application-started"]?.enabled, false),
+            quit: asBool(events.quit ?? events.onQuit ?? events["application-quit"]?.enabled, false),
+            activeLeafChange: asBool(events.activeLeafChange ?? events.active_leaf_change ?? events.onActiveLeafChange ?? events["active-leaf-switched"]?.enabled, false),
+            caretMoved: asBool(events.caretMoved ?? events.caret_moved ?? events["caret-moved"]?.enabled, false),
+            caretMoveMode: normalizeCaretMoveMode(events.caretMoveMode ?? events["caret-moved"]?.lineOrColumn ?? events.caret_move_mode),
+            fileModified: asBool(events.fileModified ?? events.file_modified ?? events.onFileModified ?? events["file-content-modified"]?.enabled, false),
             fileCreated: asBool(events.fileCreated ?? events.file_created ?? events["file-created"]?.enabled, false),
             fileDeleted: asBool(events.fileDeleted ?? events.file_deleted ?? events["file-deleted"]?.enabled, false),
             fileMoved: asBool(events.fileMoved ?? events.file_moved ?? events["file-moved"]?.enabled, false),
             fileRenamed: asBool(events.fileRenamed ?? events.file_renamed ?? events["file-renamed"]?.enabled, false),
+            folderCreated: asBool(events.folderCreated ?? events.folder_created ?? events["folder-created"]?.enabled, false),
+            folderDeleted: asBool(events.folderDeleted ?? events.folder_deleted ?? events["folder-deleted"]?.enabled, false),
+            folderMoved: asBool(events.folderMoved ?? events.folder_moved ?? events["folder-moved"]?.enabled, false),
+            folderRenamed: asBool(events.folderRenamed ?? events.folder_renamed ?? events["folder-renamed"]?.enabled, false),
             fileMenu: asBool(events.fileMenu ?? events.file_menu ?? events["file-menu-item"]?.enabled, false),
+            fileMenuExtensions: normalizeExtensionList(events.fileMenuExtensions ?? events.file_menu_extensions ?? events["file-menu-item"]?.extensions),
             folderMenu: asBool(events.folderMenu ?? events.folder_menu ?? events["folder-menu-item"]?.enabled, false),
-            intervalSeconds: Math.max(0, asNumber(events.intervalSeconds ?? events.interval_seconds, 0)),
+            editorMenu: asBool(events.editorMenu ?? events.editor_menu ?? events["editor-menu"]?.enabled ?? events["editor-menu-item"]?.enabled, false),
+            intervalSeconds: Math.max(0, asNumber(events.intervalSeconds ?? events.interval_seconds ?? events["every-n-seconds"]?.seconds, 0)),
             debounceMs: Math.max(0, asNumber(raw.debounce?.wait ?? raw.debounceMs ?? events.debounceMs, 500)),
         },
         palette: (raw.command_palette_availability ?? raw.palette) === "hidden" ? "hidden" : "enabled",

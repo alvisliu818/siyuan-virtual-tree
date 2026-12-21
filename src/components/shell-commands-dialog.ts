@@ -20,6 +20,7 @@ import {
     getShellSettings,
     importObsidianSettings,
     newId,
+    parseFileMenuExtensions,
     previewShellCommand,
     refreshShellCommands,
     resolveShellId,
@@ -417,8 +418,26 @@ export function openShellCommandsDialog(plugin: Plugin): Dialog {
                     <label class="syfe-shellcmd__check"><input type="checkbox" data-event="fileDeleted"${d.events.fileDeleted ? " checked" : ""}> 删除文档</label>
                     <label class="syfe-shellcmd__check"><input type="checkbox" data-event="fileMoved"${d.events.fileMoved ? " checked" : ""}> 移动文档/块</label>
                     <label class="syfe-shellcmd__check"><input type="checkbox" data-event="fileRenamed"${d.events.fileRenamed ? " checked" : ""}> 重命名文档</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="folderCreated"${d.events.folderCreated ? " checked" : ""}> 新建文件夹</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="folderDeleted"${d.events.folderDeleted ? " checked" : ""}> 删除文件夹</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="folderMoved"${d.events.folderMoved ? " checked" : ""}> 移动文件夹</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="folderRenamed"${d.events.folderRenamed ? " checked" : ""}> 重命名文件夹</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="caretMoved"${d.events.caretMoved ? " checked" : ""}> 光标移动</label>
                     <label class="syfe-shellcmd__check"><input type="checkbox" data-event="fileMenu"${d.events.fileMenu ? " checked" : ""}> 文档右键菜单</label>
                     <label class="syfe-shellcmd__check"><input type="checkbox" data-event="folderMenu"${d.events.folderMenu ? " checked" : ""}> 文件夹右键菜单</label>
+                    <label class="syfe-shellcmd__check"><input type="checkbox" data-event="editorMenu"${d.events.editorMenu ? " checked" : ""}> 编辑器右键菜单</label>
+                </div>
+                <div class="syfe-shellcmd__form-row">
+                    <label class="syfe-shellcmd__field"><span>光标移动触发方式</span>
+                        <select class="b3-select" data-field="caretMoveMode">
+                            <option value="any"${d.events.caretMoveMode === "any" ? " selected" : ""}>任意移动</option>
+                            <option value="line"${d.events.caretMoveMode === "line" ? " selected" : ""}>仅换行</option>
+                            <option value="column"${d.events.caretMoveMode === "column" ? " selected" : ""}>仅换列</option>
+                        </select>
+                    </label>
+                    <label class="syfe-shellcmd__field"><span>文档右键扩展名（逗号分隔，空=全部）</span>
+                        <input class="b3-text-field" type="text" data-field="fileMenuExtensions" value="${esc((d.events.fileMenuExtensions || []).join(", "))}" placeholder="md, markdown">
+                    </label>
                 </div>
                 <div class="syfe-shellcmd__form-row">
                     <label class="syfe-shellcmd__field"><span>每 N 秒（0=关闭）</span>
@@ -543,8 +562,16 @@ export function openShellCommandsDialog(plugin: Plugin): Dialog {
         d.events.fileDeleted = !!q('[data-event="fileDeleted"]')?.checked;
         d.events.fileMoved = !!q('[data-event="fileMoved"]')?.checked;
         d.events.fileRenamed = !!q('[data-event="fileRenamed"]')?.checked;
+        d.events.folderCreated = !!q('[data-event="folderCreated"]')?.checked;
+        d.events.folderDeleted = !!q('[data-event="folderDeleted"]')?.checked;
+        d.events.folderMoved = !!q('[data-event="folderMoved"]')?.checked;
+        d.events.folderRenamed = !!q('[data-event="folderRenamed"]')?.checked;
+        d.events.caretMoved = !!q('[data-event="caretMoved"]')?.checked;
+        d.events.caretMoveMode = (q('[data-field="caretMoveMode"]')?.value || "any") as ShellCommandDef["events"]["caretMoveMode"];
         d.events.fileMenu = !!q('[data-event="fileMenu"]')?.checked;
+        d.events.fileMenuExtensions = parseFileMenuExtensions(q('[data-field="fileMenuExtensions"]')?.value || "");
         d.events.folderMenu = !!q('[data-event="folderMenu"]')?.checked;
+        d.events.editorMenu = !!q('[data-event="editorMenu"]')?.checked;
         d.events.intervalSeconds = Number(q('[data-field="intervalSeconds"]')?.value) || 0;
         d.events.debounceMs = Number(q('[data-field="debounceMs"]')?.value) || 500;
         for (const p of ["windows", "linux", "darwin"] as const) {

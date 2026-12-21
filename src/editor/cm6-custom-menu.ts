@@ -63,9 +63,11 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
             const entries = buildCustomCommandEntries("editor");
             const foldItems = foldAnywhereMenuItems(view);
             const transcriptHook = (window as any).__syfeTranscriptNoteMenu;
+            const shellHook = (window as any).__syfeShellEditorMenu;
             const selection = view.state.selection.main;
             const transcriptAvailable = !!transcriptHook && !selection.empty;
-            if (!entries.length && !foldItems && !transcriptAvailable) return false;
+            const shellAvailable = !!shellHook && typeof shellHook.hasCommands === "function" && !!shellHook.hasCommands();
+            if (!entries.length && !foldItems && !transcriptAvailable && !shellAvailable) return false;
             event.preventDefault();
             event.stopPropagation();
             const menu = new Menu();
@@ -127,6 +129,10 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
                 appendTranscriptMenuItems(menu, view, selected);
             }
             appendCustomMenuItems(menu, "editor");
+            if (shellAvailable && typeof shellHook.append === "function") {
+                menu.addSeparator();
+                shellHook.append(menu, view);
+            }
             if (foldItems) {
                 menu.addSeparator();
                 menu.addItem({label: "任意位置折叠", submenu: foldItems as any});

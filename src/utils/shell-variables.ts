@@ -28,10 +28,14 @@ export interface ShellCaretInfo {
 export interface ShellEventData {
     type?: string;
     file?: string;
+    title?: string;
     oldFile?: string;
     oldPath?: string;
+    oldTitle?: string;
     folder?: string;
+    folderName?: string;
     oldFolder?: string;
+    oldFolderName?: string;
     tags?: string;
     [key: string]: any;
 }
@@ -345,27 +349,96 @@ export async function createShellVariableContext(plugin: Plugin | null, opts: Sh
     };
 }
 
-function getEventVariable(ctx: ShellVariableContext, name: string): string | undefined {
+function stripExtension(name: string): string {
+    return name ? basename(name).replace(/\.[^.]+$/, "") : "";
+}
+
+function getNewNoteFolderKernelPath(): string {
+    const fileTree: any = (window as any)?.siyuan?.config?.fileTree || {};
+    const box = String(fileTree.docCreateSaveBox || "").trim();
+    if (!box) return "";
+    let savePath = String(fileTree.docCreateSavePath || "").trim();
+    if (!savePath || savePath === "/") savePath = "";
+    if (savePath && !savePath.startsWith("/")) savePath = `/${savePath}`;
+    return `/data/${box}${savePath}`;
+}
+
+async function eventFileText(ctx: ShellVariableContext): Promise<string> {
+    if (typeof ctx.eventData?.content === "string") return ctx.eventData.content;
+    const file = String(ctx.eventData?.file || ctx.eventData?.path || "");
+    if (!file) return "";
+    if (ctx.file && file === ctx.file && ctx.text) return ctx.text;
+    const key = `event_file_content:${file}`;
+    if (ctx.cache.has(key)) return ctx.cache.get(key) || "";
+    const content = await readTextFile(file).catch(() => "");
+    ctx.cache.set(key, content);
+    return content;
+}
+
+async function resolveEventYaml(ctx: ShellVariableContext, name: string, args: string[]): Promise<string> {
+    const text = await eventFileText(ctx);
+    const y = parseSimpleYaml(splitFrontmatter(text).yaml);
+    const key = args[0] || "";
+    const value = yamlLookup(y, key);
+    if (name === "event_yaml_content") return splitFrontmatter(text).yaml;
+    if (name === "event_yaml_values") {
+        const sep = args[1] ?? ",";
+        return Array.isArray(value) ? value.map(yamlString).join(sep) : yamlString(value);
+    }
+    return yamlString(value);
+}
+
+async function getEventVariable(ctx: ShellVariableContext, name: string): Promise<string | undefined> {
     const data = ctx.eventData || {};
-    const map: Record<string, any> = {
-        event_type: ctx.eventType,
-        event_file_path: data.file || data.path || "",
-        event_file_name: data.file ? basename(data.file) : "",
-        event_file_extension: data.file ? extname(data.file).replace(/^\./, "") : "",
-        event_file_dir: data.file ? dirname(data.file) : "",
-        event_folder_name: data.folder ? basename(data.folder) : "",
-        event_folder_path: data.folder || "",
-        event_old_path: data.oldPath || data.oldFile || "",
-        event_old_file_path: data.oldFile || data.oldPath || "",
-        event_old_file_name: data.oldFile ? basename(data.oldFile) : "",
-        event_old_folder_path: data.oldFolder || "",
-        event_tags: data.tags || "",
-        event_file_content: data.file && ctx.file === data.file ? ctx.text : "",
-        event_note_content: data.file && ctx.file === data.file ? ctx.text : "",
-    };
-    if (name in map) return String(map[name] ?? "");
-    // event_yaml_value:key / event_yaml_values:key 由主解析器处理参数，这里不处理。
-    return undefined;
+    const file = String(data.file || data.path || "");
+    const oldFile = String(data.oldFile || data.oldPath || "");
+    const folder = String(data.folder || "");
+    const oldFolder = String(data.oldFolder || "");
+    switch (name) {
+        case "event_type":
+            return ctx.eventType;
+        case "event_file_path":
+            return file;
+        case "event_file_uri":
+            return file ? (toFileLink(file) || file) : "";
+        case "event_file_name":
+            return file ? basename(file) : "";
+        case "event_file_extension":
+            return file ? extname(file).replace(/^\./, "") : "";
+        case "event_file_dir":
+            return file ? dirname(file) : "";
+        case "event_title":
+            return String(data.title || stripExtension(file));
+        case "event_folder_name":
+            return String(data.folderName || (folder ? basename(folder) : ""));
+        case "event_folder_path":
+            return folder;
+        case "event_old_path":
+            return oldFile;
+        case "event_old_file_path":
+            return oldFile;
+        case "event_old_file_name":
+            return oldFile ? basename(oldFile) : "";
+        case "event_old_title":
+            return String(data.oldTitle || stripExtension(oldFile));
+        case "event_old_folder_path":
+            return oldFolder;
+        case "event_old_folder_name":
+            return String(data.oldFolderName || (oldFolder ? basename(oldFolder) : ""));
+        case "event_tags":
+            if (data.tags !== undefined) return String(data.tags || "");
+            {
+                const eventText = await eventFileText(ctx);
+                if (!eventText) return "";
+                const split = splitFrontmatter(eventText);
+                return extractTags(eventText, split.yaml).join(",");
+            }
+        case "event_file_content":
+        case "event_note_content":
+            return await eventFileText(ctx);
+        default:
+            return undefined;
+    }
 }
 
 async function resolveOne(ctx: ShellVariableContext, name: string, args: string[]): Promise<string | undefined> {
@@ -382,9 +455,23 @@ async function resolveOne(ctx: ShellVariableContext, name: string, args: string[
             if (!ctx.file) return "";
             return arg0 === "relative" ? relativePath(ctx.workspace, ctx.fileSystemPath || ctx.file) : (ctx.fileSystemPath || ctx.file);
         case "file_dir":
-        case "folder_path":
+        case "folder_path": {
             if (!ctx.file) return "";
-            return arg0 === "relative" ? relativePath(ctx.workspace, dirname(ctx.fileSystemPath || ctx.file)) : dirname(ctx.fileSystemPath || ctx.file);
+            const dir = dirname(ctx.fileSystemPath || ctx.file);
+            return arg0 === "relative" ? relativePath(ctx.workspace, dir) : dir;
+        }
+        case "new_note_folder_name": {
+            const kernelPath = getNewNoteFolderKernelPath();
+            if (!kernelPath) return "";
+            const savePath = String((window as any)?.siyuan?.config?.fileTree?.docCreateSavePath || "").trim();
+            return !savePath || savePath === "/" ? "." : basename(savePath);
+        }
+        case "new_note_folder_path": {
+            const kernelPath = getNewNoteFolderKernelPath();
+            if (!kernelPath) return "";
+            if (arg0 === "relative") return kernelPath;
+            return toSystemPath(kernelPath, ctx.workspace) || kernelPath;
+        }
         case "file_name":
             return ctx.file ? basename(ctx.file) : "";
         case "file_extension":
@@ -453,8 +540,7 @@ async function resolveOne(ctx: ShellVariableContext, name: string, args: string[
             return String((ctx.plugin as any)?.manifest?.version || "");
         default:
             if (name.startsWith("event_")) {
-                if (name.startsWith("event_yaml_value:")) break;
-                return getEventVariable(ctx, name);
+                return await getEventVariable(ctx, name);
             }
             if (name in ctx.promptValues) return ctx.promptValues[name];
             if (name in ctx.custom) return ctx.custom[name];
@@ -494,11 +580,11 @@ export async function expandShellCommand(
         const argText = colon >= 0 ? body.slice(colon + 1) : "";
         const args = argText ? argText.split(",").map(x => x.trim()) : [];
         let value: string | undefined;
-        if (name === "event_yaml_value" || name === "event_yaml_values") {
-            const y = parseSimpleYaml(splitFrontmatter(ctx.text).yaml);
-            const key = args[0] || "";
-            const v = yamlLookup(y, key);
-            value = name === "event_yaml_values" && Array.isArray(v) ? v.map(yamlString).join(args[1] ?? ",") : yamlString(v);
+        if (name === "passthrough") {
+            // 原样回传参数，便于调试变量转义（保留冒号与逗号）
+            value = ctx.settings.debug ? argText : undefined;
+        } else if (name === "event_yaml_content" || name === "event_yaml_value" || name === "event_yaml_values") {
+            value = await resolveEventYaml(ctx, name, args);
         } else {
             value = await resolveOne(ctx, name, args);
         }
@@ -530,10 +616,12 @@ export const BUILTIN_VARIABLE_DOCS: Array<{name: string; description: string; ex
     {name: "file_path", description: "同 file；支持 :absolute / :relative", example: "E:\\HOME\\SiYuan\\data\\notes\\a.md"},
     {name: "file_name", description: "文件名（含扩展名）", example: "a.md"},
     {name: "file_extension", description: "扩展名（不含点）", example: "md"},
-    {name: "file_dir", description: "文件所在目录", example: "/data/notes"},
+    {name: "file_dir", description: "文件所在目录；可加 :relative", example: "/data/notes"},
     {name: "folder_name", description: "文件所在文件夹名", example: "notes"},
-    {name: "folder_path", description: "文件夹路径；支持 :relative", example: "/data/notes"},
-    {name: "title", description: "文件名（不含扩展名）", example: "a"},
+    {name: "folder_path", description: "文件夹路径；支持 :absolute / :relative", example: "/data/notes"},
+    {name: "new_note_folder_name", description: "新建文档默认保存位置文件夹名（根目录为 .）", example: "notes"},
+    {name: "new_note_folder_path", description: "新建文档默认保存位置路径；支持 :absolute / :relative", example: "{{new_note_folder_path:relative}}"},
+    {name: "title", description: "文档标题（无标题时取文件名）", example: "a"},
     {name: "file_uri", description: "file:// 链接", example: "file:///E:/HOME/SiYuan/data/notes/a.md"},
     {name: "file_content", description: "当前文件完整内容", example: "（文件文本）"},
     {name: "note_content", description: "当前可见笔记文本", example: "（编辑器文本）"},
@@ -556,9 +644,23 @@ export const BUILTIN_VARIABLE_DOCS: Array<{name: string; description: string; ex
     {name: "shell_commands_plugin_version", description: "本插件版本", example: "0.5.84"},
     {name: "event_type", description: "事件类型（事件命令中可用）", example: "file-modified"},
     {name: "event_file_path", description: "事件文件路径", example: "/data/a.md"},
+    {name: "event_file_uri", description: "事件文件的 file:// 链接", example: "file:///data/a.md"},
     {name: "event_file_name", description: "事件文件名", example: "a.md"},
-    {name: "event_file_dir", description: "事件文件目录", example: "/data"},
+    {name: "event_file_extension", description: "事件文件扩展名", example: "md"},
+    {name: "event_file_dir", description: "事件文件所在目录", example: "/data"},
+    {name: "event_title", description: "事件文件标题", example: "a"},
     {name: "event_folder_path", description: "事件文件夹路径", example: "/data/notes"},
+    {name: "event_folder_name", description: "事件文件夹名", example: "notes"},
     {name: "event_old_path", description: "移动/重命名前的路径", example: "/data/old.md"},
+    {name: "event_old_file_path", description: "移动/重命名前的文件路径", example: "/data/old.md"},
+    {name: "event_old_file_name", description: "移动/重命名前的文件名", example: "old.md"},
+    {name: "event_old_title", description: "移动/重命名前的标题", example: "old"},
+    {name: "event_old_folder_path", description: "移动/重命名前的文件夹路径", example: "/data/old"},
+    {name: "event_old_folder_name", description: "移动/重命名前的文件夹名", example: "old"},
     {name: "event_tags", description: "事件文件的标签", example: "demo"},
+    {name: "event_file_content", description: "事件文件完整内容", example: "（文件文本）"},
+    {name: "event_yaml_content", description: "事件文件 frontmatter 原文", example: "tags: [demo]"},
+    {name: "event_yaml_value:key", description: "事件文件 frontmatter 中某个键的值", example: "{{event_yaml_value:title}}"},
+    {name: "event_yaml_values:key,sep", description: "事件文件 frontmatter 数组值按分隔符连接", example: "{{event_yaml_values:tags, | }}"},
+    {name: "passthrough:value", description: "原样回传参数（仅调试模式），用于测试特殊字符转义", example: "{{passthrough:a:b,c}}"},
 ];

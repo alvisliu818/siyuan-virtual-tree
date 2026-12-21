@@ -46,6 +46,8 @@ export interface ShellRunOptions {
     /** 交互执行时传入，用于读取当前页签与版本变量；低层 API 可省略 */
     plugin?: Plugin;
     file?: string;
+    /** 事件/右键菜单预先捕获的选区文本（优先级高于当前编辑器选区） */
+    selection?: string;
     timeoutMs?: number;
     stdin?: string;
     /** Prompt / URI 传入的变量值，参与命令、cwd、stdin 的变量展开 */
@@ -111,6 +113,7 @@ export async function executeShellCommand(def: ShellCommandDef, opts: ShellRunOp
     const shellId = resolveShellId(def, settings, platform);
     const ctx = await createShellVariableContext(opts.plugin ?? null, {
         file: opts.file,
+        selection: opts.selection,
         promptValues: opts.promptValues,
         eventType: opts.eventType,
         eventData: opts.eventData,
@@ -676,6 +679,7 @@ export async function runShellCommandInteractive(
         try {
             const defaultCtx = await createShellVariableContext(plugin, {
                 file: opts.file,
+                selection: opts.selection,
                 promptValues,
                 eventType: opts.eventType,
                 eventData: opts.eventData,
@@ -710,7 +714,7 @@ export async function runShellCommandInteractive(
         Object.assign(promptValues, values);
     }
     if (!opts.silent && (def.confirmExecution || opts.forceConfirm)) {
-        const ctx0 = await createShellVariableContext(plugin, {file: opts.file, promptValues, eventType: opts.eventType, eventData: opts.eventData});
+        const ctx0 = await createShellVariableContext(plugin, {file: opts.file, selection: opts.selection, promptValues, eventType: opts.eventType, eventData: opts.eventData});
         const raw = resolvePlatformCommand(def);
         const preview = await expandShellCommand(raw, ctx0, resolveShellId(def)).catch(() => raw);
         const ok = await confirmDialog(plugin, def, preview);
@@ -739,6 +743,7 @@ export async function runShellCommandInteractive(
     lastCommandId = def.id;
     const ctx = await createShellVariableContext(plugin, {
         file: opts.file,
+        selection: opts.selection,
         promptValues,
         eventType: opts.eventType,
         eventData: opts.eventData,
