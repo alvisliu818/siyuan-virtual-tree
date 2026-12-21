@@ -537,6 +537,8 @@ export function openAudioTranscribeDialog(plugin: any, audioPath: string, option
             localWhisperModelPath: localModelInput.value.trim(),
             localWhisperExtraArgs: localExtraInput.value.trim(),
             localWhisperTimeoutMinutes: Number(localTimeoutInput.value),
+            liveMarkerScreenshotEnabled: loaded.liveMarkerScreenshotEnabled,
+            liveMarkerWindowName: loaded.liveMarkerWindowName,
             language: langInput.value.trim(),
             diarize: diarizeInput.checked,
             outputFormat: formatSel.value as AudioTranscribeSettings["outputFormat"],

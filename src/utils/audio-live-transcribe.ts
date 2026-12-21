@@ -5,8 +5,10 @@
 
 import {encodeMonoPcm16Wav} from "./audio-pcm";
 import {httpRequest} from "../api/http";
+import {uploadAsset} from "../api/file";
 import {getNativeRequire} from "./native-require";
 import {normalizeLocalWhisperTimeoutMinutes, loadLocalWhisperNode} from "./audio-local-whisper";
+import {captureWindowByName, liveScreenshotFileName} from "./live-window-capture";
 
 /** The session's coarse state, mirrored by the panel's status line. */
 export type LiveSessionState = "idle" | "starting" | "listening" | "stopping";
@@ -464,6 +466,15 @@ export interface LiveTranscribeSettings {
     localWhisperModelPath: string;
     localWhisperTimeoutMinutes: number;
     language: string;
+    /** 是否允许在实时转写面板截取所选窗口（参考 liveMarkerScreenshotEnabled） */
+    liveMarkerScreenshotEnabled?: boolean;
+    /** 截图目标窗口标题（参考 liveMarkerWindowName） */
+    liveMarkerWindowName?: string;
+}
+
+export interface LiveScreenshotRuntime {
+    captureWindow?: (name: string, width: number, height: number) => Promise<ArrayBuffer | null>;
+    savePng?: (png: ArrayBuffer, kind: string) => Promise<string | null>;
 }
 
 export function errorMessageOf(error: unknown): string {
@@ -729,6 +740,63 @@ export class LiveTranscribeController {
         this.lines[lineIndex] = (this.lines[lineIndex] ?? "") + tag;
         this.sink?.onLine(this.lines[lineIndex] ?? "", lineIndex);
         return this.lines[lineIndex] ?? "";
+    }
+
+    /**
+     * 独立截取已选窗口并作为一条带时间戳的截图行加入转写（参考 LiveTranscribeController.captureScreenshot）。
+     * 截图开关与窗口名来自实时转写设置，运行时可注入 capturer/保存函数便于测试。
+     */
+    async captureScreenshot(runtime: LiveScreenshotRuntime = {}): Promise<string | null> {
+        if (this.state !== "listening") {
+            this.log("请先开始实时转写再截屏");
+            return null;
+        }
+        const settings = this.getSettings();
+        if (!settings.liveMarkerScreenshotEnabled) {
+            this.log("请先勾选「允许截屏窗口」");
+            return null;
+        }
+        const windowName = String(settings.liveMarkerWindowName || "").trim();
+        if (!windowName) {
+            this.log("请先选择截图窗口");
+            return null;
+        }
+        try {
+            const capture = runtime.captureWindow || captureWindowByName;
+            const png = await capture(windowName, 1920, 1080);
+            if (!png || png.byteLength === 0) {
+                this.log("截屏失败：找不到所选窗口或截取被拒。");
+                return null;
+            }
+            let saved: string | null = null;
+            if (runtime.savePng) {
+                saved = await runtime.savePng(png, "截屏");
+            } else {
+                try {
+                    saved = await uploadAsset(
+                        liveScreenshotFileName("截屏", new Date()),
+                        new Blob([png], {type: "image/png"}),
+                    );
+                } catch {
+                    saved = null;
+                }
+            }
+            if (!saved) {
+                this.log("截屏失败：无法写入资源目录。");
+                return null;
+            }
+            const line = formatLiveLine(
+                this.captureFrames / CAPTURE_RATE,
+                `![实时转写截图](${saved})`,
+            );
+            this.lines.push(line);
+            this.sink?.onLine(line, this.lines.length - 1);
+            this.log("已截屏并加入转写");
+            return line;
+        } catch (error) {
+            this.log(`截屏失败：${errorMessageOf(error)}`);
+            return null;
+        }
     }
 
     async stop(): Promise<void> {

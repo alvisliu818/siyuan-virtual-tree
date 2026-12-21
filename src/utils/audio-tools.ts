@@ -661,8 +661,10 @@ export function resolveOutputDir(audioPath: string, outDir?: string): string {
     const raw = String(outDir || "").trim();
     if (!raw) return dirname(audioPath);
     if (raw.startsWith("/")) return raw.replace(/\/+$/, "");
-    if (raw.startsWith("data/")) return `/${raw}`.replace(/\/+$/, "");
-    return `/data/${raw}`.replace(/\/+$/, "");
+    // Windows 盘符/UNC 绝对路径直接原样使用（交给原生 fs），不能补成 /data/E:/...
+    if (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith("\\\\") || /^[A-Za-z]:$/.test(raw)) return raw.replace(/[\\/]+$/, "");
+    if (raw.startsWith("data/") || raw.startsWith("data\\")) return `/${raw.replace(/\\/g, "/")}`.replace(/\/+$/, "");
+    return `/data/${raw.replace(/\\/g, "/")}`.replace(/\/+$/, "");
 }
 
 async function pathExists(path: string): Promise<boolean> {
