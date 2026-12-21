@@ -3,11 +3,15 @@ import {Dialog, showMessage} from "siyuan";
 import {ensureVisibleMarkdownSource} from "../tabs/markdown-tab";
 import {basename} from "../utils/path";
 import {copyText} from "./file-tree";
+import {readTextFile} from "../api/file";
 import {
     LINTER_RULES,
     defaultLinterConfig,
     lintMarkdown,
+    loadExtraMisspellings,
     normalizeLinterConfig,
+    normalizeYamlTimestampAutoUpdate,
+    withExtraMisspellingLines,
     type LinterConfig,
     type LinterCustomRule,
     type LinterRuleId,
@@ -87,11 +91,13 @@ export function openLinterDialog(plugin: any): void {
                     <label class="syfe-linter__opt-item"><span>YAML 优先键置顶</span><select class="b3-select" id="syfe-opt-yaml-sort-priority-start"><option value="true">是（移到最前）</option><option value="false">否（只按优先键顺序）</option></select></label>
                     <label class="syfe-linter__opt-item"><span>YAML 创建时间来源</span><select class="b3-select" id="syfe-opt-yaml-created-source"><option value="file-system">file system（文件创建时间）</option><option value="frontmatter">frontmatter（保留已有值）</option></select></label>
                     <label class="syfe-linter__opt-item"><span>YAML 修改时间来源</span><select class="b3-select" id="syfe-opt-yaml-modified-source"><option value="file-system">file system（按文件修改时间校验）</option><option value="user-or-linter-edits">user or Linter edits（无其他改动时保留）</option></select></label>
+                    <label class="syfe-linter__opt-item"><span>YAML 保存后自动更新时间</span><select class="b3-select" id="syfe-opt-yaml-auto-update"><option value="never">never（不自动更新）</option><option value="after 5 seconds">after 5 seconds</option><option value="after 10 seconds">after 10 seconds</option><option value="after 15 seconds">after 15 seconds</option><option value="after 30 seconds">after 30 seconds</option><option value="after 1 minute">after 1 minute</option></select></label>
                     <label class="syfe-linter__opt-item"><span>正文标签移入后处理</span><select class="b3-select" id="syfe-opt-move-tags-handle"><option value="nothing">正文保留原样</option><option value="remove-hashtag">去掉 # 保留标签名</option><option value="remove-tag">移除整个标签</option></select></label>
                     <label class="syfe-linter__opt-item"><span>移入标签时忽略</span><input class="b3-text-field" id="syfe-opt-move-tags-ignore" placeholder="daily, todo"></label>
                 </div>
                 <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>补齐 frontmatter 时插入的属性（每行一个 key: value，默认 aliases/tags）</span><textarea class="b3-text-field" id="syfe-opt-insert-attrs" rows="2" placeholder="aliases: []&#10;tags: []"></textarea></label>
                 <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>自定义拼写纠错（每行 错误=正确，或 Markdown 表格行 | 错误 | 正确 |）</span><textarea class="b3-text-field" id="syfe-opt-misspellings" rows="2" placeholder="obsidain=Obsidian&#10;| 错误 | 正确 |&#10;| --- | --- |&#10;| teh | the |"></textarea></label>
+                <label class="syfe-linter__opt-item syfe-linter__opt-wide"><span>拼写纠错额外词表文件（每行一个路径，支持 data/... 或 /data/...；读取 Markdown 两列表格或 错误=正确 行）</span><textarea class="b3-text-field" id="syfe-opt-misspell-files" rows="2" placeholder="/data/misspellings.md"></textarea><span class="syfe-linter__opt-note" id="syfe-opt-misspell-files-status"></span></label>
             </div>
             <div class="syfe-linter__custom" data-role="custom-panel">
                 <div class="syfe-linter__custom-head">
@@ -137,6 +143,8 @@ export function openLinterDialog(plugin: any): void {
     const optYamlArraySingle = dialog.element.querySelector("#syfe-opt-yaml-array-single") as HTMLInputElement;
     const optYamlArrayMulti = dialog.element.querySelector("#syfe-opt-yaml-array-multi") as HTMLInputElement;
     const optMisspellings = dialog.element.querySelector("#syfe-opt-misspellings") as HTMLTextAreaElement;
+    const optMisspellFiles = dialog.element.querySelector("#syfe-opt-misspell-files") as HTMLTextAreaElement;
+    const optMisspellFilesStatus = dialog.element.querySelector("#syfe-opt-misspell-files-status") as HTMLElement;
     const optBlockquoteStyle = dialog.element.querySelector("#syfe-opt-blockquote-style") as HTMLSelectElement;
     const optStrongStyle = dialog.element.querySelector("#syfe-opt-strong-style") as HTMLSelectElement;
     const optEmphasisStyle = dialog.element.querySelector("#syfe-opt-emphasis-style") as HTMLSelectElement;
@@ -175,6 +183,7 @@ export function openLinterDialog(plugin: any): void {
     const optYamlSortPriorityStart = dialog.element.querySelector("#syfe-opt-yaml-sort-priority-start") as HTMLSelectElement;
     const optYamlCreatedSource = dialog.element.querySelector("#syfe-opt-yaml-created-source") as HTMLSelectElement;
     const optYamlModifiedSource = dialog.element.querySelector("#syfe-opt-yaml-modified-source") as HTMLSelectElement;
+    const optYamlAutoUpdate = dialog.element.querySelector("#syfe-opt-yaml-auto-update") as HTMLSelectElement;
     const optMoveTagsHandle = dialog.element.querySelector("#syfe-opt-move-tags-handle") as HTMLSelectElement;
     const optMoveTagsIgnore = dialog.element.querySelector("#syfe-opt-move-tags-ignore") as HTMLInputElement;
     const splitOptList = (value: string) => Array.from(new Set(value.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean)));
@@ -187,6 +196,7 @@ export function openLinterDialog(plugin: any): void {
         optYamlArraySingle.value = opt.yamlArraySingleKeys.join(", ");
         optYamlArrayMulti.value = opt.yamlArrayMultiKeys.join(", ");
         optMisspellings.value = opt.customMisspellings.join("\n");
+        optMisspellFiles.value = opt.autoCorrectExtraFiles.join("\n");
         optBlockquoteStyle.value = opt.blockquoteStyle;
         optStrongStyle.value = opt.strongStyle;
         optEmphasisStyle.value = opt.emphasisStyle;
@@ -225,6 +235,7 @@ export function openLinterDialog(plugin: any): void {
         optYamlSortPriorityStart.value = opt.yamlSortPriorityAtStart ? "true" : "false";
         optYamlCreatedSource.value = opt.yamlTimestampCreatedSourceOfTruth;
         optYamlModifiedSource.value = opt.yamlTimestampModifiedSourceOfTruth;
+        optYamlAutoUpdate.value = normalizeYamlTimestampAutoUpdate(opt.yamlTimestampUpdateOnFileContentUpdated);
         optMoveTagsHandle.value = opt.moveTagsHandleExisting;
         optMoveTagsIgnore.value = opt.moveTagsIgnore.join(", ");
     };
@@ -240,6 +251,11 @@ export function openLinterDialog(plugin: any): void {
     bindOptInput(optYamlArraySingle, v => { cfg.options!.yamlArraySingleKeys = splitOptList(v); });
     bindOptInput(optYamlArrayMulti, v => { cfg.options!.yamlArrayMultiKeys = splitOptList(v); });
     bindOptInput(optMisspellings, v => { cfg.options!.customMisspellings = v.split(/\r?\n/).map(s => s.trim()).filter(Boolean); });
+    optMisspellFiles.addEventListener("input", () => {
+        cfg.options!.autoCorrectExtraFiles = optMisspellFiles.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        scheduleExtraMisspellings();
+    });
+    optMisspellFiles.addEventListener("change", () => persist());
     optYamlEscapeChar.addEventListener("change", () => {
         cfg.options!.forceYamlEscapeChar = optYamlEscapeChar.value === "'" ? "'" : "\"";
         persist();
@@ -344,6 +360,9 @@ export function openLinterDialog(plugin: any): void {
     });
     bindSelectOpt(optYamlModifiedSource, v => {
         cfg.options!.yamlTimestampModifiedSourceOfTruth = v === "user-or-linter-edits" ? "user-or-linter-edits" : "file-system";
+    });
+    bindSelectOpt(optYamlAutoUpdate, v => {
+        cfg.options!.yamlTimestampUpdateOnFileContentUpdated = normalizeYamlTimestampAutoUpdate(v);
     });
     bindSelectOpt(optMoveTagsHandle, v => {
         cfg.options!.moveTagsHandleExisting = v === "remove-hashtag" || v === "remove-tag" ? v : "nothing";
@@ -507,8 +526,13 @@ export function openLinterDialog(plugin: any): void {
         }
     };
 
+    let extraMisspellLines: string[] = [];
+    let extraLoadSeq = 0;
+    let extraLoadTimer: number | undefined;
+
     const refresh = () => {
-        const result = lintMarkdown(original, cfg, {fileName: basename(info.path)});
+        const effectiveCfg = extraMisspellLines.length ? withExtraMisspellingLines(cfg, extraMisspellLines) : cfg;
+        const result = lintMarkdown(original, effectiveCfg, {fileName: basename(info.path)});
         cleaned = result.text;
         beforeEl.textContent = previewText(original);
         afterEl.textContent = previewText(cleaned);
@@ -525,6 +549,32 @@ export function openLinterDialog(plugin: any): void {
         }
     };
 
+    const refreshExtraMisspellings = async () => {
+        const seq = ++extraLoadSeq;
+        const files = (cfg.options?.autoCorrectExtraFiles || []).map(s => s.trim()).filter(Boolean);
+        if (!files.length) {
+            extraMisspellLines = [];
+            if (optMisspellFilesStatus) optMisspellFilesStatus.textContent = "";
+            refresh();
+            return;
+        }
+        const result = await loadExtraMisspellings(files, readTextFile);
+        if (seq !== extraLoadSeq) return;
+        extraMisspellLines = result.lines;
+        if (optMisspellFilesStatus) {
+            const failNote = result.failed.length ? ` · 失败：${result.failed.map(f => f.path).join("、")}` : "";
+            optMisspellFilesStatus.textContent = `已读取 ${result.loaded.length}/${files.length} 个文件，得到 ${result.lines.length} 条纠错${failNote}`;
+        }
+        refresh();
+    };
+    const scheduleExtraMisspellings = () => {
+        if (extraLoadTimer) window.clearTimeout(extraLoadTimer);
+        extraLoadTimer = window.setTimeout(() => {
+            extraLoadTimer = undefined;
+            void refreshExtraMisspellings();
+        }, 180);
+    };
+
     void (async () => {
         try {
             const raw = typeof plugin?.loadLinterConfig === "function" ? await plugin.loadLinterConfig() : await plugin?.loadData?.(CONFIG_KEY);
@@ -535,7 +585,7 @@ export function openLinterDialog(plugin: any): void {
                 });
                 renderOptions();
                 renderCustom();
-                refresh();
+                void refreshExtraMisspellings();
             }
         } catch {
             // 使用默认规则
@@ -560,7 +610,7 @@ export function openLinterDialog(plugin: any): void {
         renderOptions();
         renderCustom();
         persist();
-        refresh();
+        void refreshExtraMisspellings();
     });
     (dialog.element.querySelector("#syfe-linter-copy") as HTMLButtonElement).addEventListener("click", async () => {
         await copyText(cleaned);

@@ -1163,7 +1163,7 @@ import {openDocCleanDialog} from "./components/doc-clean-dialog";
 import {openDocAssistActionsDialog, runDocAssistAction, runDocAssistCleanOp, runDocAssistKeyInfo} from "./components/doc-assist-actions";
 import type {KeyInfoType} from "./utils/doc-highlights";
 import {openLinterDialog} from "./components/linter-dialog";
-import {LINTER_RULES, applyPasteRules, defaultLinterConfig, lintMarkdown, normalizeLinterConfig, type LinterConfig, type LinterPasteContext, type LinterRuleDef} from "./utils/linter";
+import {LINTER_RULES, applyPasteRules, defaultLinterConfig, lintMarkdown, loadExtraMisspellings, normalizeLinterConfig, updateYamlTimestampsForSavedText, yamlTimestampAutoUpdateDelayMs, type LinterConfig, type LinterPasteContext, type LinterRuleDef} from "./utils/linter";
 import {openImageInfoDialog} from "./components/image-info-dialog";
 import {openImageKeywordSearchDialog} from "./components/image-search-dialog";
 import {
@@ -2802,6 +2802,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 window.addEventListener("syfe:note-saved", onAudioProfileNoteSaved);
                 window.addEventListener("syfe:audio-profile-paths-moved", onAudioProfilePathsMoved);
                 (this as any).__audioProfileSyncListeners = {onAudioProfileNoteSaved, onAudioProfilePathsMoved};
+            } catch { /* ignore */ }
+            // Linter：笔记保存后按 yamlTimestampUpdateOnFileContentUpdated 延迟自动更新 YAML 时间戳
+            try {
+                const onLinterNoteSaved = (ev: Event) => {
+                    const path = String((ev as CustomEvent)?.detail?.path || "").trim();
+                    if (!path) return;
+                    void this.handleLinterNoteSaved(path).catch(e => console.warn("[linter-auto-timestamp] 处理笔记保存失败:", e));
+                };
+                window.addEventListener("syfe:note-saved", onLinterNoteSaved);
+                (this as any).__linterNoteSaveListener = onLinterNoteSaved;
             } catch { /* ignore */ }
             await initWordbook(this);
             await initLocalDictionary(this);
@@ -6584,6 +6594,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
+        // Linter 保存后自动更新时间戳：监听与延迟定时器清理
+        try {
+            const onLinterNoteSaved = (this as any).__linterNoteSaveListener;
+            if (onLinterNoteSaved) window.removeEventListener("syfe:note-saved", onLinterNoteSaved);
+            (this as any).__linterNoteSaveListener = null;
+            this.clearLinterTimestampTimers();
+        } catch {
+            // ignore
+        }
         // 屏幕常亮是页面级资源，插件卸载时必须释放
         try {
             disposeScreenAwake();
@@ -7932,6 +7951,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     // 设置/命令用：规则化笔记格式化（Linter）
     private _linterCfgCache: LinterConfig | null = null;
+    private _linterSaveTimers = new Map<string, number>();
+    private _linterTimestampWriting = new Set<string>();
 
     getLinterConfigSync(): LinterConfig {
         return this._linterCfgCache ?? normalizeLinterConfig(null);
@@ -7949,6 +7970,66 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async saveLinterConfig(cfg: Partial<LinterConfig> | null | undefined): Promise<void> {
         this._linterCfgCache = normalizeLinterConfig(cfg);
         await this.saveData("linter.json", this._linterCfgCache);
+    }
+
+    /** 笔记保存后：若 yaml-timestamp 自动更新开启，按档位防抖安排一次仅更新时间戳的写回。 */
+    async handleLinterNoteSaved(path: string): Promise<boolean> {
+        const target = String(path || "").trim();
+        if (!target || !/\.md$/i.test(target)) return false;
+        if (this._linterTimestampWriting.has(target)) return false;
+        const cfg = this._linterCfgCache ?? await this.loadLinterConfig();
+        if (!cfg.yamlTimestamps) return false;
+        const delayMs = yamlTimestampAutoUpdateDelayMs(cfg.options?.yamlTimestampUpdateOnFileContentUpdated);
+        if (delayMs <= 0) return false;
+        const prev = this._linterSaveTimers.get(target);
+        if (prev) window.clearTimeout(prev);
+        const timer = window.setTimeout(() => {
+            this._linterSaveTimers.delete(target);
+            void this.applyScheduledYamlTimestampUpdate(target, {now: new Date()})
+                .catch(e => console.warn("[linter-auto-timestamp] 自动更新时间戳失败:", e));
+        }, delayMs);
+        this._linterSaveTimers.set(target, timer);
+        return true;
+    }
+
+    /** 仅按 yamlTimestamps 规则更新文件并写回；返回是否写回成功。 */
+    async applyScheduledYamlTimestampUpdate(path: string, opts?: {now?: Date}): Promise<boolean> {
+        const target = String(path || "").trim();
+        if (!target || !/\.md$/i.test(target)) return false;
+        if (this._linterTimestampWriting.has(target)) return false;
+        const cfg = this._linterCfgCache ?? await this.loadLinterConfig();
+        if (!cfg.yamlTimestamps) return false;
+        this._linterTimestampWriting.add(target);
+        try {
+            const text = await readTextFile(target);
+            const now = opts?.now instanceof Date && !Number.isNaN(opts.now.getTime()) ? opts.now : new Date();
+            const result = updateYamlTimestampsForSavedText(text, cfg, {now});
+            if (!result.changed || result.text === text) return false;
+            await writeFile(target, result.text);
+            return true;
+        } finally {
+            this._linterTimestampWriting.delete(target);
+        }
+    }
+
+    getLinterTimestampSaveTimerCount(): number {
+        return this._linterSaveTimers.size;
+    }
+
+    clearLinterTimestampTimers(path?: string): void {
+        if (path) {
+            const timer = this._linterSaveTimers.get(path);
+            if (timer) window.clearTimeout(timer);
+            this._linterSaveTimers.delete(path);
+            return;
+        }
+        for (const timer of this._linterSaveTimers.values()) window.clearTimeout(timer);
+        this._linterSaveTimers.clear();
+    }
+
+    /** 读取额外拼写纠错词表文件（对话框与测试共用）。 */
+    async loadLinterExtraMisspellings(paths: string[]) {
+        return loadExtraMisspellings(paths, readTextFile);
     }
 
     // ==== 每文件折叠状态（fold-anywhere 持久化）====

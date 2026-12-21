@@ -187,6 +187,8 @@ export interface LinterOptions {
     yamlArrayMultiKeys: string[];
     /** autoCorrectCommonMisspellings：自定义纠错行（错误=正确）。 */
     customMisspellings: string[];
+    /** autoCorrectCommonMisspellings：额外纠错词表文件（工作空间内路径，读取其中的表格/键值纠错行）。 */
+    autoCorrectExtraFiles: string[];
     /** blockquoteStyle：引用块 > 后是否留空格。 */
     blockquoteStyle: "space" | "no-space";
     /** strongStyle / emphasisStyle：标记样式；consistent 表示跟随全文首次出现。 */
@@ -204,6 +206,8 @@ export interface LinterOptions {
     yamlTimestampCreatedKey: string;
     yamlTimestampModifiedKey: string;
     yamlTimestampFormat: string;
+    /** yaml-timestamp：文件内容更新后延迟自动更新 YAML 时间戳的档位（never 表示关闭）。 */
+    yamlTimestampUpdateOnFileContentUpdated: YamlTimestampAutoUpdate;
     /** removeSpaceBeforeOrAfterCharacters：要去空格的字符集合。 */
     removeSpaceBeforeChars: string;
     removeSpaceAfterChars: string;
@@ -263,6 +267,7 @@ export function defaultLinterOptions(): LinterOptions {
         yamlArraySingleKeys: [],
         yamlArrayMultiKeys: [],
         customMisspellings: [],
+        autoCorrectExtraFiles: [],
         blockquoteStyle: "space",
         strongStyle: "consistent",
         emphasisStyle: "consistent",
@@ -273,6 +278,7 @@ export function defaultLinterOptions(): LinterOptions {
         yamlTimestampCreatedKey: "date created",
         yamlTimestampModifiedKey: "date modified",
         yamlTimestampFormat: "YYYY-MM-DDTHH:mm:ss",
+        yamlTimestampUpdateOnFileContentUpdated: "never",
         removeSpaceBeforeChars: "",
         removeSpaceAfterChars: "",
         yamlTitleKey: "title",
@@ -329,6 +335,129 @@ function normalizeTimestampFormat(raw: unknown, fallback: string): string {
     return /YYYY|YY|MM|DD|HH|mm|ss/.test(s) ? s : fallback;
 }
 
+export type YamlTimestampAutoUpdate = "never" | "after 5 seconds" | "after 10 seconds" | "after 15 seconds" | "after 30 seconds" | "after 1 minute";
+
+export const YAML_TIMESTAMP_AUTO_UPDATE_VALUES: YamlTimestampAutoUpdate[] = [
+    "never",
+    "after 5 seconds",
+    "after 10 seconds",
+    "after 15 seconds",
+    "after 30 seconds",
+    "after 1 minute",
+];
+
+export function normalizeYamlTimestampAutoUpdate(raw: unknown): YamlTimestampAutoUpdate {
+    const value = String(raw ?? "").trim().toLowerCase();
+    if (!value || value === "never" || value === "off" || value === "false") return "never";
+    const match = /^(?:after\s*)?(\d+)\s*(second|seconds|minute|minutes|s|m)$/.exec(value);
+    if (match) {
+        const amount = Number(match[1]);
+        const unit = match[2].startsWith("m") ? "minute" : "second";
+        const seconds = unit === "minute" ? amount * 60 : amount;
+        if (seconds === 5) return "after 5 seconds";
+        if (seconds === 10) return "after 10 seconds";
+        if (seconds === 15) return "after 15 seconds";
+        if (seconds === 30) return "after 30 seconds";
+        if (seconds === 60) return "after 1 minute";
+    }
+    const exact = YAML_TIMESTAMP_AUTO_UPDATE_VALUES.find(v => v === value);
+    return exact || "never";
+}
+
+export function yamlTimestampAutoUpdateDelayMs(raw: unknown): number {
+    switch (normalizeYamlTimestampAutoUpdate(raw)) {
+        case "after 5 seconds": return 5000;
+        case "after 10 seconds": return 10000;
+        case "after 15 seconds": return 15000;
+        case "after 30 seconds": return 30000;
+        case "after 1 minute": return 60000;
+        default: return 0;
+    }
+}
+
+export function normalizeLinterExtraFilePath(raw: unknown): string {
+    let path = String(raw ?? "").trim().replace(/\\/g, "/").slice(0, 512);
+    if (!path || /\r|\n/.test(path)) return "";
+    if (/^data\//i.test(path)) path = "/" + path;
+    return path;
+}
+
+/** 从额外词表文件内容提取可交给 parseCustomMisspellings 的纠错行（Markdown 两列表格或 错误=正确）。 */
+export function extractExtraMisspellingLines(text: string): string[] {
+    const headerWords = new Set(["wrong", "misspelling", "misspelled", "incorrect", "from", "word", "错误", "原词"]);
+    const out: string[] = [];
+    for (const raw of String(text ?? "").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith("|") && line.endsWith("|")) {
+            const cells = line.slice(1, -1).split("|").map(c => c.trim());
+            if (cells.length !== 2) continue;
+            if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+            if (headerWords.has(cells[0].toLowerCase())) continue;
+            if (!cells[0] || !cells[1]) continue;
+            out.push(`| ${cells[0]} | ${cells[1]} |`);
+        } else if (/^(.+?)\s*(?:=>|->|=)\s*(.+)$/.test(line)) {
+            out.push(line);
+        }
+    }
+    return out;
+}
+
+export async function loadExtraMisspellings(
+    files: string[],
+    reader: (path: string) => Promise<string>,
+): Promise<{lines: string[]; loaded: string[]; failed: {path: string; error: string}[]}> {
+    const lines: string[] = [];
+    const loaded: string[] = [];
+    const failed: {path: string; error: string}[] = [];
+    const seen = new Set<string>();
+    for (const raw of files || []) {
+        const path = normalizeLinterExtraFilePath(raw);
+        if (!path || seen.has(path)) continue;
+        seen.add(path);
+        try {
+            const content = await reader(path);
+            lines.push(...extractExtraMisspellingLines(content));
+            loaded.push(path);
+        } catch (e) {
+            failed.push({path, error: (e as Error)?.message || String(e)});
+        }
+    }
+    return {lines, loaded, failed};
+}
+
+/** 用额外文件中的纠错行补充副本配置（不修改原 cfg），供预览/格式化使用。 */
+export function withExtraMisspellingLines(cfg: LinterConfig, lines: string[]): LinterConfig {
+    const next = normalizeLinterConfig(cfg);
+    if (lines.length && next.options) {
+        next.options.customMisspellings = [...next.options.customMisspellings, ...lines];
+    }
+    return next;
+}
+
+/** 只启用 yamlTimestamps 的配置副本；保存后自动更新时间戳使用。 */
+export function buildYamlTimestampOnlyConfig(cfgIn: Partial<LinterConfig> | null | undefined): LinterConfig {
+    const next = normalizeLinterConfig(cfgIn);
+    for (const rule of LINTER_RULES) next[rule.id] = rule.id === "yamlTimestamps";
+    next.customRules = [];
+    return next;
+}
+
+/** 保存内容后更新 YAML 时间戳（视为 Linter/用户编辑，modified 来源为 user-or-linter-edits 时会刷新）。 */
+export function updateYamlTimestampsForSavedText(
+    text: string,
+    cfgIn: Partial<LinterConfig> | null | undefined,
+    opts?: {now?: Date; fileCreatedTime?: Date; fileModifiedTime?: Date},
+): LinterResult {
+    const cfg = buildYamlTimestampOnlyConfig(cfgIn);
+    return lintMarkdown(text, cfg, {
+        now: opts?.now,
+        fileCreatedTime: opts?.fileCreatedTime,
+        fileModifiedTime: opts?.fileModifiedTime,
+        alreadyModified: true,
+    });
+}
+
 function normalizeCharSet(raw: unknown): string {
     return String(raw ?? "").replace(/\s+/g, "").slice(0, 128);
 }
@@ -348,6 +477,10 @@ export function normalizeLinterOptions(raw: any): LinterOptions {
     opt.yamlArraySingleKeys = normalizeStringList(raw.yamlArraySingleKeys);
     opt.yamlArrayMultiKeys = normalizeStringList(raw.yamlArrayMultiKeys);
     opt.customMisspellings = normalizeStringList(raw.customMisspellings);
+    opt.autoCorrectExtraFiles = normalizeStringList(raw.autoCorrectExtraFiles)
+        .map(normalizeLinterExtraFilePath)
+        .filter((p, i, arr) => !!p && arr.indexOf(p) === i)
+        .slice(0, 20);
     opt.blockquoteStyle = raw.blockquoteStyle === "no-space" ? "no-space" : "space";
     opt.strongStyle = ["asterisk", "underscore"].includes(raw.strongStyle) ? raw.strongStyle : "consistent";
     opt.emphasisStyle = ["asterisk", "underscore"].includes(raw.emphasisStyle) ? raw.emphasisStyle : "consistent";
@@ -360,6 +493,7 @@ export function normalizeLinterOptions(raw: any): LinterOptions {
     opt.yamlTimestampCreatedKey = normalizeTimestampKey(raw.yamlTimestampCreatedKey, opt.yamlTimestampCreatedKey);
     opt.yamlTimestampModifiedKey = normalizeTimestampKey(raw.yamlTimestampModifiedKey, opt.yamlTimestampModifiedKey);
     opt.yamlTimestampFormat = normalizeTimestampFormat(raw.yamlTimestampFormat, opt.yamlTimestampFormat);
+    opt.yamlTimestampUpdateOnFileContentUpdated = normalizeYamlTimestampAutoUpdate(raw.yamlTimestampUpdateOnFileContentUpdated);
     opt.removeSpaceBeforeChars = normalizeCharSet(raw.removeSpaceBeforeChars);
     opt.removeSpaceAfterChars = normalizeCharSet(raw.removeSpaceAfterChars);
     opt.yamlTitleKey = normalizeYamlKeyName(raw.yamlTitleKey, opt.yamlTitleKey);
@@ -2901,6 +3035,8 @@ export interface LintMarkdownOptions {
     /** yamlTimestamps：可选的文件创建/修改时间，用于 file-system 口径。 */
     fileCreatedTime?: Date;
     fileModifiedTime?: Date;
+    /** yamlTimestamps：将本次调用视为已由用户/Linter 修改内容（强制刷新修改时间）。 */
+    alreadyModified?: boolean;
 }
 
 export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null | undefined, opts?: LintMarkdownOptions): LinterResult {
@@ -3001,7 +3137,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
         const r = applyYamlTimestamps(fmOut, has, now, options, {
             fileCreatedTime: opts?.fileCreatedTime,
             fileModifiedTime: opts?.fileModifiedTime,
-            alreadyModified,
+            alreadyModified: alreadyModified || opts?.alreadyModified === true,
         });
         fmOut = r.fmLines;
         has = r.has;
