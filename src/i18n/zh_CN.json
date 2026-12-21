@@ -148,6 +148,7 @@
   "mergeTranscriptLines": "合并所选转写行为一行…",
   "openAudioRecordingPanel": "录音面板（侧车摘要 / 参与者 / 转写信息）",
   "openAudioTranscribeQueue": "转写队列（批量转写 / 暂停与继续 / 失败重试）",
+  "openLiveTranscribe": "实时转写（本地 whisper.cpp，边录边出字）",
   "openMediaShortcuts": "媒体播放快捷键与切换策略",
   "openMediaSwitcher": "媒体切换器（打开路径 / URL / 视频 ID）",
   "searchMediaMarkers": "搜索媒体标记与章节（跨录音）",

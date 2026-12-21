@@ -148,6 +148,7 @@
   "mergeTranscriptLines": "Merge selected transcript lines into one…",
   "openAudioRecordingPanel": "Recording panel (sidecar summary / participants / transcript info)",
   "openAudioTranscribeQueue": "Transcription queue (batch transcribe / pause & resume / retry failed)",
+  "openLiveTranscribe": "Live transcription (local whisper.cpp, text while speaking)",
   "openMediaShortcuts": "Media shortcuts & leave behavior",
   "openMediaSwitcher": "Media Switcher (path / URL / video ID)",
   "searchMediaMarkers": "Search media markers & chapters (all recordings)",

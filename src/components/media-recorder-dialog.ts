@@ -1897,6 +1897,7 @@ export function openQuickNoteDialog(plugin?: any): void {
                             <option value="voxtral">Mistral Voxtral</option>
                             <option value="deepgram">Deepgram</option>
                             <option value="gemini">Google Gemini</option>
+                            <option value="local">本地 whisper.cpp（桌面，离线）</option>
                         </select>
                     </label>
                     <label>模型

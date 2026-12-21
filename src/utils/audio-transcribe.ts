@@ -8,6 +8,7 @@ import {httpRequest} from "../api/http";
 import {chatModel, loadModelHub, toAiConfig} from "../api/model-hub";
 import {basename, dirname, extname} from "./path";
 import {decodeAudioToBuffer, encodeDecodedRangeToWav, TRANSCRIBE_SAMPLE_RATE} from "./audio-pcm";
+import {normalizeLocalWhisperTimeoutMinutes, transcribeLocalWhisperBlob} from "./audio-local-whisper";
 import {recordTranscriptOutputs, writeSidecarFailedParts, type SidecarTranscriptNoteOutput, type SidecarTranscriptOutput} from "./media-sidecar";
 import {applyStoredSpeakerNamesToTranscript} from "./audio-speaker-rename";
 import {loadAudioParticipantSettings, resolveRunParticipants} from "./audio-participants";
@@ -85,7 +86,7 @@ import {
     type ResolvedPostProcessPrompt,
 } from "./audio-postprocess-profiles";
 
-export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini" | "voxtral";
+export type AudioTranscribeEngine = "openai" | "deepgram" | "gemini" | "voxtral" | "local";
 export type AudioTranscriptFormat = "md" | "txt" | "srt" | "vtt" | "json";
 
 export interface AudioTranscribeSettings {
@@ -124,6 +125,14 @@ export interface AudioTranscribeSettings {
     quickNoteApiKey: string;
     /** 快速口述独立模型（留空使用所选引擎默认模型） */
     quickNoteModel: string;
+    /** 本地 whisper.cpp 可执行文件路径（whisper-cli / whisper-cli.exe，仅桌面端） */
+    localWhisperBinaryPath: string;
+    /** 本地 whisper.cpp ggml 模型文件路径 */
+    localWhisperModelPath: string;
+    /** 传给 whisper-cli 的额外参数（可选，按空格/引号解析） */
+    localWhisperExtraArgs: string;
+    /** 本地单次转写超时（分钟，1–720，默认 120） */
+    localWhisperTimeoutMinutes: number;
     llmSummary: boolean;
     /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
     autoChapters: boolean;
@@ -246,6 +255,7 @@ export const AUDIO_TRANSCRIBE_ENGINE_DEFAULTS: Record<AudioTranscribeEngine, {ba
     deepgram: {baseUrl: "https://api.deepgram.com/v1", model: "nova-3", label: "Deepgram"},
     gemini: {baseUrl: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash", label: "Google Gemini"},
     voxtral: {baseUrl: "https://api.mistral.ai/v1", model: "voxtral-mini-latest", label: "Mistral Voxtral"},
+    local: {baseUrl: "", model: "local", label: "本地 whisper.cpp（桌面）"},
 };
 
 export const VOXTRAL_DIRECT_EXTENSIONS: ReadonlySet<string> = new Set(["mp3", "wav", "m4a", "flac", "ogg"]);
@@ -263,6 +273,10 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     quickNoteBaseUrl: "",
     quickNoteApiKey: "",
     quickNoteModel: "",
+    localWhisperBinaryPath: "",
+    localWhisperModelPath: "",
+    localWhisperExtraArgs: "",
+    localWhisperTimeoutMinutes: 120,
     language: "",
     diarize: false,
     outputFormat: "md",
@@ -296,13 +310,13 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
 
 function normalizeEngine(raw: unknown): AudioTranscribeEngine {
     const v = String(raw || "").toLowerCase();
-    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral") return v;
+    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral" || v === "local") return v;
     return "openai";
 }
 
 function normalizeOptionalEngine(raw: unknown): AudioTranscribeEngine | "" {
     const v = String(raw || "").toLowerCase();
-    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral") return v;
+    if (v === "deepgram" || v === "gemini" || v === "openai" || v === "voxtral" || v === "local") return v;
     return "";
 }
 
@@ -340,6 +354,10 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         quickNoteBaseUrl: typeof raw?.quickNoteBaseUrl === "string" ? raw.quickNoteBaseUrl.trim().replace(/\/+$/, "") : "",
         quickNoteApiKey: typeof raw?.quickNoteApiKey === "string" ? raw.quickNoteApiKey.trim() : "",
         quickNoteModel: typeof raw?.quickNoteModel === "string" ? raw.quickNoteModel.trim() : "",
+        localWhisperBinaryPath: typeof raw?.localWhisperBinaryPath === "string" ? raw.localWhisperBinaryPath.trim() : "",
+        localWhisperModelPath: typeof raw?.localWhisperModelPath === "string" ? raw.localWhisperModelPath.trim() : "",
+        localWhisperExtraArgs: typeof raw?.localWhisperExtraArgs === "string" ? raw.localWhisperExtraArgs.trim() : "",
+        localWhisperTimeoutMinutes: normalizeLocalWhisperTimeoutMinutes(raw?.localWhisperTimeoutMinutes),
         language: typeof raw?.language === "string" ? raw.language.trim() : "",
         diarize: raw?.diarize === true,
         outputFormat: normalizeFormat(raw?.outputFormat),
@@ -962,12 +980,16 @@ export async function transcribeAudioBlob(
     biasOverride?: AudioTranscribeBias,
 ): Promise<AudioTranscriptResult> {
     const engine = settings.engine;
-    if (!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
+    const isLocal = engine === "local";
+    if (!isLocal && !settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
         throw new Error("请先在转写设置中填写 API Key");
     }
-    if (!settings.model.trim()) throw new Error("请填写转写模型");
+    if (!isLocal && !settings.model.trim()) throw new Error("请填写转写模型");
     const bias = biasOverride ?? dictionaryBiasRequest(settings);
     onProgress?.(`正在调用 ${AUDIO_TRANSCRIBE_ENGINE_DEFAULTS[engine].label} 转写…`);
+    if (engine === "local") {
+        return await transcribeLocalWhisperBlob(blob, settings, {prompt: bias?.prompt});
+    }
     if (engine === "deepgram") return await transcribeDeepgram(blob, filename, settings, bias);
     if (engine === "gemini") return await transcribeGemini(blob, filename, settings, bias);
     if (engine === "voxtral") return await transcribeVoxtral(blob, filename, settings, bias);
@@ -1360,6 +1382,11 @@ async function generateAdvancedContext(
 
 /** 口述前检查：引擎配置是否足以发起转写（本地端点不强制 API Key）。 */
 export function audioTranscribeReady(settings: AudioTranscribeSettings): {ok: boolean; reason?: string} {
+    if (settings.engine === "local") {
+        if (!String(settings.localWhisperBinaryPath || "").trim()) return {ok: false, reason: "请先在「音频转写」设置中填写 whisper-cli 可执行文件路径"};
+        if (!String(settings.localWhisperModelPath || "").trim()) return {ok: false, reason: "请先在「音频转写」设置中填写 whisper.cpp 模型文件路径"};
+        return {ok: true};
+    }
     if (!settings.apiKey && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(settings.baseUrl)) {
         return {ok: false, reason: "请先在「音频转写」设置中填写 API Key（或配置本地转写端点）"};
     }
