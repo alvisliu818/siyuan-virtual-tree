@@ -6,12 +6,17 @@ import {buildFileRefMd, buildFileRefUrl} from "./file-ref";
 import {isMobileFrontend} from "./platform";
 import {
     ChannelMode,
+    createWavHeader,
     decodeAudioBuffer,
     downmixChannelData,
+    getWavSampleFormatDescriptor,
     isMonoChannelMode,
     normalizeChannelMode,
+    normalizeWavSampleFormat,
     resolveOutputDir,
     uniqueAudioOutputPath,
+    writePcmFrames,
+    type WavSampleFormat,
 } from "./audio-tools";
 import {
     getVisibleEditableMarkdownContent,
@@ -405,15 +410,18 @@ export interface CleanupSegmentOptions {
     segmentSeconds?: number;
     warmupSeconds?: number;
     yieldBetweenSegments?: boolean;
+    /** 处理后 WAV 输出位深（默认 16 位整数）。 */
+    wavFormat?: WavSampleFormat | string;
 }
 
-function normalizedSegmentOptions(options: CleanupSegmentOptions = {}): {segmentSeconds: number; warmupSeconds: number; yieldBetweenSegments: boolean} {
+function normalizedSegmentOptions(options: CleanupSegmentOptions = {}): {segmentSeconds: number; warmupSeconds: number; yieldBetweenSegments: boolean; wavFormat: WavSampleFormat} {
     const seg = Number(options.segmentSeconds);
     const warm = Number(options.warmupSeconds);
     return {
         segmentSeconds: Number.isFinite(seg) && seg > 0 ? seg : CLEANUP_SEGMENT_SECONDS,
         warmupSeconds: Number.isFinite(warm) && warm >= 0 ? warm : CLEANUP_WARMUP_SECONDS,
         yieldBetweenSegments: options.yieldBetweenSegments !== false,
+        wavFormat: normalizeWavSampleFormat(options.wavFormat),
     };
 }
 
@@ -479,51 +487,37 @@ async function processSegmentsToChannels(
     return out;
 }
 
-function createWavBuffer(numFrames: number, numChannels: number, sampleRate: number): {out: ArrayBuffer; view: DataView; pcmOffset: number} {
-    const dataBytes = numFrames * numChannels * 2;
-    const out = new ArrayBuffer(44 + dataBytes);
-    const view = new DataView(out);
-    const writeStr = (offset: number, text: string) => {
-        for (let i = 0; i < text.length; i++) view.setUint8(offset + i, text.charCodeAt(i));
-    };
-    writeStr(0, "RIFF");
-    view.setUint32(4, 36 + dataBytes, true);
-    writeStr(8, "WAVE");
-    writeStr(12, "fmt ");
-    view.setUint32(16, 16, true);
-    view.setUint16(20, 1, true);
-    view.setUint16(22, numChannels, true);
-    view.setUint32(24, sampleRate, true);
-    view.setUint32(28, sampleRate * numChannels * 2, true);
-    view.setUint16(32, numChannels * 2, true);
-    view.setUint16(34, 16, true);
-    writeStr(36, "data");
-    view.setUint32(40, dataBytes, true);
-    return {out, view, pcmOffset: 44};
+function createWavBuffer(
+    numFrames: number,
+    numChannels: number,
+    sampleRate: number,
+    wavFormat: WavSampleFormat = "int16",
+): {out: Uint8Array; view: DataView; pcmOffset: number} {
+    const desc = getWavSampleFormatDescriptor(wavFormat);
+    const channels = Math.max(1, numChannels);
+    const dataBytes = numFrames * channels * desc.bytes;
+    const header = createWavHeader(channels, sampleRate, dataBytes, desc.id);
+    const pad = dataBytes % 2;
+    const out = new Uint8Array(header.length + dataBytes + pad);
+    out.set(header, 0);
+    return {out, view: new DataView(out.buffer), pcmOffset: header.length};
 }
 
-function writeInt16Frames(
+/** 按指定位深写出帧数据（16-bit/24-bit 整数 PCM 或 32-bit float）。 */
+function writeWavFrames(
     view: DataView,
     pcmOffset: number,
     channels: Float32Array[],
     fromFrame: number,
     frameCount: number,
     targetFrame: number,
+    wavFormat: WavSampleFormat,
 ): void {
-    const numChannels = Math.max(1, channels.length);
-    let offset = pcmOffset + targetFrame * numChannels * 2;
-    const clamp = (v: number) => Math.max(-1, Math.min(1, v));
-    for (let i = 0; i < frameCount; i++) {
-        for (let c = 0; c < numChannels; c++) {
-            const sample = clamp(channels[c]?.[fromFrame + i] ?? 0);
-            view.setInt16(offset, sample < 0 ? Math.round(sample * 0x8000) : Math.round(sample * 0x7fff), true);
-            offset += 2;
-        }
-    }
+    writePcmFrames(view, pcmOffset, channels, fromFrame, frameCount, targetFrame, wavFormat);
 }
 
 /**
- * 分段清理并直接写入一次性分配的 16-bit WAV 输出（参考 AudioProcessingService.process）：
+ * 分段清理并直接写入一次性分配的 WAV 输出（参考 AudioProcessingService.process）：
  * 长音频只在内存中保留解码输入与最终 WAV，每段降混/噪声门/离线渲染后立即释放。
  */
 async function processSegmentsToWav(
@@ -536,7 +530,7 @@ async function processSegmentsToWav(
     if (!(totalFrames > 0)) throw new Error("文件没有可解码的音频数据");
     const opts = normalizedSegmentOptions(options);
     const outputChannels = isMonoChannelMode(config.channelMode) && sourceChannels.length > 1 ? 1 : sourceChannels.length;
-    const {out, view, pcmOffset} = createWavBuffer(totalFrames, outputChannels, sampleRate);
+    const {out, view, pcmOffset} = createWavBuffer(totalFrames, outputChannels, sampleRate, opts.wavFormat);
     const segmentFrames = Math.max(1, Math.floor(sampleRate * opts.segmentSeconds));
     const warmupFrames = Math.floor(sampleRate * opts.warmupSeconds);
     for (let segStart = 0; segStart < totalFrames; segStart += segmentFrames) {
@@ -544,10 +538,10 @@ async function processSegmentsToWav(
         const inStart = Math.max(0, segStart - warmupFrames);
         const keepFrom = segStart - inStart;
         const processed = await processCleanupSegment(sourceChannels, sampleRate, config, inStart, segEnd);
-        writeInt16Frames(view, pcmOffset, processed, keepFrom, segEnd - segStart, segStart);
+        writeWavFrames(view, pcmOffset, processed, keepFrom, segEnd - segStart, segStart, opts.wavFormat);
         if (segEnd < totalFrames && opts.yieldBetweenSegments) await yieldCleanupSegment();
     }
-    return new Uint8Array(out);
+    return out;
 }
 
 /** 对解码后的音频执行清理链：先按声道模式降混，再噪声门 → 高通 → 电平（分段暖机，结果与连续处理等价）。 */
@@ -823,6 +817,7 @@ export interface AudioCleanupFlowOptions {
     outDir?: string;
     deleteSource?: boolean;
     linkNote?: boolean;
+    wavFormat?: WavSampleFormat | string;
     onProcessed?: (info: {outputPath: string; replaceSource: boolean}) => void | Promise<void>;
 }
 
@@ -853,7 +848,9 @@ export async function runAudioCleanupFlow(
     if (!hasActiveChange(config)) {
         throw new Error("请至少启用一个处理阶段，或选择单声道声道选项");
     }
-    const processed = await processAudioCleanupFile(audioPath, config, options.outDir);
+    const processed = await processAudioCleanupFile(audioPath, config, options.outDir, {
+        wavFormat: options.wavFormat,
+    });
     let linkedNotePath: string | null = null;
     let noteEdit: VisibleNoteLinkResult | null = null;
     const replaceSource = options.deleteSource === true;

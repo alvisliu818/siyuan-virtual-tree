@@ -138,6 +138,7 @@
   "openBrowser": "打开浏览器",
   "openRecorder": "媒体录制",
   "openQuickNote": "快速口述到笔记（不保存音频）",
+  "showReleaseNotes": "更新说明（What's new）",
   "transcribeActiveAudio": "转写当前音频",
   "editActiveAudioTranscript": "编辑当前音频转写（段落 / 拆分合并 / 说话人）",
   "openAudioTools": "音频工具（转 WAV / 切分 / 清理）",
