@@ -65,11 +65,23 @@ export function getKnownModels(providerType: string): string[] {
     return KNOWN_MODELS_BY_PROVIDER[String(providerType || "").trim().toLowerCase()] || [];
 }
 
+/** 提供商原生联网搜索每次请求的估算费用（USD），参考 llm-hub core/webSearch.ts */
+export const WEB_SEARCH_COST_PER_REQUEST = 10 / 1000;
+export const XAI_WEB_SEARCH_COST_PER_REQUEST = 5 / 1000;
+
+export function webSearchCostOf(model: string, requests: number): number | undefined {
+    const count = Number(requests);
+    if (!Number.isFinite(count) || count <= 0) return undefined;
+    const name = String(model || "").trim().toLowerCase();
+    const unit = name.startsWith("grok") ? XAI_WEB_SEARCH_COST_PER_REQUEST : WEB_SEARCH_COST_PER_REQUEST;
+    return count * unit;
+}
+
 /**
  * 估算模型调用成本（USD）。
  * 先精确匹配，再按最长前缀匹配，兼容带日期或后缀的模型名。
  */
-export function calculateCost(model: string, inputTokens: number, outputTokens: number): number | undefined {
+export function calculateCost(model: string, inputTokens: number, outputTokens: number, webSearchRequests = 0): number | undefined {
     const name = String(model || "").trim();
     if (!name) return undefined;
     let pricing = MODEL_PRICING[name];
@@ -82,10 +94,11 @@ export function calculateCost(model: string, inputTokens: number, outputTokens: 
             }
         }
     }
-    if (!pricing) return undefined;
+    const searchCost = webSearchCostOf(name, webSearchRequests);
+    if (!pricing) return searchCost;
     const input = Number.isFinite(Number(inputTokens)) ? Math.max(0, Number(inputTokens)) : 0;
     const output = Number.isFinite(Number(outputTokens)) ? Math.max(0, Number(outputTokens)) : 0;
-    return pricing.input * input + pricing.output * output;
+    return pricing.input * input + pricing.output * output + (searchCost || 0);
 }
 
 function positiveToken(value: unknown): number | undefined {
@@ -103,8 +116,8 @@ export function makeAiUsage(
     const input = positiveToken(inputTokens);
     const output = positiveToken(outputTokens);
     const total = positiveToken(options.totalTokens) ?? positiveToken((input || 0) + (output || 0));
-    const cost = (input || output) ? calculateCost(model, input || 0, output || 0) : undefined;
     const webSearchRequests = positiveToken(options.webSearchRequests);
+    const cost = (input || output || webSearchRequests) ? calculateCost(model, input || 0, output || 0, webSearchRequests || 0) : undefined;
     if (!input && !output && !total && cost === undefined && !webSearchRequests) return undefined;
     return {
         ...(input ? {inputTokens: input} : {}),

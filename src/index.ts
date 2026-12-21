@@ -268,7 +268,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
@@ -902,7 +902,33 @@ import {createStyleSettingsPanel, openStyleSettingsDialog} from "./components/st
 import {openAiChatDialog} from "./components/ai-chat-dialog";
 import {openAiRagSearchDialog} from "./components/ai-rag-search-dialog";
 import {openAiWebSearchDialog} from "./components/ai-web-search-dialog";
-import {chatCompletionStreamDetailed} from "./api/ai";
+import {
+    buildAnthropicPayload,
+    buildOpenAiResponsesPayload,
+    chatCompletionStreamDetailed,
+    formatWebSearchCitations,
+    resolveNativeWebSearchProvider,
+    setNativeWebSearchProviderOverrideForTest as setNativeWebSearchOverrideForTest,
+} from "./api/ai";
+import {
+    findMediaTimeLinks,
+    mediaEmbeddingForPath,
+    mediaEmbeddingGroupKey,
+    mediaTimeLinkActiveIndexes,
+    resolveActiveMediaGroup,
+    resolveMediaLinkGroupKey,
+} from "./utils/media-timestamp";
+import {
+    compileSyncPathPatterns,
+    isSyncFolderKeptByWhitelist,
+    isSyncPathExcludedByPatterns,
+    isSyncPathIncludedByWhitelist,
+    matchesSyncPathPattern,
+    normalizeSyncPathPatterns,
+    parseSyncPathPattern,
+    validateSyncPathPatterns,
+    validateSyncRuleText,
+} from "./utils/sync-path-filter";
 import {httpRequest, httpStreamRequest} from "./api/http";
 import {catalogModels, loadModelHub} from "./api/model-hub";
 import {
@@ -14866,8 +14892,28 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return chatCompletionStreamDetailed(cfg, messages, options);
     }
 
-    calculateCostForTest(model: string, inputTokens: number, outputTokens: number) {
-        return calculateCost(model, inputTokens, outputTokens);
+    nativeWebSearchProviderForTest(cfg: any) {
+        return resolveNativeWebSearchProvider(cfg);
+    }
+
+    setNativeWebSearchOverrideForTest(kind: any) {
+        setNativeWebSearchOverrideForTest(kind);
+    }
+
+    buildOpenAiResponsesPayloadForTest(cfg: any, messages: any[], options: any = {}) {
+        return buildOpenAiResponsesPayload(cfg, messages, options);
+    }
+
+    buildAnthropicPayloadForTest(cfg: any, messages: any[], options: any = {}) {
+        return buildAnthropicPayload(cfg, messages, options);
+    }
+
+    formatWebSearchCitationsForTest(content: string, citations: any[]) {
+        return formatWebSearchCitations(content, citations);
+    }
+
+    calculateCostForTest(model: string, inputTokens: number, outputTokens: number, webSearchRequests = 0) {
+        return calculateCost(model, inputTokens, outputTokens, webSearchRequests);
     }
 
     getKnownModelsForTest(providerType: string) {
@@ -15070,6 +15116,76 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             next: cycleMediaStepMode(mode, 1),
             prev: cycleMediaStepMode(mode, -1),
         };
+    }
+
+    mediaTimeLinksForTest(text: string) {
+        return findMediaTimeLinks(text).map(l => ({label: l.label, href: l.href, kind: l.kind, seconds: l.seconds, alias: l.alias || "", startIndex: l.startIndex, endIndex: l.endIndex}));
+    }
+
+    mediaEmbeddingForPathForTest(embeddings: any[], path: string) {
+        return mediaEmbeddingForPath(embeddings, path);
+    }
+
+    mediaEmbeddingGroupKeyForTest(binding: any) {
+        return mediaEmbeddingGroupKey(binding);
+    }
+
+    mediaLinkGroupKeyForTest(link: any, embeddings: any[]) {
+        return resolveMediaLinkGroupKey(link, embeddings);
+    }
+
+    resolveActiveMediaGroupForTest(embeddings: any[], ctx: any) {
+        return resolveActiveMediaGroup(embeddings, ctx);
+    }
+
+    mediaLinkActiveIndexesForTest(links: any[], embeddings: any[], ctx: any) {
+        return mediaTimeLinkActiveIndexes(links, embeddings, ctx);
+    }
+
+    syncParsePathPatternForTest(raw: string) {
+        const parsed = parseSyncPathPattern(raw);
+        if (!parsed.ok) return {ok: false, reason: parsed.reason};
+        if (parsed.pattern.kind === "plain") {
+            return {ok: true, kind: "plain", normalized: parsed.pattern.normalized};
+        }
+        return {ok: true, kind: "regex", source: parsed.pattern.source, flags: parsed.pattern.flags};
+    }
+
+    syncCompilePatternsForTest(text: string) {
+        return compileSyncPathPatterns(text).length;
+    }
+
+    syncMatchPatternForTest(raw: string, rel: string) {
+        const parsed = parseSyncPathPattern(raw);
+        return parsed.ok ? matchesSyncPathPattern(parsed.pattern, rel) : false;
+    }
+
+    syncValidateRuleTextForTest(text: string) {
+        return validateSyncRuleText(text);
+    }
+
+    syncValidatePatternsForTest(list: string[]) {
+        return validateSyncPathPatterns(list);
+    }
+
+    syncNormalizePatternsForTest(list: string[]) {
+        return normalizeSyncPathPatterns(list);
+    }
+
+    syncExcludedForTest(rel: string, text: string) {
+        return isSyncPathExcludedByPatterns(rel, compileSyncPathPatterns(text));
+    }
+
+    syncIncludedForTest(rel: string, text: string) {
+        return isSyncPathIncludedByWhitelist(rel, compileSyncPathPatterns(text));
+    }
+
+    syncFolderKeptForTest(folder: string, text: string) {
+        return isSyncFolderKeptByWhitelist(folder, compileSyncPathPatterns(text));
+    }
+
+    syncRelPathAllowedForTest(task: any, rel: string) {
+        return relPathAllowed(task, rel);
     }
 
     planMediaQueueInsertionForTest(text: string, mediaLine: number, seconds: number) {

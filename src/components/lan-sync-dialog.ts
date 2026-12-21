@@ -24,6 +24,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
+import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} from "../utils/sync-root";
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
@@ -145,7 +146,7 @@ export function openLanSyncDialog(plugin: any): void {
                         <div class="syfe-lansync__peers" id="syfe-ls-peers"></div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
-                                白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
+                                白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。示例:<code>\\.md$</code>、<code>assets/</code>、<code>temp/.*\\.log</code><br />
                                 <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可修改或留空关闭);移动端以它为根的任务不受影响。确实要同步该目录时,勾选上方「允许同步默认忽略路径」,只对本任务放行。<br />
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
@@ -359,15 +360,10 @@ export function openLanSyncDialog(plugin: any): void {
         const t = collectEditor();
         // 正则校验:无效正则保存时直接拦下,避免运行时静默忽略
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
-            for (const line of text.split(/\r?\n/)) {
-                const s = line.trim();
-                if (!s) continue;
-                try {
-                    new RegExp(s);
-                } catch {
-                    showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return;
-                }
+            const bad = validateSyncRuleText(text).invalid[0];
+            if (bad) {
+                showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
+                return;
             }
         }
         if (!deviceLocalRoot(t)) {

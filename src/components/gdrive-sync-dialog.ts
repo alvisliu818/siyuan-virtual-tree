@@ -13,6 +13,7 @@ import {
     startGdriveAutoSync,
 } from "../api/gdrive-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {
     collectSyncEngineExtrasFields,
     fillSyncEngineExtrasFields,
@@ -76,7 +77,7 @@ export function openGdriveSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-gd-include" rows="2" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-gd-exclude" rows="2" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__hint">
-                                白/黑名单为正则表达式，每行一条，匹配任务范围内的相对路径（目录分隔符用 /）。<br />
+                                白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。<br />
                                 使用 Drive v3：files.list / files.get / files.create / files.update / files.delete；
                                 文件夹按需自动创建，Google 原生文档（Docs/Sheets/Slides）不下载、不同步。<br />
                                 已并入 Momentum Drive 同步增强：429/5xx 自动退避重试；上传写 appProperties.momentumPath
@@ -168,15 +169,10 @@ export function openGdriveSyncDialog(plugin: any): void {
     const saveCurrent = async (silent = false): Promise<GdriveSyncTask | null> => {
         const t = collectEditor();
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
-            for (const line of text.split(/\r?\n/)) {
-                const s = line.trim();
-                if (!s) continue;
-                try {
-                    new RegExp(s);
-                } catch {
-                    showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return null;
-                }
+            const bad = validateSyncRuleText(text).invalid[0];
+            if (bad) {
+                showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
+                return null;
             }
         }
         const extrasError = validateSyncEngineExtrasFields(t);

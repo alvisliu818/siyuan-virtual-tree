@@ -124,3 +124,123 @@ export function pickMediaEmbedding(
 export function mediaEmbeddingLabel(binding: MediaEmbedBinding): string {
     return basename(binding.rawPath);
 }
+
+export interface MediaTimeLink extends MediaTimeTarget {
+    label: string;
+    href: string;
+    startIndex: number;
+    endIndex: number;
+}
+
+const MEDIA_TIME_LINK_RE = /(?<!!)\[([^\]\n]+)\]\((#[^)\n]+)\)/g;
+
+/** 扫描笔记里的链接式时间戳(如 [00:13](#audio-time=00:13&audio=part1)) */
+export function findMediaTimeLinks(text: string): MediaTimeLink[] {
+    const out: MediaTimeLink[] = [];
+    const raw = String(text || "");
+    MEDIA_TIME_LINK_RE.lastIndex = 0;
+    let m: RegExpExecArray | null;
+    while ((m = MEDIA_TIME_LINK_RE.exec(raw)) !== null) {
+        const target = parseMediaTimeHash(m[2]);
+        if (!target) continue;
+        out.push({
+            ...target,
+            label: m[1],
+            href: m[2],
+            startIndex: m.index,
+            endIndex: m.index + m[0].length,
+        });
+    }
+    return out;
+}
+
+function normMediaPath(path: string): string {
+    return String(path || "").trim().replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\.\//, "").replace(/^\/+/, "").toLowerCase();
+}
+
+/** 按媒体路径匹配笔记里的嵌入绑定(容忍工作空间前缀/相对路径差异) */
+export function mediaEmbeddingForPath(embeddings: MediaEmbedBinding[], path: string): MediaEmbedBinding | null {
+    const p = normMediaPath(path);
+    if (!p) return null;
+    const seen = new Set<string>();
+    const hits: MediaEmbedBinding[] = [];
+    for (const e of embeddings || []) {
+        const r = normMediaPath(e.rawPath);
+        if (!r || seen.has(r)) continue;
+        if (p === r || p.endsWith(`/${r}`) || r.endsWith(`/${p}`)) {
+            seen.add(r);
+            hits.push(e);
+        }
+    }
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return hits.find(e => normMediaPath(e.rawPath) === p) || null;
+    // 退化:按文件名匹配唯一候选
+    const base = basename(p);
+    const byBase = (embeddings || []).filter(e => basename(normMediaPath(e.rawPath)) === base);
+    const uniquePaths = new Set(byBase.map(e => normMediaPath(e.rawPath)));
+    return uniquePaths.size === 1 ? byBase[0] : null;
+}
+
+/** 嵌入的分组键:有别名按 kind:alias,否则按 kind:路径 */
+export function mediaEmbeddingGroupKey(binding: MediaEmbedBinding): string {
+    if (binding.alias) return `${binding.kind}:${binding.alias.toLowerCase()}`;
+    return `${binding.kind}:@${normMediaPath(binding.rawPath)}`;
+}
+
+export interface MediaLinkPlaybackContext {
+    seconds: number;
+    kind?: MediaTimeKind;
+    alias?: string;
+    mediaPath?: string;
+}
+
+/** 当前播放媒体所属的别名/路径分组键 */
+export function resolveActiveMediaGroup(
+    embeddings: MediaEmbedBinding[],
+    ctx: Pick<MediaLinkPlaybackContext, "kind" | "alias" | "mediaPath">,
+): string | null {
+    const kind = ctx.kind || (ctx.mediaPath ? getMediaKind(ctx.mediaPath) : undefined);
+    if (kind && ctx.alias) return `${kind}:${ctx.alias.toLowerCase()}`;
+    if (ctx.mediaPath) {
+        const byPath = mediaEmbeddingForPath(embeddings, ctx.mediaPath);
+        if (byPath) return mediaEmbeddingGroupKey(byPath);
+    }
+    if (kind) {
+        const picked = pickMediaEmbedding(embeddings, kind);
+        if (picked.binding) return mediaEmbeddingGroupKey(picked.binding);
+    }
+    return null;
+}
+
+/** 链接式时间戳对应的分组键(无别名且嵌入有歧义时返回 null) */
+export function resolveMediaLinkGroupKey(link: Pick<MediaTimeTarget, "kind" | "alias">, embeddings: MediaEmbedBinding[]): string | null {
+    if (link.alias) return `${link.kind}:${link.alias.toLowerCase()}`;
+    const picked = pickMediaEmbedding(embeddings, link.kind);
+    if (!picked.binding) return null;
+    return mediaEmbeddingGroupKey(picked.binding);
+}
+
+/** 计算当前应高亮的链接式时间戳下标(同一别名分组内不超过当前时间且最接近的一条;同秒全亮) */
+export function mediaTimeLinkActiveIndexes(
+    links: MediaTimeLink[],
+    embeddings: MediaEmbedBinding[],
+    ctx: MediaLinkPlaybackContext,
+): number[] {
+    if (!links?.length || ctx.seconds < 0) return [];
+    const activeKey = resolveActiveMediaGroup(embeddings, ctx);
+    if (!activeKey) return [];
+    let activeSeconds = -1;
+    const keys: Array<string | null> = [];
+    for (const link of links) {
+        const key = resolveMediaLinkGroupKey(link, embeddings);
+        keys.push(key);
+        if (key !== activeKey) continue;
+        if (link.seconds <= ctx.seconds + 0.05 && link.seconds > activeSeconds) activeSeconds = link.seconds;
+    }
+    if (activeSeconds < 0) return [];
+    const out: number[] = [];
+    links.forEach((link, i) => {
+        if (keys[i] === activeKey && link.seconds === activeSeconds) out.push(i);
+    });
+    return out;
+}

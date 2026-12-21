@@ -26,6 +26,7 @@ import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
+import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns} from "../utils/sync-path-filter";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
@@ -405,21 +406,7 @@ export function refreshLanSyncRootWatchers(plugin: PluginWithConfig): void {
     watchServerRoots(plugin);
 }
 
-// ===== 规则匹配(白/黑名单正则,每行一条,匹配相对路径) =====
-
-function compileRules(text: string): RegExp[] {
-    const out: RegExp[] = [];
-    for (const line of String(text || "").split(/\r?\n/)) {
-        const t = line.trim();
-        if (!t) continue;
-        try {
-            out.push(new RegExp(t));
-        } catch {
-            // 无效正则忽略(设置面板保存时会校验并提示)
-        }
-    }
-    return out;
-}
+// ===== 规则匹配(白/黑名单:普通路径前缀或 /正则/flags,每行一条,匹配相对路径) =====
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
 export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean}, rel: string): boolean {
@@ -438,12 +425,10 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
             return false;
         }
     }
-    for (const re of compileRules(task.excludeRules)) {
-        if (re.test(norm)) return false;
-    }
-    const includes = compileRules(task.includeRules);
-    if (includes.length === 0) return true;
-    return includes.some(re => re.test(norm));
+    const excludes = compileSyncPathPatterns(task.excludeRules);
+    if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
+    const includes = compileSyncPathPatterns(task.includeRules);
+    return isSyncPathIncludedByWhitelist(norm, includes);
 }
 
 // ===== 服务端 =====
