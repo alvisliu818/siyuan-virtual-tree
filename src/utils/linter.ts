@@ -94,11 +94,11 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "frontmatterArrayDedupe", label: "YAML 数组去重", description: "对 YAML 数组与块列表（如 tags / aliases）按区分大小写去重，保留首次出现的值", group: "YAML Frontmatter", defaultOn: false},
     {id: "frontmatterArraySort", label: "YAML 数组排序", description: "对 YAML 数组与块列表按字母顺序排序，保留原有单行/多行写法", group: "YAML Frontmatter", defaultOn: false},
     {id: "frontmatterInsertAttributes", label: "补齐 aliases / tags 字段", description: "在已有 frontmatter 中补上缺失的 `aliases: []` 与 `tags: []` 字段，不创建新的 frontmatter", group: "YAML Frontmatter", defaultOn: false},
-    {id: "yamlTitleAlias", label: "把标题写入 YAML aliases", description: "取第一个 H1 标题（没有 H1 时取文件名）追加到 frontmatter 的 aliases 中；已有相同别名不重复添加", group: "YAML Frontmatter", defaultOn: false},
-    {id: "yamlTitle", label: "把标题写入 YAML title", description: "取第一个 H1 标题（没有 H1 时取文件名）写入 frontmatter 的 title 字段；已有 title 则更新，无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
-    {id: "escapeYamlSpecialCharacters", label: "YAML 值特殊字符转义", description: "对包含 `: `、单引号或双引号的 YAML 标量值自动加双引号并转义；跳过已加引号、数组与块标量", group: "YAML Frontmatter", defaultOn: false},
-    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入创建/修改时间键（可自定义键名与格式，已有创建时间则保留、修改时间每次格式化更新）；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
-    {id: "moveInlineFieldsToYaml", label: "Dataview 行内字段移入 YAML", description: "把整行 `key:: value` 与正文里的 `[key:: value]` / `(key:: value)` 移入 frontmatter；跳过列表项、任务、引用块、代码与已存在的 YAML 键，多值合并为数组，tags/aliases 使用数组", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTitleAlias", label: "把标题写入 YAML aliases", description: "取第一个 H1 标题（没有 H1 时取文件名）追加到 frontmatter 的 aliases 中；可保留原数组写法、移除与文件名相同的别名、通过辅助键追踪旧标题，以及清空后删除 aliases 键", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTitle", label: "把标题写入 YAML title", description: "按设置取第一个 H1 或文件名写入 frontmatter 的标题键（默认 title，可自定义键名与模式）；已有则更新，无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
+    {id: "escapeYamlSpecialCharacters", label: "YAML 值特殊字符转义", description: "对包含 `: `、单引号或双引号的 YAML 标量值自动加双引号并转义；可额外转义单行数组元素；跳过已加引号与块标量", group: "YAML Frontmatter", defaultOn: false},
+    {id: "yamlTimestamps", label: "YAML 写入创建/修改时间", description: "写入创建/修改时间键（可自定义键名与格式、分别开关创建/修改时间、支持转成 UTC；已有创建时间则保留、修改时间每次格式化更新）；无 frontmatter 时创建", group: "YAML Frontmatter", defaultOn: false},
+    {id: "moveInlineFieldsToYaml", label: "Dataview 行内字段移入 YAML", description: "把整行 `key:: value` 与正文里的 `[key:: value]` / `(key:: value)` 移入 frontmatter；可选择移入后删除/保留原文/保留值，已存在键可跳过/合并到列表/覆盖，并支持忽略指定键；跳过列表项、任务、引用块、代码", group: "YAML Frontmatter", defaultOn: false},
     {id: "removeYamlKeys", label: "移除指定 YAML 键", description: "删除 frontmatter 中配置的顶层键及其缩进内容（在下方「YAML 键」中输入，逗号或换行分隔；支持带冒号的键名）", group: "YAML Frontmatter", defaultOn: false},
     {id: "forceYamlEscape", label: "强制给指定 YAML 值加引号", description: "把配置的 YAML 标量键值强制写成双引号或单引号（跳过数组、多行块、空值与嵌套结构）；在下方填写键名", group: "YAML Frontmatter", defaultOn: false},
     {id: "formatYamlArray", label: "统一 YAML 数组写法", description: "把 frontmatter 的数组在单行 `[a, b]` 与多行 `- a` 之间转换；可设置默认样式，并单独指定强制单行/多行的键", group: "YAML Frontmatter", defaultOn: false},
@@ -121,7 +121,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "removeEmptyListMarkers", label: "移除空列表项", description: "删除只有列表标记、没有内容的行", group: "列表 / 表格", defaultOn: true},
     {id: "removeListBlankLines", label: "移除列表项之间的空行", description: "相邻两个列表项之间夹着的空行会被移除，保持列表紧凑", group: "列表 / 表格", defaultOn: false},
     {id: "linkSpacing", label: "清理 Markdown 链接内空格", description: "`[ 文本 ]( 地址 )` 规范成 `[文本](地址)`，保留标题与图片语法", group: "链接 / 引用 / 脚注", defaultOn: true},
-    {id: "noBareUrls", label: "裸 URL 包成自动链接", description: "把正文中的裸 `http(s)://` 地址改成 `<https://…>`，跳过代码、Markdown 链接与已有自动链接", group: "链接 / 引用 / 脚注", defaultOn: false},
+    {id: "noBareUrls", label: "裸 URL 包成自动链接", description: "把正文中的裸 `http(s)://` 地址改成 `<https://…>`；可开启裸 URI 模式覆盖 `ftp://` 等任意 scheme，跳过代码、Markdown 链接与已有自动链接", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "blockquoteSpace", label: "引用块 > 后留空格", description: "把 `>文本`、`>>文本` 规范成 `> 文本`、`> > 文本`", group: "链接 / 引用 / 脚注", defaultOn: true},
     {id: "blockquoteStyle", label: "引用块样式统一", description: "按设置把引用块统一为 `> 文本`（留空格）或 `>文本`（不留空格），支持嵌套引用", group: "链接 / 引用 / 脚注", defaultOn: false},
     {id: "blockquoteBlank", label: "引用块前后留空行", description: "连续的引用块视为一个整体，在其前后各补一个空行（文首/文末与代码块内除外）", group: "链接 / 引用 / 脚注", defaultOn: false},
@@ -137,7 +137,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "twoSpacesLineBreak", label: "段落续行补两个空格", description: "同一段落、引用块或列表项内换行续行时在行尾补两个空格；已有两个空格、`\\` 硬换行或后接新结构时跳过", group: "正文格式", defaultOn: false},
     {id: "properEllipsis", label: "三个点改省略号", description: "把正文中恰好三个连续的点 `...` 替换为 `…`；跳过代码块、行内代码、链接目标与 URL", group: "正文格式", defaultOn: false},
     {id: "quoteStyle", label: "引号样式统一", description: "按设置把正文引号在直引号与中文弯引号之间转换（支持双引号、单引号或两者）；跳过代码块与行内代码", group: "正文格式", defaultOn: false},
-    {id: "autoCorrectCommonMisspellings", label: "常见英文拼写纠错", description: "按内置词典与自定义纠错表（每行 `错误=正确`）纠正常见英文拼写错误，保留全大写/首字母大写样式；跳过代码、行内代码、链接与 URL", group: "正文格式", defaultOn: false},
+    {id: "autoCorrectCommonMisspellings", label: "常见英文拼写纠错", description: "按内置词典与自定义纠错表（每行 `错误=正确` 或 Markdown 表格行 `| 错误 | 正确 |`）纠正常见英文拼写错误，保留全大写/首字母大写样式；可忽略指定单词、跳过含多个大写字母的单词；跳过代码、行内代码、链接与 URL", group: "正文格式", defaultOn: false},
     {id: "addBlockquoteIndentationOnPaste", label: "粘贴时延续引用块缩进", description: "光标所在行已是 `> ` 引用块时，粘贴的多行文本每一行都自动补上相同的引用前缀与缩进", group: "粘贴清理（Paste）", defaultOn: false},
     {id: "preventDoubleChecklistIndicatorOnPaste", label: "粘贴时避免重复待办标记", description: "光标前已有 `- [ ] ` 时，粘贴内容开头重复的 `- [ ] ` 等复选框标记会被去掉", group: "粘贴清理（Paste）", defaultOn: false},
     {id: "preventDoubleListItemIndicatorOnPaste", label: "粘贴时避免重复列表标记", description: "光标前已有 `- ` 列表标记时，粘贴内容开头重复的 `- ` / `* ` / `+ ` 标记会被去掉", group: "粘贴清理（Paste）", defaultOn: false},
@@ -151,7 +151,7 @@ export const LINTER_RULES: LinterRuleDef[] = [
     {id: "convertSpacesToTabs", label: "行首空格转 Tab", description: "把行首每 4 个连续空格转换为一个 Tab（4 空格制），不足 4 个的空格保留；跳过 frontmatter 与代码块", group: "代码块与空白", defaultOn: false},
     {id: "lineEndings", label: "统一 LF 换行", description: "把 CRLF / CR 换行统一成 LF", group: "代码块与空白", defaultOn: true},
     {id: "cjkLatinSpacing", label: "中英文/数字之间加空格", description: "在中文（含日韩）与英文字母、数字交界处补一个空格；跳过行内代码与 URL", group: "代码块与空白", defaultOn: false},
-    {id: "moveTagsToYaml", label: "正文标签移入 YAML", description: "把正文里行内 `#标签` 移入 frontmatter 的 tags 数组并从正文移除；跳过代码块、行内代码、链接与标题", group: "代码块与空白", defaultOn: false},
+    {id: "moveTagsToYaml", label: "正文标签移入 YAML", description: "把正文里行内 `#标签` 移入 frontmatter 的 tags 数组；可选择正文保留原样 / 去掉 `#` / 移除整个标签，并可配置忽略标签；跳过代码块、行内代码、链接与标题", group: "代码块与空白", defaultOn: false},
     {id: "removeHyphenatedLineBreaks", label: "合并连字符断行", description: "把行尾 `-` / `‐` 后直接换行的英文单词重新拼成一个词（`ex-\\nample` → `example`）", group: "代码块与空白", defaultOn: false},
     {id: "removeMultipleSpaces", label: "压缩正文连续空格", description: "把正文里两个及以上连续普通空格压成一个；保留行首缩进、行尾硬换行、代码、引用块与表格", group: "代码块与空白", defaultOn: false},
     {id: "removePunctuationSpaces", label: "中文标点两侧去空格", description: "移除全角标点、中文标点及破折号两侧的空格/Tab；跳过行内代码、URL 与表格", group: "代码块与空白", defaultOn: false},
@@ -207,6 +207,35 @@ export interface LinterOptions {
     /** removeSpaceBeforeOrAfterCharacters：要去空格的字符集合。 */
     removeSpaceBeforeChars: string;
     removeSpaceAfterChars: string;
+    /** yamlTitle：写入的 YAML 标题键名与标题来源模式。 */
+    yamlTitleKey: string;
+    yamlTitleMode: "first-h1-or-filename-if-h1-missing" | "filename" | "first-h1";
+    /** yamlTitleAlias：保留既有 aliases 写法、新数组样式、文件名别名/辅助键/空键处理。 */
+    yamlAliasPreserveStyle: boolean;
+    yamlAliasArrayStyle: "single-line" | "multi-line";
+    yamlAliasKeepFilenameMatch: boolean;
+    yamlAliasUseHelperKey: boolean;
+    yamlAliasHelperKey: string;
+    yamlAliasRemoveIfEmpty: boolean;
+    /** escapeYamlSpecialCharacters：尝试转义单行数组 [a, b] 的元素。 */
+    escapeYamlSingleLineArrays: boolean;
+    /** autoCorrectCommonMisspellings：忽略单词与跳过多大写字母单词。 */
+    misspellIgnoreWords: string[];
+    misspellSkipMultipleCapitals: boolean;
+    /** noBareUrls：除 http(s) 外也包裹任意裸 scheme:// URI。 */
+    noBareUris: boolean;
+    /** moveInlineFieldsToYaml：整行/括号字段处理、已存在键处理与忽略键。 */
+    inlineFieldsFullLineMode: "move-remove" | "leave";
+    inlineFieldsBracketedMode: "leave" | "move-keep-text" | "move-keep-value" | "move-remove";
+    inlineFieldsExistingKeys: "skip" | "merge" | "overwrite";
+    inlineFieldsIgnoreKeys: string[];
+    /** yamlTimestamps：转成 UTC 与分别开关创建/修改时间。 */
+    yamlTimestampConvertUtc: boolean;
+    yamlTimestampWriteCreated: boolean;
+    yamlTimestampWriteModified: boolean;
+    /** moveTagsToYaml：正文标签保留方式与忽略标签列表。 */
+    moveTagsHandleExisting: "nothing" | "remove-hashtag" | "remove-tag";
+    moveTagsIgnore: string[];
 }
 
 export type LinterConfig = Record<LinterRuleId, boolean> & {
@@ -235,6 +264,27 @@ export function defaultLinterOptions(): LinterOptions {
         yamlTimestampFormat: "YYYY-MM-DDTHH:mm:ss",
         removeSpaceBeforeChars: "",
         removeSpaceAfterChars: "",
+        yamlTitleKey: "title",
+        yamlTitleMode: "first-h1-or-filename-if-h1-missing",
+        yamlAliasPreserveStyle: true,
+        yamlAliasArrayStyle: "multi-line",
+        yamlAliasKeepFilenameMatch: false,
+        yamlAliasUseHelperKey: true,
+        yamlAliasHelperKey: "linter-yaml-title-alias",
+        yamlAliasRemoveIfEmpty: true,
+        escapeYamlSingleLineArrays: false,
+        misspellIgnoreWords: [],
+        misspellSkipMultipleCapitals: false,
+        noBareUris: false,
+        inlineFieldsFullLineMode: "move-remove",
+        inlineFieldsBracketedMode: "leave",
+        inlineFieldsExistingKeys: "skip",
+        inlineFieldsIgnoreKeys: [],
+        yamlTimestampConvertUtc: false,
+        yamlTimestampWriteCreated: true,
+        yamlTimestampWriteModified: true,
+        moveTagsHandleExisting: "nothing",
+        moveTagsIgnore: [],
     };
 }
 
@@ -265,6 +315,11 @@ function normalizeCharSet(raw: unknown): string {
     return String(raw ?? "").replace(/\s+/g, "").slice(0, 128);
 }
 
+function normalizeYamlKeyName(raw: unknown, fallback: string): string {
+    const s = String(raw ?? "").trim().replace(/[:#\r\n]/g, "").slice(0, 80).trim();
+    return s || fallback;
+}
+
 export function normalizeLinterOptions(raw: any): LinterOptions {
     const opt = defaultLinterOptions();
     if (!raw || typeof raw !== "object") return opt;
@@ -289,6 +344,31 @@ export function normalizeLinterOptions(raw: any): LinterOptions {
     opt.yamlTimestampFormat = normalizeTimestampFormat(raw.yamlTimestampFormat, opt.yamlTimestampFormat);
     opt.removeSpaceBeforeChars = normalizeCharSet(raw.removeSpaceBeforeChars);
     opt.removeSpaceAfterChars = normalizeCharSet(raw.removeSpaceAfterChars);
+    opt.yamlTitleKey = normalizeYamlKeyName(raw.yamlTitleKey, opt.yamlTitleKey);
+    opt.yamlTitleMode = ["filename", "first-h1"].includes(raw.yamlTitleMode) ? raw.yamlTitleMode : "first-h1-or-filename-if-h1-missing";
+    opt.yamlAliasPreserveStyle = raw.yamlAliasPreserveStyle !== false;
+    opt.yamlAliasArrayStyle = raw.yamlAliasArrayStyle === "single-line" ? "single-line" : "multi-line";
+    opt.yamlAliasKeepFilenameMatch = raw.yamlAliasKeepFilenameMatch === true;
+    opt.yamlAliasUseHelperKey = raw.yamlAliasUseHelperKey !== false;
+    opt.yamlAliasHelperKey = normalizeYamlKeyName(raw.yamlAliasHelperKey, opt.yamlAliasHelperKey);
+    opt.yamlAliasRemoveIfEmpty = raw.yamlAliasRemoveIfEmpty !== false;
+    opt.escapeYamlSingleLineArrays = raw.escapeYamlSingleLineArrays === true;
+    opt.misspellIgnoreWords = normalizeStringList(raw.misspellIgnoreWords).map(w => w.toLowerCase());
+    opt.misspellSkipMultipleCapitals = raw.misspellSkipMultipleCapitals === true;
+    opt.noBareUris = raw.noBareUris === true;
+    opt.inlineFieldsFullLineMode = raw.inlineFieldsFullLineMode === "leave" ? "leave" : "move-remove";
+    opt.inlineFieldsBracketedMode = ["leave", "move-keep-text", "move-keep-value", "move-remove"].includes(raw.inlineFieldsBracketedMode)
+        ? raw.inlineFieldsBracketedMode
+        : "leave";
+    opt.inlineFieldsExistingKeys = ["merge", "overwrite"].includes(raw.inlineFieldsExistingKeys) ? raw.inlineFieldsExistingKeys : "skip";
+    opt.inlineFieldsIgnoreKeys = normalizeStringList(raw.inlineFieldsIgnoreKeys);
+    opt.yamlTimestampConvertUtc = raw.yamlTimestampConvertUtc === true;
+    opt.yamlTimestampWriteCreated = raw.yamlTimestampWriteCreated !== false;
+    opt.yamlTimestampWriteModified = raw.yamlTimestampWriteModified !== false;
+    opt.moveTagsHandleExisting = ["remove-hashtag", "remove-tag"].includes(raw.moveTagsHandleExisting)
+        ? raw.moveTagsHandleExisting
+        : "nothing";
+    opt.moveTagsIgnore = normalizeStringList(raw.moveTagsIgnore).map(t => t.replace(/^#+/, ""));
     return opt;
 }
 
@@ -1174,8 +1254,9 @@ function applyLinkSpacing(lines: string[]): string[] {
     ));
 }
 
-function wrapBareUrlsInChunk(chunk: string): string {
-    if (!/https?:\/\//i.test(chunk)) return chunk;
+function wrapBareUrlsInChunk(chunk: string, includeBareUris = false): string {
+    const hasAny = includeBareUris ? /[a-z][a-z0-9+.-]*:\/\//i.test(chunk) : /https?:\/\//i.test(chunk);
+    if (!hasAny) return chunk;
     const stash: string[] = [];
     const stashPush = (s: string) => {
         const token = `\u0000SYFE_LINK_${stash.length}\u0000`;
@@ -1184,8 +1265,11 @@ function wrapBareUrlsInChunk(chunk: string): string {
     };
     let work = chunk
         .replace(/!?\[[^\]\n]*\]\([^)\n]*\)/g, m => stashPush(m))
-        .replace(/<https?:\/\/[^>\s]+>/gi, m => stashPush(m));
-    work = work.replace(/https?:\/\/[^\s<>"'\u3000]+/gi, (raw) => {
+        .replace(/<[a-z][a-z0-9+.-]*:\/\/[^>\s]+>/gi, m => stashPush(m));
+    const uriRe = includeBareUris
+        ? /[a-z][a-z0-9+.-]*:\/\/[^\s<>"'\u3000]+/gi
+        : /https?:\/\/[^\s<>"'\u3000]+/gi;
+    work = work.replace(uriRe, (raw) => {
         let url = raw;
         let tail = "";
         const trailing = /[.,;:!?，。；：！？、]+$/u.exec(url);
@@ -1203,8 +1287,8 @@ function wrapBareUrlsInChunk(chunk: string): string {
     return work.replace(/\u0000SYFE_LINK_(\d+)\u0000/g, (_m, i: string) => stash[Number(i)] ?? "");
 }
 
-function applyNoBareUrls(lines: string[]): string[] {
-    return mapOutsideFences(lines, (line) => mapLineOutsideInlineCode(line, wrapBareUrlsInChunk));
+function applyNoBareUrls(lines: string[], includeBareUris = false): string[] {
+    return mapOutsideFences(lines, (line) => mapLineOutsideInlineCode(line, (chunk) => wrapBareUrlsInChunk(chunk, includeBareUris)));
 }
 
 function applyFootnoteAfterPunctuation(lines: string[]): string[] {
@@ -1381,23 +1465,85 @@ function findFirstHeadingText(lines: string[]): string {
     return "";
 }
 
-function applyYamlTitleAlias(fmLines: string[], has: boolean, body: string[], fileName: string | undefined): {fmLines: string[]; has: boolean} {
-    const fallback = String(fileName || "").trim().replace(/\.md$/i, "").trim();
-    const title = findFirstHeadingText(body) || fallback;
-    if (!title) return {fmLines, has};
-    if (!has) {
-        return {has: true, fmLines: ["---", ...serializeFmArrayBlock("aliases", "inline", [title]), "---"]};
-    }
-    const next = mutateFmArray(fmLines, ["aliases", "alias"], (items) => {
-        if (items.includes(title)) return items;
-        return [...items, title];
-    }, [title]);
-    return {fmLines: next, has};
+function fmBlockScalarValue(block: FmBlock | undefined): string {
+    if (!block) return "";
+    const first = block.lines[0] || "";
+    const colon = first.indexOf(":");
+    return colon >= 0 ? unquoteYamlScalar(first.slice(colon + 1).trim()) : "";
 }
 
-function extractBodyTags(body: string[]): {tags: string[]; body: string[]} {
+function applyYamlTitleAlias(
+    fmLines: string[],
+    has: boolean,
+    body: string[],
+    fileName: string | undefined,
+    opt: LinterOptions,
+): {fmLines: string[]; has: boolean} {
+    const fallback = String(fileName || "").trim().replace(/\.md$/i, "").trim();
+    const h1 = findFirstHeadingText(body);
+    const title = h1 || fallback;
+    if (!title) return {fmLines, has};
+    const helperKey = opt.yamlAliasHelperKey || "linter-yaml-title-alias";
+    const titleMatchesFilename = !!fallback && title === fallback;
+    const removeFilenameAlias = !opt.yamlAliasKeepFilenameMatch && !!fallback;
+    const shouldAddTitle = !(titleMatchesFilename && removeFilenameAlias);
+    const targetStyle = opt.yamlAliasArrayStyle === "multi-line" ? "block" : "inline";
+    if (!has) {
+        if (!shouldAddTitle) return {fmLines, has};
+        const next = ["---", ...serializeFmArrayBlock("aliases", targetStyle, [title])];
+        if (opt.yamlAliasUseHelperKey) next.push(`${helperKey}: ${quoteYamlScalar(title)}`);
+        next.push("---");
+        return {has: true, fmLines: next};
+    }
+    const parts = parseFmParts(fmLines);
+    const aliasBlock = parts.blocks.find(b => /^(aliases|alias)$/i.test(b.key));
+    const parsed = aliasBlock ? parseFmArrayBlock(aliasBlock.lines) : null;
+    let items = parsed ? parsed.items.slice() : [];
+    if (removeFilenameAlias) items = items.filter(item => item !== fallback);
+    const helperBlock = parts.blocks.find(b => b.key.toLowerCase() === helperKey.toLowerCase());
+    const oldTitle = opt.yamlAliasUseHelperKey ? fmBlockScalarValue(helperBlock) : "";
+    if (shouldAddTitle) {
+        if (oldTitle && oldTitle !== title && items.includes(oldTitle)) {
+            items = items.map(item => (item === oldTitle ? title : item));
+        } else if (!items.includes(title)) {
+            items.push(title);
+        }
+    }
+    items = Array.from(new Set(items));
+    if (!aliasBlock) {
+        if (items.length) {
+            parts.blocks.push({key: "aliases", lines: serializeFmArrayBlock("aliases", targetStyle, items)});
+        }
+    } else if (!items.length) {
+        if (opt.yamlAliasRemoveIfEmpty) {
+            parts.blocks = parts.blocks.filter(b => b !== aliasBlock);
+        } else {
+            aliasBlock.lines = [`${aliasBlock.key}: []`];
+        }
+    } else {
+        const keepBlock = parsed?.style === "block";
+        const style = opt.yamlAliasPreserveStyle && parsed && parsed.style !== "empty"
+            ? (keepBlock ? "block" : "inline")
+            : targetStyle;
+        aliasBlock.lines = serializeFmArrayBlock(aliasBlock.key, style, items);
+    }
+    const existingHelper = parts.blocks.find(b => b.key.toLowerCase() === helperKey.toLowerCase());
+    if (opt.yamlAliasUseHelperKey && shouldAddTitle) {
+        const line = `${helperKey}: ${quoteYamlScalar(title)}`;
+        if (existingHelper) existingHelper.lines = [line];
+        else parts.blocks.push({key: helperKey, lines: [line]});
+    } else {
+        parts.blocks = parts.blocks.filter(b => b.key.toLowerCase() !== helperKey.toLowerCase());
+    }
+    if (!parts.blocks.length && !parts.preamble.length) return {fmLines: [], has: false};
+    return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks)};
+}
+
+function extractBodyTags(body: string[], opt: LinterOptions): {tags: string[]; body: string[]} {
     const tags: string[] = [];
     const out: string[] = [];
+    const ignore = new Set(opt.moveTagsIgnore.map(t => t.replace(/^#+/, "")));
+    const handleMode = opt.moveTagsHandleExisting || "nothing";
     let fence: FenceState | null = null;
     for (const originalLine of body) {
         const fm = fenceMarker(originalLine);
@@ -1436,9 +1582,11 @@ function extractBodyTags(body: string[]): {tags: string[]; body: string[]} {
         line = line.replace(tagRe, (all, lead: string, rawTag: string) => {
             if (!/[\p{L}_]/u.test(rawTag)) return all;
             const tag = rawTag.replace(/\/+$/, "");
-            if (!tag) return all;
+            if (!tag || ignore.has(tag)) return all;
             if (!tags.includes(tag)) tags.push(tag);
+            if (handleMode === "nothing") return all;
             changed = true;
+            if (handleMode === "remove-hashtag") return lead + rawTag;
             return lead;
         });
         const tokenRe = /\u0000SYFE_TAG_(\d+)\u0000/g;
@@ -1458,8 +1606,9 @@ function applyMoveTagsToYaml(
     fmLines: string[],
     has: boolean,
     body: string[],
+    opt: LinterOptions,
 ): {fmLines: string[]; has: boolean; body: string[]} {
-    const extracted = extractBodyTags(body);
+    const extracted = extractBodyTags(body, opt);
     if (!extracted.tags.length) return {fmLines, has, body};
     if (!has) {
         return {
@@ -1827,22 +1976,73 @@ function applyBlankLines(lines: string[]): string[] {
     return out;
 }
 
-function applyYamlTitle(fmLines: string[], has: boolean, body: string[], fileName: string | undefined): {fmLines: string[]; has: boolean} {
+function applyYamlTitle(
+    fmLines: string[],
+    has: boolean,
+    body: string[],
+    fileName: string | undefined,
+    opt: LinterOptions,
+): {fmLines: string[]; has: boolean} {
     const fallback = String(fileName || "").trim().replace(/\.md$/i, "").trim();
-    const title = findFirstHeadingText(body) || fallback;
+    const h1 = findFirstHeadingText(body);
+    let title = "";
+    if (opt.yamlTitleMode === "filename") title = fallback;
+    else if (opt.yamlTitleMode === "first-h1") title = h1;
+    else title = h1 || fallback;
     if (!title) return {fmLines, has};
-    if (!has) return {has: true, fmLines: ["---", `title: ${quoteYamlScalar(title)}`, "---"]};
+    const key = opt.yamlTitleKey || "title";
+    if (!has) return {has: true, fmLines: ["---", `${key}: ${quoteYamlScalar(title)}`, "---"]};
     const parts = parseFmParts(fmLines);
-    const block = parts.blocks.find(b => b.key.toLowerCase() === "title");
+    const block = parts.blocks.find(b => b.key.toLowerCase() === key.toLowerCase());
     if (block) {
-        block.lines = [`${block.key}: ${quoteYamlScalar(title)}`];
+        block.lines = [`${key}: ${quoteYamlScalar(title)}`];
     } else {
-        parts.blocks.push({key: "title", lines: [`title: ${quoteYamlScalar(title)}`]});
+        parts.blocks.push({key, lines: [`${key}: ${quoteYamlScalar(title)}`]});
     }
     return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks)};
 }
 
-function applyEscapeYamlSpecialCharacters(fmLines: string[]): string[] {
+function splitYamlRawInlineItems(inner: string): string[] {
+    const out: string[] = [];
+    let cur = "";
+    let quote = "";
+    let depth = 0;
+    for (let i = 0; i < inner.length; i++) {
+        const ch = inner[i];
+        if (quote) {
+            cur += ch;
+            if (ch === quote && (quote !== '"' || inner[i - 1] !== "\\")) quote = "";
+            continue;
+        }
+        if (ch === '"' || ch === "'") {
+            quote = ch;
+            cur += ch;
+        } else if (ch === "[" || ch === "{") {
+            depth++;
+            cur += ch;
+        } else if (ch === "]" || ch === "}") {
+            depth = Math.max(0, depth - 1);
+            cur += ch;
+        } else if (ch === "," && depth === 0) {
+            out.push(cur);
+            cur = "";
+        } else {
+            cur += ch;
+        }
+    }
+    out.push(cur);
+    return out;
+}
+
+function escapeYamlArrayItem(raw: string): string {
+    const trimmed = raw.trim();
+    if (!trimmed) return trimmed;
+    if (/^["']/.test(trimmed)) return trimmed;
+    if (!/:\s|['"]/.test(trimmed)) return trimmed;
+    return JSON.stringify(trimmed);
+}
+
+function applyEscapeYamlSpecialCharacters(fmLines: string[], tryEscapeSingleLineArrays: boolean): string[] {
     if (fmLines.length < 3) return fmLines;
     const parts = parseFmParts(fmLines);
     for (const block of parts.blocks) {
@@ -1852,6 +2052,15 @@ function applyEscapeYamlSpecialCharacters(fmLines: string[]): string[] {
         const key = first.slice(0, colon).trim();
         const raw = first.slice(colon + 1).trim();
         if (!raw) continue;
+        if (raw.startsWith("[") && raw.endsWith("]") && raw.length >= 3) {
+            if (!tryEscapeSingleLineArrays) continue;
+            const rawItems = splitYamlRawInlineItems(raw.slice(1, -1));
+            const escaped = rawItems.map(escapeYamlArrayItem);
+            if (escaped.some((item, i) => item !== rawItems[i].trim())) {
+                block.lines[0] = `${key}: [${escaped.join(", ")}]`;
+            }
+            continue;
+        }
         if (/^["'|>[\]{},!&*#@`]/.test(raw)) continue;
         if (block.lines.slice(1).some(l => /^\s*-\s+/.test(l))) continue;
         if (!/:\s|['"]/.test(raw)) continue;
@@ -1860,16 +2069,17 @@ function applyEscapeYamlSpecialCharacters(fmLines: string[]): string[] {
     return serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks);
 }
 
-function formatLocalTimestamp(date: Date, format = "YYYY-MM-DDTHH:mm:ss"): string {
+function formatLocalTimestamp(date: Date, format = "YYYY-MM-DDTHH:mm:ss", utc = false): string {
     const pad = (n: number) => String(n).padStart(2, "0");
+    const year = utc ? date.getUTCFullYear() : date.getFullYear();
     const tokens: Record<string, string> = {
-        YYYY: String(date.getFullYear()),
-        YY: pad(date.getFullYear() % 100),
-        MM: pad(date.getMonth() + 1),
-        DD: pad(date.getDate()),
-        HH: pad(date.getHours()),
-        mm: pad(date.getMinutes()),
-        ss: pad(date.getSeconds()),
+        YYYY: String(year),
+        YY: pad(Math.abs(year) % 100),
+        MM: pad((utc ? date.getUTCMonth() : date.getMonth()) + 1),
+        DD: pad(utc ? date.getUTCDate() : date.getDate()),
+        HH: pad(utc ? date.getUTCHours() : date.getHours()),
+        mm: pad(utc ? date.getUTCMinutes() : date.getMinutes()),
+        ss: pad(utc ? date.getUTCSeconds() : date.getSeconds()),
     };
     return (format || "YYYY-MM-DDTHH:mm:ss").replace(/\[([^\]]*)\]|YYYY|YY|MM|DD|HH|mm|ss/g, (_m, literal: string | undefined) => (
         literal !== undefined ? literal : tokens[_m] ?? _m
@@ -1877,11 +2087,18 @@ function formatLocalTimestamp(date: Date, format = "YYYY-MM-DDTHH:mm:ss"): strin
 }
 
 function applyYamlTimestamps(fmLines: string[], has: boolean, now: Date, opt: LinterOptions): {fmLines: string[]; has: boolean} {
-    const stamp = formatLocalTimestamp(now, opt.yamlTimestampFormat);
+    const writeCreated = opt.yamlTimestampWriteCreated !== false;
+    const writeModified = opt.yamlTimestampWriteModified !== false;
+    if (!writeCreated && !writeModified) return {fmLines, has};
+    const stamp = formatLocalTimestamp(now, opt.yamlTimestampFormat, opt.yamlTimestampConvertUtc === true);
     const createdKey = opt.yamlTimestampCreatedKey || "date created";
     const modifiedKey = opt.yamlTimestampModifiedKey || "date modified";
     if (!has) {
-        return {has: true, fmLines: ["---", `${createdKey}: ${stamp}`, `${modifiedKey}: ${stamp}`, "---"]};
+        const next = ["---"];
+        if (writeCreated) next.push(`${createdKey}: ${stamp}`);
+        if (writeModified) next.push(`${modifiedKey}: ${stamp}`);
+        next.push("---");
+        return {has: true, fmLines: next};
     }
     const parts = parseFmParts(fmLines);
     const setStamp = (rawKey: string, onlyIfMissing: boolean) => {
@@ -1894,8 +2111,8 @@ function applyYamlTimestamps(fmLines: string[], has: boolean, now: Date, opt: Li
         }
         parts.blocks.push({key, lines: [`${key}: ${stamp}`]});
     };
-    setStamp(createdKey, true);
-    setStamp(modifiedKey, false);
+    if (writeCreated) setStamp(createdKey, true);
+    if (writeModified) setStamp(modifiedKey, false);
     return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks)};
 }
 
@@ -1903,10 +2120,12 @@ function applyMoveInlineFieldsToYaml(
     fmLines: string[],
     has: boolean,
     body: string[],
+    opt: LinterOptions,
 ): {fmLines: string[]; has: boolean; body: string[]} {
-    const existing = new Set<string>();
+    const ignore = new Set(opt.inlineFieldsIgnoreKeys.map(k => k.trim().toLowerCase()).filter(Boolean));
+    const existingKeys = new Set<string>();
     if (has) {
-        for (const block of parseFmParts(fmLines).blocks) existing.add(block.key.toLowerCase());
+        for (const block of parseFmParts(fmLines).blocks) existingKeys.add(block.key.toLowerCase());
     }
     const fields = new Map<string, {key: string; values: string[]}>();
     const addField = (rawKey: string, rawValue: string): boolean => {
@@ -1914,7 +2133,8 @@ function applyMoveInlineFieldsToYaml(
         const value0 = rawValue.trim();
         if (!key || !value0) return false;
         const lower = key.toLowerCase();
-        if (existing.has(lower)) return false;
+        if (ignore.has(lower)) return false;
+        if (existingKeys.has(lower) && opt.inlineFieldsExistingKeys === "skip") return false;
         let value = value0;
         if (lower === "tags" || lower === "tag") value = value.replace(/^#+/, "");
         if (!value) return false;
@@ -1926,6 +2146,9 @@ function applyMoveInlineFieldsToYaml(
         if (!entry.values.includes(value)) entry.values.push(value);
         return true;
     };
+    const bracketMode = opt.inlineFieldsBracketedMode;
+    const fullLineMode = opt.inlineFieldsFullLineMode;
+    const bracketPresent = /[\[(][A-Za-z][A-Za-z0-9 _-]*?\s*::/;
     const out: string[] = [];
     let fence: FenceState | null = null;
     for (const originalLine of body) {
@@ -1950,52 +2173,96 @@ function applyMoveInlineFieldsToYaml(
             out.push(originalLine);
             continue;
         }
-        const full = /^\s*([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*(.*?)\s*$/.exec(originalLine);
-        if (full && full[2].trim() && addField(full[1], full[2])) continue;
-        let line = originalLine;
-        const localStash: string[] = [];
-        const protect = (re: RegExp) => {
-            line = line.replace(re, m => {
-                const token = `\u0000SYFE_FIELD_${localStash.length}\u0000`;
-                localStash.push(m);
-                return token;
-            });
-        };
-        protect(/`+[^`]*`+/g);
-        protect(/!?\[\[[^\]]*\]\]/g);
-        protect(/!?\[[^\]]*\]\([^)]*\)/g);
-        protect(/https?:\/\/[^\s]+/gi);
-        protect(/<[^>]+>/g);
-        let removed = false;
-        const replaceField = (all: string, rawKey: string, rawValue: string): string => {
-            if (existing.has(rawKey.trim().toLowerCase())) return all;
-            if (!addField(rawKey, rawValue)) return all;
-            removed = true;
-            return "";
-        };
-        line = line.replace(/\[([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*([^\]\n]+)\]/g, replaceField);
-        line = line.replace(/\(([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*([^)\n]+)\)/g, replaceField);
-        const tokenRe = /\u0000SYFE_FIELD_(\d+)\u0000/g;
-        for (let pass = 0; pass <= localStash.length && line.includes("\u0000SYFE_FIELD_"); pass++) {
-            line = line.replace(tokenRe, (_m, i: string) => localStash[Number(i)] ?? "");
+        if (bracketPresent.test(originalLine)) {
+            if (bracketMode === "leave") {
+                out.push(originalLine);
+                continue;
+            }
+            let line = originalLine;
+            const localStash: string[] = [];
+            const protect = (re: RegExp) => {
+                line = line.replace(re, m => {
+                    const token = `\u0000SYFE_FIELD_${localStash.length}\u0000`;
+                    localStash.push(m);
+                    return token;
+                });
+            };
+            protect(/`+[^`]*`+/g);
+            protect(/!?\[\[[^\]]*\]\]/g);
+            protect(/!?\[[^\]]*\]\([^)]*\)/g);
+            protect(/https?:\/\/[^\s]+/gi);
+            protect(/<[^>]+>/g);
+            let removed = false;
+            let replaced = false;
+            const replaceField = (all: string, rawKey: string, rawValue: string): string => {
+                if (!addField(rawKey, rawValue)) return all;
+                if (bracketMode === "move-keep-text") return all;
+                replaced = true;
+                if (bracketMode === "move-keep-value") return rawValue.trim();
+                removed = true;
+                return "";
+            };
+            line = line.replace(/\[([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*([^\]\n]+)\]/g, replaceField);
+            line = line.replace(/\(([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*([^)\n]+)\)/g, replaceField);
+            const tokenRe = /\u0000SYFE_FIELD_(\d+)\u0000/g;
+            for (let pass = 0; pass <= localStash.length && line.includes("\u0000SYFE_FIELD_"); pass++) {
+                line = line.replace(tokenRe, (_m, i: string) => localStash[Number(i)] ?? "");
+            }
+            if (removed || replaced) {
+                const indentMatch = /^[ \t]*/.exec(line);
+                const indent = indentMatch ? indentMatch[0] : "";
+                const rest = line.slice(indent.length)
+                    .replace(/[ \t]{2,}/g, " ")
+                    .replace(/[ \t]+$/g, "")
+                    .replace(/\s+([,.;:!?，。；：！？])/g, "$1");
+                line = indent + rest;
+                if (!line.trim()) continue;
+            }
+            out.push(line);
+            continue;
         }
-        if (removed) {
-            const indentMatch = /^[ \t]*/.exec(line);
-            const indent = indentMatch ? indentMatch[0] : "";
-            const rest = line.slice(indent.length)
-                .replace(/[ \t]{2,}/g, " ")
-                .replace(/[ \t]+$/g, "")
-                .replace(/\s+([,.;:!?，。；：！？])/g, "$1");
-            line = indent + rest;
-            if (!line.trim()) continue;
+        if (fullLineMode !== "leave") {
+            const full = /^\s*([A-Za-z][A-Za-z0-9 _-]*?)\s*::\s*(.*?)\s*$/.exec(originalLine);
+            if (full && full[2].trim()) {
+                if (addField(full[1], full[2])) continue;
+                out.push(originalLine);
+                continue;
+            }
         }
-        out.push(line);
+        out.push(originalLine);
     }
     if (!fields.size) return {fmLines, has, body};
+    const parts = has ? parseFmParts(fmLines) : {open: "---", close: "---", preamble: [] as string[], blocks: [] as FmBlock[]};
     const newBlocks: FmBlock[] = [];
     for (const entry of fields.values()) {
         if (!entry.values.length) continue;
         const lower = entry.key.toLowerCase();
+        const existing = parts.blocks.find(b => b.key.toLowerCase() === lower);
+        if (existing) {
+            if (opt.inlineFieldsExistingKeys === "overwrite") {
+                if (entry.values.length === 1) {
+                    existing.lines = [`${existing.key}: ${quoteYamlScalar(entry.values[0])}`];
+                } else {
+                    existing.lines = serializeFmArrayBlock(existing.key, "inline", entry.values);
+                }
+            } else {
+                const parsed = parseFmArrayBlock(existing.lines);
+                const merged = parsed.items.slice();
+                const seen = new Set(merged.map(v => v.toLowerCase()));
+                for (const v of entry.values) {
+                    const lv = v.toLowerCase();
+                    if (seen.has(lv)) continue;
+                    seen.add(lv);
+                    merged.push(v);
+                }
+                if (!merged.length) continue;
+                const style = parsed.style === "block" && merged.length > 1
+                    ? "block"
+                    : parsed.style === "scalar" && merged.length === 1 ? "scalar" : "inline";
+                existing.lines = serializeFmArrayBlock(existing.key, style, merged);
+            }
+            continue;
+        }
         if (["tags", "tag", "aliases", "alias"].includes(lower)) {
             newBlocks.push({key: entry.key, lines: serializeFmArrayBlock(entry.key, "inline", entry.values)});
         } else if (entry.values.length === 1) {
@@ -2004,11 +2271,13 @@ function applyMoveInlineFieldsToYaml(
             newBlocks.push({key: entry.key, lines: [`${entry.key}: [${entry.values.map(quoteYamlScalar).join(", ")}]`]});
         }
     }
-    if (!newBlocks.length) return {fmLines, has, body: out};
+    if (!newBlocks.length && has) {
+        return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks), body: out};
+    }
+    if (!newBlocks.length && !has) return {fmLines, has, body: out};
     if (!has) {
         return {has: true, fmLines: ["---", ...newBlocks.flatMap(b => b.lines), "---"], body: out};
     }
-    const parts = parseFmParts(fmLines);
     parts.blocks.push(...newBlocks);
     return {has, fmLines: serializeFmParts(parts.open, parts.close, parts.preamble, parts.blocks), body: out};
 }
@@ -2285,11 +2554,26 @@ const COMMON_MISSPELLINGS: Record<string, string> = {
 
 function parseCustomMisspellings(lines: string[] | undefined): Map<string, string> {
     const out = new Map<string, string>();
+    const headerWords = new Set(["wrong", "misspelling", "misspelled", "incorrect", "from", "word", "错误", "原词"]);
     for (const raw of lines || []) {
-        const m = /^(.+?)\s*(?:=>|->|=)\s*(.+)$/.exec(String(raw ?? "").trim());
-        if (!m) continue;
-        const from = m[1].trim().toLowerCase();
-        const to = m[2].trim();
+        const text = String(raw ?? "").trim();
+        if (!text) continue;
+        let from = "";
+        let to = "";
+        if (text.startsWith("|") && text.endsWith("|")) {
+            const cells = text.slice(1, -1).split("|").map(c => c.trim());
+            if (cells.length < 2) continue;
+            if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+            if (headerWords.has(cells[0].toLowerCase())) continue;
+            from = cells[0];
+            to = cells[1];
+        } else {
+            const m = /^(.+?)\s*(?:=>|->|=)\s*(.+)$/.exec(text);
+            if (!m) continue;
+            from = m[1].trim();
+            to = m[2].trim();
+        }
+        from = from.toLowerCase();
         if (!from || !to || /\s/.test(from) && !/^[a-z][a-z' -]*$/i.test(from)) continue;
         out.set(from, to);
     }
@@ -2312,8 +2596,12 @@ function mapOutsideInlineCodeAndLinks(line: string, fn: (chunk: string) => strin
 function applyAutoCorrectMisspellings(lines: string[], opt: LinterOptions): string[] {
     const dict = new Map<string, string>(Object.entries(COMMON_MISSPELLINGS));
     for (const [k, v] of parseCustomMisspellings(opt.customMisspellings)) dict.set(k, v);
+    const ignore = new Set((opt.misspellIgnoreWords || []).map(w => w.toLowerCase()));
     return mapOutsideFences(lines, (line) => mapOutsideInlineCodeAndLinks(line, (chunk) => chunk.replace(/[A-Za-z][A-Za-z']*/g, (word) => {
-        const hit = dict.get(word.toLowerCase());
+        const lower = word.toLowerCase();
+        if (ignore.has(lower)) return word;
+        if (opt.misspellSkipMultipleCapitals && word.length > 1 && word.slice(1) !== word.slice(1).toLowerCase()) return word;
+        const hit = dict.get(lower);
         return hit ? matchMisspellingCase(word, hit) : word;
     })));
 }
@@ -2445,13 +2733,13 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     }
     if (cfg.fileNameHeading) body = applyFileNameHeading(body, opts?.fileName);
     if (cfg.moveInlineFieldsToYaml) {
-        const r = applyMoveInlineFieldsToYaml(fmOut, has, body);
+        const r = applyMoveInlineFieldsToYaml(fmOut, has, body, options);
         fmOut = r.fmLines;
         has = r.has;
         body = r.body;
     }
     if (cfg.moveTagsToYaml) {
-        const r = applyMoveTagsToYaml(fmOut, has, body);
+        const r = applyMoveTagsToYaml(fmOut, has, body, options);
         fmOut = r.fmLines;
         has = r.has;
         body = r.body;
@@ -2479,7 +2767,7 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.removeEmptyListMarkers) body = applyRemoveEmptyListMarkers(body);
     if (cfg.removeListBlankLines) body = applyRemoveListBlankLines(body);
     if (cfg.linkSpacing) body = applyLinkSpacing(body);
-    if (cfg.noBareUrls) body = applyNoBareUrls(body);
+    if (cfg.noBareUrls) body = applyNoBareUrls(body, options.noBareUris);
     if (cfg.blockquoteSpace) body = applyBlockquoteSpace(body);
     if (cfg.blockquoteStyle) body = applyBlockquoteStyle(body, options.blockquoteStyle);
     if (cfg.blockquoteBlank) body = applyBlockquoteBlank(body);
@@ -2504,12 +2792,12 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
     if (cfg.blankLines) body = applyBlankLines(body);
 
     if (cfg.yamlTitle) {
-        const r = applyYamlTitle(fmOut, has, body, opts?.fileName);
+        const r = applyYamlTitle(fmOut, has, body, opts?.fileName, options);
         fmOut = r.fmLines;
         has = r.has;
     }
     if (cfg.yamlTitleAlias) {
-        const r = applyYamlTitleAlias(fmOut, has, body, opts?.fileName);
+        const r = applyYamlTitleAlias(fmOut, has, body, opts?.fileName, options);
         fmOut = r.fmLines;
         has = r.has;
     }
@@ -2519,8 +2807,8 @@ export function lintMarkdown(text: string, cfgIn: Partial<LinterConfig> | null |
         fmOut = r.fmLines;
         has = r.has;
     }
-    if (has && cfg.forceYamlEscape) fmOut = applyForceYamlEscape(fmOut, cfg.options || defaultLinterOptions());
-    if (has && cfg.escapeYamlSpecialCharacters) fmOut = applyEscapeYamlSpecialCharacters(fmOut);
+    if (has && cfg.forceYamlEscape) fmOut = applyForceYamlEscape(fmOut, options);
+    if (has && cfg.escapeYamlSpecialCharacters) fmOut = applyEscapeYamlSpecialCharacters(fmOut, options.escapeYamlSingleLineArrays);
 
     let outLines: string[];
     if (has) {
