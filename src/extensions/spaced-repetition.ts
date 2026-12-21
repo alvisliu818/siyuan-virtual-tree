@@ -16,6 +16,7 @@ import {walkFiles, collectScanRoots} from "../utils/wikilink";
 type SrsDirection = "forward" | "reverse" | "note";
 type SrsGrade = "again" | "hard" | "good" | "easy";
 type SrsCardOrder = "due-first" | "due-first-random" | "new-first" | "random";
+type SrsDeckOrder = "sequential" | "random";
 
 interface SrsSettings {
     algorithm: "sm2" | "fsrs";
@@ -24,11 +25,13 @@ interface SrsSettings {
     convertFoldersToDecks: boolean;
     burySiblingCards: boolean;
     cardOrder: SrsCardOrder;
+    deckOrder: SrsDeckOrder;
     showContext: boolean;
     showIntervalInButtons: boolean;
     convertHighlightsToClozes: boolean;
     convertBoldTextToClozes: boolean;
     convertCurlyBracketsToClozes: boolean;
+    convertClozePatternsToInputs: boolean;
     clozePatterns: string[];
     singleLineSeparator: string;
     singleLineReversedSeparator: string;
@@ -90,6 +93,7 @@ interface SrsCard {
     elapsedDays?: number;
     learningSteps?: number;
     group?: string;
+    cloze?: boolean;
 }
 
 interface DayStats {
@@ -160,11 +164,13 @@ const DEFAULT_SETTINGS: SrsSettings = {
     convertFoldersToDecks: false,
     burySiblingCards: false,
     cardOrder: "due-first",
+    deckOrder: "sequential",
     showContext: true,
     showIntervalInButtons: true,
     convertHighlightsToClozes: true,
     convertBoldTextToClozes: true,
     convertCurlyBracketsToClozes: true,
+    convertClozePatternsToInputs: false,
     clozePatterns: [],
     singleLineSeparator: "::",
     singleLineReversedSeparator: ":::",
@@ -315,6 +321,7 @@ function normalizeSettings(raw: any): SrsSettings {
         return list(key);
     };
     const order = ["due-first", "due-first-random", "new-first", "random"].includes(String(s.cardOrder)) ? String(s.cardOrder) as SrsCardOrder : DEFAULT_SETTINGS.cardOrder;
+    const deckOrder: SrsDeckOrder = s.deckOrder === "random" ? "random" : "sequential";
     const sep = (key: keyof SrsSettings) => {
         const v = typeof s[key] === "string" ? s[key].trim() : "";
         return v || String(DEFAULT_SETTINGS[key]);
@@ -332,11 +339,13 @@ function normalizeSettings(raw: any): SrsSettings {
         convertFoldersToDecks: bool("convertFoldersToDecks"),
         burySiblingCards: bool("burySiblingCards"),
         cardOrder: order,
+        deckOrder,
         showContext: bool("showContext"),
         showIntervalInButtons: bool("showIntervalInButtons"),
         convertHighlightsToClozes: bool("convertHighlightsToClozes"),
         convertBoldTextToClozes: bool("convertBoldTextToClozes"),
         convertCurlyBracketsToClozes: bool("convertCurlyBracketsToClozes"),
+        convertClozePatternsToInputs: bool("convertClozePatternsToInputs"),
         clozePatterns: parseList(s.clozePatterns),
         singleLineSeparator: sep("singleLineSeparator"),
         singleLineReversedSeparator: sep("singleLineReversedSeparator"),
@@ -419,6 +428,7 @@ export async function initSpacedRepetition(plugin: Plugin): Promise<void> {
                         elapsedDays: Number.isFinite(Number(c.elapsedDays)) ? Number(c.elapsedDays) : undefined,
                         learningSteps: Number.isFinite(Number(c.learningSteps)) ? Number(c.learningSteps) : undefined,
                         group: typeof c.group === "string" ? c.group : undefined,
+                        cloze: c.cloze === true ? true : undefined,
                     } as SrsCard;
                 });
             }
@@ -485,7 +495,7 @@ function makeCard(
     path: string,
     question: string,
     answer: string,
-    opts: {deck?: string; context?: string; direction?: SrsDirection; idPrefix?: string; group?: string; stableKey?: string} = {},
+    opts: {deck?: string; context?: string; direction?: SrsDirection; idPrefix?: string; group?: string; stableKey?: string; cloze?: boolean} = {},
 ): SrsCard {
     const q = question.trim();
     const a = answer.trim();
@@ -506,6 +516,7 @@ function makeCard(
         context: String(opts.context || "").trim(),
         direction,
         group: opts.group || `${path}|${q}`,
+        cloze: opts.cloze === true ? true : undefined,
     };
 }
 
@@ -663,6 +674,24 @@ function renderClozeText(text: string, matches: ClozeMatch[], hide: Set<ClozeMat
     return out;
 }
 
+function renderClozeQuestionHtml(question: string, asInput: boolean): string {
+    if (!asInput) return esc(question).replace(/\n/g, "<br>");
+    let out = "";
+    let pos = 0;
+    let idx = 0;
+    const re = /\[([^\]\n]*)\]/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(question))) {
+        out += esc(question.slice(pos, m.index)).replace(/\n/g, "<br>");
+        const hint = m[1];
+        out += `<input class="b3-text-field syfe-srs__clozeinput" type="text" size="8" data-srs-cloze="${idx++}" aria-label="填写挖空答案" autocomplete="off">`;
+        if (hint && hint !== "...") out += `<span class="syfe-srs__clozehint">[${esc(hint)}]</span>`;
+        pos = m.index + m[0].length;
+    }
+    out += esc(question.slice(pos)).replace(/\n/g, "<br>");
+    return out;
+}
+
 function expandClozes(text: string, ctx: ParseContext): {question: string; answer: string}[] {
     const matches: ClozeMatch[] = [];
     for (const re of ctx.clozePatterns) {
@@ -740,9 +769,10 @@ function parseCards(content: string, path: string, ctx: ParseContext): SrsCard[]
         direction: SrsDirection = "forward",
         idPrefix = "",
         group = "",
+        cloze = false,
     ) => {
         if (!q.trim() || !a.trim()) return;
-        const card = makeCard(path, q, a, {deck, context, direction, idPrefix, group});
+        const card = makeCard(path, q, a, {deck, context, direction, idPrefix, group, cloze});
         if (seen.has(card.id)) return;
         seen.add(card.id);
         cards.push(card);
@@ -753,7 +783,7 @@ function parseCards(content: string, path: string, ctx: ParseContext): SrsCard[]
     };
     const addCloze = (text: string, deck: string, context: string, group: string) => {
         for (const item of expandClozes(text, ctx)) {
-            add(item.question, item.answer, deck, context, "forward", "cloze", group);
+            add(item.question, item.answer, deck, context, "forward", "cloze", group, true);
         }
     };
 
@@ -1108,6 +1138,7 @@ export async function refreshSpacedRepetition(plugin: Plugin): Promise<{total: n
             context: card.context || old.context || "",
             direction: card.direction || old.direction || "forward",
             group: card.group || old.group || `${card.path}|${card.question}`,
+            cloze: card.cloze === true || old.cloze === true ? true : undefined,
             ease: card.direction === "note" ? ((old.ease || 0) < 10 ? (old.ease || 2.5) * 100 : old.ease) : old.ease,
         } : card;
         const override = state.overrides[card.id];
@@ -1705,6 +1736,7 @@ function renderSettingsHtml(root: HTMLElement): void {
         <label class="syfe-srs__setfield">每日起始时间（HH:MM:SS）<input class="b3-text-field" id="syfe-srs-set-startofday" type="text" placeholder="00:00:00"></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-loadbalance"> 启用负载均衡</label>
         <label class="syfe-srs__setfield">复习顺序<select class="b3-select" id="syfe-srs-set-order"><option value="due-first">到期优先（顺序）</option><option value="due-first-random">到期优先（乱序）</option><option value="new-first">新卡片优先</option><option value="random">全部乱序</option></select></label>
+        <label class="syfe-srs__setfield">牌组顺序<select class="b3-select" id="syfe-srs-set-deckorder"><option value="sequential">按牌组顺序完成</option><option value="random">每个牌组完成后随机下一组</option></select></label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-context"> 显示卡片上下文</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-intervals"> 评分按钮显示下次间隔</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-folders"> 将文件夹转换为牌组</label>
@@ -1726,6 +1758,7 @@ function renderSettingsHtml(root: HTMLElement): void {
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-highlight"> 将 ==高亮== 转为挖空</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-bold"> 将 **粗体** 转为挖空</label>
         <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-curly"> 将 {{大括号}} 转为挖空</label>
+        <label class="syfe-srs__setfield syfe-srs__setcheck"><input type="checkbox" id="syfe-srs-set-clozeinput"> 挖空卡正面显示输入框</label>
         <label class="syfe-srs__setfield">自定义挖空模式（每行一个，如 {{[c123::]answer[::hint]}}）<textarea class="b3-text-field syfe-srs__settext" id="syfe-srs-set-cloze" rows="2"></textarea></label>
         <label class="syfe-srs__setfield">卡片宽度（% 窗口宽，20–100）<input class="b3-text-field" id="syfe-srs-set-width" type="number" min="20" max="100"></label>
         <label class="syfe-srs__setfield">卡片高度（% 窗口高，20–100）<input class="b3-text-field" id="syfe-srs-set-height" type="number" min="20" max="100"></label>
@@ -1758,6 +1791,7 @@ function renderSettingsHtml(root: HTMLElement): void {
     setInputValue(root, "syfe-srs-set-startofday", s.startOfDay);
     setInputChecked(root, "syfe-srs-set-loadbalance", s.loadBalance);
     setInputValue(root, "syfe-srs-set-order", s.cardOrder);
+    setInputValue(root, "syfe-srs-set-deckorder", s.deckOrder);
     setInputChecked(root, "syfe-srs-set-context", s.showContext);
     setInputChecked(root, "syfe-srs-set-intervals", s.showIntervalInButtons);
     setInputChecked(root, "syfe-srs-set-folders", s.convertFoldersToDecks);
@@ -1779,6 +1813,7 @@ function renderSettingsHtml(root: HTMLElement): void {
     setInputChecked(root, "syfe-srs-set-highlight", s.convertHighlightsToClozes);
     setInputChecked(root, "syfe-srs-set-bold", s.convertBoldTextToClozes);
     setInputChecked(root, "syfe-srs-set-curly", s.convertCurlyBracketsToClozes);
+    setInputChecked(root, "syfe-srs-set-clozeinput", s.convertClozePatternsToInputs);
     setInputValue(root, "syfe-srs-set-cloze", s.clozePatterns.join("\n"));
     setInputValue(root, "syfe-srs-set-width", s.flashcardWidthPercentage);
     setInputValue(root, "syfe-srs-set-height", s.flashcardHeightPercentage);
@@ -1811,6 +1846,7 @@ function collectSettingsForm(root: HTMLElement): SrsSettings {
         startOfDay: val("syfe-srs-set-startofday"),
         loadBalance: chk("syfe-srs-set-loadbalance"),
         cardOrder: val("syfe-srs-set-order"),
+        deckOrder: val("syfe-srs-set-deckorder") === "random" ? "random" : "sequential",
         showContext: chk("syfe-srs-set-context"),
         showIntervalInButtons: chk("syfe-srs-set-intervals"),
         convertFoldersToDecks: chk("syfe-srs-set-folders"),
@@ -1832,6 +1868,7 @@ function collectSettingsForm(root: HTMLElement): SrsSettings {
         convertHighlightsToClozes: chk("syfe-srs-set-highlight"),
         convertBoldTextToClozes: chk("syfe-srs-set-bold"),
         convertCurlyBracketsToClozes: chk("syfe-srs-set-curly"),
+        convertClozePatternsToInputs: chk("syfe-srs-set-clozeinput"),
         clozePatterns: parseList(val("syfe-srs-set-cloze")),
         flashcardWidthPercentage: Number(val("syfe-srs-set-width")),
         flashcardHeightPercentage: Number(val("syfe-srs-set-height")),
@@ -2215,7 +2252,7 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
         cardEl.innerHTML = `<div class="syfe-srs__meta"><span class="syfe-srs__deckbadge">${esc(current.deck || DEFAULT_DECK)}</span>${kindBadge}${algoBadge}
             <span class="syfe-srs__due">${cram ? "Cram · 不改排期" : `到期 ${esc(fmtDue(current.due))}`}</span></div>` +
             (state.settings.showContext && current.context ? `<div class="syfe-srs__context">${esc(current.context)}</div>` : "") +
-            `<div class="syfe-srs__q">${esc(current.question).replace(/\n/g, "<br>")}</div>` +
+            `<div class="syfe-srs__q">${renderClozeQuestionHtml(current.question, !revealed && current.cloze === true && state.settings.convertClozePatternsToInputs)}</div>` +
             (revealed ? `<div class="syfe-srs__a">${esc(current.answer).replace(/\n/g, "<br>")}</div>` : "") +
             infoHtml;
         revealBtn.disabled = revealed || editing;
@@ -2253,16 +2290,32 @@ export function openSpacedRepetitionDialog(plugin: Plugin, opts: SrsOpenOptions 
                 return true;
             });
             const order = state.settings.cardOrder;
-            if (order === "due-first-random" || order === "random") {
+            const orderCards = (cards: SrsCard[]): SrsCard[] => {
+                if (order === "due-first-random") return shuffle(cards);
+                if (order === "new-first") {
+                    return [...cards].sort((a, b) => {
+                        const na = cardState(a) === 0 ? 0 : 1;
+                        const nb = cardState(b) === 0 ? 0 : 1;
+                        return na - nb || a.due - b.due;
+                    });
+                }
+                return [...cards].sort((a, b) => a.due - b.due);
+            };
+            if (order === "random") {
+                // EveryCardRandomDeckAndCard：按卡片数量加权随机牌组并随机卡片，等价于全池均匀打乱
                 queue = shuffle(dedup);
-            } else if (order === "new-first") {
-                queue = [...dedup].sort((a, b) => {
-                    const na = cardState(a) === 0 ? 0 : 1;
-                    const nb = cardState(b) === 0 ? 0 : 1;
-                    return na - nb || a.due - b.due;
-                });
             } else {
-                queue = [...dedup].sort((a, b) => a.due - b.due);
+                const byDeck = new Map<string, SrsCard[]>();
+                for (const card of dedup) {
+                    const key = card.deck || DEFAULT_DECK;
+                    const list = byDeck.get(key) || [];
+                    list.push(card);
+                    byDeck.set(key, list);
+                }
+                let decks = Array.from(byDeck.keys()).sort((a, b) => a.localeCompare(b, "zh-CN"));
+                // PrevDeckComplete_Random：当前牌组完成后从剩余牌组中均匀随机选下一组（等价随机排列）
+                if (state.settings.deckOrder === "random") decks = shuffle(decks);
+                queue = decks.flatMap(deck => orderCards(byDeck.get(deck) || []));
             }
         }
         editing = false;

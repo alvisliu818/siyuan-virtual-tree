@@ -15969,6 +15969,25 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     font-weight: 600;
 }
 
+.syfe-srs__clozeinput {
+    display: inline-block;
+    width: auto;
+    min-width: 72px;
+    max-width: 240px;
+    margin: 0 2px;
+    padding: 2px 6px;
+    font-size: 16px;
+    font-weight: 500;
+    vertical-align: baseline;
+}
+
+.syfe-srs__clozehint {
+    margin-left: 2px;
+    color: var(--b3-theme-on-surface-light);
+    font-size: 14px;
+    font-weight: 400;
+}
+
 .syfe-srs__a {
     width: 100%;
     padding-top: 16px;

@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.361 参考 my obsidian（参考完成 2026-12-22 03:12，仓库 `obsidian-my-obsidian` 0.2.53 提交 `49c6f4bd3`；按功能并入现有源码，不新增模块目录）补齐 spaced-repetition 牌组顺序与挖空输入**：
+- **牌组顺序（`src/extensions/spaced-repetition.ts`）**：`SrsSettings` 新增 `deckOrder`（`sequential` 顺序完成 / `random` 每个牌组完成后随机下一组，默认 `sequential`）；`buildQueue` 对非全局乱序队列按牌组分组，顺序模式按牌组名依次完成当前牌组，随机模式等价参考「当前牌组完成后从剩余牌组均匀随机选择」，牌组内继续遵循到期优先/乱序/新卡优先，全部乱序保持全局均匀打乱（等价 `EveryCardRandomDeckAndCard`）。
+- **挖空输入框（`src/extensions/spaced-repetition.ts`、`src/index.scss`）**：`SrsSettings` 新增 `convertClozePatternsToInputs`（默认 `false`）；挖空卡记录 `cloze` 标记，开启后未揭示时把题面中的 `[提示]` 占位渲染为文本输入框并保留提示文本，揭示答案后恢复原题面；设置页新增「牌组顺序」「挖空卡正面显示输入框」控件并持久化回显。
+- **参考口径与未参考差异**：参考模块 `modules/spaced-repetition` 1.15.4；`reviewReminderBounceDock`/ribbon/状态栏/文件菜单为 Obsidian 宿主专属项；`cardCommentOnSameLine`、`useCalloutsForSchedulingComments` 依赖参考将排期写回行内注释，目标沿用 `srs.json` 独立排期存储；`reviewButtonDelay`、`deleteTagsOnSchedulingDataDeletion`、`randomizeCardOrder` 在参考源码中仅为保留设置字段、无实际业务调用。
 - **0.6.360 参考 my obsidian（参考完成 2026-12-22 03:05，仓库 `obsidian-my-obsidian` 0.2.53 提交 `49c6f4bd3`；按功能并入现有源码，不新增模块目录）补齐 advanced-canvas 画布锁定持久化与演示缩放开关**：
   - **缩放/平移锁定持久化（`src/tabs/canvas-tab.ts`）**：`CanvasUiSettings` 新增 `disableZoom`、`disablePan`（默认 `false`，读完配置做布尔归一）；打开画布时用设置初始化 `lockZoom`/`lockPan`，画布设置页新增「默认锁定缩放」「默认锁定平移」复选框，保存后立即同步锁状态；工具栏「锁缩放」「锁平移」切换时写回 `localStorage`，重开画布保持锁定状态。
   - **演示最大缩放倍率豁免（`src/tabs/canvas-tab.ts`）**：`CanvasUiSettings` 新增 `useUnclampedZoomWhilePresenting`（默认 `false`）；开启后演示渲染使用上限 10 而不是 `presentMaxZoom` 截断，设置页新增「演示时不受最大缩放倍率限制」复选框并持久化回显。
