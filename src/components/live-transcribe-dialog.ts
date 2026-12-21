@@ -14,6 +14,7 @@ import {
     type LiveTranscribeSink,
 } from "../utils/audio-live-transcribe";
 import {insertMarkdownIntoVisibleEditableTab} from "../tabs/markdown-tab";
+import {listCapturableWindows} from "../utils/live-window-capture";
 
 function esc(value: unknown): string {
     return String(value ?? "").replace(/[&<>"']/g, ch => ({
@@ -64,6 +65,14 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
                 </div>
                 <div class="syfe-live-transcribe__confighint">实时转写只在本机运行：自动启动 <code>whisper-server.exe</code>（约 10 秒加载模型），按停顿把麦克风语音切成句子上屏；不会上传任何音频。</div>
             </details>
+            <div class="syfe-live-transcribe__window" id="syfe-live-window-row">
+                <label class="syfe-live-transcribe__window-toggle"><input type="checkbox" id="syfe-live-window-enabled"> 允许截屏窗口</label>
+                <select class="b3-select syfe-live-transcribe__window-select" id="syfe-live-window-name" title="选择要截图的窗口；点击「截屏」会截取该窗口 PNG 并作为一行插入转写">
+                    <option value="">（未选择窗口）</option>
+                </select>
+                <button class="b3-button b3-button--outline" id="syfe-live-window-refresh" type="button">刷新窗口</button>
+                <button class="b3-button b3-button--outline" id="syfe-live-screenshot" type="button" disabled>截屏</button>
+            </div>
             <div class="syfe-live-transcribe__transcript" id="syfe-live-transcript">
                 <div class="syfe-live-transcribe__empty" id="syfe-live-empty">点击「开始实时转写」，开始说话；说完一句稍停，文字会出现在这里。</div>
                 <div class="syfe-live-transcribe__lines" id="syfe-live-lines"></div>
@@ -84,6 +93,10 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
     const modelInput = el.querySelector("#syfe-live-model") as HTMLInputElement;
     const langInput = el.querySelector("#syfe-live-language") as HTMLInputElement;
     const timeoutInput = el.querySelector("#syfe-live-timeout") as HTMLInputElement;
+    const windowEnabledCheck = el.querySelector("#syfe-live-window-enabled") as HTMLInputElement;
+    const windowSelect = el.querySelector("#syfe-live-window-name") as HTMLSelectElement;
+    const windowRefreshBtn = el.querySelector("#syfe-live-window-refresh") as HTMLButtonElement;
+    const screenshotBtn = el.querySelector("#syfe-live-screenshot") as HTMLButtonElement;
     const transcriptEl = el.querySelector("#syfe-live-transcript") as HTMLElement;
     const emptyEl = el.querySelector("#syfe-live-empty") as HTMLElement;
     const linesEl = el.querySelector("#syfe-live-lines") as HTMLElement;
@@ -95,6 +108,28 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
     let controller: LiveTranscribeController | null = null;
     let state: LiveSessionState = "idle";
     let logLines: string[] = [];
+
+    const syncScreenshotControls = () => {
+        const enabled = windowEnabledCheck.checked && windowSelect.value.trim() !== "";
+        windowSelect.disabled = !windowEnabledCheck.checked || state === "starting" || state === "stopping";
+        screenshotBtn.disabled = !(state === "listening" && enabled);
+    };
+
+    const populateWindowOptions = async (selectedName: string) => {
+        const wanted = String(selectedName || "").trim();
+        let windows: Array<{id: string; name: string}> = [];
+        try {
+            windows = await listCapturableWindows();
+        } catch {
+            windows = [];
+        }
+        const names = Array.from(new Set(windows.map(w => w.name).filter(Boolean)));
+        if (wanted && !names.includes(wanted)) names.unshift(wanted);
+        windowSelect.innerHTML = `<option value="">（未选择窗口）</option>` +
+            names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join("");
+        windowSelect.value = wanted;
+        syncScreenshotControls();
+    };
 
     const appendLog = (message: string) => {
         logLines.push(String(message || ""));
@@ -133,6 +168,7 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
                 ? (next === "stopping" ? "正在停止…" : "停止并输出")
                 : "开始实时转写";
             startBtn.disabled = next === "starting";
+            syncScreenshotControls();
         },
     };
 
@@ -143,7 +179,18 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
             localWhisperModelPath: modelInput.value.trim(),
             localWhisperTimeoutMinutes: Number(timeoutInput.value),
             language: langInput.value.trim(),
+            liveMarkerScreenshotEnabled: windowEnabledCheck.checked,
+            liveMarkerWindowName: windowSelect.value.trim(),
         });
+    };
+
+    const persistCaptureConfig = async (): Promise<void> => {
+        readConfig();
+        try {
+            activeSettings = await saveAudioTranscribeSettings(plugin, activeSettings);
+        } catch (error) {
+            appendLog(`保存截屏设置失败：${error instanceof Error ? error.message : String(error)}`);
+        }
     };
 
     const persistConfig = async (): Promise<boolean> => {
@@ -194,6 +241,8 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
                 localWhisperModelPath: activeSettings.localWhisperModelPath,
                 localWhisperTimeoutMinutes: activeSettings.localWhisperTimeoutMinutes,
                 language: activeSettings.language,
+                liveMarkerScreenshotEnabled: activeSettings.liveMarkerScreenshotEnabled,
+                liveMarkerWindowName: activeSettings.liveMarkerWindowName,
             }));
         }
         controller.setSink(sink);
@@ -239,12 +288,45 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
         }
     });
 
+    windowEnabledCheck.addEventListener("change", () => {
+        activeSettings = normalizeAudioTranscribeSettings({
+            ...activeSettings,
+            liveMarkerScreenshotEnabled: windowEnabledCheck.checked,
+            liveMarkerWindowName: windowSelect.value.trim(),
+        });
+        syncScreenshotControls();
+        void persistCaptureConfig();
+    });
+    windowSelect.addEventListener("change", () => {
+        activeSettings = normalizeAudioTranscribeSettings({
+            ...activeSettings,
+            liveMarkerScreenshotEnabled: windowEnabledCheck.checked,
+            liveMarkerWindowName: windowSelect.value.trim(),
+        });
+        syncScreenshotControls();
+        void persistCaptureConfig();
+    });
+    windowRefreshBtn.addEventListener("click", () => {
+        void populateWindowOptions(windowSelect.value.trim());
+    });
+    screenshotBtn.addEventListener("click", async () => {
+        if (!controller) {
+            appendLog("请先开始实时转写再截屏");
+            return;
+        }
+        readConfig();
+        await controller.captureScreenshot();
+        renderLines();
+    });
+
     void loadAudioTranscribeSettings(plugin).then(settings => {
         activeSettings = normalizeAudioTranscribeSettings(settings);
         binInput.value = activeSettings.localWhisperBinaryPath;
         modelInput.value = activeSettings.localWhisperModelPath;
         langInput.value = activeSettings.language;
         timeoutInput.value = String(activeSettings.localWhisperTimeoutMinutes);
+        windowEnabledCheck.checked = activeSettings.liveMarkerScreenshotEnabled;
+        void populateWindowOptions(activeSettings.liveMarkerWindowName);
         if (!activeSettings.localWhisperBinaryPath || !activeSettings.localWhisperModelPath) {
             configEl.open = true;
             appendLog("尚未配置本地 whisper.cpp：请填写 whisper-cli 与模型路径后开始");
@@ -255,6 +337,7 @@ export function openLiveTranscribeDialog(plugin: any): Dialog {
     }).catch(error => {
         appendLog(`读取设置失败：${error instanceof Error ? error.message : String(error)}`);
     });
+    syncScreenshotControls();
 
     const originalDestroy = dialog.destroy.bind(dialog);
     dialog.destroy = () => {

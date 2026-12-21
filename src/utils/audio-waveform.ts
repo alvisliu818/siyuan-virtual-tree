@@ -17,9 +17,27 @@ export interface WaveformExtractionResult {
     channels: number;
 }
 
-export const WAVEFORM_BUCKETS = 512;
-const MAX_WAVEFORM_BYTES = 160 * 1024 * 1024;
-const MAX_CACHE_ENTRIES = 24;
+export const WAVEFORM_BUCKETS = 1024;
+/** 波形只取幅度包络，用低采样率离线上下文解码可避免长录音产生数百 MB 原生 PCM。 */
+export const WAVEFORM_DECODE_SAMPLE_RATE = 8000;
+const MAX_WAVEFORM_BYTES = 1024 * 1024 * 1024;
+const MAX_CACHE_ENTRIES = 64;
+
+let waveformDecodeContext: OfflineAudioContext | null = null;
+
+async function decodeForWaveform(data: ArrayBuffer): Promise<AudioBuffer> {
+    const Offline = (window as any).OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+    if (Offline) {
+        const ctx = waveformDecodeContext || (waveformDecodeContext = new Offline(1, 1, WAVEFORM_DECODE_SAMPLE_RATE));
+        try {
+            return await ctx.decodeAudioData(data.slice(0));
+        } catch (e: any) {
+            throw new Error(`音频解码失败：${e?.message || e}`);
+        }
+    }
+    // 平台缺少 OfflineAudioContext 时回退到实时上下文解码（正确性不依赖采样率）
+    return await decodeAudioBuffer(data);
+}
 
 function defaultYield(): Promise<void> {
     return new Promise(resolve => window.setTimeout(resolve, 0));
@@ -115,7 +133,7 @@ export function waveformContentKey(path: string, bytes: Uint8Array): string {
     return `${path}:${len}:${(hash >>> 0).toString(36)}`;
 }
 
-/** 最多解码并计算固定 512 桶峰值；超大文件直接拒绝，调用方回退到普通播放条。 */
+/** 最多解码并计算固定 1024 桶峰值；超大文件直接拒绝，调用方回退到普通播放条。 */
 export async function extractWaveformPeaks(
     data: ArrayBuffer,
     bucketCount = WAVEFORM_BUCKETS,
@@ -123,7 +141,7 @@ export async function extractWaveformPeaks(
 ): Promise<WaveformExtractionResult> {
     if (!data || data.byteLength <= 0) throw new Error("音频为空");
     if (data.byteLength > MAX_WAVEFORM_BYTES) throw new Error("音频文件过大，已跳过波形生成");
-    const buffer = await decodeAudioBuffer(data);
+    const buffer = await decodeForWaveform(data);
     const channels: Float32Array[] = [];
     for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
     const peaks = await computeWaveformPeaksProgressive(channels, bucketCount, options);

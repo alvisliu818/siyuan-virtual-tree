@@ -479,11 +479,52 @@ import {
     formatLiveLine,
     formatMarkerTag,
     isLikelyHallucination,
+    LiveTranscribeController,
     longestCommonPrefix,
     PauseSegmenter,
     resolveWhisperServerPath,
 } from "./utils/audio-live-transcribe";
 import {openAudioTranscribeQueueDialog} from "./components/audio-transcribe-queue-dialog";
+import {
+    audioCliBool,
+    audioCliHelp,
+    audioCliNumber,
+    formatAudioCliInfo,
+    parseAudioCliArgs,
+    parseSpeakerMapSpec,
+    type AudioCliResult,
+} from "./utils/audio-cli";
+import {
+    buildPcmWavBlob,
+    normalizePcmCaptureMeta,
+    normalizeRecorderWavFormat,
+    PCM_WORKLET_BUFFER_FRAMES,
+    PCM_WORKLET_PROCESSOR_NAME,
+    PcmCaptureRecorder,
+    pcmWavHeaderFor,
+    type PcmWavMeta,
+} from "./utils/audio-pcm-capture";
+import {
+    captureWindowByName,
+    LIVE_SCREENSHOT_HEIGHT,
+    LIVE_SCREENSHOT_WIDTH,
+    liveScreenshotFileName,
+    normalizeCapturableWindows,
+} from "./utils/live-window-capture";
+import {
+    appendRecoveryChunk,
+    createRecoverySession,
+    deleteRecoverySession,
+    findLatestRecoverableSession,
+} from "./utils/media-recording-recovery";
+import {
+    downsamplePeaks,
+    extractWaveformPeaks,
+    WaveformPeakCache,
+    WAVEFORM_BUCKETS,
+    WAVEFORM_DECODE_SAMPLE_RATE,
+    waveformContentKey,
+} from "./utils/audio-waveform";
 import {
     AUDIO_TRANSCRIBE_QUEUE_KEY,
     AUDIO_TRANSCRIBE_QUEUE_VERSION,
@@ -7877,9 +7918,444 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         };
     }
 
+    // 命令/脚本用:等价 audio-recorder CLI（info/convert/split/cleanup/transcribe/speakers/help）
+    async runAudioCliCommand(input: string | Record<string, unknown>): Promise<AudioCliResult> {
+        let parsed: ReturnType<typeof parseAudioCliArgs>;
+        try {
+            parsed = parseAudioCliArgs(input as any);
+        } catch (error: any) {
+            return {ok: false, command: "help", output: error?.message || String(error)};
+        }
+        const command = parsed.command;
+        const args = parsed.args;
+        if (command === "help" || audioCliBool(args.help, false)) {
+            return {ok: true, command: "help", output: audioCliHelp()};
+        }
+        if (!["info", "convert", "split", "cleanup", "transcribe", "speakers"].includes(command)) {
+            return {ok: false, command, output: `未知命令：${command}。支持的音频 CLI 命令：info、convert、split、cleanup、transcribe、speakers、help`};
+        }
+        const strArg = (key: string): string => {
+            const value = args[key];
+            return typeof value === "string" ? value.trim() : "";
+        };
+        const path = strArg("path") || strArg("audioPath") || strArg("file") || parsed.positionals.find(item => !!item && !item.includes("=")) || "";
+        if (!path) {
+            return {ok: false, command, output: "缺少音频路径：用法见 runAudioCliCommand(\"help\")"};
+        }
+        const outDir = strArg("outDir") || strArg("outputDir") || strArg("outdir") || undefined;
+        const channelMode = strArg("channel") || strArg("channels") || strArg("channelMode") || undefined;
+        const wavFormat = strArg("wavFormat") || strArg("wavformat") || undefined;
+        try {
+            if (command === "info") {
+                const info = await inspectAudioFileImpl(this as any, path);
+                return {
+                    ok: true,
+                    command,
+                    output: formatAudioFileInfoImpl(info),
+                    data: info,
+                };
+            }
+            if (command === "convert") {
+                const format = (strArg("format") || strArg("to") || "wav").toLowerCase();
+                if (format === "wav") {
+                    const res = await runAudioConvertWav(path, outDir, channelMode || "source", wavFormat || "int16");
+                    return {
+                        ok: true,
+                        command,
+                        output: `已转换为 WAV：${res.path}（${res.bytes.length} 字节）`,
+                        data: {path: res.path, bytes: res.bytes.length, format: "wav", wavFormat: normalizeWavSampleFormat(wavFormat || "int16")},
+                    };
+                }
+                let bitrate: number | undefined;
+                const rawBitrate = args.bitrate;
+                if (rawBitrate !== undefined && rawBitrate !== true) {
+                    const text = String(rawBitrate).trim().toLowerCase();
+                    if (text.endsWith("k")) {
+                        const k = Number(text.slice(0, -1));
+                        if (Number.isFinite(k)) bitrate = Math.round(k * 1000);
+                    } else if (text.endsWith("kbps")) {
+                        const k = Number(text.slice(0, -4));
+                        if (Number.isFinite(k)) bitrate = Math.round(k * 1000);
+                    } else {
+                        bitrate = audioCliNumber(rawBitrate, 0) || undefined;
+                    }
+                }
+                const res = await runAudioConvertFormat(path, format, outDir, channelMode ? {channelMode, bitrate} : {bitrate});
+                return {
+                    ok: true,
+                    command,
+                    output: `已转换为 ${res.format.toUpperCase()}：${res.path}（${res.bytes.length} 字节）`,
+                    data: {path: res.path, bytes: res.bytes.length, format: res.format, mime: res.mime, bitrate: res.bitrate},
+                };
+            }
+            if (command === "split") {
+                let paths: string[];
+                const cutsRaw = strArg("cuts");
+                if (cutsRaw) {
+                    const cuts = cutsRaw.split(",").map((text, index) => {
+                        const seconds = Number(text.trim());
+                        return {startSeconds: seconds, title: `章节 ${index + 1}`};
+                    }).filter(cut => Number.isFinite(cut.startSeconds) && cut.startSeconds >= 0);
+                    if (!cuts.length) return {ok: false, command, output: "--cuts 需为逗号分隔的秒数，例如 --cuts=0,30,60"};
+                    paths = await runAudioSplitFileByCuts(path, cuts, outDir, wavFormat || "int16");
+                } else {
+                    const minutes = args.minutes !== undefined ? audioCliNumber(args.minutes, 0) : 0;
+                    const seconds = args.seconds !== undefined || args.partSeconds !== undefined
+                        ? audioCliNumber(args.seconds ?? args.partSeconds, 0)
+                        : (minutes > 0 ? minutes * 60 : 0);
+                    if (!(seconds > 0)) return {ok: false, command, output: "split 需要 --seconds=60 / --minutes=1 或 --cuts=0,30,60"};
+                    paths = await runAudioSplitFile(path, seconds, outDir, wavFormat || "int16");
+                }
+                return {
+                    ok: true,
+                    command,
+                    output: `已切分为 ${paths.length} 个 WAV：\n${paths.join("\n")}`,
+                    data: {paths, count: paths.length, wavFormat: normalizeWavSampleFormat(wavFormat || "int16")},
+                };
+            }
+            if (command === "cleanup") {
+                const base = normalizeAudioCleanupConfig((this as any).config || {});
+                const readStageValue = (key: string, fallbackEnabled: boolean, fallbackValue: number) => {
+                    const raw = args[key];
+                    if (raw === undefined) return {enabled: fallbackEnabled, value: fallbackValue};
+                    if (raw === true) return {enabled: true, value: fallbackValue};
+                    const text = String(raw).trim().toLowerCase();
+                    if (text === "on" || text === "true") return {enabled: true, value: fallbackValue};
+                    if (text === "off" || text === "false") return {enabled: false, value: fallbackValue};
+                    const n = Number(text);
+                    if (!Number.isFinite(n)) return {enabled: fallbackEnabled, value: fallbackValue};
+                    return {enabled: true, value: n};
+                };
+                const highPass = readStageValue("highpass", base.highPass.enabled, base.highPass.hz);
+                const gate = readStageValue("gate", base.gate.enabled, base.gate.thresholdDb);
+                const level = readStageValue("level", base.leveling.enabled, base.leveling.makeupDb);
+                const configInput = {
+                    highPass: {enabled: highPass.enabled, hz: highPass.value},
+                    gate: {enabled: gate.enabled, thresholdDb: gate.value},
+                    leveling: {enabled: level.enabled, makeupDb: level.value},
+                    channelMode: channelMode || "source",
+                };
+                const normalized = normalizeAudioCleanupConfig(configInput);
+                if (!audioCleanupHasActiveChange(normalized)) {
+                    return {ok: false, command, output: "所有清理阶段均已关闭：请打开 highpass / gate / level 之一或选择单声道降混"};
+                }
+                const deleteSource = audioCliBool(args.del, false) || audioCliBool(args.delete, false)
+                    || String(args.source ?? "").trim().toLowerCase() === "delete";
+                if (deleteSource) {
+                    const res = await runAudioCleanupFlowTask(this as any, path, configInput, {
+                        outDir,
+                        deleteSource: true,
+                        linkNote: true,
+                        linkAction: "replace",
+                        wavFormat: wavFormat || "int16",
+                    });
+                    return {
+                        ok: true,
+                        command,
+                        output: `已清理：${res.outputPath}；源文件${res.sourceKept ? "保留" : "已删除"}；链接笔记 ${res.linkedNotePaths.length} 篇`,
+                        data: {
+                            path: res.outputPath,
+                            bytes: res.bytes,
+                            sourceKept: res.sourceKept,
+                            linkedNotePaths: res.linkedNotePaths,
+                            config: res.config,
+                            duration: res.duration,
+                            sampleRate: res.sampleRate,
+                            channels: res.channels,
+                        },
+                    };
+                }
+                const res = await runAudioCleanupProcessedFile(path, configInput, outDir, {wavFormat: wavFormat || "int16"});
+                return {
+                    ok: true,
+                    command,
+                    output: `已清理：${res.path}（${res.bytes.length} 字节）`,
+                    data: {path: res.path, bytes: res.bytes.length, config: res.config, duration: res.duration, sampleRate: res.sampleRate, channels: res.channels},
+                };
+            }
+            if (command === "transcribe") {
+                const overrides: Record<string, any> = {};
+                const engine = strArg("engine").toLowerCase();
+                if (["openai", "deepgram", "gemini", "voxtral", "local"].includes(engine)) overrides.engine = engine;
+                const model = strArg("model");
+                if (model) overrides.model = model;
+                const language = strArg("language") || strArg("lang");
+                if (language) overrides.language = language;
+                const outputFormat = (strArg("outputFormat") || strArg("format")).toLowerCase();
+                if (["md", "txt", "srt", "vtt", "json"].includes(outputFormat)) overrides.outputFormat = outputFormat;
+                if (outDir) overrides.outputDir = outDir;
+                const destination = strArg("destination");
+                if (["file", "note", "both", "link"].includes(destination)) overrides.transcriptDestination = destination;
+                const dictionary = strArg("dictionary");
+                if (dictionary) overrides.dictionary = dictionary;
+                const baseUrl = strArg("baseUrl");
+                if (baseUrl) overrides.baseUrl = baseUrl;
+                const apiKey = strArg("apiKey");
+                if (apiKey) overrides.apiKey = apiKey;
+                const localBin = strArg("whisperBinary") || strArg("localWhisperBinaryPath");
+                if (localBin) overrides.localWhisperBinaryPath = localBin;
+                const localModel = strArg("whisperModel") || strArg("localWhisperModelPath");
+                if (localModel) overrides.localWhisperModelPath = localModel;
+                if (args.chunkMb !== undefined) overrides.chunkMb = audioCliNumber(args.chunkMb, 24);
+                if (args.diarize !== undefined) overrides.diarize = audioCliBool(args.diarize, false);
+                if (args.advanced !== undefined) overrides.advancedEnabled = audioCliBool(args.advanced, false);
+                if (args.summary !== undefined) overrides.llmSummary = audioCliBool(args.summary, false);
+                if (args.postProcess !== undefined) overrides.postProcessEnabled = audioCliBool(args.postProcess, false);
+                const task = strArg("task").toLowerCase();
+                if (["cleanup", "summary", "translate", "custom"].includes(task)) overrides.postProcessTask = task;
+                const targetLanguage = strArg("targetLanguage");
+                if (targetLanguage) overrides.postProcessTargetLanguage = targetLanguage;
+                const res = await runAudioTranscribeFile(this as any, path, overrides as Partial<AudioTranscribeSettings>, () => undefined);
+                const lines = [
+                    `已转写：${res.outputPath}`,
+                    `去向：${res.destination}；格式：${res.settings.outputFormat}；引擎：${res.result.engine || res.settings.engine}；模型：${res.result.model || res.settings.model}；分段：${res.result.segments.length}`,
+                ];
+                if (res.notePath) lines.push(`笔记：${res.notePath}`);
+                if (res.result.text) lines.push(`正文：${res.result.text}`);
+                const print = args.print !== undefined ? audioCliBool(args.print, false) : audioCliBool(args.stdout, false);
+                if (print && res.content) lines.push(res.content);
+                return {
+                    ok: true,
+                    command,
+                    output: lines.join("\n"),
+                    data: {
+                        outputPath: res.outputPath,
+                        destination: res.destination,
+                        notePath: res.notePath || "",
+                        format: res.settings.outputFormat,
+                        engine: res.result.engine,
+                        model: res.result.model,
+                        language: res.result.language,
+                        segments: res.result.segments.length,
+                        text: res.result.text,
+                        contentLength: res.content.length,
+                        savedAsFallback: res.savedAsFallback === true,
+                    },
+                };
+            }
+            if (command === "speakers") {
+                const allowBroad = audioCliBool(args.broad, false);
+                const profileId = strArg("profile") || strArg("profileId");
+                if (audioCliBool(args.list, false)) {
+                    const read = await readSidecarTranscriptSection(path);
+                    if ((read as any)?.corrupt) return {ok: false, command, output: "侧车文件损坏，无法读取说话人"};
+                    const section = (read as any)?.section || read;
+                    const speakers = Array.isArray(section?.speakers) ? section.speakers : [];
+                    const lines = speakers.map((entry: any) => entry?.name ? `${entry.label} → ${entry.name}` : String(entry?.label ?? ""));
+                    if (!lines.length) lines.push("（没有说话人记录）");
+                    return {
+                        ok: true,
+                        command,
+                        output: lines.join("\n"),
+                        data: {speakers, participants: section?.participants || [], history: section?.history?.length || 0},
+                    };
+                }
+                if (audioCliBool(args.undo, false)) {
+                    const outcome = await undoLastSpeakerRename(this as any, path, {allowBroad});
+                    const ok = outcome.kind === "applied" || outcome.kind === "unchanged";
+                    return {ok, command, output: outcome.message, data: outcome};
+                }
+                const mapRaw = args.map ?? args.names ?? args.speakers;
+                if (mapRaw === undefined || mapRaw === true || String(mapRaw).trim() === "") {
+                    return {ok: false, command, output: "speakers 需要 --list、--undo 或 --map=\"SPEAKER_00=张三,SPEAKER_01=李四\""};
+                }
+                const entries = parseSpeakerMapSpec(mapRaw);
+                if (!entries.length) return {ok: false, command, output: "说话人映射为空"};
+                const outcome = await renameAudioTranscriptSpeakers(this as any, path, entries, {
+                    allowMerges: audioCliBool(args.merge, false),
+                    allowBroad,
+                    ...(profileId ? {profileId} : {}),
+                });
+                const ok = outcome.kind === "applied" || outcome.kind === "unchanged";
+                return {ok, command, output: outcome.message, data: outcome};
+            }
+            return {ok: false, command, output: `未知命令：${command}。支持的音频 CLI 命令：info、convert、split、cleanup、transcribe、speakers、help`};
+        } catch (error: any) {
+            return {ok: false, command, output: error?.message || String(error)};
+        }
+    }
+
     // 测试/脚本用:打开实时转写弹窗并返回 Dialog 实例
     openLiveTranscribeForTest(): Dialog {
         return openLiveTranscribeDialog(this as any);
+    }
+
+    // 测试/脚本用:录音 PCM 直录、WAV 头拼接与实时截屏文件名/窗口归一纯函数
+    audioCaptureHelpersForTest() {
+        return {
+            workletName: PCM_WORKLET_PROCESSOR_NAME,
+            workletBufferFrames: PCM_WORKLET_BUFFER_FRAMES,
+            liveScreenshotWidth: LIVE_SCREENSHOT_WIDTH,
+            liveScreenshotHeight: LIVE_SCREENSHOT_HEIGHT,
+            normalizePcmCaptureMeta,
+            normalizeRecorderWavFormat,
+            pcmWavHeaderFor,
+            normalizeCapturableWindows: normalizeCapturableWindows as any,
+            liveScreenshotFileName: liveScreenshotFileName as any,
+            parseAudioCliArgs: parseAudioCliArgs as any,
+            parseSpeakerMapSpec: parseSpeakerMapSpec as any,
+            audioCliHelp: audioCliHelp as any,
+            createLiveController: (getSettings: () => any) => new LiveTranscribeController(getSettings),
+            captureWindowByName: captureWindowByName as any,
+        };
+    }
+
+    // 测试/脚本用:原始 PCM 分块经 IndexedDB 恢复会话后重组为 WAV 并补头
+    async mediaRecoveryRoundTripForTest(meta: Partial<PcmWavMeta> & {format?: string}, pcmChunks: number[][]) {
+        const normalized = normalizePcmCaptureMeta(meta);
+        const sessionId = `test-recovery-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        const createdAt = Date.now();
+        const created = await createRecoverySession({
+            id: sessionId,
+            createdAt,
+            mode: "audio",
+            mime: "audio/wav",
+            tracks: [{label: "轨1", mime: "audio/wav", wav: normalized}],
+        });
+        let appended = 0;
+        for (let seq = 0; seq < pcmChunks.length; seq++) {
+            const bytes = Uint8Array.from(pcmChunks[seq] || []);
+            if (await appendRecoveryChunk(sessionId, 0, seq, new Blob([bytes], {type: "application/octet-stream"}))) appended++;
+        }
+        const session = await findLatestRecoverableSession();
+        let result: any = {created, appended, sessionId, found: !!session && session.id === sessionId};
+        if (session && session.id === sessionId) {
+            const track = session.trackBlobs[0];
+            const bytes = new Uint8Array(await track.blob.arrayBuffer());
+            result = {
+                ...result,
+                totalBytes: session.totalBytes,
+                trackCount: session.trackBlobs.length,
+                blobSize: track.blob.size,
+                type: track.blob.type,
+                riff: String.fromCharCode(...bytes.slice(0, 4)),
+                wave: String.fromCharCode(...bytes.slice(8, 12)),
+                formatTag: bytes.length >= 22 ? (bytes[20] | (bytes[21] << 8)) : 0,
+                channelsHeader: bytes.length >= 24 ? (bytes[22] | (bytes[23] << 8)) : 0,
+                sampleRateHeader: bytes.length >= 28 ? (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16) | (bytes[27] << 24)) >>> 0 : 0,
+                dataSize: bytes.length >= 44 ? (bytes[40] | (bytes[41] << 8) | (bytes[42] << 16) | (bytes[43] << 24)) >>> 0 : 0,
+                pcmBytes: Array.from(bytes.slice(44, 52)),
+            };
+        }
+        const deleted = await deleteRecoverySession(sessionId);
+        return {...result, deleted};
+    }
+
+    // 测试/脚本用:波形 1024 桶提取、LRU 缓存与降采样
+    async audioWaveformForTest() {
+        const frames = 2048;
+        const pcm = new Int16Array(frames);
+        for (let i = 0; i < frames; i++) pcm[i] = Math.round(Math.sin((i / 8000) * 2 * Math.PI * 440) * 12000);
+        const pcmBytes = new Uint8Array(pcm.buffer);
+        const blob = buildPcmWavBlob(
+            [pcmBytes.buffer.slice(pcmBytes.byteOffset, pcmBytes.byteOffset + pcmBytes.byteLength) as ArrayBuffer],
+            normalizePcmCaptureMeta({sampleRate: 8000, channels: 1, format: "int16"}),
+            "audio/wav",
+        );
+        const extracted = await extractWaveformPeaks(await blob.arrayBuffer());
+        const cache = new WaveformPeakCache(3);
+        for (let i = 0; i < 5; i++) cache.set(`k${i}`, [i]);
+        cache.get("k2");
+        cache.set("k5", [5]);
+        const keyA = waveformContentKey("a.wav", new Uint8Array([1, 2, 3]));
+        const keyB = waveformContentKey("a.wav", new Uint8Array([1, 2, 4]));
+        return {
+            buckets: WAVEFORM_BUCKETS,
+            decodeSampleRate: WAVEFORM_DECODE_SAMPLE_RATE,
+            peakCount: extracted.peaks.length,
+            peakMax: Math.max(...extracted.peaks),
+            peakMin: Math.min(...extracted.peaks),
+            duration: extracted.duration,
+            sampleRate: extracted.sampleRate,
+            channels: extracted.channels,
+            lruSize: (cache as any).entries.size,
+            lruKeys: Array.from((cache as any).entries.keys()),
+            lruEvictedK0: cache.get("k0") === undefined,
+            lruKeptK2: Array.isArray(cache.get("k2")),
+            downsample: downsamplePeaks(extracted.peaks, 64).length,
+            keyDiffers: keyA !== keyB,
+        };
+    }
+
+    // 测试/脚本用:用 WebAudio 振荡器 + MediaStream 实测 PcmCaptureRecorder（AudioWorklet）直录与 WAV 头拼接
+    async pcmCaptureRoundTripForTest(format: string = "int16", durationMs: number = 600) {
+        const scope = window as any;
+        const Ctx = scope.AudioContext || scope.webkitAudioContext;
+        if (!Ctx) throw new Error("当前环境不支持 AudioContext");
+        const ctx = new Ctx();
+        const dest = ctx.createMediaStreamDestination();
+        const osc = ctx.createOscillator();
+        osc.frequency.value = 440;
+        const gain = ctx.createGain();
+        gain.gain.value = 0.25;
+        osc.connect(gain);
+        gain.connect(dest);
+        osc.start();
+        const recorder = new PcmCaptureRecorder(dest.stream, {sampleFormat: format, channelMode: "source"});
+        const chunks: Blob[] = [];
+        let stopEvents = 0;
+        let dataEvents = 0;
+        recorder.addEventListener("dataavailable", (event: any) => {
+            if (event?.data?.size) {
+                chunks.push(event.data);
+                dataEvents++;
+            }
+        });
+        recorder.addEventListener("stop", () => {
+            stopEvents++;
+        });
+        try {
+            await recorder.start(100);
+            await new Promise(resolve => window.setTimeout(resolve, Math.max(150, Math.min(3000, Number(durationMs) || 600))));
+            const stateBeforeStop = recorder.state;
+            await recorder.stop();
+            const blob = buildPcmWavBlob(chunks, recorder.wavMeta || {sampleRate: 44100, channels: 1, format: normalizeWavSampleFormat(format)}, "audio/wav");
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            return {
+                ok: true,
+                stateBeforeStop,
+                state: recorder.state,
+                meta: recorder.wavMeta,
+                dataEvents,
+                chunkCount: chunks.length,
+                stopEvents,
+                pcmBytes: chunks.reduce((sum, item) => sum + item.size, 0),
+                blobSize: blob.size,
+                type: blob.type,
+                headerSize: bytes.length >= 10 && String.fromCharCode(...bytes.slice(8, 12)) === "WAVE"
+                    ? (normalizeWavSampleFormat(format) === "float32" ? 58 : 44)
+                    : 0,
+                riff: String.fromCharCode(...bytes.slice(0, 4)),
+                wave: String.fromCharCode(...bytes.slice(8, 12)),
+                formatTag: bytes.length >= 22 ? (bytes[20] | (bytes[21] << 8)) : 0,
+                sampleRateHeader: bytes.length >= 28 ? (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16) | (bytes[27] << 24)) >>> 0 : 0,
+                channelsHeader: bytes.length >= 24 ? (bytes[22] | (bytes[23] << 8)) : 0,
+            };
+        } finally {
+            try { osc.stop(); } catch { /* ignore */ }
+            try { dest.stream.getTracks().forEach((t: MediaStreamTrack) => t.stop()); } catch { /* ignore */ }
+            try { await ctx.close(); } catch { /* ignore */ }
+        }
+    }
+
+    // 测试/脚本用:按原始 PCM 字节补 WAV 头并返回完整字节与解析头，验证直录/恢复拼接
+    async pcmWavBlobForTest(meta: Partial<PcmWavMeta> & {format?: string}, pcmBytes: number[] | Uint8Array = []) {
+        const normalized = normalizePcmCaptureMeta({
+            sampleRate: meta.sampleRate,
+            channels: meta.channels,
+            format: meta.format,
+        });
+        const pcm = pcmBytes instanceof Uint8Array ? pcmBytes : Uint8Array.from(pcmBytes || []);
+        const blob = buildPcmWavBlob([pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength) as ArrayBuffer], normalized, "audio/wav");
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        return {
+            meta: normalized,
+            type: blob.type,
+            size: bytes.length,
+            bytes: Array.from(bytes),
+            riff: String.fromCharCode(...bytes.slice(0, 4)),
+            wave: String.fromCharCode(...bytes.slice(8, 12)),
+        };
     }
 
     // 命令/脚本用:把音频文件或文件夹（递归）加入转写队列，返回找到/新增数量

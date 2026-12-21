@@ -20,6 +20,7 @@ import {
 } from "../utils/audio-transcribe";
 import {
     ChannelMode,
+    WavSampleFormat,
     clampTrackGainDb,
     clampTrackPan,
     decodeAudioBuffer,
@@ -30,6 +31,7 @@ import {
     monoPickIndex,
     normalizeChannelMode,
     normalizeTrackProcessingMode,
+    normalizeWavSampleFormat,
     panGains,
     trackGainFactor,
     trackProcessingConstraints,
@@ -37,6 +39,12 @@ import {
     type SilentChannelResult,
     type TrackProcessingMode,
 } from "../utils/audio-tools";
+import {
+    PcmCaptureRecorder,
+    buildPcmWavBlob,
+    normalizePcmCaptureMeta,
+    type PcmWavMeta,
+} from "../utils/audio-pcm-capture";
 import {
     buildQuickNoteRewriteInstruction,
     loadQuickNoteConfig,
@@ -77,6 +85,7 @@ import {
 type MediaMode = RecordingMode;
 type Quality = "low" | "normal" | "high";
 type MultiTrackOutput = "single" | "separate";
+type RecordFormat = "webm" | "wav";
 
 const MEDIA_CONFIG_KEY = "media-journal.json";
 const MAX_MULTI_TRACKS = 8;
@@ -107,6 +116,10 @@ interface MediaJournalConfig {
     autoSplitEnabled: boolean;
     splitChunkMinutes: number;
     splitPartSuffix: string;
+    /** 录音输出格式：webm 压缩（默认）或 wav 原始 PCM 直录（桌面）。 */
+    recordFormat: RecordFormat;
+    /** 原始 PCM 直录 WAV 的采样位深（16/24 位整数或 32 位浮点）。 */
+    recordWavFormat: WavSampleFormat;
 }
 
 const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
@@ -134,6 +147,8 @@ const DEFAULT_MEDIA_CONFIG: MediaJournalConfig = {
     autoSplitEnabled: false,
     splitChunkMinutes: 15,
     splitPartSuffix: "part",
+    recordFormat: "webm",
+    recordWavFormat: WavSampleFormat.Int16,
 };
 
 const QUALITY: Record<Quality, {
@@ -166,6 +181,7 @@ function pickMime(mode: MediaMode): string {
 }
 
 function extOf(mime: string): string {
+    if (mime.includes("wav")) return "wav";
     if (mime.includes("ogg")) return "ogg";
     if (mime.includes("mp4")) return "mp4";
     return "webm";
@@ -238,6 +254,8 @@ function normalizeConfig(src: any): MediaJournalConfig {
         autoSplitEnabled: autoSplit.enabled,
         splitChunkMinutes: autoSplit.chunkMinutes,
         splitPartSuffix: autoSplit.suffix,
+        recordFormat: src?.recordFormat === "wav" ? "wav" : "webm",
+        recordWavFormat: normalizeWavSampleFormat(src?.recordWavFormat),
     };
 }
 
@@ -260,15 +278,26 @@ function stopStreamTracks(stream: MediaStream | null | undefined): void {
     } catch { /* ignore */ }
 }
 
+interface TrackCaptureRecorder {
+    state: RecordingState;
+    mimeType: string;
+    addEventListener(type: string, listener: (event: any) => void): void;
+    start(timeslice?: number): void | Promise<void>;
+    stop(): void | Promise<void>;
+    pause(): void;
+    resume(): void;
+}
+
 interface CaptureTrack {
     label: string;
-    recorder: MediaRecorder;
+    recorder: TrackCaptureRecorder;
     mime: string;
     chunks: BlobPart[];
     recordedBytes: number;
     seq: number;
     stopped: boolean;
     ownedStreams: MediaStream[];
+    wavMeta?: PcmWavMeta | null;
 }
 
 interface AudioSource {
@@ -361,6 +390,19 @@ export function openMediaRecorderDialog(plugin?: any): void {
                         <option value="separate">每轨单独保存</option>
                     </select>
                 </label>
+                <label class="syfe-recorder__quality">录音输出格式
+                    <select class="b3-select" id="syfe-recorder-format" title="WebM 走 MediaRecorder 压缩录音；WAV 使用 AudioWorklet 原始 PCM 直录（桌面端，更占空间但无需结束后解码转换）">
+                        <option value="webm">WebM（压缩）</option>
+                        <option value="wav">WAV（原始 PCM 直录）</option>
+                    </select>
+                </label>
+                <label class="syfe-recorder__quality">WAV 位深
+                    <select class="b3-select" id="syfe-recorder-wavformat" title="原始 PCM 直录 WAV 的采样格式：16 位整数省空间、24 位整数高动态、32 位浮点保留过载余量">
+                        <option value="int16">16 位整数（默认）</option>
+                        <option value="int24">24 位整数</option>
+                        <option value="float32">32 位浮点</option>
+                    </select>
+                </label>
                 <label class="syfe-recorder__echo"><input type="checkbox" id="syfe-recorder-autosplit"> 保存时按固定时长自动分片为 WAV</label>
                 <label class="syfe-recorder__quality">分片时长（分钟）
                     <input class="b3-text-field syfe-recorder__gain" type="number" id="syfe-recorder-split-minutes" min="1" max="180" step="1" value="15" title="每片最长分钟数（1–180）">
@@ -447,6 +489,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
     const autoSplitCheck = dialog.element.querySelector("#syfe-recorder-autosplit") as HTMLInputElement;
     const splitMinutesInput = dialog.element.querySelector("#syfe-recorder-split-minutes") as HTMLInputElement;
     const splitSuffixInput = dialog.element.querySelector("#syfe-recorder-split-suffix") as HTMLInputElement;
+    const recordFormatSelect = dialog.element.querySelector("#syfe-recorder-format") as HTMLSelectElement;
+    const recordWavFormatSelect = dialog.element.querySelector("#syfe-recorder-wavformat") as HTMLSelectElement;
     const levelFillEl = dialog.element.querySelector("#syfe-recorder-level-fill") as HTMLElement;
     const levelTextEl = dialog.element.querySelector("#syfe-recorder-level-text") as HTMLElement;
     const sizeTextEl = dialog.element.querySelector("#syfe-recorder-size-text") as HTMLElement;
@@ -484,6 +528,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
     let autoSplitEnabled = false;
     let splitChunkMinutes = 15;
     let splitPartSuffix = "part";
+    let recordFormat: RecordFormat = "webm";
+    let recordWavFormat: WavSampleFormat = WavSampleFormat.Int16;
     let activeAnalyser: AnalyserNode | null = null;
     let levelSamples: Uint8Array | null = null;
     let levelSamplesF: Float32Array | null = null;
@@ -535,6 +581,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
                 autoSplitEnabled,
                 splitChunkMinutes,
                 splitPartSuffix,
+                recordFormat,
+                recordWavFormat,
             };
             await plugin.saveData(MEDIA_CONFIG_KEY, cfg);
         }).catch(e => {
@@ -554,6 +602,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
         splitSuffixInput.value = splitPartSuffix;
         splitMinutesInput.disabled = !hasPlugin || !autoSplitEnabled || captureTracks.length > 0;
         splitSuffixInput.disabled = !hasPlugin || !autoSplitEnabled || captureTracks.length > 0;
+        recordFormatSelect.value = recordFormat;
+        recordWavFormatSelect.value = recordWavFormat;
+        recordWavFormatSelect.disabled = captureTracks.length > 0 || recordFormat !== "wav";
     };
 
     const lockControls = (locked: boolean) => {
@@ -576,6 +627,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
         autoSplitCheck.disabled = locked || !hasPlugin;
         splitMinutesInput.disabled = locked || !hasPlugin || !autoSplitEnabled;
         splitSuffixInput.disabled = locked || !hasPlugin || !autoSplitEnabled;
+        recordFormatSelect.disabled = locked || !hasPlugin;
+        recordWavFormatSelect.disabled = locked || !hasPlugin || recordFormat !== "wav";
         mtDevicesEl.querySelectorAll<HTMLInputElement>("input").forEach(i => { i.disabled = locked || !hasPlugin; });
     };
 
@@ -744,6 +797,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
         autoSplitCheck.disabled = true;
         splitMinutesInput.disabled = true;
         splitSuffixInput.disabled = true;
+        recordFormatSelect.disabled = true;
+        recordWavFormatSelect.disabled = true;
         dirInput.title = "当前入口没有插件实例，使用默认附件目录";
     } else {
         void loadMediaConfig(plugin).then(cfg => {
@@ -770,6 +825,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
             autoSplitEnabled = cfg.autoSplitEnabled;
             splitChunkMinutes = cfg.splitChunkMinutes;
             splitPartSuffix = cfg.splitPartSuffix;
+            recordFormat = cfg.recordFormat;
+            recordWavFormat = cfg.recordWavFormat;
             dirInput.value = saveDir.replace(/^\/+|\/+$/g, "");
             echoInput.checked = echoCancellation;
             noiseInput.checked = noiseSuppression;
@@ -870,6 +927,17 @@ export function openMediaRecorderDialog(plugin?: any): void {
     splitSuffixInput.addEventListener("change", () => {
         splitPartSuffix = sanitizeSplitPartSuffix(splitSuffixInput.value);
         splitSuffixInput.value = splitPartSuffix;
+        void persistConfig();
+    });
+    recordFormatSelect.addEventListener("change", () => {
+        recordFormat = recordFormatSelect.value === "wav" ? "wav" : "webm";
+        recordFormatSelect.value = recordFormat;
+        syncAudioExtra();
+        void persistConfig();
+    });
+    recordWavFormatSelect.addEventListener("change", () => {
+        recordWavFormat = normalizeWavSampleFormat(recordWavFormatSelect.value);
+        recordWavFormatSelect.value = recordWavFormat;
         void persistConfig();
     });
     quickNoteBtn.addEventListener("click", () => openQuickNoteDialog(plugin));
@@ -1081,7 +1149,13 @@ export function openMediaRecorderDialog(plugin?: any): void {
         options: MediaRecorderOptions,
     ): CaptureTrack => {
         const idx = captureTracks.length;
-        const recorder = new MediaRecorder(recordStream, options);
+        const usePcm = mode === "audio" && recordFormat === "wav";
+        const recorder: TrackCaptureRecorder = usePcm
+            ? new PcmCaptureRecorder(recordStream, {
+                sampleFormat: recordWavFormat,
+                channelMode: ChannelMode.Source,
+            })
+            : new MediaRecorder(recordStream, options);
         const track: CaptureTrack = {
             label,
             recorder,
@@ -1091,8 +1165,9 @@ export function openMediaRecorderDialog(plugin?: any): void {
             seq: 0,
             stopped: false,
             ownedStreams,
+            wavMeta: recorder instanceof PcmCaptureRecorder ? recorder.wavMeta : null,
         };
-        recorder.addEventListener("dataavailable", e => {
+        recorder.addEventListener("dataavailable", (e: any) => {
             if (e.data && e.data.size) {
                 track.chunks.push(e.data);
                 track.recordedBytes += e.data.size;
@@ -1121,7 +1196,10 @@ export function openMediaRecorderDialog(plugin?: any): void {
         const blobs: RecoveryTrackBlob[] = [];
         tracks.forEach((track, i) => {
             const mime = track.mime || track.recorder.mimeType || (mode === "audio" ? "audio/webm" : "video/webm");
-            const blob = new Blob(track.chunks, {type: mime});
+            const wavMeta = track.wavMeta || (track.recorder instanceof PcmCaptureRecorder ? track.recorder.wavMeta : null);
+            const blob = wavMeta
+                ? buildPcmWavBlob(track.chunks, wavMeta, mime)
+                : new Blob(track.chunks, {type: mime});
             if (blob.size > 0) blobs.push({label: track.label || `轨${i + 1}`, mime, blob});
         });
         if (timer !== null) {
@@ -1284,7 +1362,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
             hideRecoveryBanner();
             void deleteRecoverySession(oldRecovery);
         }
-        const recordMime = pickMime(mode === "audio" ? "audio" : mode);
+        const usePcmAudio = mode === "audio" && recordFormat === "wav";
+        const recordMime = usePcmAudio ? "audio/wav" : pickMime(mode === "audio" ? "audio" : mode);
         const baseOptions: MediaRecorderOptions = {audioBitsPerSecond: profile.audioBitsPerSecond};
         if (mode !== "audio") baseOptions.videoBitsPerSecond = profile.videoBitsPerSecond;
         if (recordMime) baseOptions.mimeType = recordMime;
@@ -1486,15 +1565,8 @@ export function openMediaRecorderDialog(plugin?: any): void {
             return;
         }
         livePreviewStream = live;
-        await createRecoverySession({
-            id: sessionId,
-            createdAt: Date.now(),
-            mode,
-            mime: recordMime || (mode === "audio" ? "audio/webm" : "video/webm"),
-            tracks: captureTracks.map(t => ({label: t.label, mime: t.mime})),
-        });
         try {
-            for (const t of captureTracks) t.recorder.start(500);
+            for (const t of captureTracks) await t.recorder.start(500);
         } catch (e) {
             teardown();
             activeAudioCtx = null;
@@ -1508,6 +1580,20 @@ export function openMediaRecorderDialog(plugin?: any): void {
             showMessage(statusEl.textContent, 4500, "error");
             return;
         }
+        for (const t of captureTracks) {
+            if (t.recorder instanceof PcmCaptureRecorder) t.wavMeta = t.recorder.wavMeta;
+        }
+        await createRecoverySession({
+            id: sessionId,
+            createdAt: Date.now(),
+            mode,
+            mime: recordMime || (mode === "audio" ? "audio/webm" : "video/webm"),
+            tracks: captureTracks.map(t => ({
+                label: t.label,
+                mime: t.mime,
+                ...(t.wavMeta ? {wav: normalizePcmCaptureMeta(t.wavMeta)} : {}),
+            })),
+        });
         busy = false;
         lockControls(true);
         showLive(live || acquired[0].stream);

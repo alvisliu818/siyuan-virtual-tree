@@ -133,6 +133,10 @@ export interface AudioTranscribeSettings {
     localWhisperExtraArgs: string;
     /** 本地单次转写超时（分钟，1–720，默认 120） */
     localWhisperTimeoutMinutes: number;
+    /** 实时转写：是否允许在面板中截取所选窗口（参考 audio-recorder liveMarkerScreenshotEnabled） */
+    liveMarkerScreenshotEnabled: boolean;
+    /** 实时转写：截图目标窗口标题（参考 audio-recorder liveMarkerWindowName） */
+    liveMarkerWindowName: string;
     llmSummary: boolean;
     /** 转写完成后是否自动生成 AI 章节（沿用 audio-chapters.json 的指引配置与章节模型） */
     autoChapters: boolean;
@@ -277,6 +281,8 @@ export const DEFAULT_AUDIO_TRANSCRIBE_SETTINGS: AudioTranscribeSettings = {
     localWhisperModelPath: "",
     localWhisperExtraArgs: "",
     localWhisperTimeoutMinutes: 120,
+    liveMarkerScreenshotEnabled: false,
+    liveMarkerWindowName: "",
     language: "",
     diarize: false,
     outputFormat: "md",
@@ -358,6 +364,8 @@ export function normalizeAudioTranscribeSettings(raw: any): AudioTranscribeSetti
         localWhisperModelPath: typeof raw?.localWhisperModelPath === "string" ? raw.localWhisperModelPath.trim() : "",
         localWhisperExtraArgs: typeof raw?.localWhisperExtraArgs === "string" ? raw.localWhisperExtraArgs.trim() : "",
         localWhisperTimeoutMinutes: normalizeLocalWhisperTimeoutMinutes(raw?.localWhisperTimeoutMinutes),
+        liveMarkerScreenshotEnabled: raw?.liveMarkerScreenshotEnabled === true,
+        liveMarkerWindowName: typeof raw?.liveMarkerWindowName === "string" ? raw.liveMarkerWindowName.trim() : "",
         language: typeof raw?.language === "string" ? raw.language.trim() : "",
         diarize: raw?.diarize === true,
         outputFormat: normalizeFormat(raw?.outputFormat),
@@ -526,8 +534,10 @@ export function resolveTranscriptOutputPath(audioPath: string, settings: AudioTr
     let dir = dirname(audioPath);
     if (dirRaw) {
         if (dirRaw.startsWith("/")) dir = dirRaw.replace(/\/+$/, "");
-        else if (dirRaw.startsWith("data/")) dir = `/${dirRaw}`.replace(/\/+$/, "");
-        else dir = `/data/${dirRaw}`.replace(/\/+$/, "");
+        // Windows 盘符/UNC 绝对路径直接使用，不能补成 /data/E:/...（原生 fs 写入会报路径语法错误）
+        else if (/^[A-Za-z]:[\\/]/.test(dirRaw) || dirRaw.startsWith("\\\\")) dir = dirRaw.replace(/[\\/]+$/, "");
+        else if (dirRaw.startsWith("data/") || dirRaw.startsWith("data\\")) dir = `/${dirRaw.replace(/\\/g, "/")}`.replace(/\/+$/, "");
+        else dir = `/data/${dirRaw.replace(/\\/g, "/")}`.replace(/\/+$/, "");
     }
     const base = basename(audioPath).replace(/\.[^.]+$/, "");
     return `${dir}/${base}.transcript.${transcriptFormatExt(settings.outputFormat)}`;

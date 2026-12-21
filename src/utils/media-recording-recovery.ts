@@ -3,11 +3,15 @@
 // 正常保存成功后清理；异常关闭或关闭对话框时未保存的录音可在下次打开时恢复。
 // 不依赖第三方库；IndexedDB 不可用时静默降级（不影响正常录制）。
 
+import {buildPcmWavBlob, type PcmWavMeta} from "./audio-pcm-capture";
+
 export type RecordingMode = "audio" | "camera" | "screen";
 
 export interface RecoveryTrackMeta {
     label: string;
     mime: string;
+    /** 原始 PCM 直录 WAV 的格式信息；存在时恢复分块为裸 PCM，需要补 WAV 头。 */
+    wav?: PcmWavMeta;
 }
 
 export interface RecoverySessionMeta {
@@ -182,7 +186,9 @@ export async function loadRecoverySession(sessionId: string): Promise<RecoverySe
         meta.tracks.forEach((track, i) => {
             const list = grouped[i].sort((a, b) => a.seq - b.seq).map(c => c.blob).filter(Boolean);
             if (!list.length) return;
-            const blob = new Blob(list, {type: track.mime || meta.mime || "application/octet-stream"});
+            const blob = track.wav
+                ? buildPcmWavBlob(list, track.wav, track.mime || "audio/wav")
+                : new Blob(list, {type: track.mime || meta.mime || "application/octet-stream"});
             if (!blob.size) return;
             totalBytes += blob.size;
             trackBlobs.push({label: track.label || `轨${i + 1}`, mime: track.mime || blob.type || meta.mime || "", blob});
