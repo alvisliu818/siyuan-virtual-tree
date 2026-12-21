@@ -4,7 +4,7 @@
 // 请求走 api/http 的 Node/内核代理，模型来自「AI 模型管理」v2。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
-import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, normalizeAiProtocol, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
+import {DEFAULT_AI_CONFIG, chatCompletionStreamDetailed, normalizeAiProtocol, resolveNativeWebSearchProvider, type AiConfig, type AiMessage, type AiToolDef} from "../api/ai";
 import {isCliProtocol} from "../api/cli-provider";
 import {AI_CHAT_STYLE_OPTIONS, aiChatStylePrompt, normalizeAiChatStyle, type AiChatStyle} from "../api/ai-chat-styles";
 import {
@@ -79,7 +79,7 @@ import {
     type McpServerConfig,
     type McpToolset,
 } from "../utils/mcp-client";
-import {buildSearchQuery, formatSearchContext, searchWebConfigured, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
+import {buildSearchQuery, formatSearchContext, loadAiWebSearchConfig, resolveAiWebSearchMode, searchWebConfigured, webSearchSourceLabel, type WebSearchResult} from "../planner/web-search";
 import {loadAiEditStore, recordAiEdit} from "../utils/ai-edit-history";
 import {openAiEditHistoryDialog} from "./ai-edit-history-dialog";
 import {
@@ -1357,21 +1357,33 @@ export function openAiChatDialog(plugin: Plugin): void {
             activeSkills = [];
         }
         let webSearchInfo: {query: string; results: WebSearchResult[]} | null = null;
+        let nativeWebSearch = false;
         if (webEl.checked) {
-            statusEl.textContent = "联网搜索…";
-            try {
-                const query = buildSearchQuery(displayText, activeCtx?.text?.slice(0, 500));
-                const response = await searchWebConfigured(query);
-                if (response.ok && response.results.length) {
-                    const webCtx = formatSearchContext(response.results, query);
-                    systemContent = systemContent ? `${systemContent}\n\n${webCtx}` : webCtx;
-                    contextNote = [contextNote, `联网 ${webSearchSourceLabel(response.source)} ${response.results.length} 条`].filter(Boolean).join("，");
-                    webSearchInfo = {query, results: response.results};
-                } else {
-                    contextNote = [contextNote, `联网搜索无结果${response.error ? `：${response.error.slice(0, 80)}` : ""}`].filter(Boolean).join("，");
+            let wsConfig = null as Awaited<ReturnType<typeof loadAiWebSearchConfig>> | null;
+            try { wsConfig = await loadAiWebSearchConfig(); } catch { wsConfig = null; }
+            const wsMode = wsConfig ? resolveAiWebSearchMode(wsConfig) : "native";
+            if (wsMode === "native" && resolveNativeWebSearchProvider(requestCfg)) {
+                // 提供商原生联网搜索：OpenAI/xAI Responses web_search、Anthropic web_search_20250305
+                nativeWebSearch = true;
+                contextNote = [contextNote, "联网搜索：提供商原生"].filter(Boolean).join("，");
+                statusEl.textContent = "等待模型联网搜索…";
+            } else {
+                statusEl.textContent = "联网搜索…";
+                try {
+                    const query = buildSearchQuery(displayText, activeCtx?.text?.slice(0, 500));
+                    const response = await searchWebConfigured(query);
+                    if (response.ok && response.results.length) {
+                        const webCtx = formatSearchContext(response.results, query);
+                        systemContent = systemContent ? `${systemContent}\n\n${webCtx}` : webCtx;
+                        const fallbackNote = wsMode === "native" ? "（当前提供商不支持原生，回退内置搜索）" : "";
+                        contextNote = [contextNote, `联网${fallbackNote} ${webSearchSourceLabel(response.source)} ${response.results.length} 条`].filter(Boolean).join("，");
+                        webSearchInfo = {query, results: response.results};
+                    } else {
+                        contextNote = [contextNote, `联网搜索无结果${response.error ? `：${response.error.slice(0, 80)}` : ""}`].filter(Boolean).join("，");
+                    }
+                } catch (e) {
+                    contextNote = [contextNote, `联网搜索失败：${(e as Error)?.message || e}`].filter(Boolean).join("，");
                 }
-            } catch (e) {
-                contextNote = [contextNote, `联网搜索失败：${(e as Error)?.message || e}`].filter(Boolean).join("，");
             }
         }
         if (systemContent) request.push({role: "system", content: systemContent});
@@ -1443,6 +1455,8 @@ export function openAiChatDialog(plugin: Plugin): void {
             const tools = allTools.length ? allTools : undefined;
             const conversation: AiMessage[] = [...request];
             let finalText = "";
+            let nativeWebSearchUsed = false;
+            const nativeWebSearchSources: Array<{title: string; url: string}> = [];
             const maxRounds = tools ? 6 : 1;
             for (let round = 0; round < maxRounds; round++) {
                 const base = finalText;
@@ -1450,12 +1464,17 @@ export function openAiChatDialog(plugin: Plugin): void {
                     signal: controller.signal,
                     tools,
                     toolChoice: tools ? "auto" : undefined,
+                    webSearch: nativeWebSearch || undefined,
                     onDelta: (_delta, full) => {
                         if (!history[placeholderIdx]) return;
                         history[placeholderIdx].content = base + full;
                         updateStreamingBubble(placeholderIdx, base + full);
                     },
                 });
+                if (result.webSearchUsed) nativeWebSearchUsed = true;
+                for (const s of result.webSearchSources || []) {
+                    if (!nativeWebSearchSources.some(x => x.url === s.url)) nativeWebSearchSources.push({title: s.title, url: s.url});
+                }
                 turnUsage = mergeAiUsage(turnUsage, result.usage);
                 finalText = base + result.content;
                 if (history[placeholderIdx]) history[placeholderIdx].content = finalText;
@@ -1563,6 +1582,19 @@ export function openAiChatDialog(plugin: Plugin): void {
                     break;
                 }
                 statusEl.textContent = `AI 调用工具中（第 ${round + 1} 轮）…`;
+            }
+            if (nativeWebSearch) {
+                if (nativeWebSearchSources.length) {
+                    webSearchInfo = {
+                        query: displayText.slice(0, 80),
+                        results: nativeWebSearchSources.map(s => ({title: s.title, url: s.url, snippet: ""})),
+                    };
+                    contextNote = [contextNote, `原生来源 ${nativeWebSearchSources.length} 条`].filter(Boolean).join("，");
+                } else if (nativeWebSearchUsed) {
+                    contextNote = [contextNote, "原生联网已执行，模型未返回来源列表"].filter(Boolean).join("，");
+                } else {
+                    contextNote = [contextNote, "模型本轮未触发联网搜索"].filter(Boolean).join("，");
+                }
             }
             if (webSearchInfo?.results.length) {
                 const footer = `\n\n参考来源\n${webSearchInfo.results.map((r, i) => `${i + 1}. [${r.title}](${r.url})`).join("\n")}`;

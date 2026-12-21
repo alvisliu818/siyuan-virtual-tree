@@ -17339,6 +17339,11 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
     border-bottom-style: solid;
     font-weight: 600;
 }
+/* 链接式时间戳 [00:13](#audio-time=...) 在 CM6 内的可点击控件 */
+.syfe-cm-media-link {
+    border-bottom-color: var(--b3-theme-primary);
+    text-decoration: none;
+}
 
 /* 预览页签:标题斜体,提示不是常驻页签 */
 .syfe-tab-preview .item__text,

@@ -186,6 +186,8 @@ export interface Cm6MarkdownOptions {
     showMediaTimestamps?: boolean;
     onOpenMediaTime?(seconds: number, active?: boolean): void;
     onOpenMediaLoop?(start: number, end: number, active?: boolean): void;
+    /** 链接式时间戳 [00:13](#audio-time=...) 点击回调打开目标 hash */
+    onOpenMediaHash?(href: string): void;
     /** 只读阅读态:保留全部富渲染(代码块/公式/表格/图片/属性面板)与行号,
      *  但禁止点击进入编辑、不挂 Monaco 代码块编辑器,活动行/历史/拖拽/
      *  自动补全等编辑态 UI 一律不挂 */
@@ -220,7 +222,7 @@ export interface Cm6MarkdownHandle {
     /** 打开内置查找面板 */
     openSearch(): void;
     /** 同步媒体播放态到裸时间戳:当前时间高亮、播放/暂停图标随 playing 切换;seconds<0 清除 */
-    setMediaPlaybackState?(seconds: number, playing: boolean): void;
+    setMediaPlaybackState?(seconds: number, playing: boolean, extra?: {kind?: "audio" | "video"; alias?: string; mediaPath?: string}): void;
     destroy(): void;
     /** 撤销 / 重做(移动端工具栏) */
     undo(): void;
@@ -1170,7 +1172,12 @@ export function createCm6MarkdownEditor(
             ...(!readOnly && gitBlamePath ? [cm6GitSigns({filePath: gitBlamePath, modelPath: opts.currentPath || gitBlamePath})] : []),
             ...(opts.chineseWordSelect ? [cm6ChineseWordSelect()] : []),
             ...(opts.formatToolbar && !readOnly ? [cm6FormatToolbar(opts.plugin)] : []),
-            ...(opts.showMediaTimestamps && opts.onOpenMediaTime ? [cm6MediaTimestamps(opts.onOpenMediaTime, opts.onOpenMediaLoop)] : []),
+            ...(opts.onOpenMediaHash || (opts.showMediaTimestamps && opts.onOpenMediaTime)
+                ? [cm6MediaTimestamps(opts.onOpenMediaTime || (() => {}), opts.onOpenMediaLoop, {
+                    onOpenLink: opts.onOpenMediaHash,
+                    showBare: !!opts.showMediaTimestamps && !!opts.onOpenMediaTime,
+                })]
+                : []),
             ...(opts.centeredCursor && !readOnly ? [cm6CenteredCursor(opts.centeredCursor)] : []),
             ...(opts.scrollingButtons ? [cm6ScrollButtons(opts.scrollingButtons)] : []),
             ...(opts.readingScrollKeys ? [cm6ReadingScrollShortcuts()] : []),
@@ -1567,8 +1574,14 @@ export function createCm6MarkdownEditor(
             openSearchPanel(view);
             view.focus();
         },
-        setMediaPlaybackState: (seconds: number, playing: boolean) => {
-            view.dispatch({effects: setMediaPlaybackStateEffect.of({seconds, playing: !!playing})});
+        setMediaPlaybackState: (seconds: number, playing: boolean, extra?: {kind?: "audio" | "video"; alias?: string; mediaPath?: string}) => {
+            view.dispatch({effects: setMediaPlaybackStateEffect.of({
+                seconds,
+                playing: !!playing,
+                ...(extra?.kind ? {kind: extra.kind} : {}),
+                ...(extra?.alias ? {alias: extra.alias} : {}),
+                ...(extra?.mediaPath ? {mediaPath: extra.mediaPath} : {}),
+            })});
         },
         destroy: () => {
             detachHoverEditor?.();

@@ -1,4 +1,4 @@
-// 联网搜索设置（llm-hub 外部联网搜索提供商按功能并入）：内置免 Key / Tavily / Brave Search。
+// 联网搜索设置（llm-hub 联网搜索模式按功能并入）：提供商原生 native / 内置免 Key 回退 / Tavily / Brave。
 import {Dialog, showMessage} from "siyuan";
 import {
     loadAiWebSearchConfig,
@@ -17,17 +17,17 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
         title: "联网搜索设置",
         width: "620px",
         content: `<div class="b3-dialog__content syfe-websearch">
-            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的模式与服务。内置搜索无需 API Key（DuckDuckGo → Wikipedia）；Tavily / Brave 使用各自 API Key，失败时不会自动回退。桌面端会优先复用「AI 模型管理 → 网络代理」中的显式代理与排除列表；未配置时沿用系统 / 环境 / 思源代理。</div>
+            <div class="syfe-websearch__hint">选择 AI 对话与工作流联网搜索使用的模式与服务。native 模式在 OpenAI / xAI / Anthropic 官方端点使用模型提供商原生联网搜索（web_search 工具与引用来源）；其他提供商自动回退内置免 Key 搜索（DuckDuckGo → Wikipedia）。Tavily / Brave 使用各自 API Key，失败时不会自动回退。桌面端会优先复用「AI 模型管理 → 网络代理」中的显式代理与排除列表；未配置时沿用系统 / 环境 / 思源代理。</div>
             <label class="syfe-websearch__field">搜索模式
                 <select class="b3-select fn__block" id="syfe-websearch-mode">
                     <option value="auto">自动（按下方搜索服务；旧配置兼容）</option>
-                    <option value="native">仅内置免 Key（native）</option>
+                    <option value="native">native：提供商原生联网搜索（不可用回退内置免 Key）</option>
                     <option value="external">仅外部提供商（external：Tavily / Brave）</option>
                 </select>
             </label>
             <label class="syfe-websearch__field">外部搜索服务
                 <select class="b3-select fn__block" id="syfe-websearch-provider">
-                    <option value="auto">自动：内置模式忽略；外部模式取已填 Key 的提供商</option>
+                    <option value="auto">自动：native 模式忽略；外部模式取已填 Key 的提供商</option>
                     <option value="tavily">Tavily Search</option>
                     <option value="brave">Brave Search</option>
                 </select>
@@ -83,8 +83,8 @@ export function openAiWebSearchDialog(onSaved?: (config: AiWebSearchConfig) => v
             if (config.provider === "auto" && !config.tavilyApiKey && !config.braveApiKey) return "外部模式至少填写 Tavily 或 Brave 的 API Key";
             return null;
         }
-        if (config.provider === "tavily" && !config.tavilyApiKey) return "请填写 Tavily API Key，或将搜索服务切回内置搜索";
-        if (config.provider === "brave" && !config.braveApiKey) return "请填写 Brave Search API Key，或将搜索服务切回内置搜索";
+        if (config.provider === "tavily" && !config.tavilyApiKey) return "请填写 Tavily API Key，或将搜索模式切回 native";
+        if (config.provider === "brave" && !config.braveApiKey) return "请填写 Brave Search API Key，或将搜索模式切回 native";
         return null;
     };
 

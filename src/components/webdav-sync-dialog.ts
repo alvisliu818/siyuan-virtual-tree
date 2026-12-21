@@ -11,6 +11,7 @@ import {
     startWebdavAutoSync,
 } from "../api/webdav-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {
     collectSyncEngineExtrasFields,
     fillSyncEngineExtrasFields,
@@ -69,7 +70,7 @@ export function openWebdavSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-wd-include" rows="3" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-wd-exclude" rows="3" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__hint">
-                                白/黑名单为正则表达式，每行一条，匹配任务范围内的相对路径（目录分隔符用 /）。<br />
+                                白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。<br />
                                 只使用标准 WebDAV：PROPFIND / GET / PUT / MKCOL / DELETE，Basic 认证；
                                 密码明文保存在插件配置里，建议使用应用专用密码。<br />
                                 复用局域网/OneDrive 同一套三方基线：绝不自动删除本地文件，冲突自动留副本；
@@ -150,15 +151,10 @@ export function openWebdavSyncDialog(plugin: any): void {
     const saveCurrent = async (silent = false): Promise<WebdavSyncTask | null> => {
         const t = collectEditor();
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
-            for (const line of text.split(/\r?\n/)) {
-                const s = line.trim();
-                if (!s) continue;
-                try {
-                    new RegExp(s);
-                } catch {
-                    showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return null;
-                }
+            const bad = validateSyncRuleText(text).invalid[0];
+            if (bad) {
+                showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
+                return null;
             }
         }
         const extrasError = validateSyncEngineExtrasFields(t);

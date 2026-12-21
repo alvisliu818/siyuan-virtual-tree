@@ -671,6 +671,9 @@ class MediaEmbedWidget extends WidgetType {
             return wrap;
         }
 
+        wrap.dataset.syfeMediaUrl = spec.url;
+        wrap.dataset.syfeMediaKind = spec.kind;
+
         const head = document.createElement("div");
         head.className = "syfe-media-embed__head";
         const badge = document.createElement("span");

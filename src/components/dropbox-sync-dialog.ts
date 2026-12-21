@@ -10,6 +10,7 @@ import {
     startDropboxAutoSync,
 } from "../api/dropbox-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {
     collectSyncEngineExtrasFields,
     fillSyncEngineExtrasFields,
@@ -67,7 +68,7 @@ export function openDropboxSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-db-include" rows="2" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-db-exclude" rows="2" style="flex:1"></textarea></div>
                             <div class="syfe-gitrepo__hint">
-                                白/黑名单为正则表达式，每行一条，匹配任务范围内的相对路径（目录分隔符用 /）。<br />
+                                白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。<br />
                                 使用 Dropbox API：list_folder / download / upload / delete_v2；对象路径不区分大小写，
                                 空目录不会同步。<br />
                                 令牌与 App Secret 明文保存在插件配置里，建议使用仅允许目标目录的专用 App 和短期令牌；
@@ -155,15 +156,10 @@ export function openDropboxSyncDialog(plugin: any): void {
     const saveCurrent = async (silent = false): Promise<DropboxSyncTask | null> => {
         const t = collectEditor();
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
-            for (const line of text.split(/\r?\n/)) {
-                const s = line.trim();
-                if (!s) continue;
-                try {
-                    new RegExp(s);
-                } catch {
-                    showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return null;
-                }
+            const bad = validateSyncRuleText(text).invalid[0];
+            if (bad) {
+                showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
+                return null;
             }
         }
         const extrasError = validateSyncEngineExtrasFields(t);

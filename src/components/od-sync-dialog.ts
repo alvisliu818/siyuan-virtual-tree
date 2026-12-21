@@ -24,6 +24,7 @@ import {openOneDriveDialog} from "./onedrive-dialog";
 import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
+import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot} from "../utils/sync-root";
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {getScreenAwakeMode, isManualScreenAwake, setManualScreenAwake} from "../utils/screen-awake";
@@ -174,7 +175,7 @@ export function openOdSyncDialog(plugin: any): void {
                         </div>
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__hint">
-                                白/黑名单为正则表达式,每行一条,匹配任务范围内的相对路径(目录分隔符用 /)。
+                                白/黑名单支持路径前缀(如 Notes/子目录,大小写不敏感)或正则(/主体/标志,如 /\.tmp$/i,每行一条),匹配任务范围内的相对路径(目录分隔符用 /)。
                                 白名单空 = 全部包含;黑名单命中即排除。<br />
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
                                 OneDrive 与局域网共用同一份配置库（设置 → OneDrive → 同步内容）。
@@ -351,15 +352,10 @@ export function openOdSyncDialog(plugin: any): void {
     const saveCurrent = async (silent = false): Promise<boolean> => {
         const t = collectEditor();
         for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
-            for (const line of text.split(/\r?\n/)) {
-                const s = line.trim();
-                if (!s) continue;
-                try {
-                    new RegExp(s);
-                } catch {
-                    showMessage(`${label}正则无效: ${s}`, 4000, "error");
-                    return false;
-                }
+            const bad = validateSyncRuleText(text).invalid[0];
+            if (bad) {
+                showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
+                return false;
             }
         }
         if (!deviceLocalRoot(t) || !t.remotePath) {

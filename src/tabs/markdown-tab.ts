@@ -30,7 +30,7 @@ import {installMdLineGutter, mdBlockStarts, type MdLineGutterHandle} from "../ed
 import {BacklinkItem, findBacklinksCached} from "../utils/backlink";
 // 双链:链接点击打开 + 插入双链(文件选择器 → [[wikilink]])+ 行内检测(ir 渲染态点击)
 import {openLinkFromEditor, buildWikilink, findLinkInLine} from "../utils/wikilink";
-import {findMediaEmbeddings} from "../utils/media-timestamp";
+import {findMediaEmbeddings, mediaEmbeddingForPath} from "../utils/media-timestamp";
 import {currentPreviewTheme, parseExcalidrawEmbed, readExcalidrawEmbed, renderExcalidrawEmbed} from "../utils/excalidraw-preview";
 import {openFilePicker} from "../components/file-picker";
 import {openFileTab, syncExternalChange} from "./editor-tab";
@@ -467,21 +467,49 @@ function attachCm6MediaPlaybackSync(
             tabState = null;
         }
         const inline = host.querySelector<HTMLMediaElement>(".syfe-media-embed__media");
+        const inlineWrap = inline?.closest<HTMLElement>(".syfe-media-embed") || null;
+        const inlinePath = inlineWrap?.dataset.syfeMediaUrl || "";
+        const inlineKindRaw = inlineWrap?.dataset.syfeMediaKind || "";
+        const inlineKind = inlineKindRaw === "audio" || inlineKindRaw === "video" ? inlineKindRaw : undefined;
         const inlinePlaying = !!inline && !inline.paused && !inline.ended;
         let seconds = -1;
         let playing = false;
+        let mediaPath = "";
+        let kind: "audio" | "video" | undefined;
         if (inlinePlaying) {
             seconds = Number(inline!.currentTime) || 0;
             playing = true;
+            mediaPath = inlinePath;
+            kind = inlineKind;
         } else if (tabState && !tabState.paused) {
             seconds = Number(tabState.currentTime) || 0;
             playing = true;
+            mediaPath = String(tabState.path || "");
+            kind = tabState.kind === "audio" || tabState.kind === "video" ? tabState.kind : undefined;
         } else if (inline && Number(inline.currentTime) > 0) {
             seconds = Number(inline.currentTime) || 0;
+            mediaPath = inlinePath;
+            kind = inlineKind;
         } else if (tabState) {
             seconds = Number(tabState.currentTime) || 0;
+            mediaPath = String(tabState.path || "");
+            kind = tabState.kind === "audio" || tabState.kind === "video" ? tabState.kind : undefined;
         }
-        cm.setMediaPlaybackState?.(seconds, playing);
+        let alias = "";
+        if (mediaPath) {
+            try {
+                const text = tab._cm6?.getValue?.() ?? tab._model?.getValue?.() ?? "";
+                const binding = mediaEmbeddingForPath(findMediaEmbeddings(text), mediaPath);
+                alias = binding?.alias || "";
+            } catch {
+                alias = "";
+            }
+        }
+        cm.setMediaPlaybackState?.(seconds, playing, {
+            ...(kind ? {kind} : {}),
+            ...(alias ? {alias} : {}),
+            ...(mediaPath ? {mediaPath} : {}),
+        });
     };
     tick();
     tab._mediaTsTimer = window.setInterval(tick, 200);
@@ -2235,6 +2263,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
                     onOpenMediaTime: (sec: number, active?: boolean) => openBareMediaTime(self, plugin, path, sec, undefined, false, !!active),
                     onOpenMediaLoop: (start: number, end: number, active?: boolean) => openBareMediaTime(self, plugin, path, start, end, true, !!active),
+                    onOpenMediaHash: (href: string) => { void openLinkFromEditor(plugin as any, path, href); },
                     // cm6 富渲染:图片地址 → blob URL(与 vditor 预览同一条解析链)
                     resolveImageSrc: resolveCmImageSrc,
                     resolveMediaPath: (src: string) => {
@@ -2423,6 +2452,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     showMediaTimestamps: findMediaEmbeddings(self._model?.getValue() ?? "").length === 1,
                     onOpenMediaTime: (sec: number, active?: boolean) => openBareMediaTime(self, plugin, path, sec, undefined, false, !!active),
                     onOpenMediaLoop: (start: number, end: number, active?: boolean) => openBareMediaTime(self, plugin, path, start, end, true, !!active),
+                    onOpenMediaHash: (href: string) => { void openLinkFromEditor(plugin as any, path, href); },
                     resolveImageSrc: resolveCmImageSrc,
                     resolveMediaPath: (src: string) => {
                         if (!src) return null;

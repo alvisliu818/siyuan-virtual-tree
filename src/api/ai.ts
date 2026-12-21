@@ -186,7 +186,22 @@ export interface ChatStreamOptions {
     /** OpenAI 兼容 function calling 工具定义 */
     tools?: AiToolDef[];
     toolChoice?: "auto" | "none" | "required";
+    /** 启用提供商原生联网搜索（OpenAI/xAI Responses web_search、Anthropic web_search_20250305） */
+    webSearch?: boolean;
 }
+
+export interface WebSearchSource {
+    title: string;
+    url: string;
+}
+
+export interface WebSearchCitation extends WebSearchSource {
+    startIndex?: number;
+    endIndex?: number;
+    citedText?: string;
+}
+
+export type NativeWebSearchProvider = "openai-responses" | "xai-responses" | "anthropic";
 
 export interface ChatStreamResult {
     content: string;
@@ -194,7 +209,105 @@ export interface ChatStreamResult {
     finishReason: string;
     /** 本次请求的 Token 用量与估算费用（部分 CLI/兼容接口可能不返回） */
     usage?: AiUsage;
+    /** 本次回答是否使用了提供商原生联网搜索 */
+    webSearchUsed?: boolean;
+    /** 提供商返回的原生联网搜索请求次数 */
+    webSearchRequests?: number;
+    /** 原生联网搜索引用的来源（已去重） */
+    webSearchSources?: WebSearchSource[];
 }
+
+let nativeWebSearchOverrideForTest: NativeWebSearchProvider | null = null;
+
+/** 测试用:覆盖官方域名识别,便于指向本地 mock 服务验证请求/流解析 */
+export function setNativeWebSearchProviderOverrideForTest(kind: NativeWebSearchProvider | null): void {
+    nativeWebSearchOverrideForTest = kind === "openai-responses" || kind === "xai-responses" || kind === "anthropic" ? kind : null;
+}
+
+function hostnameOfUrl(raw: string): string {
+    try {
+        return new URL(String(raw || "").trim()).hostname.toLowerCase();
+    } catch {
+        return "";
+    }
+}
+
+/** 判断配置是否命中支持原生联网搜索的官方端点(兼容旧 provider 配置) */
+export function resolveNativeWebSearchProvider(cfg: AiConfig): NativeWebSearchProvider | null {
+    if (nativeWebSearchOverrideForTest) return nativeWebSearchOverrideForTest;
+    const protocol = normalizeAiProtocol(cfg.protocol);
+    const host = hostnameOfUrl(cfg.baseUrl);
+    const model = String(cfg.model || "").toLowerCase();
+    if (protocol === "openai") {
+        if (host === "api.openai.com") {
+            if (/dall-e|gpt-image/.test(model)) return null;
+            return "openai-responses";
+        }
+        if (host === "api.x.ai") {
+            if (/grok-imagine-(image|video)/.test(model)) return null;
+            return "xai-responses";
+        }
+        return null;
+    }
+    if (protocol === "anthropic") {
+        return host === "api.anthropic.com" ? "anthropic" : null;
+    }
+    return null;
+}
+
+export function isSafeWebSearchUrl(raw: string): boolean {
+    try {
+        const url = new URL(String(raw || "").trim());
+        return url.protocol === "http:" || url.protocol === "https:";
+    } catch {
+        return false;
+    }
+}
+
+export function dedupeWebSearchSources(sources: Array<Partial<WebSearchSource>>): WebSearchSource[] {
+    const out: WebSearchSource[] = [];
+    const seen = new Set<string>();
+    for (const s of sources || []) {
+        const url = String(s?.url || "").trim();
+        if (!url || !isSafeWebSearchUrl(url)) continue;
+        const key = url.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({title: String(s?.title || "").trim() || url, url});
+    }
+    return out;
+}
+
+/** 按 OpenAI annotation 的 end_index 在正文中插入 [〔n〕](url) 引用标记并返回来源列表 */
+export function formatWebSearchCitations(
+    content: string,
+    citations: WebSearchCitation[],
+): {content: string; sources: WebSearchSource[]} {
+    const text = String(content || "");
+    const sources = dedupeWebSearchSources(citations || []);
+    const sourceNo = new Map<string, number>();
+    sources.forEach((s, i) => sourceNo.set(s.url.toLowerCase(), i + 1));
+    const usable = (citations || [])
+        .filter(c => isSafeWebSearchUrl(c.url) && Number.isFinite(c.endIndex) && Number(c.endIndex) > 0)
+        .slice()
+        .sort((a, b) => Number(b.endIndex) - Number(a.endIndex));
+    let out = text;
+    for (const c of usable) {
+        const end = Math.min(out.length, Math.max(0, Math.round(Number(c.endIndex))));
+        if (!end) continue;
+        const no = sourceNo.get(String(c.url).trim().toLowerCase());
+        if (!no) continue;
+        // 正文该位置已是 markdown 链接（例如 xAI 自带引用）时不重复插入
+        if (out.slice(end, end + 2) === "](" || /\]\([^)]+\)$/.test(out.slice(Math.max(0, end - 260), end))) {
+            // 仅在紧邻位置已有链接时跳过;普通句子里的旧链接不影响这里
+            if (out.slice(end, end + 2) === "](") continue;
+        }
+        out = `${out.slice(0, end)}[〔${no}〕](${c.url})${out.slice(end)}`;
+    }
+    return {content: out, sources};
+}
+
+export type OpenAiResponsesPayloadOptions = ChatStreamOptions;
 
 function consumeOpenAIUsage(target: {input: number; output: number; seen: boolean}, usage: any): void {
     if (!usage || typeof usage !== "object") return;
@@ -226,6 +339,375 @@ function errorMessageOfJson(json: any, rawText: string): string {
     return json?.error?.message || json?.message || rawText.trim().slice(0, 300) || "接口返回错误";
 }
 
+function openAiResponsesEndpointOf(baseUrl: string): string {
+    const base = baseUrl.trim().replace(/\/+$/, "");
+    if (!base) throw new Error("请填写 API 地址");
+    if (/\/responses$/i.test(base)) return base;
+    return `${base}/responses`;
+}
+
+/** 构造 OpenAI/xAI 官方 Responses API 请求体(含可选 web_search 服务端工具) */
+export function buildOpenAiResponsesPayload(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: OpenAiResponsesPayloadOptions = {},
+): Record<string, any> {
+    const instructions: string[] = [];
+    const input: any[] = [];
+    for (const m of messages) {
+        if (m.role === "system") {
+            const text = contentText(m.content);
+            if (text.trim()) instructions.push(text);
+            continue;
+        }
+        if (m.role === "assistant") {
+            const text = contentText(m.content);
+            if (text) input.push({role: "assistant", content: text});
+            for (const call of m.tool_calls || []) {
+                input.push({
+                    type: "function_call",
+                    call_id: call.id || `call_${Math.random().toString(36).slice(2, 8)}`,
+                    name: call.function?.name || "tool",
+                    arguments: call.function?.arguments || "{}",
+                });
+            }
+            continue;
+        }
+        if (m.role === "tool") {
+            input.push({
+                type: "function_call_output",
+                call_id: m.tool_call_id || "",
+                output: contentText(m.content),
+            });
+            continue;
+        }
+        if (Array.isArray(m.content)) {
+            const parts: any[] = [];
+            for (const part of m.content) {
+                if (part.type === "text") parts.push({type: "input_text", text: part.text});
+                else if (part.type === "image_url") parts.push({type: "input_image", image_url: String(part.image_url?.url || "")});
+            }
+            input.push({role: "user", content: parts});
+        } else {
+            input.push({role: "user", content: contentText(m.content)});
+        }
+    }
+    const payload: Record<string, any> = {
+        model: cfg.model,
+        input,
+        stream: true,
+    };
+    if (instructions.length) payload.instructions = instructions.join("\n\n");
+    if (options.temperature !== undefined) payload.temperature = options.temperature;
+    if (options.maxTokens && options.maxTokens > 0) payload.max_output_tokens = Math.round(options.maxTokens);
+    const tools: any[] = [];
+    for (const t of options.tools || []) {
+        tools.push({
+            type: "function",
+            name: t.function.name,
+            description: t.function.description || "",
+            parameters: t.function.parameters || {type: "object", properties: {}},
+        });
+    }
+    if (options.webSearch) tools.push({type: "web_search"});
+    if (tools.length) {
+        payload.tools = tools;
+        payload.tool_choice = options.toolChoice || "auto";
+    }
+    return payload;
+}
+
+/** OpenAI 官方 / xAI 官方 Responses API 流式请求;解析 web_search_call、citations 与函数调用 */
+async function openAiResponsesStreamDetailed(
+    cfg: AiConfig,
+    messages: AiMessage[],
+    options: ChatStreamOptions,
+    nativeKind: "openai-responses" | "xai-responses",
+): Promise<ChatStreamResult> {
+    const url = openAiResponsesEndpointOf(cfg.baseUrl);
+    const headers: Record<string, string> = {"Content-Type": "application/json", Accept: "text/event-stream, application/json"};
+    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+    const body = JSON.stringify(buildOpenAiResponsesPayload(cfg, messages, options));
+    const decoder = new TextDecoder();
+    let rawText = "";
+    let lineBuf = "";
+    let eventName = "";
+    let sawSse = false;
+    let content = "";
+    let finishReason = "";
+    let streamError: any = null;
+    const usageAcc = {input: 0, output: 0, seen: false};
+    let webSearchUsed = false;
+    let webSearchRequests = 0;
+    const countedSearches = new Set<string>();
+    const citations: WebSearchCitation[] = [];
+    const fallbackSources: WebSearchSource[] = [];
+    const processedItems = new Set<string>();
+    const fnAcc = new Map<string, {key: string; id: string; callId: string; name: string; args: string; order: number}>();
+    let fnOrder = 0;
+    let fallbackText = "";
+    let finalResponseProcessed = false;
+
+    const markWebSearch = (itemKey: string) => {
+        webSearchUsed = true;
+        if (!countedSearches.has(itemKey)) {
+            countedSearches.add(itemKey);
+            webSearchRequests += 1;
+        }
+    };
+
+    const ensureFn = (key: string, id?: string, callId?: string, name?: string) => {
+        const mapKey = key || callId || id || `fn_${fnOrder}`;
+        let cur = fnAcc.get(mapKey);
+        if (!cur) {
+            cur = {key: mapKey, id: String(id || ""), callId: String(callId || ""), name: String(name || ""), args: "", order: fnOrder++};
+            fnAcc.set(mapKey, cur);
+        }
+        if (id && !cur.id) cur.id = String(id);
+        if (callId && !cur.callId) cur.callId = String(callId);
+        if (name && !cur.name) cur.name = String(name);
+        return cur;
+    };
+
+    const pushCitation = (c: any) => {
+        if (!c || typeof c !== "object") return;
+        const urlText = String(c.url || c.uri || "").trim();
+        if (!urlText) return;
+        citations.push({
+            url: urlText,
+            title: String(c.title || "").trim() || urlText,
+            startIndex: Number.isFinite(Number(c.start_index ?? c.startIndex)) ? Number(c.start_index ?? c.startIndex) : undefined,
+            endIndex: Number.isFinite(Number(c.end_index ?? c.endIndex)) ? Number(c.end_index ?? c.endIndex) : undefined,
+            citedText: typeof c.cited_text === "string" ? c.cited_text : undefined,
+        });
+    };
+
+    const processOutputItem = (item: any) => {
+        if (!item || typeof item !== "object") return;
+        const type = String(item.type || "");
+        const id = String(item.id || "");
+        const sig = `${type}:${id || JSON.stringify(item)}`;
+        if (processedItems.has(sig)) return;
+        processedItems.add(sig);
+        if (type === "function_call") {
+            const key = id || String(item.call_id || item.name || `fn_${fnOrder}`);
+            const cur = ensureFn(key, id, String(item.call_id || ""), String(item.name || ""));
+            if (typeof item.arguments === "string") cur.args = item.arguments;
+            else if (item.arguments && typeof item.arguments === "object") cur.args = JSON.stringify(item.arguments);
+            return;
+        }
+        if (type === "web_search_call") {
+            const status = String(item.status || "");
+            if (status !== "failed") markWebSearch(`ws:${id || sig}`);
+            else webSearchUsed = true;
+            return;
+        }
+        if (type === "message") {
+            const parts = Array.isArray(item.content) ? item.content : [];
+            for (const part of parts) {
+                if (!part || typeof part !== "object") continue;
+                const annotations = Array.isArray(part.annotations) ? part.annotations : [];
+                for (const ann of annotations) {
+                    const at = String(ann?.type || "");
+                    if (at === "url_citation" || at === "citation" || ann?.url) pushCitation(ann);
+                }
+                if (typeof part.text === "string" && part.text && !content) fallbackText += part.text;
+            }
+        }
+    };
+
+    const consumeResponseObject = (resp: any) => {
+        if (!resp || typeof resp !== "object") return;
+        consumeOpenAIUsage(usageAcc, resp.usage);
+        const searches = Number(
+            resp.usage?.server_side_tool_usage_details?.web_search_requests
+            ?? resp.usage?.web_search_requests
+            ?? resp.usage?.web_search_call_requests,
+        );
+        if (Number.isFinite(searches) && searches > 0) {
+            webSearchRequests = Math.max(webSearchRequests, searches);
+            webSearchUsed = true;
+        }
+        if (Array.isArray(resp.output)) {
+            for (const item of resp.output) processOutputItem(item);
+        }
+        const meta = resp.metadata || {};
+        const metaCites = meta.citations ?? meta.sources;
+        if (Array.isArray(metaCites)) {
+            for (const c of metaCites) {
+                if (typeof c === "string") fallbackSources.push({title: c, url: c});
+                else pushCitation(c);
+            }
+        }
+        const status = String(resp.status || "");
+        if (status === "incomplete") {
+            const reason = String(resp.incomplete_details?.reason || "");
+            finishReason = reason === "max_output_tokens" ? "length" : "stop";
+        } else if (status === "completed" && !finishReason) {
+            finishReason = "stop";
+        }
+    };
+
+    const handleEvent = (ev: any, fallbackType = "") => {
+        if (!ev || typeof ev !== "object") return;
+        if (ev.error) {
+            streamError = ev.error;
+            return;
+        }
+        const type = String(ev.type || fallbackType || "");
+        if (type === "response.output_text.delta" || type === "response.text.delta") {
+            const delta = String(ev.delta ?? "");
+            if (delta) {
+                content += delta;
+                options.onDelta?.(delta, content);
+            }
+            return;
+        }
+        if (type === "response.output_text.done" || type === "response.text.done") {
+            if (!content && typeof ev.text === "string" && ev.text) {
+                content = ev.text;
+                options.onDelta?.(ev.text, content);
+            }
+            return;
+        }
+        if (type === "response.function_call_arguments.delta") {
+            const key = String(ev.item_id || ev.call_id || "");
+            const cur = ensureFn(key, String(ev.item_id || ""), String(ev.call_id || ""), "");
+            if (typeof ev.delta === "string") cur.args += ev.delta;
+            return;
+        }
+        if (type === "response.function_call_arguments.done") {
+            const key = String(ev.item_id || ev.call_id || "");
+            const cur = ensureFn(key, String(ev.item_id || ""), String(ev.call_id || ""), "");
+            if (typeof ev.arguments === "string" && ev.arguments) cur.args = ev.arguments;
+            return;
+        }
+        if (type === "response.output_item.added") {
+            const item = ev.item || {};
+            if (item.type === "function_call") ensureFn(String(item.id || ""), String(item.id || ""), String(item.call_id || ""), String(item.name || ""));
+            else if (item.type === "web_search_call") webSearchUsed = true;
+            return;
+        }
+        if (type === "response.output_item.done") {
+            processOutputItem(ev.item || {});
+            return;
+        }
+        if (type.startsWith("response.web_search_call.")) {
+            const stage = type.slice("response.web_search_call.".length);
+            const key = String(ev.item_id || ev.id || `ws_event_${countedSearches.size}`);
+            if (stage === "failed") {
+                webSearchUsed = true;
+            } else if (stage === "completed") {
+                markWebSearch(`ws:${key}`);
+            } else {
+                webSearchUsed = true;
+            }
+            return;
+        }
+        if (type === "response.completed" || type === "response.incomplete" || type === "response.done") {
+            const resp = ev.response || ev;
+            consumeResponseObject(resp);
+            finalResponseProcessed = true;
+            return;
+        }
+        if (type === "response.failed") {
+            streamError = ev.response?.error || ev.error || {message: "Responses API 请求失败"};
+            return;
+        }
+        if (type === "response.output_text.annotation.added" || type === "response.output_text.annotation.done") {
+            const ann = ev.annotation || ev;
+            if (ann?.url) pushCitation(ann);
+        }
+    };
+
+    const consumeLine = (line: string) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        if (trimmed.startsWith("event:")) {
+            eventName = trimmed.slice(6).trim();
+            return;
+        }
+        if (!trimmed.startsWith("data:")) return;
+        sawSse = true;
+        const data = trimmed.slice(5).trim();
+        if (!data || data === "[DONE]") return;
+        try {
+            handleEvent(JSON.parse(data), eventName);
+        } catch {
+            // 忽略无法解析的数据行
+        }
+    };
+
+    const resp = await httpStreamRequest(url, {method: "POST", headers, body, signal: options.signal, ...httpProxyOptions(cfg)}, chunk => {
+        const text = decoder.decode(chunk, {stream: true});
+        if (!text) return;
+        rawText += text;
+        lineBuf += text;
+        let nl = lineBuf.indexOf("\n");
+        while (nl >= 0) {
+            const line = lineBuf.slice(0, nl).replace(/\r$/, "");
+            lineBuf = lineBuf.slice(nl + 1);
+            consumeLine(line);
+            nl = lineBuf.indexOf("\n");
+        }
+    });
+    const tail = decoder.decode();
+    if (tail) {
+        rawText += tail;
+        lineBuf += tail;
+    }
+    if (lineBuf.trim()) consumeLine(lineBuf.trim());
+
+    if (resp.status < 200 || resp.status >= 300) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        throw new Error(`HTTP ${resp.status}: ${errorMessageOfJson(json, rawText)}`);
+    }
+    if (!sawSse) {
+        let json: any = null;
+        try { json = JSON.parse(rawText); } catch { /* ignore */ }
+        if (json?.error) throw new Error(errorMessageOfJson(json, rawText));
+        if (json) {
+            if (json.object === "response" || Array.isArray(json.output)) {
+                consumeResponseObject(json);
+                finalResponseProcessed = true;
+            } else {
+                handleEvent(json, "");
+            }
+        }
+    }
+    if (streamError) throw new Error(streamError.message || "接口返回错误");
+    if (!content && fallbackText) {
+        content = fallbackText;
+        options.onDelta?.(content, content);
+    }
+    const formatted = formatWebSearchCitations(content, citations);
+    const sources = dedupeWebSearchSources([...citations, ...fallbackSources]);
+    const toolCalls: AiToolCall[] = [...fnAcc.values()]
+        .sort((a, b) => a.order - b.order)
+        .map(cur => ({
+            id: cur.callId || cur.id || `call_${cur.order}`,
+            type: "function" as const,
+            function: {name: cur.name, arguments: cur.args || "{}"},
+        }))
+        .filter(call => !!call.function.name);
+    if (webSearchUsed && webSearchRequests === 0) webSearchRequests = 1;
+    const usage = usageAcc.seen
+        ? makeAiUsage(cfg.model, usageAcc.input, usageAcc.output, {webSearchRequests: webSearchRequests || undefined})
+        : undefined;
+    void nativeKind;
+    void finalResponseProcessed;
+    return {
+        content: formatted.content.trim(),
+        toolCalls,
+        finishReason: finishReason || "stop",
+        ...(usage ? {usage} : {}),
+        webSearchUsed,
+        ...(webSearchRequests > 0 ? {webSearchRequests} : {}),
+        ...(sources.length ? {webSearchSources: sources} : {}),
+    };
+}
+
 /**
  * 流式 Chat Completions（SSE），同时收集 OpenAI 兼容的 tool_calls 增量。
  * 兼容 OpenAI / Ollama / LM Studio / vLLM 等 data: {...} 增量格式；
@@ -236,6 +718,13 @@ async function openaiStreamDetailed(
     messages: AiMessage[],
     options: ChatStreamOptions = {},
 ): Promise<ChatStreamResult> {
+    if (options.webSearch) {
+        const native = resolveNativeWebSearchProvider(cfg);
+        if (native === "openai-responses" || native === "xai-responses") {
+            return openAiResponsesStreamDetailed(cfg, messages, options, native);
+        }
+        throw new Error("当前提供商不支持原生联网搜索");
+    }
     const url = endpointOf(cfg.baseUrl);
     const headers: Record<string, string> = {"Content-Type": "application/json", Accept: "text/event-stream, application/json"};
     if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
@@ -512,16 +1001,25 @@ function anthropicPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStr
         stream: true,
     };
     if (options.temperature !== undefined) payload.temperature = options.temperature;
+    const tools: any[] = [];
+    if (options.webSearch) tools.push({type: "web_search_20250305", name: "web_search"});
     if (options.tools?.length) {
-        payload.tools = options.tools.map(t => ({
+        tools.push(...options.tools.map(t => ({
             name: t.function.name,
             description: t.function.description || "",
             input_schema: t.function.parameters || {type: "object", properties: {}},
-        }));
+        })));
+    }
+    if (tools.length) payload.tools = tools;
+    if (options.tools?.length) {
         const mode = options.toolChoice === "none" ? "none" : (options.toolChoice === "required" ? "any" : "auto");
         payload.tool_choice = {type: mode};
     }
     return payload;
+}
+
+export function buildAnthropicPayload(cfg: AiConfig, messages: AiMessage[], options: ChatStreamOptions = {}): Record<string, any> {
+    return anthropicPayload(cfg, messages, options);
 }
 
 function anthropicStopReason(reason: string): string {
@@ -556,6 +1054,41 @@ async function anthropicStreamDetailed(
     let usageOutput = 0;
     let usageSeen = false;
     let webSearchRequests = 0;
+    let webSearchUsed = false;
+    let webSearchError = "";
+    const citations: WebSearchCitation[] = [];
+    const fallbackSources: WebSearchSource[] = [];
+    const consumeAnthropicSearchBlock = (block: any): void => {
+        if (!block || typeof block !== "object") return;
+        if (block.type === "server_tool_use" && block.name === "web_search") {
+            webSearchUsed = true;
+            return;
+        }
+        if (block.type !== "web_search_tool_result") return;
+        webSearchUsed = true;
+        const c = block.content;
+        if (c && !Array.isArray(c)) {
+            webSearchError = String(c.error_code || c.error || c.type || "web_search_tool_result error");
+            return;
+        }
+        if (Array.isArray(c)) {
+            for (const item of c) {
+                if (item && typeof item === "object" && item.url) {
+                    fallbackSources.push({title: String(item.title || item.url), url: String(item.url)});
+                }
+            }
+        }
+    };
+    const pushAnthropicCitation = (c: any): void => {
+        if (!c || typeof c !== "object") return;
+        if (c.type === "web_search_result_location" || c.url) {
+            citations.push({
+                title: String(c.title || "").trim() || String(c.url || ""),
+                url: String(c.url || ""),
+                citedText: typeof c.cited_text === "string" ? c.cited_text : undefined,
+            });
+        }
+    };
     const consumeAnthropicUsage = (usage: any) => {
         if (!usage || typeof usage !== "object") return;
         const inputRaw = usage.input_tokens ?? usage.inputTokens;
@@ -594,9 +1127,16 @@ async function anthropicStreamDetailed(
             const block = json.content_block || {};
             if (block.type === "tool_use") {
                 toolAcc.set(idx, {id: String(block.id || `toolu_${idx}`), name: String(block.name || ""), args: ""});
-            } else if (block.type === "text" && typeof block.text === "string" && block.text) {
-                content += block.text;
-                options.onDelta?.(block.text, content);
+            } else if (block.type === "server_tool_use" || block.type === "web_search_tool_result") {
+                consumeAnthropicSearchBlock(block);
+            } else if (block.type === "text") {
+                if (Array.isArray(block.citations)) {
+                    for (const c of block.citations) pushAnthropicCitation(c);
+                }
+                if (typeof block.text === "string" && block.text) {
+                    content += block.text;
+                    options.onDelta?.(block.text, content);
+                }
             }
         } else if (type === "content_block_delta") {
             const idx = Number.isFinite(Number(json.index)) ? Number(json.index) : 0;
@@ -608,6 +1148,8 @@ async function anthropicStreamDetailed(
                 const cur = toolAcc.get(idx) || {id: `toolu_${idx}`, name: "", args: ""};
                 cur.args += delta.partial_json;
                 toolAcc.set(idx, cur);
+            } else if (delta.type === "citations_delta") {
+                pushAnthropicCitation(delta.citation);
             }
         } else if (type === "message_delta") {
             const reason = json.delta?.stop_reason;
@@ -669,8 +1211,12 @@ async function anthropicStreamDetailed(
             const calls: AiToolCall[] = [];
             for (let i = 0; i < blocks.length; i++) {
                 const block = blocks[i] || {};
-                if (block.type === "text" && typeof block.text === "string") text += block.text;
-                else if (block.type === "tool_use") {
+                if (block.type === "text" && typeof block.text === "string") {
+                    text += block.text;
+                    if (Array.isArray(block.citations)) for (const c of block.citations) pushAnthropicCitation(c);
+                } else if (block.type === "server_tool_use" || block.type === "web_search_tool_result") {
+                    consumeAnthropicSearchBlock(block);
+                } else if (block.type === "tool_use") {
                     calls.push({
                         id: String(block.id || `toolu_${i}`),
                         type: "function",
@@ -683,12 +1229,27 @@ async function anthropicStreamDetailed(
         }
     }
     if (streamError) throw new Error(streamError.message || "接口返回错误");
+    if (webSearchUsed || citations.length || fallbackSources.length || webSearchRequests > 0) webSearchUsed = true;
+    if (webSearchError && !content && !jsonResult?.content) throw new Error(`联网搜索失败: ${webSearchError}`);
+    if (webSearchUsed && webSearchRequests === 0) webSearchRequests = 1;
+    const webSearchFields: Pick<ChatStreamResult, "webSearchUsed" | "webSearchRequests" | "webSearchSources"> = {
+        ...(webSearchUsed ? {webSearchUsed: true} : {}),
+        ...(webSearchRequests > 0 ? {webSearchRequests} : {}),
+    };
+    const webSearchSources = dedupeWebSearchSources([...citations, ...fallbackSources]);
+    if (webSearchSources.length) webSearchFields.webSearchSources = webSearchSources;
     const usage = usageSeen
         ? makeAiUsage(cfg.model, usageInput, usageOutput, {webSearchRequests: webSearchRequests || undefined})
         : undefined;
     if (jsonResult) {
         if (jsonResult.content) options.onDelta?.(jsonResult.content, jsonResult.content);
-        return {content: jsonResult.content.trim(), toolCalls: jsonResult.toolCalls, finishReason: jsonResult.finishReason, ...(usage ? {usage} : {})};
+        return {
+            content: jsonResult.content.trim(),
+            toolCalls: jsonResult.toolCalls,
+            finishReason: jsonResult.finishReason,
+            ...(usage ? {usage} : {}),
+            ...webSearchFields,
+        };
     }
     const toolCalls: AiToolCall[] = [...toolAcc.entries()]
         .sort((a, b) => a[0] - b[0])
@@ -698,7 +1259,13 @@ async function anthropicStreamDetailed(
             function: {name: cur.name, arguments: cur.args || "{}"},
         }))
         .filter(call => !!call.function.name);
-    return {content: content.trim(), toolCalls, finishReason, ...(usage ? {usage} : {})};
+    return {
+        content: content.trim(),
+        toolCalls,
+        finishReason,
+        ...(usage ? {usage} : {}),
+        ...webSearchFields,
+    };
 }
 
 function geminiBaseOf(baseUrl: string): string {
@@ -918,6 +1485,18 @@ export async function chatCompletionStreamDetailed(
     options: ChatStreamOptions = {},
 ): Promise<ChatStreamResult> {
     const protocol = normalizeAiProtocol(cfg.protocol);
+    if (options.webSearch) {
+        const native = resolveNativeWebSearchProvider(cfg);
+        if (!native || isCliProtocol(protocol) || protocol === "gemini") {
+            throw new Error("当前提供商不支持原生联网搜索");
+        }
+        if (protocol === "anthropic" && native !== "anthropic") {
+            throw new Error("当前提供商不支持原生联网搜索");
+        }
+        if (protocol === "openai" && native === "anthropic") {
+            throw new Error("当前提供商不支持原生联网搜索");
+        }
+    }
     if (isCliProtocol(protocol)) return cliChatStream(cfg, messages, options);
     if (protocol === "anthropic") return anthropicStreamDetailed(cfg, messages, options);
     if (protocol === "gemini") return geminiStreamDetailed(cfg, messages, options);
