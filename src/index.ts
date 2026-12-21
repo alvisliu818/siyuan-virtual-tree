@@ -1223,6 +1223,7 @@ import {
     saveEditingToolbarConfig,
 } from "./utils/editing-toolbar-config";
 import {openHeadingToolsDialog, mergeActiveFolderQuick, expandActiveHeadingLinksQuick} from "./components/heading-tools-dialog";
+import {openTableExportDialog} from "./components/table-export-dialog";
 import {openNoteInsightsDialog, refreshOpenNoteInsights} from "./components/note-insights-dialog";
 import {openMaterialIconDialog} from "./components/material-icon-dialog";
 import {openRelatedNotesDialog, openRandomRelatedNote} from "./components/related-notes-dialog";
@@ -1248,9 +1249,13 @@ import {
     tablePreviousCellCommand,
     tableSortCommand,
     tableToCSV,
+    tableRowsAt,
     tableTransposeCommand,
     toggleTableControls,
+    isTableFormatPadEnabled,
+    setTableFormatPadEnabled,
 } from "./editor/cm6-table";
+import {tableRowsToDelimited} from "./utils/table-export";
 import {
     openNativeTagCenterDialog,
     openTagPageDialog,
@@ -1518,6 +1523,20 @@ function copyTableCsvCommand(): void {
     void navigator.clipboard.writeText(csv)
         .then(() => showMessage("已复制当前表格为 CSV", 2200, "info"))
         .catch((e) => showMessage(`复制失败：${(e as Error)?.message || e}`, 3200, "error"));
+}
+
+function exportTableCsvCommand(): void {
+    const view = getActiveCm6View();
+    if (!view) {
+        showMessage("请先在 Markdown 编辑器中打开一篇笔记", 3000, "info");
+        return;
+    }
+    const rows = tableRowsAt(view);
+    if (!rows) {
+        showMessage("当前光标不在 Markdown 表格内", 2800, "info");
+        return;
+    }
+    openTableExportDialog({rows});
 }
 
 function activePdfTabOrToast(plugin: any): ReturnType<typeof getActivePdfTab> {
@@ -2084,6 +2103,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 接管思源文档内文件打开:模式下拉 + 扩展名白名单
     private docOpenTakeoverSelect?: HTMLSelectElement;
     private docOpenTakeoverExtsInput?: HTMLInputElement;
+    // 表格格式化是否填充列宽（Advanced Tables「Pad cell width using spaces」）
+    private tableFormatPadCellsInput?: HTMLInputElement;
     // 右键「新建思源文档」:目标笔记本下拉 + 子路径 + 父文档 + 文件同名开关
     private newDocNotebookSelect?: HTMLSelectElement;
     private newDocSubPathInput?: HTMLInputElement;
@@ -2419,8 +2440,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 恢复的页签初始化,那时才知道开关就来不及了。
         try {
             this.config = await loadConfig(this);
+            setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
         } catch {
             this.config = {...DEFAULT_CONFIG};
+            setTableFormatPadEnabled(true);
         }
         // 内置 Python 内核环境偏好：选中的 conda/venv/自定义解释器需在任何内核启动前就绪
         try {
@@ -4676,6 +4699,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => copyTableCsvCommand(),
         });
         this.addCommand({
+            langKey: "tableExportCsv",
+            hotkey: "",
+            callback: () => exportTableCsvCommand(),
+        });
+        this.addCommand({
             langKey: "tableControlBar",
             hotkey: "",
             callback: () => {
@@ -5873,6 +5901,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void this.maybeShowReleaseNotesOnUpdate();
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
+        setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
         // Git 自动备份(定时 commit-and-sync)与启动自动拉取(配置就位后再起表)
         startGitAutoSync(this as any);
         // OneDrive 自动同步:按任务的 autoMinutes 轮询(启动 20s 后首查;配置就位后再起表)
@@ -7961,6 +7990,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     runQuickAddFromTemplateFolderForTest(): Promise<void> {
         return runQuickAddFromTemplateFolder(this);
+    }
+
+    tableRowsToDelimitedForTest(rows: string[][], format: "csv" | "tsv" = "csv", includeHeaders = true): string {
+        return tableRowsToDelimited(rows, format, includeHeaders);
+    }
+
+    isTableFormatPadEnabledForTest(): boolean {
+        return isTableFormatPadEnabled();
+    }
+
+    setTableFormatPadEnabledForTest(enabled: boolean): void {
+        setTableFormatPadEnabled(enabled === true);
+    }
+
+    openTableExportDialogForTest(rows?: string[][]): void {
+        openTableExportDialog({
+            rows: rows || [["名称", "数量"], ["苹果", "2"], ["带,逗号", "a\"b"]],
+        });
+    }
+
+    formatActiveTableForTest(): boolean {
+        const view = getActiveCm6View();
+        return view ? tableFormatCommand(view) : false;
+    }
+
+    formatAllTablesForTest(): boolean {
+        const view = getActiveCm6View();
+        return view ? tableFormatAllCommand(view) : false;
+    }
+
+    exportActiveTableCsvForTest(): void {
+        exportTableCsvCommand();
+    }
+
+    activeDocTextForTest(): string {
+        return getActiveCm6View()?.state?.doc?.toString?.() || "";
     }
 
     openQuickAddDialogForTest(opts?: any): void {
@@ -11561,6 +11626,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.docOpenTakeoverExtsInput.placeholder = "md,txt,log";
         addRow("openFiles", "接管扩展名", "「指定扩展名」模式下生效,逗号分隔,如 md,txt,log;留空则不接管任何类型", this.docOpenTakeoverExtsInput);
 
+        // 表格格式化填充列宽（参考 Obsidian Advanced Tables: Pad cell width using spaces）
+        this.tableFormatPadCellsInput = document.createElement("input");
+        this.tableFormatPadCellsInput.type = "checkbox";
+        this.tableFormatPadCellsInput.className = "b3-switch";
+        addRow("openFiles", "表格格式化按列宽填充空格", "开启时「格式化表格」用空格把各列补齐到最宽内容，并同步展开分隔行（默认开启）；关闭则用紧凑格式（不补空格、去掉单元格与管道间多余空格），对应 Advanced Tables 的 Pad cell width using spaces 设置", this.tableFormatPadCellsInput);
+
         // 关闭未保存标签页时的行为
         this.closeUnsavedSelect = document.createElement("select");
         this.closeUnsavedSelect.className = "b3-select";
@@ -14687,6 +14758,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.snapshotAutoHoursInput) this.snapshotAutoHoursInput.value = String(this.config.snapshotAutoHours || 24);
         if (this.docOpenTakeoverSelect) this.docOpenTakeoverSelect.value = this.config.docOpenTakeover || "off";
         if (this.docOpenTakeoverExtsInput) this.docOpenTakeoverExtsInput.value = this.config.docOpenTakeoverExts || "";
+        if (this.tableFormatPadCellsInput) this.tableFormatPadCellsInput.checked = this.config.tableFormatPadCells !== false;
         // 「新建思源文档」回填:笔记本下拉选项异步刷新,子路径/同名开关同步
         this.refreshNewDocSettingUI();
         if (this.newDocSubPathInput) this.newDocSubPathInput.value = this.config.newDocSubPath || "";
@@ -15379,6 +15451,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             importMdSourceAsset: this.importMdSourceAssetInput?.checked ?? false,
             docOpenTakeover: ((this.docOpenTakeoverSelect?.value || "off") as "off" | "exts" | "all"),
             docOpenTakeoverExts: (this.docOpenTakeoverExtsInput?.value || "").trim() || "md,txt",
+            tableFormatPadCells: this.tableFormatPadCellsInput?.checked ?? (this.config.tableFormatPadCells !== false),
             newDocNotebook: (this.newDocNotebookSelect?.value || "").trim(),
             newDocSubPath: (this.newDocSubPathInput?.value || "").trim().replace(/^[\\/]+/, "").replace(/[\\/]+$/, ""),
             newDocParentId: (this.newDocParentInput?.value || "").trim(),
@@ -15483,6 +15556,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         configureTrashStorage(this as any);
         setGitLineAuthoringEnabled(this.config.gitLineAuthoring === true);
         setGitSignsEnabled(this.config.gitEditorSigns === true);
+        setTableFormatPadEnabled(this.config.tableFormatPadCells !== false);
         startGitAutoSync(this as any);
         try {
             updateStartTabTitles(this as any);

@@ -576,6 +576,7 @@
   "tableAlignRight": "Table: Align Current Column Right",
   "tableAlignClear": "Table: Clear Current Column Alignment",
   "tableCopyCsv": "Table: Copy Current Table as CSV",
+  "tableExportCsv": "Table: Export Current Table as CSV / TSV…",
   "tableControlBar": "Table: Toggle Floating Control Bar",
   "openNativeTagCenter": "Tag Center (tag pages / rename / merge / groups)",
   "tagPagesOpenPage": "Tag Pages: Open Tag Page…",

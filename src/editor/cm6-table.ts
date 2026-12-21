@@ -21,6 +21,8 @@
 
 import {EditorSelection, EditorState, Extension, Prec} from "@codemirror/state";
 import {EditorView, ViewPlugin, keymap} from "@codemirror/view";
+import {openTableExportDialog} from "../components/table-export-dialog";
+import {TableExportFormat, tableRowsToDelimited} from "../utils/table-export";
 
 const RE_TABLE_ROW = /^\s{0,3}\|.*\|\s*$/;
 
@@ -211,6 +213,25 @@ function serializeTable(m: TableModel, pad: boolean): string[] {
         }
         return t.padEnd(widths[c]);
     };
+    if (!pad) {
+        // advanced-tables 的 weak format：不填充列宽，也去掉单元格与管道之间额外空格。
+        const lines: string[] = [];
+        for (let r = 0; r < m.rows.length; r++) {
+            lines.push(m.indent + "|" + m.rows[r].map((_, c) => padCell(m.rows[r][c], c)).join("|") + "|");
+            if (r === 0) {
+                const sepCells = m.aligns.map((a) => {
+                    if (a === "center") return ":---:";
+                    if (a === "right") return "---:";
+                    if (a === "left") return ":---";
+                    return "---";
+                });
+                const lead = m.sepLeadPipe ? "|" : "";
+                const trail = m.sepTrailPipe ? "|" : "";
+                lines.push(m.indent + lead + sepCells.join("|") + trail);
+            }
+        }
+        return lines;
+    }
     const lines: string[] = [];
     for (let r = 0; r < m.rows.length; r++) {
         lines.push(m.indent + "| " + m.rows[r].map((_, c) => padCell(m.rows[r][c], c)).join(" | ") + " |");
@@ -294,9 +315,10 @@ function replaceTable(view: EditorView, tb: TableBlock, model: TableModel, pad: 
     const oldDoc = view.state.doc;
     const from = oldDoc.line(tb.fromLine).from;
     const to = oldDoc.line(tb.toLine).to;
+    // 不再给出基于旧文档偏移的占位选区：表格变短时旧 to 可能越界（如关闭空格填充后的
+    // weak format），交由 CM6 映射原选区，随后再按新文档定位光标。
     view.dispatch({
         changes: {from, to, insert: lines.join("\n")},
-        selection: EditorSelection.single(to), // 占位:下方按新文档重算
         scrollIntoView: true,
         userEvent: "input",
     });
@@ -613,7 +635,8 @@ function moveRow(view: EditorView, dir: -1 | 1, at?: number): boolean {
     return true;
 }
 
-/** 整表按列宽对齐重排(对齐符语义保留;SilverBullet Table: Format 同款行为) */
+/** 整表按列宽对齐重排(对齐符语义保留;SilverBullet Table: Format 同款行为)。
+ *  是否用空格填充列宽由 Advanced Tables 的 Pad cell width using spaces 设置控制。 */
 export function tableFormatCommand(view: EditorView, at?: number): boolean {
     const state = view.state;
     const pos = cmdPos(state, at);
@@ -621,7 +644,7 @@ export function tableFormatCommand(view: EditorView, at?: number): boolean {
     if (!tb) return false;
     const model = parseTableModel(linesOf(state, tb));
     if (!model) return false;
-    replaceTable(view, tb, model, true);
+    replaceTable(view, tb, model, isTableFormatPadEnabled());
     return true;
 }
 
@@ -702,19 +725,21 @@ export function tableAlignColumnCommand(view: EditorView, align: Align, at?: num
     return true;
 }
 
-/** 导出当前表格为 CSV 文本（含表头，RFC 4180 转义）；不在表格内返回 null */
-export function tableToCSV(view: EditorView, at?: number): string | null {
+/** 读取当前表格的单元格矩阵（第 0 行 = 表头）；不在表格内返回 null */
+export function tableRowsAt(view: EditorView, at?: number): string[][] | null {
     const state = view.state;
     const pos = cmdPos(state, at);
     const tb = tableAt(state, pos);
     if (!tb) return null;
     const model = parseTableModel(linesOf(state, tb));
-    if (!model) return null;
-    const csvCell = (raw: string): string => {
-        const s = String(raw ?? "").trim();
-        return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-    };
-    return model.rows.map((row) => row.map(csvCell).join(",")).join("\r\n");
+    return model ? model.rows.map((row) => row.slice()) : null;
+}
+
+/** 导出当前表格为 CSV/TSV 文本；默认 CSV 含表头（RFC 4180 转义）；不在表格内返回 null */
+export function tableToCSV(view: EditorView, at?: number, format: TableExportFormat = "csv", includeHeaders = true): string | null {
+    const rows = tableRowsAt(view, at);
+    if (!rows) return null;
+    return tableRowsToDelimited(rows, format, includeHeaders);
 }
 
 /** 格式化文档内所有顶层表格（统一列宽与分隔行） */
@@ -730,7 +755,7 @@ export function tableFormatAllCommand(view: EditorView): boolean {
         if (tb && tb.fromLine === n) {
             const model = parseTableModel(linesOf(state, tb));
             if (model) {
-                const out = serializeTable(model, true).join("\n");
+                const out = serializeTable(model, isTableFormatPadEnabled()).join("\n");
                 const from = doc.line(tb.fromLine).from;
                 const to = doc.line(tb.toLine).to;
                 if (doc.sliceString(from, to) !== out) {
@@ -1410,6 +1435,18 @@ export function cm6TableKeymap(): Extension {
 // ===== advanced-tables 风格的悬浮表格控制工具条 =====
 
 const TABLE_CONTROLS_ENABLED_KEY = "syfe-table-controls-enabled-v1";
+const TABLE_FORMAT_PAD_KEY = "syfe-table-format-pad-v1";
+
+/** 读取 Advanced Tables「Pad cell width using spaces」设置（默认开启）。 */
+export function isTableFormatPadEnabled(): boolean {
+    try { return localStorage.getItem(TABLE_FORMAT_PAD_KEY) !== "0"; } catch { return true; }
+}
+
+/** 设置表格格式化是否用空格填充列宽，并通知表格格式化命令即时生效。 */
+export function setTableFormatPadEnabled(enabled: boolean): void {
+    try { localStorage.setItem(TABLE_FORMAT_PAD_KEY, enabled ? "1" : "0"); } catch { /* ignore */ }
+    window.dispatchEvent(new CustomEvent("syfe:table-format-pad-changed", {detail: {enabled}}));
+}
 
 /** 读取表格控制工具条开关（默认关闭，与 advanced-tables 的显式开启一致）。 */
 export function isTableControlsEnabled(): boolean {
@@ -1429,23 +1466,6 @@ export function toggleTableControls(): boolean {
     return next;
 }
 
-async function copyTableControlText(text: string): Promise<boolean> {
-    try {
-        await navigator.clipboard.writeText(text);
-        return true;
-    } catch {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        let ok = false;
-        try { ok = document.execCommand("copy"); } catch { /* ignore */ }
-        ta.remove();
-        return ok;
-    }
-}
 
 const TABLE_CONTROL_BUTTONS: Array<{act: string; label: string; title: string} | "sep"> = [
     {act: "row-above", label: "↑+行", title: "在上方插入行"},
@@ -1470,7 +1490,7 @@ const TABLE_CONTROL_BUTTONS: Array<{act: string; label: string; title: string} |
     {act: "transpose", label: "转置", title: "转置表格（行列互换）"},
     {act: "format", label: "美化", title: "按列宽重新对齐表格管道"},
     {act: "formula", label: "公式", title: "计算表格下方 TBLFM 公式行"},
-    {act: "csv", label: "CSV", title: "复制当前表格为 CSV"},
+    {act: "csv", label: "CSV", title: "导出当前表格为 CSV / TSV"},
     {act: "escape", label: "移出", title: "把光标移出表格"},
 ];
 
@@ -1686,7 +1706,7 @@ export function cm6TableControls(): Extension {
             const view = this.view;
             const rendered = this.renderedContext();
             const at = rendered ? rendered.at : view.state.selection.main.head;
-            const keepRenderedFocus = !!rendered && act !== "escape";
+            const keepRenderedFocus = !!rendered && act !== "escape" && act !== "csv";
             const tableFrom = rendered?.tb.from ?? null;
             const focusRow = rendered?.row ?? 0;
             const focusCol = rendered?.col ?? 0;
@@ -1717,12 +1737,9 @@ export function cm6TableControls(): Extension {
                         break;
                     }
                     case "csv": {
-                        const csv = tableToCSV(view, at);
-                        if (csv === null) message = "光标不在表格内";
-                        else {
-                            const ok = await copyTableControlText(csv);
-                            message = ok ? "已复制 CSV" : "复制 CSV 失败";
-                        }
+                        const rows = tableRowsAt(view, at);
+                        if (!rows) message = "光标不在表格内";
+                        else openTableExportDialog({rows});
                         break;
                     }
                     case "escape": if (!tableEscapeCommand(view, at)) message = "当前不在表格内"; break;

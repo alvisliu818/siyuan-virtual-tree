@@ -35353,3 +35353,10 @@ body.syfe-statusbar-max #status {
 .syfe-gitconf__hint { font-size: 12px; color: var(--b3-theme-on-surface-light); }
 .syfe-gitconf__empty { padding: 6px 4px; font-size: 12px; color: var(--b3-theme-on-surface-light); }
 .syfe-orphan__more { align-self: center; margin: 8px auto 4px; }
+
+/* 表格导出弹窗（参考 Advanced Tables exportCSVModal） */
+.syfe-table-export { display: flex; flex-direction: column; gap: 10px; }
+.syfe-table-export__options { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; font-size: 13px; }
+.syfe-table-export__opt { display: inline-flex; align-items: center; gap: 6px; }
+.syfe-table-export__opt select { width: auto; min-width: 120px; }
+.syfe-table-export__text { min-height: 220px; resize: vertical; font-family: var(--b3-font-family-code, monospace); font-size: 12px; line-height: 1.55; white-space: pre; }

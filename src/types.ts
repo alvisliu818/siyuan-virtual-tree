@@ -102,6 +102,8 @@ export interface EditorConfig {
     drawioFixedFolder?: string;
     /** Draw.io 导出 PNG 的倍率（1–4，默认 2） */
     drawioPngExportScale?: number;
+    /** 表格格式化是否用空格填充列宽（Advanced Tables: Pad cell width using spaces，默认开启） */
+    tableFormatPadCells?: boolean;
     excalidrawNewFolder: string;
     cm6FoldAnywhere: boolean;
     /** fold-anywhere 区域起止标记（默认 %% REGION %% / %% ENDREGION %%） */
@@ -691,6 +693,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     drawioNewFormat: "drawio",
     drawioFixedFolder: "",
     drawioPngExportScale: 2,
+    tableFormatPadCells: true,
     excalidrawNewFolder: "",
     cm6FoldAnywhere: true,        // CM6 任意位置折叠默认开
     cm6FoldStartMarker: "%% REGION %%",

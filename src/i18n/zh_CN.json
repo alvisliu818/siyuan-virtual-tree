@@ -576,6 +576,7 @@
   "tableAlignRight": "表格：当前列右对齐",
   "tableAlignClear": "表格：清除当前列对齐",
   "tableCopyCsv": "表格：复制当前表格为 CSV",
+  "tableExportCsv": "表格：导出当前表格为 CSV / TSV…",
   "tableControlBar": "表格：切换悬浮控制工具条",
   "openNativeTagCenter": "标签中心（原生标签页/重命名/合并/分组）",
   "tagPagesOpenPage": "标签页：打开标签页…",
