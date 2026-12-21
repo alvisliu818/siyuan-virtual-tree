@@ -53,6 +53,7 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
                     <div class="syfe-gitrepo__field"><span>用户名</span><input class="b3-text-field" id="syfe-ls-user" autocomplete="username" /></div>
                     <div class="syfe-gitrepo__field"><span>密码</span><input class="b3-text-field" id="syfe-ls-pass" type="password" autocomplete="current-password" /></div>
                     <div class="syfe-gitrepo__field"><span>访问令牌</span><input class="b3-text-field" id="syfe-ls-token" type="password" placeholder="Bearer 认证时使用，可留空" /></div>
+                    <div class="syfe-gitrepo__field"><span>自定义请求头</span><textarea class="b3-text-field" id="syfe-ls-headers" rows="2" placeholder="每行 Name: value，如 CF-Access-Client-Id: xxx；附加到全部 CouchDB 请求，Host/Content-Length 等传输头自动忽略" style="flex:1"></textarea></div>
                     <div class="syfe-gitrepo__field">
                         <span>同步方向</span>
                         <select class="b3-select" id="syfe-ls-dir">
@@ -141,6 +142,7 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
         input("#syfe-ls-user").value = s.username || "";
         input("#syfe-ls-pass").value = s.password || "";
         input("#syfe-ls-token").value = s.token || "";
+        ta("#syfe-ls-headers").value = s.customHeaders || "";
         sel("#syfe-ls-dir").value = s.direction || "both";
         sel("#syfe-ls-policy").value = s.conflictPolicy || "keep-both";
         input("#syfe-ls-e2ee").checked = !!s.e2ee;
@@ -165,6 +167,7 @@ export async function openLivesyncDialog(plugin: any): Promise<void> {
         username: input("#syfe-ls-user").value.trim(),
         password: input("#syfe-ls-pass").value,
         token: input("#syfe-ls-token").value,
+        customHeaders: ta("#syfe-ls-headers").value,
         e2ee: input("#syfe-ls-e2ee").checked,
         passphrase: input("#syfe-ls-passphrase").value,
         direction: sel("#syfe-ls-dir").value as any,

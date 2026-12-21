@@ -649,13 +649,16 @@ export async function searchWeb(query: string, max = 5): Promise<WebSearchRespon
     return {ok: false, results: [], error: errors.join(" | ") || "无结果"};
 }
 
-// ── 外部联网搜索提供商（参考 llm-hub externalWebSearch）：Tavily / Brave Search ──
-// 配置保存在本机库外运行态 ai-web-search.json；provider=auto 时沿用上面的免 Key 内置搜索。
+// ── 外部联网搜索提供商（参考 llm-hub externalWebSearch / webSearchMode）：内置 / Tavily / Brave ──
+// 配置保存在本机库外运行态 ai-web-search.json；mode 显式区分 native/external，auto 兼容旧配置按 provider 推断。
 
 export type AiWebSearchProvider = "auto" | "tavily" | "brave";
+export type AiWebSearchMode = "auto" | "native" | "external";
 
 export interface AiWebSearchConfig {
     version: 1;
+    /** 显式搜索模式：auto=兼容旧配置（provider=tavily/brave 走外部，否则内置）；native=只用内置；external=只用外部提供商 */
+    mode: AiWebSearchMode;
     provider: AiWebSearchProvider;
     tavilyApiKey: string;
     braveApiKey: string;
@@ -663,14 +666,31 @@ export interface AiWebSearchConfig {
 
 const AI_WEB_SEARCH_FILE = "ai-web-search.json";
 
+export function resolveAiWebSearchMode(config: Pick<AiWebSearchConfig, "mode" | "provider">): "native" | "external" {
+    if (config.mode === "native" || config.mode === "external") return config.mode;
+    return config.provider === "tavily" || config.provider === "brave" ? "external" : "native";
+}
+
+/** 计算实际执行的外部提供商；native 模式或缺少可用 Key 时返回 null。 */
+export function resolveAiWebSearchExternalProvider(config: AiWebSearchConfig): "tavily" | "brave" | null {
+    if (resolveAiWebSearchMode(config) !== "external") return null;
+    if (config.provider === "tavily") return "tavily";
+    if (config.provider === "brave") return "brave";
+    if (config.tavilyApiKey) return "tavily";
+    if (config.braveApiKey) return "brave";
+    return null;
+}
+
 export function defaultAiWebSearchConfig(): AiWebSearchConfig {
-    return {version: 1, provider: "auto", tavilyApiKey: "", braveApiKey: ""};
+    return {version: 1, mode: "auto", provider: "auto", tavilyApiKey: "", braveApiKey: ""};
 }
 
 export function normalizeAiWebSearchConfig(raw: any): AiWebSearchConfig {
     const provider: AiWebSearchProvider = raw?.provider === "tavily" || raw?.provider === "brave" ? raw.provider : "auto";
+    const mode: AiWebSearchMode = raw?.mode === "native" || raw?.mode === "external" ? raw.mode : "auto";
     return {
         version: 1,
+        mode,
         provider,
         tavilyApiKey: String(raw?.tavilyApiKey || "").trim(),
         braveApiKey: String(raw?.braveApiKey || "").trim(),
@@ -802,13 +822,16 @@ export async function searchBrave(query: string, max: number, apiKey: string): P
     return parseBraveResponse(data, count);
 }
 
-/** 按已保存配置联网搜索：auto 走内置免 Key 搜索；tavily/brave 失败不回退。 */
+/** 按已保存配置联网搜索：native 只走内置免 Key（忽略外部 Key）；external 只走 Tavily/Brave 且失败不回退；auto 兼容旧配置。 */
 export async function searchWebConfigured(query: string, max = 5, configOverride?: AiWebSearchConfig): Promise<WebSearchResponse> {
     const q = String(query || "").trim();
     if (!q) return {ok: false, results: [], error: "空查询"};
     const config = normalizeAiWebSearchConfig(configOverride ?? await loadAiWebSearchConfig());
-    if (config.provider === "auto") return searchWeb(q, max);
-    const provider = config.provider;
+    if (resolveAiWebSearchMode(config) === "native") return searchWeb(q, max);
+    const provider = resolveAiWebSearchExternalProvider(config);
+    if (!provider) {
+        return {ok: false, results: [], error: "外部联网搜索未配置提供商或 API Key（请填写 Tavily / Brave API Key，或将模式切回内置）"};
+    }
     try {
         const results = provider === "tavily"
             ? await searchTavily(q, max, config.tavilyApiKey)

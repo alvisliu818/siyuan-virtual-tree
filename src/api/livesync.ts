@@ -30,6 +30,8 @@ export interface LivesyncSettings {
     username: string;
     password: string;
     token: string;
+    /** 每行一条 "Name: value"；附加到全部 CouchDB 请求（反向代理 / Cloudflare Access 等自定义鉴权头） */
+    customHeaders: string;
     e2ee: boolean;
     passphrase: string;
     direction: LivesyncDirection;
@@ -180,6 +182,7 @@ export const LIVESYNC_DEFAULT_SETTINGS: LivesyncSettings = {
     username: "",
     password: "",
     token: "",
+    customHeaders: "",
     e2ee: false,
     passphrase: "",
     direction: "both",
@@ -211,6 +214,48 @@ const BUILTIN_EXCLUDED_DIRS = [
     "conf/conf.json.bak",
 ];
 const HIDDEN_SYNC_PATHS = ["conf/conf.json", "conf/appearance"];
+const LIVESYNC_FORBIDDEN_CUSTOM_HEADERS = new Set([
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "upgrade",
+]);
+
+/**
+ * 解析每行一条的 "Name: value" 自定义请求头；忽略空行/#注释/非法名称/值/传输层保留头。
+ * 同名（不区分大小写）后者覆盖前者。
+ */
+export function parseLivesyncCustomHeaders(raw: string): Record<string, string> {
+    const picked = new Map<string, {name: string; value: string}>();
+    const lines = String(raw ?? "").replace(/\r\n?/g, "\n").split("\n");
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) continue;
+        const idx = trimmed.indexOf(":");
+        if (idx <= 0) continue;
+        const name = trimmed.slice(0, idx).trim();
+        const value = trimmed.slice(idx + 1).trim();
+        if (!value) continue;
+        if (!/^[A-Za-z0-9!#$%&'*+.^_`|~-]+$/.test(name)) continue;
+        const lower = name.toLowerCase();
+        if (LIVESYNC_FORBIDDEN_CUSTOM_HEADERS.has(lower)) continue;
+        picked.delete(lower);
+        picked.set(lower, {name, value});
+    }
+    const out: Record<string, string> = {};
+    for (const {name, value} of picked.values()) out[name] = value;
+    return out;
+}
+
+export function normalizeLivesyncCustomHeaders(raw: any): string {
+    if (Array.isArray(raw)) {
+        // 兼容参考仓库/旧配置的字符串数组形式
+        return normalizeLivesyncCustomHeaders(raw.map(v => String(v ?? "")).join("\n"));
+    }
+    const parsed = parseLivesyncCustomHeaders(String(raw ?? ""));
+    return Object.entries(parsed).map(([name, value]) => `${name}: ${value}`).join("\n");
+}
 
 function cloneSettings(settings: LivesyncSettings): LivesyncSettings {
     return {...settings};
@@ -218,6 +263,11 @@ function cloneSettings(settings: LivesyncSettings): LivesyncSettings {
 
 export function normalizeLivesyncSettings(raw: any): LivesyncSettings {
     const src = raw && typeof raw === "object" ? raw : {};
+    const customRaw = typeof src.customHeaders === "string"
+        ? src.customHeaders
+        : src.couchDB_CustomHeaders !== undefined
+            ? src.couchDB_CustomHeaders
+            : "";
     const base = {...LIVESYNC_DEFAULT_SETTINGS};
     const str = (key: keyof LivesyncSettings, fallback = ""): string => {
         const v = (src as any)[key];
@@ -245,6 +295,7 @@ export function normalizeLivesyncSettings(raw: any): LivesyncSettings {
         username: str("username", ""),
         password: String((src as any).password ?? ""),
         token: str("token", ""),
+        customHeaders: normalizeLivesyncCustomHeaders(customRaw),
         e2ee: bool("e2ee", false),
         passphrase: String((src as any).passphrase ?? ""),
         direction: direction === "push" || direction === "pull" ? direction : "both",
@@ -800,6 +851,12 @@ async function couchRequest(
     const auth = authHeader(settings);
     if (auth) headers.Authorization = auth;
     if (body !== undefined) headers["Content-Type"] = "application/json";
+    for (const [name, value] of Object.entries(parseLivesyncCustomHeaders(settings.customHeaders))) {
+        for (const existing of Object.keys(headers)) {
+            if (existing.toLowerCase() === name.toLowerCase()) delete headers[existing];
+        }
+        headers[name] = value;
+    }
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
     const onExternalAbort = () => {
@@ -1993,7 +2050,16 @@ export function getLivesyncRuntimeStatus(): Record<string, any> {
 }
 
 export function maskLivesyncSettings(settings: LivesyncSettings): Record<string, any> {
-    return {...settings, password: settings.password ? "***" : "", token: settings.token ? "***" : "", passphrase: settings.passphrase ? "***" : ""};
+    const maskedHeaders = Object.keys(parseLivesyncCustomHeaders(settings.customHeaders))
+        .map(name => `${name}: ***`)
+        .join("\n");
+    return {
+        ...settings,
+        customHeaders: maskedHeaders,
+        password: settings.password ? "***" : "",
+        token: settings.token ? "***" : "",
+        passphrase: settings.passphrase ? "***" : "",
+    };
 }
 
 export async function getLivesyncDiagnostics(): Promise<Record<string, any>> {

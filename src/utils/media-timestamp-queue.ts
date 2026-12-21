@@ -10,6 +10,16 @@ export interface TimestampQueueResult {
     duplicate?: boolean;
 }
 
+export interface TimestampInsertionPlan {
+    changed: boolean;
+    foundMedia: boolean;
+    timeText: string;
+    duplicate?: boolean;
+    /** 相对 LF 规范化文本的插入偏移；不插入时为 -1 */
+    insertPos: number;
+    insert: string;
+}
+
 function escapeRegExp(s: string): string {
     return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -57,20 +67,22 @@ function matchQueueTimestamp(line: string): {seconds: number} | null {
 }
 
 /**
- * 把当前播放时间插入 mediaPath 对应媒体嵌入行下方的时间戳队列。
- * 队列行是连续的纯时间戳（如 00:15 / 01:02:03），无队列时紧贴媒体行下一行创建。
+ * 规划把时间戳插入指定媒体行（0-based 行号）下方的时间戳队列。
+ * 返回 LF 规范化文本上的插入偏移与插入文本，便于 CM6 等编辑器按精确位置 dispatch。
  */
-export function insertTimestampIntoMediaQueue(text: string, mediaPath: string, seconds: number): TimestampQueueResult {
+export function planMediaQueueInsertion(text: string, mediaLine: number, seconds: number): TimestampInsertionPlan {
     const timeText = formatQueueTime(seconds);
-    const lines = String(text ?? "").replace(/\r\n?/g, "\n").split("\n");
-    let mediaLine = -1;
-    for (let i = 0; i < lines.length; i++) {
-        if (lineMatchesMedia(lines[i], mediaPath)) {
-            mediaLine = i;
-            break;
-        }
+    const normalized = String(text ?? "").replace(/\r\n?/g, "\n");
+    const lines = normalized.split("\n");
+    if (!Number.isInteger(mediaLine) || mediaLine < 0 || mediaLine >= lines.length) {
+        return {changed: false, foundMedia: false, timeText, insertPos: -1, insert: ""};
     }
-    if (mediaLine < 0) return {text: String(text ?? ""), changed: false, foundMedia: false, timeText};
+    const lineStarts: number[] = [];
+    let offset = 0;
+    for (const line of lines) {
+        lineStarts.push(offset);
+        offset += line.length + 1;
+    }
 
     interface QueueEntry {lineNo: number; seconds: number}
     const entries: QueueEntry[] = [];
@@ -92,18 +104,48 @@ export function insertTimestampIntoMediaQueue(text: string, mediaPath: string, s
 
     const target = Math.max(0, Number.isFinite(seconds) ? seconds : 0);
     if (entries.some(e => Math.abs(e.seconds - target) < 1)) {
-        return {text: lines.join("\n"), changed: false, foundMedia: true, timeText, duplicate: true};
+        return {changed: false, foundMedia: true, timeText, duplicate: true, insertPos: -1, insert: ""};
     }
 
+    let insertPos: number;
+    let insert: string;
     if (entries.length === 0) {
-        // 紧贴媒体行下方；若媒体行后已有非空内容，需要额外空行分隔? 参考实现直接插媒体行后
-        lines.splice(mediaLine + 1, 0, timeText);
+        // 紧贴媒体行下方
+        insertPos = lineStarts[mediaLine] + lines[mediaLine].length;
+        insert = "\n" + timeText;
     } else {
         const next = entries.find(e => e.seconds > target);
-        if (next) lines.splice(next.lineNo, 0, timeText);
-        else lines.splice(entries[entries.length - 1].lineNo + 1, 0, timeText);
+        if (next) {
+            insertPos = lineStarts[next.lineNo];
+            insert = timeText + "\n";
+        } else {
+            const last = entries[entries.length - 1];
+            insertPos = lineStarts[last.lineNo] + lines[last.lineNo].length;
+            insert = "\n" + timeText;
+        }
     }
-    return {text: lines.join("\n"), changed: true, foundMedia: true, timeText};
+    return {changed: true, foundMedia: true, timeText, insertPos, insert};
+}
+
+/**
+ * 把当前播放时间插入 mediaPath 对应媒体嵌入行下方的时间戳队列。
+ * 队列行是连续的纯时间戳（如 00:15 / 01:02:03），无队列时紧贴媒体行下一行创建。
+ */
+export function insertTimestampIntoMediaQueue(text: string, mediaPath: string, seconds: number): TimestampQueueResult {
+    const normalized = String(text ?? "").replace(/\r\n?/g, "\n");
+    const lines = normalized.split("\n");
+    const mediaLine = lines.findIndex(l => lineMatchesMedia(l, mediaPath));
+    if (mediaLine < 0) return {text: String(text ?? ""), changed: false, foundMedia: false, timeText: formatQueueTime(seconds)};
+    const plan = planMediaQueueInsertion(normalized, mediaLine, seconds);
+    if (!plan.changed) {
+        return {text: normalized, changed: false, foundMedia: plan.foundMedia, timeText: plan.timeText, duplicate: plan.duplicate};
+    }
+    return {
+        text: normalized.slice(0, plan.insertPos) + plan.insert + normalized.slice(plan.insertPos),
+        changed: true,
+        foundMedia: true,
+        timeText: plan.timeText,
+    };
 }
 
 /** 测试/诊断用:从文本里提取媒体行下方的时间戳队列。 */
