@@ -596,6 +596,47 @@ export async function gitLocalCommitPaths(root: string, message: string, paths: 
 }
 
 /** 获取远端更新(不合并工作区):fetch --all --prune */
+export interface GitRevertResult {
+    isConflict: boolean;
+    output: string;
+}
+
+/**
+ * 回退一个提交（git revert --no-edit）。不自动中止冲突：冲突时保留仓库 mid-revert 状态供用户解决。
+ * 返回是否停在冲突；非冲突的失败抛错。
+ */
+export async function gitLocalRevertCommit(root: string, sha: string): Promise<GitRevertResult> {
+    const rev = String(sha || "").trim();
+    if (!rev) throw new Error("缺少要回退的提交哈希");
+    await runGit(root, ["rev-parse", "--verify", `${rev}^{commit}`], {readOnly: true, timeout: 10000});
+    const out = await runGit(root, ["revert", "--no-edit", rev], {allowExit: [1], timeout: 120000});
+    const status = await gitLocalStatus(root).catch(() => null);
+    if (status?.entries?.some(e => e.conflicted)) {
+        return {isConflict: true, output: String(out || "").trim()};
+    }
+    // exit code 1 且没有冲突条目：说明 revert 本身失败（例如空提交/找不到提交）
+    if (!out && await gitLocalIsReverting(root)) {
+        return {isConflict: true, output: ""};
+    }
+    if (!String(out || "").trim()) throw new Error("git revert 失败");
+    return {isConflict: false, output: String(out || "").trim()};
+}
+
+/** 是否处于 revert 进行中（REVERT_HEAD 存在）。 */
+export async function gitLocalIsReverting(root: string): Promise<boolean> {
+    try {
+        await runGit(root, ["rev-parse", "--verify", "-q", "REVERT_HEAD"], {readOnly: true, timeout: 10000});
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/** 中止进行中的 revert，回到 revert 前状态。 */
+export async function gitLocalRevertAbort(root: string): Promise<void> {
+    await runGit(root, ["revert", "--abort"], {timeout: 60000});
+}
+
 export async function gitLocalFetch(root: string, remote?: string): Promise<string> {
     const args = remote ? ["fetch", remote, "--prune"] : ["fetch", "--all", "--prune"];
     const out = await runGit(root, args, {timeout: 180000});

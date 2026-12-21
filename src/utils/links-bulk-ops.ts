@@ -2,7 +2,7 @@
 // 不依赖宿主是否为 Git 仓库：每次批量转换前已把原文件备份到 /data/trash/links-convert/<id>/，
 // 这里只记录操作清单与转换后内容指纹；撤销时只恢复“转换后未被再次修改”的文件，避免覆盖用户新编辑。
 import {readTextFile, removeFile, writeFile} from "../api/file";
-import {findRepoRoot, gitLocalCommitPaths, gitLocalRead, isGitLocalAvailable} from "../api/git-local";
+import {findRepoRoot, gitLocalCommitPaths, gitLocalRead, gitLocalRevertAbort, gitLocalRevertCommit, isGitLocalAvailable} from "../api/git-local";
 import {getNativeRequire} from "./native-require";
 import {toSystemPath} from "./system-path";
 
@@ -29,6 +29,12 @@ export interface LinkBulkOperation {
     commitSha?: string;
     /** 撤销批量转换后自动生成的 Git 提交短哈希 */
     undoCommitSha?: string;
+    /** 已通过 git revert 回退本次自动提交 */
+    reverted?: boolean;
+    revertedAt?: number;
+    /** 最近一次 git revert 停在冲突中（仓库保留 mid-revert 待解决） */
+    revertConflict?: boolean;
+    revertError?: string;
     restoredCount?: number;
     skippedCount?: number;
     removedNotes?: number;
@@ -90,6 +96,10 @@ function normalizeOp(raw: any): LinkBulkOperation | null {
         undoneAt: Number.isFinite(Number(raw.undoneAt)) ? Number(raw.undoneAt) : undefined,
         commitSha: typeof raw.commitSha === "string" && raw.commitSha ? raw.commitSha : undefined,
         undoCommitSha: typeof raw.undoCommitSha === "string" && raw.undoCommitSha ? raw.undoCommitSha : undefined,
+        reverted: raw.reverted === true,
+        revertedAt: Number.isFinite(Number(raw.revertedAt)) ? Number(raw.revertedAt) : undefined,
+        revertConflict: raw.revertConflict === true,
+        revertError: typeof raw.revertError === "string" && raw.revertError ? raw.revertError : undefined,
         restoredCount: Number.isFinite(Number(raw.restoredCount)) ? Number(raw.restoredCount) : undefined,
         skippedCount: Number.isFinite(Number(raw.skippedCount)) ? Number(raw.skippedCount) : undefined,
         removedNotes: Number.isFinite(Number(raw.removedNotes)) ? Number(raw.removedNotes) : undefined,
@@ -300,4 +310,68 @@ export async function undoLinkBulkOperation(op: LinkBulkOperation): Promise<Undo
         keptNotes: result.keptNotes,
     }) || {...op, undone: true, undoneAt: Date.now()};
     return result;
+}
+
+export interface LinkBulkRevertResult {
+    ok: boolean;
+    reason: "ok" | "not-git" | "no-commit" | "conflict" | "error";
+    output?: string;
+    error?: string;
+    op?: LinkBulkOperation | null;
+}
+
+async function resolveBulkGitRoot(op: LinkBulkOperation): Promise<string | null> {
+    if (!(await isGitLocalAvailable())) return null;
+    for (const file of op.files || []) {
+        const abs = toSystemPath(file.path).replace(/\\/g, "/");
+        const root = await findRepoRoot(abs);
+        if (root) return root;
+    }
+    for (const note of op.createdNotes || []) {
+        const abs = toSystemPath(note).replace(/\\/g, "/");
+        const root = await findRepoRoot(abs);
+        if (root) return root;
+    }
+    return null;
+}
+
+/** 列出仍有自动提交可回退的批量操作（最新在前）。 */
+export function getRevertibleLinkBulkOperations(): LinkBulkOperation[] {
+    return loadLinkBulkOperations().filter(op => !!op.commitSha && !op.reverted && !op.undone);
+}
+
+/**
+ * 用 git revert --no-edit 回退批量操作的自动提交（参考 better-markdown-links 的 revertBulkOperationCommit）。
+ * 冲突时不中止：仓库留在 mid-revert 状态供用户解决，操作记录标记 revertConflict。
+ */
+export async function revertLinkBulkOperationCommit(op: LinkBulkOperation): Promise<LinkBulkRevertResult> {
+    if (!op.commitSha) return {ok: false, reason: "no-commit", op};
+    try {
+        const root = await resolveBulkGitRoot(op);
+        if (!root) return {ok: false, reason: "not-git", op};
+        const res = await gitLocalRevertCommit(root, op.commitSha);
+        if (res.isConflict) {
+            const updated = updateOperation(op.id, {revertConflict: true, revertError: res.output || "git revert 产生冲突"});
+            return {ok: false, reason: "conflict", output: res.output, error: "git revert 产生冲突，已保留 mid-revert 状态", op: updated};
+        }
+        const updated = updateOperation(op.id, {reverted: true, revertedAt: Date.now(), revertConflict: false, revertError: undefined});
+        return {ok: true, reason: "ok", output: res.output, op: updated};
+    } catch (e: any) {
+        const text = String(e?.message || e || "");
+        const updated = updateOperation(op.id, {revertConflict: /conflict|冲突/i.test(text), revertError: text});
+        return {ok: false, reason: "error", error: text, op: updated};
+    }
+}
+
+/** 中止因回退冲突而停留在 mid-revert 的仓库状态。 */
+export async function abortLinkBulkRevert(op: LinkBulkOperation): Promise<{ok: boolean; error?: string; op?: LinkBulkOperation | null}> {
+    try {
+        const root = await resolveBulkGitRoot(op);
+        if (!root) return {ok: false, error: "未检测到 Git 仓库", op};
+        await gitLocalRevertAbort(root);
+        const updated = updateOperation(op.id, {revertConflict: false, revertError: undefined});
+        return {ok: true, op: updated};
+    } catch (e: any) {
+        return {ok: false, error: String(e?.message || e || ""), op};
+    }
 }

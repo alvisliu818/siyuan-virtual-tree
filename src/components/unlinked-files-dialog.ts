@@ -95,6 +95,15 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         const s = settings;
         settingsEl.innerHTML = `
             <div class="syfe-orphan__settings-grid">
+                <label class="syfe-orphan__field"><span>未链接扫描引用范围</span>
+                    <select class="b3-select" id="syfe-orphan-set-scope-mode">
+                        <option value="all"${s.scopeMode === "all" ? " selected" : ""}>整个库（所有挂载根）</option>
+                        <option value="folder"${s.scopeMode === "folder" ? " selected" : ""}>当前文件夹</option>
+                        <option value="parent"${s.scopeMode === "parent" ? " selected" : ""}>父文件夹</option>
+                        <option value="grandparent"${s.scopeMode === "grandparent" ? " selected" : ""}>祖父文件夹</option>
+                    </select></label>
+                <label class="syfe-orphan__field"><span>当前文件夹路径（候选范围；留空=全部）</span>
+                    <input class="b3-text-field" id="syfe-orphan-set-scope-folder" value="${esc(s.scopeFolder)}" placeholder="/data/notes/project"></label>
                 <label class="syfe-orphan__field"><span>输出文件名（相对首个扫描根；或以 / 开头）</span>
                     <input class="b3-text-field" id="syfe-orphan-set-output" value="${esc(s.outputFile)}"></label>
                 <label class="syfe-orphan__field"><span>无标签文件输出文件名（不含 .md）</span>
@@ -133,6 +142,8 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
             const val = (id: string) => (settingsEl.querySelector(`#${id}`) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)?.value || "";
             settings = saveOrphanSettings({
                 ...settings,
+                scopeMode: val("syfe-orphan-set-scope-mode") as any,
+                scopeFolder: val("syfe-orphan-set-scope-folder"),
                 outputFile: val("syfe-orphan-set-output"),
                 withoutTagsOutputFile: val("syfe-orphan-set-notags-output"),
                 withoutTagsIgnoreFiles: val("syfe-orphan-set-notags-files"),
@@ -167,9 +178,37 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         actionsEl.style.display = "";
         hintEl.textContent = activeTab === "withoutTags"
             ? "列出没有任何 frontmatter tags 或正文 #标签 的 Markdown 文件；可写入列表文件（忽略规则与输出文件名在「设置」中配置）。"
-            : "扫描挂载根下没有被其他文件用 wikilink/相对链接引用过的文件、失效链接、空文件与空目录；结果可直接勾选后处理。";
+            : "扫描挂载根下没有被其他文件用 wikilink/相对链接引用过的文件、失效链接、空文件与空目录；可按文件夹设置引用来源范围（当前/父/祖父/整个库）。";
 
         actionsEl.innerHTML = "";
+        if (activeTab === "orphan") {
+            const scopeWrap = document.createElement("span");
+            scopeWrap.className = "syfe-orphan__scope";
+            const folderInput = document.createElement("input");
+            folderInput.className = "b3-text-field syfe-orphan__scope-folder";
+            folderInput.id = "syfe-orphan-scope-folder";
+            folderInput.placeholder = "当前文件夹（留空=整个库）";
+            folderInput.value = settings.scopeFolder;
+            folderInput.title = "未链接候选只在该文件夹内产生；引用来源按右侧范围统计";
+            const modeSel = document.createElement("select");
+            modeSel.className = "b3-select syfe-orphan__scope-mode";
+            modeSel.id = "syfe-orphan-scope-mode";
+            const scopeOptions: Array<[string, string]> = [
+                ["all", "整个库"],
+                ["folder", "当前文件夹"],
+                ["parent", "父文件夹"],
+                ["grandparent", "祖父文件夹"],
+            ];
+            modeSel.innerHTML = scopeOptions.map(([v, label]) => `<option value="${v}"${settings.scopeMode === v ? " selected" : ""}>${label}</option>`).join("");
+            const syncScope = () => {
+                const mode = (["all", "folder", "parent", "grandparent"].includes(modeSel.value) ? modeSel.value : "all") as any;
+                settings = saveOrphanSettings({...settings, scopeMode: mode, scopeFolder: folderInput.value});
+            };
+            folderInput.addEventListener("change", syncScope);
+            modeSel.addEventListener("change", syncScope);
+            scopeWrap.append(folderInput, modeSel);
+            actionsEl.appendChild(scopeWrap);
+        }
         const scanBtn = button("syfe-orphan-scan", scanning ? "扫描中…" : "重新扫描");
         scanBtn.disabled = scanning;
         scanBtn.addEventListener("click", () => void scan());
@@ -179,7 +218,7 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         status.className = "syfe-orphan__status";
         status.id = "syfe-orphan-status";
         if (!result) status.textContent = scanning ? "扫描中…" : "";
-        else status.textContent = `扫描 ${result.scannedFiles} 文件 / ${result.scannedDirs} 目录${result.truncated ? "（已截断）" : ""}`;
+        else status.textContent = `扫描 ${result.scannedFiles} 文件 / ${result.scannedDirs} 目录${result.truncated ? "（已截断）" : ""} · ${result.scopeLabel || "整个库"}（引用来源 ${result.scopeSources ?? "—"}，候选 ${result.candidateEntries ?? "—"}）`;
         actionsEl.appendChild(status);
 
         if (activeTab === "orphan") {
@@ -353,9 +392,15 @@ export function openUnlinkedFilesDialog(plugin: Plugin, opts?: {initialTab?: Unl
         selected.withoutTags.clear();
         renderList();
         try {
+            const scopeEl = dialog.element.querySelector("#syfe-orphan-scope-folder") as HTMLInputElement | null;
+            const modeEl = dialog.element.querySelector("#syfe-orphan-scope-mode") as HTMLSelectElement | null;
+            if (scopeEl) {
+                settings = saveOrphanSettings({...settings, scopeFolder: scopeEl.value, scopeMode: (modeEl?.value as any) || settings.scopeMode});
+            }
             result = await scanOrphanFiles({
                 roots: opts?.roots,
                 settings,
+                scope: {mode: settings.scopeMode, folder: settings.scopeFolder},
                 maxFiles: opts?.roots ? 2000 : 5000,
             });
             scanning = false;
