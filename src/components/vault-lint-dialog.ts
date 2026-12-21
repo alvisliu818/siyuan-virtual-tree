@@ -47,7 +47,7 @@ async function loadSettings(plugin: Plugin): Promise<LintSettings> {
     }
 }
 
-export function openVaultLintDialog(plugin: Plugin): void {
+export function openVaultLintDialog(plugin: Plugin, opts: {autoReport?: boolean} = {}): void {
     const dialog = new Dialog({
         title: "库巡检",
         content: `<div class="b3-dialog__content syfe-orphan syfe-lint">
@@ -308,4 +308,12 @@ export function openVaultLintDialog(plugin: Plugin): void {
         void saveSettings();
     });
     renderList();
+    if (opts.autoReport) {
+        setTimeout(() => {
+            void (async () => {
+                await scan();
+                if (result) await exportReport();
+            })();
+        }, 60);
+    }
 }

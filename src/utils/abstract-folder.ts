@@ -67,6 +67,41 @@ export interface VirtualFolderSettings {
     openSide: "left" | "right";
     /** 诊断导出时匿名化路径/标题/别名（默认开启） */
     anonymizeDebugExport: boolean;
+    /** 打开文档时自动展开它的直接子级 */
+    autoExpandChildren: boolean;
+    /** 定位当前文档时自动滚动到可见 */
+    autoScrollToActiveFile: boolean;
+    /** 拖放到目标文档后自动展开目标 */
+    expandTargetFolderOnDrop: boolean;
+    /** 显示循环引用提示区 */
+    showCycleWarning: boolean;
+    /** 从这些 custom 属性读取创建/更新时间（逗号分隔） */
+    customCreatedDateProperties: string[];
+    customModifiedDateProperties: string[];
+    /** 显示名优先级：aliases / title / basename / 任意属性名 */
+    displayNameOrder: string[];
+    /** 搜索命中时附带其子级 / 父级 */
+    searchShowChildren: boolean;
+    searchShowParents: boolean;
+    /** 工具栏按钮显隐与搜索框显隐 */
+    showViewStyleToggle: boolean;
+    showFocusActiveFileButton: boolean;
+    showConversionButton: boolean;
+    showCollapseAllButton: boolean;
+    showExpandAllButton: boolean;
+    showSortButton: boolean;
+    showFilterButton: boolean;
+    showGroupButton: boolean;
+    showCreateNoteButton: boolean;
+    showSearchHeader: boolean;
+    /** 菜单/下拉中名称最大长度，0 = 不截断 */
+    maxMenuNameLength: number;
+    /** 重名时追加父级/最高祖先名称的形式 */
+    namingConflictStrategy: "parent" | "ancestor" | "none";
+    namingConflictSeparator: "-" | "brackets";
+    namingConflictOrder: "parent-first" | "name-first";
+    /** 新建根文档时的默认路径前缀（如 notes/new） */
+    defaultNewNotePath: string;
 }
 
 export interface VirtualFolderNode {
@@ -141,6 +176,30 @@ export interface VirtualFolderPatch {
     startupOpen?: boolean;
     openSide?: "left" | "right";
     anonymizeDebugExport?: boolean;
+    autoExpandChildren?: boolean;
+    autoScrollToActiveFile?: boolean;
+    expandTargetFolderOnDrop?: boolean;
+    showCycleWarning?: boolean;
+    customCreatedDateProperties?: string[];
+    customModifiedDateProperties?: string[];
+    displayNameOrder?: string[];
+    searchShowChildren?: boolean;
+    searchShowParents?: boolean;
+    showViewStyleToggle?: boolean;
+    showFocusActiveFileButton?: boolean;
+    showConversionButton?: boolean;
+    showCollapseAllButton?: boolean;
+    showExpandAllButton?: boolean;
+    showSortButton?: boolean;
+    showFilterButton?: boolean;
+    showGroupButton?: boolean;
+    showCreateNoteButton?: boolean;
+    showSearchHeader?: boolean;
+    maxMenuNameLength?: number;
+    namingConflictStrategy?: "parent" | "ancestor" | "none";
+    namingConflictSeparator?: "-" | "brackets";
+    namingConflictOrder?: "parent-first" | "name-first";
+    defaultNewNotePath?: string;
 }
 
 const DEFAULT_PARENT_PROPS = ["parent", "parents", "up", "父级"];
@@ -235,6 +294,16 @@ export function attrValue(attrs: Record<string, string>, name: string): string {
 export function attrKey(name: string): string {
     const key = asString(name).trim() || "parent";
     return key.startsWith("custom-") ? key : `custom-${key}`;
+}
+
+function pickDateMs(attrs: Record<string, string>, props: string[]): number {
+    for (const prop of props || []) {
+        const raw = attrValue(attrs, prop).trim().replace(/^["']|["']$/g, "");
+        if (!raw) continue;
+        const ms = timeMs(raw);
+        if (ms) return ms;
+    }
+    return 0;
 }
 
 function isBlockId(value: string): boolean {
@@ -418,6 +487,36 @@ export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
         startupOpen: configValue(plugin, "abstractFolderStartupOpen") === true,
         openSide: configValue(plugin, "abstractFolderOpenSide") === "right" ? "right" : "left",
         anonymizeDebugExport: configValue(plugin, "abstractFolderAnonymizeDebugExport") !== false,
+        autoExpandChildren: configValue(plugin, "abstractFolderAutoExpandChildren") === true,
+        autoScrollToActiveFile: configValue(plugin, "abstractFolderAutoScrollToActive") !== false,
+        expandTargetFolderOnDrop: configValue(plugin, "abstractFolderExpandTargetOnDrop") !== false,
+        showCycleWarning: configValue(plugin, "abstractFolderShowCycleWarning") !== false,
+        customCreatedDateProperties: splitList(configValue(plugin, "abstractFolderCreatedDateProps"), []),
+        customModifiedDateProperties: splitList(configValue(plugin, "abstractFolderModifiedDateProps"), []),
+        displayNameOrder: splitList(configValue(plugin, "abstractFolderDisplayNameOrder"), ["aliases", "title", "basename"]),
+        searchShowChildren: configValue(plugin, "abstractFolderSearchShowChildren") === true,
+        searchShowParents: configValue(plugin, "abstractFolderSearchShowParents") === true,
+        showViewStyleToggle: configValue(plugin, "abstractFolderShowViewStyleToggle") !== false,
+        showFocusActiveFileButton: configValue(plugin, "abstractFolderShowFocusActiveButton") !== false,
+        showConversionButton: configValue(plugin, "abstractFolderShowConversionButton") !== false,
+        showCollapseAllButton: configValue(plugin, "abstractFolderShowCollapseAllButton") !== false,
+        showExpandAllButton: configValue(plugin, "abstractFolderShowExpandAllButton") !== false,
+        showSortButton: configValue(plugin, "abstractFolderShowSortButton") !== false,
+        showFilterButton: configValue(plugin, "abstractFolderShowFilterButton") !== false,
+        showGroupButton: configValue(plugin, "abstractFolderShowGroupButton") !== false,
+        showCreateNoteButton: configValue(plugin, "abstractFolderShowCreateNoteButton") !== false,
+        showSearchHeader: configValue(plugin, "abstractFolderShowSearchHeader") !== false,
+        maxMenuNameLength: (() => {
+            const n = Number(configValue(plugin, "abstractFolderMaxMenuNameLength"));
+            return Number.isFinite(n) && n >= 0 ? Math.max(0, Math.round(n)) : 0;
+        })(),
+        namingConflictStrategy: (() => {
+            const v = asString(configValue(plugin, "abstractFolderNamingConflictStrategy"));
+            return v === "ancestor" || v === "none" ? v : "parent";
+        })(),
+        namingConflictSeparator: configValue(plugin, "abstractFolderNamingConflictSeparator") === "brackets" ? "brackets" : "-",
+        namingConflictOrder: configValue(plugin, "abstractFolderNamingConflictOrder") === "name-first" ? "name-first" : "parent-first",
+        defaultNewNotePath: asString(configValue(plugin, "abstractFolderDefaultNewNotePath")).replace(/\\/g, "/").replace(/^\/+|\/+$/g, ""),
     };
 }
 
@@ -447,6 +546,30 @@ export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolde
     if (patch.startupOpen !== undefined) next.abstractFolderStartupOpen = patch.startupOpen;
     if (patch.openSide !== undefined) next.abstractFolderOpenSide = patch.openSide;
     if (patch.anonymizeDebugExport !== undefined) next.abstractFolderAnonymizeDebugExport = patch.anonymizeDebugExport;
+    if (patch.autoExpandChildren !== undefined) next.abstractFolderAutoExpandChildren = patch.autoExpandChildren;
+    if (patch.autoScrollToActiveFile !== undefined) next.abstractFolderAutoScrollToActive = patch.autoScrollToActiveFile;
+    if (patch.expandTargetFolderOnDrop !== undefined) next.abstractFolderExpandTargetOnDrop = patch.expandTargetFolderOnDrop;
+    if (patch.showCycleWarning !== undefined) next.abstractFolderShowCycleWarning = patch.showCycleWarning;
+    if (patch.customCreatedDateProperties !== undefined) next.abstractFolderCreatedDateProps = patch.customCreatedDateProperties.join(",");
+    if (patch.customModifiedDateProperties !== undefined) next.abstractFolderModifiedDateProps = patch.customModifiedDateProperties.join(",");
+    if (patch.displayNameOrder !== undefined) next.abstractFolderDisplayNameOrder = patch.displayNameOrder.join(",");
+    if (patch.searchShowChildren !== undefined) next.abstractFolderSearchShowChildren = patch.searchShowChildren;
+    if (patch.searchShowParents !== undefined) next.abstractFolderSearchShowParents = patch.searchShowParents;
+    if (patch.showViewStyleToggle !== undefined) next.abstractFolderShowViewStyleToggle = patch.showViewStyleToggle;
+    if (patch.showFocusActiveFileButton !== undefined) next.abstractFolderShowFocusActiveButton = patch.showFocusActiveFileButton;
+    if (patch.showConversionButton !== undefined) next.abstractFolderShowConversionButton = patch.showConversionButton;
+    if (patch.showCollapseAllButton !== undefined) next.abstractFolderShowCollapseAllButton = patch.showCollapseAllButton;
+    if (patch.showExpandAllButton !== undefined) next.abstractFolderShowExpandAllButton = patch.showExpandAllButton;
+    if (patch.showSortButton !== undefined) next.abstractFolderShowSortButton = patch.showSortButton;
+    if (patch.showFilterButton !== undefined) next.abstractFolderShowFilterButton = patch.showFilterButton;
+    if (patch.showGroupButton !== undefined) next.abstractFolderShowGroupButton = patch.showGroupButton;
+    if (patch.showCreateNoteButton !== undefined) next.abstractFolderShowCreateNoteButton = patch.showCreateNoteButton;
+    if (patch.showSearchHeader !== undefined) next.abstractFolderShowSearchHeader = patch.showSearchHeader;
+    if (patch.maxMenuNameLength !== undefined) next.abstractFolderMaxMenuNameLength = Math.max(0, Math.round(Number(patch.maxMenuNameLength) || 0));
+    if (patch.namingConflictStrategy !== undefined) next.abstractFolderNamingConflictStrategy = patch.namingConflictStrategy;
+    if (patch.namingConflictSeparator !== undefined) next.abstractFolderNamingConflictSeparator = patch.namingConflictSeparator;
+    if (patch.namingConflictOrder !== undefined) next.abstractFolderNamingConflictOrder = patch.namingConflictOrder;
+    if (patch.defaultNewNotePath !== undefined) next.abstractFolderDefaultNewNotePath = asString(patch.defaultNewNotePath).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
     plugin.config = next;
     await saveConfig(plugin, next as any);
     return readVirtualFolderSettings(plugin);
@@ -489,6 +612,30 @@ const VIRTUAL_FOLDER_CONFIG_DEFAULTS: Record<string, unknown> = {
     abstractFolderStartupOpen: false,
     abstractFolderOpenSide: "left",
     abstractFolderAnonymizeDebugExport: true,
+    abstractFolderAutoExpandChildren: false,
+    abstractFolderAutoScrollToActive: true,
+    abstractFolderExpandTargetOnDrop: true,
+    abstractFolderShowCycleWarning: true,
+    abstractFolderCreatedDateProps: "",
+    abstractFolderModifiedDateProps: "",
+    abstractFolderDisplayNameOrder: "aliases,title,basename",
+    abstractFolderSearchShowChildren: false,
+    abstractFolderSearchShowParents: false,
+    abstractFolderShowViewStyleToggle: true,
+    abstractFolderShowFocusActiveButton: true,
+    abstractFolderShowConversionButton: true,
+    abstractFolderShowCollapseAllButton: true,
+    abstractFolderShowExpandAllButton: true,
+    abstractFolderShowSortButton: true,
+    abstractFolderShowFilterButton: true,
+    abstractFolderShowGroupButton: true,
+    abstractFolderShowCreateNoteButton: true,
+    abstractFolderShowSearchHeader: true,
+    abstractFolderMaxMenuNameLength: 0,
+    abstractFolderNamingConflictStrategy: "parent",
+    abstractFolderNamingConflictSeparator: "-",
+    abstractFolderNamingConflictOrder: "parent-first",
+    abstractFolderDefaultNewNotePath: "",
 };
 
 /** 恢复虚拟文件夹的全部配置默认值（只影响本功能设置，不修改文档/属性）。 */
@@ -542,6 +689,30 @@ export function buildVirtualFolderDiagnostics(
             barAutoHide: settings.barAutoHide,
             autoRevealActive: settings.autoRevealActive,
             rememberExpanded: settings.rememberExpanded,
+            autoExpandChildren: settings.autoExpandChildren,
+            autoScrollToActiveFile: settings.autoScrollToActiveFile,
+            expandTargetFolderOnDrop: settings.expandTargetFolderOnDrop,
+            showCycleWarning: settings.showCycleWarning,
+            customCreatedDateProperties: settings.customCreatedDateProperties,
+            customModifiedDateProperties: settings.customModifiedDateProperties,
+            displayNameOrder: settings.displayNameOrder,
+            searchShowChildren: settings.searchShowChildren,
+            searchShowParents: settings.searchShowParents,
+            showViewStyleToggle: settings.showViewStyleToggle,
+            showFocusActiveFileButton: settings.showFocusActiveFileButton,
+            showConversionButton: settings.showConversionButton,
+            showCollapseAllButton: settings.showCollapseAllButton,
+            showExpandAllButton: settings.showExpandAllButton,
+            showSortButton: settings.showSortButton,
+            showFilterButton: settings.showFilterButton,
+            showGroupButton: settings.showGroupButton,
+            showCreateNoteButton: settings.showCreateNoteButton,
+            showSearchHeader: settings.showSearchHeader,
+            maxMenuNameLength: settings.maxMenuNameLength,
+            namingConflictStrategy: settings.namingConflictStrategy,
+            namingConflictSeparator: settings.namingConflictSeparator,
+            namingConflictOrder: settings.namingConflictOrder,
+            defaultNewNotePath: anonymize && settings.defaultNewNotePath ? "<new-note-path>" : settings.defaultNewNotePath,
             startupOpen: settings.startupOpen,
             openSide: settings.openSide,
             anonymizeDebugExport: settings.anonymizeDebugExport,
@@ -784,8 +955,8 @@ export async function scanSiYuanVirtualFolderGraph(plugin?: any): Promise<Virtua
             path: asString(row.path || ""),
             box: asString(row.box || ""),
             parentIdPhysical: asString(row.parent_id || ""),
-            createdMs: timeMs(row.created),
-            updatedMs: timeMs(row.updated) || nowMs(),
+            createdMs: pickDateMs(attrs, settings.customCreatedDateProperties) || timeMs(row.created),
+            updatedMs: pickDateMs(attrs, settings.customModifiedDateProperties) || timeMs(row.updated) || nowMs(),
             attrs,
             tags: tagsOf(attrs),
             hidden: isHiddenDoc(attrs),
@@ -1108,7 +1279,10 @@ export async function createVirtualChild(
     }
     if (!notebook) throw new Error("没有可用笔记本");
     const pathTitle = clean.replace(/[\\/]+/g, "-");
-    const id = await createDocWithMd(notebook, `/${pathTitle}`, "", parent?.id || undefined);
+    const basePath = !parent && graph.settings.defaultNewNotePath
+        ? `/${graph.settings.defaultNewNotePath.split("/").filter(Boolean).map(seg => seg.replace(/[\\/]+/g, "-")).join("/")}`
+        : "";
+    const id = await createDocWithMd(notebook, `${basePath}/${pathTitle}`, "", parent?.id || undefined);
     await flushTransaction();
     if (parent) {
         await setBlockAttrs(id, {[parentAttrKey(graph.settings)]: linkTextFor(parent.id, graph)});

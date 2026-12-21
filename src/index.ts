@@ -523,7 +523,7 @@ import {
 } from "./utils/sql-console";
 import {openDevicePushDialog} from "./components/device-push-dialog";
 import {openUnlinkedFilesDialog} from "./components/unlinked-files-dialog";
-import {openMdHeadingCrumbSettingsDialog} from "./components/md-heading-crumbs";
+import {openMdHeadingCrumbSettingsDialog, getMdHeadingCrumbSettings, saveMdHeadingCrumbSettings} from "./components/md-heading-crumbs";
 import {scanOrphanFiles, type OrphanSettings} from "./utils/unlinked-files";
 import {parseStyleSettingsCss} from "./utils/style-settings-scan";
 import {openUnusedAttachmentsDialog} from "./components/unused-attachments-dialog";
@@ -1109,7 +1109,7 @@ import {
     resolveVoiceSubmitPaste,
     resolveVoiceSubmitText,
 } from "./utils/ai-voice-chat";
-import {initVaultLog, quitVaultLog, stopVaultLogTimer} from "./utils/vault-log";
+import {initVaultLog, quitVaultLog, stopVaultLogTimer, recordVaultLog} from "./utils/vault-log";
 import {initOpenTabSettings, disposeOpenTabLayout, isAlwaysNewTab, setAlwaysNewTab, isPreviewTabs, setPreviewTabs as savePreviewTabs, isPreventDuplicateTabs, setPreventDuplicateTabs as savePreventDuplicateTabs, isDeduplicateAcrossTabGroups, setDeduplicateAcrossTabGroups as saveDeduplicateAcrossTabGroups, isReuseUnmodifiedTab, setReuseUnmodifiedTab as saveReuseUnmodifiedTab, isTabWheelScroll, setTabWheelScroll as saveTabWheelScroll, getNewTabPlacement, setNewTabPlacement as saveNewTabPlacement, getNewTabTabGroupPlacement, setNewTabTabGroupPlacement as saveNewTabTabGroupPlacement, getModClickBehavior, setModClickBehavior as saveModClickBehavior, isModClickBackground, setModClickBackground as saveModClickBackground, isFocusNewTabs, setFocusNewTabs as saveFocusNewTabs, getTabMaxWidth, setTabMaxWidth as saveTabMaxWidth, getOpenTabStoredState, isOpenTabDisabledOnDevice as readOpenTabDisabledOnDevice, setOpenTabDisabledOnDevice as saveOpenTabDisabledOnDevice, type NewTabPlacement, type NewTabTabGroupPlacement, type ModClickBehavior} from "./utils/open-tab-settings";
 import {initCurrentViewRules} from "./utils/current-view";
 import {
@@ -1186,7 +1186,7 @@ import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock} from "./components/abstract-folder-dialog";
+import {openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock, withAbstractFolderPanel} from "./components/abstract-folder-dialog";
 import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
@@ -3237,6 +3237,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openMdHeadingCrumbSettingsDialog(),
         });
         this.addCommand({
+            langKey: "mdHeadingCrumbsToggle",
+            hotkey: "",
+            callback: () => {
+                const current = getMdHeadingCrumbSettings();
+                saveMdHeadingCrumbSettings({...current, enabled: !current.enabled});
+                showMessage(!current.enabled ? "已开启标题面包屑" : "已关闭标题面包屑", 2200, "info");
+            },
+        });
+        this.addCommand({
+            langKey: "mdHeadingCrumbsRefresh",
+            hotkey: "",
+            callback: () => {
+                window.dispatchEvent(new CustomEvent("syfe-md-crumbs-settings"));
+                showMessage("已刷新标题／代码面包屑", 2200, "info");
+            },
+        });
+        this.addCommand({
             langKey: "createDrawioDiagram",
             hotkey: "",
             callback: () => void this.createDrawioDiagram(),
@@ -3707,9 +3724,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => openVaultLintDialog(this as any),
         });
         this.addCommand({
+            langKey: "vaultLintReportNow",
+            hotkey: "",
+            callback: () => openVaultLintDialog(this as any, {autoReport: true}),
+        });
+        this.addCommand({
             langKey: "openTriage",
             hotkey: "",
             callback: () => openTriageDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "triageScanLint",
+            hotkey: "",
+            callback: () => openTriageDialog(this as any, {autoScanLint: true}),
         });
         this.addCommand({
             langKey: "openBrowser",
@@ -4204,6 +4231,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             callback: () => void openVaultLogDialog(this as any),
         });
         this.addCommand({
+            langKey: "vaultLogRecordNow",
+            hotkey: "",
+            callback: () => {
+                void recordVaultLog(this as any, "manual", {force: true}).then(res => {
+                    showMessage(res.record ? "已记录当前库快照" : "当前库无变化，未新增记录", 2500, "info");
+                }).catch((e: any) => {
+                    showMessage(`记录失败：${e?.message || e}`, 4000, "error");
+                });
+            },
+        });
+        this.addCommand({
             langKey: "openMaintenanceCenter",
             hotkey: "",
             callback: () => openMaintenanceCenterDialog(this as any),
@@ -4567,6 +4605,46 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openAbstractFolderSettings",
             hotkey: "",
             callback: () => openAbstractFolderSettingsDialog(this),
+        });
+        this.addCommand({
+            langKey: "abstractFolderFocusSearch",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.focusSearch()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderClearGroup",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.clearActiveGroup()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderFocusActive",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.focusActiveFile()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderCreateGroup",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.createGroupWithActiveFile()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderCreateChild",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.createAbstractChild()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderManageGroups",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.manageGroups()),
+        });
+        this.addCommand({
+            langKey: "abstractFolderConvertToVirtual",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.convertFolderStructure("to-virtual")),
+        });
+        this.addCommand({
+            langKey: "abstractFolderConvertToPhysical",
+            hotkey: "",
+            callback: () => void withAbstractFolderPanel(this, p => p.convertFolderStructure("to-physical")),
         });
         this.addCommand({
             langKey: "openMusicPlayer",

@@ -210,23 +210,25 @@ function panelInnerHtml(): string {
                 <div class="syfe-afolder__hero-stats" id="syfe-afolder-stats">准备读取…</div>
             </div>
             <div class="syfe-afolder__bar">
-                <div class="syfe-afolder__searchwrap">
+                <div class="syfe-afolder__searchwrap" data-afbar-item="search">
                     ${iconSvg("iconSearch")}
                     <input class="b3-text-field syfe-afolder__search" id="syfe-afolder-search" placeholder="搜索标题、别名、路径、标签或属性值…">
                     <button class="syfe-afolder__clear" id="syfe-afolder-clear" title="清空搜索">×</button>
                 </div>
-                <select class="b3-select syfe-afolder__group" id="syfe-afolder-group" title="分组视图"></select>
-                <div class="syfe-afolder__seg" role="group" aria-label="视图">
+                <select class="b3-select syfe-afolder__group" id="syfe-afolder-group" title="分组视图" data-afbar-item="group"></select>
+                <div class="syfe-afolder__seg" role="group" aria-label="视图" data-afbar-item="view">
                     <button data-view="tree" class="syfe-afolder__segbtn is-active" title="树视图">${iconSvg("iconList")}树</button>
                     <button data-view="column" class="syfe-afolder__segbtn" title="列视图">${iconSvg("iconLayout")}列</button>
                 </div>
-                <select class="b3-select syfe-afolder__sort" id="syfe-afolder-sort" title="排序方式">
+                <select class="b3-select syfe-afolder__sort" id="syfe-afolder-sort" title="排序方式" data-afbar-item="sort">
                     ${SORT_OPTIONS.map(o => `<option value="${o.value}">${esc(o.label)}</option>`).join("")}
                 </select>
-                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-order" title="切换升降序">↑</button>
-                <label class="syfe-afolder__check" title="只显示有父子关系的文档"><input type="checkbox" id="syfe-afolder-related"> 有关系</label>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-order" title="切换升降序" data-afbar-item="sort">↑</button>
+                <label class="syfe-afolder__check" title="只显示有父子关系的文档" data-afbar-item="filter"><input type="checkbox" id="syfe-afolder-related"> 有关系</label>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-focus" title="聚焦当前文档">◎</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-expand" title="展开全部">${iconSvg("iconDown")}</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-collapse" title="折叠全部">${iconSvg("iconUp")}</button>
+                <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-newroot" title="新建根文档">${iconSvg("iconAdd")}</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-refresh" title="重新扫描属性">${iconSvg("iconRefresh")}</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-more" title="更多操作">${iconSvg("iconMore")}</button>
             </div>
@@ -243,6 +245,27 @@ export interface AbstractFolderPanelHandle {
     reload: () => Promise<void>;
     destroy: () => void;
     openSettings: () => void;
+    focusActiveFile: () => Promise<void>;
+    focusSearch: () => void;
+    clearActiveGroup: () => void;
+    createGroupWithActiveFile: () => Promise<void>;
+    createAbstractChild: () => Promise<void>;
+    manageGroups: () => Promise<void>;
+    convertFolderStructure: (kind: "to-virtual" | "to-physical") => Promise<void>;
+}
+
+let activeAbstractFolderPanel: AbstractFolderPanelHandle | null = null;
+
+/** 命令入口：复用当前已挂载的虚拟文件夹面板；若未打开则先打开浮层。 */
+export function withAbstractFolderPanel(plugin: any, run: (panel: AbstractFolderPanelHandle) => void | Promise<void>): Promise<void> {
+    return Promise.resolve().then(async () => {
+        let panel: AbstractFolderPanelHandle | null | undefined = activeAbstractFolderPanel;
+        if (!panel) {
+            const dialog = openAbstractFolderDialog(plugin);
+            panel = (dialog.element as any).__syfeAfPanel as AbstractFolderPanelHandle | undefined;
+        }
+        if (panel) await run(panel);
+    });
 }
 
 /**
@@ -297,6 +320,8 @@ export function mountAbstractFolderPanel(
     const refreshEl = qButton("#syfe-afolder-refresh");
     const expandEl = qButton("#syfe-afolder-expand");
     const collapseEl = qButton("#syfe-afolder-collapse");
+    const focusEl = qButton("#syfe-afolder-focus");
+    const newRootEl = qButton("#syfe-afolder-newroot");
 
     // ===== 工具栏默认隐藏：静止 3 秒后收成悬浮条，鼠标移上去再展开 =====
     // 只在有真实指针的设备上启用；手机/平板没有 hover，收起后反而点不出来。
@@ -454,28 +479,88 @@ export function mountAbstractFolderPanel(
         return scope;
     };
 
+    const propertyDisplay = (node: VirtualFolderNode, key: string): string => {
+        const k = key.trim();
+        if (!k) return "";
+        const raw = node.attrs[`custom-${k}`] ?? node.attrs[k] ?? "";
+        const text = String(raw || "").trim();
+        if (!text) return "";
+        const wiki = text.match(/^\[\[([^\]|#]+)(?:\|([^\]]+))?/);
+        if (wiki) return (wiki[2] || wiki[1]).trim();
+        const md = text.match(/^\[([^\]]*)\]\([^)]*\)/);
+        if (md) return (md[1] || "").trim();
+        return text.split(/\r?\n/)[0].trim();
+    };
+
     const baseName = (node: VirtualFolderNode): string => {
+        const order = settings.displayNameOrder?.length ? settings.displayNameOrder : ["aliases", "title", "basename"];
+        for (const token of order) {
+            const key = token.trim().toLowerCase();
+            if (!key) continue;
+            if (key === "aliases" || key === "alias") {
+                if (!settings.showAliases) continue;
+                if (node.alias.length) return node.alias[0];
+            } else if (key === "title") {
+                if (node.title) return node.title;
+            } else if (key === "basename" || key === "name") {
+                const name = node.name.replace(/\.sy$/i, "");
+                if (name) return name;
+            } else {
+                const value = propertyDisplay(node, token);
+                if (value) return value;
+            }
+        }
         if (settings.showAliases && node.alias.length) return node.alias[0];
-        return node.title;
+        return node.title || node.name;
+    };
+
+    const highestAncestor = (node: VirtualFolderNode): VirtualFolderNode | undefined => {
+        if (!graph) return undefined;
+        let current: VirtualFolderNode | undefined = node;
+        const seen = new Set<string>();
+        while (current) {
+            if (seen.has(current.id)) break;
+            seen.add(current.id);
+            const currentId = current.id;
+            const next: VirtualFolderNode | undefined = current.parents.map(id => graph?.nodes.get(id)).find(Boolean) as VirtualFolderNode | undefined;
+            if (!next) return current;
+            if (next.id === currentId) return current;
+            current = next;
+        }
+        return current;
     };
 
     const displayName = (node: VirtualFolderNode, parentId = ""): string => {
         if (!graph) return baseName(node);
-        const base = baseName(node);
+        const clip = (s: string) => {
+            const n = settings.maxMenuNameLength || 0;
+            return n > 0 && s.length > n ? s.slice(0, n) + "…" : s;
+        };
+        const base = clip(baseName(node));
+        const rawBase = baseName(node);
         const siblings = parentId
             ? (graph.nodes.get(parentId)?.children || [])
             : (activeGroup()?.roots || graph.roots);
         const same = siblings.filter(id => {
             const sibling = graph?.nodes.get(id);
-            return sibling ? baseName(sibling) === base : false;
+            return sibling ? baseName(sibling) === rawBase : false;
         });
         if (same.length <= 1) return base;
         const pathLabel = shortPath(node.hpath).replace(/^\/+/, "") || node.name;
-        const samePath = same.filter(id => {
-            const sibling = graph?.nodes.get(id);
-            return sibling ? (shortPath(sibling.hpath).replace(/^\/+/, "") || sibling.name) === pathLabel : false;
-        });
-        return `${base} · ${pathLabel}${samePath.length > 1 ? ` · ${node.id.slice(-4)}` : ""}`;
+        const strategy = settings.namingConflictStrategy;
+        if (strategy === "none") return base;
+        let contextName = "";
+        if (strategy === "ancestor") contextName = baseName(highestAncestor(node) || node);
+        else {
+            const parent = parentId && parentId !== "__hidden__" ? nodeOf(parentId) : node.parents[0] ? nodeOf(node.parents[0]) : undefined;
+            contextName = parent ? baseName(parent) : pathLabel;
+        }
+        contextName = contextName.trim();
+        if (!contextName || contextName === base) contextName = pathLabel;
+        const brackets = settings.namingConflictSeparator === "brackets";
+        const nameFirst = settings.namingConflictOrder === "name-first";
+        if (brackets) return clip(nameFirst ? `${base} [${contextName}]` : `[${contextName}] ${base}`);
+        return clip(nameFirst ? `${base} - ${contextName}` : `${contextName} - ${base}`);
     };
 
     const subtreeHasRelation = (id: string): boolean => {
@@ -523,6 +608,25 @@ export function mountAbstractFolderPanel(
             out.push(node.id);
             if (out.length >= MAX_SEARCH) break;
         }
+        const addRelated = (direction: "children" | "parents") => {
+            const seen = new Set(out);
+            const queue = out.slice();
+            while (queue.length && out.length < MAX_SEARCH) {
+                const current = queue.shift() as string;
+                const node = graph?.nodes.get(current);
+                if (!node) continue;
+                for (const nextId of node[direction]) {
+                    if (seen.has(nextId) || out.length >= MAX_SEARCH) continue;
+                    const next = graph?.nodes.get(nextId);
+                    if (!next || (scope && !scope.has(nextId)) || (!settings.showHidden && next.hidden)) continue;
+                    seen.add(nextId);
+                    out.push(nextId);
+                    queue.push(nextId);
+                }
+            }
+        };
+        if (settings.searchShowChildren) addRelated("children");
+        if (settings.searchShowParents) addRelated("parents");
         return sortVirtualIds(out, graph, sortKey, sortOrder, settings.foldersFirst);
     };
 
@@ -612,7 +716,7 @@ export function mountAbstractFolderPanel(
             html += `<div class="syfe-afolder__sectionhead">隐藏节点</div>` +
                 graph.hiddenRoots.map(id => rowHtml(id, 0, "__hidden__", new Set())).join("");
         }
-        if (graph.cycles.length) {
+        if (settings.showCycleWarning && graph.cycles.length) {
             const cycleRoots = [...new Set(graph.cycles.map(c => c[0]))]
                 .filter(id => graph?.nodes.has(id) && !roots.includes(id));
             if (cycleRoots.length) {
@@ -818,6 +922,20 @@ export function mountAbstractFolderPanel(
         orderEl.textContent = sortOrder === "asc" ? "↑" : "↓";
         orderEl.title = sortOrder === "asc" ? "升序（点击切换为降序）" : "降序（点击切换为升序）";
         relatedEl.checked = settings.relatedOnly;
+        const showMap: Record<string, boolean> = {
+            search: settings.showSearchHeader,
+            group: settings.showGroupButton,
+            view: settings.showViewStyleToggle,
+            sort: settings.showSortButton,
+            filter: settings.showFilterButton,
+        };
+        host.querySelectorAll<HTMLElement>("[data-afbar-item]").forEach(el => {
+            el.style.display = showMap[el.dataset.afbarItem || ""] === false ? "none" : "";
+        });
+        focusEl.style.display = settings.showFocusActiveFileButton ? "" : "none";
+        expandEl.style.display = settings.showExpandAllButton ? "" : "none";
+        collapseEl.style.display = settings.showCollapseAllButton ? "" : "none";
+        newRootEl.style.display = settings.showCreateNoteButton ? "" : "none";
         host.querySelectorAll<HTMLElement>("[data-view]").forEach(el => {
             el.classList.toggle("is-active", el.dataset.view === viewStyle);
         });
@@ -866,6 +984,13 @@ export function mountAbstractFolderPanel(
             expandAncestors(selected);
             if (selected && nodeOf(selected)) {
                 for (const parent of nodeOf(selected)?.parents || []) collapsed.delete(parent);
+                if (settings.autoExpandChildren) {
+                    const selectedNode = nodeOf(selected);
+                    collapsed.delete(selected);
+                    for (const childId of selectedNode?.children || []) {
+                        if ((nodeOf(childId)?.children.length || 0) > 0) collapsed.delete(childId);
+                    }
+                }
             }
             statusText = "";
             renderAll();
@@ -881,7 +1006,7 @@ export function mountAbstractFolderPanel(
     };
 
     const revealSelected = () => {
-        if (!selected) return;
+        if (!selected || !settings.autoScrollToActiveFile) return;
         const row = mainEl.querySelector<HTMLElement>(`.syfe-afolder__node[data-id="${selected}"]`);
         if (!row) return;
         const rowRect = row.getBoundingClientRect();
@@ -996,6 +1121,10 @@ export function mountAbstractFolderPanel(
         }
         try {
             await setNodeParents(sourceId, [targetId], graph, addParent ? "add" : "replace");
+            if (settings.expandTargetFolderOnDrop) {
+                collapsed.delete(targetId);
+                saveUi();
+            }
             showMessage(addParent ? "已增加父级" : "已移动", 2200, "info");
             await load();
             selectNode(sourceId, targetId);
@@ -1294,6 +1423,8 @@ export function mountAbstractFolderPanel(
         renderAll();
     });
     refreshEl.addEventListener("click", () => void load());
+    focusEl.addEventListener("click", () => void focusActiveFile());
+    newRootEl.addEventListener("click", () => void createRootDoc());
     expandEl.addEventListener("click", () => {
         collapsed.clear();
         saveUi();
@@ -1325,16 +1456,18 @@ export function mountAbstractFolderPanel(
         menu.addItem({icon: "iconList", label: "管理分组…", click: () => void openGroupsDialog()});
         menu.addSeparator();
         menu.addItem({icon: "iconAdd", label: "新建根文档…", click: () => void createRootDoc()});
-        menu.addItem({
-            icon: "iconFolder",
-            label: "从物理目录构建关系…",
-            click: () => void runMigration("to-virtual"),
-        });
-        menu.addItem({
-            icon: "iconFolder",
-            label: "按虚拟树整理物理目录…",
-            click: () => void runMigration("to-physical"),
-        });
+        if (settings.showConversionButton) {
+            menu.addItem({
+                icon: "iconFolder",
+                label: "从物理目录构建关系…",
+                click: () => void runMigration("to-virtual"),
+            });
+            menu.addItem({
+                icon: "iconFolder",
+                label: "按虚拟树整理物理目录…",
+                click: () => void runMigration("to-physical"),
+            });
+        }
         menu.addSeparator();
         menu.addItem({icon: "iconRefresh", label: "重新扫描", click: () => void load()});
         menu.open({x: rect.left, y: rect.bottom + 4});
@@ -1463,6 +1596,56 @@ export function mountAbstractFolderPanel(
                     <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，指针在顶部那条位置停留多少毫秒才展开（默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
+                    <h4>行为、工具栏与命名</h4>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-autoexpandchildren"> 打开文档时自动展开其子级</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-autoscroll"> 定位当前文档时自动滚动到可见</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-expanddrop"> 拖放到目标文档后自动展开目标</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-cyclewarn"> 显示循环引用提示区</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-searchchildren"> 搜索时附带命中项的子级</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-searchparents"> 搜索时附带命中项的父级</label>
+                    <label class="syfe-afolder-settings__row"><span>创建时间属性（逗号分隔）</span>
+                        <input class="b3-text-field" id="af-settings-createdprops" value="${esc(settings.customCreatedDateProperties.join(","))}" placeholder="created, ctime">
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>更新时间属性（逗号分隔）</span>
+                        <input class="b3-text-field" id="af-settings-modifiedprops" value="${esc(settings.customModifiedDateProperties.join(","))}" placeholder="modified, updated, mtime">
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>显示名优先级</span>
+                        <input class="b3-text-field" id="af-settings-nameorder" value="${esc(settings.displayNameOrder.join(","))}" placeholder="aliases,title,basename 或某个属性名">
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>新建根文档默认路径</span>
+                        <input class="b3-text-field" id="af-settings-newpath" value="${esc(settings.defaultNewNotePath)}" placeholder="例如 notes/new，留空为笔记本根">
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>菜单名称最大长度（0 不截断）</span>
+                        <input class="b3-text-field" type="number" min="0" max="200" id="af-settings-maxmenu" value="${esc(settings.maxMenuNameLength)}">
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>重名时上下文</span>
+                        <select class="b3-select" id="af-settings-conflictnav">
+                            <option value="parent">直接父级</option><option value="ancestor">最高祖先</option><option value="none">不追加</option>
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>重名分隔形式</span>
+                        <select class="b3-select" id="af-settings-conflictsep">
+                            <option value="-">短横线（父级 - 名称）</option><option value="brackets">方括号（名称 [父级]）</option>
+                        </select>
+                    </label>
+                    <label class="syfe-afolder-settings__row"><span>重名顺序</span>
+                        <select class="b3-select" id="af-settings-conflictorder">
+                            <option value="parent-first">上下文在前</option><option value="name-first">名称在前</option>
+                        </select>
+                    </label>
+                    <div class="syfe-afolder-settings__hint">工具栏按钮显隐</div>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showsearch"> 显示搜索框</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showview"> 显示视图切换按钮</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showfocus"> 显示聚焦当前文档按钮</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showconv"> 显示转换命令入口</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showcollapse"> 显示折叠全部按钮</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showexpand"> 显示展开全部按钮</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showsort"> 显示排序控件</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showfilter"> 显示「有关系」过滤</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showgroup"> 显示分组下拉</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-showcreatenote"> 显示新建根文档按钮</label>
+                </div>
+                <div class="syfe-afolder-settings__section">
                     <h4>范围与性能</h4>
                     <label class="syfe-afolder-settings__row"><span>排除路径</span>
                         <textarea class="b3-text-field" id="af-settings-excluded" rows="3" placeholder="每行一个路径前缀，例如 journals 或 inbox/草稿"></textarea>
@@ -1510,6 +1693,54 @@ export function mountAbstractFolderPanel(
         const maxDocs = el.querySelector("#af-settings-maxdocs") as HTMLInputElement;
         const hoverDelay = el.querySelector("#af-settings-hoverdelay") as HTMLInputElement;
         const barAutoHide = el.querySelector("#af-settings-barautohide") as HTMLInputElement;
+        const autoExpandChildren = el.querySelector("#af-settings-autoexpandchildren") as HTMLInputElement;
+        const autoScroll = el.querySelector("#af-settings-autoscroll") as HTMLInputElement;
+        const expandDrop = el.querySelector("#af-settings-expanddrop") as HTMLInputElement;
+        const cycleWarn = el.querySelector("#af-settings-cyclewarn") as HTMLInputElement;
+        const searchChildren = el.querySelector("#af-settings-searchchildren") as HTMLInputElement;
+        const searchParents = el.querySelector("#af-settings-searchparents") as HTMLInputElement;
+        const createdProps = el.querySelector("#af-settings-createdprops") as HTMLInputElement;
+        const modifiedProps = el.querySelector("#af-settings-modifiedprops") as HTMLInputElement;
+        const nameOrder = el.querySelector("#af-settings-nameorder") as HTMLInputElement;
+        const newPath = el.querySelector("#af-settings-newpath") as HTMLInputElement;
+        const maxMenu = el.querySelector("#af-settings-maxmenu") as HTMLInputElement;
+        const conflictNav = el.querySelector("#af-settings-conflictnav") as HTMLSelectElement;
+        const conflictSep = el.querySelector("#af-settings-conflictsep") as HTMLSelectElement;
+        const conflictOrder = el.querySelector("#af-settings-conflictorder") as HTMLSelectElement;
+        const showSearch = el.querySelector("#af-settings-showsearch") as HTMLInputElement;
+        const showView = el.querySelector("#af-settings-showview") as HTMLInputElement;
+        const showFocus = el.querySelector("#af-settings-showfocus") as HTMLInputElement;
+        const showConv = el.querySelector("#af-settings-showconv") as HTMLInputElement;
+        const showCollapse = el.querySelector("#af-settings-showcollapse") as HTMLInputElement;
+        const showExpand = el.querySelector("#af-settings-showexpand") as HTMLInputElement;
+        const showSort = el.querySelector("#af-settings-showsort") as HTMLInputElement;
+        const showFilter = el.querySelector("#af-settings-showfilter") as HTMLInputElement;
+        const showGroup = el.querySelector("#af-settings-showgroup") as HTMLInputElement;
+        const showCreateNote = el.querySelector("#af-settings-showcreatenote") as HTMLInputElement;
+        autoExpandChildren.checked = settings.autoExpandChildren;
+        autoScroll.checked = settings.autoScrollToActiveFile;
+        expandDrop.checked = settings.expandTargetFolderOnDrop;
+        cycleWarn.checked = settings.showCycleWarning;
+        searchChildren.checked = settings.searchShowChildren;
+        searchParents.checked = settings.searchShowParents;
+        conflictNav.value = settings.namingConflictStrategy;
+        conflictSep.value = settings.namingConflictSeparator;
+        conflictOrder.value = settings.namingConflictOrder;
+        showSearch.checked = settings.showSearchHeader;
+        showView.checked = settings.showViewStyleToggle;
+        showFocus.checked = settings.showFocusActiveFileButton;
+        showConv.checked = settings.showConversionButton;
+        showCollapse.checked = settings.showCollapseAllButton;
+        showExpand.checked = settings.showExpandAllButton;
+        showSort.checked = settings.showSortButton;
+        showFilter.checked = settings.showFilterButton;
+        showGroup.checked = settings.showGroupButton;
+        showCreateNote.checked = settings.showCreateNoteButton;
+        createdProps.value = settings.customCreatedDateProperties.join(",");
+        modifiedProps.value = settings.customModifiedDateProperties.join(",");
+        nameOrder.value = settings.displayNameOrder.join(",");
+        newPath.value = settings.defaultNewNotePath;
+        maxMenu.value = String(settings.maxMenuNameLength);
         viewSelect.value = settings.viewStyle;
         sortSelect.value = settings.sortKey;
         orderSelect.value = settings.sortOrder;
@@ -1585,6 +1816,30 @@ export function mountAbstractFolderPanel(
                     startupOpen: startup.checked,
                     openSide: openSide.value === "right" ? "right" : "left",
                     anonymizeDebugExport: anonymize.checked,
+                    autoExpandChildren: autoExpandChildren.checked,
+                    autoScrollToActiveFile: autoScroll.checked,
+                    expandTargetFolderOnDrop: expandDrop.checked,
+                    showCycleWarning: cycleWarn.checked,
+                    searchShowChildren: searchChildren.checked,
+                    searchShowParents: searchParents.checked,
+                    customCreatedDateProperties: splitText(createdProps.value, []),
+                    customModifiedDateProperties: splitText(modifiedProps.value, []),
+                    displayNameOrder: splitText(nameOrder.value, ["aliases", "title", "basename"]),
+                    defaultNewNotePath: newPath.value.trim(),
+                    maxMenuNameLength: Math.max(0, Math.min(200, Math.round(Number(maxMenu.value) || 0))),
+                    namingConflictStrategy: conflictNav.value === "ancestor" || conflictNav.value === "none" ? conflictNav.value : "parent",
+                    namingConflictSeparator: conflictSep.value === "brackets" ? "brackets" : "-",
+                    namingConflictOrder: conflictOrder.value === "name-first" ? "name-first" : "parent-first",
+                    showSearchHeader: showSearch.checked,
+                    showViewStyleToggle: showView.checked,
+                    showFocusActiveFileButton: showFocus.checked,
+                    showConversionButton: showConv.checked,
+                    showCollapseAllButton: showCollapse.checked,
+                    showExpandAllButton: showExpand.checked,
+                    showSortButton: showSort.checked,
+                    showFilterButton: showFilter.checked,
+                    showGroupButton: showGroup.checked,
+                    showCreateNoteButton: showCreateNote.checked,
                 };
                 try {
                     settings = await saveVirtualFolderSettings(plugin, patch);
@@ -1765,20 +2020,89 @@ export function mountAbstractFolderPanel(
         render();
     };
 
+    const focusActiveFile = async (silent = false) => {
+        const id = getCurrentDocId();
+        if (!id || !graph?.nodes.has(id)) {
+            if (!silent) showMessage("当前文档不在虚拟文件夹中", 2400, "info");
+            return;
+        }
+        selected = id;
+        selectedParent = "";
+        expandAncestors(id);
+        if (settings.autoExpandChildren) {
+            collapsed.delete(id);
+            for (const childId of nodeOf(id)?.children || []) {
+                if ((nodeOf(childId)?.children.length || 0) > 0) collapsed.delete(childId);
+            }
+        }
+        if (settings.rememberExpanded) saveUi();
+        renderAll();
+        requestAnimationFrame(revealSelected);
+    };
+
+    const createAbstractChild = async () => {
+        if (!graph) return;
+        const activeId = getCurrentDocId();
+        const parentId = activeId && graph.nodes.has(activeId) ? activeId : selected;
+        if (!parentId || !graph.nodes.has(parentId)) {
+            showMessage("请先打开或选择一篇虚拟文件夹中的文档", 2600, "info");
+            return;
+        }
+        const title = await promptText("新建子文档", "未命名文档", "文档标题");
+        if (title === null) return;
+        try {
+            const result = await createVirtualChild(parentId, title, graph);
+            await load();
+            if (graph.nodes.has(result.id)) selectNode(result.id);
+            else showMessage("已创建，但扫描索引尚未刷新，请点刷新", 3800, "info");
+            openDoc(result.id);
+        } catch (error) {
+            showMessage(`创建失败：${(error as Error)?.message || error}`, 5000, "error");
+        }
+    };
+
+    const createGroupWithActiveFile = async () => {
+        if (!graph) return;
+        const id = getCurrentDocId();
+        if (!id || !graph.nodes.has(id)) {
+            showMessage("当前文档不在虚拟文件夹中，无法创建分组", 2600, "info");
+            return;
+        }
+        const name = await promptText("用当前文档创建分组", titleOf(id), "分组名称");
+        if (name === null) return;
+        const group: VirtualFolderGroup = {
+            id: `g${Date.now().toString(36)}`,
+            name,
+            roots: [id],
+        };
+        try {
+            settings = await saveVirtualFolderSettings(plugin, {groups: [...settings.groups, group]});
+            activeGroupId = group.id;
+            saveUi();
+            renderGroupSelect();
+            renderAll();
+            showMessage(`已创建分组「${name}」`, 2200, "info");
+        } catch (error) {
+            showMessage(`保存分组失败：${(error as Error)?.message || error}`, 5000, "error");
+        }
+    };
+
+    const clearActiveGroup = () => {
+        activeGroupId = "";
+        saveUi();
+        renderGroupSelect();
+        renderAll();
+    };
+
+    const focusSearch = () => {
+        if (host.dataset.afbar === "collapsed") setBarCollapsed(false);
+        searchEl.focus();
+        searchEl.select();
+    };
+
     const onSwitchProtyle = () => {
         if (!settings.autoRevealActive) return;
-        window.setTimeout(() => {
-            const id = getCurrentDocId();
-            if (!id || !graph?.nodes.has(id)) return;
-            if (id !== selected) {
-                selected = id;
-                selectedParent = "";
-            }
-            expandAncestors(id);
-            if (settings.rememberExpanded) saveUi();
-            renderAll();
-            requestAnimationFrame(revealSelected);
-        }, 80);
+        window.setTimeout(() => { void focusActiveFile(true); }, 80);
     };
     try {
         plugin?.eventBus?.on?.("switch-protyle", onSwitchProtyle);
@@ -1795,19 +2119,29 @@ export function mountAbstractFolderPanel(
         viewStyle = viewStyle === "column" || viewStyle === "tree" ? viewStyle : settings.viewStyle;
         await load();
     })();
-    return {
+    const handle: AbstractFolderPanelHandle = {
         reload: () => load(),
         openSettings: () => void openSettingsDialog(),
+        focusActiveFile: () => focusActiveFile(false),
+        focusSearch,
+        clearActiveGroup,
+        createGroupWithActiveFile,
+        createAbstractChild,
+        manageGroups: () => openGroupsDialog(),
+        convertFolderStructure: (kind) => runMigration(kind),
         destroy: () => {
             if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
             if (barTimer) window.clearTimeout(barTimer);
             if (barHoverTimer) window.clearTimeout(barHoverTimer);
             barAuto = false;
+            if (activeAbstractFolderPanel === handle) activeAbstractFolderPanel = null;
             try {
                 plugin?.eventBus?.off?.("switch-protyle", onSwitchProtyle);
             } catch { /* 忽略 */ }
         },
     };
+    activeAbstractFolderPanel = handle;
+    return handle;
 }
 
 /** 浮层 / 页签 / 分离窗口入口：内容和侧边 dock 共用同一份面板实现。 */

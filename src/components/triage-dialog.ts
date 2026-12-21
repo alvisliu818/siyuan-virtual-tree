@@ -51,7 +51,7 @@ async function loadLintSettings(plugin: Plugin): Promise<LintSettings> {
     }
 }
 
-export function openTriageDialog(plugin: Plugin): void {
+export function openTriageDialog(plugin: Plugin, opts: {autoScanLint?: boolean} = {}): void {
     const dialog = new Dialog({
         title: "待处理中心",
         content: `<div class="b3-dialog__content syfe-orphan syfe-triage">
@@ -290,4 +290,5 @@ export function openTriageDialog(plugin: Plugin): void {
         void collect();
     });
     render();
+    if (opts.autoScanLint) setTimeout(() => void scanLint(), 80);
 }

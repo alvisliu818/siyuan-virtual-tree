@@ -25,6 +25,7 @@ import {openPdfTab} from "./pdf-tab";
 import {openExcalidrawTab} from "./excalidraw-tab";
 import {openCanvasTab} from "./canvas-tab";
 import {openCodeOutlineDialog} from "../components/code-outline-dialog";
+import {enableCodeBreadcrumb} from "../components/md-heading-crumbs";
 import {wantsSplitOpen, pickTabOutsideActiveWnd, findReusableTabs, shouldOpenNewTab} from "./split-open";
 import {beginPreviewTab, promotePreviewTab} from "./preview-tab";
 import {
@@ -421,6 +422,7 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                         <span class="syfe-editor__dirty" style="display:none;">●</span>
                         <span class="syfe-editor__pathtext syfe-crumbs-scroll">${renderPathSegments(path)}</span>
                     </div>
+                    <div class="syfe-editor__codecrumbs syfe-crumbs-scroll" style="display:none;"></div>
                     <div class="syfe-editor__backlink"></div>
                     <div class="syfe-editor__container"></div>
                 </div>`;
@@ -515,6 +517,22 @@ export function createEditorTabConfig(plugin: IPluginForTab) {
                         await (self as any).save();
                     }, plugin);
                     self._editor = editor;
+                    const codeCrumbsEl = self.element.querySelector(".syfe-editor__codecrumbs") as HTMLElement | null;
+                    if (codeCrumbsEl) {
+                        const codeCrumbs = enableCodeBreadcrumb({
+                            bar: codeCrumbsEl,
+                            getText: () => editor.getValue(),
+                            getLine: () => editor.getPosition()?.lineNumber || 1,
+                            jump: (line) => {
+                                editor.revealLineInCenter(line);
+                                editor.setPosition({lineNumber: Math.max(1, line), column: 1});
+                                editor.focus();
+                            },
+                        });
+                        self._disposables!.push(() => codeCrumbs.dispose());
+                        self._disposables!.push(editor.onDidChangeCursorPosition(() => codeCrumbs.refresh()).dispose);
+                        self._disposables!.push(editor.onDidChangeModelContent(() => codeCrumbs.refresh()).dispose);
+                    }
                     // Python 文件登记到 LSP 桥接层。
                     // 为什么要登记而不是靠 monaco model 的 URI 反查:monaco 给的
                     // model URI 是 `inmemory://model/1` 这种自造串,里面**没有**真实

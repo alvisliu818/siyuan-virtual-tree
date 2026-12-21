@@ -36,6 +36,14 @@ export interface MdHeadingCrumbSettings {
     includeCurrentHeading: boolean;
     /** 悬浮菜单最多显示条目 */
     maxMenuItems: number;
+    /** 吸顶显示：滚动时固定在顶部 */
+    sticky: boolean;
+    /** 跟随光标/滚动自动更新 */
+    followCursor: boolean;
+    /** 悬浮菜单弹出延时（毫秒） */
+    hoverDelayMs: number;
+    /** 代码文件顶部按缩进显示函数/块层级 */
+    codeBreadcrumb: boolean;
 }
 
 export const DEFAULT_MD_HEADING_CRUMB_SETTINGS: MdHeadingCrumbSettings = {
@@ -48,6 +56,10 @@ export const DEFAULT_MD_HEADING_CRUMB_SETTINGS: MdHeadingCrumbSettings = {
     enableRelatedPages: true,
     includeCurrentHeading: true,
     maxMenuItems: 20,
+    sticky: false,
+    followCursor: true,
+    hoverDelayMs: 160,
+    codeBreadcrumb: true,
 };
 
 const MD_CRUMB_SETTINGS_KEY = "syfe-md-heading-crumbs-settings-v1";
@@ -70,6 +82,10 @@ export function normalizeMdHeadingCrumbSettings(raw: any): MdHeadingCrumbSetting
         enableRelatedPages: bool(src.enableRelatedPages, true),
         includeCurrentHeading: bool(src.includeCurrentHeading, true),
         maxMenuItems: crumbInt(src.maxMenuItems, DEFAULT_MD_HEADING_CRUMB_SETTINGS.maxMenuItems, 1, 100),
+        sticky: bool(src.sticky, false),
+        followCursor: bool(src.followCursor, true),
+        hoverDelayMs: crumbInt(src.hoverDelayMs, DEFAULT_MD_HEADING_CRUMB_SETTINGS.hoverDelayMs, 0, 5000),
+        codeBreadcrumb: bool(src.codeBreadcrumb, true),
     };
 }
 
@@ -195,6 +211,10 @@ export function openMdHeadingCrumbSettingsDialog(): void {
             <label class="syfe-mdcrumb-settings__row"><span>悬浮文档图标显示同标签笔记</span><input type="checkbox" class="b3-switch" data-set="enableRelatedPages" ${s.enableRelatedPages ? "checked" : ""}></label>
             <label class="syfe-mdcrumb-settings__row"><span>面包屑包含当前所在标题</span><input type="checkbox" class="b3-switch" data-set="includeCurrentHeading" ${s.includeCurrentHeading ? "checked" : ""}></label>
             <label class="syfe-mdcrumb-settings__row"><span>悬浮菜单最多条目</span><input type="number" class="b3-text-field" min="1" max="100" data-set="maxMenuItems" value="${s.maxMenuItems}"></label>
+            <label class="syfe-mdcrumb-settings__row"><span>吸顶显示（滚动时固定在顶部）</span><input type="checkbox" class="b3-switch" data-set="sticky" ${s.sticky ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>跟随光标/滚动自动更新</span><input type="checkbox" class="b3-switch" data-set="followCursor" ${s.followCursor ? "checked" : ""}></label>
+            <label class="syfe-mdcrumb-settings__row"><span>悬浮弹出延时（毫秒，0 = 立即）</span><input type="number" class="b3-text-field" min="0" max="5000" data-set="hoverDelayMs" value="${s.hoverDelayMs}"></label>
+            <label class="syfe-mdcrumb-settings__row"><span>代码文件顶部缩进面包屑</span><input type="checkbox" class="b3-switch" data-set="codeBreadcrumb" ${s.codeBreadcrumb ? "checked" : ""}></label>
             <div class="syfe-mdcrumb-settings__actions">
                 <button class="b3-button b3-button--outline" data-act="reset">恢复默认</button>
                 <button class="b3-button" data-act="save">保存设置</button>
@@ -588,6 +608,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
     const scheduleHover = (anchor: Element, fn: () => void | Promise<void>) => {
         cancelHover();
         hoverAnchor = anchor;
+        const delay = Math.max(0, Number(getMdHeadingCrumbSettings().hoverDelayMs) || 0);
         hoverTimer = window.setTimeout(() => {
             hoverTimer = undefined;
             const cur = hoverAnchor;
@@ -596,13 +617,14 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
             if (task && typeof (task as Promise<void>).then === "function") {
                 void (task as Promise<void>).catch(() => {});
             }
-        }, 160);
+        }, delay);
     };
 
     const refresh = () => {
         const bar = host.bar;
         if (!bar) return;
         const settings = getMdHeadingCrumbSettings();
+        bar.classList.toggle("is-sticky", !!settings.sticky);
         if (!settings.enabled) {
             bar.innerHTML = "";
             bar.style.display = "none";
@@ -641,6 +663,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
     };
 
     const onSelection = () => {
+        if (!getMdHeadingCrumbSettings().followCursor) return;
         // selectionchange 在输入时会密集触发,防抖;且只关心落在内容区里的选区
         if (debounce) window.clearTimeout(debounce);
         debounce = window.setTimeout(() => {
@@ -824,6 +847,103 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
             host.bar.removeEventListener("mouseout", onLeave);
             document.removeEventListener("selectionchange", onSelection);
             window.removeEventListener("syfe-md-crumbs-settings", onSettingsChanged);
+        },
+    };
+}
+
+/** 代码文件缩进大纲：把以 `:` 或 `{` 结尾的块头按缩进串成路径（对齐 Breadcrumb Nav codeOutline）。 */
+export interface CodeOutlineCrumb {
+    line: number;
+    text: string;
+    indent: number;
+}
+
+export function buildCodeCrumbsAtLine(text: string, line1: number): CodeOutlineCrumb[] {
+    const lines = String(text || "").split(/\r?\n/);
+    const stack: CodeOutlineCrumb[] = [];
+    let chain: CodeOutlineCrumb[] = [];
+    const indentOf = (raw: string) => {
+        let w = 0;
+        for (const ch of raw) {
+            if (ch === " ") w += 1;
+            else if (ch === "\t") w += 4;
+            else break;
+        }
+        return w;
+    };
+    const target = Math.max(1, Math.min(lines.length, Math.floor(line1) || 1));
+    for (let i = 0; i < target; i++) {
+        const raw = lines[i] ?? "";
+        const trimmed = raw.trim();
+        if (!trimmed) {
+            chain = [...stack];
+            continue;
+        }
+        const indent = indentOf(raw);
+        while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+        const isHeader = /[:{]$/.test(trimmed) && !/^\/\//.test(trimmed);
+        if (isHeader) {
+            const node: CodeOutlineCrumb = {line: i + 1, text: trimmed, indent};
+            stack.push(node);
+        }
+        chain = [...stack];
+    }
+    return chain.map(item => ({...item}));
+}
+
+export interface CodeCrumbsHost {
+    bar: HTMLElement;
+    getText: () => string;
+    getLine: () => number;
+    jump: (line: number) => void;
+}
+
+/** 代码文件顶部按缩进显示所在函数/循环/条件层级，点击某段跳到对应行。 */
+export function enableCodeBreadcrumb(host: CodeCrumbsHost): HeadingCrumbsHandle {
+    const refresh = () => {
+        const bar = host.bar;
+        if (!bar) return;
+        const settings = getMdHeadingCrumbSettings();
+        bar.classList.toggle("is-sticky", !!settings.sticky);
+        if (!settings.enabled || !settings.codeBreadcrumb) {
+            bar.innerHTML = "";
+            bar.style.display = "none";
+            return;
+        }
+        const chain = buildCodeCrumbsAtLine(host.getText(), host.getLine());
+        if (!chain.length) {
+            bar.innerHTML = "";
+            bar.style.display = "none";
+            return;
+        }
+        const maxLen = settings.maxLength || 0;
+        const labelOf = (item: CodeOutlineCrumb) => {
+            const one = item.text.replace(/\s+/g, " ");
+            return maxLen > 0 && one.length > maxLen ? one.slice(0, maxLen) + "…" : one;
+        };
+        const sep = `<span class="syfe-editor__sep"><svg class="syfe-editor__arrow"><use xlink:href="#iconRight"></use></svg></span>`;
+        bar.innerHTML = chain.map((item, idx) => {
+            const seg = `<span class="syfe-editor__seg syfe-codecrumb__seg" data-cline="${item.line}" title="行 ${item.line} · 点击跳转">${escapeHTML(labelOf(item))}</span>`;
+            return idx < chain.length - 1 ? seg + sep : seg;
+        }).join("");
+        bar.style.display = "";
+        requestAnimationFrame(() => { bar.scrollLeft = bar.scrollWidth; });
+    };
+    const onClick = (event: MouseEvent) => {
+        const seg = (event.target as HTMLElement | null)?.closest("[data-cline]") as HTMLElement | null;
+        if (!seg) return;
+        const line = Number(seg.dataset.cline);
+        if (Number.isFinite(line) && line > 0) host.jump(line);
+    };
+    const onSettings = () => refresh();
+    host.bar.addEventListener("click", onClick);
+    window.addEventListener("syfe-md-crumbs-settings", onSettings);
+    refresh();
+    return {
+        refresh,
+        dispose() {
+            host.bar.removeEventListener("click", onClick);
+            window.removeEventListener("syfe-md-crumbs-settings", onSettings);
         },
     };
 }

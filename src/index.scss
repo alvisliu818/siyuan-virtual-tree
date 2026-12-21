@@ -1148,6 +1148,27 @@ span.syfe-mount__icon {
     border-bottom: 1px solid var(--b3-border-color);
 }
 
+.syfe-md__hcrumbs.is-sticky,
+.syfe-editor__codecrumbs.is-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+}
+
+.syfe-editor__codecrumbs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+    padding: 2px 12px;
+    font-size: 12px;
+    line-height: 18px;
+    color: var(--b3-theme-on-surface);
+    background: var(--b3-theme-surface);
+    border-bottom: 1px solid var(--b3-border-color);
+    overflow-x: auto;
+}
+
 /* 定位命中后给标题一次短暂高亮(复用文件树定位的闪烁动画) */
 .syfe-md__h--reveal {
     animation: syfe-reveal-flash 1.6s ease;
