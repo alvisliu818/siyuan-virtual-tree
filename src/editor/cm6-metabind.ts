@@ -10,18 +10,23 @@ import {
     defaultValueForField,
     formatMetaBindDisplay,
     getMetaBindTargetValue,
+    isMetaBindExcludedPath,
     normalizeMetaBindKey,
     parseMetaBindButtonConfig,
     parseMetaBindDisplays,
     parseMetaBindFields,
+    parseMetaBindJsView,
     parseMetaBindTarget,
     readMetaBindFrontmatter,
+    resolveMetaBindRuntimeSettings,
     setMetaBindMemoryTarget,
     setMetaBindValueInText,
     type MetaBindButtonAction,
     type MetaBindButtonConfig,
     type MetaBindDisplay,
     type MetaBindField,
+    type MetaBindJsViewDeclaration,
+    type MetaBindRuntimeSettings,
 } from "../utils/meta-bind";
 
 const ANY_FENCE = /^\s*(`{3,}|~{3,})/;
@@ -47,18 +52,22 @@ export interface MetaBindInlineOptions {
     path?: string;
     onOpen?: (rawUrl: string) => void;
     resolveImageSrc?: (src: string) => Promise<string | null>;
+    /** 运行时 Meta Bind 设置（enableJs / 空值显示 / 排除文件夹）。不传时使用默认值（JS 禁用）。 */
+    getSettings?: () => MetaBindRuntimeSettings;
 }
 
 interface InlineMetaItem {
     from: number;
     to: number;
-    kind: "input" | "view" | "button" | "button-block" | "embed-block";
+    kind: "input" | "view" | "button" | "button-block" | "embed-block" | "js-view" | "js-view-block";
     field?: MetaBindField;
     display?: MetaBindDisplay;
     value?: any;
     values?: Record<string, any>;
     button?: MetaBindButtonConfig;
     buttons?: {id: string; config: MetaBindButtonConfig | null}[];
+    jsView?: MetaBindJsViewDeclaration;
+    jsViewRaw?: string;
     blockLineStart?: number;
     blockLineEnd?: number;
     embedContent?: string;
@@ -72,9 +81,59 @@ function insideInlineCode(text: string, pos: number): boolean {
     return ticks % 2 === 1;
 }
 
+/** 找到 `JS_VIEW[` 对应闭合 `]`（支持嵌套方括号、字符串与模板字面量）。返回 -1 表示未闭合。 */
+function findMatchingJsViewBracket(text: string, openIndex: number): number {
+    let depth = 0;
+    let quote = "";
+    let escaped = false;
+    for (let i = openIndex; i < text.length; i++) {
+        const ch = text[i];
+        if (quote) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch === "\\") {
+                escaped = true;
+            } else if (ch === quote) {
+                quote = "";
+            }
+            continue;
+        }
+        if (ch === "'" || ch === '"' || ch === "`") {
+            quote = ch;
+            continue;
+        }
+        if (ch === "[") depth++;
+        else if (ch === "]") {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
+function findInlineJsViewRanges(text: string): Array<{from: number; to: number; raw: string}> {
+    const out: Array<{from: number; to: number; raw: string}> = [];
+    let search = 0;
+    while (search < text.length) {
+        const at = text.indexOf("JS_VIEW[", search);
+        if (at < 0) break;
+        search = at + 8;
+        if (at > 0 && /[\w$]/.test(text[at - 1])) continue;
+        if (insideInlineCode(text, at)) continue;
+        const open = at + "JS_VIEW".length;
+        const close = findMatchingJsViewBracket(text, open);
+        if (close < 0) break;
+        out.push({from: at, to: close + 1, raw: text.slice(open + 1, close)});
+        search = close + 1;
+    }
+    return out;
+}
+
 function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOptions = {}): InlineMetaItem[] {
     const out: InlineMetaItem[] = [];
     const doc = state.doc;
+    const settings = opts.getSettings ? opts.getSettings() : resolveMetaBindRuntimeSettings();
+    if (isMetaBindExcludedPath(opts.path, settings.excludedFolders)) return out;
     // 跳过 frontmatter 区间
     let fmEnd = 0;
     if (doc.lines >= 2 && doc.line(1).text.trim() === "---") {
@@ -90,6 +149,7 @@ function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOp
     const defs = new Map<string, MetaBindButtonConfig>();
     const blockDefs: {fromLine: number; toLine: number; config: MetaBindButtonConfig}[] = [];
     const embedDefs: {fromLine: number; toLine: number; content: string}[] = [];
+    const jsViewDefs: {fromLine: number; toLine: number; content: string}[] = [];
     const fencedLines = new Set<number>();
     let fenceMarker = "";
     let fenceStart = 0;
@@ -121,6 +181,8 @@ function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOp
                     }
                 } else if (fenceInfo === "meta-bind-embed") {
                     embedDefs.push({fromLine: fenceStart, toLine: n, content: fenceContent.join("\n")});
+                } else if (fenceInfo === "meta-bind-js-view" || fenceInfo.startsWith("meta-bind-js-view")) {
+                    jsViewDefs.push({fromLine: fenceStart, toLine: n, content: fenceContent.join("\n")});
                 }
                 fenceMarker = "";
                 fenceStart = 0;
@@ -158,6 +220,24 @@ function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOp
                     });
                 }
             } else {
+                const jsView = jsViewDefs.find(b => b.fromLine === n);
+                if (jsView && !emittedBlocks.has(jsView.fromLine)) {
+                    emittedBlocks.add(jsView.fromLine);
+                    const decl = parseMetaBindJsView(jsView.content);
+                    const values: Record<string, any> = {};
+                    for (const binding of decl.bindings) values[binding.name] = readTarget(binding.bindTarget);
+                    out.push({
+                        from: doc.line(jsView.fromLine).from,
+                        to: doc.line(jsView.toLine).to,
+                        kind: "js-view-block",
+                        jsView: decl,
+                        jsViewRaw: jsView.content,
+                        values,
+                        blockLineStart: jsView.fromLine,
+                        blockLineEnd: jsView.toLine,
+                    });
+                    continue;
+                }
                 const embed = embedDefs.find(b => b.fromLine === n);
                 if (embed && !emittedBlocks.has(embed.fromLine)) {
                     emittedBlocks.add(embed.fromLine);
@@ -174,10 +254,25 @@ function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOp
             continue;
         }
         if (fenceMarker) continue;
+        // 内联 JS_VIEW[...] 优先于内联 VIEW[...] 匹配，避免 JS_VIEW 被截成 VIEW
+        const occupied: Array<{from: number; to: number}> = [];
+        for (const range of findInlineJsViewRanges(text)) {
+            occupied.push({from: range.from, to: range.to});
+            const decl = parseMetaBindJsView(range.raw);
+            const values: Record<string, any> = {};
+            for (const binding of decl.bindings) values[binding.name] = readTarget(binding.bindTarget);
+            out.push({
+                from: line.from + range.from,
+                to: line.from + range.to,
+                kind: "js-view",
+                jsView: decl,
+                jsViewRaw: range.raw,
+                values,
+            });
+        }
         // 内联 BUTTON[group]
         BUTTON_INLINE_RE.lastIndex = 0;
         let bm: RegExpExecArray | null;
-        const occupied: Array<{from: number; to: number}> = [];
         while ((bm = BUTTON_INLINE_RE.exec(text))) {
             const ids = bm[1].split(/[,，]/).map(s => s.trim()).filter(Boolean);
             if (!ids.length) continue;
@@ -569,14 +664,18 @@ function appendMetaBindInlineMarkdown(parent: HTMLElement, text: string): void {
 }
 
 class MetaBindViewWidget extends WidgetType {
+    private readonly nullAsEmpty: boolean;
+
     constructor(readonly display: MetaBindDisplay, readonly values: Record<string, any>, readonly opts: MetaBindInlineOptions = {}) {
         super();
+        this.nullAsEmpty = opts.getSettings?.().viewFieldDisplayNullAsEmpty === true;
     }
 
     eq(other: MetaBindViewWidget): boolean {
         return other.display.raw === this.display.raw
             && other.display.key === this.display.key
             && other.display.label === this.display.label
+            && other.nullAsEmpty === this.nullAsEmpty
             && JSON.stringify(other.values) === JSON.stringify(this.values);
     }
 
@@ -587,7 +686,7 @@ class MetaBindViewWidget extends WidgetType {
         span.dataset.mbView = this.display.viewType;
         span.title = this.display.raw;
         for (const cls of this.display.classes) span.classList.add(cls);
-        const result = formatMetaBindDisplay(this.display, this.values);
+        const result = formatMetaBindDisplay(this.display, this.values, {nullAsEmpty: this.nullAsEmpty});
         if (result.hidden) {
             span.hidden = true;
             span.classList.add("is-hidden");
@@ -602,8 +701,9 @@ class MetaBindViewWidget extends WidgetType {
         const value = document.createElement("span");
         value.className = "syfe-mb-view__value";
         if (!result.ok) {
-            value.textContent = "—";
-            value.classList.add("is-empty", "is-invalid");
+            value.textContent = this.nullAsEmpty ? "" : "—";
+            value.classList.add("is-empty");
+            if (!this.nullAsEmpty) value.classList.add("is-invalid");
             span.appendChild(value);
             return span;
         }
@@ -1294,9 +1394,199 @@ class MetaBindEmbedWidget extends WidgetType {
     }
 }
 
+class MetaBindJsViewWidget extends WidgetType {
+    constructor(
+        readonly decl: MetaBindJsViewDeclaration,
+        readonly values: Record<string, any>,
+        readonly settings: MetaBindRuntimeSettings,
+        readonly ctx: {isBlock: boolean; from: number; to: number; lineStart?: number; lineEnd?: number},
+        readonly path?: string,
+    ) {
+        super();
+    }
+
+    eq(other: MetaBindJsViewWidget): boolean {
+        return other.decl.raw === this.decl.raw
+            && other.decl.valid === this.decl.valid
+            && other.ctx.isBlock === this.ctx.isBlock
+            && other.path === this.path
+            && other.settings.enableJs === this.settings.enableJs
+            && JSON.stringify(other.values) === JSON.stringify(this.values);
+    }
+
+    ignoreEvent(): boolean {
+        return false;
+    }
+
+    private renderMessage(wrap: HTMLElement, state: "disabled" | "error" | "empty", text: string): void {
+        wrap.dataset.mbJsViewState = state;
+        wrap.innerHTML = "";
+        if (!text) return;
+        const msg = document.createElement("span");
+        msg.className = "syfe-mb-js-view__message";
+        msg.textContent = text;
+        wrap.appendChild(msg);
+    }
+
+    private renderValue(wrap: HTMLElement, value: any): void {
+        wrap.dataset.mbJsViewState = "ready";
+        wrap.innerHTML = "";
+        if (value === undefined || value === null) {
+            wrap.dataset.mbJsViewState = "empty";
+            return;
+        }
+        if (typeof value === "string") {
+            wrap.textContent = value;
+            return;
+        }
+        if (value instanceof Node) {
+            wrap.appendChild(value);
+            return;
+        }
+        if (typeof value === "object") {
+            if (typeof (value as any).html === "string") {
+                wrap.innerHTML = (value as any).html;
+                return;
+            }
+            if (typeof (value as any).text === "string") {
+                wrap.textContent = (value as any).text;
+                return;
+            }
+            try {
+                wrap.textContent = JSON.stringify(value, null, 2);
+            } catch {
+                wrap.textContent = String(value);
+            }
+            return;
+        }
+        wrap.textContent = String(value);
+    }
+
+    private async evaluate(view: EditorView, wrap: HTMLElement): Promise<void> {
+        const root = readMetaBindFrontmatter(view.state.doc.toString());
+        const bound: Record<string, any> = {};
+        for (const binding of this.decl.bindings) {
+            bound[binding.name] = getMetaBindTargetValue(binding.bindTarget, {root, path: this.path});
+        }
+        const readMetadata = (key: string) => {
+            const liveRoot = readMetaBindFrontmatter(view.state.doc.toString());
+            return getMetaBindTargetValue(normalizeMetaBindKey(key), {root: liveRoot, path: this.path});
+        };
+        const writeMetadata = (key: string, value: any) => {
+            applyMetaBindUpdate(view, normalizeMetaBindKey(key), value, this.path);
+            return value;
+        };
+        const filePath = this.path || "";
+        const helpers = {
+            bound,
+            write: writeMetadata,
+            getMetadata: readMetadata,
+            setMetadata: writeMetadata,
+            open: (target: string) => callMetaBindHost("open", {path: normalizePath(String(target || ""))}),
+            showMessage,
+            filePath,
+        };
+        // 与参考 Meta Bind 的 JS 视图一致：允许直接使用绑定的变量名与 bound.xxx；
+        // 代码通常显式 return，同时兼容单表达式写法（无 return 时回退为表达式求值）。
+        const source = this.decl.code;
+        const run = async (expressionOnly: boolean): Promise<any> => {
+            const body = expressionOnly ? `return (${source});` : source;
+            const fn = new Function(
+                "bound", "helpers",
+                `const {write, getMetadata, setMetadata, open, showMessage, filePath} = helpers;\n`
+                + `with (bound) {\nreturn (async () => {\n${body}\n})();\n}`,
+            );
+            return await fn(bound, helpers);
+        };
+        try {
+            let result: any;
+            const hasReturn = /\breturn\b/.test(source);
+            if (!hasReturn) {
+                try {
+                    result = await run(true);
+                } catch {
+                    result = await run(false);
+                }
+            } else {
+                result = await run(false);
+            }
+            if (!wrap.isConnected) return;
+            if (this.decl.hidden) {
+                // hidden 声明仍执行（便于写入元数据），但不展示返回值。
+                this.renderMessage(wrap, "empty", "");
+            } else {
+                this.renderValue(wrap, result);
+            }
+            // 参考 Meta Bind 的 `save to {bindTarget}`：把 JS 返回值写回目标绑定。
+            if (this.decl.writeTo && result !== undefined) {
+                let saveValue: any = result;
+                if (result instanceof Node) saveValue = result.textContent || "";
+                else if (result && typeof result === "object") {
+                    if (typeof (result as any).html === "string") saveValue = (result as any).html;
+                    else if (typeof (result as any).text === "string") saveValue = (result as any).text;
+                    else {
+                        try {
+                            saveValue = JSON.parse(JSON.stringify(result));
+                        } catch {
+                            saveValue = String(result);
+                        }
+                    }
+                }
+                writeMetadata(this.decl.writeTo, saveValue);
+            }
+        } catch (e) {
+            if (this.decl.hidden) {
+                this.renderMessage(wrap, "error", "");
+            } else {
+                this.renderMessage(wrap, "error", `JS 视图执行失败：${(e as Error)?.message || String(e)}`);
+            }
+            console.warn("[syfe-metabind] JS 视图执行失败:", e);
+        }
+    }
+
+    toDOM(view: EditorView): HTMLElement {
+        const wrap = document.createElement(this.ctx.isBlock ? "div" : "span");
+        wrap.className = `syfe-mb-js-view${this.ctx.isBlock ? " syfe-mb-js-view--block" : ""}`;
+        wrap.dataset.mbJsView = "1";
+        wrap.contentEditable = "false";
+        wrap.title = this.decl.raw;
+        for (const cls of this.decl.hidden ? ["is-hidden"] : []) wrap.classList.add(cls);
+        stopEditorEvents(wrap);
+        if (!this.decl.valid) {
+            this.renderMessage(wrap, "error", `JS 视图声明错误：${this.decl.errors.join("；")}`);
+            return wrap;
+        }
+        if (!this.settings.enableJs) {
+            this.renderMessage(wrap, "disabled", "无法求值表达式：JS 视图已在插件设置中禁用（Can't evaluate expression. JS evaluation is disabled in the plugin settings.）");
+            return wrap;
+        }
+        wrap.dataset.mbJsViewState = "loading";
+        const loading = document.createElement("span");
+        loading.className = "syfe-mb-js-view__message";
+        loading.textContent = "执行中…";
+        wrap.appendChild(loading);
+        // 延后到当前 CodeMirror update 结束后再执行，JS 里调用 write()/setMetadata()
+        // 才能在同步 dispatch 时不被「update in progress」拒绝。
+        void Promise.resolve().then(() => this.evaluate(view, wrap));
+        return wrap;
+    }
+}
+
 function buildMetaBindDecorations(state: EditorView["state"], opts: MetaBindInlineOptions = {}): DecorationSet {
     const path = opts.path;
+    const settings = opts.getSettings ? opts.getSettings() : resolveMetaBindRuntimeSettings();
     const decos = scanInlineMetaFields(state, opts).map(item => {
+        if (item.kind === "js-view" || item.kind === "js-view-block") {
+            const isBlock = item.kind === "js-view-block";
+            const widget = new MetaBindJsViewWidget(item.jsView!, item.values || {}, settings, {
+                isBlock,
+                from: item.from,
+                to: item.to,
+                lineStart: item.blockLineStart,
+                lineEnd: item.blockLineEnd,
+            }, path);
+            return Decoration.replace({widget, block: isBlock}).range(item.from, item.to);
+        }
         if (item.kind === "embed-block") {
             const widget = new MetaBindEmbedWidget(item.embedContent || "", {
                 from: item.from,

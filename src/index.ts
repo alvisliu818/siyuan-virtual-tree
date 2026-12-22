@@ -1394,10 +1394,14 @@ import {
     getMetaBindMemorySnapshot,
     getMetaBindTargetValue,
     interpolateMetaBindTemplate,
+    isMetaBindExcludedPath,
+    normalizeMetaBindExcludedFolders,
     parseMetaBindDisplays,
+    parseMetaBindJsView,
     parseMetaBindTarget,
     readMetaBindFrontmatter,
     resetMetaBindMemoryStore,
+    resolveMetaBindRuntimeSettings,
     setMetaBindMemoryTarget,
     setMetaBindValueInText,
 } from "./utils/meta-bind";
@@ -17652,6 +17656,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             interpolateMetaBindTemplate,
             evaluateMetaBindMath,
             formatMetaBindDisplay,
+            parseMetaBindJsView,
+            resolveMetaBindRuntimeSettings,
+            normalizeMetaBindExcludedFolders,
+            isMetaBindExcludedPath,
         };
     }
 

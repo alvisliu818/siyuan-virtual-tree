@@ -683,7 +683,31 @@ function formatMathNumber(n: number): string {
 }
 
 /** 计算 VIEW 展示结果（模板插值 + 类型渲染），同时供 CM6 与元数据对话框复用。 */
-export function formatMetaBindDisplay(display: MetaBindDisplay, values: Record<string, any>): MetaBindDisplayResult {
+export interface MetaBindFormatOptions {
+    /** 参考 meta-bind viewFieldDisplayNullAsEmpty：空值渲染为空字符串而不是占位符。 */
+    nullAsEmpty?: boolean;
+}
+
+function metaBindTemplateValue(value: any, numeric: boolean, nullAsEmpty: boolean): string {
+    if ((value === undefined || value === null) && !numeric && nullAsEmpty) return "";
+    return metaBindValueToText(value, numeric);
+}
+
+export function formatMetaBindDisplay(display: MetaBindDisplay, values: Record<string, any>, opts: MetaBindFormatOptions = {}): MetaBindDisplayResult {
+    const nullAsEmpty = opts.nullAsEmpty === true;
+    const interpolate = (template: string, numeric = false): string => {
+        const raw = String(template ?? "");
+        if (!/\{[^{}]+\}/.test(raw)) {
+            const key = normalizeMetaBindKey(raw);
+            return metaBindTemplateValue(values[key], numeric, nullAsEmpty);
+        }
+        return raw.replace(/\{([^{}]+)\}/g, (_m, k) => {
+            const key = normalizeMetaBindKey(k);
+            const val = values[key];
+            if (val === undefined || val === null) return nullAsEmpty && !numeric ? "" : metaBindValueToText(val, numeric);
+            return metaBindValueToText(val, numeric);
+        });
+    };
     const singleKeyTemplate = display.template.replace(/\s+/g, "") === `{${display.key}}`;
     const showLabel = display.viewType === "text" && singleKeyTemplate
         && (!!display.label || !display.explicitViewType);
@@ -698,15 +722,17 @@ export function formatMetaBindDisplay(display: MetaBindDisplay, values: Record<s
         text: "",
     };
     if (display.viewType === "math") {
-        const expr = interpolateMetaBindTemplate(display.template, values, true);
+        const expr = interpolate(display.template, true);
         const n = evaluateMetaBindMath(expr);
         return n === null
-            ? {...base, ok: false, text: "—"}
+            ? {...base, ok: false, text: nullAsEmpty ? "" : "—"}
             : {...base, text: formatMathNumber(n)};
     }
     if (display.viewType === "link") {
-        const text = interpolateMetaBindTemplate(display.template, values);
-        let raw = singleKeyTemplate ? metaBindValueToText(values[display.key]) : text;
+        const text = interpolate(display.template);
+        let raw = singleKeyTemplate
+            ? (nullAsEmpty && (values[display.key] === undefined || values[display.key] === null) ? "" : metaBindValueToText(values[display.key]))
+            : text;
         let label = text;
         const wiki = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/.exec(raw.trim());
         if (wiki) { raw = wiki[1].trim(); label = wiki[2]?.trim() || raw; }
@@ -715,16 +741,18 @@ export function formatMetaBindDisplay(display: MetaBindDisplay, values: Record<s
         const isEmpty = raw === "—" || raw === "";
         const isUrl = /^(https?:|mailto:|siyuan:|obsidian:)/i.test(raw);
         return isEmpty
-            ? {...base, ok: false, text: "—"}
+            ? {...base, ok: false, text: nullAsEmpty ? "" : "—"}
             : {...base, text: label === "—" ? raw : label, href: raw, linkIsUrl: isUrl};
     }
     if (display.viewType === "image") {
-        const raw = singleKeyTemplate ? metaBindValueToText(values[display.key]) : interpolateMetaBindTemplate(display.template, values);
-        if (!raw || raw === "—") return {...base, ok: false, text: "—"};
+        const raw = singleKeyTemplate
+            ? (nullAsEmpty && (values[display.key] === undefined || values[display.key] === null) ? "" : metaBindValueToText(values[display.key]))
+            : interpolate(display.template);
+        if (!raw || raw === "—") return {...base, ok: false, text: nullAsEmpty ? "" : "—"};
         const src = /^(https?:|data:|blob:|file:|\/)/i.test(raw) ? raw : raw.replace(/^\.?\//, "");
         return {...base, text: raw, imageSrc: src};
     }
-    const text = interpolateMetaBindTemplate(display.template, values);
+    const text = interpolate(display.template);
     return {...base, text};
 }
 
@@ -1067,4 +1095,152 @@ export function setMetaBindValueInText(text: string, key: string, value: any): {
         nextText = `${rawBlock}\n${source}`;
     }
     return {text: nextText, ok: true};
+}
+
+// ===== Meta Bind 运行设置（参考 meta-bind enableJs / viewFieldDisplayNullAsEmpty / excludedFolders） =====
+
+export interface MetaBindRuntimeSettings {
+    /** 是否允许执行 JS 视图（meta-bind-js-view 代码块 / 内联 JS_VIEW[...]）。 */
+    enableJs: boolean;
+    /** VIEW 读取到 null/undefined 时显示为空字符串而不是占位符。 */
+    viewFieldDisplayNullAsEmpty: boolean;
+    /** 跳过渲染的文件夹名称/路径（默认 templates）。 */
+    excludedFolders: string[];
+}
+
+export const DEFAULT_META_BIND_EXCLUDED_FOLDERS = ["templates"];
+
+export function normalizeMetaBindExcludedFolders(raw: unknown): string[] {
+    let list: string[] = [];
+    if (Array.isArray(raw)) {
+        list = raw.map(item => String(item ?? "").trim());
+    } else if (typeof raw === "string") {
+        const text = raw.trim();
+        if (text.startsWith("[") && text.endsWith("]")) {
+            try {
+                const parsed = JSON.parse(text);
+                if (Array.isArray(parsed)) list = parsed.map(item => String(item ?? "").trim());
+                else list = text.slice(1, -1).split(/[,，]/).map(item => item.trim().replace(/^["']|["']$/g, ""));
+            } catch {
+                list = text.slice(1, -1).split(/[,，]/).map(item => item.trim().replace(/^["']|["']$/g, ""));
+            }
+        } else {
+            list = text.split(/[,，\n]/).map(item => item.trim());
+        }
+    }
+    const out: string[] = [];
+    for (const item of list) {
+        const normalized = item.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").trim();
+        if (!normalized || out.includes(normalized)) continue;
+        out.push(normalized);
+    }
+    return out;
+}
+
+export function resolveMetaBindRuntimeSettings(config: any = {}): MetaBindRuntimeSettings {
+    const cfg = config && typeof config === "object" ? config : {};
+    const excludedRaw = cfg.metaBindExcludedFolders;
+    const excludedFolders = excludedRaw === undefined || excludedRaw === null || excludedRaw === ""
+        ? DEFAULT_META_BIND_EXCLUDED_FOLDERS.slice()
+        : normalizeMetaBindExcludedFolders(excludedRaw);
+    return {
+        enableJs: cfg.metaBindEnableJs === true,
+        viewFieldDisplayNullAsEmpty: cfg.metaBindViewDisplayNullAsEmpty === true,
+        excludedFolders,
+    };
+}
+
+export function isMetaBindExcludedPath(path: string | undefined, folders: string[]): boolean {
+    if (!path || !folders.length) return false;
+    const norm = String(path).replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
+    for (const folder of folders) {
+        const clean = folder.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "").toLowerCase();
+        if (!clean) continue;
+        if (norm === clean || norm.startsWith(`${clean}/`) || norm.includes(`/${clean}/`)) return true;
+    }
+    return false;
+}
+
+// ===== Meta Bind JS 视图（参考 meta-bind JS_VIEW / meta-bind-js-view） =====
+
+export interface MetaBindJsBinding {
+    bindTarget: string;
+    name: string;
+}
+
+export interface MetaBindJsViewDeclaration {
+    raw: string;
+    bindings: MetaBindJsBinding[];
+    writeTo?: string;
+    hidden: boolean;
+    code: string;
+    valid: boolean;
+    errors: string[];
+}
+
+/**
+ * 解析 JS 视图声明：
+ *   `{frontmatter^name} as name {frontmatter^count} as count save to {frontmatter^out} hidden --- return ...`
+ * 也可直接作为 ```meta-bind-js-view 代码块内容（一行或多行绑定，`---` 后为 JS）。
+ */
+export function parseMetaBindJsView(raw: string): MetaBindJsViewDeclaration {
+    const text = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+    const out: MetaBindJsViewDeclaration = {
+        raw: text,
+        bindings: [],
+        hidden: false,
+        code: "",
+        valid: false,
+        errors: [],
+    };
+    const delimiter = /(^|\s)---(?=\s|$)/.exec(text);
+    if (!delimiter) {
+        out.errors.push("JS 视图声明缺少 --- 与 JS 代码");
+        return out;
+    }
+    const header = text.slice(0, delimiter.index + delimiter[1].length).trim();
+    out.code = text.slice(delimiter.index + delimiter[0].length).trim();
+    let residual = header;
+
+    const saveMatch = /\bsave\s+to\s*\{([^{}]+)\}/i.exec(residual);
+    if (saveMatch) {
+        const target = saveMatch[1].trim();
+        if (target) out.writeTo = target;
+        residual = residual.replace(saveMatch[0], " ");
+    }
+    const bindingRe = /\{([^{}]+)\}\s*(?:and\s+children\s+)?as\s+([A-Za-z_$][\w$]*)/g;
+    let match: RegExpExecArray | null;
+    const names = new Set<string>();
+    while ((match = bindingRe.exec(residual))) {
+        const bindTarget = match[1].trim();
+        const name = match[2].trim();
+        if (!bindTarget) {
+            out.errors.push(`绑定 ${name} 缺少绑定目标`);
+            continue;
+        }
+        if (!/^[A-Za-z_$][\w$]*$/.test(name)) {
+            out.errors.push(`非法变量名：${name}`);
+            continue;
+        }
+        if (names.has(name)) {
+            out.errors.push(`重复的绑定变量名：${name}`);
+            continue;
+        }
+        names.add(name);
+        out.bindings.push({bindTarget, name});
+    }
+    residual = residual.replace(bindingRe, " ");
+    // hidden 是绑定之后的独立关键字；先移除绑定，避免变量名 hidden 被误判。
+    if (/^\s*hidden\s*$/i.test(residual)) {
+        out.hidden = true;
+        residual = "";
+    } else if (/\bhidden\b/i.test(residual)) {
+        out.hidden = true;
+        residual = residual.replace(/\bhidden\b/gi, " ");
+    }
+    residual = residual.replace(/\s+/g, " ").trim();
+    if (residual) out.errors.push(`无法解析 JS 视图声明：${residual}`);
+    if (!out.code) out.errors.push("JS 视图缺少可执行代码");
+    out.valid = out.errors.length === 0;
+    return out;
 }

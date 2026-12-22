@@ -7,6 +7,7 @@ import {normalizePath} from "../utils/path";
 import {getVisibleMarkdownContent, insertMarkdownIntoVisibleTab} from "../tabs/markdown-tab";
 import {splitFrontmatter} from "../utils/heading-tools";
 import {parseYamlSubset, stringifyYamlSubset, setAtPath} from "../utils/nested-yaml";
+import {saveConfig} from "../utils/config";
 import {
     buildMetaBindButtonYaml,
     buildMetaBindInput,
@@ -16,9 +17,11 @@ import {
     formatMetaBindDisplay,
     getMetaBindTargetValue,
     getMetaBindValue,
+    normalizeMetaBindExcludedFolders,
     parseMetaBindDisplays,
     parseMetaBindFields,
     parseMetaBindTarget,
+    resolveMetaBindRuntimeSettings,
     setMetaBindMemoryTarget,
     type MetaBindField,
     type MetaBindInputType,
@@ -43,7 +46,19 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         width: "780px",
         height: "680px",
         content: `<div class="b3-dialog__content syfe-metabind">
-            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> / <code>VIEW[{字段名}][标签]</code> 渲染成表单并写回 frontmatter（编辑器内也会实时渲染内联控件）；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / suggester(...) / slider(min,max,step) / progressBar(minValue,maxValue,stepSize) / list / url / email / password；同时兼容 datePicker / dateTime / inlineSelect / editor / imageSuggester / listSuggester / inlineList / inlineListSuggester / imageListSuggester 等上游别名。</div>
+            <div class="syfe-metabind__hint">把笔记里的 <code>INPUT[type:字段名]</code> / <code>VIEW[{字段名}][标签]</code> 渲染成表单并写回 frontmatter（编辑器内也会实时渲染内联控件）；支持 text / textarea / number / toggle / date / time / datetime / select(...) / multiselect(...) / suggester(...) / slider(min,max,step) / progressBar(minValue,maxValue,stepSize) / list / url / email / password；同时兼容 datePicker / dateTime / inlineSelect / editor / imageSuggester / listSuggester / inlineList / inlineListSuggester / imageListSuggester 等上游别名。也支持 <code>JS_VIEW[{字段} as 变量 --- return 值]</code> 与 <code>meta-bind-js-view</code> 代码块（需在下方设置中启用 JS 视图）。</div>
+            <div class="syfe-metabind__builder">
+                <div class="syfe-metabind__label">Meta Bind 设置（JS 视图 / 空值显示 / 排除文件夹）</div>
+                <div class="syfe-metabind__grid">
+                    <label class="syfe-metabind__field"><span><input type="checkbox" data-role="set-enable-js" /> 启用 JS 视图（JS_VIEW / meta-bind-js-view）</span></label>
+                    <label class="syfe-metabind__field"><span><input type="checkbox" data-role="set-null-empty" /> VIEW 空值显示为空</span></label>
+                    <label class="syfe-metabind__field"><span>排除文件夹（逗号分隔）</span><input class="b3-text-field" data-role="set-excluded" placeholder="templates" /></label>
+                </div>
+                <div class="syfe-metabind__actions">
+                    <button class="b3-button b3-button--outline" data-act="save-settings">保存 Meta Bind 设置</button>
+                    <span class="syfe-metabind__status" data-role="settings-status"></span>
+                </div>
+            </div>
             <div class="syfe-metabind__bar">
                 <input class="b3-text-field fn__flex-1" data-role="path" value="${esc(path)}" placeholder="Markdown 文件路径" />
                 <button class="b3-button b3-button--outline" data-act="load">读取</button>
@@ -118,6 +133,29 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
     const optionsWrap = q<HTMLElement>('[data-role="b-options-wrap"]');
     const sliderWrap = q<HTMLElement>('[data-role="b-slider-wrap"]');
 
+    const enableJsEl = q<HTMLInputElement>('[data-role="set-enable-js"]');
+    const nullEmptyEl = q<HTMLInputElement>('[data-role="set-null-empty"]');
+    const excludedEl = q<HTMLInputElement>('[data-role="set-excluded"]');
+    const settingsStatusEl = q<HTMLElement>('[data-role="settings-status"]');
+    const initialSettings = resolveMetaBindRuntimeSettings(plugin?.config);
+    enableJsEl.checked = initialSettings.enableJs;
+    nullEmptyEl.checked = initialSettings.viewFieldDisplayNullAsEmpty;
+    excludedEl.value = initialSettings.excludedFolders.join(", ");
+    q<HTMLButtonElement>('[data-act="save-settings"]').addEventListener("click", async () => {
+        try {
+            if (!plugin.config) plugin.config = {};
+            plugin.config.metaBindEnableJs = enableJsEl.checked;
+            plugin.config.metaBindViewDisplayNullAsEmpty = nullEmptyEl.checked;
+            plugin.config.metaBindExcludedFolders = normalizeMetaBindExcludedFolders(excludedEl.value);
+            excludedEl.value = plugin.config.metaBindExcludedFolders.join(", ");
+            await saveConfig(plugin, plugin.config);
+            window.dispatchEvent(new CustomEvent("syfe:metabind-refresh"));
+            settingsStatusEl.textContent = `已保存并刷新：JS ${enableJsEl.checked ? "启用" : "禁用"}，空值显示为空 ${nullEmptyEl.checked ? "开" : "关"}，排除 ${plugin.config.metaBindExcludedFolders.length} 个文件夹`;
+        } catch (e) {
+            settingsStatusEl.textContent = `保存失败：${(e as Error)?.message || e}`;
+        }
+    });
+
     const refreshBuilder = () => {
         optionsWrap.hidden = typeEl.value !== "select" && typeEl.value !== "multiselect" && typeEl.value !== "suggester";
         sliderWrap.hidden = typeEl.value !== "slider" && typeEl.value !== "progressbar";
@@ -137,8 +175,8 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
                 for (const key of d.keys) {
                     map[key] = values[key] !== undefined ? values[key] : getMetaBindValue(frontmatterRoot, key);
                 }
-                const res = formatMetaBindDisplay(d, map);
-                const shown = res.ok ? res.text : "（无法计算）";
+                const res = formatMetaBindDisplay(d, map, {nullAsEmpty: resolveMetaBindRuntimeSettings(plugin?.config).viewFieldDisplayNullAsEmpty});
+                const shown = res.ok ? res.text : (resolveMetaBindRuntimeSettings(plugin?.config).viewFieldDisplayNullAsEmpty ? "" : "（无法计算）");
                 return `<div class="syfe-metabind__display-row"><span class="syfe-metabind__display-label">${esc(d.label || d.key)}</span><span class="syfe-metabind__display-value">${esc(shown)}</span></div>`;
             }).join("");
     };

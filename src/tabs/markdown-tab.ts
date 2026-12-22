@@ -2634,6 +2634,7 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                         openFileTab(plugin, p);
                     },
                     currentPath: path,
+                    plugin,
                     loadTasksSettings: () => loadMdTaskSettings(plugin),
                     hoverEditor: plugin.config.hoverEditor !== false,
                     hoverEditorSettings: readHoverEditorSettings(plugin),

@@ -32087,6 +32087,26 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-mb-view__value--md a { color: var(--b3-theme-primary); text-decoration: underline; }
 .syfe-mb-view[hidden] { display: none !important; }
 
+.syfe-mb-js-view {
+    display: inline; vertical-align: baseline;
+    border-radius: 4px;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.syfe-mb-js-view--block {
+    display: block; margin: 6px 0; padding: 8px 10px;
+    border: 1px solid var(--b3-border-color); border-radius: 6px;
+    background: var(--b3-theme-surface-lighter, rgba(127,127,127,.08));
+}
+.syfe-mb-js-view__message { font-size: 12px; color: var(--b3-theme-on-surface, inherit); opacity: .8; }
+.syfe-mb-js-view[data-mb-js-view-state="disabled"] .syfe-mb-js-view__message,
+.syfe-mb-js-view[data-mb-js-view-state="error"] .syfe-mb-js-view__message {
+    color: var(--b3-theme-error, #d9534f);
+    opacity: 1;
+}
+.syfe-mb-js-view[data-mb-js-view-state="empty"] .syfe-mb-js-view__message { display: none; }
+.syfe-mb-js-view.is-hidden { display: none !important; }
+
 /* --- Draw.io 预览 / 嵌入 --- */
 .syfe-drawio__toolbar {
     display: flex;

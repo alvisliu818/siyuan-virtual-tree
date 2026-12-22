@@ -46,6 +46,7 @@ import {cm6SmartConnectionsBlocks} from "./cm6-smart-connections";
 import {cm6TasksQueryBlocks} from "./cm6-tasks-query";
 import type {MdTaskSettings} from "../planner/md-tasks";
 import {cm6MetaBindInline, metaBindWriteAnnotation} from "./cm6-metabind";
+import {resolveMetaBindRuntimeSettings} from "../utils/meta-bind";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
 import {cm6MediaEmbed} from "./cm6-media-embed";
@@ -1244,7 +1245,12 @@ export function createCm6MarkdownEditor(
                 }))]
                 : []),
             // Meta Bind 内联 INPUT[...] / VIEW[...] 实时控件（写回 frontmatter）
-            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline({path: opts.currentPath, onOpen: opts.onOpenLink, resolveImageSrc: opts.resolveImageSrc}))] : []),
+            ...(opts.metaBindInline !== false ? [Prec.high(cm6MetaBindInline({
+                path: opts.currentPath,
+                onOpen: opts.onOpenLink,
+                resolveImageSrc: opts.resolveImageSrc,
+                getSettings: () => resolveMetaBindRuntimeSettings(opts.plugin?.config),
+            }))] : []),
             // Excalidraw 嵌入：只接管独占一行的 `![[*.excalidraw(.md)]]`
             ...(opts.excalidrawEmbeds !== false && opts.currentPath
                 ? [Prec.highest(cm6ExcalidrawEmbed({currentPath: opts.currentPath, onOpen: opts.onOpenEmbed}))]
