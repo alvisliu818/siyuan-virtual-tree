@@ -20,6 +20,8 @@ import {parseOdSyncTasks, type OdSyncTask} from "../api/onedrive-sync";
 import {getLanSyncStates} from "../api/lan-sync-runtime";
 import {getOdSyncStates} from "../api/onedrive-sync";
 import {DEFAULT_LINT_OPTIONS, scanVaultLint} from "./vault-lint";
+import {postJSON} from "../api/file";
+import {isMobileFrontend} from "./platform";
 
 export const MAINTENANCE_OPS_STORAGE = "maintenance-ops.json";
 
@@ -156,6 +158,8 @@ export interface MaintenanceOpsData {
     autoSnapshot: boolean;
     backupRoot: string;
     maxSnapshots: number;
+    /** 上次建立基线时的插件 id → version（对齐参考 maintenance.knownPlugins）。 */
+    knownPlugins: Record<string, string>;
     knownAppVersion: string;
     knownFingerprint: string;
     lastCheckAt?: number;
@@ -176,6 +180,7 @@ export const DEFAULT_MAINTENANCE_OPS: MaintenanceOpsData = {
     autoSnapshot: false,
     backupRoot: "",
     maxSnapshots: 3,
+    knownPlugins: {},
     knownAppVersion: "",
     knownFingerprint: "",
     plan: DEFAULT_PLAN,
@@ -185,6 +190,17 @@ export const DEFAULT_MAINTENANCE_OPS: MaintenanceOpsData = {
 function clampKeep(n: unknown): number {
     const v = Number(n);
     return Number.isFinite(v) && v > 0 ? Math.min(20, Math.max(1, Math.round(v))) : 3;
+}
+
+function sanitizePluginVersionMap(raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    for (const [id, version] of Object.entries(raw as Record<string, unknown>)) {
+        const key = String(id || "").trim();
+        const val = typeof version === "string" ? version.trim() : String(version ?? "").trim();
+        if (key && val && Object.keys(out).length < 500) out[key] = val;
+    }
+    return out;
 }
 
 export async function loadMaintenanceOps(plugin: Plugin | any): Promise<MaintenanceOpsData> {
@@ -199,6 +215,7 @@ export async function loadMaintenanceOps(plugin: Plugin | any): Promise<Maintena
         autoSnapshot: raw.autoSnapshot === true,
         backupRoot: typeof raw.backupRoot === "string" ? raw.backupRoot.trim() : "",
         maxSnapshots: clampKeep(raw.maxSnapshots),
+        knownPlugins: sanitizePluginVersionMap(raw.knownPlugins),
         knownAppVersion: typeof raw.knownAppVersion === "string" ? raw.knownAppVersion : "",
         knownFingerprint: typeof raw.knownFingerprint === "string" ? raw.knownFingerprint : "",
         lastCheckAt: typeof raw.lastCheckAt === "number" ? raw.lastCheckAt : undefined,
@@ -228,6 +245,146 @@ export async function updateMaintenanceOps(
     const next = {...current, ...patch};
     await saveMaintenanceOps(plugin, next);
     return next;
+}
+
+// ---------------------------------------------------------------- 插件清单与差异（参考 maintenance.model / renderDevice）
+
+export interface MaintenancePluginInfo {
+    id: string;
+    name: string;
+    version: string;
+    folder: string;
+    enabled: boolean;
+}
+
+export interface MaintenancePluginChange {
+    id: string;
+    from: string | null;
+    to: string | null;
+    kind: "added" | "removed" | "updated";
+}
+
+/** 比较上次基线版本与当前清单；只认 id，目录改名不算更新。 */
+export function diffMaintenancePluginVersions(
+    previous: Record<string, string>,
+    current: MaintenancePluginInfo[] | Record<string, string>,
+): MaintenancePluginChange[] {
+    const prev = sanitizePluginVersionMap(previous);
+    const list: MaintenancePluginInfo[] = Array.isArray(current)
+        ? current
+        : Object.entries(current || {}).map(([id, version]) => ({
+            id,
+            name: id,
+            version: String(version || ""),
+            folder: id,
+            enabled: true,
+        }));
+    const out: MaintenancePluginChange[] = [];
+    const seen = new Set<string>();
+    for (const p of list) {
+        const id = String(p?.id || "").trim();
+        const version = String(p?.version || "").trim();
+        if (!id || !version || seen.has(id)) continue;
+        seen.add(id);
+        const before = prev[id] ?? null;
+        if (before === null) {
+            out.push({id, from: null, to: version, kind: "added"});
+        } else if (before !== version) {
+            out.push({id, from: before, to: version, kind: "updated"});
+        }
+    }
+    for (const [id, version] of Object.entries(prev)) {
+        if (!seen.has(id)) out.push({id, from: version, to: null, kind: "removed"});
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function localizedPluginText(value: unknown): string {
+    if (typeof value === "string") return value.trim();
+    if (value && typeof value === "object") {
+        const obj = value as Record<string, unknown>;
+        for (const key of ["zh_CN", "zh-CN", "zh-Hans", "default"]) {
+            if (typeof obj[key] === "string" && obj[key]) return String(obj[key]).trim();
+        }
+        for (const v of Object.values(obj)) {
+            if (typeof v === "string" && v) return v.trim();
+        }
+    }
+    return "";
+}
+
+async function installedPluginEnabledMap(): Promise<Map<string, boolean> | null> {
+    try {
+        const data = await postJSON<{packages?: any[]}>("/api/bazaar/getInstalledPlugin", {
+            frontend: isMobileFrontend() ? "mobile" : "desktop",
+            keyword: "",
+        });
+        if (!Array.isArray(data?.packages)) return null;
+        const map = new Map<string, boolean>();
+        for (const raw of data.packages) {
+            const names = [
+                raw?.name,
+                raw?.packageName,
+                raw?.id,
+                raw?.manifest?.name,
+            ].filter((x) => typeof x === "string" && x) as string[];
+            for (const n of names) map.set(n, raw?.enabled === true);
+        }
+        return map;
+    } catch {
+        return null;
+    }
+}
+
+/** 扫描 data/plugins/<folder>/plugin.json；启用状态优先取思源已安装插件接口。 */
+export async function readMaintenancePluginInventory(plugin?: any): Promise<MaintenancePluginInfo[]> {
+    if (!isMaintenanceNativeAvailable()) return [];
+    const node = getNode();
+    const ws = getWorkspace();
+    const root = node.path.join(ws, "data", "plugins");
+    let dirents: any[];
+    try {
+        dirents = await node.fsp.readdir(root, {withFileTypes: true});
+    } catch {
+        return [];
+    }
+    const own = String(plugin?.name || plugin?.manifest?.name || "siyuan-virtual-tree");
+    const enabledMap = await installedPluginEnabledMap();
+    const out: MaintenancePluginInfo[] = [];
+    for (const ent of dirents) {
+        if (!ent.isDirectory()) continue;
+        const folder = String(ent.name || "");
+        if (!folder || folder === own) continue;
+        let manifest: any;
+        try {
+            manifest = JSON.parse(await node.fsp.readFile(node.path.join(root, folder, "plugin.json"), "utf8"));
+        } catch {
+            continue;
+        }
+        const id = String(manifest?.name || manifest?.id || "").trim();
+        const version = String(manifest?.version || "").trim();
+        if (!id || !version || id === own) continue;
+        const enabled = enabledMap ? (enabledMap.get(id) === true || enabledMap.get(folder) === true) : true;
+        out.push({
+            id,
+            name: localizedPluginText(manifest?.displayName) || String(manifest?.name || id),
+            version,
+            folder,
+            enabled,
+        });
+    }
+    return out.sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** 读取 data/plugins 中已安装插件目录（供配置包对齐时确定安装范围）。 */
+export async function readInstalledMaintenancePluginFolders(): Promise<Set<string>> {
+    const inv = await readMaintenancePluginInventory();
+    const set = new Set<string>();
+    for (const p of inv) {
+        set.add(p.id);
+        if (p.folder) set.add(p.folder);
+    }
+    return set;
 }
 
 export function formatBytes(n: number): string {
@@ -394,6 +551,8 @@ export interface MaintenanceSnapshotInfo {
     reason: string;
     createdAt: number;
     appVersion: string;
+    /** 建立快照时已安装插件 id → version；旧快照可能没有该字段。 */
+    plugins?: Record<string, string>;
     entries: MaintenanceSnapshotEntry[];
     bytes: number;
     skipped?: number;
@@ -452,7 +611,7 @@ export async function listMaintenanceSnapshots(
 export async function createMaintenanceSnapshot(
     plugin: any,
     reason: string,
-    opts: {prune?: boolean; data?: MaintenanceOpsData} = {},
+    opts: {prune?: boolean; data?: MaintenanceOpsData; plugins?: Record<string, string>} = {},
 ): Promise<MaintenanceSnapshotInfo> {
     const node = getNode();
     if (snapshotBusy) throw new Error("已有快照任务正在进行");
@@ -464,6 +623,15 @@ export async function createMaintenanceSnapshot(
     let totalBytes = 0;
     let skipped = 0;
     const ws = getWorkspace();
+    let pluginVersions: Record<string, string> = sanitizePluginVersionMap(opts.plugins);
+    if (!opts.plugins) {
+        try {
+            const inv = await readMaintenancePluginInventory(plugin);
+            pluginVersions = Object.fromEntries(inv.map((p) => [p.id, p.version]));
+        } catch {
+            pluginVersions = {};
+        }
+    }
     const name = await uniqueSnapshotName(root, node);
     snapDir = node.path.join(root, name);
     const filesRoot = node.path.join(snapDir, "files");
@@ -568,6 +736,7 @@ export async function createMaintenanceSnapshot(
             reason: String(reason || "手动快照"),
             createdAt: Date.now(),
             appVersion: appVersionOf(plugin),
+            plugins: pluginVersions,
             entries,
             bytes: totalBytes,
             skipped,
@@ -759,6 +928,13 @@ export async function autoCheckMaintenanceSnapshot(
         await saveMaintenanceOps(plugin, data);
         return null;
     }
+    let inventory: MaintenancePluginInfo[] = [];
+    try {
+        inventory = await readMaintenancePluginInventory(plugin);
+    } catch {
+        inventory = [];
+    }
+    const pluginChanges = diffMaintenancePluginVersions(data.knownPlugins, inventory);
     let fingerprint = "";
     try {
         fingerprint = await currentConfigFingerprint(plugin);
@@ -769,15 +945,20 @@ export async function autoCheckMaintenanceSnapshot(
     const appChanged = !!data.knownAppVersion && data.knownAppVersion !== appVersionOf(plugin);
     const configChanged = !!data.knownFingerprint && !!fingerprint && data.knownFingerprint !== fingerprint;
     const needsBaseline = snaps.length === 0;
-    if (!needsBaseline && !appChanged && !configChanged) {
+    const needsNew = pluginChanges.length > 0 || appChanged || configChanged;
+    if (!needsBaseline && !needsNew) {
         await saveMaintenanceOps(plugin, data);
         return null;
     }
     const reason = needsBaseline
         ? "初始可用基线"
-        : appChanged ? "版本更新后的可用基线" : "配置变更后的可用基线";
+        : pluginChanges.length
+            ? "插件更新后的可用基线"
+            : appChanged ? "版本更新后的可用基线" : "配置变更后的可用基线";
     try {
-        const snap = await createMaintenanceSnapshot(plugin, reason, {data});
+        const nextPlugins = Object.fromEntries(inventory.map((p) => [p.id, p.version]));
+        const snap = await createMaintenanceSnapshot(plugin, reason, {data, plugins: nextPlugins});
+        data.knownPlugins = nextPlugins;
         data.knownAppVersion = appVersionOf(plugin);
         data.knownFingerprint = fingerprint;
         await saveMaintenanceOps(plugin, data);
@@ -787,6 +968,354 @@ export async function autoCheckMaintenanceSnapshot(
         await saveMaintenanceOps(plugin, data);
         return null;
     }
+}
+
+// ---------------------------------------------------------------- 配置包 / 设备对比（参考 maintenance.renderDevice）
+
+export const MAINTENANCE_CONFIG_PACK_KIND = "siyuan-maintenance-config-pack";
+const MAINTENANCE_PACK_CONFIG_FILES = ["conf/conf.json"] as const;
+const MAINTENANCE_PACK_CONFIG_TREES = ["conf/appearance/themes", "data/snippets"] as const;
+
+export interface MaintenanceConfigPack {
+    format: 1;
+    kind: typeof MAINTENANCE_CONFIG_PACK_KIND;
+    exportedAt: string;
+    appVersion: string;
+    plugins: MaintenancePluginInfo[];
+    config: Record<string, unknown>;
+    trees: Record<string, Record<string, string>>;
+    note: string;
+}
+
+export interface MaintenancePackCompare {
+    appChanged: boolean;
+    pluginChanges: MaintenancePluginChange[];
+    enabledChanges: string[];
+    configChanged: string[];
+    treeChanged: string[];
+    packPlugins: number;
+}
+
+export interface MaintenancePackApplyResult {
+    files: number;
+    trees: number;
+    pluginStates: number;
+    errors: string[];
+}
+
+export interface MaintenanceSnapshotCompare {
+    snapshot: MaintenanceSnapshotInfo;
+    pluginChanges: MaintenancePluginChange[];
+    appChanged: boolean;
+    configChanged: string[];
+    pluginsAvailable: boolean;
+}
+
+function workspaceAbs(node: NodeBundle, ws: string, rel: string): string {
+    return node.path.join(ws, ...rel.replace(/\\/g, "/").split("/").filter(Boolean));
+}
+
+async function readMaintenanceConfigTree(
+    node: NodeBundle,
+    abs: string,
+    rel = "",
+    out: Record<string, string> = {},
+    budget = {files: 0, bytes: 0},
+): Promise<Record<string, string>> {
+    if (budget.files >= 3000 || budget.bytes >= 60 * 1024 * 1024) return out;
+    let entries: any[];
+    try {
+        entries = await node.fsp.readdir(abs, {withFileTypes: true});
+    } catch {
+        return out;
+    }
+    for (const ent of entries.sort((a: any, b: any) => String(a.name).localeCompare(String(b.name)))) {
+        if (budget.files >= 3000 || budget.bytes >= 60 * 1024 * 1024) break;
+        if (String(ent.name) === ".git" || String(ent.name) === "node_modules") continue;
+        const childAbs = node.path.join(abs, ent.name);
+        const childRel = rel ? `${rel}/${ent.name}` : String(ent.name);
+        if (ent.isDirectory()) {
+            await readMaintenanceConfigTree(node, childAbs, childRel, out, budget);
+        } else {
+            try {
+                const st = await node.fsp.stat(childAbs);
+                if (!st.isFile() || st.size > 5 * 1024 * 1024) continue;
+                out[childRel] = await node.fsp.readFile(childAbs, "utf8");
+                budget.files++;
+                budget.bytes += st.size;
+            } catch {
+                /* 二进制/读不到的文件跳过 */
+            }
+        }
+    }
+    return out;
+}
+
+async function writeMaintenanceConfigTree(
+    node: NodeBundle,
+    rootAbs: string,
+    tree: Record<string, string>,
+): Promise<number> {
+    await node.fsp.rm(rootAbs, {recursive: true, force: true});
+    const resolvedRoot = node.path.resolve(rootAbs);
+    let count = 0;
+    for (const [rel, text] of Object.entries(tree || {})) {
+        if (typeof text !== "string") continue;
+        const dest = node.path.resolve(resolvedRoot, ...String(rel).replace(/\\/g, "/").split("/").filter(Boolean));
+        if (dest !== resolvedRoot && !dest.startsWith(resolvedRoot + node.path.sep)) continue;
+        await node.fsp.mkdir(node.path.dirname(dest), {recursive: true});
+        await node.fsp.writeFile(dest, text, "utf8");
+        count++;
+    }
+    return count;
+}
+
+function packPathToAbs(plugin: any, input: string): {node: NodeBundle; abs: string} {
+    const node = getNode();
+    const raw = String(input || "").trim();
+    if (!raw) throw new Error("请填写配置包路径");
+    const abs = node.path.isAbsolute(raw) ? raw : workspaceAbs(node, getWorkspace(), `data/${raw.replace(/^[\\/]+/, "")}`);
+    return {node, abs};
+}
+
+/** 导出本机配置包到 /data/维护中心/配置包-<stamp>.json；不含 API key/插件私有运行数据。 */
+export async function exportMaintenanceConfigPack(
+    plugin: any,
+): Promise<{path: string; absolutePath: string; pack: MaintenanceConfigPack}> {
+    if (!isMaintenanceNativeAvailable()) throw new Error("配置包需要思源桌面端（Node 文件系统）");
+    const node = getNode();
+    const ws = getWorkspace();
+    const config: Record<string, unknown> = {};
+    for (const rel of MAINTENANCE_PACK_CONFIG_FILES) {
+        try {
+            const text = await node.fsp.readFile(workspaceAbs(node, ws, rel), "utf8");
+            try {
+                config[rel] = JSON.parse(text);
+            } catch {
+                config[rel] = text;
+            }
+        } catch {
+            /* 缺文件不塞 null，导入方按不存在处理 */
+        }
+    }
+    const trees: Record<string, Record<string, string>> = {};
+    for (const dir of MAINTENANCE_PACK_CONFIG_TREES) {
+        trees[dir] = await readMaintenanceConfigTree(node, workspaceAbs(node, ws, dir));
+    }
+    let plugins: MaintenancePluginInfo[] = [];
+    try {
+        plugins = await readMaintenancePluginInventory(plugin);
+    } catch {
+        plugins = [];
+    }
+    const pack: MaintenanceConfigPack = {
+        format: 1,
+        kind: MAINTENANCE_CONFIG_PACK_KIND,
+        exportedAt: new Date().toISOString(),
+        appVersion: appVersionOf(plugin),
+        plugins,
+        config,
+        trees,
+        note: "不含插件私有运行数据与 API key；仅插件版本/启用状态、核心配置、主题与 snippets。",
+    };
+    const folderAbs = workspaceAbs(node, ws, "data/维护中心");
+    await node.fsp.mkdir(folderAbs, {recursive: true});
+    const base = `维护中心/配置包-${snapshotStamp(new Date())}`;
+    let relPath = `${base}.json`;
+    for (let i = 1; i < 100; i++) {
+        try {
+            await node.fsp.access(workspaceAbs(node, ws, `data/${relPath}`));
+            relPath = `${base}-${i}.json`;
+        } catch {
+            break;
+        }
+    }
+    const absolutePath = workspaceAbs(node, ws, `data/${relPath}`);
+    await node.fsp.mkdir(node.path.dirname(absolutePath), {recursive: true});
+    await node.fsp.writeFile(absolutePath, JSON.stringify(pack, null, 2), "utf8");
+    return {path: relPath, absolutePath, pack};
+}
+
+/** 读取并校验配置包；相对路径按工作空间 /data 解析。 */
+export async function loadMaintenanceConfigPack(
+    plugin: any,
+    pathInput: string,
+): Promise<{path: string; absolutePath: string; pack: MaintenanceConfigPack}> {
+    if (!isMaintenanceNativeAvailable()) throw new Error("读取配置包需要思源桌面端（Node 文件系统）");
+    const {node, abs} = packPathToAbs(plugin, pathInput);
+    const text = await node.fsp.readFile(abs, "utf8");
+    let parsed: any;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        throw new Error("配置包不是有效 JSON");
+    }
+    if (!parsed || parsed.kind !== MAINTENANCE_CONFIG_PACK_KIND || !parsed.config || typeof parsed.config !== "object") {
+        throw new Error("不是有效的思源维护配置包");
+    }
+    const pack: MaintenanceConfigPack = {
+        format: 1,
+        kind: MAINTENANCE_CONFIG_PACK_KIND,
+        exportedAt: String(parsed.exportedAt || ""),
+        appVersion: String(parsed.appVersion || ""),
+        plugins: Array.isArray(parsed.plugins) ? parsed.plugins : [],
+        config: parsed.config,
+        trees: parsed.trees && typeof parsed.trees === "object" ? parsed.trees : {},
+        note: String(parsed.note || ""),
+    };
+    return {path: String(pathInput || "").trim(), absolutePath: abs, pack};
+}
+
+export async function compareMaintenanceConfigPack(
+    plugin: any,
+    pack: MaintenanceConfigPack,
+): Promise<MaintenancePackCompare> {
+    const node = getNode();
+    const ws = getWorkspace();
+    const current = await readMaintenancePluginInventory(plugin);
+    const previous: Record<string, string> = {};
+    const packEnabled = new Map<string, boolean>();
+    for (const p of pack.plugins || []) {
+        if (!p?.id || !p?.version) continue;
+        previous[p.id] = p.version;
+        packEnabled.set(p.id, p.enabled === true);
+    }
+    const enabledChanges: string[] = [];
+    for (const p of current) {
+        if (packEnabled.has(p.id) && packEnabled.get(p.id) !== p.enabled) {
+            enabledChanges.push(`${p.id}：${p.enabled ? "本机启用" : "本机停用"} / 配置包${packEnabled.get(p.id) ? "启用" : "停用"}`);
+        }
+    }
+    const configChanged: string[] = [];
+    for (const rel of MAINTENANCE_PACK_CONFIG_FILES) {
+        if (!(rel in (pack.config || {}))) continue;
+        const abs = workspaceAbs(node, ws, rel);
+        try {
+            const raw = await node.fsp.readFile(abs, "utf8");
+            let currentValue: unknown = raw;
+            try {
+                currentValue = JSON.parse(raw);
+            } catch {
+                /* 保留原文比较 */
+            }
+            if (JSON.stringify(currentValue) !== JSON.stringify(pack.config[rel])) configChanged.push(rel);
+        } catch {
+            configChanged.push(rel);
+        }
+    }
+    const treeChanged: string[] = [];
+    for (const dir of MAINTENANCE_PACK_CONFIG_TREES) {
+        const packTree = pack.trees?.[dir] || {};
+        const local = await readMaintenanceConfigTree(node, workspaceAbs(node, ws, dir));
+        const keys = new Set([...Object.keys(packTree), ...Object.keys(local)]);
+        for (const key of keys) {
+            if (packTree[key] !== local[key]) treeChanged.push(`${dir}/${key}`);
+        }
+    }
+    return {
+        appChanged: !!pack.appVersion && pack.appVersion !== appVersionOf(plugin),
+        pluginChanges: diffMaintenancePluginVersions(previous, current),
+        enabledChanges,
+        configChanged,
+        treeChanged: treeChanged.sort(),
+        packPlugins: (pack.plugins || []).length,
+    };
+}
+
+/** 应用配置包：覆盖核心配置、主题与 snippets，并对齐已安装插件的启用状态；覆盖前自动建快照。 */
+export async function applyMaintenanceConfigPack(
+    plugin: any,
+    pack: MaintenanceConfigPack,
+): Promise<MaintenancePackApplyResult> {
+    if (!isMaintenanceNativeAvailable()) throw new Error("应用配置包需要思源桌面端（Node 文件系统）");
+    if (!pack || pack.kind !== MAINTENANCE_CONFIG_PACK_KIND || !pack.config) {
+        throw new Error("不是有效的思源维护配置包");
+    }
+    const node = getNode();
+    const ws = getWorkspace();
+    await createMaintenanceSnapshot(plugin, "应用配置包前", {prune: false});
+    let files = 0;
+    for (const rel of MAINTENANCE_PACK_CONFIG_FILES) {
+        if (!(rel in pack.config)) continue;
+        const value = pack.config[rel];
+        const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
+        const abs = workspaceAbs(node, ws, rel);
+        await node.fsp.mkdir(node.path.dirname(abs), {recursive: true});
+        await node.fsp.writeFile(abs, text, "utf8");
+        files++;
+    }
+    let trees = 0;
+    for (const dir of MAINTENANCE_PACK_CONFIG_TREES) {
+        const tree = pack.trees?.[dir];
+        if (!tree || typeof tree !== "object") continue;
+        trees += await writeMaintenanceConfigTree(node, workspaceAbs(node, ws, dir), tree);
+    }
+    let pluginStates = 0;
+    const errors: string[] = [];
+    let current: MaintenancePluginInfo[] = [];
+    try {
+        current = await readMaintenancePluginInventory(plugin);
+    } catch {
+        current = [];
+    }
+    const byId = new Map<string, MaintenancePluginInfo>();
+    for (const p of current) {
+        byId.set(p.id, p);
+        if (p.folder) byId.set(p.folder, p);
+    }
+    const own = String(plugin?.name || plugin?.manifest?.name || "siyuan-virtual-tree");
+    for (const p of pack.plugins || []) {
+        const id = String(p?.id || "").trim();
+        if (!id || id === own) continue;
+        const local = byId.get(id) || byId.get(String(p.folder || ""));
+        if (!local) continue; // 不把另一台设备独有的插件写进启用表
+        const want = p.enabled === true;
+        if (local.enabled === want) continue;
+        try {
+            const app = (typeof window !== "undefined" && (window as any)?.siyuan?.ws?.app?.appId) || "PIPI";
+            await postJSON("/api/petal/setPetalEnabled", {
+                packageName: local.id,
+                enabled: want,
+                app,
+            });
+            pluginStates++;
+        } catch (err: any) {
+            errors.push(`${local.id}: ${String(err?.message || err)}`);
+        }
+    }
+    return {files, trees, pluginStates, errors};
+}
+
+/** 对比最近快照中的配置哈希与插件版本基线。 */
+export async function compareMaintenanceSnapshot(
+    plugin: any,
+    snap: MaintenanceSnapshotInfo,
+): Promise<MaintenanceSnapshotCompare> {
+    const node = getNode();
+    const ws = getWorkspace();
+    const current = await readMaintenancePluginInventory(plugin);
+    const previous = snap.plugins && typeof snap.plugins === "object" ? sanitizePluginVersionMap(snap.plugins) : null;
+    const pluginChanges = previous ? diffMaintenancePluginVersions(previous, current) : [];
+    const configChanged: string[] = [];
+    for (const entry of snap.entries || []) {
+        const rel = String(entry.path || "").replace(/\\/g, "/");
+        if (rel !== "conf/conf.json" && !rel.startsWith("conf/appearance/") && !rel.startsWith("data/snippets/")) continue;
+        try {
+            const abs = workspaceAbs(node, ws, rel);
+            const sha = await hashFile(node, abs, Number(entry.size) || undefined);
+            if (sha !== entry.sha256) configChanged.push(rel);
+        } catch {
+            configChanged.push(rel);
+        }
+    }
+    configChanged.sort();
+    return {
+        snapshot: snap,
+        pluginChanges,
+        appChanged: !!snap.appVersion && snap.appVersion !== appVersionOf(plugin),
+        configChanged,
+        pluginsAvailable: previous !== null,
+    };
 }
 
 // ---------------------------------------------------------------- 空间体检 / 重复文件

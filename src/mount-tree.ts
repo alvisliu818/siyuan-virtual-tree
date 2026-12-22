@@ -170,6 +170,85 @@ export function getRoots(): MountItem[] {
     return loaded ? roots.slice() : [];
 }
 
+// 旧库根 → 新库根路径迁移（参考 maintenance.remapMounts）：只改真实文件挂载与合并源，跳过虚拟/文档挂载。
+function normalizeMountPathForRemap(raw: string): string {
+    return String(raw || "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
+}
+
+function remapCaseInsensitive(): boolean {
+    try {
+        const nav = typeof navigator !== "undefined"
+            ? `${navigator.platform || ""} ${navigator.userAgent || ""}`
+            : "";
+        return /win|mac/i.test(nav);
+    } catch {
+        return false;
+    }
+}
+
+/** 把旧根下的路径改到新根；不匹配返回 null。 */
+export function remapMountPath(
+    raw: string,
+    oldBase: string,
+    newBase: string,
+    caseInsensitive = remapCaseInsensitive(),
+): string | null {
+    const value = normalizeMountPathForRemap(raw);
+    const oldNorm = normalizeMountPathForRemap(oldBase);
+    const newNorm = normalizeMountPathForRemap(newBase);
+    if (!value || !oldNorm || !newNorm) return null;
+    const same = caseInsensitive ? value.toLowerCase() === oldNorm.toLowerCase() : value === oldNorm;
+    if (same) return newNorm;
+    const prefix = `${oldNorm}/`;
+    const hit = caseInsensitive
+        ? value.toLowerCase().startsWith(prefix.toLowerCase())
+        : value.startsWith(prefix);
+    if (!hit) return null;
+    return `${newNorm}/${value.slice(prefix.length)}`;
+}
+
+/** 批量迁移虚拟文档树中的本地文件挂载路径，返回实际改写字段数/文件挂载数。 */
+export async function remapMountPaths(
+    plugin: Plugin,
+    oldBase: string,
+    newBase: string,
+): Promise<{changed: number; total: number}> {
+    if (!loaded) await initMountTree(plugin, false);
+    let changed = 0;
+    let total = 0;
+    const walk = (list: MountItem[]) => {
+        for (const item of list) {
+            if (item.kind === "file") {
+                total++;
+                if (item.path && !item.path.startsWith("merge://")) {
+                    const next = remapMountPath(item.path, oldBase, newBase);
+                    if (next && next !== item.path) {
+                        item.path = next;
+                        changed++;
+                    }
+                }
+                if (Array.isArray(item.merge)) {
+                    item.merge = item.merge.map((src) => {
+                        const next = remapMountPath(src, oldBase, newBase);
+                        if (next && next !== src) {
+                            changed++;
+                            return next;
+                        }
+                        return src;
+                    });
+                }
+            }
+            if (item.children?.length) walk(item.children);
+        }
+    };
+    walk(roots);
+    if (changed) {
+        await persist();
+        dispatchChanged();
+    }
+    return {changed, total};
+}
+
 export function isMountTreeEmpty(): boolean {
     return getRoots().length === 0;
 }

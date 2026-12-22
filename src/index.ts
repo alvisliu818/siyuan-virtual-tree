@@ -1098,6 +1098,12 @@ import {
     defaultSyncConflictTargets,
     scanSyncConflictTargets,
 } from "./utils/sync-conflicts";
+import {
+    getRuntimeWatchdogSnapshot,
+    setRuntimeWatchdogBootMs,
+    startRuntimeWatchdog,
+    stopRuntimeWatchdog,
+} from "./utils/runtime-watchdog";
 import {openVoiceDialog} from "./components/voice-dialog";
 import {
     speakCurrentNote as voiceSpeakCurrentNote,
@@ -2537,6 +2543,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async onload(): Promise<void> {
+        try {
+            (this as any).__syfeBootStartedAt = performance.now();
+        } catch { /* ignore */ }
+        try {
+            startRuntimeWatchdog(this as any);
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 启动运行看门狗失败:", e);
+        }
         try {
             (window as any).__syfeTranscriptNoteMenu = {
                 split: (range?: {from?: number; to?: number}) => this.openTranscriptLineSplit(range),
@@ -6372,6 +6386,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     async onLayoutReady(): Promise<void> {
         try {
+            const started = Number((this as any).__syfeBootStartedAt);
+            if (Number.isFinite(started) && started > 0) {
+                setRuntimeWatchdogBootMs(Math.max(0, performance.now() - started));
+            }
+        } catch { /* ignore */ }
+        try {
             // 先注册持久化的宏命令，快捷键监听与启动宏都能看到最新命令清单
             await syncMacroCommands(this);
         } catch (e) {
@@ -6855,6 +6875,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             (this as any).__fleurReadingDispose = null;
         } catch { /* ignore */ }
         try { stopMaintenanceOpsScheduler(); } catch { /* ignore */ }
+        try { stopRuntimeWatchdog(); } catch { /* ignore */ }
         try { stopVersionAutoSave(); } catch { /* ignore */ }
         // 后台自动识图:停轮询，避免插件重载后旧队列继续请求接口
         try {
@@ -12034,8 +12055,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openMaintenanceCenterDialog(this as any);
     }
 
-    openMaintenanceOps(tab: MaintenanceOpsTab = "backup"): void {
+    openMaintenanceOps(tab: MaintenanceOpsTab = "overview"): void {
         openMaintenanceOpsDialog(this as any, tab);
+    }
+
+    runtimeWatchdogSnapshot(): any {
+        return getRuntimeWatchdogSnapshot(this);
     }
 
     evaluateTableFormulasInEditor(): any {

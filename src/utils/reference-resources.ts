@@ -217,7 +217,7 @@ const BUILTIN_OBSIDIAN_SEEDS: BuiltinSeedTuple[] = [
     ["livesync","Self-hosted LiveSync","Community implementation of self-hosted livesync. Reflect your vault changes to some other devices immediately. Please make sure to disable other synchronize solutions to avoid content corruption or duplication.","vorotamoroz","1.0.44","MIT","",["同步","Obsidian 插件"],"CouchDB 远程同步（0.6.274 补齐核心）"],
     ["llm-hub","LLM Hub","AI assistant with chat, workflow automation, and semantic search (RAG). Supports Gemini, OpenAI, Anthropic, OpenRouter, Grok, local LLMs, and CLI backends.","takeshy","0.39.5","MIT","https://github.com/takeshy/obsidian-llm-hub",["AI","Obsidian 插件"],""],
     ["lmath","LMath","Graph functions, systems, derivatives and integrals in interactive blocks, explore the unit circle, and typeset vector notation.","Lenin","2.0.1","MIT","",["视觉","Obsidian 插件"],""],
-    ["maintenance","Maintenance","维护中心运维面板：配置快照、空间体检、重复文件、挂载体检与保养计划","","","","",["系统","Obsidian 插件"],"维护中心"],
+    ["maintenance","Maintenance","维护中心运维面板：概览、配置快照、插件基线、配置包导出/对齐、空间体检、重复文件、挂载体检、虚拟树路径迁移、运行看门狗与保养计划","","","","",["系统","Obsidian 插件"],"维护中心"],
     ["material-icon-theme","Material Icon Theme","文件浏览器 Material Design 图标（第三方）","GilbertzzzZZ","1.3.3","MIT","https://github.com/gilbertzzzzz/obsidian-material-icon-theme",["外观","Obsidian 插件"],"文件树图标"],
     ["md-editor","Logseq Editor","Logseq 式块大纲编辑器（桌面端）","alvisliu","0.2.4","MIT","",["编辑","Obsidian 插件"],"Markdown 编辑器"],
     ["media-extended","Media Extended","Media(Video/Audio) Playback Enhancement for Obsidian.md","AidenLx","3.2.6","MIT","",["视觉","Obsidian 插件"],""],
@@ -270,6 +270,19 @@ const BUILTIN_OBSIDIAN_SEEDS: BuiltinSeedTuple[] = [
 ];
 
 const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
+    maintenance: {
+        status: "included",
+        note: "0.6.373 对照参考 modules/maintenance 按功能补齐设备与概览能力（参考完成 2026-12-22 08:30，任务类型：功能补齐/功能迁移，参考版本 obsidian-my-obsidian 0.2.53 提交 49c6f4bd3）：maintenance-ops 新增插件清单扫描与基线 diff（diffMaintenancePluginVersions/knownPlugins，自动检查纳入插件版本变化，快照 meta 记录插件版本map）、配置包类型与 export/load/compare/apply（conf/conf.json + 主题 + snippets + 插件版本/启用状态，应用前自动快照并对齐已安装插件启用状态）、compareMaintenanceSnapshot（与最近快照对比插件/宿主/配置差异）；mount-tree 新增 remapMountPath/remapMountPaths（旧库根到新库根迁移本地文件挂载与合并源）；新增 runtime-watchdog（longtask/错误/重复错误/JS 堆/启动耗时/慢模块，插件 onload 启动、onunload 停止）并暴露 runtimeWatchdogSnapshot；maintenance-ops-dialog 新增概览页（快照/同步/自动基线/待处理/插件变化/最近快照与快捷操作）和设备与配置包页（插件清单、配置包导入对比/导出/对齐、快照对比、挂载路径迁移、看门狗指标），维护中心默认入口与按钮改开概览。实测（独立测试库+syfe-test 专用虚拟桌面 CDP）：概览 7 页签/自动快照基线落盘 knownPlugins 与快照 meta、插件版本变化检测显示 pending=1、设备页导出配置包（kind/格式/配置/主题/snippets/插件齐全）、修改包对比四类差异、按配置包对齐写入 conf 标记/测试 snippet/插件启用状态并自动建快照、与最近快照对比显示配置差异、路径迁移写入 virtual-tree 并留快照、看门狗指标渲染；tsc --noEmit 与 main/kernel/daemon/excalidraw 四套 production 构建通过；测试夹具/临时配置/测试存储/syfe-test 桌面清理，当前桌面未切换；主库部署并提交推送。",
+        taskType: "功能补齐/功能迁移",
+        completedAt: "2026-12-22T08:30",
+        referencedFeatures: "插件版本基线与 diff（added/removed/updated）、knownPlugins 自动更新、配置包 ConfigPack 导出/读取/比较/应用（自动快照、核心配置/主题/snippets/插件启用状态）、最近快照对比（插件/宿主/配置哈希）、虚拟树挂载路径批量迁移、运行看门狗（长任务/错误/重复错误/JS 堆/启动耗时/慢模块）、概览页与设备页。",
+        referenceVersion: "obsidian-my-obsidian@0.2.53 / modules/maintenance",
+        referenceCommit: "49c6f4bd3",
+        unreferencedFeatures: "Obsidian 双栏设置/设备页外壳改为目标 maintenance-ops-dialog 概览与设备页签；模块体检/模块数据切片依赖参考插件多模块宿主，目标为单插件不迁移；Obsidian community-plugins.json 写入改为思源 setPetalEnabled 对齐已安装插件；不新增模块目录或独立插件。",
+        newCommits: "无（本地参考 HEAD 49c6f4bd3、origin/main 仍 b5ed3f937；领先提交 b1d4270b3、4adcee447 为已排除 Tine 方向）",
+        newFeatures: "无",
+        newVersion: "无（obsidian-my-obsidian 仍 0.2.53、modules/maintenance 无独立 manifest 版本）",
+    },
     commander: {
         status: "included",
         note: "0.6.370 对照参考 modules/commander 0.7.1 按功能补齐宏循环步骤与旧版 Action 数值兼容（参考完成 2026-12-22 06:55，任务类型：功能补齐/功能迁移，参考版本 obsidian-my-obsidian 0.2.53 提交 49c6f4bd3）：command-hotkeys 新增 MacroLoopStep（type loop、langKey、times 1–100），sanitizeMacroSteps 支持 loop 并兼容参考 Commander 数值枚举 Action（0 命令、1 延时、3 循环）导入；commander-macros 执行循环步骤并递归支持嵌套宏循环；macro-manager-dialog 新增循环次数输入/「添加循环」按钮及步骤渲染/修改/保存/摘要/计数。实测（独立测试库+syfe-test 专用虚拟桌面 CDP）：旧版 action:3/1/0 与 loop 混合归一、UI 新建循环宏循环执行测试命令 3 次计数=3、删除测试宏恢复；tsc --noEmit 与 main/kernel/daemon/excalidraw 四套 production 构建通过；测试夹具/临时脚本/测试存储/syfe-test 桌面清理，当前桌面未切换；主库部署并提交推送。",

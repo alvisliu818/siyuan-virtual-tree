@@ -5,6 +5,11 @@ import {
     type DedupeCancelToken,
     type DedupeOptions,
     type DedupeReport,
+    type MaintenanceConfigPack,
+    type MaintenancePackCompare,
+    type MaintenancePluginChange,
+    type MaintenancePluginInfo,
+    type MaintenanceSnapshotCompare,
     type MaintenanceOpsData,
     type MaintenancePlan,
     type MaintenancePlanResult,
@@ -12,20 +17,27 @@ import {
     type MaintenanceSpaceReport,
     type MountHealth,
     type SyncHealth,
+    applyMaintenanceConfigPack,
+    compareMaintenanceConfigPack,
+    compareMaintenanceSnapshot,
     createMaintenanceSnapshot,
     defaultMaintenanceBackupRoot,
     deleteMaintenanceSnapshot,
+    diffMaintenancePluginVersions,
     drillMaintenanceSnapshot,
+    exportMaintenanceConfigPack,
     formatBytes,
     formatTime,
     isMaintenanceNativeAvailable,
     keepMaintenanceDuplicates,
     linkMaintenanceDuplicates,
     listMaintenanceSnapshots,
+    loadMaintenanceConfigPack,
     loadMaintenanceOps,
     maintenanceBackupRoot,
     nextPlanRun,
     planLabel,
+    readMaintenancePluginInventory,
     restoreMaintenanceSnapshot,
     rollbackLatestMaintenanceSnapshot,
     runMaintenancePlan,
@@ -37,6 +49,8 @@ import {
     updateMaintenanceOps,
     verifyMaintenanceSnapshot,
 } from "../utils/maintenance-ops";
+import {remapMountPaths} from "../mount-tree";
+import {getRuntimeWatchdogSnapshot, type RuntimeWatchdogSnapshot} from "../utils/runtime-watchdog";
 import {
     cleanupScannedSyncConflicts,
     defaultSyncConflictTargets,
@@ -44,14 +58,16 @@ import {
     type SyncConflictScanResult,
 } from "../utils/sync-conflicts";
 
-export type MaintenanceOpsTab = "backup" | "space" | "dedupe" | "health" | "plan";
+export type MaintenanceOpsTab = "overview" | "backup" | "space" | "dedupe" | "health" | "plan" | "device";
 
 const TAB_LABELS: Array<{id: MaintenanceOpsTab; label: string}> = [
+    {id: "overview", label: "概览"},
     {id: "backup", label: "配置快照"},
     {id: "space", label: "空间体检"},
     {id: "dedupe", label: "重复文件"},
     {id: "health", label: "挂载与同步"},
     {id: "plan", label: "保养计划"},
+    {id: "device", label: "设备与配置包"},
 ];
 
 function esc(s: unknown): string {
@@ -86,7 +102,7 @@ function syncStateLabel(state: string): string {
     return "未知";
 }
 
-export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOpsTab = "backup"): void {
+export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOpsTab = "overview"): void {
     let tab: MaintenanceOpsTab = initialTab;
     let seq = 0;
     let actionHandler: ((act: string, el: HTMLElement) => void | Promise<void>) | null = null;
@@ -97,6 +113,12 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
     let dedupeReport: DedupeReport | null = null;
     let dedupeToken: DedupeCancelToken | null = null;
     let dedupeRunning = false;
+    let devicePack: {path: string; data: MaintenanceConfigPack; compare: MaintenancePackCompare} | null = null;
+    let devicePackPath = "";
+    let deviceCompare: MaintenanceSnapshotCompare | null = null;
+    let deviceWatchdog: RuntimeWatchdogSnapshot | null = null;
+    let deviceMigrateOld = "";
+    let deviceMigrateNew = "";
 
     const dialog = new Dialog({
         title: "维护中心 · 运维面板",
@@ -692,17 +714,385 @@ export function openMaintenanceOpsDialog(plugin: any, initialTab: MaintenanceOps
         };
     };
 
+    const pluginChangeText = (ch: MaintenancePluginChange, compact = false): string => {
+        if (ch.kind === "added") return compact ? `仅本机有 ${ch.to ?? ""}` : `新增 ${ch.to ?? ""}`;
+        if (ch.kind === "removed") return compact ? `仅配置包有 ${ch.from ?? ""}` : `已移除（基线 ${ch.from ?? ""}）`;
+        return `${ch.from ?? "?"} → ${ch.to ?? "?"}`;
+    };
+
+    const renderOverview = async (my: number) => {
+        if (!isMaintenanceNativeAvailable()) {
+            body.innerHTML = `<div class="syfe-mops__empty">维护概览需要思源桌面端（Node 文件系统）。</div>`;
+            return;
+        }
+        const data = await loadMaintenanceOps(plugin);
+        const snaps = await listMaintenanceSnapshots(plugin, data);
+        let inventory: MaintenancePluginInfo[] = [];
+        try {
+            inventory = await readMaintenancePluginInventory(plugin);
+        } catch {
+            inventory = [];
+        }
+        if (my !== seq) return;
+        const changes = Object.keys(data.knownPlugins || {}).length
+            ? diffMaintenancePluginVersions(data.knownPlugins, inventory)
+            : [];
+        const latest = snaps[0];
+        const pending = (data.lastHealthWarn ?? 0) + changes.length
+            + ((data.planLastResult || "").includes("失败") ? 1 : 0);
+        const syncSub = data.lastSyncState === "warn"
+            ? "有需要处理的项"
+            : data.lastSyncState === "off"
+                ? "未检测到同步工具"
+                : "打开「挂载与同步」页重新体检";
+        body.innerHTML = `
+            <div class="syfe-mops__grid4">
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">最近备份</div><div class="syfe-mops__card-value syfe-mops__card-value--small" data-stat="ov-latest">${latest ? esc(formatTime(latest.createdAt)) : "还没有"}</div><div class="syfe-mops__card-sub">${esc(latest?.reason || "手动创建，或开启自动快照后建立")}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">上次同步</div><div class="syfe-mops__card-value syfe-mops__card-value--small" data-stat="ov-sync">${data.lastSyncAt ? esc(formatTime(data.lastSyncAt)) : "未体检"}</div><div class="syfe-mops__card-sub">${esc(syncSub)}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">自动基线</div><div class="syfe-mops__card-value" data-stat="ov-auto">${data.autoSnapshot ? "开启" : "关闭"}</div><div class="syfe-mops__card-sub">上次检查 ${esc(formatTime(data.lastCheckAt))}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">待处理</div><div class="syfe-mops__card-value" data-stat="ov-pending">${pending}</div><div class="syfe-mops__card-sub">${changes.length ? `${changes.length} 个插件版本变化` : (data.planLastResult || "").includes("失败") ? "上次保养有失败项" : "插件与基线一致"}</div></div>
+            </div>
+            <div class="syfe-mops__actions">
+                <button class="b3-button" data-act="ov-backup-now">立即备份</button>
+                <button class="b3-button b3-button--outline" data-act="ov-verify-latest">${latest ? "校验最近快照" : "刷新"}</button>
+                <button class="b3-button b3-button--outline" data-tab="space">空间扫描</button>
+                <button class="b3-button b3-button--outline" data-tab="dedupe">查重复文件</button>
+                <button class="b3-button b3-button--outline" data-tab="health">同步体检</button>
+                <button class="b3-button b3-button--outline" data-act="ov-plan-run">执行保养</button>
+                <button class="b3-button b3-button--outline" data-tab="device">设备与配置包</button>
+            </div>
+            <div class="syfe-mops__status" data-role="overview-status"></div>
+            ${changes.length ? `
+                <div class="syfe-mops__section">检测到的插件变化</div>
+                <div class="syfe-mops__list">
+                    ${changes.map((c) => `<div class="syfe-mops__row"><div class="syfe-mops__row-main"><div class="syfe-mops__row-title">${esc(c.id)}</div><div class="syfe-mops__row-meta">${esc(pluginChangeText(c))}</div></div></div>`).join("")}
+                </div>` : ""}
+            <div class="syfe-mops__section">最近快照</div>
+            ${snaps.length ? `<div class="syfe-mops__list">
+                ${snaps.slice(0, 5).map((s) => `
+                    <div class="syfe-mops__row">
+                        <div class="syfe-mops__row-main">
+                            <div class="syfe-mops__row-title">${esc(s.name)} <span class="syfe-mops__badge">${esc(s.reason)}</span></div>
+                            <div class="syfe-mops__row-meta">${esc(formatTime(s.createdAt))} · ${esc(formatBytes(s.bytes))} · ${s.entries.length} 个文件${s.plugins ? ` · ${Object.keys(s.plugins).length} 个插件基线` : ""}</div>
+                        </div>
+                        <div class="syfe-mops__row-actions">
+                            <button class="b3-button b3-button--text" data-tab="backup">打开快照页</button>
+                        </div>
+                    </div>`).join("")}
+            </div>` : `<div class="syfe-mops__empty">还没有快照。自动快照默认关闭，可以点「立即备份」手动创建。</div>`}`;
+
+        const setStatus = (text: string) => {
+            const el = body.querySelector('[data-role="overview-status"]') as HTMLElement | null;
+            if (el) el.textContent = text;
+        };
+        actionHandler = async (act, el) => {
+            if (act === "ov-backup-now") {
+                el.setAttribute("disabled", "true");
+                setStatus("正在创建配置快照…");
+                try {
+                    const snap = await createMaintenanceSnapshot(plugin, "手动快照");
+                    showMessage(`配置快照已创建：${snap.name}（${formatBytes(snap.bytes)}）`, 3500, "info");
+                    await renderCurrent();
+                } finally {
+                    el.removeAttribute("disabled");
+                }
+                return;
+            }
+            if (act === "ov-verify-latest") {
+                const snapsNow = await listMaintenanceSnapshots(plugin);
+                if (!snapsNow.length) {
+                    await renderCurrent();
+                    return;
+                }
+                el.setAttribute("disabled", "true");
+                setStatus(`正在校验 ${snapsNow[0].name}…`);
+                try {
+                    const res = await verifyMaintenanceSnapshot(snapsNow[0]);
+                    const ok = !res.missing && !res.mismatch;
+                    setStatus(`校验 ${snapsNow[0].name}：${res.checked} 个文件，缺失 ${res.missing}，哈希不符 ${res.mismatch}`);
+                    showMessage(ok ? `快照校验通过（${res.checked} 个文件）` : `快照校验失败：缺失 ${res.missing}，哈希不符 ${res.mismatch}`,
+                        ok ? 3000 : 5000, ok ? "info" : "error");
+                } finally {
+                    el.removeAttribute("disabled");
+                }
+                return;
+            }
+            if (act === "ov-plan-run") {
+                el.setAttribute("disabled", "true");
+                setStatus("正在执行保养…");
+                try {
+                    const res = await runMaintenancePlan(plugin, true);
+                    showMessage(res.failures.length ? `保养完成，${res.failures.length} 项失败：${res.failures.join("；")}` : `保养完成：${res.result}`,
+                        res.failures.length ? 6000 : 4500, res.failures.length ? "error" : "info");
+                    await renderCurrent();
+                } finally {
+                    el.removeAttribute("disabled");
+                }
+            }
+        };
+    };
+
+    const renderDevice = async (my: number) => {
+        if (!isMaintenanceNativeAvailable()) {
+            body.innerHTML = `<div class="syfe-mops__empty">设备与配置包需要思源桌面端（Node 文件系统）。当前环境无法读取/导出配置包或迁移挂载路径。</div>`;
+            return;
+        }
+        const data = await loadMaintenanceOps(plugin);
+        const snaps = await listMaintenanceSnapshots(plugin, data);
+        let inventory: MaintenancePluginInfo[] = [];
+        try {
+            inventory = await readMaintenancePluginInventory(plugin);
+        } catch {
+            inventory = [];
+        }
+        deviceWatchdog = getRuntimeWatchdogSnapshot(plugin);
+        if (my !== seq) return;
+        const changes = Object.keys(data.knownPlugins || {}).length
+            ? diffMaintenancePluginVersions(data.knownPlugins, inventory)
+            : [];
+        const enabledCount = inventory.filter((p) => p.enabled).length;
+        const pack = devicePack;
+        const cmp = deviceCompare;
+        const w = deviceWatchdog;
+
+        let packHtml = "";
+        if (pack) {
+            const c = pack.compare;
+            const otherDiff = [
+                ...c.enabledChanges.map((x) => `启用状态 · ${x}`),
+                ...c.configChanged.map((x) => `核心配置 · ${x}`),
+                ...c.treeChanged.map((x) => `主题/snippets · ${x}`),
+            ];
+            packHtml = `
+                <div class="syfe-mops__grid4">
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">配置包</div><div class="syfe-mops__card-value syfe-mops__card-value--small">${c.packPlugins} 个插件</div><div class="syfe-mops__card-sub">${esc(pack.path)}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">插件版本差异</div><div class="syfe-mops__card-value">${c.pluginChanges.length}</div><div class="syfe-mops__card-sub">${esc(c.pluginChanges.slice(0, 4).map((x) => x.id).join(" · ") || "一致")}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">启用状态差异</div><div class="syfe-mops__card-value">${c.enabledChanges.length}</div><div class="syfe-mops__card-sub">${esc(c.enabledChanges.slice(0, 2).join(" · ") || "一致")}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">核心配置差异</div><div class="syfe-mops__card-value">${c.configChanged.length}</div><div class="syfe-mops__card-sub">${esc(c.configChanged.slice(0, 3).join(" · ") || "一致")}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">主题/snippets 差异</div><div class="syfe-mops__card-value">${c.treeChanged.length}</div><div class="syfe-mops__card-sub">${esc(c.treeChanged.slice(0, 2).join(" · ") || "一致")}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">宿主版本差异</div><div class="syfe-mops__card-value syfe-mops__card-value--small">${c.appChanged ? "版本不同" : "一致"}</div><div class="syfe-mops__card-sub">${esc(pack.data.appVersion || "?")}</div></div>
+                </div>
+                ${c.pluginChanges.length ? `<div class="syfe-mops__list">
+                    ${c.pluginChanges.slice(0, 20).map((ch) => `<div class="syfe-mops__row"><div class="syfe-mops__row-main"><div class="syfe-mops__row-title">${esc(ch.id)}</div><div class="syfe-mops__row-meta">${esc(pluginChangeText(ch, true))}</div></div></div>`).join("")}
+                </div>` : ""}
+                ${otherDiff.length ? `<div class="syfe-mops__list">
+                    ${otherDiff.slice(0, 30).map((x) => `<div class="syfe-mops__row"><div class="syfe-mops__row-main"><div class="syfe-mops__row-meta">${esc(x)}</div></div></div>`).join("")}
+                    ${otherDiff.length > 30 ? `<div class="syfe-mops__muted">…另有 ${otherDiff.length - 30} 项</div>` : ""}
+                </div>` : ""}
+                <div class="syfe-mops__actions">
+                    <button class="b3-button b3-button--outline" data-act="device-export">以本机为准（导出）</button>
+                    <button class="b3-button mod-warning" data-act="device-apply">按配置包对齐</button>
+                </div>
+                <div class="syfe-mops__hint">对齐会覆盖核心配置 <code>conf/conf.json</code>、主题与 snippets，并按配置包对齐已安装插件启用状态；覆盖前自动建快照。插件版本差异只展示，不自动替换插件文件。</div>`;
+        }
+
+        let compareHtml = "";
+        if (cmp) {
+            compareHtml = `
+                <div class="syfe-mops__section">与「${esc(cmp.snapshot.name)}」的差异</div>
+                <div class="syfe-mops__grid4">
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">插件变化</div><div class="syfe-mops__card-value">${cmp.pluginChanges.length}</div><div class="syfe-mops__card-sub">${esc(cmp.pluginChanges.slice(0, 4).map((x) => x.id).join(" · ") || (cmp.pluginsAvailable ? "一致" : "旧快照无插件清单"))}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">宿主版本</div><div class="syfe-mops__card-value syfe-mops__card-value--small">${cmp.appChanged ? "版本不同" : "一致"}</div><div class="syfe-mops__card-sub">${esc(cmp.snapshot.appVersion || "?")}</div></div>
+                    <div class="syfe-mops__card"><div class="syfe-mops__card-label">配置与外观差异</div><div class="syfe-mops__card-value">${cmp.configChanged.length}</div><div class="syfe-mops__card-sub">${esc(cmp.configChanged.slice(0, 3).join(" · ") || "一致")}</div></div>
+                </div>
+                ${cmp.pluginChanges.length ? `<div class="syfe-mops__list">
+                    ${cmp.pluginChanges.map((ch) => `<div class="syfe-mops__row"><div class="syfe-mops__row-main"><div class="syfe-mops__row-title">${esc(ch.id)}</div><div class="syfe-mops__row-meta">${esc(pluginChangeText(ch))}</div></div></div>`).join("")}
+                </div>` : ""}`;
+        }
+
+        body.innerHTML = `
+            <div class="syfe-mops__actions">
+                <button class="b3-button" data-act="device-export">导出配置包</button>
+                <button class="b3-button b3-button--outline" data-act="device-compare-latest">与最近快照对比</button>
+                <button class="b3-button b3-button--text" data-act="device-refresh">刷新</button>
+            </div>
+            <div class="syfe-mops__hint">配置包包含插件版本/启用状态、核心配置、主题与 snippets；不含插件私有运行数据与 API key。导出不会改动本机；「按配置包对齐」会在确认后覆盖核心配置、主题与 snippets。</div>
+            <div class="syfe-mops__grid4">
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">已安装插件</div><div class="syfe-mops__card-value" data-stat="device-plugins">${inventory.length}</div><div class="syfe-mops__card-sub">${enabledCount} 个启用 · 不含当前插件</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">基线插件变化</div><div class="syfe-mops__card-value" data-stat="device-plugin-changes">${changes.length}</div><div class="syfe-mops__card-sub">${esc(changes.slice(0, 3).map((x) => x.id).join(" · ") || "与基线一致")}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">最近快照</div><div class="syfe-mops__card-value syfe-mops__card-value--small">${snaps[0] ? esc(snaps[0].name) : "还没有"}</div><div class="syfe-mops__card-sub">${esc(snaps[0]?.reason || "尚未建立基线")}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">自动快照</div><div class="syfe-mops__card-value">${data.autoSnapshot ? "开启" : "关闭"}</div><div class="syfe-mops__card-sub">上次检查 ${esc(formatTime(data.lastCheckAt))}</div></div>
+            </div>
+            ${changes.length ? `<div class="syfe-mops__section">基线插件变化</div><div class="syfe-mops__list">
+                ${changes.map((ch) => `<div class="syfe-mops__row"><div class="syfe-mops__row-main"><div class="syfe-mops__row-title">${esc(ch.id)}</div><div class="syfe-mops__row-meta">${esc(pluginChangeText(ch))}</div></div></div>`).join("")}
+            </div>` : ""}
+            <div class="syfe-mops__section">从另一台设备对齐</div>
+            <div class="syfe-mops__form">
+                <label class="syfe-mops__field"><span>配置包路径（绝对路径，或工作空间 /data 下相对路径）</span>
+                    <input class="b3-text-field" data-field="packPath" type="text" placeholder="维护中心/配置包-YYYYMMDD-HHMMSS.json" value="${esc(devicePackPath)}" />
+                </label>
+            </div>
+            <div class="syfe-mops__actions">
+                <button class="b3-button b3-button--outline" data-act="device-pack-load">读取并对比</button>
+            </div>
+            ${packHtml}
+            ${compareHtml}
+            <div class="syfe-mops__section">虚拟树路径迁移</div>
+            <div class="syfe-mops__form">
+                <label class="syfe-mops__field"><span>旧库路径（例如 E:\\HOME\\Notes）</span>
+                    <input class="b3-text-field" data-field="migrateOld" type="text" value="${esc(deviceMigrateOld)}" />
+                </label>
+                <label class="syfe-mops__field"><span>新库路径（例如 D:\\Notes）</span>
+                    <input class="b3-text-field" data-field="migrateNew" type="text" value="${esc(deviceMigrateNew)}" />
+                </label>
+            </div>
+            <div class="syfe-mops__actions">
+                <button class="b3-button b3-button--outline" data-act="device-remap">修正挂载路径</button>
+            </div>
+            <div class="syfe-mops__hint">只改虚拟树里以旧库根开头的本地文件挂载路径/合并来源；文档、笔记本与库内挂载跳过。执行前会先留一份配置快照。</div>
+            <div class="syfe-mops__section">运行看门狗</div>
+            <div class="syfe-mops__grid4">
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">长任务</div><div class="syfe-mops__card-value" data-stat="wd-long">${w.longTasks}</div><div class="syfe-mops__card-sub">最长 ${w.maxLongTask} ms</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">未捕获错误</div><div class="syfe-mops__card-value" data-stat="wd-errors">${w.errors}</div><div class="syfe-mops__card-sub">${w.repeatedErrors ? `重复 ${w.repeatedErrors} 次 · ${esc(w.lastError)}` : esc(w.lastError || "没有记录")}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">JS 堆峰值</div><div class="syfe-mops__card-value">${esc(formatBytes(w.heapPeak))}</div><div class="syfe-mops__card-sub">当前 ${esc(formatBytes(w.heapLast))} · 增长 ${esc(formatBytes(Math.max(0, w.heapGrowth)))}</div></div>
+                <div class="syfe-mops__card"><div class="syfe-mops__card-label">启动耗时</div><div class="syfe-mops__card-value syfe-mops__card-value--small" data-stat="wd-boot">${w.bootMs === undefined ? "—" : `${Math.round(w.bootMs)} ms`}</div><div class="syfe-mops__card-sub">${w.slowModules.length ? `慢模块 ${esc(w.slowModules.slice(0, 2).map((m) => `${m.name} ${m.initMs}ms`).join(" · "))}` : "没有超过 150ms 的慢模块"}</div></div>
+            </div>
+            <div class="syfe-mops__actions">
+                <button class="b3-button b3-button--outline" data-act="device-watchdog-refresh">刷新指标</button>
+            </div>
+            ${w.longTasks >= 20 || w.errors >= 3 || w.heapPeak > 2 * 1024 * 1024 * 1024 || w.heapGrowth > 512 * 1024 * 1024 || (w.bootMs ?? 0) > 5000
+                ? `<div class="syfe-mops__hint">检测到运行异常，可先查看控制台日志或到「挂载与同步」做体检；看门狗只提示，不会自动停用功能。</div>` : ""}
+            <div class="syfe-mops__status" data-role="device-status"></div>`;
+
+        const setStatus = (text: string) => {
+            const el = body.querySelector('[data-role="device-status"]') as HTMLElement | null;
+            if (el) el.textContent = text;
+        };
+        actionHandler = async (act, el) => {
+            const field = (name: string) => String((body.querySelector(`[data-field="${name}"]`) as HTMLInputElement | null)?.value || "").trim();
+            if (act === "device-refresh") {
+                await renderCurrent();
+                return;
+            }
+            if (act === "device-export") {
+                el.setAttribute("disabled", "true");
+                setStatus("正在导出配置包…");
+                try {
+                    const res = await exportMaintenanceConfigPack(plugin);
+                    devicePackPath = res.path;
+                    const compare = await compareMaintenanceConfigPack(plugin, res.pack);
+                    devicePack = {path: res.path, data: res.pack, compare};
+                    showMessage(`配置包已导出：${res.path}`, 3500, "info");
+                    await renderCurrent();
+                } catch (err) {
+                    fail("导出配置包失败", err);
+                    el.removeAttribute("disabled");
+                    setStatus("导出失败");
+                }
+                return;
+            }
+            if (act === "device-pack-load") {
+                const pathInput = field("packPath");
+                devicePackPath = pathInput;
+                if (!pathInput) {
+                    showMessage("请填写配置包路径", 3000, "error");
+                    return;
+                }
+                el.setAttribute("disabled", "true");
+                setStatus("正在读取并对比配置包…");
+                try {
+                    const res = await loadMaintenanceConfigPack(plugin, pathInput);
+                    const compare = await compareMaintenanceConfigPack(plugin, res.pack);
+                    devicePack = {path: res.path || pathInput, data: res.pack, compare};
+                    await renderCurrent();
+                } catch (err) {
+                    fail("读取配置包失败", err);
+                    el.removeAttribute("disabled");
+                    setStatus("读取失败");
+                }
+                return;
+            }
+            if (act === "device-apply") {
+                if (!devicePack) return;
+                if (!askConfirm("确定按配置包对齐？将覆盖核心配置、主题与 snippets，并对齐已安装插件启用状态；覆盖前会自动建快照。")) return;
+                el.setAttribute("disabled", "true");
+                setStatus("正在应用配置包…");
+                try {
+                    const res = await applyMaintenanceConfigPack(plugin, devicePack.data);
+                    showMessage(`配置包已应用：写入 ${res.files} 个配置文件、${res.trees} 个主题/snippet 文件，对齐 ${res.pluginStates} 个插件启用状态${res.errors.length ? `；${res.errors.length} 项失败` : ""}。请重启思源使配置完全生效。`, res.errors.length ? 6500 : 5000, res.errors.length ? "error" : "info");
+                    await new Promise((resolve) => setTimeout(resolve, 250));
+                    try {
+                        const compare = await compareMaintenanceConfigPack(plugin, devicePack.data);
+                        devicePack = {...devicePack, compare};
+                    } catch { /* 保留旧对比结果 */ }
+                    await renderCurrent();
+                } catch (err) {
+                    fail("应用配置包失败", err);
+                    el.removeAttribute("disabled");
+                    setStatus("应用失败");
+                }
+                return;
+            }
+            if (act === "device-compare-latest") {
+                el.setAttribute("disabled", "true");
+                setStatus("正在对比最近快照…");
+                try {
+                    const latest = (await listMaintenanceSnapshots(plugin))[0];
+                    if (!latest) {
+                        showMessage("还没有可对比的快照", 3000, "info");
+                        el.removeAttribute("disabled");
+                        setStatus("");
+                        return;
+                    }
+                    deviceCompare = await compareMaintenanceSnapshot(plugin, latest);
+                    await renderCurrent();
+                } catch (err) {
+                    fail("对比最近快照失败", err);
+                    el.removeAttribute("disabled");
+                    setStatus("对比失败");
+                }
+                return;
+            }
+            if (act === "device-remap") {
+                const oldBase = field("migrateOld");
+                const newBase = field("migrateNew");
+                deviceMigrateOld = oldBase;
+                deviceMigrateNew = newBase;
+                if (!oldBase || !newBase) {
+                    showMessage("请填写旧库路径与新库路径", 3200, "error");
+                    return;
+                }
+                if (oldBase.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase() === newBase.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()) {
+                    showMessage("旧库路径与新库路径相同，无需迁移", 3000, "info");
+                    return;
+                }
+                if (!askConfirm(`确定把虚拟树中位于「${oldBase}」下的本地文件挂载迁移到「${newBase}」？执行前会自动留一份快照。`)) return;
+                el.setAttribute("disabled", "true");
+                setStatus("正在迁移挂载路径…");
+                try {
+                    await createMaintenanceSnapshot(plugin, "迁移挂载路径前", {prune: false}).catch(() => undefined);
+                    const res = await remapMountPaths(plugin, oldBase, newBase);
+                    showMessage(res.changed
+                        ? `已修正 ${res.changed} 处路径（共 ${res.total} 个本地文件挂载）`
+                        : `没有匹配旧库路径的挂载（共 ${res.total} 个本地文件挂载）`, 4000, "info");
+                    await renderCurrent();
+                } catch (err) {
+                    fail("迁移挂载路径失败", err);
+                    el.removeAttribute("disabled");
+                    setStatus("迁移失败");
+                }
+                return;
+            }
+            if (act === "device-watchdog-refresh") {
+                deviceWatchdog = getRuntimeWatchdogSnapshot(plugin);
+                await renderCurrent();
+            }
+        };
+    };
+
     const renderCurrent = async (): Promise<void> => {
         const my = ++seq;
         setActiveTab();
         actionHandler = null;
         body.innerHTML = `<div class="syfe-mops__loading">加载中…</div>`;
         try {
-            if (tab === "backup") await renderBackup(my);
+            if (tab === "overview") await renderOverview(my);
+            else if (tab === "backup") await renderBackup(my);
             else if (tab === "space") await renderSpace(my);
             else if (tab === "dedupe") await renderDedupe(my);
             else if (tab === "health") await renderHealth(my);
-            else await renderPlan(my);
+            else if (tab === "plan") await renderPlan(my);
+            else await renderDevice(my);
         } catch (err) {
             if (my === seq) {
                 body.innerHTML = `<div class="syfe-mops__empty">加载失败：${esc(err instanceof Error ? err.message : String(err))}</div>`;

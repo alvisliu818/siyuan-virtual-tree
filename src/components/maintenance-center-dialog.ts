@@ -62,7 +62,7 @@ function toolCard(t: ToolItem): string {
 export function openMaintenanceCenterDialog(plugin: any): void {
     const tools: ToolItem[] = [
         // 运维面板（对齐 my obsidian maintenance 模块）
-        {title: "运维面板（配置快照/空间/去重/体检/保养）", desc: "工作空间配置快照校验与回滚、库空间体检、重复文件清理、挂载与同步体检、定期保养计划", action: () => openMaintenanceOpsDialog(plugin, "backup")},
+        {title: "运维面板（概览/配置快照/空间/去重/体检/保养/设备配置包）", desc: "维护概览、工作空间配置快照校验与回滚、库空间体检、重复文件清理、挂载与同步体检、定期保养计划、插件基线与设备配置包", action: () => openMaintenanceOpsDialog(plugin, "overview")},
         // 记录与版本
         {title: "库变更日志", desc: "全库文件新增/修改/删除/重命名时间线，支持搜索、类型筛选、导出 JSON/Markdown", action: () => void openVaultLogDialog(plugin)},
         {title: "库快照", desc: "手动/自动给全库拍文件清单，对比任意两份快照或当前状态，找回删除项", action: () => openVaultSnapshotDialog(plugin)},
@@ -179,7 +179,7 @@ export function openMaintenanceCenterDialog(plugin: any): void {
             return;
         }
         if ((ev.target as HTMLElement).closest("#syfe-maint-ops")) {
-            openMaintenanceOpsDialog(plugin, "backup");
+            openMaintenanceOpsDialog(plugin, "overview");
             return;
         }
         if ((ev.target as HTMLElement).closest("#syfe-maint-refresh")) {
