@@ -30,6 +30,7 @@ import {
 } from "@conql/codemirror-live-markdown";
 import {loadCm6Katex} from "./cm6-render";
 import {renderDiagram} from "./cm6-diagram";
+import {cm6LatexDelimiters} from "./cm6-latex-delimiters";
 
 export interface Cm6LiveMarkdownOptions {
     readOnly?: boolean;
@@ -191,5 +192,6 @@ export function cm6LiveMarkdownExtensions(opts: Cm6LiveMarkdownOptions): Extensi
             openInNewTab: false,
             onWikiLinkClick: (link: string) => opts.onOpenLink?.(link),
         }),
+        cm6LatexDelimiters(),
     ];
 }

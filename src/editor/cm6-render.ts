@@ -60,6 +60,11 @@ import {
 import {isDiagramLang, renderDiagram} from "./cm6-diagram";
 import {isCalcLang, refreshCalcResults, renderCalc} from "./cm6-calc";
 import {createPropertiesElement} from "./cm6-properties";
+import {
+    findClosingDelimiter,
+    findMathDelimiters,
+    isEscaped,
+} from "../utils/latex-delimiters";
 export {createPropertiesElement, type PropertiesElementOptions} from "./cm6-properties";
 
 export interface Cm6RenderOptions {
@@ -545,13 +550,15 @@ function splitMathBlockBody(lines: string[]): MathBlockBody {
 /** 公式块:KaTeX display 渲染;失败回退为等宽样式并给出错误提示 */
 class MathWidget extends WidgetType {
     constructor(readonly tex: string, readonly notes: string[], readonly katex: any,
-                readonly plainBefore = "", readonly plainAfter = "") {
+                readonly plainBefore = "", readonly plainAfter = "",
+                readonly revealPos?: number) {
         super();
     }
 
     eq(other: MathWidget): boolean {
         return other.tex === this.tex && other.notes.join("\n") === this.notes.join("\n")
-            && other.plainBefore === this.plainBefore && other.plainAfter === this.plainAfter;
+            && other.plainBefore === this.plainBefore && other.plainAfter === this.plainAfter
+            && other.revealPos === this.revealPos;
     }
 
     /** 把公式 + 保留正文写进容器(KaTeX 就绪/失败两条路径共用) */
@@ -588,6 +595,7 @@ class MathWidget extends WidgetType {
     toDOM(view: EditorView): HTMLElement {
         const wrap = document.createElement("div");
         wrap.className = "syfe-cm-math";
+        if (this.revealPos !== undefined) wrap.dataset.revealPos = String(this.revealPos);
         // 一行能放下时不出现任何滚动条;真溢出才允许横向拖动
         const syncOverflow = attachOverflowSync(wrap, view);
         // KaTeX 异步渲染完成会改变块高 → attachOverflowSync 已挂 RO 通知 CM6 重新测量
@@ -958,21 +966,23 @@ function inlineMathHtml(katex: any, tex: string, displayMode = false): string {
 class InlineMathWidget extends WidgetType {
     readonly katexReady: boolean;
 
-    constructor(readonly tex: string, readonly raw: string) {
+    constructor(readonly tex: string, readonly raw: string, readonly revealPos?: number) {
         super();
         this.katexReady = !!(window as any).__syfeKatex;
     }
 
     eq(other: InlineMathWidget): boolean {
-        return other.tex === this.tex && other.katexReady === this.katexReady;
+        return other.tex === this.tex && other.katexReady === this.katexReady
+            && other.revealPos === this.revealPos;
     }
 
     toDOM(view: EditorView): HTMLElement {
         const span = document.createElement("span");
         span.className = "syfe-cm-inline-math";
         span.setAttribute("contenteditable", "false");
-        // $$…$$ 用 display 模式(分数堆叠),列表项内保留圆点;一行能放下时不出滚动条
-        const display = this.raw.startsWith("$$");
+        if (this.revealPos !== undefined) span.dataset.revealPos = String(this.revealPos);
+        // $$…$$ 与 \[…\] 用 display 模式(分数堆叠),列表项内保留圆点;一行能放下时不出滚动条
+        const display = this.raw.startsWith("$$") || this.raw.startsWith("\\[");
         const sync = attachOverflowSync(span, view);
         const katex = (window as any).__syfeKatex;
         if (katex) {
@@ -1073,13 +1083,14 @@ interface CellPart {
     text: string;
     /** 非 undefined 表示该段是公式,值为去掉定界符后的 TeX */
     math?: string;
+    /** \[…\] / $$…$$ 这类展示公式在单元格内也走 display 模式 */
+    display?: boolean;
     /** 在原始文本中的偏移(行内公式装饰据此换算 doc 位置) */
     from?: number;
     to?: number;
 }
 
-/**
- * 找公式闭合符。为避开货币符号($100 | $200 之类)误判,要求:
+/** 找行内公式闭合符。为避开货币符号($100 | $200 之类)误判,要求:
  * 闭合符后不能紧跟字母数字(行尾/空白/标点皆可)、内容非空。
  * ⚠ 闭合符**前**允许空白:思源导出大量写成 "$$ ( C )' = 0 $$",且单元格里
  * "$$公式A$$<br>$$公式B$$" 靠 <br> 分隔;若要求前非空白,第一个闭合会被跳过,
@@ -1098,48 +1109,103 @@ function findMathClose(text: string, from: number, close: string): {end: number;
     return null;
 }
 
-/** 把单元格文本切成「普通文本段 / 行内公式段」;公式段不再走 markdown 格式化 */
+/** 从反引号串起点找相同长度的闭合反引号串；没有闭合返回 -1（CommonMark：未闭合反引号按字面量）。 */
+function findInlineCodeEnd(text: string, at: number): number {
+    let ticks = 0;
+    while (text[at + ticks] === "`") ticks++;
+    const needle = "`".repeat(ticks);
+    let cursor = at + ticks;
+    while (cursor < text.length) {
+        const hit = text.indexOf(needle, cursor);
+        if (hit < 0) return -1;
+        // 闭合串必须恰好是 ticks 个反引号（前后不是反引号）
+        if (text[hit - 1] !== "`" && text[hit + ticks] !== "`") return hit + ticks;
+        cursor = hit + 1;
+    }
+    return -1;
+}
+
+/** 单行里的行内代码区间；公式扫描据此跳过字面量代码片段。 */
+function inlineCodeRanges(text: string): Array<{from: number; to: number}> {
+    const ranges: Array<{from: number; to: number}> = [];
+    let i = 0;
+    while (i < text.length) {
+        if (text[i] !== "`") { i++; continue; }
+        let runEnd = i;
+        while (text[runEnd] === "`") runEnd++;
+        const end = findInlineCodeEnd(text, i);
+        if (end >= 0) {
+            ranges.push({from: i, to: end});
+            i = end;
+        } else {
+            i = runEnd;
+        }
+    }
+    return ranges;
+}
+
+function inRanges(ranges: Array<{from: number; to: number}>, pos: number): boolean {
+    return ranges.some(r => pos >= r.from && pos < r.to);
+}
+
+/** 把单元格文本切成「普通文本段 / 行内公式段」;公式段不再走 markdown 格式化。
+ *  LaTeX 分隔符 \(...\) / \[...\] 与 $...$/$$...$$ 都支持；行内代码里的分隔符不解析；
+ *  转义规则按 CommonMark（奇数个反斜杠才转义起点）。 */
 function splitCellMath(text: string): CellPart[] {
     const parts: CellPart[] = [];
     let i = 0;
     let plainFrom = 0;
+    const pushMath = (from: number, to: number, tex: string, display: boolean): void => {
+        if (from > plainFrom) parts.push({text: text.slice(plainFrom, from), from: plainFrom, to: from});
+        parts.push({text: text.slice(from, to), math: tex, display, from, to});
+        i = to;
+        plainFrom = to;
+    };
     while (i < text.length) {
-        // \(...\) 行内公式(LaTeX 括号定界,思源/Obsidian 导出常见);跨行段在
-        // 单行文本里找不到闭合,自然落空,由块级 step 整段处理。
-        // 前一字符是反斜杠 → 是转义反斜杠后跟括号(\\(),不是公式开头
-        if (text.startsWith("\\(", i) && text[i - 1] !== "\\") {
-            const found = findMathClose(text, i + 2, "\\)");
-            if (found) {
-                if (i > plainFrom) parts.push({text: text.slice(plainFrom, i), from: plainFrom, to: i});
-                parts.push({text: text.slice(i, found.end), math: found.tex, from: i, to: found.end});
-                i = found.end;
-                plainFrom = i;
-                continue;
-            }
+        // 行内代码整段跳过（`\(x\)` 显示为字面量，不渲染公式）
+        if (text[i] === "`") {
+            let runEnd = i;
+            while (text[runEnd] === "`") runEnd++;
+            const codeEnd = findInlineCodeEnd(text, i);
+            i = codeEnd >= 0 ? codeEnd : runEnd;
+            continue;
         }
-        // 转义符连同伴字符整体跳过(\$100 不是公式,\| 不是列分隔)
+        // \(...\) 行内公式与 \[...\] 展示公式（LaTeX 括号定界，思源/Obsidian 导出常见）。
+        if ((text.startsWith("\\(", i) || text.startsWith("\\[", i)) && !isEscaped(text, i)) {
+            const display = text[i + 1] === "[";
+            const close = display ? "\\]" : "\\)";
+            const closeAt = findClosingDelimiter(text, i + 2, close);
+            if (closeAt >= 0) {
+                const tex = text.slice(i + 2, closeAt).trim();
+                if (tex) {
+                    pushMath(i, closeAt + close.length, tex, display);
+                    continue;
+                }
+            }
+            // 未闭合/空公式：跳过开头分隔符，避免把内部字符误当公式
+            i += 2;
+            continue;
+        }
+        // 转义符连同伴字符整体跳过(\$100 不是公式,\| 不是列分隔; \\( 是转义反斜杠后跟括号)
         if (text[i] === "\\" && i + 1 < text.length) { i += 2; continue; }
         if (text[i] !== "$") { i++; continue; }
         const close = text[i + 1] === "$" ? "$$" : "$";
         const found = findMathClose(text, i + close.length, close);
         if (!found) { i += close.length; continue; }
-        if (i > plainFrom) parts.push({text: text.slice(plainFrom, i), from: plainFrom, to: i});
-        parts.push({text: text.slice(i, found.end), math: found.tex, from: i, to: found.end});
-        i = found.end;
-        plainFrom = i;
+        pushMath(i, found.end, found.tex, close === "$$");
     }
     if (plainFrom < text.length) parts.push({text: text.slice(plainFrom), from: plainFrom, to: text.length});
     return parts.length ? parts : [{text, from: 0, to: text.length}];
 }
 
-/** 单元格 HTML:普通段走 formatInlineCell,公式段按 inline 交给 KaTeX;未就绪时回退源码 */
+/** 单元格 HTML:普通段走 formatInlineCell,公式段按 inline/display 交给 KaTeX;未就绪时回退源码 */
 function renderCellHtml(cell: string, katex: any): string {
     return splitCellMath(cell).map(part => {
         if (part.math === undefined) return formatInlineCell(part.text);
         if (!katex) return `<span class="syfe-cm-math-inline is-pending">${escapeHtml(part.text)}</span>`;
         try {
             return `<span class="syfe-cm-math-inline">${katex.renderToString(part.math, {
-                displayMode: false,
+                displayMode: part.display === true,
                 throwOnError: false,
                 strict: "ignore",
             })}</span>`;
@@ -1636,6 +1702,13 @@ export function cm6MarkdownRender(opts: Cm6RenderOptions): Extension {
                     anchor = Math.min(Math.max(pos, line.from), line.to);
                 } else {
                     anchor = Math.min(line.from + 1, line.to);
+                }
+                // LaTeX 分隔符公式：点击后把光标送进公式源码内部（\( 后就位，同参考模块），
+                // 而不是停在行首；随后该行装饰撤销回到可编辑源码态。
+                const revealRaw = wrap.dataset?.revealPos;
+                if (revealRaw !== undefined) {
+                    const reveal = Number(revealRaw);
+                    if (Number.isFinite(reveal)) anchor = Math.min(Math.max(reveal, line.from), line.to);
                 }
                 view.dispatch({selection: {anchor}});
                 view.focus();
@@ -2330,16 +2403,18 @@ function buildBlockDeco(
             }
             if (digests[ln].isList || digests[ln].isQuote) continue;
             const t = line.text;
+            const lineCode = inlineCodeRanges(t);
             let openPos = -1;
             let kind = "";
             for (const [open, closerOf, display] of [["\\(", "\\)", false], ["\\[", "\\]", true]] as const) {
                 let at = 0;
                 while ((at = t.indexOf(open, at)) >= 0) {
-                    if (t[at - 1] !== "\\") break;
+                    if (!isEscaped(t, at) && !inRanges(lineCode, at)) break;
                     at += open.length;
                 }
                 if (at < 0) continue;
-                if (!display && findMathClose(t, at + open.length, closerOf)) continue;
+                // 同一行闭合的行内 \( \) 交给下方行内公式步骤（只替换公式片段，不动整行正文）
+                if (!display && findClosingDelimiter(t, at + open.length, closerOf) >= 0) continue;
                 if (openPos < 0 || at < openPos) { openPos = at; kind = open; }
             }
             if (openPos < 0) continue;
@@ -2348,9 +2423,9 @@ function buildBlockDeco(
             let closeEnd = -1;
             for (let j = ln; j <= toLine; j++) {
                 const tj = doc.line(j).text;
+                const codeJ = inlineCodeRanges(tj);
                 let at = j === ln ? openPos + kind.length : 0;
-                while ((at = tj.indexOf(closer, at)) >= 0) {
-                    if (tj[at - 1] !== "\\") break;
+                while ((at = findClosingDelimiter(tj, at, closer)) >= 0 && inRanges(codeJ, at)) {
                     at += closer.length;
                 }
                 if (at >= 0) { endLine = j; closeEnd = at + closer.length; break; }
@@ -2375,7 +2450,8 @@ function buildBlockDeco(
                 for (let k = ln; k <= endLine; k++) lineDecos.push(mathSrcLineDeco.range(doc.line(k).from));
             } else {
                 const widget = new MathWidget(tex, [], (window as any).__syfeKatex || null,
-                    firstText.slice(0, openPos).trim(), lastText.slice(closeEnd).trim());
+                    firstText.slice(0, openPos).trim(), lastText.slice(closeEnd).trim(),
+                    line.from + openPos + 2);
                 ranges.push(Decoration.replace({widget}).range(from, to));
             }
             ln = endLine;
@@ -2407,15 +2483,16 @@ function buildBlockDeco(
                 widget: new ImageWidget(hit.src, hit.alt, opts),
             }).range(from, to));
         }
-        if (text.indexOf("$") < 0 && text.indexOf("\\(") < 0) continue;
+        if (text.indexOf("$") < 0 && text.indexOf("\\(") < 0 && text.indexOf("\\[") < 0) continue;
         for (const part of splitCellMath(text)) {
             if (part.math === undefined || part.from === undefined || part.to === undefined) continue;
             const from = line.from + part.from;
             const to = line.from + part.to;
             if (overlapsUsed(from, to)) continue;
             if (cursorInBlock(from, to)) continue;
+            const openLen = part.text.startsWith("$$") || part.text.startsWith("\\(") || part.text.startsWith("\\[") ? 2 : 1;
             ranges.push(Decoration.replace({
-                widget: new InlineMathWidget(part.math, part.text),
+                widget: new InlineMathWidget(part.math, part.text, from + openLen),
             }).range(from, to));
         }
     }
@@ -2491,6 +2568,47 @@ function buildBlockDeco(
 
 const blockDecoCache = new WeakMap<Text, Map<number, BlockDecorations>>();
 
+/** 位置是否落在 Lezer 语法树的代码节点（行内码/围栏代码）里。 */
+function insideCodeNode(state: EditorState, pos: number): boolean {
+    let node: any = syntaxTree(state).resolveInner(pos, 1);
+    for (; node; node = node.parent) {
+        if (node.name === "InlineCode" || node.name === "FencedCode" || node.name === "CodeBlock") return true;
+    }
+    return false;
+}
+
+/**
+ * 公式内部的 Markdown 强调标记不能把样式溢出到公式后面的正文：
+ * 如果 Lezer 把公式里的 _ / * 解析成了强调，并且强调节点跨过公式结束位置，
+ * 给溢出的部分加中和样式（同参考模块 latex-delimiter-renderer-emphasis-spill）。
+ */
+function latexEmphasisSpillRanges(state: EditorState, doc: Text): Range<Decoration>[] {
+    const text = doc.toString();
+    if (text.indexOf("\\(") < 0 && text.indexOf("\\[") < 0) return [];
+    const out: Range<Decoration>[] = [];
+    const tree = syntaxTree(state);
+    for (const match of findMathDelimiters(text)) {
+        if (insideCodeNode(state, match.from) || insideCodeNode(state, match.from + 1)) continue;
+        // 只扫公式所在段落，避免对大文档整棵树遍历
+        const rest = text.slice(match.to);
+        const paragraphBreak = /\n[\t ]*\n/.exec(rest);
+        const paragraphEnd = paragraphBreak ? match.to + paragraphBreak.index : text.length;
+        tree.iterate({
+            from: match.from,
+            to: paragraphEnd,
+            enter(node: any) {
+                if (node.name !== "Emphasis" && node.name !== "StrongEmphasis") return true;
+                if (node.from > match.from && node.from < match.to && node.to > match.to) {
+                    out.push(Decoration.mark({class: "syfe-latex-emphasis-spill"}).range(match.to, node.to));
+                    return false;
+                }
+                return true;
+            },
+        });
+    }
+    return out;
+}
+
 /** 单个装饰 range 的位移映射(@codemirror/state 6.7 的 Range 没有 .map,
  *  用 Decoration 自带的 startSide/endSide 作 assoc 走 changes.mapPos,
  *  与 RangeSet.map 内部逐 range 的映射一致) */
@@ -2548,7 +2666,8 @@ function buildDecorations(state: EditorState, opts: Cm6RenderOptions, tr?: Trans
         allLineDecos.push(...entry.lineDecos);
     }
     blockDecoCache.set(doc, newMap);
-    return Decoration.set([...allRanges, ...allLineDecos], true);
+    const spillRanges = latexEmphasisSpillRanges(state, doc);
+    return Decoration.set([...allRanges, ...spillRanges, ...allLineDecos], true);
 }
 
 /** 预加载 KaTeX(公式首次渲染前调用;结果挂 window.__syfeKatex 供 widget 同步取用) */

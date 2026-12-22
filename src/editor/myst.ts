@@ -6,6 +6,7 @@
 import Vditor from "vditor";
 import {VDITOR_CDN} from "../utils/vditor-assets";
 import {readTextFile} from "../api/file";
+import {convertForObsidianRender} from "../utils/latex-delimiters";
 
 export interface MystDirective {
     kind: "directive";
@@ -207,13 +208,15 @@ function transformText(source: string): string {
 }
 
 async function markdownToHTML(markdown: string): Promise<string> {
+    // MyST 正文里的 \(...\) / \[...\] 公式转成 Vditor 能识别的 $ / $$（代码区保持原样）。
+    const source = convertForObsidianRender(markdown);
     try {
-        return await Vditor.md2html(markdown, {
+        return await Vditor.md2html(source, {
             cdn: VDITOR_CDN,
             mode: document.documentElement.classList.contains("theme-dark") ? "dark" : "light",
         });
     } catch {
-        return `<pre class="syfe-myst-code">${escapeHTML(markdown)}</pre>`;
+        return `<pre class="syfe-myst-code">${escapeHTML(source)}</pre>`;
     }
 }
 

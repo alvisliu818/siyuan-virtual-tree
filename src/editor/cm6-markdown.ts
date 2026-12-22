@@ -726,6 +726,12 @@ const syfeCmTheme = EditorView.theme({
         fontSize: ".92em",
         color: "var(--b3-theme-on-surface)",
     },
+    // LaTeX \(...\) 公式里的强调标记溢出到公式后正文时中和样式（参考 latex-delimiter-renderer）
+    ".syfe-latex-emphasis-spill, .cm-em .syfe-latex-emphasis-spill, .cm-strong .syfe-latex-emphasis-spill, .cm-em.syfe-latex-emphasis-spill, .cm-strong.syfe-latex-emphasis-spill": {
+        fontStyle: "normal",
+        fontWeight: "inherit",
+        color: "var(--b3-theme-on-background)",
+    },
 
     // 注:属性面板(.syfe-cm-properties*)要同时用于阅读态 Vditor.preview 的
     // frontmatter,故样式放在全局 index.scss,不能放 EditorView.theme(作用域是 .cm-editor)。

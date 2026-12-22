@@ -743,6 +743,7 @@ import {openMarkerSearchDialog} from "./components/marker-search-dialog";
 import {openMediaShortcutDialog} from "./components/media-shortcut-dialog";
 import {openMediaSwitcherDialog} from "./components/media-switcher-dialog";
 import {buildPlaylistM3U8, parseMediaPlaylistBlock} from "./utils/media-playlist";
+import {findMathDelimiters, convertForObsidianRender} from "./utils/latex-delimiters";
 import {parseMediaSwitcherInput as parseMediaSwitcherInputForTest} from "./utils/media-switcher";
 import {loadMediaPrefs, normalizeMediaPrefs, saveMediaPrefs, MEDIA_SHORTCUT_DEFS} from "./utils/media-prefs";
 import {loadMarks as loadMediaMarks, updateMarks as updateMediaMarks} from "./utils/media-marks";
@@ -2577,6 +2578,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 split: (range?: {from?: number; to?: number}) => this.openTranscriptLineSplit(range),
                 merge: (range?: {from?: number; to?: number}) => this.openTranscriptMergeLines(range),
             };
+        } catch {
+            // 非浏览器宿主忽略
+        }
+        // 对齐参考模块的公开 API：app["latex-delimiter-renderer"].convertForObsidianRender
+        try {
+            const latexApi = {convertForObsidianRender, findMathDelimiters};
+            (window as any).__syfeLatexDelimiterRenderer = latexApi;
+            if (this.app) (this.app as any)["latex-delimiter-renderer"] = latexApi;
         } catch {
             // 非浏览器宿主忽略
         }
@@ -6926,6 +6935,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     onunload(): void {
         try {
             if ((window as any).__syfeTranscriptNoteMenu) (window as any).__syfeTranscriptNoteMenu = null;
+        } catch { /* ignore */ }
+        try {
+            if ((window as any).__syfeLatexDelimiterRenderer) (window as any).__syfeLatexDelimiterRenderer = null;
+            if (this.app) delete (this.app as any)["latex-delimiter-renderer"];
         } catch { /* ignore */ }
         try {
             this.audioTranscriptionQueueRunner?.stop();
