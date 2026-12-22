@@ -35740,3 +35740,26 @@ body.syfe-statusbar-max #status {
 .syfe-lmath-settings__status, .syfe-dataview-settings__status { font-size: 12px; opacity: .78; }
 .syfe-lmath-settings__note, .syfe-dataview-settings__note { font-size: 11px; line-height: 1.6; opacity: .62; border-top: 1px dashed var(--b3-border-color); padding-top: 8px; }
 .syfe-dv-disabled { padding: 10px 12px; border: 1px dashed var(--b3-border-color); border-radius: 6px; font-size: 12px; opacity: .75; background: var(--b3-theme-surface); }
+
+/* Obsidian Tasks 命令面板：创建/编辑任务与快速搜索 */
+.syfe-tasks-edit { display: flex; flex-direction: column; gap: 7px; overflow: auto; }
+.syfe-tasks-edit__meta { font-size: 12px; opacity: .72; margin-bottom: 2px; word-break: break-all; }
+.syfe-tasks-edit__grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; margin-top: 8px; }
+.syfe-tasks-edit__grid > label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.syfe-tasks-edit__grid > label > span { opacity: .78; }
+.syfe-tasks-edit__hint { font-size: 11px; line-height: 1.6; opacity: .64; border-top: 1px dashed var(--b3-border-color); padding-top: 8px; margin-top: 8px; }
+.syfe-tasks-search { display: flex; flex-direction: column; gap: 8px; height: 100%; overflow: hidden; }
+.syfe-tasks-search__summary { font-size: 12px; opacity: .72; }
+.syfe-tasks-search__list { flex: 1 1 auto; overflow: auto; display: flex; flex-direction: column; gap: 4px; min-height: 240px; max-height: 56vh; }
+.syfe-tasks-search__row { display: flex; align-items: flex-start; gap: 8px; width: 100%; text-align: left; padding: 7px 9px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.syfe-tasks-search__row:hover { background: var(--b3-theme-surface); border-color: var(--b3-border-color); }
+.syfe-tasks-search__check { flex: 0 0 auto; font-size: 14px; line-height: 1.45; opacity: .8; }
+.syfe-tasks-search__main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.syfe-tasks-search__title { font-size: 13px; line-height: 1.45; word-break: break-word; }
+.syfe-tasks-search__meta { font-size: 11px; opacity: .65; word-break: break-all; display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.syfe-tasks-search__tag { opacity: .85; }
+.syfe-tasks-search__prio { opacity: .9; }
+.syfe-tasks-search__row.is-done .syfe-tasks-search__title { text-decoration: line-through; opacity: .58; }
+.syfe-tasks-search__row.is-cancelled .syfe-tasks-search__title { text-decoration: line-through; opacity: .45; }
+.syfe-tasks-search__row.is-doing .syfe-tasks-search__check { color: var(--b3-theme-primary); }
+.syfe-tasks-search__empty { padding: 18px 10px; text-align: center; font-size: 13px; opacity: .66; }

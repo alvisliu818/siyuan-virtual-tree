@@ -1387,6 +1387,7 @@ import {
     savePdfDisplayTextFormat,
 } from "./utils/pdf-plus-extras";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
+import {openTasksCreateEditDialog, openTasksQuickSearchDialog, addTasksQueryFileDefaultsToActive, filterMdTasksForQuickSearch} from "./components/tasks-actions-dialog";
 import {openLmathSettingsDialog} from "./components/lmath-settings-dialog";
 import {openDataviewSettingsDialog} from "./components/dataview-settings-dialog";
 import {
@@ -1460,6 +1461,8 @@ import {openPlannerSettingsDialog} from "./planner/dialogs";
 import {openNewMdTaskDialog, refreshMdTasksNow, runMdTaskLineCommand, startMdTaskReminders, stopMdTaskReminders} from "./planner/views/md-tasks";
 import {DEFAULT_MD_TASK_SETTINGS, parseMdTaskLine, type MdTask, type MdTaskSettings} from "./planner/md-tasks";
 import {runTasksQueryOnTasks, editMdTaskTitle, postponeMdTaskLine} from "./utils/tasks-query";
+import {applyTasksQueryFileDefaults, buildTasksQueryFileDefaults, ensureAllTasksQueryFileDefaultProperties, parseTasksQueryFileDefaultProperties, tasksQueryFileDefaultsFromText} from "./utils/tasks-query-defaults";
+import {applyMdTaskEdit, buildMdTaskLine, setMdTaskDateField, toggleMdTaskDoneFromLine, type MdTaskEditFields} from "./utils/tasks-actions";
 import {getSettings as getPlannerSettings, updatePlannerSettings, PLANNER_CHANGED_EVENT} from "./planner/store";
 import {normalizeTodaySectionOrder} from "./planner/today-sections";
 import {PLANNER_DOCK_TYPE} from "./planner/constants";
@@ -5832,6 +5835,87 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => void runMdTaskLineCommand(this as any, "due-tomorrow"),
         });
+        this.addCommand({
+            langKey: "tasksCreateEdit",
+            hotkey: "",
+            callback: () => openTasksCreateEditDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "tasksQuickSearch",
+            hotkey: "",
+            callback: () => openTasksQuickSearchDialog(this as any),
+        });
+        this.addCommand({
+            langKey: "tasksAddQueryFileDefaults",
+            hotkey: "",
+            callback: () => void addTasksQueryFileDefaultsToActive(this as any),
+        });
+        this.addCommand({
+            langKey: "tasksPostponeCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "postpone"),
+        });
+        this.addCommand({
+            langKey: "taskDueYesterdayCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "due-yesterday"),
+        });
+        this.addCommand({
+            langKey: "taskDueNextWeekCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "due-next-week"),
+        });
+        this.addCommand({
+            langKey: "taskDueClearCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "due-clear"),
+        });
+        this.addCommand({
+            langKey: "taskScheduledTodayCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "scheduled-today"),
+        });
+        this.addCommand({
+            langKey: "taskScheduledTomorrowCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "scheduled-tomorrow"),
+        });
+        this.addCommand({
+            langKey: "taskStartTodayCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "start-today"),
+        });
+        this.addCommand({
+            langKey: "taskStartTomorrowCurrent",
+            hotkey: "",
+            callback: () => void runMdTaskLineCommand(this as any, "start-tomorrow"),
+        });
+        for (const [langKey, op] of [
+            ["taskPriorityHighestCurrent", "priority-highest"],
+            ["taskPriorityHighCurrent", "priority-high"],
+            ["taskPriorityMediumCurrent", "priority-medium"],
+            ["taskPriorityLowCurrent", "priority-low"],
+            ["taskPriorityLowestCurrent", "priority-lowest"],
+            ["taskPriorityNoneCurrent", "priority-none"],
+        ] as const) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => void runMdTaskLineCommand(this as any, op),
+            });
+        }
+        for (const [langKey, op] of [
+            ["taskStatusTodoCurrent", "status-todo"],
+            ["taskStatusDoingCurrent", "status-doing"],
+            ["taskStatusDoneCurrent", "status-done"],
+            ["taskStatusCancelledCurrent", "status-cancelled"],
+        ] as const) {
+            this.addCommand({
+                langKey,
+                hotkey: "",
+                callback: () => void runMdTaskLineCommand(this as any, op),
+            });
+        }
 
         // 命令:打开 OneDrive 同步快捷入口
         this.addCommand({
@@ -7706,6 +7790,92 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     postponeMdTaskLineForTest(raw: string, today = "2026-12-22"): string {
         return postponeMdTaskLine(raw, today);
+    }
+
+    tasksQueryFileDefaultsForTest(text: string, source = ""): any {
+        const fm = /^---[ \t]*\r?\n([\s\S]*?)\r?\n---/.exec(String(text || ""));
+        const raw = fm ? fm[1] : "";
+        const props = parseTasksQueryFileDefaultProperties(raw);
+        const split = tasksQueryFileDefaultsFromText(text);
+        return {
+            instructions: buildTasksQueryFileDefaults(raw),
+            fromText: split,
+            effectiveSource: applyTasksQueryFileDefaults(source, text),
+            properties: Array.from(props.keys()),
+        };
+    }
+
+    ensureTasksQueryFileDefaultPropertiesForTest(text: string): {text: string; added: string[]} {
+        return ensureAllTasksQueryFileDefaultProperties(text);
+    }
+
+    runTasksQueryLinesWithDefaultsForTest(
+        source: string,
+        rawTasks: string[],
+        currentText: string,
+        settingsPatch: Partial<MdTaskSettings> = {},
+        today = "2026-12-22",
+        path = "/data/tasks-query-defaults.md",
+    ): any {
+        const settings: MdTaskSettings = {...DEFAULT_MD_TASK_SETTINGS, ...settingsPatch};
+        const tasks = rawTasks
+            .map((raw, i) => parseMdTaskLine(raw, path, i + 1, "", settings.customStatuses || []))
+            .filter(Boolean) as MdTask[];
+        const res = runTasksQueryOnTasks(applyTasksQueryFileDefaults(source, currentText), tasks, settings, {today, scanned: tasks.length});
+        return {
+            ok: res.ok,
+            errors: res.errors,
+            tasks: res.tasks.map(t => t.title),
+            hideToolbar: res.hideToolbar,
+            hideTags: res.hideTags,
+            hideId: res.hideId,
+            hidePriority: res.hidePriority,
+            hideEditButton: res.hideEditButton,
+            hidePostponeButton: res.hidePostponeButton,
+            hideTaskCount: res.hideTaskCount,
+            hideBacklinks: res.hideBacklinks,
+            hideRecurrence: res.hideRecurrence,
+            hiddenDates: res.hiddenDates,
+            shortMode: res.shortMode,
+            explain: res.explain,
+            instructions: res.instructions,
+        };
+    }
+
+    editMdTaskFieldsForTest(raw: string, fields: MdTaskEditFields, customStatuses: any[] = [], today = "2026-12-22"): string {
+        return applyMdTaskEdit(raw, fields, customStatuses, today);
+    }
+
+    buildMdTaskLineForTest(fields: MdTaskEditFields, customStatuses: any[] = []): string {
+        return buildMdTaskLine(fields, customStatuses);
+    }
+
+    setMdTaskDateFieldForTest(raw: string, field: any, date: string): string {
+        return setMdTaskDateField(raw, field, date);
+    }
+
+    toggleMdTaskDoneForTest(raw: string, today = "2026-12-22", includeDoneDate = true, customStatuses: any[] = []): any {
+        return toggleMdTaskDoneFromLine(raw, today, includeDoneDate, customStatuses);
+    }
+
+    filterMdTasksForQuickSearchForTest(rawTasks: string[], query: string, today = "2026-12-22", path = "/data/tasks-search.md"): any[] {
+        const settings = DEFAULT_MD_TASK_SETTINGS;
+        const tasks = rawTasks
+            .map((raw, i) => parseMdTaskLine(raw, path, i + 1, "", settings.customStatuses || []))
+            .filter(Boolean) as MdTask[];
+        return filterMdTasksForQuickSearch(tasks, query, today).map(t => ({title: t.title, line: t.line, path: t.path}));
+    }
+
+    openTasksCreateEditDialogForTest(): void {
+        openTasksCreateEditDialog(this as any);
+    }
+
+    openTasksQuickSearchDialogForTest(): void {
+        openTasksQuickSearchDialog(this as any);
+    }
+
+    addTasksQueryFileDefaultsToActiveForTest(): Promise<any> {
+        return addTasksQueryFileDefaultsToActive(this as any);
     }
 
     sanitizeMacroStepsForTest(raw: unknown): any {

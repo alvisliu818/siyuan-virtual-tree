@@ -12,6 +12,7 @@ import {
 } from "../planner/md-tasks";
 import {basename, dirname} from "./path";
 import {evalExpression, type ExprContext, type ExprValue} from "./query-expr";
+import {applyTasksQueryFileDefaults} from "./tasks-query-defaults";
 
 export interface TasksQueryPlan {
     filters: Array<{raw: string; test: (task: MdTask, ctx: TaskFilterCtx) => boolean}>;
@@ -1017,7 +1018,9 @@ export function parseTasksQuery(source: string, settings: MdTaskSettings, today 
         if (/^explain$/i.test(line)) { plan.explain = true; continue; }
         if (/^show\s+backlinks$/i.test(line)) { plan.hideBacklinks = false; continue; }
         if (/^show\s+task\s+count$/i.test(line)) { plan.hideTaskCount = false; continue; }
-        if (/^(no )?hide\s+tree$/i.test(line)) { continue; }
+        if (/^(?:no\s+)?hide\s+tree$/i.test(line)) { continue; }
+        if (/^(?:no\s+)?show\s+tree$/i.test(line)) { continue; }
+        if (/^(?:hide|show)\s+urgency$/i.test(line)) { continue; }
         if ((m = /^filter\s+by\s+function\s+(.+)$/i.exec(line))) {
             const expr = m[1].trim();
             if (!expr) plan.errors.push("filter by function 缺少表达式");
@@ -1417,7 +1420,7 @@ export async function runTasksQuery(
     } catch (e) {
         scanError = `扫描任务失败：${(e as Error)?.message || e}`;
     }
-    const result = runTasksQueryOnTasks(source, tasks, settings, {today, scanned, truncated});
+    const result = runTasksQueryOnTasks(applyTasksQueryFileDefaults(source, opts.currentText), tasks, settings, {today, scanned, truncated});
     if (scanError) {
         result.errors.unshift(scanError);
         result.ok = false;

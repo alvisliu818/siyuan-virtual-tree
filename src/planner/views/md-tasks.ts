@@ -17,6 +17,7 @@ import {
     formatQueryPresetLines,
     loadMdTaskSettings,
     mdTaskOverdue,
+    mdTaskRecurrenceFollowup,
     mdTaskSourceLabel,
     normalizeMdTaskSettings,
     parseCustomStatusLines,
@@ -34,6 +35,8 @@ import {
     type MdTaskSettings,
     type MdTaskStatus,
 } from "../md-tasks";
+import {invalidateTasksQueryScanCache, postponeMdTaskLine} from "../../utils/tasks-query";
+import {setMdTaskDateField, toggleMdTaskDoneFromLine} from "../../utils/tasks-actions";
 
 type MdView = "inbox" | "today" | "upcoming" | "eisenhower" | "board" | "calendar" | "done";
 type MdQuickFilter = "all" | "today" | "overdue" | "high" | "dated";
@@ -1424,9 +1427,19 @@ export function stopMdTaskReminders(): void {
 }
 
 // ===== 命令面板：对当前 Markdown 页签光标所在任务行执行操作 =====
+export type MdTaskLineCommandOp =
+    | "toggle" | "cycle"
+    | "due-today" | "due-tomorrow" | "due-yesterday" | "due-clear" | "due-next-week"
+    | "scheduled-today" | "scheduled-tomorrow" | "scheduled-clear"
+    | "start-today" | "start-tomorrow" | "start-clear"
+    | "created-today" | "done-today" | "cancelled-today"
+    | "postpone"
+    | "priority-highest" | "priority-high" | "priority-medium" | "priority-low" | "priority-lowest" | "priority-none"
+    | "status-todo" | "status-doing" | "status-done" | "status-cancelled";
+
 export async function runMdTaskLineCommand(
     plugin: any,
-    op: "toggle" | "cycle" | "due-today" | "due-tomorrow",
+    op: MdTaskLineCommandOp,
 ): Promise<void> {
     const info = getVisibleMarkdownContent(plugin as any);
     const cm = info?.tab?._cm6;
@@ -1438,39 +1451,97 @@ export async function runMdTaskLineCommand(
     const raw = cm.getCaret?.()?.text ?? "";
     const taskSettings = await loadMdTaskSettings(plugin);
     const task = parseMdTaskLine(raw, info.path, line, "", taskSettings.customStatuses);
-    if (!task) {
-        showMessage("当前行不是 Markdown 任务（需形如 - [ ] 标题）", 2800, "info");
-        return;
-    }
     const today = todayKey();
     let next = raw;
+    let spawned = "";
     let msg = "";
     if (op === "toggle") {
-        const nextDone = task.status !== "done";
-        next = toggleMdTaskComplete(raw, nextDone, taskSettings.doneDate ? today : "");
-        msg = nextDone ? "已完成当前任务" : "已恢复当前任务";
-    } else if (op === "cycle") {
-        const order: MdTaskStatus[] = ["todo", "doing", "done", "cancelled"];
-        const idx = order.indexOf(task.status);
-        const nextStatus = order[(idx + 1) % order.length];
-        next = setMdTaskStatus(raw, nextStatus, taskSettings.doneDate ? today : "");
-        msg = `当前任务已设为${nextStatus === "todo" ? "待办" : nextStatus === "doing" ? "进行中" : nextStatus === "done" ? "已完成" : "已取消"}`;
-    } else if (op === "due-today") {
-        next = setMdTaskDue(raw, today);
-        msg = "当前任务已设为今天到期";
-    } else if (op === "due-tomorrow") {
-        next = setMdTaskDue(raw, addDays(today, 1));
-        msg = "当前任务已设为明天到期";
+        const result = toggleMdTaskDoneFromLine(raw, today, taskSettings.doneDate, taskSettings.customStatuses);
+        next = result.line;
+        spawned = result.spawnedLine || "";
+        if (!task) msg = "已将当前行转换为任务";
+        else if (task.status === "done") msg = "已恢复当前任务";
+        else msg = "已完成当前任务";
+    } else {
+        if (!task) {
+            showMessage("当前行不是 Markdown 任务（需形如 - [ ] 标题）", 2800, "info");
+            return;
+        }
+        if (op === "cycle") {
+            const order: MdTaskStatus[] = ["todo", "doing", "done", "cancelled"];
+            const idx = order.indexOf(task.status);
+            const nextStatus = order[(idx + 1) % order.length];
+            next = setMdTaskStatus(raw, nextStatus, today);
+            msg = `当前任务已设为${nextStatus === "todo" ? "待办" : nextStatus === "doing" ? "进行中" : nextStatus === "done" ? "已完成" : "已取消"}`;
+        } else if (op === "due-today") {
+            next = setMdTaskDateField(raw, "due", today);
+            msg = "当前任务已设为今天到期";
+        } else if (op === "due-tomorrow") {
+            next = setMdTaskDateField(raw, "due", addDays(today, 1));
+            msg = "当前任务已设为明天到期";
+        } else if (op === "due-yesterday") {
+            next = setMdTaskDateField(raw, "due", addDays(today, -1));
+            msg = "当前任务已设为昨天到期";
+        } else if (op === "due-next-week") {
+            next = setMdTaskDateField(raw, "due", addDays(today, 7));
+            msg = "当前任务已设为 7 天后到期";
+        } else if (op === "due-clear") {
+            next = setMdTaskDateField(raw, "due", "");
+            msg = "已清除当前任务到期日";
+        } else if (op === "scheduled-today") {
+            next = setMdTaskDateField(raw, "scheduled", today);
+            msg = "当前任务已设为今天计划";
+        } else if (op === "scheduled-tomorrow") {
+            next = setMdTaskDateField(raw, "scheduled", addDays(today, 1));
+            msg = "当前任务已设为明天计划";
+        } else if (op === "scheduled-clear") {
+            next = setMdTaskDateField(raw, "scheduled", "");
+            msg = "已清除当前任务计划日";
+        } else if (op === "start-today") {
+            next = setMdTaskDateField(raw, "start", today);
+            msg = "当前任务已设为今天开始";
+        } else if (op === "start-tomorrow") {
+            next = setMdTaskDateField(raw, "start", addDays(today, 1));
+            msg = "当前任务已设为明天开始";
+        } else if (op === "start-clear") {
+            next = setMdTaskDateField(raw, "start", "");
+            msg = "已清除当前任务开始日";
+        } else if (op === "created-today") {
+            next = setMdTaskDateField(raw, "created", today);
+            msg = "当前任务创建日已设为今天";
+        } else if (op === "done-today") {
+            next = setMdTaskDateField(raw, "done", today);
+            msg = "当前任务完成日已设为今天";
+        } else if (op === "cancelled-today") {
+            next = setMdTaskDateField(raw, "cancelled", today);
+            msg = "当前任务取消日已设为今天";
+        } else if (op === "postpone") {
+            next = postponeMdTaskLine(raw, today);
+            msg = "已推迟当前任务一天";
+        } else if (op.startsWith("priority-")) {
+            const pri = op.slice("priority-".length);
+            const value: MdTaskPriority = pri === "none" ? null : pri as MdTaskPriority;
+            next = setMdTaskPriority(raw, value);
+            msg = value ? `当前任务优先级已设为 ${value}` : "已清除当前任务优先级";
+        } else if (op.startsWith("status-")) {
+            const status = op.slice("status-".length) as MdTaskStatus;
+            next = setMdTaskStatus(raw, status, today);
+            msg = `当前任务已设为${status === "todo" ? "待办" : status === "doing" ? "进行中" : status === "done" ? "已完成" : "已取消"}`;
+            if (status === "done" && task.status !== "done") {
+                spawned = mdTaskRecurrenceFollowup(raw, today) || "";
+            }
+        }
     }
     if (next === raw) {
         showMessage("任务没有变化", 1600, "info");
         return;
     }
-    const ok = cm.replaceLine(line, next);
+    const ok = cm.replaceLine(line, spawned ? `${next}\n${spawned}` : next);
     if (!ok) {
         showMessage("当前编辑面为只读，无法修改任务行", 2600, "info");
         return;
     }
     invalidateMdTasks();
-    showMessage(msg, 1800, "info");
+    invalidateTasksQueryScanCache();
+    showMessage(msg || "已更新当前任务", 1800, "info");
 }
