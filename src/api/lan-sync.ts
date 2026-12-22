@@ -26,7 +26,7 @@ import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
 import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
-import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns} from "../utils/sync-path-filter";
+import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns, isSyncFolderKeptByWhitelist, isSyncFolderExcludedByPatterns} from "../utils/sync-path-filter";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
 import {
@@ -213,8 +213,8 @@ const LEGACY_READ_LIMIT = 64 * 1024 * 1024;
 const MAX_BODY_BYTES = 96 * 1024 * 1024;
 // 冲突副本要在内存里整读两侧内容,超过这个大小不自动处理,避免把大文件读爆
 const CONFLICT_MAX_INLINE = 64 * 1024 * 1024;
-// 目录递归扫描的文件数上限(防失控);只统计通过任务规则的条目
-const MAX_SCAN_FILES = 50000;
+// 目录递归扫描的文件数上限(防失控);共享根是整盘同步目录时可能接近 10 万文件，留足余量
+const MAX_SCAN_FILES = 200000;
 
 export interface LanSyncTask {
     id: string;             // 本机唯一;服务端把每个任务的 localRoot 作为共享根按 id 暴露
@@ -436,9 +436,14 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
             return false;
         }
     }
+    const isDir = norm.endsWith("/");
     const excludes = compileSyncPathPatterns(task.excludeRules);
     if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
+    if (isDir && isSyncFolderExcludedByPatterns(norm, excludes)) return false;
     const includes = compileSyncPathPatterns(task.includeRules);
+    // 目录扫描标记带尾部 "/"：白名单正则(如 \.md$)不能直接匹配目录名，
+    // 这里用目录剪枝判断是否继续遍历（普通路径按祖先/前缀剪枝，正则保守保留）。
+    if (isDir) return isSyncFolderKeptByWhitelist(norm, includes) || isSyncPathIncludedByWhitelist(norm, includes);
     return isSyncPathIncludedByWhitelist(norm, includes);
 }
 

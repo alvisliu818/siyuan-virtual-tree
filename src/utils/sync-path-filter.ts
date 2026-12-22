@@ -173,3 +173,16 @@ export function isSyncFolderKeptByWhitelist(folderPath: string, patterns: SyncPa
     }
     return false;
 }
+
+/** 目录是否命中排除规则：除普通匹配外，额外保留目录尾部 "/" 供 (^|/)目录/ 这类规则判断。 */
+export function isSyncFolderExcludedByPatterns(folderPath: string, patterns: SyncPathPattern[]): boolean {
+    const norm = normalizeCandidate(folderPath);
+    if (!norm) return false;
+    const withSlash = `${norm}/`;
+    return (patterns || []).some(p => {
+        if (matchesSyncPathPattern(p, norm)) return true;
+        if (p.kind !== "regex") return false;
+        p.regex.lastIndex = 0;
+        return p.regex.test(withSlash);
+    });
+}
