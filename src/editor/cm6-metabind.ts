@@ -1,7 +1,7 @@
 // CM6 Meta Bind 内联实时控件：把正文里的 INPUT[...] / VIEW[...] / BUTTON[...] 与
 // ```meta-bind-button 声明块渲染为控件；修改后立即写回 frontmatter 或执行按钮动作。
-import {StateField, type Extension} from "@codemirror/state";
-import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+import {Annotation, StateEffect, StateField, type Extension} from "@codemirror/state";
+import {Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet} from "@codemirror/view";
 import {showMessage} from "siyuan";
 import {mkdir, readTextFile, writeFile} from "../api/file";
 import {getCommandHost} from "../utils/command-registry";
@@ -9,12 +9,14 @@ import {basename, dirname, joinPath, normalizePath} from "../utils/path";
 import {
     defaultValueForField,
     formatMetaBindDisplay,
-    getMetaBindValue,
+    getMetaBindTargetValue,
     normalizeMetaBindKey,
     parseMetaBindButtonConfig,
     parseMetaBindDisplays,
     parseMetaBindFields,
+    parseMetaBindTarget,
     readMetaBindFrontmatter,
+    setMetaBindMemoryTarget,
     setMetaBindValueInText,
     type MetaBindButtonAction,
     type MetaBindButtonConfig,
@@ -26,6 +28,20 @@ const ANY_FENCE = /^\s*(`{3,}|~{3,})/;
 const CLOSE_FENCE = /^\s*(`{3,}|~{3,})\s*$/;
 const INLINE_RE = /INPUT\[[^\]]+\]|VIEW\[[^\]]+\](?:\[[^\]]*\])?/g;
 const BUTTON_INLINE_RE = /`?BUTTON\[([^\]]+)\]`?/g;
+const META_BIND_REFRESH_EVENT = "syfe:metabind-refresh";
+const META_BIND_DOC_CHANGE_EVENT = "syfe:metabind-doc-change";
+const metaBindRefreshEffect = StateEffect.define<null>();
+/** 阅读态事务过滤器只放行带此标记的文档修改（Meta Bind 控件在阅读态也可写回 frontmatter）。 */
+export const metaBindWriteAnnotation = Annotation.define<boolean>();
+
+function notifyMetaBindDocChange(view: EditorView): void {
+    try {
+        view.dom.dispatchEvent(new CustomEvent(META_BIND_DOC_CHANGE_EVENT, {
+            detail: {text: view.state.doc.toString()},
+            bubbles: true,
+        }));
+    } catch { /* 非浏览器环境忽略 */ }
+}
 
 export interface MetaBindInlineOptions {
     path?: string;
@@ -56,7 +72,7 @@ function insideInlineCode(text: string, pos: number): boolean {
     return ticks % 2 === 1;
 }
 
-function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
+function scanInlineMetaFields(state: EditorView["state"], opts: MetaBindInlineOptions = {}): InlineMetaItem[] {
     const out: InlineMetaItem[] = [];
     const doc = state.doc;
     // 跳过 frontmatter 区间
@@ -70,6 +86,7 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
         }
     }
     const root = readMetaBindFrontmatter(doc.toString());
+    const readTarget = (key: string) => getMetaBindTargetValue(key, {root, path: opts.path});
     const defs = new Map<string, MetaBindButtonConfig>();
     const blockDefs: {fromLine: number; toLine: number; config: MetaBindButtonConfig}[] = [];
     const embedDefs: {fromLine: number; toLine: number; content: string}[] = [];
@@ -186,13 +203,13 @@ function scanInlineMetaFields(state: EditorView["state"]): InlineMetaItem[] {
             if (raw.startsWith("INPUT[")) {
                 const field = parseMetaBindFields(raw)[0];
                 if (!field || field.type === "unknown") continue;
-                const value = getMetaBindValue(root, field.key);
+                const value = readTarget(field.key);
                 out.push({from, to, kind: "input", field, value: value === undefined || value === null || value === "" ? defaultValueForField(field) : value});
             } else {
                 const display = parseMetaBindDisplays(raw)[0];
                 if (!display) continue;
                 const values: Record<string, any> = {};
-                for (const key of display.keys) values[key] = getMetaBindValue(root, key);
+                for (const key of display.keys) values[key] = readTarget(key);
                 out.push({from, to, kind: "view", display, value: values[display.key], values});
             }
         }
@@ -208,9 +225,29 @@ function stopEditorEvents(el: HTMLElement): void {
     }
 }
 
-function applyMetaBindUpdate(view: EditorView, key: string, value: any): void {
+function applyMetaBindUpdate(view: EditorView, key: string, value: any, path?: string): void {
+    const target = parseMetaBindTarget(key);
+    if (target.storageType === "memory" || target.storageType === "globalMemory") {
+        const res = setMetaBindMemoryTarget(target.raw, value, path);
+        if (!res.ok) {
+            console.warn("[syfe-metabind] 写入内存绑定失败:", res.error);
+            return;
+        }
+        try {
+            // 内存绑定可能被多个 Markdown 页签同时展示，广而告之让所有视图重建控件。
+            window.dispatchEvent(new CustomEvent(META_BIND_REFRESH_EVENT));
+        } catch (e) {
+            console.warn("[syfe-metabind] 刷新内联控件失败:", e);
+        }
+        return;
+    }
+    if (target.storageType === "scope") {
+        console.warn("[syfe-metabind] scope 绑定仅在按钮动作作用域内有效");
+        return;
+    }
     const oldText = view.state.doc.toString();
-    const res = setMetaBindValueInText(oldText, key, value);
+    const frontmatterKey = target.storageType === "frontmatter" ? target.propPath : normalizeMetaBindKey(key);
+    const res = setMetaBindValueInText(oldText, frontmatterKey, value);
     if (!res.ok) {
         console.warn("[syfe-metabind] 写回 frontmatter 失败:", res.error);
         return;
@@ -229,8 +266,10 @@ function applyMetaBindUpdate(view: EditorView, key: string, value: any): void {
     try {
         view.dispatch({
             changes: {from: start, to: oldEnd, insert: next.slice(start, nextEnd)},
+            annotations: metaBindWriteAnnotation.of(true),
             userEvent: "input.metabind",
         });
+        notifyMetaBindDocChange(view);
     } catch (e) {
         console.warn("[syfe-metabind] 更新编辑器失败:", e);
     }
@@ -249,7 +288,7 @@ function stringListValue(value: any): string[] {
 }
 
 class MetaBindInputWidget extends WidgetType {
-    constructor(readonly field: MetaBindField, readonly value: any) {
+    constructor(readonly field: MetaBindField, readonly value: any, readonly path?: string) {
         super();
     }
 
@@ -257,6 +296,7 @@ class MetaBindInputWidget extends WidgetType {
         return other.field.raw === this.field.raw
             && other.field.key === this.field.key
             && other.field.type === this.field.type
+            && other.path === this.path
             && JSON.stringify(other.value) === JSON.stringify(this.value);
     }
 
@@ -273,7 +313,7 @@ class MetaBindInputWidget extends WidgetType {
         wrap.title = `${field.title ? `${field.title} · ` : ""}${field.key} · ${field.type}`;
         wrap.contentEditable = "false";
         stopEditorEvents(wrap);
-        const commit = (value: any) => applyMetaBindUpdate(view, field.key, value);
+        const commit = (value: any) => applyMetaBindUpdate(view, field.key, value, this.path);
         const val = this.value;
 
         const makeInput = (type: string, value: string, placeholder = "", autoCommit = true): HTMLInputElement => {
@@ -692,8 +732,10 @@ function dispatchMetaBindChange(view: EditorView, from: number, to: number, inse
     view.dispatch({
         changes: {from: safeFrom, to: safeTo, insert},
         selection,
+        annotations: metaBindWriteAnnotation.of(true),
         userEvent: "input.metabind",
     });
+    notifyMetaBindDocChange(view);
 }
 
 function extractBindTarget(raw: any): string {
@@ -758,8 +800,8 @@ async function runMetaBindJs(
     const root = readMetaBindFrontmatter(view.state.doc.toString());
     const api = {
         x: root,
-        getMetadata: (key: string) => getMetaBindValue(root, normalizeMetaBindKey(key)),
-        setMetadata: (key: string, value: any) => applyMetaBindUpdate(view, normalizeMetaBindKey(key), value),
+        getMetadata: (key: string) => getMetaBindTargetValue(normalizeMetaBindKey(key), {root, path: ctx.path}),
+        setMetadata: (key: string, value: any) => applyMetaBindUpdate(view, normalizeMetaBindKey(key), value, ctx.path),
         open: (path: string) => callMetaBindHost("open", {path: normalizePath(String(path || ""))}),
         showMessage,
     };
@@ -806,13 +848,13 @@ async function executeMetaBindButtonAction(
             try {
                 value = new Function("x", "getMetadata", `"use strict"; return (${String(action.value ?? "undefined")});`)(
                     root,
-                    (target: string) => getMetaBindValue(root, normalizeMetaBindKey(target)),
+                    (target: string) => getMetaBindTargetValue(normalizeMetaBindKey(target), {root, path: ctx.path}),
                 );
             } catch (e) {
                 throw new Error(`value 表达式求值失败：${(e as Error)?.message || e}`);
             }
         }
-        applyMetaBindUpdate(view, key, value);
+        applyMetaBindUpdate(view, key, value, ctx.path);
         return;
     }
     if (type === "createNote") {
@@ -1254,7 +1296,7 @@ class MetaBindEmbedWidget extends WidgetType {
 
 function buildMetaBindDecorations(state: EditorView["state"], opts: MetaBindInlineOptions = {}): DecorationSet {
     const path = opts.path;
-    const decos = scanInlineMetaFields(state).map(item => {
+    const decos = scanInlineMetaFields(state, opts).map(item => {
         if (item.kind === "embed-block") {
             const widget = new MetaBindEmbedWidget(item.embedContent || "", {
                 from: item.from,
@@ -1278,21 +1320,41 @@ function buildMetaBindDecorations(state: EditorView["state"], opts: MetaBindInli
             return Decoration.replace({widget, block: item.kind === "button-block"}).range(item.from, item.to);
         }
         const widget = item.kind === "input"
-            ? new MetaBindInputWidget(item.field!, item.value)
+            ? new MetaBindInputWidget(item.field!, item.value, path)
             : new MetaBindViewWidget(item.display!, item.values || {[item.display!.key]: item.value}, opts);
         return Decoration.replace({widget}).range(item.from, item.to);
     });
     return Decoration.set(decos, true);
 }
 
+class MetaBindRefreshListener {
+    private dispose: () => void;
+
+    constructor(view: EditorView) {
+        const onRefresh = () => {
+            try {
+                view.dispatch({effects: [metaBindRefreshEffect.of(null)]});
+            } catch { /* 视图销毁中忽略 */ }
+        };
+        window.addEventListener(META_BIND_REFRESH_EVENT, onRefresh);
+        this.dispose = () => window.removeEventListener(META_BIND_REFRESH_EVENT, onRefresh);
+    }
+
+    destroy(): void {
+        this.dispose();
+    }
+}
+
 export function cm6MetaBindInline(opts: MetaBindInlineOptions = {}): Extension {
     const field = StateField.define<DecorationSet>({
         create: state => buildMetaBindDecorations(state, opts),
         update(value, tr) {
-            if (tr.docChanged) return buildMetaBindDecorations(tr.state, opts);
+            if (tr.docChanged || tr.effects.some(e => e.is(metaBindRefreshEffect))) {
+                return buildMetaBindDecorations(tr.state, opts);
+            }
             return value.map(tr.changes);
         },
         provide: f => EditorView.decorations.from(f),
     });
-    return [field];
+    return [field, ViewPlugin.fromClass(MetaBindRefreshListener)];
 }

@@ -133,11 +133,17 @@ export function openVoiceDialog(plugin: any): void {
                     <label class="syfe-voice__field"><span>音量 <b id="voice-volume-val">${Math.round(settings.volume * 100)}%</b></span>
                         <input type="range" id="voice-volume" min="0" max="1" step="0.05" value="${settings.volume}"></label>
                     <label class="syfe-voice__field"><span>单段最大字数</span>
-                        <input type="number" class="b3-text-field" id="voice-maxchars" min="40" max="800" step="10" value="${settings.maxSegmentChars}"></label>
+                        <input type="number" class="b3-text-field" id="voice-maxchars" min="120" max="1200" step="10" value="${settings.maxSegmentChars}"></label>
                     <label class="syfe-voice__field"><span>AI 摘要比例</span>
                         <select class="b3-select" id="voice-summary-ratio">
                             ${VOICE_SUMMARY_RATIOS.map(r => `<option value="${r}" ${r === settings.summaryRatio ? "selected" : ""}>原文的 ${r}%（${r <= 10 ? "极简" : r <= 20 ? "要点" : "较完整"}）</option>`).join("")}
                         </select></label>
+                    <label class="syfe-voice__field"><span>摘要 API Base URL（可选）</span>
+                        <input class="b3-text-field" id="voice-summary-api-base" placeholder="留空使用 AI 模型管理默认" value="${esc(settings.summaryApiBaseUrl)}"></label>
+                    <label class="syfe-voice__field"><span>摘要 API Key（可选）</span>
+                        <input class="b3-text-field" id="voice-summary-api-key" type="password" placeholder="本地接口可留空" value="${esc(settings.summaryApiKey)}"></label>
+                    <label class="syfe-voice__field"><span>摘要模型（可选）</span>
+                        <input class="b3-text-field" id="voice-summary-model" placeholder="默认 gpt-4o-mini" value="${esc(settings.summaryModel)}"></label>
                     <label class="syfe-voice__field"><span>朗读语言</span>
                         <select class="b3-select" id="voice-lang">
                             <option value="auto">自动检测（中/英）</option>
@@ -438,6 +444,9 @@ export function openVoiceDialog(plugin: any): void {
         if (volumeVal) volumeVal.textContent = `${Math.round(settings.volume * 100)}%`;
         $select("#voice-lang").value = settings.lang;
         $select("#voice-summary-ratio").value = String(settings.summaryRatio);
+        $input("#voice-summary-api-base").value = settings.summaryApiBaseUrl;
+        $input("#voice-summary-api-key").value = settings.summaryApiKey;
+        $input("#voice-summary-model").value = settings.summaryModel;
         $select("#voice-edge-voice").value = settings.edgeVoice || "";
         $input("#voice-speak-title").checked = settings.speakTitle;
         $input("#voice-strip-syntax").checked = settings.stripSyntax;
@@ -497,7 +506,7 @@ export function openVoiceDialog(plugin: any): void {
         persistSettings();
     });
     $input("#voice-maxchars").addEventListener("change", () => {
-        settings.maxSegmentChars = clampNum(Math.round(Number($input("#voice-maxchars").value) || 160), 40, 800);
+        settings.maxSegmentChars = clampNum(Math.round(Number($input("#voice-maxchars").value) || 420), 120, 1200);
         $input("#voice-maxchars").value = String(settings.maxSegmentChars);
         persistSettings();
     });
@@ -518,6 +527,19 @@ export function openVoiceDialog(plugin: any): void {
         settings.summaryRatio = Number($select("#voice-summary-ratio").value) || 20;
         settings = normalizeVoiceSettings(settings);
         $select("#voice-summary-ratio").value = String(settings.summaryRatio);
+        persistSettings();
+    });
+    $input("#voice-summary-api-base").addEventListener("change", () => {
+        settings.summaryApiBaseUrl = $input("#voice-summary-api-base").value.trim().replace(/\/+$/, "");
+        $input("#voice-summary-api-base").value = settings.summaryApiBaseUrl;
+        persistSettings();
+    });
+    $input("#voice-summary-api-key").addEventListener("change", () => {
+        settings.summaryApiKey = $input("#voice-summary-api-key").value.trim();
+        persistSettings();
+    });
+    $input("#voice-summary-model").addEventListener("change", () => {
+        settings.summaryModel = $input("#voice-summary-model").value.trim();
         persistSettings();
     });
     $select("#voice-name").addEventListener("change", () => {

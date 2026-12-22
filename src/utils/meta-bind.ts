@@ -78,6 +78,142 @@ export function normalizeMetaBindKey(raw: string): string {
     return key.trim();
 }
 
+export type MetaBindStorageType = "frontmatter" | "memory" | "globalMemory" | "scope";
+
+export interface MetaBindTarget {
+    raw: string;
+    storageType: MetaBindStorageType;
+    storagePath: string;
+    propPath: string;
+}
+
+const META_BIND_SOURCE_RE = /^(frontmatter|memory|globalMemory|scope)\^(?:(.*?)#)?(.+)$/i;
+
+/**
+ * 解析绑定目标（参考 meta-bind 的 bind target 语法）：
+ * - `key` / `frontmatter^key`：当前笔记 frontmatter；
+ * - `memory^file.md#key`（省略文件路径时使用当前笔记）：按文件隔离的会话内存；
+ * - `globalMemory^key`：全局会话内存；
+ * - `scope^key`：仅在带作用域的按钮动作内有效，编辑器内读写会返回未解析。
+ */
+export function parseMetaBindTarget(raw: string): MetaBindTarget {
+    const key = normalizeMetaBindKey(raw);
+    const m = META_BIND_SOURCE_RE.exec(key);
+    if (!m) return {raw: key, storageType: "frontmatter", storagePath: "", propPath: key};
+    const type = m[1].toLowerCase();
+    const storageType: MetaBindStorageType = type === "memory"
+        ? "memory"
+        : type === "globalmemory"
+            ? "globalMemory"
+            : type === "scope"
+                ? "scope"
+                : "frontmatter";
+    return {
+        raw: key,
+        storageType,
+        storagePath: String(m[2] ?? "").trim(),
+        propPath: String(m[3] ?? "").trim(),
+    };
+}
+
+/** 内存绑定存储（不写入 Markdown / frontmatter，随插件会话存在）。 */
+const metaBindFileMemory = new Map<string, Record<string, any>>();
+let metaBindGlobalMemory: Record<string, any> = {};
+
+function normalizeMemoryPath(raw: unknown): string {
+    return String(raw ?? "").trim().replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+/g, "/");
+}
+
+function memoryStorageKey(target: MetaBindTarget, currentPath?: string): string {
+    const current = normalizeMemoryPath(currentPath);
+    const requested = normalizeMemoryPath(target.storagePath);
+    if (current && (!requested || requested === current || current.endsWith(`/${requested}`))) return current;
+    if (requested) return requested;
+    if (current) return current;
+    return "__default__";
+}
+
+function setMemoryStoreValue(store: Record<string, any>, propPath: string, value: any): void {
+    const path = propPath.split(".").map(s => s.trim()).filter(Boolean);
+    if (path.length <= 1) {
+        store[propPath] = value;
+        return;
+    }
+    try {
+        const next = setAtPath(store, path, value) as Record<string, any>;
+        for (const k of Object.keys(store)) delete store[k];
+        Object.assign(store, next);
+    } catch {
+        store[propPath] = value;
+    }
+}
+
+/** 清除内存绑定（插件卸载或测试隔离时使用）。 */
+export function resetMetaBindMemoryStore(): void {
+    metaBindFileMemory.clear();
+    metaBindGlobalMemory = {};
+}
+
+/** 读取当前会话内存绑定快照（测试与诊断用）。 */
+export function getMetaBindMemorySnapshot(): {files: Record<string, any>; global: Record<string, any>} {
+    const files: Record<string, any> = {};
+    for (const [path, store] of metaBindFileMemory) files[path] = JSON.parse(JSON.stringify(store));
+    return {files, global: JSON.parse(JSON.stringify(metaBindGlobalMemory))};
+}
+
+/** 解析绑定目标并读取当前值。 */
+export function getMetaBindTargetValue(
+    rawKey: string,
+    ctx: {root?: Record<string, any> | null; text?: string; path?: string} = {},
+): any {
+    const target = parseMetaBindTarget(rawKey);
+    if (!target.propPath) return undefined;
+    if (target.storageType === "frontmatter") {
+        if (target.storagePath) return undefined;
+        let root = ctx.root;
+        if (root === undefined && ctx.text !== undefined) root = readMetaBindFrontmatter(ctx.text);
+        return root ? getMetaBindValue(root, target.propPath) : undefined;
+    }
+    if (target.storageType === "memory") {
+        const store = metaBindFileMemory.get(memoryStorageKey(target, ctx.path));
+        return store ? getMetaBindValue(store, target.propPath) : undefined;
+    }
+    if (target.storageType === "globalMemory") {
+        return getMetaBindValue(metaBindGlobalMemory, target.propPath);
+    }
+    return undefined;
+}
+
+/** 写入 memory / globalMemory 绑定目标；frontmatter 请继续走 setMetaBindValueInText。 */
+export function setMetaBindMemoryTarget(
+    rawKey: string,
+    value: any,
+    currentPath?: string,
+): {ok: boolean; storageType?: MetaBindStorageType; error?: string} {
+    const target = parseMetaBindTarget(rawKey);
+    if (!target.propPath) return {ok: false, error: "绑定字段名不能为空"};
+    if (target.storageType === "memory") {
+        const storageKey = memoryStorageKey(target, currentPath);
+        let store = metaBindFileMemory.get(storageKey);
+        if (!store) {
+            store = {};
+            metaBindFileMemory.set(storageKey, store);
+        }
+        setMemoryStoreValue(store, target.propPath, value);
+        return {ok: true, storageType: "memory"};
+    }
+    if (target.storageType === "globalMemory") {
+        const clone = {...metaBindGlobalMemory};
+        setMemoryStoreValue(clone, target.propPath, value);
+        metaBindGlobalMemory = clone;
+        return {ok: true, storageType: "globalMemory"};
+    }
+    if (target.storageType === "scope") {
+        return {ok: false, error: "scope 绑定仅在按钮动作作用域内有效"};
+    }
+    return {ok: false, error: "不是内存绑定目标"};
+}
+
 function parseSelectOptions(inner: string): string[] {
     const parts: string[] = [];
     let cur = "";

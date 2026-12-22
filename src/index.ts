@@ -1106,6 +1106,11 @@ import {
 } from "./utils/runtime-watchdog";
 import {openVoiceDialog} from "./components/voice-dialog";
 import {
+    DEFAULT_VOICE_SETTINGS as DEFAULT_TTS_VOICE_SETTINGS,
+    normalizeVoiceSettings as normalizeTtsVoiceSettings,
+    resolveVoiceSummaryApiConfig,
+} from "./voice/tts-engine";
+import {
     speakCurrentNote as voiceSpeakCurrentNote,
     speakCurrentNoteFromCursor as voiceSpeakFromCursor,
     speakSelection as voiceSpeakSelection,
@@ -1386,8 +1391,15 @@ import {
     evaluateMetaBindMath,
     extractMetaBindTemplateKeys,
     formatMetaBindDisplay,
+    getMetaBindMemorySnapshot,
+    getMetaBindTargetValue,
     interpolateMetaBindTemplate,
     parseMetaBindDisplays,
+    parseMetaBindTarget,
+    readMetaBindFrontmatter,
+    resetMetaBindMemoryStore,
+    setMetaBindMemoryTarget,
+    setMetaBindValueInText,
 } from "./utils/meta-bind";
 import {openKanbanBoardDialog, createKanbanBoardDialog, convertActiveNoteToKanban, archiveActiveKanban} from "./components/kanban-board-dialog";
 import {openUnifiedSearchDialog} from "./components/unified-search-dialog";
@@ -17640,6 +17652,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             interpolateMetaBindTemplate,
             evaluateMetaBindMath,
             formatMetaBindDisplay,
+        };
+    }
+
+    metaBindStorageHelpersForTest() {
+        return {
+            parseMetaBindTarget,
+            getMetaBindTargetValue,
+            setMetaBindMemoryTarget,
+            getMetaBindMemorySnapshot,
+            resetMetaBindMemoryStore,
+            readMetaBindFrontmatter,
+            setMetaBindValueInText,
+        };
+    }
+
+    voiceSummaryApiHelpersForTest() {
+        return {
+            defaults: DEFAULT_TTS_VOICE_SETTINGS,
+            normalize: normalizeTtsVoiceSettings,
+            resolve: resolveVoiceSummaryApiConfig,
         };
     }
 

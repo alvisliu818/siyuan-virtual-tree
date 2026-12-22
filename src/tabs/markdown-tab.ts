@@ -2681,6 +2681,18 @@ export function createMarkdownTabConfig(plugin: IPluginForMarkdownTab) {
                     },
                 });
                 self._cm6 = cm;
+                // 阅读态禁止普通编辑，但 Meta Bind 控件是显式交互入口：事务过滤器放行它
+                // 写入的 frontmatter，这里同步回 model 并落盘，保证控件在阅读态也能生效。
+                const metaBindDocHost = self._contentEl!.querySelector(".cm-editor");
+                metaBindDocHost?.addEventListener("syfe:metabind-doc-change", (ev) => {
+                    const text = (ev as CustomEvent<{text?: string}>).detail?.text;
+                    if (typeof text !== "string" || !self._model) return;
+                    if (self._model.getValue() === text) return;
+                    self._model.setValue(text);
+                    markDirty(path, true);
+                    updateDirtyUI(true);
+                    void save(true);
+                });
                 attachCm6MediaPlaybackSync(self, plugin, cm);
                 self._hcrumbsHandle?.refresh();
                 attachCm6ScrollRecorder(self._contentEl!, path, plugin, () => self._cm6?.currentLine() ?? 1);

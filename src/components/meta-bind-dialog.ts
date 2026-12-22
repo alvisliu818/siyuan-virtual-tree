@@ -14,9 +14,12 @@ import {
     coerceFieldValue,
     defaultValueForField,
     formatMetaBindDisplay,
+    getMetaBindTargetValue,
     getMetaBindValue,
     parseMetaBindDisplays,
     parseMetaBindFields,
+    parseMetaBindTarget,
+    setMetaBindMemoryTarget,
     type MetaBindField,
     type MetaBindInputType,
 } from "../utils/meta-bind";
@@ -409,7 +412,10 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             frontmatterRoot = {};
             parseError = "";
             fields = parseMetaBindFields(text);
-            for (const f of fields) values[f.key] = defaultValueForField(f);
+            for (const f of fields) {
+                const existing = getMetaBindTargetValue(f.key, {root: frontmatterRoot, path});
+                values[f.key] = existing !== undefined ? existing : defaultValueForField(f);
+            }
             renderForm();
             return;
         }
@@ -419,7 +425,7 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
             frontmatterRoot = parsed.value;
             fields = parseMetaBindFields(text);
             for (const f of fields) {
-                const existing = getMetaBindValue(frontmatterRoot, f.key);
+                const existing = getMetaBindTargetValue(f.key, {root: frontmatterRoot, path});
                 values[f.key] = existing !== undefined ? existing : defaultValueForField(f);
             }
         } else {
@@ -459,24 +465,42 @@ export async function openMetaBindDialog(plugin: any): Promise<void> {
         }
         try {
             let nextRoot = JSON.parse(JSON.stringify(frontmatterRoot || {}));
+            let fmCount = 0;
+            let memoryCount = 0;
             for (const field of fields) {
                 const coerced = coerceFieldValue(field, values[field.key]);
                 values[field.key] = coerced;
-                const dotPath = field.key.split(".").map(s => s.trim()).filter(Boolean);
-                if (dotPath.length > 1 && getMetaBindValue(frontmatterRoot, field.key) !== undefined) {
+                const target = parseMetaBindTarget(field.key);
+                if (target.storageType === "memory" || target.storageType === "globalMemory") {
+                    const res = setMetaBindMemoryTarget(target.raw, coerced, path);
+                    if (!res.ok) throw new Error(res.error || `无法写入内存绑定：${field.key}`);
+                    memoryCount++;
+                    continue;
+                }
+                if (target.storageType === "scope") continue;
+                const frontKey = target.storageType === "frontmatter" ? target.propPath : field.key;
+                if (!frontKey) continue;
+                const dotPath = frontKey.split(".").map(s => s.trim()).filter(Boolean);
+                if (dotPath.length > 1 && getMetaBindValue(frontmatterRoot, frontKey) !== undefined) {
                     nextRoot = setAtPath(nextRoot, dotPath, coerced) as Record<string, any>;
                 } else {
-                    nextRoot = {...nextRoot, [field.key]: coerced};
+                    nextRoot = {...nextRoot, [frontKey]: coerced};
                 }
+                fmCount++;
             }
-            const yaml = stringifyYamlSubset(nextRoot);
-            const body = bodyText.replace(/^\n+/, "");
-            const next = yaml ? `---\n${yaml}\n---\n${body ? `\n${body}` : ""}` : body;
-            await writeFile(path, next);
-            frontmatterRoot = nextRoot;
+            if (fmCount > 0) {
+                const yaml = stringifyYamlSubset(nextRoot);
+                const body = bodyText.replace(/^\n+/, "");
+                const next = yaml ? `---\n${yaml}\n---\n${body ? `\n${body}` : ""}` : body;
+                await writeFile(path, next);
+                frontmatterRoot = nextRoot;
+            }
+            if (memoryCount > 0 && typeof window !== "undefined") {
+                window.dispatchEvent(new CustomEvent("syfe:metabind-refresh"));
+            }
             plugin.refreshFileTrees?.();
             renderForm();
-            showMessage("绑定字段已写回 frontmatter", 3000, "info");
+            showMessage(`绑定字段已保存（frontmatter ${fmCount} 项，内存绑定 ${memoryCount} 项）`, 3000, "info");
         } catch (e) {
             showMessage(`保存失败：${(e as Error)?.message || e}`, 5000, "error");
         }

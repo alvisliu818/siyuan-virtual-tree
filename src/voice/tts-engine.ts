@@ -28,6 +28,10 @@ export interface VoiceSettings {
     includeComments: boolean;
     /** AI 概括后朗读的目标压缩比例（原文字数的百分比，参考 TTS Reader summaryRatio）。 */
     summaryRatio: number;
+    /** 参考 TTS Reader 的独立摘要 API（OpenAI 兼容）；留空时沿用 AI 模型管理的默认对话模型。 */
+    summaryApiBaseUrl: string;
+    summaryApiKey: string;
+    summaryModel: string;
 }
 
 export const VOICE_SUMMARY_RATIOS = [1, 5, 10, 20, 30, 40, 50] as const;
@@ -46,13 +50,16 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettings = {
     stripSyntax: true,
     loopItem: false,
     autoNext: true,
-    maxSegmentChars: 160,
+    maxSegmentChars: 420,
     includeCode: false,
     includeTables: false,
-    includeLinks: false,
+    includeLinks: true,
     includeFrontmatter: false,
     includeComments: false,
     summaryRatio: 20,
+    summaryApiBaseUrl: "",
+    summaryApiKey: "",
+    summaryModel: "",
 };
 
 function clamp(n: number, min: number, max: number): number {
@@ -71,21 +78,34 @@ export function normalizeVoiceSettings(raw: any): VoiceSettings {
         rate: clamp(Number(src.rate) || 1, 0.5, 2),
         pitch: clamp(Number(src.pitch) || 1, 0, 2),
         volume: clamp(src.volume === undefined ? 1 : Number(src.volume), 0, 1),
-        voiceName: typeof src.voiceName === "string" ? src.voiceName : "",
+        voiceName: typeof src.voiceName === "string" ? src.voiceName : typeof src.systemVoice === "string" ? src.systemVoice : "",
         edgeVoice: typeof src.edgeVoice === "string" ? src.edgeVoice : "",
         lang,
         speakTitle: src.speakTitle !== false,
         stripSyntax: src.stripSyntax !== false,
         loopItem: src.loopItem === true,
         autoNext: src.autoNext !== false,
-        maxSegmentChars: clamp(Math.round(Number(src.maxSegmentChars) || 160), 40, 800),
+        maxSegmentChars: clamp(Math.round(Number(src.maxSegmentChars) || DEFAULT_VOICE_SETTINGS.maxSegmentChars), 120, 1200),
         includeCode: src.includeCode === true,
         includeTables: src.includeTables === true,
-        includeLinks: src.includeLinks === true,
+        includeLinks: src.includeLinks !== false,
         includeFrontmatter: src.includeFrontmatter === true,
         includeComments: src.includeComments === true,
         summaryRatio,
+        summaryApiBaseUrl: String(src.summaryApiBaseUrl || src.apiBaseUrl || "").trim().replace(/\/+$/, ""),
+        summaryApiKey: String(src.summaryApiKey || src.apiKey || "").trim(),
+        summaryModel: String(src.summaryModel || src.model || "").trim(),
     };
+}
+
+/** 参考 TTS Reader：已配置独立摘要 API 时优先使用，否则返回 null 走 AI 模型管理默认模型。 */
+export function resolveVoiceSummaryApiConfig(settings: VoiceSettings): {baseUrl: string; apiKey: string; model: string} | null {
+    const baseUrl = String(settings.summaryApiBaseUrl || "").trim().replace(/\/+$/, "");
+    const apiKey = String(settings.summaryApiKey || "").trim();
+    const model = String(settings.summaryModel || "").trim();
+    if (!baseUrl && !apiKey && !model) return null;
+    if (!baseUrl) throw new Error("已填写自定义摘要模型/Key，请同时填写摘要 API Base URL");
+    return {baseUrl, apiKey, model: model || "gpt-4o-mini"};
 }
 
 export async function loadVoiceSettings(plugin: any): Promise<VoiceSettings> {

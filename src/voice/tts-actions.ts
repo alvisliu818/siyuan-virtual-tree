@@ -5,7 +5,7 @@ import {readTextFile} from "../api/file";
 import {loadModelHub, chatModel, toAiConfig} from "../api/model-hub";
 import {chatCompletion} from "../api/ai";
 import {
-    tts, ttsSupported, loadVoiceSettings, type VoiceSettings, type TtsItemKind,
+    tts, ttsSupported, loadVoiceSettings, resolveVoiceSummaryApiConfig, type VoiceSettings, type TtsItemKind,
 } from "./tts-engine";
 import {ensureVoiceFloatingBar} from "./voice-floating";
 import {basename} from "../utils/path";
@@ -243,11 +243,22 @@ function summaryRatioGuide(ratio: number): string {
 export async function summarizeTextForSpeech(plugin: any, text: string, ratioOverride?: number): Promise<string> {
     const source = String(text || "").trim();
     if (!source) throw new Error("没有可概括的文本");
-    const hub = await loadModelHub(plugin);
-    const model = chatModel(hub);
-    if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置");
-    const cfg = toAiConfig(model);
     const settings = await loadVoiceSettings(plugin);
+    const customSummaryApi = resolveVoiceSummaryApiConfig(settings);
+    let cfg;
+    if (customSummaryApi) {
+        cfg = {
+            baseUrl: customSummaryApi.baseUrl,
+            apiKey: customSummaryApi.apiKey,
+            model: customSummaryApi.model,
+            systemPrompt: "",
+        };
+    } else {
+        const hub = await loadModelHub(plugin);
+        const model = chatModel(hub);
+        if (!model) throw new Error("还没有配置默认对话模型，请先在「AI 模型管理」里设置，或在语音设置里填写自定义摘要 API");
+        cfg = toAiConfig(model);
+    }
     const ratio = Math.max(1, Math.min(50, Number(ratioOverride ?? settings.summaryRatio) || 20));
     const targetChars = Math.max(30, Math.round(source.length * ratio / 100));
     const summary = await chatCompletion(cfg, [
