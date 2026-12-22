@@ -42,6 +42,7 @@ import {cm6MediaTimestamps, setMediaPlaybackState as setMediaPlaybackStateEffect
 import {cm6FormatToolbar} from "./cm6-format-toolbar";
 import {cm6SyncEmbeds, type SyncEmbedSettings} from "./cm6-sync-embeds";
 import {cm6DataviewBlocks} from "./cm6-dataview";
+import {resolveDataviewRuntimeSettings} from "../utils/dataview-settings";
 import {cm6SmartConnectionsBlocks} from "./cm6-smart-connections";
 import {cm6TasksQueryBlocks} from "./cm6-tasks-query";
 import type {MdTaskSettings} from "../planner/md-tasks";
@@ -49,6 +50,7 @@ import {cm6MetaBindInline, metaBindWriteAnnotation} from "./cm6-metabind";
 import {resolveMetaBindRuntimeSettings} from "../utils/meta-bind";
 import {cm6MystDirectives} from "./cm6-myst";
 import {cm6LmathPlots} from "./cm6-lmath";
+import {resolveLmathRuntimeSettings} from "../utils/lmath-settings";
 import {cm6MediaEmbed} from "./cm6-media-embed";
 import {cm6MarkdownVideoEmbeds} from "./cm6-video-embed";
 import {cm6ExcalidrawEmbed} from "./cm6-excalidraw-embed";
@@ -1220,6 +1222,7 @@ export function createCm6MarkdownEditor(
                 ? [Prec.highest(cm6DataviewBlocks({
                     currentPath: opts.currentPath,
                     onOpen: opts.onOpenDataviewLink ?? opts.onOpenEmbed,
+                    getSettings: () => resolveDataviewRuntimeSettings(opts.plugin?.config),
                 }))]
                 : []),
             // tag-pages 围栏块（```tag-page）列出关联文档与子标签，同样先于通用代码块渲染接管
@@ -1304,7 +1307,9 @@ export function createCm6MarkdownEditor(
                 }))]
                 : []),
             // LMath 图块只认 _graph/_system/_derivate 三种语言，先于通用代码块接管
-            ...(opts.lmath ? [Prec.highest(cm6LmathPlots())] : []),
+            ...(opts.lmath ? [Prec.highest(cm6LmathPlots({
+                getSettings: () => resolveLmathRuntimeSettings(opts.plugin?.config),
+            }))] : []),
             // 媒体块只认 ```media / ```playlist，先于通用代码块接管
             ...(opts.mediaEmbed ? [
                 Prec.highest(cm6MarkdownVideoEmbeds({resolveSrc: opts.resolveImageSrc})),

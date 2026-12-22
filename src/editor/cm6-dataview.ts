@@ -3,18 +3,34 @@
 // 不必打开「属性查询」弹窗）。
 //
 // 查询与数据复用属性画廊扫描缓存与 DataviewJS 轻量运行时；只读渲染，不改源文件。
-import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
-import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+import {EditorState, StateEffect, StateField, type Extension, type Range} from "@codemirror/state";
+import {Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet} from "@codemirror/view";
 import {scanPropertyNotesCached, type PropertyScanResult} from "../utils/property-browser";
 import {runPropertyQuery, type PropertyQueryResult} from "../utils/property-query";
 import {runDataviewJs} from "../utils/dataview-js";
 import {evalExpression, toText, type ExprValue} from "../utils/query-expr";
 import type {PropertyNote} from "../utils/property-parse";
 import {basename, dirname} from "../utils/path";
+import {
+    dataviewSettingsSignature,
+    formatDataviewNull,
+    normalizeDataviewRuntimeSettings,
+    type DataviewRuntimeSettings,
+} from "../utils/dataview-settings";
 
-const OPEN_FENCE = /^\s*(`{3,}|~{3,})\s*(dataview|dataviewjs)\s*$/i;
 const CLOSE_FENCE = /^\s*(`{3,}|~{3,})\s*$/;
 const ANY_FENCE = /^\s*(`{3,}|~{3,})/;
+const DATAVIEW_REFRESH_EVENT = "syfe:dataview-refresh";
+const dataviewRefreshEffect = StateEffect.define<number>();
+
+function escapeRegExp(text: string): string {
+    return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function openFenceRegex(jsKeyword: string): RegExp {
+    const keyword = escapeRegExp(jsKeyword || "dataviewjs");
+    return new RegExp(`^\\s*(\`{3,}|~{3,})\\s*(dataview|${keyword})\\s*$`, "i");
+}
 
 interface DvBlock {
     from: number;
@@ -30,14 +46,16 @@ interface InlineSpan {
     kind: "dql" | "js";
 }
 
-function scanDataviewBlocks(state: EditorState): DvBlock[] {
+function scanDataviewBlocks(state: EditorState, settings: DataviewRuntimeSettings): DvBlock[] {
     const out: DvBlock[] = [];
     const doc = state.doc;
+    const openFence = openFenceRegex(settings.dataviewJsKeyword);
     for (let n = 1; n <= doc.lines; n++) {
-        const open = OPEN_FENCE.exec(doc.line(n).text);
+        const open = openFence.exec(doc.line(n).text);
         if (!open) continue;
         const marker = open[1][0];
-        const lang = open[2].toLowerCase() as DvBlock["lang"];
+        const keyword = open[2].toLowerCase();
+        const lang: DvBlock["lang"] = keyword === "dataview" ? "dataview" : "dataviewjs";
         const start = n;
         let end = 0;
         const lines: string[] = [];
@@ -62,8 +80,16 @@ function scanDataviewBlocks(state: EditorState): DvBlock[] {
     return out;
 }
 
-function scanInlineExpressions(state: EditorState): InlineSpan[] {
+function stripInlinePrefix(inner: string, prefix: string): string | null {
+    if (!prefix || !inner.startsWith(prefix)) return null;
+    const rest = inner.slice(prefix.length);
+    if (!rest.trim()) return null;
+    return rest.trim();
+}
+
+function scanInlineExpressions(state: EditorState, settings: DataviewRuntimeSettings): InlineSpan[] {
     const out: InlineSpan[] = [];
+    if (!settings.enableInlineDataview && !settings.enableInlineDataviewJs) return out;
     const doc = state.doc;
     let fenceMarker = "";
     for (let n = 1; n <= doc.lines; n++) {
@@ -77,21 +103,28 @@ function scanInlineExpressions(state: EditorState): InlineSpan[] {
             continue;
         }
         if (fenceMarker) continue;
-        // 行内代码 `= expr`（Dataview DQL）或 `$= expr`（行内 DataviewJS）
+        // 行内代码 `= expr`（Dataview DQL）或 `$= expr`（行内 DataviewJS），前缀可配置
         const re = /`([^`\n]+)`/g;
         let m: RegExpExecArray | null;
         while ((m = re.exec(text)) !== null) {
             const inner = m[1];
-            const jsInline = /^\$=\s*\S/.test(inner);
-            const dqlInline = !jsInline && /^=\s*\S/.test(inner);
-            if (!jsInline && !dqlInline) continue;
-            const expr = inner.replace(/^\$?=\s*/, "").trim();
-            if (!expr) continue;
+            const jsExpr = stripInlinePrefix(inner, settings.inlineJsQueryPrefix);
+            const dqlExpr = stripInlinePrefix(inner, settings.inlineQueryPrefix);
+            let kind: "dql" | "js" | null = null;
+            let expr = "";
+            if (jsExpr !== null && settings.enableInlineDataviewJs) {
+                kind = "js";
+                expr = jsExpr;
+            } else if (dqlExpr !== null && settings.enableInlineDataview) {
+                kind = "dql";
+                expr = dqlExpr;
+            }
+            if (!kind || !expr) continue;
             out.push({
                 from: line.from + m.index,
                 to: line.from + m.index + m[0].length,
                 expr,
-                kind: jsInline ? "js" : "dql",
+                kind,
             });
         }
     }
@@ -135,25 +168,27 @@ function makeInlineContext(note: PropertyNote | undefined) {
     };
 }
 
-async function evalInline(expr: string, currentPath: string): Promise<string> {
+async function evalInline(expr: string, currentPath: string, nullText: string): Promise<string> {
     try {
         const scan = await scanPropertyNotesCached();
         const note = findCurrentNote(scan, currentPath);
         const value = evalExpression(expr, {field: makeInlineContext(note)});
-        if (value === null || value === undefined) return "";
-        return toText(value);
+        if (value === null || value === undefined) return nullText;
+        const text = toText(value);
+        return text.trim() ? text : nullText;
     } catch {
         return "";
     }
 }
 
-async function evalInlineJs(expr: string, currentPath: string): Promise<string> {
+async function evalInlineJs(expr: string, currentPath: string, nullText = ""): Promise<string> {
     try {
         const scan = await scanPropertyNotesCached();
         const res = await runDataviewJs(`return (${expr});`, scan, {currentPath});
         const holder = document.createElement("div");
         holder.innerHTML = res.html;
-        return (holder.textContent || "").trim();
+        const text = (holder.textContent || "").trim();
+        return text || nullText;
     } catch (e) {
         return `⚠ ${String((e as Error)?.message || e)}`;
     }
@@ -175,11 +210,14 @@ function rowAttrs(res: PropertyQueryResult, index: number): string {
     return ` data-dv-open="${escAttr(row.note.path)}"${line}`;
 }
 
-function renderQueryResult(res: PropertyQueryResult): string {
-    const footer = `<div class="syfe-dv-foot">${res.matched} 条结果 · 扫描 ${res.scanned} 篇${res.truncated ? " · 已截断" : ""}${res.groupCount ? ` · ${res.groupCount} 组` : ""}</div>`;
+function renderQueryResult(res: PropertyQueryResult, settings: DataviewRuntimeSettings): string {
+    const nullText = formatDataviewNull(settings);
+    const footer = settings.showResultCount
+        ? `<div class="syfe-dv-foot">${res.matched} 条结果 · 扫描 ${res.scanned} 篇${res.truncated ? " · 已截断" : ""}${res.groupCount ? ` · ${res.groupCount} 组` : ""}</div>`
+        : "";
     if (res.query.kind === "calendar") {
         const days = res.calendarDays || [];
-        if (!days.length) return `<div class="syfe-dv-empty">这个范围没有匹配的日期</div>`;
+        if (!days.length) return `<div class="syfe-dv-empty">这个范围没有匹配的日期</div>${footer}`;
         return `<div class="syfe-dv-calendar">${days.map(d => `<div class="syfe-dv-cal-row"${d.first?.note?.path ? ` data-dv-open="${escAttr(d.first.note.path)}"` : ""}>
             <b>${esc(d.date)}</b><span>${esc(d.titles.join("、"))}</span><em>${d.count}</em>
         </div>`).join("")}</div>${footer}`;
@@ -190,38 +228,52 @@ function renderQueryResult(res: PropertyQueryResult): string {
         return `<${tag} class="syfe-dv-list">${res.rows.map((row, i) => {
             const cells = row.cells || [];
             const text = res.query.kind === "task"
-                ? cells.map((c, idx) => idx === 0 || c ? c : "").filter(Boolean).join(" · ")
-                : (cells[0] || row.note?.title || row.note?.path || "");
-            const extra = cells.length > 1 && res.query.kind !== "task" ? ` <span class="syfe-dv-muted">${esc(cells.slice(1).filter(Boolean).join(" · "))}</span>` : "";
+                ? cells.map((c, idx) => idx === 0 || c ? c : nullText).filter(Boolean).join(" · ")
+                : (cells[0] || row.note?.title || row.note?.path || nullText);
+            const extra = cells.length > 1 && res.query.kind !== "task" ? ` <span class="syfe-dv-muted">${esc(cells.slice(1).map(c => c || nullText).join(" · "))}</span>` : "";
             return `<li class="syfe-dv-row"${rowAttrs(res, i)}>${esc(text)}${extra}</li>`;
         }).join("")}</${tag}>${footer}`;
     }
     const head = (res.headers || []).map(h => `<th>${esc(h)}</th>`).join("");
-    const body = res.rows.map((row, i) => `<tr class="syfe-dv-row"${rowAttrs(res, i)}>${row.cells.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("");
+    const body = res.rows.map((row, i) => `<tr class="syfe-dv-row"${rowAttrs(res, i)}>${row.cells.map(c => `<td>${esc(c || nullText)}</td>`).join("")}</tr>`).join("");
     return `<div class="syfe-dv-tablewrap"><table class="syfe-dv-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>${footer}`;
 }
 
 class DataviewInlineWidget extends WidgetType {
-    constructor(readonly expr: string, readonly currentPath: string, readonly kind: "dql" | "js" = "dql") {
+    constructor(
+        readonly expr: string,
+        readonly currentPath: string,
+        readonly kind: "dql" | "js" = "dql",
+        readonly nullText: string = "",
+        readonly dqlPrefix: string = "=",
+        readonly jsPrefix: string = "$=",
+        readonly generation: number = 0,
+    ) {
         super();
     }
 
     eq(other: DataviewInlineWidget): boolean {
-        return other.expr === this.expr && other.currentPath === this.currentPath && other.kind === this.kind;
+        return other.expr === this.expr && other.currentPath === this.currentPath && other.kind === this.kind
+            && other.nullText === this.nullText && other.dqlPrefix === this.dqlPrefix && other.jsPrefix === this.jsPrefix
+            && other.generation === this.generation;
     }
 
     toDOM(): HTMLElement {
         const span = document.createElement("span");
         span.className = "syfe-dv-inline is-loading";
         span.textContent = "…";
-        span.title = this.kind === "js" ? `DataviewJS 内联：$= ${this.expr}` : `Dataview 内联：= ${this.expr}`;
+        const prefix = this.kind === "js" ? this.jsPrefix : this.dqlPrefix;
+        span.title = this.kind === "js" ? `DataviewJS 内联：${prefix} ${this.expr}` : `Dataview 内联：${prefix} ${this.expr}`;
         span.setAttribute("aria-label", this.kind === "js" ? "DataviewJS 内联表达式" : "Dataview 内联表达式");
         span.addEventListener("mousedown", e => e.preventDefault());
-        const task = this.kind === "js" ? evalInlineJs(this.expr, this.currentPath) : evalInline(this.expr, this.currentPath);
+        const task = this.kind === "js"
+            ? evalInlineJs(this.expr, this.currentPath, this.nullText)
+            : evalInline(this.expr, this.currentPath, this.nullText);
         void task.then(text => {
-            span.textContent = text || "∅";
+            const shown = text || this.nullText || "∅";
+            span.textContent = shown;
             span.classList.remove("is-loading");
-            if (!text) span.classList.add("is-empty");
+            if (!text && !this.nullText) span.classList.add("is-empty");
         });
         return span;
     }
@@ -232,13 +284,17 @@ class DataviewBlockWidget extends WidgetType {
         readonly lang: "dataview" | "dataviewjs",
         readonly source: string,
         readonly currentPath: string,
+        readonly settings: DataviewRuntimeSettings,
         readonly onOpen?: (path: string, line?: number) => void,
+        readonly generation: number = 0,
     ) {
         super();
     }
 
     eq(other: DataviewBlockWidget): boolean {
-        return other.lang === this.lang && other.source === this.source && other.currentPath === this.currentPath;
+        return other.lang === this.lang && other.source === this.source && other.currentPath === this.currentPath
+            && other.generation === this.generation
+            && dataviewSettingsSignature(other.settings) === dataviewSettingsSignature(this.settings);
     }
 
     toDOM(view: EditorView): HTMLElement {
@@ -287,6 +343,10 @@ class DataviewBlockWidget extends WidgetType {
 
     private async render(body: HTMLElement): Promise<void> {
         try {
+            if (this.lang === "dataviewjs" && !this.settings.enableDataviewJs) {
+                body.innerHTML = `<div class="syfe-dv-disabled">DataviewJS 已禁用，请在「Dataview 运行设置」中开启。</div>`;
+                return;
+            }
             const scan = await scanPropertyNotesCached();
             if (this.lang === "dataviewjs") {
                 const res = await runDataviewJs(this.source, scan, {currentPath: this.currentPath});
@@ -304,7 +364,7 @@ class DataviewBlockWidget extends WidgetType {
                 }
             } else {
                 const res = runPropertyQuery(this.source, scan);
-                body.innerHTML = renderQueryResult(res);
+                body.innerHTML = renderQueryResult(res, this.settings);
             }
         } catch (e) {
             body.innerHTML = `<div class="syfe-dv-error">Dataview 执行失败：${esc((e as Error)?.message || e)}</div>`;
@@ -319,33 +379,92 @@ class DataviewBlockWidget extends WidgetType {
 export interface Cm6DataviewOptions {
     currentPath: string;
     onOpen?: (path: string, line?: number) => void;
+    getSettings?: () => DataviewRuntimeSettings;
 }
 
-function buildDecorations(state: EditorState, opts: Cm6DataviewOptions): DecorationSet {
+function buildDecorations(state: EditorState, opts: Cm6DataviewOptions, generation = 0): DecorationSet {
+    const settings = (opts.getSettings?.() || normalizeDataviewRuntimeSettings(undefined));
     const ranges: Array<Range<Decoration>> = [];
-    for (const block of scanDataviewBlocks(state)) {
+    for (const block of scanDataviewBlocks(state, settings)) {
         ranges.push(Decoration.replace({
-            widget: new DataviewBlockWidget(block.lang, block.source, opts.currentPath, opts.onOpen),
+            widget: new DataviewBlockWidget(block.lang, block.source, opts.currentPath, settings, opts.onOpen, generation),
             block: true,
         }).range(block.from, block.to));
     }
-    for (const span of scanInlineExpressions(state)) {
+    const nullText = formatDataviewNull(settings);
+    for (const span of scanInlineExpressions(state, settings)) {
         ranges.push(Decoration.replace({
-            widget: new DataviewInlineWidget(span.expr, opts.currentPath, span.kind),
+            widget: new DataviewInlineWidget(
+                span.expr,
+                opts.currentPath,
+                span.kind,
+                nullText,
+                settings.inlineQueryPrefix,
+                settings.inlineJsQueryPrefix,
+                generation,
+            ),
         }).range(span.from, span.to));
     }
     return Decoration.set(ranges, true);
 }
 
-/** 在 CM6 编辑/阅读态接管 ```dataview / ```dataviewjs 围栏与 `= 表达式` 内联代码。 */
+class DataviewRefreshListener {
+    private timer: number | null = null;
+    // 每次自动/事件刷新递增代数并写入 widget.eq，强制 CM6 重新创建 DOM 并重新求值内联 JS。
+    private generation = 0;
+    private readonly onRefreshEvent: () => void;
+
+    constructor(private readonly view: EditorView, private readonly opts: Cm6DataviewOptions) {
+        this.onRefreshEvent = () => {
+            this.restartTimer();
+            this.refresh();
+        };
+        window.addEventListener(DATAVIEW_REFRESH_EVENT, this.onRefreshEvent);
+        this.restartTimer();
+    }
+
+    private settings(): DataviewRuntimeSettings {
+        return this.opts.getSettings?.() || normalizeDataviewRuntimeSettings(undefined);
+    }
+
+    private refresh(): void {
+        try {
+            this.view.dispatch({effects: [dataviewRefreshEffect.of(++this.generation)]});
+        } catch { /* 视图销毁中忽略 */ }
+    }
+
+    restartTimer(): void {
+        if (this.timer !== null) {
+            window.clearInterval(this.timer);
+            this.timer = null;
+        }
+        const settings = this.settings();
+        if (!settings.refreshEnabled) return;
+        this.timer = window.setInterval(() => {
+            if (!this.view.dom.isConnected) return;
+            this.refresh();
+        }, Math.max(500, settings.refreshInterval));
+    }
+
+    destroy(): void {
+        if (this.timer !== null) window.clearInterval(this.timer);
+        this.timer = null;
+        window.removeEventListener(DATAVIEW_REFRESH_EVENT, this.onRefreshEvent);
+    }
+}
+
+/** 在 CM6 编辑/阅读态接管 ```dataview / ```dataviewjs 围栏与内联前缀表达式。 */
 export function cm6DataviewBlocks(opts: Cm6DataviewOptions): Extension[] {
     const field = StateField.define<DecorationSet>({
         create: state => buildDecorations(state, opts),
         update(value, tr) {
             if (tr.docChanged) return buildDecorations(tr.state, opts);
+            const refresh = tr.effects.find(e => e.is(dataviewRefreshEffect));
+            if (refresh) return buildDecorations(tr.state, opts, refresh.value);
             return value.map(tr.changes);
         },
         provide: f => EditorView.decorations.from(f),
     });
-    return [field];
+    const listener = ViewPlugin.define(view => new DataviewRefreshListener(view, opts));
+    return [field, listener];
 }

@@ -9,7 +9,11 @@ interface TipRow {
 }
 
 const FILTER_TIPS: TipRow[] = [
-    {syntax: "文件名 / 路径", desc: "直接输入关键词模糊匹配文件名与路径；↑↓ 选择，回车打开。", example: "daily 2026"},
+    {syntax: "文件名 / 路径", desc: "直接输入关键词模糊匹配文件名与路径；Quick switcher 模式支持下方 Omnisearch 语法。↑↓ 选择，回车打开。", example: "daily 2026"},
+    {syntax: "\"短语\" / '短语'", desc: "用双引号或单引号包住多个词，文件名、路径或别名必须连续包含该短语（Quick switcher）。", example: "\"project plan\""},
+    {syntax: "排除 -词 / -\"短语\"", desc: "在词或短语前加 -，排除名称、路径或别名包含它的文件（Quick switcher）。", example: "report -draft -\"old copy\""},
+    {syntax: "ext: / .扩展名", desc: "按扩展名过滤，可逗号分隔多个；直接写 .md / .jpg 等价于 ext:md / ext:jpg（Quick switcher）。", example: "ext:md,jpg path:notes"},
+    {syntax: "path: / -path:", desc: "按文件夹或路径片段过滤，可与 -path: 组合排除目录（Quick switcher）。", example: "path:2026 -path:archive"},
     {syntax: "#标签", desc: "输入 # 开头按标签筛选，回车打开思源原生标签页。", example: "#project"},
     {syntax: "属性:值", desc: "按文档属性名与值筛选；只写属性名可列出所有含该属性的文档。", example: "status:done"},
     {syntax: ">命令", desc: "输入 > 开头搜索并执行插件与思源命令。", example: ">刷新"},

@@ -3,8 +3,8 @@
 // 支持显式/隐式/参数/极坐标曲线、方程组交点、符号导数与不定积分展示、
 // 定义域约束、参数滑块、零点/极值/渐近线标记，以及定积分与单位圆/向量块。
 // 解析器在 utils/math-expr.ts，不使用 eval。
-import {EditorState, StateField, type Extension, type Range} from "@codemirror/state";
-import {Decoration, EditorView, WidgetType, type DecorationSet} from "@codemirror/view";
+import {EditorState, StateEffect, StateField, type Extension, type Range} from "@codemirror/state";
+import {Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet} from "@codemirror/view";
 import {
     compileMathExpression,
     compileMathExpression2,
@@ -13,6 +13,18 @@ import {
     integrateMathExpression,
     type MathFunction,
 } from "../utils/math-expr";
+import {
+    DEFAULT_LMATH_RUNTIME_SETTINGS,
+    formatLmathAngle,
+    lmathSettingsSignature,
+    lmathText,
+    snapLmathAngle,
+    type LmathLanguage,
+    type LmathRuntimeSettings,
+} from "../utils/lmath-settings";
+
+const LMATH_REFRESH_EVENT = "syfe:lmath-refresh";
+const lmathRefreshEffect = StateEffect.define<null>();
 
 const OPEN_FENCE = /^\s*```\s*(_graph|_system|_derivate|_integral|_trig|_vector)\s*$/i;
 const CLOSE_FENCE = /^\s*```\s*$/;
@@ -427,8 +439,15 @@ function findVerticalAsymptotes(fn: MathFunction, domain?: DomainConstraint): nu
     return out.slice(0, 8);
 }
 
-function annotateSpec(spec: PlotSpec): PlotSpec {
+function annotateSpec(spec: PlotSpec, showNotable = true, language: LmathLanguage = "zh"): PlotSpec {
     if (!spec.fn) return spec;
+    const isZh = language === "zh";
+    if (!showNotable) {
+        spec.markers = [];
+        const asymptotesOnly = findVerticalAsymptotes(spec.fn, spec.domain);
+        if (asymptotesOnly.length) spec.asymptotes = asymptotesOnly;
+        return spec;
+    }
     const markers: PlotMarker[] = spec.markers ? spec.markers.slice() : [];
     const seen = (x: number, kind?: string) => markers.some(m => Math.abs(m.x - x) < 0.04 && (!kind || m.kind === kind));
     const roots = findFunctionRoots(spec.fn, spec.domain);
@@ -437,7 +456,7 @@ function annotateSpec(spec: PlotSpec): PlotSpec {
     }
     const extrema = findFunctionExtrema(spec.fn, spec.domain);
     for (const item of extrema) {
-        if (!seen(item.x, "vertex")) markers.push({x: item.x, y: item.y, label: item.max ? "极大" : "极小", kind: "vertex"});
+        if (!seen(item.x, "vertex")) markers.push({x: item.x, y: item.y, label: item.max ? (isZh ? "极大" : "max") : (isZh ? "极小" : "min"), kind: "vertex"});
     }
     const inDomain = !spec.domain || (0 >= spec.domain.min - 1e-9 && 0 <= spec.domain.max + 1e-9);
     const zero = inDomain ? spec.fn(0) : NaN;
@@ -548,12 +567,6 @@ function exactUnitPoint(radians: number): {x: string; y: string} | null {
     return {x: SIN_EXACT[(k + 6) % 24]!, y: SIN_EXACT[k]!};
 }
 
-function formatAngle(radians: number): string {
-    const degrees = radians * 180 / Math.PI;
-    if (Math.abs(degrees - Math.round(degrees)) < 1e-7) return `${Math.round(degrees)}°`;
-    return `${formatNumber(radians)} rad`;
-}
-
 function parseAngle(source: string): number {
     const text = source.trim().replace(/^[^=]*=\s*/, "").trim();
     const degrees = /^(-?\d+(?:\.\d+)?)\s*(?:°|deg(?:rees?)?)\s*$/i.exec(text);
@@ -588,13 +601,27 @@ function parseTrigAngles(source: string): TrigAngle[] {
 class TrigRenderer {
     private width = 0;
     private height = 0;
+    private radius = 40;
+    private dragging = false;
+    private activeIndex = 0;
     private readonly canvas: HTMLCanvasElement;
     private readonly angles: TrigAngle[];
+    private readonly snap: boolean;
+    private readonly onChange?: () => void;
     private observer: ResizeObserver;
+    private retryTimer: number | null = null;
 
-    constructor(canvas: HTMLCanvasElement, angles: TrigAngle[]) {
+    constructor(canvas: HTMLCanvasElement, angles: TrigAngle[], snap = true, onChange?: () => void) {
         this.canvas = canvas;
         this.angles = angles;
+        this.snap = snap;
+        this.onChange = onChange;
+        canvas.style.touchAction = "none";
+        canvas.style.cursor = "grab";
+        canvas.addEventListener("pointerdown", this.onPointerDown);
+        canvas.addEventListener("pointermove", this.onPointerMove);
+        canvas.addEventListener("pointerup", this.onPointerUp);
+        canvas.addEventListener("pointercancel", this.onPointerUp);
         this.observer = new ResizeObserver(() => this.resize());
         this.observer.observe(canvas);
         this.resize();
@@ -602,7 +629,90 @@ class TrigRenderer {
 
     destroy(): void {
         this.observer.disconnect();
+        if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+        this.canvas.removeEventListener("pointerdown", this.onPointerDown);
+        this.canvas.removeEventListener("pointermove", this.onPointerMove);
+        this.canvas.removeEventListener("pointerup", this.onPointerUp);
+        this.canvas.removeEventListener("pointercancel", this.onPointerUp);
     }
+
+    private geometry(): {cx: number; cy: number; radius: number} {
+        const cx = this.width / 2;
+        const cy = this.height / 2;
+        const radius = Math.max(40, Math.min(this.width, this.height) * 0.36);
+        return {cx, cy, radius};
+    }
+
+    private localPoint(ev: PointerEvent): {x: number; y: number} {
+        const rect = this.canvas.getBoundingClientRect();
+        return {x: ev.clientX - rect.left, y: ev.clientY - rect.top};
+    }
+
+    private nearestAngle(x: number, y: number): number {
+        const {cx, cy, radius} = this.geometry();
+        let best = -1;
+        let bestDist = Number.POSITIVE_INFINITY;
+        for (let i = 0; i < this.angles.length; i++) {
+            const angle = this.angles[i]!;
+            if (!Number.isFinite(angle.radians)) continue;
+            const px = cx + Math.cos(angle.radians) * radius;
+            const py = cy - Math.sin(angle.radians) * radius;
+            const dist = Math.hypot(px - x, py - y);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private updateFromPointer(ev: PointerEvent): void {
+        if (!this.angles.length) return;
+        const {cx, cy} = this.geometry();
+        const pt = this.localPoint(ev);
+        const raw = Math.atan2(cy - pt.y, pt.x - cx);
+        const angle = this.angles[this.activeIndex];
+        if (!angle) return;
+        angle.radians = snapLmathAngle(raw, this.snap);
+        angle.error = undefined;
+        this.draw();
+        this.onChange?.();
+    }
+
+    private onPointerDown = (ev: PointerEvent): void => {
+        if (!this.angles.length) return;
+        ev.preventDefault();
+        const pt = this.localPoint(ev);
+        const {cx, cy, radius} = this.geometry();
+        const nearest = this.nearestAngle(pt.x, pt.y);
+        if (nearest >= 0) {
+            this.activeIndex = nearest;
+        } else {
+            const distCenter = Math.hypot(pt.x - cx, pt.y - cy);
+            if (Math.abs(distCenter - radius) > 42) return;
+            const finite = this.angles.findIndex(a => Number.isFinite(a.radians));
+            this.activeIndex = finite >= 0 ? finite : 0;
+        }
+        this.dragging = true;
+        this.canvas.style.cursor = "grabbing";
+        try {
+            this.canvas.setPointerCapture(ev.pointerId);
+        } catch { /* 部分环境不支持捕获 */ }
+        this.updateFromPointer(ev);
+    };
+
+    private onPointerMove = (ev: PointerEvent): void => {
+        if (!this.dragging) return;
+        ev.preventDefault();
+        this.updateFromPointer(ev);
+    };
+
+    private onPointerUp = (): void => {
+        if (!this.dragging) return;
+        this.dragging = false;
+        this.canvas.style.cursor = "grab";
+    };
 
     private resize(): void {
         const width = Math.max(1, Math.round(this.canvas.clientWidth));
@@ -615,9 +725,15 @@ class TrigRenderer {
         const ctx = this.canvas.getContext("2d");
         if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         this.draw();
+        if (width <= 4 && this.retryTimer === null) {
+            this.retryTimer = window.setTimeout(() => {
+                this.retryTimer = null;
+                if (this.canvas.isConnected) this.resize();
+            }, 50);
+        }
     }
 
-    private draw(): void {
+    draw(): void {
         const ctx = this.canvas.getContext("2d");
         if (!ctx || !this.width || !this.height) return;
         const w = this.width;
@@ -627,9 +743,8 @@ class TrigRenderer {
         const grid = dark ? "rgba(255,255,255,0.10)" : "rgba(0,0,0,0.08)";
         const axis = dark ? "rgba(255,255,255,0.38)" : "rgba(0,0,0,0.32)";
         const text = dark ? "rgba(255,255,255,0.62)" : "rgba(0,0,0,0.52)";
-        const cx = w / 2;
-        const cy = h / 2;
-        const radius = Math.max(40, Math.min(w, h) * 0.36);
+        const {cx, cy, radius} = this.geometry();
+        this.radius = radius;
 
         ctx.lineWidth = 1;
         ctx.strokeStyle = grid;
@@ -714,7 +829,76 @@ class TrigRenderer {
     }
 }
 
-function buildSpecs(lang: string, source: string, paramOverrides: Record<string, number> = {}): PlotSpec[] {
+interface SolvedYBranch {
+    branch: string;
+    fn: MathFunction;
+}
+
+/**
+ * 自动解出 y=f(x)：在样本点上把 F(x,y) 拟合为关于 y 的至多二次多项式，
+ * 验证线性/二次恒等式后返回显式函数（圆、椭圆、抛物线的 ± 分支等）。
+ * 仅依赖数值采样与 MathFunction2，不引入符号 CAS。
+ */
+function solveEquationForY(lhs: string, rhs: string): SolvedYBranch[] | null {
+    const f = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
+    const samplesX = [-3.1, -1.3, -0.4, 0.7, 2.2];
+    const verifyYs = [0.5, 2, -2];
+    type Coeff = {a: number; b: number; c: number};
+    const coeffAt = (x: number): Coeff | null => {
+        const c = f({x, y: 0});
+        const p1 = f({x, y: 1});
+        const m1 = f({x, y: -1});
+        if (![c, p1, m1].every(Number.isFinite)) return null;
+        const a = (p1 + m1) / 2 - c;
+        const b = (p1 - m1) / 2;
+        for (const y of verifyYs) {
+            const actual = f({x, y});
+            const expected = a * y * y + b * y + c;
+            if (!Number.isFinite(actual) || Math.abs(actual - expected) > 1e-5 * (1 + Math.abs(actual))) return null;
+        }
+        return {a, b, c};
+    };
+    const coeffs = samplesX.map(coeffAt);
+    if (coeffs.some(c => !c)) return null;
+    const cs = coeffs as Coeff[];
+    const tol = 1e-6;
+    const isLinear = cs.every(c => Math.abs(c.a) <= tol) && cs.some(c => Math.abs(c.b) > tol);
+    const isQuadratic = cs.some(c => Math.abs(c.a) > tol);
+    if (!isLinear && !isQuadratic) return null;
+    if (isLinear) {
+        return [{
+            branch: "",
+            fn: (x: number) => {
+                const c = coeffAt(x);
+                if (!c || Math.abs(c.b) < 1e-12) return NaN;
+                return -c.c / c.b;
+            },
+        }];
+    }
+    const makeBranch = (sign: 1 | -1): MathFunction => (x: number) => {
+        const c = coeffAt(x);
+        if (!c) return NaN;
+        if (Math.abs(c.a) > 1e-9) {
+            const disc = c.b * c.b - 4 * c.a * c.c;
+            if (disc < -1e-7) return NaN;
+            return (-c.b + sign * Math.sqrt(Math.max(0, disc))) / (2 * c.a);
+        }
+        if (Math.abs(c.b) > 1e-9) return -c.c / c.b;
+        return NaN;
+    };
+    return [
+        {branch: "⁺", fn: makeBranch(1)},
+        {branch: "⁻", fn: makeBranch(-1)},
+    ];
+}
+
+function buildSpecs(
+    lang: string,
+    source: string,
+    paramOverrides: Record<string, number> = {},
+    settings: LmathRuntimeSettings = DEFAULT_LMATH_RUNTIME_SETTINGS,
+): PlotSpec[] {
+    const T = lmathText(settings.language);
     const extracted = extractParamDeclarations(source);
     const params: ParamDeclaration[] = extracted.params.map(param => ({
         name: param.name,
@@ -749,7 +933,7 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             const baseTMin = domain && Number.isFinite(domain.min) ? domain.min : parseBound(tMinLine, 0);
             const baseTMax = domain && Number.isFinite(domain.max) ? domain.max : parseBound(tMaxLine, Math.PI * 2);
             return [{
-                label: `参数曲线 x(t)=${xExpr}, y(t)=${yExpr}${domain ? `（${domain.label}）` : ""}`,
+                label: T.paramLabel(xExpr, yExpr, domain?.label),
                 curve: (t) => [fx(t), fy(t)],
                 tMin: baseTMin,
                 tMax: baseTMax,
@@ -765,7 +949,7 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             const fr = compileMathExpression(substitute(rExpr), "theta");
             const domain = parsedR.domain;
             return [{
-                label: `r(θ) = ${rExpr}${domain ? `（${domain.label}）` : ""}`,
+                label: T.polarLabel(rExpr, domain?.label),
                 curve: (theta) => {
                     if (domain && (theta < domain.min - 1e-9 || theta > domain.max + 1e-9)) return [NaN, NaN];
                     const r = fr(theta);
@@ -787,9 +971,19 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             const rhs = first.slice(eq + 1).trim();
             if (!lhs || !rhs) throw new Error("隐式方程缺少等号左侧或右侧");
             if (!/[xy]/i.test(first)) throw new Error("隐式方程需要包含 x 或 y");
+            if (settings.autoSolve) {
+                const solved = solveEquationForY(lhs, rhs);
+                if (solved) {
+                    return solved.map((branch, index) => annotateSpec({
+                        label: T.autoSolvedLabel(branch.branch, lines[0]!),
+                        fn: branch.fn,
+                        color: COLORS[index % COLORS.length]!,
+                    }, settings.showNotablePoints, settings.language));
+                }
+            }
             const fn = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
             return [{
-                label: `隐式曲线 ${lines[0]}`,
+                label: T.implicitLabel(lines[0]!),
                 implicit: (x, y) => fn({x, y}),
                 color: COLORS[0]!,
             }];
@@ -805,7 +999,7 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             domain: parsed.domain,
             color: COLORS[0]!,
         };
-        return [annotateSpec(spec)];
+        return [annotateSpec(spec, settings.showNotablePoints, settings.language)];
     }
     if (lang === "_integral") {
         const joined = substitute(lines.join(" "));
@@ -816,7 +1010,7 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
         const antiderivative = integrateMathExpression(parsed.expr, parsed.variable);
         const prefix = antiderivative ? `F(${parsed.variable}) = ${antiderivative} · ` : "";
         return [{
-            label: `${prefix}∫_[${formatNumber(parsed.a)}, ${formatNumber(parsed.b)}] ${parsed.expr} d${parsed.variable} = ${shown}`,
+            label: T.integralLabel(prefix, formatNumber(parsed.a), formatNumber(parsed.b), parsed.expr, parsed.variable, shown),
             fn,
             area: {a: parsed.a, b: parsed.b},
             color: COLORS[3]!,
@@ -828,12 +1022,12 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
         const subExpr = substitute(expr);
         const symbolic = differentiateMathExpression(subExpr, "x");
         const spec: PlotSpec = {
-            label: symbolic ? `f(x) = ${expr} · f'(x) = ${symbolic}` : `f(x) = ${expr} · f'(x)（数值）`,
+            label: T.derivativeLabel(expr, symbolic),
             fn: withDomain(derivativeOf(compileMathExpression(subExpr)), parsed.domain),
             domain: parsed.domain,
             color: COLORS[1]!,
         };
-        return [annotateSpec(spec)];
+        return [annotateSpec(spec, settings.showNotablePoints, settings.language)];
     }
     if (lang === "_system") {
         const equations: string[] = [];
@@ -848,30 +1042,40 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             }
         }
         if (!equations.length) throw new Error("方程组内容为空");
-        return equations.map((rawEq, index) => {
+        return equations.flatMap((rawEq, index): PlotSpec[] => {
             const eq = substitute(rawEq).trim();
             const explicit = /^(?:y|f\s*\(\s*x\s*\))\s*=\s*([\s\S]+)$/i.exec(eq);
             if (explicit) {
                 const rhs = explicit[1]!.trim();
                 const parsed = parseDomainConstraint(rhs, "x");
-                return {
+                return [{
                     label: rawEq,
                     fn: withDomain(compileMathExpression(parsed.expr), parsed.domain),
                     domain: parsed.domain,
                     color: COLORS[index % COLORS.length]!,
-                };
+                }];
             }
             if (eq.includes("=")) {
                 const at = eq.indexOf("=");
                 const lhs = eq.slice(0, at).trim();
                 const rhs = eq.slice(at + 1).trim();
                 if (!lhs || !rhs) throw new Error(`方程组方程不完整：${rawEq}`);
+                if (settings.autoSolve) {
+                    const solved = solveEquationForY(lhs, rhs);
+                    if (solved) {
+                        return solved.map((branch, branchIndex) => ({
+                            label: solved.length > 1 ? T.autoSolvedLabel(branch.branch, rawEq) : rawEq,
+                            fn: branch.fn,
+                            color: COLORS[(index + branchIndex) % COLORS.length]!,
+                        }));
+                    }
+                }
                 const fn = compileMathExpression2(`(${lhs})-(${rhs})`, ["x", "y"]);
-                return {
+                return [{
                     label: rawEq,
                     implicit: (x: number, y: number) => fn({x, y}),
                     color: COLORS[index % COLORS.length]!,
-                };
+                }];
             }
             throw new Error(`无法识别的方程：${rawEq}`);
         });
@@ -885,7 +1089,7 @@ function buildSpecs(lang: string, source: string, paramOverrides: Record<string,
             domain: parsed.domain,
             color: COLORS[index % COLORS.length]!,
         };
-        return annotateSpec(spec);
+        return annotateSpec(spec, settings.showNotablePoints, settings.language);
     });
 }
 
@@ -901,14 +1105,17 @@ class PlotRenderer {
     private hover: {x: number; y: number} | null = null;
     private hasLayout = false;
     private observer: ResizeObserver;
+    private retryTimer: number | null = null;
     private readonly canvas: HTMLCanvasElement;
     private readonly hud: HTMLElement;
     private specs: PlotSpec[];
+    private readonly autoFrame: boolean;
 
-    constructor(canvas: HTMLCanvasElement, hud: HTMLElement, specs: PlotSpec[]) {
+    constructor(canvas: HTMLCanvasElement, hud: HTMLElement, specs: PlotSpec[], autoFrame = true) {
         this.canvas = canvas;
         this.hud = hud;
         this.specs = specs;
+        this.autoFrame = autoFrame;
         this.observer = new ResizeObserver(() => this.resize());
         this.observer.observe(canvas);
         canvas.addEventListener("pointerdown", this.onPointerDown);
@@ -922,6 +1129,8 @@ class PlotRenderer {
 
     destroy(): void {
         this.observer.disconnect();
+        if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+        this.retryTimer = null;
         this.canvas.removeEventListener("pointerdown", this.onPointerDown);
         this.canvas.removeEventListener("pointermove", this.onPointerMove);
         this.canvas.removeEventListener("pointerup", this.onPointerUp);
@@ -934,7 +1143,75 @@ class PlotRenderer {
         this.cx = 0;
         this.cy = 0;
         this.scale = Math.max(4, Math.min(this.width / 20, this.height / 12));
+        if (this.autoFrame && this.fitToBoundedSpecs()) {
+            // fitToBoundedSpecs 已写入 cx/cy/scale
+        }
         this.draw();
+    }
+
+    /** 自动取景：把视图收紧到显式函数/参数/极坐标曲线的有限取值包围盒内，四周留白并保留原点。 */
+    private fitToBoundedSpecs(): boolean {
+        let xMin = Number.POSITIVE_INFINITY;
+        let xMax = Number.NEGATIVE_INFINITY;
+        let yMin = Number.POSITIVE_INFINITY;
+        let yMax = Number.NEGATIVE_INFINITY;
+        let count = 0;
+        const addPoint = (x: number, y: number): void => {
+            if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+            if (Math.abs(x) > 1e5 || Math.abs(y) > 1e5) return;
+            xMin = Math.min(xMin, x);
+            xMax = Math.max(xMax, x);
+            yMin = Math.min(yMin, y);
+            yMax = Math.max(yMax, y);
+            count++;
+        };
+        for (const spec of this.specs) {
+            if (spec.fn) {
+                let lo = -10;
+                let hi = 10;
+                if (spec.domain && Number.isFinite(spec.domain.min) && Number.isFinite(spec.domain.max) && spec.domain.max > spec.domain.min) {
+                    lo = spec.domain.min;
+                    hi = spec.domain.max;
+                } else if (spec.area) {
+                    const left = Math.min(spec.area.a, spec.area.b);
+                    const right = Math.max(spec.area.a, spec.area.b);
+                    const pad = Math.max(1, (right - left) * 0.35);
+                    lo = left - pad;
+                    hi = right + pad;
+                }
+                const steps = 180;
+                for (let i = 0; i <= steps; i++) {
+                    const x = lo + (hi - lo) * i / steps;
+                    addPoint(x, spec.fn(x));
+                }
+            }
+            if (spec.curve) {
+                const t0 = Number.isFinite(spec.tMin) ? spec.tMin! : 0;
+                const t1 = Number.isFinite(spec.tMax) ? spec.tMax! : Math.PI * 2;
+                const steps = 200;
+                for (let i = 0; i <= steps; i++) {
+                    const t = t0 + (t1 - t0) * i / steps;
+                    const point = spec.curve(t);
+                    if (point) addPoint(point[0], point[1]);
+                }
+            }
+        }
+        if (count < 2) return false;
+        // 把原点纳入取景，保留坐标轴参考（当曲线范围不含原点时仍能看到原点）。
+        addPoint(0, 0);
+        let spanX = xMax - xMin;
+        let spanY = yMax - yMin;
+        if (!(spanX > 0) || !(spanY > 0)) return false;
+        const padX = Math.max(0.5, spanX * 0.12);
+        const padY = Math.max(0.5, spanY * 0.12);
+        spanX += padX * 2;
+        spanY += padY * 2;
+        this.cx = (xMin + xMax) / 2;
+        this.cy = (yMin + yMax) / 2;
+        const fit = Math.min(this.width / spanX, this.height / spanY);
+        if (!Number.isFinite(fit) || fit <= 0) return false;
+        this.scale = Math.max(4, Math.min(1e5, fit));
+        return true;
     }
 
     updateSpecs(specs: PlotSpec[]): void {
@@ -958,6 +1235,11 @@ class PlotRenderer {
             this.reset();
         } else if (this.hasLayout) {
             this.draw();
+        } else if (this.retryTimer === null) {
+            this.retryTimer = window.setTimeout(() => {
+                this.retryTimer = null;
+                if (this.canvas.isConnected) this.resize();
+            }, 50);
         }
     }
 
@@ -1397,6 +1679,7 @@ class VectorRenderer {
     private readonly canvas: HTMLCanvasElement;
     private readonly items: VectorItem[];
     private observer: ResizeObserver;
+    private retryTimer: number | null = null;
 
     constructor(canvas: HTMLCanvasElement, items: VectorItem[]) {
         this.canvas = canvas;
@@ -1408,6 +1691,8 @@ class VectorRenderer {
 
     destroy(): void {
         this.observer.disconnect();
+        if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+        this.retryTimer = null;
     }
 
     private resize(): void {
@@ -1421,6 +1706,12 @@ class VectorRenderer {
         const ctx = this.canvas.getContext("2d");
         if (ctx) ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         this.draw();
+        if (width <= 4 && this.retryTimer === null) {
+            this.retryTimer = window.setTimeout(() => {
+                this.retryTimer = null;
+                if (this.canvas.isConnected) this.resize();
+            }, 50);
+        }
     }
 
     private arrow(ctx: CanvasRenderingContext2D, x1: number, y1: number, x2: number, y2: number): void {
@@ -1513,34 +1804,44 @@ class VectorRenderer {
 
 
 class LmathWidget extends WidgetType {
-    constructor(readonly lang: string, readonly source: string) {
+    constructor(
+        readonly lang: string,
+        readonly source: string,
+        readonly settings: LmathRuntimeSettings = DEFAULT_LMATH_RUNTIME_SETTINGS,
+    ) {
         super();
     }
 
     eq(other: LmathWidget): boolean {
-        return other.lang === this.lang && other.source === this.source;
+        return other.lang === this.lang && other.source === this.source
+            && lmathSettingsSignature(other.settings) === lmathSettingsSignature(this.settings);
     }
 
     toDOM(): HTMLElement {
         if (this.lang === "_trig") return this.renderTrig();
         if (this.lang === "_vector") return this.renderVector();
+        const T = lmathText(this.settings.language);
         const wrap = document.createElement("div");
         wrap.className = "syfe-lmath";
         wrap.contentEditable = "false";
+        wrap.dataset.lmathLang = this.settings.language;
+        wrap.dataset.lmathUnit = this.settings.angleUnit;
+        wrap.dataset.lmathAutoFrame = this.settings.autoFrame ? "1" : "0";
+        wrap.dataset.lmathNotable = this.settings.showNotablePoints ? "1" : "0";
         const head = document.createElement("div");
         head.className = "syfe-lmath__head";
         const title = document.createElement("span");
         title.className = "syfe-lmath__title";
-        title.textContent = this.lang === "_system" ? "方程组" : this.lang === "_derivate" ? "导数图" : this.lang === "_integral" ? "定积分" : "函数图";
+        title.textContent = this.lang === "_system" ? T.titleSystem : this.lang === "_derivate" ? T.titleDerivate : this.lang === "_integral" ? T.titleIntegral : T.titleGraph;
         head.appendChild(title);
         const hint = document.createElement("span");
         hint.className = "syfe-lmath__hint";
-        hint.textContent = "拖动平移 · 滚轮缩放";
+        hint.textContent = T.hintPlot;
         head.appendChild(hint);
         const reset = document.createElement("button");
         reset.type = "button";
         reset.className = "syfe-lmath__reset";
-        reset.textContent = "重置";
+        reset.textContent = T.reset;
         reset.addEventListener("mousedown", (e) => e.preventDefault());
         head.appendChild(reset);
         wrap.appendChild(head);
@@ -1550,18 +1851,18 @@ class LmathWidget extends WidgetType {
         for (const declaration of declarations) paramState[declaration.name] = declaration.value;
         let specs: PlotSpec[];
         try {
-            specs = buildSpecs(this.lang, this.source, paramState);
+            specs = buildSpecs(this.lang, this.source, paramState, this.settings);
         } catch (e) {
             const error = document.createElement("div");
             error.className = "syfe-lmath__error";
-            error.textContent = `无法绘制：${(e as Error)?.message || e}`;
+            error.textContent = `${T.errorPrefix}${(e as Error)?.message || e}`;
             wrap.appendChild(error);
             return wrap;
         }
         if (this.lang === "_graph") {
-            if (specs[0]?.implicit) title.textContent = "隐式曲线";
-            else if (specs[0]?.label.startsWith("r(")) title.textContent = "极坐标";
-            else if (specs[0]?.curve) title.textContent = "参数曲线";
+            if (specs[0]?.implicit) title.textContent = T.titleImplicit;
+            else if (specs[0]?.label.startsWith("r(")) title.textContent = T.titlePolar;
+            else if (specs[0]?.curve) title.textContent = T.titleParam;
         }
 
         const stage = document.createElement("div");
@@ -1571,7 +1872,7 @@ class LmathWidget extends WidgetType {
         stage.appendChild(canvas);
         const hud = document.createElement("div");
         hud.className = "syfe-lmath__hud";
-        hud.textContent = "拖动平移 · 滚轮缩放";
+        hud.textContent = T.hintPlot;
         stage.appendChild(hud);
 
         const legend = document.createElement("div");
@@ -1595,24 +1896,27 @@ class LmathWidget extends WidgetType {
             }
             const solutions = computeSystemSolutions(specs);
             if (solutions.length && specs[0]) {
-                specs[0]!.markers = [
-                    ...(specs[0]!.markers || []),
-                    ...solutions.map(solution => ({
-                        x: solution.x,
-                        y: solution.y,
-                        label: `(${formatNumber(solution.x)}, ${formatNumber(solution.y)})`,
-                        color: solution.colors[0],
-                        kind: "solution" as const,
-                    })),
-                ];
+                const baseMarkers = (specs[0]!.markers || []).filter(m => m.kind !== "solution");
+                specs[0]!.markers = this.settings.showNotablePoints
+                    ? [
+                        ...baseMarkers,
+                        ...solutions.map(solution => ({
+                            x: solution.x,
+                            y: solution.y,
+                            label: `(${formatNumber(solution.x)}, ${formatNumber(solution.y)})`,
+                            color: solution.colors[0],
+                            kind: "solution" as const,
+                        })),
+                    ]
+                    : baseMarkers;
             }
             const hasImplicit = specs.some(spec => spec.implicit);
             solutionsEl.hidden = false;
             if (solutions.length) {
-                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-title">方程组解（${solutions.length}）</span>` +
+                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-title">${escapeText(T.solutionsTitle(solutions.length))}</span>` +
                     solutions.map(solution => `<span>(${escapeText(formatNumber(solution.x))}, ${escapeText(formatNumber(solution.y))})</span>`).join("");
             } else {
-                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-empty">${hasImplicit ? "含隐式方程，交点请结合图像观察" : "未找到显式曲线交点"}</span>`;
+                solutionsEl.innerHTML = `<span class="syfe-lmath__solutions-empty">${escapeText(hasImplicit ? T.solutionsEmptyImplicit : T.solutionsEmptyExplicit)}</span>`;
             }
         };
         renderLegend();
@@ -1651,10 +1955,10 @@ class LmathWidget extends WidgetType {
                     paramState[declaration.name] = next;
                     value.textContent = formatNumber(next);
                     try {
-                        specs = buildSpecs(this.lang, this.source, paramState);
+                        specs = buildSpecs(this.lang, this.source, paramState, this.settings);
                         updateAfterParams();
                     } catch (e) {
-                        updateAfterParams(`参数更新失败：${(e as Error)?.message || e}`);
+                        updateAfterParams(`${T.paramUpdateFailed}${(e as Error)?.message || e}`);
                     }
                 });
                 row.append(name, input, value);
@@ -1666,32 +1970,39 @@ class LmathWidget extends WidgetType {
         wrap.appendChild(legend);
         wrap.appendChild(solutionsEl);
 
-        plot = new PlotRenderer(canvas, hud, specs);
+        plot = new PlotRenderer(canvas, hud, specs, this.settings.autoFrame);
         (wrap as any).__syfePlot = plot;
         reset.addEventListener("click", () => plot?.reset());
         return wrap;
     }
 
     private renderVector(): HTMLElement {
+        const T = lmathText(this.settings.language);
         const wrap = document.createElement("div");
         wrap.className = "syfe-lmath syfe-lmath--vector";
         wrap.contentEditable = "false";
+        wrap.dataset.lmathLang = this.settings.language;
         const head = document.createElement("div");
         head.className = "syfe-lmath__head";
         const title = document.createElement("span");
         title.className = "syfe-lmath__title";
-        title.textContent = "向量";
+        title.textContent = T.titleVector;
         head.appendChild(title);
         const hint = document.createElement("span");
         hint.className = "syfe-lmath__hint";
-        hint.textContent = "小写为向量 · 大写为点 · 数值自动绘制";
+        hint.textContent = T.vectorHint;
         head.appendChild(hint);
         wrap.appendChild(head);
 
         const items = parseVectorItems(this.source);
         const cards = document.createElement("div");
         cards.className = "syfe-vector__cards";
-        const kindName = {vector: "向量", point: "点", field: "向量场", expr: "表达式"} as const;
+        const kindName = {
+            vector: T.vectorKindVector,
+            point: T.vectorKindPoint,
+            field: T.vectorKindField,
+            expr: T.vectorKindExpr,
+        } as const;
         for (const item of items) {
             const card = document.createElement("div");
             card.className = `syfe-vector__card syfe-vector__card--${item.kind}`;
@@ -1713,8 +2024,8 @@ class LmathWidget extends WidgetType {
             const empty = document.createElement("div");
             empty.className = "syfe-vector__empty";
             empty.textContent = items.some((item) => item.kind === "field")
-                ? "向量场不绘制单支箭头"
-                : "没有可绘制的向量或点";
+                ? T.vectorEmptyField
+                : T.vectorEmptyNumeric;
             wrap.appendChild(empty);
             return wrap;
         }
@@ -1735,7 +2046,7 @@ class LmathWidget extends WidgetType {
             const angle = magA && magB ? Math.acos(Math.max(-1, Math.min(1, dot / (magA * magB)))) * 180 / Math.PI : NaN;
             const summary = document.createElement("div");
             summary.className = "syfe-vector__summary";
-            summary.textContent = `点积 ${formatNumber(dot)} · 模 ${formatNumber(magA)} / ${formatNumber(magB)} · 夹角 ${formatNumber(angle)}°`;
+            summary.textContent = `${T.vectorDot} ${formatNumber(dot)} · ${T.vectorNorm} ${formatNumber(magA)} / ${formatNumber(magB)} · ${T.vectorAngle} ${formatNumber(angle)}°`;
             wrap.appendChild(summary);
         }
 
@@ -1745,18 +2056,22 @@ class LmathWidget extends WidgetType {
     }
 
     private renderTrig(): HTMLElement {
+        const T = lmathText(this.settings.language);
         const wrap = document.createElement("div");
         wrap.className = "syfe-lmath syfe-lmath--trig";
         wrap.contentEditable = "false";
+        wrap.dataset.lmathLang = this.settings.language;
+        wrap.dataset.lmathUnit = this.settings.angleUnit;
+        wrap.dataset.lmathSnap = this.settings.snapAngles ? "1" : "0";
         const head = document.createElement("div");
         head.className = "syfe-lmath__head";
         const title = document.createElement("span");
         title.className = "syfe-lmath__title";
-        title.textContent = "单位圆";
+        title.textContent = T.titleTrig;
         head.appendChild(title);
         const hint = document.createElement("span");
         hint.className = "syfe-lmath__hint";
-        hint.textContent = "固定视角 · 角度来自块内容";
+        hint.textContent = `${T.trigHint} · ${T.trigDragHint}`;
         head.appendChild(hint);
         wrap.appendChild(head);
 
@@ -1770,25 +2085,29 @@ class LmathWidget extends WidgetType {
 
         const legend = document.createElement("div");
         legend.className = "syfe-lmath__legend";
-        for (const angle of angles) {
-            const span = document.createElement("span");
-            const dot = document.createElement("i");
-            dot.style.background = angle.color;
-            span.appendChild(dot);
-            if (angle.error) {
-                span.append(`${angle.label}：${angle.error}`);
-            } else {
-                const exact = exactUnitPoint(angle.radians);
-                const point = exact
-                    ? `(${exact.x}, ${exact.y})`
-                    : `(${formatNumber(Math.cos(angle.radians))}, ${formatNumber(Math.sin(angle.radians))})`;
-                span.append(`${angle.label} = ${formatAngle(angle.radians)} · ${point}`);
+        const renderLegend = () => {
+            legend.innerHTML = "";
+            for (const angle of angles) {
+                const span = document.createElement("span");
+                const dot = document.createElement("i");
+                dot.style.background = angle.color;
+                span.appendChild(dot);
+                if (angle.error) {
+                    span.append(T.trigError(angle.label, angle.error));
+                } else {
+                    const exact = exactUnitPoint(angle.radians);
+                    const point = exact
+                        ? `(${exact.x}, ${exact.y})`
+                        : `(${formatNumber(Math.cos(angle.radians))}, ${formatNumber(Math.sin(angle.radians))})`;
+                    span.append(T.trigValue(angle.label, formatLmathAngle(angle.radians, this.settings.angleUnit), point));
+                }
+                legend.appendChild(span);
             }
-            legend.appendChild(span);
-        }
+        };
+        renderLegend();
         wrap.appendChild(legend);
 
-        const renderer = new TrigRenderer(canvas, angles);
+        const renderer = new TrigRenderer(canvas, angles, this.settings.snapAngles, renderLegend);
         (wrap as any).__syfeTrig = renderer;
         return wrap;
     }
@@ -1808,22 +2127,47 @@ function escapeText(text: string): string {
     return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-function buildDecorations(state: EditorState): DecorationSet {
+export interface Cm6LmathOptions {
+    getSettings?: () => LmathRuntimeSettings;
+}
+
+function buildDecorations(state: EditorState, opts: Cm6LmathOptions): DecorationSet {
+    const settings = opts.getSettings?.() || DEFAULT_LMATH_RUNTIME_SETTINGS;
     const ranges: Array<Range<Decoration>> = [];
     for (const block of scanBlocks(state)) {
         ranges.push(Decoration.replace({
-            widget: new LmathWidget(block.lang, block.source),
+            widget: new LmathWidget(block.lang, block.source, settings),
             block: true,
         }).range(block.from, block.to));
     }
     return Decoration.set(ranges, true);
 }
 
-export function cm6LmathPlots(): Extension[] {
+class LmathRefreshListener {
+    private readonly onRefresh: () => void;
+
+    constructor(private readonly view: EditorView) {
+        this.onRefresh = () => {
+            try {
+                this.view.dispatch({effects: [lmathRefreshEffect.of(null)]});
+            } catch { /* 视图销毁中忽略 */ }
+        };
+        window.addEventListener(LMATH_REFRESH_EVENT, this.onRefresh);
+    }
+
+    destroy(): void {
+        window.removeEventListener(LMATH_REFRESH_EVENT, this.onRefresh);
+    }
+}
+
+export function cm6LmathPlots(opts: Cm6LmathOptions = {}): Extension[] {
     const field = StateField.define<DecorationSet>({
-        create: (state) => buildDecorations(state),
-        update: (value, tr) => tr.docChanged ? buildDecorations(tr.state) : value.map(tr.changes),
+        create: (state) => buildDecorations(state, opts),
+        update: (value, tr) => tr.docChanged || tr.effects.some(e => e.is(lmathRefreshEffect))
+            ? buildDecorations(tr.state, opts)
+            : value.map(tr.changes),
         provide: (f) => EditorView.decorations.from(f),
     });
-    return [field];
+    const listener = ViewPlugin.define(view => new LmathRefreshListener(view));
+    return [field, listener];
 }

@@ -35726,3 +35726,17 @@ body.syfe-statusbar-max #status {
 .syfe-fleur-ai__foot { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
 .syfe-ldm__prompt { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
 .syfe-ldm__prompt textarea { width: 100%; resize: vertical; font-family: inherit; }
+
+/* LMath / Dataview 运行设置弹窗 */
+.syfe-lmath-settings, .syfe-dataview-settings { display: flex; flex-direction: column; gap: 12px; height: 100%; overflow: auto; }
+.syfe-lmath-settings__hint, .syfe-dataview-settings__hint { font-size: 12px; line-height: 1.6; opacity: .82; }
+.syfe-lmath-settings__grid, .syfe-dataview-settings__grid { display: flex; flex-direction: column; gap: 12px; }
+.syfe-lmath-settings__row, .syfe-dataview-settings__row { display: flex; flex-direction: column; gap: 5px; padding: 8px 10px; border: 1px solid var(--b3-border-color); border-radius: 6px; background: var(--b3-theme-surface); }
+.syfe-lmath-settings__row > span, .syfe-dataview-settings__row > span { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+.syfe-lmath-settings__row small, .syfe-dataview-settings__row small { font-size: 11px; line-height: 1.5; opacity: .68; }
+.syfe-lmath-settings__row input[type="checkbox"], .syfe-dataview-settings__row input[type="checkbox"] { margin: 0; }
+.syfe-lmath-settings__row .b3-select, .syfe-lmath-settings__row .b3-text-field, .syfe-dataview-settings__row .b3-text-field { width: 100%; max-width: 340px; }
+.syfe-lmath-settings__actions, .syfe-dataview-settings__actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-lmath-settings__status, .syfe-dataview-settings__status { font-size: 12px; opacity: .78; }
+.syfe-lmath-settings__note, .syfe-dataview-settings__note { font-size: 11px; line-height: 1.6; opacity: .62; border-top: 1px dashed var(--b3-border-color); padding-top: 8px; }
+.syfe-dv-disabled { padding: 10px 12px; border: 1px dashed var(--b3-border-color); border-radius: 6px; font-size: 12px; opacity: .75; background: var(--b3-theme-surface); }

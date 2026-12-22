@@ -37,6 +37,11 @@ import {listAllTags, openOrCreateNativeTagPage} from "../utils/siyuan-tags";
 import {scanPropertyNotesCached} from "../utils/property-browser";
 import {loadStartSearchEngine} from "../utils/start-search-mode";
 import {openSearchTipsDialog} from "../utils/search-tips";
+import {
+    describeOmnisearchQuery,
+    matchOmnisearchQuery,
+    parseOmnisearchQuery,
+} from "../utils/omnisearch-query";
 
 // 新标签页所需的插件接口
 export interface IPluginForStartTab {
@@ -1156,7 +1161,9 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     return;
                 }
                 // `key:value` 属性模式：匹配 frontmatter / 属性笔记
-                const propMatch = /^([A-Za-z0-9_\u4e00-\u9fa5-]+):(.*)$/.exec(raw);
+                // Quick switcher 引擎下 path:/ext:（含 -path:/-ext:）属于 Omnisearch 查询语法，优先交给下方分支。
+                const omniFieldToken = loadStartSearchEngine() === "switcher" && /(?:^|\s)-?(?:path|ext):/i.test(raw);
+                const propMatch = !omniFieldToken && /^([A-Za-z0-9_\u4e00-\u9fa5-]+):(.*)$/.exec(raw);
                 if (propMatch && !(propMatch[1].length === 1 && /[A-Za-z]/.test(propMatch[1])) && !/^[\\/]/.test(propMatch[2].trim())) {
                     const key = propMatch[1];
                     const val = propMatch[2].trim().toLowerCase();
@@ -1191,11 +1198,12 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                     }
                     return;
                 }
-                // Quick switcher 搜索栏引擎（Hearth 3.5）：仅文件、路径子序列模糊 + frontmatter 别名
+                // Quick switcher 搜索栏引擎（Hearth 3.5 + Omnisearch 查询语法）：
+                // 文件名/路径子序列模糊 + frontmatter 别名，支持引号短语、排除项、ext:/path: 与 .扩展名过滤。
                 if (loadStartSearchEngine() === "switcher") {
                     const chip = self._activeChip || "";
                     hintEl.textContent = "Quick switcher 搜索中…";
-                    const tokens = raw.toLowerCase().split(/\s+/).filter(Boolean);
+                    const parsedQuery = parseOmnisearchQuery(raw);
                     const aliases = await getStartAliases();
                     if (inputEl.value.trim() !== raw) return;
                     const scored: Array<{entry: {path: string; name: string; isDir: boolean}; score: number; alias: string}> = [];
@@ -1204,29 +1212,13 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         if (chip && chipCatOfName(entry.name) !== chip) continue;
                         const normPath = normalizeStartPath(entry.path).replace(/^data\//, "");
                         const entryAliases = aliases.get(normalizeStartPath(entry.path)) || [];
-                        const aliasForEntry = entryAliases.find(a => tokens.some(t => fuzzyScore(a, t) >= 0)) || "";
-                        let total = 0;
-                        let ok = true;
-                        for (const token of tokens) {
-                            const byName = fuzzyScore(entry.name, token);
-                            const byPath = fuzzyScore(normPath, token);
-                            let byAlias = -1;
-                            for (const a of entryAliases) {
-                                const s = fuzzyScore(a, token);
-                                if (s >= 0 && (byAlias < 0 || s < byAlias)) byAlias = s;
-                            }
-                            const best = Math.min(
-                                byName >= 0 ? byName : 999,
-                                // 仅文件夹/路径命中降权，名字命中优先；别名可胜过名字
-                                byPath >= 0 ? byPath + 1 : 999,
-                                byAlias >= 0 ? byAlias : 999,
-                            );
-                            if (best >= 999) { ok = false; break; }
-                            total += best;
-                        }
-                        if (!ok) continue;
-                        total += Math.min(4, entry.name.length * 0.05);
-                        scored.push({entry, score: total, alias: aliasForEntry});
+                        const matched = matchOmnisearchQuery(parsedQuery, {
+                            name: entry.name,
+                            path: normPath,
+                            aliases: entryAliases,
+                        }, fuzzyScore);
+                        if (!matched.matched) continue;
+                        scored.push({entry, score: matched.score, alias: matched.alias});
                     }
                     // 只按得分排序，不做字母 tie-break（与核心 switcher 一致）
                     scored.sort((a, b) => a.score - b.score);
@@ -1246,7 +1238,8 @@ export function createStartTabConfig(plugin: IPluginForStartTab) {
                         name: `在网页中搜索「${raw}」`,
                         hpath: webSearchLabel(),
                     });
-                    hintEl.textContent = `Quick switcher · ${switcherOut.length - 1} 条文件匹配（路径 / 别名）`;
+                    const syntaxSummary = describeOmnisearchQuery(parsedQuery);
+                    hintEl.textContent = `Quick switcher · ${switcherOut.length - 1} 条文件匹配（路径 / 别名）${syntaxSummary ? ` · ${syntaxSummary}` : ""}`;
                     self._suggest = switcherOut;
                     self._suggestIndex = switcherOut.length ? 0 : -1;
                     renderSuggest(switcherOut, raw);

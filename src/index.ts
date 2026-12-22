@@ -1387,6 +1387,8 @@ import {
     savePdfDisplayTextFormat,
 } from "./utils/pdf-plus-extras";
 import {openMetaBindDialog} from "./components/meta-bind-dialog";
+import {openLmathSettingsDialog} from "./components/lmath-settings-dialog";
+import {openDataviewSettingsDialog} from "./components/dataview-settings-dialog";
 import {
     evaluateMetaBindMath,
     extractMetaBindTemplateKeys,
@@ -4899,6 +4901,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             langKey: "openPropertyQuery",
             hotkey: "",
             callback: () => openPropertyQueryDialog(this),
+        });
+        this.addCommand({
+            langKey: "openLmathSettings",
+            hotkey: "",
+            callback: () => openLmathSettingsDialog(this),
+        });
+        this.addCommand({
+            langKey: "openDataviewSettings",
+            hotkey: "",
+            callback: () => openDataviewSettingsDialog(this),
         });
         this.addCommand({
             langKey: "openAbstractFolder",
@@ -8898,6 +8910,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 设置/命令用:属性查询(Dataview 简化版)
     openPropertyQuery(): void {
         openPropertyQueryDialog(this);
+    }
+
+    openLmathSettings(): void {
+        openLmathSettingsDialog(this);
+    }
+
+    openDataviewSettings(): void {
+        openDataviewSettingsDialog(this);
     }
 
     // 脚本/测试用:直接运行一行属性查询
@@ -13435,6 +13455,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         propertyQueryBtn.textContent = "运行属性查询…";
         propertyQueryBtn.addEventListener("click", () => openPropertyQueryDialog(this));
         addRow("openFiles", "属性查询", "从 Obsidian Dataview 迁移的简化版：用一行 TABLE/LIST 查询 frontmatter，支持 FROM 目录或 #标签、WHERE 等值/比较/contains、SORT、LIMIT；只读扫描，结果可复制为 Markdown 表格", propertyQueryBtn);
+
+        const dataviewSettingsBtn = document.createElement("button");
+        dataviewSettingsBtn.className = "b3-button b3-button--outline";
+        dataviewSettingsBtn.textContent = "Dataview 运行设置…";
+        dataviewSettingsBtn.addEventListener("click", () => openDataviewSettingsDialog(this));
+        addRow("openFiles", "Dataview 运行设置", "对齐 Obsidian Dataview settings：控制 ```dataviewjs 围栏、内联 = 与 $= 查询执行开关、内联前缀、DataviewJS 关键字、空值显示文本、结果计数脚注与定时自动刷新间隔；保存后立即刷新已打开编辑器", dataviewSettingsBtn);
+
+        const lmathSettingsBtn = document.createElement("button");
+        lmathSettingsBtn.className = "b3-button b3-button--outline";
+        lmathSettingsBtn.textContent = "LMath 图块设置…";
+        lmathSettingsBtn.addEventListener("click", () => openLmathSettingsDialog(this));
+        addRow("openFiles", "LMath 图块设置", "对齐 Obsidian LMath ajustes：自动解出隐式方程 y=f(x)、显著点标记（根/极值/截距/交点）、自动取景、单位圆拖动吸附 15°、角度显示单位（° / π 弧度 / grad）与界面语言（中/英/西/葡/德）", lmathSettingsBtn);
 
         const abstractFolderBtn = document.createElement("button");
         abstractFolderBtn.className = "b3-button b3-button--outline";

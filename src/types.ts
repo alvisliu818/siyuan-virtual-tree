@@ -163,6 +163,38 @@ export interface EditorConfig {
     codeImportFolder: string;
     /** code-link：复制导入项目时遵循 .gitignore */
     codeImportRespectGitignore: boolean;
+    /** LMath（按功能并入参考 modules/lmath）：隐式方程自动解出 y=f(x) 显式分支 */
+    lmathAutoSolve?: boolean;
+    /** LMath：显示根/极值/截距/交点等显著点标记 */
+    lmathShowNotablePoints?: boolean;
+    /** LMath：首次绘制与重置时自动取景到曲线范围 */
+    lmathAutoFrame?: boolean;
+    /** LMath：单位圆/三角角度显示单位 */
+    lmathAngleUnit?: "degrees" | "radians" | "gradians";
+    /** LMath：单位圆拖动时吸附到 15° 整数倍 */
+    lmathSnapAngles?: boolean;
+    /** LMath：图块界面语言 */
+    lmathLanguage?: "zh" | "en" | "es" | "pt" | "de";
+    /** Dataview：允许执行 ```dataviewjs 块 */
+    dataviewEnableJs?: boolean;
+    /** Dataview：允许内联 `= 表达式` */
+    dataviewEnableInline?: boolean;
+    /** Dataview：允许内联 `$= 表达式` */
+    dataviewEnableInlineJs?: boolean;
+    /** Dataview：内联 DQL 前缀（默认 =） */
+    dataviewInlinePrefix?: string;
+    /** Dataview：内联 JS 前缀（默认 $=） */
+    dataviewInlineJsPrefix?: string;
+    /** Dataview：DataviewJS 围栏关键字（默认 dataviewjs） */
+    dataviewJsKeyword?: string;
+    /** Dataview：null/空值在表格、列表与内联中的回退文本 */
+    dataviewRenderNullAs?: string;
+    /** Dataview：显示结果数与扫描统计脚注 */
+    dataviewShowResultCount?: boolean;
+    /** Dataview：定时自动刷新结果 */
+    dataviewRefreshEnabled?: boolean;
+    /** Dataview：自动刷新间隔（毫秒，500–60000） */
+    dataviewRefreshInterval?: number;
     /** 代码块运行：输出面板高度模式，auto=随内容自适应不限高，max=超过上限后内部滚动（参考 code-editor） */
     runOutputHeightMode: "auto" | "max";
     /** 代码块运行：max 模式下的最大高度（px，80–4000） */
@@ -770,6 +802,22 @@ export const DEFAULT_CONFIG: EditorConfig = {
     codeShowPathInEmbed: true,    // 代码嵌入底部路径/符号层级默认开
     codeImportFolder: "projects", // 导入代码项目默认目录
     codeImportRespectGitignore: true,
+    lmathAutoSolve: false,
+    lmathShowNotablePoints: true,
+    lmathAutoFrame: true,
+    lmathAngleUnit: "degrees",
+    lmathSnapAngles: true,
+    lmathLanguage: "zh",
+    dataviewEnableJs: true,
+    dataviewEnableInline: true,
+    dataviewEnableInlineJs: true,
+    dataviewInlinePrefix: "=",
+    dataviewInlineJsPrefix: "$=",
+    dataviewJsKeyword: "dataviewjs",
+    dataviewRenderNullAs: "-",
+    dataviewShowResultCount: true,
+    dataviewRefreshEnabled: false,
+    dataviewRefreshInterval: 2500,
     runOutputHeightMode: "max",   // 代码块输出限高滚动(参考默认 max)
     runOutputMaxHeight: 320,
     tracetimeBlocks: true,        // 块级编辑时间标签默认开

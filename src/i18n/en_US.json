@@ -348,6 +348,8 @@
   "refreshSyncEmbeds": "Sync embeds: refresh embeds in current note",
   "openPropertyBrowser": "Property gallery",
   "openPropertyQuery": "Property query",
+  "openLmathSettings": "LMath plot settings",
+  "openDataviewSettings": "Dataview runtime settings",
   "openAbstractFolder": "Virtual folders",
   "openAbstractFolderSettings": "Virtual folder settings",
   "abstractFolderFocusSearch": "Virtual folders: focus search",

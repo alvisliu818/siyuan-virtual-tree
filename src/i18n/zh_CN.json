@@ -348,6 +348,8 @@
   "refreshSyncEmbeds": "同步嵌入：刷新当前文档嵌入",
   "openPropertyBrowser": "属性画廊",
   "openPropertyQuery": "属性查询",
+  "openLmathSettings": "LMath 图块设置",
+  "openDataviewSettings": "Dataview 运行设置",
   "openAbstractFolder": "虚拟文件夹",
   "openAbstractFolderSettings": "虚拟文件夹设置",
   "abstractFolderFocusSearch": "虚拟文件夹：聚焦搜索框",
