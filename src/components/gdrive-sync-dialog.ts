@@ -51,7 +51,7 @@ export function openGdriveSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-gd-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-gd-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-gd-root" placeholder="/data/笔记、E:\\Notes 或 shared://Download/SiYuan" /></div>
                             <div class="syfe-gitrepo__field">
                                 <span>Folder ID</span>
                                 <div style="display:flex;gap:6px;flex:1;min-width:0">

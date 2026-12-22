@@ -23,6 +23,8 @@
 import {getNativeRequire} from "./native-require";
 import {getWorkspacePath, toSystemPath} from "./system-path";
 import {isSiyuanPath, isKernelPath, basename, dirname, joinPath} from "./path";
+import {isSharedStoragePath, sharedStorageParent, sharedStorageChildVPath, sharedStorageRelPath} from "./shared-storage-path";
+import {sharedStat} from "../api/shared-storage";
 import {isBaiduPath} from "./baidu-path";
 import {isOneDrivePath} from "./onedrive-path";
 import {isOutlookPath} from "./outlook-path";
@@ -30,7 +32,7 @@ import {isImapPath} from "./imap-path";
 import {isGitRepoPath} from "./git-repo-path";
 import {isLibraryEntryRoot, libraryEntryNameOf} from "./library-path";
 import {removeLibraryEntry} from "../api/library";
-import {removeFile, readDir, readTextFile, writeFile, mkdir, renameFile} from "../api/file";
+import {removeFile, readDir, readTextFile, writeFile, mkdir, renameFile, moveEntry} from "../api/file";
 import {revealInSystemExplorer} from "./external-app";
 import {EXTERNAL_FOLDER_TRASH, workspaceRuntimeFolder} from "./external-storage";
 
@@ -269,6 +271,10 @@ function mirrorPath(origin: string): string {
     if (!ws) throw new Error("无法获取思源工作空间路径");
     const base = isNativeAvailable() ? pluginTrashRoot() : KERNEL_TRASH_ROOT;
     let sys = origin;
+    if (isSharedStoragePath(origin)) {
+        // 共享文件夹:shared://Download/a.md → <trash>/external/shared/Download/a.md
+        return base + "/external/shared/" + (sharedStorageRelPath(origin) || "root");
+    }
     if (isKernelPath(origin)) {
         sys = toSystemPath(origin, ws).replace(/\\/g, "/");
         const dataRoot = (ws.replace(/[\\/]+$/, "") + "/data").replace(/\\/g, "/");
@@ -431,6 +437,26 @@ export async function deleteToTrash(path: string, isDir: boolean, opts?: DeleteO
     if (isOneDrivePath(path)) {
         await removeFile(path);
         return {mode: "plugin", note: "OneDrive 文件已删除,可在 OneDrive 回收站找回"};
+    }
+
+    // 共享文件夹(Android shared://):数据在公共存储,不能用内核 rename 进回收站;
+    // 统一跨后端移入插件回收站(复制到回收站后删源),恢复时再复制回 shared://。
+    if (isSharedStoragePath(path)) {
+        const exists = (await sharedStat(path))?.exists;
+        if (!exists) throw new Error(`文件不存在: ${path}`);
+        const mirror = await resolveCollision(mirrorPath(path), true);
+        await moveEntry(path, dirname(mirror), isDir);
+        const idx = await loadIndex();
+        idx.entries.unshift({
+            id: "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            origin: path,
+            trashPath: mirror,
+            isDir,
+            time: Date.now(),
+        });
+        if (idx.entries.length > 500) idx.entries.length = 500;
+        await saveIndex();
+        return {mode: "plugin", note: "已移入插件回收站(可在回收站中恢复)"};
     }
 
     if (isGitRepoPath(path)) {
@@ -711,12 +737,21 @@ export async function restoreFromTrash(id: string): Promise<{origin: string; res
 
     let dest: string;
     if (kernel) {
-        if (!isKernelPath(e.origin)) throw new Error("移动端无法恢复工作空间外的条目,请在桌面端操作");
-        dest = e.origin;
-        if (await pathExists(dest, true)) {
-            dest = joinPath(dirname(dest), basename(dest) + " (恢复 " + restoreStamp() + ")");
+        if (isSharedStoragePath(e.origin)) {
+            dest = e.origin;
+            if ((await sharedStat(dest))?.exists) {
+                dest = sharedStorageChildVPath(sharedStorageParent(dest), basename(dest) + " (恢复 " + restoreStamp() + ")");
+            }
+            await moveEntry(e.trashPath, sharedStorageParent(dest), e.isDir);
+        } else if (isKernelPath(e.origin)) {
+            dest = e.origin;
+            if (await pathExists(dest, true)) {
+                dest = joinPath(dirname(dest), basename(dest) + " (恢复 " + restoreStamp() + ")");
+            }
+            await movePath(e.trashPath, dest, true);
+        } else {
+            throw new Error("移动端无法恢复工作空间外的条目,请在桌面端操作");
         }
-        await movePath(e.trashPath, dest, true);
     } else {
         const f = getFs();
         const pth = getPathMod();

@@ -33,6 +33,8 @@ import {saveConfig} from "../utils/config";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lsNotebooks} from "../api/file";
+import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
+import {openSharedStorageDialog} from "./shared-storage-dialog";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -54,9 +56,10 @@ function openMobileRootPicker(initial: string, onPick: (path: string) => void): 
                 <div class="syfe-odpicker__list" id="syfe-odpicker-list">正在读取笔记本…</div>
                 <div class="syfe-gitrepo__actions">
                     <button class="b3-button b3-button--text" id="syfe-odpicker-whole">整个工作空间(/data/)</button>
+                    <button class="b3-button b3-button--outline" id="syfe-odpicker-shared" style="${isSharedStorageBridgeAvailable() ? "" : "display:none"}">共享文件夹…</button>
                     <button class="b3-button b3-button--outline" id="syfe-odpicker-use">使用此路径</button>
                 </div>
-                <div class="syfe-bdpan__hint">移动端只能同步内核可访问的路径(以 /data/ 开头)。建议选一个笔记本目录，避免把插件与配置目录一起同步。</div>
+                <div class="syfe-bdpan__hint">移动端可同步内核可访问的路径(以 /data/ 开头),或 Android 共享文件夹路径(shared://Download/... 等,文件直接写入公共目录),也可点「共享文件夹…」选择。建议选一个笔记本目录，避免把插件与配置目录一起同步。</div>
             </div>`,
     });
     const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
@@ -65,13 +68,26 @@ function openMobileRootPicker(initial: string, onPick: (path: string) => void): 
 
     const usePath = (): void => {
         const path = pathInput.value.trim().replace(/\\/g, "/").replace(/\/+$/, "");
-        if (!path || !/^\/data(\/|$)/.test(path)) {
-            showMessage("移动端同步目录必须以 /data/ 开头", 3500, "error");
+        if (!path || !(/^\/data(\/|$)/.test(path) || /^shared:\/\//i.test(path))) {
+            showMessage("移动端同步目录须以 /data/ 开头,或为共享文件夹路径 shared://...", 3500, "error");
             return;
         }
         onPick(path);
         dialog.destroy();
     };
+
+    const sharedBtn = q("#syfe-odpicker-shared");
+    sharedBtn.addEventListener("click", () => {
+        openSharedStorageDialog({
+            title: "选择本端同步目录(共享文件夹)",
+            startPath: /^shared:\/\//i.test(pathInput.value.trim()) ? pathInput.value.trim() : undefined,
+            onPicked: (vPath) => {
+                pathInput.value = vPath;
+                onPick(vPath);
+                dialog.destroy();
+            },
+        });
+    });
 
     listEl.addEventListener("click", (e: MouseEvent) => {
         const item = (e.target as HTMLElement).closest("[data-path]") as HTMLElement | null;
@@ -127,7 +143,7 @@ export function openOdSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field fn__flex-1" id="syfe-od-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-root" placeholder="/data/笔记 或 E:\\Notes" /><button class="b3-button b3-button--outline" id="syfe-od-pick-root">选择…</button></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-root" placeholder="/data/笔记、E:\\Notes 或 shared://Download/SiYuan" /><button class="b3-button b3-button--outline" id="syfe-od-pick-root">选择…</button></div>
                             <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-od-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field fn__flex-1" id="syfe-od-remote" placeholder="onedrive://docs/backup" /><button class="b3-button b3-button--outline" id="syfe-od-pick-remote">浏览…</button></div>
                             <div class="syfe-gitrepo__field">
@@ -199,7 +215,7 @@ export function openOdSyncDialog(plugin: any): void {
                                 <b>首轮强制计划</b>:任务还没有同步基线时,自动/实时同步会跳过,必须先用「计划同步…」预览并执行一次,避免首次直接大范围写文件。<br />
                                 <b>实时同步</b>:桌面端监听本端目录,改动后 3.5 秒触发一次增量同步;
                                 只负责本机改动,远端改动仍由自动同步轮询拉取。<br />
-                                <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头)，可点「选择…」直接挑笔记本目录；云端经 Graph API 直连,
+                                <b>移动端</b>:本端目录须为工作空间内路径(以 /data/ 开头)或 Android 共享文件夹路径(shared://...)，可点「选择…」直接挑笔记本目录或共享文件夹；云端经 Graph API 直连,
                                 桌面/移动端行为一致。需先在「OneDrive」设置页完成账号授权。<br />
                                 <b>默认忽略</b>:桌面端任务会跳过设置里的「桌面端同步忽略路径」(默认 <code>data/external</code>,可在设置 → OneDrive 修改或留空关闭);移动端以它为根的任务不受影响。<br />
                                 <b>授权失效</b>:刷新令牌被微软拒绝(长期未用/改密/撤销)时,自动与实时同步会自动暂停,
@@ -386,7 +402,7 @@ export function openOdSyncDialog(plugin: any): void {
         // 移动端读不到盘符/共享存储,只允许工作空间内路径(如 /data/...、/external)
         const deviceRoot = deviceLocalRoot(t);
         if (isMobileFrontend() && !/^\//.test(deviceRoot)) {
-            showMessage("移动端本端目录须为工作空间内路径,如 /data/笔记 或 /external", 4000, "error");
+            showMessage("移动端本端目录须为工作空间内路径(如 /data/笔记、/external)或共享文件夹路径(如 shared://Download/SiYuan)", 4000, "error");
             return false;
         }
         const idx = tasks.findIndex(x => x.id === t.id);

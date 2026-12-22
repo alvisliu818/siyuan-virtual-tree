@@ -4,6 +4,17 @@ import {DirEntry} from "../types";
 import {isKernelPath, joinPath, basename, isSyFilePath} from "../utils/path";
 import {isBaiduPath} from "../utils/baidu-path";
 import {isOneDrivePath} from "../utils/onedrive-path";
+import {isSharedStoragePath} from "../utils/shared-storage-path";
+import {
+    sharedListDir,
+    sharedMkdir,
+    sharedReadBinaryFile,
+    sharedReadTextFile,
+    sharedRemove,
+    sharedRename,
+    sharedWriteBinaryFile,
+    sharedWriteTextFile,
+} from "./shared-storage";
 import {isOutlookPath} from "../utils/outlook-path";
 import {isImapPath} from "../utils/imap-path";
 import {imapListDir, imapReadFile} from "./imap-mail";
@@ -181,6 +192,8 @@ export async function readTextFile(path: string): Promise<string> {
     // 百度网盘路径走网盘接口下载
     if (isBaiduPath(path)) return decodeAuto(new Uint8Array(await bdDownloadFile(path)));
     if (isOneDrivePath(path)) return decodeAuto(new Uint8Array(await odDownloadFile(path)));
+    // Android 共享文件夹路径走 JSAndroid 桥接分块读取
+    if (isSharedStoragePath(path)) return sharedReadTextFile(path);
     if (isOutlookPath(path)) {
         const r = await mailReadFile(path);
         return typeof r === "string" ? r : decodeAuto(new Uint8Array(r));
@@ -210,6 +223,7 @@ export async function readBinaryFile(path: string): Promise<ArrayBuffer> {
     // 百度网盘路径走网盘接口下载
     if (isBaiduPath(path)) return bdDownloadFile(path);
     if (isOneDrivePath(path)) return odDownloadFile(path);
+    if (isSharedStoragePath(path)) return sharedReadBinaryFile(path);
     if (isOutlookPath(path)) {
         const r = await mailReadFile(path);
         return typeof r === "string" ? new TextEncoder().encode(r).buffer : r;
@@ -252,6 +266,11 @@ export async function writeFile(path: string, content: string): Promise<void> {
         queueVersionOnWrite(path, content);
         return;
     }
+    if (isSharedStoragePath(path)) {
+        await sharedWriteTextFile(path, content);
+        queueVersionOnWrite(path, content);
+        return;
+    }
     if (isGitRepoPath(path)) {
         await gitUploadFile(path, new TextEncoder().encode(content));
         queueVersionOnWrite(path, content);
@@ -289,6 +308,7 @@ export async function writeBinaryFile(path: string, data: ArrayBuffer | Uint8Arr
     if (isSyFilePath(path)) throw new Error(".sy 是思源原生文档，不能由本插件直接写入；请使用思源自己的编辑器，或改用 .md 文件");
     // 百度网盘路径走 precreate/分片/create 上传(覆盖)
     if (isOneDrivePath(path)) return odUploadFile(path, data instanceof Uint8Array ? data : new Uint8Array(data));
+    if (isSharedStoragePath(path)) return sharedWriteBinaryFile(path, data);
     if (isBaiduPath(path)) {
         const bytes = data instanceof Uint8Array ? new Uint8Array(data) : new Uint8Array(data);
         return bdUploadFile(path, bytes);
@@ -393,6 +413,7 @@ export async function mkdir(path: string): Promise<void> {
     // 百度网盘路径走网盘建目录接口
     if (isBaiduPath(path)) return bdCreateDir(path);
     if (isOneDrivePath(path)) return odCreateDir(path);
+    if (isSharedStoragePath(path)) return sharedMkdir(path);
     if (isGitRepoPath(path)) return gitCreateDir(path);
     if (!isKernelPath(path)) return nativeMkdir(path);
     const fd = new FormData();
@@ -432,6 +453,7 @@ export async function readDir(path: string): Promise<DirEntry[]> {
     // 百度网盘路径走网盘列目录接口(条目自带 bdpan:// 子路径)
     if (isBaiduPath(path)) return bdListDir(path);
     if (isOneDrivePath(path)) return odListDir(path);
+    if (isSharedStoragePath(path)) return sharedListDir(path);
     if (isImapPath(path)) return imapListDir(path);
     if (isOutlookPath(path)) return mailListDir(path);
     if (isBmarksPath(path)) return linkMountReadDir(path);
@@ -480,6 +502,12 @@ export async function renameFile(path: string, newPath: string): Promise<void> {
     // 百度网盘路径走网盘改名接口(仅同目录改名)
     if (isBaiduPath(path)) return bdRename(path, newPath);
     if (isOneDrivePath(path)) return odRename(path, newPath);
+    if (isSharedStoragePath(path) || isSharedStoragePath(newPath)) {
+        if (!isSharedStoragePath(path) || !isSharedStoragePath(newPath)) {
+            throw new Error("共享文件夹路径只能在共享文件夹内部重命名,跨位置请使用移动/复制");
+        }
+        return sharedRename(path, newPath);
+    }
     if (isGitRepoPath(path)) return gitRename(path, newPath);
     if (!isKernelPath(path)) return nativeRenameFile(path, newPath);
     await postJSON("/api/file/renameFile", {path, newPath});
@@ -497,6 +525,7 @@ export async function removeFile(path: string, path2?: string): Promise<void> {
     // 百度网盘路径走网盘删除接口(目录递归删除,进回收站)
     if (isBaiduPath(path)) return bdRemove(path);
     if (isOneDrivePath(path)) return odRemove(path);
+    if (isSharedStoragePath(path)) return sharedRemove(path);
     if (isGitRepoPath(path)) return gitRemove(path);
     if (!isKernelPath(path)) return nativeRemoveFile(path);
     await postJSON("/api/file/removeFile", {path});
@@ -513,6 +542,11 @@ export async function copyFile(src: string, dest: string): Promise<void> {
     }
     if (isGitRepoPath(src) || isGitRepoPath(dest)) {
         throw new Error("Git 仓库暂不支持复制,请在仓库网页端操作");
+    }
+    // 共享文件夹路径(任一端):走通用读写原语复制(内核/原生/共享之间都能互通)
+    if (isSharedStoragePath(src) || isSharedStoragePath(dest)) {
+        await writeBinaryFile(dest, await readBinaryFile(src));
+        return;
     }
     if (!isKernelPath(src)) return nativeCopyFile(src, dest);
     // 内核 /api/file/copyFile 仅限 assets/ 路径,任意工作空间文件用读写原语复制
@@ -567,7 +601,10 @@ export async function copyEntry(src: string, destDir: string, isDir: boolean): P
     assertLocalBackend(destDir);
     const dest = joinPath(destDir, basename(src));
     assertDestValid(src, dest, isDir);
-    if (!isDir && isKernelPath(src) && isKernelPath(dest)) {
+    if (isSharedStoragePath(src) || isSharedStoragePath(dest)) {
+        if (isDir) await copyTree(src, dest);
+        else await copyFile(src, dest);
+    } else if (!isDir && isKernelPath(src) && isKernelPath(dest)) {
         await copyFile(src, dest);
     } else if (!isKernelPath(src) && !isKernelPath(dest)) {
         await nativeCopyFile(src, dest);
@@ -591,6 +628,16 @@ export async function moveEntry(src: string, destDir: string, isDir: boolean): P
             throw new Error("OneDrive 暂不支持与本地目录之间直接移动,请使用官方客户端或先下载再上传");
         }
         await odRename(src, dest);
+        return dest;
+    }
+    // 共享文件夹:两端都在共享文件夹内走 rename;跨后端(工作空间/系统目录 ↔ 共享文件夹)用 复制+删源
+    if (isSharedStoragePath(src) || isSharedStoragePath(dest)) {
+        if (isSharedStoragePath(src) && isSharedStoragePath(dest)) {
+            await sharedRename(src, dest);
+        } else {
+            await copyTree(src, dest);
+            await removeFile(src);
+        }
         return dest;
     }
     if (isKernelPath(src) && isKernelPath(dest)) {

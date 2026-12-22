@@ -6,6 +6,7 @@ import {isWeblinkPath, isBmarksPath} from "./link-mount";
 import {isActionPath} from "./action-mount";
 import {GITEE_PREFIX, GITHUB_PREFIX, isGitRepoPath} from "./git-repo-path";
 import {isMergePath} from "./merge-mount";
+import {isSharedStoragePath, normalizeSharedStorageVPath} from "./shared-storage-path";
 
 // 思源虚拟路径根(放在这里由 constants.ts 引用,避免 path.ts → constants.ts 的循环依赖)
 export const SIYUAN_ROOT = "/data";
@@ -59,7 +60,7 @@ export function extname(path: string): string {
 // 是否为远程虚拟路径(百度网盘 / GitHub / Gitee):没有本地文件系统实体,
 // 全文搜索、wikilink 索引、资源管理器定位等本地能力必须跳过
 export function isRemotePath(path: string): boolean {
-    return isMergePath(path) || isBaiduPath(path) || isGitRepoPath(path) || isOneDrivePath(path) || isOutlookPath(path) || isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path);
+    return isMergePath(path) || isBaiduPath(path) || isGitRepoPath(path) || isOneDrivePath(path) || isSharedStoragePath(path) || isOutlookPath(path) || isWeblinkPath(path) || isBmarksPath(path) || isActionPath(path) || isImapPath(path);
 }
 
 /**
@@ -156,6 +157,7 @@ export function pathDepth(path: string): number {
 export function normalizePath(path: string): string {
     if (!path || path === "/" || path === "") return SIYUAN_ROOT;
     // 远程虚拟路径(bdpan://、github://、gitee://)不是文件系统路径,补 /data 前缀会彻底失效
+    if (isSharedStoragePath(path)) return normalizeSharedStorageVPath(path);
     if (path.startsWith(BDPAN_PREFIX) || path.startsWith(GITHUB_PREFIX) || path.startsWith(GITEE_PREFIX)) {
         return path.replace(/\/+$/, "");
     }

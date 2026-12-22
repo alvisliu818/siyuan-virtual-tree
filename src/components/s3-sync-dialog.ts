@@ -48,7 +48,7 @@ export function openS3SyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-s3-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-s3-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-s3-root" placeholder="/data/笔记、E:\\Notes 或 shared://Download/SiYuan" /></div>
                             <div class="syfe-gitrepo__field"><span>Endpoint</span><input class="b3-text-field" id="syfe-s3-endpoint" placeholder="https://s3.us-east-1.amazonaws.com 或 http://127.0.0.1:9000" /></div>
                             <div class="syfe-gitrepo__field"><span>Region</span><input class="b3-text-field" id="syfe-s3-region" placeholder="us-east-1" /></div>
                             <div class="syfe-gitrepo__field"><span>Bucket</span><input class="b3-text-field" id="syfe-s3-bucket" /></div>

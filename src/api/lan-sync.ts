@@ -28,6 +28,17 @@ import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns} from "../utils/sync-path-filter";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
+import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
+import {
+    sharedListDir,
+    sharedReadBinaryFile,
+    sharedReadRange,
+    sharedRemove,
+    sharedRename,
+    sharedStat,
+    sharedWriteBinaryFile,
+    sharedWriteRange,
+} from "./shared-storage";
 import {parseLanSharedRoots, serializeLanSharedRoots, type LanSharedRoot} from "../utils/lan-shared-roots";
 import {isMobileFrontend} from "../utils/platform";
 import {detailLog} from "../utils/lan-detail-log";
@@ -2452,10 +2463,12 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     // 按本机平台取根:同一份配置里桌面端/移动端各有一份目录
     const root = deviceLocalRoot(task);
     if (!root) throw new Error(`任务「${taskId}」没有配置本机目录`);
+    // 共享文件夹本机任务走共享存储桥接,其余移动端任务走内核 API
+    const localFs = isSharedStoragePath(root) ? sharedSyncFs : kernelSyncFs;
     let rel = "";
     if (op === "list") {
         try {
-            return {files: await kernelSyncFs.scan(root, r => relPathAllowed(task, r))};
+            return {files: await localFs.scan(root, r => relPathAllowed(task, r))};
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
@@ -2469,7 +2482,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     // stat:拉取前问一次真实体积(内核 readDir 不带 size,只有这里能拿到准确值)
     if (op === "stat") {
         try {
-            const st = await kernelSyncFs.stat(root, rel);
+            const st = await localFs.stat(root, rel);
             return {
                 size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
                 mtimeMs: st?.mtimeMs || 0,
@@ -2482,13 +2495,13 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     // 时无法定位是哪个文件,排障成本极高。
     try {
         if (op === "read") {
-            const buf = await kernelSyncFs.read(root, rel);
-            const st = await kernelSyncFs.stat(root, rel);
+            const buf = await localFs.read(root, rel);
+            const st = await localFs.stat(root, rel);
             return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
         }
         if (op === "write") {
-            await kernelSyncFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
-            const st = await kernelSyncFs.stat(root, rel);
+            await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
+            const st = await localFs.stat(root, rel);
             return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
         }
         // ----- 分块写入 -----
@@ -2568,8 +2581,8 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 }
                 const blob = await st.fileHandle.getFile();
                 if (blob.size !== st.size) throw new Error(`分段落盘体积不符 ${blob.size}/${st.size}`);
-                if (!kernelSyncFs.writeBlob) throw new Error("当前环境不支持大文件写入本地目录");
-                await kernelSyncFs.writeBlob(root, rel, blob, mtimeFinal);
+                if (!localFs.writeBlob) throw new Error("当前环境不支持大文件写入本地目录");
+                await localFs.writeBlob(root, rel, blob, mtimeFinal);
                 await dropAgentPartial(key);
                 // 不能用 stat 兜底 readBinaryFile 回读体积:大文件会整份读进手机内存。
                 // 体积直接用已知的 st.size,mtime 从父目录 readDir 读(拿不到就用写入时传入的 mtime)。
@@ -2586,10 +2599,10 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 return {ok: true, size: st.size, mtimeMs: mtimeOut};
             }
             const hash = await sha256Hex(st.buf);
-            if (kernelSyncFs.writeBytes) await kernelSyncFs.writeBytes(root, rel, st.buf, mtimeFinal);
-            else await kernelSyncFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal);
+            if (localFs.writeBytes) await localFs.writeBytes(root, rel, st.buf, mtimeFinal);
+            else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal);
             await dropAgentPartial(key);
-            const st2 = await kernelSyncFs.stat(root, rel);
+            const st2 = await localFs.stat(root, rel);
             return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
         }
         if (op === "writeAbort") {
@@ -2898,17 +2911,195 @@ const kernelSyncFs: SyncFs = {
     },
 };
 
-// 选后端:桌面端优先原生(任意路径);移动端强制内核后端且要求工作空间内核路径
-// (OneDrive 同步等外部引擎复用)。task 上可能按平台存了两份目录,这里统一按本机平台取。
+// ===== 共享文件夹后端(Android 共享存储:shared://...) =====
+// 移动端把同步数据落到公共目录(如 shared://Download/SiYuan):文件经 JSAndroid 桥接读写,
+// 分块传输 + 断点续传与原生后端一致,其它 App / 电脑(模拟器共享目录)也能直接看到。
+function sharedPartRelPath(rel: string, total: number, mtimeMs: number): string {
+    return rel + `.lansync-part-${total}-${Math.round(mtimeMs || 0)}`;
+}
+
+const sharedSyncFs: SyncFs = {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
+        try {
+            await sharedListDir(root);
+        } catch (e) {
+            // 首次同步前目录可能还不存在:向上找第一个能列出的祖先,祖先里没有下一级 = 尚未创建,视为空目录
+            let anchor = root;
+            let parentListed = false;
+            for (let i = 0; i < 12; i++) {
+                const parent = sharedStorageParent(anchor);
+                if (!parent || parent === anchor) break;
+                try {
+                    const siblings = await sharedListDir(parent);
+                    parentListed = !siblings.some(it => (it.name || "") === basename(anchor));
+                    break;
+                } catch {
+                    anchor = parent;
+                }
+            }
+            if (!parentListed) {
+                throw new Error(`本地同步目录不存在或无法读取：「${root}」${(e as Error)?.message ? `（${(e as Error).message}）` : ""}`);
+            }
+            return {};
+        }
+        const out: Record<string, FileMeta> = {};
+        let count = 0;
+        markAgentScan({running: true, dir: "", files: 0, startedAt: Date.now()});
+        const walk = async (dir: string, rel: string): Promise<void> => {
+            if (count >= MAX_SCAN_FILES) return;
+            onScan?.(rel || "/", count);
+            markAgentScan({dir: rel || "/", files: count});
+            let entries: DirEntry[];
+            try {
+                entries = await sharedListDir(dir);
+            } catch {
+                return;
+            }
+            for (const e of entries || []) {
+                if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
+                const childRel = rel ? rel + "/" + e.name : e.name;
+                if (isKernelInternalRel(childRel)) continue;
+                if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
+                if (e.isDir) {
+                    await walk(joinPath(dir, e.name), childRel);
+                    continue;
+                }
+                count++;
+                const updated = Number((e as any).updated);
+                out[childRel] = {
+                    size: sizeKnown(Number(e.size)) ? Number(e.size) : SIZE_UNKNOWN,
+                    mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
+                };
+            }
+        };
+        await walk(root, "");
+        markAgentScan({running: false, dir: "", files: Object.keys(out).length});
+        // 与内核后端同口径:只对「基线里有哈希、当前 size/mtime 变了」的小文件重算哈希
+        const hashJobs = Object.entries(out).filter(([rel, m]) => {
+            if (m.size > HASH_MAX_BYTES || !hints) return false;
+            const hint = hints[rel];
+            if (!hint || !hint.hash) return false;
+            return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
+        });
+        for (const [rel, meta] of hashJobs) {
+            try {
+                const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
+                if (buf.length === meta.size) {
+                    const hash = await sha256Hex(buf);
+                    if (hash) out[rel] = {...meta, hash};
+                }
+            } catch { /* 单文件读失败:回退 size+mtime */ }
+        }
+        return out;
+    },
+    async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
+        const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
+        return {dataBase64: bytesToBase64(buf), size: buf.length};
+    },
+    async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
+        await sharedWriteBinaryFile(joinPath(root, rel), decodeBase64(dataBase64), mtimeMs);
+    },
+    async writeBytes(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void> {
+        await sharedWriteBinaryFile(joinPath(root, rel), data, mtimeMs);
+    },
+    async writeBlob(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void> {
+        const buf = new Uint8Array(await blob.arrayBuffer());
+        await sharedWriteBinaryFile(joinPath(root, rel), buf, mtimeMs);
+    },
+    async stat(root: string, rel: string): Promise<FileMeta | null> {
+        try {
+            const st = await sharedStat(joinPath(root, rel));
+            if (!st || !st.exists || st.isDir) return null;
+            return {
+                size: st.size,
+                mtimeMs: st.mtimeMs > 0 ? st.mtimeMs : Math.floor(Date.now() / 1000) * 1000,
+            };
+        } catch {
+            return null;
+        }
+    },
+    async remove(root: string, rel: string): Promise<void> {
+        const full = joinPath(root, rel);
+        let isDir = false;
+        try {
+            const st = await sharedStat(full);
+            isDir = !!st?.isDir;
+        } catch { /* 按文件处理 */ }
+        await deleteToTrash(full, isDir, {forcePluginTrash: true});
+    },
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
+        const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
+        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total};
+    },
+    async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {
+        try {
+            const st = await sharedStat(joinPath(root, sharedPartRelPath(rel, total, mtimeMs)));
+            if (!st || !st.exists || st.isDir) return 0;
+            return st.size;
+        } catch {
+            return 0;
+        }
+    },
+    async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
+        const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
+        return await sharedWriteRange(partVPath, offset, decodeBase64(dataBase64), 0);
+    },
+    async commitPart(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta> {
+        const full = joinPath(root, rel);
+        const partRel = sharedPartRelPath(rel, total, mtimeMs);
+        const partVPath = joinPath(root, partRel);
+        // 目标已存在先删掉(桥接 rename 不覆盖已有目标)
+        try {
+            const cur = await sharedStat(full);
+            if (cur?.exists) await sharedRemove(full);
+        } catch { /* 目标不存在 */ }
+        try {
+            await sharedRename(partVPath, full);
+        } catch (e) {
+            // 断点文件不存在等:给出更明确的错误
+            throw new Error(`完成分片写入失败 ${rel}: ${(e as Error)?.message || e}`);
+        }
+        // 清理同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
+        try {
+            const parent = sharedStorageParent(full);
+            const baseName = basename(full) + ".lansync-part-";
+            const entries = await sharedListDir(parent);
+            for (const e of entries) {
+                if (e.name.startsWith(baseName) && e.name !== basename(partVPath)) {
+                    try {
+                        await sharedRemove(joinPath(parent, e.name));
+                    } catch { /* 忽略单个清理失败 */ }
+                }
+            }
+        } catch { /* 清理失败不影响同步 */ }
+        const st = await sharedStat(full);
+        if (!st || !st.exists) throw new Error(`写入后读取状态失败: ${rel}`);
+        return {size: st.size, mtimeMs: st.mtimeMs > 0 ? st.mtimeMs : (mtimeMs || Date.now())};
+    },
+    async dropPart(root: string, rel: string, total: number, mtimeMs: number): Promise<void> {
+        try {
+            const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
+            const st = await sharedStat(partVPath);
+            if (st?.exists) await sharedRemove(partVPath);
+        } catch { /* 忽略 */ }
+    },
+};
+
+// 选后端:共享文件夹路径走 Android 共享存储桥接;桌面端优先原生(任意路径);
+// 移动端其余情况强制内核后端且要求工作空间内核路径(OneDrive 同步等外部引擎复用)。
+// task 上可能按平台存了两份目录,这里统一按本机平台取。
 export function pickSyncFs(task: PlatformScopedRoot): {fs: SyncFs; root: string} {
     const root = deviceLocalRoot(task);
+    if (isSharedStoragePath(root)) {
+        return {fs: sharedSyncFs, root: normalizeSharedStorageVPath(root)};
+    }
     if (isNativeFsAvailable() && !isMobileFrontend()) {
         return {fs: nativeSyncFs, root: resolveRootAbs(root)};
     }
     if (isKernelPath(root)) {
         return {fs: kernelSyncFs, root};
     }
-    throw new Error("移动端同步目录必须是工作空间内的内核路径(以 / 开头,如 /data/xxx 或 /external)");
+    throw new Error("移动端同步目录必须是工作空间内的内核路径(以 / 开头,如 /data/xxx 或 /external)或共享文件夹路径(如 shared://Download/SiYuan)");
 }
 
 // ===== 基线快照(跨窗口共享,存插件存储) =====

@@ -48,7 +48,7 @@ export function openDropboxSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-db-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-db-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-db-root" placeholder="/data/笔记、E:\\Notes 或 shared://Download/SiYuan" /></div>
                             <div class="syfe-gitrepo__field"><span>远端目录</span><input class="b3-text-field" id="syfe-db-remote" placeholder="/notes（Dropbox 内路径，空 = 根目录）" /></div>
                             <div class="syfe-gitrepo__field"><span>Access Token</span><input class="b3-text-field" id="syfe-db-token" type="password" autocomplete="off" placeholder="Dropbox App Console 生成的短期令牌" /></div>
                             <div class="syfe-gitrepo__field"><span>Refresh Token</span><input class="b3-text-field" id="syfe-db-refresh" type="password" autocomplete="off" placeholder="可选；与 App Key/Secret 一起自动续期" /></div>

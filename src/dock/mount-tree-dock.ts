@@ -24,6 +24,8 @@ import {loadBlockDisplayModes, blockDisplayMode, setBlockDisplayMode} from "../u
 import {copyText, revealInFileTree, pickMountTargetDialog, showFileTreeMenu, findTreeRootEl, createNewFile, createNewFolder, buildFileTreeActions} from "../components/file-tree";
 import {openBaiduPanDialog} from "../components/baidu-pan-dialog";
 import {openOneDriveDialog} from "../components/onedrive-dialog";
+import {openSharedStorageDialog} from "../components/shared-storage-dialog";
+import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openOutlookMailDialog} from "../components/outlook-mail-dialog";
 import {openImapMailDialog} from "../components/imap-mail-dialog";
 import {isNodeModulesAvailable} from "../utils/native-require";
@@ -2793,6 +2795,19 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             });
                         },
                     },
+                    // Android 共享文件夹(shared://,经 JSAndroid 桥接读写):仅桥接可用时显示
+                    ...(isSharedStorageBridgeAvailable() ? [{
+                        icon: "iconFolder",
+                        label: `挂载共享文件夹${where}`,
+                        click: () => {
+                            openSharedStorageDialog({
+                                title: where ? `挂载共享文件夹到「${where}」` : "挂载共享文件夹到虚拟文档树",
+                                onPicked: (vPath: string, label: string) => {
+                                    void uidOf().then(uid => mountPayload(plugin, {kind: "file", name: label, path: vPath, isDir: true}, uid));
+                                },
+                            });
+                        },
+                    }] : []),
                     // Outlook 邮箱(readDir 原生支持 outlook:// 路径;只读源,邮件为 .md 只读文件)
                     {
                         icon: "iconMail",

@@ -49,7 +49,7 @@ export function openWebdavSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-wd-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-wd-root" placeholder="/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-wd-root" placeholder="/data/笔记、E:\\Notes 或 shared://Download/SiYuan" /></div>
                             <div class="syfe-gitrepo__field"><span>WebDAV 地址</span><input class="b3-text-field" id="syfe-wd-url" placeholder="https://example.com/remote.php/dav/files/me/notes/" /></div>
                             <div class="syfe-gitrepo__field"><span>用户名</span><input class="b3-text-field" id="syfe-wd-user" autocomplete="username" /></div>
                             <div class="syfe-gitrepo__field"><span>密码</span><input class="b3-text-field" id="syfe-wd-pass" type="password" autocomplete="current-password" placeholder="Basic 认证密码/应用密码" /></div>

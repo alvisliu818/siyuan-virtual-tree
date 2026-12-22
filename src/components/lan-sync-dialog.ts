@@ -33,6 +33,8 @@ import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
 import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
+import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
+import {openSharedStorageDialog} from "./shared-storage-dialog";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -68,7 +70,7 @@ export function openLanSyncDialog(plugin: any): void {
                     <div class="syfe-lansync__main">
                         <div class="syfe-gitrepo__sec">
                             <div class="syfe-gitrepo__field"><span>名称</span><input class="b3-text-field" id="syfe-ls-name" /></div>
-                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="移动端:/data/笔记 或 /external;桌面端:/data/笔记 或 E:\\Notes" /></div>
+                            <div class="syfe-gitrepo__field"><span>本端目录</span><input class="b3-text-field" id="syfe-ls-root" placeholder="移动端:/data/笔记、/external 或 shared://Download/SiYuan;桌面端:/data/笔记 或 E:\\Notes" style="flex:1" /><button class="b3-button b3-button--outline" id="syfe-ls-root-shared" style="display:none" title="选择 Android 共享文件夹(下载目录等)作为本端目录">共享文件夹…</button></div>
                             <div class="syfe-gitrepo__field"><span></span><span class="syfe-lansync__hint" id="syfe-ls-root-scope"></span></div>
                             <div class="syfe-gitrepo__field"><span>对端地址</span><input class="b3-text-field" id="syfe-ls-url" placeholder="http://192.168.1.20:39099" /></div>
                             <div class="syfe-gitrepo__field">
@@ -152,7 +154,8 @@ export function openLanSyncDialog(plugin: any): void {
                                 <b>同步内容</b>:任务上方可选择一份已有配置，或点「新建…」现场创建；
                                 配置库与 OneDrive 共用（设置 → OneDrive → 同步内容）。仅当本端根覆盖整个工作空间或 data 根时生效,
                                 笔记与附件始终同步,配置/外观/书签/插件文件/插件数据需在该配置里勾选后才同步。<br />
-                                <b>移动端</b>:本端目录须为工作空间内路径(如 <code>/data/笔记</code>、<code>/external</code>),文件经思源内核 API 读写;
+                                <b>移动端</b>:本端目录可为工作空间内路径(如 <code>/data/笔记</code>、<code>/external</code>),也可点「共享文件夹…」选择 Android 共享目录
+                                (<code>shared://Download/SiYuan</code> 等,文件写在公共存储里,其它 App 与电脑可直接访问);
                                 服务端仅桌面端可开,对端地址填桌面端 IP。<br />
                                 <b>按设备保存</b>:桌面端和移动端各存一份本端目录(配置仍随官方同步整份传递),在手机改目录不会改到电脑端。<br />
                                 <b>路径映射</b>:桌面端填盘符目录(如 <code>E:\HOME\BaiduSyncdisk\test</code>)时,移动端自动映射成
@@ -210,6 +213,19 @@ export function openLanSyncDialog(plugin: any): void {
     q("#syfe-ls-exclude-tree").addEventListener("click", () => pickScopeTree("exclude"));
 
     const mobile = isMobileFrontend();
+    if (isSharedStorageBridgeAvailable()) {
+        const sharedBtn = q("#syfe-ls-root-shared") as HTMLButtonElement;
+        sharedBtn.style.display = "";
+        sharedBtn.addEventListener("click", () => {
+            openSharedStorageDialog({
+                title: "选择局域网同步本端目录(共享文件夹)",
+                startPath: /^shared:\/\//i.test(inputOf("#syfe-ls-root").value.trim()) ? inputOf("#syfe-ls-root").value.trim() : undefined,
+                onPicked: (vPath) => {
+                    inputOf("#syfe-ls-root").value = vPath;
+                },
+            });
+        });
+    }
     if (!lanEncryptionSupported()) {
         const enc = q("#syfe-ls-encrypt") as HTMLInputElement;
         enc.disabled = true;
@@ -368,7 +384,7 @@ export function openLanSyncDialog(plugin: any): void {
         }
         if (!deviceLocalRoot(t)) {
             showMessage(isMobileFrontend()
-                ? "请填写本端目录:移动端填工作空间内路径,如 /data/笔记 或 /external"
+                ? "请填写本端目录:移动端填工作空间内路径(如 /data/笔记 或 /external)或共享文件夹路径(如 shared://Download/SiYuan)"
                 : "请填写本端目录:/data/笔记 或本机路径 E:\\Notes", 4000, "error");
             return;
         }
