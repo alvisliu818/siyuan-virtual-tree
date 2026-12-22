@@ -642,6 +642,7 @@ function json(res: any, code: number, data: any): void {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+        "Access-Control-Allow-Private-Network": "true",
     };
     const secret = (res as any).__lansyncEncSecret;
     if (secret) {
@@ -787,6 +788,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
     const query = new URLSearchParams(url.split("?")[1] || "");
+    // 跨源预检不带令牌，且浏览器/WebView 只认 2xx 的 OPTIONS 响应；必须放在鉴权之前
+    if (req.method === "OPTIONS") {
+        json(res, 200, {ok: true});
+        return;
+    }
     const token = String(req.headers["x-lansync-token"] || "");
     if (!serverToken || token !== serverToken) {
         json(res, 401, {error: "令牌不匹配"});
@@ -817,11 +823,6 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return true;
     };
-
-    if (req.method === "OPTIONS") {
-        json(res, 200, {ok: true});
-        return;
-    }
 
     if (pathname === "/api/lan-sync/ping" && req.method === "GET") {
         json(res, 200, {
