@@ -71,3 +71,7 @@ tools/_cm-gutter.js
 tools/probe-gutter-*.js
 tools/probe-overflow-chain.js
 tools/probe-widest.js
+
+# markdown 文档由外层私有仓库 E:\HOME\Code 管理,公开仓库仅保留根 README.md
+*.md
+!/README.md
