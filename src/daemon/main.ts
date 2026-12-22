@@ -126,6 +126,285 @@ function log(msg: string): void {
 
 log(`daemon start pid=${process.pid} version=${VERSION} workspace=${args.workspace} idle=${args.idleMinutes} tray=${args.tray}`);
 
+// ===== 单实例守卫 =====
+// 同一工作空间（同一 dataDir）只允许一个 daemon 存活。否则两个实例会互相覆盖
+// daemon.json、各起一个托盘/OCR worker/同步任务，前端也说不清连到了哪一个。
+//
+// 规则：
+// 1) daemon.json 里登记的实例活着且 kernelPort 相同 → 重复启动，本实例直接退出；
+// 2) 登记实例活着但 kernelPort 不同（思源重启换了端口）→ 请旧实例退出，等它真正
+//    结束后再接管（否则旧实例会一直躲在新实例后面）；
+// 3) 并发启动靠 daemon.lock（O_EXCL 原子创建）串行化，只有一个能抢到锁并继续监听；
+// 4) 持锁进程已退出或长时间没有健康响应时清理过期锁，避免崩溃/僵尸锁卡死启动。
+const lockFile = path.join(args.dataDir, "daemon.lock");
+
+interface DaemonDiscovery {
+    pid: number;
+    port: number;
+    token: string;
+    kernelPort: number;
+    workspace?: string;
+}
+
+function readDiscoveryFile(): DaemonDiscovery | null {
+    try {
+        const raw = JSON.parse(fs.readFileSync(discoveryFile, "utf8"));
+        if (!raw?.port || !raw?.token) return null;
+        return {
+            pid: Number(raw.pid) || 0,
+            port: Number(raw.port),
+            token: String(raw.token),
+            kernelPort: Number(raw.kernelPort) || 0,
+            workspace: raw.workspace ? String(raw.workspace) : undefined,
+        };
+    } catch {
+        return null;
+    }
+}
+
+function isPidAlive(pid: number): boolean {
+    if (!Number.isFinite(pid) || pid <= 0) return false;
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e: any) {
+        return e?.code === "EPERM";
+    }
+}
+
+function fetchDaemonHealth(info: {port: number; token: string}, timeoutMs = 1000): Promise<any | null> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = (value: any) => {
+            if (settled) return;
+            settled = true;
+            resolve(value);
+        };
+        const req = http.request({
+            host: "127.0.0.1",
+            port: info.port,
+            path: "/health",
+            method: "GET",
+            headers: {"x-syfe-token": info.token},
+            timeout: timeoutMs,
+        }, (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => { data += chunk; });
+            res.on("end", () => {
+                try {
+                    const body = JSON.parse(data);
+                    finish(res.statusCode === 200 && body?.ok ? body : null);
+                } catch {
+                    finish(null);
+                }
+            });
+        });
+        req.on("timeout", () => { req.destroy(); finish(null); });
+        req.on("error", () => finish(null));
+        req.end();
+    });
+}
+
+function requestDaemonShutdown(info: {port: number; token: string}): Promise<void> {
+    return new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+        };
+        const req = http.request({
+            host: "127.0.0.1",
+            port: info.port,
+            path: "/shutdown",
+            method: "POST",
+            headers: {"x-syfe-token": info.token, "Content-Length": 0},
+            timeout: 2000,
+        }, (res) => {
+            res.resume();
+            res.on("end", finish);
+        });
+        req.on("timeout", () => { req.destroy(); finish(); });
+        req.on("error", finish);
+        req.end();
+    });
+}
+
+async function waitDaemonGone(info: {pid: number; port: number; token: string}, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (!isPidAlive(info.pid)) return true;
+        if (!(await fetchDaemonHealth(info, 600))) return true;
+        await sleep(150);
+    }
+    return !isPidAlive(info.pid) || !(await fetchDaemonHealth(info, 600));
+}
+
+interface DaemonLockInfo {
+    pid: number;
+    token: string;
+}
+
+function readLockFile(): DaemonLockInfo | null {
+    try {
+        const raw = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+        return {pid: Number(raw?.pid) || 0, token: String(raw?.token || "")};
+    } catch {
+        return null;
+    }
+}
+
+function releaseOwnLock(): void {
+    try {
+        const cur = readLockFile();
+        if (cur && cur.pid === process.pid && cur.token === token) fs.unlinkSync(lockFile);
+    } catch {
+        // ignore
+    }
+}
+
+function sameWorkspacePath(a: string, b: string): boolean {
+    const norm = (p: string) => path.resolve(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    return norm(a) === norm(b);
+}
+
+async function waitForHealthOfPid(pid: number, timeoutMs: number): Promise<{info: DaemonDiscovery; health: any} | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (!isPidAlive(pid)) return null;
+        const disc = readDiscoveryFile();
+        if (disc && disc.pid === pid) {
+            const health = await fetchDaemonHealth(disc, 800);
+            if (health) return {info: disc, health};
+        }
+        await sleep(200);
+    }
+    return null;
+}
+
+/** 已有健康实例时：同 kernelPort 判定重复；不同则请旧实例退出并等它真正结束。 */
+async function resolveExistingDaemon(existing: {info: DaemonDiscovery; health: any}): Promise<"duplicate" | "takeover"> {
+    const existingKernelPort = Number(existing.health?.kernelPort) || 0;
+    if (existingKernelPort === args.kernelPort) {
+        log(`已有后台服务在运行 pid=${existing.info.pid} port=${existing.info.port} kernelPort=${existingKernelPort}，本实例退出`);
+        return "duplicate";
+    }
+    log(`检测到旧内核端口的后台服务 pid=${existing.info.pid} kernelPort=${existingKernelPort}（当前 ${args.kernelPort}），请求其退出后接管`);
+    await requestDaemonShutdown(existing.info);
+    const gone = await waitDaemonGone(existing.info, 5000);
+    if (!gone) {
+        log(`旧后台服务 pid=${existing.info.pid} 未在 5 秒内退出，本实例退出避免重复`);
+        return "duplicate";
+    }
+    return "takeover";
+}
+
+async function acquireSingleton(): Promise<boolean> {
+    // 1) 先看 daemon.json 里登记的实例是否健康（也覆盖升级前没有 daemon.lock 的旧版本）
+    const disc = readDiscoveryFile();
+    if (disc && disc.pid !== process.pid) {
+        const sameWs = !disc.workspace || !args.workspace || sameWorkspacePath(disc.workspace, args.workspace);
+        if (sameWs && isPidAlive(disc.pid)) {
+            const health = await fetchDaemonHealth(disc, 1200);
+            if (health) {
+                const verdict = await resolveExistingDaemon({info: disc, health});
+                if (verdict === "duplicate") return false;
+            }
+        }
+    }
+
+    // 2) 原子抢锁；并发启动时只有一个能拿到，其余等持锁方监听成功或退出后再决定
+    const claimDeadline = Date.now() + 15000;
+    for (;;) {
+        let fd: number | null = null;
+        try {
+            fd = fs.openSync(lockFile, "wx");
+            fs.writeSync(fd, JSON.stringify({
+                pid: process.pid,
+                token,
+                startedAt: Date.now(),
+                workspace: args.workspace,
+                kernelPort: args.kernelPort,
+            }));
+            fs.closeSync(fd);
+            fd = null;
+
+            // 抢到锁后再复核一次 daemon.json：可能刚好有其它实例（含旧版本）先一步监听成功
+            const after = readDiscoveryFile();
+            if (after && after.pid !== process.pid) {
+                const sameWs = !after.workspace || !args.workspace || sameWorkspacePath(after.workspace, args.workspace);
+                if (sameWs && isPidAlive(after.pid)) {
+                    const afterHealth = await fetchDaemonHealth(after, 1000);
+                    if (afterHealth) {
+                        const verdict = await resolveExistingDaemon({info: after, health: afterHealth});
+                        if (verdict === "duplicate") {
+                            releaseOwnLock();
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        } catch (e: any) {
+            if (fd !== null) {
+                try {
+                    fs.closeSync(fd);
+                } catch {
+                    // ignore
+                }
+            }
+            if (e?.code !== "EEXIST") {
+                log(`获取后台服务单实例锁失败：${e?.message || e}`);
+                return false;
+            }
+        }
+
+        // 锁已存在：持锁实例活着就等它监听/恢复响应；已死或长时间无响应则当过期锁清理
+        const lock = readLockFile();
+        if (lock && lock.pid && lock.pid !== process.pid && isPidAlive(lock.pid)) {
+            const ready = await waitForHealthOfPid(lock.pid, 6000);
+            if (ready) {
+                const verdict = await resolveExistingDaemon(ready);
+                if (verdict === "duplicate") return false;
+                // 旧实例已退出，下一轮重新抢锁
+                continue;
+            }
+            if (isPidAlive(lock.pid)) {
+                log(`持锁进程 pid=${lock.pid} 长时间无健康响应，清理过期锁并接管`);
+            }
+        }
+        try {
+            const cur = readLockFile();
+            if (!cur || cur.pid === lock?.pid) fs.unlinkSync(lockFile);
+        } catch {
+            // 可能已被其它并发实例清理，忽略后重试
+        }
+        if (Date.now() >= claimDeadline) {
+            log("获取后台服务单实例锁超时，本实例退出");
+            return false;
+        }
+        await sleep(80);
+    }
+}
+
+/** 监听成功后盯住 daemon.json：若已被更新的实例接管，本实例自行退出，避免残留多个后台服务。 */
+function startOwnershipWatch(): void {
+    const timer = setInterval(() => {
+        if (shuttingDown) return;
+        try {
+            const cur = readDiscoveryFile();
+            if (cur && cur.pid && cur.pid !== process.pid && cur.token !== token) {
+                log(`daemon.json 已被其它后台服务接管 pid=${cur.pid}，本实例退出`);
+                shutdown("superseded");
+            }
+        } catch {
+            // ignore
+        }
+    }, 4000);
+    timer.unref?.();
+}
+
 // ===== 状态 =====
 const startedAt = Date.now();
 const token = crypto.randomBytes(24).toString("hex");
@@ -1196,6 +1475,7 @@ function shutdown(reason: string): void {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`shutdown (${reason})`);
+    releaseOwnLock();
     try {
         unifiedIndex.shutdown();
     } catch {
@@ -1220,6 +1500,15 @@ function shutdown(reason: string): void {
         // ignore
     }
     server.close(() => process.exit(0));
+    // keep-alive 连接会让 server.close 等不到回调（只能靠下面 3 秒兜底强退）；
+    // 稍等 shutdown 响应刷出后主动断开连接，切换/停止实例能立刻完成。
+    setTimeout(() => {
+        try {
+            (server as any).closeAllConnections?.();
+        } catch {
+            // ignore
+        }
+    }, 100);
     setTimeout(() => process.exit(0), 3000);
 }
 
@@ -1297,32 +1586,6 @@ const server = http.createServer((req, res) => {
     });
 });
 
-loadIndexCache();
-
-server.listen(0, "127.0.0.1", () => {
-    const addr = server.address();
-    port = typeof addr === "object" && addr ? addr.port : 0;
-    const info = {
-        pid: process.pid,
-        port,
-        token,
-        version: VERSION,
-        startedAt,
-        workspace: args.workspace,
-        idleMinutes: args.idleMinutes,
-        tray: args.tray,
-        kernelPort: args.kernelPort,
-    };
-    const tmp = discoveryFile + ".tmp";
-    fs.writeFileSync(tmp, JSON.stringify(info, null, 2), {encoding: "utf8"});
-    fs.renameSync(tmp, discoveryFile);
-    log(`listening 127.0.0.1:${port}`);
-    if (args.tray) {
-        // 托盘起来之前先给一个很小的延迟，保证端口信息已落盘
-        setTimeout(() => launchTray(), 300);
-    }
-});
-
 // 空闲退出：托盘常驻（idle=0）时永不退出
 if (args.idleMinutes > 0) {
     setInterval(() => {
@@ -1331,7 +1594,47 @@ if (args.idleMinutes > 0) {
     }, 30000).unref();
 }
 
-startKernelWatchdog();
+async function startDaemon(): Promise<void> {
+    let ok = true;
+    try {
+        ok = await acquireSingleton();
+    } catch (e) {
+        // 守卫自身出错时不要卡死启动：记录后继续（极端情况才会走到）
+        log(`单实例检查失败，继续启动：${(e as Error)?.message || e}`);
+    }
+    if (!ok) {
+        log("同一工作空间已有后台服务，本实例退出");
+        process.exit(0);
+    }
+    loadIndexCache();
+    startKernelWatchdog();
+    server.listen(0, "127.0.0.1", () => {
+        const addr = server.address();
+        port = typeof addr === "object" && addr ? addr.port : 0;
+        const info = {
+            pid: process.pid,
+            port,
+            token,
+            version: VERSION,
+            startedAt,
+            workspace: args.workspace,
+            idleMinutes: args.idleMinutes,
+            tray: args.tray,
+            kernelPort: args.kernelPort,
+        };
+        const tmp = discoveryFile + ".tmp";
+        fs.writeFileSync(tmp, JSON.stringify(info, null, 2), {encoding: "utf8"});
+        fs.renameSync(tmp, discoveryFile);
+        log(`listening 127.0.0.1:${port}`);
+        startOwnershipWatch();
+        if (args.tray) {
+            // 托盘起来之前先给一个很小的延迟，保证端口信息已落盘
+            setTimeout(() => launchTray(), 300);
+        }
+    });
+}
+
+void startDaemon();
 
 process.on("SIGTERM", () => shutdown("sigterm"));
 process.on("SIGINT", () => shutdown("sigint"));

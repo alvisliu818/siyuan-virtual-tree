@@ -182,8 +182,22 @@ export function saveDaemonPrefs(prefs: DaemonPrefs): void {
 
 let starting: Promise<DaemonInfo> | null = null;
 
-/** 让指定 daemon 自行退出（不等待进程真正消失）。 */
-async function askDaemonExit(info: DaemonInfo): Promise<void> {
+function sleep(ms: number): Promise<void> {
+    return new Promise(r => window.setTimeout(r, ms));
+}
+
+/** 轮询到 daemon 健康检查失败（进程退出/端口关闭）或超时。 */
+async function waitDaemonExit(info: DaemonInfo, timeoutMs = 5000): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        if (!(await pingDaemon(info, 600))) return true;
+        await sleep(150);
+    }
+    return !(await pingDaemon(info, 600));
+}
+
+/** 让指定 daemon 自行退出，并等它真正退出（避免新旧实例重叠）。 */
+async function askDaemonExit(info: DaemonInfo, waitMs = 5000): Promise<boolean> {
     try {
         await fetchJson(`http://127.0.0.1:${info.port}/shutdown`, {
             method: "POST",
@@ -191,6 +205,52 @@ async function askDaemonExit(info: DaemonInfo): Promise<void> {
         }, 3000);
     } catch {
         // 已经没了也算达到目的
+    }
+    return waitDaemonExit(info, waitMs);
+}
+
+/**
+ * 跨渲染进程（多窗口）的启动锁：同一工作空间的多个窗口会同时自动拉起后台服务，
+ * 只让一个窗口真正 spawn，其余窗口等它把 daemon.json 写好。
+ * 锁文件带时间戳，持锁窗口崩溃/被关时超过 15 秒自动视为过期。
+ */
+async function acquireSpawnLock(deadline: number): Promise<(() => void) | null> {
+    const {fs, path} = node();
+    const file = path.join(daemonDataDir(), "daemon-spawn.lock");
+    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    for (;;) {
+        try {
+            const fd = fs.openSync(file, "wx");
+            try {
+                fs.writeSync(fd, JSON.stringify({
+                    ts: Date.now(),
+                    pid: Number((window as any).process?.pid) || 0,
+                    token,
+                }));
+            } finally {
+                fs.closeSync(fd);
+            }
+            return () => {
+                try {
+                    const cur = JSON.parse(fs.readFileSync(file, "utf8"));
+                    if (cur?.token === token) fs.unlinkSync(file);
+                } catch {
+                    // ignore
+                }
+            };
+        } catch {
+            try {
+                const st = fs.statSync(file);
+                if (Date.now() - st.mtimeMs > 15000) {
+                    fs.unlinkSync(file);
+                    continue;
+                }
+            } catch {
+                continue;
+            }
+        }
+        if (Date.now() >= deadline) return null;
+        await sleep(250);
     }
 }
 
@@ -200,13 +260,21 @@ export async function ensureDaemon(
     onStatus?: (text: string) => void,
 ): Promise<DaemonInfo> {
     const kernelPort = kernelApiPort();
-    const alive = await pingDaemon();
-    // 老版本 daemon 没跟随内核（kernelPort 缺失/不一致）：先请它退出，再按新参数拉起，
-    // 否则退出思源后它会一直挂着托盘。
-    if (alive && (!kernelPort || Number(alive.kernelPort) === kernelPort)) return alive;
+    const matches = (health: DaemonInfo | DaemonHealth | null): boolean =>
+        !!health && (!kernelPort || Number(health.kernelPort) === kernelPort);
+
+    let alive = await pingDaemon();
+    if (matches(alive)) return alive!;
+    if (!alive) {
+        // daemon 忙时 /health 可能短暂超时，再探一次，避免无谓地重复拉起
+        await sleep(350);
+        alive = await pingDaemon(readDaemonInfo(), 2200);
+        if (matches(alive)) return alive!;
+    }
+    // 老版本 daemon 没跟随内核（kernelPort 缺失/不一致）：先请它退出并等它真正结束，
+    // 再按新参数拉起，否则新旧两个实例会同时存在。
     if (alive) {
         await askDaemonExit(alive);
-        await new Promise(r => window.setTimeout(r, 600));
     }
     if (starting) return starting;
     starting = (async () => {
@@ -219,26 +287,45 @@ export async function ensureDaemon(
         if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
         const execPath = (window as any).process?.execPath;
         if (!execPath) throw new Error("拿不到 Electron 可执行文件路径");
-        const idle = prefs.tray ? 0 : Math.max(0, Math.round(prefs.idleMinutes));
-        const argv = [js, "--data-dir", dir, "--workspace", ws, "--idle", String(idle)];
-        if (kernelPort) argv.push("--kernel-port", String(kernelPort));
-        if (prefs.tray) argv.push("--tray");
-        onStatus?.("正在启动后台服务…");
-        const child = cp.spawn(execPath, argv, {
-            detached: true,
-            windowsHide: true,
-            stdio: "ignore",
-            env: {...(window as any).process?.env, ELECTRON_RUN_AS_NODE: "1"},
-        });
-        child.unref?.();
         const deadline = Date.now() + 30000;
-        while (Date.now() < deadline) {
-            await new Promise(r => window.setTimeout(r, 400));
-            const info = readDaemonInfo();
-            const health = await pingDaemon(info, 1200);
-            if (health) return health;
+
+        const release = await acquireSpawnLock(deadline);
+        if (!release) {
+            const cur = await pingDaemon(readDaemonInfo(), 1500);
+            if (cur) return cur;
+            throw new Error("后台服务启动超时（30 秒）");
         }
-        throw new Error("后台服务启动超时（30 秒）");
+        try {
+            // 排队期间别的窗口可能已经把服务拉起来了，拿到锁后再确认一次
+            const existing = await pingDaemon(readDaemonInfo(), 1500);
+            if (matches(existing)) return existing!;
+            if (existing) await askDaemonExit(existing);
+
+            const idle = prefs.tray ? 0 : Math.max(0, Math.round(prefs.idleMinutes));
+            const argv = [js, "--data-dir", dir, "--workspace", ws, "--idle", String(idle)];
+            if (kernelPort) argv.push("--kernel-port", String(kernelPort));
+            if (prefs.tray) argv.push("--tray");
+            onStatus?.("正在启动后台服务…");
+            const child = cp.spawn(execPath, argv, {
+                detached: true,
+                windowsHide: true,
+                stdio: "ignore",
+                env: {...(window as any).process?.env, ELECTRON_RUN_AS_NODE: "1"},
+            });
+            child.unref?.();
+            while (Date.now() < deadline) {
+                await sleep(400);
+                const info = readDaemonInfo();
+                const health = await pingDaemon(info, 1200);
+                if (matches(health)) return health!;
+            }
+            // 超时前最后再探一次：若已有能响应健康检查的后台服务，也先返回它
+            const fallback = await pingDaemon(readDaemonInfo(), 1200);
+            if (fallback) return fallback;
+            throw new Error("后台服务启动超时（30 秒）");
+        } finally {
+            release();
+        }
     })().finally(() => {
         starting = null;
     });
@@ -267,17 +354,36 @@ export async function daemonStatus(): Promise<DaemonHealth | null> {
 export async function stopDaemon(): Promise<void> {
     const info = readDaemonInfo();
     if (!info) return;
-    try {
-        await fetchJson(`http://127.0.0.1:${info.port}/shutdown`, {
-            method: "POST",
-            headers: {"x-syfe-token": info.token},
-        }, 3000);
-    } catch {
-        // 已经挂了也算成功
+    let gone = await askDaemonExit(info, 6000);
+    if (!gone) {
+        // 卡死/不响应 shutdown：兜底按 pid 结束，再等一次；避免「停掉又起来」时新旧重叠
+        try {
+            const req = getNativeRequire();
+            const proc = req ? req("process") : (window as any).process;
+            proc?.kill?.(info.pid);
+        } catch {
+            // ignore
+        }
+        gone = await waitDaemonExit(info, 1500);
     }
     try {
-        const {fs} = node();
-        if (fs.existsSync(infoFile())) fs.unlinkSync(infoFile());
+        const {fs, path} = node();
+        const cur = readDaemonInfo();
+        // 仅当发现文件仍是我们要停的那个实例时清理；避免误删新启动实例的注册信息
+        if (!cur || (cur.pid === info.pid && cur.token === info.token)) {
+            if (fs.existsSync(infoFile())) fs.unlinkSync(infoFile());
+        }
+        if (gone) {
+            const lockFile = path.join(daemonDataDir(), "daemon.lock");
+            try {
+                if (fs.existsSync(lockFile)) {
+                    const raw = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+                    if (Number(raw?.pid) === info.pid) fs.unlinkSync(lockFile);
+                }
+            } catch {
+                // ignore
+            }
+        }
     } catch {
         // ignore
     }
