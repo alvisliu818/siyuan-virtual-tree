@@ -1275,7 +1275,7 @@ import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock, withAbstractFolderPanel} from "./components/abstract-folder-dialog";
+import {ABSTRACT_FOLDER_ICON_SVG, openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock, withAbstractFolderPanel} from "./components/abstract-folder-dialog";
 import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
@@ -2483,7 +2483,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧边栏「虚拟文件夹」面板(Abstract Folder 移植):和浮层共用同一份实现
+        // 侧边栏「虚拟目录树」面板(Abstract Folder 移植):和浮层共用同一份实现
+        try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
         this.addDockOnce(createAbstractFolderDockConfig(this as any));
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
         try {
@@ -3028,7 +3029,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧边栏「虚拟文件夹」面板(Abstract Folder 移植,与浮层/页签共用实现)
+        // 侧边栏「虚拟目录树」面板(Abstract Folder 移植,与浮层/页签共用实现)
+        try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
         this.addDockOnce(createAbstractFolderDockConfig(this as any));
         initDocProperties(this as any);
 
@@ -6894,13 +6896,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
-        // 虚拟文件夹：按设置启动时自动打开（侧栏 dock 已注册则切到该页；找不到则打开浮层）
+        // 虚拟目录树：按设置启动时自动打开（侧栏 dock 已注册则切到该页；找不到则打开浮层）
         if (!isDetachedSiYuanWindow() && this.config.abstractFolderStartupOpen === true) {
             window.setTimeout(() => {
                 try {
                     openAbstractFolderDock(this as any);
                 } catch (e) {
-                    console.error("[siyuan-virtual-tree] 启动打开虚拟文件夹失败:", e);
+                    console.error("[siyuan-virtual-tree] 启动打开虚拟目录树失败:", e);
                 }
             }, 420);
         }
@@ -9214,7 +9216,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return runPropertyQueryData(query, await scanPropertyNotesCached());
     }
 
-    // 设置/命令用:按 frontmatter 父子关系浏览虚拟文件夹
+    // 设置/命令用:按 frontmatter 父子关系浏览虚拟目录树
     openAbstractFolder(): void {
         openAbstractFolderDialog(this);
     }
@@ -9223,13 +9225,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openAbstractFolderSettingsDialog(this);
     }
 
-    // 测试/诊断用：按当前缓存图生成虚拟文件夹诊断 JSON（匿名化遵循配置）
+    // 测试/诊断用：按当前缓存图生成虚拟目录树诊断 JSON（匿名化遵循配置）
     getAbstractFolderDiagnosticsForTest(): Record<string, unknown> {
         const graph = (this as any).__syfeAfGraph;
         return buildVirtualFolderDiagnostics(this, graph || null, readVirtualFolderSettings(this));
     }
 
-    // 测试用：恢复虚拟文件夹默认配置
+    // 测试用：恢复虚拟目录树默认配置
     resetAbstractFolderSettingsForTest(): Promise<any> {
         return resetVirtualFolderSettings(this);
     }
@@ -13822,9 +13824,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const abstractFolderBtn = document.createElement("button");
         abstractFolderBtn.className = "b3-button b3-button--outline";
-        abstractFolderBtn.textContent = "打开虚拟文件夹…";
+        abstractFolderBtn.textContent = "打开虚拟目录树…";
         abstractFolderBtn.addEventListener("click", () => openAbstractFolderDialog(this));
-        addRow("openFiles", "虚拟文件夹", "从 Obsidian abstract-folder 完整移植：直接读取思源文档属性（custom-parent / custom-children 等，可在浮层设置里改名），按属性构建支持多父级、文件即文件夹的虚拟树；树/列视图、Groups 分组、名称/时间/热度/荒废度/引力排序、搜索、拖拽移动或 Ctrl 拖拽增加父级、右键菜单、创建/重命名/删除文档、从物理目录构建关系、按虚拟树整理物理目录。文档始终保留原位置，关系只写属性。除浮层外也可停靠在侧边功能栏（左侧栏「虚拟文件夹」图标）", abstractFolderBtn);
+        addRow("openFiles", "虚拟目录树", "从 Obsidian abstract-folder 完整移植：直接读取思源文档属性（custom-parent / custom-children 等，可在浮层设置里改名），按属性构建支持多父级、文件即文件夹的虚拟树；树/列视图、Groups 分组、名称/时间/热度/荒废度/引力排序、搜索、拖拽移动或 Ctrl 拖拽增加父级、右键菜单、创建/重命名/删除文档、从物理目录构建关系、按虚拟树整理物理目录。文档始终保留原位置，关系只写属性。除浮层外也可停靠在侧边功能栏（左侧栏「虚拟目录树」图标）", abstractFolderBtn);
 
         const musicBtn = document.createElement("button");
         musicBtn.className = "b3-button b3-button--outline";
@@ -17256,7 +17258,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
             docPropertiesShowInDoc: this.docPropertiesShowInDocInput?.checked ?? false,
             docPropertiesSchema: this.docPropertiesSchemaInput?.value ?? "",
-            // 虚拟文件夹设置由「虚拟文件夹」浮层里的设置对话框维护；设置页保存时原样保留
+            // 虚拟目录树设置由「虚拟目录树」浮层里的设置对话框维护；设置页保存时原样保留
             abstractFolderParentProps: this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps,
             abstractFolderChildProps: this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps,
             abstractFolderShowAliases: this.config.abstractFolderShowAliases ?? DEFAULT_CONFIG.abstractFolderShowAliases,

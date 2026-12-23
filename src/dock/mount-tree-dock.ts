@@ -14,7 +14,7 @@ import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {isWeblinkPath, isBmarksPath, weblinkUrlOf, openExternalUrl, makeWeblinkVPath, BMARKS_PREFIX} from "../utils/link-mount";
 import {isActionPath, actionSpecOf, executeActionMount} from "../utils/action-mount";
 import {openActionMountDialog} from "../components/action-mount-dialog";
-import {openAbstractFolderDialog} from "../components/abstract-folder-dialog";
+import {ABSTRACT_FOLDER_ICON_ID, openAbstractFolderDialog} from "../components/abstract-folder-dialog";
 import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
 import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX, NOTEBOOK_PREFIX, getDocInfo} from "../utils/virtual-tree";
@@ -302,7 +302,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
-    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟文件夹(frontmatter 关系树)", icon: "iconList"},
+    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟目录树(frontmatter 关系树)", icon: ABSTRACT_FOLDER_ICON_ID},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
