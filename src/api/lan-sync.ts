@@ -56,6 +56,7 @@ import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, h
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
+import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
@@ -250,6 +251,12 @@ export interface LanSyncTask {
      */
     mirrorDeletes?: boolean;
     /**
+     * 忽略其他端删除：对端删除文件/文件夹时不在本端跟随删除，而是标记该路径
+     * 「对端已删除」，后续同步保留本端文件且不自动回传；对端重新创建该文件后
+     * 自动清除标记并恢复正常比较/冲突流程。标记可在管理面板强制同步或清除。
+     */
+    ignoreRemoteDeletes?: boolean;
+    /**
      * 实时协作:打开该任务范围内的 Markdown/文本文件时接入 CRDT 文本合并，
      * 两端可同时编辑同一篇笔记，操作经 /api/lan-sync/collab/* 增量同步。
      */
@@ -284,6 +291,8 @@ export interface LanSyncReport {
     pulled: string[];
     deletedRemote: string[];
     remoteDeleted: string[];   // 对端已删除但本地保留,仅报告
+    /** 本轮忽略的其他端删除（本端保留并记为对端已删除，不自动回传） */
+    ignoredRemoteDeletes?: string[];
     deletedLocal: string[];    // 用户确认后删除的本机文件(云端已删)
     conflicts: string[];
     conflictCopies: string[];  // 冲突已留副本("原路径 → 副本路径")
@@ -304,7 +313,7 @@ export interface LanSyncReport {
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: []};
 }
 
 // ===== 批量删除保护：待确认项持久化（库外 local-state） =====
@@ -4074,6 +4083,10 @@ export interface ThreeWaySyncOptions {
      * 而不是只报告等人确认。任务上 mirrorDeletes=true 时由 LAN 同步开启。
      */
     mirrorDeletes?: boolean;
+    /** 忽略其他端删除：标记为对端已删除并保留本端，不自动回传；对端重建后解除标记 */
+    ignoreRemoteDeletes?: boolean;
+    /** 写入忽略删除标记时记录的对端展示名（可选） */
+    ignoredDeletePeer?: string;
     /**
      * 批量删除保护：本轮推断删除（本机已删→删远端 / 云端已删→删本机）超过阈值时
      * 挂起全部删除并写入 report.heldDeletions；用户确认后传 true 再同步。
@@ -4133,7 +4146,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy} = opts;
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -4179,6 +4192,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 取消可能发生在扫描/远端 list 的 await 中:网络请求被 Abort 打断后
     // 会抛 ECONNRESET 等错误,不能把它当同步失败——只要 signal 已 abort,
     // 就把已完成的报告标记为 cancelled 返回,由调用方展示「已取消/暂停」。
+    let persistIgnoredDeletes: () => Promise<void> = async () => {};
     try {
     onProgress?.("扫描本地与远端...");
     const allowPath = (rel: string): boolean => {
@@ -4342,6 +4356,98 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ...(r?.hash ? {remoteHash: r.hash} : {}),
     });
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
+    // 已忽略的对端删除标记：每次运行直接读盘（daemon/渲染层不共享内存缓存）；
+    // 预览只做内存推演不落盘，真正同步时在收尾/异常路径统一持久化。
+    const ignoredStore = await loadLanIgnoredDeleteStore(plugin);
+    const ignoredTaskMap: Record<string, LanIgnoredRemoteDelete> =
+        ignoredStore.tasks[taskId] || (ignoredStore.tasks[taskId] = {});
+    let ignoredDirty = false;
+    persistIgnoredDeletes = async (): Promise<void> => {
+        if (preview || !ignoredDirty) return;
+        const snapshot = ignoredStore;
+        ignoredDirty = false;
+        try {
+            await saveLanIgnoredDeleteStore(plugin, snapshot);
+        } catch (e) {
+            ignoredDirty = true;
+            console.warn("[siyuan-virtual-tree] 保存已忽略的对端删除标记失败:", e);
+        }
+    };
+    const clearIgnoredForPath = (rel: string): boolean => {
+        if (!ignoredTaskMap[rel]) return false;
+        delete ignoredTaskMap[rel];
+        if (Object.keys(ignoredTaskMap).length) ignoredStore.tasks[taskId] = ignoredTaskMap;
+        else delete ignoredStore.tasks[taskId];
+        ignoredDirty = true;
+        return true;
+    };
+    const markIgnoredPath = (rel: string, l: FileMeta, dir?: string): void => {
+        if (preview) return;
+        ignoredTaskMap[rel] = {
+            taskId,
+            path: rel,
+            ...(dir ? {dir} : {}),
+            markedAt: Date.now(),
+            ...(remoteIdentity ? {remoteIdentity} : {}),
+            ...(ignoredDeletePeer ? {peerLabel: ignoredDeletePeer} : {}),
+            ...(localRoot ? {localRoot} : {}),
+            ...(Number.isFinite(l.size) && l.size >= 0 ? {size: l.size} : {}),
+            ...(l.mtimeMs > 0 ? {localMtime: l.mtimeMs} : {}),
+        };
+        ignoredStore.tasks[taskId] = ignoredTaskMap;
+        ignoredDirty = true;
+    };
+    const ancestorsOf = (rel: string): string[] => {
+        const parts = rel.split("/");
+        const out: string[] = [];
+        for (let i = 1; i < parts.length; i++) out.push(parts.slice(0, i).join("/"));
+        return out;
+    };
+    // 对端整个文件夹被删时，给这些文件打上同一个目录分组信息，面板里按文件夹聚合；
+    // 仅当该目录下所有「原先在远端、且仍在同步范围内」的文件都同时缺在远端、
+    // 且远端目录下确实一个文件都不剩时才归组，避免把单个文件删除误显示成整目录删除。
+    const deletedFolderOf = new Map<string, string>();
+    if (ignoreRemoteDeletes) {
+        const candidates = new Set<string>();
+        for (const rel of Object.keys(baseline)) {
+            if (!allowPath(rel) || forcedPath(rel) || ignoredTaskMap[rel]) continue;
+            const l = local[rel];
+            const r = remoteMap[rel];
+            const b = baseline[rel];
+            if (!l || r || !b) continue;
+            if (!(b.remoteSize > 0 || b.remoteMtime > 0)) continue;
+            const choice = choices?.[rel];
+            if (choice === "deleteLocal" || choice === "keepLocal" || choice === "keepBoth") continue;
+            candidates.add(rel);
+        }
+        if (candidates.size) {
+            const remoteDirs = new Set<string>();
+            for (const rel of Object.keys(allRemote)) {
+                for (const d of ancestorsOf(rel)) remoteDirs.add(d);
+            }
+            const blockedDirs = new Set<string>();
+            for (const [rel, b] of Object.entries(baseline)) {
+                if (!allowPath(rel)) continue;
+                const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
+                if (everRemote && !candidates.has(rel)) {
+                    for (const d of ancestorsOf(rel)) blockedDirs.add(d);
+                }
+            }
+            const candidateDirs = new Set<string>();
+            for (const rel of candidates) for (const d of ancestorsOf(rel)) candidateDirs.add(d);
+            const dirs = Array.from(candidateDirs)
+                .filter(d => !remoteDirs.has(d) && !blockedDirs.has(d))
+                .sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b, "zh-CN"));
+            const assigned = new Set<string>();
+            for (const dir of dirs) {
+                for (const rel of candidates) {
+                    if (assigned.has(rel) || !rel.startsWith(dir + "/")) continue;
+                    deletedFolderOf.set(rel, dir);
+                    assigned.add(rel);
+                }
+            }
+        }
+    }
     // 批量删除保护（对齐参考仓库 DeleteBreaker）：目录选错、同步范围误配置、基线错配时，
     // 三方比对会把大量文件判成「本机已删除」或「云端已删除」。在真正开始循环前先统计
     // 本轮将自动提交的推断删除；超过阈值就整批挂起（不删任何文件、保留基线），
@@ -4360,10 +4466,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (choice !== "keepRemote" && choice !== "keepBoth") inferredRemoteDeletes.push(rel);
             } else if (l && !r) {
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
+                const ignorableDelete = !!ignoredTaskMap[rel] || (ignoreRemoteDeletes && everRemote);
                 if (everRemote && !localChangedOf(l, b)) {
                     const choice = choices?.[rel];
                     const autoMirror = mirrorDeletes && choice !== "keepLocal" && choice !== "keepBoth" && choice !== "skip";
-                    if (choice === "deleteLocal" || autoMirror) inferredLocalDeletes.push(rel);
+                    if (choice === "deleteLocal" || (autoMirror && !ignorableDelete)) inferredLocalDeletes.push(rel);
                 }
             }
         }
@@ -4595,7 +4702,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
         }
         report.pushed.push(rel);
-        if (!preview) await clearLanTombstone(plugin, taskId, rel);
+        if (!preview) {
+            await clearLanTombstone(plugin, taskId, rel);
+            // 推送成功（含强制同步/用户选择重新上传）即解除「对端已删除」忽略标记
+            clearIgnoredForPath(rel);
+        }
         // 每个文件之间让出一次事件循环:给 GC 与渲染进程画帧留时间,
         // 连续几千次大字符串分配会把主线程顶死(实测跑到 ~1300 个文件后整页无响应)。
         await new Promise(r => setTimeout(r, 0));
@@ -5010,8 +5121,20 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (index > 0 && index % 50 === 0) {
             await new Promise<void>(resolve => setTimeout(resolve, 0));
         }
+        const previousIgnored = ignoredTaskMap[rel];
+        // 对端重新创建了之前被忽略删除的文件：先清除「对端已删除」标记，
+        // 接着完全走正常的三方比较/冲突流程（基线在忽略期间保持不变）。
+        if (previousIgnored && r) {
+            clearIgnoredForPath(rel);
+            if (!preview) {
+                detailLog(taskId, "info", "ignored-delete-cleared",
+                    `对端重新创建了之前删除的文件，已解除忽略删除标记${previousIgnored.dir ? `（目录 ${previousIgnored.dir}）` : ""}`,
+                    {rel, data: {标记时间: previousIgnored.markedAt, 对端: previousIgnored.peerLabel || previousIgnored.remoteIdentity || ""}});
+            }
+        }
         if (!l && !r) {
             // 两侧都已删除(或规则把两侧都排除了):基线退役,别让它永远挂着
+            if (previousIgnored) clearIgnoredForPath(rel);
             commit(rel, null);
             continue;
         }
@@ -5105,10 +5228,104 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             continue;
         }
         if (l && !r) {
-            if (await tombstoneBlocks(rel, l.mtimeMs)) {
+            const branchChoice = choices?.[rel];
+            const existingIgnoredMarker = ignoredTaskMap[rel];
+            const bEverRemote = !!b && (b.remoteSize > 0 || b.remoteMtime > 0);
+            const ignoreThisDelete = !!existingIgnoredMarker || (ignoreRemoteDeletes && bEverRemote);
+            const forcedHere = forcedPath(rel);
+            const overridePush = pushable && (forcedHere || (ignoreThisDelete && (branchChoice === "keepLocal" || branchChoice === "keepBoth")));
+            if (overridePush) {
+                // 强制同步/用户在计划里明确选择重新上传：覆盖「忽略对端删除」，
+                // 推送成功后由 doPush 清除该路径的忽略标记。
+                if (l.size > capFor(rel)) {
+                    skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                    plan(rel, "skip", l, undefined, "超过单文件上限");
+                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0}, l));
+                    continue;
+                }
+                plan(rel, "push", l, undefined,
+                    ignoreThisDelete
+                        ? (forcedHere ? "强制重新同步到对端（解除已忽略删除标记）" : "用户选择重新上传（解除已忽略删除标记）")
+                        : "强制同步本机文件到对端");
+                if (!preview) {
+                    queuePush(rel, l, () => commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0}, l)));
+                    await waitPushSlot();
+                } else {
+                    report.pushed.push(rel);
+                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0}, l));
+                }
+                continue;
+            }
+            if (ignoreThisDelete && branchChoice !== "deleteLocal") {
+                if (branchChoice === "skip") {
+                    plan(rel, "skip", l, undefined, "用户跳过（暂不记录对端已删除标记）");
+                    skipRel(rel, "用户跳过");
+                    commit(rel, b || null);
+                    continue;
+                }
+                if (!existingIgnoredMarker && !preview) {
+                    const groupDir = deletedFolderOf.get(rel);
+                    markIgnoredPath(rel, l, groupDir);
+                    detailLog(taskId, "info", "ignored-remote-delete",
+                        `对端已删除，本端按设置保留并标记为「对端已删除」${groupDir ? `（文件夹 ${groupDir}，不再自动传回）` : "（不再自动传回）"}`,
+                        {rel, data: {目录: groupDir || "", 对端: ignoredDeletePeer || remoteIdentity || ""}});
+                }
+                report.ignoredRemoteDeletes ||= [];
+                report.ignoredRemoteDeletes.push(rel);
+                plan(rel, "remoteDeleted", l, undefined,
+                    existingIgnoredMarker
+                        ? "已忽略对端删除：已标记，本端保留且不自动回传对端"
+                        : "已忽略对端删除：已标记，本端保留且不自动回传对端；可在「已忽略删除」面板强制同步");
+                // 关键：忽略期间不更新基线（尤其不刷新 localHash），
+                // 这样以后对端重建同一文件时仍能按旧基线正确比较本地是否也改过、是否冲突。
+                commit(rel, b || null);
+                continue;
+            }
+            if (!ignoreThisDelete && await tombstoneBlocks(rel, l.mtimeMs)) {
                 plan(rel, "skip", l, undefined, "删除墓碑:旧内容不复活");
                 skipRel(rel, `删除墓碑,旧内容不复活`);
                 commit(rel, null);
+                continue;
+            }
+            if (ignoreThisDelete && branchChoice === "deleteLocal") {
+                plan(rel, "remoteDeleted", l, undefined, "用户选择删除本机文件（解除忽略删除标记）");
+                if (!localFs.remove) {
+                    skipRel(rel, `当前文件后端不支持删除本机文件`);
+                    commit(rel, b || null);
+                    continue;
+                }
+                if (preview) {
+                    report.deletedLocal.push(rel);
+                    commit(rel, null);
+                    continue;
+                }
+                try {
+                    let localBuf: {dataBase64: string} | undefined;
+                    if (contentHooks?.onLocalDelete || contentHooks?.onFileHistory) {
+                        try {
+                            localBuf = await localFs.read(localRoot, rel);
+                            if (contentHooks.onLocalDelete) {
+                                await contentHooks.onLocalDelete(rel, localBuf.dataBase64, l.size);
+                            }
+                        } catch (e) {
+                            console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
+                        }
+                    }
+                    await localFs.remove(localRoot, rel);
+                    await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
+                    clearIgnoredForPath(rel);
+                    report.deletedLocal.push(rel);
+                    if (localBuf && historyWanted(rel, l.size)) {
+                        const beforeText = decodeHistoryText(base64ToBytes(localBuf.dataBase64));
+                        if (beforeText !== undefined) {
+                            await pushFileHistory({rel, op: "deleted", before: beforeText, sizeBefore: l.size});
+                        }
+                    }
+                    commit(rel, null);
+                } catch (e) {
+                    skipRel(rel, `删除本机失败: ${(e as Error)?.message || e}`);
+                    commit(rel, b || null);
+                }
                 continue;
             }
             if (b) {
@@ -5572,10 +5789,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         });
     }
     logRunSummary(taskId, report, preview);
+    await persistIgnoredDeletes();
     return report;
     } catch (e) {
-        // 取消/中断/异常也要把已经提交的文件基线落盘,
+        // 取消/中断/异常也要把已经提交的文件基线/忽略标记落盘,
         // 否则下一次同步会按旧基线重新下载这些"已完成"的文件。
+        await persistIgnoredDeletes();
         if (!preview) await flushBaseline(plugin);
         if (aborted()) {
             report.cancelled = true;
@@ -5676,11 +5895,12 @@ async function verifyLandedFiles(opts: {
 
 /** 一轮结束的汇总:跳过项按「路径 + 原因」逐条落日志,并额外写一条分类汇总 */
 function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
-    const total = report.pushed.length + report.pulled.length + report.skipped.length;
+    const ignoredCount = report.ignoredRemoteDeletes?.length || 0;
+    const total = report.pushed.length + report.pulled.length + report.skipped.length + ignoredCount;
     const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
     detailLog(taskId, "info", "run-done",
-        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
-        {data: {合计: total, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
     if (preview) return;
 
     // 结构化明细优先;老报告只有「路径(原因)」整串,这里按计划里的跳过路径反拆,
@@ -5981,6 +6201,8 @@ export async function runLanSyncTask(
             signal: options?.signal,
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
+            ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
+            ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
             allowBulkDeletes: options?.allowBulkDeletes === true,
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
@@ -6009,6 +6231,7 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("拉取本地", report.pulled);
     push("已提交远端删除", report.deletedRemote);
     push("远端已删除(本地保留)", report.remoteDeleted);
+    push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);
     push("已删除本机文件(远端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);

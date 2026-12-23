@@ -43,6 +43,7 @@ import {listLanSyncRuns, lanPhaseLabel, type LanSyncRunRecord} from "../api/lan-
 import {openLanSyncEventsDialog} from "../components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-dialog";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
+import {openLanIgnoredDeletesDialog} from "../components/lan-sync-ignored-deletes-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
@@ -240,6 +241,7 @@ function reportCounts(r: any): string {
     if (n("pushed")) parts.push(`推送 ${n("pushed")}`);
     if (n("pulled")) parts.push(`拉取 ${n("pulled")}`);
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
+    if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
     if (n("skipped")) {
@@ -279,6 +281,7 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     add(r?.pushed, "#iconUpload", "推送", "push");
     add(r?.pulled, "#iconDownload", "拉取", "pull");
     add(r?.deletedRemote, "#iconTrashcan", "对端删除", "del");
+    add(r?.ignoredRemoteDeletes, "#iconEyeoff", "忽略删除", "del");
     add(r?.deletedLocal, "#iconTrashcan", "本机删除", "del");
     add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
     // 跳过按「路径」去重后逐条显示完整原因;老记录没有 skippedDetail 时
@@ -341,6 +344,7 @@ function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): 
     push("拉取本地", report.pulled);
     push("已提交对端删除", report.deletedRemote);
     push("对端已删除(本地保留)", report.remoteDeleted);
+    push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);
     push("已删除本机(对端已删)", report.deletedLocal);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);
@@ -396,6 +400,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
                         <svg><use xlink:href="#iconFiles"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="ignored-deletes" aria-label="已忽略的对端删除" data-position="north">
+                        <svg><use xlink:href="#iconEyeoff"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="diagnostics" aria-label="同步诊断" data-position="north">
                         <svg><use xlink:href="#iconInfo"></use></svg>
@@ -654,6 +661,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-preview="${esc(t.id)}"${busy ? " disabled" : ""}>计划同步…</button>
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
+                                <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
                             ${self._reports?.[t.id] && !shownSource.length ? `<pre class="syfe-odsync__report">${esc(self._reports[t.id])}</pre>` : ""}
@@ -1170,6 +1178,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     openLanDetailLogTab(plugin as any, String(detailLogEl.dataset.detailLog || ""));
                     return;
                 }
+                const ignoredDeletesEl = target.closest("[data-ignored-deletes]") as HTMLElement | null;
+                if (ignoredDeletesEl) {
+                    openLanIgnoredDeletesDialog(plugin as any, String(ignoredDeletesEl.dataset.ignoredDeletes || ""));
+                    return;
+                }
                 const editEl = target.closest("[data-edit]") as HTMLElement | null;
                 if (editEl) {
                     openLanSyncDialog(plugin as any);
@@ -1190,6 +1203,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         if (!self._plans?.[id]) void previewOne(id);
                         else render();
                     });
+                    else if (action === "ignored-deletes") openLanIgnoredDeletesDialog(plugin as any);
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
                     else if (action === "recovery") openOdRecoveryDialog(plugin as any);
                     else if (action === "manage") openLanSyncDialog(plugin as any);

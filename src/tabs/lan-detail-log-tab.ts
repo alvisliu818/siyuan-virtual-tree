@@ -136,6 +136,7 @@ function odRunAsLan(r: OdSyncRunRecord): LanSyncRunRecord {
             deletedRemote: r.details.deletedRemote,
             deletedLocal: r.details.deletedLocal,
             remoteDeleted: r.details.remoteDeleted,
+            ignoredRemoteDeletes: [],
             conflicts: r.details.conflicts,
             conflictCopies: r.details.conflictCopies,
             autoMerged: [],

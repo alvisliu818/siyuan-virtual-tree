@@ -15,9 +15,9 @@ import {collectLinkRewritesBatch, applyLinkRewrites, type LinkPathMapping} from 
 import {planAttachmentTravel, applyAttachmentTravelMoves, rollbackAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, type AttachmentTravelMove} from "../utils/delete-cleanup";
 import {appendCustomMenuItems} from "../utils/custom-menu";
 import {joinPath, basename, dirname, pathDepth, extname, isSiyuanPath, isKernelPath, isRemotePath, normalizePath} from "../utils/path";
-import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {toPasteableUrl, toMarkdownFileLink, getWorkspacePath, toSystemPath, toFileUrl} from "../utils/system-path";
 import {buildWikilink} from "../utils/wikilink";
-import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith} from "../utils/external-app";
+import {openWithExternalApp, revealInSystemExplorer, openTreeFileWithExternalApp, launchOpenWith, openWithExternalBrowser} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
 import {canShareWithOtherApps, shareFileToOtherApps, openFileWithOtherApps} from "../utils/system-share";
 import {BINARY_EXTENSIONS, isImageFile, isOfficeFile, isMarkdownFile, isMediaFile, getMediaKind} from "../constants";
@@ -975,6 +975,31 @@ function runExternal(fn: () => Promise<void>): void {
     fn().catch(e => showMessage(`打开失败: ${e?.message || e}`, 3000, "error"));
 }
 
+// 本地 HTML 文件转成浏览器可加载的标准 file:// URL(中文/空格/#/? 需编码)
+function toBrowserFileUrl(siyuanPath: string): string {
+    return encodeURI(toFileUrl(toSystemPath(siyuanPath)))
+        .replace(/#/g, "%23")
+        .replace(/\?/g, "%3F");
+}
+
+// 在插件内浏览器打开本地 HTML;浏览器运行时未就绪时给出明确提示
+function openHtmlInPluginBrowser(path: string): void {
+    const plugins = (window as any).siyuan?.ws?.app?.plugins || [];
+    const bp = (window as any).browserPlugin
+        || (Array.isArray(plugins)
+            ? plugins.find((p: any) => p?.name === "siyuan-plugin-browser")
+            : Object.values(plugins).find((p: any) => p?.name === "siyuan-plugin-browser"));
+    if (!bp || typeof bp.openUrl !== "function") {
+        showMessage("插件内浏览器尚未就绪，请稍后重试", 3000, "error");
+        return;
+    }
+    try {
+        bp.openUrl(toBrowserFileUrl(path), {force: true});
+    } catch (e: any) {
+        showMessage(`打开失败: ${e?.message || e}`, 3000, "error");
+    }
+}
+
 // === 导入到思源 ===
 
 // 选择导入目标(笔记本 / 文档)的对话框,选中后回调 onPicked({nbId, toPath, label})
@@ -1798,6 +1823,36 @@ export function showFileTreeMenu(
         label: "打开方式",
    submenu: openWith,
     });
+
+    // HTML 文件:直接用指定浏览器打开(支持系统 Edge / 火狐 / Chrome / 插件内浏览器)
+    if (!isDir && !mobile && /\.html?$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
+        menu.addItem({
+            icon: "iconOpenWindow",
+            label: "用浏览器打开",
+            submenu: [
+                {
+                    icon: "iconOpen",
+                    label: "用 Edge 打开",
+                    click: () => runExternal(() => openWithExternalBrowser(path, "edge")),
+                },
+                {
+                    icon: "iconOpen",
+                    label: "用火狐打开",
+                    click: () => runExternal(() => openWithExternalBrowser(path, "firefox")),
+                },
+                {
+                    icon: "iconOpen",
+                    label: "用 Chrome 打开",
+                    click: () => runExternal(() => openWithExternalBrowser(path, "chrome")),
+                },
+                {
+                    icon: "iconOpenWindow",
+                    label: "插件内浏览器打开",
+                    click: () => openHtmlInPluginBrowser(path),
+                },
+            ],
+        });
+    }
 
     // 移动端(思源 Android 客户端):文件交给系统里其他 App 处理。
     // 虚拟文档树里的文件多在库外(/external/…),没有原生 fs,先落到 assets 中转再走原生桥。

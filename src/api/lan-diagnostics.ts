@@ -21,6 +21,7 @@ export interface LanSyncRunDetails {
     deletedRemote: string[];
     deletedLocal: string[];
     remoteDeleted: string[];
+    ignoredRemoteDeletes: string[];
     conflicts: string[];
     conflictCopies: string[];
     autoMerged: string[];
@@ -127,6 +128,7 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
                 deletedRemote: cap(x.details?.deletedRemote),
                 deletedLocal: cap(x.details?.deletedLocal),
                 remoteDeleted: cap(x.details?.remoteDeleted),
+                ignoredRemoteDeletes: cap(x.details?.ignoredRemoteDeletes),
                 conflicts: cap(x.details?.conflicts),
                 conflictCopies: cap(x.details?.conflictCopies),
                 autoMerged: cap(x.details?.autoMerged),
@@ -208,6 +210,7 @@ export async function recordLanSyncRun(
             deletedRemote: cap(report?.deletedRemote),
             deletedLocal: cap(report?.deletedLocal),
             remoteDeleted: cap(report?.remoteDeleted),
+            ignoredRemoteDeletes: cap(report?.ignoredRemoteDeletes),
             conflicts: cap(report?.conflicts),
             conflictCopies: cap(report?.conflictCopies),
             autoMerged: cap(report?.autoMerged),

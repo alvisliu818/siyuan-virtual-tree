@@ -9,6 +9,155 @@ import type {OpenWithItem} from "../types";
 // 用系统默认(关联)应用打开指定文件 / 在系统资源管理器中定位文件
 // 用于"打开方式"菜单与旧版 Office 二进制格式(doc/xls/ppt 等)的外部打开。
 
+export type ExternalBrowserKind = "edge" | "firefox" | "chrome";
+
+const EXTERNAL_BROWSER_LABELS: Record<ExternalBrowserKind, string> = {
+    edge: "Edge",
+    firefox: "火狐",
+    chrome: "Chrome",
+};
+
+const WIN_BROWSER_EXE_NAMES: Record<ExternalBrowserKind, string> = {
+    edge: "msedge.exe",
+    firefox: "firefox.exe",
+    chrome: "chrome.exe",
+};
+
+const WIN_BROWSER_RELATIVE_PATHS: Record<ExternalBrowserKind, string[]> = {
+    edge: ["Microsoft\\Edge\\Application\\msedge.exe"],
+    firefox: ["Mozilla Firefox\\firefox.exe"],
+    chrome: ["Google\\Chrome\\Application\\chrome.exe"],
+};
+
+function parseRegDefaultPath(output: string): string | null {
+    for (const line of String(output || "").split(/\r?\n/)) {
+        const m = /\bREG_(?:EXPAND_)?SZ\s+(.+)$/.exec(line);
+        if (!m) continue;
+        const value = m[1].trim().replace(/^"(.*)"$/, "$1").trim();
+        if (value) return value;
+    }
+    return null;
+}
+
+// 定位 Windows 上指定浏览器的可执行文件:先查 App Paths 注册表,再查常见安装目录与 PATH
+function findWindowsBrowserExecutable(kind: ExternalBrowserKind, req: (m: string) => any): string | null {
+    let fs: any;
+    let pathMod: any;
+    try {
+        fs = req("fs");
+        pathMod = req("path");
+    } catch {
+        return null;
+    }
+    const env = process.env || {};
+    const exists = (p: string) => {
+        try { return !!p && fs.existsSync(p); } catch { return false; }
+    };
+    const exeName = WIN_BROWSER_EXE_NAMES[kind];
+
+    // 1) 安装器写入的 App Paths 注册表(覆盖自定义安装目录)
+    try {
+        const cp = req("child_process");
+        const systemRoot = env.SystemRoot || env.WINDIR || "C:\\Windows";
+        const regExe = pathMod.join(systemRoot, "System32", "reg.exe");
+        const regCmd = exists(regExe) ? regExe : "reg";
+        const keys = [
+            `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`,
+            `HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`,
+            `HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\${exeName}`,
+        ];
+        for (const key of keys) {
+            try {
+                const out = String(cp.execFileSync(regCmd, ["query", key, "/ve"], {
+                    encoding: "utf8", windowsHide: true, timeout: 2500, stdio: ["ignore", "pipe", "ignore"],
+                }));
+                const value = parseRegDefaultPath(out);
+                if (value && exists(value)) return value;
+            } catch {
+                // 注册表项不存在
+            }
+        }
+    } catch {
+        // reg.exe 不可用
+    }
+
+    // 2) 常见安装位置
+    const roots = [
+        env.LOCALAPPDATA || env.LocalAppData || "",
+        env.ProgramFiles || env.PROGRAMFILES || "",
+        env["ProgramFiles(x86)"] || "",
+        env.ProgramW6432 || "",
+    ].filter(Boolean);
+    for (const root of roots) {
+        for (const rel of WIN_BROWSER_RELATIVE_PATHS[kind]) {
+            const full = pathMod.join(root, rel);
+            if (exists(full)) return full;
+        }
+    }
+
+    // 3) PATH 目录
+    const pathEnv = env.PATH || env.Path || "";
+    for (const dir of String(pathEnv).split(";")) {
+        const d = dir.trim().replace(/^"|"$/g, "");
+        if (!d) continue;
+        const full = pathMod.join(d, exeName);
+        if (exists(full)) return full;
+    }
+    return null;
+}
+
+/**
+ * 用指定的外部浏览器打开本地文件(HTML 菜单专用)。
+ * 找不到浏览器时抛错,由调用方统一提示。
+ */
+export async function openWithExternalBrowser(siyuanPath: string, kind: ExternalBrowserKind): Promise<void> {
+    const sysPath = toSystemPath(siyuanPath);
+    const req = getNativeRequire();
+    if (!req) {
+        throw new Error("当前环境不支持调用外部浏览器(Node 集成不可用)");
+    }
+    const label = EXTERNAL_BROWSER_LABELS[kind];
+    const cp = req("child_process");
+    const plat = detectPlatform(req);
+
+    if (plat.startsWith("win")) {
+        const exe = findWindowsBrowserExecutable(kind, req);
+        if (!exe) throw new Error(`未找到 ${label} 浏览器，请确认已安装`);
+        await spawnDetached(cp, exe, [sysPath]);
+        return;
+    }
+
+    if (plat === "darwin" || plat.includes("mac")) {
+        const appName = kind === "edge" ? "Microsoft Edge" : kind === "firefox" ? "Firefox" : "Google Chrome";
+        const fs = req("fs");
+        const home = process.env.HOME || "";
+        const appCandidates = [`/Applications/${appName}.app`, home ? `${home}/Applications/${appName}.app` : ""].filter(Boolean);
+        let installed = false;
+        for (const p of appCandidates) {
+            try { if (fs.existsSync(p)) { installed = true; break; } } catch { /* ignore */ }
+        }
+        if (!installed) throw new Error(`未找到 ${label} 浏览器，请确认已安装`);
+        await spawnDetached(cp, "open", ["-a", appName, sysPath]);
+        return;
+    }
+
+    const commands: Record<ExternalBrowserKind, string[]> = {
+        edge: ["microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta"],
+        firefox: ["firefox"],
+        chrome: ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser"],
+    };
+    let lastErr = "";
+    for (const cmd of commands[kind]) {
+        try {
+            await spawnDetached(cp, cmd, [sysPath]);
+            return;
+        } catch (e: any) {
+            lastErr = e?.message || String(e);
+        }
+    }
+    throw new Error(`未找到 ${label} 浏览器，请确认已安装${lastErr ? ` (${lastErr})` : ""}`);
+}
+
 // 获取当前平台:win / mac / linux
 function detectPlatform(req: (m: string) => any): string {
     try {

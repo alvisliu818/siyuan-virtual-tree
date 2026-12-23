@@ -57,6 +57,7 @@ function detailText(run: LanSyncRunRecord): string {
     block("拉取本地", d.pulled);
     block("已提交对端删除", d.deletedRemote);
     block("对端已删除(本地保留)", d.remoteDeleted);
+    block("已忽略对端删除(不回传)", d.ignoredRemoteDeletes || []);
     block("已删除本机(对端已删)", d.deletedLocal);
     block("自动合并", d.autoMerged);
     block("冲突已留副本", d.conflictCopies);

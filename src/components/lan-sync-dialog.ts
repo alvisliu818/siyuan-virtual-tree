@@ -28,6 +28,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} from "../utils/sync-root";
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
+import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
@@ -127,6 +128,14 @@ export function openLanSyncDialog(plugin: any): void {
                                     <input id="syfe-ls-mirror-deletes" type="checkbox" />
                                     对端删除后本端也删除（进插件回收站，可恢复）
                                 </label>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>忽略对端删除</span>
+                                <label class="syfe-lansync__check" title="开启后，对端同步过来的删除操作不会删掉本端文件/文件夹，而是标记为「该端已删除」并保留本端；之后同步不会把这些内容自动传回对端。对端重新创建该文件后会自动清除标记，恢复正常比较与冲突处理。与「跟随删除」同时开启时本项优先。">
+                                    <input id="syfe-ls-ignore-remote-deletes" type="checkbox" />
+                                    对端删除时保留本端并标记（不自动传回；对端重建后恢复正常比较）
+                                </label>
+                                <button class="b3-button b3-button--text" id="syfe-ls-ignored-deletes" type="button" title="查看和管理已标记为对端删除的文件或文件夹">管理标记…</button>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>传输加密</span>
@@ -286,6 +295,7 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
+        inputOf("#syfe-ls-ignore-remote-deletes").checked = t?.ignoreRemoteDeletes === true;
         inputOf("#syfe-ls-allow-ignored").checked = t?.allowIgnoredPath === true;
         inputOf("#syfe-ls-maxmb").value = t?.maxFileBytes ? String(Math.round(t.maxFileBytes / 1024 / 1024)) : "";
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
@@ -363,6 +373,7 @@ export function openLanSyncDialog(plugin: any): void {
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
+            ignoreRemoteDeletes: inputOf("#syfe-ls-ignore-remote-deletes").checked || undefined,
             allowIgnoredPath: inputOf("#syfe-ls-allow-ignored").checked || undefined,
             maxFileBytes: maxMb > 0 ? maxMb * 1024 * 1024 : undefined,
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
@@ -440,6 +451,14 @@ export function openLanSyncDialog(plugin: any): void {
     });
 
     q("#syfe-ls-conn-apply").addEventListener("click", applyConnectionString);
+    q("#syfe-ls-ignored-deletes").addEventListener("click", () => {
+        void (async () => {
+            if (syncing) return;
+            // 先把编辑器内容落盘，再带着当前任务 id 打开标记管理面板
+            await saveCurrent(true);
+            openLanIgnoredDeletesDialog(plugin as any, currentId || undefined);
+        })();
+    });
     q("#syfe-ls-conn-qr").addEventListener("click", () => {
         const text = inputOf("#syfe-ls-conn").value.trim();
         if (!text) {

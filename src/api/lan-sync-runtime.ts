@@ -69,6 +69,7 @@ export interface LanSyncRunState {
         deletedRemote: number;
         deletedLocal?: number;
         remoteDeleted: number;
+        ignoredRemoteDeletes?: number;
         conflicts: number;
         autoMerged?: number;
         skipped: number;
@@ -435,7 +436,7 @@ async function runLanSyncInDaemon(
             if (job.switchedUrl) await applyDaemonSwitchedUrl(plugin, task, job.switchedUrl);
             if (job.error) throw new Error(job.error);
             return (job.report || {
-                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [],
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
                 conflicts: [], conflictCopies: [], skipped: [], partial: false, cancelled: false,
             }) as LanSyncReport;
         }
@@ -509,6 +510,7 @@ export async function runLanSync(
                     deletedRemote: report.deletedRemote.length,
                     deletedLocal: report.deletedLocal.length,
                     remoteDeleted: report.remoteDeleted.length,
+                    ignoredRemoteDeletes: report.ignoredRemoteDeletes?.length || 0,
                     conflicts: report.conflicts.length + report.conflictCopies.length,
                     autoMerged: report.autoMerged?.length || 0,
                     skipped: report.skipped.length,
@@ -624,6 +626,7 @@ export async function runLanSync(
                 deletedRemote: report.deletedRemote.length,
                 deletedLocal: report.deletedLocal.length,
                 remoteDeleted: report.remoteDeleted.length,
+                ignoredRemoteDeletes: report.ignoredRemoteDeletes?.length || 0,
                 conflicts: report.conflicts.length + report.conflictCopies.length,
                 autoMerged: report.autoMerged?.length || 0,
                 skipped: report.skipped.length,
@@ -634,7 +637,7 @@ export async function runLanSync(
         try {
             const noop = !report.pushed.length && !report.pulled.length
                 && !report.deletedRemote.length && !report.deletedLocal.length
-                && !report.remoteDeleted.length && !report.conflicts.length
+                && !report.remoteDeleted.length && !(report.ignoredRemoteDeletes?.length) && !report.conflicts.length
                 && !report.conflictCopies.length && !(report.autoMerged?.length)
                 && !report.skipped.length;
             // 实时同步由文件监听触发,无变更的重复扫描不写入历史,避免刷屏。
