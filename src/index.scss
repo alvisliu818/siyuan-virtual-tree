@@ -1,4 +1,5 @@
 /* === 文件树 Dock === */
+@use "./styles/ui-controls.scss";
 @use "./styles/lan-sync-extra.scss";
 @use "./styles/doc-hierarchy-nav.scss";
 @use "./styles/obsidian-features.scss";
@@ -29889,11 +29890,11 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 /* 快捷启动台 (Hearth launchpad) */
 .syfe-extra-lp-bar{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
 .syfe-extra-lp-cols{display:flex;align-items:center;gap:4px;font-size:12px;color:var(--b3-theme-on-surface)}
-.syfe-extra-lp-cols .b3-select{width:auto;height:26px;padding:0 6px;font-size:12px}
+.syfe-extra-lp-cols .b3-select{width:auto}
 .syfe-extra-lp-form{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:8px;padding:8px;border:1px solid var(--b3-border-color);border-radius:6px;background:var(--b3-theme-surface)}
 .syfe-extra-lp-form[hidden]{display:none}
 .syfe-extra-lp-form .b3-text-field{height:26px;min-width:110px;padding:0 6px;font-size:12px}
-.syfe-extra-lp-form .b3-select{width:auto;height:26px;padding:0 6px;font-size:12px}
+.syfe-extra-lp-form .b3-select{width:auto}
 .syfe-extra-lp-form label{display:flex;align-items:center;gap:4px;font-size:12px}
 .syfe-extra-lp-grid{display:grid;grid-template-columns:repeat(var(--lp-cols,4),minmax(0,1fr));grid-auto-rows:52px;gap:8px}
 .syfe-extra-lp-empty{grid-column:1/-1;padding:18px 8px;text-align:center;color:var(--b3-theme-on-surface-variant);font-size:12px;border:1px dashed var(--b3-border-color);border-radius:6px}
@@ -30610,9 +30611,7 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-extra-instant__copy { margin-left: auto; font-size: 11px; padding: 0 5px; min-height: 20px; }
 .syfe-extra-recent__cfg { align-items: center; flex-wrap: wrap; }
 .syfe-extra-recent__row .syfe-start__dash-time { white-space: nowrap; }
-/* 下拉保留下拉箭头占位：基础 .b3-select 的 padding-right 是 26px（给 24px 箭头），
-   这里把字号/高度缩小后必须补回右内边距，否则箭头 SVG 会压住选项文字 */
-.syfe-extra-recent__sel { height: 24px; font-size: 11px; padding: 0 24px 0 8px; max-width: 110px; background-position: right 2px center; background-size: 14px 14px; text-overflow: ellipsis; }
+.syfe-extra-recent__sel { max-width: 110px; }
 .syfe-extra-recent__auto { font-size: 11px; white-space: nowrap; }
 .syfe-extra-recent__types { align-items: center; margin: 2px 0 6px; }
 .syfe-extra-recent__types:empty { display: none; }
@@ -34425,9 +34424,7 @@ body.syfe-statusbar-max #status {
     font-size: 11px;
 }
 .syfe-status-organizer__mode .b3-select {
-    height: 24px;
-    padding: 0 4px;
-    font-size: 12px;
+    max-width: 120px;
 }
 .syfe-status-organizer__rules {
     margin: 0 10px 8px 10px;
@@ -35533,7 +35530,7 @@ body.syfe-statusbar-max #status {
 }
 .syfe-extra-searchbar__field { display: inline-flex; align-items: center; gap: 4px; }
 .syfe-extra-searchbar-cfg input.b3-text-field { height: 24px; font-size: 11px; padding: 0 6px; width: 140px; }
-.syfe-extra-searchbar-cfg select.b3-select { height: 24px; font-size: 11px; padding: 0 6px; }
+.syfe-extra-searchbar-cfg select.b3-select { width: auto; }
 .syfe-extra-searchbar__group {
     display: flex;
     flex-wrap: wrap;

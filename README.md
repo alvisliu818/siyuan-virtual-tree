@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.386 把「紧凑下拉」抽成公共样式组件 `syfe-select--compact / --compact-sm`，并修正文字不垂直居中**：
+  - **公共组件（`src/styles/ui-controls.scss`，`src/index.scss` 顶部 `@use` 引入）**：`syfe-select--compact`（24px / 11px）与 `--compact-sm`（26px / 12px）统一承担尺寸 + 下拉箭头留位（`padding: 2px 24px 2px 8px` / `3px 24px 3px 8px`，箭头 `14px 14px` 贴右 2px、`text-overflow: ellipsis`）；纵向 padding 按「(height − 基础 line-height 20px) / 2」补齐，解决高度缩小后文字被顶到上沿不居中的问题；文件头注释写明「使用处不要再写 padding，宽度/max-width 各自声明」，避免同类问题在新面板复发。
+  - **接入（`src/utils/hearth-extra-cards.ts`、`src/components/status-organizer-dialog.ts`）**：最近修改卡两个下拉、搜索栏设置「快捷按钮」、启动台「网格列数 / 类型 / 颜色 / 列宽 / 行高」、状态栏整理「显示」下拉全部改用该组件；同步删除 `.syfe-extra-recent__sel` 的尺寸/padding、`.syfe-extra-searchbar-cfg select.b3-select` 的 padding、`.syfe-extra-lp-cols`/`.syfe-extra-lp-form .b3-select` 的尺寸、`.syfe-status-organizer__mode .b3-select` 的 height/padding，只保留宽度与 `max-width` 限制。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + CDP，无切换当前桌面）**：recent 两下拉实测 `height 24px`、`padding 2px 24px 2px 8px`、`line-height 20px`，放大截图确认文字与箭头都垂直居中且无重叠；状态栏整理对话框下拉同样解析为 `b3-select syfe-select--compact`；`tsc --noEmit` 与 main 构建通过。
 - **0.6.385 修复「最近修改」卡片「最近修改 / 列表」下拉的文字与箭头重叠**：
   - **样式（`src/index.scss`）**：`.syfe-extra-recent__sel` 原 `padding: 0 4px` 把基础 `.b3-select` 为 24px 下拉箭头 SVG 预留的 26px 右内边距压成 4px，箭头直接盖在选项文字上；改为 `padding: 0 24px 0 8px`、箭头 `background-size: 14px 14px` 贴右 2px、`max-width` 92→110px，并补 `text-overflow: ellipsis`；其余同类紧凑下拉（搜索栏配置、状态栏模式）本轮不动，保持改动范围最小。
   - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + CDP，无切换当前桌面）**：reload 后两个下拉 `padding-right` 为 24px、`background-position: calc(100% - 2px) 50%`、`background-size: 14px 14px`，宽度 52→76px（最近修改）/ 30→54px（列表），截图确认箭头与文字完全分离；main 构建通过。

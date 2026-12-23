@@ -78,7 +78,7 @@ function rowHTML(item: StatusItemInfo, openKeys: Set<string>): string {
         </label>
         <code class="syfe-status-organizer__key">${key}</code>
         <label class="syfe-status-organizer__mode">显示
-            <select class="b3-select" data-status-mode="${key}" title="完整 / 紧凑（12em 省略，悬停看原文）/ 仅图标">
+            <select class="b3-select syfe-select--compact" data-status-mode="${key}" title="完整 / 紧凑（12em 省略，悬停看原文）/ 仅图标">
                 ${modeOptions.map(([v, label]) => `<option value="${v}"${item.mode === v ? " selected" : ""}>${label}</option>`).join("")}
             </select>
         </label>

@@ -586,7 +586,7 @@ function searchbarHTML(): string {
             <summary>搜索栏设置</summary>
             <div class="syfe-extra-searchbar-cfg__grid">
                 <label class="syfe-extra-searchbar__field">占位文字 <input class="b3-text-field" data-extra-field="searchbarPlaceholder" value="${escAttr(cfg.placeholder)}" placeholder="搜索文档…"></label>
-                <label>快捷按钮 <select class="b3-select" data-extra-field="searchbarButton">${buttonOptions.map(([value, label]) => `<option value="${value}"${cfg.button === value ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+                <label>快捷按钮 <select class="b3-select syfe-select--compact" data-extra-field="searchbarButton">${buttonOptions.map(([value, label]) => `<option value="${value}"${cfg.button === value ? " selected" : ""}>${label}</option>`).join("")}</select></label>
                 <label class="syfe-extra-inline"><input type="checkbox" data-extra-field="searchbarFilters"${cfg.filters ? " checked" : ""}> 显示筛选芯片</label>
                 <label class="syfe-extra-inline"><input type="checkbox" data-extra-field="searchbarSeamless"${cfg.seamless ? " checked" : ""}> 无边框</label>
             </div>
@@ -974,17 +974,17 @@ function launchpadInnerHTML(editingItem?: LaunchpadItem): string {
         <span class="syfe-start__dash-time">${items.length} 个入口</span>
         <span class="fn__flex-1"></span>
         <label class="syfe-extra-lp-cols">网格列数
-            <select class="b3-select" data-extra-field="launchpadCols">${LAUNCHPAD_COLS.map(n => `<option value="${n}"${n === cols ? " selected" : ""}>${n} 列</option>`).join("")}</select>
+            <select class="b3-select syfe-select--compact-sm" data-extra-field="launchpadCols">${LAUNCHPAD_COLS.map(n => `<option value="${n}"${n === cols ? " selected" : ""}>${n} 列</option>`).join("")}</select>
         </label>
         <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="launchpad-add-toggle">${formOpen ? "收起表单" : "＋ 添加入口"}</button>
     </div>
     <div class="syfe-extra-lp-form" id="syfe-extra-lp-form"${formOpen ? "" : " hidden"}>
         <input class="b3-text-field" data-extra-field="lpLabel" placeholder="显示标签（留空用目标值）" value="${escAttr(edit?.label || "")}">
-        <select class="b3-select" data-extra-field="lpKind">${LAUNCHPAD_KINDS.map(([id, label]) => `<option value="${id}"${edit?.kind === id ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <select class="b3-select syfe-select--compact-sm" data-extra-field="lpKind">${LAUNCHPAD_KINDS.map(([id, label]) => `<option value="${id}"${edit?.kind === id ? " selected" : ""}>${label}</option>`).join("")}</select>
         <input class="b3-text-field fn__flex-1" data-extra-field="lpValue" list="syfe-extra-lp-cmdlist" placeholder="URL / 笔记路径或块 ID / 命令 langKey（可从下拉选） / 文件夹路径" value="${escAttr(edit?.value || "")}">
-        <select class="b3-select" data-extra-field="lpColor">${LAUNCHPAD_COLORS.map(([id, label]) => `<option value="${id}"${(edit?.color || "default") === id ? " selected" : ""}>${label}</option>`).join("")}</select>
-        <label>列宽 <select class="b3-select" data-extra-field="lpColSpan">${[1, 2, 3, 4].map(n => `<option value="${n}"${(edit?.colSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
-        <label>行高 <select class="b3-select" data-extra-field="lpRowSpan">${[1, 2].map(n => `<option value="${n}"${(edit?.rowSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+        <select class="b3-select syfe-select--compact-sm" data-extra-field="lpColor">${LAUNCHPAD_COLORS.map(([id, label]) => `<option value="${id}"${(edit?.color || "default") === id ? " selected" : ""}>${label}</option>`).join("")}</select>
+        <label>列宽 <select class="b3-select syfe-select--compact-sm" data-extra-field="lpColSpan">${[1, 2, 3, 4].map(n => `<option value="${n}"${(edit?.colSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
+        <label>行高 <select class="b3-select syfe-select--compact-sm" data-extra-field="lpRowSpan">${[1, 2].map(n => `<option value="${n}"${(edit?.rowSpan || 1) === n ? " selected" : ""}>${n}</option>`).join("")}</select></label>
         <button type="button" class="b3-button b3-button--outline syfe-pl__minibtn" data-extra-action="launchpad-save">${edit ? "保存修改" : "保存入口"}</button>
         <button type="button" class="b3-button b3-button--text syfe-pl__minibtn" data-extra-action="launchpad-cancel">取消</button>
     </div>
@@ -1101,11 +1101,11 @@ function recentHTML(): string {
     const auto = readLS(LS.recentAuto, "") === "1";
     return `<div class="syfe-extra-recent">
         <div class="syfe-extra-inline syfe-extra-recent__cfg">
-            <select class="b3-select syfe-extra-recent__sel" data-extra-field="recentSource" title="列表来源">
+            <select class="b3-select syfe-extra-recent__sel syfe-select--compact" data-extra-field="recentSource" title="列表来源">
                 <option value="modified"${source === "modified" ? " selected" : ""}>最近修改</option>
                 <option value="opened"${source === "opened" ? " selected" : ""}>最近打开</option>
             </select>
-            <select class="b3-select syfe-extra-recent__sel" data-extra-field="recentView" title="显示方式">
+            <select class="b3-select syfe-extra-recent__sel syfe-select--compact" data-extra-field="recentView" title="显示方式">
                 <option value="list"${view === "list" ? " selected" : ""}>列表</option>
                 <option value="tiles"${view === "tiles" ? " selected" : ""}>平铺</option>
             </select>
