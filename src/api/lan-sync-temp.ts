@@ -104,8 +104,31 @@ export interface LanTempSendOptions {
     waitTimeoutMs?: number;
 }
 
-const incomingTransfers = new Map<string, LanTempIncomingState>();
-let tempUiActive = 0;
+// 插件热更新(一键局域网更新)会重新求值 bundle,模块级 Map 会分裂成新旧两份:
+// 旧 agent WebSocket 仍存活时,offer/status 可能落到旧 Map 而 UI 读新 Map。
+// 挂到 window 共享,保证同一页面内所有 bundle 副本看到同一份接收状态。
+function sharedIncomingTransfers(): Map<string, LanTempIncomingState> {
+    try {
+        const w = window as any;
+        if (!(w.__syfeLanTempIncoming instanceof Map)) w.__syfeLanTempIncoming = new Map<string, LanTempIncomingState>();
+        return w.__syfeLanTempIncoming as Map<string, LanTempIncomingState>;
+    } catch {
+        return new Map<string, LanTempIncomingState>();
+    }
+}
+
+function sharedTempUiActive(): {count: number} {
+    try {
+        const w = window as any;
+        if (!w.__syfeLanTempUiActive || typeof w.__syfeLanTempUiActive !== "object") w.__syfeLanTempUiActive = {count: 0};
+        return w.__syfeLanTempUiActive as {count: number};
+    } catch {
+        return {count: 0};
+    }
+}
+
+const incomingTransfers = sharedIncomingTransfers();
+const tempUiState = sharedTempUiActive();
 let tempSeq = 0;
 
 function configOf(plugin: any): any {
@@ -324,7 +347,7 @@ function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempI
     try {
         window.dispatchEvent(new CustomEvent("syfe:lan-temp-changed", {detail: {id, kind}}));
     } catch { /* 忽略 */ }
-    if (kind === "offer" && state && !tempUiActive) {
+    if (kind === "offer" && state && !tempUiState.count) {
         try {
             const count = state.files.length;
             showMessage(`收到来自「${state.senderName || "局域网设备"}」的临时文件请求（${count} 个文件），请打开局域网同步 → 临时传送处理`, 7000, "info");
@@ -335,12 +358,12 @@ function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempI
 
 /** 临时传送面板打开期间抑制系统通知；返回释放函数。 */
 export function acquireLanTempUi(): () => void {
-    tempUiActive++;
+    tempUiState.count++;
     let released = false;
     return () => {
         if (released) return;
         released = true;
-        tempUiActive = Math.max(0, tempUiActive - 1);
+        tempUiState.count = Math.max(0, tempUiState.count - 1);
     };
 }
 

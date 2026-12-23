@@ -7215,6 +7215,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch {
             // ignore
         }
+        // 设备隧道 agent:重载/卸载必须断开旧 WebSocket,否则旧插件实例仍占着服务端注册,
+        // 临时传送/同步请求会落到旧 bundle 的模块状态里(offer/status 分裂 404)。
+        try {
+            stopLanSyncAgent();
+        } catch {
+            // ignore
+        }
         try {
             stopLanDiscovery();
         } catch {

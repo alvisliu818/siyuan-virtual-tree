@@ -350,11 +350,15 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string)
                 name: String(tempRaw.name || entry.device || "设备"),
             }
             : undefined;
-        // 同一共享根只保留最新连接:清理重连残留的旧连接,避免 ping 返回重复设备
+        // 同一共享根/同一设备/同一临时令牌只保留最新连接:清理重连或插件热更新残留的旧连接,
+        // 避免 ping 重复、临时传送 offer/status 落到旧 bundle 实例的模块状态里。
         const rootIds = new Set(entry.roots.map(r => r.id));
         for (const [id, a] of Array.from(agents.entries())) {
             if (a === entry) continue;
-            if (!a.roots.some(r => rootIds.has(r.id))) continue;
+            const sameRoot = a.roots.some(r => rootIds.has(r.id));
+            const sameDevice = !!entry.deviceId && a.deviceId === entry.deviceId;
+            const sameTemp = !!(entry.temp?.enabled && entry.temp.token) && !!a.temp?.enabled && a.temp.token === entry.temp.token;
+            if (!sameRoot && !sameDevice && !sameTemp) continue;
             agents.delete(id);
             try {
                 (a.conn as any).socket?.destroy?.();
@@ -461,7 +465,30 @@ let runtime: {
 } | null = null;
 
 export function initLanSyncAgentRuntime(r: {execOp: (op: string, rootId: string, args: any) => Promise<any>; getRoots: () => AgentRoot[]; onRemoteSynced?: (rootId: string, ts: number) => void | Promise<void>}): void {
+    // 插件重载/一键局域网更新会重新求值 bundle:先断掉上一份 bundle 可能遗留的连接,
+    // 避免新旧两条 agent WebSocket 同时注册,请求落到旧实例的模块状态里。
+    try { stopLanSyncAgent(); } catch { /* 忽略 */ }
     runtime = r;
+}
+
+// 连接句柄挂 window 共享:即使旧 bundle 没有及时 onunload,新实例也能关掉旧 socket/重连定时器。
+interface SharedAgentConn {
+    ws: WebSocket | null;
+    reconnectTimer: any;
+    connectTimer: any;
+    gen: number;
+}
+
+function sharedAgentConn(): SharedAgentConn {
+    try {
+        const w = window as any;
+        if (!w.__syfeLanAgentConn || typeof w.__syfeLanAgentConn !== "object") {
+            w.__syfeLanAgentConn = {ws: null, reconnectTimer: null, connectTimer: null, gen: 0};
+        }
+        return w.__syfeLanAgentConn as SharedAgentConn;
+    } catch {
+        return {ws: null, reconnectTimer: null, connectTimer: null, gen: 0};
+    }
 }
 
 let agentWs: WebSocket | null = null;
@@ -485,6 +512,11 @@ function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): 
         if (agentState === "connected" || agentState === "off") return;
         const old = agentCandidates[agentCandidateIdx] || agentCandidates[0] || "";
         rememberAgentAddress(plugin, res.url);
+        const C = sharedAgentConn();
+        if (C.reconnectTimer) {
+            clearTimeout(C.reconnectTimer);
+            C.reconnectTimer = null;
+        }
         if (agentReconnectTimer) {
             clearTimeout(agentReconnectTimer);
             agentReconnectTimer = null;
@@ -583,6 +615,8 @@ function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
 }
 
 function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
+    const C = sharedAgentConn();
+    const gen = C.gen;
     const cfg = agentConfigNow(plugin);
     if (!runtime) {
         agentState = "error";
@@ -621,10 +655,15 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     let failedBeforeOpen = false;
     let connectTimer: any = null;
     const cleanup = (closeSocket: boolean): void => {
-        if (connectTimer) {
+        if (C.connectTimer === connectTimer) {
+            if (connectTimer) clearTimeout(connectTimer);
+            connectTimer = null;
+            C.connectTimer = null;
+        } else if (connectTimer) {
             clearTimeout(connectTimer);
             connectTimer = null;
         }
+        if (C.ws === ws) C.ws = null;
         if (agentWs === ws) agentWs = null;
         if (ws) {
             const sock = ws;
@@ -640,6 +679,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     };
     const failAndAdvance = (message: string): void => {
         if (failedBeforeOpen || opened) return;
+        if (C.gen !== gen) return;
         failedBeforeOpen = true;
         cleanup(true);
         agentLastError = message;
@@ -658,12 +698,19 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
         const sock = new WebSocket(url + `?token=${encodeURIComponent(cfg.token)}`);
         ws = sock;
         agentWs = sock;
+        C.ws = sock;
         connectTimer = setTimeout(() => {
             failAndAdvance(`连接 ${candidate} 超时,切换地址重试`);
         }, 3500);
+        C.connectTimer = connectTimer;
         sock.onopen = () => {
             if (failedBeforeOpen) return;
+            if (C.gen !== gen) {
+                try { sock.close(); } catch { /* 忽略 */ }
+                return;
+            }
             opened = true;
+            if (C.connectTimer === connectTimer) C.connectTimer = null;
             if (connectTimer) {
                 clearTimeout(connectTimer);
                 connectTimer = null;
@@ -675,6 +722,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             sock.send(JSON.stringify(buildAgentRegister(plugin)));
         };
         sock.onmessage = (ev) => {
+            if (C.gen !== gen) return;
             let msg: any;
             try {
                 msg = JSON.parse(String(ev.data));
@@ -697,6 +745,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             })();
         };
         sock.onclose = () => {
+            if (C.gen !== gen) return;
             if (failedBeforeOpen) return;
             if (!opened) {
                 failAndAdvance(`连接 ${candidate} 失败,切换地址重试`);
@@ -706,6 +755,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             scheduleReconnect(plugin);
         };
         sock.onerror = () => {
+            if (C.gen !== gen) return;
             if (failedBeforeOpen) return;
             if (!opened) {
                 failAndAdvance(`连接 ${candidate} 失败(检查服务端地址/令牌/防火墙)`);
@@ -715,6 +765,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             agentLastError = "连接失败(检查服务端地址/令牌/防火墙)";
         };
     } catch (e) {
+        if (C.gen !== gen) return;
         const msg = String((e as Error)?.message || e);
         cleanup(true);
         agentLastError = msg;
@@ -752,7 +803,8 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
 
 /** 临时接收开关/令牌变化后,在已连接的隧道上即时重发注册,无需等重连。 */
 export function refreshLanSyncAgentRegistration(plugin: PluginWithConfig): void {
-    const sock = agentWs;
+    const C = sharedAgentConn();
+    const sock = C.ws || agentWs;
     if (!sock || sock.readyState !== 1) return;
     try {
         sock.send(JSON.stringify(buildAgentRegister(plugin)));
@@ -760,13 +812,19 @@ export function refreshLanSyncAgentRegistration(plugin: PluginWithConfig): void 
 }
 
 function scheduleReconnect(plugin: PluginWithConfig): void {
-    if (agentReconnectTimer) return;
+    const C = sharedAgentConn();
+    if (C.reconnectTimer || agentReconnectTimer) return;
     if (agentState === "connected") agentState = "connecting";
-    agentReconnectTimer = setTimeout(() => {
-        agentReconnectTimer = null;
+    const gen = C.gen;
+    const timer = setTimeout(() => {
+        if (C.reconnectTimer === timer) C.reconnectTimer = null;
+        if (agentReconnectTimer === timer) agentReconnectTimer = null;
+        if (C.gen !== gen) return;
         const cfg = agentConfigNow(plugin);
         if (cfg.enabled) agentConnect(plugin, true);
     }, 5000);
+    C.reconnectTimer = timer;
+    agentReconnectTimer = timer;
 }
 
 // 启动 agent(幂等:已连接先断再连)
@@ -785,9 +843,30 @@ export function startLanSyncAgent(plugin: PluginWithConfig): void {
 }
 
 export function stopLanSyncAgent(): void {
+    const C = sharedAgentConn();
+    C.gen++;
+    if (C.reconnectTimer) {
+        clearTimeout(C.reconnectTimer);
+        C.reconnectTimer = null;
+    }
     if (agentReconnectTimer) {
         clearTimeout(agentReconnectTimer);
         agentReconnectTimer = null;
+    }
+    if (C.connectTimer) {
+        clearTimeout(C.connectTimer);
+        C.connectTimer = null;
+    }
+    const sharedWs = C.ws;
+    C.ws = null;
+    if (sharedWs) {
+        try {
+            sharedWs.onopen = null;
+            sharedWs.onmessage = null;
+            sharedWs.onclose = null;
+            sharedWs.onerror = null;
+            sharedWs.close();
+        } catch { /* 忽略 */ }
     }
     if (agentWs) {
         const ws = agentWs;

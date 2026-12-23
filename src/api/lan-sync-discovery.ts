@@ -333,10 +333,29 @@ export function stopLanDiscovery(): void {
     pluginRef = null;
 }
 
-/** 当前在线的同网段设备(20 秒内收到过广播)。 */
+/** 本机服务端当前已接入的移动端临时接收者：本机 UDP 广播不会回环给自己，直接合成进附近设备。 */
+function localAgentPeers(): LanPeer[] {
+    if (isMobileFrontend() || advertisePort <= 0) return [];
+    const ips = localIPv4();
+    const host = ips.find(ip => ip.startsWith("192.168.137.")) || ips[0] || "127.0.0.1";
+    const now = Date.now();
+    return agentTempReceivers().map(a => ({
+        deviceId: `localagent:${a.deviceId}`,
+        name: a.name || "移动端",
+        address: host,
+        port: advertisePort,
+        roots: [],
+        lastSeen: now,
+        tempEnabled: true,
+        tempToken: a.tempToken,
+        viaAgent: true,
+    }));
+}
+
+/** 当前在线的同网段设备(20 秒内收到过广播)，以及经本机服务端接入的移动端。 */
 export function listLanPeers(): LanPeer[] {
     prune();
-    return Array.from(peers.values()).sort((a, b) => b.lastSeen - a.lastSeen);
+    return [...Array.from(peers.values()), ...localAgentPeers()].sort((a, b) => b.lastSeen - a.lastSeen);
 }
 
 export function clearLanPeers(): void {

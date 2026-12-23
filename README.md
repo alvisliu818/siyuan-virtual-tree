@@ -8,6 +8,9 @@
 
 ## 功能 / Features
 
+- **0.6.393 修复插件热更新（一键局域网更新）后设备隧道双连接导致临时传送 404**：`src/index.ts` 的 `onunload` 补齐 `stopLanSyncAgent()`；`src/api/lan-sync-agent.ts` 将 agent 的 WebSocket、重连/连接定时器与代际计数挂到 `window.__syfeLanAgentConn` 共享，`initLanSyncAgentRuntime()` 先停掉上一份 bundle 遗留连接，`stopLanSyncAgent()` 清理共享定时器并关闭共享 socket，所有回调校验代际避免旧实例重连；`src/api/lan-sync-temp.ts` 将 `incomingTransfers` Map 与 UI 占用计数提升到 window 共享，避免旧/新 bundle 状态分裂；服务端注册清理旧连接时除共享根外，还按相同 `deviceId` 或相同临时接收令牌清理，确保热更新残留连接被新连接顶掉。此前手机端经「一键局域网更新插件」从 0.6.391 热更新到 0.6.392 后，旧实例 agent WebSocket 未断开，电脑端代理的 offer/status 落到旧模块 Map，手机当前实例看不到新请求且发送端轮询 status 返回 404「临时传送不存在或已过期」。
+- **0.6.392 局域网临时传送：电脑端也能直接看到经本机服务端接入的手机接收端**：`src/api/lan-sync-discovery.ts` 新增 `localAgentPeers()`，`listLanPeers()` 除 UDP 发现结果外，合成本机服务端已接入且开启临时接收的移动端 agent（地址优先热点网段 `192.168.137.x`、端口为本机监听端口、令牌为手机登记的临时令牌，标记 `viaAgent: true`）。此前本机 UDP 广播不会回环给自身，手机作为 agent 接入电脑端后，电脑端的临时传送/侧栏「局域网收发」附近设备列表看不到这台手机，无法直接从电脑选手机发送文件（例如发送 APK 到手机）。
+
 - **0.6.391 修复托盘菜单底部残留横线**：托盘脚本（`src/daemon/tray.ps1`）把「退出托盘（后台继续运行）」前的分隔线改为 `$script:exitSeparator`，`Sync-TrayExitVisibility()` 在默认隐藏退出项时同步隐藏该分隔线；在设置中开启「显示退出托盘」后分隔线与退出项一起恢复显示。
 - **0.6.390 局域网一键更新插件、手机端临时接收 APK/文件（经已连接电脑端隧道转发）**：
   - **插件打包与一键更新（`src/api/lan-sync.ts`、`src/components/lan-sync-dialog.ts`）**：服务端新增鉴权端点 `GET /api/lan-sync/plugin-package`，用 Node 内置 `zlib` 按需把当前已安装插件目录打成标准 `.syplugin.zip`（`plugin.json` 位于包根、跳过点开头条目、20 秒内存缓存）；局域网同步对话框新增「一键更新插件」按钮，客户端下载对端插件包后以 `FormData`（`file` + `overwrite=true` + `frontend`）POST 本机 `/api/bazaar/installLocalBazaarPackage` 覆盖安装并触发内核重载；插件对象公开 `lanUpdatePluginFromPeer(taskId?)`、`lanFetchPluginPackage(taskId?)`。同时 `scripts/zip-dist.js` 可产出供手机手动覆盖安装的 `.syplugin.zip`（`build/package.zip` 与 `build/siyuan-virtual-tree-0.6.390.syplugin.zip`）。
