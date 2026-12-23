@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.387 后台服务面板标题栏补齐「窗口」入口，与「页签」成对显示**：
+  - **面板（`src/components/daemon-dialog.ts`）**：`openDaemonDialog()` 改为返回 `Dialog` 实例；创建后显式调用 `markDialogHost(dlg, "daemonPanel", "后台服务 · 重活进程")` 与 `decorateDialogHost(window.syfePlugin, dlg, {factoryId: "daemonPanel"})`。此前只依赖自动装饰器，它在浮层节点上读不到 `factoryId` 时只补「页签」，所以标题栏只剩「页签」、没有「窗口」。
+  - **工厂注册（`src/index.ts`）**：新增 `registerDialogFactory("daemonPanel", () => openDaemonDialog())`，分离窗口按 id 重建时直接复用同一面板。
+  - **实测（独立测试库 + CDP）**：标题栏 actions 实测为 `["页签","窗口"]`（截图为证），附件管理等既有浮层的 `["页签","窗口"]` 行为不受影响；`tsc --noEmit` 与 main 构建通过。
 - **0.6.386 把「紧凑下拉」抽成公共样式组件 `syfe-select--compact / --compact-sm`，并修正文字不垂直居中**：
   - **公共组件（`src/styles/ui-controls.scss`，`src/index.scss` 顶部 `@use` 引入）**：`syfe-select--compact`（24px / 11px）与 `--compact-sm`（26px / 12px）统一承担尺寸 + 下拉箭头留位（`padding: 2px 24px 2px 8px` / `3px 24px 3px 8px`，箭头 `14px 14px` 贴右 2px、`text-overflow: ellipsis`）；纵向 padding 按「(height − 基础 line-height 20px) / 2」补齐，解决高度缩小后文字被顶到上沿不居中的问题；文件头注释写明「使用处不要再写 padding，宽度/max-width 各自声明」，避免同类问题在新面板复发。
   - **接入（`src/utils/hearth-extra-cards.ts`、`src/components/status-organizer-dialog.ts`）**：最近修改卡两个下拉、搜索栏设置「快捷按钮」、启动台「网格列数 / 类型 / 颜色 / 列宽 / 行高」、状态栏整理「显示」下拉全部改用该组件；同步删除 `.syfe-extra-recent__sel` 的尺寸/padding、`.syfe-extra-searchbar-cfg select.b3-select` 的 padding、`.syfe-extra-lp-cols`/`.syfe-extra-lp-form .b3-select` 的尺寸、`.syfe-status-organizer__mode .b3-select` 的 height/padding，只保留宽度与 `max-width` 限制。

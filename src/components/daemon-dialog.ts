@@ -3,6 +3,7 @@
 // 后台服务（daemon.js）是独立进程：属性索引与 OCR 这类重活都在里面跑，
 // 渲染进程只负责发请求和展示结果。这里给用户一个可见的开关与状态。
 import {Dialog, showMessage} from "siyuan";
+import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {
     daemonRpc,
     daemonStatus,
@@ -31,7 +32,7 @@ function fmtDuration(ms: number): string {
     return `${s} 秒`;
 }
 
-export function openDaemonDialog(): void {
+export function openDaemonDialog(): Dialog {
     let prefs: DaemonPrefs = loadDaemonPrefs();
 
     const dlg = new Dialog({
@@ -101,6 +102,11 @@ export function openDaemonDialog(): void {
     <div class="syfe-daemon__foot" id="syfe-daemon-foot"></div>
 </div>`,
     });
+
+    // 登记「可在分离窗口重建」的工厂 id，并显式补标题栏入口：
+    // 自动装饰器只在能读到 factoryId 时才加「窗口」，这里主动传，保证「页签 / 窗口」两项都在
+    markDialogHost(dlg, "daemonPanel", "后台服务 · 重活进程");
+    decorateDialogHost((window as any).syfePlugin, dlg, {title: "后台服务 · 重活进程", factoryId: "daemonPanel"});
 
     const root = dlg.element;
     const statusEl = root.querySelector("#syfe-daemon-status") as HTMLElement;
@@ -292,4 +298,5 @@ export function openDaemonDialog(): void {
     });
 
     void refresh();
+    return dlg;
 }
