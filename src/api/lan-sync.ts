@@ -3893,6 +3893,12 @@ async function loadBaseline(plugin: Plugin): Promise<BaselineStore> {
     return baselineCache;
 }
 
+/** 基线存储里是否已有该任务的任一条目(不看目录/对端 scope)。 */
+export async function hasAnySyncBaseline(plugin: Plugin, taskId: string): Promise<boolean> {
+    const all = await loadBaseline(plugin);
+    return Object.keys(all[taskId] || {}).length > 0;
+}
+
 /** 某个任务是否已有非空基线:首轮强制计划的判断依据。 */
 export async function hasSyncBaseline(
     plugin: Plugin,

@@ -17,6 +17,7 @@ import {
     saveLanSyncTasks,
     runLanSyncTask,
     hasSyncBaseline,
+    hasAnySyncBaseline,
     pickSyncFs,
     lanRemoteRevision,
     lanRevisionWsUrl,
@@ -707,28 +708,60 @@ const autoErrLast = new Map<string, string>();
 
 const AUTO_LOCK_PREFIX = "syfe-lan-autosync-lock:";
 const AUTO_LOCK_TTL = 15 * 60_000;
+// 自动同步运行中每 15 秒由 lanAutoTick 续心跳；页面重载/进程被杀后没有心跳，
+// 超过这个时长就视为残留锁，允许新进程接管，不能再白等 15 分钟 TTL。
+const AUTO_LOCK_STALE_MS = 90_000;
+const autoLockTokens = new Map<string, string>();
 
 function acquireAutoLock(taskId: string): string | null {
     const key = AUTO_LOCK_PREFIX + taskId;
-    const token = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const now = Date.now();
+    const token = now.toString(36) + Math.random().toString(36).slice(2, 8);
     try {
         const raw = localStorage.getItem(key);
         if (raw) {
             try {
                 const held = JSON.parse(raw);
-                if (Number(held?.until) > Date.now()) return null;
+                const until = Number(held?.until) || 0;
+                const hbAt = Number(held?.hbAt) || 0;
+                // 旧版锁没有 hbAt：按创建时间（until - TTL）估算最后活跃时间。
+                const lastAlive = hbAt || (until > 0 ? Math.max(0, until - AUTO_LOCK_TTL) : 0);
+                const alive = until > now && (!lastAlive || now - lastAlive <= AUTO_LOCK_STALE_MS);
+                if (alive) return null;
             } catch {
                 // 坏值按过期处理
             }
         }
-        localStorage.setItem(key, JSON.stringify({token, until: Date.now() + AUTO_LOCK_TTL}));
+        localStorage.setItem(key, JSON.stringify({token, until: now + AUTO_LOCK_TTL, hbAt: now}));
+        autoLockTokens.set(taskId, token);
         return token;
     } catch {
+        autoLockTokens.set(taskId, token);
         return token; // localStorage 不可用:退化为单窗口语义
     }
 }
 
+function touchAutoLocks(): void {
+    if (autoLockTokens.size === 0) return;
+    const now = Date.now();
+    for (const [taskId, token] of Array.from(autoLockTokens.entries())) {
+        const key = AUTO_LOCK_PREFIX + taskId;
+        try {
+            const raw = localStorage.getItem(key);
+            const held = raw ? JSON.parse(raw) : null;
+            if (!held || held.token !== token) {
+                autoLockTokens.delete(taskId);
+                continue;
+            }
+            localStorage.setItem(key, JSON.stringify({token, until: now + AUTO_LOCK_TTL, hbAt: now}));
+        } catch {
+            // ignore
+        }
+    }
+}
+
 function releaseAutoLock(taskId: string, token: string): void {
+    autoLockTokens.delete(taskId);
     const key = AUTO_LOCK_PREFIX + taskId;
     try {
         const raw = localStorage.getItem(key);
@@ -738,6 +771,15 @@ function releaseAutoLock(taskId: string, token: string): void {
     } catch {
         // ignore
     }
+}
+
+export function getLanSyncAutoDebug(): any {
+    return {
+        timerActive: !!autoTimer,
+        autoLastTry: Object.fromEntries(autoLastTry),
+        autoErrLast: Object.fromEntries(autoErrLast),
+        running: Array.from(runningTasks),
+    };
 }
 
 export function getLanAutoLastTry(taskId: string): number {
@@ -816,7 +858,20 @@ export function stopLanSyncAutoSync(): void {
     stopLanSyncLiveSync();
 }
 
+// 任务有过历史同步时间，但基线文件里整条记录都不存在（例如旧版本/清理导致基线丢失，
+// 或对端曾发起同步只回写了 lastSyncTs）。此时允许自动同步一次以重建基线；
+// 如果基线记录存在但目录/对端身份 scope 不匹配，仍按首轮保护要求先生成计划。
+async function canRebuildMissingBaseline(plugin: PluginWithConfig, task: any): Promise<boolean> {
+    if ((Number(task?.lastSyncTs) || 0) <= 0) return false;
+    try {
+        return !(await hasAnySyncBaseline(plugin, task.id));
+    } catch {
+        return false;
+    }
+}
+
 async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
+    touchAutoLocks();
     try {
         await refreshLanSyncTaskAddresses(plugin);
     } catch (e) {
@@ -840,7 +895,9 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
         try {
             // 首轮强制计划:没有基线时自动同步不能直接大范围写文件。
             const remoteIdentity = lanRemoteIdentity(task);
-            if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
+            const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
+            const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
+            if (!hasBaseline && !rebuildMissing) {
                 publishLanState({
                     taskId: task.id,
                     phase: "done",
@@ -1246,7 +1303,9 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     }
     try {
         const remoteIdentity = lanRemoteIdentity(task);
-        if (!(await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity))) {
+        const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
+        const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
+        if (!hasBaseline && !rebuildMissing) {
             live.lastError = "首轮需先生成计划";
             console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);
             recordLanSyncEvent({

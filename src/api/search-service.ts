@@ -126,17 +126,29 @@ async function proxyRequest(
     method: string,
     headers: Record<string, string>,
     body: string | null,
+    timeoutMs = 15000,
 ): Promise<RawResp> {
+    // 浏览器/移动端直连对端地址时,探测请求必须有客户端硬超时:内核代理默认 300s,
+    // 扫描网段时遇到不可达 IP 会把整批并发探测拖到分钟级,自动切网迟迟不生效。
+    const abortMs = Math.max(1, Math.floor(Number(timeoutMs) || 15000));
+    const makeSignal = (): any => {
+        try {
+            return (AbortSignal as any)?.timeout ? (AbortSignal as any).timeout(abortMs) : undefined;
+        } catch {
+            return undefined;
+        }
+    };
     if (proxyMode !== "old") {
         try {
             const h = kernelProxyHeaders(headers);
-            const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=300s`, {
+            const resp = await fetch(`/api/network/proxy?u=${b64url(url)}&h=${encodeURIComponent(h)}&t=${Math.max(1, Math.ceil(abortMs / 1000))}s`, {
                 method,
                 headers: {
                     ...kernelAuthHeaders(),
                     ...(body !== null ? {"Content-Type": headers["Content-Type"] || "application/json"} : {}),
                 },
                 body: body !== null ? body : undefined,
+                signal: makeSignal(),
             });
             if (resp.status !== 404) {
                 proxyMode = "new";
@@ -144,7 +156,10 @@ async function proxyRequest(
                 resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
                 return {status: resp.status, bytes: await resp.arrayBuffer(), headers: outHeaders};
             }
-        } catch {
+        } catch (e) {
+            // 超时是调用方主动取消(探测不可达主机),不要再去重试旧端点把等待翻倍
+            const name = String((e as any)?.name || "");
+            if (name === "AbortError" || name === "TimeoutError") throw e;
             // 请求失败继续尝试旧端点
         }
         if (proxyMode === "") proxyMode = "old";
@@ -156,9 +171,10 @@ async function proxyRequest(
             url,
             method,
             headers,
-            timeout: 300000,
+            timeout: abortMs,
             ...(body !== null ? {contentType: headers["Content-Type"] || "application/json", payload: body} : {}),
         }),
+        signal: makeSignal(),
     });
     if (resp.status === 404) {
         throw new Error("思源内核代理不可用,请使用思源桌面端");
@@ -177,7 +193,7 @@ async function localHttp(
     if (isNodeModulesAvailable()) {
         return await nodeRequest(url, method, headers, body, timeoutMs);
     }
-    return await proxyRequest(url, method, headers, body);
+    return await proxyRequest(url, method, headers, body, timeoutMs);
 }
 
 // 连接类错误(拒绝/超时/DNS)翻译成人话:多半是服务没开或地址不对

@@ -577,6 +577,12 @@ function agentCandidateUrls(plugin: PluginWithConfig): string[] {
         if (sameGroup) add(l.url);
     }
     add(cfg.serverUrl);
+    // 旧字段 lanSyncAgent 里可能保留了最近一次连通的地址(例如手机刚换热点、链路表还没同步过来),
+    // 令牌一致时也作为候选,避免明明能连上却只试旧链路地址再慢慢扫网段。
+    const legacy = parseAgentConfig(plugin.config?.lanSyncAgent);
+    if (legacy.serverUrl && (!legacy.token || legacy.token === cfg.token || legacy.token === token)) {
+        add(legacy.serverUrl);
+    }
     return out;
 }
 
@@ -588,11 +594,20 @@ function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
         let changed = false;
         const store = parseLanLinks(plugin.config?.lanLinks);
         const active = localAgentLink(store);
-        if (active && normalizeBaseUrl(active.url) !== normalized) {
-            active.url = normalized;
-            active.lastOkAt = Date.now();
-            plugin.config.lanLinks = serializeLanLinks(store);
-            changed = true;
+        if (active) {
+            const now = Date.now();
+            const prevOk = Number(active.lastOkAt) || 0;
+            if (normalizeBaseUrl(active.url) !== normalized) {
+                active.url = normalized;
+                active.lastOkAt = now;
+                plugin.config.lanLinks = serializeLanLinks(store);
+                changed = true;
+            } else if (!prevOk || now - prevOk > 60_000) {
+                // 同一地址长期有效时也要刷新最近连通时间,接入端才不会被旧的 server 链路地址覆盖
+                active.lastOkAt = now;
+                plugin.config.lanLinks = serializeLanLinks(store);
+                changed = true;
+            }
         }
         const legacy = parseAgentConfig(plugin.config?.lanSyncAgent);
         if (normalizeBaseUrl(legacy.serverUrl) !== normalized) {

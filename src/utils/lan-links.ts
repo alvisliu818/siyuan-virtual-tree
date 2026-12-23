@@ -34,6 +34,8 @@ export interface LanLink {
     deviceId?: string;
     /** 最近一次连通时间(用于「自动选最近可用的」) */
     lastOkAt?: number;
+    /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
+    urlUpdatedAt?: number;
     createdAt: number;
 }
 
@@ -98,13 +100,20 @@ export function refreshAutoNames(store: LanLinksStore): void {
         // 服务端链路的地址是本机当前对外地址:即使已手动改名(autoName=false),
         // 换网后也必须继续跟随新 IP,否则连接串/自动同步会一直用旧地址。
         if (link.role === "server" && ips.length && Number(link.port) > 0) {
-            link.url = `http://${ips[0]}:${link.port}`;
+            const nextUrl = `http://${ips[0]}:${link.port}`;
+            if (link.url !== nextUrl) {
+                link.url = nextUrl;
+                link.urlUpdatedAt = Date.now();
+            }
         }
         if (link.autoName) link.name = autoLinkName(link);
     }
     // 移动端与桌面端配置经云同步共用:桌面端会把 server 链路地址刷新成最新局域网 IP,
     // 同一配对/令牌且同端口的接入链路自动跟随,换网后手机端无需手工改旧地址。
     // (USB/ADB 端口不同,不会被这条规则误覆盖)
+    // 注意:接入端自己通过自动切网/扫描学到的可用地址(lastOkAt)不能被旧的 server 链路地址覆盖,
+    // 否则每次 parse/serialize 都会把刚记住的新地址改回旧 IP,自动切网永远连不上。
+    // 只有 server 链路在那次成功连接之后又被刷新过(桌面换网、配置同步过来)才跟随。
     if (isMobileFrontend()) {
         const servers = store.links.filter(l => l.role === "server" && l.url);
         for (const link of store.links) {
@@ -118,6 +127,9 @@ export function refreshAutoNames(store: LanLinksStore): void {
                 return serverPort > 0 && serverPort === agentPort;
             });
             if (!matched) continue;
+            const agentOkAt = Number(link.lastOkAt) || 0;
+            const serverUpdatedAt = Number(matched.urlUpdatedAt) || 0;
+            if (agentOkAt > 0 && agentOkAt >= serverUpdatedAt) continue;
             link.url = matched.url;
             if (link.autoName) link.name = autoLinkName(link);
         }
@@ -142,6 +154,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             deviceName: l.deviceName ? String(l.deviceName) : undefined,
             deviceId: l.deviceId ? String(l.deviceId) : undefined,
             lastOkAt: Number(l.lastOkAt) > 0 ? Number(l.lastOkAt) : undefined,
+            urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             createdAt: Number(l.createdAt) || Date.now(),
         })) : [];
         const store: LanLinksStore = {activeId: String(data.activeId || ""), links};

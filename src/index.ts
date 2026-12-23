@@ -365,7 +365,7 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {
     buildSubnetProbeAddresses,
     createNativeHttpGet,
@@ -6562,8 +6562,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         } catch { /* ignore */ }
         try {
-            // 先注册持久化的宏命令，快捷键监听与启动宏都能看到最新命令清单
-            await syncMacroCommands(this);
+            // 先注册持久化的宏命令，快捷键监听与启动宏都能看到最新命令清单。
+            // 内核刚重启/启动高峰时保存的本地状态读取可能迟迟不返回，不能让它卡住整个
+            // onLayoutReady（否则后面的自动同步定时器、配置加载等全都不会启动）。
+            const syncMacros = syncMacroCommands(this).catch((e) => {
+                console.warn("[siyuan-virtual-tree] 初始化宏命令失败:", e);
+            });
+            await Promise.race([
+                syncMacros,
+                new Promise<void>((resolve) => window.setTimeout(resolve, 3000)),
+            ]);
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 初始化宏命令失败:", e);
         }
@@ -12637,6 +12645,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const n = await syncLanCollabNow();
         await flushLanCollabClientState(this as any);
         return n;
+    }
+
+    /** 调试/诊断:局域网自动同步定时器状态 */
+    lanSyncAutoDebug(): string {
+        return JSON.stringify(getLanSyncAutoDebug());
     }
 
     /** 调试/诊断:当前局域网实时监听的任务与错误 */
