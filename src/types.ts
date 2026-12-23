@@ -527,6 +527,9 @@ export interface EditorConfig {
     // 关系树结构是只读派生视图(不落盘,每次现查);这里只持久化用户的显式意图:
     // 开关、排序设置、折叠状态(collapsed)。拖拽顺序在挂载配置(virtual-tree.json 的 customOrder)。
     mountTreeRelation: RelationTreeConfig;
+    // 属性挂载：文档自定义属性（默认 parent/children 等）指向其他文档时，
+    // 在虚拟文档树里把子文档额外挂到父文档名下显示（真实位置不动，原位置保留）
+    mountTreePropertyMount: boolean;
     // 虚拟文档树 UI(对齐 Obsidian virtual-tree 设置):
     // 悬停预览 / 空树占位文字 / 单击行为(open=直接打开,toggle=折叠展开且双击打开)
     mountTreeHoverPreview: boolean;
@@ -1065,6 +1068,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
         defaultExpandLevel: -1,
         collapsed: [],
     },
+    // 属性挂载默认开启（对齐 Obsidian virtual-tree 的 parent 属性挂载）
+    mountTreePropertyMount: true,
     mountTreeHoverPreview: true,
     mountTreePlaceholder: "",
     mountTreeClickBehavior: "open",

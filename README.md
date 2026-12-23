@@ -8,6 +8,11 @@
 
 ## 功能 / Features
 
+- **0.6.405 虚拟文档树新增「属性挂载」并移除独立的「属性关系树」视图**：
+  - **主树属性挂载（`src/dock/mount-tree-dock.ts`、`src/utils/abstract-folder.ts`、`src/types.ts`、`src/settings/setting-defs.ts`）**：文档自定义属性（默认 `parent` / `parents` / `up` / `父级` 与 `children` / `child` / `子级`，支持多父级、块 ID、`siyuan://`、标题/路径引用）指向其他文档时，在虚拟文档树对应父文档行下自动追加虚拟子行（`kind:"auto"` + `.syfe-mtree__row--prop` + 行内「属性」徽标），与引用关系子层级统一排序（支持拖拽顺序）；文档真实位置不动、原位置仍保留，可逐级嵌套，成环文档保持原位不参与属性挂载；点击/hover/右键菜单/展开收起沿用自动挂载行行为，引用关系树关闭时同样生效；新建/重命名/删除/移动文档及属性变化后自动防抖重建属性图，点击刷新立即重建。
+  - **移除独立视图与入口（`src/dock/mount-tree-dock.ts`、`src/index.ts`、`src/index.scss`）**：删除工具栏「属性关系树」按钮与 `TOOLBAR_CFG_VERSION` v4 迁移清理、`openMountTreeAbstractView`、`.syfe-mtree__abstract` 内嵌视图/返回栏/事件监听/样式，以及独立图标注册与启动打开逻辑；属性挂载作为虚拟文档树主树的一部分，不再单独抽出视图。
+  - **设置项（`src/index.ts`、`src/settings/setting-defs.ts`、`src/settings/user-settings.ts`）**：虚拟文档树设置新增「属性挂载」开关（默认开启）及「属性挂载:父级属性名」「属性挂载:子级属性名」两个可配置属性列表；保存 `settings.json` 后派发变更事件即时刷新主树。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；工具栏动作列表已无 `abstract-folder`/「属性关系树」按钮，DOM 中无 `.syfe-mtree__abstract`；挂载「AF 父文档」展开后自动出现「AF 子文档 A」「AF 子文档 B」两个属性挂载子行（`data-prop-mount="1"`、徽标「属性」），展开 A 后在下一层再挂出「AF 子文档 B」（`data-auto-parent` 指向 A），顶层 B 仍同时显示；原位置验证：挂载测试笔记本后，文档原位置列表仍保留「AF 父文档 / A / B / 独立文档」，展开原位置的「AF 父文档」也在其下出现 A/B 属性子行；点击属性子行 A 成功打开「AF 子文档 A」页签；把 `mountTreePropertyMount` 置为 false 并派发变更事件后属性行数从 2 变 0，恢复 true 后回到 2；设置对话框「虚拟文档树」分类可见属性挂载开关与父/子级属性名说明。
 - **0.6.404 虚拟目录树功能完全并入虚拟文档树并删除独立入口**：
   - **品牌与视图（`src/components/abstract-folder-dialog.ts`、`src/dock/mount-tree-dock.ts`、`src/index.scss`）**：原「虚拟目录树」正式改名为「属性关系树」，作为虚拟文档树的内置正常视图；删除「已废弃」横幅/提示与全部「虚拟目录树」用户可见文案，内嵌视图顶部改为「属性关系树 / 返回文档树」中性标题栏，设置对话框标题改为「属性关系树设置」，启动项文案改为「启动时在虚拟文档树中打开属性关系树」。
   - **独立入口清理（`src/components/abstract-folder-dialog.ts`、`src/index.ts`、`src/i18n/*.json`）**：移除独立浮层/设置对话框/侧栏 dock/思源右键菜单的导出与注册（`openAbstractFolderDialog`、`openAbstractFolderSettingsDialog`、`ABSTRACT_FOLDER_DOCK_TYPE`、`createAbstractFolderDockConfig`、`openAbstractFolderDock`、`registerAbstractFolderMenu`），移除插件方法 `openAbstractFolder()` / `openAbstractFolderSettings()`，移除设置页原「虚拟目录树（已废弃）」行及 10 个旧命令 i18n 文案；全部属性关系树能力（多父级、树/列视图、Groups、排序、搜索、拖拽、创建/重命名/删除、物理/虚拟互转）保留在虚拟文档树内。

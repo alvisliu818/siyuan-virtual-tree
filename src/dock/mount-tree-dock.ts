@@ -14,11 +14,7 @@ import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {isWeblinkPath, isBmarksPath, weblinkUrlOf, openExternalUrl, makeWeblinkVPath, BMARKS_PREFIX} from "../utils/link-mount";
 import {isActionPath, actionSpecOf, executeActionMount} from "../utils/action-mount";
 import {openActionMountDialog} from "../components/action-mount-dialog";
-import {
-    ABSTRACT_FOLDER_ICON_ID,
-    AbstractFolderPanelHandle,
-    mountAbstractFolderPanel,
-} from "../components/abstract-folder-dialog";
+import {scanSiYuanVirtualFolderGraph, VirtualFolderGraph} from "../utils/abstract-folder";
 import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
 import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX, NOTEBOOK_PREFIX, getDocInfo} from "../utils/virtual-tree";
@@ -306,7 +302,6 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
-    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "属性关系树", icon: ABSTRACT_FOLDER_ICON_ID},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
@@ -326,8 +321,9 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
 // 默认收进「更多」的按钮:纯菜单动作(顶栏默认只放高频按钮)。
 // 老用户升级/首次使用都按这个初始化;之后以用户在编辑工具栏里的开关为准。
 const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags"];
-// 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」;v3 = 原虚拟目录树并入属性关系树后默认显示在顶栏。
-const TOOLBAR_CFG_VERSION = 3;
+// 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」;v3 = 属性关系树并入虚拟文档树后默认显示在顶栏;
+// v4 = 移除独立属性关系树按钮（属性关系改为虚拟文档树内的属性挂载自动子行）。
+const TOOLBAR_CFG_VERSION = 4;
 const byKey = (k: string) => TREE_TOOLBAR_BUTTONS.find(b => b.key === k);
 const TOOLBAR_KEY = "tree-toolbar.json";
 const TOOLBAR_FIXED = "more";   // 「更多」是编辑入口,固定在顶栏(否则没法再打开配置)
@@ -384,6 +380,12 @@ async function loadToolbarCfg(plugin: IPluginForMountTree): Promise<TreeToolbarC
         cfg.hidden = cfg.hidden.filter(k => k !== "abstract-folder");
         cfg.ver = 3;
     }
+    if ((cfg.ver || 1) < 4) {
+        // v3 → v4:移除独立属性关系树按钮（属性关系改为虚拟文档树内的属性挂载自动子行）
+        cfg.hidden = cfg.hidden.filter(k => k !== "abstract-folder");
+        cfg.order = cfg.order.filter(k => k !== "abstract-folder");
+        cfg.ver = 4;
+    }
     return cfg;
 }
 
@@ -410,8 +412,8 @@ type Row =
     | {kind: "mount"; uid: string; depth: number; expanded: boolean; hasChildren: boolean; item: MountItem}
     | {kind: "file"; path: string; name: string; isDir: boolean; depth: number; expanded: boolean}
     | {kind: "doc"; docId: string; name: string; depth: number; expanded: boolean; icon?: string; subFileCount?: number; ownerUid?: string}
-    // 自动挂载行:引用子层级(引用的文档 + 物理子文档),与挂载行同款渲染与行为
-    | {kind: "auto"; docId: string; name: string; hpath: string; depth: number; expanded: boolean; hasChildren: boolean; parentDocId: string; subFileCount?: number}
+    // 自动挂载行:引用子层级 / 属性挂载子文档,与挂载行同款渲染与行为
+    | {kind: "auto"; docId: string; name: string; hpath: string; depth: number; expanded: boolean; hasChildren: boolean; parentDocId: string; subFileCount?: number; prop?: boolean}
     | {kind: "block"; blockId: string; name: string; depth: number; expanded: boolean; ownerUid?: string; btype?: string; bsubtype?: string; bmd?: string; bname?: string}
     | {kind: "empty"; depth: number}
     | {kind: "loading"; depth: number};
@@ -473,10 +475,8 @@ export interface MountTreeDockInstance {
     _previewCleanup?: () => void;
     // 树统一自绘提示框(替代原生 title,避免同步圆点与行提示叠加)
     _treeTooltip?: TreeTooltip;
-    // 内嵌的「属性关系树」视图（原虚拟目录树功能，已并入虚拟文档树）
-    _abstractEl?: HTMLElement;
-    _abstractPanel?: AbstractFolderPanelHandle;
-    _openAbstractHandler?: () => void;
+    // 属性挂载图（测试/诊断用）
+    _propGraph?: VirtualFolderGraph | null;
 }
 
 // 预取子项以判断箭头显隐的并发数与数量上限(超过上限不预取,避免大目录树把面板拖慢)
@@ -531,28 +531,6 @@ export function createMountTreeDockConfig(plugin: IPluginForMountTree) {
     };
 }
 
-/**
- * 打开「虚拟文档树」并切到内置的「属性关系树」视图。
- */
-export function openMountTreeAbstractView(plugin: IPluginForMountTree): boolean {
-    const sel = `.dock__item[data-type$="${MOUNT_TREE_DOCK_TYPE}"]`;
-    const item = document.querySelector(sel) as HTMLElement | null;
-    const fire = () => {
-        window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("syfe:mount-tree-open-abstract"));
-        }, 80);
-    };
-    if (item) {
-        if (!item.classList.contains("dock__item--active")) item.click();
-        fire();
-        return true;
-    }
-    try {
-        if (!isMobileFrontend()) openMountTreeTab(plugin as any);
-    } catch { /* 页签打开失败时仍尝试派发事件给已有面板 */ }
-    fire();
-    return false;
-}
 
 
 // ===== 虚拟文档树面板(dock 与页签两种宿主共用)=====
@@ -569,16 +547,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 <div class="fn__flex-1 syfe-mtree__scroll">
                     <div class="syfe-mtree__chips" style="display:none;"></div>
                     <ul class="syfe-mtree__list"></ul>
-                </div>
-                <div class="syfe-mtree__abstract fn__flex-1" style="display:none;"></div>`;
+                </div>`;
 
             const listEl = self.element.querySelector(".syfe-mtree__list") as HTMLElement;
             const chipsEl = self.element.querySelector(".syfe-mtree__chips") as HTMLElement;
             const scrollEl = self.element.querySelector(".syfe-mtree__scroll") as HTMLElement;
-            const abstractEl = self.element.querySelector(".syfe-mtree__abstract") as HTMLElement;
             self._listEl = listEl;
             self._scrollEl = scrollEl;
-            self._abstractEl = abstractEl;
             self._treeTooltip = new TreeTooltip(self.element);
             self._rows = [];
             self._expanded = new Set<string>();
@@ -607,8 +582,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             let focusTarget: {kind: "mount"; uid: string} | {kind: "dir"; path: string} | null = null;
             // 按类型浏览模式:开启后列表区显示类型分组 + 该类型下的文件(平铺)
             let typeViewOn = false;
-            // 「属性关系树」视图（原虚拟目录树功能，已并入虚拟文档树）
-            let abstractViewOn = false;
             let typeSel = new Set<string>();          // 选中的类型 key(空 = 全部)
             let typeFilesCache: {ts: number; files: {path: string; name: string; size: number; updated: string}[]} | null = null;
             let typeViewLoading = false;
@@ -703,6 +676,61 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 clickBehavior: plugin.config?.mountTreeClickBehavior === "toggle" ? "toggle" as const : "open" as const,
             });
             const relationEnabled = () => relCfg().enabled;
+            // ===== 属性挂载（对齐 Obsidian virtual-tree 的 parent 属性挂载）=====
+            // 文档 frontmatter/思源属性（默认 parent/children 等）指向其他文档时，在父文档行下
+            // 自动挂出虚拟子行（kind:"auto" + prop:true）。文档真实位置不动、原位置仍保留；
+            // 可以逐级嵌套；链成环的文档保持原位（不参与属性挂载）。
+            let propGraph: VirtualFolderGraph | null = null;
+            let propLoaded = false;
+            let propBuilding = false;
+            let propCycleIds = new Set<string>();
+            const propMountEnabled = () => plugin.config?.mountTreePropertyMount !== false;
+            const propIdsOf = (parentDocId: string): string[] => {
+                if (!propMountEnabled() || !propGraph) return [];
+                const node = propGraph.nodes.get(parentDocId);
+                if (!node) return [];
+                const showHidden = !!propGraph.settings?.showHidden;
+                return (node.children || []).filter((id) => {
+                    if (propCycleIds.has(id)) return false;
+                    const child = propGraph!.nodes.get(id);
+                    if (!child) return false;
+                    if (!showHidden && child.hidden) return false;
+                    return true;
+                });
+            };
+            const ensurePropertyGraph = (force = false) => {
+                if (!propMountEnabled()) {
+                    propGraph = null;
+                    propLoaded = false;
+                    propBuilding = false;
+                    propCycleIds = new Set();
+                    self._propGraph = null;
+                    return;
+                }
+                if ((propLoaded && !force) || propBuilding) return;
+                propBuilding = true;
+                void scanSiYuanVirtualFolderGraph(plugin as any)
+                    .then((g) => {
+                        propGraph = g;
+                        propCycleIds = new Set();
+                        for (const cyc of g.cycles || []) {
+                            for (const id of cyc || []) propCycleIds.add(id);
+                        }
+                        propLoaded = true;
+                        propBuilding = false;
+                        self._propGraph = g;
+                        render();
+                    })
+                    .catch((e) => {
+                        console.error("[siyuan-file-editor] 属性挂载图扫描失败:", e);
+                        propGraph = null;
+                        propCycleIds = new Set();
+                        propLoaded = true;
+                        propBuilding = false;
+                        self._propGraph = null;
+                        render();
+                    });
+            };
 
             // 关系树的根 = 挂载到虚拟文档树的思源文档(对齐原插件的 rootDocIds)。
             // 笔记本挂载不参与:笔记本是容器,不是引用关系里的文档节点。
@@ -1468,6 +1496,66 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 }
             };
 
+            // 自动挂载层级 = 引用关系子项 + 属性挂载子项（同层按显式拖拽顺序、其余按名称排序，去重）
+            type AutoRowEntry = {docId: string; name: string; hpath: string; rel?: RelationNode; prop?: boolean};
+            const autoHasChildren = (docId: string, includeRelation = true): boolean => {
+                if (propIdsOf(docId).length > 0) return true;
+                if (!includeRelation || !relationEnabled()) return false;
+                if (relationBuilding || !relationLoaded) return true; // 尚未建好:乐观显示
+                const node = findRelationNode(relationRoots, docId);
+                return !!node && node.children.length > 0;
+            };
+            const buildAutoEntries = (parentDocId: string, relationKids: RelationNode[], focusIds: Set<string> | null): AutoRowEntry[] => {
+                const entries: AutoRowEntry[] = [];
+                const relIds = new Set<string>();
+                for (const n of relationKids) {
+                    relIds.add(n.docId);
+                    if (focusIds && !focusIds.has(n.docId)) continue;
+                    entries.push({docId: n.docId, name: n.displayName || n.docId, hpath: n.hpath || "", rel: n});
+                }
+                for (const id of propIdsOf(parentDocId)) {
+                    if (relIds.has(id)) continue; // 已在引用子项里显示，同层不重复
+                    if (focusIds && !focusIds.has(id)) continue;
+                    const node = propGraph?.nodes.get(id);
+                    if (!node) continue;
+                    entries.push({docId: id, name: node.title || node.name || id, hpath: node.hpath || "", prop: true});
+                }
+                const order = getAutoOrder(parentDocId);
+                const rank = new Map(order.map((id, i) => [id, i] as const));
+                entries.sort((a, b) => {
+                    const ra = rank.has(a.docId) ? rank.get(a.docId)! : Number.MAX_SAFE_INTEGER;
+                    const rb = rank.has(b.docId) ? rank.get(b.docId)! : Number.MAX_SAFE_INTEGER;
+                    return ra !== rb ? ra - rb : compareFileName(a.name, b.name);
+                });
+                return entries;
+            };
+            const emitAutoEntries = (
+                parentDocId: string,
+                entries: AutoRowEntry[],
+                depth: number,
+                out: Row[],
+                emitChildren: (docId: string, depth: number, out: Row[]) => void,
+                includeRelation = true,
+            ): void => {
+                for (const e of entries) {
+                    const ex = relExpanded.has(e.docId);
+                    const hasChildren = autoHasChildren(e.docId, includeRelation);
+                    out.push({
+                        kind: "auto", docId: e.docId, name: e.name, hpath: e.hpath,
+                        depth, expanded: ex, hasChildren, parentDocId,
+                        subFileCount: e.rel?.subFileCount ?? (propIdsOf(e.docId).length > 0 ? 1 : 0),
+                        prop: !!e.prop,
+                    });
+                    if (ex) emitChildren(e.docId, depth + 1, out);
+                }
+            };
+            // 仅属性挂载层级（用于文档物理子文档之后追加 / 笔记本下的物理文档展开）
+            const emitPropertyLevel = (parentDocId: string, depth: number, out: Row[], exclude?: Set<string>): void => {
+                const entries = buildAutoEntries(parentDocId, [], null).filter(e => !exclude || !exclude.has(e.docId));
+                if (entries.length === 0) return;
+                emitAutoEntries(parentDocId, entries, depth, out, (docId, d, o) => emitPropertyLevel(docId, d, o), false);
+            };
+
             // 思源文档/笔记本下的子文档(按虚拟路径 sydoc://… 缓存;笔记本根是 sydoc://nb/<id>)。
             // owner = 这些行所属的挂载节点:虚拟文档行不是挂载项,右键嵌套挂载时要用它定位宿主。
             // 同层去重且**位置保持**:同一文档若已作为显式挂载子项挂在 owner 下,不再另出虚拟行,
@@ -1480,15 +1568,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     out.push({kind: "loading", depth});
                     return;
                 }
-                if (kids.length === 0) {
-                    out.push({kind: "empty", depth});
-                    return;
-                }
                 const mountedMap = new Map(
                     (owner?.children || [])
                         .filter(c => c.kind === "doc" || c.kind === "notebook")
                         .map(c => [c.targetId || "", c] as const),
                 );
+                // 已显式挂载/已作为物理子文档显示的同层节点:属性挂载子行不再重复
+                const emitted = new Set<string>();
+                for (const c of owner?.children || []) if (c.targetId) emitted.add(c.targetId);
                 for (const e of kids) {
                     const childPath = String(e.path);
                     const childId = virtualId(childPath);
@@ -1496,15 +1583,37 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     if (mountedChild) {
                         // 已挂载:顶替虚拟行、在原位置渲染挂载行
                         if (renderMount) renderMount(mountedChild, depth);
+                        emitted.add(mountedChild.targetId || "");
                         continue;
                     }
                     const ex = self._expanded!.has("d:" + childPath);
+                    emitted.add(childId);
                     // icon/subFileCount 来自 listDocsByPath,用于渲染思源文档树同款图标
                     out.push({
                         kind: "doc", docId: childId, name: String(e.name), depth, expanded: ex,
                         icon: e.icon, subFileCount: e.subFileCount, ownerUid: owner?.uid,
                     });
                     if (ex) emitDocs(childPath, depth + 1, out, owner, renderMount);
+                }
+                // 物理子文档之后追加属性挂载子行（真实位置保留，属性父级下额外挂一份）
+                const ownDocId = vPath.startsWith("sydoc://") && !vPath.startsWith("sydoc://nb/")
+                    ? vPath.slice("sydoc://".length) : "";
+                const propIds = ownDocId ? propIdsOf(ownDocId).filter(id => !emitted.has(id)) : [];
+                if (propIds.length > 0 && ownDocId) {
+                    const entries: AutoRowEntry[] = propIds.map((id) => {
+                        const node = propGraph?.nodes.get(id);
+                        return {docId: id, name: node?.title || node?.name || id, hpath: node?.hpath || "", prop: true};
+                    });
+                    const order = getAutoOrder(ownDocId);
+                    const rank = new Map(order.map((id, i) => [id, i] as const));
+                    entries.sort((a, b) => {
+                        const ra = rank.has(a.docId) ? rank.get(a.docId)! : Number.MAX_SAFE_INTEGER;
+                        const rb = rank.has(b.docId) ? rank.get(b.docId)! : Number.MAX_SAFE_INTEGER;
+                        return ra !== rb ? ra - rb : compareFileName(a.name, b.name);
+                    });
+                    emitAutoEntries(ownDocId, entries, depth, out, (docId, d, o) => emitPropertyLevel(docId, d, o), false);
+                } else if (kids.length === 0) {
+                    out.push({kind: "empty", depth});
                 }
             };
 
@@ -1567,11 +1676,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 if (item.children.length > 0) return true;
                 if (item.kind === "doc" && relationEnabled()) {
                     if (relationBuilding || !relationLoaded) return true; // 尚未建好:乐观显示
+                    if (propMountEnabled() && propBuilding && !propLoaded) return true;
                     const node = findRelationNode(relationRoots, item.targetId!);
-                    return !!node && node.children.length > 0;
+                    if (node && node.children.length > 0) return true;
+                    return propIdsOf(item.targetId!).length > 0;
                 }
                 const ldr = autoLoader(item);
-                return ldr ? hasKidsOf(autoKeyOf(item)) : false;
+                if (ldr && hasKidsOf(autoKeyOf(item))) return true;
+                if (item.kind === "doc" && item.targetId) return propIdsOf(item.targetId).length > 0;
+                return false;
             };
 
             // 该行是否显示折叠箭头
@@ -1579,6 +1692,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 if (r.kind === "mount") return mountHasKids(r.item);
                 if (r.kind === "auto") return r.hasChildren;
                 const src = rowChildSource(r);
+                if (r.kind === "doc" && propIdsOf(r.docId).length > 0) return true;
                 return src ? hasKidsOf(src.key) : false;
             };
 
@@ -1600,33 +1714,21 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     : relationFocusId ? new Set([relationFocusId]) : null;
 
                 const emitAutoLevel = (parentDocId: string, kids: RelationNode[], depth: number, out: Row[]): void => {
-                    if (relationBuilding) {
+                    if (relationEnabled() && relationBuilding) {
                         out.push({kind: "loading", depth});
                         return;
                     }
-                    const order = getAutoOrder(parentDocId);
-                    const rank = new Map(order.map((id, i) => [id, i] as const));
-                    const ordered = kids
-                        .filter(n => !focusIds || focusIds.has(n.docId))
-                        .slice()
-                        .sort((a, b) => {
-                            const ra = rank.has(a.docId) ? rank.get(a.docId)! : Number.MAX_SAFE_INTEGER;
-                            const rb = rank.has(b.docId) ? rank.get(b.docId)! : Number.MAX_SAFE_INTEGER;
-                            return ra !== rb ? ra - rb : compareFileName(a.displayName, b.displayName);
-                        });
-                    if (ordered.length === 0) {
+                    const entries = buildAutoEntries(parentDocId, kids, focusIds);
+                    if (entries.length === 0) {
                         out.push({kind: "empty", depth});
                         return;
                     }
-                    for (const n of ordered) {
-                        const ex = relExpanded.has(n.docId);
-                        out.push({
-                            kind: "auto", docId: n.docId, name: n.displayName, hpath: n.hpath,
-                            depth, expanded: ex, hasChildren: n.children.length > 0,
-                            parentDocId, subFileCount: n.subFileCount,
-                        });
-                        if (ex) emitAutoLevel(n.docId, n.children, depth + 1, out);
-                    }
+                    emitAutoEntries(parentDocId, entries, depth, out, (docId, d, o) => {
+                        const childRelKids = relationEnabled()
+                            ? (findRelationNode(relationRoots, docId)?.children || [])
+                            : [];
+                        emitAutoLevel(docId, childRelKids, d, o);
+                    }, true);
                 };
 
                 const walk = (item: MountItem, depth: number) => {
@@ -1963,16 +2065,18 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const docIcon = docTreeIconHTML(cachedDocIcon(r.docId) || "", (r.subFileCount ?? 0) > 0 ? "folder" : "file");
                         const flashing = relationLocateFlash === r.docId ? " syfe-mtree__row--flash" : "";
                         const cur = currentDocRootId() === r.docId ? " syfe-mtree__row--current" : "";
+                        const isPropRow = !!r.prop;
+                        const propTip = isPropRow ? "\n属性挂载" : "";
                         return `
-                        <li class="syfe-mtree__row syfe-mtree__row--auto${r.expanded ? " syfe-mtree__row--open" : ""}${flashing}${cur}"
-                            data-idx="${i}" data-rel-doc="${escapeHTML(r.docId)}" data-auto-parent="${escapeHTML(r.parentDocId)}"
+                        <li class="syfe-mtree__row syfe-mtree__row--auto${isPropRow ? " syfe-mtree__row--prop" : ""}${r.expanded ? " syfe-mtree__row--open" : ""}${flashing}${cur}"
+                            data-idx="${i}" data-rel-doc="${escapeHTML(r.docId)}" data-auto-parent="${escapeHTML(r.parentDocId)}"${isPropRow ? ` data-prop-mount="1"` : ""}
                             draggable="${dragMode ? "true" : "false"}"
                             style="padding-left:${pad}px"
-                            title="${escapeHTML(r.name)}&#10;ID: ${escapeHTML(r.docId)}${r.hpath ? "\n" + escapeHTML(r.hpath) : ""}">
+                            title="${escapeHTML(r.name)}&#10;ID: ${escapeHTML(r.docId)}${r.hpath ? "\n" + escapeHTML(r.hpath) : ""}${propTip}">
                             ${toggleArrow(r.expanded, r.hasChildren)}
                             <span class="syfe-mtree__icon">${docIcon}</span>
                             <span class="syfe-mtree__text">
-                                <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>
+                                <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>${isPropRow ? `<span class="syfe-mtree__propbadge">属性</span>` : ""}
                             </span>
                             ${LINK_BTN}
                         </li>`;
@@ -3011,6 +3115,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const afterRelationDocOp = () => {
                 self._cache = new Map<string, DirEntry[] | BlockNode[]>();
                 self._prefetchFailed!.clear();
+                ensurePropertyGraph(true);
                 ensureRelationTree(true);
             };
 
@@ -3390,19 +3495,25 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                                 label: "标签…",
                                 click: () => openSiyuanTagDialog(row.docId, row.name),
                             },
-                            {
-                                icon: "iconRefresh",
-                                label: "刷新引用关系",
-                                click: () => ensureRelationTree(true),
-                            },
-                            {
+                            row.prop
+                                ? {
+                                    icon: "iconRefresh",
+                                    label: "刷新属性挂载",
+                                    click: () => ensurePropertyGraph(true),
+                                }
+                                : {
+                                    icon: "iconRefresh",
+                                    label: "刷新引用关系",
+                                    click: () => ensureRelationTree(true),
+                                },
+                            ...(row.prop ? [] : [{
                                 icon: "iconFocus",
                                 label: relationFocusId === row.docId ? "退出聚焦" : "只看此文档子树",
                                 click: () => {
                                     relationFocusId = relationFocusId === row.docId ? null : row.docId;
                                     render();
                                 },
-                            },
+                            }]),
                             // 提升为手动挂载项:可选顶层或任意挂载节点下(手动挂载可在任意位置)
                             {
                                 icon: "iconPin",
@@ -3605,9 +3716,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 工具栏动作统一入口:顶栏按钮与「更多」菜单共用,避免两份实现漂移。
             // 「更多」= 收进去的按钮(hidden)的动态菜单 + 固定的「编辑工具栏」入口。
             const runToolbarAction = (action: string) => {
-                if (abstractViewOn && action !== "abstract-folder" && action !== "more" && action !== "refresh") {
-                    setAbstractView(false);
-                }
                 if (action === "collapse") {
                     self._expanded = new Set<string>();
                     render();
@@ -3670,8 +3778,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     void mountAllNotebooks();
                 } else if (action === "trash") {
                     openTrashDialog(plugin as any);
-                } else if (action === "abstract-folder") {
-                    setAbstractView(!abstractViewOn);
                 } else if (action === "reload-tags") {
                     renderChips();
                     render();
@@ -3707,15 +3813,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     });
                     openMenuAtButton("action", "more", m);
                 } else if (action === "refresh") {
-                    if (abstractViewOn) {
-                        void self._abstractPanel?.reload();
-                        return;
-                    }
                     typeFilesCache = null;
                     self._cache = new Map<string, DirEntry[] | BlockNode[]>();
                     self._prefetchFailed!.clear();
                     // Git 仓库整树有 5 分钟 TTL,不清就还是旧树(别处推了新提交时看不到)
                     clearGitRepoCache();
+                    // 属性挂载图 / 引用关系树也一并重建，避免属性改了还显示旧挂载
+                    ensurePropertyGraph(true);
+                    ensureRelationTree(true);
                     render();
                     // 顺带把"已在编辑器里打开、但外部被改过"的文件同步一次:
                     // 外部改动不会触发 syfe:files-changed(那是插件自己的操作才派发),
@@ -3761,45 +3866,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
                         const icon = k === "readonly" ? (ro ? "iconUnlock" : "iconLock") : b.icon;
                         const label = k === "readonly" ? (ro ? "移动端编辑" : "移动端禁用编辑") : b.label;
-                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || (k === "abstract-folder" && abstractViewOn) || ro ? " syfe-mtree__icon--on" : "";
+                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro ? " syfe-mtree__icon--on" : "";
                         // block__icon--show:思源 3.8.8 起顶栏图标默认 opacity:0、悬停容器才浮现,
                         // 加官方常显修饰类让按钮始终可见
                         return `<span class="block__icon block__icon--show ariaLabel${edge}${on}" data-${b.attr}="${b.value}" aria-label="${label}" data-position="north"><svg><use xlink:href="#${icon}"></use></svg></span>`;
                     })
                     .join("");
             };
-            // 「属性关系树」是虚拟文档树的内置视图：内嵌在本面板，不再有独立入口/浮层。
-            const setAbstractView = (on: boolean) => {
-                abstractViewOn = on;
-                if (on) {
-                    scrollEl.style.display = "none";
-                    abstractEl.style.display = "flex";
-                    if (!self._abstractPanel) {
-                        abstractEl.innerHTML = `<div class="syfe-mtree__subview"><span>属性关系树</span><button class="b3-button b3-button--text" data-af-back>返回文档树</button></div><div class="syfe-mtree__abstract-host"></div>`;
-                        const hostEl = abstractEl.querySelector(".syfe-mtree__abstract-host") as HTMLElement;
-                        const body = document.createElement("div");
-                        body.className = "syfe-afolder-dock__body fn__flex-1";
-                        hostEl.appendChild(body);
-                        self._abstractPanel = mountAbstractFolderPanel(plugin, body, {variant: "dock"});
-                        (abstractEl.querySelector("[data-af-back]") as HTMLElement | null)?.addEventListener("click", (e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setAbstractView(false);
-                        });
-                    }
-                } else {
-                    if (self._abstractPanel) {
-                        self._abstractPanel.destroy();
-                        self._abstractPanel = undefined;
-                    }
-                    abstractEl.innerHTML = "";
-                    abstractEl.style.display = "none";
-                    scrollEl.style.display = "";
-                }
-                renderToolbar();
-            };
-            self._openAbstractHandler = () => setAbstractView(true);
-            window.addEventListener("syfe:mount-tree-open-abstract", self._openAbstractHandler);
             renderToolbar();
             void loadBlockDisplayModes(plugin as any);
             void loadToolbarCfg(plugin as any).then((cfg) => {
@@ -3965,7 +4038,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const el = (e.target as HTMLElement).closest("[data-rel-action]") as HTMLElement | null;
                 if (!el) return;
                 e.stopPropagation();
-                if (abstractViewOn) setAbstractView(false);
                 runRelationAction(el.dataset.relAction || "");
             };
             self._relActionHandler = relActionHandler;
@@ -4074,32 +4146,36 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             self._syncTasksChangedHandler = syncTasksChangedHandler;
             window.addEventListener(SYNC_TASKS_CHANGED_EVENT, syncTasksChangedHandler);
 
-            // 引用关系树:开关切换(设置保存时派发)→ 重建或清空
+            // 引用关系树 / 属性挂载:开关切换(设置保存时派发)→ 重建或清空
             const relationToggleHandler = () => {
+                ensurePropertyGraph();
                 ensureRelationTree();
                 render();
             };
             self._relationHandler = relationToggleHandler;
             window.addEventListener(SYFE_RELATION_TREE_CHANGED_EVENT, relationToggleHandler);
 
-            // 引用关系树:内容变动后自动重建(防抖,避免连续操作时反复查 SQL)
+            // 引用关系树 / 属性挂载:内容变动后自动重建(防抖,避免连续操作时反复查 SQL)
             // 复用 refreshFileTrees() 派发的 syfe:files-changed —— 思源文档的
             // 新建/重命名/删除/移动都会走到那里(editor 目前没有独立的 docs-changed 事件)
             let relationTimer: number | undefined;
             const relationRebuildHandler = () => {
-                if (!relationEnabled()) return;
+                if (!relationEnabled() && !propMountEnabled()) return;
                 if (relationTimer) window.clearTimeout(relationTimer);
                 relationTimer = window.setTimeout(() => {
                     // 不重置 relationLoaded:ensureRelationTree(true) 会保留旧树静默重建
                     // (置 false 会让重建期间整树回退"加载中"再重载,即闪烁)
-                    ensureRelationTree(true);
+                    if (propMountEnabled()) ensurePropertyGraph(true);
+                    if (relationEnabled()) ensureRelationTree(true);
+                    else render();
                 }, 1500);
             };
             self._relationRebuildHandler = relationRebuildHandler;
             window.addEventListener("syfe:files-changed", relationRebuildHandler);
 
-            // 首次渲染:开关开启时建关系树(懒加载,只查一次)
+            // 首次渲染:开关开启时建关系树 / 属性挂载图(懒加载,只查一次)
             ensureRelationTree();
+            ensurePropertyGraph();
             render();
 
             // ===== 拖拽排序事件:自动挂载行(挂在滚动容器上,与行点击委托同一套模式)=====
@@ -4239,15 +4315,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
 }
 
 export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
-          if (self._openAbstractHandler) {
-                window.removeEventListener("syfe:mount-tree-open-abstract", self._openAbstractHandler);
-                self._openAbstractHandler = undefined;
-            }
-          if (self._abstractPanel) {
-                try { self._abstractPanel.destroy(); } catch { /* 忽略销毁异常 */ }
-                self._abstractPanel = undefined;
-            }
-          self._abstractEl = undefined;
           if (self._treeTooltip) {
                 self._treeTooltip.destroy();
                 self._treeTooltip = undefined;

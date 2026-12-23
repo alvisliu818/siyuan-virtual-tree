@@ -1276,7 +1276,6 @@ import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {ABSTRACT_FOLDER_ICON_SVG} from "./components/abstract-folder-dialog";
 import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
@@ -1442,7 +1441,7 @@ import {registerMountMenu} from "./protyle/mount-menu";
 import {registerCodeBlockRun, disposeCodeBlockRun} from "./protyle/code-block-run";
 import {loadCodeBlockRunData, flushCodeBlockRunData} from "./protyle/code-block-run-store";
 import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, addMergeMount, removeMountItem} from "./mount-tree";
-import {createMountTreeDockConfig, openMountTreeAbstractView} from "./dock/mount-tree-dock";
+import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
 import {createJournalsDockConfig} from "./dock/journals-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
@@ -2327,6 +2326,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mountTreeRelationDepthInput?: HTMLInputElement;
     private mountTreeRelationNodesInput?: HTMLInputElement;
     private mountTreeRelationExpandInput?: HTMLInputElement;
+    // 属性挂载(文档属性 parent/children 关系直接挂进虚拟文档树)
+    private mountTreePropertyMountInput?: HTMLInputElement;
+    private mountTreePropertyParentPropsInput?: HTMLInputElement;
+    private mountTreePropertyChildPropsInput?: HTMLInputElement;
     private mountTreeHoverPreviewInput?: HTMLInputElement;
     private mountTreePlaceholderInput?: HTMLInputElement;
     private mountTreeClickBehaviorSelect?: HTMLSelectElement;
@@ -2484,8 +2487,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 属性关系树图标（虚拟文档树内置视图使用）
-        try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
+        // 属性挂载图标已并入虚拟文档树，不再注册独立视图图标
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
         try {
             this.addDockOnce(createOdSyncDockConfig(this as any));
@@ -3027,8 +3029,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 属性关系树图标（虚拟文档树内置视图使用）
-        try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
+        // 属性挂载图标已并入虚拟文档树，不再注册独立视图图标
         initDocProperties(this as any);
 
         // 注册思源编辑器斜杆命令(输入 /file 或 /文件 插入文件链接)
@@ -6842,16 +6843,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                     console.error("[siyuan-virtual-tree] 启动打开 HOME 页失败:", e);
                 }
             }, 300);
-        }
-        // 属性关系树启动设置：自动打开虚拟文档树并切到属性关系树视图
-        if (!isDetachedSiYuanWindow() && this.config.abstractFolderStartupOpen === true) {
-            window.setTimeout(() => {
-                try {
-                    openMountTreeAbstractView(this as any);
-                } catch (e) {
-                    console.error("[siyuan-virtual-tree] 启动打开虚拟文档树属性关系树失败:", e);
-                }
-            }, 420);
         }
         // 局域网同步发现:桌面端常驻 UDP 监听,服务端开启时广播本机端口/共享根,
         // 对端对话框可一键填入地址(令牌仍走设置页连接串,不参与广播)
@@ -14622,6 +14613,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreeRelationExpandInput.placeholder = "1";
         addRow("virtualTree", "关系树:默认展开层级", "0 = 全部折叠,-1 = 全部展开,N = 展开前 N 层(修改后点「刷新」生效)", this.mountTreeRelationExpandInput);
 
+        // 属性挂载：把文档属性(parent/children 等)指向的文档直接挂到虚拟文档树对应文档下（不单独拆视图）
+        this.mountTreePropertyMountInput = document.createElement("input");
+        this.mountTreePropertyMountInput.type = "checkbox";
+        this.mountTreePropertyMountInput.className = "b3-switch";
+        addRow("virtualTree", "属性挂载", "文档自定义属性(如 parent)指向其他文档时，在「虚拟文档树」里把那篇文档额外挂到父文档名下作为子行显示；文档真实位置不动、原位置仍保留；可逐级嵌套，成环的文档保持原位", this.mountTreePropertyMountInput);
+
+        this.mountTreePropertyParentPropsInput = document.createElement("input");
+        this.mountTreePropertyParentPropsInput.className = "b3-text-field";
+        this.mountTreePropertyParentPropsInput.type = "text";
+        this.mountTreePropertyParentPropsInput.placeholder = "parent,parents,up,父级";
+        addRow("virtualTree", "属性挂载:父级属性名", "逗号分隔的属性名列表；文档这些属性指向父文档(支持块 ID、siyuan:// 链接、文档标题或路径)", this.mountTreePropertyParentPropsInput);
+
+        this.mountTreePropertyChildPropsInput = document.createElement("input");
+        this.mountTreePropertyChildPropsInput.className = "b3-text-field";
+        this.mountTreePropertyChildPropsInput.type = "text";
+        this.mountTreePropertyChildPropsInput.placeholder = "children,child,子级";
+        addRow("virtualTree", "属性挂载:子级属性名", "逗号分隔的属性名列表；文档这些属性指向子文档(反向建立属性挂载关系)", this.mountTreePropertyChildPropsInput);
+
         this.mountTreeHoverPreviewInput = document.createElement("input");
         this.mountTreeHoverPreviewInput.type = "checkbox";
         this.mountTreeHoverPreviewInput.className = "b3-switch";
@@ -16520,6 +16529,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreeRelationDepthInput) this.mountTreeRelationDepthInput.value = String(rel.maxDepth ?? 8);
         if (this.mountTreeRelationNodesInput) this.mountTreeRelationNodesInput.value = String(rel.maxNodes ?? 500);
         if (this.mountTreeRelationExpandInput) this.mountTreeRelationExpandInput.value = String(rel.defaultExpandLevel ?? 1);
+        if (this.mountTreePropertyMountInput) this.mountTreePropertyMountInput.checked = this.config.mountTreePropertyMount !== false;
+        if (this.mountTreePropertyParentPropsInput) this.mountTreePropertyParentPropsInput.value = this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps;
+        if (this.mountTreePropertyChildPropsInput) this.mountTreePropertyChildPropsInput.value = this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps;
         if (this.mountTreeHoverPreviewInput) this.mountTreeHoverPreviewInput.checked = this.config.mountTreeHoverPreview !== false;
         if (this.mountTreeClickBehaviorSelect) this.mountTreeClickBehaviorSelect.value = this.config.mountTreeClickBehavior === "toggle" ? "toggle" : "open";
         if (this.mountTreePlaceholderInput) this.mountTreePlaceholderInput.value = String(this.config.mountTreePlaceholder || "");
@@ -17197,9 +17209,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
             docPropertiesShowInDoc: this.docPropertiesShowInDocInput?.checked ?? false,
             docPropertiesSchema: this.docPropertiesSchemaInput?.value ?? "",
-            // 属性关系树设置由虚拟文档树内「属性关系树设置…」对话框维护；设置页保存时原样保留
-            abstractFolderParentProps: this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps,
-            abstractFolderChildProps: this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps,
+            // 属性挂载设置由虚拟文档树设置维护；设置页保存时原样保留
+            abstractFolderParentProps: this.mountTreePropertyParentPropsInput
+                ? ((this.mountTreePropertyParentPropsInput.value || "").trim() || DEFAULT_CONFIG.abstractFolderParentProps)
+                : (this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps),
+            abstractFolderChildProps: this.mountTreePropertyChildPropsInput
+                ? ((this.mountTreePropertyChildPropsInput.value || "").trim() || DEFAULT_CONFIG.abstractFolderChildProps)
+                : (this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps),
+            mountTreePropertyMount: this.mountTreePropertyMountInput
+                ? this.mountTreePropertyMountInput.checked
+                : (this.config.mountTreePropertyMount !== false),
             abstractFolderShowAliases: this.config.abstractFolderShowAliases ?? DEFAULT_CONFIG.abstractFolderShowAliases,
             abstractFolderRelatedOnly: this.config.abstractFolderRelatedOnly ?? DEFAULT_CONFIG.abstractFolderRelatedOnly,
             abstractFolderViewStyle: this.config.abstractFolderViewStyle ?? DEFAULT_CONFIG.abstractFolderViewStyle,

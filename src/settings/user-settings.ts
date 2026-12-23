@@ -453,6 +453,8 @@ async function handleSettingsFileSaved(): Promise<void> {
         }
     }
     applyEditorOptions();
+    // 虚拟文档树派生内容(引用关系树 / 属性挂载)依赖配置，设置文件保存后通知面板重建
+    try { window.dispatchEvent(new CustomEvent("syfe:relation-tree-changed")); } catch { /* ignore */ }
     onSettingsChanged.forEach(fn => {
         try {
             fn();
