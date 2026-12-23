@@ -8,6 +8,7 @@
 
 ## 功能 / Features
 
+- **0.6.402 去掉虚拟目录树收起后的「工具」胶囊**：移除 `.syfe-afolder__barpeek` 按钮及相关样式/点击监听（`src/components/abstract-folder-dialog.ts`、`src/index.scss`）；工具栏收起后不再显示右上角「工具」胶囊，仍可通过指针悬停顶部工具栏区域（默认 500ms，可在设置调整）展开，移开后 3 秒自动收起。
 - **0.6.401 修复虚拟目录树侧栏工具栏自动收起失效**：
   - **收起逻辑（`src/components/abstract-folder-dialog.ts`）**：原实现用 `pointerenter/pointerleave` 维护 sticky 的 `barHover` 布尔值；点击工具栏下拉（原生 select 弹层）、窗口失焦或侧栏隐藏时 `pointerleave` 可能丢失，`barHover` 永久停在 `true`，3 秒计时器触发后直接返回且不再重新计时，工具栏因此永不收起。现改为记录最近一次指针坐标（`barEl`/`host` 的 pointerenter/move/leave 与 `pointerdown` 更新），每次计时器到期实时与工具栏矩形比对：指针仍在栏内则重新排 3 秒计时，指针已离开（或从未进入/窗口 blur 清空坐标）立即收起；`host pointerleave`、窗口 `blur` 与工具栏 `change` 也会重新安排收起计时，焦点移出不依赖 `barHover`。关闭自动隐藏或无指针设备仍保持常显。
   - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；测试库侧栏 dock 默认 `collapsed`、bar 高度 0；点击「工具」`afbar=open` 后指针移开约 3.2 秒自动回到 `collapsed`；模拟指针停留在工具栏矩形内 3.4 秒保持 `open`，移出工具栏矩形 3.4 秒后变 `collapsed`，指针在栏内时触发窗口 `blur` 后 3.4 秒也会自动收起。

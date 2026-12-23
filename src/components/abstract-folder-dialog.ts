@@ -257,7 +257,6 @@ function panelInnerHtml(): string {
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-refresh" title="重新扫描属性">${iconSvg("iconRefresh")}</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-more" title="更多操作">${iconSvg("iconMore")}</button>
             </div>
-            <button class="syfe-afolder__barpeek" id="syfe-afolder-barpeek" title="展开工具栏">${iconSvg("iconMore")}<span>工具</span></button>
             <div class="syfe-afolder__body">
                 <div class="syfe-afolder__main" id="syfe-afolder-main" role="tree" tabindex="0"></div>
                 <aside class="syfe-afolder__detail" id="syfe-afolder-detail"></aside>
@@ -349,11 +348,10 @@ export function mountAbstractFolderPanel(
     const focusEl = qButton("#syfe-afolder-focus");
     const newRootEl = qButton("#syfe-afolder-newroot");
 
-    // ===== 工具栏默认隐藏：静止 3 秒后收成悬浮条，鼠标移上去再展开 =====
+    // ===== 工具栏默认隐藏：静止 3 秒后收起，指针移到顶部工具栏区域再展开 =====
     // 只在有真实指针的设备上启用；手机/平板没有 hover，收起后反而点不出来。
     // 设置里关掉「工具栏自动隐藏」后，工具栏常显，不绑定任何收起逻辑。
     const barEl = q(".syfe-afolder__bar");
-    const barPeekEl = qButton("#syfe-afolder-barpeek");
     let barTimer = 0;
     let barAuto = false;
     let barHoverTimer = 0;
@@ -395,11 +393,6 @@ export function mountAbstractFolderPanel(
         if (host.dataset.afbar === "collapsed") setBarCollapsed(false);
         scheduleBarCollapse();
     };
-    barPeekEl?.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        expandBar();
-    });
     const onBarWindowBlur = (): void => {
         if (!barAuto) return;
         barPointerX = Number.NaN;
@@ -427,7 +420,7 @@ export function mountAbstractFolderPanel(
         });
         barEl.addEventListener("change", scheduleBarCollapse);
         window.addEventListener("blur", onBarWindowBlur);
-        // 收起后右上角保留一个轻量的「工具」小按钮，点击或指针停在顶部工具栏区域 N 毫秒均可展开
+        // 收起后指针停在顶部工具栏区域 N 毫秒即可展开
         // （N 可在设置里改，默认 500ms；0 = 一进入就展开）
         const cancelHover = (): void => {
             barHoverInZone = false;
