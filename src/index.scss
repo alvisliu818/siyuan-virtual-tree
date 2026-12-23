@@ -1693,6 +1693,12 @@ button.syfe-editor__arrow--exp:hover {
             background-color: var(--b3-theme-background, #fff) !important;
             color: var(--b3-theme-on-surface, #5f6368) !important;
         }
+
+        // 工具栏没有溢出、或已滚到最右端时「更多」后面不再有被遮住的按钮，
+        // 左侧遮缝阴影随之去掉（JS 根据 scrollLeft/scrollWidth 维护该修饰类）
+        &.syfe-mtree__btn--pin-right--end {
+            box-shadow: none;
+        }
     }
 }
 

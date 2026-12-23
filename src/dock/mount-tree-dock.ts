@@ -463,6 +463,8 @@ export interface MountTreeDockInstance {
     // 拖拽排序:挂载项(事件名 → 处理器,成对注册/反注册)
     _mountDragHandlers?: Array<[string, (e: Event) => void]>;
     // 工具栏窄面板折叠监听(已随横向滚动改造移除)
+    _toolbarScrollHandler?: () => void;
+    _toolbarRO?: ResizeObserver;
     _rows?: Row[];
     _expanded?: Set<string>;                       // 展开的节点键
     _cache?: Map<string, DirEntry[] | BlockNode[]>;// 已加载的子项
@@ -3853,6 +3855,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // ===== 顶栏按钮渲染(配置驱动)=====
             // 同步先按默认顺序画一遍(面板打开立即可用),配置异步读回来再校正
             let toolbarCfg: TreeToolbarCfg = {order: [], hidden: [...MENU_ONLY_DEFAULTS], ver: TOOLBAR_CFG_VERSION};
+            // 「更多」只有在后面还有被横向滚出视野的按钮时才需要左侧遮缝阴影；
+            // 全部放得下或已经滚到最右端时去掉阴影，避免空白处多出一条阴影。
+            const updateToolbarShadow = () => {
+                const more = toolbarEl.querySelector(".syfe-mtree__btn--pin-right") as HTMLElement | null;
+                if (!more) return;
+                const max = toolbarEl.scrollWidth - toolbarEl.clientWidth;
+                more.classList.toggle("syfe-mtree__btn--pin-right--end",
+                    max <= 1 || toolbarEl.scrollLeft >= max - 1);
+            };
             const renderToolbar = () => {
                 const order = resolvedOrder(toolbarCfg);
                 const hidden = new Set(toolbarCfg.hidden.filter(k => k !== TOOLBAR_FIXED));
@@ -3881,6 +3892,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         return `<span class="block__icon block__icon--show ariaLabel${edge}${on}" data-${b.attr}="${b.value}" aria-label="${label}" data-position="north"><svg><use xlink:href="#${icon}"></use></svg></span>`;
                     })
                     .join("");
+                updateToolbarShadow();
             };
             renderToolbar();
             void loadBlockDisplayModes(plugin as any);
@@ -3890,6 +3902,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             });
             // 悬停滚轮转横向滚动(复用面包屑同款;工具栏从左往右看,不自动滚到最右)
             enableCrumbScroll(toolbarEl, {toEnd: false});
+            // 滚动/面板宽度变化时同步「更多」是否需要遮缝阴影
+            self._toolbarScrollHandler = () => updateToolbarShadow();
+            toolbarEl.addEventListener("scroll", self._toolbarScrollHandler, {passive: true});
+            if (typeof ResizeObserver !== "undefined") {
+                self._toolbarRO = new ResizeObserver(() => updateToolbarShadow());
+                self._toolbarRO.observe(toolbarEl);
+            }
+            updateToolbarShadow();
             const persistToolbar = async () => {
                 await saveToolbarCfg(plugin as any, toolbarCfg);
                 renderToolbar();
@@ -4409,6 +4429,15 @@ export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
             self._dblClickHandler = undefined;
             self._auxClickHandler = undefined;
             self._contextHandler = undefined;
+            if (self._toolbarScrollHandler) {
+                const tb = self.element.querySelector('.syfe-mtree__toolbar') as HTMLElement | null;
+                if (tb) tb.removeEventListener("scroll", self._toolbarScrollHandler);
+                self._toolbarScrollHandler = undefined;
+            }
+            if (self._toolbarRO) {
+                self._toolbarRO.disconnect();
+                self._toolbarRO = undefined;
+            }
             if (self._actionHandler) {
                 const tb = self.element.querySelector('.syfe-mtree__toolbar') as HTMLElement | null;
                 if (tb) tb.removeEventListener("click", self._actionHandler);
