@@ -64,6 +64,24 @@ function esc(value: unknown): string {
         .replace(/"/g, "&quot;");
 }
 
+function highlightHtml(text: string, needle: string): string {
+    const source = String(text ?? "");
+    const query = String(needle ?? "").trim();
+    if (!query) return esc(source);
+    const lower = source.toLowerCase();
+    const queryLower = query.toLowerCase();
+    let out = "";
+    let pos = 0;
+    while (pos < source.length) {
+        const hit = lower.indexOf(queryLower, pos);
+        if (hit < 0) break;
+        out += esc(source.slice(pos, hit));
+        out += `<mark class="syfe-afolder__mark">${esc(source.slice(hit, hit + query.length))}</mark>`;
+        pos = hit + query.length;
+    }
+    return out + esc(source.slice(pos));
+}
+
 function iconSvg(name: string): string {
     return `<svg class="syfe-afolder__svg" aria-hidden="true"><use xlink:href="#${esc(name)}"></use></svg>`;
 }
@@ -211,7 +229,7 @@ function confirmAction(title: string, message: string, okLabel = "继续"): Prom
 function panelInnerHtml(): string {
     return `<div class="syfe-afolder__hero">
                 <div>
-                    <div class="syfe-afolder__hero-title">虚拟目录树 <span class="syfe-afolder__hero-badge">Abstract Folder</span></div>
+                    <div class="syfe-afolder__hero-title"><span class="syfe-afolder__hero-icon">${iconSvg(ABSTRACT_FOLDER_ICON_ID)}</span>虚拟目录树 <span class="syfe-afolder__hero-badge">Abstract Folder</span></div>
                     <div class="syfe-afolder__hero-sub">思源文档属性驱动 · 多父级 · 文件即文件夹 · 不移动真实文档</div>
                 </div>
                 <div class="syfe-afolder__hero-stats" id="syfe-afolder-stats">准备读取…</div>
@@ -239,8 +257,9 @@ function panelInnerHtml(): string {
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-refresh" title="重新扫描属性">${iconSvg("iconRefresh")}</button>
                 <button class="b3-button b3-button--outline syfe-afolder__iconbtn" id="syfe-afolder-more" title="更多操作">${iconSvg("iconMore")}</button>
             </div>
+            <button class="syfe-afolder__barpeek" id="syfe-afolder-barpeek" title="展开工具栏">${iconSvg("iconMore")}<span>工具</span></button>
             <div class="syfe-afolder__body">
-                <div class="syfe-afolder__main" id="syfe-afolder-main"></div>
+                <div class="syfe-afolder__main" id="syfe-afolder-main" role="tree" tabindex="0"></div>
                 <aside class="syfe-afolder__detail" id="syfe-afolder-detail"></aside>
             </div>
             <div class="syfe-afolder__foot">
@@ -334,6 +353,7 @@ export function mountAbstractFolderPanel(
     // 只在有真实指针的设备上启用；手机/平板没有 hover，收起后反而点不出来。
     // 设置里关掉「工具栏自动隐藏」后，工具栏常显，不绑定任何收起逻辑。
     const barEl = q(".syfe-afolder__bar");
+    const barPeekEl = qButton("#syfe-afolder-barpeek");
     let barTimer = 0;
     let barAuto = false;
     let barHover = false;
@@ -356,6 +376,12 @@ export function mountAbstractFolderPanel(
         if (host.dataset.afbar === "collapsed") setBarCollapsed(false);
         scheduleBarCollapse();
     };
+    barPeekEl?.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        barHover = false;
+        expandBar();
+    });
     const bindBarAutoCollapse = (): void => {
         if (!barEl || settings.barAutoHide === false || window.matchMedia("(hover: none)").matches) {
             // 关闭自动隐藏（或无指针设备）：工具栏常显
@@ -373,7 +399,7 @@ export function mountAbstractFolderPanel(
             barHover = false;
             scheduleBarCollapse();
         });
-        // 收起后不留任何可见小把手：指针在「原来工具栏所在的那条位置」停留 N 毫秒才展开
+        // 收起后右上角保留一个轻量的「工具」小按钮，点击或指针停在顶部工具栏区域 N 毫秒均可展开
         // （N 可在设置里改，默认 500ms；0 = 一进入就展开）
         const cancelHover = (): void => {
             barHoverInZone = false;
@@ -650,7 +676,8 @@ export function mountAbstractFolderPanel(
         renderedCount++;
         const hasChildren = node.children.length > 0;
         const isCollapsed = collapsed.has(id);
-        const active = id === selected ? " is-active" : "";
+        const isActiveRow = id === selected && (parentId === selectedParent || (!selectedParent && !node.parents.length));
+        const active = isActiveRow ? " is-active" : "";
         const hidden = node.hidden ? " is-hidden" : "";
         const multi = node.parents.length > 1
             ? `<span class="syfe-afolder__badge syfe-afolder__badge--multi" title="出现在 ${node.parents.length} 个父级下">${node.parents.length} 父级</span>` : "";
@@ -660,7 +687,7 @@ export function mountAbstractFolderPanel(
             : `<span class="syfe-afolder__caret is-empty"></span>`;
         const paletteIndex = settings.perItemColors ? siblingIndex : depth;
         const railColor = virtualFolderPaletteColor(settings.rainbowPalette, paletteIndex);
-        let html = `<div class="syfe-afolder__node${active}${hidden}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-depth="${depth}" draggable="true" style="padding-left:${depth * 15 + 4}px" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
+        let html = `<div class="syfe-afolder__node${active}${hidden}" role="treeitem" aria-selected="${isActiveRow ? "true" : "false"}"${hasChildren ? ` aria-expanded="${isCollapsed ? "false" : "true"}"` : ""} data-id="${esc(id)}" data-parent="${esc(parentId)}" data-depth="${depth}" draggable="true" style="padding-left:${depth * 15 + 4}px" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
             <span class="syfe-afolder__rail" aria-hidden="true" style="background:${railColor}"></span>
             ${caret}
             ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, hasChildren)}</span>` : ""}
@@ -695,17 +722,17 @@ export function mountAbstractFolderPanel(
         if (query) {
             const hits = searchHits();
             mainEl.innerHTML = hits.length
-                ? `<div class="syfe-afolder__searchhead">搜索到 ${hits.length} 篇文档${hits.length >= MAX_SEARCH ? "（仅显示前 400 条）" : ""}</div>` +
+                ? `<div class="syfe-afolder__searchhead">搜索「${esc(query.trim())}」· 找到 ${hits.length} 篇文档${hits.length >= MAX_SEARCH ? "（仅显示前 400 条）" : ""}</div>` +
                     hits.map(id => {
                         const node = graph?.nodes.get(id);
                         if (!node) return "";
-                        return `<div class="syfe-afolder__node syfe-afolder__node--search${id === selected ? " is-active" : ""}" data-id="${esc(id)}" data-parent="">
+                        return `<div class="syfe-afolder__node syfe-afolder__node--search${id === selected ? " is-active" : ""}" role="treeitem" aria-selected="${id === selected ? "true" : "false"}" data-id="${esc(id)}" data-parent="" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
                             ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, node.children.length > 0)}</span>` : ""}
-                            <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node))}</button>
-                            <span class="syfe-afolder__path">${esc(shortPath(node.hpath))}</span>
+                            <button class="syfe-afolder__name" data-select="${esc(id)}">${highlightHtml(displayName(node), query)}</button>
+                            <span class="syfe-afolder__path" title="${esc(shortPath(node.hpath))}">${highlightHtml(shortPath(node.hpath), query)}</span>
                         </div>`;
                     }).join("")
-                : `<div class="syfe-afolder__placeholder">没有匹配的文档</div>`;
+                : `<div class="syfe-afolder__placeholder"><b>没有匹配「${esc(query.trim())}」的文档</b><br><span class="syfe-afolder__muted">试试文档标题、别名、路径、标签或属性；按 Esc 可清空搜索。</span></div>`;
             return;
         }
         const roots = visibleRoots();
@@ -738,9 +765,10 @@ export function mountAbstractFolderPanel(
     const columnRowHtml = (id: string, columnIndex: number, parentId: string): string => {
         const node = graph?.nodes.get(id);
         if (!node) return "";
-        const active = id === selected ? " is-active" : "";
+        const isActiveRow = id === selected && (parentId === selectedParent || (!selectedParent && !node.parents.length));
+        const active = isActiveRow ? " is-active" : "";
         const hasChildren = node.children.length > 0;
-        return `<div class="syfe-afolder__node syfe-afolder__node--column${active}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-column="${columnIndex}" draggable="true" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
+        return `<div class="syfe-afolder__node syfe-afolder__node--column${active}" role="treeitem" aria-selected="${isActiveRow ? "true" : "false"}" data-id="${esc(id)}" data-parent="${esc(parentId)}" data-column="${columnIndex}" draggable="true" title="${esc(node.title)}\n${esc(shortPath(node.hpath))}">
             ${settings.showIcons ? `<span class="syfe-afolder__icon">${nodeIcon(node, hasChildren)}</span>` : ""}
             <button class="syfe-afolder__name" data-select="${esc(id)}">${esc(displayName(node, parentId))}</button>
             ${node.parents.length > 1 ? `<span class="syfe-afolder__badge syfe-afolder__badge--multi">${node.parents.length}</span>` : ""}
@@ -812,7 +840,8 @@ export function mountAbstractFolderPanel(
         if (graph.unresolved.length) bits.push(`${graph.unresolved.length} 条未解析`);
         if (graph.cycles.length) bits.push(`${graph.cycles.length} 处循环`);
         if (graph.truncated) bits.push("已达扫描上限");
-        statsEl.textContent = bits.join(" · ");
+        statsEl.innerHTML = bits.map(bit => `<span class="syfe-afolder__stat">${esc(bit)}</span>`).join("");
+        statsEl.title = bits.join(" · ");
     };
 
     const detailAttrs = (node: VirtualFolderNode): string => {
@@ -873,6 +902,7 @@ export function mountAbstractFolderPanel(
             <div class="syfe-afolder__detailactions">
                 <button class="b3-button b3-button--outline" data-action="rename">重命名</button>
                 <button class="b3-button b3-button--outline" data-action="make-root" ${node.parents.length ? "" : "disabled"}>设为根</button>
+                <button class="b3-button b3-button--outline" data-action="compare">比较差异</button>
                 <button class="b3-button b3-button--outline" data-action="copy-link">复制链接</button>
                 <button class="b3-button b3-button--outline syfe-afolder__danger" data-action="delete">删除</button>
             </div>
@@ -902,7 +932,7 @@ export function mountAbstractFolderPanel(
                 const id = el.dataset.chipId || "";
                 if (!graph?.nodes.has(id)) return;
                 selected = id;
-                selectedParent = el.dataset.chipRole === "parent" ? node.id : "";
+                selectedParent = el.dataset.chipRole === "child" ? node.id : "";
                 renderAll();
             });
         });
@@ -988,6 +1018,7 @@ export function mountAbstractFolderPanel(
             }
             if (!selected) selected = visibleRoots()[0] || "";
             if (!settings.showHidden && selected && nodeOf(selected)?.hidden) selected = "";
+            selectedParent = selected ? nodeOf(selected)?.parents[0] || "" : "";
             expandAncestors(selected);
             if (selected && nodeOf(selected)) {
                 for (const parent of nodeOf(selected)?.parents || []) collapsed.delete(parent);
@@ -1001,7 +1032,7 @@ export function mountAbstractFolderPanel(
             }
             statusText = "";
             renderAll();
-            requestAnimationFrame(revealSelected);
+            requestAnimationFrame(() => revealSelected());
         } catch (error) {
             statusText = `扫描失败：${(error as Error)?.message || String(error)}`;
             renderStats();
@@ -1012,9 +1043,10 @@ export function mountAbstractFolderPanel(
         }
     };
 
-    const revealSelected = () => {
-        if (!selected || !settings.autoScrollToActiveFile) return;
-        const row = mainEl.querySelector<HTMLElement>(`.syfe-afolder__node[data-id="${selected}"]`);
+    const revealSelected = (force = false) => {
+        if (!selected || (!force && !settings.autoScrollToActiveFile)) return;
+        const rows = mainEl.querySelectorAll<HTMLElement>(`.syfe-afolder__node[data-id="${selected}"]`);
+        const row = Array.from(rows).find(el => (el.dataset.parent || "") === selectedParent) || rows[0];
         if (!row) return;
         const rowRect = row.getBoundingClientRect();
         const mainRect = mainEl.getBoundingClientRect();
@@ -1040,9 +1072,10 @@ export function mountAbstractFolderPanel(
     };
 
     const selectNode = (id: string, parentId = "") => {
-        if (!graph?.nodes.has(id)) return;
+        const node = nodeOf(id);
+        if (!node) return;
         selected = id;
-        selectedParent = parentId;
+        selectedParent = parentId || (query ? node.parents[0] || "" : "");
         renderAll();
     };
 
@@ -1051,17 +1084,44 @@ export function mountAbstractFolderPanel(
         openSiyuanLink(id, plugin?.app);
     };
 
+    const compareNode = async (node: VirtualFolderNode): Promise<void> => {
+        const target = await pickLinkTarget({kind: "doc", title: "选择要比较的文档", initial: node.title});
+        if (!target) return;
+        if (target.id === node.id) {
+            showMessage("请选择另一篇文档", 2500, "info");
+            return;
+        }
+        // 同一篇文档在交换左右/重新比较时只导出一次,避免反复打内核
+        const cache = new Map<string, string>();
+        const load = async (id: string): Promise<string> => {
+            const hit = cache.get(id);
+            if (hit !== undefined) return hit;
+            const res = await exportMdContent(id);
+            const text = String(res?.content ?? "");
+            cache.set(id, text);
+            return text;
+        };
+        openTextDiffDialog({
+            title: `比较 · ${node.title} ↔ ${target.label}`,
+            subtitle: "两侧均为思源文档导出的 Markdown（只读，不会修改文档）",
+            left: {label: node.title, detail: node.hpath || node.id, load: () => load(node.id)},
+            right: {label: target.label, detail: target.detail || target.id, load: () => load(target.id)},
+        });
+    };
+
     const handleDetailAction = async (action: string, node: VirtualFolderNode) => {
         if (!graph) return;
         if (action === "open") {
             openDoc(node.id);
+        } else if (action === "compare") {
+            await compareNode(node);
         } else if (action === "new-child") {
             const title = await promptText("新建子文档", "未命名文档", "文档标题");
             if (title === null) return;
             try {
                 const result = await createVirtualChild(node.id, title, graph);
                 await load();
-                if (graph.nodes.has(result.id)) selectNode(result.id);
+                if (graph.nodes.has(result.id)) selectNode(result.id, nodeOf(result.id)?.parents[0] || "");
                 else showMessage("已创建，但扫描索引尚未刷新，请点刷新", 3800, "info");
                 openDoc(result.id);
             } catch (error) {
@@ -1149,31 +1209,6 @@ export function mountAbstractFolderPanel(
         } catch (error) {
             showMessage(`操作失败：${(error as Error)?.message || error}`, 5000, "error");
         }
-    };
-
-    const compareNode = async (node: VirtualFolderNode): Promise<void> => {
-        const target = await pickLinkTarget({kind: "doc", title: "选择要比较的文档", initial: node.title});
-        if (!target) return;
-        if (target.id === node.id) {
-            showMessage("请选择另一篇文档", 2500, "info");
-            return;
-        }
-        // 同一篇文档在交换左右/重新比较时只导出一次,避免反复打内核
-        const cache = new Map<string, string>();
-        const load = async (id: string): Promise<string> => {
-            const hit = cache.get(id);
-            if (hit !== undefined) return hit;
-            const res = await exportMdContent(id);
-            const text = String(res?.content ?? "");
-            cache.set(id, text);
-            return text;
-        };
-        openTextDiffDialog({
-            title: `比较 · ${node.title} ↔ ${target.label}`,
-            subtitle: "两侧均为思源文档导出的 Markdown（只读，不会修改文档）",
-            left: {label: node.title, detail: node.hpath || node.id, load: () => load(node.id)},
-            right: {label: target.label, detail: target.detail || target.id, load: () => load(target.id)},
-        });
     };
 
     const contextMenu = (event: MouseEvent, id: string, parentId: string) => {
@@ -1315,7 +1350,113 @@ export function mountAbstractFolderPanel(
         }
     };
 
+    const focusMainSelection = () => {
+        try { mainEl.focus({preventScroll: true}); } catch { mainEl.focus(); }
+        requestAnimationFrame(() => revealSelected(true));
+    };
+
+    const selectRowElement = (row: HTMLElement) => {
+        const id = row.dataset.id || "";
+        const parentId = row.dataset.parent || "";
+        if (!id) return;
+        if (viewStyle === "column" && row.classList.contains("syfe-afolder__node--column")) {
+            const columnIndex = Number(row.dataset.column || 0);
+            selected = id;
+            selectedParent = parentId;
+            const node = nodeOf(id);
+            columnPath = columnPath.slice(0, columnIndex);
+            if (node?.children.length) columnPath.push(id);
+            renderAll();
+        } else {
+            selectNode(id, parentId);
+        }
+        focusMainSelection();
+    };
+
     mainEl.addEventListener("click", event => handleTreeEvent(event as MouseEvent, viewStyle === "column"));
+    mainEl.addEventListener("keydown", event => {
+        const target = event.target as HTMLElement | null;
+        if (target?.closest("input, textarea, select, [contenteditable='true']")) return;
+        const key = event.key;
+        const list = Array.from(mainEl.querySelectorAll<HTMLElement>(".syfe-afolder__node[data-id]"));
+        if (!list.length) return;
+        const activeIndex = (): number => {
+            const exact = list.findIndex(r => (r.dataset.id || "") === selected && (r.dataset.parent || "") === selectedParent);
+            if (exact >= 0) return exact;
+            return list.findIndex(r => (r.dataset.id || "") === selected);
+        };
+        const moveTo = (index: number) => {
+            const row = list[Math.max(0, Math.min(list.length - 1, index))];
+            if (!row) return;
+            event.preventDefault();
+            selectRowElement(row);
+        };
+        if (key === "ArrowDown") {
+            const index = activeIndex();
+            moveTo(index < 0 ? 0 : index + 1);
+            return;
+        }
+        if (key === "ArrowUp") {
+            const index = activeIndex();
+            moveTo(index < 0 ? 0 : index - 1);
+            return;
+        }
+        if (key === "Home") { moveTo(0); return; }
+        if (key === "End") { moveTo(list.length - 1); return; }
+        if (key === "Enter") {
+            if (!selected) return;
+            event.preventDefault();
+            openDoc(selected);
+            return;
+        }
+        if (key === " ") {
+            if (!selected) return;
+            const node = nodeOf(selected);
+            if (!node?.children.length) return;
+            event.preventDefault();
+            if (collapsed.has(selected)) collapsed.delete(selected);
+            else collapsed.add(selected);
+            saveUi();
+            renderAll();
+            focusMainSelection();
+            return;
+        }
+        if (query || viewStyle !== "tree") return;
+        if (key === "ArrowRight") {
+            if (!selected) return;
+            const node = nodeOf(selected);
+            if (!node?.children.length) return;
+            event.preventDefault();
+            if (collapsed.has(selected)) {
+                collapsed.delete(selected);
+                saveUi();
+                renderAll();
+                focusMainSelection();
+            } else {
+                const child = list.find(r => (r.dataset.id || "") === node.children[0] && (r.dataset.parent || "") === selected);
+                if (child) selectRowElement(child);
+            }
+            return;
+        }
+        if (key === "ArrowLeft") {
+            if (!selected) return;
+            const node = nodeOf(selected);
+            if (!node) return;
+            event.preventDefault();
+            if (node.children.length && !collapsed.has(selected)) {
+                collapsed.add(selected);
+                saveUi();
+                renderAll();
+                focusMainSelection();
+                return;
+            }
+            const parentId = node.parents.find(pid => list.some(r => (r.dataset.id || "") === pid));
+            if (!parentId) return;
+            const parentRow = list.find(r => (r.dataset.id || "") === parentId);
+            if (!parentRow) return;
+            selectRowElement(parentRow);
+        }
+    });
     mainEl.addEventListener("dblclick", event => {
         const target = event.target as HTMLElement;
         if (target.closest("[data-toggle]") || target.closest("[data-remove-parent]")) return;
@@ -1381,6 +1522,26 @@ export function mountAbstractFolderPanel(
         query = searchEl.value.trim();
         clearEl.style.display = query ? "inline-flex" : "none";
         renderAll();
+    });
+    searchEl.addEventListener("keydown", event => {
+        if (event.key === "Escape") {
+            event.preventDefault();
+            if (searchEl.value || query) {
+                query = "";
+                searchEl.value = "";
+                clearEl.style.display = "none";
+                renderAll();
+            } else {
+                searchEl.blur();
+            }
+            return;
+        }
+        if (event.key === "ArrowDown") {
+            const first = mainEl.querySelector<HTMLElement>(".syfe-afolder__node[data-id]");
+            if (!first) return;
+            event.preventDefault();
+            selectRowElement(first);
+        }
     });
     clearEl.addEventListener("click", () => {
         query = "";
@@ -1487,7 +1648,7 @@ export function mountAbstractFolderPanel(
         try {
             const result = await createVirtualRoot(title, graph);
             await load();
-            if (graph.nodes.has(result.id)) selectNode(result.id);
+            if (graph.nodes.has(result.id)) selectNode(result.id, nodeOf(result.id)?.parents[0] || "");
             openDoc(result.id);
         } catch (error) {
             showMessage(`创建失败：${(error as Error)?.message || error}`, 5000, "error");
@@ -1600,7 +1761,7 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__row"><span>工具栏悬浮展开延迟</span>
                         <input class="b3-text-field" type="number" min="0" max="5000" step="100" id="af-settings-hoverdelay" value="${esc(settings.barHoverDelayMs)}">
                     </label>
-                    <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，指针在顶部那条位置停留多少毫秒才展开（默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
+                    <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，旁侧保留「工具」小按钮，指针停在工具栏区域或点击小按钮即可展开（停留多少毫秒由上面的延迟决定，默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>行为、工具栏与命名</h4>
@@ -2034,7 +2195,7 @@ export function mountAbstractFolderPanel(
             return;
         }
         selected = id;
-        selectedParent = "";
+        selectedParent = nodeOf(id)?.parents[0] || "";
         expandAncestors(id);
         if (settings.autoExpandChildren) {
             collapsed.delete(id);
@@ -2044,7 +2205,7 @@ export function mountAbstractFolderPanel(
         }
         if (settings.rememberExpanded) saveUi();
         renderAll();
-        requestAnimationFrame(revealSelected);
+        requestAnimationFrame(() => revealSelected());
     };
 
     const createAbstractChild = async () => {
