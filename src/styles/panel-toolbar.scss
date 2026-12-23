@@ -35,6 +35,9 @@
     }
 
     .block__icon {
+        // 思源基础样式把 .block__icon 默认设为 opacity:0，只有 .block__icons:hover
+        // 才显示；侧栏面板工具栏不能跟着“悬浮才出现”，默认常显，禁用态保留灰度。
+        opacity: 1;
         // 思源原生 .block__icon 是 content-box(20 + 左右 padding 8 = 28px)；
         // 这里统一 border-box，否则 11 个图标在 280px 侧栏里放不下会被裁掉。
         box-sizing: border-box;
@@ -44,6 +47,11 @@
         min-height: 0;
         padding: 3px;
         flex-shrink: 0;
+
+        &[disabled] {
+            opacity: .38;
+            cursor: not-allowed;
+        }
 
         svg {
             width: 14px;
