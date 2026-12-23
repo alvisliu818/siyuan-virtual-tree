@@ -19,6 +19,22 @@ export function remoteSession(partition: string = BROWSER_PARTITION): any | null
     }
 }
 
+/**
+ * 通过 @electron/remote 把 <webview> 映射到主进程侧 webContents。
+ * 用于需要主进程专属能力（如 executeJavaScriptInIsolatedWorld）的场景；失败返回 null。
+ */
+export function remoteWebContents(webview: any): any | null {
+    try {
+        const remote = (window as any).require?.("@electron/remote");
+        const wid = webview?.getWebContentsId?.();
+        if (!remote?.webContents?.fromId || wid == null) return null;
+        const wc = remote.webContents.fromId(wid);
+        return wc && !wc.isDestroyed?.() ? wc : null;
+    } catch {
+        return null;
+    }
+}
+
 /** 通过 webContents id 取 guest 的 webContents（MHTML 保存等需要主进程侧 API） */
 export function remoteWebContentsFromId(id: number): any | null {
     if (!Number.isFinite(id) || id <= 0) return null;

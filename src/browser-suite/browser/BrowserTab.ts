@@ -15,6 +15,7 @@ import { EDGE_UA } from "../extensions/edgeStore";
 import { isEdgeAddonsSiteUrl } from "../extensions/edgeStoreHelper";
 import { BROWSER_PARTITION } from "../constants";
 import { remoteSession, pickFolder } from "../utils/electron";
+import { chromeBrandList, cleanChromeUserAgent, secChUaFullVersionListHeader, secChUaHeader } from "../utils/chromeCompat";
 import { closeExtensionPopupInPage, injectExtensionPageRuntime, POPUP_JS_PRELUDE, readExtLsSeed, persistExtLs } from "./ext-popup";
 import { ExtensionPopupOverlay } from "./PopupOverlay";
 import { dnrBlocker } from "./dnrEngine";
@@ -32,6 +33,24 @@ function notifyUserJsFailure(host: string, text: string): void {
     if (now - (userJsFailureNoticeAt.get(host) || 0) < 30_000) return;
     userJsFailureNoticeAt.set(host, now);
     showMessage(text, 5000, "error");
+}
+
+/** 清理 0.3.25–0.3.27 遗留的媒体权限钩子。自定义 permission handler 会让 Chromium
+ *  把媒体权限判为 denied 并只返回 3 条占位设备，触发阿里云 FeiLin 风险校验失败
+ *  （issue #14）；恢复 Electron 默认行为（7 条空标签设备、权限 granted）与旧版本
+ *  通过时的指纹一致。热重载升级时旧 session 上仍残留 handler，需显式清除。 */
+function clearLegacyMediaPermissionHooks(session: any): void {
+    if (!session) return;
+    try {
+        if (typeof session.setPermissionRequestHandler === "function") {
+            session.setPermissionRequestHandler(null);
+        }
+    } catch (e) {}
+    try {
+        if (typeof session.setPermissionCheckHandler === "function") {
+            session.setPermissionCheckHandler(null);
+        }
+    } catch (e) {}
 }
 
 /** 浏览器页签实例依赖 */
@@ -126,6 +145,8 @@ export class BrowserTab {
     private edgeUaActive = false;
     /** 已经实际应用到 webContents 的 UA（避免重复设置；webview.useragent 属性不可信） */
     private appliedUserAgent = "";
+    /** 默认标准 Chrome UA 缓存（见 utils/chromeCompat.ts，issue #14） */
+    private cleanUserAgentCache = "";
 
     constructor(deps: BrowserTabDeps, initialUrl?: string) {
         this.deps = deps;
@@ -463,6 +484,7 @@ export class BrowserTab {
                 return;
             }
             this.registerWebRequest(session);
+            clearLegacyMediaPermissionHooks(session);
         } catch (e) {
             console.warn("[browser-plugin] stripSiteSecurityHeaders failed:", e);
         }
@@ -1269,24 +1291,70 @@ export class BrowserTab {
                         headers[k] = Array.isArray(v) ? String(v[0]) : String(v);
                     }
                 }
-                // 2a) UA：商店域名伪装 Edge（webview 的 setUserAgent 需要 attach+dom-ready，
-                //     首导航请求的 UA 头只能在这里改 —— 不依赖 webview 就绪状态）
+                // 2a) UA：商店域名伪装 Edge；其余默认用归一化后的标准 Chrome UA
+                //     （去 Electron/思源 标记，issue #14）；webview 的 setUserAgent 需要
+                //     attach+dom-ready，首导航请求的 UA 头只能在这里改 —— 不依赖 webview 就绪状态
                 const ua = this.uaForRequest(reqUrl);
                 if (ua) headers["User-Agent"] = ua;
+                // 2a-2) 默认路径下同步改写 UA-CH（sec-ch-ua*）：Electron 原生只带
+                //     "Not?A_Brand"/"Chromium"，缺 Google Chrome 品牌，和 UA 里的 Chrome/xxx
+                //     自相矛盾，会被阿里云验证码风险策略判成异常客户端（F001）；另外 Electron
+                //     顶层文档导航请求根本不带低熵 UA-CH（sec-ch-ua / -mobile / -platform），
+                //     而真实 Chrome 所有 http(s) 请求都带 —— 缺失同样是身份指纹矛盾（issue #14）。
+                //     已有头改写成 Google Chrome 品牌；缺失的低熵头补上（full-version-list 只在
+                //     服务端 Accept-CH 索取时才会存在，保持不变）。
+                if (!this.settings.userAgent && !isEdgeAddonsSiteUrl(reqUrl)) {
+                    const brands = chromeBrandList(this.defaultUserAgent || undefined);
+                    if (brands) {
+                        const chUa = secChUaHeader(brands);
+                        const chUaFull = secChUaFullVersionListHeader(brands);
+                        const lowerKeys = new Set<string>();
+                        for (const key of Object.keys(headers)) {
+                            const lower = key.toLowerCase();
+                            lowerKeys.add(lower);
+                            if (lower === "sec-ch-ua") headers[key] = chUa;
+                            else if (lower === "sec-ch-ua-full-version-list") headers[key] = chUaFull;
+                            else if (lower === "sec-ch-ua-full-version") headers[key] = `"${brands.full}"`;
+                        }
+                        if (!lowerKeys.has("sec-ch-ua")) headers["sec-ch-ua"] = chUa;
+                        if (!lowerKeys.has("sec-ch-ua-mobile")) headers["sec-ch-ua-mobile"] = "?0";
+                        if (!lowerKeys.has("sec-ch-ua-platform")) headers["sec-ch-ua-platform"] = '"Windows"';
+                    }
+                    // Accept-Language：Electron 默认只发裸 "zh-CN"（无 q 权重），真实 Chrome
+                    // 是 "zh-CN,zh;q=0.9" 形式（issue #14：语言头不像浏览器同样会被风控计入风险指纹）。
+                    for (const key of Object.keys(headers)) {
+                        if (key.toLowerCase() === "accept-language") {
+                            const v = headers[key].trim();
+                            if (v && !/[;,]/.test(v)) {
+                                const base = v.split(/[-_]/)[0];
+                                if (base && base !== v) headers[key] = `${v},${base};q=0.9`;
+                            }
+                            break;
+                        }
+                    }
+                }
                 // 2b) Referer：已有合法 http(s) referer → 不改
                 const referrer = details.referrer || "";
                 if (!(referrer && /^https?:\/\//i.test(referrer))) {
-                    // 用当前 webview URL 作为 Referer
-                    const current = this.webview.getURL?.() || "";
-                    let refUrl = "";
-                    if (current && /^https?:\/\//i.test(current)) {
-                        refUrl = current;
+                    // 顶层文档导航（mainFrame）缺失 Referer 是正常现象（地址栏/新标签页直接打开、
+                    // 刷新等，Chrome 此时不带 Referer 且 sec-fetch-site: none）。不能把当前 URL
+                    // 自己当 Referer 注入 —— 真实浏览器不会出现「顶层导航 + self-referer」的组合，
+                    // 会被风控当成伪造客户端（issue #14）。仅给子资源/子框架补 Referer 绕过
+                    // 站点 CDN 防盗链（空 Referer 403）。
+                    const isMainFrameNav = details.resourceType === "mainFrame";
+                    if (!isMainFrameNav) {
+                        // 用当前 webview URL 作为 Referer
+                        const current = this.webview.getURL?.() || "";
+                        let refUrl = "";
+                        if (current && /^https?:\/\//i.test(current)) {
+                            refUrl = current;
+                        }
+                        if (!refUrl) {
+                            const target = new URL(reqUrl);
+                            refUrl = target.origin + "/";
+                        }
+                        headers["Referer"] = refUrl;
                     }
-                    if (!refUrl) {
-                        const target = new URL(reqUrl);
-                        refUrl = target.origin + "/";
-                    }
-                    headers["Referer"] = refUrl;
                 }
                 cb({ requestHeaders: headers });
             } catch {
@@ -1314,13 +1382,21 @@ export class BrowserTab {
         this.applyPreload();
     }
 
+    /** 默认归一化标准 Chrome UA（去 Electron/思源 标记，issue #14）；识别不出时退回 "" */
+    private defaultChromeUserAgent(): string {
+        if (!this.cleanUserAgentCache) {
+            this.cleanUserAgentCache = cleanChromeUserAgent(this.defaultUserAgent || undefined);
+        }
+        return this.cleanUserAgentCache;
+    }
+
     /** 请求级 UA（webRequest 层用，不依赖 webview 就绪状态）：
-     *  商店域名恒伪装 Edge；其余仅在用户自定义 UA 时注入（无自定义时不动 UA，
-     *  让 Chromium 自带默认 —— 此时 defaultUserAgent 可能尚未捕获，注入会污染）。 */
+     *  商店域名恒伪装 Edge；用户自定义 UA 优先；其余默认注入归一化后的标准 Chrome UA
+     *  （去 Electron/思源 标记，避免被阿里云验证码等风控判成异常客户端，issue #14）。 */
     private uaForRequest(reqUrl: string): string | null {
         try {
             if (isEdgeAddonsSiteUrl(reqUrl)) return EDGE_UA;
-            return this.settings.userAgent || null;
+            return this.settings.userAgent || this.defaultChromeUserAgent() || null;
         } catch {
             return null;
         }
@@ -1328,9 +1404,11 @@ export class BrowserTab {
 
     /**
      * 按目标 URL 切换 webview UA。
-     * Edge 加载项商店会 UA 嗅探：非 Edge 浏览器直接禁用「获取」按钮并提示
-     * "与你的浏览器不兼容"，因此在商店域名下伪装 Edge UA，离开后恢复
-     * （自定义 UA 优先，否则用 Electron 默认）。
+     * - Edge 加载项商店会 UA 嗅探：非 Edge 浏览器直接禁用「获取」按钮并提示
+     *   "与你的浏览器不兼容"，因此在商店域名下伪装 Edge UA；
+     * - 其余页面默认使用归一化后的标准 Chrome UA（去 Electron/思源 标记，issue #14：
+     *   阿里云验证码的风险策略会按 Electron 身份判异常，滑块永远“验证失败”）；
+     * - 用户自定义 UA 优先。
      *
      * 必须用 webContents.setUserAgent()：<webview useragent="..."> 属性在
      * Electron 44（思源 3.8.6 自带）下**实测无效** —— 属性读得回正确值，
@@ -1341,7 +1419,6 @@ export class BrowserTab {
     private syncUserAgent(url: string): void {
         try {
             const isStore = isEdgeAddonsSiteUrl(url);
-            if (!isStore && !this.edgeUaActive) return;
             // webview 未入 DOM 或尚未 dom-ready 时所有 webview 方法都抛
             // "The WebView must be attached to the DOM and the dom-ready event
             // emitted..."（构造期由思源 addTab 同步路径调到这里必中）。
@@ -1355,14 +1432,14 @@ export class BrowserTab {
                     (window as any).navigator?.userAgent ||
                     "";
             }
-            const ua = isStore ? EDGE_UA : this.settings.userAgent || this.defaultUserAgent;
+            const ua = isStore ? EDGE_UA : this.settings.userAgent || this.defaultChromeUserAgent() || this.defaultUserAgent;
             this.edgeUaActive = isStore;
             if (ua && this.appliedUserAgent !== ua) {
                 const wc = this.webContents();
                 if (wc?.setUserAgent) {
                     wc.setUserAgent(ua);
                     this.appliedUserAgent = ua;
-                    console.log("[browser-plugin] webview UA ->", isStore ? "Edge (store)" : "default/custom");
+                    console.log("[browser-plugin] webview UA ->", isStore ? "Edge (store)" : this.settings.userAgent ? "custom" : "chrome (normalized)");
                 } else {
                     // 拿不到 webContents：退回属性方式，至少 HTTP 头可能生效
                     this.webview.setAttribute("useragent", ua);
@@ -1370,7 +1447,7 @@ export class BrowserTab {
                         (this.webview as any).useragent = ua;
                     } catch {}
                     this.appliedUserAgent = ua;
-                    console.log("[browser-plugin] webview UA (attr fallback) ->", isStore ? "Edge (store)" : "default/custom");
+                    console.log("[browser-plugin] webview UA (attr fallback) ->", isStore ? "Edge (store)" : "chrome/custom");
                 }
             }
         } catch (e) {
@@ -1728,9 +1805,13 @@ export class BrowserTab {
         const w = Math.floor(rect.width);
         const h = Math.floor(rect.height);
         if (w <= 0 || h <= 0) return;
-        // 祖先 CSS zoom / transform 缩放比值：getBoundingClientRect 含缩放，offsetWidth 不含
+        // 祖先 CSS zoom / transform 缩放比值：getBoundingClientRect 含缩放，offsetWidth 不含。
+        // 亚像素布局取整（如 995.333/995）会产生 ~0.03% 的伪比值；若据此给 webview 写
+        // style.zoom，会连带把 guest 的 window.devicePixelRatio 从 1.5 变成 1.4995，
+        // 成为阿里云 FeiLin 可识别的指纹差异（issue #14）。仅显著缩放才做补偿。
         const layoutW = container.offsetWidth || w;
-        const z = layoutW > 0 ? rect.width / layoutW : 1;
+        const zRaw = layoutW > 0 ? rect.width / layoutW : 1;
+        const z = Math.abs(zRaw - 1) < 0.005 ? 1 : zRaw;
         if (!force && this.lastViewport.w === w && this.lastViewport.h === h && Math.abs(this.lastViewport.z - z) < 0.01) return;
         this.lastViewport = { w, h, z };
         // 摘掉 flex 主轴尺寸控制（flex:1 的 basis 0 会忽略 width），让显式像素尺寸生效，
