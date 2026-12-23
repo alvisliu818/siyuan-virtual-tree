@@ -8,6 +8,7 @@
 
 ## 功能 / Features
 
+- **0.6.391 修复托盘菜单底部残留横线**：托盘脚本（`src/daemon/tray.ps1`）把「退出托盘（后台继续运行）」前的分隔线改为 `$script:exitSeparator`，`Sync-TrayExitVisibility()` 在默认隐藏退出项时同步隐藏该分隔线；在设置中开启「显示退出托盘」后分隔线与退出项一起恢复显示。
 - **0.6.390 局域网一键更新插件、手机端临时接收 APK/文件（经已连接电脑端隧道转发）**：
   - **插件打包与一键更新（`src/api/lan-sync.ts`、`src/components/lan-sync-dialog.ts`）**：服务端新增鉴权端点 `GET /api/lan-sync/plugin-package`，用 Node 内置 `zlib` 按需把当前已安装插件目录打成标准 `.syplugin.zip`（`plugin.json` 位于包根、跳过点开头条目、20 秒内存缓存）；局域网同步对话框新增「一键更新插件」按钮，客户端下载对端插件包后以 `FormData`（`file` + `overwrite=true` + `frontend`）POST 本机 `/api/bazaar/installLocalBazaarPackage` 覆盖安装并触发内核重载；插件对象公开 `lanUpdatePluginFromPeer(taskId?)`、`lanFetchPluginPackage(taskId?)`。同时 `scripts/zip-dist.js` 可产出供手机手动覆盖安装的 `.syplugin.zip`（`build/package.zip` 与 `build/siyuan-virtual-tree-0.6.390.syplugin.zip`）。
   - **手机端临时接收服务端能力（`src/api/lan-sync-temp.ts`、`src/api/lan-sync-agent.ts`、`src/api/lan-sync-discovery.ts`、`src/api/lan-sync.ts`）**：移动端无 Node 不能监听 TCP，改为由手机端插件作为已连接的 agent 向电脑端服务端登记 `temp:{enabled,token,name}`；电脑端 UDP 发现包携带这些临时接收 agent（`viaAgent:true`），发送端看到的手机对端实际指向电脑服务端，服务端按 `x-lansync-temp-token` 找到对应 agent 并把 `/api/lan-sync/temp/ping|offer|status|upload|cancel` 经 WebSocket 隧道转发到手机执行。手机端实现 `handleLanAgentTempOp` 状态机：默认写入共享存储 `shared://Download`，用 `sharedWriteRange` 分片写入 `.syfe-temp-<id>/<index>.part`，完成后 `sharedRename` 为唯一目标名并在界面确认/展示进度；`lanTempReceiveSupported()` 在桌面端或（移动端 + 共享存储桥可用）时返回 true，公开 `lanTempInfo` 增加 `supported`。

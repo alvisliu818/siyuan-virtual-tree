@@ -415,7 +415,9 @@ function Get-DesiredHideTrayExit {
 
 function Sync-TrayExitVisibility {
     if ($null -eq $script:exitItem) { return }
-    $script:exitItem.Visible = -not (Get-DesiredHideTrayExit)
+    $showExit = -not (Get-DesiredHideTrayExit)
+    $script:exitItem.Visible = $showExit
+    if ($null -ne $script:exitSeparator) { $script:exitSeparator.Visible = $showExit }
 }
 
 # 托盘「关闭所有快捷键」开关：临时注销全部全局热键，不改配置；
@@ -809,7 +811,9 @@ $stopItem.add_Click({ Stop-AllBackgroundServices })
 [void]$menu.Items.Add($stopItem)
 $script:stopAllItem = $stopItem
 
-[void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$script:exitSeparator = New-Object System.Windows.Forms.ToolStripSeparator
+$script:exitSeparator.Visible = $false
+[void]$menu.Items.Add($script:exitSeparator)
 
 $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $exitItem.Text = "退出托盘（后台继续运行）"
