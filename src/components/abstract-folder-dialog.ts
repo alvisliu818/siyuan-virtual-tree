@@ -1732,10 +1732,14 @@ export function mountAbstractFolderPanel(
 
     const openSettingsDialog = () => {
         const dialogSettings = new Dialog({
-            title: "虚拟目录树设置",
+            title: "虚拟目录树设置（已废弃）",
             width: "720px",
             height: "680px",
             content: `<div class="b3-dialog__content syfe-afolder-settings">
+                <div class="syfe-afolder-settings__section syfe-afolder-settings__deprecated">
+                    <b>虚拟目录树已废弃</b>
+                    <div>原独立侧栏/右键/命令入口已隐藏，功能已并入「虚拟文档树」。请从虚拟文档树顶栏或「更多」菜单的「虚拟目录树（已废弃）」打开内嵌属性关系视图。</div>
+                </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>关系属性</h4>
                     <label class="syfe-afolder-settings__row"><span>父级属性名</span>
@@ -1776,7 +1780,7 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-peritem"> 同级条目轮换缩进颜色</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-autoreveal"> 切换文档时自动定位并展开当前文档</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-remember"> 记住展开/折叠状态</label>
-                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-startup"> 启动时自动打开虚拟目录树面板</label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-startup"> （已废弃）启动时在虚拟文档树中打开属性关系视图</label>
                     <label class="syfe-afolder-settings__row"><span>侧栏打开位置（重载后生效）</span>
                         <select class="b3-select" id="af-settings-openside">
                             <option value="left">左侧栏</option><option value="right">右侧栏</option>
@@ -1793,7 +1797,7 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__row"><span>工具栏悬浮展开延迟</span>
                         <input class="b3-text-field" type="number" min="0" max="5000" step="100" id="af-settings-hoverdelay" value="${esc(settings.barHoverDelayMs)}">
                     </label>
-                    <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，旁侧保留「工具」小按钮，指针停在工具栏区域或点击小按钮即可展开（停留多少毫秒由上面的延迟决定，默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
+                    <div class="syfe-afolder-settings__hint">默认隐藏：进入面板时工具栏是收起的，指针停在顶部工具栏区域即可展开（停留多少毫秒由上面的延迟决定，默认 500，0 表示立即展开）；展开后静止 3 秒自动收起。取消勾选则工具栏常显。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>行为、工具栏与命名</h4>
@@ -2345,10 +2349,10 @@ export function mountAbstractFolderPanel(
     return handle;
 }
 
-/** 浮层 / 页签 / 分离窗口入口：内容和侧边 dock 共用同一份面板实现。 */
+/** 浮层入口（已废弃，仅供兼容旧 API/测试；正式入口已并入虚拟文档树内嵌视图）。 */
 export function openAbstractFolderDialog(plugin: any): Dialog {
     const dialog = new Dialog({
-        title: "虚拟目录树",
+        title: "虚拟目录树（已废弃）",
         width: "1120px",
         height: "760px",
         content: `<div class="b3-dialog__content syfe-afolder">${panelInnerHtml()}</div>`,
@@ -2356,8 +2360,8 @@ export function openAbstractFolderDialog(plugin: any): Dialog {
     const panelRoot = dialog.element.querySelector(".syfe-afolder") as HTMLElement;
     const panel = mountAbstractFolderPanel(plugin, panelRoot, {variant: "dialog"});
     (dialog.element as any).__syfeAfPanel = panel;
-    markDialogHost(dialog, "abstractFolder", "虚拟目录树");
-    decorateDialogHost(plugin, dialog, {title: "虚拟目录树", factoryId: "abstractFolder"});
+    markDialogHost(dialog, "abstractFolder", "虚拟目录树（已废弃）");
+    decorateDialogHost(plugin, dialog, {title: "虚拟目录树（已废弃）", factoryId: "abstractFolder"});
     const disposeDialog = dialog.destroy.bind(dialog);
     dialog.destroy = () => {
         panel.destroy();
@@ -2376,7 +2380,7 @@ export function openAbstractFolderSettingsDialog(plugin: any): Dialog {
 
 export const ABSTRACT_FOLDER_DOCK_TYPE = "siyuan-file-editor-abstract-folder-dock";
 
-/** 侧边功能栏（dock）配置：和「文档属性」「日志流」一样可拖到左右侧栏。 */
+/** @deprecated 独立侧栏 dock 已隐藏（不再注册）；保留配置工厂兼容旧布局/调用。 */
 export function createAbstractFolderDockConfig(plugin: any) {
     const side = plugin?.config?.abstractFolderOpenSide === "right" ? "RightBottom" : "LeftBottom";
     return {
@@ -2406,7 +2410,7 @@ export function createAbstractFolderDockConfig(plugin: any) {
     };
 }
 
-/** 启动时打开虚拟目录树：优先展开已注册的侧栏 dock，找不到则退回浮层。 */
+/** @deprecated 独立侧栏入口已隐藏，功能已并入「虚拟文档树」；旧启动设置改走虚拟文档树内嵌视图。 */
 export function openAbstractFolderDock(plugin: any): void {
     try {
         const type = ABSTRACT_FOLDER_DOCK_TYPE;
@@ -2424,19 +2428,7 @@ export function openAbstractFolderDock(plugin: any): void {
     openAbstractFolderDialog(plugin);
 }
 
-/** 思源原生文档树右键菜单加一条「虚拟目录树…」入口。 */
-export function registerAbstractFolderMenu(plugin: any): void {
-    plugin.eventBus.on("open-menu-doctree", (event: any) => {
-        const menu = event?.detail?.menu || event?.menu;
-        if (!menu) return;
-        try {
-            menu.addItem({
-                icon: ABSTRACT_FOLDER_ICON_ID,
-                label: "虚拟目录树…",
-                click: () => openAbstractFolderDialog(plugin),
-            });
-        } catch (e) {
-            console.warn("[syfe-afolder] 追加右键菜单失败:", e);
-        }
-    });
+/** @deprecated 独立入口已隐藏，功能已并入「虚拟文档树」内嵌属性关系视图；保留空实现兼容旧调用。 */
+export function registerAbstractFolderMenu(_plugin: any): void {
+    /* 入口已隐藏 */
 }

@@ -8,6 +8,11 @@
 
 ## 功能 / Features
 
+- **0.6.403 隐藏「虚拟目录树」独立入口、标记废弃并并入「虚拟文档树」**：
+  - **入口隐藏（`src/index.ts`）**：桌面端与移动端不再注册独立的「虚拟目录树」侧栏 dock；不再挂载思源文档树右键「虚拟目录树…」菜单；移除命令面板中的 10 个独立虚拟目录树命令（打开面板/设置/聚焦搜索/清除分组/聚焦当前/创建分组/新建子文档/管理分组/物理→虚拟/虚拟→物理）。原有的 `abstractFolderStartupOpen` 设置改为启动时自动打开虚拟文档树并切到内嵌属性关系视图。
+  - **废弃标记（`src/components/abstract-folder-dialog.ts`、`src/index.ts`、`src/index.scss`）**：设置页原入口改为「虚拟目录树（已废弃）」说明与「在虚拟文档树中打开…」按钮；旧浮层/设置对话框标题与设置页顶部废弃提示；工具栏/更多菜单入口、启动设置项及内嵌视图横幅均标注「已废弃，功能已并入虚拟文档树」。
+  - **功能并入（`src/dock/mount-tree-dock.ts`、`src/index.scss`）**：原 `mountAbstractFolderPanel` 完整面板（frontmatter 多父级关系树、树/列视图、Groups 分组、排序、搜索、拖拽移动/增加父级、创建/重命名/删除文档、物理目录与虚拟关系互转等）改为内嵌在「虚拟文档树」面板内；点击虚拟文档树顶栏/「更多」菜单的「虚拟目录树（已废弃）」即可在面板内切换，横幅提供「返回文档树」；刷新按钮在关系视图下刷新该面板，切到其它树操作/引用关系操作自动返回文档树视图，面板销毁时同步销毁内嵌面板。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；独立侧栏 dock 图标数量为 0；打开虚拟文档树，顶栏/「更多」菜单出现「虚拟目录树（已废弃）」，点击后内嵌 `.syfe-mtree__abstract` 显示为 flex、内部挂载 `.syfe-afolder`、废弃横幅文字为「虚拟目录树已废弃，功能已并入虚拟文档树」，原树滚动区隐藏且页面仅剩 1 个内嵌面板（无独立 dock）；点「返回文档树」后内嵌面板销毁并恢复原树；`window.syfePlugin.commands` 中已无 `abstractFolder` 相关命令；旧 API `openAbstractFolder()` 也改为打开虚拟文档树内嵌视图，未弹出独立浮层。
 - **0.6.402 去掉虚拟目录树收起后的「工具」胶囊**：移除 `.syfe-afolder__barpeek` 按钮及相关样式/点击监听（`src/components/abstract-folder-dialog.ts`、`src/index.scss`）；工具栏收起后不再显示右上角「工具」胶囊，仍可通过指针悬停顶部工具栏区域（默认 500ms，可在设置调整）展开，移开后 3 秒自动收起。
 - **0.6.401 修复虚拟目录树侧栏工具栏自动收起失效**：
   - **收起逻辑（`src/components/abstract-folder-dialog.ts`）**：原实现用 `pointerenter/pointerleave` 维护 sticky 的 `barHover` 布尔值；点击工具栏下拉（原生 select 弹层）、窗口失焦或侧栏隐藏时 `pointerleave` 可能丢失，`barHover` 永久停在 `true`，3 秒计时器触发后直接返回且不再重新计时，工具栏因此永不收起。现改为记录最近一次指针坐标（`barEl`/`host` 的 pointerenter/move/leave 与 `pointerdown` 更新），每次计时器到期实时与工具栏矩形比对：指针仍在栏内则重新排 3 秒计时，指针已离开（或从未进入/窗口 blur 清空坐标）立即收起；`host pointerleave`、窗口 `blur` 与工具栏 `change` 也会重新安排收起计时，焦点移出不依赖 `barHover`。关闭自动隐藏或无指针设备仍保持常显。

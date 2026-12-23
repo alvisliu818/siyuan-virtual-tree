@@ -1276,7 +1276,7 @@ import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {ABSTRACT_FOLDER_ICON_SVG, openAbstractFolderDialog, openAbstractFolderSettingsDialog, registerAbstractFolderMenu, createAbstractFolderDockConfig, openAbstractFolderDock, withAbstractFolderPanel} from "./components/abstract-folder-dialog";
+import {ABSTRACT_FOLDER_ICON_SVG, openAbstractFolderDialog, openAbstractFolderSettingsDialog} from "./components/abstract-folder-dialog";
 import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
@@ -1442,7 +1442,7 @@ import {registerMountMenu} from "./protyle/mount-menu";
 import {registerCodeBlockRun, disposeCodeBlockRun} from "./protyle/code-block-run";
 import {loadCodeBlockRunData, flushCodeBlockRunData} from "./protyle/code-block-run-store";
 import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, addMergeMount, removeMountItem} from "./mount-tree";
-import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
+import {createMountTreeDockConfig, openMountTreeAbstractView} from "./dock/mount-tree-dock";
 import {createJournalsDockConfig} from "./dock/journals-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
 import {createTerminalDockConfig} from "./dock/terminal-dock";
@@ -2484,9 +2484,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧边栏「虚拟目录树」面板(Abstract Folder 移植):和浮层共用同一份实现
+        // 侧栏「虚拟目录树」独立入口已隐藏（已废弃并并入「虚拟文档树」）；仅保留图标注册供内嵌视图使用
         try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
-        this.addDockOnce(createAbstractFolderDockConfig(this as any));
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
         try {
             this.addDockOnce(createOdSyncDockConfig(this as any));
@@ -2910,7 +2909,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await initSpacedRepetition(this);
             await initShellCommands(this);
             registerScriptMenu(this);
-            registerAbstractFolderMenu(this);
             await initScrollPositions(this);
             await initStyleSettings(this);
             await initOpenTabSettings(this);
@@ -3030,9 +3028,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧边栏「虚拟目录树」面板(Abstract Folder 移植,与浮层/页签共用实现)
+        // 侧栏「虚拟目录树」独立入口已隐藏（已废弃并并入「虚拟文档树」）；仅保留图标注册供内嵌视图使用
         try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
-        this.addDockOnce(createAbstractFolderDockConfig(this as any));
         initDocProperties(this as any);
 
         // 注册思源编辑器斜杆命令(输入 /file 或 /文件 插入文件链接)
@@ -4959,56 +4956,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openDataviewSettingsDialog(this),
         });
-        this.addCommand({
-            langKey: "openAbstractFolder",
-            hotkey: "",
-            callback: () => openAbstractFolderDialog(this),
-        });
-        this.addCommand({
-            langKey: "openAbstractFolderSettings",
-            hotkey: "",
-            callback: () => openAbstractFolderSettingsDialog(this),
-        });
-        this.addCommand({
-            langKey: "abstractFolderFocusSearch",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.focusSearch()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderClearGroup",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.clearActiveGroup()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderFocusActive",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.focusActiveFile()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderCreateGroup",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.createGroupWithActiveFile()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderCreateChild",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.createAbstractChild()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderManageGroups",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.manageGroups()),
-        });
-        this.addCommand({
-            langKey: "abstractFolderConvertToVirtual",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.convertFolderStructure("to-virtual")),
-        });
-        this.addCommand({
-            langKey: "abstractFolderConvertToPhysical",
-            hotkey: "",
-            callback: () => void withAbstractFolderPanel(this, p => p.convertFolderStructure("to-physical")),
-        });
+        // 虚拟目录树独立命令入口已隐藏（已废弃，功能并入虚拟文档树内嵌视图）
         this.addCommand({
             langKey: "openMusicPlayer",
             hotkey: "",
@@ -6897,13 +6845,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
-        // 虚拟目录树：按设置启动时自动打开（侧栏 dock 已注册则切到该页；找不到则打开浮层）
+        // 虚拟目录树（已废弃，已并入虚拟文档树）：老设置开启时自动打开虚拟文档树并切到属性关系视图
         if (!isDetachedSiYuanWindow() && this.config.abstractFolderStartupOpen === true) {
             window.setTimeout(() => {
                 try {
-                    openAbstractFolderDock(this as any);
+                    openMountTreeAbstractView(this as any);
                 } catch (e) {
-                    console.error("[siyuan-virtual-tree] 启动打开虚拟目录树失败:", e);
+                    console.error("[siyuan-virtual-tree] 启动打开虚拟文档树属性关系视图失败:", e);
                 }
             }, 420);
         }
@@ -9217,9 +9165,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return runPropertyQueryData(query, await scanPropertyNotesCached());
     }
 
-    // 设置/命令用:按 frontmatter 父子关系浏览虚拟目录树
+    // 设置/命令用:按 frontmatter 父子关系浏览（已废弃的虚拟目录树，已并入虚拟文档树内嵌视图）
     openAbstractFolder(): void {
-        openAbstractFolderDialog(this);
+        openMountTreeAbstractView(this as any);
     }
 
     openAbstractFolderSettings(): void {
@@ -13825,9 +13773,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const abstractFolderBtn = document.createElement("button");
         abstractFolderBtn.className = "b3-button b3-button--outline";
-        abstractFolderBtn.textContent = "打开虚拟目录树…";
-        abstractFolderBtn.addEventListener("click", () => openAbstractFolderDialog(this));
-        addRow("openFiles", "虚拟目录树", "从 Obsidian abstract-folder 完整移植：直接读取思源文档属性（custom-parent / custom-children 等，可在浮层设置里改名），按属性构建支持多父级、文件即文件夹的虚拟树；树/列视图、Groups 分组、名称/时间/热度/荒废度/引力排序、搜索、拖拽移动或 Ctrl 拖拽增加父级、右键菜单、创建/重命名/删除文档、从物理目录构建关系、按虚拟树整理物理目录。文档始终保留原位置，关系只写属性。除浮层外也可停靠在侧边功能栏（左侧栏「虚拟目录树」图标）", abstractFolderBtn);
+        abstractFolderBtn.textContent = "在虚拟文档树中打开…";
+        abstractFolderBtn.addEventListener("click", () => openMountTreeAbstractView(this as any));
+        addRow("openFiles", "虚拟目录树（已废弃）", "原独立侧栏/右键/命令入口已隐藏并标记废弃，其 frontmatter 属性关系树能力已并入「虚拟文档树」：在虚拟文档树顶栏/「更多」菜单点击「虚拟目录树（已废弃）」或点此按钮即可打开内嵌属性关系视图，支持多父级、树/列视图、Groups 分组、排序、搜索、拖拽移动/增加父级、创建/重命名/删除文档、物理目录与虚拟关系互转；文档始终保留原位置，关系只写属性", abstractFolderBtn);
 
         const musicBtn = document.createElement("button");
         musicBtn.className = "b3-button b3-button--outline";

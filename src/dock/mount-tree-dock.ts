@@ -14,7 +14,11 @@ import {fileIconHTML, folderIconHTML} from "../utils/icons";
 import {isWeblinkPath, isBmarksPath, weblinkUrlOf, openExternalUrl, makeWeblinkVPath, BMARKS_PREFIX} from "../utils/link-mount";
 import {isActionPath, actionSpecOf, executeActionMount} from "../utils/action-mount";
 import {openActionMountDialog} from "../components/action-mount-dialog";
-import {ABSTRACT_FOLDER_ICON_ID, openAbstractFolderDialog} from "../components/abstract-folder-dialog";
+import {
+    ABSTRACT_FOLDER_ICON_ID,
+    AbstractFolderPanelHandle,
+    mountAbstractFolderPanel,
+} from "../components/abstract-folder-dialog";
 import {addScriptCommandMenu} from "../utils/script-menu";
 import {toFileLink, getWorkspacePath} from "../utils/system-path";
 import {virtualListDir, virtualId, isNotebookRoot, isBoxDocEnabled, VIRTUAL_PREFIX, NOTEBOOK_PREFIX, getDocInfo} from "../utils/virtual-tree";
@@ -302,7 +306,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
-    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟目录树(frontmatter 关系树)", icon: ABSTRACT_FOLDER_ICON_ID},
+    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟目录树（已废弃）", icon: ABSTRACT_FOLDER_ICON_ID},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
@@ -463,6 +467,10 @@ export interface MountTreeDockInstance {
     _previewCleanup?: () => void;
     // 树统一自绘提示框(替代原生 title,避免同步圆点与行提示叠加)
     _treeTooltip?: TreeTooltip;
+    // 内嵌的已废弃「虚拟目录树」属性关系视图
+    _abstractEl?: HTMLElement;
+    _abstractPanel?: AbstractFolderPanelHandle;
+    _openAbstractHandler?: () => void;
 }
 
 // 预取子项以判断箭头显隐的并发数与数量上限(超过上限不预取,避免大目录树把面板拖慢)
@@ -517,6 +525,30 @@ export function createMountTreeDockConfig(plugin: IPluginForMountTree) {
     };
 }
 
+/**
+ * 打开「虚拟文档树」并切到原「虚拟目录树」属性关系视图。
+ * 原独立侧栏/右键/命令入口已隐藏并标记废弃，仅保留虚拟文档树内这一处入口。
+ */
+export function openMountTreeAbstractView(plugin: IPluginForMountTree): boolean {
+    const sel = `.dock__item[data-type$="${MOUNT_TREE_DOCK_TYPE}"]`;
+    const item = document.querySelector(sel) as HTMLElement | null;
+    const fire = () => {
+        window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("syfe:mount-tree-open-abstract"));
+        }, 80);
+    };
+    if (item) {
+        if (!item.classList.contains("dock__item--active")) item.click();
+        fire();
+        return true;
+    }
+    try {
+        if (!isMobileFrontend()) openMountTreeTab(plugin as any);
+    } catch { /* 页签打开失败时仍尝试派发事件给已有面板 */ }
+    fire();
+    return false;
+}
+
 
 // ===== 虚拟文档树面板(dock 与页签两种宿主共用)=====
 // 宿主只需提供一个空 element(函数内补 class/结构)与实例状态对象;init/destroy
@@ -532,13 +564,16 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 <div class="fn__flex-1 syfe-mtree__scroll">
                     <div class="syfe-mtree__chips" style="display:none;"></div>
                     <ul class="syfe-mtree__list"></ul>
-                </div>`;
+                </div>
+                <div class="syfe-mtree__abstract fn__flex-1" style="display:none;"></div>`;
 
             const listEl = self.element.querySelector(".syfe-mtree__list") as HTMLElement;
             const chipsEl = self.element.querySelector(".syfe-mtree__chips") as HTMLElement;
             const scrollEl = self.element.querySelector(".syfe-mtree__scroll") as HTMLElement;
+            const abstractEl = self.element.querySelector(".syfe-mtree__abstract") as HTMLElement;
             self._listEl = listEl;
             self._scrollEl = scrollEl;
+            self._abstractEl = abstractEl;
             self._treeTooltip = new TreeTooltip(self.element);
             self._rows = [];
             self._expanded = new Set<string>();
@@ -567,6 +602,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             let focusTarget: {kind: "mount"; uid: string} | {kind: "dir"; path: string} | null = null;
             // 按类型浏览模式:开启后列表区显示类型分组 + 该类型下的文件(平铺)
             let typeViewOn = false;
+            // 原「虚拟目录树」属性关系视图(已废弃):作为虚拟文档树内的一个内嵌视图存在
+            let abstractViewOn = false;
             let typeSel = new Set<string>();          // 选中的类型 key(空 = 全部)
             let typeFilesCache: {ts: number; files: {path: string; name: string; size: number; updated: string}[]} | null = null;
             let typeViewLoading = false;
@@ -3563,6 +3600,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 工具栏动作统一入口:顶栏按钮与「更多」菜单共用,避免两份实现漂移。
             // 「更多」= 收进去的按钮(hidden)的动态菜单 + 固定的「编辑工具栏」入口。
             const runToolbarAction = (action: string) => {
+                if (abstractViewOn && action !== "abstract-folder" && action !== "more" && action !== "refresh") {
+                    setAbstractView(false);
+                }
                 if (action === "collapse") {
                     self._expanded = new Set<string>();
                     render();
@@ -3626,7 +3666,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 } else if (action === "trash") {
                     openTrashDialog(plugin as any);
                 } else if (action === "abstract-folder") {
-                    openAbstractFolderDialog(plugin as any);
+                    setAbstractView(!abstractViewOn);
                 } else if (action === "reload-tags") {
                     renderChips();
                     render();
@@ -3662,6 +3702,10 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     });
                     openMenuAtButton("action", "more", m);
                 } else if (action === "refresh") {
+                    if (abstractViewOn) {
+                        void self._abstractPanel?.reload();
+                        return;
+                    }
                     typeFilesCache = null;
                     self._cache = new Map<string, DirEntry[] | BlockNode[]>();
                     self._prefetchFailed!.clear();
@@ -3712,13 +3756,45 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
                         const icon = k === "readonly" ? (ro ? "iconUnlock" : "iconLock") : b.icon;
                         const label = k === "readonly" ? (ro ? "移动端编辑" : "移动端禁用编辑") : b.label;
-                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro ? " syfe-mtree__icon--on" : "";
+                        const on = (k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || (k === "abstract-folder" && abstractViewOn) || ro ? " syfe-mtree__icon--on" : "";
                         // block__icon--show:思源 3.8.8 起顶栏图标默认 opacity:0、悬停容器才浮现,
                         // 加官方常显修饰类让按钮始终可见
                         return `<span class="block__icon block__icon--show ariaLabel${edge}${on}" data-${b.attr}="${b.value}" aria-label="${label}" data-position="north"><svg><use xlink:href="#${icon}"></use></svg></span>`;
                     })
                     .join("");
             };
+            // 原「虚拟目录树」已废弃并并入虚拟文档树：内嵌到本面板，不再打开独立浮层。
+            const setAbstractView = (on: boolean) => {
+                abstractViewOn = on;
+                if (on) {
+                    scrollEl.style.display = "none";
+                    abstractEl.style.display = "flex";
+                    if (!self._abstractPanel) {
+                        abstractEl.innerHTML = `<div class="syfe-mtree__deprecated"><span>虚拟目录树已废弃，功能已并入虚拟文档树</span><button class="b3-button b3-button--text" data-af-back>返回文档树</button></div><div class="syfe-mtree__abstract-host"></div>`;
+                        const hostEl = abstractEl.querySelector(".syfe-mtree__abstract-host") as HTMLElement;
+                        const body = document.createElement("div");
+                        body.className = "syfe-afolder-dock__body fn__flex-1";
+                        hostEl.appendChild(body);
+                        self._abstractPanel = mountAbstractFolderPanel(plugin, body, {variant: "dock"});
+                        (abstractEl.querySelector("[data-af-back]") as HTMLElement | null)?.addEventListener("click", (e) => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setAbstractView(false);
+                        });
+                    }
+                } else {
+                    if (self._abstractPanel) {
+                        self._abstractPanel.destroy();
+                        self._abstractPanel = undefined;
+                    }
+                    abstractEl.innerHTML = "";
+                    abstractEl.style.display = "none";
+                    scrollEl.style.display = "";
+                }
+                renderToolbar();
+            };
+            self._openAbstractHandler = () => setAbstractView(true);
+            window.addEventListener("syfe:mount-tree-open-abstract", self._openAbstractHandler);
             renderToolbar();
             void loadBlockDisplayModes(plugin as any);
             void loadToolbarCfg(plugin as any).then((cfg) => {
@@ -3884,6 +3960,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 const el = (e.target as HTMLElement).closest("[data-rel-action]") as HTMLElement | null;
                 if (!el) return;
                 e.stopPropagation();
+                if (abstractViewOn) setAbstractView(false);
                 runRelationAction(el.dataset.relAction || "");
             };
             self._relActionHandler = relActionHandler;
@@ -4157,6 +4234,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
 }
 
 export function mountTreePanelDestroy(self: MountTreeDockInstance): void {
+          if (self._openAbstractHandler) {
+                window.removeEventListener("syfe:mount-tree-open-abstract", self._openAbstractHandler);
+                self._openAbstractHandler = undefined;
+            }
+          if (self._abstractPanel) {
+                try { self._abstractPanel.destroy(); } catch { /* 忽略销毁异常 */ }
+                self._abstractPanel = undefined;
+            }
+          self._abstractEl = undefined;
           if (self._treeTooltip) {
                 self._treeTooltip.destroy();
                 self._treeTooltip = undefined;
