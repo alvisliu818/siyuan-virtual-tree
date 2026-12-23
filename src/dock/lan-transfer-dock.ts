@@ -45,6 +45,7 @@ import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网收发」专属图标：两端设备节点 + 上下双向箭头，表示同一局域网内互发/互收文件。
 // 24×24 描边风格与思源内置图标一致，在 16~22px 的侧栏/标题栏尺寸下仍然清晰。
@@ -70,6 +71,7 @@ interface LanTransferDockInstance {
     _changeHandler?: (e: Event) => void;
     _tempHandler?: () => void;
     _timer?: number;
+    _toolbar?: PanelToolbarHandle;
 }
 
 
@@ -157,19 +159,17 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const self = this;
             this.element.classList.add("syfe-lantransfer", "syfe-odsync", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-odsync__toolbar syfe-lantransfer__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#${LAN_TRANSFER_ICON_ID}"></use></svg>
-                        <span class="block__logotext">局域网收发</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: LAN_TRANSFER_ICON_ID, text: "局域网收发"},
+                    className: "syfe-odsync__toolbar syfe-lantransfer__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="open-temp" aria-label="打开临时传送对话框" data-position="north">
                         <svg><use xlink:href="#iconUpload"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="扫描文件并刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-lantransfer__summary"></div>
                 <div class="syfe-odsync__scroll syfe-lantransfer__scroll">
                     <div class="syfe-lantransfer__sec">
@@ -226,6 +226,8 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const q = <T extends HTMLElement>(sel: string): T => this.element.querySelector(sel) as T;
             const summaryEl = q<HTMLElement>(".syfe-lantransfer__summary");
+            const toolbarEl = q<HTMLElement>(".syfe-lantransfer__toolbar");
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const sourcesEl = q<HTMLElement>("#syfe-lantransfer-sources");
             const peerSelect = q<HTMLSelectElement>("#syfe-lantransfer-peer");
             const filesEl = q<HTMLElement>("#syfe-lantransfer-files");
@@ -897,6 +899,10 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             // 无需特殊处理
         },
         destroy(this: LanTransferDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
             if (this._tempHandler) window.removeEventListener("syfe:lan-temp-changed", this._tempHandler);

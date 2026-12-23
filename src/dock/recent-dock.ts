@@ -13,6 +13,7 @@ import {basename, dirname} from "../utils/path";
 import {fileIconHTML} from "../utils/icons";
 // 条目右键菜单与打开逻辑抽到 components/entry-menu(新标签页共用同一套)
 import {openEntry, showEntryMenu} from "../components/entry-menu";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 面板所需的插件接口
 export interface IPluginForRecent {
@@ -32,6 +33,7 @@ interface RecentDockInstance {
     _contextHandler?: (e: MouseEvent) => void;
     _recentsHandler?: () => void;
     _entries?: RecentEntry[];
+    _toolbar?: PanelToolbarHandle;
 }
 
 function escapeHTML(s: string): string {
@@ -58,19 +60,17 @@ export function createRecentDockConfig(plugin: IPluginForRecent) {
         init(this: RecentDockInstance) {
             this.element.classList.add("syfe-recent-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-recent__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconHistory"></use></svg>
-                        <span class="block__logotext">最近使用</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconHistory", text: "最近使用"},
+                    className: "syfe-recent__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="clear" aria-label="清空" data-position="north">
                         <svg><use xlink:href="#iconTrashcan"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="fn__flex-1 syfe-recent__scroll">
                     <ul class="syfe-recent__list"></ul>
                 </div>`;
@@ -144,6 +144,7 @@ export function createRecentDockConfig(plugin: IPluginForRecent) {
             this._actionHandler = actionHandler;
             const toolbarEl = this.element.querySelector(".syfe-recent__toolbar") as HTMLElement;
             toolbarEl.addEventListener("click", actionHandler);
+            this._toolbar = mountPanelToolbar(toolbarEl);
 
             // 右键菜单:文档与文件分别提供可用操作(与「新标签页」共用 entry-menu)
             const contextHandler = (e: MouseEvent) => {
@@ -166,6 +167,10 @@ export function createRecentDockConfig(plugin: IPluginForRecent) {
             // 无需特殊处理
         },
         destroy(this: RecentDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._listEl && this._clickHandler) {
                 this._listEl.removeEventListener("click", this._clickHandler);
             }

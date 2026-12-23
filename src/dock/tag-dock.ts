@@ -27,6 +27,7 @@ import {
 import {tagIconHTML, openTagMenu, openTagManagerDialog} from "../tags/tag-ui";
 import {openNativeTagCenterDialog} from "../components/native-tag-center-dialog";
 import {openEntry} from "../components/entry-menu";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 import {showFileTreeMenu, findTreeRootEl, IFileTreeActions} from "../components/file-tree";
 import {showDocMenu} from "../components/doc-menu";
 import {openFileTab} from "../tabs/editor-tab";
@@ -82,6 +83,7 @@ interface TagDockInstance {
     _parentCache?: Map<string, DirEntry[]>; // 父目录 → 子项列表(用于判定 isDir)
     _rows?: Row[];
     _resolving?: boolean;
+    _toolbar?: PanelToolbarHandle;
 }
 
 // 并发受限的异步遍历,避免一次性发出上百个 readDir
@@ -129,12 +131,10 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
         init(this: TagDockInstance) {
             this.element.classList.add("syfe-tag-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-tagdock__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconTags"></use></svg>
-                        <span class="block__logotext">标签</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconTags", text: "标签"},
+                    className: "syfe-tagdock__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>
@@ -143,8 +143,8 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理标签" data-position="north">
                         <svg><use xlink:href="#iconTags"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-tagdock__crumb" style="display:none;"></div>
                 <div class="fn__flex-1 syfe-tagdock__scroll">
                     <ul class="syfe-tagdock__list"></ul>
@@ -583,6 +583,7 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
             this._actionHandler = actionHandler;
             const toolbarEl = this.element.querySelector(".syfe-tagdock__toolbar") as HTMLElement;
             toolbarEl.addEventListener("click", actionHandler);
+            this._toolbar = mountPanelToolbar(toolbarEl);
             crumbEl.addEventListener("click", actionHandler);
 
             // 标签数据变化(打标/取消/新建/删除)时自动重绘
@@ -605,6 +606,10 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
             // 无需特殊处理
         },
         destroy(this: TagDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._listEl && this._clickHandler) {
                 this._listEl.removeEventListener("click", this._clickHandler);
             }

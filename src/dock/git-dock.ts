@@ -13,6 +13,7 @@ import {openGitConflictDialog} from "../components/git-conflict-dialog";
 import {openMarkdownTab} from "../tabs/markdown-tab";
 import {openGitCommitDiffInVSCode} from "../utils/git-vscode";
 import {GIT_OPEN_EVENT} from "../utils/git-panel";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 import {
     GitStatus, GitStatusEntry, GitLogEntry, GitBranch, GitSubmodule,
     isGitLocalAvailable, findRepoRoot, gitLocalStatus, gitLocalDiff,
@@ -45,6 +46,7 @@ interface GitDockInstance {
     _submodules?: GitSubmodule[];
     _tab?: "changes" | "log";
     _busy?: boolean;
+    _toolbar?: PanelToolbarHandle;
 }
 
 function esc(s: string): string {
@@ -113,19 +115,17 @@ export function createGitDockConfig(plugin: IPluginForGit) {
         init(this: GitDockInstance) {
             this.element.classList.add("syfe-git-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-git__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconGithub"></use></svg>
-                        <span class="block__logotext">Git</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconGithub", text: "Git"},
+                    className: "syfe-git__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="pick-path" aria-label="打开其他目录" data-position="north">
                         <svg><use xlink:href="#iconFolder"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-git__repo">
                     <select class="b3-select syfe-git__repo-select"></select>
                 </div>
@@ -163,6 +163,8 @@ export function createGitDockConfig(plugin: IPluginForGit) {
                 </div>`;
 
             const self = this;
+            const toolbarEl = this.element.querySelector(".syfe-git__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const cfg = () => ((plugin as any)?.config || {});
             const pathspecFor = (root: string): string => gitLocalVaultPathspec(root, cfg().gitLimitToVault === true);
             const updateSubsEnabled = (): boolean => cfg().gitUpdateSubmodules === true;
@@ -1027,6 +1029,10 @@ export function createGitDockConfig(plugin: IPluginForGit) {
             // 无需特殊处理
         },
         destroy(this: GitDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._mountHandler) window.removeEventListener(MOUNT_TREE_CHANGED_EVENT, this._mountHandler);
             if (this._openHandler) window.removeEventListener(GIT_OPEN_EVENT, this._openHandler);

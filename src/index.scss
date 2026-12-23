@@ -1,5 +1,6 @@
 /* === 文件树 Dock === */
 @use "./styles/ui-controls.scss";
+@use "./styles/panel-toolbar.scss";
 @use "./styles/lan-sync-extra.scss";
 @use "./styles/doc-hierarchy-nav.scss";
 @use "./styles/obsidian-features.scss";
@@ -636,30 +637,6 @@ span.syfe-mount__icon {
 
 .syfe-file-tree-dock {
     height: 100%;
-}
-
-.syfe-tree__toolbar {
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--b3-border-color);
-    // 压低顶部工具栏占比:覆盖 block__icons 默认 min-height(30px),收紧内边距,缩小按钮
-    min-height: 0;
-    padding: 0 4px;
-    flex-wrap: nowrap;
-
-    .block__logo {
-        padding: 0 4px;
-        gap: 4px;
-        font-size: 12px;
-    }
-    .block__icon {
-        width: 20px;
-        height: 20px;
-        flex-shrink: 0;
-        svg {
-            width: 14px;
-            height: 14px;
-        }
-    }
 }
 
 .syfe-tree__path {
@@ -1643,62 +1620,6 @@ button.syfe-editor__arrow--exp:hover {
 
     &::-webkit-scrollbar {
         display: none;
-    }
-}
-
-// 虚拟文档树顶栏:整条都是按钮,横向滚动(悬停滚轮转横向,见 enableCrumbScroll)。
-// `.syfe-crumbs-scroll` 提供 overflow-x/隐藏滚动条;这里压住它的同时**不可纵向撑开**
-// (面板是 flex-column,flex-grow 会把顶栏拉成半屏高、按钮悬在中间)
-.syfe-mtree__toolbar.syfe-crumbs-scroll {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    align-items: center;
-
-    .block__icon {
-        flex-shrink: 0;
-    }
-
-    // 按钮组默认居中:首尾 auto-margin 吸收富余空间;
-    // 溢出时 auto margin 归零,横向滚动仍从左起,不会出现左侧滚不到
-    .syfe-mtree__btn--edge-start {
-        margin-left: auto;
-    }
-
-    .syfe-mtree__btn--edge-end {
-        margin-right: auto;
-    }
-
-    // 「更多」固定贴工具栏最右侧（左边 auto 吃掉富余空间；按钮较多横向溢出时
-// sticky 仍吸附在可视区右缘不被挤出，底色与侧栏一致避免透出下方按钮）
-    .syfe-mtree__btn--pin-right {
-        position: sticky;
-        // 不能用负 right 去抵消工具栏右侧 padding：滚到最右端时按钮会从 sticky
-        // 吸附位置回落到正常流位置，产生 4px 抖动；这里保持 right:0，再用
-        // translateX(4px) 把视觉与命中区域右移贴齐面板右缘，滚动全程位置恒定。
-        right: 0;
-        transform: translateX(4px);
-        z-index: 2;
-        margin-left: auto;
-        margin-right: 0;
-        background: var(--b3-theme-background, #fff);
-        box-shadow: -8px 0 6px -8px rgba(0, 0, 0, 0.18);
-
-        // 原生 .block__icon:hover 的背景是半透明 --b3-list-icon-hover、文字也会变色，
-        // 且选择器特异性更高；悬停/激活态锁定为与常态完全一致的不透明底色和图标色，
-        // 既不透明透出下方图标，也不产生悬停样式变化。
-        &:hover,
-        &:active,
-        &:focus-visible,
-        &.block__icon--active {
-            background-color: var(--b3-theme-background, #fff) !important;
-            color: var(--b3-theme-on-surface, #5f6368) !important;
-        }
-
-        // 工具栏没有溢出、或已滚到最右端时「更多」后面不再有被遮住的按钮，
-        // 左侧遮缝阴影随之去掉（JS 根据 scrollLeft/scrollWidth 维护该修饰类）
-        &.syfe-mtree__btn--pin-right--end {
-            box-shadow: none;
-        }
     }
 }
 
@@ -4136,33 +4057,6 @@ button.syfe-editor__arrow--exp:hover {
     background: var(--b3-list-hover);
 }
 
-// ===== 侧边栏「最近使用」面板 =====
-.syfe-recent__toolbar {
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--b3-border-color);
-    // 与文件树工具栏一致:压低顶部占比(min-height 归零、按钮 20px)
-    min-height: 0;
-    padding: 0 4px;
-    flex-wrap: nowrap;
-
-    .block__logo {
-        padding: 0 4px;
-        gap: 4px;
-        font-size: 12px;
-    }
-
-    .block__icon {
-        width: 20px;
-        height: 20px;
-        flex-shrink: 0;
-
-        svg {
-            width: 14px;
-            height: 14px;
-        }
-    }
-}
-
 .syfe-recent__scroll {
     overflow: auto;
 }
@@ -6237,32 +6131,6 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 // ===== 侧边栏「标签」面板 =====
-.syfe-tagdock__toolbar {
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--b3-border-color);
-    // 与文件树/最近使用工具栏一致:压低顶部占比
-    min-height: 0;
-    padding: 0 4px;
-    flex-wrap: nowrap;
-
-    .block__logo {
-        padding: 0 4px;
-        gap: 4px;
-        font-size: 12px;
-    }
-
-    .block__icon {
-        width: 20px;
-        height: 20px;
-        flex-shrink: 0;
-
-        svg {
-            width: 14px;
-            height: 14px;
-        }
-    }
-}
-
 // 条目视图的面包屑:返回 + 当前标签名 + 条目数
 .syfe-tagdock__crumb {
     flex-shrink: 0;
@@ -6420,49 +6288,6 @@ button.syfe-editor__arrow--exp:hover {
 }
 
 // ===== 侧边栏「虚拟文档树」面板 =====
-.syfe-mtree__toolbar {
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--b3-border-color);
-    min-height: 0;
-    padding: 0 4px;
-    // 面板窄时按钮换行而不是撑宽容器:容器被撑宽会出横向滚动条
-    // (logo + 10 个按钮最宽 ~400px,窄面板 324px 放不下)
-    flex-wrap: wrap;
-    row-gap: 2px;
-    // 溢出保护:flex 子项的默认最小尺寸是 min-content,logo 文字 nowrap 时的
-    // min-content 就是整行文字宽度 —— 极窄面板下行放不下,最右侧的「更多」图标
-    // 会被挤出容器裁掉(点不到)。这里让溢出内容被裁住,同时下面的 logo 改成
-    // 可收缩 + 省略号,保证任何宽度下「更多」都完整留在面板内。
-    overflow: hidden;
-
-    .block__logo {
-        padding: 0 4px;
-        gap: 4px;
-        font-size: 12px;
-        min-width: 0;
-        overflow: hidden;
-    }
-
-    .block__logotext {
-        min-width: 0;
-        flex-shrink: 1;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-
-    .block__icon {
-        width: 20px;
-        height: 20px;
-        flex-shrink: 0;
-
-        svg {
-            width: 14px;
-            height: 14px;
-        }
-    }
-}
-
 .syfe-mtree__scroll {
     overflow: auto;
     min-height: 0;
@@ -22859,12 +22684,6 @@ body.syfe-dock-bars-hidden .layout__dockr {
     font-size: 12px;
 }
 
-.syfe-odsync__toolbar {
-    flex: none;
-    padding: 0 4px;
-    border-bottom: 1px solid var(--b3-border-color);
-}
-
 .syfe-odsync__summary {
     flex: none;
     display: flex;
@@ -26156,19 +25975,6 @@ body.syfe-dock-bars-hidden .layout__dockr {
 .syfe-sinbox-dock {
     min-height: 0;
     overflow: hidden;
-}
-
-.syfe-sinbox__dockhead {
-    flex-shrink: 0;
-    border-bottom: 1px solid var(--b3-border-color);
-    min-height: 0;
-    padding: 0 4px;
-
-    .block__logo {
-        padding: 0 4px;
-        gap: 4px;
-        font-size: 12px;
-    }
 }
 
 .syfe-sinbox__host {
@@ -30977,7 +30783,6 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-tc-heat-legend { display: flex; align-items: center; gap: 3px; font-size: 10px; opacity: 0.7; margin-top: 6px; }
 .syfe-tc-heat-legend .syfe-tc-cell { width: 10px; height: 10px; aspect-ratio: auto; }
 .syfe-dash-card-dock { min-width: 0; height: 100%; overflow: hidden; }
-.syfe-dash-card-dock__bar { flex: none; }
 .syfe-dash-card-dock__pop { cursor: pointer; }
 .syfe-dash-card-dock__picker { flex: none; padding: 6px 8px; border-bottom: 1px solid var(--b3-border-color); }
 .syfe-dash-card-dock__body { overflow: auto; padding: 8px; }

@@ -36,6 +36,7 @@ import {openOdConflictDialog} from "../components/od-conflict-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {LanSyncReport, SyncPlanChoice, SyncPlanKind} from "../api/lan-sync";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 export interface IPluginForOdSync {
     app: any;
@@ -62,6 +63,7 @@ interface OdSyncDockInstance {
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
     _renderTimer?: number;
+    _toolbar?: PanelToolbarHandle;
 }
 
 function esc(s: string): string {
@@ -148,12 +150,10 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             const self = this;
             this.element.classList.add("syfe-odsync", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-odsync__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconCloud"></use></svg>
-                        <span class="block__logotext">OneDrive 同步</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconCloud", text: "OneDrive 同步"},
+                    className: "syfe-odsync__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="unsynced" aria-label="未同步中心" data-position="north">
                         <svg><use xlink:href="#iconFiles"></use></svg>
                     </span>
@@ -171,8 +171,8 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理同步任务" data-position="north">
                         <svg><use xlink:href="#iconSettings"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-odsync__summary"></div>
                 <div class="syfe-odsync__scroll">
                     <div class="syfe-odsync__list"></div>
@@ -181,6 +181,8 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             const summaryEl = this.element.querySelector(".syfe-odsync__summary") as HTMLElement;
             const scrollEl = this.element.querySelector(".syfe-odsync__scroll") as HTMLElement;
             const listEl = this.element.querySelector(".syfe-odsync__list") as HTMLElement;
+            const toolbarEl = this.element.querySelector(".syfe-odsync__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             self._plans = {};
 
             const tasksNow = (): OdSyncTask[] => parseOdSyncTasks(plugin.config?.odSyncTasks);
@@ -742,6 +744,10 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
             // 无需特殊处理
         },
         destroy(this: OdSyncDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._stateHandler) window.removeEventListener(OD_SYNC_STATE_EVENT, this._stateHandler);
             if (this._authHandler) window.removeEventListener(OD_AUTH_ISSUE_EVENT, this._authHandler);

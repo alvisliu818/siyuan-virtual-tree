@@ -15,6 +15,7 @@ import {formatGoogleTasksSyncResult, syncGoogleTasks} from "./google-tasks-sync"
 import {todayKey} from "./dates";
 import {escapeHTML} from "./ui-common";
 import {openTaskLinkAction, taskLinkBadgesHTML} from "./task-links";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 import {openOAuthBridgeDialog} from "./oauth-bridge";
 import type {IPlannerPlugin} from "./store";
 
@@ -26,6 +27,7 @@ interface ContextDockInstance {
     element: HTMLElement;
     _refresh?: () => void;
     _cleanup?: () => void;
+    _toolbar?: PanelToolbarHandle;
 }
 
 interface ActiveDocCtx {
@@ -282,12 +284,10 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
         init(this: ContextDockInstance) {
             this.element.classList.add("syfe-pl-ctx-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-pl__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconList"></use></svg>
-                        <span class="block__logotext">上下文</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconList", text: "上下文"},
+                    className: "syfe-pl__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-ctx-act="refresh" aria-label="刷新上下文" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>
@@ -296,8 +296,8 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
                     </span>
                     <span class="block__icon ariaLabel" data-ctx-act="settings" aria-label="规划器设置" data-position="north">
                         <svg><use xlink:href="#iconEdit"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="fn__flex-1 syfe-pl__scroll">
                     <div class="syfe-pl-ctx__doc"></div>
                     <div class="syfe-pl-ctx__sections"></div>
@@ -311,6 +311,8 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
                         <span class="syfe-pl-ctx__updated"></span>
                     </div>
                 </div>`;
+            const toolbarEl = this.element.querySelector(".syfe-pl__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const docEl = this.element.querySelector(".syfe-pl-ctx__doc") as HTMLElement;
             const secEl = this.element.querySelector(".syfe-pl-ctx__sections") as HTMLElement;
             const updatedEl = this.element.querySelector(".syfe-pl-ctx__updated") as HTMLElement;
@@ -452,6 +454,8 @@ export function createPlannerContextDockConfig(plugin: IPlannerPlugin) {
             const onFocus = () => scheduleRender();
             window.addEventListener("focus", onFocus);
             this._cleanup = () => {
+                this._toolbar?.destroy();
+                this._toolbar = undefined;
                 window.removeEventListener(PLANNER_CHANGED_EVENT, onPlannerChanged);
                 window.removeEventListener("focus", onFocus);
                 window.clearInterval(poll);

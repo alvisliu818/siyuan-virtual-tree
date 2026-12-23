@@ -50,6 +50,7 @@ import {parseLanLinks, saveLanLinks, localLanIPv4} from "../utils/lan-links";
 import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCategoryLabel} from "../utils/lan-skip-reason";
 import {openWithExternalApp} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -81,6 +82,7 @@ interface LanSyncDockInstance {
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
     _renderTimer?: number;
+    _toolbar?: PanelToolbarHandle;
 }
 
 function esc(s: string): string {
@@ -367,12 +369,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             const self = this;
             this.element.classList.add("syfe-odsync", "syfe-lansync-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-odsync__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconLink"></use></svg>
-                        <span class="block__logotext">局域网同步</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconLink", text: "局域网同步"},
+                    className: "syfe-odsync__toolbar",
+                    buttons: `
                     <span class="b3-button b3-button--text syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                     <span class="block__icon ariaLabel" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
                         <svg><use xlink:href="#iconLink"></use></svg>
@@ -406,8 +406,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     </span>
                     <span class="block__icon ariaLabel" data-action="manage" aria-label="管理同步任务" data-position="north">
                         <svg><use xlink:href="#iconSettings"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-odsync__summary"></div>
                 <div class="syfe-odsync__scroll">
                     <div class="syfe-odsync__list"></div>
@@ -416,6 +416,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             const summaryEl = this.element.querySelector(".syfe-odsync__summary") as HTMLElement;
             const scrollEl = this.element.querySelector(".syfe-odsync__scroll") as HTMLElement;
             const listEl = this.element.querySelector(".syfe-odsync__list") as HTMLElement;
+            const toolbarEl = this.element.querySelector(".syfe-odsync__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             self._reports = {};
             self._plans = {};
             self._lastRuns = {};
@@ -1291,6 +1293,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             // 无需特殊处理
         },
         destroy(this: LanSyncDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
             if (this._stateHandler) window.removeEventListener(LAN_SYNC_STATE_EVENT, this._stateHandler);

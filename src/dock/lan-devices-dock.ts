@@ -18,6 +18,7 @@ import {
 import {lanTempConnectionString} from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网设备」专属图标：中心节点连向四周设备节点，表示局域网设备发现。
 export const LAN_DEVICES_ICON_ID = "iconSyfeLanDevices";
@@ -44,6 +45,7 @@ interface LanDevicesDockInstance {
     _clickHandler?: (e: MouseEvent) => void;
     _timer?: number;
     _scanTimers?: number[];
+    _toolbar?: PanelToolbarHandle;
 }
 
 export interface LanDevicesLocalView {
@@ -178,16 +180,14 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
         init(this: LanDevicesDockInstance) {
             this.element.classList.add("syfe-landevices", "syfe-odsync", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-odsync__toolbar syfe-landevices__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#${LAN_DEVICES_ICON_ID}"></use></svg>
-                        <span class="block__logotext">局域网设备</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: LAN_DEVICES_ICON_ID, text: "局域网设备"},
+                    className: "syfe-odsync__toolbar syfe-landevices__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-action="scan" aria-label="立即扫描局域网设备" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-landevices__summary"></div>
                 <div class="syfe-odsync__scroll syfe-landevices__scroll">
                     <div class="syfe-landevices__sec">
@@ -212,6 +212,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 </div>`;
 
             const summaryEl = this.element.querySelector(".syfe-landevices__summary") as HTMLElement;
+            const toolbarEl = this.element.querySelector(".syfe-landevices__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const localEl = this.element.querySelector("#syfe-landevices-local") as HTMLElement;
             const devicesEl = this.element.querySelector("#syfe-landevices-devices") as HTMLElement;
 
@@ -438,6 +440,10 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             // 无需特殊处理
         },
         destroy(this: LanDevicesDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);

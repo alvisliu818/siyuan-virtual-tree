@@ -6,6 +6,7 @@ import {
     mountDashboardCardHost,
     openDashboardCardFloating,
 } from "../tabs/start-dashboard";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 const DOCK_CARD_KEY = "syfe-dash-card-dock-key-v1";
 
@@ -31,6 +32,7 @@ interface DashCardDockInstance {
     _select?: HTMLSelectElement;
     _changeHandler?: (e: Event) => void;
     _selectCard?: (key: string) => void;
+    _toolbar?: PanelToolbarHandle;
 }
 
 export function createDashCardDockConfig(plugin: any) {
@@ -52,20 +54,20 @@ export function createDashCardDockConfig(plugin: any) {
             const current = readDockCardKey();
             const selected = defs.some(d => d.key === current) ? current : (defs[0]?.key || "clock");
             this.element.innerHTML = `
-                <div class="block__icons syfe-dash-card-dock__bar">
-                    <div class="block__logo">
-                        <span class="block__logoicon">🧩</span>
-                        <span class="block__logotext">卡片</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
-                    <button type="button" class="block__icon ariaLabel syfe-dash-card-dock__pop" title="在浮窗中打开当前卡片">⧉</button>
-                </div>
+                ${renderPanelToolbar({
+                    logo: {iconHtml: `<span class="block__logoicon">🧩</span>`, text: "卡片"},
+                    className: "syfe-dash-card-dock__bar",
+                    buttons: `
+                    <button type="button" class="block__icon ariaLabel syfe-dash-card-dock__pop" title="在浮窗中打开当前卡片">⧉</button>`,
+                })}
                 <div class="syfe-dash-card-dock__picker">
                     <select class="b3-select fn__flex-1" data-dash-dock-select aria-label="选择卡片">
                         ${defs.map(d => `<option value="${d.key}"${d.key === selected ? " selected" : ""}>${d.title}</option>`).join("")}
                     </select>
                 </div>
                 <div class="fn__flex-1 syfe-dash-card-dock__body" data-dash-dock-host></div>`;
+            const toolbarEl = this.element.querySelector(".syfe-dash-card-dock__bar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const host = this.element.querySelector("[data-dash-dock-host]") as HTMLElement;
             const select = this.element.querySelector("[data-dash-dock-select]") as HTMLSelectElement;
             this._host = host;
@@ -97,6 +99,8 @@ export function createDashCardDockConfig(plugin: any) {
             // 卡片内容自适应高度
         },
         destroy(this: DashCardDockInstance) {
+            this._toolbar?.destroy();
+            this._toolbar = undefined;
             if (this._select && this._changeHandler) {
                 this._select.removeEventListener("change", this._changeHandler);
             }

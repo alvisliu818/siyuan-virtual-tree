@@ -16,6 +16,7 @@ import {openPlannerTab, IPluginForPlannerTab} from "./tab";
 import {formatDuration, todayKey} from "./dates";
 import {escapeHTML, ringHTML} from "./ui-common";
 import {openTaskLinkAction, taskLinkBadgesHTML} from "./task-links";
+import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 export interface IPluginForPlannerDock extends IPluginForPlannerTab {
     app: any;
@@ -28,6 +29,7 @@ interface PlannerDockInstance {
     _changed?: () => void;
     _tick?: () => void;
     _timerClick?: (e: MouseEvent) => void;
+    _toolbar?: PanelToolbarHandle;
 }
 
 export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
@@ -47,19 +49,17 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
         init(this: PlannerDockInstance) {
             this.element.classList.add("syfe-pl-dock", "fn__flex-column");
             this.element.innerHTML = `
-                <div class="block__icons syfe-pl__toolbar">
-                    <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconCheck"></use></svg>
-                        <span class="block__logotext">习惯与目标</span>
-                    </div>
-                    <span class="fn__flex-1 fn__space"></span>
+                ${renderPanelToolbar({
+                    logo: {icon: "iconCheck", text: "习惯与目标"},
+                    className: "syfe-pl__toolbar",
+                    buttons: `
                     <span class="block__icon ariaLabel" data-act="open" aria-label="打开完整面板" data-position="north">
                         <svg><use xlink:href="#iconExpand"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-act="settings" aria-label="设置" data-position="north">
                         <svg><use xlink:href="#iconEdit"></use></svg>
-                    </span>
-                </div>
+                    </span>`,
+                })}
                 <div class="syfe-pl__overview"></div>
                 <div class="fn__flex-1 syfe-pl__scroll">
                     <div class="syfe-pl__lists"></div>
@@ -67,6 +67,8 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
                 <div class="syfe-pl__timerbar"></div>`;
 
             const overviewEl = this.element.querySelector(".syfe-pl__overview") as HTMLElement;
+            const toolbarEl = this.element.querySelector(".syfe-pl__toolbar") as HTMLElement;
+            this._toolbar = mountPanelToolbar(toolbarEl);
             const listEl = this.element.querySelector(".syfe-pl__lists") as HTMLElement;
             const timerEl = this.element.querySelector(".syfe-pl__timerbar") as HTMLElement;
             this._listEl = listEl;
@@ -306,6 +308,10 @@ export function createPlannerDockConfig(plugin: IPluginForPlannerDock) {
             // flex 布局,无需处理
         },
         destroy(this: PlannerDockInstance) {
+            if (this._toolbar) {
+                this._toolbar.destroy();
+                this._toolbar = undefined;
+            }
             if (this._changed) window.removeEventListener(PLANNER_CHANGED_EVENT, this._changed);
             if (this._tick) window.removeEventListener(TIMER_TICK_EVENT, this._tick);
             this._changed = undefined;

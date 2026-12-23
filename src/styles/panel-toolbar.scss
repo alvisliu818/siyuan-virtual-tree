@@ -1,0 +1,100 @@
+/* === 公共侧栏面板工具栏（结构 / 样式 / 行为）===
+ *
+ * 用法（见 src/components/panel-toolbar.ts）：
+ *   renderPanelToolbar({logo?, buttons, className?})  生成结构
+ *   mountPanelToolbar(toolbarEl)                      挂行为（滚动 / 右缘固定按钮）
+ * 按钮本身（图标、列表、顺序、事件）仍由各面板自己维护，不走公共组件。
+ *
+ * 仅元素同时带 .syfe-toolbar 才套用这些紧凑样式，避免影响其它 .block__icons。
+ */
+.syfe-toolbar.block__icons {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    border-bottom: 1px solid var(--b3-border-color);
+    // 压低顶部工具栏占比：覆盖思源 block__icons 默认 min-height(42px) / padding(0 8px)
+    min-height: 0;
+    padding: 0 4px;
+    flex-wrap: nowrap;
+    overflow: hidden;
+    white-space: nowrap;
+
+    .block__logo {
+        padding: 0 4px;
+        gap: 4px;
+        font-size: 12px;
+        min-width: 0;
+        overflow: hidden;
+    }
+
+    .block__logotext {
+        min-width: 0;
+        flex-shrink: 1;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+
+    .block__icon {
+        width: 20px;
+        height: 20px;
+        flex-shrink: 0;
+
+        svg {
+            width: 14px;
+            height: 14px;
+        }
+    }
+}
+
+// 横向滚动：整条工具栏放不下时，悬停滚轮纵向滚动映射为横向滚动
+// (mountPanelToolbar 绑定，隐藏滚动条保持视觉干净)
+.syfe-toolbar.syfe-toolbar--scroll {
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+        display: none;
+    }
+}
+
+// 无标题工具栏（如虚拟文档树）：首尾按钮打 auto-margin，放得下时按钮组居中，
+// 溢出时 auto margin 归零，横向滚动仍从左起
+.syfe-toolbar__edge-start {
+    margin-left: auto;
+}
+
+.syfe-toolbar__edge-end {
+    margin-right: auto;
+}
+
+// 固定在工具栏右缘的按钮（如「更多」）：sticky 吸附右缘不被滚出，
+// 底色与侧栏一致避免透出下层按钮；按钮重绘不改变这里的行为定义。
+.syfe-toolbar__pin-right {
+    position: sticky;
+    // 不能用负 right 抵工具栏右侧 padding：滚到最右端时 sticky 吸附会回落，
+    // 产生 4px 抖动；保持 right:0，用 translateX(4px) 让视觉/命中区贴齐面板右缘。
+    right: 0;
+    transform: translateX(4px);
+    z-index: 2;
+    margin-left: auto;
+    margin-right: 0;
+    background: var(--b3-theme-background, #fff);
+    box-shadow: -8px 0 6px -8px rgba(0, 0, 0, 0.18);
+
+    // 思源原生 .block__icon:hover 的背景是半透明 --b3-list-icon-hover 且特异性更高；
+    // 悬停/激活态锁定为与常态一致的不透明底色和图标色，不透出下方按钮也不改悬停样式。
+    &:hover,
+    &:active,
+    &:focus-visible,
+    &.block__icon--active {
+        background-color: var(--b3-theme-background, #fff) !important;
+        color: var(--b3-theme-on-surface, #5f6368) !important;
+    }
+
+    // 没有溢出、或已滚到最右端时，按钮后面没有再被遮住的按钮，去掉左侧遮缝阴影
+    // (mountPanelToolbar 根据 scrollLeft/scrollWidth 维护该修饰类)
+    &.syfe-toolbar__pin-right--end {
+        box-shadow: none;
+    }
+}
