@@ -1371,7 +1371,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
                         forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
                         allowBulkDeletes: body?.allowBulkDeletes === true,
-                        budgetMs: Number(body?.budgetMs) || undefined,
+                        // 后台进程跑完整任务:显式保留 0(不分段),不能回退成引擎的 8 分钟默认预算
+                        budgetMs: Number(body?.budgetMs) > 0 ? Number(body.budgetMs) : 0,
                         trigger: body?.trigger,
                         historyRunId: historyRunId || undefined,
                         onHistoryDoc: async (doc: LanHistoryDoc) => {

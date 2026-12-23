@@ -394,7 +394,9 @@ async function runLanSyncInDaemon(
         onlyPaths: options?.onlyPaths,
         forcePaths: options?.forcePaths,
         allowBulkDeletes: options?.allowBulkDeletes === true,
-        budgetMs: options?.budgetMs ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
+        // 后台 daemon 独立进程跑完整任务即可:不走时间片分段。否则 daemon 内部到点自动续跑时
+        // job 已被标成 done,页面轮询会提前把“本轮完成”记成“同步完成”,并重复写历史记录。
+        budgetMs: options?.budgetMs ?? 0,
         trigger: options?.trigger,
         historyRunId,
         kernelBase: kernelApiBase(),

@@ -292,10 +292,52 @@ function parsePeerUrl(raw: string): ParsedPeer | null {
     }
 }
 
-function localIpv4ForScan(explicit?: string[]): Promise<string[]> {
-    if (explicit && explicit.length) return Promise.resolve(explicit.filter(Boolean));
+/**
+ * 移动端没有 Node 网卡接口:从思源内核配置里的 serverAddrs 取本机地址。
+ * 手机开热点时 WebRTC 只能拿到蜂窝默认网络(如 10.233.x.x),但内核会列出
+ * 热点网卡地址(如 192.168.165.251),据此才能定位同热点下的桌面端。
+ */
+async function fetchKernelServerAddrsIps(timeoutMs = 1500): Promise<string[]> {
+    if (isNodeModulesAvailable() || typeof fetch !== "function") return [];
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (controller) timer = setTimeout(() => controller.abort(), timeoutMs);
+        const resp = await fetch("/api/system/getConf", {
+            method: "POST",
+            headers: {"Content-Type": "application/json"},
+            body: "{}",
+            cache: "no-store",
+            ...(controller ? {signal: controller.signal} : {}),
+        });
+        if (!resp || !resp.ok) return [];
+        const data: any = await resp.json();
+        const addrs = Array.isArray(data?.data?.conf?.serverAddrs) ? data.data.conf.serverAddrs : [];
+        const out: string[] = [];
+        for (const raw of addrs) {
+            try {
+                const host = new URL(String(raw || "")).hostname.replace(/^\[|\]$/g, "");
+                if (isValidIPv4(host) && !isLoopbackOrLinkLocal(host) && !out.includes(host)) out.push(host);
+            } catch {
+                // 忽略非 URL 项
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+async function localIpv4ForScan(explicit?: string[]): Promise<string[]> {
+    if (explicit && explicit.length) return explicit.filter(Boolean);
+    // 移动端优先用内核确认的本机网段(热点/当前 Wi-Fi),拿不到再退回 WebRTC 候选。
+    const kernelIps = await fetchKernelServerAddrsIps();
+    const kernelValid = kernelIps.filter(ip => isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip));
+    if (kernelValid.length) return kernelValid;
     const native = localLanIPv4().filter(ip => isValidIPv4(ip) && !isLoopbackOrLinkLocal(ip));
-    if (native.length) return Promise.resolve(native);
+    if (native.length) return native;
     return webrtcLocalIps();
 }
 
@@ -475,6 +517,144 @@ async function probeLanSyncServer(
     }
 }
 
+/**
+ * 移动端 WebView 直连探测 /api/lan-sync/ping。
+ * 手机热点下本机内核代理会多绕一圈且受浏览器每源连接数限制;直接 fetch 能并发出网,
+ * 同一热点内桌面端通常几十毫秒内响应。
+ */
+async function probeLanSyncServerDirect(
+    host: string,
+    port: number,
+    token: string,
+    timeoutMs: number,
+): Promise<LanAutoSwitchResult | null> {
+    if (typeof fetch !== "function") return null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+        const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+        if (controller) timer = setTimeout(() => controller.abort(), Math.max(300, timeoutMs));
+        const resp = await fetch(`http://${host}:${port}/api/lan-sync/ping`, {
+            method: "GET",
+            headers: {"x-lansync-token": token},
+            cache: "no-store",
+            ...(controller ? {signal: controller.signal} : {}),
+        });
+        if (resp.status !== 200) return null;
+        const data: any = await resp.json();
+        const device = String(data?.device || "").trim();
+        const roots = Array.isArray(data?.roots) ? data.roots : null;
+        if (!device || !roots) return null;
+        return {
+            url: `http://${host}:${port}`,
+            ip: host,
+            port,
+            device,
+            roots: roots.map((r: any) => ({
+                id: String(r?.id || ""),
+                name: r?.name ? String(r.name) : undefined,
+                chunked: r?.chunked === true,
+            })).filter((r: LanScanRoot) => !!r.id),
+        };
+    } catch {
+        return null;
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+/**
+ * 移动端直连扫描候选:
+ *  - 已保存的环回/同网段 IP 先试,主机名(WebView 无 mDNS)与旧网段跳过;
+ *  - 没有可用本机网段时只探常见热点网关,不做整段盲扫;
+ *  - 只扫描当前本机 /24,不再把旧热点网段整段扫一遍。
+ */
+function buildMobileDirectCandidates(peers: ParsedPeer[], localIps: string[]): ProbeCandidate[] {
+    const ports = buildPorts(peers);
+    const localSubnets: string[] = [];
+    for (const ip of localIps) {
+        if (!isValidIPv4(ip) || isLoopbackOrLinkLocal(ip)) continue;
+        const prefix = subnetOf(ip);
+        if (prefix && !localSubnets.includes(prefix)) localSubnets.push(prefix);
+    }
+    const out: ProbeCandidate[] = [];
+    const seen = new Set<string>();
+    const add = (host: string, port: number): void => {
+        const key = `${host}:${port}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({host, port, url: `http://${host}:${port}`});
+    };
+    for (const p of peers) {
+        const host = p.host;
+        if (host === "127.0.0.1" || host.toLowerCase() === "localhost") {
+            for (const port of ports) add(host, port);
+            continue;
+        }
+        if (!isValidIPv4(host)) continue;
+        const prefix = subnetOf(host) || "";
+        if (localSubnets.length === 0 || localSubnets.includes(prefix)) {
+            for (const port of ports) add(host, port);
+        }
+    }
+    if (localSubnets.length === 0) {
+        for (const prefix of FALLBACK_SUBNETS) {
+            for (const last of [1, 254, 2]) for (const port of ports) add(`${prefix}.${last}`, port);
+        }
+        return out;
+    }
+    for (const prefix of localSubnets) {
+        for (const last of [1, 254, 2]) for (const port of ports) add(`${prefix}.${last}`, port);
+    }
+    for (const prefix of localSubnets) {
+        for (let last = 1; last <= 254; last++) {
+            for (const port of ports) add(`${prefix}.${last}`, port);
+        }
+    }
+    return out;
+}
+
+/**
+ * 移动端直连扫描:命中即返回,未完成的并发探测在后台自然超时/关闭,不阻塞重连。
+ * 不使用极小 Abort 超时批量冲刷连接池,避免 Android 邻居表/WebView 连接池被拖慢。
+ */
+async function scanLanSyncServerDirect(
+    peers: ParsedPeer[],
+    opts: LanScanOptions,
+    localIps: string[],
+): Promise<LanAutoSwitchResult | null> {
+    const token = String(opts?.token || "").trim();
+    if (!token) return null;
+    let candidates = buildMobileDirectCandidates(peers, localIps);
+    const max = Math.max(1, Number(opts.maxCandidates) || 4500);
+    if (candidates.length > max) candidates = candidates.slice(0, max);
+    if (!candidates.length) return null;
+    const concurrency = Math.max(1, Math.min(32, Number(opts.concurrency) || 32));
+    const timeoutMs = Math.max(3500, Number(opts.probeTimeoutMs) || 5200);
+    return await new Promise<LanAutoSwitchResult | null>((resolve) => {
+        let settled = false;
+        let cursor = 0;
+        const finish = (res: LanAutoSwitchResult | null): void => {
+            if (settled) return;
+            settled = true;
+            resolve(res);
+        };
+        const worker = async (): Promise<void> => {
+            while (!settled) {
+                const idx = cursor++;
+                if (idx >= candidates.length) return;
+                const c = candidates[idx];
+                const res = await probeLanSyncServerDirect(c.host, c.port, token, timeoutMs);
+                if (res && matchesExpectedRoot(res, opts.expectedRootId)) {
+                    finish(res);
+                    return;
+                }
+            }
+        };
+        const workers = Array.from({length: Math.min(concurrency, candidates.length)}, () => worker());
+        void Promise.all(workers).then(() => finish(null)).catch(() => finish(null));
+    });
+}
+
 function matchesExpectedRoot(res: LanAutoSwitchResult, expectedRootId?: string): boolean {
     const want = String(expectedRootId || "").trim();
     if (!want) return true;
@@ -633,6 +813,11 @@ export async function scanLanSyncServer(opts: LanScanOptions): Promise<LanAutoSw
         if (nativeRes) return nativeRes;
     }
     const localIps = await localIpv4ForScan(opts.localIps);
+    // 移动端(无 CapacitorHttp 桥):用内核 serverAddrs 拿到真实热点/局域网网段,
+    // 再由 WebView 直连探测同网段主机;避免走内核代理被每源连接数限制和旧网段拖慢。
+    if (!isNodeModulesAvailable()) {
+        return await scanLanSyncServerDirect(peers, opts, localIps);
+    }
     let candidates = buildCandidates(peers, localIps);
     const max = Math.max(1, Number(opts.maxCandidates) || 4500);
     if (candidates.length > max) candidates = candidates.slice(0, max);
