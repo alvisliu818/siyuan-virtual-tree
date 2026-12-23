@@ -322,6 +322,8 @@ module.exports = (env, argv) => {
                     {from: "preview.png", to: "./", noErrorOnMissing: true},
                     {from: "icon.png", to: "./"},
                     {from: "README*.md", to: "./"},
+                    // 插件内置使用说明(虚拟文档树默认挂载 /data/plugins/<name>/docs/usage)
+                    {from: "docs/usage/", to: "./docs/usage/"},
                     {from: "plugin.json", to: "./"},
                     {from: "src/i18n/", to: "./i18n/"},
                     // 浏览器 webview preload 与标注弹窗静态页：必须位于插件根目录，
@@ -372,6 +374,8 @@ module.exports = (env, argv) => {
                 patterns: [
                     {from: "src/i18n/", to: "./i18n/"},
                     {from: "plugin.json", to: "./"},
+                    // 插件内置使用说明(开发模式直接部署到插件目录时同样带上)
+                    {from: "docs/usage/", to: "./docs/usage/"},
                     {from: "src/browser-suite/preload.js", to: "./preload.js"},
                     {from: "src/browser-suite/assets/annotation-popup.html", to: "./annotation-popup.html"},
                     {from: "icon.png", to: "./", noErrorOnMissing: true},

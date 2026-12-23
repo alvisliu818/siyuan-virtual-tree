@@ -8,6 +8,11 @@
 
 ## 功能 / Features
 
+- **0.6.413 完整使用说明文档（`docs/usage/`）并默认挂载为「插件使用说明」**：
+  - **文档体系（`docs/usage/`，共 13 篇 + 总览 README）**：按功能分为快速开始与界面、虚拟文档树、文件与编辑器、搜索与导航、文档工具与自动化、规划器与生活管理、局域网同步与文件收发、云同步与远程挂载、Git 与版本恢复、外观与界面、AI 与媒体高级功能、工具/诊断/维护、快捷键/设置索引/数据位置；总览提供文档地图、常用入口与功能约定，各篇包含入口、操作步骤、参数说明与注意事项。
+  - **默认挂载（`src/mount-tree.ts`、`src/index.ts`）**：新增 `ensureUsageDocsMount()`，首次加载时在虚拟文档树顶层自动挂载「插件使用说明」（本地路径 `/data/plugins/siyuan-virtual-tree/docs/usage`，离线可读）；通过 `virtual-tree.json` 的 `seededDefaults` 记录播种，用户主动取消挂载后不会在下次启动补回；升级老版本时若尚未挂载会自动补上。
+  - **随包分发（`webpack.config.js`、`.gitignore`）**：main 生产/开发构建均把 `docs/usage/` 复制到插件 `docs/usage/`，随 `dist` 部署与 `.syplugin.zip` 发布；`.gitignore` 仅放行 `docs/usage/`，其它内部方案文档继续不入公开仓库；根 README 新增使用说明章节链接到该目录。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；测试库加载 0.6.413 后虚拟文档树根为「插件库」「插件使用说明」（路径 `/data/plugins/siyuan-virtual-tree/docs/usage`），安装目录 `docs/usage` 含 14 个 Markdown（README + 01~13），内核 `/api/file/readDir` 与 `getFile` 均成功；界面展开后可见 01~13 与 README 共 14 行，调用 `openFile` 打开 `11-ai-and-media-advanced.md` 页签并成功渲染正文；`virtual-tree.json` 写入 `seededDefaults` 后取消挂载并重载页面仅剩「插件库」，不再自动补回；恢复原配置重载后两个根节点恢复。测试库窗口已关闭清理，当前虚拟桌面未切换。
 - **0.6.412 修复虚拟文档树工具栏「更多」「挂载」按钮再次点击不关闭菜单**：
   - **切换逻辑（`src/dock/mount-tree-dock.ts`）**：将工具栏锚定菜单统一改为 `toggleMenuAtButton`：思源 3.9+ 使用 `Menu.toggle({target, build, show})` 按触发按钮记录菜单归属，点击同一按钮直接关闭、点击另一个菜单按钮直接切换；旧版本无静态 `toggle` 时退化为记录触发按钮并判断菜单可见性后关闭。`more` 与 `mount-menu` 两个工具栏菜单入口共用该逻辑，菜单内容与按钮事件保持不变。
   - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；点击「更多」打开可见菜单（返回上一层 / 在标签页打开 / 编辑工具栏…），再次点击同一按钮可见菜单数从 1 变为 0；第三次点击重新打开、再点又关闭；打开「更多」后点击「挂载」直接切换为挂载菜单，再点「挂载」关闭；`window.siyuan.menus.menu.data` 为「更多」按钮节点、按钮 `data-menu="true"` 正确标记。
@@ -917,6 +922,28 @@
 - **百度网盘挂载**:把网盘文件和文件夹(含同步空间)挂进树里,浏览、编辑并保存回网盘
 - **主题同步**:编辑器代码主题与图标主题可独立选择,明暗模式跟随思源
 - **设置面板**:字体大小、Tab 宽度、自动换行、minimap、历史版本数量、删除方式等可配置；主设置面板与「AI 模型管理」都可在底部/顶部切换到思源页签，或打开为思源分离窗口，窗口内复用同一套面板
+
+## 使用说明 / Usage
+
+完整功能使用手册位于 [docs/usage/README.md](docs/usage/README.md)，共 13 篇，覆盖虚拟文档树、文件与编辑器、搜索导航、文档工具、规划器与生活管理、局域网同步与收发、云同步与远程挂载、Git 与版本恢复、外观界面、AI 与媒体、工具诊断维护、快捷键与设置索引。
+
+插件发布包内置 `docs/usage/` 目录，安装后虚拟文档树默认挂载为顶层的「插件使用说明」，离线也能逐篇浏览：
+
+| 文档 | 内容 |
+| --- | --- |
+| [01 快速开始](docs/usage/01-getting-started.md) | 安装启用、界面布局、设置、新标签页、移动端、消息中心 |
+| [02 虚拟文档树](docs/usage/02-virtual-document-tree.md) | 默认挂载、挂载来源、合并挂载、属性挂载、属性/引用关系树、标签筛选、工具栏 |
+| [03 文件与编辑器](docs/usage/03-files-and-editors.md) | 文件树、Markdown、代码、Notebook、媒体、PDF、Office、画布、终端 |
+| [04 搜索与导航](docs/usage/04-search-and-navigation.md) | 全局/统一搜索、快速切换、双链、标签、最近使用、大纲、日志流 |
+| [05 文档工具与自动化](docs/usage/05-document-tools-and-automation.md) | 文档属性、清洗、链接转换、Linter、模板、QuickAdd、Meta Bind、任务查询、间隔重复、词典 |
+| [06 规划器与生活](docs/usage/06-planner-and-life.md) | 任务、习惯、目标、日历、财务、健身营养、每日记录、看板 |
+| [07 局域网同步与收发](docs/usage/07-lan-sync-and-transfer.md) | 同步服务端/客户端、临时传送、侧栏收发面板、设备发现、一键更新插件 |
+| [08 云同步与远程挂载](docs/usage/08-cloud-sync-and-remote-mounts.md) | 网盘、GitHub/Gitee、WebDAV、S3、Dropbox、Google Drive、LiveSync |
+| [09 Git 与版本恢复](docs/usage/09-git-and-versioning.md) | Git 面板、文件历史版本、回收站、库变更日志、快照、待处理中心、巡检 |
+| [10 外观与界面](docs/usage/10-appearance-and-interface.md) | 主题图标、CSS 片段、停靠栏/状态栏/顶栏整理、新标签页、消息中心、浮层 |
+| [11 AI 与媒体高级功能](docs/usage/11-ai-and-media-advanced.md) | 模型管理、AI 对话、RAG、识图/OCR、语音朗读/转写、工作流、MCP、技能 |
+| [12 工具、诊断与维护](docs/usage/12-tools-diagnostics-and-maintenance.md) | SQL、运行诊断、Shell 命令、插件管理、高级 URI、维护中心、浏览器、音乐库、分享收件箱 |
+| [13 快捷键与设置索引](docs/usage/13-shortcuts-and-settings.md) | 快捷键速查、设置分类索引、数据文件位置、常见问题排查 |
 
 ## ⚠️ 谨慎使用
 

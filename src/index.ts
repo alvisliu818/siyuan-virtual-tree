@@ -1440,7 +1440,7 @@ import {registerDocExternalFilesMenu} from "./protyle/doc-external-files";
 import {registerMountMenu} from "./protyle/mount-menu";
 import {registerCodeBlockRun, disposeCodeBlockRun} from "./protyle/code-block-run";
 import {loadCodeBlockRunData, flushCodeBlockRunData} from "./protyle/code-block-run-store";
-import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, addMergeMount, removeMountItem} from "./mount-tree";
+import {initMountTree, reloadMountTreeIfChanged, migrateSyDocMounts, SYFE_RELATION_TREE_CHANGED_EVENT, getRoots, ensureLibraryMount, ensureUsageDocsMount, addMergeMount, removeMountItem} from "./mount-tree";
 import {createMountTreeDockConfig} from "./dock/mount-tree-dock";
 import {createJournalsDockConfig} from "./dock/journals-dock";
 import {createBacklinkDockConfig} from "./dock/backlink-dock";
@@ -6798,6 +6798,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             (window as any).__syfeMountTreeGetRoots = getRoots;
             // 插件库根常驻在虚拟文档树里(库内条目 = 指向外部路径的链接)
             await ensureLibraryMount(this);
+            // 默认挂载插件内置的使用说明文件夹(docs/usage,首次自动挂载,取消后不再补回)
+            await ensureUsageDocsMount(this);
         } catch (e) {
             console.error("[siyuan-file-editor] 加载虚拟文档树失败:", e);
         }

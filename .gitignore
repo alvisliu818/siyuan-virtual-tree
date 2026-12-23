@@ -37,8 +37,9 @@ tools/__pycache__/
 /vendors-*.js
 /node_modules_*.js
 
-# 内部方案文档不入公开仓库
-/docs/
+# 内部方案文档不入公开仓库；仅放行随插件分发的使用说明 docs/usage
+/docs/*
+!/docs/usage/
 
 # 构建过程日志(根目录 build*.out,历史遗留的 webpack stdout 重定向)
 /build*.out
@@ -75,3 +76,5 @@ tools/probe-widest.js
 # markdown 文档由外层私有仓库 E:\HOME\Code 管理,公开仓库仅保留根 README.md
 *.md
 !/README.md
+!/docs/usage/
+!/docs/usage/**

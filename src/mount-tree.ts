@@ -11,6 +11,7 @@ import {VIRTUAL_PREFIX, NOTEBOOK_PREFIX, virtualId} from "./utils/virtual-tree";
 import {querySQL} from "./api/file";
 import {soloImageInfo, SoloImage} from "./utils/blocks";
 import {LIBRARY_ROOT} from "./utils/library-path";
+import {PLUGIN_NAME} from "./constants";
 import {mergeVPath, rebuildMergeRegistry, isMergePath} from "./utils/merge-mount";
 
 // 可挂载类型:
@@ -48,11 +49,16 @@ export const MOUNT_TREE_CHANGED_EVENT = "syfe:mount-tree-changed";
 // 引用关系树内容变化(设置开关切换 / 文档增删改后重建完成)→ 面板重绘
 export const SYFE_RELATION_TREE_CHANGED_EVENT = "syfe:relation-tree-changed";
 export const STORAGE_VIRTUAL_TREE = "virtual-tree.json";
+// 默认挂载的插件使用说明(插件安装目录内随发布包分发的 docs/usage 目录)
+export const DEFAULT_USAGE_DOCS_PATH = `/data/plugins/${PLUGIN_NAME}/docs/usage`;
+export const DEFAULT_USAGE_DOCS_NAME = "插件使用说明";
 
 let roots: MountItem[] = [];
 // 自动挂载层(引用子层级)的展示顺序:父文档 id → 该层 docId 有序数组。
 // 与 roots 同存 virtual-tree.json —— 挂载配置持有全部顺序,关系配置不再有 customOrder。
 let autoOrder: Record<string, string[]> = {};
+// 已经完成过「默认挂载播种」的默认项 id:用户取消挂载后不再自动补回。
+let seededDefaults: string[] = [];
 let saver: ((data: any) => Promise<any>) | null = null;
 let loaded = false;
 
@@ -119,7 +125,7 @@ async function persist(): Promise<void> {
     if (!saver) return;
     syncMergeRegistry();
     try {
-        await saver({version: 1, roots, customOrder: autoOrder});
+        await saver({version: 1, roots, customOrder: autoOrder, seededDefaults: seededDefaults.slice()});
     } catch (e) {
         console.error("[siyuan-file-editor] 保存虚拟文档树失败:", e);
     }
@@ -129,6 +135,7 @@ async function persist(): Promise<void> {
 export async function initMountTree(plugin: Plugin, dispatch = true): Promise<void> {
     saver = (data: any) => plugin.saveData(STORAGE_VIRTUAL_TREE, data);
     roots = [];
+    seededDefaults = [];
     try {
         const raw = await plugin.loadData(STORAGE_VIRTUAL_TREE);
         // 首次使用时文件不存在,loadData 返回空串;必须走安全解析,否则 JSON.parse("") 会抛
@@ -143,9 +150,14 @@ export async function initMountTree(plugin: Plugin, dispatch = true): Promise<vo
                 if (Array.isArray(v)) autoOrder[k] = v.filter((x): x is string => typeof x === "string");
             }
         }
+        const rawSeeded = (parsed && typeof parsed === "object") ? (parsed as {seededDefaults?: unknown}).seededDefaults : null;
+        if (Array.isArray(rawSeeded)) {
+            seededDefaults = rawSeeded.filter((x): x is string => typeof x === "string" && !!x);
+        }
     } catch (e) {
         console.error("[siyuan-file-editor] 加载虚拟文档树失败:", e);
         roots = [];
+        seededDefaults = [];
     }
     loaded = true;
     syncMergeRegistry();
@@ -260,6 +272,36 @@ export async function ensureLibraryMount(plugin: Plugin): Promise<void> {
     if (!loaded) await initMountTree(plugin);
     if (getRoots().some(r => r.kind === "file" && r.path === LIBRARY_ROOT)) return;
     await addMountItem(plugin, {kind: "file", name: "插件库", path: LIBRARY_ROOT, isDir: true});
+}
+
+function hasMountPath(list: MountItem[], path: string): boolean {
+    for (const it of list) {
+        if (it.kind === "file" && it.path === path) return true;
+        if (it.children?.length && hasMountPath(it.children, path)) return true;
+    }
+    return false;
+}
+
+// 默认挂载插件内置的使用说明文件夹(docs/usage,随发布包分发,离线可读)。
+// 只播种一次:挂载记录写入 seededDefaults 后,用户主动取消挂载不会在下次启动被补回。
+export async function ensureUsageDocsMount(plugin: Plugin): Promise<void> {
+    if (!loaded) await initMountTree(plugin);
+    const mounted = hasMountPath(roots, DEFAULT_USAGE_DOCS_PATH);
+    if (mounted) {
+        if (!seededDefaults.includes(DEFAULT_USAGE_DOCS_PATH)) {
+            seededDefaults.push(DEFAULT_USAGE_DOCS_PATH);
+            await persist();
+        }
+        return;
+    }
+    if (seededDefaults.includes(DEFAULT_USAGE_DOCS_PATH)) return;
+    seededDefaults.push(DEFAULT_USAGE_DOCS_PATH);
+    await addMountItem(plugin, {
+        kind: "file",
+        name: DEFAULT_USAGE_DOCS_NAME,
+        path: DEFAULT_USAGE_DOCS_PATH,
+        isDir: true,
+    }, null);
 }
 
 // 深度优先查找某 uid 的挂载项
