@@ -1276,7 +1276,7 @@ import {commitLinkBulkChanges} from "./utils/links-bulk-ops";
 import {openPropertyQueryDialog} from "./components/property-query-dialog";
 import {scanPropertyNotesCached, daemonScanRoots} from "./utils/property-browser";
 import {runPropertyQuery as runPropertyQueryData} from "./utils/property-query";
-import {ABSTRACT_FOLDER_ICON_SVG, openAbstractFolderDialog, openAbstractFolderSettingsDialog} from "./components/abstract-folder-dialog";
+import {ABSTRACT_FOLDER_ICON_SVG} from "./components/abstract-folder-dialog";
 import {buildVirtualFolderDiagnostics, readVirtualFolderSettings, resetVirtualFolderSettings} from "./utils/abstract-folder";
 import {openMusicPlayer as openMusicPlayerDialog, disposeMusicPlayer} from "./components/music-player";
 import {disposeMusicCard} from "./utils/music-card";
@@ -2484,7 +2484,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createJournalsDockConfig(this as any));
         this.addDockOnce(createBacklinkDockConfig(this as any));
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧栏「虚拟目录树」独立入口已隐藏（已废弃并并入「虚拟文档树」）；仅保留图标注册供内嵌视图使用
+        // 属性关系树图标（虚拟文档树内置视图使用）
         try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
         // OneDrive 同步面板:移动端同样注册，自动/手动同步与桌面共用同一套引擎
         try {
@@ -2806,7 +2806,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
         registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
-        registerDialogFactory("abstractFolder", (p: any) => openAbstractFolderDialog(p));
         registerDialogFactory("daemonPanel", () => openDaemonDialog());
         registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
         // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
@@ -3028,7 +3027,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
         this.addDockOnce(createDocPropertiesDockConfig(this as any));
-        // 侧栏「虚拟目录树」独立入口已隐藏（已废弃并并入「虚拟文档树」）；仅保留图标注册供内嵌视图使用
+        // 属性关系树图标（虚拟文档树内置视图使用）
         try { this.addIcons(ABSTRACT_FOLDER_ICON_SVG); } catch { /* 忽略 */ }
         initDocProperties(this as any);
 
@@ -4956,7 +4955,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             hotkey: "",
             callback: () => openDataviewSettingsDialog(this),
         });
-        // 虚拟目录树独立命令入口已隐藏（已废弃，功能并入虚拟文档树内嵌视图）
         this.addCommand({
             langKey: "openMusicPlayer",
             hotkey: "",
@@ -6845,13 +6843,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 }
             }, 300);
         }
-        // 虚拟目录树（已废弃，已并入虚拟文档树）：老设置开启时自动打开虚拟文档树并切到属性关系视图
+        // 属性关系树启动设置：自动打开虚拟文档树并切到属性关系树视图
         if (!isDetachedSiYuanWindow() && this.config.abstractFolderStartupOpen === true) {
             window.setTimeout(() => {
                 try {
                     openMountTreeAbstractView(this as any);
                 } catch (e) {
-                    console.error("[siyuan-virtual-tree] 启动打开虚拟文档树属性关系视图失败:", e);
+                    console.error("[siyuan-virtual-tree] 启动打开虚拟文档树属性关系树失败:", e);
                 }
             }, 420);
         }
@@ -9165,22 +9163,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return runPropertyQueryData(query, await scanPropertyNotesCached());
     }
 
-    // 设置/命令用:按 frontmatter 父子关系浏览（已废弃的虚拟目录树，已并入虚拟文档树内嵌视图）
-    openAbstractFolder(): void {
-        openMountTreeAbstractView(this as any);
-    }
-
-    openAbstractFolderSettings(): void {
-        openAbstractFolderSettingsDialog(this);
-    }
-
-    // 测试/诊断用：按当前缓存图生成虚拟目录树诊断 JSON（匿名化遵循配置）
+    // 测试/诊断用：按当前缓存图生成属性关系树诊断 JSON（匿名化遵循配置）
     getAbstractFolderDiagnosticsForTest(): Record<string, unknown> {
         const graph = (this as any).__syfeAfGraph;
         return buildVirtualFolderDiagnostics(this, graph || null, readVirtualFolderSettings(this));
     }
 
-    // 测试用：恢复虚拟目录树默认配置
+    // 测试用：恢复属性关系树默认配置
     resetAbstractFolderSettingsForTest(): Promise<any> {
         return resetVirtualFolderSettings(this);
     }
@@ -13771,12 +13760,6 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lmathSettingsBtn.addEventListener("click", () => openLmathSettingsDialog(this));
         addRow("openFiles", "LMath 图块设置", "对齐 Obsidian LMath ajustes：自动解出隐式方程 y=f(x)、显著点标记（根/极值/截距/交点）、自动取景、单位圆拖动吸附 15°、角度显示单位（° / π 弧度 / grad）与界面语言（中/英/西/葡/德）", lmathSettingsBtn);
 
-        const abstractFolderBtn = document.createElement("button");
-        abstractFolderBtn.className = "b3-button b3-button--outline";
-        abstractFolderBtn.textContent = "在虚拟文档树中打开…";
-        abstractFolderBtn.addEventListener("click", () => openMountTreeAbstractView(this as any));
-        addRow("openFiles", "虚拟目录树（已废弃）", "原独立侧栏/右键/命令入口已隐藏并标记废弃，其 frontmatter 属性关系树能力已并入「虚拟文档树」：在虚拟文档树顶栏/「更多」菜单点击「虚拟目录树（已废弃）」或点此按钮即可打开内嵌属性关系视图，支持多父级、树/列视图、Groups 分组、排序、搜索、拖拽移动/增加父级、创建/重命名/删除文档、物理目录与虚拟关系互转；文档始终保留原位置，关系只写属性", abstractFolderBtn);
-
         const musicBtn = document.createElement("button");
         musicBtn.className = "b3-button b3-button--outline";
         musicBtn.textContent = "打开音乐库…";
@@ -17214,7 +17197,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
             docPropertiesShowInDoc: this.docPropertiesShowInDocInput?.checked ?? false,
             docPropertiesSchema: this.docPropertiesSchemaInput?.value ?? "",
-            // 虚拟目录树设置由「虚拟目录树」浮层里的设置对话框维护；设置页保存时原样保留
+            // 属性关系树设置由虚拟文档树内「属性关系树设置…」对话框维护；设置页保存时原样保留
             abstractFolderParentProps: this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps,
             abstractFolderChildProps: this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps,
             abstractFolderShowAliases: this.config.abstractFolderShowAliases ?? DEFAULT_CONFIG.abstractFolderShowAliases,

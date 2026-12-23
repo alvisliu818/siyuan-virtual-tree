@@ -306,7 +306,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "readonly", attr: "action", value: "readonly", label: "移动端禁用编辑", icon: "iconLock"},
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
-    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "虚拟目录树（已废弃）", icon: ABSTRACT_FOLDER_ICON_ID},
+    {key: "abstract-folder", attr: "action", value: "abstract-folder", label: "属性关系树", icon: ABSTRACT_FOLDER_ICON_ID},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
@@ -325,9 +325,9 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
 ];
 // 默认收进「更多」的按钮:纯菜单动作(顶栏默认只放高频按钮)。
 // 老用户升级/首次使用都按这个初始化;之后以用户在编辑工具栏里的开关为准。
-const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags", "abstract-folder"];
-// 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」。v1 配置升级时迁移。
-const TOOLBAR_CFG_VERSION = 2;
+const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags"];
+// 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」;v3 = 原虚拟目录树并入属性关系树后默认显示在顶栏。
+const TOOLBAR_CFG_VERSION = 3;
 const byKey = (k: string) => TREE_TOOLBAR_BUTTONS.find(b => b.key === k);
 const TOOLBAR_KEY = "tree-toolbar.json";
 const TOOLBAR_FIXED = "more";   // 「更多」是编辑入口,固定在顶栏(否则没法再打开配置)
@@ -364,19 +364,25 @@ async function loadToolbarCfg(plugin: IPluginForMountTree): Promise<TreeToolbarC
             cfg = {
                 order: d.order.filter((k: any) => typeof k === "string" && !!byKey(k)),
                 hidden: d.hidden.filter((k: any) => typeof k === "string" && !!byKey(k)),
+                ver: typeof d.ver === "number" ? d.ver : 1,
             };
         }
     } catch {
         // 存储读不到就用默认
     }
-    if (!cfg) cfg = {order: [], hidden: []};
-    if (cfg.ver !== TOOLBAR_CFG_VERSION) {
+    if (!cfg) cfg = {order: [], hidden: [], ver: TOOLBAR_CFG_VERSION};
+    if ((cfg.ver || 1) < 2) {
         // v1 → v2 语义迁移:老配置里的 hidden(原本=彻底隐藏)改为「收进更多」,
         // 没有按钮会凭空消失;菜单专属新按钮补进 hidden(收进更多),顶栏保持原样。
         for (const k of MENU_ONLY_DEFAULTS) {
             if (!cfg.hidden.includes(k)) cfg.hidden.push(k);
         }
-        cfg.ver = TOOLBAR_CFG_VERSION;
+        cfg.ver = 2;
+    }
+    if ((cfg.ver || 1) < 3) {
+        // v2 → v3:原虚拟目录树功能并入虚拟文档树「属性关系树」视图，默认放回顶栏方便使用
+        cfg.hidden = cfg.hidden.filter(k => k !== "abstract-folder");
+        cfg.ver = 3;
     }
     return cfg;
 }
@@ -467,7 +473,7 @@ export interface MountTreeDockInstance {
     _previewCleanup?: () => void;
     // 树统一自绘提示框(替代原生 title,避免同步圆点与行提示叠加)
     _treeTooltip?: TreeTooltip;
-    // 内嵌的已废弃「虚拟目录树」属性关系视图
+    // 内嵌的「属性关系树」视图（原虚拟目录树功能，已并入虚拟文档树）
     _abstractEl?: HTMLElement;
     _abstractPanel?: AbstractFolderPanelHandle;
     _openAbstractHandler?: () => void;
@@ -526,8 +532,7 @@ export function createMountTreeDockConfig(plugin: IPluginForMountTree) {
 }
 
 /**
- * 打开「虚拟文档树」并切到原「虚拟目录树」属性关系视图。
- * 原独立侧栏/右键/命令入口已隐藏并标记废弃，仅保留虚拟文档树内这一处入口。
+ * 打开「虚拟文档树」并切到内置的「属性关系树」视图。
  */
 export function openMountTreeAbstractView(plugin: IPluginForMountTree): boolean {
     const sel = `.dock__item[data-type$="${MOUNT_TREE_DOCK_TYPE}"]`;
@@ -602,7 +607,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             let focusTarget: {kind: "mount"; uid: string} | {kind: "dir"; path: string} | null = null;
             // 按类型浏览模式:开启后列表区显示类型分组 + 该类型下的文件(平铺)
             let typeViewOn = false;
-            // 原「虚拟目录树」属性关系视图(已废弃):作为虚拟文档树内的一个内嵌视图存在
+            // 「属性关系树」视图（原虚拟目录树功能，已并入虚拟文档树）
             let abstractViewOn = false;
             let typeSel = new Set<string>();          // 选中的类型 key(空 = 全部)
             let typeFilesCache: {ts: number; files: {path: string; name: string; size: number; updated: string}[]} | null = null;
@@ -3763,14 +3768,14 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     })
                     .join("");
             };
-            // 原「虚拟目录树」已废弃并并入虚拟文档树：内嵌到本面板，不再打开独立浮层。
+            // 「属性关系树」是虚拟文档树的内置视图：内嵌在本面板，不再有独立入口/浮层。
             const setAbstractView = (on: boolean) => {
                 abstractViewOn = on;
                 if (on) {
                     scrollEl.style.display = "none";
                     abstractEl.style.display = "flex";
                     if (!self._abstractPanel) {
-                        abstractEl.innerHTML = `<div class="syfe-mtree__deprecated"><span>虚拟目录树已废弃，功能已并入虚拟文档树</span><button class="b3-button b3-button--text" data-af-back>返回文档树</button></div><div class="syfe-mtree__abstract-host"></div>`;
+                        abstractEl.innerHTML = `<div class="syfe-mtree__subview"><span>属性关系树</span><button class="b3-button b3-button--text" data-af-back>返回文档树</button></div><div class="syfe-mtree__abstract-host"></div>`;
                         const hostEl = abstractEl.querySelector(".syfe-mtree__abstract-host") as HTMLElement;
                         const body = document.createElement("div");
                         body.className = "syfe-afolder-dock__body fn__flex-1";

@@ -1,7 +1,6 @@
-// 虚拟目录树（Abstract Folder 思源完整版）：属性驱动、多父级、树/列/Groups、
+// 属性关系树（虚拟文档树内置视图，原 Abstract Folder 能力）：属性驱动、多父级、树/列/Groups、
 // 排序、搜索、拖拽、右键菜单、关系写回与物理目录迁移。
 import {Dialog, Menu, openTab, showMessage} from "siyuan";
-import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 import {getCurrentDocId} from "../doc-properties/index";
 import {openSiyuanLink, pickLinkTarget} from "../doc-properties/link";
 import {exportMdContent} from "../api/file";
@@ -229,7 +228,7 @@ function confirmAction(title: string, message: string, okLabel = "继续"): Prom
 function panelInnerHtml(): string {
     return `<div class="syfe-afolder__hero">
                 <div>
-                    <div class="syfe-afolder__hero-title"><span class="syfe-afolder__hero-icon">${iconSvg(ABSTRACT_FOLDER_ICON_ID)}</span>虚拟目录树 <span class="syfe-afolder__hero-badge">Abstract Folder</span></div>
+                    <div class="syfe-afolder__hero-title"><span class="syfe-afolder__hero-icon">${iconSvg(ABSTRACT_FOLDER_ICON_ID)}</span>属性关系树 <span class="syfe-afolder__hero-badge">Virtual Document Tree</span></div>
                     <div class="syfe-afolder__hero-sub">思源文档属性驱动 · 多父级 · 文件即文件夹 · 不移动真实文档</div>
                 </div>
                 <div class="syfe-afolder__hero-stats" id="syfe-afolder-stats">准备读取…</div>
@@ -279,23 +278,9 @@ export interface AbstractFolderPanelHandle {
     convertFolderStructure: (kind: "to-virtual" | "to-physical") => Promise<void>;
 }
 
-let activeAbstractFolderPanel: AbstractFolderPanelHandle | null = null;
-
-/** 命令入口：复用当前已挂载的虚拟目录树面板；若未打开则先打开浮层。 */
-export function withAbstractFolderPanel(plugin: any, run: (panel: AbstractFolderPanelHandle) => void | Promise<void>): Promise<void> {
-    return Promise.resolve().then(async () => {
-        let panel: AbstractFolderPanelHandle | null | undefined = activeAbstractFolderPanel;
-        if (!panel) {
-            const dialog = openAbstractFolderDialog(plugin);
-            panel = (dialog.element as any).__syfeAfPanel as AbstractFolderPanelHandle | undefined;
-        }
-        if (panel) await run(panel);
-    });
-}
-
 /**
- * 把虚拟目录树面板挂到任意容器：Dialog 浮层、页签、独立窗口、侧边 dock 共用同一份实现。
- * root 已经带 syfe-afolder 类（Dialog 直接把内容写在 b3-dialog__content 上）时不再重复渲染。
+ * 把属性关系树面板挂到容器（虚拟文档树内嵌视图等）共用同一份实现。
+ * root 没有 syfe-afolder 类时先渲染面板内容，再以内部 .syfe-afolder 作为 host。
  */
 export function mountAbstractFolderPanel(
     plugin: any,
@@ -770,7 +755,7 @@ export function mountAbstractFolderPanel(
         const roots = visibleRoots();
         if (!roots.length) {
             mainEl.innerHTML = `${rootDropHtml()}<div class="syfe-afolder__placeholder">
-                <b>还没有可显示的虚拟目录树</b><br>
+                <b>还没有可显示的属性关系树</b><br>
                 在文档属性里添加 <code>${esc(parentPropertyKey(settings))}</code>，值为 <code>[[父文档]]</code> 或思源链接；<br>
                 也可以点「更多」→「从物理目录构建关系…」，按当前目录层级批量生成。
             </div>`;
@@ -826,7 +811,7 @@ export function mountAbstractFolderPanel(
         }
         const roots = visibleRoots();
         if (!roots.length) {
-            mainEl.innerHTML = rootDropHtml() + `<div class="syfe-afolder__placeholder">还没有可显示的虚拟目录树</div>`;
+            mainEl.innerHTML = rootDropHtml() + `<div class="syfe-afolder__placeholder">还没有可显示的属性关系树</div>`;
             return;
         }
         const columns: Array<{label: string; parentId: string; ids: string[]}> = [
@@ -950,7 +935,7 @@ export function mountAbstractFolderPanel(
         if (!node) {
             const current = getCurrentDocId();
             detailEl.innerHTML = `<div class="syfe-afolder__placeholder">
-                从左侧选择一篇文档${current ? "<br>当前文档不在虚拟目录树中" : ""}<br>
+                从左侧选择一篇文档${current ? "<br>当前文档不在属性关系树中" : ""}<br>
                 <span class="syfe-afolder__muted">关系来自思源文档属性，不会移动真实文档。</span>
             </div>`;
             return;
@@ -1068,7 +1053,7 @@ export function mountAbstractFolderPanel(
         } catch (error) {
             statusText = `扫描失败：${(error as Error)?.message || String(error)}`;
             renderStats();
-            mainEl.innerHTML = `<div class="syfe-afolder__placeholder">无法读取虚拟目录树<br><span class="syfe-afolder__muted">${esc((error as Error)?.message || String(error))}</span></div>`;
+            mainEl.innerHTML = `<div class="syfe-afolder__placeholder">无法读取属性关系树<br><span class="syfe-afolder__muted">${esc((error as Error)?.message || String(error))}</span></div>`;
         } finally {
             loading = false;
             refreshEl.disabled = false;
@@ -1191,7 +1176,7 @@ export function mountAbstractFolderPanel(
             const ok = await copyText(text);
             showMessage(ok ? "已复制文档链接" : "复制失败", 2200, ok ? "info" : "error");
         } else if (action === "delete") {
-            const ok = await confirmAction("删除文档", `确定删除「${node.title}」？文档会进入思源删除流程，无法从虚拟目录树撤销。`, "删除");
+            const ok = await confirmAction("删除文档", `确定删除「${node.title}」？文档会进入思源删除流程，无法从属性关系树撤销。`, "删除");
             if (!ok) return;
             try {
                 await deleteVirtualNode(node.id, graph);
@@ -1641,7 +1626,7 @@ export function mountAbstractFolderPanel(
     moreEl.addEventListener("click", event => {
         const rect = moreEl.getBoundingClientRect();
         const menu = new Menu();
-        menu.addItem({icon: "iconSettings", label: "虚拟目录树设置…", click: () => void openSettingsDialog()});
+        menu.addItem({icon: "iconSettings", label: "属性关系树设置…", click: () => void openSettingsDialog()});
         menu.addItem({
             icon: "iconCopy",
             label: "复制诊断信息",
@@ -1649,7 +1634,7 @@ export function mountAbstractFolderPanel(
                 void (async () => {
                     const payload = buildVirtualFolderDiagnostics(plugin, graph, settings);
                     const ok = await copyText(JSON.stringify(payload, null, 2));
-                    showMessage(ok ? "已复制虚拟目录树诊断信息" : "复制失败", 2400, ok ? "info" : "error");
+                    showMessage(ok ? "已复制属性关系树诊断信息" : "复制失败", 2400, ok ? "info" : "error");
                 })();
             },
         });
@@ -1732,14 +1717,10 @@ export function mountAbstractFolderPanel(
 
     const openSettingsDialog = () => {
         const dialogSettings = new Dialog({
-            title: "虚拟目录树设置（已废弃）",
+            title: "属性关系树设置",
             width: "720px",
             height: "680px",
             content: `<div class="b3-dialog__content syfe-afolder-settings">
-                <div class="syfe-afolder-settings__section syfe-afolder-settings__deprecated">
-                    <b>虚拟目录树已废弃</b>
-                    <div>原独立侧栏/右键/命令入口已隐藏，功能已并入「虚拟文档树」。请从虚拟文档树顶栏或「更多」菜单的「虚拟目录树（已废弃）」打开内嵌属性关系视图。</div>
-                </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>关系属性</h4>
                     <label class="syfe-afolder-settings__row"><span>父级属性名</span>
@@ -1780,12 +1761,7 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-peritem"> 同级条目轮换缩进颜色</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-autoreveal"> 切换文档时自动定位并展开当前文档</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-remember"> 记住展开/折叠状态</label>
-                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-startup"> （已废弃）启动时在虚拟文档树中打开属性关系视图</label>
-                    <label class="syfe-afolder-settings__row"><span>侧栏打开位置（重载后生效）</span>
-                        <select class="b3-select" id="af-settings-openside">
-                            <option value="left">左侧栏</option><option value="right">右侧栏</option>
-                        </select>
-                    </label>
+                    <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-startup"> 启动时在虚拟文档树中打开属性关系树</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-icons"> 显示文档图标</label>
                     <label class="syfe-afolder-settings__check"><input type="checkbox" id="af-settings-hidden"> 显示隐藏节点</label>
                     <label class="syfe-afolder-settings__row"><span>重名处理</span>
@@ -1888,7 +1864,6 @@ export function mountAbstractFolderPanel(
         const autoReveal = el.querySelector("#af-settings-autoreveal") as HTMLInputElement;
         const remember = el.querySelector("#af-settings-remember") as HTMLInputElement;
         const startup = el.querySelector("#af-settings-startup") as HTMLInputElement;
-        const openSide = el.querySelector("#af-settings-openside") as HTMLSelectElement;
         const anonymize = el.querySelector("#af-settings-anonymize") as HTMLInputElement;
         const icons = el.querySelector("#af-settings-icons") as HTMLInputElement;
         const hidden = el.querySelector("#af-settings-hidden") as HTMLInputElement;
@@ -1957,7 +1932,6 @@ export function mountAbstractFolderPanel(
         autoReveal.checked = settings.autoRevealActive;
         remember.checked = settings.rememberExpanded;
         startup.checked = settings.startupOpen;
-        openSide.value = settings.openSide;
         anonymize.checked = settings.anonymizeDebugExport;
         icons.checked = settings.showIcons;
         hidden.checked = settings.showHidden;
@@ -1973,7 +1947,7 @@ export function mountAbstractFolderPanel(
             void (async () => {
                 const ok = await confirmAction(
                     "恢复默认设置",
-                    "将所有虚拟目录树设置恢复为默认值（包含属性名、显示、排序、分组、排除路径等）。只影响插件设置，不会修改任何文档、正文或属性。",
+                    "将所有属性关系树设置恢复为默认值（包含属性名、显示、排序、分组、排除路径等）。只影响插件设置，不会修改任何文档、正文或属性。",
                     "恢复默认",
                 );
                 if (!ok) return;
@@ -1985,7 +1959,7 @@ export function mountAbstractFolderPanel(
                     } catch { /* 忽略 */ }
                     dialogSettings.destroy();
                     await onFactoryReset?.();
-                    showMessage("已恢复虚拟目录树默认设置", 2600, "info");
+                    showMessage("已恢复属性关系树默认设置", 2600, "info");
                 } catch (error) {
                     showMessage(`恢复默认失败：${(error as Error)?.message || error}`, 5000, "error");
                 }
@@ -2018,7 +1992,7 @@ export function mountAbstractFolderPanel(
                     autoRevealActive: autoReveal.checked,
                     rememberExpanded: remember.checked,
                     startupOpen: startup.checked,
-                    openSide: openSide.value === "right" ? "right" : "left",
+                    openSide: settings.openSide,
                     anonymizeDebugExport: anonymize.checked,
                     autoExpandChildren: autoExpandChildren.checked,
                     autoScrollToActiveFile: autoScroll.checked,
@@ -2140,7 +2114,7 @@ export function mountAbstractFolderPanel(
 
     const openGroupsDialog = async () => {
         const dialogGroups = new Dialog({
-            title: "虚拟目录树分组",
+            title: "属性关系树分组",
             width: "620px",
             height: "600px",
             content: `<div class="b3-dialog__content syfe-afolder-groups">
@@ -2227,7 +2201,7 @@ export function mountAbstractFolderPanel(
     const focusActiveFile = async (silent = false) => {
         const id = getCurrentDocId();
         if (!id || !graph?.nodes.has(id)) {
-            if (!silent) showMessage("当前文档不在虚拟目录树中", 2400, "info");
+            if (!silent) showMessage("当前文档不在属性关系树中", 2400, "info");
             return;
         }
         selected = id;
@@ -2249,7 +2223,7 @@ export function mountAbstractFolderPanel(
         const activeId = getCurrentDocId();
         const parentId = activeId && graph.nodes.has(activeId) ? activeId : selected;
         if (!parentId || !graph.nodes.has(parentId)) {
-            showMessage("请先打开或选择一篇虚拟目录树中的文档", 2600, "info");
+            showMessage("请先打开或选择一篇属性关系树中的文档", 2600, "info");
             return;
         }
         const title = await promptText("新建子文档", "未命名文档", "文档标题");
@@ -2269,7 +2243,7 @@ export function mountAbstractFolderPanel(
         if (!graph) return;
         const id = getCurrentDocId();
         if (!id || !graph.nodes.has(id)) {
-            showMessage("当前文档不在虚拟目录树中，无法创建分组", 2600, "info");
+            showMessage("当前文档不在属性关系树中，无法创建分组", 2600, "info");
             return;
         }
         const name = await promptText("用当前文档创建分组", titleOf(id), "分组名称");
@@ -2339,96 +2313,10 @@ export function mountAbstractFolderPanel(
             if (barHoverTimer) window.clearTimeout(barHoverTimer);
             window.removeEventListener("blur", onBarWindowBlur);
             barAuto = false;
-            if (activeAbstractFolderPanel === handle) activeAbstractFolderPanel = null;
             try {
                 plugin?.eventBus?.off?.("switch-protyle", onSwitchProtyle);
             } catch { /* 忽略 */ }
         },
     };
-    activeAbstractFolderPanel = handle;
     return handle;
-}
-
-/** 浮层入口（已废弃，仅供兼容旧 API/测试；正式入口已并入虚拟文档树内嵌视图）。 */
-export function openAbstractFolderDialog(plugin: any): Dialog {
-    const dialog = new Dialog({
-        title: "虚拟目录树（已废弃）",
-        width: "1120px",
-        height: "760px",
-        content: `<div class="b3-dialog__content syfe-afolder">${panelInnerHtml()}</div>`,
-    });
-    const panelRoot = dialog.element.querySelector(".syfe-afolder") as HTMLElement;
-    const panel = mountAbstractFolderPanel(plugin, panelRoot, {variant: "dialog"});
-    (dialog.element as any).__syfeAfPanel = panel;
-    markDialogHost(dialog, "abstractFolder", "虚拟目录树（已废弃）");
-    decorateDialogHost(plugin, dialog, {title: "虚拟目录树（已废弃）", factoryId: "abstractFolder"});
-    const disposeDialog = dialog.destroy.bind(dialog);
-    dialog.destroy = () => {
-        panel.destroy();
-        disposeDialog();
-    };
-    return dialog;
-}
-
-/** 直接打开「虚拟目录树」浮层并弹出其设置对话框。 */
-export function openAbstractFolderSettingsDialog(plugin: any): Dialog {
-    const dialog = openAbstractFolderDialog(plugin);
-    const panel = (dialog.element as any).__syfeAfPanel as AbstractFolderPanelHandle | undefined;
-    if (panel) panel.openSettings();
-    return dialog;
-}
-
-export const ABSTRACT_FOLDER_DOCK_TYPE = "siyuan-file-editor-abstract-folder-dock";
-
-/** @deprecated 独立侧栏 dock 已隐藏（不再注册）；保留配置工厂兼容旧布局/调用。 */
-export function createAbstractFolderDockConfig(plugin: any) {
-    const side = plugin?.config?.abstractFolderOpenSide === "right" ? "RightBottom" : "LeftBottom";
-    return {
-        type: ABSTRACT_FOLDER_DOCK_TYPE,
-        config: {
-            position: side as "LeftBottom" | "RightBottom",
-            size: {width: 340, height: 0},
-            icon: ABSTRACT_FOLDER_ICON_ID,
-            title: "虚拟目录树",
-            hotkey: "",
-            show: false,
-            index: 5,
-        },
-        data: {},
-        init(this: any) {
-            this.element.classList.add("syfe-afolder-dock", "fn__flex-column");
-            this.element.innerHTML = "";
-            const body = document.createElement("div");
-            body.className = "syfe-afolder-dock__body fn__flex-1";
-            this.element.appendChild(body);
-            this._afPanel = mountAbstractFolderPanel(plugin, body, {variant: "dock"});
-        },
-        destroy(this: any) {
-            this._afPanel?.destroy();
-            this._afPanel = undefined;
-        },
-    };
-}
-
-/** @deprecated 独立侧栏入口已隐藏，功能已并入「虚拟文档树」；旧启动设置改走虚拟文档树内嵌视图。 */
-export function openAbstractFolderDock(plugin: any): void {
-    try {
-        const type = ABSTRACT_FOLDER_DOCK_TYPE;
-        const name = String(plugin?.name || "");
-        const selectors = [
-            `.dock__item[data-type="${type}"]`,
-            name ? `.dock__item[data-type="${name}${type}"]` : "",
-        ].filter(Boolean);
-        const item = document.querySelector(selectors.join(",")) as HTMLElement | null;
-        if (item) {
-            if (!item.classList.contains("dock__item--active")) item.click();
-            return;
-        }
-    } catch { /* 忽略查找异常 */ }
-    openAbstractFolderDialog(plugin);
-}
-
-/** @deprecated 独立入口已隐藏，功能已并入「虚拟文档树」内嵌属性关系视图；保留空实现兼容旧调用。 */
-export function registerAbstractFolderMenu(_plugin: any): void {
-    /* 入口已隐藏 */
 }

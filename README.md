@@ -8,6 +8,11 @@
 
 ## 功能 / Features
 
+- **0.6.404 虚拟目录树功能完全并入虚拟文档树并删除独立入口**：
+  - **品牌与视图（`src/components/abstract-folder-dialog.ts`、`src/dock/mount-tree-dock.ts`、`src/index.scss`）**：原「虚拟目录树」正式改名为「属性关系树」，作为虚拟文档树的内置正常视图；删除「已废弃」横幅/提示与全部「虚拟目录树」用户可见文案，内嵌视图顶部改为「属性关系树 / 返回文档树」中性标题栏，设置对话框标题改为「属性关系树设置」，启动项文案改为「启动时在虚拟文档树中打开属性关系树」。
+  - **独立入口清理（`src/components/abstract-folder-dialog.ts`、`src/index.ts`、`src/i18n/*.json`）**：移除独立浮层/设置对话框/侧栏 dock/思源右键菜单的导出与注册（`openAbstractFolderDialog`、`openAbstractFolderSettingsDialog`、`ABSTRACT_FOLDER_DOCK_TYPE`、`createAbstractFolderDockConfig`、`openAbstractFolderDock`、`registerAbstractFolderMenu`），移除插件方法 `openAbstractFolder()` / `openAbstractFolderSettings()`，移除设置页原「虚拟目录树（已废弃）」行及 10 个旧命令 i18n 文案；全部属性关系树能力（多父级、树/列视图、Groups、排序、搜索、拖拽、创建/重命名/删除、物理/虚拟互转）保留在虚拟文档树内。
+  - **工具栏迁移（`src/dock/mount-tree-dock.ts`）**：工具栏按钮名称改为「属性关系树」，从默认收进「更多」列表移除；`TOOLBAR_CFG_VERSION` 升至 3 并修复 `loadToolbarCfg` 保存/读取 `ver` 的问题，旧 v1/v2 配置自动迁移并把属性关系树按钮放回顶栏。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；测试库加载 0.6.404 后插件实例不再暴露 `openAbstractFolder` / `openAbstractFolderSettings`，侧栏独立抽象目录树 dock 数量为 0，`window.syfePlugin.commands` 无 abstractFolder 相关命令，设置页正文无「虚拟目录树」；打开虚拟文档树面板，顶栏直接显示「属性关系树」按钮（`data-action="abstract-folder"`），点击后 `.syfe-mtree__abstract` 显示为 flex、内嵌 `.syfe-afolder` 正常渲染文档树、原树滚动区隐藏，顶部标题栏为「属性关系树 / 返回文档树」（无「已废弃」文案），主视图 hero 标题为「属性关系树」；点击「返回文档树」后内嵌面板销毁、原树恢复，全页文本检查无「虚拟目录树」「已废弃」。
 - **0.6.403 隐藏「虚拟目录树」独立入口、标记废弃并并入「虚拟文档树」**：
   - **入口隐藏（`src/index.ts`）**：桌面端与移动端不再注册独立的「虚拟目录树」侧栏 dock；不再挂载思源文档树右键「虚拟目录树…」菜单；移除命令面板中的 10 个独立虚拟目录树命令（打开面板/设置/聚焦搜索/清除分组/聚焦当前/创建分组/新建子文档/管理分组/物理→虚拟/虚拟→物理）。原有的 `abstractFolderStartupOpen` 设置改为启动时自动打开虚拟文档树并切到内嵌属性关系视图。
   - **废弃标记（`src/components/abstract-folder-dialog.ts`、`src/index.ts`、`src/index.scss`）**：设置页原入口改为「虚拟目录树（已废弃）」说明与「在虚拟文档树中打开…」按钮；旧浮层/设置对话框标题与设置页顶部废弃提示；工具栏/更多菜单入口、启动设置项及内嵌视图横幅均标注「已废弃，功能已并入虚拟文档树」。
