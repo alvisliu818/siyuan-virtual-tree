@@ -550,6 +550,9 @@ export interface MountTarget {
     kind?: MountKind;     // 挂载项类型(菜单渲染图片缩略图用;顶层无)
     targetId?: string;    // kind=doc/notebook/block 的目标块 id
     img?: MountItemImage; // kind=block 且单图:挂载时的图片快照(菜单首开即显缩略图)
+    path?: string;        // kind=file:挂载路径(菜单按虚拟树同款图标渲染)
+    isDir?: boolean;      // kind=file:是否文件夹
+    hasChildren?: boolean; // kind=doc:是否有子挂载/子文档(决定默认文档/文件夹图标)
 }
 
 export function listMountTargets(): MountTarget[] {
@@ -560,7 +563,16 @@ export function listMountTargets(): MountTarget[] {
             // 缩略图由菜单读挂载项快照(components/mount-menu.ts),标签里不写图片文字
             const tail = it.name || (it.kind === "block" ? (it.targetId || "") : "");
             const t = [...trail, tail];
-            out.push({uid: it.uid, label: t.join(" / "), kind: it.kind, targetId: it.targetId, img: it.img});
+            out.push({
+                uid: it.uid,
+                label: t.join(" / "),
+                kind: it.kind,
+                targetId: it.targetId,
+                img: it.img,
+                path: it.path,
+                isDir: it.isDir,
+                hasChildren: !!(it.children && it.children.length),
+            });
             walk(it.children || [], t);
         }
     };

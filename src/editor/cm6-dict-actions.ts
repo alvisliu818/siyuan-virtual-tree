@@ -80,19 +80,23 @@ export function cm6DictSelectionMenu(): Extension {
             event.stopPropagation();
             const menu = new Menu();
             menu.addItem({
+                icon: "iconSearch",
                 label: `查词：${word}`,
                 click: () => openDictDialog(word, line),
             });
             menu.addItem({
+                icon: "iconBookmark",
                 label: "加入生词本",
                 click: () => void addTermToWordbook(word, line),
             });
             menu.addSeparator();
             menu.addItem({
+                icon: "iconLanguage",
                 label: "AI 翻译",
                 click: () => { openFleurAiDialog((window as any).syfePlugin, "translate", raw, line); },
             });
             menu.addItem({
+                icon: "iconSparkles",
                 label: "AI 详解",
                 click: () => { openFleurAiDialog((window as any).syfePlugin, "detail", raw, line); },
             });
@@ -107,7 +111,7 @@ export function cm6DictSelectionMenu(): Extension {
             const foldItems = foldAnywhereMenuItems(view);
             if (foldItems) {
                 menu.addSeparator();
-                menu.addItem({label: "任意位置折叠", submenu: foldItems as any});
+                menu.addItem({icon: "iconFoldUnFold", label: "任意位置折叠", submenu: foldItems as any});
             }
             menu.open({x: event.clientX, y: event.clientY});
             return true;

@@ -5,12 +5,16 @@
 // 注意:本文件**不要 import ./file-tree**(它 import 了本文件,会成环);
 // 需要「挂载思源文档…」选择器的地方(mount-tree-dock)直接引 file-tree 的 pickMountTargetDialog。
 import {Menu, Dialog, showMessage} from "siyuan";
-import {addMountItem, listMountTargets, hasMounted, getRoots, findMountItem, refreshBlockMountImages, MountItem, MountKind} from "../mount-tree";
+import {addMountItem, listMountTargets, hasMounted, getRoots, findMountItem, refreshBlockMountImages, MountItem, MountKind, MountTarget} from "../mount-tree";
 import {readDir, querySQL} from "../api/file";
 import {basename, dirname, normalizePath, SIYUAN_ROOT} from "../utils/path";
 import {showOpenDialog} from "../utils/open-dialog";
 import {getNativeRequire} from "../utils/native-require";
 import {getBlock, blockTitle} from "../utils/blocks";
+import {fileIconHTML, folderIconHTML} from "../utils/icons";
+import {docTreeIconHTML, cachedDocIcon} from "../utils/siyuan-icon";
+import {isWeblinkPath, isBmarksPath} from "../utils/link-mount";
+import {isActionPath, actionSpecOf} from "../utils/action-mount";
 
 export interface MountPayload {
     kind: MountKind;
@@ -41,6 +45,37 @@ function escapeHTML(s: string): string {
     return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+// 菜单图标统一用思源内置 icon id / 自带 SVG;虚拟树的图标 HTML 换菜单图标类名即可复用
+function menuIconSVG(icon: string): string {
+    return `<svg class="b3-menu__icon"><use xlink:href="#${icon}"></use></svg>`;
+}
+
+function asMenuIconHTML(html: string): string {
+    return String(html || "").replace(/class="[^"]*"/, 'class="b3-menu__icon"');
+}
+
+// 挂载目标项的图标与虚拟文档树里对应行保持一致:
+// 顶层=根图标;文件/文件夹=虚拟树文件/文件夹图标(含动作/外链);
+// 思源文档/笔记本=文档树图标(自定义 emoji 优先,否则按子项有无选文档/文件夹/笔记本)
+function targetIconHTML(t: MountTarget): string {
+    if (!t.uid) return menuIconSVG("iconFilesRoot");
+    if (t.kind === "file") {
+        const p = t.path || "";
+        const act = isActionPath(p) ? actionSpecOf(p) : null;
+        if (act) return menuIconSVG(act.type === "shell" ? "iconTerminal" : "iconCode");
+        if (isWeblinkPath(p) || isBmarksPath(p)) return menuIconSVG("iconLink");
+        const name = basename(p) || t.label;
+        return asMenuIconHTML(t.isDir ? folderIconHTML(name, false) : fileIconHTML(name));
+    }
+    if (t.kind === "block") return menuIconSVG("iconEdit");
+    if (t.kind === "notebook" || t.kind === "doc") {
+        const custom = t.targetId ? cachedDocIcon(t.targetId) || "" : "";
+        const fallback = t.kind === "notebook" ? "notebook" : (t.hasChildren ? "folder" : "file");
+        return asMenuIconHTML(docTreeIconHTML(custom, fallback));
+    }
+    return menuIconSVG("iconFile");
+}
+
 // 可选挂载位置的菜单项(已挂过的打勾)。
 // 图片块挂载项按用户要求**不显示缩略图**:显示名(标题→提示文本,都没有退块 id)
 // 在挂载时/刷新时已写进 item.name,listMountTargets 的标签尾巴就是它,这里直接渲染。
@@ -49,6 +84,7 @@ function targetItems(plugin: any, payload: MountPayload) {
     // 加载挂载树时也会刷一次,这里主要是兜住会话中的改动
     void refreshBlockMountImages();
     return listMountTargets().map(t => ({
+        iconHTML: targetIconHTML(t),
         label: escapeHTML(t.label) + (hasMounted(t.uid, payload.kind, payload.path, payload.targetId) ? " ✓" : ""),
         click: () => {
             void mountPayload(plugin, payload, t.uid);

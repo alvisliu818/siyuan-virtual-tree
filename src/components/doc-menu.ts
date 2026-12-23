@@ -31,7 +31,8 @@ export interface IDocMenuPlugin {
 }
 
 export interface DocMenuItem {
-    icon?: string;
+    // 开发约束:所有右键菜单项都必须带图标(用思源内置图标 ID;自带 SVG 走 iconHTML)
+    icon: string;
     label: string;
     click: () => void;
 }
@@ -211,6 +212,7 @@ async function moveDocTargetDialog(docId: string, name: string, after: () => voi
 function copySubMenuItems(docId: string, onAfter?: () => void): DocMenuItem[] {
     return [
         {
+            icon: "iconRef",
             label: lang("copyBlockRef", "复制块引用"),
             click: () => void (async () => {
                 try {
@@ -222,14 +224,17 @@ function copySubMenuItems(docId: string, onAfter?: () => void): DocMenuItem[] {
             })(),
         },
         {
+            icon: "iconInclude",
             label: lang("copyBlockEmbed", "复制块嵌入"),
             click: () => void copyWithToast(`{{select * from blocks where id='${docId}'}}`, "块嵌入已复制"),
         },
         {
+            icon: "iconLink",
             label: lang("copyProtocol", "复制思源链接"),
             click: () => void copyWithToast(`siyuan://blocks/${docId}`, "思源链接已复制"),
         },
         {
+            icon: "iconMarkdown",
             label: lang("copyProtocolInMd", "复制 Markdown 链接"),
             click: () => void (async () => {
                 try {
@@ -242,6 +247,7 @@ function copySubMenuItems(docId: string, onAfter?: () => void): DocMenuItem[] {
             })(),
         },
         {
+            icon: "iconRoute",
             label: lang("copyHPath", "复制 HPath"),
             click: () => void (async () => {
                 try {
@@ -252,10 +258,12 @@ function copySubMenuItems(docId: string, onAfter?: () => void): DocMenuItem[] {
             })(),
         },
         {
+            icon: "iconCopy",
             label: lang("copyID", "复制 ID"),
             click: () => void copyWithToast(docId, "文档 ID 已复制"),
         },
         {
+            icon: "iconFiles",
             label: lang("duplicateCopy", "复制副本"),
             click: () => {
                 void duplicateDoc(docId).then(() => {
@@ -265,6 +273,7 @@ function copySubMenuItems(docId: string, onAfter?: () => void): DocMenuItem[] {
             },
         },
         {
+            icon: "iconListTree",
             label: lang("duplicateDocTree", "复制文档树"),
             click: () => {
                 void duplicateDocTree(docId).then(() => {
@@ -399,6 +408,7 @@ export function showDocMenu(opts: {
         label: lang("export", "导出"),
         submenu: [
             {
+                icon: "iconMarkdown",
                 label: "Markdown .md",
                 click: () => {
                     void (async () => {
@@ -418,10 +428,12 @@ export function showDocMenu(opts: {
         label: lang("import", "导入"),
         submenu: [
             {
+                icon: "iconMarkdown",
                 label: "Markdown 文档",
                 click: () => void importInto(docId, false, after),
             },
             {
+                icon: "iconFolder",
                 label: "Markdown 文件夹",
                 click: () => void importInto(docId, true, after),
             },

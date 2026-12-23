@@ -203,7 +203,7 @@ export async function openPythonEnvPicker(input: HTMLInputElement, anchor: HTMLE
     };
 
     menu.addItem({
-        iconHTML: "",
+        icon: "iconCode",
         label: (cur === "" ? "✓ " : "") + "自动检测(默认)",
         click: () => apply(""),
     });
@@ -212,14 +212,14 @@ export async function openPythonEnvPicker(input: HTMLInputElement, anchor: HTMLE
         const isCur = cur === e.path.toLowerCase();
         const ver = e.version ? ` · ${e.version}` : "";
         menu.addItem({
-            iconHTML: "",
+            icon: "iconTerminal",
             label: (isCur ? "✓ " : "") + `${e.name}${ver} · ${e.path}`,
             click: () => apply(e.path),
         });
     }
     menu.addSeparator();
     menu.addItem({
-        iconHTML: "",
+        icon: "iconEdit",
         label: "手动输入路径…",
         click: () => {
             input.focus();

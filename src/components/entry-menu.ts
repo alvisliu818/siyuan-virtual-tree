@@ -164,7 +164,7 @@ export function showEntryMenu(opts: {
     target: EntryTarget;
     plugin: IPluginForEntryMenu;
     removable?: boolean;
-    extra?: Array<{icon?: string; label: string; click: () => void}>;
+    extra?: Array<{icon: string; label: string; click: () => void}>;
 }): void {
     const {target, plugin, removable, extra} = opts;
     const menu = new Menu();
@@ -188,10 +188,11 @@ export function showEntryMenu(opts: {
             click: () => openFileTab(plugin as any, target.path!),
         });
         menu.addItem({
+            icon: "iconSplitLR",
             label: "分栏打开",
             submenu: [
-                {label: "在右侧分栏打开", click: () => plugin.openFileSplit(target.path!, "right")},
-                {label: "在下方分栏打开", click: () => plugin.openFileSplit(target.path!, "bottom")},
+                {icon: "iconLayoutRight", label: "在右侧分栏打开", click: () => plugin.openFileSplit(target.path!, "right")},
+                {icon: "iconLayoutBottom", label: "在下方分栏打开", click: () => plugin.openFileSplit(target.path!, "bottom")},
             ],
         });
         menu.addSeparator();

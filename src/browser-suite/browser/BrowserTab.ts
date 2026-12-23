@@ -2080,7 +2080,7 @@ export class BrowserTab {
         if (selText) {
             menu.addItem({
                 id: "annotateSelection",
-                iconHTML: "",
+                icon: "iconEdit",
                 label: this.deps.i18n.annotateSelection || "标注选中文字",
                 click: () => {
                     this.annotation!.create(this.webview, url, this.controller.getCurrentTitle(), { quote: selText });
@@ -2089,7 +2089,7 @@ export class BrowserTab {
         }
         menu.addItem({
             id: "annotateRect",
-            iconHTML: "",
+            icon: "iconSelect",
             label: this.deps.i18n.annotateRect || "框选标注（截图区域）",
             click: () => {
                 this.annotation!.beginCapture(this.webview, url);
@@ -2097,7 +2097,7 @@ export class BrowserTab {
         });
         menu.addItem({
             id: "annotatePage",
-            iconHTML: "",
+            icon: "iconFileText",
             label: this.deps.i18n.annotatePage || "标注此页（无选区）",
             click: () => {
                 this.annotation!.create(this.webview, url, this.controller.getCurrentTitle(), {});
@@ -2105,7 +2105,7 @@ export class BrowserTab {
         });
         menu.addItem({
             id: "openAnnotationDoc",
-            iconHTML: "",
+            icon: "iconOpen",
             label: this.deps.i18n.openAnnotationDoc || "打开标注文档",
             click: () => {
                 void this.annotation!.openDoc(url);
@@ -2113,7 +2113,7 @@ export class BrowserTab {
         });
         menu.addItem({
             id: "annListFloat",
-            iconHTML: "",
+            icon: "iconList",
             label: this.deps.i18n.annListFloat || "本页标注列表（浮动窗）",
             click: () => {
                 this.annotation!.openListFloat(this.webview, url);
@@ -2121,7 +2121,7 @@ export class BrowserTab {
         });
         menu.addItem({
             id: "toggleAnnHighlights",
-            iconHTML: "",
+            icon: hlHidden ? "iconEye" : "iconEyeoff",
             label: hlHidden
                 ? (this.deps.i18n.showAnnHighlights || "显示高亮")
                 : (this.deps.i18n.hideAnnHighlights || "隐藏高亮"),
@@ -2140,7 +2140,7 @@ export class BrowserTab {
         const showInline = !!this.settings.showAnnInline;
         menu.addItem({
             id: "toggleAnnInline",
-            iconHTML: "",
+            icon: "iconFont",
             label: showInline ? (this.deps.i18n.hideAnnInline || "隐藏标注小字") : (this.deps.i18n.showAnnInline || "显示标注小字"),
             click: () => {
                 void this.deps.settings.save({ showAnnInline: !showInline });
@@ -2170,7 +2170,7 @@ export class BrowserTab {
             trackBrowserMenu(menu);
             menu.addItem({
                 id: "settings",
-                iconHTML: "",
+                icon: "iconSettings",
                 label: this.deps.i18n.settings,
                 click: () => {
                     try {
@@ -2200,7 +2200,7 @@ export class BrowserTab {
             });
             menu.addItem({
                 id: "history",
-                iconHTML: "",
+                icon: "iconHistory",
                 label: this.deps.i18n.history,
                 click: () => {
                     document.dispatchEvent(new CustomEvent("sy-browser-open-dock", { detail: { type: "history" } }));
@@ -2208,7 +2208,7 @@ export class BrowserTab {
             });
             menu.addItem({
                 id: "bookmarks",
-                iconHTML: "",
+                icon: "iconBookmarks",
                 label: this.deps.i18n.bookmarks,
                 click: () => {
                     document.dispatchEvent(new CustomEvent("sy-browser-open-dock", { detail: { type: "bookmarks" } }));
@@ -2216,7 +2216,7 @@ export class BrowserTab {
             });
             menu.addItem({
                 id: "downloads",
-                iconHTML: "",
+                icon: "iconDownload",
                 label: this.deps.i18n.downloads,
                 click: () => {
                     document.dispatchEvent(new CustomEvent("sy-browser-open-dock", { detail: { type: "downloads" } }));
@@ -2225,7 +2225,7 @@ export class BrowserTab {
             menu.addSeparator();
             menu.addItem({
                 id: "inspect",
-                iconHTML: "",
+                icon: "iconBug",
                 label: this.deps.i18n.inspect,
                 click: () => {
                     try {

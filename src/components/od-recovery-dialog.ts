@@ -87,7 +87,7 @@ export function openOdRecoveryDialog(plugin: any): void {
             const days = Math.max(0, Math.ceil((e.ts + 30 * 24 * 60 * 60 * 1000 - Date.now()) / 86_400_000));
             const badge = e.type === "remote" ? "云端删除" : e.label;
             return `<div class="syfe-odrecovery__row">
-                <svg class="syfe-odrecovery__icon"><use xlink:href="#iconTrash"></use></svg>
+                <svg class="syfe-odrecovery__icon"><use xlink:href="#iconTrashcan"></use></svg>
                 <div class="syfe-odrecovery__main">
                     <div class="syfe-odrecovery__path" title="${esc(e.path)}">${esc(e.path)}</div>
                     <div class="syfe-odrecovery__meta">

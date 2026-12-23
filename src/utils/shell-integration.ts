@@ -212,6 +212,7 @@ function attachShellSubmenu(
             label: "Shell 命令",
             type: "submenu",
             submenu: commands.map(c => ({
+                icon: "iconTerminal",
                 label: c.alias || c.name || "Shell 命令",
                 click: () => {
                     void (async () => {

@@ -135,7 +135,7 @@ export function cm6CustomEditorMenu(isReadOnly: () => boolean): Extension {
             }
             if (foldItems) {
                 menu.addSeparator();
-                menu.addItem({label: "任意位置折叠", submenu: foldItems as any});
+                menu.addItem({icon: "iconFoldUnFold", label: "任意位置折叠", submenu: foldItems as any});
             }
             menu.open({x: event.clientX, y: event.clientY});
             return true;

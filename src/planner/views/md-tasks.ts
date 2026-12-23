@@ -1272,16 +1272,24 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         ev.preventDefault();
         const today = todayKey();
         const menu = new Menu();
-        menu.addItem({label: "打开源文件", click: () => openTaskSource(task)});
+        menu.addItem({icon: "iconOpen", label: "打开源文件", click: () => openTaskSource(task)});
         menu.addSeparator();
         const nextDone = task.status !== "done";
         menu.addItem({
+            icon: nextDone ? "iconCheck" : "iconUncheck",
             label: nextDone ? "标记完成" : "标记未完成",
             click: () => void mutate(task, raw => toggleMdTaskComplete(raw, nextDone, state.settings.doneDate ? today : ""), nextDone ? "已完成" : "已恢复", {spawnRecurring: nextDone}),
         });
         const statusItems: Array<[MdTaskStatus, string]> = [["todo", "待办"], ["doing", "进行中"], ["done", "已完成"], ["cancelled", "已取消"]];
+        const statusIcons: Record<MdTaskStatus, string> = {
+            todo: "iconList",
+            doing: "iconTaskInProgress",
+            done: "iconCheck",
+            cancelled: "iconClose",
+        };
         for (const [status, label] of statusItems) {
             menu.addItem({
+                icon: statusIcons[status],
                 label: `状态：${label}`,
                 click: () => void mutate(task, raw => setMdTaskStatus(raw, status, state.settings.doneDate ? today : ""), `已设为${label}`, {spawnRecurring: status === "done"}),
             });
@@ -1294,11 +1302,13 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         ];
         for (const [label, date] of dueItems) {
             menu.addItem({
+                icon: "iconCalendar",
                 label: `到期：${label}`,
                 click: () => void mutate(task, raw => setMdTaskDue(raw, date), `已设为${label}到期`),
             });
         }
         menu.addItem({
+            icon: "iconClose",
             label: "清除到期日",
             click: () => void mutate(task, raw => setMdTaskDue(raw, null), "已清除到期日"),
         });
@@ -1308,20 +1318,24 @@ export function renderMdTasksView(ctx: ViewCtx): void {
         ];
         for (const [priority, label] of priorities) {
             menu.addItem({
+                icon: "iconFlag",
                 label: `优先级：${label}`,
                 click: () => void mutate(task, raw => setMdTaskPriority(raw, priority), `优先级：${label}`),
             });
         }
         menu.addItem({
+            icon: "iconClose",
             label: "清除优先级",
             click: () => void mutate(task, raw => setMdTaskPriority(raw, null), "已清除优先级"),
         });
         menu.addSeparator();
         menu.addItem({
+            icon: "iconAddDoc",
             label: "从任务新建笔记",
             click: () => void createNoteFromTask(task, plugin),
         });
         menu.addItem({
+            icon: "iconCopy",
             label: "复制任务",
             click: () => {
                 void navigator.clipboard.writeText(task.raw).then(

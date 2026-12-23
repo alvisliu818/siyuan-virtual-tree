@@ -30,7 +30,7 @@ export function menuItemApplies(item: CustomMenuItem, isDir: boolean): boolean {
 export function normalizeIconName(raw?: string): string {
     const value = String(raw || "").trim().replace(/^#/, "");
     if (/^icon[A-Za-z0-9_-]+$/.test(value)) return value;
-    return "iconFunction";
+    return "iconZap";
 }
 
 // 颜色只接受 #rgb / #rrggbb,其余按空处理(用主题默认色)。

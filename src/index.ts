@@ -6347,7 +6347,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         menu.addSeparator();
         menu.addItem({
-            icon: "iconTrash",
+            icon: "iconTrashcan",
             label: "同步回收站…",
             click: () => openOdRecoveryDialog(this),
         });

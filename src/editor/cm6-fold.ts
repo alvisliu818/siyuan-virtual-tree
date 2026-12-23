@@ -482,11 +482,12 @@ export function foldAnywhereMenuItems(view: EditorView): any[] | null {
     const sel = view.state.selection.main;
     const items: any[] = [];
     if (!readOnly && !sel.empty) {
-        items.push({label: "折叠所选文本", click: () => foldAnywhereSelection(view)});
+        items.push({icon: "iconContract", label: "折叠所选文本", click: () => foldAnywhereSelection(view)});
     }
     const atCursor = rangesAtCursor(view);
     if (atCursor.length) {
         items.push({
+            icon: "iconFoldUnFold",
             label: atCursor.some(r => isFolded(view, r)) ? "展开光标所在标记区域" : "折叠光标所在标记区域",
             click: () => {
                 if (atCursor.some(r => isFolded(view, r))) unfoldAnywhereAtCursor(view);
@@ -495,18 +496,18 @@ export function foldAnywhereMenuItems(view: EditorView): any[] | null {
         });
     }
     if (!readOnly) {
-        items.push({label: "标记为起点", click: () => void insertFoldAnywhereMarker(view, cfg.startMarker)});
-        items.push({label: "标记为终点", click: () => void insertFoldAnywhereMarker(view, cfg.endMarker)});
+        items.push({icon: "iconFlag", label: "标记为起点", click: () => void insertFoldAnywhereMarker(view, cfg.startMarker)});
+        items.push({icon: "iconFlag", label: "标记为终点", click: () => void insertFoldAnywhereMarker(view, cfg.endMarker)});
     }
     const ranges = getMarkerRanges(view.state);
     if (ranges.length) {
-        items.push({label: "折叠全部标记区域", click: () => void foldAnywhereAllMarkerRegions(view)});
+        items.push({icon: "iconFoldUnFold", label: "折叠全部标记区域", click: () => void foldAnywhereAllMarkerRegions(view)});
     }
     if (!readOnly) {
         const text = view.state.doc.toString();
         const markers = [cfg.startMarker, cfg.endMarker, cfg.lineFoldMarker, cfg.lineFoldEndMarker].filter(Boolean);
         if (markers.some(m => text.includes(m))) {
-            items.push({label: "移除全部标记", click: () => void removeFoldAnywhereMarkers(view)});
+            items.push({icon: "iconTrashcan", label: "移除全部标记", click: () => void removeFoldAnywhereMarkers(view)});
         }
     }
     return items.length ? items : null;
@@ -594,11 +595,12 @@ class FoldMarkerWidget extends WidgetType {
             const menu = new Menu();
             const range = this.pairedRange(view);
             menu.addItem({
+                icon: "iconFoldUnFold",
                 label: range && isFolded(view, range) ? "展开此标记区域" : "折叠此标记区域",
                 click: () => this.toggleFold(view),
             });
             if (!view.state.readOnly) {
-                menu.addItem({label: "移除该标记", click: () => this.remove(view)});
+                menu.addItem({icon: "iconTrashcan", label: "移除该标记", click: () => this.remove(view)});
             }
             menu.open({x: event.clientX, y: event.clientY});
         });

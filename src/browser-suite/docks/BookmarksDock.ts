@@ -121,20 +121,20 @@ export class BookmarksDock {
         if (item.url) {
             menu.addItem({
                 id: "open",
-                iconHTML: "",
+                icon: "iconOpen",
                 label: this.i18n.open,
                 click: () => this.openUrl(item.url),
             });
         }
         menu.addItem({
             id: "edit",
-            iconHTML: "",
+            icon: "iconEdit",
             label: this.i18n.edit,
             click: () => this.onEdit(item),
         });
         menu.addItem({
             id: "addTag",
-            iconHTML: "",
+            icon: "iconTag",
             label: this.i18n.addTag || "添加标签",
             click: () => this.onAddTag(item),
         });
@@ -143,7 +143,7 @@ export class BookmarksDock {
             for (const t of item.tags) {
                 menu.addItem({
                     id: "rmtag-" + t,
-                    iconHTML: "",
+                    icon: "iconTag",
                     label: (this.i18n.removeTag || "移除标签") + ": " + t,
                     click: () => this.store.removeTag(item.id, t),
                 });
@@ -152,7 +152,7 @@ export class BookmarksDock {
         menu.addSeparator();
         menu.addItem({
             id: "delete",
-            iconHTML: "",
+            icon: "iconTrashcan",
             label: this.i18n.delete,
             click: () => {
                 confirm("⚠", this.i18n.delete + " " + item.title + "?", async () => {

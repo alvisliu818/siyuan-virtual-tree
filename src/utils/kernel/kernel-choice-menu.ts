@@ -54,7 +54,7 @@ export async function openKernelChoiceMenu(opts: KernelChoiceMenuOpts): Promise<
 
     const builtinOn = !cur || cur.kind === "syfe";
     menu.addItem({
-        iconHTML: "",
+        icon: "iconPlay",
         label: (builtinOn ? "✓ " : "") + "内置 Python 内核",
         click: () => pick({kind: "syfe"}, "已切换到内置 Python 内核"),
     });
@@ -67,7 +67,7 @@ export async function openKernelChoiceMenu(opts: KernelChoiceMenuOpts): Promise<
         specs = [];
     }
     if (specs.length === 0) {
-        menu.addItem({iconHTML: "", label: "(未检测到 Jupyter kernelspec)", click: () => {}});
+        menu.addItem({icon: "iconInfo", label: "(未检测到 Jupyter kernelspec)", click: () => {}});
     } else {
         for (const spec of specs) {
             const isCur = cur?.kind === "jupyter" && cur.specName === spec.name;
@@ -76,7 +76,7 @@ export async function openKernelChoiceMenu(opts: KernelChoiceMenuOpts): Promise<
             const display = spec.displayName || spec.name;
             const label = display.startsWith("conda:") ? display : `Jupyter · ${display}`;
             menu.addItem({
-                iconHTML: "",
+                icon: "iconTerminal",
                 label: (isCur ? "✓ " : "") + label,
                 click: () => pick(
                     {kind: "jupyter", specName: spec.name, specResourceDir: spec.resourceDir},
@@ -88,7 +88,6 @@ export async function openKernelChoiceMenu(opts: KernelChoiceMenuOpts): Promise<
 
     menu.addSeparator();
     menu.addItem({
-        iconHTML: "",
         icon: "iconRefresh",
         label: "重启当前内核",
         click: () => {

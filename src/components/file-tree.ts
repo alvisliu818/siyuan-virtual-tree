@@ -1516,10 +1516,11 @@ export function showFileTreeMenu(
         }
         if (!isDir && actions.openFileSplit) {
             menu.addItem({
+                icon: "iconSplitLR",
                 label: "分栏打开",
                 submenu: [
-                    {label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
-                    {label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
+                    {icon: "iconLayoutRight", label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
+                    {icon: "iconLayoutBottom", label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
                 ],
             });
         }
@@ -1538,7 +1539,7 @@ export function showFileTreeMenu(
         });
         if (!isDir && /\.svg$/i.test(path) && !/\.drawio\.svg$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
-                icon: "iconDraw",
+                icon: "iconRefresh",
                 label: "迁移旧版 Draw.io SVG…",
                 click: () => void openLegacyDrawioMigrationDialog(() => {
                     void refreshPath(rootEl, dirname(path), rootPath);
@@ -1548,7 +1549,7 @@ export function showFileTreeMenu(
         }
         if (!isDir && /\.(drawio|dio|drawio\.svg|drawio\.png)$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
-                icon: "iconDraw",
+                icon: "iconPreview",
                 label: "预览 Draw.io…",
                 click: () => openDrawioFilePreview(path),
             });
@@ -1803,7 +1804,7 @@ export function showFileTreeMenu(
     // 放在一级菜单而非「打开方式」里:手机端长按菜单本来就短,少一层更顺手。
     if (!isDir && canShareWithOtherApps()) {
         menu.addItem({
-            icon: "iconShare",
+            icon: "iconSend",
             label: "分享到其他应用",
             click: () => void shareFileToOtherApps(path),
         });
@@ -1826,10 +1827,11 @@ export function showFileTreeMenu(
     // 分栏打开:在右侧/下方以分栏方式打开文件(支持同时查看多个文件)
     if (!isDir && actions.openFileSplit) {
         menu.addItem({
+            icon: "iconSplitLR",
             label: "分栏打开",
             submenu: [
-                {label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
-                {label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
+                {icon: "iconLayoutRight", label: "在右侧分栏打开", click: () => actions.openFileSplit!(path, "right")},
+                {icon: "iconLayoutBottom", label: "在下方分栏打开", click: () => actions.openFileSplit!(path, "bottom")},
             ],
         });
     }
@@ -1927,7 +1929,7 @@ export function showFileTreeMenu(
         // 新建 Excalidraw：直接落到当前右键目录，避免只能从设置页建到根目录
         if (!isRemotePath(path) && !isVirtualPath(path)) {
             menu.addItem({
-                icon: "iconDraw",
+                icon: "iconEdit",
                 label: "新建 Excalidraw 绘图…",
                 click: () => void createNewExcalidraw(actions.plugin, path),
             });

@@ -98,13 +98,13 @@ export class HistoryDock {
             if (!menu) return;
             menu.addItem({
                 id: "open",
-                iconHTML: "",
+                icon: "iconOpen",
                 label: this.i18n.open,
                 click: () => this.openUrl(entry.url),
             });
             menu.addItem({
                 id: "delete",
-                iconHTML: "",
+                icon: "iconTrashcan",
                 label: this.i18n.delete,
                 click: () => this.store.remove(entry.url),
             });

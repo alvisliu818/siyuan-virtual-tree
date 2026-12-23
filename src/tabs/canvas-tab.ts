@@ -2377,6 +2377,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         if (readOnly) return;
                         const menu = new Menu("syfe-canvas-edge-menu");
                         menu.addItem({
+                            icon: "iconEdit",
                             id: "edge-label",
                             label: "编辑连线标签…",
                             click: () => void promptCanvasInput("编辑连线标签", "输入连线标签，留空则删除", edge.label || "").then((v) => {
@@ -2390,6 +2391,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         });
                         const edgeFloating = edgeFloatingState(edge);
                         menu.addItem({
+                            icon: "iconMove",
                             id: "edge-from-floating", label: "起点自动选择连接侧", checked: edgeFloating.from,
                             click: () => {
                                 const cur = edgeFloatingState(edge);
@@ -2399,6 +2401,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             },
                         });
                         menu.addItem({
+                            icon: "iconMove",
                             id: "edge-to-floating", label: "终点自动选择连接侧", checked: edgeFloating.to,
                             click: () => {
                                 const cur = edgeFloatingState(edge);
@@ -2808,23 +2811,23 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             renderAll();
                         }
                         const menu = new Menu("syfe-canvas-node-menu");
-                        menu.addItem({id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
-                        menu.addItem({id: "copy-nodes", label: "复制选中（Ctrl/Cmd+C）", click: () => copySelectionToClipboard()});
-                        menu.addItem({id: "cut-nodes", label: "剪切选中（Ctrl/Cmd+X）", click: () => cutSelection()});
+                        menu.addItem({icon: "iconCopy", id: "duplicate", label: "复制节点", click: () => duplicateSelection()});
+                        menu.addItem({icon: "iconCopy", id: "copy-nodes", label: "复制选中（Ctrl/Cmd+C）", click: () => copySelectionToClipboard()});
+                        menu.addItem({icon: "iconCut", id: "cut-nodes", label: "剪切选中（Ctrl/Cmd+X）", click: () => cutSelection()});
                         if (canvasNodeClipboard?.nodes.length) {
-                            menu.addItem({id: "paste-nodes", label: "粘贴节点（Ctrl/Cmd+V）", click: () => pasteFromClipboard()});
+                            menu.addItem({icon: "iconPaste", id: "paste-nodes", label: "粘贴节点（Ctrl/Cmd+V）", click: () => pasteFromClipboard()});
                         }
                         menu.addSeparator();
-                        menu.addItem({id: "ai-expand-node", label: "AI 扩展当前节点…", click: () => void openCanvasAiExpand()});
-                        menu.addItem({id: "ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
-                        menu.addItem({id: "ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
-                        menu.addItem({id: "ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
-                        menu.addItem({id: "ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
-                        menu.addItem({id: "ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
+                        menu.addItem({icon: "iconSparkles", id: "ai-expand-node", label: "AI 扩展当前节点…", click: () => void openCanvasAiExpand()});
+                        menu.addItem({icon: "iconSparkles", id: "ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                        menu.addItem({icon: "iconSparkles", id: "ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
+                        menu.addItem({icon: "iconSparkles", id: "ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
+                        menu.addItem({icon: "iconSparkles", id: "ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
+                        menu.addItem({icon: "iconSparkles", id: "ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
                         menu.addSeparator();
-                        menu.addItem({id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
-                        menu.addItem({id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
-                        menu.addItem({id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
+                        menu.addItem({icon: "iconSelect", id: "select-connected", label: "选中相连节点", click: () => expandSelection("all")});
+                        menu.addItem({icon: "iconUp", id: "select-upstream", label: "选中上游（连入）节点", click: () => expandSelection("incoming")});
+                        menu.addItem({icon: "iconDown", id: "select-downstream", label: "选中下游（连出）节点", click: () => expandSelection("outgoing")});
                         if (canvasUiSettings.edgeSelectionEnabled) {
                             const allConnectedEdges = data.edges.filter((e) => e.fromNode === node.id || e.toNode === node.id);
                             if (allConnectedEdges.length) {
@@ -2836,6 +2839,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                     return `${isOut ? "→" : "←"} ${otherLabel}${e.label ? ` · ${e.label}` : ""}`.replace(/\s+/g, " ").trim().slice(0, 64);
                                 };
                                 const edgeSubmenu = (edges: CanvasEdge[]) => edges.map((e) => ({
+                                    icon: "iconLine",
                                     id: `select-edge-item-${e.id}`,
                                     label: describeEdge(e),
                                     click: () => {
@@ -2847,6 +2851,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 const outgoingEdges = allConnectedEdges.filter((e) => e.fromNode === node.id);
                                 const incomingEdges = allConnectedEdges.filter((e) => e.toNode === node.id);
                                 menu.addItem({
+                                    icon: "iconLine",
                                     id: "select-edges-connected",
                                     label: `选择相连连线（${allConnectedEdges.length}）`,
                                     type: "submenu",
@@ -2854,47 +2859,47 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 });
                                 if (canvasUiSettings.selectEdgeByDirection) {
                                     if (outgoingEdges.length) {
-                                        menu.addItem({id: "select-edges-outgoing", label: `选择出边（${outgoingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(outgoingEdges)});
+                                        menu.addItem({icon: "iconRight", id: "select-edges-outgoing", label: `选择出边（${outgoingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(outgoingEdges)});
                                     }
                                     if (incomingEdges.length) {
-                                        menu.addItem({id: "select-edges-incoming", label: `选择入边（${incomingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(incomingEdges)});
+                                        menu.addItem({icon: "iconLeft", id: "select-edges-incoming", label: `选择入边（${incomingEdges.length}）`, type: "submenu", submenu: edgeSubmenu(incomingEdges)});
                                     }
                                 }
                             }
                         }
-                        menu.addItem({id: "copy-node-style", label: "复制节点样式", click: () => copyStyleFromSelection()});
+                        menu.addItem({icon: "iconCopy", id: "copy-node-style", label: "复制节点样式", click: () => copyStyleFromSelection()});
                         if (styleClipboard?.kind === "node") {
-                            menu.addItem({id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
+                            menu.addItem({icon: "iconPaste", id: "paste-node-style", label: "粘贴节点样式", click: () => pasteStyleToSelection()});
                         }
                         addCustomStyleMenuItems(menu, "node", Array.from(selected).map((id) => nodeById(id)).filter(Boolean));
-                        menu.addItem({id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
-                        menu.addItem({id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
-                        menu.addItem({id: "encapsulate", label: "封装为子画布…", click: () => void encapsulateSelection()});
+                        menu.addItem({icon: "iconDownload", id: "export-selection-svg", label: "导出选中为 SVG", click: () => void exportSelectionImage("svg")});
+                        menu.addItem({icon: "iconDownload", id: "export-selection-png", label: "导出选中为 PNG", click: () => void exportSelectionImage("png")});
+                        menu.addItem({icon: "iconLayoutGrid", id: "encapsulate", label: "封装为子画布…", click: () => void encapsulateSelection()});
                         if (data.nodes.some((n) => selected.has(n.id) && n.type !== "group")) {
-                            menu.addItem({id: "wrap-slide", label: "封装为幻灯片分组", click: () => addSlideGroup(true)});
+                            menu.addItem({icon: "iconGallery", id: "wrap-slide", label: "封装为幻灯片分组", click: () => addSlideGroup(true)});
                         }
                         if (canvasUiSettings.enableSingleNodeLinks) {
-                            menu.addItem({id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
+                            menu.addItem({icon: "iconRef", id: "copy-wikilink", label: "复制节点双链", click: () => void copyNodeWikilink(node)});
                         }
                         if (canvasUiSettings.enableSingleNodePopupReferenceCopy) {
-                            menu.addItem({id: "copy-embed-ref", label: "复制节点嵌入引用", click: () => void copyNodeEmbedReference(node)});
+                            menu.addItem({icon: "iconInclude", id: "copy-embed-ref", label: "复制节点嵌入引用", click: () => void copyNodeEmbedReference(node)});
                         }
-                        menu.addItem({id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
+                        menu.addItem({icon: "iconSave", id: "save-template", label: "保存为节点模板…", click: () => void saveSelectionAsTemplate()});
                         if (canvasUiSettings.showSetStartNodeInPopup) {
-                            menu.addItem({id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
+                            menu.addItem({icon: "iconPlay", id: "start-slide", label: rootObj.startSlideNodeId === node.id ? "取消演示起始页" : "设为演示起始页", click: () => toggleStartSlide(node)});
                         }
                         if (node.type === "file" && /\.canvas$/i.test(node.file || "")) {
-                            menu.addItem({id: "portal-toggle", label: node.portal === false ? "开启门户预览" : "关闭门户预览", click: () => {
+                            menu.addItem({icon: "iconOpenWindow", id: "portal-toggle", label: node.portal === false ? "开启门户预览" : "关闭门户预览", click: () => {
                                 node.portal = node.portal === false ? true : false;
                                 markDirty();
                                 renderAll();
                             }});
                         }
                         if (node.type === "file" && canvasUiSettings.autoFileNodeEdges) {
-                            menu.addItem({id: "sync-file-edges", label: "同步文件节点自动连线（frontmatter）", click: () => void syncAutoFileNodeEdges(true)});
+                            menu.addItem({icon: "iconRefresh", id: "sync-file-edges", label: "同步文件节点自动连线（frontmatter）", click: () => void syncAutoFileNodeEdges(true)});
                         }
                         if (node.type === "file" && /\.pdf$/i.test(node.file || "")) {
-                            menu.addItem({id: "pdf-annotate", label: "添加 PDF 批注卡…", click: () => void (async () => {
+                            menu.addItem({icon: "iconEdit", id: "pdf-annotate", label: "添加 PDF 批注卡…", click: () => void (async () => {
                                 const pageInput = await promptCanvasInput("PDF 批注页码", "输入 PDF 页码（从 1 开始）", "1");
                                 if (pageInput === null) return;
                                 const page = Math.max(1, Math.floor(Number(pageInput) || 1));
@@ -2912,17 +2917,17 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                                 const pageNum = pdfPageNumberFromSubpath(node.subpath);
                                 if (pageNum) {
                                     const pinned = pdfSubpathPinned(node.subpath);
-                                    menu.addItem({id: "pdf-pin-page", label: pinned ? `取消固定 PDF 第 ${pageNum} 页预览` : `固定 PDF 第 ${pageNum} 页为页面预览`, click: () => {
+                                    menu.addItem({icon: "iconPin", id: "pdf-pin-page", label: pinned ? `取消固定 PDF 第 ${pageNum} 页预览` : `固定 PDF 第 ${pageNum} 页为页面预览`, click: () => {
                                         node.subpath = pdfSubpathWithPinned(node.subpath, !pinned);
                                         markDirty();
                                         renderAll();
                                     }});
                                 }
-                                menu.addItem({id: "pdf-import-pages", label: "将整份 PDF 页面导入画布", click: () => void insertPdfPagesAsNodes(node)});
+                                menu.addItem({icon: "iconUploadAssets", id: "pdf-import-pages", label: "将整份 PDF 页面导入画布", click: () => void insertPdfPagesAsNodes(node)});
                             }
                         }
                         if (node.pdfAnnotation) {
-                            menu.addItem({id: "pdf-edit", label: "编辑 PDF 批注内容…", click: () => void (async () => {
+                            menu.addItem({icon: "iconEdit", id: "pdf-edit", label: "编辑 PDF 批注内容…", click: () => void (async () => {
                                 const next = await promptCanvasInput("编辑 PDF 批注内容", "批注内容", node.text || "");
                                 if (next === null) return;
                                 node.text = next.trim();
@@ -2931,43 +2936,45 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             })()});
                         }
                         if (node.type === "group") {
-                            menu.addItem({id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
+                            menu.addItem({icon: "iconFoldUnFold", id: "collapse", label: node.collapsed ? "展开分组" : "折叠分组", click: () => toggleGroupCollapsed(node.id)});
                         }
                         if (selected.size === 1) {
                             if (node.type !== "group") {
                                 menu.addItem({
+                                    icon: "iconCopy",
                                     id: "clone-node", label: "克隆节点", type: "submenu",
                                     submenu: [
-                                        {id: "clone-right", label: "向右克隆", click: () => cloneNodeDirection(node, "right")},
-                                        {id: "clone-left", label: "向左克隆", click: () => cloneNodeDirection(node, "left")},
-                                        {id: "clone-down", label: "向下克隆", click: () => cloneNodeDirection(node, "down")},
-                                        {id: "clone-up", label: "向上克隆", click: () => cloneNodeDirection(node, "up")},
+                                        {icon: "iconRight", id: "clone-right", label: "向右克隆", click: () => cloneNodeDirection(node, "right")},
+                                        {icon: "iconLeft", id: "clone-left", label: "向左克隆", click: () => cloneNodeDirection(node, "left")},
+                                        {icon: "iconDown", id: "clone-down", label: "向下克隆", click: () => cloneNodeDirection(node, "down")},
+                                        {icon: "iconUp", id: "clone-up", label: "向上克隆", click: () => cloneNodeDirection(node, "up")},
                                     ],
                                 });
                                 menu.addItem({
+                                    icon: "iconScale",
                                     id: "resize-node", label: "扩展 / 收窄节点", type: "submenu",
                                     submenu: [
-                                        {id: "resize-right", label: `向右扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "right")},
-                                        {id: "resize-left", label: `向左收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "left")},
-                                        {id: "resize-down", label: `向下扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "down")},
-                                        {id: "resize-up", label: `向上收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "up")},
+                                        {icon: "iconRight", id: "resize-right", label: `向右扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "right")},
+                                        {icon: "iconLeft", id: "resize-left", label: `向左收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "left")},
+                                        {icon: "iconDown", id: "resize-down", label: `向下扩展 (+${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "down")},
+                                        {icon: "iconUp", id: "resize-up", label: `向上收窄 (-${canvasUiSettings.expandNodeStepSize}px)`, click: () => resizeNodeByDirection(node, "up")},
                                     ],
                                 });
                             }
                             if (node.type === "text") {
-                                menu.addItem({id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
+                                menu.addItem({icon: "iconHeight", id: "auto-height", label: node.autoResize ? "关闭文本自动适应" : "自动适应文本高度", click: () => toggleAutoHeight(node.id)});
                             }
-                            menu.addItem({id: "aspect", label: "设置宽高比…", click: () => void promptAspectRatio(node.id)});
+                            menu.addItem({icon: "iconScale", id: "aspect", label: "设置宽高比…", click: () => void promptAspectRatio(node.id)});
                             if (node.type === "text") {
-                                menu.addItem({id: "text-align-left", label: "文本对齐：左对齐", click: () => { delete node.textAlign; markDirty(); renderAll(); }});
-                                menu.addItem({id: "text-align-center", label: "文本对齐：居中", click: () => { node.textAlign = "center"; markDirty(); renderAll(); }});
-                                menu.addItem({id: "text-align-right", label: "文本对齐：右对齐", click: () => { node.textAlign = "right"; markDirty(); renderAll(); }});
+                                menu.addItem({icon: "iconAlignLeft", id: "text-align-left", label: "文本对齐：左对齐", click: () => { delete node.textAlign; markDirty(); renderAll(); }});
+                                menu.addItem({icon: "iconAlignCenter", id: "text-align-center", label: "文本对齐：居中", click: () => { node.textAlign = "center"; markDirty(); renderAll(); }});
+                                menu.addItem({icon: "iconAlignRight", id: "text-align-right", label: "文本对齐：右对齐", click: () => { node.textAlign = "right"; markDirty(); renderAll(); }});
                             }
-                            menu.addItem({id: "border-solid", label: "边框：实线", click: () => { delete node.border; markDirty(); renderAll(); }});
-                            menu.addItem({id: "border-dashed", label: "边框：虚线", click: () => { node.border = "dashed"; markDirty(); renderAll(); }});
-                            menu.addItem({id: "border-dotted", label: "边框：点线", click: () => { node.border = "dotted"; markDirty(); renderAll(); }});
-                            menu.addItem({id: "border-invisible", label: "边框：隐藏", click: () => { node.border = "invisible"; markDirty(); renderAll(); }});
-                            menu.addItem({id: "breakpoint", label: node.breakpoint ? "修改缩放断点…" : "设置缩放断点…", click: () => void (async () => {
+                            menu.addItem({icon: "iconLine", id: "border-solid", label: "边框：实线", click: () => { delete node.border; markDirty(); renderAll(); }});
+                            menu.addItem({icon: "iconLine", id: "border-dashed", label: "边框：虚线", click: () => { node.border = "dashed"; markDirty(); renderAll(); }});
+                            menu.addItem({icon: "iconLine", id: "border-dotted", label: "边框：点线", click: () => { node.border = "dotted"; markDirty(); renderAll(); }});
+                            menu.addItem({icon: "iconEyeoff", id: "border-invisible", label: "边框：隐藏", click: () => { node.border = "invisible"; markDirty(); renderAll(); }});
+                            menu.addItem({icon: "iconScale", id: "breakpoint", label: node.breakpoint ? "修改缩放断点…" : "设置缩放断点…", click: () => void (async () => {
                                 const input = await promptCanvasInput("设置缩放断点", "缩放低于此值时隐藏节点内容（如 0.6），留空取消断点", node.breakpoint ? String(node.breakpoint) : "");
                                 if (input === null) return;
                                 const trimmed = input.trim();
@@ -2986,31 +2993,31 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                             })()});
                         }
                         if (selected.size > 1) {
-                            menu.addItem({id: "flip-h", label: "水平翻转选区", click: () => flipSelection("h")});
-                            menu.addItem({id: "flip-v", label: "垂直翻转选区", click: () => flipSelection("v")});
-                            menu.addItem({id: "align-left", label: "对齐：左边缘", click: () => alignSelection("left")});
-                            menu.addItem({id: "align-hcenter", label: "对齐：水平居中", click: () => alignSelection("hcenter")});
-                            menu.addItem({id: "align-right", label: "对齐：右边缘", click: () => alignSelection("right")});
-                            menu.addItem({id: "align-top", label: "对齐：顶边", click: () => alignSelection("top")});
-                            menu.addItem({id: "align-vcenter", label: "对齐：垂直居中", click: () => alignSelection("vcenter")});
-                            menu.addItem({id: "align-bottom", label: "对齐：底边", click: () => alignSelection("bottom")});
+                            menu.addItem({icon: "iconMove", id: "flip-h", label: "水平翻转选区", click: () => flipSelection("h")});
+                            menu.addItem({icon: "iconMove", id: "flip-v", label: "垂直翻转选区", click: () => flipSelection("v")});
+                            menu.addItem({icon: "iconAlignLeft", id: "align-left", label: "对齐：左边缘", click: () => alignSelection("left")});
+                            menu.addItem({icon: "iconAlignCenter", id: "align-hcenter", label: "对齐：水平居中", click: () => alignSelection("hcenter")});
+                            menu.addItem({icon: "iconAlignRight", id: "align-right", label: "对齐：右边缘", click: () => alignSelection("right")});
+                            menu.addItem({icon: "iconAlignTop", id: "align-top", label: "对齐：顶边", click: () => alignSelection("top")});
+                            menu.addItem({icon: "iconAlignMiddle", id: "align-vcenter", label: "对齐：垂直居中", click: () => alignSelection("vcenter")});
+                            menu.addItem({icon: "iconAlignBottom", id: "align-bottom", label: "对齐：底边", click: () => alignSelection("bottom")});
                             if (selectionRootNodes().length >= 3) {
-                                menu.addItem({id: "dist-h", label: "等距分布：水平", click: () => distributeSelection("h")});
-                                menu.addItem({id: "dist-v", label: "等距分布：垂直", click: () => distributeSelection("v")});
+                                menu.addItem({icon: "iconSpreadEven", id: "dist-h", label: "等距分布：水平", click: () => distributeSelection("h")});
+                                menu.addItem({icon: "iconSpreadOdd", id: "dist-v", label: "等距分布：垂直", click: () => distributeSelection("v")});
                             }
                         }
                         if (selectionRootNodes().some((n) => n.type !== "group")) {
-                            menu.addItem({id: "group-selection", label: "编组选中节点（Ctrl/Cmd+G）", click: () => groupSelection()});
+                            menu.addItem({icon: "iconGroups", id: "group-selection", label: "编组选中节点（Ctrl/Cmd+G）", click: () => groupSelection()});
                         }
                         if (selected.has(node.id) && node.type === "group") {
-                            menu.addItem({id: "ungroup-selection", label: "取消编组（Ctrl/Cmd+Shift+G）", click: () => ungroupSelection()});
+                            menu.addItem({icon: "iconGroups", id: "ungroup-selection", label: "取消编组（Ctrl/Cmd+Shift+G）", click: () => ungroupSelection()});
                         }
                         if (canvasUiSettings.zOrderingControlShowOneLayerShiftOptions) {
-                            menu.addItem({id: "front", label: "上移一层", click: () => reorderSelection("forward")});
-                            menu.addItem({id: "back", label: "下移一层", click: () => reorderSelection("backward")});
+                            menu.addItem({icon: "iconUp", id: "front", label: "上移一层", click: () => reorderSelection("forward")});
+                            menu.addItem({icon: "iconDown", id: "back", label: "下移一层", click: () => reorderSelection("backward")});
                         }
-                        menu.addItem({id: "top", label: "置顶", click: () => reorderSelection("top")});
-                        menu.addItem({id: "bottom", label: "置底", click: () => reorderSelection("bottom")});
+                        menu.addItem({icon: "iconMax", id: "top", label: "置顶", click: () => reorderSelection("top")});
+                        menu.addItem({icon: "iconMin", id: "bottom", label: "置底", click: () => reorderSelection("bottom")});
                         menu.open({x: ev.clientX, y: ev.clientY});
                     });
                     el.addEventListener("dblclick", (ev) => {
@@ -3239,6 +3246,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 if (!available.length) return;
                 if (canvasUiSettings.combineCustomStylesInDropdown) {
                     menu.addItem({
+                        icon: "iconSettings",
                         id: "custom-styles-dialog",
                         label: "自定义样式…",
                         click: () => void (async () => {
@@ -3257,6 +3265,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                         || attr.options.find((o) => o.value === null)
                         || attr.options[0];
                     menu.addItem({
+                        icon: "iconTheme",
                         id: `custom-style-${attr.key}`,
                         label: `样式 · ${attr.label}：${currentOpt.label}`,
                         click: () => {
@@ -4074,6 +4083,7 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 const menu = new Menu("syfe-canvas-templates-menu");
                 for (const tpl of templates) {
                     menu.addItem({
+                        icon: "iconGallery",
                         id: `tpl-${tpl.id}`,
                         label: `插入模板：${tpl.name}`,
                         click: () => insertCanvasTemplate(tpl),
@@ -4081,12 +4091,14 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 }
                 if (templates.length) menu.addSeparator();
                 menu.addItem({
+                    icon: "iconSave",
                     id: "tpl-save",
                     label: "保存当前选中为模板…",
                     click: () => void saveSelectionAsTemplate(),
                 });
                 if (templates.length) {
                     menu.addItem({
+                        icon: "iconTrashcan",
                         id: "tpl-delete",
                         label: "删除模板…",
                         click: () => {
@@ -6071,18 +6083,19 @@ export function createCanvasTabConfig(plugin: IPluginForCanvasTab) {
                 ev.preventDefault();
                 if (readOnly) return;
                 const menu = new Menu("syfe-canvas-stage-menu");
-                menu.addItem({id: "stage-ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
-                menu.addItem({id: "stage-ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
-                menu.addItem({id: "stage-ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
-                menu.addItem({id: "stage-ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
-                menu.addItem({id: "stage-ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
+                menu.addItem({icon: "iconSparkles", id: "stage-ai-global-prompt", label: "AI 画布全局指令…", click: () => void openCanvasAiGlobalPrompt()});
+                menu.addItem({icon: "iconSparkles", id: "stage-ai-knowledge-map", label: "AI 知识地图（[[笔记]] 转画布）…", click: () => void openCanvasAiGlobalPrompt({knowledgeMap: true})});
+                menu.addItem({icon: "iconSparkles", id: "stage-ai-reorganize", label: "AI 整理画布布局（可回退）", click: () => void openCanvasAiGlobalPrompt({reorganize: true})});
+                menu.addItem({icon: "iconSparkles", id: "stage-ai-article", label: "AI 生成文章（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("article")});
+                menu.addItem({icon: "iconSparkles", id: "stage-ai-slides", label: "AI 生成幻灯片（画布 → Markdown 笔记）…", click: () => void openCanvasAiDocument("slides")});
                 menu.addSeparator();
                 menu.addItem({
+                    icon: "iconGallery",
                     id: "stage-new-slide",
                     label: `新建幻灯片分组（${canvasUiSettings.slideWidth}×${canvasUiSettings.slideHeight}）`,
                     click: () => addSlideGroup(false),
                 });
-                menu.addItem({id: "stage-fit", label: "适应窗口", click: () => fitView()});
+                menu.addItem({icon: "iconFullscreen", id: "stage-fit", label: "适应窗口", click: () => fitView()});
                 menu.open({x: ev.clientX, y: ev.clientY});
             });
 

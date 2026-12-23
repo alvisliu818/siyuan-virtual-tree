@@ -1173,7 +1173,7 @@ function openHideMenu(protyleElem, event) {
             name.substring(0, g_setting.nameMaxLength) + "..."
             : name;
         let tempMenuItemObj = {
-            iconHTML: "",
+            icon: "iconFileText",
             label: `<span class="${CONSTANTS.MENU_ITEM_CLASS_NAME}" 
                 data-doc-id="${id}"
                 title="${name}">

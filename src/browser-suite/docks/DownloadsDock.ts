@@ -113,7 +113,7 @@ export class DownloadsDock {
         if (item.state === "completed" && this.openFile) {
             menu.addItem({
                 id: "open",
-                iconHTML: "",
+                icon: "iconOpen",
                 label: this.i18n.open,
                 click: () => this.openFile?.(item),
             });
@@ -121,26 +121,26 @@ export class DownloadsDock {
         if (item.state === "completed" && this.showInFolder) {
             menu.addItem({
                 id: "showInFolder",
-                iconHTML: "",
+                icon: "iconFolder",
                 label: this.i18n.openFolder || "打开文件位置",
                 click: () => this.showInFolder?.(item),
             });
         }
         menu.addItem({
             id: "redownload",
-            iconHTML: "",
+            icon: "iconDownload",
             label: this.i18n.redownload,
             click: () => this.redownload(item.url, getFilenameFromUrl(item.url)),
         });
         menu.addItem({
             id: "copyLink",
-            iconHTML: "",
+            icon: "iconLink",
             label: this.i18n.copyLink,
             click: () => navigator.clipboard.writeText(item.url).catch(() => {}),
         });
         menu.addItem({
             id: "delete",
-            iconHTML: "",
+            icon: "iconTrashcan",
             label: this.i18n.delete,
             click: () => this.store.remove(item.id),
         });

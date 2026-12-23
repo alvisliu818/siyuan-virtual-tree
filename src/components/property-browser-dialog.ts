@@ -1672,10 +1672,12 @@ export function openPropertyBrowserDialog(plugin: any): void {
             menu.addSeparator();
             const currentFit = note ? coverFitOf(note, prefs) : (prefs.coverFitOverrides[path] || prefs.coverImageFit);
             menu.addItem({
+                icon: "iconImage",
                 label: `${currentFit === "cover" ? "✓ " : ""}封面：裁剪填满 (cover)`,
                 click: () => void setCoverFitFrontmatter(path, "cover"),
             });
             menu.addItem({
+                icon: "iconFullscreen",
                 label: `${currentFit === "contain" ? "✓ " : ""}封面：完整显示 (contain)`,
                 click: () => void setCoverFitFrontmatter(path, "contain"),
             });

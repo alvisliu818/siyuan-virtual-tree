@@ -2130,7 +2130,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             const actSpec = isActionPath(it.path || "") ? actionSpecOf(it.path || "") : null;
                             if (actSpec) {
                                 icon = actSpec.type === "shell"
-                                    ? `<svg><use xlink:href="#iconConsole"></use></svg>`
+                                    ? `<svg><use xlink:href="#iconTerminal"></use></svg>`
                                     : `<svg><use xlink:href="#iconCode"></use></svg>`;
                             } else if (isWeblinkPath(it.path || "") || isBmarksPath(it.path || "")) {
                                 icon = `<svg><use xlink:href="#iconLink"></use></svg>`;
@@ -2164,7 +2164,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     if (r.kind === "file") {
                         const actSpecR = isActionPath(r.path) ? actionSpecOf(r.path) : null;
                         const icon = actSpecR
-                            ? (actSpecR.type === "shell" ? `<svg><use xlink:href="#iconConsole"></use></svg>` : `<svg><use xlink:href="#iconCode"></use></svg>`)
+                            ? (actSpecR.type === "shell" ? `<svg><use xlink:href="#iconTerminal"></use></svg>` : `<svg><use xlink:href="#iconCode"></use></svg>`)
                             : isWeblinkPath(r.path) || isBmarksPath(r.path)
                             ? `<svg><use xlink:href="#iconLink"></use></svg>`
                             : r.isDir ? folderIconHTML(r.name, r.expanded) : fileIconHTML(r.name);
@@ -2964,7 +2964,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     }] : []),
                     // Outlook 邮箱(readDir 原生支持 outlook:// 路径;只读源,邮件为 .md 只读文件)
                     {
-                        icon: "iconMail",
+                        icon: "iconEmail",
                         label: `挂载 Outlook 邮箱${where}`,
                         click: () => {
                             openOutlookMailDialog({
@@ -3023,7 +3023,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     },
                                         // 脚本/命令/按钮(action:// 叶子:点击即执行,输出在结果对话框)
                     {
-                        icon: "iconConsole",
+                        icon: "iconTerminal",
                         label: `挂载脚本/命令${where}`,
                         click: () => {
                             openActionMountDialog({
@@ -3036,7 +3036,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     },
                     // IMAP 邮箱(QQ/网易;桌面端专用,移动端点击提示)
                     {
-                        icon: "iconMail",
+                        icon: "iconEmail",
                         label: `挂载邮箱(QQ/网易)${where}`,
                         click: () => {
                             openImapMailDialog({
@@ -3049,7 +3049,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     },
 // Git 仓库(readDir 原生支持 github:// 与 gitee:// 路径,挂完可直接逐级列目录)
                     {
-                        icon: "iconCloud",
+                        icon: "iconGithub",
                         label: `挂载 GitHub 仓库${where}`,
                         click: () => {
                             openGitRepoDialog({

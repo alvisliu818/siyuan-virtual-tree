@@ -117,7 +117,7 @@ function renderSearchResults(
     container.innerHTML = entries.map(e => `
         <div class="syfe-ext-card" data-id="${escapeHTML(e.namespace)}.${escapeHTML(e.name)}">
             <div class="syfe-ext-card__icon">
-                ${e.iconLink ? `<img src="${escapeHTML(e.iconLink)}" alt="" />` : `<svg class="syfe-ext-card__icon-default"><use xlink:href="#iconPackage"></use></svg>`}
+                ${e.iconLink ? `<img src="${escapeHTML(e.iconLink)}" alt="" />` : `<svg class="syfe-ext-card__icon-default"><use xlink:href="#iconPlugin"></use></svg>`}
             </div>
             <div class="syfe-ext-card__info">
                 <div class="syfe-ext-card__title">${escapeHTML(e.displayName || e.name)}</div>
@@ -174,7 +174,7 @@ function renderInstalledList(
     container.innerHTML = extensions.map(e => `
         <div class="syfe-ext-card" data-id="${escapeHTML(e.id)}">
             <div class="syfe-ext-card__icon">
-                ${e.icon ? `<img src="${escapeHTML(e.icon)}" alt="" />` : `<svg class="syfe-ext-card__icon-default"><use xlink:href="#iconPackage"></use></svg>`}
+                ${e.icon ? `<img src="${escapeHTML(e.icon)}" alt="" />` : `<svg class="syfe-ext-card__icon-default"><use xlink:href="#iconPlugin"></use></svg>`}
             </div>
             <div class="syfe-ext-card__info">
                 <div class="syfe-ext-card__title">${escapeHTML(e.displayName)}</div>

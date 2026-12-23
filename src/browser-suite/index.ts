@@ -396,7 +396,7 @@ export default class BrowserPlugin extends Plugin {
             if (!url) return;
             e.detail.menu?.addItem?.({
                 id: "open-in-browser-plugin",
-                iconHTML: "",
+                icon: "iconOpenWindow",
                 label: this.i18n.openInBrowser,
                 click: () => this.openUrl(url, { force: true }),
             });
@@ -826,11 +826,11 @@ export default class BrowserPlugin extends Plugin {
         const host = this.extensionHost;
         const actionable = host?.listActionable?.() || [];
         if (actionable.length === 0) {
-            menu.addItem({ iconHTML: "", label: this.i18n.extEmpty || "尚未安装扩展", click: () => {} });
+            menu.addItem({ icon: "iconPlugin", label: this.i18n.extEmpty || "尚未安装扩展", click: () => {} });
         }
         for (const ext of actionable) {
             menu.addItem({
-                iconHTML: "",
+                icon: "iconPlugin",
                 label: `${ext.name}${ext.enabled ? "" : "（已停用）"}`,
                 click: () => {
                     if (!ext.enabled) return;
@@ -847,12 +847,12 @@ export default class BrowserPlugin extends Plugin {
         }
         if (actionable.length > 0) menu.addSeparator();
         menu.addItem({
-            iconHTML: "",
+            icon: "iconSettings",
             label: this.i18n.extManager || "管理扩展...",
             click: () => host?.openManager?.(this.i18n),
         });
         menu.addItem({
-            iconHTML: "",
+            icon: "iconBazaar",
             label: this.i18n.extOpenStore || "打开 Edge 加载项商店",
             click: () => host?.openEdgeStore?.(),
         });

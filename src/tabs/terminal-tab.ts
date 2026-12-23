@@ -1020,25 +1020,30 @@ function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBu
         },
     });
     menu.addItem({
+        icon: "iconCopy",
         label: "复制选中内容",
         click: () => {
             if (!copyTerminalSelection(self)) showMessage("没有选中内容", 1800, "info");
         },
     });
     menu.addItem({
+        icon: "iconPaste",
         label: "粘贴",
         click: () => pasteIntoTerminal(self, useBuiltin),
     });
     menu.addSeparator();
     menu.addItem({
+        icon: "iconClear",
         label: "清空终端",
         click: () => self._term?.clear(),
     });
     menu.addItem({
+        icon: "iconEdit",
         label: "重命名终端…",
         click: () => openTerminalRenameDialog(self),
     });
     menu.addItem({
+        icon: "iconRefresh",
         label: "重启终端",
         click: () => {
             if (self._restart) self._restart();
@@ -1047,10 +1052,12 @@ function openTerminalContextMenu(self: TerminalTabInstance, e: MouseEvent, useBu
         },
     });
     menu.addItem({
+        icon: "iconSave",
         label: "保存历史为文件…",
         click: () => openSaveHistoryDialog(self),
     });
     menu.addItem({
+        icon: "iconHTML5",
         label: "保存为 HTML…",
         click: () => openSaveHistoryDialog(self, "html"),
     });

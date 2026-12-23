@@ -502,7 +502,7 @@ export function createTagDockConfig(plugin: IPluginForTagDock) {
                 e.stopPropagation();
                 const path = row.path;
                 // 标签相关追加项:「从此标签中移除 / 清除此条目的全部标签」(聚焦视图才有"当前标签"语义)
-                const extra: Array<{icon?: string; label: string; click: () => void}> = [];
+                const extra: Array<{icon: string; label: string; click: () => void}> = [];
                 if (self._mode === "entries") {
                     extra.push({
                         icon: "iconTrashcan",

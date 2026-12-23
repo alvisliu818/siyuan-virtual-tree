@@ -184,21 +184,25 @@ function showSelectionMenu(
             menu.addSeparator();
         } else if (item.action === "lookup") {
             menu.addItem({
+                icon: "iconSearch",
                 label: item.label,
                 click: () => { openDictDialog(term, context, plugin); },
             });
         } else if (item.action === "wordbook") {
             menu.addItem({
+                icon: "iconBookmark",
                 label: item.label,
                 click: () => quickAddWordbook(term, context, source),
             });
         } else if (item.action === "ai-translate") {
             menu.addItem({
+                icon: "iconLanguage",
                 label: item.label,
                 click: () => { openFleurAiDialog(plugin, "translate", raw, context); },
             });
         } else {
             menu.addItem({
+                icon: "iconSparkles",
                 label: item.label,
                 click: () => { openFleurAiDialog(plugin, "detail", raw, context); },
             });

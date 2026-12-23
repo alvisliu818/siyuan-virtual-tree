@@ -554,7 +554,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
         return childrenOf(crumb).map(k => {
             const sub = buildChildItems(k);
             return {
-                iconHTML: "",
+                icon: `iconH${Math.min(6, Math.max(1, k.level))}`,
                 label: `H${k.level} ${k.text}`,
                 click: () => host.jump(k),
                 submenu: sub.length > 0 ? sub : undefined,
@@ -596,7 +596,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
         cancelClose();
         closeActiveMenu();
         const menu = new Menu();
-        if (!items.length) menu.addItem({iconHTML: "", label: emptyLabel, click: () => {}});
+        if (!items.length) menu.addItem({icon: "iconInfo", label: emptyLabel, click: () => {}});
         else items.forEach(it => menu.addItem(it));
         const rect = anchor.getBoundingClientRect();
         menu.open({x: rect.left, y: rect.bottom + 4});
@@ -692,7 +692,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
             const menu = new Menu();
             const items = buildChildItems({level: 0, text: "doc"});
             if (items.length === 0) {
-                menu.addItem({label: "无一级标题", click: () => {}});
+                menu.addItem({icon: "iconInfo", label: "无一级标题", click: () => {}});
             } else {
                 items.forEach(it => menu.addItem(it));
             }
@@ -713,7 +713,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
             const menu = new Menu();
             const items = buildChildItems(crumb);
             if (items.length === 0) {
-                menu.addItem({label: "无下级标题", click: () => {}});
+                menu.addItem({icon: "iconInfo", label: "无下级标题", click: () => {}});
             } else {
                 items.forEach(it => menu.addItem(it));
             }
@@ -744,7 +744,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
                 const pages = await host.getRelatedPages!(settings.maxMenuItems);
                 if (hoverAnchor !== docIcon) return;
                 const items = pages.slice(0, settings.maxMenuItems).map(p => ({
-                    iconHTML: "",
+                    icon: "iconFileText",
                     label: `${p.title}${p.tags.length ? "  " + p.tags.slice(0, 4).map(t => `#${t}`).join(" ") : ""}`,
                     click: () => host.openPath!(p.path),
                 }));
@@ -783,7 +783,7 @@ export function enableHeadingCrumbs(host: HeadingCrumbsHost): HeadingCrumbsHandl
             const all = host.isSource() ? allHeadingsOfText(host.sourceText()) : allHeadingsOfDom(host.contentEl());
             const siblings = siblingHeadings(all, current).slice(0, settings.maxMenuItems);
             const items = siblings.map(h => ({
-                iconHTML: "",
+                icon: `iconH${Math.min(6, Math.max(1, h.level))}`,
                 label: `H${h.level} ${h.text}${headingMatches(h, current) ? "  · 当前" : ""}`,
                 click: () => host.jump(h),
             }));
