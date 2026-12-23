@@ -1672,15 +1672,24 @@ button.syfe-editor__arrow--exp:hover {
 // sticky 仍吸附在可视区右缘不被挤出，底色与侧栏一致避免透出下方按钮）
     .syfe-mtree__btn--pin-right {
         position: sticky;
-        right: 0;
+        // 工具栏右侧有 4px padding；-4px 让按钮贴齐面板右缘，不再留一条缝
+        right: -4px;
         z-index: 2;
         margin-left: auto;
         margin-right: 0;
         background: var(--b3-theme-background, #fff);
-        // 右侧 4px 是工具栏 padding；再向右补一段同底色阴影盖住 padding 区域，
-        // 否则横向溢出的按钮会在「更多」与面板右缘之间的缝隙里露出半截图标
-        box-shadow: 4px 0 0 0 var(--b3-theme-background, #fff),
-            -8px 0 6px -8px rgba(0, 0, 0, 0.18);
+        box-shadow: -8px 0 6px -8px rgba(0, 0, 0, 0.18);
+
+        // 原生 .block__icon:hover 的背景是半透明 --b3-list-icon-hover、文字也会变色，
+        // 且选择器特异性更高；悬停/激活态锁定为与常态完全一致的不透明底色和图标色，
+        // 既不透明透出下方图标，也不产生悬停样式变化。
+        &:hover,
+        &:active,
+        &:focus-visible,
+        &.block__icon--active {
+            background-color: var(--b3-theme-background, #fff) !important;
+            color: var(--b3-theme-on-surface, #5f6368) !important;
+        }
     }
 }
 
