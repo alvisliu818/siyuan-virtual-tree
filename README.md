@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.406 虚拟文档树工具栏「更多」按钮固定到最右侧**：
+  - **顺序固定（`src/dock/mount-tree-dock.ts`）**：`resolvedOrder` 渲染与保存前强制把 `TOOLBAR_FIXED`（`more`）归到顺序末尾；编辑工具栏弹窗里「更多」行禁止拖动且上移/下移按钮禁用，提示文案说明「更多」本身固定在顶栏最右侧。
+  - **贴右与溢出吸附（`src/dock/mount-tree-dock.ts`、`src/index.scss`）**：给「更多」按钮加 `.syfe-mtree__btn--pin-right` 类（`margin-left:auto;margin-right:0`），并在 `.syfe-mtree__toolbar.syfe-crumbs-scroll` 下设置 `position:sticky;right:0;z-index:2`、主题背景与左侧轻微阴影，按钮较少时贴右栏缘，按钮较多横向溢出时仍吸附在工具栏最右侧可见。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；清缓存强制重载后工具栏 20 个按钮中最后一个为 `data-action="more"` 且含 `syfe-mtree__btn--pin-right`，计算样式 `position: sticky; right: 0px; background: rgb(255,255,255)`；工具栏矩形 `[42,342]`、更多按钮矩形 `[310,338]`、右侧间距 4px，尽管 `scrollWidth 568 > clientWidth 300` 仍完整可见可点。
 - **0.6.405 虚拟文档树新增「属性挂载」并移除独立的「属性关系树」视图**：
   - **主树属性挂载（`src/dock/mount-tree-dock.ts`、`src/utils/abstract-folder.ts`、`src/types.ts`、`src/settings/setting-defs.ts`）**：文档自定义属性（默认 `parent` / `parents` / `up` / `父级` 与 `children` / `child` / `子级`，支持多父级、块 ID、`siyuan://`、标题/路径引用）指向其他文档时，在虚拟文档树对应父文档行下自动追加虚拟子行（`kind:"auto"` + `.syfe-mtree__row--prop` + 行内「属性」徽标），与引用关系子层级统一排序（支持拖拽顺序）；文档真实位置不动、原位置仍保留，可逐级嵌套，成环文档保持原位不参与属性挂载；点击/hover/右键菜单/展开收起沿用自动挂载行行为，引用关系树关闭时同样生效；新建/重命名/删除/移动文档及属性变化后自动防抖重建属性图，点击刷新立即重建。
   - **移除独立视图与入口（`src/dock/mount-tree-dock.ts`、`src/index.ts`、`src/index.scss`）**：删除工具栏「属性关系树」按钮与 `TOOLBAR_CFG_VERSION` v4 迁移清理、`openMountTreeAbstractView`、`.syfe-mtree__abstract` 内嵌视图/返回栏/事件监听/样式，以及独立图标注册与启动打开逻辑；属性挂载作为虚拟文档树主树的一部分，不再单独抽出视图。

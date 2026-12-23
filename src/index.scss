@@ -1667,6 +1667,18 @@ button.syfe-editor__arrow--exp:hover {
     .syfe-mtree__btn--edge-end {
         margin-right: auto;
     }
+
+    // 「更多」固定贴工具栏最右侧（左边 auto 吃掉富余空间；按钮较多横向溢出时
+// sticky 仍吸附在可视区右缘不被挤出，底色与侧栏一致避免透出下方按钮）
+    .syfe-mtree__btn--pin-right {
+        position: sticky;
+        right: 0;
+        z-index: 2;
+        margin-left: auto;
+        margin-right: 0;
+        background: var(--b3-theme-background, #fff);
+        box-shadow: -8px 0 6px -8px rgba(0, 0, 0, 0.18);
+    }
 }
 
 // 编辑工具栏面板

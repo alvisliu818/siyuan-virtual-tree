@@ -404,6 +404,12 @@ function resolvedOrder(cfg: TreeToolbarCfg): string[] {
     for (const k of known) {
         if (!ordered.includes(k)) ordered.push(k);
     }
+    // 「更多」固定在最右侧：无论旧配置/拖动/↑↓ 把它放到哪里，渲染与保存时都归位到末尾
+    const fixedIdx = ordered.indexOf(TOOLBAR_FIXED);
+    if (fixedIdx >= 0 && fixedIdx !== ordered.length - 1) {
+        ordered.splice(fixedIdx, 1);
+        ordered.push(TOOLBAR_FIXED);
+    }
     return ordered;
 }
 
@@ -3860,7 +3866,10 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 toolbarEl.innerHTML = visible
                     .map(k => {
                         const b = byKey(k)!;
-                        const edge = k === first ? " syfe-mtree__btn--edge-start" : (k === last ? " syfe-mtree__btn--edge-end" : "");
+                        // 「更多」固定贴到工具栏最右侧（单独用 margin-left:auto 顶到右缘），不参与居中首尾边距
+                        const edge = k === TOOLBAR_FIXED
+                            ? " syfe-mtree__btn--pin-right"
+                            : (k === first ? " syfe-mtree__btn--edge-start" : (k === last ? " syfe-mtree__btn--edge-end" : ""));
                         // 拖拽模式/类型视图/移动端只读的开启态要跟着画(重绘配置后不丢);
                         // 引用关系按钮始终显示,开关关闭时点击给提示(见 runRelationAction)
                         const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
@@ -3892,7 +3901,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     title: "编辑工具栏",
                     width: "460px",
                     content: `<div class="syfe-tbedit">
-                        <div class="syfe-tbedit__hint">开关开 = 显示在顶栏(不进「更多」);开关关 = 收进「更多」菜单(不占顶栏)。拖动行(或 ↑↓)调整顺序,「更多」菜单里的按钮同样按此配置;「更多」本身固定在顶栏。改动即时生效。</div>
+                        <div class="syfe-tbedit__hint">开关开 = 显示在顶栏(不进「更多」);开关关 = 收进「更多」菜单(不占顶栏)。拖动行(或 ↑↓)调整顺序,「更多」菜单里的按钮同样按此配置;「更多」本身固定在顶栏最右侧。改动即时生效。</div>
                         <div class="syfe-tbedit__rows"></div>
                         <div class="syfe-tbedit__bar">
                             <button class="b3-button b3-button--text" data-act="reset">恢复默认</button>
@@ -3911,13 +3920,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const check = fixed
                             ? `<input type="checkbox" class="b3-switch" disabled checked title="编辑入口,固定在顶栏">`
                             : `<input type="checkbox" class="b3-switch" data-act="toggle" title="开 = 顶栏;关 = 收进「更多」" ${hidden.has(k) ? "" : "checked"}>`;
-                        return `<div class="syfe-tbedit__row" data-key="${k}" draggable="true">
+                        return `<div class="syfe-tbedit__row" data-key="${k}" draggable="${fixed ? "false" : "true"}">
                             ${check}
                             <svg class="syfe-tbedit__icon"><use xlink:href="#${b.icon}"></use></svg>
                             <span class="syfe-tbedit__label">${b.label}${b.attr === "rel-action" ? ' <span class="syfe-tbedit__tag">引用关系</span>' : ""}</span>
                             <span class="fn__flex-1"></span>
-                            <button class="b3-button b3-button--icon" data-act="up" ${i === 0 ? "disabled" : ""} title="上移"><svg><use xlink:href="#iconUp"></use></svg></button>
-                            <button class="b3-button b3-button--icon" data-act="down" ${i === order.length - 1 ? "disabled" : ""} title="下移"><svg><use xlink:href="#iconDown"></use></svg></button>
+                            <button class="b3-button b3-button--icon" data-act="up" ${fixed || i === 0 ? "disabled" : ""} title="上移"><svg><use xlink:href="#iconUp"></use></svg></button>
+                            <button class="b3-button b3-button--icon" data-act="down" ${fixed || i === order.length - 1 ? "disabled" : ""} title="下移"><svg><use xlink:href="#iconDown"></use></svg></button>
                         </div>`;
                     }).join("");
                 };
@@ -3941,6 +3950,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const row = (e.target as HTMLElement).closest(".syfe-tbedit__row") as HTMLElement | null;
                     if (!row) return;
                     dragKey = row.dataset.key || null;
+                    if (dragKey === TOOLBAR_FIXED) {
+                        dragKey = null;
+                        e.preventDefault();
+                        return;
+                    }
                     row.classList.add("syfe-tbedit__row--dragging");
                     try {
                         e.dataTransfer!.effectAllowed = "move";
