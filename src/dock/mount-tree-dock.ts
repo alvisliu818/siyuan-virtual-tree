@@ -3656,11 +3656,35 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             });
 
             // 工具栏:标签筛选 / 搜索 / 新建 / 挂载 / 回收站 / 更多 / 刷新 / 全部收起 / 引用关系
-            // 菜单锚定:按注册表按钮的 data 属性找到工具栏上的对应图标,菜单弹在它下方
-            const openMenuAtButton = (attr: "action" | "rel-action", value: string, menu: Menu) => {
+            // 菜单锚定 + 同按钮切换:按注册表按钮的 data 属性找到工具栏上的对应图标,菜单弹在它下方;
+            // 再次点击同一个触发按钮关闭菜单(思源 3.9+ 用 Menu.toggle,旧版本用触发按钮+可见性退化判断)。
+            let activeToolbarMenu: {btn: HTMLElement | null; menu: Menu} | null = null;
+            const toolbarMenuOpen = (menu: Menu) => {
+                const el = (menu as any).element as HTMLElement | undefined;
+                return !!el && el.isConnected && !el.classList.contains("fn__none");
+            };
+            const toggleMenuAtButton = (attr: "action" | "rel-action", value: string, build: (menu: Menu) => void) => {
                 const btn = self.element.querySelector(`[data-${attr}="${value}"]`) as HTMLElement | null;
-                const r = btn ? btn.getBoundingClientRect() : null;
-                menu.open({x: r ? r.left : innerWidth / 2, y: r ? r.bottom + 4 : 80});
+                const show = (menu: Menu) => {
+                    const r = btn ? btn.getBoundingClientRect() : null;
+                    menu.open({x: r ? r.left : innerWidth / 2, y: r ? r.bottom + 4 : 80});
+                };
+                const menuApi = Menu as unknown as {
+                    toggle?: (opts: {target?: Element; build: (menu: Menu) => void; show: (menu: Menu) => void}) => void;
+                };
+                if (typeof menuApi.toggle === "function") {
+                    menuApi.toggle({target: btn || undefined, build, show});
+                    return;
+                }
+                if (activeToolbarMenu && activeToolbarMenu.btn === btn && toolbarMenuOpen(activeToolbarMenu.menu)) {
+                    activeToolbarMenu.menu.close();
+                    activeToolbarMenu = null;
+                    return;
+                }
+                const menu = new Menu();
+                build(menu);
+                show(menu);
+                activeToolbarMenu = {btn, menu};
             };
             // 一键把当前所有已打开的思源笔记本挂到虚拟树顶层。
             // 已挂载的跳过;closed=true 的笔记本无法列文档,不参与挂载。
@@ -3778,10 +3802,10 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 } else if (action === "new-folder") {
                     void newFolderInCurrentDir();
                 } else if (action === "mount-menu") {
-                    // 挂载入口子菜单(顶栏按钮或「更多」菜单项点开均可),锚在触发按钮下方
-                    const m = new Menu();
-                    for (const it of mountMenuItems(null, "")) m.addItem(it as any);
-                    openMenuAtButton("action", "mount-menu", m);
+                    // 挂载入口子菜单(顶栏按钮或「更多」菜单项点开均可),锚在触发按钮下方;同按钮再点关闭
+                    toggleMenuAtButton("action", "mount-menu", (m) => {
+                        for (const it of mountMenuItems(null, "")) m.addItem(it as any);
+                    });
                 } else if (action === "mount-all-notebooks") {
                     void mountAllNotebooks();
                 } else if (action === "trash") {
@@ -3791,35 +3815,35 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     render();
                 } else if (action === "more") {
                     // 「更多」= 编辑工具栏里开关关掉的按钮(收进来的),按顶栏同序渲染;
-                    // 末尾固定「编辑工具栏…」入口(它不能被配置走,否则没法再打开配置)
-                    const m = new Menu();
-                    const hidden = new Set(toolbarCfg.hidden.filter(k => k !== TOOLBAR_FIXED));
-                    for (const k of resolvedOrder(toolbarCfg)) {
-                        if (k === TOOLBAR_FIXED || !hidden.has(k)) continue;
-                        if (k === "readonly" && !isMobileFrontend()) continue;
-                        const b = byKey(k)!;
+                    // 末尾固定「编辑工具栏…」入口(它不能被配置走,否则没法再打开配置);同按钮再点关闭
+                    toggleMenuAtButton("action", "more", (m) => {
+                        const hidden = new Set(toolbarCfg.hidden.filter(k => k !== TOOLBAR_FIXED));
+                        for (const k of resolvedOrder(toolbarCfg)) {
+                            if (k === TOOLBAR_FIXED || !hidden.has(k)) continue;
+                            if (k === "readonly" && !isMobileFrontend()) continue;
+                            const b = byKey(k)!;
+                            m.addItem({
+                                icon: b.icon,
+                                label: b.label,
+                                click: () => {
+                                    if (b.attr === "rel-action") runRelationAction(b.value);
+                                    else runToolbarAction(b.value);
+                                },
+                            });
+                        }
+                        m.addSeparator();
                         m.addItem({
-                            icon: b.icon,
-                            label: b.label,
-                            click: () => {
-                                if (b.attr === "rel-action") runRelationAction(b.value);
-                                else runToolbarAction(b.value);
-                            },
+                            icon: "iconLayout",
+                            label: "在标签页打开",
+                            click: () => openMountTreeTab(plugin as any),
                         });
-                    }
-                    m.addSeparator();
-                    m.addItem({
-                        icon: "iconLayout",
-                        label: "在标签页打开",
-                        click: () => openMountTreeTab(plugin as any),
+                        m.addSeparator();
+                        m.addItem({
+                            icon: "iconSettings",
+                            label: "编辑工具栏…",
+                            click: () => void openToolbarEditor(),
+                        });
                     });
-                    m.addSeparator();
-                    m.addItem({
-                        icon: "iconSettings",
-                        label: "编辑工具栏…",
-                        click: () => void openToolbarEditor(),
-                    });
-                    openMenuAtButton("action", "more", m);
                 } else if (action === "refresh") {
                     typeFilesCache = null;
                     self._cache = new Map<string, DirEntry[] | BlockNode[]>();

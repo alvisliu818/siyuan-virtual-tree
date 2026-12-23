@@ -8,6 +8,9 @@
 
 ## 功能 / Features
 
+- **0.6.412 修复虚拟文档树工具栏「更多」「挂载」按钮再次点击不关闭菜单**：
+  - **切换逻辑（`src/dock/mount-tree-dock.ts`）**：将工具栏锚定菜单统一改为 `toggleMenuAtButton`：思源 3.9+ 使用 `Menu.toggle({target, build, show})` 按触发按钮记录菜单归属，点击同一按钮直接关闭、点击另一个菜单按钮直接切换；旧版本无静态 `toggle` 时退化为记录触发按钮并判断菜单可见性后关闭。`more` 与 `mount-menu` 两个工具栏菜单入口共用该逻辑，菜单内容与按钮事件保持不变。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；点击「更多」打开可见菜单（返回上一层 / 在标签页打开 / 编辑工具栏…），再次点击同一按钮可见菜单数从 1 变为 0；第三次点击重新打开、再点又关闭；打开「更多」后点击「挂载」直接切换为挂载菜单，再点「挂载」关闭；`window.siyuan.menus.menu.data` 为「更多」按钮节点、按钮 `data-menu="true"` 正确标记。
 - **0.6.411 侧栏面板工具栏结构/样式/行为提取为公共组件（按钮仍由各面板维护）**：
   - **公共组件与行为（`src/components/panel-toolbar.ts`）**：新增 `renderPanelToolbar({logo?, buttons, className?})` 生成统一的 `<div class="block__icons syfe-toolbar">` 结构（可选 logo 与自动 spacer，原样拼入调用方传入的按钮 HTML，不接管按钮列表/图标/顺序/事件/配置）；`mountPanelToolbar(el, {scroll?})` 统一挂接悬停滚轮转横向滚动、`scroll` 事件刷新右缘固定按钮阴影、`ResizeObserver` / `MutationObserver` 自动刷新并返回 `{refresh(), destroy()}`；通用布局类 `.syfe-toolbar__pin-right`（含 `--end` 去阴影）、`.syfe-toolbar__edge-start` / `.syfe-toolbar__edge-end` 供各面板按需使用。
   - **公共样式（`src/styles/panel-toolbar.scss`，`src/index.scss` 顶部 `@use`）**：统一紧凑工具栏（`flex: 0 0 auto`、`border-bottom`、`min-height: 0`、`padding: 0 4px`、`flex-wrap: nowrap`、`overflow: hidden`、20px 按钮与 14px svg）、`.syfe-toolbar--scroll` 隐藏滚动条横向滚动，以及右缘固定按钮的吸附、贴齐面板右缘、悬停/激活锁定不透明底色与图标色、滚到末尾或未溢出时去阴影样式；删除 `src/index.scss` 中原 `.syfe-tree__toolbar`、`.syfe-mtree__toolbar.syfe-crumbs-scroll`、`.syfe-recent__toolbar`、`.syfe-tagdock__toolbar`、`.syfe-mtree__toolbar`、`.syfe-odsync__toolbar`、`.syfe-sinbox__dockhead`、`.syfe-dash-card-dock__bar` 等局部重复工具栏样式（保留原局部类名作查询钩子）。
