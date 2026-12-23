@@ -1,6 +1,7 @@
 /* === 文件树 Dock === */
 @use "./styles/ui-controls.scss";
 @use "./styles/panel-toolbar.scss";
+@use "./styles/status-popover.scss";
 @use "./styles/lan-sync-extra.scss";
 @use "./styles/doc-hierarchy-nav.scss";
 @use "./styles/obsidian-features.scss";
@@ -17375,134 +17376,6 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item-
 .syfe-runtime-status[data-tone="warn"] .syfe-runtime-status__label {
     color: #f59e0b;
     opacity: 1;
-}
-
-/* 状态栏「运行情况」自绘悬浮弹窗：悬停在条目/弹窗上期间一直显示，不自动消失 */
-.syfe-runtime-pop {
-    position: fixed;
-    z-index: 99999;
-    box-sizing: border-box;
-    min-width: 248px;
-    max-width: min(330px, calc(100vw - 16px));
-    padding: 10px 12px 11px;
-    border-radius: 10px;
-    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-    background: var(--b3-theme-surface, var(--b3-theme-background, #fff));
-    color: var(--b3-theme-on-surface, #333);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, .22), 0 2px 6px rgba(0, 0, 0, .10);
-    font-size: 12px;
-    line-height: 1.45;
-    visibility: hidden;
-    opacity: 0;
-    pointer-events: none;
-    transform: translateY(4px);
-    transition: opacity .12s ease, transform .12s ease, visibility .12s ease;
-}
-.syfe-runtime-pop.is-open {
-    visibility: visible;
-    opacity: 1;
-    pointer-events: auto;
-    transform: none;
-}
-.syfe-runtime-pop::after {
-    content: "";
-    position: absolute;
-    left: var(--syfe-pop-arrow-x, 50%);
-    bottom: -6px;
-    width: 10px;
-    height: 10px;
-    background: var(--b3-theme-surface, var(--b3-theme-background, #fff));
-    border-right: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-    border-bottom: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-    transform: translateX(-50%) rotate(45deg);
-}
-.syfe-runtime-pop.is-below::after {
-    bottom: auto;
-    top: -6px;
-    border-right: 0;
-    border-bottom: 0;
-    border-left: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-    border-top: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-}
-.syfe-runtime-pop__head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-bottom: 8px;
-}
-.syfe-runtime-pop__dot {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: #4caf50;
-    box-shadow: 0 0 0 3px rgba(76, 175, 80, .14);
-}
-.syfe-runtime-pop__dot[data-tone="warn"] {
-    background: #f59e0b;
-    box-shadow: 0 0 0 3px rgba(245, 158, 11, .16);
-}
-.syfe-runtime-pop__title {
-    font-weight: 600;
-    font-size: 12px;
-}
-.syfe-runtime-pop__hint {
-    margin-left: auto;
-    font-size: 10px;
-    opacity: .55;
-    white-space: nowrap;
-}
-.syfe-runtime-pop__body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-.syfe-runtime-pop__mem {
-    padding: 7px 8px;
-    border-radius: 7px;
-    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
-    background: var(--b3-theme-background, transparent);
-}
-.syfe-runtime-pop__memhead,
-.syfe-runtime-pop__row {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-}
-.syfe-runtime-pop__name {
-    color: var(--b3-theme-on-surface, #333);
-    opacity: .62;
-    white-space: nowrap;
-}
-.syfe-runtime-pop__value {
-    font-variant-numeric: tabular-nums;
-    font-weight: 500;
-    text-align: right;
-    word-break: break-word;
-}
-.syfe-runtime-pop__membar {
-    height: 5px;
-    margin-top: 6px;
-    border-radius: 999px;
-    overflow: hidden;
-    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, .2));
-}
-.syfe-runtime-pop__memfill {
-    display: block;
-    height: 100%;
-    width: 0;
-    border-radius: inherit;
-    background: var(--b3-theme-primary, #3575f0);
-    transition: width .3s ease;
-}
-.syfe-runtime-pop__memcap {
-    margin-top: 4px;
-    font-size: 10px;
-    opacity: .55;
-}
-.syfe-runtime-pop__value[data-tone="warn"] {
-    color: #f59e0b;
 }
 
 .syfe-diag__actions {

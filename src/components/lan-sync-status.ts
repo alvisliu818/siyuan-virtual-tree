@@ -11,6 +11,7 @@ import {
     isLanTaskRunning,
 } from "../api/lan-sync-runtime";
 import {listLanSyncRuns, type LanSyncRunRecord} from "../api/lan-diagnostics";
+import {mountStatusPopover, type StatusPopTone, type StatusPopoverHandle} from "./status-popover";
 
 type StatusTone = "running" | "error" | "warn" | "done" | "idle";
 
@@ -27,6 +28,85 @@ let label: HTMLSpanElement | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 let stateHandler: (() => void) | null = null;
 let refreshing = false;
+let pop: StatusPopoverHandle | null = null;
+
+const POP_TONE: Record<StatusTone, StatusPopTone> = {
+    running: "info",
+    error: "error",
+    warn: "warn",
+    done: "ok",
+    idle: "idle",
+};
+
+function openLanSyncPanel(plugin: any): void {
+    try {
+        plugin.openLanSyncPanel?.();
+    } catch (e) {
+        console.warn("[siyuan-virtual-tree] 打开局域网同步面板失败:", e);
+    }
+}
+
+function renderPop(views: TaskView[], extraLines: string[], agg: {tone: StatusTone; text: string}): void {
+    if (!pop) return;
+    const body = pop.body;
+    pop.setTitle("局域网同步");
+    pop.setTone(POP_TONE[agg.tone]);
+    pop.setDetailText("打开同步面板");
+    pop.setDetailVisible(true);
+    body.textContent = "";
+
+    const summary = document.createElement("div");
+    summary.className = "syfe-status-pop__summary";
+    const main = document.createElement("span");
+    main.textContent = agg.text;
+    const sub = document.createElement("span");
+    sub.className = "syfe-status-pop__summary-sub";
+    sub.textContent = views.length ? `${views.length} 个任务` : "";
+    summary.append(main, sub);
+    body.appendChild(summary);
+
+    if (!views.length) {
+        const empty = document.createElement("div");
+        empty.className = "syfe-status-pop__empty";
+        empty.textContent = "还没有配置局域网同步任务";
+        body.appendChild(empty);
+    } else {
+        const list = document.createElement("div");
+        list.className = "syfe-status-pop__list";
+        for (const v of views) {
+            const row = document.createElement("div");
+            row.className = "syfe-status-pop__item";
+            row.dataset.tone = v.tone;
+            const head = document.createElement("div");
+            head.className = "syfe-status-pop__itemhead";
+            const name = document.createElement("span");
+            name.className = "syfe-status-pop__itemname";
+            name.textContent = v.task.name || v.task.id;
+            const badge = document.createElement("span");
+            badge.className = "syfe-status-pop__badge";
+            badge.dataset.tone = v.tone;
+            badge.textContent = v.text;
+            head.append(name, badge);
+            row.appendChild(head);
+            if (v.detail) {
+                const detail = document.createElement("div");
+                detail.className = "syfe-status-pop__itemdetail";
+                detail.textContent = v.detail;
+                row.appendChild(detail);
+            }
+            list.appendChild(row);
+        }
+        body.appendChild(list);
+    }
+
+    for (const line of extraLines) {
+        if (!line) continue;
+        const extra = document.createElement("div");
+        extra.className = "syfe-status-pop__itemdetail";
+        extra.textContent = line;
+        body.appendChild(extra);
+    }
+}
 
 function aggregate(views: TaskView[]): {tone: StatusTone; text: string} {
     if (!views.length) return {tone: "idle", text: "局域网待同步"};
@@ -49,9 +129,10 @@ function applyView(views: TaskView[], extraLines: string[]): void {
     label.textContent = agg.text;
     item.dataset.tone = agg.tone;
     if (dot) dot.dataset.tone = agg.tone;
-    const lines = views.map(v => `${v.task.name || v.task.id}：${v.text}${v.detail ? ` · ${v.detail}` : ""}`);
-    item.title = [`局域网同步状态`, ...lines, ...extraLines, "点击打开局域网同步面板"].join("\n");
+    // 不使用浏览器原生 title（原生提示会自动消失且样式不可控），改用自绘悬浮弹窗。
+    item.removeAttribute("title");
     item.setAttribute("aria-label", `局域网同步状态：${agg.text}`);
+    renderPop(views, extraLines, agg);
 }
 
 async function refresh(plugin: any): Promise<void> {
@@ -61,6 +142,8 @@ async function refresh(plugin: any): Promise<void> {
         const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         if (!tasks.length) {
             item.hidden = true;
+            pop?.hide();
+            renderPop([], [], {tone: "idle", text: "局域网待同步"});
             return;
         }
         item.hidden = false;
@@ -188,7 +271,7 @@ export function initLanSyncStatus(plugin: any): void {
     item.dataset.statusbarEntry = "syfeLanSync";
     item.setAttribute("data-statusbar-entry", "syfeLanSync");
     item.setAttribute("aria-label", "局域网同步状态");
-    item.title = "局域网同步状态";
+    item.removeAttribute("title");
 
     dot = document.createElement("span");
     dot.className = "syfe-lanstatus__dot";
@@ -197,17 +280,19 @@ export function initLanSyncStatus(plugin: any): void {
     label.textContent = "局域网待同步";
     item.append(dot, label);
 
-    item.addEventListener("click", () => {
-        try {
-            (plugin as any).openLanSyncPanel?.();
-        } catch (e) {
-            console.warn("[siyuan-virtual-tree] 打开局域网同步面板失败:", e);
-        }
-    });
+    item.addEventListener("click", () => openLanSyncPanel(plugin));
 
     const help = root.querySelector<HTMLElement>('[data-statusbar-entry="statusHelp"], #statusHelp');
     if (help) root.insertBefore(item, help);
     else root.appendChild(item);
+
+    pop = mountStatusPopover({
+        anchor: item,
+        title: "局域网同步",
+        detailText: "打开同步面板",
+        onDetail: () => openLanSyncPanel(plugin),
+    });
+    renderPop([], [], {tone: "idle", text: "局域网待同步"});
 
     stateHandler = () => void refresh(plugin);
     window.addEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
@@ -225,6 +310,8 @@ export function disposeLanSyncStatus(): void {
         stateHandler = null;
     }
     refreshing = false;
+    pop?.destroy();
+    pop = null;
     item?.remove();
     item = null;
     dot = null;

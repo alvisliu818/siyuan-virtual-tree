@@ -14,6 +14,7 @@ import {
     onDidChangeDirty,
     saveModel,
 } from "../editor/model-manager";
+import {mountStatusPopover, type StatusPopoverHandle} from "./status-popover";
 
 const POLL_MS = 500;
 const MAX_LISTED = 5;
@@ -26,6 +27,8 @@ let statusDot: HTMLSpanElement | null = null;
 let pollTimer: number | null = null;
 let offDirtyChange: (() => void) | null = null;
 let listDialog: Dialog | null = null;
+let pop: StatusPopoverHandle | null = null;
+let popSig = "";
 
 interface SaveStatusSettings {
     enabled: boolean;
@@ -104,6 +107,7 @@ export function refreshSaveStatus(plugin: any): void {
     const settings = readSettings(plugin);
     const pending = paths.length > 0;
     statusItem.hidden = !settings.enabled;
+    if (!settings.enabled) pop?.hide();
     statusItem.dataset.tone = pending ? "pending" : "saved";
     statusDot.style.color = pending ? settings.pendingColor : settings.savedColor;
     statusDot.style.fontSize = `${settings.iconSizePx}px`;
@@ -118,10 +122,61 @@ export function refreshSaveStatus(plugin: any): void {
         title += `\n${listed.join("\n")}`;
     }
     title += "\n点击查看未保存文件列表";
-    statusItem.title = title;
+    // 不使用浏览器原生 title（原生提示会自动消失且样式不可控），改用自绘悬浮弹窗。
+    statusItem.removeAttribute("title");
+    // 保留文本供测试/诊断快照读取，不再触发原生提示。
+    statusItem.dataset.tooltip = title;
     statusItem.setAttribute("aria-label", pending
         ? `保存状态：${paths.length} 个文件未保存`
         : "保存状态：所有更改已保存");
+
+    if (pop) {
+        const sig = `${pending ? "1" : "0"}|${paths.join("\n")}`;
+        if (sig !== popSig) {
+            popSig = sig;
+            pop.setTone(pending ? "info" : "ok");
+            pop.setDetailText(pending ? "查看未保存文件" : "查看详情");
+            pop.setDetailVisible(true);
+            const body = pop.body;
+            body.textContent = "";
+            const summary = document.createElement("div");
+            summary.className = "syfe-status-pop__summary";
+            const main = document.createElement("span");
+            main.textContent = pending ? `${paths.length} 个文件有未保存更改` : "所有更改已保存";
+            summary.appendChild(main);
+            body.appendChild(summary);
+            if (pending) {
+                const names = paths.map(p => basename(p) || p);
+                const list = document.createElement("div");
+                list.className = "syfe-status-pop__list";
+                for (const nameText of names.slice(0, MAX_LISTED)) {
+                    const file = document.createElement("div");
+                    file.className = "syfe-status-pop__file";
+                    const fdot = document.createElement("span");
+                    fdot.className = "syfe-status-pop__filedot";
+                    const fname = document.createElement("span");
+                    fname.className = "syfe-status-pop__filename";
+                    fname.textContent = nameText;
+                    file.append(fdot, fname);
+                    list.appendChild(file);
+                }
+                const hidden = names.length - MAX_LISTED;
+                if (hidden > 0) {
+                    const more = document.createElement("div");
+                    more.className = "syfe-status-pop__more";
+                    more.textContent = `…以及另外 ${hidden} 个`;
+                    list.appendChild(more);
+                }
+                body.appendChild(list);
+            } else {
+                const empty = document.createElement("div");
+                empty.className = "syfe-status-pop__empty";
+                empty.textContent = "当前没有未保存的修改";
+                body.appendChild(empty);
+            }
+            if (pop.isOpen()) pop.reposition();
+        }
+    }
 }
 
 /** 设置变更后立即重读开关/颜色/图标大小并刷新。 */
@@ -154,7 +209,7 @@ export function getSaveStatusSnapshot(plugin: any): {
         savedColor: settings.savedColor,
         pendingColor: settings.pendingColor,
         iconSizePx: settings.iconSizePx,
-        title: statusItem?.title || "",
+        title: statusItem?.dataset.tooltip || "",
     };
 }
 
@@ -265,7 +320,7 @@ export function initSaveStatus(plugin: any): void {
     item.dataset.statusbarEntry = "syfeSaveStatus";
     item.setAttribute("data-statusbar-entry", "syfeSaveStatus");
     item.setAttribute("aria-label", "保存状态：所有更改已保存");
-    item.title = "所有更改已保存\n点击查看未保存文件列表";
+    item.removeAttribute("title");
 
     const dot = document.createElement("span");
     dot.className = "syfe-savestatus__dot";
@@ -281,6 +336,13 @@ export function initSaveStatus(plugin: any): void {
 
     statusItem = item;
     statusDot = dot;
+    popSig = "";
+    pop = mountStatusPopover({
+        anchor: item,
+        title: "保存状态",
+        detailText: "查看未保存文件",
+        onDetail: () => openUnsavedListDialog(plugin),
+    });
     offDirtyChange = onDidChangeDirty(() => refreshSaveStatus(plugin));
     pollTimer = window.setInterval(() => refreshSaveStatus(plugin), POLL_MS);
     refreshSaveStatus(plugin);
@@ -301,6 +363,9 @@ export function disposeSaveStatus(): void {
         // 已销毁
     }
     listDialog = null;
+    pop?.destroy();
+    pop = null;
+    popSig = "";
     statusItem?.remove();
     statusItem = null;
     statusDot = null;

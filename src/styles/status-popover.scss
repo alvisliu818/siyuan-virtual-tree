@@ -1,0 +1,275 @@
+/* ===== 状态栏自绘悬浮弹窗公共样式（运行情况 / 局域网同步 / 保存状态） ===== */
+/* 悬停在状态栏条目或弹窗上期间一直显示，不自动消失；不使用浏览器原生 title 提示 */
+.syfe-status-pop {
+    position: fixed;
+    z-index: 99999;
+    box-sizing: border-box;
+    min-width: 248px;
+    max-width: min(330px, calc(100vw - 16px));
+    padding: 10px 12px 11px;
+    border-radius: 10px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    background: var(--b3-theme-surface, var(--b3-theme-background, #fff));
+    color: var(--b3-theme-on-surface, #333);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .22), 0 2px 6px rgba(0, 0, 0, .10);
+    font-size: 12px;
+    line-height: 1.45;
+    visibility: hidden;
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity .12s ease, transform .12s ease, visibility .12s ease;
+}
+.syfe-status-pop.is-open {
+    visibility: visible;
+    opacity: 1;
+    pointer-events: auto;
+    transform: none;
+}
+.syfe-status-pop::after {
+    content: "";
+    position: absolute;
+    left: var(--syfe-status-pop-arrow-x, 50%);
+    bottom: -6px;
+    width: 10px;
+    height: 10px;
+    background: var(--b3-theme-surface, var(--b3-theme-background, #fff));
+    border-right: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    border-bottom: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    transform: translateX(-50%) rotate(45deg);
+}
+.syfe-status-pop.is-below::after {
+    bottom: auto;
+    top: -6px;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    border-top: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+}
+.syfe-status-pop__head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 8px;
+}
+.syfe-status-pop__dot {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #4caf50;
+    box-shadow: 0 0 0 3px rgba(76, 175, 80, .14);
+}
+.syfe-status-pop__dot[data-tone="warn"] {
+    background: #f59e0b;
+    box-shadow: 0 0 0 3px rgba(245, 158, 11, .16);
+}
+.syfe-status-pop__dot[data-tone="error"] {
+    background: #e53935;
+    box-shadow: 0 0 0 3px rgba(229, 57, 53, .16);
+}
+.syfe-status-pop__dot[data-tone="info"] {
+    background: #3b82f6;
+    box-shadow: 0 0 0 3px rgba(59, 130, 246, .16);
+}
+.syfe-status-pop__dot[data-tone="idle"] {
+    background: #9aa0a6;
+    box-shadow: 0 0 0 3px rgba(154, 160, 166, .16);
+}
+.syfe-status-pop__title {
+    font-weight: 600;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.syfe-status-pop__detail {
+    margin-left: auto;
+    padding: 2px 5px;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--b3-theme-primary, #3575f0);
+    font: inherit;
+    font-size: 10px;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    opacity: .82;
+    transition: opacity .12s ease, background-color .12s ease;
+}
+.syfe-status-pop__detail[hidden] {
+    display: none;
+}
+.syfe-status-pop__detail:hover {
+    opacity: 1;
+    background: var(--b3-list-hover, rgba(127, 127, 127, .14));
+}
+.syfe-status-pop__detail:focus-visible {
+    outline: 2px solid var(--b3-theme-primary, #3575f0);
+    outline-offset: 1px;
+    opacity: 1;
+}
+.syfe-status-pop__body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: min(60vh, 340px);
+    overflow: auto;
+    overscroll-behavior: contain;
+}
+.syfe-status-pop__box {
+    padding: 7px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    background: var(--b3-theme-background, transparent);
+}
+.syfe-status-pop__memhead,
+.syfe-status-pop__row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+.syfe-status-pop__name {
+    color: var(--b3-theme-on-surface, #333);
+    opacity: .62;
+    white-space: nowrap;
+}
+.syfe-status-pop__value {
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    text-align: right;
+    word-break: break-word;
+}
+.syfe-status-pop__bar {
+    height: 5px;
+    margin-top: 6px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: var(--b3-theme-surface-lighter, rgba(128, 128, 128, .2));
+}
+.syfe-status-pop__fill {
+    display: block;
+    height: 100%;
+    width: 0;
+    border-radius: inherit;
+    background: var(--b3-theme-primary, #3575f0);
+    transition: width .3s ease;
+}
+.syfe-status-pop__cap {
+    margin-top: 4px;
+    font-size: 10px;
+    opacity: .55;
+}
+.syfe-status-pop__value[data-tone="warn"] {
+    color: #f59e0b;
+}
+
+/* 列表内容：局域网同步任务、未保存文件 */
+.syfe-status-pop__summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-weight: 500;
+}
+.syfe-status-pop__summary-sub {
+    font-weight: 400;
+    font-size: 10px;
+    opacity: .55;
+    white-space: nowrap;
+}
+.syfe-status-pop__list {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+.syfe-status-pop__item {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 6px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    background: var(--b3-theme-background, transparent);
+    min-width: 0;
+}
+.syfe-status-pop__itemhead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+}
+.syfe-status-pop__itemname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 500;
+}
+.syfe-status-pop__badge {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: rgba(154, 160, 166, .16);
+    color: #7a7f85;
+    font-size: 10px;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+.syfe-status-pop__badge[data-tone="running"] {
+    background: rgba(59, 130, 246, .14);
+    color: #3b82f6;
+}
+.syfe-status-pop__badge[data-tone="done"] {
+    background: rgba(76, 175, 80, .14);
+    color: #43a047;
+}
+.syfe-status-pop__badge[data-tone="error"] {
+    background: rgba(229, 57, 53, .14);
+    color: #e53935;
+}
+.syfe-status-pop__badge[data-tone="warn"] {
+    background: rgba(245, 158, 11, .16);
+    color: #d97706;
+}
+.syfe-status-pop__itemdetail {
+    font-size: 11px;
+    line-height: 1.45;
+    opacity: .68;
+    word-break: break-word;
+    white-space: pre-wrap;
+}
+.syfe-status-pop__empty {
+    padding: 2px 0;
+    opacity: .6;
+}
+.syfe-status-pop__file {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 7px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    background: var(--b3-theme-background, transparent);
+    font-size: 11px;
+}
+.syfe-status-pop__filedot {
+    flex: none;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #3b82f6;
+}
+.syfe-status-pop__filename {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-status-pop__more {
+    font-size: 10px;
+    opacity: .55;
+    padding-left: 2px;
+}
