@@ -25808,15 +25808,10 @@ body.syfe-dock-bars-hidden .layout__dockr {
     line-height: 1.7;
 }
 
-.syfe-odsync__link {
+.syfe-odsync__linkselect {
+    flex: 0 1 150px;
+    min-width: 96px;
     max-width: 150px;
-    min-width: 90px;
-    height: 20px;
-    line-height: 18px;
-    font-size: 11px;
-    padding: 0 22px 0 6px;
-    flex: 1 1 100px;
-    background-position: right 1px center;
 }
 
 /* ===== 局域网同步详细日志页签 ===== */

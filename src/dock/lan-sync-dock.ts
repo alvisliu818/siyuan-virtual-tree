@@ -51,6 +51,7 @@ import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCat
 import {openWithExternalApp} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
+import {renderCompactSelect} from "../components/compact-select";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -536,7 +537,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}</span>
                        <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
-                       ${linkStore.links.length >= 2 ? `<select class="b3-select syfe-odsync__link" data-link-select="1" title="${esc(activeLink?.name || "连接方式")}">${linkStore.links.map(l => `<option value="${esc(l.id)}"${l.id === linkStore.activeId ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>` : ""}`;
+                       ${linkStore.links.length >= 2 ? renderCompactSelect({
+                           className: "syfe-odsync__linkselect",
+                           title: activeLink?.name || "连接方式",
+                           value: linkStore.activeId || activeLink?.id || "",
+                           options: linkStore.links.map(l => ({value: l.id, label: l.name})),
+                           data: {"link-select": "1"},
+                       }) : ""}`;
 
                 if (!tasks.length) {
                     listEl.innerHTML = `<div class="syfe-odsync__empty">
