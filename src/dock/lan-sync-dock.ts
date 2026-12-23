@@ -220,7 +220,7 @@ const PLAN_KIND_LABEL: Record<SyncPlanKind, string> = {
 function planKindIcon(kind: SyncPlanKind): string {
     if (kind === "push") return "#iconUpload";
     if (kind === "pull") return "#iconDownload";
-    if (kind === "deleteRemote" || kind === "remoteDeleted") return "#iconTrash";
+    if (kind === "deleteRemote" || kind === "remoteDeleted") return "#iconTrashcan";
     if (kind === "conflict") return "#iconInfo";
     return "#iconClose";
 }
@@ -277,8 +277,8 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     };
     add(r?.pushed, "#iconUpload", "推送", "push");
     add(r?.pulled, "#iconDownload", "拉取", "pull");
-    add(r?.deletedRemote, "#iconTrash", "对端删除", "del");
-    add(r?.deletedLocal, "#iconTrash", "本机删除", "del");
+    add(r?.deletedRemote, "#iconTrashcan", "对端删除", "del");
+    add(r?.deletedLocal, "#iconTrashcan", "本机删除", "del");
     add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
     // 跳过按「路径」去重后逐条显示完整原因;老记录没有 skippedDetail 时
     // normalizeSkipDetails 会从 `路径(原因)` 里反解,路径带括号也不会拆错。
@@ -370,15 +370,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             this.element.classList.add("syfe-odsync", "syfe-lansync-dock", "fn__flex-column");
             this.element.innerHTML = `
                 ${renderPanelToolbar({
-                    logo: {icon: "iconLink", text: "局域网同步"},
                     className: "syfe-odsync__toolbar",
                     buttons: `
-                    <span class="b3-button b3-button--text syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
-                    <span class="block__icon ariaLabel" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
+                    <span class="block__icon ariaLabel syfe-toolbar__edge-start" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
                         <svg><use xlink:href="#iconLink"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="temp" aria-label="临时传送（LocalSend 风格，发送/接收文件）" data-position="north">
-                        <svg><use xlink:href="#iconShare"></use></svg>
+                        <svg><use xlink:href="#iconSend"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="send" aria-label="发送文件/文件夹到设备" data-position="north">
                         <svg><use xlink:href="#iconUpload"></use></svg>
@@ -402,9 +400,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <svg><use xlink:href="#iconInfo"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="recovery" aria-label="同步回收站与版本" data-position="north">
-                        <svg><use xlink:href="#iconTrash"></use></svg>
+                        <svg><use xlink:href="#iconTrashcan"></use></svg>
                     </span>
-                    <span class="block__icon ariaLabel" data-action="manage" aria-label="管理同步任务" data-position="north">
+                    <span class="block__icon ariaLabel syfe-toolbar__edge-end" data-action="manage" aria-label="管理同步任务" data-position="north">
                         <svg><use xlink:href="#iconSettings"></use></svg>
                     </span>`,
                 })}
@@ -525,15 +523,20 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     || (!!self._daemon?.[t.id] && self._daemon[t.id].done !== true)).length;
                 const latest = tasks.reduce((max, t) => Math.max(max, Number(t.lastSyncTs) || 0), 0);
 
-                summaryEl.innerHTML = `<span>${tasks.length} 个任务</span>
+                const linkStore = parseLanLinks(plugin.config?.lanLinks);
+                const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
+                const summaryText = [
+                    `${tasks.length} 个任务`,
+                    auto ? `自动 ${auto}` : "",
+                    live ? `实时 ${live}` : "",
+                    running ? `同步中 ${running}` : (latest ? `最近 ${relativeTime(latest)}` : ""),
+                ].filter(Boolean).join(" · ");
+                summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
-                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}
-                       ${(() => {
-                           const store = parseLanLinks(plugin.config?.lanLinks);
-                           if (store.links.length < 2) return "";
-                           return `<select class="b3-select syfe-odsync__link" data-link-select="1" title="连接方式(切换后立即生效)">${store.links.map(l => `<option value="${esc(l.id)}"${l.id === store.activeId ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>`;
-                       })()}`;
+                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}</span>
+                       <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
+                       ${linkStore.links.length >= 2 ? `<select class="b3-select syfe-odsync__link" data-link-select="1" title="${esc(activeLink?.name || "连接方式")}">${linkStore.links.map(l => `<option value="${esc(l.id)}"${l.id === linkStore.activeId ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>` : ""}`;
 
                 if (!tasks.length) {
                     listEl.innerHTML = `<div class="syfe-odsync__empty">

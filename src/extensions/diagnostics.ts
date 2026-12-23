@@ -49,6 +49,153 @@ let statusItem: HTMLButtonElement | null = null;
 let statusLabel: HTMLSpanElement | null = null;
 let statusDot: HTMLSpanElement | null = null;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
+let statusPop: HTMLDivElement | null = null;
+let statusPopHideTimer: number | undefined;
+let statusPopRefs: {
+    dot: HTMLSpanElement;
+    heap: HTMLElement;
+    heapCap: HTMLElement;
+    heapFill: HTMLElement;
+    uptime: HTMLElement;
+    errors: HTMLElement;
+    mounts: HTMLElement;
+    versions: HTMLElement;
+} | null = null;
+
+function hideRuntimePop(): void {
+    if (statusPopHideTimer !== undefined) {
+        window.clearTimeout(statusPopHideTimer);
+        statusPopHideTimer = undefined;
+    }
+    statusPop?.classList.remove("is-open");
+}
+
+function scheduleHideRuntimePop(): void {
+    if (statusPopHideTimer !== undefined) window.clearTimeout(statusPopHideTimer);
+    // 给鼠标从状态栏移到弹窗（或反向）留一点跨缝隙时间；没有其他自动关闭定时器，
+    // 只要鼠标还停在状态栏条目或弹窗上就会一直显示。
+    statusPopHideTimer = window.setTimeout(() => {
+        statusPopHideTimer = undefined;
+        statusPop?.classList.remove("is-open");
+    }, 160);
+}
+
+function positionRuntimePop(): void {
+    if (!statusItem || !statusPop || !statusPop.classList.contains("is-open")) return;
+    const rect = statusItem.getBoundingClientRect();
+    statusPop.style.left = "0px";
+    statusPop.style.top = "0px";
+    const pw = statusPop.offsetWidth;
+    const ph = statusPop.offsetHeight;
+    const gap = 10;
+    const margin = 8;
+    let left = rect.left + rect.width / 2 - pw / 2;
+    left = Math.max(margin, Math.min(left, window.innerWidth - pw - margin));
+    let top = rect.top - ph - gap;
+    let below = false;
+    if (top < margin) {
+        top = Math.min(rect.bottom + gap, window.innerHeight - ph - margin);
+        below = true;
+    }
+    statusPop.style.left = `${Math.round(left)}px`;
+    statusPop.style.top = `${Math.round(top)}px`;
+    const arrowX = Math.max(14, Math.min(pw - 14, rect.left + rect.width / 2 - left));
+    statusPop.style.setProperty("--syfe-pop-arrow-x", `${Math.round(arrowX)}px`);
+    statusPop.classList.toggle("is-below", below);
+}
+
+function showRuntimePop(): void {
+    if (!statusItem || !statusPop) return;
+    if (statusPopHideTimer !== undefined) {
+        window.clearTimeout(statusPopHideTimer);
+        statusPopHideTimer = undefined;
+    }
+    updateRuntimeStatus();
+    statusPop.classList.add("is-open");
+    positionRuntimePop();
+}
+
+function createRuntimePop(): HTMLDivElement {
+    const pop = document.createElement("div");
+    pop.className = "syfe-runtime-pop";
+    pop.setAttribute("role", "tooltip");
+    const makeRow = (label: string, valueClass: string): {row: HTMLDivElement; value: HTMLElement} => {
+        const row = document.createElement("div");
+        row.className = "syfe-runtime-pop__row";
+        const name = document.createElement("span");
+        name.className = "syfe-runtime-pop__name";
+        name.textContent = label;
+        const value = document.createElement("span");
+        value.className = `syfe-runtime-pop__value ${valueClass}`;
+        row.append(name, value);
+        return {row, value};
+    };
+
+    const head = document.createElement("div");
+    head.className = "syfe-runtime-pop__head";
+    const dot = document.createElement("span");
+    dot.className = "syfe-runtime-pop__dot";
+    const title = document.createElement("span");
+    title.className = "syfe-runtime-pop__title";
+    title.textContent = "运行情况";
+    const hint = document.createElement("span");
+    hint.className = "syfe-runtime-pop__hint";
+    hint.textContent = "点击查看详情";
+    head.append(dot, title, hint);
+
+    const body = document.createElement("div");
+    body.className = "syfe-runtime-pop__body";
+
+    const mem = document.createElement("div");
+    mem.className = "syfe-runtime-pop__mem";
+    const memHead = document.createElement("div");
+    memHead.className = "syfe-runtime-pop__memhead";
+    const memName = document.createElement("span");
+    memName.className = "syfe-runtime-pop__name";
+    memName.textContent = "JS 堆内存";
+    const heap = document.createElement("span");
+    heap.className = "syfe-runtime-pop__value syfe-runtime-pop__heap";
+    memHead.append(memName, heap);
+    const bar = document.createElement("div");
+    bar.className = "syfe-runtime-pop__membar";
+    const fill = document.createElement("i");
+    fill.className = "syfe-runtime-pop__memfill";
+    bar.appendChild(fill);
+    const cap = document.createElement("div");
+    cap.className = "syfe-runtime-pop__memcap";
+    mem.append(memHead, bar, cap);
+
+    const uptime = makeRow("已运行", "syfe-runtime-pop__uptime");
+    const errors = makeRow("错误 / 警告", "syfe-runtime-pop__errors");
+    const mounts = makeRow("挂载树", "syfe-runtime-pop__mounts");
+    const versions = makeRow("本地版本", "syfe-runtime-pop__versions");
+    body.append(mem, uptime.row, errors.row, mounts.row, versions.row);
+    pop.append(head, body);
+
+    pop.addEventListener("mouseenter", () => {
+        if (statusPopHideTimer !== undefined) {
+            window.clearTimeout(statusPopHideTimer);
+            statusPopHideTimer = undefined;
+        }
+    });
+    pop.addEventListener("mouseleave", (ev) => {
+        const to = ev.relatedTarget as Node | null;
+        if (to && statusItem && (to === statusItem || statusItem.contains(to))) return;
+        scheduleHideRuntimePop();
+    });
+
+    statusPopRefs = {
+        dot,
+        heap,
+        heapCap: cap,
+        heapFill: fill,
+        uptime: uptime.value,
+        errors: errors.value,
+        mounts: mounts.value,
+        versions: versions.value,
+    };
+    return pop;
+}
 
 function stringifyArg(arg: any): string {
     if (arg instanceof Error) return `${arg.name}: ${arg.message}`;
@@ -802,15 +949,35 @@ function updateRuntimeStatus(): void {
     const tone = snap.errorCount > 0 ? "warn" : "ok";
     statusItem.dataset.tone = tone;
     if (statusDot) statusDot.dataset.tone = tone;
-    statusItem.title = [
-        "插件运行情况",
-        `已运行：${formatRuntimeDuration(snap.uptimeMs)}`,
-        `JS 堆：${heap} / ${formatRuntimeBytes(snap.memory.totalBytes)}（上限 ${formatRuntimeBytes(snap.memory.limitBytes)}）`,
-        `错误 / 警告：${snap.errorCount} / ${snap.warnCount}`,
-        `挂载树：${snap.rootCount} 项 · 本地版本：${snap.versionFiles} 个文件 / ${snap.versionCount} 条`,
-        "点击查看运行情况",
-    ].join("\n");
+    // 不再使用原生 title：浏览器原生提示几秒后会自动消失；改用下面自绘的运行情况气泡。
+    statusItem.removeAttribute("title");
     statusItem.setAttribute("aria-label", `插件运行情况：${statusLabel.textContent}`);
+    if (statusPopRefs) {
+        const refs = statusPopRefs;
+        const used = snap.memory.usedBytes;
+        const total = snap.memory.totalBytes;
+        const limit = snap.memory.limitBytes;
+        refs.dot.dataset.tone = tone;
+        refs.uptime.textContent = formatRuntimeDuration(snap.uptimeMs);
+        refs.errors.textContent = `${snap.errorCount} / ${snap.warnCount}`;
+        refs.errors.dataset.tone = tone;
+        refs.mounts.textContent = `${snap.rootCount} 项`;
+        refs.versions.textContent = `${snap.versionFiles} 个文件 / ${snap.versionCount} 条`;
+        if (used === null) {
+            refs.heap.textContent = "当前环境不可用";
+            refs.heapCap.textContent = "";
+            refs.heapFill.style.width = "0%";
+        } else {
+            refs.heap.textContent = `${heap} / ${formatRuntimeBytes(total)}`;
+            const pct = total && total > 0 ? Math.max(0, Math.min(100, (used / total) * 100)) : 0;
+            refs.heapFill.style.width = `${pct.toFixed(1)}%`;
+            refs.heapCap.textContent = `堆上限 ${formatRuntimeBytes(limit)}`;
+        }
+        if (statusPop) {
+            statusPop.dataset.tone = tone;
+            if (statusPop.classList.contains("is-open")) positionRuntimePop();
+        }
+    }
 }
 
 /** 在思源底部状态栏创建运行情况条目（布局就绪后调用）。 */
@@ -825,7 +992,6 @@ export function initRuntimeStatus(plugin: Plugin): void {
     statusItem.dataset.statusbarEntry = "syfeRuntime";
     statusItem.setAttribute("data-statusbar-entry", "syfeRuntime");
     statusItem.setAttribute("aria-label", "插件运行情况");
-    statusItem.title = "插件运行情况";
 
     statusDot = document.createElement("span");
     statusDot.className = "syfe-runtime-status__dot";
@@ -833,6 +999,16 @@ export function initRuntimeStatus(plugin: Plugin): void {
     statusLabel.className = "syfe-runtime-status__label";
     statusItem.append(statusDot, statusLabel);
     statusItem.addEventListener("click", () => openDiagnosticsDialog(plugin));
+
+    statusPop = createRuntimePop();
+    document.body.appendChild(statusPop);
+    statusItem.addEventListener("mouseenter", () => showRuntimePop());
+    statusItem.addEventListener("mouseleave", (ev) => {
+        const to = ev.relatedTarget as Node | null;
+        if (to && statusPop && statusPop.contains(to)) return;
+        scheduleHideRuntimePop();
+    });
+    window.addEventListener("resize", positionRuntimePop);
 
     const help = root.querySelector<HTMLElement>('[data-statusbar-entry="statusHelp"], #statusHelp');
     if (help) root.insertBefore(statusItem, help);
@@ -846,6 +1022,14 @@ export function disposeRuntimeStatus(): void {
         clearInterval(statusTimer);
         statusTimer = null;
     }
+    if (statusPopHideTimer !== undefined) {
+        window.clearTimeout(statusPopHideTimer);
+        statusPopHideTimer = undefined;
+    }
+    window.removeEventListener("resize", positionRuntimePop);
+    statusPop?.remove();
+    statusPop = null;
+    statusPopRefs = null;
     statusItem?.remove();
     statusItem = null;
     statusLabel = null;

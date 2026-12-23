@@ -120,7 +120,7 @@ const PLAN_KIND_LABEL: Record<SyncPlanKind, string> = {
 function planKindIcon(kind: SyncPlanKind): string {
     if (kind === "push") return "#iconUpload";
     if (kind === "pull") return "#iconDownload";
-    if (kind === "deleteRemote" || kind === "remoteDeleted") return "#iconTrash";
+    if (kind === "deleteRemote" || kind === "remoteDeleted") return "#iconTrashcan";
     if (kind === "conflict") return "#iconInfo";
     return "#iconClose";
 }
@@ -161,7 +161,7 @@ export function createOdSyncDockConfig(plugin: IPluginForOdSync) {
                         <svg><use xlink:href="#iconList"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="recovery" aria-label="同步回收站" data-position="north">
-                        <svg><use xlink:href="#iconTrash"></use></svg>
+                        <svg><use xlink:href="#iconTrashcan"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="sync-all" aria-label="全部同步" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>

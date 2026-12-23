@@ -35,8 +35,14 @@
     }
 
     .block__icon {
+        // 思源原生 .block__icon 是 content-box(20 + 左右 padding 8 = 28px)；
+        // 这里统一 border-box，否则 11 个图标在 280px 侧栏里放不下会被裁掉。
+        box-sizing: border-box;
         width: 20px;
         height: 20px;
+        min-width: 0;
+        min-height: 0;
+        padding: 3px;
         flex-shrink: 0;
 
         svg {
