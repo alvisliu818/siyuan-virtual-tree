@@ -20,7 +20,7 @@
 //   两侧都改 → 冲突,跳过并列出,绝不静默覆盖
 //   无基线且两侧都有 → 冲突跳过(猜哪侧对赌注太大)
 import type {Plugin} from "siyuan";
-import {getNativeRequire} from "../utils/native-require";
+import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require";
 import {decodeBase64} from "../utils/base64";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
@@ -643,13 +643,20 @@ function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string
     return out;
 }
 
-function json(res: any, code: number, data: any): void {
-    const headers = {
-        "Content-Type": "application/json; charset=utf-8",
+function lanCorsHeaders(): Record<string, string> {
+    return {
         "Access-Control-Allow-Origin": "*",
         "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Private-Network": "true",
+        "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof",
+    };
+}
+
+function json(res: any, code: number, data: any): void {
+    const headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        ...lanCorsHeaders(),
     };
     const secret = (res as any).__lansyncEncSecret;
     if (secret) {
@@ -911,6 +918,68 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return;
     }
+    if (pathname === "/api/lan-sync/read-bin" && req.method === "GET") {
+        // 裸二进制分片读取:移动端 WebView 直连时省掉 JSON + base64 的 33% 膨胀与两次编解码。
+        // 设备隧道仍走 JSON;加密链路继续走 JSON(read),这里只服务明文直连快路径。
+        if (findAgentForRoot(query.get("rootId") || "")) {
+            json(res, 400, {error: "设备隧道不支持二进制分片读取"});
+            return;
+        }
+        if (String(req.headers[LAN_SYNC_ENC_HEADER] || "") === "1") {
+            json(res, 400, {error: "加密链路不支持二进制分片读取"});
+            return;
+        }
+        const abs = findRoot(query.get("rootId") || "");
+        const rel = query.get("path") || "";
+        if (!abs || !rel || rel.includes("..")) {
+            json(res, 400, {error: "参数无效"});
+            return;
+        }
+        try {
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const full = pathMod.join(abs, rel);
+            const st = f.statSync(full);
+            const offset = Math.min(Math.max(0, Number(query.get("offset")) || 0), st.size);
+            const want = Number(query.get("length")) || CHUNK_BYTES;
+            const length = Math.max(0, Math.min(want, st.size - offset));
+            const data = Buffer.allocUnsafe(length);
+            const fd = f.openSync(full, "r");
+            let read = 0;
+            try {
+                while (read < length) {
+                    const n = f.readSync(fd, data, read, length - read, offset + read);
+                    if (!n || n <= 0) break;
+                    read += n;
+                }
+            } finally {
+                f.closeSync(fd);
+            }
+            const body = data.subarray(0, read);
+            const st2 = f.statSync(full);
+            detailLog(netTaskId(query.get("rootId") || ""), "net", "net:read-bin",
+                `对端二进制分片读取 ${(body.length / 1024).toFixed(0)}KB`, {
+                    rel,
+                    data: {字节: body.length, 起点: offset, 总大小: st2.size},
+                });
+            res.writeHead(200, {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(body.length),
+                "Cache-Control": "no-store",
+                "x-lansync-size": String(body.length),
+                "x-lansync-total": String(st2.size),
+                "x-lansync-mtime": String(st2.mtimeMs),
+                "x-lansync-offset": String(offset),
+                "x-lansync-eof": offset + body.length >= st2.size ? "1" : "0",
+                ...lanCorsHeaders(),
+            });
+            res.end(body);
+        } catch (e) {
+            json(res, 500, {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
     if (pathname === "/api/lan-sync/read" && req.method === "GET") {
         // 设备隧道只能整文件转发,分片请求直接拒绝,让对端回退整文件路径
         if (query.has("offset") && findAgentForRoot(query.get("rootId") || "")) {
@@ -1019,6 +1088,74 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
+        }
+        return;
+    }
+    if (pathname === "/api/lan-sync/write-bin" && req.method === "POST") {
+        // 裸二进制分片写入:与 /read-bin 配套,明文直连时省掉 base64 JSON。
+        // rootId/path/offset/total/mtimeMs 走 query,body 就是本片原始字节。
+        const rootId = query.get("rootId") || "";
+        try {
+            if (findAgentForRoot(rootId)) {
+                json(res, 400, {error: "设备隧道不支持二进制分片上传"});
+                return;
+            }
+            if (String(req.headers[LAN_SYNC_ENC_HEADER] || "") === "1") {
+                json(res, 400, {error: "加密链路不支持二进制分片上传"});
+                return;
+            }
+            const abs = findRoot(rootId);
+            const rel = query.get("path") || "";
+            const total = Number(query.get("total")) || 0;
+            if (!abs || !rel || rel.includes("..") || !Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            const mtimeMs = Number(query.get("mtimeMs")) || 0;
+            const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const full = pathMod.join(abs, rel);
+            ensureParentDirs(f, pathMod, full);
+            const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
+            let cur = 0;
+            try {
+                cur = f.statSync(tmp).size;
+            } catch { /* 没有临时文件,从头写 */ }
+            const offset = Number(query.get("offset")) || 0;
+            if (offset !== cur) {
+                // 丢弃本次请求体,但连接可复用;让客户端回到真实偏移继续
+                req.resume();
+                json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
+                return;
+            }
+            ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘");
+            const buf = await readBody(req);
+            if (cur === 0) f.writeFileSync(tmp, buf);
+            else f.appendFileSync(tmp, buf);
+            const after = cur + buf.length;
+            if (after > total) {
+                json(res, 400, {error: "分片长度超出文件总大小"});
+                return;
+            }
+            if (after < total) {
+                json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
+                return;
+            }
+            f.renameSync(tmp, full);
+            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                try {
+                    f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                } catch { /* utimes 失败不影响写入 */ }
+            }
+            const st = f.statSync(full);
+            touchRootRevision(rootId, true);
+            detailLog(netTaskId(rootId), "net", "net:write-bin",
+                `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
+            json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+        } catch (e) {
+            json(res, 500, {error: String((e as Error)?.message || e)});
         }
         return;
     }
@@ -1401,6 +1538,152 @@ function remoteUrl(task: LanSyncTask, pathQuery: string): string {
     return base + pathQuery;
 }
 
+// ===== 传输层:移动端 WebView 直连优先,失败回退内核代理 =====
+// 移动端以前所有请求都走思源内核 /api/network/proxy,每个 4MB 分片要在
+// WebView → 内核 → 对端 → 内核 → WebView 多绕两圈并整包转 JSON。
+// 服务端已支持 CORS(含预检与 Private-Network),WebView 直连可去掉这层中转;
+// 旧版对端没有 CORS 时首个请求失败后自动标回内核代理,不影响兼容。
+interface LanHttpResponse {
+    status: number;
+    bytes: ArrayBuffer;
+    headers: Record<string, string>;
+    direct: boolean;
+}
+
+type LanHttpBody = string | Uint8Array | ArrayBuffer | Blob | null;
+
+const lanDirectState = new Map<string, {ok: boolean; at: number}>();
+const lanBinaryState = new Map<string, boolean>();
+const LAN_DIRECT_RETRY_MS = 60000;
+
+function lanOriginOf(url: string): string {
+    try {
+        return new URL(url, typeof location !== "undefined" ? location.href : undefined).origin;
+    } catch {
+        return "";
+    }
+}
+
+function lanCanUseDirect(url: string): boolean {
+    if (isNodeModulesAvailable() || typeof fetch !== "function") return false;
+    const origin = lanOriginOf(url);
+    if (!origin) return false;
+    const state = lanDirectState.get(origin);
+    return !state || state.ok || Date.now() - state.at > LAN_DIRECT_RETRY_MS;
+}
+
+function lanRememberDirect(url: string, ok: boolean): void {
+    const origin = lanOriginOf(url);
+    if (origin) lanDirectState.set(origin, {ok, at: Date.now()});
+}
+
+function lanBinaryUsable(task: LanSyncTask): boolean {
+    if (isNodeModulesAvailable() || typeof fetch !== "function") return false;
+    if (task.encrypt === true && lanEncryptionSupported()) return false;
+    const url = remoteUrl(task, "/");
+    if (!lanCanUseDirect(url)) return false;
+    const origin = lanOriginOf(url);
+    return !!origin && lanBinaryState.get(origin) !== false;
+}
+
+async function lanFetchDirect(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs: number,
+): Promise<LanHttpResponse> {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs)) : null;
+    try {
+        const resp = await fetch(url, {
+            method,
+            headers,
+            body: body === null ? undefined : (body as any),
+            signal: ctrl?.signal,
+            cache: "no-store",
+        });
+        const bytes = await resp.arrayBuffer();
+        const outHeaders: Record<string, string> = {};
+        resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
+        return {status: resp.status, bytes, headers: outHeaders, direct: true};
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
+async function lanHttpRequest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs = 300000,
+): Promise<LanHttpResponse> {
+    if (lanCanUseDirect(url)) {
+        try {
+            const resp = await lanFetchDirect(url, method, headers, body, timeoutMs);
+            lanRememberDirect(url, true);
+            return resp;
+        } catch (e) {
+            lanRememberDirect(url, false);
+            // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
+            if (typeof body !== "string" && body !== null) throw e;
+        }
+    }
+    if (typeof body !== "string" && body !== null) {
+        throw new Error("当前环境无法直连局域网服务");
+    }
+    const resp = await localHttp(url, method, headers, body ?? null, timeoutMs);
+    return {status: resp.status, bytes: resp.bytes, headers: {}, direct: false};
+}
+
+function lanBinaryError(bytes: ArrayBuffer, status: number): Error {
+    let msg = "";
+    try {
+        const data = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(bytes)));
+        if (data?.error) msg = String(data.error);
+    } catch { /* 非 JSON 错误体 */ }
+    const err = new Error(msg || `请求失败: HTTP ${status}`);
+    (err as any).status = status;
+    return err;
+}
+
+let ownHostCache: {at: number; hosts: Set<string>} = {at: 0, hosts: new Set()};
+function ownLanHosts(): Set<string> {
+    const now = Date.now();
+    if (ownHostCache.at && now - ownHostCache.at < 10000) return ownHostCache.hosts;
+    const hosts = new Set<string>(["localhost", "127.0.0.1", "::1"]);
+    try {
+        const os = reqNode()("os");
+        for (const list of Object.values(os.networkInterfaces() || {})) {
+            for (const ni of (list as any[]) || []) {
+                const addr = String(ni?.address || "").replace(/^::ffff:/, "").toLowerCase();
+                if (addr && !addr.includes(":")) hosts.add(addr);
+            }
+        }
+    } catch { /* 非桌面端没有 os 模块,只保留回环地址 */ }
+    ownHostCache = {at: now, hosts};
+    return hosts;
+}
+
+/** 任务指向本机正在运行的局域网服务端且对端是本机 server 上注册的 agent → 直接走内存转发。 */
+function ownAgentForTask(task: LanSyncTask): ReturnType<typeof findAgentForRoot> {
+    if (!(serverPort > 0)) return null;
+    const rootId = String(task.remoteRootId || "");
+    if (!rootId.startsWith("agent:")) return null;
+    let u: URL;
+    try {
+        u = new URL(remoteUrl(task, "/"));
+    } catch {
+        return null;
+    }
+    const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+    if (port !== serverPort) return null;
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (!ownLanHosts().has(host)) return null;
+    return findAgentForRoot(rootId);
+}
+
 /** 对端 revision WebSocket 地址;令牌走 query,浏览器 WebSocket 不能带自定义头。 */
 export function lanRevisionWsUrl(task: LanSyncTask): string {
     const raw = (task.remoteUrl || "").trim().replace(/\/+$/, "");
@@ -1415,8 +1698,8 @@ export function lanRevisionWsUrl(task: LanSyncTask): string {
     return `${base}/api/lan-sync/ws?rootId=${encodeURIComponent(rootId)}&token=${encodeURIComponent(token)}`;
 }
 
-// 客户端请求走 localHttp:桌面端 Node http 直连;移动端/浏览器端经思源内核代理
-// (/api/network/proxy 或旧版 /api/fetch/proxy),绕过跨域与 mixed-content 限制。
+// 客户端请求:桌面端 Node http 直连;移动端/浏览器端优先 WebView 直连,
+// 服务端 CORS 不可用时回退思源内核代理(/api/network/proxy 或旧版 /api/fetch/proxy)。
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
 async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | "POST", body?: string, timeoutMs = 300000): Promise<any> {
     const headers = remoteHeaders(task);
@@ -1425,7 +1708,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (secure) headers[LAN_SYNC_ENC_HEADER] = "1";
     const sendBody = secure && body ? await encryptLanJsonText(body, secret) : body;
-    const resp = await localHttp(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs);
+    const resp = await lanHttpRequest(remoteUrl(task, pathQuery), method, headers, sendBody ?? null, timeoutMs);
     let text = new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes));
     if (secure && text) {
         try {
@@ -1552,8 +1835,17 @@ export async function lanRemoteRevision(task: LanSyncTask): Promise<LanRemoteRev
     };
 }
 
+function localAgentFor(task: LanSyncTask) {
+    return ownAgentForTask(task);
+}
+
 async function lanList(task: LanSyncTask): Promise<Record<string, {size: number; mtimeMs: number}>> {
     try {
+        const agent = localAgentFor(task);
+        if (agent) {
+            const data = await forwardToAgent(agent, {op: "list", rootId: task.remoteRootId});
+            return data?.files || {};
+        }
         const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET");
         return data?.files || {};
     } catch (e) {
@@ -1563,14 +1855,48 @@ async function lanList(task: LanSyncTask): Promise<Record<string, {size: number;
 
 async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; mtimeMs: number; size: number}> {
     try {
+        const agent = localAgentFor(task);
+        if (agent) {
+            return await forwardToAgent(agent, {op: "read", rootId: task.remoteRootId, rel});
+        }
         return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
     } catch (e) {
         throw new Error(`读取对端「${rel}」失败: ${(e as Error)?.message || e}`);
     }
 }
 
-// 分片读取:offset/length 以字节计,服务端返回 total/eof 供客户端校验进度
-async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}> {
+// 分片读取:offset/length 以字节计,服务端返回 total/eof 供客户端校验进度。
+// 移动端 WebView 直连时优先裸二进制(/read-bin),避免 base64 + JSON 往返;
+// 加密链路、旧版服务端或直连不可用时自动回退 JSON 分片。
+async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+    if (lanBinaryUsable(task)) {
+        const url = remoteUrl(task, `/api/lan-sync/read-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`);
+        const origin = lanOriginOf(url);
+        let resp: LanHttpResponse | null = null;
+        try {
+            resp = await lanFetchDirect(url, "GET", remoteHeaders(task), null, 300000);
+            lanRememberDirect(url, true);
+        } catch {
+            lanRememberDirect(url, false);
+        }
+        if (resp) {
+            if (resp.status === 404 || resp.status === 405) {
+                if (origin) lanBinaryState.set(origin, false);
+            } else if (resp.status >= 200 && resp.status < 300) {
+                const bytes = new Uint8Array(resp.bytes);
+                const h = resp.headers;
+                return {
+                    bytes,
+                    size: Number(h["x-lansync-size"]) || bytes.length,
+                    total: Number(h["x-lansync-total"]) || 0,
+                    mtimeMs: Number(h["x-lansync-mtime"]) || 0,
+                    eof: h["x-lansync-eof"] === "1",
+                };
+            } else {
+                throw lanBinaryError(resp.bytes, resp.status);
+            }
+        }
+    }
     const data = await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`, "GET");
     return {
         dataBase64: String(data?.data || ""),
@@ -1587,6 +1913,39 @@ async function lanUploadOffset(task: LanSyncTask, rel: string, total: number, mt
     return Number(data?.offset) || 0;
 }
 
+async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean} | null> {
+    if (!lanBinaryUsable(task)) return null;
+    const url = remoteUrl(task, `/api/lan-sync/write-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&total=${total}&mtimeMs=${Math.round(mtimeMs || 0)}`);
+    const origin = lanOriginOf(url);
+    let resp: LanHttpResponse;
+    try {
+        resp = await lanFetchDirect(url, "POST", {
+            ...remoteHeaders(task),
+            "Content-Type": "application/octet-stream",
+        }, bytes, 300000);
+        lanRememberDirect(url, true);
+    } catch {
+        lanRememberDirect(url, false);
+        return null;
+    }
+    if (resp.status === 404 || resp.status === 405) {
+        if (origin) lanBinaryState.set(origin, false);
+        return null;
+    }
+    if (resp.status < 200 || resp.status >= 300) throw lanBinaryError(resp.bytes, resp.status);
+    let body: any = {};
+    try {
+        body = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes)) || "{}");
+    } catch { /* 非 JSON 响应按空处理 */ }
+    return {
+        offset: Number(body?.offset) || 0,
+        size: Number(body?.size) || 0,
+        mtimeMs: Number(body?.mtimeMs) || 0,
+        done: !!body?.done,
+        resync: !!body?.resync,
+    };
+}
+
 async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}> {
     const body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs, offset, total}));
     return {
@@ -1601,7 +1960,13 @@ async function lanWriteRange(task: LanSyncTask, rel: string, dataBase64: string,
 async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number}> {
     let body: any;
     try {
-        body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
+        const agent = localAgentFor(task);
+        if (agent) {
+            body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs});
+            touchRootRevision(task.remoteRootId, true);
+        } else {
+            body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
+        }
     } catch (e) {
         throw new Error(`写入对端「${rel}」失败: ${(e as Error)?.message || e}`);
     }
@@ -1610,15 +1975,25 @@ async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtim
 }
 
 async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
+    const agent = localAgentFor(task);
+    if (agent) {
+        await forwardToAgent(agent, {op: "delete", rootId: task.remoteRootId, rel});
+        touchRootRevision(task.remoteRootId, true);
+        return;
+    }
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
 }
 
 // ===== 隧道分块写入的客户端 =====
 // 每一块都是一次独立请求:天然串行、天然背压(下一块必须等上一块的 ack)。
+// 任务指向本机服务端时直接内存转发给 agent,省掉 JSON→本机 HTTP→JSON 的两次大包拷贝。
 async function lanWriteBegin(task: LanSyncTask, rel: string, size: number, mtimeMs: number): Promise<{have: number}> {
     try {
-        const body = await remoteJson(task, "/api/lan-sync/write-begin", "POST",
-            JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 60000);
+        const agent = localAgentFor(task);
+        const body = agent
+            ? await forwardToAgent(agent, {op: "writeBegin", rootId: task.remoteRootId, rel, size, mtimeMs})
+            : await remoteJson(task, "/api/lan-sync/write-begin", "POST",
+                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 60000);
         return {have: Number(body?.have) || 0};
     } catch (e) {
         throw new Error(`开始写入「${rel}」失败: ${(e as Error)?.message || e}`);
@@ -1627,8 +2002,11 @@ async function lanWriteBegin(task: LanSyncTask, rel: string, size: number, mtime
 
 async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dataBase64: string, hash: string): Promise<{size: number; resync?: boolean}> {
     try {
-        const body = await remoteJson(task, "/api/lan-sync/write-block", "POST",
-            JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000);
+        const agent = localAgentFor(task);
+        const body = agent
+            ? await forwardToAgent(agent, {op: "writeBlock", rootId: task.remoteRootId, rel, offset, dataBase64, hash})
+            : await remoteJson(task, "/api/lan-sync/write-block", "POST",
+                JSON.stringify({rootId: task.remoteRootId, path: rel, offset, data: dataBase64, hash}), 120000);
         return {size: Number(body?.size) || 0, resync: body?.resync === true};
     } catch (e) {
         throw new Error(`写入分块「${rel}」@${offset} 失败: ${(e as Error)?.message || e}`);
@@ -1637,8 +2015,12 @@ async function lanWriteBlock(task: LanSyncTask, rel: string, offset: number, dat
 
 async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}> {
     try {
-        const body = await remoteJson(task, "/api/lan-sync/write-finish", "POST",
-            JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 120000);
+        const agent = localAgentFor(task);
+        const body = agent
+            ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs})
+            : await remoteJson(task, "/api/lan-sync/write-finish", "POST",
+                JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 120000);
+        if (agent) touchRootRevision(task.remoteRootId, true);
         return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined};
     } catch (e) {
         throw new Error(`完成写入「${rel}」失败: ${(e as Error)?.message || e}`);
@@ -1647,6 +2029,11 @@ async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtim
 
 async function lanWriteAbort(task: LanSyncTask, rel: string): Promise<void> {
     try {
+        const agent = localAgentFor(task);
+        if (agent) {
+            await forwardToAgent(agent, {op: "writeAbort", rootId: task.remoteRootId, rel});
+            return;
+        }
         await remoteJson(task, "/api/lan-sync/write-abort", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}), 15000);
     } catch {
         // 中止失败不影响后续(会话 10 分钟自动过期)
@@ -1950,10 +2337,14 @@ interface SyncFs {
     // ===== 分片/断点续传(仅原生 fs 后端提供;内核后端整文件收发) =====
     /** 读取本地文件的 [offset, offset+length) 片段 */
     readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}>;
+    /** 读取本地分片(裸字节,二进制直连用,省掉 base64 编解码) */
+    readRangeBytes?(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}>;
     /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
     partSize?(root: string, rel: string, total: number, mtimeMs: number): Promise<number>;
     /** 追加分片到断点文件;返回追加后的字节数 */
     appendPart?(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number>;
+    /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
+    appendPartBytes?(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<number>;
     /** 断点文件落成正式文件(rename + 对齐 mtime),返回真实 stat */
     commitPart?(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta>;
     /** 丢弃断点文件 */
@@ -2453,7 +2844,20 @@ interface AgentPartialOpfs {
     writerClosed?: boolean;
 }
 
-type AgentPartial = AgentPartialMemory | AgentPartialOpfs;
+interface AgentPartialShared {
+    kind: "shared";
+    root: string;
+    rel: string;
+    size: number;
+    mtimeMs: number;
+    received: number;
+    ts: number;
+}
+
+type AgentPartial = AgentPartialMemory | AgentPartialOpfs | AgentPartialShared;
+// 共享目录大文件直接按块写入 .lansync-part,收尾 rename 成正式文件:
+// 不再先写 OPFS 再读回整份 Blob 重写共享存储(233MB 文件省掉一次 233MB 读写)。
+const AGENT_SHARED_DIRECT_MIN_BYTES = 4 * 1024 * 1024;
 
 const agentPartials = new Map<string, AgentPartial>();
 const AGENT_PARTIAL_TTL = 10 * 60_000;
@@ -2462,6 +2866,12 @@ async function dropAgentPartial(key: string): Promise<void> {
     const st = agentPartials.get(key);
     if (!st) return;
     agentPartials.delete(key);
+    if (st.kind === "shared") {
+        try {
+            await sharedSyncFs.dropPart?.(st.root, st.rel, st.size, st.mtimeMs);
+        } catch { /* 断点文件可能已提交或不存在 */ }
+        return;
+    }
     if (st.kind !== "opfs") return;
     try {
         if (!st.writerClosed) await st.writer.abort?.();
@@ -2543,7 +2953,25 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             let st = agentPartials.get(key);
             if (!st || st.size !== size || st.mtimeMs !== mtimeMs) {
                 await dropAgentPartial(key);
-                if (size <= AGENT_TUNNEL_MEMORY_MAX_BYTES) {
+                const canDirectShared = isSharedStoragePath(root) && !!localFs.appendPart && !!localFs.partSize
+                    && !!localFs.commitPart && !!localFs.dropPart;
+                if (canDirectShared && size >= AGENT_SHARED_DIRECT_MIN_BYTES) {
+                    let have = 0;
+                    try {
+                        have = await localFs.partSize!(root, rel, size, mtimeMs);
+                    } catch {
+                        have = 0;
+                    }
+                    st = {
+                        kind: "shared",
+                        root,
+                        rel,
+                        size,
+                        mtimeMs,
+                        received: Math.max(0, Math.min(size, Math.floor(Number(have) || 0))),
+                        ts: Date.now(),
+                    };
+                } else if (size <= AGENT_TUNNEL_MEMORY_MAX_BYTES) {
                     st = {kind: "memory", size, mtimeMs, received: 0, buf: new Uint8Array(size), ts: Date.now()};
                 } else {
                     // 大文件不整块进内存:顺序写入 OPFS 临时文件,收尾时把磁盘 Blob 交给内核 putFile。
@@ -2581,7 +3009,13 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                 if (got !== want) throw new Error(`块校验失败 offset=${offset}`);
             }
             if (offset + bytes.length > st.size) throw new Error("分块超出文件总大小");
-            if (st.kind === "opfs") {
+            if (st.kind === "shared") {
+                if (localFs.appendPartBytes) {
+                    await localFs.appendPartBytes(root, rel, bytes, offset, st.size, st.mtimeMs);
+                } else {
+                    await localFs.appendPart!(root, rel, String(args?.dataBase64 || ""), offset, st.size, st.mtimeMs);
+                }
+            } else if (st.kind === "opfs") {
                 await st.writer.seek(offset);
                 await st.writer.write(bytes as any);
             } else {
@@ -2597,6 +3031,12 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             if (!st) throw new Error("没有分块会话(可能已超时),请重传");
             if (st.received !== st.size) throw new Error(`分块不完整 ${st.received}/${st.size}`);
             const mtimeFinal = st.mtimeMs || Number(args?.mtimeMs) || 0;
+            if (st.kind === "shared") {
+                if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
+                const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal);
+                await dropAgentPartial(key);
+                return {ok: true, size: meta.size || st.size, mtimeMs: meta.mtimeMs || st.mtimeMs};
+            }
             if (st.kind === "opfs") {
                 if (!st.writerClosed) {
                     try {
@@ -3053,6 +3493,10 @@ const sharedSyncFs: SyncFs = {
         } catch { /* 按文件处理 */ }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
+    async readRangeBytes(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}> {
+        const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
+        return {bytes, size: bytes.length, total};
+    },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
         const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
         return {dataBase64: bytesToBase64(bytes), size: bytes.length, total};
@@ -3065,6 +3509,10 @@ const sharedSyncFs: SyncFs = {
         } catch {
             return 0;
         }
+    },
+    async appendPartBytes(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<number> {
+        const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
+        return await sharedWriteRange(partVPath, offset, bytes, 0);
     },
     async appendPart(root: string, rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<number> {
         const partVPath = joinPath(root, sharedPartRelPath(rel, total, mtimeMs));
@@ -3301,11 +3749,13 @@ export interface RemoteFs {
     /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
     remove(rel: string): Promise<string | void>;
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
-    readRange?(rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs: number; eof: boolean}>;
+    readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
     stat?(rel: string): Promise<{size: number; mtimeMs: number} | null>;
     uploadOffset?(rel: string, total: number, mtimeMs: number): Promise<number>;
     writeRange?(rel: string, dataBase64: string, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean}>;
+    /** 裸二进制分片写入(明文直连用);返回 null 表示当前环境/对端不支持,调用方可回退 writeRange */
+    writeRangeBytes?(rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<{offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean} | null>;
     /**
      * 流式写入:按块从本机读、逐块发送,避免整文件进内存。
      * 仅设备隧道实现(块协议);其余后端用 write/readRange。
@@ -3881,15 +4331,28 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 if (++guard > maxSteps) throw new Error("分片上传重试次数过多,已中止");
                 const want = Math.min(CHUNK_BYTES, meta.size - offset);
-                const chunk = await localFs.readRange!(localRoot, rel, offset, want);
-                if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
-                const res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64, offset, meta.size, meta.mtimeMs), signal);
+                let res: {offset: number; size: number; mtimeMs: number; done: boolean; resync?: boolean};
+                if (remote.writeRangeBytes && localFs.readRangeBytes) {
+                    // 明文直连快路径:本地读裸字节 → 裸二进制 POST,省掉 33% base64 与 JSON 编解码
+                    const chunk = await localFs.readRangeBytes(localRoot, rel, offset, want);
+                    if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
+                    res = await withRetry(async () => {
+                        const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs);
+                        if (fast) return fast;
+                        return await remote.writeRange!(rel, bytesToBase64(chunk.bytes), offset, meta.size, meta.mtimeMs);
+                    }, signal);
+                    if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
+                } else {
+                    const chunk = await localFs.readRange!(localRoot, rel, offset, want);
+                    if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
+                    res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs), signal);
+                    if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
+                }
                 if (res.resync) {
                     // 服务端进度与客户端不一致:回到服务端真实偏移继续
                     offset = res.offset >= 0 && res.offset <= meta.size ? res.offset : 0;
                     continue;
                 }
-                offset = res.size > 0 ? res.size : offset + chunk.size;
                 last = {size: res.size || offset, mtimeMs: res.mtimeMs || 0};
                 if (res.done) break;
                 onProgress?.(`推送 ${rel} ${Math.min(100, Math.round(offset / meta.size * 100))}%`);
@@ -4040,7 +4503,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 if (chunk.mtimeMs && rmeta.mtimeMs && Math.abs(chunk.mtimeMs - rmeta.mtimeMs) > 2000) {
                     throw new Error("对端文件在传输过程中被修改,本轮跳过(下一轮重新同步)");
                 }
-                const next = await localFs.appendPart!(localRoot, rel, chunk.dataBase64, offset, rmeta.size, rmeta.mtimeMs);
+                const append = localFs.appendPartBytes;
+                const next = chunk.bytes && append
+                    ? await append(localRoot, rel, chunk.bytes, offset, rmeta.size, rmeta.mtimeMs)
+                    : await localFs.appendPart!(localRoot, rel, chunk.dataBase64 || "", offset, rmeta.size, rmeta.mtimeMs);
                 if (next <= offset) throw new Error("断点写入失败");
                 offset = next;
                 onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
@@ -5060,14 +5526,20 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
         // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
         stat: async (rel) => {
-            const r = await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
+            const agent = localAgentFor(task);
+            const r = agent
+                ? await withRetry(() => forwardToAgent(agent, {op: "stat", rootId: task.remoteRootId, rel}))
+                : await withRetry(() => remoteJson(task, `/api/lan-sync/stat?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET", undefined, 12000));
             const size = Number(r?.size);
             return {size: sizeKnown(size) ? size : SIZE_UNKNOWN, mtimeMs: Number(r?.mtimeMs) || 0};
         },
         // 对端扫描进度:list 是一次长请求,靠它显示「对端正在扫哪个目录、已多少个文件」
         scanState: async () => {
             try {
-                const r = await remoteJson(task, `/api/lan-sync/scan-state?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET", undefined, 8000);
+                const agent = localAgentFor(task);
+                const r = agent
+                    ? await forwardToAgent(agent, {op: "scanState", rootId: task.remoteRootId})
+                    : await remoteJson(task, `/api/lan-sync/scan-state?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET", undefined, 8000);
                 return {running: !!r?.running, dir: String(r?.dir || ""), files: Number(r?.files) || 0};
             } catch {
                 return null;
@@ -5079,9 +5551,14 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
         fs.readRange = (rel, offset, length) => lanReadRange(task, rel, offset, length);
         fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
         fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
+        if (lanBinaryUsable(task)) {
+            fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs);
+        }
     }
     // 设备隧道:分块写入(块协议)。整文件单帧是之前把渲染进程撑到 1GB 的元凶,
     // 这里改成 1MiB 一块、逐块 ack,并从已有进度续传。
+    // 块校验交给 WebSocket/TCP 与收尾体积校验;不再对每块做双向 SHA-256(省掉每块
+    // 两次 base64 解码 + 两次哈希,大文件可达数百次)。
     if (String(task.remoteRootId || "").startsWith("agent:")) {
         fs.writeStream = async (rel, readChunk, size, mtimeMs, onSent) => {
             const begin = await withRetry(() => lanWriteBegin(task, rel, size, mtimeMs));
@@ -5094,8 +5571,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
                 const want = Math.min(blockBytes, size - offset);
                 const part = await readChunk(offset, want);
                 if (!part.size) throw new Error(`读取本地分片失败:${rel}`);
-                const hash = (await sha256Hex(base64ToBytes(part.dataBase64))) || "";
-                const res = await withRetry(() => lanWriteBlock(task, rel, offset, part.dataBase64, hash));
+                const res = await withRetry(() => lanWriteBlock(task, rel, offset, part.dataBase64, ""));
                 if (res.resync) {
                     // 对端进度与本地不一致:回到对端真实进度继续
                     offset = Math.max(0, Math.min(res.size, size));

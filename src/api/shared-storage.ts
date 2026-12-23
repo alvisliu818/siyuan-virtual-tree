@@ -20,7 +20,9 @@ import {
 } from "../utils/shared-storage-path";
 
 const READ_CHUNK_BYTES = 1024 * 1024;
-const WRITE_CHUNK_BYTES = 512 * 1024;
+// 写入每块 1MB:与读取一致,桥接调用少一半;Android WebView 的 JS 桥 1.4MB base64
+// 字符串已由 readSharedFile 长期验证可稳定往返。
+const WRITE_CHUNK_BYTES = 1024 * 1024;
 
 export interface SharedStorageAccess {
     granted: boolean;
