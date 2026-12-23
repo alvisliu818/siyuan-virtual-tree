@@ -8,6 +8,9 @@
 
 ## 功能 / Features
 
+- **0.6.385 修复「最近修改」卡片「最近修改 / 列表」下拉的文字与箭头重叠**：
+  - **样式（`src/index.scss`）**：`.syfe-extra-recent__sel` 原 `padding: 0 4px` 把基础 `.b3-select` 为 24px 下拉箭头 SVG 预留的 26px 右内边距压成 4px，箭头直接盖在选项文字上；改为 `padding: 0 24px 0 8px`、箭头 `background-size: 14px 14px` 贴右 2px、`max-width` 92→110px，并补 `text-overflow: ellipsis`；其余同类紧凑下拉（搜索栏配置、状态栏模式）本轮不动，保持改动范围最小。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + CDP，无切换当前桌面）**：reload 后两个下拉 `padding-right` 为 24px、`background-position: calc(100% - 2px) 50%`、`background-size: 14px 14px`，宽度 52→76px（最近修改）/ 30→54px（列表），截图确认箭头与文字完全分离；main 构建通过。
 - **0.6.384 后台服务生命周期开关（跟随内核默认开、托盘「退出托盘（后台继续运行）」默认隐藏、菜单改称「停止后台服务」）**：
   - **prefs 与启动参数（`src/utils/daemon-client.ts`）**：`DaemonPrefs` 新增 `followKernel`（默认 `true`）与 `hideTrayExit`（默认 `true`）；`DEFAULT_DAEMON_PREFS`/`loadDaemonPrefs` 同步（旧 `daemon-prefs.json` 无这两个字段时按默认开/默认隐藏，不迁移、不报错）；`ensureDaemon` 仅在 `followKernel !== false` 时读取内核端口并追加 `--kernel-port`，关闭后 daemon 不带内核监听、思源退出/重启不再连带结束，实例匹配也放宽为「同工作空间已有实例即复用」（单实例语义不变）。
   - **面板（`src/components/daemon-dialog.ts`）**：新增「后台服务跟随思源内核关闭（退出/重启思源时一并结束；默认开启，保存并重启后生效）」与「托盘菜单显示『退出托盘（后台继续运行）』（默认隐藏…）」两个开关，`readPrefs` 写回 `followKernel`/`hideTrayExit`；状态区「跟随内核」行在设置为关闭时追加「（设置已关闭，保存并重启后生效）」；提示文案明确「每个工作空间只有一个后台服务（按工作空间数据目录注册，同名工作空间不会重复拉起）」；原「关闭所有后台服务」快捷键文案统一改为「停止后台服务」（prefs 字段 `stopAllHotkey` 保留旧名兼容旧配置）。

@@ -30610,7 +30610,9 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-extra-instant__copy { margin-left: auto; font-size: 11px; padding: 0 5px; min-height: 20px; }
 .syfe-extra-recent__cfg { align-items: center; flex-wrap: wrap; }
 .syfe-extra-recent__row .syfe-start__dash-time { white-space: nowrap; }
-.syfe-extra-recent__sel { height: 24px; font-size: 11px; padding: 0 4px; max-width: 92px; }
+/* 下拉保留下拉箭头占位：基础 .b3-select 的 padding-right 是 26px（给 24px 箭头），
+   这里把字号/高度缩小后必须补回右内边距，否则箭头 SVG 会压住选项文字 */
+.syfe-extra-recent__sel { height: 24px; font-size: 11px; padding: 0 24px 0 8px; max-width: 110px; background-position: right 2px center; background-size: 14px 14px; text-overflow: ellipsis; }
 .syfe-extra-recent__auto { font-size: 11px; white-space: nowrap; }
 .syfe-extra-recent__types { align-items: center; margin: 2px 0 6px; }
 .syfe-extra-recent__types:empty { display: none; }
