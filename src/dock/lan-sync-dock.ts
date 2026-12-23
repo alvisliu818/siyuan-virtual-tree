@@ -51,7 +51,7 @@ import {normalizeSkipDetails, lanSkipCompactSummary, lanSkipCategory, lanSkipCat
 import {openWithExternalApp} from "../utils/external-app";
 import {isMobileFrontend} from "../utils/platform";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
-import {renderCompactSelect} from "../components/compact-select";
+import {closeCompactSelectMenus, isCompactSelectMenuOpen, renderCompactSelect} from "../components/compact-select";
 
 export interface IPluginForLanSync extends Plugin {
     app: any;
@@ -532,7 +532,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     live ? `实时 ${live}` : "",
                     running ? `同步中 ${running}` : (latest ? `最近 ${relativeTime(latest)}` : ""),
                 ].filter(Boolean).join(" · ");
-                summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
+                // 自绘下拉打开时先保留触发条(弹层锚点),否则全量重绘会把锚点移走导致菜单悬空;
+                // 选择回调/关闭后下一轮重绘再更新摘要。
+                if (!isCompactSelectMenuOpen(summaryEl)) {
+                    summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}</span>
@@ -544,6 +547,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                            options: linkStore.links.map(l => ({value: l.id, label: l.name})),
                            data: {"link-select": "1"},
                        }) : ""}`;
+                }
 
                 if (!tasks.length) {
                     listEl.innerHTML = `<div class="syfe-odsync__empty">
@@ -1303,6 +1307,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             // 无需特殊处理
         },
         destroy(this: LanSyncDockInstance) {
+            if (isCompactSelectMenuOpen(this.element)) closeCompactSelectMenus();
             if (this._toolbar) {
                 this._toolbar.destroy();
                 this._toolbar = undefined;

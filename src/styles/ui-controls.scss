@@ -33,18 +33,22 @@
     text-overflow: ellipsis;
 }
 
-/* === 公共紧凑下拉（文档流布局）：文字区 + 右侧图标区 ===
+/* === 公共紧凑下拉（文档流布局）：文字区 + 右侧图标区 + 自绘弹层 ===
  *
  * 用法（见 src/components/compact-select.ts 的 renderCompactSelect）：
- *   <label class="syfe-select">
- *     <select class="syfe-select__native">...</select>
- *     <svg class="syfe-select__arrow">...</svg>
- *   </label>
+ *   <div class="syfe-select">
+ *     <button class="syfe-select__trigger">
+ *       <span class="syfe-select__value">...</span>
+ *       <svg class="syfe-select__arrow">...</svg>
+ *     </button>
+ *     <select class="syfe-select__native" hidden>...</select>
+ *   </div>
  *
  * 与上面的原生 .b3-select 紧凑态不同：箭头不是背景图叠在 select 文字上，而是
- * 与 select 平级的 flex 子项，各自占宽（select 为 minmax(0,1fr)，图标固定 14px
- * 右对齐）；文字超长只在 select 内省略，绝不会压到箭头上。垂直方向用 24px 高
- * 容器 + 20px 行高居中，文字和箭头都垂直居中。
+ * 与文字平级的 flex 子项，各自占宽（文字区 minmax(0,1fr)，图标固定 14px 右对齐）；
+ * 文字超长只在值区省略，绝不会压到箭头上。
+ * 点开后由组件在 body 下挂自绘弹层 .syfe-select__menu：圆角、阴影、完整选项文案、
+ * 选中标记与键盘/点击外部关闭，不再出现系统原生的直角下拉窗口。
  */
 .syfe-select {
     display: inline-flex;
@@ -68,14 +72,18 @@
         box-shadow: inset 0 0 0 1px var(--b3-border-color), 0 0 0 .6px var(--b3-border-color);
     }
 
-    &:focus-within {
+    &:focus-within,
+    &.is-open {
+        background-color: var(--b3-theme-surface);
         box-shadow: inset 0 0 0 1px var(--b3-theme-primary-light), 0 0 0 .6px var(--b3-theme-primary-lighter);
     }
 }
 
-.syfe-select__native {
-    display: block;
+.syfe-select__trigger {
+    display: flex;
     flex: 1 1 0%;
+    align-items: center;
+    gap: 2px;
     box-sizing: border-box;
     width: 100%;
     min-width: 0;
@@ -92,17 +100,22 @@
     font-size: 11px;
     line-height: 20px;
     text-align: left;
+    cursor: pointer;
+}
+
+.syfe-select__value {
+    display: block;
+    flex: 1 1 0%;
+    min-width: 0;
+    overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    overflow: hidden;
-    appearance: none;
-    -webkit-appearance: none;
-    cursor: pointer;
+    line-height: 20px;
+}
 
-    option {
-        color: var(--b3-theme-on-background);
-        background-color: var(--b3-theme-background);
-    }
+/* 原生 select 只作为值和 change 事件的承载，界面完全由按钮 + 弹层绘制 */
+.syfe-select__native {
+    display: none;
 }
 
 .syfe-select__arrow {
@@ -115,4 +128,90 @@
     fill: currentColor;
     opacity: .78;
     pointer-events: none;
+    transition: transform 120ms ease;
+}
+
+.syfe-select.is-open .syfe-select__arrow {
+    transform: rotate(180deg);
+}
+
+/* 自绘下拉弹层（挂到 body，fixed 定位避开侧栏裁剪） */
+.syfe-select__menu {
+    position: fixed;
+    z-index: 10000;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    box-sizing: border-box;
+    width: max-content;
+    max-width: min(420px, calc(100vw - 16px));
+    max-height: min(320px, calc(100vh - 16px));
+    padding: 4px;
+    overflow: auto;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background-color: var(--b3-theme-background);
+    color: var(--b3-theme-on-background);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .16), 0 2px 6px rgba(0, 0, 0, .08);
+    font-size: 12px;
+    line-height: 20px;
+    text-align: left;
+}
+
+.syfe-select__option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    height: 28px;
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 12px;
+    line-height: 20px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+
+    &:hover,
+    &.is-active {
+        background-color: var(--b3-list-hover);
+    }
+
+    &.is-selected {
+        color: var(--b3-theme-primary);
+        background-color: var(--b3-theme-primary-lightest, var(--b3-list-hover));
+        font-weight: 500;
+
+        &:hover,
+        &.is-active {
+            background-color: var(--b3-theme-primary-lighter, var(--b3-list-hover));
+        }
+    }
+}
+
+.syfe-select__option-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-select__check {
+    flex: 0 0 12px;
+    width: 12px;
+    height: 12px;
+    opacity: 0;
+}
+
+.syfe-select__option.is-selected .syfe-select__check {
+    opacity: 1;
 }
