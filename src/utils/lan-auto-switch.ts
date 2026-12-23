@@ -187,12 +187,12 @@ export async function discoverNativeLocalSubnets(
     const timeoutMs = options.timeoutMs ?? 500;
     const concurrency = Math.max(1, options.concurrency ?? 128);
     const prefixes = new Set<string>();
-    const runWave = async (addresses: string[]): Promise<void> => {
+    const runWave = async (addresses: string[], waveTimeoutMs = timeoutMs): Promise<void> => {
         for (let index = 0; index < addresses.length; index += concurrency) {
             const batch = addresses.slice(index, index + concurrency);
             const results = await Promise.all(batch.map(async (address) => {
                 const prefix = subnetOf(address);
-                const result = await get(`http://${address}:${port}/`, timeoutMs);
+                const result = await get(`http://${address}:${port}/`, waveTimeoutMs);
                 return {prefix, result};
             }));
             for (const {prefix, result} of results) {
@@ -207,11 +207,19 @@ export async function discoverNativeLocalSubnets(
                     continue;
                 }
                 // AP 自身地址会立即拒绝,且错误里不带 from 地址
-                if (result.ms <= Math.min(150, timeoutMs / 3)) prefixes.add(prefix);
+                if (result.ms <= Math.min(150, waveTimeoutMs / 3)) prefixes.add(prefix);
             }
         }
     };
-    await runWave(options.addresses ?? buildSubnetProbeAddresses());
+    // 先探常见热点/家用网段的网关(.1):手机开热点时本机就是该网段 .1,
+    // 同网段请求会立即拒绝或直接路由到热点接口,不必盲扫 256 个 .250 等超时。
+    await runWave(
+        FALLBACK_SUBNETS.map(prefix => `${prefix}.1`),
+        Math.min(timeoutMs, 350),
+    );
+    if (prefixes.size === 0) {
+        await runWave(options.addresses ?? buildSubnetProbeAddresses());
+    }
     if (prefixes.size === 0) {
         await runWave(
             options.fallbackAddresses ??
@@ -540,29 +548,53 @@ export async function nativeScanLanSyncServer(
         timeoutMs: Math.max(50, Number(opts.nativeSubnetTimeoutMs) || 500),
         concurrency,
     });
-    const candidates: Array<{host: string; port: number}> = [];
-    const seenCandidate = new Set<string>();
-    const addCandidate = (host: string, port: number): void => {
-        const key = `${host}:${port}`;
-        if (seenCandidate.has(key)) return;
-        seenCandidate.add(key);
-        candidates.push({host, port});
+    const verifyTimeoutMs = Math.max(100, Number(opts.nativeVerifyTimeoutMs) || 5000);
+    const quickVerifyMs = Math.min(verifyTimeoutMs, 1500);
+    const tryPingCandidates = async (
+        list: Array<{host: string; port: number}>,
+        timeoutMs: number,
+    ): Promise<LanAutoSwitchResult | null> => {
+        for (const candidate of list) {
+            const res = await probeLanSyncServerNative(get, candidate.host, candidate.port, token, timeoutMs);
+            if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
+        }
+        return null;
     };
-    for (const prefix of subnets) {
+    // 以前连通过/保存的旧地址先快试一次:仍有效就秒连,失败再扫网段。
+    const knownCandidates: Array<{host: string; port: number}> = [];
+    for (const ip of knownPeerIps) for (const port of ports) knownCandidates.push({host: ip, port});
+    const knownHit = await tryPingCandidates(knownCandidates, quickVerifyMs);
+    if (knownHit) return knownHit;
+
+    const scannedPrefixes = new Set<string>();
+    const scanPrefix = async (prefix: string): Promise<LanAutoSwitchResult | null> => {
+        if (!prefix || scannedPrefixes.has(prefix)) return null;
+        scannedPrefixes.add(prefix);
         const alive = await scanNativeSubnetForServers(get, prefix, ports[0], {
             timeoutMs: Math.max(50, Number(opts.nativeHostTimeoutMs) || 500),
             concurrency,
         });
-        for (const host of alive) for (const port of ports) addCandidate(host.ip, port);
+        // 扫描结果已按 426/200 优先排过序,先验 HTTP 像同步服务的,再验其余存活主机;
+        // 子网内设备很多时最多尝前 32 个,避免极端网络里逐个 1.5 秒拖很久。
+        for (const host of alive.slice(0, 32)) {
+            for (const port of ports) {
+                const res = await probeLanSyncServerNative(get, host.ip, port, token, quickVerifyMs);
+                if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
+            }
+        }
+        return null;
+    };
+    for (const prefix of subnets) {
+        const hit = await scanPrefix(prefix);
+        if (hit) return hit;
     }
-    // 以前连通过/保存的旧地址再试一次(旧热点地址可能还有效)
-    for (const ip of knownPeerIps) for (const port of ports) addCandidate(ip, port);
-    const verifyTimeoutMs = Math.max(100, Number(opts.nativeVerifyTimeoutMs) || 5000);
-    for (const candidate of candidates) {
-        const res = await probeLanSyncServerNative(get, candidate.host, candidate.port, token, verifyTimeoutMs);
-        if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
+    // 手机热点 AP 模式下原生探针可能被蜂窝默认网络干扰(误命中蜂窝网段或拿不到本机源地址),
+    // 已发现网段没找到时再扫常见热点/家用网段兜底,并把已知旧 IP 用正常超时再试一次。
+    for (const prefix of FALLBACK_SUBNETS) {
+        const hit = await scanPrefix(prefix);
+        if (hit) return hit;
     }
-    return null;
+    return await tryPingCandidates(knownCandidates, verifyTimeoutMs);
 }
 
 /**

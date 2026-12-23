@@ -470,9 +470,9 @@ export async function saveLanLinks(plugin: any, store: LanLinksStore): Promise<v
 /** 本机可被对端访问的 IPv4(排除回环/虚拟网卡),用于给 server 链路候选地址 */
 let ipCache: {at: number; list: string[]} | null = null;
 
-export function localLanIPv4(): string[] {
+export function localLanIPv4(fresh = false): string[] {
     const now = Date.now();
-    if (ipCache && now - ipCache.at < 5000) return ipCache.list;
+    if (!fresh && ipCache && now - ipCache.at < 5000) return ipCache.list;
     try {
         const req = getNativeRequire();
         const os = req?.("os");

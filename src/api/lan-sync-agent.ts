@@ -539,6 +539,15 @@ export function lanSyncAgentStatus(): {state: string; error: string} {
     return {state: agentState, error: agentLastError};
 }
 
+/** 自动连接:当前未连上时立刻在后台搜索同令牌服务端,不等本轮重连失败。 */
+export function kickLanSyncAgentAutoSwitch(plugin: PluginWithConfig): void {
+    const cfg = agentConfigNow(plugin);
+    if (!cfg.enabled || agentState === "connected") return;
+    if (agentCandidates.length === 0) agentCandidates = agentCandidateUrls(plugin);
+    if (agentCandidates.length === 0) return;
+    tryAgentAutoSwitch(plugin, cfg);
+}
+
 function agentServerWsUrl(serverUrl: string): string {
     const base = (serverUrl || "").trim().replace(/\/+$/, "");
     if (!base) return "";

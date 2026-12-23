@@ -366,6 +366,7 @@ import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAg
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
+import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
     createNativeHttpGet,
@@ -2203,6 +2204,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
+    private lanSyncAutoConnectInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -6869,6 +6871,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.agentConfigNow().enabled) {
             startLanSyncAgent(this);
         }
+        // 自动连接局域网同步:启动/换网/回到前台时自动保持服务端、隧道与地址连接
+        if (!isDetachedSiYuanWindow()) {
+            try {
+                startLanSyncAutoConnect(this as any);
+            } catch (e) {
+                console.warn("[siyuan-virtual-tree] 启动局域网自动连接失败:", e);
+            }
+        }
         // 记录最近使用的思源文档(必须在 loadRecents 之后注册,否则会被加载结果覆盖)
         this.eventBus.on("switch-protyle", (e: any) => {
             const protyle = e?.detail?.protyle;
@@ -7121,6 +7131,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 局域网自动同步/实时监听:停表
         try {
             stopLanSyncAutoSync();
+        } catch {
+            // ignore
+        }
+        try {
+            stopLanSyncAutoConnect();
         } catch {
             // ignore
         }
@@ -12784,6 +12799,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return buildLanSyncDiagnosticsReport(this as any);
     }
 
+    /** 调试/诊断:自动连接局域网同步状态(不含令牌) */
+    lanSyncAutoConnectStatus(): string {
+        return JSON.stringify(getLanSyncAutoConnectDebug());
+    }
+
+    /** 调试/诊断/手动立即触发一次自动连接(reason=network-change 可模拟换网) */
+    async lanSyncAutoConnectNow(reason = "manual"): Promise<string> {
+        await triggerLanSyncAutoConnectNow(this as any, reason);
+        return this.lanSyncAutoConnectStatus();
+    }
+
+    /** 测试/诊断:模拟本机网卡 IPv4 列表(空字符串 = 恢复真实网卡),等轮询自动检测变化 */
+    lanSyncAutoConnectSetNetworkForTest(ips = ""): string {
+        setLanSyncAutoConnectNetworkForTest(ips ? ips.split(",").map(s => s.trim()).filter(Boolean) : null);
+        return this.lanSyncAutoConnectStatus();
+    }
+
     /**
      * 测试/诊断:原生 HTTP 桥热点发现(用模拟 CapacitorHttp 结果,不依赖真机)。
      * 覆盖:热点 /24 识别、主机扫描、令牌/共享根校验、错误共享根拒绝、旧地址回退。
@@ -12881,6 +12913,47 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (prevCapacitor === undefined) delete (globalThis as any).Capacitor;
             else (globalThis as any).Capacitor = prevCapacitor;
         }
+        // 手机开热点(AP):本机网关 .1 立即拒绝,据此识别 192.168.43.0/24 并找到电脑 192.168.43.57
+        const apDesktopIp = "192.168.43.57";
+        const apGet: NativeHttpGet = async (url, timeoutMs, headers) => {
+            const {host, path} = parseUrl(url);
+            if (path === "/api/lan-sync/ping") {
+                if (host === apDesktopIp && headers?.["x-lansync-token"] === token) {
+                    return {status: 200, data: {device: "PhoneHotspotDesktop", roots: [{id: rootId}]}, ms: 8};
+                }
+                return {status: 0, error: "timeout", ms: timeoutMs};
+            }
+            if (host === "192.168.43.1") return {error: "Failed to connect", ms: 2};
+            if (host === apDesktopIp) return {status: 426, ms: 12};
+            if (subnetOf(host) === "192.168.43") return {error: "timeout", ms: timeoutMs};
+            return {error: timeoutError(host, "10.22.10.134"), ms: timeoutMs};
+        };
+        const apOpts = {
+            ...simOpts,
+            urls: ["http://192.168.165.58:39499"],
+            nativeSubnetTimeoutMs: 200,
+            nativeHostTimeoutMs: 50,
+            nativeVerifyTimeoutMs: 300,
+        };
+        const apSubnets = await discoverNativeLocalSubnets(apGet, 39499, {timeoutMs: 200, concurrency: 64});
+        const apFound = await nativeScanLanSyncServer(apOpts, apGet);
+        // 蜂窝默认网络误命中 10.42.0/24 且热点网关未快速拒绝时,兜底扫描常见热点网段仍能找回电脑
+        const fallbackApGet: NativeHttpGet = async (url, timeoutMs, headers) => {
+            const {host, path} = parseUrl(url);
+            if (path === "/api/lan-sync/ping") {
+                if (host === apDesktopIp && headers?.["x-lansync-token"] === token) {
+                    return {status: 200, data: {device: "PhoneHotspotFallback", roots: [{id: rootId}]}, ms: 8};
+                }
+                return {status: 0, error: "timeout", ms: timeoutMs};
+            }
+            if (host === "192.168.43.1") return {error: "timeout", ms: timeoutMs};
+            if (host === apDesktopIp) return {status: 426, ms: 12};
+            if (subnetOf(host) === "10.42.0") return {error: timeoutError(host, "10.42.0.134"), ms: timeoutMs};
+            if (subnetOf(host) === "192.168.43") return {error: "timeout", ms: timeoutMs};
+            return {error: timeoutError(host, "10.42.0.134"), ms: timeoutMs};
+        };
+        const fallbackApSubnets = await discoverNativeLocalSubnets(fallbackApGet, 39499, {timeoutMs: 200, concurrency: 64});
+        const fallbackApFound = await nativeScanLanSyncServer(apOpts, fallbackApGet);
         return JSON.stringify({
             subnets,
             alive: alive.map(item => item.ip),
@@ -12892,6 +12965,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             fallbackSubnets,
             fallback,
             bridgeScan,
+            apSubnets,
+            apFound,
+            fallbackApSubnets,
+            fallbackApFound,
         });
     }
 
@@ -15961,6 +16038,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAutoSwitchInput.className = "b3-switch";
         addRow("lanSync", "换网自动切换地址", "换热点/换 Wi-Fi 或电脑 IP 变化后，旧地址连不上时按当前网段探测同一令牌的同步服务并自动更新任务地址与接入地址（只在连接失败时触发，约 3~6 秒；任务对话框里也可手动「自动搜索地址」）", this.lanSyncAutoSwitchInput);
 
+        this.lanSyncAutoConnectInput = document.createElement("input");
+        this.lanSyncAutoConnectInput.type = "checkbox";
+        this.lanSyncAutoConnectInput.className = "b3-switch";
+        addRow("lanSync", "自动连接局域网同步", "默认开。思源启动、切换 Wi-Fi/热点（本机 IP 变化）或页面回到前台时自动保持局域网同步连接：按现有配置启动同步服务端、立即重连已配对设备并并行搜索同令牌对端切换地址，换网后立刻尝试一轮同步（仍尊重暂停与 0=关闭自动同步）；关闭后只在手动操作或原有定时器到点时连接", this.lanSyncAutoConnectInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -16480,6 +16562,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
         if (this.lanSyncAutoSwitchInput) this.lanSyncAutoSwitchInput.checked = this.config.lanSyncAutoSwitch !== false;
+        if (this.lanSyncAutoConnectInput) this.lanSyncAutoConnectInput.checked = this.config.lanSyncAutoConnect !== false;
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -17179,6 +17262,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")
                 ? Math.max(0, Math.floor(Number(this.lanSyncAutoMinutesInput.value) || 0)) : 1,
             lanSyncAutoSwitch: this.lanSyncAutoSwitchInput?.checked ?? true,
+            lanSyncAutoConnect: this.lanSyncAutoConnectInput?.checked ?? true,
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护
@@ -17470,6 +17554,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         } catch (e) {
             console.error("[siyuan-file-editor] 局域网同步 agent 启动失败:", e);
+        }
+        // 自动连接局域网同步开关跟随设置即时生效
+        try {
+            if (isLanSyncAutoConnectEnabled(this.config)) {
+                startLanSyncAutoConnect(this as any);
+                void triggerLanSyncAutoConnectNow(this as any, "settings");
+            } else {
+                stopLanSyncAutoConnect();
+            }
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网自动连接开关应用失败:", e);
         }
         // 面板值即用户值:回写 settings.json(只写与默认不同的项,与 VS Code 一致)
         syncUserSettingsFromConfig(this.config);

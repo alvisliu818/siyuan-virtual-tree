@@ -870,7 +870,7 @@ async function canRebuildMissingBaseline(plugin: PluginWithConfig, task: any): P
     }
 }
 
-async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
+async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean}): Promise<void> {
     touchAutoLocks();
     try {
         await refreshLanSyncTaskAddresses(plugin);
@@ -888,7 +888,7 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
-        if (now - last < minutes * 60_000) continue;
+        if (!opts?.immediate && now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
         const lock = acquireAutoLock(task.id);
         if (!lock) continue;
@@ -932,6 +932,14 @@ async function lanAutoTick(plugin: PluginWithConfig): Promise<void> {
             releaseAutoLock(task.id, lock);
         }
     }
+}
+
+/**
+ * 自动连接/换网后立即尝试一轮自动同步,不必等任务的自动间隔计时。
+ * 仍尊重暂停状态与 0=关闭自动同步 的任务/全局设置。
+ */
+export async function triggerLanSyncAutoNow(plugin: PluginWithConfig): Promise<void> {
+    await lanAutoTick(plugin, {immediate: true});
 }
 
 // ----- 实时同步(桌面端 fs.watch;本机改动防抖后触发一次增量同步) -----
