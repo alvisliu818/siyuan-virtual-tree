@@ -356,10 +356,22 @@ export function mountAbstractFolderPanel(
     const barPeekEl = qButton("#syfe-afolder-barpeek");
     let barTimer = 0;
     let barAuto = false;
-    let barHover = false;
     let barHoverTimer = 0;
     let barHoverInZone = false;
+    let barPointerX = Number.NaN;
+    let barPointerY = Number.NaN;
     const BAR_IDLE_MS = 3000;
+    const rememberBarPointer = (event: PointerEvent): void => {
+        barPointerX = event.clientX;
+        barPointerY = event.clientY;
+    };
+    const barPointerInside = (): boolean => {
+        if (!Number.isFinite(barPointerX) || !Number.isFinite(barPointerY)) return false;
+        const rect = barEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return false;
+        return barPointerX >= rect.left && barPointerX <= rect.right
+            && barPointerY >= rect.top && barPointerY <= rect.bottom;
+    };
     const setBarCollapsed = (value: boolean): void => {
         host.dataset.afbar = value ? "collapsed" : "open";
     };
@@ -368,7 +380,14 @@ export function mountAbstractFolderPanel(
         if (barTimer) window.clearTimeout(barTimer);
         barTimer = window.setTimeout(() => {
             barTimer = 0;
-            if (!barAuto || barHover || barEl.contains(document.activeElement)) return;
+            if (!barAuto) return;
+            // 以指针实时位置为准，不依赖 sticky 的 pointerenter/pointerleave 状态：
+            // 原生 select 弹层、窗口失焦或侧栏隐藏时 pointerleave 可能丢失，
+            // 原实现会让 barHover 永久为 true 且不再重新计时，工具栏因此不再自动收起。
+            if (barPointerInside()) {
+                scheduleBarCollapse();
+                return;
+            }
             setBarCollapsed(true);
         }, BAR_IDLE_MS);
     };
@@ -379,9 +398,15 @@ export function mountAbstractFolderPanel(
     barPeekEl?.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        barHover = false;
         expandBar();
     });
+    const onBarWindowBlur = (): void => {
+        if (!barAuto) return;
+        barPointerX = Number.NaN;
+        barPointerY = Number.NaN;
+        barHoverInZone = false;
+        scheduleBarCollapse();
+    };
     const bindBarAutoCollapse = (): void => {
         if (!barEl || settings.barAutoHide === false || window.matchMedia("(hover: none)").matches) {
             // 关闭自动隐藏（或无指针设备）：工具栏常显
@@ -391,14 +416,17 @@ export function mountAbstractFolderPanel(
         }
         barAuto = true;
         // 指针停在已展开的工具栏上时保持展开；离开再计时
-        barEl.addEventListener("pointerenter", () => {
-            barHover = true;
+        barEl.addEventListener("pointerenter", (event) => {
+            rememberBarPointer(event);
             expandBar();
         });
-        barEl.addEventListener("pointerleave", () => {
-            barHover = false;
+        barEl.addEventListener("pointermove", rememberBarPointer);
+        barEl.addEventListener("pointerleave", (event) => {
+            rememberBarPointer(event);
             scheduleBarCollapse();
         });
+        barEl.addEventListener("change", scheduleBarCollapse);
+        window.addEventListener("blur", onBarWindowBlur);
         // 收起后右上角保留一个轻量的「工具」小按钮，点击或指针停在顶部工具栏区域 N 毫秒均可展开
         // （N 可在设置里改，默认 500ms；0 = 一进入就展开）
         const cancelHover = (): void => {
@@ -409,6 +437,7 @@ export function mountAbstractFolderPanel(
             }
         };
         host.addEventListener("pointermove", (event) => {
+            rememberBarPointer(event);
             if (host.dataset.afbar !== "collapsed") {
                 cancelHover();
                 return;
@@ -432,8 +461,14 @@ export function mountAbstractFolderPanel(
                 if (host.dataset.afbar === "collapsed" && barHoverInZone) expandBar();
             }, delay);
         });
-        host.addEventListener("pointerleave", cancelHover);
+        host.addEventListener("pointerleave", () => {
+            barPointerX = Number.NaN;
+            barPointerY = Number.NaN;
+            cancelHover();
+            scheduleBarCollapse();
+        });
         host.addEventListener("pointerdown", (event) => {
+            rememberBarPointer(event);
             if (host.dataset.afbar !== "collapsed") {
                 scheduleBarCollapse();
                 return;
@@ -449,6 +484,10 @@ export function mountAbstractFolderPanel(
         for (const ev of ["focusin", "input"]) {
             host.addEventListener(ev, expandBar, true);
         }
+        // 焦点移出工具栏后重新按静止时间计时，避免下拉/按钮失焦后没有后续事件推动收起。
+        barEl.addEventListener("focusout", () => {
+            scheduleBarCollapse();
+        });
         // 默认就是隐藏的:进入面板先收起来,指针停到顶部那条位置才展开
         setBarCollapsed(true);
     };
@@ -2301,6 +2340,7 @@ export function mountAbstractFolderPanel(
             if (uiSaveTimer) window.clearTimeout(uiSaveTimer);
             if (barTimer) window.clearTimeout(barTimer);
             if (barHoverTimer) window.clearTimeout(barHoverTimer);
+            window.removeEventListener("blur", onBarWindowBlur);
             barAuto = false;
             if (activeAbstractFolderPanel === handle) activeAbstractFolderPanel = null;
             try {
