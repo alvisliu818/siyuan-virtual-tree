@@ -155,14 +155,20 @@ export function parseNativeErrorSource(message: string | undefined | null): stri
 }
 
 /**
- * 每 192.168.X.0/24 取一个很少被 DHCP 占用的 .250 探针地址,
+ * 每 192.168.X.0/24 取一个很少被 DHCP 占用的 .250 与 .251 探针地址,
  * 再补常见直连热点网段。哪个探针通过热点接口发出,原生错误或响应就会暴露该网段。
+ * Android 热点本机地址常见 .251(部分机型随机主机位);探到本机自己的 IP 时
+ * 连接会立即被拒绝、不依赖错误信息里的 from 字段,所以 .251 放在前面。
  */
 export function buildSubnetProbeAddresses(octetList?: number[]): string[] {
     const octets = octetList ?? Array.from({length: 256}, (_, index) => index);
     const addresses: string[] = [];
-    for (const octet of octets) addresses.push(`192.168.${octet}.250`);
+    for (const octet of octets) {
+        addresses.push(`192.168.${octet}.251`);
+        addresses.push(`192.168.${octet}.250`);
+    }
     for (const prefix of ["10.0.0", "10.1.1", "10.42.0", "172.20.10", "172.16.0"]) {
+        addresses.push(`${prefix}.251`);
         addresses.push(`${prefix}.250`);
     }
     return addresses;
@@ -396,13 +402,17 @@ function buildCandidateHosts(peers: ParsedPeer[], localIps: string[]): string[] 
     return out;
 }
 
+const DEFAULT_LAN_SYNC_PORT = 39199;
+
 function buildPorts(peers: ParsedPeer[]): number[] {
     const ports: number[] = [];
     for (const p of peers) {
         if (!ports.includes(p.port)) ports.push(p.port);
     }
-    // 老配置偶尔只有地址没写端口;补默认端口碰碰运气
-    if (!ports.length) ports.push(39199);
+    // 手机经 USB(adb reverse 127.0.0.1:40000)接入时,链路里只有转发端口 40000;
+    // 切到热点后服务端实际监听默认端口 39199,自动切换/扫描必须同时带上默认端口,
+    // 否则整段扫描只扫 40000 永远找不到桌面端。
+    if (!ports.includes(DEFAULT_LAN_SYNC_PORT)) ports.push(DEFAULT_LAN_SYNC_PORT);
     return ports;
 }
 
@@ -570,14 +580,14 @@ export async function nativeScanLanSyncServer(
     const scanPrefix = async (prefix: string): Promise<LanAutoSwitchResult | null> => {
         if (!prefix || scannedPrefixes.has(prefix)) return null;
         scannedPrefixes.add(prefix);
-        const alive = await scanNativeSubnetForServers(get, prefix, ports[0], {
-            timeoutMs: Math.max(50, Number(opts.nativeHostTimeoutMs) || 500),
-            concurrency,
-        });
-        // 扫描结果已按 426/200 优先排过序,先验 HTTP 像同步服务的,再验其余存活主机;
-        // 子网内设备很多时最多尝前 32 个,避免极端网络里逐个 1.5 秒拖很久。
-        for (const host of alive.slice(0, 32)) {
-            for (const port of ports) {
+        for (const port of ports) {
+            const alive = await scanNativeSubnetForServers(get, prefix, port, {
+                timeoutMs: Math.max(50, Number(opts.nativeHostTimeoutMs) || 500),
+                concurrency,
+            });
+            // 扫描结果已按 426/200 优先排过序,先验 HTTP 像同步服务的,再验其余存活主机;
+            // 子网内设备很多时最多尝前 32 个,避免极端网络里逐个 1.5 秒拖很久。
+            for (const host of alive.slice(0, 32)) {
                 const res = await probeLanSyncServerNative(get, host.ip, port, token, quickVerifyMs);
                 if (res && matchesExpectedRoot(res, opts.expectedRootId)) return res;
             }
