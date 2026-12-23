@@ -34,6 +34,16 @@ export interface LanTransferSentRecord {
     transferId: string;
 }
 
+export interface LanTransferConnection {
+    /** peer: 发现的附近设备（按 deviceId 匹配）；manual: 手动粘贴连接码 */
+    kind: "peer" | "manual";
+    peerId?: string;
+    name: string;
+    baseUrl: string;
+    token: string;
+    updatedAt: number;
+}
+
 export interface LanTransferTrackState {
     sources: LanTransferSource[];
     /** fileKey -> 发送记录（保留最近一次成功发送） */
@@ -42,6 +52,8 @@ export interface LanTransferTrackState {
     seen: Record<string, LanTransferSeen>;
     /** fileKey -> 上次检测到修改的时间（发送成功后清除） */
     changed: Record<string, number>;
+    /** 上一次选择/连接的发送目标，面板重开或插件重启后恢复 */
+    connection: LanTransferConnection | null;
 }
 
 export type LanTransferFileStatus = "unsent" | "sent" | "modified";
@@ -87,7 +99,27 @@ export interface LanTransferSentMeta {
 }
 
 export function emptyLanTransferState(): LanTransferTrackState {
-    return {sources: [], sent: {}, seen: {}, changed: {}};
+    return {sources: [], sent: {}, seen: {}, changed: {}, connection: null};
+}
+
+export function normalizeLanTransferConnection(raw: any): LanTransferConnection | null {
+    if (!raw || typeof raw !== "object") return null;
+    const baseUrl = String(raw.baseUrl || "").trim().replace(/\/+$/, "");
+    const token = String(raw.token || "").trim();
+    if (!baseUrl || !token) return null;
+    const peerId = String(raw.peerId || "").trim();
+    const kind: LanTransferConnection["kind"] = raw.kind === "peer" && peerId ? "peer" : "manual";
+    const fallbackName = kind === "manual"
+        ? `手动 ${baseUrl.replace(/^https?:\/\//, "")}`
+        : "局域网设备";
+    return {
+        kind,
+        peerId: kind === "peer" ? peerId : undefined,
+        name: String(raw.name || "").trim() || fallbackName,
+        baseUrl,
+        token,
+        updatedAt: Number(raw.updatedAt) || Date.now(),
+    };
 }
 
 function asRecord<T>(value: any): Record<string, T> {
@@ -111,6 +143,7 @@ export async function loadLanTransferState(plugin: Plugin): Promise<LanTransferT
         state.sent = asRecord<LanTransferSentRecord>(raw.sent);
         state.seen = asRecord<LanTransferSeen>(raw.seen);
         state.changed = asRecord<number>(raw.changed);
+        state.connection = normalizeLanTransferConnection((raw as any).connection);
     } catch {
         // 数据文件不存在或损坏时从空状态开始
     }
@@ -124,6 +157,7 @@ export async function saveLanTransferState(plugin: Plugin, state: LanTransferTra
             sent: state.sent,
             seen: state.seen,
             changed: state.changed,
+            connection: state.connection || null,
         });
     } catch (e) {
         console.warn("[siyuan-virtual-tree] 保存局域网收发记录失败:", e);

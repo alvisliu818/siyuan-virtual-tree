@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.397 侧栏「局域网收发」发送连接持久化**：发送目标不再因面板关闭或插件重启丢失。
+  - **状态存储（`src/api/lan-transfer-watch.ts`）**：`lan-transfer-watch.json` 新增 `connection` 字段（`kind: peer | manual`、`peerId`、`name`、`baseUrl`、`token`、`updatedAt`），加载时 `normalizeLanTransferConnection()` 校验并兼容旧数据（无该字段时从空开始）。
+  - **面板恢复与自动刷新（`src/dock/lan-transfer-dock.ts`）**：下拉选择附近设备、粘贴连接码点「连接」、或发送时默认选中的设备都会把连接信息落盘；面板重开/页面刷新后自动恢复上次目标（在线设备匹配 `deviceId` 并在重新广播后刷新地址与临时令牌，离线设备保留为「已保存连接」选项仍可直接发送，手动连接显示为「连接码」选项）；点击发送时当前目标若来自已保存连接也可直接用保存的地址/令牌发送。
+  - **实测**：`tsc --noEmit` 与四套 production 构建通过；主库 CDP 实测选择附近设备与手动连接码均写入 `connection`，刷新页面重开面板后下拉分别恢复为附近设备与「手动 192.168.137.1:39199（连接码）」。
 - **0.6.396 侧栏新增「局域网设备」发现面板**：新增 `src/dock/lan-devices-dock.ts`、`src/constants.ts`（`LAN_DEVICES_DOCK_TYPE`）、`src/index.ts`、`src/styles/lan-sync-extra.scss`，注册侧栏面板「局域网设备」，使用专属 24×24 描边图标 `iconSyfeLanDevices`（中心节点连接四周设备节点）。
   - **本机信息**：显示设备名、所有局域网 IPv4 地址（含热点/以太网）、同步服务运行状态与端口、临时接收开关、发现端口 UDP 39098；开启临时接收时展示本机连接码并支持一键复制。
   - **在线设备列表**：基于 `listLanPeers()` 每 1.5 秒刷新，展示设备名、地址/端口、在线时长、来源标记（局域网直连 / 移动端经本机或电脑端服务端转发）、是否可接收文件、共享根数量与名称；支持「立即扫描」触发 UDP 39098 广播并短暂显示扫描态，无设备时给出同网段/防火墙提示。

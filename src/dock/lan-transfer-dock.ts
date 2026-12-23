@@ -34,6 +34,7 @@ import {
     saveLanTransferState,
     scanLanTransferFiles,
     sourceDisplayName,
+    type LanTransferConnection,
     type LanTransferFileView,
     type LanTransferTrackState,
 } from "../api/lan-transfer-watch";
@@ -71,7 +72,6 @@ interface LanTransferDockInstance {
     _timer?: number;
 }
 
-type ManualTarget = LanTempConnection & {name: string};
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -249,13 +249,36 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const knownPaths = new Set<string>();
             let scanning = false;
             let sending = false;
-            let manualTarget: ManualTarget | null = null;
             let lastFileSig = "";
             let lastPeerSig = "";
             let lastTransferSig = "";
             let progressText = "";
             let lastError = "";
             let disposed = false;
+
+            const isLivePeer = (peer: any): boolean => !!(peer && peer.tempEnabled && peer.tempToken && peer.address && Number(peer.port) > 0);
+            const peerBaseUrl = (peer: any): string => `http://${peer.address}:${peer.port}`;
+            const livePeerById = (peerId: string): any => {
+                if (!peerId) return null;
+                return listLanPeers().find(p => p.deviceId === peerId && isLivePeer(p)) || null;
+            };
+            const persistConnection = (conn: LanTransferConnection | null): void => {
+                state.connection = conn;
+                void saveLanTransferState(plugin, state);
+            };
+            // 已保存的附近设备重新广播后，自动刷新其地址/令牌，保证下次离线也能用最新连接信息。
+            const syncSavedPeerConnection = (): void => {
+                const conn = state.connection;
+                if (!conn || conn.kind !== "peer" || !conn.peerId) return;
+                const peer = livePeerById(conn.peerId);
+                if (!peer) return;
+                const baseUrl = peerBaseUrl(peer);
+                const name = peer.name || peer.address;
+                const token = String(peer.tempToken);
+                if (conn.baseUrl === baseUrl && conn.token === token && conn.name === name) return;
+                state.connection = {...conn, name, baseUrl, token, updatedAt: Date.now()};
+                void saveLanTransferState(plugin, state);
+            };
 
             const renderSummary = (): void => {
                 const sent = files.filter(f => f.status === "sent").length;
@@ -364,18 +387,40 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const peerOptions = (): Array<{value: string; label: string}> => {
                 const out: Array<{value: string; label: string}> = [];
+                const discoveredIds = new Set<string>();
                 for (const peer of listLanPeers()) {
-                    if (!peer.tempEnabled || !peer.tempToken) continue;
+                    if (!isLivePeer(peer)) continue;
+                    discoveredIds.add(peer.deviceId);
                     out.push({
                         value: `peer:${peer.deviceId}`,
                         label: `${peer.name || peer.address}（${peer.address}:${peer.port}）`,
                     });
                 }
-                if (manualTarget) out.push({value: "manual", label: `${manualTarget.name}（连接码）`});
+                const conn = state.connection;
+                if (conn) {
+                    if (conn.kind === "manual") {
+                        out.push({value: "saved", label: `${conn.name}（连接码）`});
+                    } else if (conn.peerId && !discoveredIds.has(conn.peerId)) {
+                        const host = conn.baseUrl.replace(/^https?:\/\//, "");
+                        out.push({value: "saved", label: `${conn.name}（已保存连接 · ${host}）`});
+                    }
+                }
                 return out;
             };
 
+            // 当前保存的连接应优先选中的下拉项：在线设备选 peer:<id>，离线/手动连接选 saved。
+            const savedSelectionValue = (opts: Array<{value: string; label: string}>): string => {
+                const conn = state.connection;
+                if (!conn) return "";
+                if (conn.kind === "peer" && conn.peerId && opts.some(o => o.value === `peer:${conn.peerId}`)) {
+                    return `peer:${conn.peerId}`;
+                }
+                if (opts.some(o => o.value === "saved")) return "saved";
+                return "";
+            };
+
             const renderPeers = (): void => {
+                syncSavedPeerConnection();
                 const opts = peerOptions();
                 const sig = opts.map(o => o.value + "|" + o.label).join("||");
                 if (sig === lastPeerSig) return;
@@ -387,8 +432,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     return;
                 }
                 peerSelect.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
-                if (opts.some(o => o.value === prev)) peerSelect.value = prev;
-                else if (manualTarget) peerSelect.value = "manual";
+                if (prev && opts.some(o => o.value === prev)) peerSelect.value = prev;
+                else {
+                    const restored = savedSelectionValue(opts);
+                    if (restored) peerSelect.value = restored;
+                }
             };
 
             const renderReceiveControls = (): void => {
@@ -502,17 +550,24 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             };
 
             const currentTarget = (): {conn: LanTempConnection; name: string} | null => {
+                const conn = state.connection;
+                const savedTarget = conn
+                    ? {conn: {baseUrl: conn.baseUrl, token: conn.token}, name: conn.name}
+                    : null;
                 const value = peerSelect.value;
-                if (value === "manual" && manualTarget) {
-                    return {conn: {baseUrl: manualTarget.baseUrl, token: manualTarget.token}, name: manualTarget.name};
-                }
+                if (value === "saved" && savedTarget) return savedTarget;
                 if (value.startsWith("peer:")) {
                     const id = value.slice(5);
-                    const peer = listLanPeers().find(p => p.deviceId === id);
-                    if (peer?.tempEnabled && peer.tempToken) {
-                        return {conn: {baseUrl: `http://${peer.address}:${peer.port}`, token: peer.tempToken}, name: peer.name || peer.address};
+                    const peer = livePeerById(id);
+                    if (peer) {
+                        return {
+                            conn: {baseUrl: peerBaseUrl(peer), token: String(peer.tempToken)},
+                            name: peer.name || peer.address,
+                        };
                     }
+                    if (conn?.kind === "peer" && conn.peerId === id && savedTarget) return savedTarget;
                 }
+                if (!value && savedTarget) return savedTarget;
                 return null;
             };
 
@@ -529,6 +584,19 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 if (!target) {
                     showMessage("请先选择附近开启临时接收的设备，或粘贴对方连接码并点「连接」", 4000, "info");
                     return;
+                }
+                // 发送前把当前选择落盘（覆盖默认选中第一个设备、从未手动改过下拉的情况）
+                if (peerSelect.value.startsWith("peer:")) {
+                    const peer = livePeerById(peerSelect.value.slice(5));
+                    if (peer) {
+                        const baseUrl = peerBaseUrl(peer);
+                        const token = String(peer.tempToken);
+                        const name = peer.name || peer.address || "局域网设备";
+                        const existing = state.connection;
+                        if (!existing || existing.kind !== "peer" || existing.peerId !== peer.deviceId || existing.baseUrl !== baseUrl || existing.token !== token) {
+                            persistConnection({kind: "peer", peerId: peer.deviceId, name, baseUrl, token, updatedAt: Date.now()});
+                        }
+                    }
                 }
                 sending = true;
                 lastError = "";
@@ -620,11 +688,17 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         }
                         let host = parsed.baseUrl;
                         try { host = new URL(parsed.baseUrl).host; } catch { /* 忽略 */ }
-                        manualTarget = {...parsed, name: `手动 ${host}`};
+                        persistConnection({
+                            kind: "manual",
+                            name: `手动 ${host}`,
+                            baseUrl: parsed.baseUrl,
+                            token: parsed.token,
+                            updatedAt: Date.now(),
+                        });
                         lastPeerSig = "";
                         renderPeers();
-                        peerSelect.value = "manual";
-                        showMessage(`已连接目标：${host}`, 2500, "info");
+                        peerSelect.value = "saved";
+                        showMessage(`已连接目标并保存：${host}`, 2500, "info");
                         return;
                     }
                     if (action === "send-selected") {
@@ -710,6 +784,25 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
 
             const onChange = (e: Event): void => {
                 const target = e.target as HTMLElement;
+                if (target === peerSelect) {
+                    const value = peerSelect.value;
+                    if (value === "saved") return;
+                    if (value.startsWith("peer:")) {
+                        const peer = livePeerById(value.slice(5));
+                        if (peer) {
+                            persistConnection({
+                                kind: "peer",
+                                peerId: peer.deviceId,
+                                name: peer.name || peer.address || "局域网设备",
+                                baseUrl: peerBaseUrl(peer),
+                                token: String(peer.tempToken),
+                                updatedAt: Date.now(),
+                            });
+                            showMessage(`已保存发送目标：${state.connection?.name || "局域网设备"}`, 2200, "info");
+                        }
+                    }
+                    return;
+                }
                 if (target === selectAllEl) {
                     const want = selectAllEl.checked;
                     selected.clear();
@@ -787,7 +880,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             void (async () => {
                 state = await loadLanTransferState(plugin);
                 if (disposed) return;
+                lastPeerSig = "";
                 await scanAndRender(true);
+                if (disposed) return;
+                const desired = savedSelectionValue(peerOptions());
+                if (desired) peerSelect.value = desired;
             })();
             this._timer = window.setInterval(() => {
                 if (disposed || !this.element?.isConnected) return;
