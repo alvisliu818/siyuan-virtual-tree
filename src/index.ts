@@ -1968,6 +1968,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    /**
+     * 登记可在分离窗口重建的浮层工厂。
+     * 必须在 onload 最开头（任何 await 之前）执行：分离窗口恢复 dialogHost 页签时会
+     * 同步调用工厂，晚了只会显示「新窗口里没有登记这个浮层的重建函数」。
+     */
+    private registerDialogFactories(): void {
+        registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
+        registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
+        registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
+        registerDialogFactory("daemonPanel", () => openDaemonDialog());
+        registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
+        registerDialogFactory("diagnostics", (p: any) => openDiagnosticsDialog(p));
+    }
+
     /** 原生 require / 工作区路径就绪后再挂命令信箱，避免冷启动早期静默失效。 */
     private attachDaemonUiCommands(attempt = 0): void {
         // 分离窗口也加载插件，但托盘命令只让主窗口消费一次，避免共享游标竞争。
@@ -2624,6 +2638,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 延后到下面各阶段完成后再执行，初始化时序不变。
         if (!isMobileFrontend()) {
             this.registerDeferredTabs();
+            this.registerDialogFactories();
         }
         // 配置必须在 onload 早期就绪:浏览器总开关决定是否装配整份浏览器运行时
         // (页签/webview/Dock/扩展宿主/全局链接拦截),而 onLayoutReady 晚于布局
@@ -2806,12 +2821,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         void this.loadLinterConfig();
         // 预热每文件折叠状态缓存：Markdown CM6 编辑页签打开时需要恢复上次折叠区间
         void this.ensureFoldStateLoaded();
-        // 可在分离窗口重建的浮层：登记 id → 打开函数，跨窗口时按 id 重新构造
-        registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
-        registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
-        registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
-        registerDialogFactory("daemonPanel", () => openDaemonDialog());
-        registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
+        // 可在分离窗口重建的浮层工厂已提前到 onload 开头注册（registerDialogFactories）。
         // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
         installDialogHostDecorator(this);
         // openWindow 会重建主窗口布局，源页签会先被恢复；等插件实例就绪后统一收掉。

@@ -225,7 +225,9 @@ export function decorateDialogHost(
     options: {title: string; factoryId?: string},
 ): void {
     const header = dialog?.element?.querySelector?.(".b3-dialog__header") as HTMLElement | null;
-    if (!header || header.querySelector(".syfe-dh__actions")) return;
+    if (!header) return;
+    header.classList.add("syfe-dh__header");
+    if (header.querySelector(".syfe-dh__actions")) return;
     const actions = document.createElement("div");
     actions.className = "syfe-dh__actions";
 

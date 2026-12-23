@@ -5,9 +5,10 @@
 // - 收集运行期 console.error / 未捕获异常（环形缓冲，最多 50 条）；
 // - 生成 Markdown 报告 / 纯文本运行摘要，可复制反馈问题；
 // - 数据治理：模块数据文件清单、导出全部数据备份、导入恢复、单文件导出/导入/归档重置、生成体检报告。
-import {Dialog, showMessage} from "siyuan";
-import type {Plugin} from "siyuan";
+import {showMessage} from "siyuan";
+import type {Dialog, Plugin} from "siyuan";
 import {mountStatusPopover, type StatusPopoverHandle} from "../components/status-popover";
+import {openPluginDialog} from "../components/plugin-dialog";
 import {readDir} from "../api/file";
 import {getRoots} from "../mount-tree";
 import {getLinkIndex} from "../utils/wikilink";
@@ -518,10 +519,14 @@ function renderRuntimeCards(host: HTMLElement, snap: RuntimeSnapshot): void {
         </div>`).join("");
 }
 
-export function openDiagnosticsDialog(plugin: Plugin): void {
-    const dialog = new Dialog({
+export function openDiagnosticsDialog(plugin: Plugin): Dialog {
+    return openPluginDialog(plugin, {
         title: "运行情况 · 插件诊断",
-        content: `<div class="b3-dialog__content syfe-diag">
+        className: "syfe-diag",
+        factoryId: "diagnostics",
+        width: "900px",
+        height: "760px",
+        content: `
             <div class="syfe-diag__hint">汇总运行时长、内存、错误/警告、挂载树、双链索引、本地版本与最近使用；下方可管理统一搜索索引（状态、增量补索引、重建、索引当前文件）并治理插件数据（导出全部备份、导入恢复、单文件导出/重置、生成体检报告）。可复制运行摘要或完整 Markdown 报告反馈问题。</div>
             <div class="syfe-diag__rtgrid" id="syfe-diag-rtgrid"></div>
             <div class="syfe-diag__section-title">统一搜索索引管理</div>
@@ -550,11 +555,8 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
                 <button class="b3-button b3-button--outline" id="syfe-diag-rebuild">重新收集报告</button>
                 <span class="syfe-diag__status" id="syfe-diag-status"></span>
             </div>
-            <textarea class="b3-text-field syfe-diag__text" id="syfe-diag-text" spellcheck="false" readonly></textarea>
-        </div>`,
-        width: "900px",
-        height: "760px",
-    });
+            <textarea class="b3-text-field syfe-diag__text" id="syfe-diag-text" spellcheck="false" readonly></textarea>`,
+        onMount: (dialog) => {
     const gridEl = dialog.element.querySelector("#syfe-diag-rtgrid") as HTMLElement;
     const idxGridEl = dialog.element.querySelector("#syfe-diag-idxgrid") as HTMLElement;
     const idxStatusEl = dialog.element.querySelector("#syfe-diag-idxstatus") as HTMLElement;
@@ -860,6 +862,8 @@ export function openDiagnosticsDialog(plugin: Plugin): void {
     void collect(true);
     void refreshIndexStatus();
     void refreshData();
+        },
+    });
 }
 
 function updateRuntimeStatus(): void {
