@@ -28,6 +28,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
+import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -93,10 +94,10 @@ export interface LanTempDialogOptions {
     initialPaths?: string[];
 }
 
-export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempDialogOptions = {}): void {
+export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempDialogOptions = {}): Dialog | null {
     if (!lanTempReceiveSupported()) {
         showMessage("临时文件传送需要思源桌面端", 4000, "error");
-        return;
+        return null;
     }
     const releaseUi = acquireLanTempUi();
     let closed = false;
@@ -184,6 +185,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     <button class="b3-button b3-button--text" id="syfe-lantemp-send">发送</button>
 </div>`,
     });
+    markDialogHost(dialog, "lanTemp", "局域网临时传送（LocalSend 风格）");
+    decorateDialogHost(plugin, dialog, {title: "局域网临时传送（LocalSend 风格）", factoryId: "lanTemp"});
 
     const root = dialog.element;
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
@@ -661,4 +664,5 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         void startedAt;
     }, 800);
+    return dialog;
 }

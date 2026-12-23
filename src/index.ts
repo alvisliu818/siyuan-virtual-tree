@@ -2802,6 +2802,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
         registerDialogFactory("abstractFolder", (p: any) => openAbstractFolderDialog(p));
         registerDialogFactory("daemonPanel", () => openDaemonDialog());
+        registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
         // 本插件浮层统一带 syfe- 类名；自动识别后补「页签」入口（原生浮层不碰）
         installDialogHostDecorator(this);
         // openWindow 会重建主窗口布局，源页签会先被恢复；等插件实例就绪后统一收掉。
