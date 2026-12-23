@@ -1672,8 +1672,11 @@ button.syfe-editor__arrow--exp:hover {
 // sticky 仍吸附在可视区右缘不被挤出，底色与侧栏一致避免透出下方按钮）
     .syfe-mtree__btn--pin-right {
         position: sticky;
-        // 工具栏右侧有 4px padding；-4px 让按钮贴齐面板右缘，不再留一条缝
-        right: -4px;
+        // 不能用负 right 去抵消工具栏右侧 padding：滚到最右端时按钮会从 sticky
+        // 吸附位置回落到正常流位置，产生 4px 抖动；这里保持 right:0，再用
+        // translateX(4px) 把视觉与命中区域右移贴齐面板右缘，滚动全程位置恒定。
+        right: 0;
+        transform: translateX(4px);
         z-index: 2;
         margin-left: auto;
         margin-right: 0;
