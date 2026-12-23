@@ -1,0 +1,449 @@
+// 侧栏「局域网设备」发现面板：展示本机地址/服务状态与当前在线的局域网设备，
+// 支持立即扫描（UDP 39098 广播）、复制地址/连接码，以及带目标打开临时发送对话框。
+import {showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {LAN_DEVICES_DOCK_TYPE} from "../constants";
+import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
+import {
+    DISCOVERY_PORT,
+    lanDeviceDisplayName,
+    lanDiscoverySupported,
+    lanLocalDeviceId,
+    lanLocalIPv4,
+    listLanPeers,
+    refreshLanDiscovery,
+    startLanDiscovery,
+    type LanPeer,
+} from "../api/lan-sync-discovery";
+import {lanTempConnectionString} from "../api/lan-sync-temp";
+import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {openLanSyncDialog} from "../components/lan-sync-dialog";
+
+// 侧栏「局域网设备」专属图标：中心节点连向四周设备节点，表示局域网设备发现。
+export const LAN_DEVICES_ICON_ID = "iconSyfeLanDevices";
+export const LAN_DEVICES_ICON_SVG = `<symbol id="${LAN_DEVICES_ICON_ID}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="12" cy="12" r="2.2"/>
+  <circle cx="5" cy="6" r="1.8"/>
+  <circle cx="19" cy="6" r="1.8"/>
+  <circle cx="5" cy="18" r="1.8"/>
+  <circle cx="19" cy="18" r="1.8"/>
+  <path d="M6.4 7.3 10.3 10.6"/>
+  <path d="M17.6 7.3 13.7 10.6"/>
+  <path d="M6.4 16.7 10.3 13.4"/>
+  <path d="M17.6 16.7 13.7 13.4"/>
+</symbol>`;
+
+export interface IPluginForLanDevices extends Plugin {
+    app: any;
+    name: string;
+    config: any;
+}
+
+interface LanDevicesDockInstance {
+    element: HTMLElement;
+    _clickHandler?: (e: MouseEvent) => void;
+    _timer?: number;
+    _scanTimers?: number[];
+}
+
+export interface LanDevicesLocalView {
+    deviceId: string;
+    name: string;
+    addresses: string[];
+    discoverySupported: boolean;
+    discoveryPort: number;
+    syncRunning: boolean;
+    syncPort: number;
+    tempReceiveEnabled: boolean;
+    tempConnectionString: string;
+}
+
+export interface LanDevicesPeerView {
+    deviceId: string;
+    name: string;
+    address: string;
+    port: number;
+    roots: Array<{id: string; name: string; chunked: boolean}>;
+    rootNames: string[];
+    lastSeen: number;
+    ageMs: number;
+    tempEnabled: boolean;
+    hasTempToken: boolean;
+    viaAgent: boolean;
+    localAgent: boolean;
+    baseUrl: string;
+    tempConnectionString: string;
+}
+
+export interface LanDevicesSnapshot {
+    local: LanDevicesLocalView;
+    peers: LanDevicesPeerView[];
+    scannedAt: number;
+}
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function peerTempConnection(peer: LanPeer): string {
+    if (!peer.address || !peer.port || !peer.tempEnabled || !peer.tempToken) return "";
+    return `syfe-temp://${peer.address}:${peer.port}?token=${encodeURIComponent(peer.tempToken)}`;
+}
+
+/** 当前设备发现快照（面板与调试接口共用）。 */
+export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
+    const now = Date.now();
+    const peers = listLanPeers().map(peer => {
+        const localAgent = String(peer.deviceId || "").startsWith("localagent:");
+        const baseUrl = peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "";
+        return {
+            deviceId: peer.deviceId,
+            name: peer.name || "SiYuan 设备",
+            address: peer.address || "",
+            port: peer.port || 0,
+            roots: (peer.roots || []).map(root => ({
+                id: root.id,
+                name: root.name || root.id,
+                chunked: root.chunked !== false,
+            })),
+            rootNames: (peer.roots || []).map(root => root.name || root.id),
+            lastSeen: peer.lastSeen || now,
+            ageMs: Math.max(0, now - (peer.lastSeen || now)),
+            tempEnabled: peer.tempEnabled === true && !!peer.tempToken && !!peer.address && peer.port > 0,
+            hasTempToken: !!peer.tempToken,
+            viaAgent: peer.viaAgent === true,
+            localAgent,
+            baseUrl,
+            tempConnectionString: peerTempConnection(peer),
+        };
+    });
+    return {
+        local: {
+            deviceId: lanLocalDeviceId(),
+            name: lanDeviceDisplayName(plugin),
+            addresses: lanLocalIPv4(),
+            discoverySupported: lanDiscoverySupported(),
+            discoveryPort: DISCOVERY_PORT,
+            syncRunning: isLanSyncServerRunning(),
+            syncPort: lanSyncServerPort(),
+            tempReceiveEnabled: plugin?.config?.lanTempReceiveEnabled === true,
+            tempConnectionString: plugin?.config?.lanTempReceiveEnabled === true ? lanTempConnectionString(plugin) : "",
+        },
+        peers,
+        scannedAt: now,
+    };
+}
+
+async function copyText(text: string, okMsg: string): Promise<void> {
+    try {
+        if (navigator.clipboard?.writeText) {
+            await navigator.clipboard.writeText(text);
+        } else {
+            const ta = document.createElement("textarea");
+            ta.value = text;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand("copy");
+            ta.remove();
+        }
+        showMessage(okMsg, 2000);
+    } catch (e) {
+        showMessage(`复制失败:${(e as Error)?.message || e}`, 3000, "error");
+    }
+}
+
+function fmtAge(ms: number): string {
+    const sec = Math.max(0, Math.round(ms / 1000));
+    if (sec < 3) return "刚刚";
+    if (sec < 60) return `${sec} 秒前`;
+    return `${Math.floor(sec / 60)} 分钟前`;
+}
+
+export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
+    return {
+        type: LAN_DEVICES_DOCK_TYPE,
+        config: {
+            position: "LeftBottom" as const,
+            size: {width: 300, height: 0},
+            icon: LAN_DEVICES_ICON_ID,
+            title: "局域网设备",
+            hotkey: "",
+            show: false,
+            // 与其余侧栏面板 index 错开
+            index: 10,
+        },
+        data: {},
+        init(this: LanDevicesDockInstance) {
+            this.element.classList.add("syfe-landevices", "syfe-odsync", "fn__flex-column");
+            this.element.innerHTML = `
+                <div class="block__icons syfe-odsync__toolbar syfe-landevices__toolbar">
+                    <div class="block__logo">
+                        <svg class="block__logoicon"><use xlink:href="#${LAN_DEVICES_ICON_ID}"></use></svg>
+                        <span class="block__logotext">局域网设备</span>
+                    </div>
+                    <span class="fn__flex-1 fn__space"></span>
+                    <span class="block__icon ariaLabel" data-action="scan" aria-label="立即扫描局域网设备" data-position="north">
+                        <svg><use xlink:href="#iconRefresh"></use></svg>
+                    </span>
+                </div>
+                <div class="syfe-landevices__summary"></div>
+                <div class="syfe-odsync__scroll syfe-landevices__scroll">
+                    <div class="syfe-landevices__sec">
+                        <div class="syfe-landevices__sechead">
+                            <span>本机</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="open-settings">同步设置…</button>
+                        </div>
+                        <div class="syfe-landevices__local" id="syfe-landevices-local"></div>
+                    </div>
+                    <div class="syfe-landevices__sec">
+                        <div class="syfe-landevices__sechead">
+                            <span>发现的设备</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan">立即扫描</button>
+                        </div>
+                        <div class="syfe-landevices__devices" id="syfe-landevices-devices"></div>
+                    </div>
+                    <div class="syfe-landevices__foot">
+                        同一 Wi-Fi/热点下自动发现；防火墙需放行 UDP ${DISCOVERY_PORT} 与同步端口。手机端经电脑端服务端接入后也会显示在这里。
+                    </div>
+                </div>`;
+
+            const summaryEl = this.element.querySelector(".syfe-landevices__summary") as HTMLElement;
+            const localEl = this.element.querySelector("#syfe-landevices-local") as HTMLElement;
+            const devicesEl = this.element.querySelector("#syfe-landevices-devices") as HTMLElement;
+
+            let disposed = false;
+            let scanningUntil = 0;
+            let lastLocalHtml = "";
+            let lastDevicesHtml = "";
+            let lastSummaryHtml = "";
+
+            const renderLocal = (snap: LanDevicesSnapshot): void => {
+                const local = snap.local;
+                const ips = local.addresses.length
+                    ? local.addresses.map(ip => `<span class="syfe-landevices__chip">${esc(ip)}</span>`).join("")
+                    : `<span class="syfe-landevices__muted">未检测到局域网地址</span>`;
+                const syncText = local.syncRunning
+                    ? `运行中 · 端口 ${local.syncPort || "?"}`
+                    : "未开启";
+                const tempText = local.tempReceiveEnabled ? "允许接收" : "未开启";
+                const codeRow = local.tempConnectionString
+                    ? `<div class="syfe-landevices__coderow">
+                            <span class="syfe-landevices__code" title="${esc(local.tempConnectionString)}">${esc(local.tempConnectionString)}</span>
+                            <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-local-code">复制连接码</button>
+                        </div>`
+                    : "";
+                const unsupported = local.discoverySupported
+                    ? ""
+                    : `<div class="syfe-landevices__note">当前端不支持 UDP 设备发现；请在桌面端打开此面板，手机可被电脑端发现并经电脑端转发。</div>`;
+                const html = `
+                    <div class="syfe-landevices__localname">${esc(local.name)}</div>
+                    <div class="syfe-landevices__addrrow">${ips}</div>
+                    <div class="syfe-landevices__metaline">
+                        <span>同步服务：${esc(syncText)}</span>
+                        <span>临时接收：${esc(tempText)}</span>
+                        <span>发现端口：UDP ${local.discoveryPort}</span>
+                    </div>
+                    ${codeRow}
+                    ${unsupported}`;
+                if (html !== lastLocalHtml) {
+                    lastLocalHtml = html;
+                    localEl.innerHTML = html;
+                }
+            };
+
+            const renderDevices = (snap: LanDevicesSnapshot): void => {
+                const scanning = Date.now() < scanningUntil;
+                if (!snap.peers.length) {
+                    const empty = snap.local.discoverySupported
+                        ? (scanning
+                            ? `<div class="syfe-landevices__empty">正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）</div>`
+                            : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试。</div>`)
+                        : `<div class="syfe-landevices__empty">移动端不直接监听局域网广播；在电脑端「局域网设备」面板可查看手机，或到「局域网收发」查看已接入设备。</div>`;
+                    if (empty !== lastDevicesHtml) {
+                        lastDevicesHtml = empty;
+                        devicesEl.innerHTML = empty;
+                    }
+                    return;
+                }
+                const html = snap.peers.map(peer => {
+                    const meta = peer.viaAgent
+                        ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
+                        : "局域网直连";
+                    const kindBadge = peer.viaAgent
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">${peer.localAgent ? "移动端 · 本机转发" : "移动端 · 经转发"}</span>`
+                        : `<span class="syfe-landevices__badge">SiYuan 设备</span>`;
+                    const recvBadge = peer.tempEnabled
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可接收文件</span>`
+                        : `<span class="syfe-landevices__badge syfe-landevices__badge--off">未开临时接收</span>`;
+                    const rootBadge = peer.roots.length
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可同步 · ${peer.roots.length} 个共享根</span>`
+                        : "";
+                    const rootsLine = peer.rootNames.length
+                        ? `<div class="syfe-landevices__roots" title="${esc(peer.rootNames.join("、"))}">共享根：${esc(peer.rootNames.join("、"))}</div>`
+                        : "";
+                    const actions = [
+                        peer.tempEnabled
+                            ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send" data-peer-id="${esc(peer.deviceId)}">发送文件</button>`
+                            : "",
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
+                        peer.tempConnectionString
+                            ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-code" data-peer-id="${esc(peer.deviceId)}">复制连接码</button>`
+                            : "",
+                    ].filter(Boolean).join("");
+                    return `<div class="syfe-landevices__device" data-peer-id="${esc(peer.deviceId)}">
+                        <div class="syfe-landevices__devicehead">
+                            <span class="syfe-landevices__dot"></span>
+                            <span class="syfe-landevices__devicename" title="${esc(peer.name)}">${esc(peer.name)}</span>
+                            ${kindBadge}
+                            <span class="fn__flex-1"></span>
+                            <span class="syfe-landevices__age">${esc(fmtAge(peer.ageMs))}</span>
+                        </div>
+                        <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)} <span class="syfe-landevices__muted">· ${esc(meta)}</span></div>
+                        <div class="syfe-landevices__badges">${recvBadge}${rootBadge}</div>
+                        ${rootsLine}
+                        <div class="syfe-landevices__actions">${actions}</div>
+                    </div>`;
+                }).join("");
+                if (html !== lastDevicesHtml) {
+                    lastDevicesHtml = html;
+                    devicesEl.innerHTML = html;
+                }
+            };
+
+            const render = (): void => {
+                if (disposed) return;
+                const snap = lanDevicesSnapshot(plugin);
+                const scanning = Date.now() < scanningUntil;
+                const summary = scanning
+                    ? `正在扫描… · UDP ${snap.local.discoveryPort} · 已有 ${snap.peers.length} 台设备`
+                    : `在线 ${snap.peers.length} 台设备 · UDP ${snap.local.discoveryPort} · 每 5 秒广播`;
+                if (summary !== lastSummaryHtml) {
+                    lastSummaryHtml = summary;
+                    summaryEl.textContent = summary;
+                }
+                renderLocal(snap);
+                renderDevices(snap);
+            };
+
+            const triggerScan = (): void => {
+                scanningUntil = Date.now() + 2500;
+                if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);
+                this._scanTimers = [];
+                try {
+                    if (lanDiscoverySupported()) {
+                        startLanDiscovery(plugin);
+                        refreshLanDiscovery();
+                    }
+                } catch {
+                    // 广播失败不影响面板渲染
+                }
+                render();
+                // 广播后多渲染几次，尽快接收对端响应并恢复扫描态
+                for (const delay of [350, 900, 1600, 2600]) {
+                    const timer = window.setTimeout(() => {
+                        if (disposed) return;
+                        render();
+                    }, delay);
+                    this._scanTimers!.push(timer);
+                }
+            };
+
+            const findPeer = (peerId: string): LanPeer | null => {
+                return listLanPeers().find(p => p.deviceId === peerId) || null;
+            };
+
+            const clickHandler = (e: MouseEvent): void => {
+                const target = e.target as HTMLElement | null;
+                const actionEl = target?.closest?.("[data-action]") as HTMLElement | null;
+                if (!actionEl || !this.element.contains(actionEl)) return;
+                const action = actionEl.dataset.action || "";
+                if (action === "scan") {
+                    e.preventDefault();
+                    triggerScan();
+                    return;
+                }
+                if (action === "open-settings") {
+                    e.preventDefault();
+                    openLanSyncDialog(plugin as any);
+                    return;
+                }
+                if (action === "copy-local-code") {
+                    e.preventDefault();
+                    const snap = lanDevicesSnapshot(plugin);
+                    if (snap.local.tempConnectionString) {
+                        void copyText(snap.local.tempConnectionString, "已复制本机连接码");
+                    }
+                    return;
+                }
+                const peerId = actionEl.dataset.peerId || "";
+                if (!peerId) return;
+                const peer = findPeer(peerId);
+                if (!peer) {
+                    showMessage("设备已离线，请重新扫描", 2500, "error");
+                    render();
+                    return;
+                }
+                if (action === "copy-addr") {
+                    e.preventDefault();
+                    if (peer.address && peer.port) void copyText(`http://${peer.address}:${peer.port}`, "已复制设备地址");
+                    return;
+                }
+                if (action === "copy-code") {
+                    e.preventDefault();
+                    const code = peerTempConnection(peer);
+                    if (code) void copyText(code, "已复制连接码");
+                    return;
+                }
+                if (action === "send") {
+                    e.preventDefault();
+                    if (!peer.tempEnabled || !peer.tempToken || !peer.address || !peer.port) {
+                        showMessage("该设备未开启临时接收", 3000, "error");
+                        return;
+                    }
+                    openLanTempDialog(plugin as any, {
+                        tab: "send",
+                        target: {
+                            name: peer.name || "局域网设备",
+                            baseUrl: `http://${peer.address}:${peer.port}`,
+                            token: peer.tempToken,
+                            peerId: peer.deviceId,
+                        },
+                    });
+                }
+            };
+
+            this._clickHandler = clickHandler;
+            this.element.addEventListener("click", clickHandler);
+
+            render();
+            // 打开面板时主动重播一次广播，尽快刷新在线设备
+            if (lanDiscoverySupported()) {
+                try {
+                    startLanDiscovery(plugin);
+                    refreshLanDiscovery();
+                } catch {
+                    // 忽略
+                }
+            }
+            this._timer = window.setInterval(() => {
+                if (disposed || !this.element?.isConnected) return;
+                render();
+            }, 1500);
+        },
+        resize() {
+            // 无需特殊处理
+        },
+        destroy(this: LanDevicesDockInstance) {
+            if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
+            if (this._timer) clearInterval(this._timer);
+            if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);
+            this._clickHandler = undefined;
+            this._timer = undefined;
+            this._scanTimers = undefined;
+        },
+    };
+}

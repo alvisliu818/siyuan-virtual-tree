@@ -8,6 +8,11 @@
 
 ## 功能 / Features
 
+- **0.6.396 侧栏新增「局域网设备」发现面板**：新增 `src/dock/lan-devices-dock.ts`、`src/constants.ts`（`LAN_DEVICES_DOCK_TYPE`）、`src/index.ts`、`src/styles/lan-sync-extra.scss`，注册侧栏面板「局域网设备」，使用专属 24×24 描边图标 `iconSyfeLanDevices`（中心节点连接四周设备节点）。
+  - **本机信息**：显示设备名、所有局域网 IPv4 地址（含热点/以太网）、同步服务运行状态与端口、临时接收开关、发现端口 UDP 39098；开启临时接收时展示本机连接码并支持一键复制。
+  - **在线设备列表**：基于 `listLanPeers()` 每 1.5 秒刷新，展示设备名、地址/端口、在线时长、来源标记（局域网直连 / 移动端经本机或电脑端服务端转发）、是否可接收文件、共享根数量与名称；支持「立即扫描」触发 UDP 39098 广播并短暂显示扫描态，无设备时给出同网段/防火墙提示。
+  - **快捷操作**：每台设备支持复制地址、复制临时连接码；已开启临时接收的设备可直接点「发送文件」打开局域网临时传送对话框并预选该目标（`openLanTempDialog` 新增 `target` 选项）；「同步设置…」打开局域网同步对话框。插件对象公开 `openLanDevicesPanel()` 与 `lanDevicesSnapshot()`。
+  - **实测**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；主库 CDP 实测面板打开可见，本机信息显示 `192.168.66.57`、`192.168.137.1`、同步服务端口 39199，在线设备显示「我的手机（经本机服务端转发 · 可接收文件）」，点击「发送文件」打开临时传送对话框并预选 `http://192.168.137.1:39199`（我的手机），立即扫描与图标 `#iconSyfeLanDevices` 均生效。
 - **0.6.395 「局域网收发」专属图标**：新增 `iconSyfeLanTransfer` 自定义 SVG 图标（两端设备节点 + 上下双向箭头，24×24 描边风格，与思源内置图标一致），通过 `plugin.addIcons()` 注册，替换原侧栏/标题栏的通用 `iconShare`；桌面端和移动端注册侧栏面板时都会先注入图标定义，标题栏 logo 与侧栏 Dock 图标统一使用新图标。
 - **0.6.394 局域网临时传送对话框标题栏补齐「窗口」入口**：`openLanTempDialog()` 改为返回 `Dialog | null`，创建后调用 `markDialogHost(dialog, "lanTemp", …)` 与 `decorateDialogHost(plugin, dialog, {title, factoryId: "lanTemp"})`，并在 `index.ts` 注册 `registerDialogFactory("lanTemp", …)`；此前自动装饰器因未登记 factory 只补了「页签」，没有「窗口」。标题栏现在与附件管理/后台服务等浮层一样同时显示「页签」「窗口」。
 - **0.6.393 修复插件热更新（一键局域网更新）后设备隧道双连接导致临时传送 404**：`src/index.ts` 的 `onunload` 补齐 `stopLanSyncAgent()`；`src/api/lan-sync-agent.ts` 将 agent 的 WebSocket、重连/连接定时器与代际计数挂到 `window.__syfeLanAgentConn` 共享，`initLanSyncAgentRuntime()` 先停掉上一份 bundle 遗留连接，`stopLanSyncAgent()` 清理共享定时器并关闭共享 socket，所有回调校验代际避免旧实例重连；`src/api/lan-sync-temp.ts` 将 `incomingTransfers` Map 与 UI 占用计数提升到 window 共享，避免旧/新 bundle 状态分裂；服务端注册清理旧连接时除共享根外，还按相同 `deviceId` 或相同临时接收令牌清理，确保热更新残留连接被新连接顶掉。此前手机端经「一键局域网更新插件」从 0.6.391 热更新到 0.6.392 后，旧实例 agent WebSocket 未断开，电脑端代理的 offer/status 落到旧模块 Map，手机当前实例看不到新请求且发送端轮询 status 返回 404「临时传送不存在或已过期」。

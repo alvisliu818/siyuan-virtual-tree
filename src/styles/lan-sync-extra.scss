@@ -418,3 +418,89 @@
 .syfe-lantransfer__srcmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .syfe-lantransfer__srcpath { font-size: 10px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .syfe-lantransfer__filepath { font-size: 10px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+
+/* ===== 侧边栏「局域网设备」发现面板 ===== */
+.syfe-landevices { min-height: 0; }
+.syfe-landevices__summary {
+    padding: 5px 8px;
+    font-size: 11px;
+    opacity: .7;
+    border-bottom: 1px solid var(--b3-border-color);
+    line-height: 1.45;
+    word-break: break-word;
+}
+.syfe-landevices__scroll { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 12px; }
+.syfe-landevices__sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px dashed var(--b3-border-color);
+}
+.syfe-landevices__sec:last-of-type { border-bottom: none; }
+.syfe-landevices__sechead { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size: 12px; }
+.syfe-landevices__btn { padding: 1px 6px !important; font-size: 11px !important; min-height: 22px; height: auto; }
+.syfe-landevices__local {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 7px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 5px);
+    background: var(--b3-theme-surface);
+}
+.syfe-landevices__localname { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-landevices__addrrow, .syfe-landevices__badges, .syfe-landevices__actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.syfe-landevices__chip {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 17px;
+    background: var(--b3-border-color);
+    user-select: text;
+}
+.syfe-landevices__metaline { display: flex; flex-direction: column; gap: 1px; font-size: 11px; opacity: .72; line-height: 1.45; }
+.syfe-landevices__muted { font-size: 11px; opacity: .62; }
+.syfe-landevices__coderow { display: flex; align-items: center; gap: 4px; }
+.syfe-landevices__code {
+    flex: 1;
+    min-width: 0;
+    font-size: 10px;
+    opacity: .7;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+.syfe-landevices__note { font-size: 11px; color: #b7771b; line-height: 1.45; }
+.syfe-landevices__devices { display: flex; flex-direction: column; gap: 5px; }
+.syfe-landevices__device {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 7px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 5px);
+    background: var(--b3-theme-surface);
+}
+.syfe-landevices__devicehead { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.syfe-landevices__dot { width: 7px; height: 7px; border-radius: 50%; background: #2e9e6b; flex: none; box-shadow: 0 0 0 2px rgba(46,158,107,.16); }
+.syfe-landevices__devicename { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-landevices__age { font-size: 10px; opacity: .55; white-space: nowrap; flex: none; }
+.syfe-landevices__badge {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+    background: var(--b3-border-color);
+}
+.syfe-landevices__badge--ok { color: #2e9e6b; background: rgba(46,158,107,.12); }
+.syfe-landevices__badge--agent { color: #3b82f6; background: rgba(59,130,246,.12); }
+.syfe-landevices__badge--off { opacity: .65; }
+.syfe-landevices__peeraddr { font-size: 11px; opacity: .75; word-break: break-all; user-select: text; }
+.syfe-landevices__roots { font-size: 11px; opacity: .68; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-landevices__empty { font-size: 12px; opacity: .58; padding: 8px 4px; line-height: 1.55; }
+.syfe-landevices__foot { font-size: 11px; opacity: .55; line-height: 1.5; }

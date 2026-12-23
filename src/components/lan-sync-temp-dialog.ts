@@ -92,6 +92,8 @@ type TempTarget = LanTempConnection & {name: string; peerId: string};
 export interface LanTempDialogOptions {
     tab?: "send" | "receive";
     initialPaths?: string[];
+    /** 从设备发现面板进入时预选目标设备 */
+    target?: LanTempConnection & {name?: string; peerId?: string};
 }
 
 export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempDialogOptions = {}): Dialog | null {
@@ -104,6 +106,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let timer: number | undefined;
     let activeTab: "send" | "receive" = opts.tab === "receive" ? "receive" : "send";
     let selectedTarget: TempTarget | null = null;
+    let pendingTarget: TempTarget | null = opts.target?.baseUrl
+        ? {
+            name: opts.target.name || "局域网设备",
+            baseUrl: opts.target.baseUrl,
+            token: opts.target.token || "",
+            peerId: opts.target.peerId || opts.target.baseUrl,
+        }
+        : null;
     let manualTarget: TempTarget | null = null;
     let pickedPaths: string[] = Array.isArray(opts.initialPaths) ? opts.initialPaths.filter(Boolean) : [];
     let busy = false;
@@ -284,6 +294,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             });
         }
         peerCache = cache;
+        if (!selectedTarget && pendingTarget) {
+            selectedTarget = pendingTarget;
+            manualTarget = manualTarget || {...pendingTarget};
+            pendingTarget = null;
+        }
         if (!selectedTarget) {
             const first = cache.find(p => p.tempEnabled);
             if (first) selectedTarget = {name: first.name, baseUrl: first.baseUrl, token: first.token, peerId: first.peerId};

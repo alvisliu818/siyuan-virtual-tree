@@ -17,6 +17,7 @@ import {
     OD_SYNC_DOCK_TYPE,
     LAN_SYNC_DOCK_TYPE,
     LAN_TRANSFER_DOCK_TYPE,
+    LAN_DEVICES_DOCK_TYPE,
     JOURNALS_DOCK_TYPE,
     SHARE_INBOX_DOCK_TYPE,
     DASH_CARD_DOCK_TYPE,
@@ -394,6 +395,7 @@ import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
+import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
 import {
@@ -2493,6 +2495,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.addDockOnce(createLanSyncDockConfig(this as any));
             try { this.addIcons(LAN_TRANSFER_ICON_SVG); } catch { /* 忽略 */ }
             this.addDockOnce(createLanTransferDockConfig(this as any));
+            try { this.addIcons(LAN_DEVICES_ICON_SVG); } catch { /* 忽略 */ }
+            this.addDockOnce(createLanDevicesDockConfig(this as any));
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端注册局域网同步/收发面板失败:", e);
         }
@@ -3017,6 +3021,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 侧边栏「局域网收发」面板(添加文件/文件夹、感知修改、记录每个文件的发送状态)
         try { this.addIcons(LAN_TRANSFER_ICON_SVG); } catch { /* 忽略 */ }
         this.addDockOnce(createLanTransferDockConfig(this as any));
+        // 侧边栏「局域网设备」发现面板(本机/在线设备、立即扫描、发送与连接码)
+        try { this.addIcons(LAN_DEVICES_ICON_SVG); } catch { /* 忽略 */ }
+        this.addDockOnce(createLanDevicesDockConfig(this as any));
         // 侧边栏「双链」面板(入链/出链,跟随当前活动的文件页签)
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
@@ -6487,6 +6494,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             showMessage(`打开局域网收发面板失败:${(e as Error)?.message || e}`, 5000, "error");
         }
+    }
+
+    // 打开侧边栏「局域网设备」发现面板(本机信息、在线设备、立即扫描)。
+    openLanDevicesPanel(): void {
+        const type = LAN_DEVICES_DOCK_TYPE;
+        try {
+            const mobileKey = `plugin:${this.name}:${type}`;
+            const mobileItem = document.querySelector(`[data-plugin-dock-key="${mobileKey}"]`) as HTMLElement | null;
+            if (mobileItem) {
+                mobileItem.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+                return;
+            }
+            const item = document.querySelector(`.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`) as HTMLElement | null;
+            const layout = (window as any).siyuan?.layout;
+            const docks = [layout?.leftDock, layout?.rightDock, layout?.topDock, layout?.bottomDock];
+            for (const dock of docks) {
+                if (!dock || typeof dock.toggleModel !== "function") continue;
+                const key = Object.keys(dock.data || {}).find(k => k === type || k === this.name + type);
+                if (key) {
+                    dock.toggleModel(key, true, false, false, false, false);
+                    return;
+                }
+            }
+            if (!item) {
+                showMessage("局域网设备面板尚未注册,请重载插件后再试", 4000, "error");
+                return;
+            }
+            item.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        } catch (e) {
+            showMessage(`打开局域网设备面板失败:${(e as Error)?.message || e}`, 5000, "error");
+        }
+    }
+
+    /** 局域网设备发现面板快照（调试/自动化验证用） */
+    lanDevicesSnapshot(): ReturnType<typeof lanDevicesSnapshot> {
+        return lanDevicesSnapshot(this as any);
     }
 
     // 切换移动端屏幕常亮:立即生效并写入配置,重启后由 initScreenAwake 恢复。
