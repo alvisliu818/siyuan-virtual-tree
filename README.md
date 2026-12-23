@@ -8,6 +8,10 @@
 
 ## 功能 / Features
 
+- **0.6.400 消息中心新增「默认已读」开关（默认开启）**：
+  - **设置与持久化（`src/utils/message-center.ts`）**：`MessageCenterSettings` 新增 `defaultRead`（默认 `true`）；旧版 `message-center.json` 缺少该字段时自动按开启处理并兼容已有记录；`setMessageDefaultRead()` 切换开关并持久化，开启时同步把现有未读消息全部标为已读；`addMessage()` 新建记录按 `defaultRead` 写入 `read`；默认已读开启时加载的历史未读也统一按已读处理，消息中心不再显示未读角标。
+  - **设置界面（`src/index.ts`）**：消息中心分组在「记录 snackbar 提示」后新增「默认已读」开关，说明默认开启、关闭后新消息保持未读、重新开启会一并标记现有未读；`src/tabs/messages-tab.ts` 底部提示同步显示当前「新消息默认已读/未读」状态。
+  - **实测（独立测试库 `E:\HOME\Local\siyuan-test-ws` + `syfe-test` 专用虚拟桌面 CDP，无切换当前桌面）**：`tsc --noEmit` 与 main→kernel→daemon→excalidraw 四套 production 构建通过；加载旧版 337 条全未读记录后角标数为 0、设置页「默认已读」开关默认勾选；默认开启时注入 snackbar 落盘 `settings.defaultRead=true`、新记录 `read=true`、全部记录已读且无角标；关闭开关后 `defaultRead=false` 落盘、新记录 `read=false`、角标显示 `1` 且 `aria-label` 为「消息中心(1 条未读)」；再次开启后未读数归 0、角标移除、`aria-label` 恢复「消息中心」。
 - **0.6.399 优化「虚拟目录树」交互与视觉**：
   - **头部与统计（`src/components/abstract-folder-dialog.ts`、`src/index.scss`）**：面板头部改为图标 + 标题 + 副标题 + 统计胶囊卡；侧栏 Dock 不再完全隐藏头部，改为紧凑单行显示专属图标、标题与文档/关系数（窄宽度下只保留前两项统计）。
   - **工具栏可发现性**：自动收起后保留轻量「工具」小按钮，点击或悬停顶部区域均可展开工具栏；设置说明同步更新，仍保留 3 秒自动收起与延迟展开配置。

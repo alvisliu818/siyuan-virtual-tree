@@ -22,6 +22,8 @@ export interface MessageEntry {
 export interface MessageCenterSettings {
     /** 是否记录思源 snackbar 消息 */
     record: boolean;
+    /** 新消息是否默认已读（默认开启） */
+    defaultRead: boolean;
     /** 最多保留条数 */
     maxEntries: number;
 }
@@ -31,7 +33,7 @@ interface MessageCenterData {
     settings: MessageCenterSettings;
 }
 
-const DEFAULT_SETTINGS: MessageCenterSettings = {record: true, maxEntries: DEFAULT_MAX_ENTRIES};
+const DEFAULT_SETTINGS: MessageCenterSettings = {record: true, defaultRead: true, maxEntries: DEFAULT_MAX_ENTRIES};
 
 let plugin: Plugin | null = null;
 let data: MessageCenterData = {entries: [], settings: {...DEFAULT_SETTINGS}};
@@ -57,9 +59,11 @@ function newId(): string {
 }
 
 function sanitize(raw: unknown): MessageCenterData {
-    const src = (raw ?? {}) as {entries?: unknown; settings?: {record?: unknown; maxEntries?: unknown}};
+    const src = (raw ?? {}) as {entries?: unknown; settings?: {record?: unknown; defaultRead?: unknown; maxEntries?: unknown}};
     const settings: MessageCenterSettings = {
         record: src.settings?.record !== false,
+        // 旧数据没有该字段时按默认开启处理。
+        defaultRead: src.settings?.defaultRead !== false,
         maxEntries: clampMax(src.settings?.maxEntries),
     };
     const entries: MessageEntry[] = [];
@@ -73,8 +77,8 @@ function sanitize(raw: unknown): MessageCenterData {
                 id: typeof e.id === "string" && e.id ? e.id : newId(),
                 at: typeof e.at === "number" && Number.isFinite(e.at) ? e.at : Date.now(),
                 text,
-                // 新记录默认未读；旧版强制写为已读的历史记录保持已读。
-                read: e.read === true,
+                // 默认已读开启时所有历史/新消息均按已读处理；关闭后保留已记录的未读状态。
+                read: settings.defaultRead ? true : e.read === true,
             });
         }
     }
@@ -104,7 +108,7 @@ function scheduleSave(): void {
 function addMessage(text: string): boolean {
     const clean = cleanText(text);
     if (!clean || !data.settings.record) return false;
-    data.entries.unshift({id: newId(), at: Date.now(), text: clean, read: false});
+    data.entries.unshift({id: newId(), at: Date.now(), text: clean, read: data.settings.defaultRead});
     if (data.entries.length > data.settings.maxEntries) {
         data.entries.length = data.settings.maxEntries;
     }
@@ -243,6 +247,21 @@ export function clearMessages(): void {
 export function setMessageRecord(record: boolean): void {
     data.settings.record = record !== false;
     changed();
+}
+
+export function setMessageDefaultRead(defaultRead: boolean): void {
+    const next = defaultRead !== false;
+    let dirty = data.settings.defaultRead !== next;
+    data.settings.defaultRead = next;
+    if (next) {
+        for (const entry of data.entries) {
+            if (!entry.read) {
+                entry.read = true;
+                dirty = true;
+            }
+        }
+    }
+    if (dirty) changed();
 }
 
 export function setMessageMaxEntries(raw: number): void {

@@ -107,7 +107,7 @@ export function createMessagesTabConfig(plugin: IPluginForMessagesTab) {
                 clearBtn.disabled = all.length === 0;
                 readAllBtn.disabled = unread === 0;
                 foot.textContent = settings.record
-                    ? `记录范围为思源右下角的 snackbar 提示(含插件与第三方提示);最多保留 ${settings.maxEntries} 条。`
+                    ? `记录范围为思源右下角的 snackbar 提示(含插件与第三方提示);最多保留 ${settings.maxEntries} 条;${settings.defaultRead ? "新消息默认已读" : "新消息默认未读"}。`
                     : "消息记录已在设置中关闭;已有记录仍可查看。";
 
                 if (!all.length) {

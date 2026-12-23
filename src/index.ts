@@ -351,6 +351,7 @@ import {
     getMessageSettings,
     getMessages as getMessageCenterEntries,
     initMessageCenter,
+    setMessageDefaultRead,
     setMessageMaxEntries,
     setMessageRecord,
     subscribeMessageCenter,
@@ -15559,6 +15560,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         msgRecordInput.checked = getMessageSettings().record;
         msgRecordInput.addEventListener("change", () => setMessageRecord(msgRecordInput.checked));
         addRow("messages", "记录 snackbar 提示", "自动记录所有插件通过 showMessage 弹出的提示（含错误、同步状态与任务提醒）；关闭后不再新增记录，已有记录仍可查看", msgRecordInput);
+
+        const msgDefaultReadInput = document.createElement("input");
+        msgDefaultReadInput.type = "checkbox";
+        msgDefaultReadInput.className = "b3-switch";
+        msgDefaultReadInput.checked = getMessageSettings().defaultRead;
+        msgDefaultReadInput.addEventListener("change", () => setMessageDefaultRead(msgDefaultReadInput.checked));
+        addRow("messages", "默认已读", "开启后新记录的消息直接标记为已读，不显示未读角标与未读状态；关闭后新消息保持未读。开启时会一并把现有未读消息标记为已读（默认开启）", msgDefaultReadInput);
 
         const msgMaxSelect = document.createElement("select");
         msgMaxSelect.className = "b3-select";
