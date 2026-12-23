@@ -14978,12 +14978,13 @@ span.syfe-cm-properties__star {
     cursor: pointer;
 }
 
-/* open-tab-settings：标签页按标题内容自适应，仅受最大宽度限制（0 = 不限） */
-body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item--document-drop) {
+/* open-tab-settings：仅真实页签按标题内容自适应，仅受最大宽度限制（0 = 不限）；
+   只读动作条（新建/页签切换）不能套用此上限，否则空页签/页签少时“页签切换”箭头会被挤到栏中间 */
+body.syfe-tab-max-width-on .layout-tab-bar > li.item[data-type="tab-header"]:not(.item--full):not(.item--document-drop) {
     max-width: var(--syfe-tab-max-width, none);
 }
 
-body.syfe-tab-max-width-on .layout-tab-bar > li.item:not(.item--full):not(.item--document-drop) > .item__text {
+body.syfe-tab-max-width-on .layout-tab-bar > li.item[data-type="tab-header"]:not(.item--full):not(.item--document-drop) > .item__text {
     max-width: none;
 }
 
