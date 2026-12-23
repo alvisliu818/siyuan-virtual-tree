@@ -10,7 +10,8 @@
     [string]$Hotkey = "Ctrl+Alt+L",
     [string]$PrefsFile = "",
     [int]$TestDocLinkHealth = 0,
-    [int]$TestDocLinkOpen = 0
+    [int]$TestDocLinkOpen = 0,
+    [int]$TestMenuDump = 0
 )
 
 # 虚拟文档树 · 后台服务托盘
@@ -28,6 +29,7 @@ $script:kernelToken = ""
 $script:notified = New-Object System.Collections.Generic.HashSet[string]
 $script:docLinkMissing = @()
 $script:docLinkItem = $null
+$script:exitItem = $null
 $script:baseIcon = $null
 $script:badgeIcon = $null
 $script:docLinkScanOk = $true
@@ -242,7 +244,7 @@ function Get-DesiredJournalHotkey {
     return $fallback
 }
 
-# 关闭所有后台服务快捷键：默认 Ctrl+Alt+Shift+Q；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+# 停止后台服务快捷键：默认 Ctrl+Alt+Shift+Q；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
 function Get-DesiredStopAllHotkey {
     $fallback = "Ctrl+Alt+Shift+Q"
     if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
@@ -391,11 +393,29 @@ function Set-StopAllHotkey([string]$text) {
     $script:currentStopAllHotkey = $text
     if ($null -ne $script:stopAllItem) {
         if ($script:stopAllHotkeyRegistered) {
-            $script:stopAllItem.Text = "关闭所有后台服务    $text"
+            $script:stopAllItem.Text = "停止后台服务    $text"
         } else {
-            $script:stopAllItem.Text = "关闭所有后台服务"
+            $script:stopAllItem.Text = "停止后台服务"
         }
     }
+}
+
+# 托盘「退出托盘（后台继续运行）」是否隐藏：默认隐藏（prefs 没这个字段也隐藏），
+# 只有后台服务面板勾选「显示退出托盘」才出现。隐藏后仍可从面板/快捷键停止服务。
+function Get-DesiredHideTrayExit {
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $p.hideTrayExit) { return [bool]$p.hideTrayExit }
+        } catch {
+        }
+    }
+    return $true
+}
+
+function Sync-TrayExitVisibility {
+    if ($null -eq $script:exitItem) { return }
+    $script:exitItem.Visible = -not (Get-DesiredHideTrayExit)
 }
 
 # 托盘「关闭所有快捷键」开关：临时注销全部全局热键，不改配置；
@@ -783,7 +803,8 @@ $openItem.add_Click({ Start-SiYuanGui | Out-Null })
 [void]$menu.Items.Add($openItem)
 
 $stopItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$stopItem.Text = "关闭所有后台服务"
+$stopItem.Text = "停止后台服务"
+$stopItem.ToolTipText = "停止本工作空间的后台服务（每个工作空间只有一个）"
 $stopItem.add_Click({ Stop-AllBackgroundServices })
 [void]$menu.Items.Add($stopItem)
 $script:stopAllItem = $stopItem
@@ -792,15 +813,34 @@ $script:stopAllItem = $stopItem
 
 $exitItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $exitItem.Text = "退出托盘（后台继续运行）"
+$exitItem.Visible = $false
 $exitItem.add_Click({
     $notify.Visible = $false
     $notify.Dispose()
     [System.Windows.Forms.Application]::Exit()
 })
 [void]$menu.Items.Add($exitItem)
+$script:exitItem = $exitItem
+Sync-TrayExitVisibility
 
 $notify.ContextMenuStrip = $menu
 $notify.add_MouseDoubleClick({ Start-SiYuanGui | Out-Null })
+
+# 自测入口：按当前 prefs 打印菜单项可见性/文本后直接退出（部署验证用，不进消息循环）
+if ($TestMenuDump -gt 0) {
+    foreach ($it in $menu.Items) {
+        if ($it -is [System.Windows.Forms.ToolStripSeparator]) {
+            Write-Output "item separator"
+            continue
+        }
+        # 菜单未弹出时 Visible 恒为 false，用 Available 判定「是否进菜单」
+        $vis = if ($it.Available) { 1 } else { 0 }
+        Write-Output ("item available=$vis visible=" + $(if ($it.Visible) { 1 } else { 0 }) + " text=" + $it.Text)
+    }
+    try { $notify.Visible = $false; $notify.Dispose() } catch {
+    }
+    exit 0
+}
 
 # 全局快捷键：默认 Ctrl+Alt+L，可在后台服务面板改成任意组合或关闭；
 # 被别的软件占用时静默失败，托盘菜单仍可用。
@@ -852,6 +892,8 @@ $timer.add_Tick({
             Set-StopAllHotkey $desiredStopAllHotkey
         }
     }
+    # 面板勾选变化后无需重启托盘：每轮同步「退出托盘（后台继续运行）」是否显示
+    Sync-TrayExitVisibility
     $h = Get-Health
     if ($null -eq $h) {
         # 先看 daemon 进程还在不在：大索引/OCR 期间 /health 可能短暂超时，

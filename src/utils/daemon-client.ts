@@ -41,10 +41,14 @@ export interface DaemonPrefs {
     journalsHotkey: string;
     /** 是否启用日志流全局快捷键（false 时保留组合，但托盘不注册） */
     journalsHotkeyEnabled: boolean;
-    /** 托盘「关闭所有后台服务」的全局快捷键，如 "Ctrl+Alt+Shift+Q"；空串 = 关闭 */
+    /** 托盘「停止后台服务」的全局快捷键，如 "Ctrl+Alt+Shift+Q"；空串 = 关闭（字段名沿用旧称，兼容旧配置） */
     stopAllHotkey: string;
-    /** 是否启用关闭所有后台服务全局快捷键（false 时保留组合，但托盘不注册） */
+    /** 是否启用停止后台服务全局快捷键（false 时保留组合，但托盘不注册） */
     stopAllHotkeyEnabled: boolean;
+    /** 后台服务是否跟随思源内核：true = 退出/重启思源时一并结束（默认），false = 常驻到手动停止 */
+    followKernel: boolean;
+    /** 托盘菜单是否隐藏「退出托盘（后台继续运行）」：true = 隐藏（默认），false = 显示 */
+    hideTrayExit: boolean;
 }
 
 export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
@@ -57,6 +61,8 @@ export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     journalsHotkeyEnabled: true,
     stopAllHotkey: "Ctrl+Alt+Shift+Q",
     stopAllHotkeyEnabled: true,
+    followKernel: true,
+    hideTrayExit: true,
 };
 
 function node(): {fs: any; path: any; cp: any} {
@@ -167,6 +173,8 @@ export function loadDaemonPrefs(): DaemonPrefs {
             journalsHotkeyEnabled: raw?.journalsHotkeyEnabled !== false,
             stopAllHotkey: typeof raw?.stopAllHotkey === "string" ? raw.stopAllHotkey : DEFAULT_DAEMON_PREFS.stopAllHotkey,
             stopAllHotkeyEnabled: raw?.stopAllHotkeyEnabled !== false,
+            followKernel: raw?.followKernel !== false,
+            hideTrayExit: raw?.hideTrayExit !== false,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};
@@ -259,7 +267,9 @@ export async function ensureDaemon(
     prefs: DaemonPrefs = loadDaemonPrefs(),
     onStatus?: (text: string) => void,
 ): Promise<DaemonInfo> {
-    const kernelPort = kernelApiPort();
+    // followKernel=false 时不传内核端口，后台服务不跟随思源退出（常驻到手动停止）
+    const followKernel = prefs.followKernel !== false;
+    const kernelPort = followKernel ? kernelApiPort() : 0;
     const matches = (health: DaemonInfo | DaemonHealth | null): boolean =>
         !!health && (!kernelPort || Number(health.kernelPort) === kernelPort);
 

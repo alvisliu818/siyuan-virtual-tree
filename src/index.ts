@@ -14438,7 +14438,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         daemonPanelBtn.className = "b3-button b3-button--outline";
         daemonPanelBtn.textContent = "后台服务面板…";
         daemonPanelBtn.addEventListener("click", () => openDaemonDialog());
-        addRow("virtualTree", "内核:状态与设置", "查看后台服务是否在运行、预热 OCR、托盘常驻、空闲退出与文档链接/日志流/关闭所有后台服务快捷键", daemonPanelBtn);
+        addRow("virtualTree", "内核:状态与设置", "查看后台服务是否在运行、预热 OCR、托盘常驻、跟随内核退出、空闲退出与文档链接/日志流/停止后台服务快捷键", daemonPanelBtn);
 
         // 日志流(Journals):用思源原生文档按日期承载每日日志。
         // 默认沿用「新建思源文档」的笔记本；目录固定默认 journals，避免把整个笔记本都当日志。

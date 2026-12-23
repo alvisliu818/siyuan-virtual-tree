@@ -39,7 +39,7 @@ export function openDaemonDialog(): void {
         width: "620px",
         content: `<div class="b3-dialog__content syfe-daemon">
     <div class="syfe-daemon__hint">
-        属性索引、OCR、长任务都在独立的后台进程里跑，不占编辑器主线程；开启托盘后思源运行期间常驻，退出思源时后台服务一并结束，右下角图标可随时停止。
+        属性索引、OCR、长任务都在独立的后台进程里跑，不占编辑器主线程；每个工作空间只有一个后台服务（按工作空间数据目录注册，同名工作空间不会重复拉起）。开启托盘后思源运行期间常驻，默认跟随思源内核退出，右下角图标可随时停止。
     </div>
     <div class="syfe-daemon__status" id="syfe-daemon-status">检测中…</div>
     <div class="syfe-daemon__actions">
@@ -52,6 +52,10 @@ export function openDaemonDialog(): void {
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-auto" />
             <span>思源启动时自动拉起</span>
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-follow-kernel" />
+            <span>后台服务跟随思源内核关闭（退出/重启思源时一并结束；默认开启，保存并重启后生效）</span>
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-tray" />
@@ -78,12 +82,16 @@ export function openDaemonDialog(): void {
             <span>启用日志流快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__field">
-            <span>关闭所有后台服务快捷键（点输入框后直接按组合键）</span>
+            <span>停止后台服务快捷键（点输入框后直接按组合键）</span>
             <input class="b3-text-field" id="syfe-daemon-stop-all-hotkey" type="text" placeholder="Ctrl+Alt+Shift+Q" spellcheck="false" />
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-stop-all-hotkey-enabled" />
-            <span>启用关闭所有后台服务快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用停止后台服务快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-show-tray-exit" />
+            <span>托盘菜单显示「退出托盘（后台继续运行）」（默认隐藏；隐藏后只能从本面板或快捷键停止服务）</span>
         </label>
         <div class="syfe-daemon__actions">
             <button class="b3-button" id="syfe-daemon-save">保存设置</button>
@@ -106,6 +114,8 @@ export function openDaemonDialog(): void {
     const journalHotkeyEnabledEl = root.querySelector("#syfe-daemon-journal-hotkey-enabled") as HTMLInputElement;
     const stopAllHotkeyEl = root.querySelector("#syfe-daemon-stop-all-hotkey") as HTMLInputElement;
     const stopAllHotkeyEnabledEl = root.querySelector("#syfe-daemon-stop-all-hotkey-enabled") as HTMLInputElement;
+    const followKernelEl = root.querySelector("#syfe-daemon-follow-kernel") as HTMLInputElement;
+    const showTrayExitEl = root.querySelector("#syfe-daemon-show-tray-exit") as HTMLInputElement;
 
     autoEl.checked = prefs.autoStart;
     trayEl.checked = prefs.tray;
@@ -116,6 +126,8 @@ export function openDaemonDialog(): void {
     journalHotkeyEnabledEl.checked = prefs.journalsHotkeyEnabled;
     stopAllHotkeyEl.value = formatHotkey(prefs.stopAllHotkey) || DEFAULT_STOP_ALL_HOTKEY;
     stopAllHotkeyEnabledEl.checked = prefs.stopAllHotkeyEnabled;
+    followKernelEl.checked = prefs.followKernel;
+    showTrayExitEl.checked = !prefs.hideTrayExit;
 
     // 点进输入框后按组合键直接录入；Backspace/Delete 清空
     const bindHotkeyInput = (el: HTMLInputElement): void => {
@@ -154,7 +166,7 @@ export function openDaemonDialog(): void {
                 <span>OCR 引擎</span><span>${ocr}</span>
                 <span>索引缓存</span><span>${health.index?.cached ?? 0} 篇</span>
                 <span>空闲退出</span><span>${(health.idleMinutes ?? 0) > 0 ? `${health.idleMinutes} 分钟（剩余 ${fmtDuration(health.idleLeftMs)}）` : "不退出（托盘常驻）"}</span>
-                <span>跟随内核</span><span>${health.kernelPort ? `退出思源后自动结束（内核端口 ${health.kernelPort}）` : "未启用"}</span>
+                <span>跟随内核</span><span>${health.kernelPort ? `退出思源后自动结束（内核端口 ${health.kernelPort}）` : "未启用"}${prefs.followKernel === false ? "（设置已关闭，保存并重启后生效）" : ""}</span>
                 <span>进行中任务</span><span>${health.jobs?.length ? health.jobs.map(j => `${j.kind}:${j.detail}`).join("、") : "无"}</span>
             </div>`;
     };
@@ -188,7 +200,7 @@ export function openDaemonDialog(): void {
         if (hotkey === null) return null;
         const journalHotkey = readHotkey(journalHotkeyEl, journalHotkeyEnabledEl.checked, "日志流");
         if (journalHotkey === null) return null;
-        const stopAllHotkey = readHotkey(stopAllHotkeyEl, stopAllHotkeyEnabledEl.checked, "关闭所有后台服务");
+        const stopAllHotkey = readHotkey(stopAllHotkeyEl, stopAllHotkeyEnabledEl.checked, "停止后台服务");
         if (stopAllHotkey === null) return null;
         return {
             autoStart: autoEl.checked,
@@ -200,6 +212,8 @@ export function openDaemonDialog(): void {
             journalsHotkeyEnabled: journalHotkeyEnabledEl.checked,
             stopAllHotkey,
             stopAllHotkeyEnabled: stopAllHotkeyEnabledEl.checked,
+            followKernel: followKernelEl.checked,
+            hideTrayExit: !showTrayExitEl.checked,
         };
     };
 
@@ -254,7 +268,7 @@ export function openDaemonDialog(): void {
         if (!next) return;
         prefs = next;
         saveDaemonPrefs(prefs);
-        showMessage("设置已保存（快捷键约 5 秒内生效；托盘/空闲退出在下次启动后台服务时生效）");
+        showMessage("设置已保存（快捷键与托盘菜单约 5 秒内生效；托盘常驻、跟随内核在下次启动后台服务时生效）");
         footEl.textContent = "设置已保存";
     });
 
