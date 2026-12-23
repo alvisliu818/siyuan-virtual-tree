@@ -1677,7 +1677,10 @@ button.syfe-editor__arrow--exp:hover {
         margin-left: auto;
         margin-right: 0;
         background: var(--b3-theme-background, #fff);
-        box-shadow: -8px 0 6px -8px rgba(0, 0, 0, 0.18);
+        // 右侧 4px 是工具栏 padding；再向右补一段同底色阴影盖住 padding 区域，
+        // 否则横向溢出的按钮会在「更多」与面板右缘之间的缝隙里露出半截图标
+        box-shadow: 4px 0 0 0 var(--b3-theme-background, #fff),
+            -8px 0 6px -8px rgba(0, 0, 0, 0.18);
     }
 }
 

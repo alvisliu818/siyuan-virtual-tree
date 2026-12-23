@@ -8,6 +8,7 @@
 
 ## 功能 / Features
 
+- **0.6.407 修复虚拟文档树工具栏「更多」右侧缝隙露出底层图标**：`src/index.scss` 给 `.syfe-mtree__btn--pin-right` 增加右侧 4px 同底色 `box-shadow`，盖住工具栏 `padding: 0 4px` 对应的右侧缝隙；按钮较多横向溢出时，排在「更多」后的按钮不再从「更多」与面板右缘之间露出半截图标。实测独立测试库（20 个顶栏按钮、`scrollWidth 568 > clientWidth 300`）重载后缝隙像素全为工具栏底色，放大截图无残影，同时保留「更多」右侧 4px 留白与吸附加阴影。
 - **0.6.406 虚拟文档树工具栏「更多」按钮固定到最右侧**：
   - **顺序固定（`src/dock/mount-tree-dock.ts`）**：`resolvedOrder` 渲染与保存前强制把 `TOOLBAR_FIXED`（`more`）归到顺序末尾；编辑工具栏弹窗里「更多」行禁止拖动且上移/下移按钮禁用，提示文案说明「更多」本身固定在顶栏最右侧。
   - **贴右与溢出吸附（`src/dock/mount-tree-dock.ts`、`src/index.scss`）**：给「更多」按钮加 `.syfe-mtree__btn--pin-right` 类（`margin-left:auto;margin-right:0`），并在 `.syfe-mtree__toolbar.syfe-crumbs-scroll` 下设置 `position:sticky;right:0;z-index:2`、主题背景与左侧轻微阴影，按钮较少时贴右栏缘，按钮较多横向溢出时仍吸附在工具栏最右侧可见。
