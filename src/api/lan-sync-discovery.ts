@@ -25,6 +25,10 @@ export interface LanPeer {
     port: number;
     roots: LanPeerRoot[];
     lastSeen: number;
+    /** 是否开启 LocalSend 风格临时文件接收 */
+    tempEnabled?: boolean;
+    /** 临时传送专用令牌（仅对端开启接收时随 UDP 广播，与服务端同步令牌隔离） */
+    tempToken?: string;
 }
 
 interface DiscoveryPacket {
@@ -34,6 +38,7 @@ interface DiscoveryPacket {
     name?: string;
     port?: number;
     roots?: LanPeerRoot[];
+    temp?: {enabled?: boolean; token?: string};
     ts?: number;
 }
 
@@ -148,6 +153,7 @@ function sharedRoots(): LanPeerRoot[] {
 }
 
 function packet(): Uint8Array {
+    const tempEnabled = pluginRef?.config?.lanTempReceiveEnabled === true;
     const payload = JSON.stringify({
         magic: MAGIC,
         v: 1,
@@ -155,6 +161,9 @@ function packet(): Uint8Array {
         name: deviceName(),
         port: advertisePort,
         roots: sharedRoots(),
+        temp: tempEnabled
+            ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || "")}
+            : {enabled: false},
         ts: Date.now(),
     });
     return new Uint8Array(new TextEncoder().encode(payload));
@@ -205,6 +214,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
                     chunked: root.chunked !== false,
                 }))
             : [];
+        const tempEnabled = data.temp?.enabled === true && !!String(data.temp?.token || "");
         peers.set(String(data.id), {
             deviceId: String(data.id),
             name: String(data.name || "SiYuan"),
@@ -213,6 +223,8 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             port: Math.max(0, Number(data.port) || 0),
             roots,
             lastSeen: Date.now(),
+            tempEnabled,
+            tempToken: tempEnabled ? String(data.temp?.token || "") : "",
         });
     } catch {
         // 非本协议的 UDP 包直接忽略
@@ -310,6 +322,21 @@ export function lanDiscoverySupported(): boolean {
 
 export function lanLocalIPv4(): string[] {
     return localIPv4();
+}
+
+/** 当前设备展示名（局域网发现与临时传送共用）。 */
+export function lanDeviceDisplayName(_plugin?: any): string {
+    return deviceName();
+}
+
+/** 当前设备在局域网发现中使用的稳定 ID。 */
+export function lanLocalDeviceId(): string {
+    return deviceId();
+}
+
+/** 临时接收开关/名称变更后立即重播一次 UDP 广播，无需等下一个 5 秒周期。 */
+export function refreshLanDiscovery(): void {
+    broadcast();
 }
 
 /**

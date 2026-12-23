@@ -353,6 +353,10 @@ export interface EditorConfig {
     lanSyncPort: number;             // 服务端监听端口
     lanSyncDeviceName: string;       // 局域网发现里显示的本机名称(空 = 用主机名)
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
+    lanTempReceiveEnabled: boolean; // 局域网临时传送（LocalSend 风格）允许附近设备发送文件到本机
+    lanTempAutoAccept: boolean;     // 临时传送自动接收，跳过每次确认
+    lanTempReceiveDir: string;      // 临时传送接收目录（空 = 电脑端系统下载目录 / 移动端 shared://Download）
+    lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
     lanSyncSharedRoots: string;      // 独立共享根(JSON 数组,见 api/lan-sync.ts LanSharedRoot);不绑定同步任务
     lanSyncMobileMaxMb: number;      // 移动端单文件上限(MB):20/50/100,默认 20;桌面端不限制
@@ -920,6 +924,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncPort: 39099,
     lanSyncDeviceName: "",            // 空 = 用主机名
     lanSyncToken: "",
+            lanTempReceiveEnabled: false,
+            lanTempAutoAccept: false,
+            lanTempReceiveDir: "",
+            lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务
     lanSyncSharedRoots: "",          // 空 = 无独立共享根(任务根仍自动共享)
     lanSyncMobileMaxMb: 20,          // 移动端整文件通道,默认保守 20MB

@@ -116,6 +116,147 @@
 .syfe-lansend__sent { margin-top: 6px; opacity: .75; }
 .syfe-lansend__skipped { margin-top: 6px; color: #b7771b; }
 
+/* ===== 局域网临时传送（LocalSend 风格）对话框 ===== */
+.syfe-lantemp {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 420px;
+}
+.syfe-lantemp__tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-bottom: 1px solid var(--b3-border-color);
+    padding-bottom: 6px;
+}
+.syfe-lantemp__tab {
+    padding: 4px 12px;
+    border-radius: var(--b3-border-radius, 4px);
+    opacity: .72;
+}
+.syfe-lantemp__tab--active {
+    opacity: 1;
+    font-weight: 600;
+    background: var(--b3-list-hover, rgba(127, 127, 127, .12));
+}
+.syfe-lantemp__badge {
+    display: inline-block;
+    min-width: 16px;
+    height: 16px;
+    line-height: 16px;
+    padding: 0 4px;
+    border-radius: 8px;
+    background: var(--b3-theme-error, #e53935);
+    color: #fff;
+    font-size: 11px;
+    text-align: center;
+    margin-left: 4px;
+}
+.syfe-lantemp__local {
+    font-size: 12px;
+    opacity: .65;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 40%;
+}
+.syfe-lantemp__pane {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+.syfe-lantemp__pane[hidden] { display: none; }
+.syfe-lantemp__sec { display: flex; flex-direction: column; gap: 6px; }
+.syfe-lantemp__label { font-weight: 600; }
+.syfe-lantemp__hint { font-size: 12px; opacity: .62; line-height: 1.55; }
+.syfe-lantemp__muted { font-size: 12px; opacity: .6; font-weight: normal; }
+.syfe-lantemp__row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-lantemp__token { width: 190px; flex: none; }
+.syfe-lantemp__check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.syfe-lantemp__peers {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 8px;
+    max-height: 160px;
+    overflow: auto;
+}
+.syfe-lantemp__peer {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-align: left;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 6px);
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    cursor: pointer;
+    min-width: 0;
+}
+.syfe-lantemp__peer:hover:not(:disabled) { border-color: var(--b3-theme-primary); }
+.syfe-lantemp__peer--on {
+    border-color: var(--b3-theme-primary);
+    background: var(--b3-list-hover, rgba(127, 127, 127, .12));
+}
+.syfe-lantemp__peer--off { opacity: .58; cursor: not-allowed; }
+.syfe-lantemp__peericon { flex: none; display: inline-flex; width: 18px; height: 18px; }
+.syfe-lantemp__peericon svg { width: 16px; height: 16px; }
+.syfe-lantemp__peerbody { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.syfe-lantemp__peername { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-lantemp__peermeta { font-size: 11px; opacity: .65; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-lantemp__peercheck { flex: none; font-size: 11px; color: var(--b3-theme-primary); }
+.syfe-lantemp__empty { font-size: 12px; opacity: .6; padding: 10px; text-align: center; border: 1px dashed var(--b3-border-color); border-radius: var(--b3-border-radius, 6px); }
+.syfe-lantemp__paths { display: flex; flex-direction: column; gap: 4px; max-height: 130px; overflow: auto; }
+.syfe-lantemp__pathitem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 4px);
+    background: var(--b3-theme-surface);
+}
+.syfe-lantemp__pathname { flex: 1; min-width: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.syfe-lantemp__progress { min-height: 46px; display: flex; flex-direction: column; gap: 6px; }
+.syfe-lantemp__bar { height: 6px; border-radius: 3px; background: var(--b3-border-color); overflow: hidden; }
+.syfe-lantemp__bar i { display: block; height: 100%; background: var(--b3-theme-primary); transition: width .15s ease; }
+.syfe-lantemp__msg { font-size: 12px; opacity: .75; }
+.syfe-lantemp__ok { font-size: 12px; color: #2e9e6b; font-weight: 600; }
+.syfe-lantemp__err { font-size: 12px; color: #d04a4a; font-weight: 600; }
+.syfe-lantemp__code {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    padding: 4px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 4px);
+    background: var(--b3-theme-surface);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+.syfe-lantemp__transfers { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow: auto; }
+.syfe-lantemp__transfer {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 6px);
+    background: var(--b3-theme-surface);
+}
+.syfe-lantemp__transfer--pending { border-color: var(--b3-theme-primary); }
+.syfe-lantemp__transferhead { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.syfe-lantemp__status { font-size: 12px; font-weight: 600; }
+.syfe-lantemp__message { font-size: 12px; opacity: .85; background: var(--b3-list-hover, rgba(127, 127, 127, .1)); padding: 4px 8px; border-radius: var(--b3-border-radius, 4px); }
+.syfe-lantemp__files { margin: 0; padding-left: 18px; font-size: 12px; max-height: 96px; overflow: auto; }
+.syfe-lantemp__files li { line-height: 1.55; }
+.syfe-lantemp__transfermeta { font-size: 12px; opacity: .65; }
+.syfe-lantemp__saved { font-size: 12px; color: #2e9e6b; word-break: break-all; }
+.syfe-lantemp__actions { display: flex; align-items: center; gap: 6px; }
+
 /* ===== 未同步中心 ===== */
 .syfe-unsynced { display: flex; flex-direction: column; gap: 10px; min-height: 420px; }
 .syfe-unsynced__head { display: flex; align-items: center; gap: 8px; }
@@ -164,3 +305,116 @@
 .syfe-unsynced__errors { font-size: 12px; color: #b7771b; max-height: 100px; overflow: auto; }
 .syfe-unsynced__errhead { font-weight: 600; }
 .syfe-unsynced__selcount { font-size: 12px; opacity: .7; }
+
+/* ===== 侧边栏「局域网收发」面板 ===== */
+.syfe-lantransfer { min-height: 0; }
+.syfe-lantransfer__summary {
+    padding: 5px 8px;
+    font-size: 11px;
+    opacity: .7;
+    border-bottom: 1px solid var(--b3-border-color);
+    line-height: 1.45;
+    word-break: break-word;
+}
+.syfe-lantransfer__scroll { flex: 1; overflow: auto; padding: 8px; display: flex; flex-direction: column; gap: 12px; }
+.syfe-lantransfer__sec {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-bottom: 10px;
+    border-bottom: 1px dashed var(--b3-border-color);
+}
+.syfe-lantransfer__sec:last-child { border-bottom: none; }
+.syfe-lantransfer__sechead { display: flex; align-items: center; gap: 4px; font-weight: 600; font-size: 12px; }
+.syfe-lantransfer__btn { padding: 1px 6px !important; font-size: 11px !important; min-height: 22px; height: auto; }
+.syfe-lantransfer__input {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    padding: 3px 6px !important;
+    height: 26px;
+    line-height: 20px;
+}
+.syfe-lantransfer__select { width: 100%; font-size: 12px; padding: 3px 6px; height: 26px; }
+.syfe-lantransfer__addrow, .syfe-lantransfer__connectrow, .syfe-lantransfer__sendbar, .syfe-lantransfer__footrow, .syfe-lantransfer__transferbar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+}
+.syfe-lantransfer__check { display: flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; }
+.syfe-lantransfer__empty { font-size: 12px; opacity: .55; padding: 6px 2px; line-height: 1.5; }
+.syfe-lantransfer__muted { font-size: 11px; opacity: .62; }
+.syfe-lantransfer__sources { display: flex; flex-direction: column; gap: 3px; }
+.syfe-lantransfer__source {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 4px;
+    border-radius: var(--b3-border-radius, 4px);
+    background: var(--b3-list-hover, rgba(127,127,127,.08));
+    font-size: 12px;
+}
+.syfe-lantransfer__srcicon { width: 13px; height: 13px; flex: none; opacity: .75; }
+.syfe-lantransfer__srcname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 130px; }
+.syfe-lantransfer__srcrm { padding: 0 5px !important; min-height: 18px; line-height: 18px; font-size: 14px; cursor: pointer; opacity: .65; flex: none; }
+.syfe-lantransfer__srcrm:hover { opacity: 1; color: var(--b3-theme-error, #d04a4a); }
+.syfe-lantransfer__progress { font-size: 11px; color: var(--b3-theme-primary); line-height: 1.5; word-break: break-word; }
+.syfe-lantransfer__files { display: flex; flex-direction: column; gap: 4px; }
+.syfe-lantransfer__file {
+    display: flex;
+    align-items: flex-start;
+    gap: 5px;
+    padding: 5px 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 5px);
+    background: var(--b3-theme-surface);
+}
+.syfe-lantransfer__filecheck { margin-top: 2px; flex: none; }
+.syfe-lantransfer__filemain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.syfe-lantransfer__filename { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-lantransfer__meta { font-size: 11px; opacity: .62; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-lantransfer__fileright { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: none; max-width: 105px; }
+.syfe-lantransfer__filebtn { padding: 0 4px !important; font-size: 11px !important; min-height: 18px; line-height: 18px; }
+.syfe-lantransfer__badge {
+    display: inline-block;
+    padding: 0 5px;
+    border-radius: 8px;
+    font-size: 10px;
+    line-height: 16px;
+    white-space: nowrap;
+    background: var(--b3-border-color);
+}
+.syfe-lantransfer__badge--sent, .syfe-lantransfer__badge--completed { color: #2e9e6b; background: rgba(46,158,107,.12); }
+.syfe-lantransfer__badge--mod, .syfe-lantransfer__badge--pending, .syfe-lantransfer__badge--receiving, .syfe-lantransfer__badge--accepted { color: #b7771b; background: rgba(183,119,27,.14); }
+.syfe-lantransfer__badge--unsent { opacity: .7; }
+.syfe-lantransfer__badge--failed, .syfe-lantransfer__badge--rejected, .syfe-lantransfer__badge--cancelled, .syfe-lantransfer__badge--expired { color: #d04a4a; background: rgba(208,74,74,.12); }
+.syfe-lantransfer__coderow { display: flex; align-items: center; gap: 4px; }
+.syfe-lantransfer__code {
+    flex: 1;
+    min-width: 0;
+    font-size: 11px;
+    opacity: .75;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    user-select: text;
+}
+.syfe-lantransfer__transfers { display: flex; flex-direction: column; gap: 5px; }
+.syfe-lantransfer__transfer {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 5px 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 5px);
+    background: var(--b3-theme-surface);
+}
+.syfe-lantransfer__transferhead { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.syfe-lantransfer__sendername { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.syfe-lantransfer__bar { height: 4px; border-radius: 2px; background: var(--b3-border-color); overflow: hidden; }
+.syfe-lantransfer__bar span { display: block; height: 100%; background: var(--b3-theme-primary); }
+.syfe-lantransfer__err { font-size: 11px; color: #d04a4a; word-break: break-word; }
+.syfe-lantransfer__srcmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.syfe-lantransfer__srcpath { font-size: 10px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.syfe-lantransfer__filepath { font-size: 10px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }

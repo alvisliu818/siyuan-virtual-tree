@@ -36,6 +36,7 @@ import {
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
+import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanSyncRootsDialog} from "../components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "../components/lan-sync-history-dialog";
 import {listLanSyncRuns, lanPhaseLabel, type LanSyncRunRecord} from "../api/lan-diagnostics";
@@ -375,6 +376,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="b3-button b3-button--text syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                     <span class="block__icon ariaLabel" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
                         <svg><use xlink:href="#iconLink"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="temp" aria-label="临时传送（LocalSend 风格，发送/接收文件）" data-position="north">
+                        <svg><use xlink:href="#iconShare"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="send" aria-label="发送文件/文件夹到设备" data-position="north">
                         <svg><use xlink:href="#iconUpload"></use></svg>
@@ -1159,6 +1163,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (actionEl) {
                     const action = actionEl.dataset.action;
                     if (action === "sync-all") void runAll();
+                    else if (action === "temp") openLanTempDialog(plugin as any);
                     else if (action === "send") openLanSendDialog(plugin as any);
                     else if (action === "roots") openLanSyncRootsDialog(plugin as any);
                     else if (action === "refresh") render();

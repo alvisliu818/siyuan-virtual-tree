@@ -50,6 +50,7 @@ import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
+import {ensureLanTempToken, handleLanTempRequest, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade, waitAgentWritable} from "./lan-sync-agent";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
@@ -452,6 +453,7 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
 let server: any = null;
 let serverPort = 0;
 let serverToken = "";
+let serverTempToken = "";
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
@@ -645,7 +647,7 @@ function json(res: any, code: number, data: any): void {
     const headers = {
         "Content-Type": "application/json; charset=utf-8",
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc",
+        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Private-Network": "true",
     };
@@ -796,6 +798,15 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     // 跨源预检不带令牌，且浏览器/WebView 只认 2xx 的 OPTIONS 响应；必须放在鉴权之前
     if (req.method === "OPTIONS") {
         json(res, 200, {ok: true});
+        return;
+    }
+    if (pathname.startsWith("/api/lan-sync/temp/")) {
+        const tempToken = String(req.headers["x-lansync-temp-token"] || "");
+        if (!serverTempToken || tempToken !== serverTempToken) {
+            json(res, 401, {error: "临时传送令牌不匹配"});
+            return;
+        }
+        await handleLanTempRequest(plugin, req, res, pathname, query, {json});
         return;
     }
     const token = String(req.headers["x-lansync-token"] || "");
@@ -1292,13 +1303,20 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     const port = Number(plugin.config?.lanSyncPort) || 39099;
     // 令牌:空则自动生成一次并落盘
     let token = String(plugin.config?.lanSyncToken || "");
+    let configDirty = false;
     if (!token) {
         token = "lst" + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
         plugin.config.lanSyncToken = token;
+        configDirty = true;
+    }
+    serverToken = token;
+    const hadTempToken = String(plugin.config?.lanTempToken || "").trim();
+    serverTempToken = ensureLanTempToken(plugin as any);
+    if (!hadTempToken && serverTempToken) configDirty = true;
+    if (configDirty) {
         const {saveConfig} = await import("../utils/config");
         await saveConfig(plugin, plugin.config);
     }
-    serverToken = token;
     server = http.createServer((req: any, res: any) => {
         void handleRequest(plugin, req, res).catch(e => {
             try {
@@ -1350,6 +1368,7 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
 
 export function stopLanSyncServer(): void {
     stopLanRevisionSockets();
+    resetLanTempState();
     if (server) {
         recordLanSyncEvent({source: "server", kind: "server", message: "局域网同步服务已停止"});
         try {
@@ -1359,6 +1378,7 @@ export function stopLanSyncServer(): void {
     }
     serverPort = 0;
     serverToken = "";
+    serverTempToken = "";
     stopRootWatchers();
     rootWatchHolds.clear();
     rootWatchSuppressUntil.clear();

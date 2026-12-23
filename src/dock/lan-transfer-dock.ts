@@ -1,0 +1,796 @@
+// 侧栏「局域网收发」面板（LocalSend 风格，常驻侧栏）。
+//
+// 发送侧：可添加任意文件/文件夹作为监控来源，面板定时扫描并感知文件是否修改；
+// 每个文件单独记录发送状态（未发送 / 已发送 / 已修改·待重发），发送成功后落盘记录，
+// 文件之后若再被改动会自动变成「已修改·待重发」。
+// 接收侧：打开/关闭临时接收、自动接收、接收目录、连接码，以及待确认/接收中的传输。
+import {showMessage} from "siyuan";
+import type {Plugin} from "siyuan";
+import {LAN_TRANSFER_DOCK_TYPE} from "../constants";
+import {isLanSyncServerRunning} from "../api/lan-sync";
+import {
+    acceptLanTempTransfer,
+    cancelLanTempTransfer,
+    clearFinishedLanTempTransfers,
+    lanTempConnectionString,
+    lanTempSendPaths,
+    lanTempReceiveSupported,
+    listLanTempTransfers,
+    openLanTempReceiveFolder,
+    parseLanTempConnectionString,
+    rejectLanTempTransfer,
+    resolveLanTempReceiveDir,
+    type LanTempConnection,
+    type LanTempTransferView,
+} from "../api/lan-sync-temp";
+import {
+    addLanTransferSource,
+    emptyLanTransferState,
+    formatLanTransferSize,
+    loadLanTransferState,
+    recordLanTransferSent,
+    removeLanTransferSource,
+    saveLanTransferState,
+    scanLanTransferFiles,
+    sourceDisplayName,
+    type LanTransferFileView,
+    type LanTransferTrackState,
+} from "../api/lan-transfer-watch";
+import {lanDeviceDisplayName, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {saveConfig} from "../utils/config";
+import {getNativeRequire} from "../utils/native-require";
+import {showOpenDialog} from "../utils/open-dialog";
+import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+
+export interface IPluginForLanTransfer extends Plugin {
+    app: any;
+    name: string;
+    config: any;
+}
+
+interface LanTransferDockInstance {
+    element: HTMLElement;
+    _clickHandler?: (e: MouseEvent) => void;
+    _changeHandler?: (e: Event) => void;
+    _tempHandler?: () => void;
+    _timer?: number;
+}
+
+type ManualTarget = LanTempConnection & {name: string};
+
+function esc(s: string): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function fmtTime(ts: number): string {
+    if (!ts) return "";
+    try {
+        const d = new Date(ts);
+        const now = new Date();
+        const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+        return sameDay
+            ? d.toLocaleTimeString("zh-CN", {hour12: false})
+            : d.toLocaleString("zh-CN", {hour12: false});
+    } catch {
+        return "";
+    }
+}
+
+function fmtMetaTime(ts: number): string {
+    if (!ts) return "";
+    try {
+        const d = new Date(ts);
+        const pad = (n: number): string => String(n).padStart(2, "0");
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    } catch {
+        return "";
+    }
+}
+
+function transferStatusText(status: LanTempTransferView["status"]): string {
+    switch (status) {
+    case "pending": return "等待确认";
+    case "accepted": return "已接受，等待文件";
+    case "receiving": return "正在接收";
+    case "completed": return "已完成";
+    case "rejected": return "已拒绝";
+    case "cancelled": return "已取消";
+    case "expired": return "已超时";
+    case "failed": return "失败";
+    default: return status;
+    }
+}
+
+async function pickNativePaths(kind: "file" | "dir"): Promise<string[]> {
+    const req = getNativeRequire();
+    if (req) {
+        try {
+            const {ipcRenderer} = req("electron");
+            const properties = kind === "dir" ? ["openDirectory"] : ["openFile", "multiSelections"];
+            const res = await ipcRenderer.invoke("siyuan-get", {
+                cmd: "showOpenDialog",
+                properties,
+                filters: [],
+                title: kind === "dir" ? "选择要添加到局域网收发的文件夹" : "选择要添加到局域网收发的文件（可多选）",
+            });
+            const paths = Array.isArray(res?.filePaths) ? res.filePaths.map((p: any) => String(p)).filter(Boolean) : [];
+            if (paths.length) return paths;
+            return [];
+        } catch {
+            // 回退到通用封装
+        }
+    }
+    const one = await showOpenDialog({properties: [kind === "dir" ? "openDirectory" : "openFile"], title: kind === "dir" ? "选择文件夹" : "选择文件"});
+    return one ? [one] : [];
+}
+
+export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
+    return {
+        type: LAN_TRANSFER_DOCK_TYPE,
+        config: {
+            position: "LeftBottom" as const,
+            size: {width: 300, height: 0},
+            icon: "iconShare",
+            title: "局域网收发",
+            hotkey: "",
+            show: false,
+            // 与其余侧栏面板 index 错开
+            index: 9,
+        },
+        data: {},
+        init(this: LanTransferDockInstance) {
+            const self = this;
+            this.element.classList.add("syfe-lantransfer", "syfe-odsync", "fn__flex-column");
+            this.element.innerHTML = `
+                <div class="block__icons syfe-odsync__toolbar syfe-lantransfer__toolbar">
+                    <div class="block__logo">
+                        <svg class="block__logoicon"><use xlink:href="#iconShare"></use></svg>
+                        <span class="block__logotext">局域网收发</span>
+                    </div>
+                    <span class="fn__flex-1 fn__space"></span>
+                    <span class="block__icon ariaLabel" data-action="open-temp" aria-label="打开临时传送对话框" data-position="north">
+                        <svg><use xlink:href="#iconUpload"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="refresh" aria-label="扫描文件并刷新" data-position="north">
+                        <svg><use xlink:href="#iconRefresh"></use></svg>
+                    </span>
+                </div>
+                <div class="syfe-lantransfer__summary"></div>
+                <div class="syfe-odsync__scroll syfe-lantransfer__scroll">
+                    <div class="syfe-lantransfer__sec">
+                        <div class="syfe-lantransfer__sechead">
+                            <span>发送清单</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="add-files">＋文件</button>
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="add-dir">＋文件夹</button>
+                        </div>
+                        <div class="syfe-lantransfer__addrow">
+                            <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-addpath" placeholder="输入文件或文件夹绝对路径" />
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="add-path">添加</button>
+                        </div>
+                        <div class="syfe-lantransfer__sources" id="syfe-lantransfer-sources"></div>
+                        <div class="syfe-lantransfer__target">
+                            <select class="b3-select syfe-lantransfer__select" id="syfe-lantransfer-peer" title="选择接收设备"></select>
+                        </div>
+                        <div class="syfe-lantransfer__connectrow">
+                            <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-code" placeholder="或粘贴连接码 syfe-temp://IP:端口?token=…" />
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="connect">连接</button>
+                        </div>
+                        <div class="syfe-lantransfer__sendbar">
+                            <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-selectall" checked /> 全选</label>
+                            <span class="syfe-lantransfer__muted" id="syfe-lantransfer-selected">0/0</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn syfe-lantransfer__sendbtn" data-action="send-selected" id="syfe-lantransfer-send">发送选中</button>
+                        </div>
+                        <div class="syfe-lantransfer__progress" id="syfe-lantransfer-progress"></div>
+                        <div class="syfe-lantransfer__files" id="syfe-lantransfer-files"></div>
+                    </div>
+                    <div class="syfe-lantransfer__sec">
+                        <div class="syfe-lantransfer__sechead">
+                            <span>接收文件</span>
+                            <span class="fn__flex-1"></span>
+                            <button class="b3-button b3-button--text syfe-lantransfer__btn" data-action="open-temp">完整设置…</button>
+                        </div>
+                        <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-recv-enabled" /> 允许附近设备发送文件到本机</label>
+                        <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-auto-accept" /> 自动接收（无需逐个确认）</label>
+                        <div class="syfe-lantransfer__addrow">
+                            <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-dir" placeholder="留空默认下载目录 / shared://Download" />
+                            <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="save-dir">保存目录</button>
+                        </div>
+                        <div class="syfe-lantransfer__muted" id="syfe-lantransfer-dirinfo"></div>
+                        <div class="syfe-lantransfer__coderow">
+                            <span class="syfe-lantransfer__code" id="syfe-lantransfer-codeinfo"></span>
+                            <button class="b3-button b3-button--text syfe-lantransfer__btn" data-action="copy-code">复制</button>
+                        </div>
+                        <div class="syfe-lantransfer__transfers" id="syfe-lantransfer-transfers"></div>
+                        <div class="syfe-lantransfer__footrow">
+                            <button class="b3-button b3-button--text syfe-lantransfer__btn" data-action="clear-transfers">清空已结束记录</button>
+                        </div>
+                    </div>
+                </div>`;
+
+            const q = <T extends HTMLElement>(sel: string): T => this.element.querySelector(sel) as T;
+            const summaryEl = q<HTMLElement>(".syfe-lantransfer__summary");
+            const sourcesEl = q<HTMLElement>("#syfe-lantransfer-sources");
+            const peerSelect = q<HTMLSelectElement>("#syfe-lantransfer-peer");
+            const filesEl = q<HTMLElement>("#syfe-lantransfer-files");
+            const progressEl = q<HTMLElement>("#syfe-lantransfer-progress");
+            const selectedEl = q<HTMLElement>("#syfe-lantransfer-selected");
+            const selectAllEl = q<HTMLInputElement>("#syfe-lantransfer-selectall");
+            const sendBtn = q<HTMLButtonElement>("#syfe-lantransfer-send");
+            const addPathInput = q<HTMLInputElement>("#syfe-lantransfer-addpath");
+            const codeInput = q<HTMLInputElement>("#syfe-lantransfer-code");
+            const recvEnabledEl = q<HTMLInputElement>("#syfe-lantransfer-recv-enabled");
+            const autoAcceptEl = q<HTMLInputElement>("#syfe-lantransfer-auto-accept");
+            const dirInput = q<HTMLInputElement>("#syfe-lantransfer-dir");
+            const dirInfoEl = q<HTMLElement>("#syfe-lantransfer-dirinfo");
+            const codeInfoEl = q<HTMLElement>("#syfe-lantransfer-codeinfo");
+            const transfersEl = q<HTMLElement>("#syfe-lantransfer-transfers");
+
+            let state: LanTransferTrackState = emptyLanTransferState();
+            let files: LanTransferFileView[] = [];
+            let scanErrors: Array<{sourceId: string; path: string; error: string}> = [];
+            const selected = new Set<string>();
+            const knownPaths = new Set<string>();
+            let scanning = false;
+            let sending = false;
+            let manualTarget: ManualTarget | null = null;
+            let lastFileSig = "";
+            let lastPeerSig = "";
+            let lastTransferSig = "";
+            let progressText = "";
+            let lastError = "";
+            let disposed = false;
+
+            const renderSummary = (): void => {
+                const sent = files.filter(f => f.status === "sent").length;
+                const modified = files.filter(f => f.status === "modified").length;
+                const unsent = files.length - sent - modified;
+                const parts = [
+                    `来源 ${state.sources.length}`,
+                    `文件 ${files.length}`,
+                    `已发送 ${sent}`,
+                    `待重发/有修改 ${modified}`,
+                    `未发送 ${unsent}`,
+                ];
+                let text = parts.join(" · ");
+                if (sending) text += " · 正在发送…";
+                if (scanErrors.length) text += ` · ${scanErrors.length} 个来源读取失败`;
+                summaryEl.textContent = text;
+                summaryEl.title = scanErrors.map(e => `${e.path}: ${e.error}`).join("\n") + (lastError ? `\n${lastError}` : "");
+            };
+
+            const updateSelectedUi = (): void => {
+                const total = files.length;
+                let count = 0;
+                for (const f of files) if (selected.has(f.path)) count++;
+                selectedEl.textContent = `${count}/${total}`;
+                selectAllEl.checked = total > 0 && count === total;
+                selectAllEl.indeterminate = count > 0 && count < total;
+                sendBtn.disabled = sending || count === 0;
+                sendBtn.textContent = sending ? "发送中…" : `发送选中 (${count})`;
+            };
+
+            const statusBadge = (f: LanTransferFileView): string => {
+                if (f.status === "sent") return `<span class="syfe-lantransfer__badge syfe-lantransfer__badge--sent">已发送</span>`;
+                if (f.status === "modified") {
+                    return `<span class="syfe-lantransfer__badge syfe-lantransfer__badge--mod">${f.sentBefore ? "已修改·待重发" : "已修改·未发送"}</span>`;
+                }
+                return `<span class="syfe-lantransfer__badge syfe-lantransfer__badge--unsent">未发送</span>`;
+            };
+
+            const renderSources = (): void => {
+                if (!state.sources.length) {
+                    sourcesEl.innerHTML = `<div class="syfe-lantransfer__empty">还没有添加文件或文件夹：点上方「＋文件 / ＋文件夹」，或粘贴路径后点「添加」。</div>`;
+                    return;
+                }
+                const counts = new Map<string, {total: number; changed: number}>();
+                for (const f of files) {
+                    const c = counts.get(f.sourceId) || {total: 0, changed: 0};
+                    c.total++;
+                    if (f.status !== "sent") c.changed++;
+                    counts.set(f.sourceId, c);
+                }
+                sourcesEl.innerHTML = state.sources.map(src => {
+                    const c = counts.get(src.id) || {total: 0, changed: 0};
+                    const err = scanErrors.find(e => e.sourceId === src.id);
+                    return `<div class="syfe-lantransfer__source" title="${esc(src.path)}">
+                        <svg class="syfe-lantransfer__srcicon"><use xlink:href="#iconFolder"></use></svg>
+                        <div class="syfe-lantransfer__srcmain">
+                            <div class="syfe-lantransfer__srcname">${esc(sourceDisplayName(src.path))}</div>
+                            <div class="syfe-lantransfer__srcpath">${esc(src.path)}</div>
+                        </div>
+                        <span class="syfe-lantransfer__muted">${c.total} 个${c.changed ? ` · ${c.changed} 待发送` : ""}${err ? " · 读取失败" : ""}</span>
+                        <span class="b3-button b3-button--text syfe-lantransfer__srcrm" data-source-remove="${esc(src.id)}" title="移除来源">×</span>
+                    </div>`;
+                }).join("");
+            };
+
+            const renderFiles = (): void => {
+                if (!files.length) {
+                    filesEl.innerHTML = `<div class="syfe-lantransfer__empty">没有可显示的文件。</div>`;
+                    updateSelectedUi();
+                    return;
+                }
+                filesEl.innerHTML = files.map(f => {
+                    const checked = selected.has(f.path) ? " checked" : "";
+                    const sentInfo = f.sentAt
+                        ? `<div class="syfe-lantransfer__meta">${f.status === "sent" ? "上次发送" : "上次发送"}：${esc(fmtTime(f.sentAt))}${f.sentDeviceName ? ` → ${esc(f.sentDeviceName)}` : ""}</div>`
+                        : "";
+                    const relInfo = f.rel && f.rel !== f.fileName ? ` · 来源内路径 ${esc(f.rel)}` : "";
+                    return `<div class="syfe-lantransfer__file" data-file-path="${esc(f.path)}" data-file-status="${esc(f.status)}" data-file-revision="${esc(f.revision)}">
+                        <input type="checkbox" class="syfe-lantransfer__filecheck" data-file-check="${esc(f.path)}"${checked} />
+                        <div class="syfe-lantransfer__filemain" title="${esc(f.path)}">
+                            <div class="syfe-lantransfer__filename">${esc(f.fileName)}</div>
+                            <div class="syfe-lantransfer__filepath">路径：${esc(f.path)}</div>
+                            <div class="syfe-lantransfer__meta">${esc(f.kind)} · ${formatLanTransferSize(f.size)} · 修改于 ${esc(fmtMetaTime(f.mtimeMs))}${relInfo}</div>
+                            <div class="syfe-lantransfer__meta">来源：${esc(sourceDisplayName(f.sourcePath))}${f.status === "modified" && f.changedAt ? ` · 检测到更新 ${esc(fmtTime(f.changedAt))}` : ""}</div>
+                            ${sentInfo}
+                        </div>
+                        <div class="syfe-lantransfer__fileright">
+                            ${statusBadge(f)}
+                            <button class="b3-button b3-button--text syfe-lantransfer__filebtn" data-send-one="${esc(f.path)}"${sending ? " disabled" : ""}>发送</button>
+                        </div>
+                    </div>`;
+                }).join("");
+                updateSelectedUi();
+            };
+
+            const syncSelection = (): void => {
+                const exists = new Set(files.map(f => f.path));
+                for (const p of Array.from(selected)) if (!exists.has(p)) selected.delete(p);
+                for (const f of files) {
+                    if (!knownPaths.has(f.path)) {
+                        knownPaths.add(f.path);
+                        selected.add(f.path);
+                    }
+                }
+            };
+
+            const peerOptions = (): Array<{value: string; label: string}> => {
+                const out: Array<{value: string; label: string}> = [];
+                for (const peer of listLanPeers()) {
+                    if (!peer.tempEnabled || !peer.tempToken) continue;
+                    out.push({
+                        value: `peer:${peer.deviceId}`,
+                        label: `${peer.name || peer.address}（${peer.address}:${peer.port}）`,
+                    });
+                }
+                if (manualTarget) out.push({value: "manual", label: `${manualTarget.name}（连接码）`});
+                return out;
+            };
+
+            const renderPeers = (): void => {
+                const opts = peerOptions();
+                const sig = opts.map(o => o.value + "|" + o.label).join("||");
+                if (sig === lastPeerSig) return;
+                lastPeerSig = sig;
+                const prev = peerSelect.value;
+                if (!opts.length) {
+                    peerSelect.innerHTML = `<option value="">未发现开启临时接收的设备</option>`;
+                    peerSelect.value = "";
+                    return;
+                }
+                peerSelect.innerHTML = opts.map(o => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
+                if (opts.some(o => o.value === prev)) peerSelect.value = prev;
+                else if (manualTarget) peerSelect.value = "manual";
+            };
+
+            const renderReceiveControls = (): void => {
+                recvEnabledEl.checked = plugin.config?.lanTempReceiveEnabled === true;
+                autoAcceptEl.checked = plugin.config?.lanTempAutoAccept === true;
+                if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
+                dirInfoEl.textContent = `实际接收目录：${resolveLanTempReceiveDir(plugin)}`;
+                dirInfoEl.title = dirInfoEl.textContent;
+                const code = lanTempConnectionString(plugin);
+                codeInfoEl.textContent = code || "开启临时接收后生成连接码";
+                codeInfoEl.title = code || "";
+            };
+
+            const renderTransfers = (force = false): void => {
+                let list: LanTempTransferView[] = [];
+                try {
+                    list = listLanTempTransfers();
+                } catch { /* 忽略 */ }
+                const shown = list.slice(0, 20);
+                const sig = shown.map(t => `${t.id}:${t.status}:${t.receivedBytes}:${t.totalBytes}:${t.error}`).join("|") + `|${plugin.config?.lanTempReceiveEnabled === true}`;
+                if (!force && sig === lastTransferSig) return;
+                lastTransferSig = sig;
+                if (!shown.length) {
+                    transfersEl.innerHTML = `<div class="syfe-lantransfer__empty">暂无接收请求。开启接收后，附近设备发来的文件会显示在这里。</div>`;
+                    return;
+                }
+                transfersEl.innerHTML = shown.map(t => {
+                    const pct = t.totalBytes > 0 ? Math.max(0, Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100))) : (t.status === "completed" ? 100 : 0);
+                    const actions: string[] = [];
+                    if (t.status === "pending") {
+                        actions.push(`<button class="b3-button b3-button--outline syfe-lantransfer__btn" data-tf-accept="${esc(t.id)}">接受</button>`);
+                        actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-reject="${esc(t.id)}">拒绝</button>`);
+                    } else if (t.status === "accepted" || t.status === "receiving") {
+                        actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-cancel="${esc(t.id)}">取消接收</button>`);
+                    } else if (t.status === "completed") {
+                        actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-open="${esc(t.id)}">打开文件夹</button>`);
+                    }
+                    const fileNames = t.files.slice(0, 3).map(f => f.rel).join("、") + (t.files.length > 3 ? ` 等 ${t.files.length} 个` : "");
+                    return `<div class="syfe-lantransfer__transfer" data-transfer-id="${esc(t.id)}">
+                        <div class="syfe-lantransfer__transferhead">
+                            <span class="syfe-lantransfer__sendername">${esc(t.senderName || "未知设备")}</span>
+                            <span class="syfe-lantransfer__badge syfe-lantransfer__badge--${esc(t.status)}">${transferStatusText(t.status)}</span>
+                        </div>
+                        <div class="syfe-lantransfer__meta">${t.files.length} 个文件 · ${formatLanTransferSize(t.totalBytes)}${t.message ? ` · ${esc(t.message)}` : ""}</div>
+                        <div class="syfe-lantransfer__meta" title="${esc(fileNames)}">${esc(fileNames)}</div>
+                        ${(t.status === "receiving" || t.status === "accepted") ? `<div class="syfe-lantransfer__bar"><span style="width:${pct}%"></span></div><div class="syfe-lantransfer__meta">${formatLanTransferSize(t.receivedBytes)} / ${formatLanTransferSize(t.totalBytes)}（${pct}%）</div>` : ""}
+                        ${t.error ? `<div class="syfe-lantransfer__err">${esc(t.error)}</div>` : ""}
+                        <div class="syfe-lantransfer__transferbar">${actions.join("")}</div>
+                    </div>`;
+                }).join("");
+            };
+
+            const renderAll = (): void => {
+                renderSummary();
+                renderSources();
+                renderFiles();
+                renderPeers();
+                renderReceiveControls();
+                renderTransfers(true);
+                progressEl.textContent = progressText;
+            };
+
+            const scanAndRender = async (force = false): Promise<void> => {
+                if (disposed || scanning) return;
+                scanning = true;
+                try {
+                    const result = scanLanTransferFiles(state);
+                    files = result.files;
+                    scanErrors = result.errors;
+                    syncSelection();
+                    if (result.dirty) await saveLanTransferState(plugin, state);
+                    const sig = files.map(f => `${f.path}:${f.status}:${f.revision}:${f.sentAt}:${f.changedAt}`).join("|") + `||${state.sources.map(s => s.id + ":" + s.path).join(",")}||${scanErrors.map(e => e.sourceId + ":" + e.error).join(",")}`;
+                    if (force || sig !== lastFileSig) {
+                        lastFileSig = sig;
+                        renderAll();
+                    } else {
+                        renderSummary();
+                        updateSelectedUi();
+                        renderPeers();
+                        renderTransfers(false);
+                    }
+                } catch (e) {
+                    lastError = (e as Error)?.message || String(e);
+                    renderSummary();
+                } finally {
+                    scanning = false;
+                }
+            };
+
+            const renderProgress = (): void => {
+                progressEl.textContent = progressText;
+                progressEl.style.display = progressText ? "" : "none";
+            };
+
+            const addPaths = async (paths: string[]): Promise<void> => {
+                let added = 0;
+                let lastErr = "";
+                for (const raw of paths) {
+                    if (!String(raw || "").trim()) continue;
+                    try {
+                        const before = state.sources.length;
+                        await addLanTransferSource(plugin, state, raw);
+                        if (state.sources.length > before) added++;
+                    } catch (e) {
+                        lastErr = (e as Error)?.message || String(e);
+                    }
+                }
+                await scanAndRender(true);
+                if (lastErr) showMessage(`添加失败：${lastErr}`, 4000, "error");
+                else if (added > 0) showMessage(`已添加 ${added} 个来源`, 2500, "info");
+            };
+
+            const currentTarget = (): {conn: LanTempConnection; name: string} | null => {
+                const value = peerSelect.value;
+                if (value === "manual" && manualTarget) {
+                    return {conn: {baseUrl: manualTarget.baseUrl, token: manualTarget.token}, name: manualTarget.name};
+                }
+                if (value.startsWith("peer:")) {
+                    const id = value.slice(5);
+                    const peer = listLanPeers().find(p => p.deviceId === id);
+                    if (peer?.tempEnabled && peer.tempToken) {
+                        return {conn: {baseUrl: `http://${peer.address}:${peer.port}`, token: peer.tempToken}, name: peer.name || peer.address};
+                    }
+                }
+                return null;
+            };
+
+            const doSend = async (paths: string[]): Promise<void> => {
+                if (sending) {
+                    showMessage("正在发送中，请稍候", 2500, "info");
+                    return;
+                }
+                if (!paths.length) {
+                    showMessage("请先选择要发送的文件或添加来源", 3000, "info");
+                    return;
+                }
+                const target = currentTarget();
+                if (!target) {
+                    showMessage("请先选择附近开启临时接收的设备，或粘贴对方连接码并点「连接」", 4000, "info");
+                    return;
+                }
+                sending = true;
+                lastError = "";
+                progressText = "准备发送…";
+                renderProgress();
+                updateSelectedUi();
+                renderFiles();
+                try {
+                    const res = await lanTempSendPaths(target.conn, paths, {
+                        message: `来自「${lanDeviceDisplayName(plugin)}」的局域网收发`,
+                        onProgress: p => {
+                            progressText = `${p.message}（${formatLanTransferSize(p.bytesDone)} / ${formatLanTransferSize(p.bytesTotal)}）`;
+                            renderProgress();
+                        },
+                    });
+                    const sentPaths = Array.isArray(res.sentPaths) ? res.sentPaths : [];
+                    recordLanTransferSent(state, sentPaths, {
+                        deviceName: target.name,
+                        deviceUrl: target.conn.baseUrl,
+                        transferId: res.transferId,
+                    });
+                    for (const p of sentPaths) selected.delete(p);
+                    await saveLanTransferState(plugin, state);
+                    progressText = `发送完成：${res.sentFiles.length} 个文件（${formatLanTransferSize(res.totalBytes)}）→ ${target.name}`;
+                    showMessage(`已发送 ${res.sentFiles.length} 个文件给 ${target.name}`, 3500, "info");
+                } catch (e) {
+                    lastError = (e as Error)?.message || String(e);
+                    progressText = `发送失败：${lastError}`;
+                    showMessage(`发送失败：${lastError}`, 5000, "error");
+                } finally {
+                    sending = false;
+                    renderProgress();
+                    await scanAndRender(true);
+                    if (disposed) return;
+                    updateSelectedUi();
+                }
+            };
+
+            const syncReceiveControls = (): void => {
+                renderReceiveControls();
+            };
+
+            // ===== 事件绑定 =====
+            const onClick = (e: MouseEvent): void => {
+                const target = e.target as HTMLElement;
+                const actionEl = target.closest("[data-action]") as HTMLElement | null;
+                if (actionEl) {
+                    const action = actionEl.dataset.action || "";
+                    if (action === "open-temp") {
+                        openLanTempDialog(plugin as any);
+                        return;
+                    }
+                    if (action === "refresh") {
+                        void scanAndRender(true);
+                        return;
+                    }
+                    if (action === "add-files") {
+                        void (async () => {
+                            const picked = await pickNativePaths("file");
+                            if (picked.length) await addPaths(picked);
+                        })();
+                        return;
+                    }
+                    if (action === "add-dir") {
+                        void (async () => {
+                            const picked = await pickNativePaths("dir");
+                            if (picked.length) await addPaths(picked);
+                        })();
+                        return;
+                    }
+                    if (action === "add-path") {
+                        const raw = addPathInput.value.trim();
+                        void (async () => {
+                            if (!raw) {
+                                showMessage("请先填写文件或文件夹路径", 2500, "info");
+                                return;
+                            }
+                            await addPaths([raw]);
+                            if (!scanErrors.length && state.sources.some(s => s.path.includes(raw) || raw.includes(sourceDisplayName(s.path)))) addPathInput.value = "";
+                        })();
+                        return;
+                    }
+                    if (action === "connect") {
+                        const text = codeInput.value.trim();
+                        const parsed = parseLanTempConnectionString(text);
+                        if (!parsed) {
+                            showMessage("连接码无效，请粘贴完整的 syfe-temp://IP:端口?token=…", 4000, "error");
+                            return;
+                        }
+                        let host = parsed.baseUrl;
+                        try { host = new URL(parsed.baseUrl).host; } catch { /* 忽略 */ }
+                        manualTarget = {...parsed, name: `手动 ${host}`};
+                        lastPeerSig = "";
+                        renderPeers();
+                        peerSelect.value = "manual";
+                        showMessage(`已连接目标：${host}`, 2500, "info");
+                        return;
+                    }
+                    if (action === "send-selected") {
+                        void doSend(files.filter(f => selected.has(f.path)).map(f => f.path));
+                        return;
+                    }
+                    if (action === "save-dir") {
+                        void (async () => {
+                            plugin.config.lanTempReceiveDir = dirInput.value.trim();
+                            await saveConfig(plugin as any, plugin.config);
+                            syncReceiveControls();
+                            showMessage(`接收目录已保存：${resolveLanTempReceiveDir(plugin)}`, 3500, "info");
+                        })();
+                        return;
+                    }
+                    if (action === "copy-code") {
+                        void (async () => {
+                            const code = lanTempConnectionString(plugin);
+                            if (!code) {
+                                showMessage("请先开启「允许附近设备发送文件到本机」生成连接码", 3000, "info");
+                                return;
+                            }
+                            try {
+                                await navigator.clipboard.writeText(code);
+                                showMessage("连接码已复制", 2500, "info");
+                            } catch {
+                                showMessage(`连接码：${code}`, 5000, "info");
+                            }
+                        })();
+                        return;
+                    }
+                    if (action === "clear-transfers") {
+                        clearFinishedLanTempTransfers();
+                        renderTransfers(true);
+                        return;
+                    }
+                }
+
+                const rm = target.closest("[data-source-remove]") as HTMLElement | null;
+                if (rm) {
+                    const id = String(rm.dataset.sourceRemove || "");
+                    void (async () => {
+                        await removeLanTransferSource(plugin, state, id);
+                        await scanAndRender(true);
+                        showMessage("已移除来源", 2000, "info");
+                    })();
+                    return;
+                }
+
+                const sendOne = target.closest("[data-send-one]") as HTMLElement | null;
+                if (sendOne) {
+                    const p = String(sendOne.dataset.sendOne || "");
+                    if (p) void doSend([p]);
+                    return;
+                }
+
+                const acceptEl = target.closest("[data-tf-accept]") as HTMLElement | null;
+                if (acceptEl) {
+                    const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tfAccept || ""));
+                    if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+                    renderTransfers(true);
+                    return;
+                }
+                const rejectEl = target.closest("[data-tf-reject]") as HTMLElement | null;
+                if (rejectEl) {
+                    rejectLanTempTransfer(plugin as any, String(rejectEl.dataset.tfReject || ""));
+                    renderTransfers(true);
+                    return;
+                }
+                const cancelEl = target.closest("[data-tf-cancel]") as HTMLElement | null;
+                if (cancelEl) {
+                    cancelLanTempTransfer(plugin as any, String(cancelEl.dataset.tfCancel || ""));
+                    renderTransfers(true);
+                    return;
+                }
+                const openEl = target.closest("[data-tf-open]") as HTMLElement | null;
+                if (openEl) {
+                    const id = String(openEl.dataset.tfOpen || "");
+                    const t = listLanTempTransfers().find(x => x.id === id);
+                    void openLanTempReceiveFolder(t?.savedDir || undefined);
+                }
+            };
+
+            const onChange = (e: Event): void => {
+                const target = e.target as HTMLElement;
+                if (target === selectAllEl) {
+                    const want = selectAllEl.checked;
+                    selected.clear();
+                    if (want) for (const f of files) selected.add(f.path);
+                    renderFiles();
+                    return;
+                }
+                const checkEl = target.closest("[data-file-check]") as HTMLInputElement | null;
+                if (checkEl) {
+                    const p = String(checkEl.dataset.fileCheck || "");
+                    if (checkEl.checked) selected.add(p);
+                    else selected.delete(p);
+                    updateSelectedUi();
+                    return;
+                }
+                if (target === recvEnabledEl) {
+                    void (async () => {
+                        const want = recvEnabledEl.checked;
+                        recvEnabledEl.disabled = true;
+                        try {
+                            if (!lanTempReceiveSupported()) throw new Error("临时文件接收需要思源桌面端");
+                            if (want) {
+                                plugin.config.lanTempReceiveEnabled = true;
+                                if (!isLanSyncServerRunning()) {
+                                    const starter = (plugin as any).startLanSync;
+                                    if (typeof starter === "function") await starter.call(plugin);
+                                    else throw new Error("当前插件版本不支持启动局域网服务");
+                                }
+                            } else {
+                                plugin.config.lanTempReceiveEnabled = false;
+                            }
+                            await saveConfig(plugin as any, plugin.config);
+                            refreshLanDiscovery();
+                            if (!want && plugin.config.lanSyncEnabled !== true) {
+                                const stopper = (plugin as any).stopLanSync;
+                                if (typeof stopper === "function") stopper.call(plugin);
+                            }
+                            showMessage(want ? "已开启临时接收，正在局域网广播本机" : "已关闭临时接收", 2500, "info");
+                        } catch (err) {
+                            plugin.config.lanTempReceiveEnabled = !want;
+                            showMessage(`切换临时接收失败：${(err as Error)?.message || err}`, 5000, "error");
+                        } finally {
+                            recvEnabledEl.disabled = false;
+                            syncReceiveControls();
+                        }
+                    })();
+                    return;
+                }
+                if (target === autoAcceptEl) {
+                    void (async () => {
+                        plugin.config.lanTempAutoAccept = autoAcceptEl.checked;
+                        await saveConfig(plugin as any, plugin.config);
+                        syncReceiveControls();
+                        showMessage(autoAcceptEl.checked ? "已开启自动接收" : "已关闭自动接收，新请求需手动确认", 2500, "info");
+                    })();
+                }
+            };
+
+            const onTempChanged = (): void => {
+                renderTransfers(true);
+            };
+
+            this._clickHandler = onClick;
+            this._changeHandler = onChange;
+            this._tempHandler = onTempChanged;
+            this.element.addEventListener("click", onClick);
+            this.element.addEventListener("change", onChange);
+            window.addEventListener("syfe:lan-temp-changed", onTempChanged);
+
+            // 初始渲染，然后异步加载持久化状态并开始周期扫描（2500ms）
+            progressEl.style.display = "none";
+            renderAll();
+            void (async () => {
+                state = await loadLanTransferState(plugin);
+                if (disposed) return;
+                await scanAndRender(true);
+            })();
+            this._timer = window.setInterval(() => {
+                if (disposed || !this.element?.isConnected) return;
+                void scanAndRender(false);
+                renderTransfers(false);
+                renderPeers();
+            }, 2500);
+        },
+        resize() {
+            // 无需特殊处理
+        },
+        destroy(this: LanTransferDockInstance) {
+            if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
+            if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
+            if (this._tempHandler) window.removeEventListener("syfe:lan-temp-changed", this._tempHandler);
+            if (this._timer) clearInterval(this._timer);
+            this._clickHandler = undefined;
+            this._changeHandler = undefined;
+            this._tempHandler = undefined;
+            this._timer = undefined;
+        },
+    };
+}

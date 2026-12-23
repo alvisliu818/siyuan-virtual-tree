@@ -16,6 +16,7 @@ import {
     DOC_PROPERTIES_DOCK_TYPE,
     OD_SYNC_DOCK_TYPE,
     LAN_SYNC_DOCK_TYPE,
+    LAN_TRANSFER_DOCK_TYPE,
     JOURNALS_DOCK_TYPE,
     SHARE_INBOX_DOCK_TYPE,
     DASH_CARD_DOCK_TYPE,
@@ -392,7 +393,22 @@ import {
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
+import {createLanTransferDockConfig} from "./dock/lan-transfer-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
+import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
+import {
+    acceptLanTempTransfer,
+    cancelLanTempTransfer,
+    clearFinishedLanTempTransfers,
+    defaultLanTempReceiveDir,
+    lanTempConnectionString,
+    lanTempPing,
+    lanTempSendPaths,
+    listLanTempTransfers,
+    parseLanTempConnectionString,
+    rejectLanTempTransfer,
+    resolveLanTempReceiveDir,
+} from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
@@ -2180,6 +2196,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncDeviceNameInput?: HTMLInputElement;
     private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
+    private lanTempReceiveDirInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
@@ -2473,8 +2490,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         try {
             this.addDockOnce(createLanSyncDockConfig(this as any));
+            this.addDockOnce(createLanTransferDockConfig(this as any));
         } catch (e) {
-            console.warn("[siyuan-virtual-tree] 移动端注册局域网同步面板失败:", e);
+            console.warn("[siyuan-virtual-tree] 移动端注册局域网同步/收发面板失败:", e);
         }
         // 移动端没有状态栏:浮标默认关闭,设置 → OneDrive →「移动端同步状态浮标」开启后才创建
         try {
@@ -2993,6 +3011,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addDockOnce(createOdSyncDockConfig(this as any));
         // 侧边栏「局域网同步」面板(任务状态/进度、暂停取消、计划同步)
         this.addDockOnce(createLanSyncDockConfig(this as any));
+        // 侧边栏「局域网收发」面板(添加文件/文件夹、感知修改、记录每个文件的发送状态)
+        this.addDockOnce(createLanTransferDockConfig(this as any));
         // 侧边栏「双链」面板(入链/出链,跟随当前活动的文件页签)
         this.addDockOnce(createBacklinkDockConfig(this as any));
         // 侧边栏「文档属性」面板(思源文档块属性,跟随当前活动文档)
@@ -6434,6 +6454,37 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    // 打开侧边栏「局域网收发」面板(添加文件/文件夹、监控修改、记录发送状态)。
+    openLanTransferPanel(): void {
+        const type = LAN_TRANSFER_DOCK_TYPE;
+        try {
+            const mobileKey = `plugin:${this.name}:${type}`;
+            const mobileItem = document.querySelector(`[data-plugin-dock-key="${mobileKey}"]`) as HTMLElement | null;
+            if (mobileItem) {
+                mobileItem.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+                return;
+            }
+            const item = document.querySelector(`.dock__item[data-type="${type}"], .dock__item[data-type="${this.name}${type}"]`) as HTMLElement | null;
+            const layout = (window as any).siyuan?.layout;
+            const docks = [layout?.leftDock, layout?.rightDock, layout?.topDock, layout?.bottomDock];
+            for (const dock of docks) {
+                if (!dock || typeof dock.toggleModel !== "function") continue;
+                const key = Object.keys(dock.data || {}).find(k => k === type || k === this.name + type);
+                if (key) {
+                    dock.toggleModel(key, true, false, false, false, false);
+                    return;
+                }
+            }
+            if (!item) {
+                showMessage("局域网收发面板尚未注册,请重载插件后再试", 4000, "error");
+                return;
+            }
+            item.dispatchEvent(new MouseEvent("click", {bubbles: true, cancelable: true}));
+        } catch (e) {
+            showMessage(`打开局域网收发面板失败:${(e as Error)?.message || e}`, 5000, "error");
+        }
+    }
+
     // 切换移动端屏幕常亮:立即生效并写入配置,重启后由 initScreenAwake 恢复。
     private toggleMobileScreenAwake(): void {
         const next = !(this.config.mobileKeepScreenAwake === true);
@@ -6811,9 +6862,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!mobile && !isDetachedSiYuanWindow()) startLanDiscovery(this);
         // 局域网同步服务端:按配置启动(仅桌面端 —— 服务端需要 Node http;
         // 移动端作为客户端,不需要本地服务)。端口占用等失败只记日志
-        if (!mobile && this.config.lanSyncEnabled === true) {
+        if (!mobile && (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true)) {
             void startLanSyncServer(this).catch(e => {
-                console.error("[siyuan-file-editor] 局域网同步服务端启动失败:", e);
+                console.error("[siyuan-file-editor] 局域网同步/临时接收服务端启动失败:", e);
             });
         }
         // 设备隧道 agent:移动端/桌面端都可跑(主动连到对端 server,让本机任务
@@ -12420,6 +12471,54 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openLanSendDialog(this as any, {initialPath: path, isDir});
     }
 
+    /** 局域网临时传送（LocalSend 风格）：发送/接收文件，无需配对共享根 */
+    openLanTempDialog(tab?: "send" | "receive", initialPaths?: string[]): void {
+        openLanTempDialog(this as any, {tab, initialPaths});
+    }
+
+    lanTempInfo(): Record<string, any> {
+        return {
+            receiveEnabled: this.config?.lanTempReceiveEnabled === true,
+            autoAccept: this.config?.lanTempAutoAccept === true,
+            serverRunning: isLanSyncServerRunning(),
+            defaultReceiveDir: defaultLanTempReceiveDir(),
+            receiveDir: resolveLanTempReceiveDir(this),
+            connectionString: lanTempConnectionString(this),
+        };
+    }
+
+    lanTempListTransfers(): any[] {
+        return listLanTempTransfers();
+    }
+
+    lanTempAccept(id: string): any {
+        return acceptLanTempTransfer(this as any, id);
+    }
+
+    lanTempReject(id: string): any {
+        return rejectLanTempTransfer(this as any, id);
+    }
+
+    lanTempCancel(id: string): any {
+        return cancelLanTempTransfer(this as any, id);
+    }
+
+    lanTempClearFinished(): void {
+        clearFinishedLanTempTransfers();
+    }
+
+    async lanTempPing(baseUrl: string, token?: string): Promise<any> {
+        const conn = parseLanTempConnectionString(baseUrl, token || "");
+        if (!conn) throw new Error("无法识别临时传送地址");
+        return await lanTempPing(conn);
+    }
+
+    async lanTempSend(baseUrl: string, token: string, paths: string[], message?: string): Promise<any> {
+        const conn = parseLanTempConnectionString(baseUrl, token || "");
+        if (!conn) throw new Error("无法识别临时传送地址");
+        return await lanTempSendPaths(conn, paths, {message});
+    }
+
     /** 通用差异入口:文本/二进制由 diff-dialog 自动分流 */
     openFileDiffDialog(leftPath: string, rightPath: string): void {
         openFileDiffDialog(leftPath, rightPath);
@@ -15793,6 +15892,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncDeviceNameInput.placeholder = "(空 = 用主机名)";
         addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你", this.lanSyncDeviceNameInput);
 
+        this.lanTempReceiveDirInput = document.createElement("input");
+        this.lanTempReceiveDirInput.id = "lanTempReceiveDirInput";
+        this.lanTempReceiveDirInput.className = "b3-text-field";
+        this.lanTempReceiveDirInput.type = "text";
+        this.lanTempReceiveDirInput.placeholder = "(留空 = 电脑端系统下载目录 / 移动端 shared://Download)";
+        addRow("lanSync", "临时接收目录", "局域网临时传送（LocalSend 风格）收到文件的保存文件夹;留空使用默认目录:电脑端为系统下载目录(Downloads),移动端为共享目录的下载目录(shared://Download);也可填 /data/...、系统绝对路径或 shared://…", this.lanTempReceiveDirInput);
+
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
@@ -16335,6 +16441,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncDeviceNameInput) this.lanSyncDeviceNameInput.value = this.config.lanSyncDeviceName || "";
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
+        if (this.lanTempReceiveDirInput) this.lanTempReceiveDirInput.value = this.config.lanTempReceiveDir || "";
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
@@ -16733,7 +16840,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             } catch {
                 // 原本就没跑
             }
-            if (this.config.lanSyncEnabled === true) {
+            if (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true) {
                 try {
                     await startLanSyncServer(this);
                 } catch (e) {
@@ -17027,6 +17134,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncPort: Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099),
             lanSyncDeviceName: (this.lanSyncDeviceNameInput?.value || "").trim(),
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
+            lanTempReceiveDir: this.lanTempReceiveDirInput ? (this.lanTempReceiveDirInput.value || "").trim() : String(this.config.lanTempReceiveDir || ""),
+            lanTempReceiveEnabled: this.config.lanTempReceiveEnabled === true,
+            lanTempAutoAccept: this.config.lanTempAutoAccept === true,
+            lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")
                 ? Math.max(0, Math.floor(Number(this.lanSyncAutoMinutesInput.value) || 0)) : 1,
@@ -17287,7 +17398,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
         if (!isMobileFrontend()) {
             try {
-                if (this.config.lanSyncEnabled === true) {
+                if (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true) {
                     await startLanSyncServer(this);
                 } else if (isLanSyncServerRunning()) {
                     stopLanSyncServer();
