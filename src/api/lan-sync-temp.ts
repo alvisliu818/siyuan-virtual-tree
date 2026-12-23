@@ -10,7 +10,9 @@ import {showMessage} from "siyuan";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
 import {isMobileFrontend} from "../utils/platform";
-import {isSharedStoragePath} from "../utils/shared-storage-path";
+import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-path";
+import {decodeBase64} from "../utils/base64";
+import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
 import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4} from "./lan-sync-discovery";
 
@@ -167,11 +169,17 @@ export function resolveLanTempReceiveDir(plugin: any): string {
 }
 
 export function lanTempReceiveSupported(): boolean {
-    return !!getNativeRequire();
+    // 桌面端由本机 Node HTTP 服务接收；移动端没有 Node,通过已配对的设备隧道
+    // (agent WebSocket)把对端的临时传送请求转过来,文件落到共享文件夹下载目录。
+    return !!getNativeRequire() || (isMobileFrontend() && isSharedStorageBridgeAvailable());
 }
 
 /** 当前设备可展示给附近发送端的临时传送连接码。 */
 export function lanTempConnectionString(plugin: any): string {
+    if (!getNativeRequire() && isMobileFrontend()) {
+        // 移动端不直接监听端口,由电脑端服务端转发;没有可粘贴的 IP 连接码
+        return "";
+    }
     const port = Number(configOf(plugin).lanSyncPort) || 39099;
     const token = String(configOf(plugin).lanTempToken || "").trim();
     const ip = lanLocalIPv4()[0] || "";
@@ -283,6 +291,10 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
 
 function removeDirQuiet(abs: string): void {
     if (!abs) return;
+    if (isSharedStoragePath(abs)) {
+        void sharedRemove(abs).catch(() => { /* 目录可能还不存在或已清理 */ });
+        return;
+    }
     try {
         const req = getNativeRequire();
         if (!req) return;
@@ -365,7 +377,12 @@ export function acceptLanTempTransfer(plugin: any, id: string): LanTempTransferV
     if (!state || state.status !== "pending") return state ? tempView(state) : null;
     try {
         state.savedDir = resolveLanTempReceiveDir(plugin);
-        tempDirReady(state);
+        if (isSharedStoragePath(state.savedDir)) {
+            // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
+            if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
+        } else {
+            tempDirReady(state);
+        }
     } catch (e) {
         failTempState(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
         return tempView(state);
@@ -762,6 +779,252 @@ export async function handleLanTempRequest(
     }
 
     json(res, 404, {error: "未知临时传送端点"});
+}
+
+// ===== 移动端接收端(经设备隧道 agent 执行) =====
+// 移动端没有 Node HTTP 服务,无法直接监听端口;已配对的电脑端服务端把
+// /api/lan-sync/temp/* 请求通过 agent WebSocket 转发到这里执行,文件通过
+// Android 共享存储桥接写入共享文件夹(默认 shared://Download)。
+
+function tempAgentError(status: number, error: string): Record<string, unknown> {
+    return {__status: status, error};
+}
+
+function tempJoinVPath(dir: string, rel: string): string {
+    return dir.replace(/\/+$/, "") + "/" + rel.replace(/^\/+/, "");
+}
+
+function resolveAgentReceiveDir(plugin: any): string {
+    const dir = resolveLanTempReceiveDir(plugin).replace(/\/+$/, "");
+    if (!isSharedStoragePath(dir) || !dir.replace(/^shared:\/\//i, "").replace(/\/+$/, "")) {
+        throw new Error("移动端临时接收目录需为共享文件夹路径（如 shared://Download）");
+    }
+    return dir;
+}
+
+async function uniqueDestinationShared(receiveDir: string, rel: string): Promise<{vpath: string; rel: string}> {
+    const exists = async (candidateRel: string): Promise<boolean> => {
+        const st = await sharedStat(tempJoinVPath(receiveDir, candidateRel));
+        return !!st;
+    };
+    if (!(await exists(rel))) return {vpath: tempJoinVPath(receiveDir, rel), rel};
+    const slash = rel.lastIndexOf("/");
+    const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
+    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    for (let n = 1; n < 100000; n++) {
+        const candidateRel = `${dir}${stem} (${n})${ext}`;
+        if (!(await exists(candidateRel))) return {vpath: tempJoinVPath(receiveDir, candidateRel), rel: candidateRel};
+    }
+    throw new Error("同名文件过多，无法保存");
+}
+
+async function ensureSharedParent(vpath: string): Promise<void> {
+    const parent = sharedStorageParent(vpath);
+    if (isSharedStoragePath(parent)) await sharedMkdir(parent);
+}
+
+export async function handleLanAgentTempOp(plugin: any, op: string, args: any): Promise<any> {
+    pruneTempIncoming();
+    if (op === "tempPing") {
+        if (!lanTempReceiveEnabled(plugin)) return tempAgentError(403, "本机未开启临时接收");
+        return {
+            ok: true,
+            name: lanDeviceDisplayName(plugin),
+            maxFileBytes: LAN_TEMP_MAX_FILE_BYTES,
+            maxTotalBytes: LAN_TEMP_MAX_TOTAL_BYTES,
+            maxFiles: LAN_TEMP_MAX_FILES,
+            chunkBytes: LAN_TEMP_CHUNK_BYTES,
+        };
+    }
+    if (!lanTempReceiveEnabled(plugin)) return tempAgentError(403, "本机未开启临时接收");
+    if (op === "tempOffer") {
+        const rawFiles = Array.isArray(args?.files) ? args.files : [];
+        if (!rawFiles.length) return tempAgentError(400, "文件清单为空");
+        if (rawFiles.length > LAN_TEMP_MAX_FILES) return tempAgentError(413, `文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
+        const used = new Set<string>();
+        const files: LanTempFileEntry[] = [];
+        let totalBytes = 0;
+        for (const f of rawFiles) {
+            let rel: string;
+            try {
+                rel = cleanTempRel(f?.rel);
+            } catch (e) {
+                return tempAgentError(400, (e as Error)?.message || String(e));
+            }
+            const size = Number(f?.size) || 0;
+            if (!Number.isFinite(size) || size < 0) return tempAgentError(400, `文件大小无效: ${rel}`);
+            if (size > LAN_TEMP_MAX_FILE_BYTES) {
+                return tempAgentError(413, `文件「${rel}」超过单文件上限 ${Math.round(LAN_TEMP_MAX_FILE_BYTES / 1024 / 1024 / 1024)}GB`);
+            }
+            totalBytes += size;
+            if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) {
+                return tempAgentError(413, `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`);
+            }
+            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs: Number(f?.mtimeMs) || Date.now()});
+        }
+        let receiveDir: string;
+        try {
+            receiveDir = resolveAgentReceiveDir(plugin);
+        } catch (e) {
+            return tempAgentError(400, (e as Error)?.message || String(e));
+        }
+        const now = Date.now();
+        const id = "tmp" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+        const state: LanTempIncomingState = {
+            id,
+            senderId: String(args?.senderId || "").slice(0, 120),
+            senderName: String(args?.senderName || "局域网设备").slice(0, 120) || "局域网设备",
+            senderAddress: String(args?.senderAddress || "").slice(0, 120),
+            message: String(args?.message || "").slice(0, 1000),
+            files,
+            totalBytes,
+            receivedBytes: 0,
+            createdAt: now,
+            updatedAt: now,
+            status: "pending",
+            autoAccepted: false,
+            savedDir: receiveDir,
+            savedFiles: [],
+            error: "",
+            stagingDir: tempJoinVPath(receiveDir, ".syfe-temp-" + id),
+            fileWritten: files.map(() => 0),
+            doneFiles: files.map(() => false),
+        };
+        incomingTransfers.set(id, state);
+        if (configOf(plugin).lanTempAutoAccept === true) {
+            acceptLanTempTransfer(plugin, id);
+            state.autoAccepted = state.status === "accepted";
+        }
+        emitTempChanged(plugin, id, "offer", state);
+        return {
+            id,
+            status: state.status,
+            files,
+            expiresAt: now + TEMP_PENDING_TTL_MS,
+            autoAccepted: state.autoAccepted,
+            maxFileBytes: LAN_TEMP_MAX_FILE_BYTES,
+            chunkBytes: LAN_TEMP_CHUNK_BYTES,
+        };
+    }
+    if (op === "tempStatus") {
+        const state = incomingTransfers.get(String(args?.id || ""));
+        if (!state) return tempAgentError(404, "临时传送不存在或已过期");
+        return tempStatusPayload(state);
+    }
+    if (op === "tempUpload") {
+        const state = incomingTransfers.get(String(args?.id || ""));
+        if (!state) return tempAgentError(404, "临时传送不存在或已取消");
+        if (state.status === "completed") {
+            return {done: true, status: state.status, receivedBytes: state.receivedBytes};
+        }
+        if (state.status !== "accepted" && state.status !== "receiving") {
+            return tempAgentError(409, state.error || `当前状态不可上传: ${state.status}`);
+        }
+        const index = Number(args?.index);
+        if (!Number.isInteger(index) || index < 0 || index >= state.files.length) return tempAgentError(400, "文件序号无效");
+        const entry = state.files[index];
+        const offset = Number(args?.offset);
+        if (!Number.isInteger(offset) || offset < 0 || offset > entry.size) return tempAgentError(400, "分片偏移无效");
+        if (args?.total !== undefined && Number(args.total) !== entry.size) return tempAgentError(400, "文件大小与清单不一致");
+        const dataB64 = typeof args?.data === "string" ? args.data : "";
+        let chunk: Uint8Array;
+        try {
+            chunk = decodeBase64(dataB64);
+        } catch {
+            return tempAgentError(400, "分片数据无效");
+        }
+        if (chunk.length > LAN_TEMP_CHUNK_BYTES) return tempAgentError(413, "分片过大");
+        if (offset + chunk.length > entry.size) return tempAgentError(400, "分片超过文件大小");
+        if (offset === entry.size && entry.size > 0) return tempAgentError(400, "文件已接收完成");
+        try {
+            if (state.status === "accepted") {
+                await sharedMkdir(state.stagingDir);
+                await sharedMkdir(state.savedDir);
+                state.status = "receiving";
+                state.updatedAt = Date.now();
+                emitTempChanged(plugin, state.id, "receiving", state);
+            }
+            const partVPath = tempJoinVPath(state.stagingDir, `${index}.part`);
+            const currentSize = state.fileWritten[index] || 0;
+            if (offset < currentSize) {
+                // 幂等重试：整段已收到则直接回报当前进度
+                if (offset + chunk.length <= currentSize) {
+                    return {
+                        done: false,
+                        status: state.status,
+                        receivedBytes: state.receivedBytes,
+                        fileDone: state.doneFiles[index] === true,
+                    };
+                }
+                return {__status: 409, error: "分片偏移不一致", expectedOffset: currentSize, receivedBytes: state.receivedBytes};
+            }
+            if (offset > currentSize) {
+                return {__status: 409, error: "分片偏移不一致", expectedOffset: currentSize, receivedBytes: state.receivedBytes};
+            }
+            if (chunk.length > 0) {
+                await sharedMkdir(state.stagingDir);
+                await sharedWriteRange(partVPath, offset, chunk, 0);
+            }
+            const newSize = currentSize + chunk.length;
+            state.fileWritten[index] = newSize;
+            state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+            state.updatedAt = Date.now();
+            let fileDone = state.doneFiles[index] === true;
+            if (newSize === entry.size) {
+                state.savedDir = resolveAgentReceiveDir(plugin);
+                await sharedMkdir(state.savedDir);
+                const dest = await uniqueDestinationShared(state.savedDir, entry.rel);
+                await ensureSharedParent(dest.vpath);
+                if (entry.size === 0) {
+                    const partSt = await sharedStat(partVPath);
+                    if (!partSt) {
+                        await sharedMkdir(state.stagingDir);
+                        await sharedWriteRange(partVPath, 0, new Uint8Array(0), 0);
+                    }
+                }
+                await sharedRename(partVPath, dest.vpath);
+                state.savedFiles.push({rel: dest.rel, path: dest.vpath, size: entry.size});
+                state.doneFiles[index] = true;
+                fileDone = true;
+            }
+            const allDone = state.doneFiles.every(Boolean);
+            if (allDone) {
+                state.status = "completed";
+                state.error = "";
+                state.updatedAt = Date.now();
+                removeDirQuiet(state.stagingDir);
+                emitTempChanged(plugin, state.id, "completed", state);
+            } else {
+                emitTempChanged(plugin, state.id, "progress", state);
+            }
+            return {
+                done: allDone,
+                status: state.status,
+                receivedBytes: state.receivedBytes,
+                fileDone,
+                savedName: fileDone ? state.savedFiles[state.savedFiles.length - 1]?.rel : undefined,
+            };
+        } catch (e) {
+            failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
+            return tempAgentError(500, state.error);
+        }
+    }
+    if (op === "tempCancel") {
+        const state = incomingTransfers.get(String(args?.id || ""));
+        if (!state) return tempAgentError(404, "临时传送不存在");
+        if (!isTerminalTempStatus(state.status)) {
+            state.status = "cancelled";
+            state.error = String(args?.reason || "发送方已取消").slice(0, 200);
+            state.updatedAt = Date.now();
+            removeDirQuiet(state.stagingDir);
+            emitTempChanged(plugin, state.id, "cancelled", state);
+        }
+        return tempStatusPayload(state);
+    }
+    return tempAgentError(404, "未知临时传送操作");
 }
 
 // ===== 发送端客户端 =====

@@ -12,6 +12,7 @@ import {
     acceptLanTempTransfer,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
+    ensureLanTempToken,
     lanTempConnectionString,
     lanTempSendPaths,
     lanTempReceiveSupported,
@@ -37,6 +38,8 @@ import {
     type LanTransferTrackState,
 } from "../api/lan-transfer-watch";
 import {lanDeviceDisplayName, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
+import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
@@ -715,10 +718,11 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         const want = recvEnabledEl.checked;
                         recvEnabledEl.disabled = true;
                         try {
-                            if (!lanTempReceiveSupported()) throw new Error("临时文件接收需要思源桌面端");
+                            if (!lanTempReceiveSupported()) throw new Error("临时文件接收需要思源桌面端或已启用共享存储的移动端");
                             if (want) {
+                                ensureLanTempToken(plugin);
                                 plugin.config.lanTempReceiveEnabled = true;
-                                if (!isLanSyncServerRunning()) {
+                                if (!isMobileFrontend() && !isLanSyncServerRunning()) {
                                     const starter = (plugin as any).startLanSync;
                                     if (typeof starter === "function") await starter.call(plugin);
                                     else throw new Error("当前插件版本不支持启动局域网服务");
@@ -728,11 +732,12 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             }
                             await saveConfig(plugin as any, plugin.config);
                             refreshLanDiscovery();
-                            if (!want && plugin.config.lanSyncEnabled !== true) {
+                            refreshLanSyncAgentRegistration(plugin as any);
+                            if (!want && plugin.config.lanSyncEnabled !== true && !isMobileFrontend()) {
                                 const stopper = (plugin as any).stopLanSync;
                                 if (typeof stopper === "function") stopper.call(plugin);
                             }
-                            showMessage(want ? "已开启临时接收，正在局域网广播本机" : "已关闭临时接收", 2500, "info");
+                            showMessage(want ? (isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机") : "已关闭临时接收", 2500, "info");
                         } catch (err) {
                             plugin.config.lanTempReceiveEnabled = !want;
                             showMessage(`切换临时接收失败：${(err as Error)?.message || err}`, 5000, "error");

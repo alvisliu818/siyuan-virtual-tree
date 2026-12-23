@@ -5,6 +5,7 @@ import {getNativeRequire} from "../utils/native-require";
 import {isMobileFrontend} from "../utils/platform";
 import {parseLanSharedRoots} from "../utils/lan-shared-roots";
 import {deviceLocalRoot} from "../utils/sync-root";
+import {agentTempReceivers} from "./lan-sync-agent";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
@@ -29,6 +30,8 @@ export interface LanPeer {
     tempEnabled?: boolean;
     /** 临时传送专用令牌（仅对端开启接收时随 UDP 广播，与服务端同步令牌隔离） */
     tempToken?: string;
+    /** 移动端临时接收经电脑端服务端转发（地址是本机电脑 IP:端口） */
+    viaAgent?: boolean;
 }
 
 interface DiscoveryPacket {
@@ -39,6 +42,7 @@ interface DiscoveryPacket {
     port?: number;
     roots?: LanPeerRoot[];
     temp?: {enabled?: boolean; token?: string};
+    agents?: Array<{deviceId?: string; name?: string; tempToken?: string}>;
     ts?: number;
 }
 
@@ -154,6 +158,7 @@ function sharedRoots(): LanPeerRoot[] {
 
 function packet(): Uint8Array {
     const tempEnabled = pluginRef?.config?.lanTempReceiveEnabled === true;
+    const agents = agentTempReceivers().map(a => ({deviceId: a.deviceId, name: a.name, tempToken: a.tempToken}));
     const payload = JSON.stringify({
         magic: MAGIC,
         v: 1,
@@ -164,6 +169,7 @@ function packet(): Uint8Array {
         temp: tempEnabled
             ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || "")}
             : {enabled: false},
+        agents,
         ts: Date.now(),
     });
     return new Uint8Array(new TextEncoder().encode(payload));
@@ -226,6 +232,27 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             tempEnabled,
             tempToken: tempEnabled ? String(data.temp?.token || "") : "",
         });
+        // 电脑端把已登记临时接收的移动端 agent 一起广播出来:发送端看到的是手机名,
+        // 地址/端口指向电脑端服务端(由服务端按临时令牌转发给手机 agent)。
+        const agentList = Array.isArray(data.agents) ? data.agents : [];
+        for (const agent of agentList) {
+            const agentId = String(agent?.deviceId || "").trim();
+            const agentToken = String(agent?.tempToken || "").trim();
+            if (!agentId || !agentToken) continue;
+            const key = `${data.id}:${agentId}`;
+            const alive = peers.get(key);
+            peers.set(key, {
+                deviceId: key,
+                name: String(agent?.name || "移动端"),
+                address: String(rinfo?.address || ""),
+                port: Math.max(0, Number(data.port) || 0),
+                roots: alive?.roots || [],
+                lastSeen: Date.now(),
+                tempEnabled: true,
+                tempToken: agentToken,
+                viaAgent: true,
+            });
+        }
     } catch {
         // 非本协议的 UDP 包直接忽略
     }

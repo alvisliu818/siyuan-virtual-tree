@@ -360,7 +360,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
@@ -402,6 +402,7 @@ import {
     clearFinishedLanTempTransfers,
     defaultLanTempReceiveDir,
     lanTempConnectionString,
+    lanTempReceiveSupported,
     lanTempPing,
     lanTempSendPaths,
     listLanTempTransfers,
@@ -413,7 +414,7 @@ import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-l
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
@@ -12484,7 +12485,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             defaultReceiveDir: defaultLanTempReceiveDir(),
             receiveDir: resolveLanTempReceiveDir(this),
             connectionString: lanTempConnectionString(this),
+            supported: lanTempReceiveSupported(),
         };
+    }
+
+    /** 一键局域网更新插件:从任务对端下载 .syplugin.zip 并交给本机内核覆盖安装 */
+    async lanUpdatePluginFromPeer(taskId?: string): Promise<{version: string; previousVersion: string; updated?: boolean}> {
+        return await lanUpdatePluginFromPeer(this as any, taskId);
+    }
+
+    /** 仅下载对端插件包(调试/验证用) */
+    async lanFetchPluginPackage(taskId?: string): Promise<{version: string; size: number; filename: string}> {
+        const tasks = parseLanSyncTasks(this.config?.lanSyncTasks);
+        const task = (taskId ? tasks.find(t => t.id === taskId) : null) || tasks.find(t => t.remoteUrl && !String(t.remoteRootId || "").startsWith("agent:")) || tasks[0];
+        if (!task) throw new Error("没有可用的局域网任务");
+        const pkg = await fetchLanPluginPackage(task);
+        return {version: pkg.version, size: pkg.size, filename: pkg.filename};
     }
 
     lanTempListTransfers(): any[] {

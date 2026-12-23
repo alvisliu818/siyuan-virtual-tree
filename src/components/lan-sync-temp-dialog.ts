@@ -8,6 +8,7 @@ import {
     acceptLanTempTransfer,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
+    ensureLanTempToken,
     lanTempConnectionString,
     lanTempPing,
     lanTempReceiveSupported,
@@ -22,6 +23,8 @@ import {
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
 import {lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
+import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
@@ -487,8 +490,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         recvEnabled.disabled = true;
         try {
             if (want) {
+                ensureLanTempToken(plugin);
                 plugin.config.lanTempReceiveEnabled = true;
-                if (!isLanSyncServerRunning()) {
+                if (!isMobileFrontend() && !isLanSyncServerRunning()) {
                     const starter = (plugin as any).startLanSync;
                     if (typeof starter === "function") await starter.call(plugin);
                     else throw new Error("当前插件版本不支持启动局域网服务");
@@ -498,7 +502,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             await saveConfig(plugin as any, plugin.config);
             refreshLanDiscovery();
-            if (!want && plugin.config.lanSyncEnabled !== true) {
+            refreshLanSyncAgentRegistration(plugin as any);
+            if (!want && plugin.config.lanSyncEnabled !== true && !isMobileFrontend()) {
                 const stopper = (plugin as any).stopLanSync;
                 if (typeof stopper === "function") stopper.call(plugin);
             }
@@ -508,7 +513,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     const copyBtn = q<HTMLButtonElement>("#syfe-lantemp-copycode");
                     if (copyBtn) copyBtn.disabled = false;
                 }
-                showMessage("已开启临时接收，正在局域网广播本机", 2500, "info");
+                showMessage(isMobileFrontend() ? "已开启临时接收（通过已连接的电脑端转发）" : "已开启临时接收，正在局域网广播本机", 2500, "info");
             } else {
                 showMessage("已关闭临时接收", 2000, "info");
             }

@@ -10,6 +10,7 @@ import {
     lanPing,
     clearSyncBaseline,
     formatLanSyncReport,
+    lanUpdatePluginFromPeer,
 } from "../api/lan-sync";
 import {
     LAN_SYNC_STATE_EVENT,
@@ -172,6 +173,7 @@ export function openLanSyncDialog(plugin: any): void {
                             <button class="b3-button b3-button--text" id="syfe-ls-baseline">重置基线</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
+                            <button class="b3-button b3-button--outline" id="syfe-ls-update-plugin" title="从当前对端服务端下载本插件 .syplugin.zip，并在本机思源内核覆盖安装（手机端一键更新用）">一键更新插件</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-pause" style="display:none">暂停</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-cancel" style="display:none">取消同步</button>
                         </div>
@@ -448,6 +450,35 @@ export function openLanSyncDialog(plugin: any): void {
     });
     inputOf("#syfe-ls-conn").addEventListener("keydown", (e: KeyboardEvent) => {
         if (e.key === "Enter") applyConnectionString();
+    });
+
+    // 一键局域网更新插件:从当前选中的对端服务端下载本插件包并由本机内核覆盖安装
+    q("#syfe-ls-update-plugin").addEventListener("click", () => {
+        if (syncing) return;
+        const btn = q("#syfe-ls-update-plugin") as HTMLButtonElement;
+        if (btn.disabled) return;
+        btn.disabled = true;
+        statusEl.textContent = "正在从对端下载插件包并安装…";
+        setReport(null, "");
+        void (async () => {
+            try {
+                await saveCurrent(true);
+                const t = cur();
+                if (!t) throw new Error("请先保存一个局域网任务");
+                const res = await lanUpdatePluginFromPeer(plugin, t.id);
+                const from = res.previousVersion ? `${res.previousVersion} → ` : "";
+                statusEl.textContent = `插件更新完成：${from}${res.version || "新版本"}（思源将自动重载插件）`;
+                setReport(null, `已从对端更新插件：${from}${res.version || "新版本"}`);
+                showMessage(`插件已更新：${from}${res.version || "新版本"}`, 5000, "info");
+            } catch (e) {
+                statusEl.textContent = "";
+                const msg = (e as Error)?.message || String(e);
+                setReport(null, `更新插件失败: ${msg}`);
+                showMessage(`更新插件失败：${msg}`, 5000, "error");
+            } finally {
+                btn.disabled = false;
+            }
+        })();
     });
 
     const stopPeerTimer = (): void => {

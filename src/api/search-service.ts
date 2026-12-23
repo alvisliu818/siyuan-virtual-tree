@@ -35,6 +35,7 @@ export interface ServiceHit {
 interface RawResp {
     status: number;
     bytes: ArrayBuffer;
+    headers?: Record<string, string>;
 }
 
 // 供其他模块复用(局域网同步客户端等):桌面端 Node 直连,浏览器/移动端走内核代理
@@ -87,7 +88,13 @@ function nodeRequest(
                 const buf = Buffer.concat(chunks);
                 const out = new Uint8Array(buf.length);
                 out.set(buf);
-                resolve({status: res.statusCode || 0, bytes: out.buffer});
+                const outHeaders: Record<string, string> = {};
+                const rawHeaders = res.headers || {};
+                for (const k of Object.keys(rawHeaders)) {
+                    const v = rawHeaders[k];
+                    outHeaders[String(k).toLowerCase()] = Array.isArray(v) ? v.join(", ") : String(v);
+                }
+                resolve({status: res.statusCode || 0, bytes: out.buffer, headers: outHeaders});
             });
         });
         r.on("timeout", () => r.destroy(new Error("请求超时")));
@@ -133,7 +140,9 @@ async function proxyRequest(
             });
             if (resp.status !== 404) {
                 proxyMode = "new";
-                return {status: resp.status, bytes: await resp.arrayBuffer()};
+                const outHeaders: Record<string, string> = {};
+                resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
+                return {status: resp.status, bytes: await resp.arrayBuffer(), headers: outHeaders};
             }
         } catch {
             // 请求失败继续尝试旧端点

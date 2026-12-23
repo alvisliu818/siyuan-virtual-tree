@@ -50,9 +50,9 @@ import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
-import {ensureLanTempToken, handleLanTempRequest, resetLanTempState} from "./lan-sync-temp";
+import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
-import {agentRootsAll, findAgentForRoot, forwardToAgent, handleAgentUpgrade, waitAgentWritable} from "./lan-sync-agent";
+import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
@@ -649,7 +649,7 @@ function lanCorsHeaders(): Record<string, string> {
         "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Private-Network": "true",
-        "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof",
+        "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof, x-lansync-package-version, x-lansync-package-size, x-lansync-package-name",
     };
 }
 
@@ -798,6 +798,190 @@ async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string): Pro
     try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
 }
 
+// ===== 局域网一键更新插件:服务端按需把当前已安装插件目录打成 .syplugin.zip =====
+// 思源内核没有内置 zip 写入器;这里用 Node 自带 zlib 生成标准 ZIP(deflate),
+// 目录结构与 scripts/zip-dist.js 的 package.zip 一致(plugin.json 位于包根)。
+let zipCrcTable: Uint32Array | null = null;
+function zipCrc32(buf: Buffer): number {
+    if (!zipCrcTable) {
+        const table = new Uint32Array(256);
+        for (let n = 0; n < 256; n++) {
+            let c = n;
+            for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+            table[n] = c >>> 0;
+        }
+        zipCrcTable = table;
+    }
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) crc = (zipCrcTable[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8)) >>> 0;
+    return (crc ^ 0xffffffff) >>> 0;
+}
+
+function zipDosDateTime(d: Date): {time: number; date: number} {
+    let year = d.getFullYear();
+    if (year < 1980) year = 1980;
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | Math.floor(d.getSeconds() / 2);
+    const date = ((year - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    return {time, date};
+}
+
+function buildZipFromDir(dir: string): {buf: Buffer; version: string; count: number} {
+    const nreq = reqNode();
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const zlib = nreq("zlib");
+    const rels: string[] = [];
+    const walk = (abs: string, rel: string): void => {
+        let entries: any[];
+        try {
+            entries = f.readdirSync(abs, {withFileTypes: true});
+        } catch {
+            return;
+        }
+        for (const e of entries) {
+            if (String(e.name || "").startsWith(".")) continue;
+            if (e.isSymbolicLink()) continue;
+            const childAbs = pathMod.join(abs, e.name);
+            const childRel = rel ? rel + "/" + e.name : e.name;
+            if (e.isDirectory()) walk(childAbs, childRel);
+            else if (e.isFile()) rels.push(childRel);
+        }
+    };
+    walk(dir, "");
+    if (!rels.includes("plugin.json")) throw new Error(`插件目录缺少 plugin.json: ${dir}`);
+    rels.sort((a, b) => (a === "plugin.json" ? -1 : b === "plugin.json" ? 1 : a.localeCompare(b)));
+    const localParts: Buffer[] = [];
+    const centralParts: Buffer[] = [];
+    let offset = 0;
+    let version = "";
+    for (const rel of rels) {
+        const abs = pathMod.join(dir, ...rel.split("/"));
+        let st: any;
+        try { st = f.statSync(abs); } catch { continue; }
+        if (!st.isFile()) continue;
+        const data: Buffer = f.readFileSync(abs);
+        if (rel === "plugin.json") {
+            try { version = String(JSON.parse(data.toString("utf8")).version || ""); } catch { /* 保持空 */ }
+        }
+        const crc = zipCrc32(data);
+        let method = 8;
+        let payload: Buffer = zlib.deflateRawSync(data, {level: 6});
+        if (payload.length >= data.length) {
+            method = 0;
+            payload = data;
+        }
+        const nameBuf = Buffer.from(rel, "utf8");
+        const {time, date} = zipDosDateTime(st.mtime instanceof Date ? st.mtime : new Date());
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0x0800, 6); // UTF-8 文件名
+        local.writeUInt16LE(method, 8);
+        local.writeUInt16LE(time, 10);
+        local.writeUInt16LE(date, 12);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(payload.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        local.writeUInt16LE(0, 28);
+        localParts.push(local, nameBuf, payload);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(0x031e, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0x0800, 8);
+        central.writeUInt16LE(method, 10);
+        central.writeUInt16LE(time, 12);
+        central.writeUInt16LE(date, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(payload.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(0, 30); // extra
+        central.writeUInt16LE(0, 32); // comment
+        central.writeUInt16LE(0, 34); // disk
+        central.writeUInt16LE(0, 36); // internal attr
+        central.writeUInt32LE(0, 38); // external attr
+        central.writeUInt32LE(offset, 42);
+        centralParts.push(central, nameBuf);
+        offset += local.length + nameBuf.length + payload.length;
+    }
+    const cdSize = centralParts.reduce((n, b) => n + b.length, 0);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(centralParts.length / 2, 8);
+    eocd.writeUInt16LE(centralParts.length / 2, 10);
+    eocd.writeUInt32LE(cdSize, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+    const buf = Buffer.concat([...localParts, ...centralParts, eocd]);
+    return {buf, version, count: centralParts.length / 2};
+}
+
+let pluginPackageCache: {key: string; at: number; buf: Buffer; version: string; count: number} | null = null;
+
+function pluginInstallDir(plugin?: Plugin): string {
+    const nreq = reqNode();
+    const pathMod = nreq("path");
+    const direct = String((window as any).__SIYUAN_FILE_EDITOR_DIR__ || "").trim();
+    if (direct) return direct;
+    const ws = getWorkspacePath();
+    const name = String((plugin as any)?.name || "siyuan-virtual-tree");
+    if (ws) return pathMod.join(ws, "data", "plugins", name);
+    throw new Error("无法定位当前插件安装目录");
+}
+
+function getPluginPackage(plugin?: Plugin): {buf: Buffer; version: string; count: number} {
+    const dir = pluginInstallDir(plugin);
+    const now = Date.now();
+    if (pluginPackageCache && pluginPackageCache.key === dir && now - pluginPackageCache.at < 20000) {
+        return pluginPackageCache;
+    }
+    const built = buildZipFromDir(dir);
+    pluginPackageCache = {key: dir, at: now, ...built};
+    return pluginPackageCache;
+}
+
+async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname: string, query: URLSearchParams, agent: AgentEntry): Promise<void> {
+    const suffix = pathname.slice("/api/lan-sync/temp/".length);
+    const method = String(req.method || "GET").toUpperCase();
+    let payload: Record<string, unknown>;
+    if (suffix === "ping") {
+        payload = {op: "tempPing"};
+    } else if (suffix === "status") {
+        payload = {op: "tempStatus", id: query.get("id") || ""};
+    } else if (method === "POST" && (suffix === "offer" || suffix === "upload" || suffix === "cancel")) {
+        let body: any;
+        try {
+            const raw = (await readBody(req)).toString("utf8") || "{}";
+            body = JSON.parse(raw);
+        } catch (e) {
+            json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
+            return;
+        }
+        const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+        payload = suffix === "offer"
+            ? {op: "tempOffer", ...body, senderAddress: remoteAddr}
+            : {op: suffix === "upload" ? "tempUpload" : "tempCancel", ...body};
+    } else {
+        json(res, 404, {error: "未知临时传送端点"});
+        return;
+    }
+    try {
+        const result = await forwardToAgent(agent, payload);
+        if (result && typeof result.__status === "number" && result.__status >= 400) {
+            const {__status, ...rest} = result;
+            json(res, __status, rest);
+            return;
+        }
+        json(res, 200, result);
+    } catch (e) {
+        json(res, 502, {error: `移动端临时接收失败: ${(e as Error)?.message || e}`});
+    }
+}
+
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
@@ -809,6 +993,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname.startsWith("/api/lan-sync/temp/")) {
         const tempToken = String(req.headers["x-lansync-temp-token"] || "");
+        // 移动端不监听 TCP:凭已登记 agent 的临时令牌把请求转给手机端执行
+        const tempAgent = findAgentByTempToken(tempToken);
+        if (tempAgent) {
+            await handleAgentTempProxy(plugin, req, res, pathname, query, tempAgent);
+            return;
+        }
         if (!serverTempToken || tempToken !== serverTempToken) {
             json(res, 401, {error: "临时传送令牌不匹配"});
             return;
@@ -819,6 +1009,26 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     const token = String(req.headers["x-lansync-token"] || "");
     if (!serverToken || token !== serverToken) {
         json(res, 401, {error: "令牌不匹配"});
+        return;
+    }
+    // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
+    if (pathname === "/api/lan-sync/plugin-package" && req.method === "GET") {
+        try {
+            const pkg = getPluginPackage(plugin);
+            const fname = `siyuan-virtual-tree-${pkg.version || "latest"}.syplugin.zip`;
+            res.writeHead(200, {
+                ...lanCorsHeaders(),
+                "Content-Type": "application/zip",
+                "Content-Length": String(pkg.buf.length),
+                "Content-Disposition": `attachment; filename="${fname}"`,
+                "x-lansync-package-version": pkg.version || "",
+                "x-lansync-package-size": String(pkg.buf.length),
+                "x-lansync-package-name": encodeURIComponent(fname),
+            });
+            res.end(pkg.buf);
+        } catch (e) {
+            json(res, 500, {error: `生成插件更新包失败: ${(e as Error)?.message || e}`});
+        }
         return;
     }
     // 客户端要求加密:用同一个令牌派生 AES 密钥,响应由 json() 统一加密。
@@ -1634,7 +1844,7 @@ async function lanHttpRequest(
         throw new Error("当前环境无法直连局域网服务");
     }
     const resp = await localHttp(url, method, headers, body ?? null, timeoutMs);
-    return {status: resp.status, bytes: resp.bytes, headers: {}, direct: false};
+    return {status: resp.status, bytes: resp.bytes, headers: resp.headers || {}, direct: false};
 }
 
 function lanBinaryError(bytes: ArrayBuffer, status: number): Error {
@@ -2893,6 +3103,11 @@ function pruneAgentPartials(): void {
 // 对发起同步的客户端透明。
 export async function executeAgentOp(op: string, rootId: string, args: any): Promise<any> {
     const plugin = (window as any).syfePlugin;
+    // 移动端临时接收:由已配对的电脑端服务端把 /api/lan-sync/temp/* 经隧道转过来,
+    // 与同步任务/共享根无关,直接落到本机接收状态机(文件写共享文件夹下载目录)。
+    if (op.startsWith("temp") && op !== "temp") {
+        return await handleLanAgentTempOp(plugin, op, args);
+    }
     const taskId = String(rootId).replace(/^agent:[^:]*:/, "");
     const task = parseLanSyncTasks(plugin?.config?.lanSyncTasks).find(t => t.id === taskId);
     if (!task) throw new Error(`本机没有可共享的任务「${taskId}」(agent 只暴露本机同步任务)`);
@@ -5804,3 +6019,64 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     return lines.join("\n");
 }
 
+
+// ===== 一键局域网更新插件(客户端) =====
+
+export interface LanPluginPackage {
+    bytes: ArrayBuffer;
+    version: string;
+    filename: string;
+    size: number;
+}
+
+/** 从对端局域网服务端下载其当前已安装插件的 .syplugin.zip。 */
+export async function fetchLanPluginPackage(task: LanSyncTask): Promise<LanPluginPackage> {
+    const headers = remoteHeaders(task);
+    const resp = await lanHttpRequest(remoteUrl(task, "/api/lan-sync/plugin-package"), "GET", headers, null, 600000);
+    if (resp.status < 200 || resp.status >= 300) {
+        throw lanBinaryError(resp.bytes, resp.status);
+    }
+    const h = resp.headers || {};
+    let version = "";
+    try { version = decodeURIComponent(String(h["x-lansync-package-version"] || "")); } catch { version = String(h["x-lansync-package-version"] || ""); }
+    let filename = "";
+    try { filename = decodeURIComponent(String(h["x-lansync-package-name"] || "")); } catch { filename = String(h["x-lansync-package-name"] || ""); }
+    if (!filename) filename = `siyuan-virtual-tree-${version || "latest"}.syplugin.zip`;
+    return {bytes: resp.bytes, version, filename, size: resp.bytes.byteLength};
+}
+
+/** 把 .syplugin.zip 交给本机思源内核的本地插件安装接口(覆盖安装并触发内核推送更新)。 */
+export async function installLanPluginPackage(pkg: LanPluginPackage): Promise<{updated?: boolean; packageName?: string}> {
+    const blob = new Blob([pkg.bytes], {type: "application/zip"});
+    const fd = new FormData();
+    fd.append("file", blob, pkg.filename || "siyuan-virtual-tree.syplugin.zip");
+    fd.append("overwrite", "true");
+    fd.append("frontend", isMobileFrontend() ? "mobile" : "desktop");
+    const resp = await fetch("/api/bazaar/installLocalBazaarPackage", {method: "POST", body: fd});
+    const text = await resp.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { /* 非 JSON */ }
+    if (!resp.ok || (data && Number(data.code) !== 0)) {
+        throw new Error(String(data?.msg || data?.error || `本地安装失败: HTTP ${resp.status}`));
+    }
+    return {updated: data?.data?.updated, packageName: data?.data?.packageName};
+}
+
+/** 手机端一键局域网更新:从已配置任务的对端下载插件包并本地覆盖安装。 */
+export async function lanUpdatePluginFromPeer(plugin: any, taskId?: string): Promise<{version: string; previousVersion: string; updated?: boolean}> {
+    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+    const task = (taskId ? tasks.find(t => t.id === taskId) : null)
+        || tasks.find(t => t.remoteUrl && !String(t.remoteRootId || "").startsWith("agent:"))
+        || tasks[0];
+    if (!task) throw new Error("没有可用的局域网任务(请先在局域网同步里配置桌面端地址与令牌)");
+    if (!task.remoteUrl) throw new Error("局域网任务缺少对端地址");
+    let previousVersion = "";
+    try {
+        const r = await fetch(`/plugins/${encodeURIComponent((plugin as any)?.name || "siyuan-virtual-tree")}/plugin.json`, {cache: "no-store"});
+        if (r.ok) previousVersion = String((await r.json())?.version || "");
+    } catch { /* 旧版本信息仅用于提示 */ }
+    const pkg = await fetchLanPluginPackage(task);
+    if (!pkg.size) throw new Error("对端返回的插件包为空");
+    const res = await installLanPluginPackage(pkg);
+    return {version: pkg.version, previousVersion, updated: res.updated};
+}

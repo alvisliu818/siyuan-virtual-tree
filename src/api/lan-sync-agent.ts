@@ -190,17 +190,47 @@ class WsServerConn {
 
 // ===== agent 注册表(server 侧) =====
 
-interface AgentEntry {
+export interface AgentEntry {
     device: string;
+    deviceId?: string;
     conn: WsServerConn;
     roots: Array<{id: string; name: string}>;
     /** 对端连进来时的源地址(手机在局域网里的 IP),用来在面板上显示「对端地址」 */
     ip?: string;
+    /** 移动端临时接收登记:开启时由服务端按临时令牌把 /temp/* 转发给该 agent */
+    temp?: {enabled: boolean; token: string; name: string};
 }
 
 const agents = new Map<number, AgentEntry>();
 let agentSeq = 0;
 let heartbeatTimer: any = null;
+
+/** 已登记临时接收的 agent 列表(供局域网发现包下发给发送端,让手机出现在附近设备里)。 */
+export function agentTempReceivers(): Array<{deviceId: string; name: string; tempToken: string; ip: string}> {
+    const out: Array<{deviceId: string; name: string; tempToken: string; ip: string}> = [];
+    for (const a of agents.values()) {
+        if (!a.conn.alive || !a.temp?.enabled || !a.temp.token) continue;
+        out.push({
+            deviceId: a.deviceId || a.device,
+            name: a.temp.name || a.device,
+            tempToken: a.temp.token,
+            ip: a.ip || "",
+        });
+    }
+    return out;
+}
+
+/** 按临时令牌找到对应 agent(服务端 /temp/* 入口用它识别「发给手机的请求」)。 */
+export function findAgentByTempToken(token: string): AgentEntry | null {
+    const t = String(token || "");
+    if (!t) return null;
+    const list = Array.from(agents.values());
+    for (let i = list.length - 1; i >= 0; i--) {
+        const a = list[i];
+        if (a.conn.alive && a.temp?.enabled && a.temp.token === t) return a;
+    }
+    return null;
+}
 
 export interface AgentRoot {
     id: string;
@@ -260,7 +290,9 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             ? 600000
             : opName === "write" || opName === "read"
                 ? 90000
-                : 60000;
+                : opName === "tempUpload"
+                    ? 180000
+                    : 60000;
         const reqId = ++fwdSeq;
         const timer = setTimeout(() => {
             pendingFwd.delete(reqId);
@@ -306,9 +338,18 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string)
     }
     if (msg.type === "register") {
         entry.device = String(msg.device || "agent");
+        entry.deviceId = String(msg.deviceId || "");
         entry.roots = Array.isArray(msg.roots)
             ? msg.roots.filter((r: any) => r && typeof r.id === "string").map((r: any) => ({id: String(r.id), name: String(r.name || r.id)}))
             : [];
+        const tempRaw = msg.temp && typeof msg.temp === "object" ? msg.temp : null;
+        entry.temp = tempRaw
+            ? {
+                enabled: tempRaw.enabled === true,
+                token: String(tempRaw.token || ""),
+                name: String(tempRaw.name || entry.device || "设备"),
+            }
+            : undefined;
         // 同一共享根只保留最新连接:清理重连残留的旧连接,避免 ping 返回重复设备
         const rootIds = new Set(entry.roots.map(r => r.id));
         for (const [id, a] of Array.from(agents.entries())) {
@@ -631,11 +672,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             agentLastError = "";
             rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
-            const roots = (runtime!.getRoots() || []).map(r => ({
-                id: r.id,
-                name: (cfg.device || "设备") + " · " + r.name,
-            }));
-            sock.send(JSON.stringify({type: "register", device: cfg.device || "设备", roots}));
+            sock.send(JSON.stringify(buildAgentRegister(plugin)));
         };
         sock.onmessage = (ev) => {
             let msg: any;
@@ -689,6 +726,37 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             scheduleReconnect(plugin);
         }
     }
+}
+
+// 组装注册消息:本机任务共享根 + 临时接收能力(移动端通过服务端转发接收)。
+function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
+    const cfg = agentConfigNow(plugin);
+    const roots = (runtime?.getRoots() || []).map(r => ({
+        id: r.id,
+        name: (cfg.device || "设备") + " · " + r.name,
+    }));
+    const tempEnabled = plugin.config?.lanTempReceiveEnabled === true;
+    const tempToken = String(plugin.config?.lanTempToken || "").trim();
+    return {
+        type: "register",
+        device: cfg.device || "设备",
+        deviceId: cfg.deviceId || "",
+        roots,
+        temp: {
+            enabled: tempEnabled && !!tempToken,
+            token: tempEnabled ? tempToken : "",
+            name: cfg.device || "设备",
+        },
+    };
+}
+
+/** 临时接收开关/令牌变化后,在已连接的隧道上即时重发注册,无需等重连。 */
+export function refreshLanSyncAgentRegistration(plugin: PluginWithConfig): void {
+    const sock = agentWs;
+    if (!sock || sock.readyState !== 1) return;
+    try {
+        sock.send(JSON.stringify(buildAgentRegister(plugin)));
+    } catch { /* 忽略,重连时会重新注册 */ }
 }
 
 function scheduleReconnect(plugin: PluginWithConfig): void {
