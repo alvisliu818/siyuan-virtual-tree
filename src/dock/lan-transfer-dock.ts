@@ -45,6 +45,18 @@ import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 
+// 侧栏「局域网收发」专属图标：两端设备节点 + 上下双向箭头，表示同一局域网内互发/互收文件。
+// 24×24 描边风格与思源内置图标一致，在 16~22px 的侧栏/标题栏尺寸下仍然清晰。
+export const LAN_TRANSFER_ICON_ID = "iconSyfeLanTransfer";
+export const LAN_TRANSFER_ICON_SVG = `<symbol id="${LAN_TRANSFER_ICON_ID}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <circle cx="4.2" cy="12" r="2"/>
+  <circle cx="19.8" cy="12" r="2"/>
+  <path d="M7.8 9.1h8.4"/>
+  <path d="M13.8 6.8 16.2 9.1l-2.4 2.3"/>
+  <path d="M16.2 14.9H7.8"/>
+  <path d="M10.2 12.6 7.8 14.9l2.4 2.3"/>
+</symbol>`;
+
 export interface IPluginForLanTransfer extends Plugin {
     app: any;
     name: string;
@@ -133,7 +145,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
         config: {
             position: "LeftBottom" as const,
             size: {width: 300, height: 0},
-            icon: "iconShare",
+            icon: LAN_TRANSFER_ICON_ID,
             title: "局域网收发",
             hotkey: "",
             show: false,
@@ -147,7 +159,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             this.element.innerHTML = `
                 <div class="block__icons syfe-odsync__toolbar syfe-lantransfer__toolbar">
                     <div class="block__logo">
-                        <svg class="block__logoicon"><use xlink:href="#iconShare"></use></svg>
+                        <svg class="block__logoicon"><use xlink:href="#${LAN_TRANSFER_ICON_ID}"></use></svg>
                         <span class="block__logotext">局域网收发</span>
                     </div>
                     <span class="fn__flex-1 fn__space"></span>

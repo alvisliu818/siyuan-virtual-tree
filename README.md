@@ -8,6 +8,7 @@
 
 ## 功能 / Features
 
+- **0.6.395 「局域网收发」专属图标**：新增 `iconSyfeLanTransfer` 自定义 SVG 图标（两端设备节点 + 上下双向箭头，24×24 描边风格，与思源内置图标一致），通过 `plugin.addIcons()` 注册，替换原侧栏/标题栏的通用 `iconShare`；桌面端和移动端注册侧栏面板时都会先注入图标定义，标题栏 logo 与侧栏 Dock 图标统一使用新图标。
 - **0.6.394 局域网临时传送对话框标题栏补齐「窗口」入口**：`openLanTempDialog()` 改为返回 `Dialog | null`，创建后调用 `markDialogHost(dialog, "lanTemp", …)` 与 `decorateDialogHost(plugin, dialog, {title, factoryId: "lanTemp"})`，并在 `index.ts` 注册 `registerDialogFactory("lanTemp", …)`；此前自动装饰器因未登记 factory 只补了「页签」，没有「窗口」。标题栏现在与附件管理/后台服务等浮层一样同时显示「页签」「窗口」。
 - **0.6.393 修复插件热更新（一键局域网更新）后设备隧道双连接导致临时传送 404**：`src/index.ts` 的 `onunload` 补齐 `stopLanSyncAgent()`；`src/api/lan-sync-agent.ts` 将 agent 的 WebSocket、重连/连接定时器与代际计数挂到 `window.__syfeLanAgentConn` 共享，`initLanSyncAgentRuntime()` 先停掉上一份 bundle 遗留连接，`stopLanSyncAgent()` 清理共享定时器并关闭共享 socket，所有回调校验代际避免旧实例重连；`src/api/lan-sync-temp.ts` 将 `incomingTransfers` Map 与 UI 占用计数提升到 window 共享，避免旧/新 bundle 状态分裂；服务端注册清理旧连接时除共享根外，还按相同 `deviceId` 或相同临时接收令牌清理，确保热更新残留连接被新连接顶掉。此前手机端经「一键局域网更新插件」从 0.6.391 热更新到 0.6.392 后，旧实例 agent WebSocket 未断开，电脑端代理的 offer/status 落到旧模块 Map，手机当前实例看不到新请求且发送端轮询 status 返回 404「临时传送不存在或已过期」。
 - **0.6.392 局域网临时传送：电脑端也能直接看到经本机服务端接入的手机接收端**：`src/api/lan-sync-discovery.ts` 新增 `localAgentPeers()`，`listLanPeers()` 除 UDP 发现结果外，合成本机服务端已接入且开启临时接收的移动端 agent（地址优先热点网段 `192.168.137.x`、端口为本机监听端口、令牌为手机登记的临时令牌，标记 `viaAgent: true`）。此前本机 UDP 广播不会回环给自身，手机作为 agent 接入电脑端后，电脑端的临时传送/侧栏「局域网收发」附近设备列表看不到这台手机，无法直接从电脑选手机发送文件（例如发送 APK 到手机）。

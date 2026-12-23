@@ -393,7 +393,7 @@ import {
 import {openLanSyncEventsDialog} from "./components/lan-sync-events-dialog";
 import {openLanSyncDiagnosticsDialog} from "./components/lan-sync-diagnostics-dialog";
 import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
-import {createLanTransferDockConfig} from "./dock/lan-transfer-dock";
+import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
 import {
@@ -2491,6 +2491,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         try {
             this.addDockOnce(createLanSyncDockConfig(this as any));
+            try { this.addIcons(LAN_TRANSFER_ICON_SVG); } catch { /* 忽略 */ }
             this.addDockOnce(createLanTransferDockConfig(this as any));
         } catch (e) {
             console.warn("[siyuan-virtual-tree] 移动端注册局域网同步/收发面板失败:", e);
@@ -3014,6 +3015,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 侧边栏「局域网同步」面板(任务状态/进度、暂停取消、计划同步)
         this.addDockOnce(createLanSyncDockConfig(this as any));
         // 侧边栏「局域网收发」面板(添加文件/文件夹、感知修改、记录每个文件的发送状态)
+        try { this.addIcons(LAN_TRANSFER_ICON_SVG); } catch { /* 忽略 */ }
         this.addDockOnce(createLanTransferDockConfig(this as any));
         // 侧边栏「双链」面板(入链/出链,跟随当前活动的文件页签)
         this.addDockOnce(createBacklinkDockConfig(this as any));
