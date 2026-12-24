@@ -5594,12 +5594,44 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const rb = await remote.read(rel);
             const bytes = base64ToBytes(rb.dataBase64);
             const rh = await sha256Hex(bytes);
-            if (r.hash && r.hash !== rh) return false;
+            // 远端哈希可能是 OneDrive qx:/sha1: 等别的算法，不能直接和本地 sha256 比
+            if (r.hash && r.hash.startsWith("sha256:") && r.hash !== rh) return false;
             let lh = l.hash;
             if (!lh) {
                 const lb = await localFs.read(localRoot, rel);
                 lh = await sha256Hex(base64ToBytes(lb.dataBase64));
             }
+            return !!lh && lh === rh;
+        } catch {
+            return false;
+        }
+    };
+    // 已有基线且两侧都改过时，再确认一次两份最终内容是否其实相同:
+    // 冲突判定看的是「各自相对基线有没有变化」，两侧同时落盘相同内容（例如别的
+    // 同步器/多端同时写入同一份文件）也会同时被判为已修改，不能因此多造冲突副本。
+    const sameContentAcrossSides = async (rel: string, l: FileMeta, r: FileMeta): Promise<boolean> => {
+        if (l.hash && r.hash) {
+            const li = l.hash.indexOf(":");
+            const ri = r.hash.indexOf(":");
+            if (li > 0 && ri > 0 && l.hash.slice(0, li) === r.hash.slice(0, ri)) {
+                return l.hash === r.hash;
+            }
+        }
+        let rs = r.size;
+        if (!sizeKnown(rs) && remote.stat) {
+            try {
+                const st = await remote.stat(rel);
+                if (st && sizeKnown(st.size)) rs = st.size;
+            } catch { /* 拿不到大小就按冲突处理 */ }
+        }
+        if (!sizeKnown(rs) || !sizeKnown(l.size) || rs !== l.size) return false;
+        if (rs > 8 * 1024 * 1024) return false;
+        if (sameBudget.n >= 120) return false;
+        sameBudget.n++;
+        try {
+            const [lb, rb] = await Promise.all([localFs.read(localRoot, rel), remote.read(rel)]);
+            const lh = await sha256Hex(base64ToBytes(lb.dataBase64));
+            const rh = await sha256Hex(base64ToBytes(rb.dataBase64));
             return !!lh && lh === rh;
         } catch {
             return false;
@@ -6271,6 +6303,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             plan(rel, "conflict", l, r, conflictChoice === "skip" ? "首次同步:用户选择跳过" : "首次同步两侧内容不同");
             commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
                 ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {})});
+            continue;
+        }
+        // 有基线、两侧都改过，但最终内容一致:直接补基线，不再生成内容相同的冲突副本。
+        if (await sameContentAcrossSides(rel, l, r)) {
+            plan(rel, "skip", l, r, "两侧内容一致,仅更新基线");
+            commit(rel, {
+                size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs,
+                ...(l.hash ? {localHash: l.hash} : {}), ...(r.hash ? {remoteHash: r.hash} : {}),
+            });
             continue;
         }
         // 两侧都改:先尝试非重叠文本自动合并;失败再按逐项选择/任务级冲突策略裁决。
