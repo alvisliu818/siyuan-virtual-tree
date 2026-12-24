@@ -968,8 +968,9 @@ export async function evaluateLanRunConditions(task: LanSyncTask): Promise<LanRu
         if (!whitelist.includes(ssid)) return {ok: false, reason: `当前 Wi‑Fi「${ssid}」不在白名单`};
     }
     const chargingOnly = task.chargingOnly === true;
+    const batteryOnly = task.batteryOnly === true && !chargingOnly;
     let minPct = Math.max(0, Number(task.minBatteryPct) || 0);
-    if (chargingOnly || minPct > 0) {
+    if (chargingOnly || batteryOnly || minPct > 0) {
         let pct: number | undefined = mock.batteryPct !== undefined ? Number(mock.batteryPct) : undefined;
         let charging: boolean | undefined = mock.charging !== undefined ? !!mock.charging : undefined;
         if (pct === undefined || charging === undefined) {
@@ -979,6 +980,7 @@ export async function evaluateLanRunConditions(task: LanSyncTask): Promise<LanRu
         }
         if (pct !== undefined && !Number.isFinite(pct)) pct = undefined;
         if (chargingOnly && charging === false) return {ok: false, reason: "仅充电时自动同步（当前未充电）"};
+        if (batteryOnly && charging === true) return {ok: false, reason: "仅电池供电时自动同步（当前正在充电）"};
         if (minPct > 0 && pct !== undefined && charging === false && pct < minPct) {
             return {ok: false, reason: `电量 ${pct}% 低于要求 ${minPct}%`};
         }

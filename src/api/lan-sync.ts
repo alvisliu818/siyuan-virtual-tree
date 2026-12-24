@@ -492,6 +492,8 @@ export interface LanSyncTask {
     syncWifiWhitelist?: string;
     /** 仅充电时自动/实时同步 */
     chargingOnly?: boolean;
+    /** 仅电池供电时自动/实时同步（未充电；参考 Syncthing Android 电源条件） */
+    batteryOnly?: boolean;
     /** 自动/实时同步所需最低电量百分比（0 = 不限；仅电池供电时生效） */
     minBatteryPct?: number;
     /** 距上次同步至少间隔多少分钟才允许自动/实时触发（0 = 不限） */
@@ -1868,7 +1870,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                 return;
             }
-            await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
+            try {
+                await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
+            } catch (renameErr) {
+                // Windows 目标被占用时 rename 覆盖可能失败:确认分片仍在后删旧文件再 rename
+                let tmpExists = false;
+                try { await f.promises.stat(tmp); tmpExists = true; } catch { /* 分片丢失 */ }
+                if (!tmpExists) throw renameErr;
+                try { await f.promises.unlink(full); } catch { /* 目标不存在 */ }
+                await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
+            }
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
                     await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
@@ -1943,7 +1954,13 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                     return;
                 }
-                f.renameSync(tmp, full);
+                try {
+                    f.renameSync(tmp, full);
+                } catch (renameErr) {
+                    if (!f.existsSync(tmp)) throw renameErr;
+                    try { f.unlinkSync(full); } catch { /* 目标不存在 */ }
+                    f.renameSync(tmp, full);
+                }
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
                         f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
@@ -1957,7 +1974,26 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
             const buf = Buffer.from(String(body.data || ""), "base64");
-            f.writeFileSync(full, buf);
+            // Syncthing 式原子写:先写同目录临时文件(沿用协议跳过扫描的 .lansync-part- 前缀),
+            // 再 rename 覆盖;Windows 目标被占用时退化为直接覆盖,任何失败都清理临时文件。
+            const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+            try {
+                f.writeFileSync(atomicTmp, buf);
+                if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                    try {
+                        f.utimesSync(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
+                    } catch { /* 忽略 */ }
+                }
+                try {
+                    f.renameSync(atomicTmp, full);
+                } catch (renameErr) {
+                    try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                    f.writeFileSync(full, buf);
+                }
+            } catch (writeErr) {
+                try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                throw writeErr;
+            }
             // 对齐对端的 mtime,后续三方比对的基线才有稳定参照
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
@@ -3677,11 +3713,32 @@ const nativeSyncFs: SyncFs = {
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
         await ensureParentDirsAsync(f, pathMod, full);
-        await withFsTimeout(f.promises.writeFile(full, Buffer.from(dataBase64, "base64")), 120000, rel);
-        if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+        const buf = Buffer.from(dataBase64, "base64");
+        // 对齐 Syncthing 原子写：先写同目录临时文件（.lansync-part- 前缀会被扫描跳过），
+        // 改完 mtime 再 rename 覆盖正式文件，避免写到一半崩溃/断网留下半截文档。
+        const tmp = full + `.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        try {
+            await withFsTimeout(f.promises.writeFile(tmp, buf), 120000, rel);
+            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                try {
+                    await f.promises.utimes(tmp, new Date(mtimeMs), new Date(mtimeMs));
+                } catch { /* 忽略 */ }
+            }
             try {
-                await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
-            } catch { /* 忽略 */ }
+                await f.promises.rename(tmp, full);
+            } catch (renameErr) {
+                // Windows 上目标被其他进程占用时 rename 覆盖可能失败：退化为直接覆盖写，保证同步不中断
+                try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
+                await withFsTimeout(f.promises.writeFile(full, buf), 120000, rel);
+                if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                    try {
+                        await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
+                    } catch { /* 忽略 */ }
+                }
+            }
+        } catch (e) {
+            try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
+            throw e;
         }
     },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
@@ -3773,10 +3830,17 @@ const nativeSyncFs: SyncFs = {
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
         const p = partPathFor(root, rel, total, mtimeMs);
+        // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
+        // 仅当目标被占用/平台不支持覆盖时才删旧文件再 rename，且先确认分片仍在，避免误删正式文件。
         try {
-            f.unlinkSync(full);
-        } catch { /* 目标不存在 */ }
-        f.renameSync(p, full);
+            f.renameSync(p, full);
+        } catch (renameErr) {
+            if (!f.existsSync(p)) throw renameErr;
+            try {
+                f.unlinkSync(full);
+            } catch { /* 目标不存在 */ }
+            f.renameSync(p, full);
+        }
         // 清掉同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
         try {
             const dir = pathMod.dirname(full);

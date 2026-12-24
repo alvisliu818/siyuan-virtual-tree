@@ -255,7 +255,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
-                                <label class="syfe-lansync__check"><input id="syfe-ls-charging-only" type="checkbox" />仅充电时自动同步</label>
+                                <select class="b3-select" id="syfe-ls-power-source" style="flex:1;min-width:140px">
+                                    <option value="any">电源条件：不限</option>
+                                    <option value="charger">仅充电时自动同步</option>
+                                    <option value="battery">仅电池供电时自动同步</option>
+                                </select>
                                 <input class="b3-text-field" id="syfe-ls-min-battery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-schedule-interval" type="number" min="0" step="1" placeholder="距上次同步间隔分钟（0=不限）" style="flex:1;min-width:170px" />
                             </div>
@@ -431,7 +435,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
         inputOf("#syfe-ls-allow-metered").checked = t?.syncAllowMeteredWifi !== false;
         inputOf("#syfe-ls-allow-roaming").checked = t?.syncAllowRoaming !== false;
-        inputOf("#syfe-ls-charging-only").checked = t?.chargingOnly === true;
+        inputOf("#syfe-ls-power-source").value = t?.batteryOnly === true && t?.chargingOnly !== true
+            ? "battery" : (t?.chargingOnly === true ? "charger" : "any");
         inputOf("#syfe-ls-min-battery").value = optStr(t?.minBatteryPct);
         inputOf("#syfe-ls-schedule-interval").value = optStr(t?.scheduleIntervalMin);
         inputOf("#syfe-ls-wifi-whitelist").value = t?.syncWifiWhitelist || "";
@@ -505,6 +510,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         const ignoreSyntax = (q("#syfe-ls-ignore-syntax") as HTMLSelectElement).value === "glob" ? "glob" : undefined;
         const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
         const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
+        const powerSource = (q("#syfe-ls-power-source") as HTMLSelectElement).value || "any";
         const base: LanSyncTask = {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
@@ -547,7 +553,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
             syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,
             syncAllowMeteredWifi: inputOf("#syfe-ls-allow-metered").checked ? undefined : false,
             syncAllowRoaming: inputOf("#syfe-ls-allow-roaming").checked ? undefined : false,
-            chargingOnly: inputOf("#syfe-ls-charging-only").checked || undefined,
+            chargingOnly: powerSource === "charger" || undefined,
+            batteryOnly: powerSource === "battery" || undefined,
             minBatteryPct: optInt("#syfe-ls-min-battery", 0),
             scheduleIntervalMin: optInt("#syfe-ls-schedule-interval", 0),
             syncWifiWhitelist: inputOf("#syfe-ls-wifi-whitelist").value.trim() || undefined,
