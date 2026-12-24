@@ -53,7 +53,7 @@ import {recordLanSyncEvent} from "./lan-sync-events";
 import {applySwitchedAddressToLinks} from "../utils/lan-auto-switch";
 import {detailLog} from "../utils/lan-detail-log";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
-import {notifyAgentSynced} from "./lan-sync-agent";
+import {notifyAgentSynced, resolveLanSyncReconnectIntervalMs} from "./lan-sync-agent";
 import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
 import {readDaemonInfo} from "../utils/daemon-client";
 
@@ -438,6 +438,7 @@ async function runLanSyncInDaemon(
         lanSyncProgressIntervalSec: plugin.config?.lanSyncProgressIntervalSec,
         lanSyncMaxSendKbps: plugin.config?.lanSyncMaxSendKbps,
         lanSyncMaxRecvKbps: plugin.config?.lanSyncMaxRecvKbps,
+        lanSyncLimitBandwidthInLan: plugin.config?.lanSyncLimitBandwidthInLan !== false,
         lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
         lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
     });
@@ -2045,7 +2046,9 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
         if (live.remoteWsClosed || live.remoteWsReconnectTimer) return;
         const attempt = (live.remoteWsAttempt || 0) + 1;
         live.remoteWsAttempt = attempt;
-        const delay = Math.min(30000, 1000 * Math.pow(2, Math.min(5, attempt - 1)));
+        // 参考 Syncthing ReconnectIntervalS：在配置的断线重连间隔基础上指数退避，最多 30 秒
+        const baseMs = resolveLanSyncReconnectIntervalMs(livePlugin);
+        const delay = Math.min(30000, baseMs * Math.pow(2, Math.min(2, attempt - 1)));
         live.remoteWsReconnectTimer = setTimeout(() => {
             live.remoteWsReconnectTimer = null;
             connect();

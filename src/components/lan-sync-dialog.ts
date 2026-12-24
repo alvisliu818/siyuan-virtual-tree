@@ -50,6 +50,7 @@ import {openSharedStorageDialog} from "./shared-storage-dialog";
 import {
     applyLanSyncConfigBackup,
     buildLanSyncSupportBundle,
+    encryptLanSyncConfigBackup,
     serializeLanSyncConfigBackup,
 } from "../api/lan-sync-diagnostics";
 
@@ -1332,6 +1333,27 @@ export function downloadLanSyncConfigBackup(plugin: any): string {
     return fileName;
 }
 
+/** 按设置页密码导出配置备份；密码非空时由插件用 AES-GCM 加密信封输出。 */
+export async function downloadLanSyncConfigBackupWithPassword(plugin: any, password: string): Promise<string> {
+    const pass = String(password || "");
+    if (!pass) return downloadLanSyncConfigBackup(plugin);
+    let fileName = "";
+    let json = "";
+    if (typeof plugin?.lanSyncExportConfigBackupWithPassword === "function") {
+        const raw = await plugin.lanSyncExportConfigBackupWithPassword(pass);
+        const parsed = JSON.parse(String(raw || "{}"));
+        fileName = String(parsed.fileName || "");
+        json = String(parsed.json || "");
+    } else {
+        const {fileName: fn, json: plain} = serializeLanSyncConfigBackup(plugin);
+        fileName = fn;
+        json = await encryptLanSyncConfigBackup(plain, pass);
+    }
+    if (!fileName || !json) throw new Error("生成加密配置备份失败");
+    triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
+    return fileName;
+}
+
 /** 生成并下载诊断支持包 zip（脱敏配置 + 诊断报告 + 运行态，不含令牌明文）。 */
 export async function downloadLanSyncSupportBundle(plugin: any): Promise<string> {
     const bundle = await buildLanSyncSupportBundle(plugin);
@@ -1347,13 +1369,17 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
         width: "780px",
         height: "580px",
         content: `<div class="syfe-gitrepo" style="height:100%;display:flex;flex-direction:column;gap:10px">
-            <div class="syfe-gitrepo__hint">选择或粘贴由「导出配置」生成的 JSON 备份。导入只覆盖备份中包含的局域网同步字段（任务、共享根、令牌、连接方式与全局开关），不会改动其它插件设置；导入确认后立即应用并刷新设置页显示。</div>
+            <div class="syfe-gitrepo__hint">选择或粘贴由「导出配置」生成的 JSON 备份。导入只覆盖备份中包含的局域网同步字段（任务、共享根、令牌、连接方式与全局开关），不会改动其它插件设置；若备份已加密，请在下方输入导出时设置的备份密码。导入确认后立即应用并刷新设置页显示。</div>
             <div class="fn__flex" style="gap:8px;align-items:center">
                 <input type="file" id="syfe-ls-import-file" accept=".json,application/json" style="display:none" />
                 <button class="b3-button b3-button--outline" id="syfe-ls-import-pick" type="button">选择备份文件…</button>
                 <span class="syfe-gitrepo__hint" id="syfe-ls-import-file-name">未选择文件</span>
             </div>
-            <textarea class="b3-text-field" id="syfe-ls-import-text" style="flex:1;min-height:220px;resize:none;font-family:var(--b3-font-family-code);font-size:12px;line-height:1.5" placeholder='在此粘贴备份 JSON（{"kind":"siyuan-virtual-tree-lan-sync-backup",...}）'></textarea>
+            <div class="fn__flex" style="gap:8px;align-items:center">
+                <span class="syfe-gitrepo__hint" style="flex:none">备份密码</span>
+                <input class="b3-text-field" id="syfe-ls-import-password" type="password" autocomplete="off" placeholder="明文备份留空；加密备份请输入导出时设置的密码" style="flex:1" />
+            </div>
+            <textarea class="b3-text-field" id="syfe-ls-import-text" style="flex:1;min-height:220px;resize:none;font-family:var(--b3-font-family-code);font-size:12px;line-height:1.5" placeholder='在此粘贴备份 JSON（明文或加密信封）'></textarea>
             <div class="syfe-gitrepo__hint" id="syfe-ls-import-status"></div>
             <div class="fn__flex" style="gap:8px;align-items:center">
                 <span class="fn__flex-1"></span>
@@ -1366,6 +1392,7 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
     const fileInput = q("#syfe-ls-import-file") as HTMLInputElement;
     const fileLabel = q("#syfe-ls-import-file-name");
     const textarea = q("#syfe-ls-import-text") as HTMLTextAreaElement;
+    const passwordInput = q("#syfe-ls-import-password") as HTMLInputElement;
     const statusEl = q("#syfe-ls-import-status");
     const applyBtn = q("#syfe-ls-import-apply") as HTMLButtonElement;
 
@@ -1395,9 +1422,10 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
         applyBtn.disabled = true;
         void (async () => {
             try {
+                const password = passwordInput.value || "";
                 const raw = typeof plugin?.lanSyncImportConfigBackup === "function"
-                    ? await plugin.lanSyncImportConfigBackup(text)
-                    : JSON.stringify(await applyLanSyncConfigBackup(plugin, text));
+                    ? await plugin.lanSyncImportConfigBackup(text, password)
+                    : JSON.stringify(await applyLanSyncConfigBackup(plugin, text, password));
                 const res = JSON.parse(String(raw || "{}"));
                 statusEl.textContent = "导入成功";
                 showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根`, 5000, "info");

@@ -14,7 +14,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4} from "./lan-sync-discovery";
+import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost} from "./lan-sync-discovery";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
 export const LAN_TEMP_DEFAULT_MOBILE_DIR = "shared://Download";
@@ -368,7 +368,9 @@ function tempRateBucketOf(plugin: any, dir: "send" | "recv"): TempRateBucket {
     return pair[dir];
 }
 
-async function throttleTempBytes(plugin: any, dir: "send" | "recv", bytes: number, signal?: AbortSignal): Promise<void> {
+async function throttleTempBytes(plugin: any, dir: "send" | "recv", bytes: number, signal?: AbortSignal, peer?: string): Promise<void> {
+    // 参考 Syncthing LimitBandwidthInLan：关闭后对端为局域网/本机地址时跳过临时传送限速
+    if (plugin?.config?.lanSyncLimitBandwidthInLan === false && peer && isLanOrLocalHost(peer)) return;
     const raw = dir === "send" ? plugin?.config?.lanSyncMaxSendKbps : plugin?.config?.lanSyncMaxRecvKbps;
     const kbps = Number(raw);
     if (!(bytes > 0) || !Number.isFinite(kbps) || kbps <= 0) return;
@@ -830,7 +832,7 @@ export async function handleLanTempRequest(
                 return;
             }
             if (chunk.length > 0) {
-                await throttleTempBytes(plugin, "recv", chunk.length);
+                await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
                 fs.mkdirSync(state.stagingDir, {recursive: true});
                 fs.appendFileSync(partAbs, chunk);
             }
@@ -1113,7 +1115,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 return {__status: 409, error: "分片偏移不一致", expectedOffset: currentSize, receivedBytes: state.receivedBytes};
             }
             if (chunk.length > 0) {
-                await throttleTempBytes(plugin, "recv", chunk.length);
+                await throttleTempBytes(plugin, "recv", chunk.length, undefined, state.senderAddress);
                 await sharedMkdir(state.stagingDir);
                 await sharedWriteRange(partVPath, offset, chunk, 0);
             }
@@ -1413,7 +1415,7 @@ export async function lanTempSendPaths(
             while (offset < size) {
                 checkAbort(opts.signal);
                 const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
-                await throttleTempBytes(sendPlugin, "send", length, opts.signal);
+                await throttleTempBytes(sendPlugin, "send", length, opts.signal, conn.baseUrl);
                 report({
                     stage: "uploading",
                     message: `发送 ${i + 1}/${totalFiles}: ${entry.rel}`,

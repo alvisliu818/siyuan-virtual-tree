@@ -48,7 +48,7 @@ import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
@@ -1998,6 +1998,139 @@ async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname
     }
 }
 
+// ===== 服务端最大并发入站请求数据量（参考 Syncthing MaxConcurrentIncomingRequestKiB / globalRequestLimiter） =====
+// 配置单位 MB：0/留空 = 默认 256MB；负数 = 不限；正数最低按 32MB 生效（对应 Syncthing 最小 2×MaxBlockSize）。
+const LAN_INCOMING_REQUEST_DEFAULT_MB = 256;
+const LAN_INCOMING_REQUEST_MIN_MB = 32;
+const LAN_INCOMING_REQUEST_MAX_MB = 1024 * 1024;
+
+export function resolveLanSyncMaxConcurrentIncomingMb(raw: unknown): number {
+    if (raw === undefined || raw === null || String(raw).trim() === "") return LAN_INCOMING_REQUEST_DEFAULT_MB;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return LAN_INCOMING_REQUEST_DEFAULT_MB;
+    if (n < 0) return 0;
+    if (n === 0) return LAN_INCOMING_REQUEST_DEFAULT_MB;
+    return Math.max(LAN_INCOMING_REQUEST_MIN_MB, Math.min(LAN_INCOMING_REQUEST_MAX_MB, Math.floor(n)));
+}
+
+export function resolveLanSyncMaxConcurrentIncomingBytes(raw: unknown): number {
+    return resolveLanSyncMaxConcurrentIncomingMb(raw) * 1024 * 1024;
+}
+
+interface LanIncomingBudgetWaiter {
+    need: number;
+    res: any;
+    resolve: (ok: boolean) => void;
+    cleanup: () => void;
+}
+let lanIncomingBudgetUsed = 0;
+let lanIncomingBudgetQueue: LanIncomingBudgetWaiter[] = [];
+let lanIncomingBudgetCapacity = 0;
+const lanIncomingBudgetStats = {maxUsedBytes: 0, queuedTotal: 0, peakQueued: 0, closedWhileQueued: 0};
+
+function lanIncomingBudgetStart(need: number, res: any): void {
+    lanIncomingBudgetUsed += need;
+    if (lanIncomingBudgetUsed > lanIncomingBudgetStats.maxUsedBytes) {
+        lanIncomingBudgetStats.maxUsedBytes = lanIncomingBudgetUsed;
+    }
+    let released = false;
+    const release = (): void => {
+        if (released) return;
+        released = true;
+        lanIncomingBudgetUsed = Math.max(0, lanIncomingBudgetUsed - need);
+        lanIncomingBudgetDrain();
+    };
+    res.once?.("finish", release);
+    res.once?.("close", release);
+}
+
+function lanIncomingBudgetDrain(): void {
+    const cap = lanIncomingBudgetCapacity;
+    while (lanIncomingBudgetQueue.length) {
+        const head = lanIncomingBudgetQueue[0];
+        if (cap > 0 && lanIncomingBudgetUsed + head.need > cap) break;
+        lanIncomingBudgetQueue.shift();
+        head.cleanup();
+        lanIncomingBudgetStart(head.need, head.res);
+        head.resolve(true);
+    }
+}
+
+/**
+ * 为本条入站请求预留数据量预算；超过当前并发上限时排队，响应结束/断开后释放。
+ * 单条请求重量会被钳到容量上限，避免大请求永远等不到足够预算而死锁。
+ */
+async function acquireLanIncomingRequestBudget(plugin: any, res: any, expectedBytes: number): Promise<boolean> {
+    const cap = resolveLanSyncMaxConcurrentIncomingBytes(plugin?.config?.lanSyncMaxConcurrentIncomingMb);
+    lanIncomingBudgetCapacity = cap;
+    if (cap <= 0) {
+        lanIncomingBudgetDrain();
+        return true;
+    }
+    const rawNeed = Number.isFinite(expectedBytes) && expectedBytes > 0 ? Math.ceil(expectedBytes) : CHUNK_BYTES;
+    const need = Math.min(cap, Math.max(1, rawNeed));
+    if (!lanIncomingBudgetQueue.length && lanIncomingBudgetUsed + need <= cap) {
+        lanIncomingBudgetStart(need, res);
+        return true;
+    }
+    lanIncomingBudgetStats.queuedTotal += 1;
+    return await new Promise<boolean>(resolve => {
+        let settled = false;
+        const waiter: LanIncomingBudgetWaiter = {
+            need,
+            res,
+            resolve: (ok: boolean): void => {
+                if (settled) return;
+                settled = true;
+                resolve(ok);
+            },
+            cleanup: () => {},
+        };
+        const onClose = (): void => {
+            if (settled) return;
+            settled = true;
+            waiter.cleanup();
+            lanIncomingBudgetStats.closedWhileQueued += 1;
+            resolve(false);
+        };
+        waiter.cleanup = (): void => {
+            res.off?.("close", onClose);
+            res.off?.("finish", onClose);
+            const idx = lanIncomingBudgetQueue.indexOf(waiter);
+            if (idx >= 0) lanIncomingBudgetQueue.splice(idx, 1);
+        };
+        res.once?.("close", onClose);
+        res.once?.("finish", onClose);
+        lanIncomingBudgetQueue.push(waiter);
+        lanIncomingBudgetStats.peakQueued = Math.max(lanIncomingBudgetStats.peakQueued, lanIncomingBudgetQueue.length);
+        lanIncomingBudgetDrain();
+    });
+}
+
+export function getLanIncomingRequestBudgetDebug(): {
+    capacityBytes: number;
+    usedBytes: number;
+    queued: number;
+    maxUsedBytes: number;
+    queuedTotal: number;
+    peakQueued: number;
+    closedWhileQueued: number;
+} {
+    return {
+        capacityBytes: lanIncomingBudgetCapacity,
+        usedBytes: lanIncomingBudgetUsed,
+        queued: lanIncomingBudgetQueue.length,
+        ...lanIncomingBudgetStats,
+    };
+}
+
+export function resetLanIncomingRequestBudgetDebug(): void {
+    lanIncomingBudgetStats.maxUsedBytes = lanIncomingBudgetUsed;
+    lanIncomingBudgetStats.queuedTotal = 0;
+    lanIncomingBudgetStats.peakQueued = lanIncomingBudgetQueue.length;
+    lanIncomingBudgetStats.closedWhileQueued = 0;
+}
+
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
@@ -2263,6 +2396,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
+        if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(query.get("length")) || CHUNK_BYTES))) return;
         try {
             const nreq = reqNode();
             const f = nreq("fs");
@@ -2359,6 +2493,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
+        if (!(await acquireLanIncomingRequestBudget(plugin, res, query.has("offset") ? (Number(query.get("length")) || CHUNK_BYTES) : CHUNK_BYTES))) return;
         try {
             const nreq = reqNode();
             const f = nreq("fs");
@@ -2477,6 +2612,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "参数无效"});
                 return;
             }
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES))) return;
             const mtimeMs = Number(query.get("mtimeMs")) || 0;
             const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
             const nreq = reqNode();
@@ -2536,6 +2672,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES))) return;
             const body = await readJsonBody(req, res);
             if (body.offset !== undefined && body.offset !== null && findAgentForRoot(String(body.rootId || ""))) {
                 json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
@@ -6608,6 +6745,17 @@ export function resolveLanSyncRateLimit(taskValue: unknown, globalValue: unknown
     return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
+/**
+ * 当前任务是否应用发送/接收限速（参考 Syncthing LimitBandwidthInLan）：
+ * 设置项默认开启 = 局域网连接同样限速（保持原有行为）；关闭后，对端为局域网/本机地址
+ * （或走局域网设备隧道）的任务跳过限速，非局域网地址仍限速。
+ */
+export function shouldLimitLanSyncPeer(plugin: {config?: any} | null | undefined, task: {remoteRootId?: string; remoteUrl?: string} | null | undefined): boolean {
+    if (plugin?.config?.lanSyncLimitBandwidthInLan !== false) return true;
+    if (String(task?.remoteRootId || "").startsWith("agent:")) return false;
+    return !isLanOrLocalHost(String(task?.remoteUrl || ""));
+}
+
 /** 扫描进度界面刷新间隔毫秒（参考 Syncthing ScanProgressIntervalS；空/0 = 默认 300ms；上限 3600 秒）。 */
 export function resolveLanScanProgressIntervalMs(task: {scanProgressIntervalSec?: number} | null | undefined): number {
     const n = Number(task?.scanProgressIntervalSec);
@@ -10371,8 +10519,9 @@ async function runLanSyncTaskCore(
             } : undefined,
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
-            maxSendKbps: resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps),
-            maxRecvKbps: resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps),
+            // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为
+            maxSendKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps) : 0,
+            maxRecvKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps) : 0,
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
             disableFsync: task.disableFsync === true,

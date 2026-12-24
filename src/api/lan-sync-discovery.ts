@@ -25,6 +25,59 @@ export interface LanDiscoverySettings {
     intervalMs: number;
 }
 
+/** 从 URL / host:port / 裸 IP 中提取主机名（去端口、方括号与 IPv6 zone）。 */
+function extractLanHost(raw: string): string {
+    let s = String(raw || "").trim();
+    if (!s) return "";
+    if (s.includes("://")) {
+        try {
+            s = new URL(s).hostname || "";
+        } catch {
+            return "";
+        }
+    } else if (s.startsWith("[")) {
+        const end = s.indexOf("]");
+        s = end > 0 ? s.slice(1, end) : "";
+    } else if (s.split(":").length === 2) {
+        const m = /^([^:]+):(\d+)$/.exec(s);
+        if (m) s = m[1];
+    }
+    return s.replace(/^\[|\]$/g, "").replace(/%.+$/, "").trim().toLowerCase().replace(/\.$/, "");
+}
+
+/**
+ * 判断对端地址是否属于局域网/本机（参考 Syncthing connections.isLANHost：
+ * 环回、链路本地、私有网段、同网段地址视为 LAN）。用于 LimitBandwidthInLan 关闭时跳过限速。
+ */
+export function isLanOrLocalHost(rawHostOrUrl: string): boolean {
+    const host = extractLanHost(rawHostOrUrl);
+    if (!host) return false;
+    if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
+    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+    if (v4) {
+        const a = Number(v4[1]);
+        const b = Number(v4[2]);
+        const c = Number(v4[3]);
+        const d = Number(v4[4]);
+        if ([a, b, c, d].some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+        if (a === 127 || a === 10) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 169 && b === 254) return true;
+        // CGNAT / Tailscale 等 100.64.0.0/10 常见于同一虚拟局域网；Syncthing 会把本机同网段接口地址视为 LAN
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        return false;
+    }
+    if (host.includes(":")) {
+        if (host.startsWith("::ffff:")) return isLanOrLocalHost(host.slice(7));
+        if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
+        const first = host.split(":")[0] || "";
+        if (first.startsWith("fe80") || /^f[cd][0-9a-f]{2}$/.test(first)) return true;
+        return false;
+    }
+    return false;
+}
+
 /** 规范化局域网发现端口（参考 Syncthing LocalAnnPort；非法/留空回退默认 39098）。 */
 export function normalizeLanDiscoveryPort(raw: unknown): number {
     const n = typeof raw === "string" ? Number(String(raw).trim()) : Number(raw);

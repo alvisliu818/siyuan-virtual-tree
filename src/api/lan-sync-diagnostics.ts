@@ -11,9 +11,10 @@ import {
     resolveLanMaxFolderConcurrency,
     resolveLanProgressIntervalMs,
     resolveLanPullDelaySec,
+    resolveLanSyncMaxConcurrentIncomingMb,
 } from "./lan-sync";
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
-import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
+import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {getLanDiscoverySettings, lanLocalIPv4} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents, resolveLanSyncAuditFilePath} from "./lan-sync-events";
@@ -65,6 +66,10 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 令牌:${maskToken(config.lanSyncToken)}`,
         `- 并发同步上限:${resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency)}${Number(config.lanSyncMaxFolderConcurrency) < 0 ? "（不限）" : "（参考 Syncthing MaxFolderConcurrency）"}`,
         `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
+        `- 最大并发入站请求:${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb)} MB${resolveLanSyncMaxConcurrentIncomingMb(config.lanSyncMaxConcurrentIncomingMb) <= 0 ? "（不限）" : "（参考 Syncthing MaxConcurrentIncomingRequestKiB）"}`,
+        `- 断线重连间隔:${normalizeLanSyncReconnectIntervalSec(config.lanSyncReconnectIntervalSec)} 秒（参考 Syncthing ReconnectIntervalS）`,
+        `- 局域网内限速:${config.lanSyncLimitBandwidthInLan === false ? "关闭（局域网/本机地址跳过限速）" : "开启"}（参考 Syncthing LimitBandwidthInLan）`,
+        `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
         "",
         "",
         "## 设备发现",
@@ -152,16 +157,20 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
 
 const LAN_BACKUP_KIND = "siyuan-virtual-tree-lan-sync-backup";
 const LAN_BACKUP_SCHEMA = 1;
+const LAN_BACKUP_ENC_KIND = "siyuan-virtual-tree-lan-sync-backup-encrypted";
+const LAN_BACKUP_ENC_SCHEMA = 1;
+const LAN_BACKUP_PBKDF2_ITERATIONS = 150000;
 const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
-    "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect",
+    "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanDiscoveryEnabled", "lanSyncAuditEnabled",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
+    "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
@@ -198,6 +207,8 @@ export function serializeLanSyncConfigBackup(plugin: Plugin & {config: any}): {f
     const config = plugin?.config || {};
     const subset: Record<string, any> = {};
     for (const key of Object.keys(config).sort()) {
+        // 备份密码本身绝不写入导出备份（参考 Syncthing Android 导出时密码单独处理，不随配置落盘）
+        if (key === "lanSyncBackupPassword") continue;
         if (LAN_BACKUP_KEY_RE.test(key)) subset[key] = config[key];
     }
     const now = new Date();
@@ -211,6 +222,117 @@ export function serializeLanSyncConfigBackup(plugin: Plugin & {config: any}): {f
         config: subset,
     }, null, 2);
     return {fileName, json};
+}
+
+// ===== 配置备份密码加密（参考 Syncthing Android PREF_BACKUP_PASSWORD：导出可加密码，导入凭密码解密） =====
+function backupBytesToBase64(bytes: Uint8Array): string {
+    let bin = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+        bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as any);
+    }
+    return btoa(bin);
+}
+
+function backupBase64ToBytes(b64: string): Uint8Array {
+    const bin = atob(String(b64 || ""));
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+}
+
+function backupCrypto(): any {
+    const c = (globalThis as any)?.crypto;
+    if (!c?.subtle || typeof c.getRandomValues !== "function") {
+        throw new Error("当前环境不支持加密配置备份（缺少 Web Crypto）");
+    }
+    return c;
+}
+
+async function deriveLanBackupKey(password: string, salt: Uint8Array, usage: "encrypt" | "decrypt"): Promise<any> {
+    const c = backupCrypto();
+    const enc = new TextEncoder();
+    const baseKey = await c.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveKey"]);
+    return await c.subtle.deriveKey(
+        {name: "PBKDF2", salt, iterations: LAN_BACKUP_PBKDF2_ITERATIONS, hash: "SHA-256"},
+        baseKey,
+        {name: "AES-GCM", length: 256},
+        false,
+        [usage],
+    );
+}
+
+/** 判断备份文本是否为密码加密信封（非加密 JSON 返回 false；非法 JSON 也返回 false，由后续解析报错）。 */
+export function isLanSyncEncryptedBackup(raw: string): boolean {
+    try {
+        const parsed = JSON.parse(String(raw || ""));
+        return !!parsed && typeof parsed === "object" && parsed.kind === LAN_BACKUP_ENC_KIND;
+    } catch {
+        return false;
+    }
+}
+
+/** 用密码把明文配置备份 JSON 加密为 AES-GCM 信封 JSON（PBKDF2-SHA256 150000 次派生密钥）。 */
+export async function encryptLanSyncConfigBackup(rawJson: string, password: string): Promise<string> {
+    const pass = String(password || "");
+    if (!pass) return String(rawJson || "");
+    const c = backupCrypto();
+    const salt = new Uint8Array(16);
+    const iv = new Uint8Array(12);
+    c.getRandomValues(salt);
+    c.getRandomValues(iv);
+    const key = await deriveLanBackupKey(pass, salt, "encrypt");
+    const plainBytes = new TextEncoder().encode(String(rawJson || ""));
+    const cipherBuf = await c.subtle.encrypt({name: "AES-GCM", iv}, key, plainBytes);
+    return JSON.stringify({
+        kind: LAN_BACKUP_ENC_KIND,
+        schemaVersion: LAN_BACKUP_ENC_SCHEMA,
+        kdf: "PBKDF2-SHA256",
+        iterations: LAN_BACKUP_PBKDF2_ITERATIONS,
+        cipher: "AES-GCM",
+        salt: backupBytesToBase64(salt),
+        iv: backupBytesToBase64(iv),
+        ciphertext: backupBytesToBase64(new Uint8Array(cipherBuf)),
+    }, null, 2);
+}
+
+/** 解密加密备份信封并返回明文备份 JSON；若传入的本身是明文备份则原样返回。 */
+export async function decryptLanSyncConfigBackup(raw: string, password: string): Promise<string> {
+    const text = String(raw || "");
+    if (!isLanSyncEncryptedBackup(text)) return text;
+    let parsed: any;
+    try {
+        parsed = JSON.parse(text);
+    } catch {
+        throw new Error("加密备份文件不是有效的 JSON");
+    }
+    if (Number(parsed.schemaVersion) !== LAN_BACKUP_ENC_SCHEMA) {
+        throw new Error(`不支持的加密备份版本：${parsed.schemaVersion}`);
+    }
+    if (parsed.kdf !== "PBKDF2-SHA256" || parsed.cipher !== "AES-GCM") {
+        throw new Error("不支持的加密备份算法");
+    }
+    const pass = String(password || "");
+    if (!pass) throw new Error("该备份已加密，请输入配置备份密码");
+    let salt: Uint8Array;
+    let iv: Uint8Array;
+    let ciphertext: Uint8Array;
+    try {
+        salt = backupBase64ToBytes(String(parsed.salt || ""));
+        iv = backupBase64ToBytes(String(parsed.iv || ""));
+        ciphertext = backupBase64ToBytes(String(parsed.ciphertext || ""));
+    } catch {
+        throw new Error("加密备份字段损坏");
+    }
+    if (salt.length < 8 || iv.length < 12 || !ciphertext.length) throw new Error("加密备份字段损坏");
+    const c = backupCrypto();
+    try {
+        const key = await deriveLanBackupKey(pass, salt, "decrypt");
+        const plainBuf = await c.subtle.decrypt({name: "AES-GCM", iv}, key, ciphertext);
+        return new TextDecoder().decode(plainBuf);
+    } catch {
+        throw new Error("备份密码错误或文件已损坏");
+    }
 }
 
 /** 校验备份文本并生成只含局域网同步字段的补丁（不直接写配置，便于测试与 UI 确认）。 */
@@ -236,6 +358,7 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
     }
     const patch: Record<string, any> = {};
     for (const [key, value] of Object.entries(cfg)) {
+        if (key === "lanSyncBackupPassword") continue;
         if (!LAN_BACKUP_KEY_RE.test(key)) continue;
         if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
         if (value === null || value === undefined || (typeof value === "object")) {
@@ -271,6 +394,12 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
                 patch[key] = Math.floor(n);
             } else if (key === "lanSyncMaxSendKbps" || key === "lanSyncMaxRecvKbps") {
                 if (n < 0 || n > 1000000) throw new Error(`备份中的${key === "lanSyncMaxSendKbps" ? "发送" : "接收"}限速必须在 0~1000000 KB/s 之间`);
+                patch[key] = Math.floor(n);
+            } else if (key === "lanSyncReconnectIntervalSec") {
+                if (n < 5 || n > 3600) throw new Error("备份中的重连间隔必须在 5~3600 秒之间");
+                patch[key] = Math.floor(n);
+            } else if (key === "lanSyncMaxConcurrentIncomingMb") {
+                if (n < -1 || n > 1048576) throw new Error("备份中的并发入站请求上限必须在 -1~1048576 MB 之间（0 = 默认 256MB，-1 = 不限）");
                 patch[key] = Math.floor(n);
             } else if (key === "lanDiscoveryPort") {
                 if (n < 1024 || n > 65535) throw new Error("备份中的设备发现 UDP 端口必须在 1024~65535 之间");
@@ -357,8 +486,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
 }
 
 /** 应用局域网同步配置备份：只覆盖备份中包含的局域网字段并持久化（运行态由插件入口统一重启）。 */
-export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string): Promise<{fields: number; tasks: number; sharedRoots: number}> {
-    const parsed = parseLanSyncConfigBackup(raw);
+export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string, password = ""): Promise<{fields: number; tasks: number; sharedRoots: number}> {
+    const plainRaw = await decryptLanSyncConfigBackup(raw, password);
+    const parsed = parseLanSyncConfigBackup(plainRaw);
     const merged = {...(plugin.config || {}), ...parsed.patch};
     const beforeTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).length;
     const beforeRootsLen = (() => {

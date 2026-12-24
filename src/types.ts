@@ -375,6 +375,14 @@ export interface EditorConfig {
     lanSyncMaxSendKbps?: number;
     /** 全局默认接收限速 KB/s（参考 Syncthing Android incomingRateLimit / Syncthing MaxRecvKbps；0 = 不限；任务留空时跟随） */
     lanSyncMaxRecvKbps?: number;
+    /** 局域网内连接是否同样受限速（参考 Syncthing LimitBandwidthInLan；默认开 = 保持现有行为；关闭后私有/环回/链路本地地址跳过限速） */
+    lanSyncLimitBandwidthInLan?: boolean;
+    /** 隧道/连接断开后的重连间隔秒（参考 Syncthing ReconnectIntervalS；默认 5，范围 5~3600） */
+    lanSyncReconnectIntervalSec?: number;
+    /** 服务端最大并发入站请求数据量 MB（参考 Syncthing MaxConcurrentIncomingRequestKiB；0 = 默认 256MB；-1 = 不限；正数最低按 32MB 生效） */
+    lanSyncMaxConcurrentIncomingMb?: number;
+    /** 配置备份密码（参考 Syncthing Android PREF_BACKUP_PASSWORD；留空 = 导出明文 JSON；非空 = AES-GCM 加密，不写入导出备份） */
+    lanSyncBackupPassword?: string;
     /** 局域网设备发现（UDP 广播/监听）总开关（参考 Syncthing LocalAnnEnabled / Android local discovery；默认开；关闭后仍可手动填地址/连接串） */
     lanDiscoveryEnabled?: boolean;
     /** 局域网设备发现 UDP 端口（参考 Syncthing LocalAnnPort；默认 39098；两端需一致，1024~65535） */
@@ -972,6 +980,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncProgressIntervalSec: 1,   // 进度广播最小间隔秒（默认 1；0 = 不节流）
     lanSyncMaxSendKbps: 0,           // 全局默认发送限速 KB/s（0 = 不限）
     lanSyncMaxRecvKbps: 0,           // 全局默认接收限速 KB/s（0 = 不限）
+    lanSyncLimitBandwidthInLan: true, // 局域网内连接也受限速（保持现有行为；关闭后局域网地址跳过限速）
+    lanSyncReconnectIntervalSec: 5,  // 隧道/连接重连间隔秒（参考 Syncthing ReconnectIntervalS；保留现有 5 秒默认）
+    lanSyncMaxConcurrentIncomingMb: 0, // 服务端并发入站请求上限 MB（0 = 默认 256MB；-1 = 不限）
+    lanSyncBackupPassword: "",       // 配置备份加密密码（可选；不写入导出备份）
     lanDiscoveryEnabled: true,       // 局域网 UDP 设备发现默认开启（参考 Syncthing 本地发现）
     lanDiscoveryPort: 39098,         // 局域网发现 UDP 端口（参考 Syncthing LocalAnnPort）
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）

@@ -362,9 +362,9 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -379,8 +379,8 @@ import {
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
 import {configureLanSyncAudit, listLanSyncEvents} from "./api/lan-sync-events";
-import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup} from "./api/lan-sync-diagnostics";
-import {downloadLanSyncConfigBackup, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup} from "./api/lan-sync-diagnostics";
+import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -422,7 +422,7 @@ import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-l
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
 import {checkAllDocLinkFiles, installDocLinkAttrHint} from "./components/doc-link-attr-hint";
 import {openDocLinkPanel} from "./components/doc-link-panel";
-import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration} from "./api/lan-sync-agent";
+import {initLanSyncAgentRuntime, startLanSyncAgent, stopLanSyncAgent, lanSyncAgentStatus, parseAgentConfig, serializeAgentConfig, refreshLanSyncAgentRegistration, normalizeLanSyncReconnectIntervalSec} from "./api/lan-sync-agent";
 import {runOdSyncTask, parseOdSyncTasks, saveOdSyncTasks, startOdAutoSync, stopOdAutoSync, getOdSyncState} from "./api/onedrive-sync";
 import {flushOdVersions, listOdVersions, removeOdVersion} from "./api/od-versions";
 import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
@@ -2266,6 +2266,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncProgressIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxSendKbpsInput?: HTMLInputElement;
     private lanSyncMaxRecvKbpsInput?: HTMLInputElement;
+    private lanSyncLimitBandwidthInLanInput?: HTMLInputElement;
+    private lanSyncReconnectIntervalSecInput?: HTMLInputElement;
+    private lanSyncMaxConcurrentIncomingMbInput?: HTMLInputElement;
+    private lanSyncBackupPasswordInput?: HTMLInputElement;
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
@@ -12950,9 +12954,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify({fileName, json});
     }
 
-    /** 导入局域网同步配置备份并立即应用（只覆盖局域网同步字段，刷新设置页） */
-    async lanSyncImportConfigBackup(raw: string): Promise<string> {
-        const res = await applyLanSyncConfigBackup(this as any, raw);
+    /** 导出局域网同步配置备份；password 非空时用 AES-GCM 加密信封（参考 Syncthing Android PREF_BACKUP_PASSWORD） */
+    async lanSyncExportConfigBackupWithPassword(password = ""): Promise<string> {
+        const pass = String(password || "");
+        if (!pass) return this.lanSyncExportConfigBackup();
+        const {fileName, json} = serializeLanSyncConfigBackup(this as any);
+        const encrypted = await encryptLanSyncConfigBackup(json, pass);
+        return JSON.stringify({fileName, json: encrypted, encrypted: true});
+    }
+
+    /** 导入局域网同步配置备份并立即应用（只覆盖局域网同步字段，刷新设置页；加密备份需传 password） */
+    async lanSyncImportConfigBackup(raw: string, password = ""): Promise<string> {
+        const res = await applyLanSyncConfigBackup(this as any, raw, password);
         await this.applyLanSyncRuntimeSettings();
         try {
             this.syncSettingUI();
@@ -12960,6 +12973,69 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 设置页未打开时无需回填输入框
         }
         return JSON.stringify(res);
+    }
+
+    /** 调试/测试：0.6.499 参考增强项的纯函数与入站预算运行态快照（reset=true 时重置峰值统计） */
+    lanSyncReferenceEnhancementsForTest(reset = false): string {
+        if (reset) resetLanIncomingRequestBudgetDebug();
+        const base = this.config || {};
+        const limitPlugin = {config: {...base, lanSyncLimitBandwidthInLan: false}};
+        return JSON.stringify({
+            reconnectNormalizedSec: [undefined, 0, 1, 5, 20, 3600, 99999, "abc"].map(v => normalizeLanSyncReconnectIntervalSec(v)),
+            incomingMbNormalized: [undefined, "", -1, 0, 1, 32, 256, 2000000, "x"].map(v => resolveLanSyncMaxConcurrentIncomingMb(v)),
+            lanHosts: [
+                "http://192.168.1.20:39099", "http://10.0.0.5:39099", "http://172.16.3.4:39099",
+                "http://172.32.3.4:39099", "http://127.0.0.1:39099", "http://[::1]:39099",
+                "http://[fe80::1]:39099", "http://[fd12::1]:39099", "http://100.100.1.2:39099",
+                "http://192.0.2.1:39099", "https://example.com", "http://my-pc.local:39099", "", "bad",
+            ].map(h => [h, isLanOrLocalHost(h)]),
+            shouldLimit: [
+                {label: "default-lan", plugin: {config: {...base, lanSyncLimitBandwidthInLan: true}}, task: {remoteUrl: "http://192.168.1.20:39099"}},
+                {label: "lan-off-lan-peer", plugin: limitPlugin, task: {remoteUrl: "http://192.168.1.20:39099"}},
+                {label: "lan-off-wan-peer", plugin: limitPlugin, task: {remoteUrl: "http://192.0.2.1:39099"}},
+                {label: "lan-off-agent", plugin: limitPlugin, task: {remoteRootId: "agent:dev:task"}},
+            ].map(c => [c.label, shouldLimitLanSyncPeer(c.plugin, c.task)]),
+            incomingBudget: getLanIncomingRequestBudgetDebug(),
+        });
+    }
+
+    /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
+    async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
+        const orig = this.config?.lanSyncBackupPassword;
+        if (this.config) this.config.lanSyncBackupPassword = "should-not-leak-into-backup";
+        let plainJson = "";
+        try {
+            plainJson = serializeLanSyncConfigBackup(this as any).json;
+        } finally {
+            if (this.config) this.config.lanSyncBackupPassword = orig;
+        }
+        const enc = await encryptLanSyncConfigBackup(plainJson, password);
+        const plain = await decryptLanSyncConfigBackup(enc, password);
+        let wrongError = "";
+        try {
+            await decryptLanSyncConfigBackup(enc, password + "-wrong");
+        } catch (e) {
+            wrongError = String((e as Error)?.message || e);
+        }
+        let emptyError = "";
+        try {
+            await decryptLanSyncConfigBackup(enc, "");
+        } catch (e) {
+            emptyError = String((e as Error)?.message || e);
+        }
+        let env: any = {};
+        try { env = JSON.parse(enc); } catch { /* 忽略 */ }
+        return JSON.stringify({
+            encryptedDetected: isLanSyncEncryptedBackup(enc),
+            plainDetected: isLanSyncEncryptedBackup(plainJson),
+            passwordExcludedFromBackup: !plainJson.includes("should-not-leak-into-backup") && !plainJson.includes("lanSyncBackupPassword"),
+            envelopeKind: env.kind,
+            envelopeAlgorithm: `${env.kdf}/${env.cipher}/${env.iterations}`,
+            envelopeHasPlainConfig: enc.includes("lanSyncTasks") || enc.includes("lanSyncToken"),
+            decryptedMatches: plain === plainJson,
+            wrongPasswordError: wrongError,
+            emptyPasswordError: emptyError,
+        });
     }
 
     /** 调试/测试:生成诊断支持包并返回条目清单、脱敏配置与运行态摘要（不落盘） */
@@ -16354,6 +16430,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxRecvKbpsInput.placeholder = "0 = 不限";
         addRow("lanSync", "全局接收限速", "参考 Syncthing Android 全局 incomingRateLimit / Syncthing MaxRecvKbps：单位 KB/s（默认 0 = 不限）。任务里「接收限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxRecvKbpsInput);
 
+        this.lanSyncLimitBandwidthInLanInput = document.createElement("input");
+        this.lanSyncLimitBandwidthInLanInput.id = "syfe-ls-settings-limit-in-lan";
+        this.lanSyncLimitBandwidthInLanInput.type = "checkbox";
+        this.lanSyncLimitBandwidthInLanInput.className = "b3-switch";
+        addRow("lanSync", "局域网内同样限速", "参考 Syncthing LimitBandwidthInLan：默认开启，保持现有行为（局域网连接也应用发送/接收限速与临时传送限速）；关闭后对端为本机/私有网段/链路本地地址（含局域网设备隧道）时跳过限速，非局域网地址仍受限速约束", this.lanSyncLimitBandwidthInLanInput);
+
+        this.lanSyncReconnectIntervalSecInput = document.createElement("input");
+        this.lanSyncReconnectIntervalSecInput.id = "syfe-ls-settings-reconnect-interval";
+        this.lanSyncReconnectIntervalSecInput.type = "number";
+        this.lanSyncReconnectIntervalSecInput.min = "5";
+        this.lanSyncReconnectIntervalSecInput.max = "3600";
+        this.lanSyncReconnectIntervalSecInput.step = "1";
+        this.lanSyncReconnectIntervalSecInput.className = "b3-text-field";
+        this.lanSyncReconnectIntervalSecInput.style.width = "120px";
+        this.lanSyncReconnectIntervalSecInput.placeholder = "默认 5 秒";
+        addRow("lanSync", "断线重连间隔", "参考 Syncthing ReconnectIntervalS：设备隧道/连接断开后等待多少秒再尝试重连（范围 5~3600 秒，默认保留现有 5 秒）。网络不稳定时可调大减少频繁重连", this.lanSyncReconnectIntervalSecInput);
+
+        this.lanSyncMaxConcurrentIncomingMbInput = document.createElement("input");
+        this.lanSyncMaxConcurrentIncomingMbInput.id = "syfe-ls-settings-max-ci-request";
+        this.lanSyncMaxConcurrentIncomingMbInput.type = "number";
+        this.lanSyncMaxConcurrentIncomingMbInput.min = "-1";
+        this.lanSyncMaxConcurrentIncomingMbInput.max = "1048576";
+        this.lanSyncMaxConcurrentIncomingMbInput.step = "1";
+        this.lanSyncMaxConcurrentIncomingMbInput.className = "b3-text-field";
+        this.lanSyncMaxConcurrentIncomingMbInput.style.width = "120px";
+        this.lanSyncMaxConcurrentIncomingMbInput.placeholder = "0 = 默认 256MB";
+        addRow("lanSync", "最大并发入站请求", "参考 Syncthing MaxConcurrentIncomingRequestKiB：限制服务端同时处理的入站读写请求数据总量（单位 MB；0/留空 = 默认 256MB，-1 = 不限；正数最低按 32MB 生效）。超过上限的请求会排队等待，避免多端并发大文件占满内存", this.lanSyncMaxConcurrentIncomingMbInput);
+
         this.lanSyncAuditEnabledInput = document.createElement("input");
         this.lanSyncAuditEnabledInput.id = "syfe-ls-settings-audit-enabled";
         this.lanSyncAuditEnabledInput.type = "checkbox";
@@ -16388,16 +16492,36 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         const lanBackupWrap = document.createElement("div");
         lanBackupWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
+        this.lanSyncBackupPasswordInput = document.createElement("input");
+        this.lanSyncBackupPasswordInput.id = "syfe-ls-settings-backup-password";
+        this.lanSyncBackupPasswordInput.type = "password";
+        this.lanSyncBackupPasswordInput.autocomplete = "off";
+        this.lanSyncBackupPasswordInput.className = "b3-text-field";
+        this.lanSyncBackupPasswordInput.style.width = "160px";
+        this.lanSyncBackupPasswordInput.placeholder = "备份密码（可选）";
+        this.lanSyncBackupPasswordInput.title = "参考 Syncthing Android PREF_BACKUP_PASSWORD：非空时导出 AES-GCM 加密备份，导入加密备份需输入相同密码；密码只保存在本机插件配置，不会写入导出的备份文件";
         const lanExportBtn = document.createElement("button");
         lanExportBtn.id = "syfe-ls-settings-export";
         lanExportBtn.type = "button";
         lanExportBtn.className = "b3-button b3-button--outline";
         lanExportBtn.textContent = "导出配置";
-        lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考 Syncthing Android 配置备份）";
+        lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考 Syncthing Android 配置备份）；填写右侧备份密码时自动用 AES-GCM 加密";
         lanExportBtn.addEventListener("click", () => {
+            const pass = this.lanSyncBackupPasswordInput?.value || "";
             try {
-                const name = downloadLanSyncConfigBackup(this as any);
-                showMessage(`局域网同步配置已导出：${name}`, 4000, "info");
+                if (!pass) {
+                    const name = downloadLanSyncConfigBackup(this as any);
+                    showMessage(`局域网同步配置已导出：${name}`, 4000, "info");
+                    return;
+                }
+                lanExportBtn.disabled = true;
+                void downloadLanSyncConfigBackupWithPassword(this as any, pass).then(name => {
+                    showMessage(`局域网同步配置已加密导出：${name}`, 4000, "info");
+                }).catch(e => {
+                    showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
+                }).finally(() => {
+                    lanExportBtn.disabled = false;
+                });
             } catch (e) {
                 showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
             }
@@ -16407,7 +16531,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanImportBtn.type = "button";
         lanImportBtn.className = "b3-button b3-button--outline";
         lanImportBtn.textContent = "导入配置…";
-        lanImportBtn.title = "从 JSON 备份恢复局域网同步配置（只覆盖局域网同步字段，校验后应用）";
+        lanImportBtn.title = "从 JSON 备份恢复局域网同步配置（支持明文或密码加密备份；只覆盖局域网同步字段，校验后应用）";
         lanImportBtn.addEventListener("click", () => {
             openLanSyncImportDialog(this as any);
         });
@@ -16428,8 +16552,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 btn.disabled = false;
             });
         });
-        lanBackupWrap.append(lanExportBtn, lanImportBtn, lanBundleBtn);
-        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
+        lanBackupWrap.append(this.lanSyncBackupPasswordInput, lanExportBtn, lanImportBtn, lanBundleBtn);
+        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；可将备份密码填在「备份密码」输入框后用 AES-GCM 加密导出（参考 Syncthing Android PREF_BACKUP_PASSWORD），导入加密备份时在弹窗中输入同一密码；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
 
         const lanMaintenanceWrap = document.createElement("div");
         lanMaintenanceWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
@@ -17059,6 +17183,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawRecv = this.config.lanSyncMaxRecvKbps;
             this.lanSyncMaxRecvKbpsInput.value = rawRecv === undefined || rawRecv === null ? "0" : String(rawRecv);
         }
+        if (this.lanSyncLimitBandwidthInLanInput) this.lanSyncLimitBandwidthInLanInput.checked = this.config.lanSyncLimitBandwidthInLan !== false;
+        if (this.lanSyncReconnectIntervalSecInput) {
+            const rawReconnect = this.config.lanSyncReconnectIntervalSec;
+            this.lanSyncReconnectIntervalSecInput.value = rawReconnect === undefined || rawReconnect === null ? "5" : String(normalizeLanSyncReconnectIntervalSec(rawReconnect));
+        }
+        if (this.lanSyncMaxConcurrentIncomingMbInput) {
+            const rawIncoming = this.config.lanSyncMaxConcurrentIncomingMb;
+            this.lanSyncMaxConcurrentIncomingMbInput.value = rawIncoming === undefined || rawIncoming === null ? "0" : String(rawIncoming);
+        }
+        if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
@@ -17796,6 +17930,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const n = Number(raw);
                 return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
             })(),
+            lanSyncLimitBandwidthInLan: this.lanSyncLimitBandwidthInLanInput?.checked ?? this.config.lanSyncLimitBandwidthInLan !== false,
+            lanSyncReconnectIntervalSec: this.lanSyncReconnectIntervalSecInput
+                ? normalizeLanSyncReconnectIntervalSec(this.lanSyncReconnectIntervalSecInput.value)
+                : normalizeLanSyncReconnectIntervalSec(this.config.lanSyncReconnectIntervalSec),
+            lanSyncMaxConcurrentIncomingMb: (() => {
+                const raw = (this.lanSyncMaxConcurrentIncomingMbInput?.value ?? "").trim();
+                const base = raw === "" ? Number(this.config.lanSyncMaxConcurrentIncomingMb) : Number(raw);
+                if (!Number.isFinite(base)) return 0;
+                if (base < 0) return -1;
+                if (base === 0) return 0;
+                return Math.min(1048576, Math.max(32, Math.floor(base)));
+            })(),
+            lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,

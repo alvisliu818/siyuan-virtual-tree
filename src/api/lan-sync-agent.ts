@@ -1101,6 +1101,17 @@ export function refreshLanSyncAgentRegistration(plugin: PluginWithConfig): void 
     } catch { /* 忽略,重连时会重新注册 */ }
 }
 
+/** 规范化隧道断线重连间隔秒（参考 Syncthing ReconnectIntervalS：最小 5 秒、最大 3600 秒；默认保留现有 5 秒）。 */
+export function normalizeLanSyncReconnectIntervalSec(raw: unknown): number {
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 5;
+    return Math.min(3600, Math.max(5, Math.floor(n)));
+}
+
+export function resolveLanSyncReconnectIntervalMs(plugin: {config?: any} | null | undefined): number {
+    return normalizeLanSyncReconnectIntervalSec(plugin?.config?.lanSyncReconnectIntervalSec) * 1000;
+}
+
 function scheduleReconnect(plugin: PluginWithConfig): void {
     const C = sharedAgentConn();
     if (C.reconnectTimer || agentReconnectTimer) return;
@@ -1112,7 +1123,7 @@ function scheduleReconnect(plugin: PluginWithConfig): void {
         if (C.gen !== gen) return;
         const cfg = agentConfigNow(plugin);
         if (cfg.enabled) agentConnect(plugin, true);
-    }, 5000);
+    }, resolveLanSyncReconnectIntervalMs(plugin));
     C.reconnectTimer = timer;
     agentReconnectTimer = timer;
 }
