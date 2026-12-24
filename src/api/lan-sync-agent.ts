@@ -242,6 +242,10 @@ export interface AgentRoot {
     device?: string;
     /** 该 agent 是否支持分片拉取(旧版手机未声明时为 false,不能误走分片) */
     chunked?: boolean;
+    /** 该 agent 是否支持重命名捷径(旧版未声明时为 false,回退删旧+重传) */
+    rename?: boolean;
+    /** 该 agent 的落盘环境是否为 Windows(用于非法文件名防护) */
+    windows?: boolean;
 }
 
 // 所有 agent 上报的共享根(ping 时与 server 本地根聚合)
@@ -250,7 +254,9 @@ export function agentRootsAll(): AgentRoot[] {
     const byId = new Map<string, AgentRoot>();
     for (const a of agents.values()) {
         const chunked = Array.isArray(a.caps) && a.caps.includes("readRange");
-        for (const r of a.roots) byId.set(r.id, {...r, ip: a.ip, device: a.device, chunked});
+        const rename = Array.isArray(a.caps) && a.caps.includes("rename");
+        const windows = Array.isArray(a.caps) && a.caps.includes("windows");
+        for (const r of a.roots) byId.set(r.id, {...r, ip: a.ip, device: a.device, chunked, rename, windows});
     }
     return Array.from(byId.values());
 }
@@ -636,7 +642,7 @@ function pruneAgentIncomingActivity(now: number): void {
 }
 
 function noteAgentIncomingOp(op: string, rootId: string, args: any, done: boolean, ok: boolean): void {
-    if (op !== "write" && op !== "writeBegin" && op !== "writeBlock" && op !== "writeFinish" && op !== "delete") return;
+    if (op !== "write" && op !== "writeBegin" && op !== "writeBlock" && op !== "writeFinish" && op !== "delete" && op !== "rename") return;
     const taskId = agentTaskIdFromRoot(rootId);
     if (!taskId) return;
     const now = Date.now();
@@ -646,9 +652,9 @@ function noteAgentIncomingOp(op: string, rootId: string, args: any, done: boolea
     const next: LanAgentIncomingActivity = active
         ? {...active, updatedAt: now}
         : {taskId, startedAt: now, updatedAt: now, rel: "", files: 0};
-    const rel = String(args?.rel || "");
+    const rel = String(args?.rel || args?.to || "");
     if (rel) next.rel = rel;
-    if (done && ok && (op === "write" || op === "writeFinish" || op === "delete")) {
+    if (done && ok && (op === "write" || op === "writeFinish" || op === "delete" || op === "rename")) {
         next.files = (active?.files || 0) + 1;
     }
     const started = !active;
@@ -1070,11 +1076,12 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
     }));
     const tempEnabled = plugin.config?.lanTempReceiveEnabled === true;
     const tempToken = String(plugin.config?.lanTempToken || "").trim();
+    const isWindows = String((globalThis as any).process?.platform || "") === "win32";
     return {
         type: "register",
         device: cfg.device || "设备",
         deviceId: cfg.deviceId || "",
-        caps: ["readRange"],
+        caps: ["readRange", "rename", ...(isWindows ? ["windows"] : [])],
         roots,
         temp: {
             enabled: tempEnabled && !!tempToken,

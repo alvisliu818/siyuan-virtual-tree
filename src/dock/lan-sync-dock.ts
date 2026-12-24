@@ -278,6 +278,8 @@ function reportCounts(r: any): string {
     const parts: string[] = [];
     if (n("pushed")) parts.push(`推送 ${n("pushed")}`);
     if (n("pulled")) parts.push(`拉取 ${n("pulled")}`);
+    if (n("renamedLocal")) parts.push(`本机重命名 ${n("renamedLocal")}`);
+    if (n("renamedRemote")) parts.push(`远端重命名 ${n("renamedRemote")}`);
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
@@ -311,6 +313,8 @@ function compactSummaryCounts(s: any): string {
     const parts: string[] = [];
     if (n("pushed")) parts.push(`推送 ${n("pushed")}`);
     if (n("pulled")) parts.push(`拉取 ${n("pulled")}`);
+    if (n("renamedLocal")) parts.push(`本机重命名 ${n("renamedLocal")}`);
+    if (n("renamedRemote")) parts.push(`远端重命名 ${n("renamedRemote")}`);
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);

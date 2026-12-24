@@ -438,6 +438,8 @@ function lanReportCompactSummary(report: any): Record<string, any> {
     return {
         pushed: count("pushed"),
         pulled: count("pulled"),
+        renamedLocal: count("renamedLocal"),
+        renamedRemote: count("renamedRemote"),
         deletedRemote: count("deletedRemote"),
         deletedLocal: count("deletedLocal"),
         ignoredRemoteDeletes: count("ignoredRemoteDeletes"),

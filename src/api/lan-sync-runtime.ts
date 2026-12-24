@@ -85,6 +85,8 @@ export interface LanSyncRunState {
         localAdditions?: number;
         localDeletions?: number;
         revertedLocal?: number;
+        renamedLocal?: number;
+        renamedRemote?: number;
     };
 }
 
@@ -557,6 +559,8 @@ export async function runLanSync(
                 summary: {
                     pushed: report.pushed.length,
                     pulled: report.pulled.length,
+                    renamedLocal: report.renamedLocal?.length || 0,
+                    renamedRemote: report.renamedRemote?.length || 0,
                     deletedRemote: report.deletedRemote.length,
                     deletedLocal: report.deletedLocal.length,
                     remoteDeleted: report.remoteDeleted.length,

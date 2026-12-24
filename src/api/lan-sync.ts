@@ -114,6 +114,60 @@ function reqNode(): any {
     return req;
 }
 
+function syncHostIsWindows(): boolean {
+    try {
+        return String((globalThis as any).process?.platform || "") === "win32";
+    } catch {
+        return false;
+    }
+}
+
+function syncHostIsDarwin(): boolean {
+    try {
+        return String((globalThis as any).process?.platform || "") === "darwin";
+    } catch {
+        return false;
+    }
+}
+
+/** 同步相对路径的安全校验:禁止绝对路径、盘符、空片段与 .. 穿越。 */
+function isValidSyncRelPath(rel: string): boolean {
+    const s = String(rel || "");
+    if (!s || s.startsWith("/") || s.startsWith("\\") || /^[A-Za-z]:/.test(s)) return false;
+    if (s.includes("\0")) return false;
+    return !s.split(/[\\/]/).some(part => !part || part === "..");
+}
+
+const WINDOWS_INVALID_FILENAME_CHARS = /[\x00-\x1f<>:"|?*]/;
+const WINDOWS_RESERVED_NAME_PART = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i;
+
+/**
+ * 校验同步相对路径在 Windows 上是否合法（对齐 Syncthing fs.WindowsInvalidFilename）：
+ * - 任意片段含控制字符或 < > : " | ? * 非法；
+ * - 任意片段以空格/句点结尾非法；
+ * - 任意片段的主名（第一个句点之前，忽略大小写）为 CON/PRN/AUX/NUL/COM0-9/LPT0-9 保留设备名非法。
+ * 返回中文原因；合法返回 null。
+ */
+export function windowsInvalidFilenameReason(rel: string): string | null {
+    const norm = String(rel || "").replace(/\\/g, "/");
+    for (const part of norm.split("/")) {
+        if (!part) continue;
+        const badChar = part.match(WINDOWS_INVALID_FILENAME_CHARS);
+        if (badChar) {
+            const shown = badChar[0] < " " ? `0x${badChar[0].charCodeAt(0).toString(16).padStart(2, "0")}` : badChar[0];
+            return `Windows 文件名非法：路径片段「${part}」含不允许字符 ${shown}`;
+        }
+        if (/[ .]$/.test(part)) {
+            return `Windows 文件名非法：路径片段「${part}」以空格或句点结尾`;
+        }
+        const stem = part.split(".")[0];
+        if (WINDOWS_RESERVED_NAME_PART.test(stem)) {
+            return `Windows 文件名非法：保留设备名「${stem}」`;
+        }
+    }
+    return null;
+}
+
 function formatDiskBytes(n: number): string {
     if (!Number.isFinite(n) || n < 0) return "未知";
     if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)}GB`;
@@ -816,6 +870,10 @@ export interface SyncPlanItem {
 export interface LanSyncReport {
     pushed: string[];
     pulled: string[];
+    /** 重命名捷径：本机直接重命名（旧路径 → 新路径），未重新下载内容 */
+    renamedLocal?: string[];
+    /** 重命名捷径：对端直接重命名（旧路径 → 新路径），未重新上传内容 */
+    renamedRemote?: string[];
     deletedRemote: string[];
     remoteDeleted: string[];   // 对端已删除但本地保留,仅报告
     /** 本轮忽略的其他端删除（本端保留并记为对端已删除，不自动回传） */
@@ -848,7 +906,7 @@ export interface LanSyncReport {
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
+    return {pushed: [], pulled: [], renamedLocal: [], renamedRemote: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
 }
 
 // ===== 批量删除保护：待确认项持久化（库外 local-state） =====
@@ -1601,6 +1659,48 @@ async function ensureParentDirsAsync(f: any, pathMod: any, absFile: string): Pro
     try { await f.promises.mkdir(dir, {recursive: true}); } catch { await f.mkdirSync(dir, {recursive: true}); }
 }
 
+/**
+ * 原生文件系统重命名（不覆盖已有目标）：
+ * - 目标不存在：直接 rename，连同父目录按需创建；
+ * - 目标存在但 realpath 是同一文件（仅大小写/规范化不同的重命名）：允许；
+ * - 目标存在且是另一个文件：拒绝，避免并发创建的同名文件被覆盖；
+ * - Windows/macOS 直接 rename 改大小写失败时，经同目录临时名两步完成，失败尽量回滚。
+ */
+async function renameNativeFile(f: any, pathMod: any, fromAbs: string, toAbs: string): Promise<void> {
+    if (fromAbs === toAbs) return;
+    await ensureParentDirsAsync(f, pathMod, toAbs);
+    let dstExists = false;
+    try {
+        await f.promises.lstat(toAbs);
+        dstExists = true;
+    } catch (e: any) {
+        if (e?.code !== "ENOENT") throw e;
+    }
+    if (dstExists) {
+        let sameEntry = false;
+        try {
+            const [rpFrom, rpTo] = await Promise.all([f.promises.realpath(fromAbs), f.promises.realpath(toAbs)]);
+            const norm = (p: string): string => (syncHostIsWindows() || syncHostIsDarwin()) ? String(p).toLowerCase() : String(p);
+            sameEntry = norm(rpFrom) === norm(rpTo);
+        } catch { /* 无法确认是同一文件时按冲突处理 */ }
+        if (!sameEntry) throw new Error(`目标已存在，跳过重命名: ${pathMod.basename(toAbs)}`);
+    }
+    try {
+        await f.promises.rename(fromAbs, toAbs);
+    } catch (e) {
+        const lowerEq = String(fromAbs).toLowerCase() === String(toAbs).toLowerCase();
+        if (!lowerEq) throw e;
+        const tmp = `${toAbs}.lansync-part-rename-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        await f.promises.rename(fromAbs, tmp);
+        try {
+            await f.promises.rename(tmp, toAbs);
+        } catch (e2) {
+            try { await f.promises.rename(tmp, fromAbs); } catch { /* 回滚失败保留原错误 */ }
+            throw e2;
+        }
+    }
+}
+
 // ===== 局域网一键更新插件:服务端按需把当前已安装插件目录打成 .syplugin.zip =====
 // 思源内核没有内置 zip 写入器;这里用 Node 自带 zlib 生成标准 ZIP(deflate),
 // 目录结构与 scripts/zip-dist.js 的 package.zip 一致(plugin.json 位于包根)。
@@ -1852,8 +1952,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         if (!agent) return false;
         try {
             const result = await forwardToAgent(agent, {op, rootId, ...args});
-            // 隧道写入/删除也推进版本号,桌面端实时轮询才能看到手机侧的新改动
-            if (op === "write" || op === "delete") touchRootRevision(rootId, true, clientOrigin);
+            // 隧道写入/删除/重命名也推进版本号,桌面端实时轮询才能看到手机侧的新改动
+            if (op === "write" || op === "delete" || op === "rename") touchRootRevision(rootId, true, clientOrigin);
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -1866,9 +1966,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             device: "SiYuan",
             // 本地任务根 + 各 agent 设备上报的根(移动端经隧道接入)
             // chunked 表示该根支持分片/断点续传;agent 需在注册时声明 readRange 能力
+            // windows 表示该根落盘环境是 Windows(用于非法文件名防护);rename 表示支持重命名捷径
             roots: [
-                ...roots.map(r => ({id: r.id, name: r.name, chunked: true})),
-                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: r.chunked === true, ip: r.ip || ""})),
+                ...roots.map(r => ({id: r.id, name: r.name, chunked: true, rename: true, windows: syncHostIsWindows()})),
+                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: r.chunked === true, rename: r.rename === true, windows: r.windows === true, ip: r.ip || ""})),
             ],
         });
         return;
@@ -2479,6 +2580,35 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         }
         return;
     }
+    // 重命名捷径:客户端把本机已改名的新路径直接通知对端改名,避免「删旧 + 整份重传新」
+    if (pathname === "/api/lan-sync/rename" && req.method === "POST") {
+        try {
+            const body = await readJsonBody(req, res);
+            const rootId = String(body.rootId || "");
+            const fromRel = String(body.from ?? body.path ?? "");
+            const toRel = String(body.to ?? body.newPath ?? "");
+            if (await tryAgentRoute("rename", rootId, {from: fromRel, to: toRel})) return;
+            const abs = findRoot(rootId);
+            if (!abs || !isValidSyncRelPath(fromRel) || !isValidSyncRelPath(toRel) || fromRel === toRel) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            const nreq = reqNode();
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            const fromAbs = pathMod.join(abs, fromRel);
+            const toAbs = pathMod.join(abs, toRel);
+            await renameNativeFile(f, pathMod, fromAbs, toAbs);
+            const st: any = await f.promises.stat(toAbs);
+            touchRootRevision(rootId, true, clientOrigin);
+            detailLog(netTaskId(rootId), "net", "net:rename",
+                `对端重命名 ${fromRel} → ${toRel}`, {rel: toRel, data: {原路径: fromRel, 新路径: toRel}});
+            json(res, 200, {ok: true, size: st.size, mtimeMs: st.mtimeMs});
+        } catch (e) {
+            json(res, 500, {error: String((e as Error)?.message || e)});
+        }
+        return;
+    }
     // ---- 局域网实时协作（CRDT 文本合并）----
     if (pathname === "/api/lan-sync/collab/pull" && req.method === "GET") {
         const rootId = String(query.get("rootId") || "");
@@ -2622,6 +2752,8 @@ function compactReportSummary(report: any): Record<string, any> {
     return {
         pushed: count("pushed"),
         pulled: count("pulled"),
+        renamedLocal: count("renamedLocal"),
+        renamedRemote: count("renamedRemote"),
         deletedRemote: count("deletedRemote"),
         deletedLocal: count("deletedLocal"),
         ignoredRemoteDeletes: count("ignoredRemoteDeletes"),
@@ -3237,7 +3369,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
 
 export interface LanPingResult {
     device: string;
-    roots: Array<{id: string; name: string; chunked?: boolean}>;
+    roots: Array<{id: string; name: string; chunked?: boolean; rename?: boolean; windows?: boolean}>;
 }
 
 // 网络抖动重试:只对瞬时错误(5xx/超时/连接重置)退避重试,
@@ -3597,6 +3729,23 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
         return;
     }
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
+}
+
+async function lanRename(task: LanSyncTask, fromRel: string, toRel: string): Promise<{size?: number; mtimeMs?: number}> {
+    const agent = localAgentFor(task);
+    if (agent) {
+        const res = await forwardToAgent(agent, {op: "rename", rootId: task.remoteRootId, from: fromRel, to: toRel});
+        touchRootRevision(task.remoteRootId, true, localClientInstanceId);
+        return {size: res?.size !== undefined ? Number(res.size) : undefined, mtimeMs: Number(res?.mtimeMs) || undefined};
+    }
+    const res = await remoteJson(
+        task,
+        "/api/lan-sync/rename",
+        "POST",
+        JSON.stringify({rootId: task.remoteRootId, from: fromRel, to: toRel}),
+        30000,
+    );
+    return {size: res?.size !== undefined ? Number(res.size) : undefined, mtimeMs: Number(res?.mtimeMs) || undefined};
 }
 
 // ===== 隧道分块写入的客户端 =====
@@ -4079,6 +4228,8 @@ interface SyncFs {
     stat(root: string, rel: string): Promise<FileMeta | null>;
     /** 删除单个本机文件(仅在用户确认“云端已删 → 删除本机”时调用) */
     remove?(root: string, rel: string): Promise<void>;
+    /** 重命名本机文件(参考 Syncthing rename shortcut；不覆盖已有目标) */
+    rename?(root: string, fromRel: string, toRel: string): Promise<void>;
     /**
      * 直接用字节写文件(内核后端:直接建 Blob,省掉 base64 那一份额外内存)。
      * 手机接收大文件时全靠它:100MB 的文件走 base64 会多出 ~133MB 字符串,
@@ -4351,6 +4502,12 @@ const nativeSyncFs: SyncFs = {
             isDir = f.statSync(full).isDirectory();
         } catch { /* 已不存在,交给 deleteToTrash 报错 */ }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
+    },
+    async rename(root: string, fromRel: string, toRel: string): Promise<void> {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        await renameNativeFile(f, pathMod, pathMod.join(root, fromRel), pathMod.join(root, toRel));
     },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
         const nreq = reqNode();
@@ -4780,6 +4937,26 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     if (!root) throw new Error(`任务「${taskId}」没有配置本机目录`);
     // 共享文件夹本机任务走共享存储桥接,其余移动端任务走内核 API
     const localFs = isSharedStoragePath(root) ? sharedSyncFs : kernelSyncFs;
+    // 对端发起重命名捷径:直接在本机把旧路径改名到新路径,不重新传输整份文件内容
+    if (op === "rename") {
+        const fromRel = String(args?.from ?? "");
+        const toRel = String(args?.to ?? "");
+        if (!isValidSyncRelPath(fromRel) || !isValidSyncRelPath(toRel) || fromRel === toRel) {
+            throw new Error("参数无效");
+        }
+        try {
+            if (!localFs.rename) throw new Error("当前设备不支持重命名");
+            await localFs.rename(root, fromRel, toRel);
+            const st = await localFs.stat(root, toRel);
+            return {
+                ok: true,
+                size: st && sizeKnown(st.size) ? st.size : SIZE_UNKNOWN,
+                mtimeMs: st?.mtimeMs || 0,
+            };
+        } catch (e) {
+            throw new Error(`rename ${fromRel} → ${toRel} → ${(e as Error)?.message || e}`);
+        }
+    }
     let rel = "";
     if (op === "list") {
         try {
@@ -5551,11 +5728,36 @@ const kernelSyncFs: SyncFs = {
         }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
+    async rename(root: string, fromRel: string, toRel: string): Promise<void> {
+        if (fromRel === toRel) return;
+        await kernelEnsureDirs(root, toRel);
+        const fromFull = joinPath(root, fromRel);
+        const toFull = joinPath(root, toRel);
+        const first = await kernelRenamePath(fromFull, toFull);
+        if (first.code === 0) return;
+        // 内核 renameFile 在部分场景（仅大小写重命名等）会失败:经同目录临时名两步重命名
+        const tmpFull = `${toFull}.lansync-part-rename-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        const step1 = await kernelRenamePath(fromFull, tmpFull);
+        if (step1.code !== 0) throw new Error(`重命名失败: ${first.msg || step1.msg}`);
+        const step2 = await kernelRenamePath(tmpFull, toFull);
+        if (step2.code !== 0) {
+            try { await kernelRenamePath(tmpFull, fromFull); } catch { /* 回滚失败保留原错误 */ }
+            throw new Error(`重命名失败: ${step2.msg}`);
+        }
+    },
 };
 
 // ===== 共享文件夹后端(Android 共享存储:shared://...) =====
 // 移动端把同步数据落到公共目录(如 shared://Download/SiYuan):文件经 JSAndroid 桥接读写,
 // 分块传输 + 断点续传与原生后端一致,其它 App / 电脑(模拟器共享目录)也能直接看到。
+async function sharedEnsureParentDirs(vRoot: string, rel: string): Promise<void> {
+    const segs = rel.split("/").slice(0, -1).filter(Boolean);
+    let cur = "";
+    for (const seg of segs) {
+        cur = cur ? `${cur}/${seg}` : seg;
+        try { await sharedMkdir(joinPath(vRoot, cur)); } catch { /* 已存在或并发创建 */ }
+    }
+}
 function sharedPartRelPath(rel: string, total: number, mtimeMs: number): string {
     return rel + `.lansync-part-${total}-${Math.round(mtimeMs || 0)}`;
 }
@@ -5732,6 +5934,20 @@ const sharedSyncFs: SyncFs = {
             isDir = !!st?.isDir;
         } catch { /* 按文件处理 */ }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
+    },
+    async rename(root: string, fromRel: string, toRel: string): Promise<void> {
+        if (fromRel === toRel) return;
+        await sharedEnsureParentDirs(root, toRel);
+        const fromFull = joinPath(root, fromRel);
+        const toFull = joinPath(root, toRel);
+        try {
+            const cur = await sharedStat(toFull);
+            if (cur?.exists) throw new Error(`目标已存在，跳过重命名: ${toRel}`);
+        } catch (e: any) {
+            if (!/目标已存在/.test(String(e?.message || e))) { /* 目标不存在时 stat 可能抛错,继续重命名 */ }
+            else throw e;
+        }
+        await sharedRename(fromFull, toFull);
     },
     async readRangeBytes(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}> {
         const {bytes, total} = await sharedReadRange(joinPath(root, rel), offset, length);
@@ -6015,6 +6231,8 @@ export interface RemoteFs {
     write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
     /** 删除远端文件;返回远端对象 id(若后端提供),供回收站记录恢复线索 */
     remove(rel: string): Promise<string | void>;
+    /** 重命名远端文件(重命名捷径;旧对端无此能力时不设置,引擎回退删旧+重传) */
+    rename?(fromRel: string, toRel: string): Promise<{size?: number; mtimeMs?: number}>;
     // ===== 分片/断点续传(后端不支持时引擎回退整文件) =====
     readRange?(rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}>;
     /** 单文件体积(可选)。设备隧道用它补上内核 readDir 缺失的 size */
@@ -6083,6 +6301,12 @@ export interface ThreeWaySyncOptions {
     disableFsync?: boolean;
     /** 假定文件系统大小写敏感；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖（参考 Syncthing CaseSensitiveFS） */
     caseSensitiveFS?: boolean;
+    /** 本机落盘环境是否为 Windows（非法文件名防护；缺省按当前进程平台判断） */
+    localIsWindows?: boolean;
+    /** 对端落盘环境是否为 Windows（由 ping 根能力声明；旧对端未知按 false） */
+    remoteIsWindows?: boolean;
+    /** 对端是否声明支持 /api/lan-sync/rename 或 agent rename（旧对端回退删除+重传） */
+    remoteSupportsRename?: boolean;
     /** 将 Windows junction 当目录扫描（参考 Syncthing JunctionsAsDirs） */
     junctionsAsDirs?: boolean;
     /** 自动规范化非规范文件名（参考 Syncthing AutoNormalize；默认关闭，LAN 任务默认开启） */
@@ -6964,6 +7188,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         (report.skippedDetail ||= []).push({rel, reason});
     };
     const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
+    const remoteIsWindows = opts.remoteIsWindows === true;
+    const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
     // 仅拉取还原本地更改：真正成功拉取/覆盖本机的路径在收尾时并入 report.revertedLocal
     const revertPullCandidates: string[] = [];
     const finalizeRevertReport = (): void => {
@@ -7135,22 +7362,6 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (allowPath(rel)) remoteMap[rel] = st;
     }
 
-    // 大小写冲突先于比对处理：命中路径从两侧清单同时移除并记入 conflicts，
-    // 既不覆盖本端已有文件，也不把本端路径当成「对端已删除」跟随删除。
-    const caseConflicts = findLanCaseConflicts(local, remoteMap, caseSensitiveFS);
-    for (const group of caseConflicts) {
-        for (const rel of group.rels) {
-            const l = local[rel];
-            const r = remoteMap[rel];
-            delete local[rel];
-            delete remoteMap[rel];
-            report.conflicts.push(rel);
-            plan(rel, "conflict", l, r, group.reason);
-            detailLog(taskId, "warn", "case-conflict", group.reason, {rel, data: {本端: l?.size, 远端: r?.size}});
-        }
-        onProgress?.(group.reason);
-    }
-
     onProgress?.("比对差异...");
     let baseline: Record<string, BaselineEntry> = baselineAll[taskId] || {};
     // 基线只对“同一个本端根 + 同一个远端根”成立。换目录后继续沿用旧基线，
@@ -7177,6 +7388,77 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 旧格式(地址|共享根)仅升级成规范身份,不重置基线
         prevScope.remoteIdentity = scope.remoteIdentity;
         await saveBaselineScopes(plugin);
+    }
+    // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
+    // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
+    const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
+    const mtWindow = Math.max(0, Number(modTimeWindowMs) || 0);
+    const mtimeDiffers = (a: number, b: number): boolean => {
+        if (mtWindow <= 0) return a !== b;
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return a !== b;
+        return Math.abs(a - b) > mtWindow;
+    };
+    const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
+        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime);
+    const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
+        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime);
+    const baselineSidesAgree = (b: BaselineEntry): boolean => {
+        if (b.localHash && b.remoteHash) return b.localHash === b.remoteHash;
+        return !(sizeKnown(b.size) && sizeKnown(b.remoteSize) && b.size !== b.remoteSize);
+    };
+    const baselineLocalMatches = (l: FileMeta, b: BaselineEntry): boolean => {
+        if (l.hash && b.localHash) return l.hash === b.localHash;
+        return !sizeDiffers(l.size, b.size) && l.mtimeMs > 0 && b.localMtime > 0 && !mtimeDiffers(l.mtimeMs, b.localMtime);
+    };
+    const baselineRemoteMatches = (r: FileMeta, b: BaselineEntry): boolean => {
+        if (r.hash && b.remoteHash) return r.hash === b.remoteHash;
+        return !sizeDiffers(r.size, b.remoteSize) && r.mtimeMs > 0 && b.remoteMtime > 0 && !mtimeDiffers(r.mtimeMs, b.remoteMtime);
+    };
+
+    // 大小写冲突先于比对处理：命中路径从两侧清单同时移除并记入 conflicts，
+    // 既不覆盖本端已有文件，也不把本端路径当成「对端已删除」跟随删除。
+    // 例外：基线证明两侧是同一个文件、仅一侧改了大小写时，放行给后面的重命名捷径处理，
+    // 否则 Windows/macOS 的仅大小写改名会被误判成大小写冲突而卡死。
+    const caseConflicts = findLanCaseConflicts(local, remoteMap, caseSensitiveFS);
+    for (const group of caseConflicts) {
+        const localNames = group.rels.filter(rel => !!local[rel]);
+        const remoteNames = group.rels.filter(rel => !!remoteMap[rel]);
+        if (localNames.length === 1 && remoteNames.length === 1
+            && localNames[0] !== remoteNames[0]
+            && localNames[0].toLowerCase() === remoteNames[0].toLowerCase()) {
+            const lName = localNames[0];
+            const rName = remoteNames[0];
+            const bL = baseline[lName];
+            const bR = baseline[rName];
+            const canCaseRename = !forcedPath(lName) && !forcedPath(rName)
+                && !choices?.[lName] && !choices?.[rName];
+            let caseOnlyRename = false;
+            if (canCaseRename && bR && !bL && baselineSidesAgree(bR)) {
+                // 本机只改了大小写：远端仍是基线旧名且未改，本机新名内容等于基线旧内容
+                caseOnlyRename = baselineLocalMatches(local[lName], bR)
+                    && !remoteChangedOf(remoteMap[rName], bR);
+            } else if (canCaseRename && bL && !bR && baselineSidesAgree(bL)) {
+                // 远端只改了大小写：本机仍是基线旧名且未改，远端新名内容等于基线旧内容
+                caseOnlyRename = !localChangedOf(local[lName], bL)
+                    && baselineRemoteMatches(remoteMap[rName], bL);
+            }
+            if (caseOnlyRename) {
+                detailLog(taskId, "info", "case-only-rename",
+                    `检测到仅大小写改名：${rName} → ${lName}（交由重命名捷径处理）`,
+                    {rel: lName, data: {本端: lName, 远端: rName}});
+                continue;
+            }
+        }
+        for (const rel of group.rels) {
+            const l = local[rel];
+            const r = remoteMap[rel];
+            delete local[rel];
+            delete remoteMap[rel];
+            report.conflicts.push(rel);
+            plan(rel, "conflict", l, r, group.reason);
+            detailLog(taskId, "warn", "case-conflict", group.reason, {rel, data: {本端: l?.size, 远端: r?.size}});
+        }
+        onProgress?.(group.reason);
     }
     // 安全阀：本地扫描为空/只剩极少数文件但基线仍有一大批条目，最可能是
     // 移动端路径错、目录未就绪，或任务换过本端根。若继续按三方比对，会把
@@ -7210,19 +7492,6 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             scheduleBaselineSave(plugin, baselineFlushMs);
         }
     };
-    // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
-    // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
-    const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
-    const mtWindow = Math.max(0, Number(modTimeWindowMs) || 0);
-    const mtimeDiffers = (a: number, b: number): boolean => {
-        if (mtWindow <= 0) return a !== b;
-        if (!Number.isFinite(a) || !Number.isFinite(b)) return a !== b;
-        return Math.abs(a - b) > mtWindow;
-    };
-    const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
-        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime);
-    const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
-        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime);
     // 未改动/跳过时顺手把补算出来的哈希写进基线(旧基线升级后下一轮即可走哈希)
     const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => ({
         ...b,
@@ -7295,6 +7564,222 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ignoredStore.tasks[taskId] = ignoredTaskMap;
         ignoredDirty = true;
     };
+    // ===== 重命名捷径 + Windows 非法文件名防护（对齐 Syncthing folder_sendrecv.go processNeeded）=====
+    // 文件在某一侧改名后，旧路径看起来像删除、新路径看起来像完整新增。若两侧内容与基线一致，
+    // 直接在本机/对端 rename 即可，避免「删旧 + 整份重传/重下」；同时把这类成对路径排除在
+    // 批量删除保护之外，避免一次批量改名被误判成大量删除。
+    const windowsBlocked = new Map<string, string>();
+    const renameDone = new Set<string>();
+    // 成对改名路径（即使对端不支持 rename、回退成删旧+传新，也应该算改名而不是批量删除）
+    const renamePairPaths = new Set<string>();
+    interface RenameShortcut {
+        oldRel: string;
+        newRel: string;
+        kind: "local" | "remote";
+        oldBase: BaselineEntry;
+        localMeta?: FileMeta;
+        remoteMeta?: FileMeta;
+    }
+    const renameShortcuts: RenameShortcut[] = [];
+    const renameContentKey = (size: number, mtimeMs: number): string => {
+        if (!(mtimeMs > 0)) return "";
+        return `${sizeKnown(size) ? Math.trunc(size) : "?"}|${Math.trunc(mtimeMs)}`;
+    };
+    const renameBaselineKeys = (size: number, mtimeMs: number): string[] => {
+        const exact = renameContentKey(size, mtimeMs);
+        if (!exact) return [];
+        // 内核扫描可能拿不到新文件的体积(未知),用 mtime 键兜底仍能识别改名
+        const unknownSize = `?|${Math.trunc(mtimeMs)}`;
+        return exact === unknownSize ? [exact] : [exact, unknownSize];
+    };
+    if (!preserveFilteredBaseline) {
+        const canRenamePair = (rel: string): boolean =>
+            !!rel && allowPath(rel) && !forcedPath(rel) && !choices?.[rel] && !ignoredTaskMap[rel];
+        const claimed = new Set<string>();
+        const addKey = (map: Map<string, string[]>, key: string, rel: string): void => {
+            const list = map.get(key);
+            if (list) list.push(rel);
+            else map.set(key, [rel]);
+        };
+        const pullOldByKey = new Map<string, string[]>();
+        const pushOldByKey = new Map<string, string[]>();
+        for (const [rel, b] of Object.entries(baseline)) {
+            if (!canRenamePair(rel) || !baselineSidesAgree(b)) continue;
+            if (!(b.localMtime > 0) || !(b.remoteMtime > 0)) continue;
+            const l = local[rel];
+            const r = remoteMap[rel];
+            if (pullable && l && !r && !localChangedOf(l, b)) {
+                for (const key of renameBaselineKeys(b.remoteSize, b.remoteMtime)) addKey(pullOldByKey, key, rel);
+            }
+            if (pushable && !l && r && !remoteChangedOf(r, b)) {
+                for (const key of renameBaselineKeys(b.size, b.localMtime)) addKey(pushOldByKey, key, rel);
+            }
+        }
+        // 远端改名 → 本机直接 rename(不重新下载)
+        if (pullable) {
+            for (const rel of Object.keys(remoteMap).sort()) {
+                if (claimed.has(rel) || local[rel] || baseline[rel] || !canRenamePair(rel)) continue;
+                const rNew = remoteMap[rel];
+                const key = renameContentKey(rNew.size, rNew.mtimeMs);
+                const candidates = key ? pullOldByKey.get(key) : undefined;
+                if (!candidates?.length) continue;
+                for (const oldRel of candidates) {
+                    if (claimed.has(oldRel)) continue;
+                    const lOld = local[oldRel];
+                    const rOld = remoteMap[oldRel];
+                    const bOld = baseline[oldRel];
+                    if (!lOld || rOld || !bOld || !baselineSidesAgree(bOld) || !canRenamePair(oldRel)) continue;
+                    if (localChangedOf(lOld, bOld) || !baselineRemoteMatches(rNew, bOld)) continue;
+                    claimed.add(oldRel);
+                    claimed.add(rel);
+                    const winReason = windowsInvalidFilenameReason(rel);
+                    if (localIsWindows && winReason) {
+                        const why = `远端重命名为 Windows 不兼容文件名「${rel}」：${winReason}；本机保留旧文件「${oldRel}」`;
+                        windowsBlocked.set(oldRel, why);
+                        windowsBlocked.set(rel, why);
+                        break;
+                    }
+                    renamePairPaths.add(oldRel);
+                    renamePairPaths.add(rel);
+                    renameShortcuts.push({oldRel, newRel: rel, kind: "local", oldBase: bOld, localMeta: lOld, remoteMeta: rNew});
+                    break;
+                }
+            }
+        }
+        // 本机改名 → 对端直接 rename(不重新上传;仅对声明支持 rename 的新版对端开启)
+        if (pushable) {
+            for (const rel of Object.keys(local).sort()) {
+                if (claimed.has(rel) || remoteMap[rel] || baseline[rel] || !canRenamePair(rel)) continue;
+                const lNew = local[rel];
+                const key = renameContentKey(lNew.size, lNew.mtimeMs);
+                const candidates = key ? pushOldByKey.get(key) : undefined;
+                if (!candidates?.length) continue;
+                for (const oldRel of candidates) {
+                    if (claimed.has(oldRel)) continue;
+                    const lOld = local[oldRel];
+                    const rOld = remoteMap[oldRel];
+                    const bOld = baseline[oldRel];
+                    if (lOld || !rOld || !bOld || !baselineSidesAgree(bOld) || !canRenamePair(oldRel)) continue;
+                    if (remoteChangedOf(rOld, bOld) || !baselineLocalMatches(lNew, bOld)) continue;
+                    claimed.add(oldRel);
+                    claimed.add(rel);
+                    const winReason = windowsInvalidFilenameReason(rel);
+                    if (remoteIsWindows && winReason) {
+                        const why = `重命名目标「${rel}」${winReason}；对端为 Windows，未删除对端旧文件「${oldRel}」`;
+                        windowsBlocked.set(oldRel, why);
+                        windowsBlocked.set(rel, why);
+                        break;
+                    }
+                    renamePairPaths.add(oldRel);
+                    renamePairPaths.add(rel);
+                    if (remoteRenameAvailable) {
+                        renameShortcuts.push({oldRel, newRel: rel, kind: "remote", oldBase: bOld, localMeta: lNew, remoteMeta: rOld});
+                    }
+                    // 旧对端不支持 rename：不生成捷径，由主循环按「删旧 + 传新」处理，
+                    // 但成对路径已记入 renamePairPaths，不会被批量删除保护误判。
+                    break;
+                }
+            }
+        }
+    }
+    // 非重命名场景的 Windows 非法文件名防护：对端/本机任一侧是 Windows 时明确跳过并说明原因，
+    // 而不是写入失败后每轮重试（对齐 Syncthing WindowsInvalidFilename 的跳过语义）。
+    if (localIsWindows || remoteIsWindows) {
+        for (const rel of rels) {
+            if (windowsBlocked.has(rel) || !allowPath(rel)) continue;
+            const reason = windowsInvalidFilenameReason(rel);
+            if (!reason) continue;
+            const side = remoteIsWindows && local[rel] ? "对端为 Windows，已跳过上传" : localIsWindows && remoteMap[rel] ? "本机为 Windows，已跳过拉取" : "已跳过";
+            windowsBlocked.set(rel, `${reason}；${side}`);
+        }
+    }
+    // 执行重命名捷径（预演只更新内存计划，不触碰文件）；失败的 pair 不加入 renameDone，
+    // 回退到主循环按普通「删旧 + 同步新」处理，同时仍会被批量删除保护正确统计。
+    const runRenameShortcut = async (sc: RenameShortcut): Promise<boolean> => {
+        const oldBase = sc.oldBase;
+        const localMeta = sc.localMeta || local[sc.newRel] || local[sc.oldRel];
+        const remoteMeta = sc.remoteMeta || remoteMap[sc.newRel] || remoteMap[sc.oldRel];
+        if (!localMeta || !remoteMeta) return false;
+        const oldLocal = local[sc.oldRel];
+        const oldRemote = remoteMap[sc.oldRel];
+        const isLocal = sc.kind === "local";
+        const reasonText = isLocal
+            ? `重命名捷径：${sc.oldRel} → ${sc.newRel}（本机直接重命名，不重新下载）`
+            : `重命名捷径：${sc.oldRel} → ${sc.newRel}（远端直接重命名，不重新上传）`;
+        const makeBaseline = (lMeta: FileMeta, rMeta: FileMeta): BaselineEntry => {
+            const size = sizeKnown(lMeta.size) ? lMeta.size : oldBase.size;
+            const remoteSize = sizeKnown(rMeta.size) ? rMeta.size : oldBase.remoteSize;
+            const localMtime = lMeta.mtimeMs > 0 ? lMeta.mtimeMs : oldBase.localMtime;
+            const remoteMtime = rMeta.mtimeMs > 0 ? rMeta.mtimeMs : oldBase.remoteMtime;
+            return {
+                size,
+                localMtime,
+                remoteSize,
+                remoteMtime,
+                ...(lMeta.hash || oldBase.localHash ? {localHash: lMeta.hash || oldBase.localHash} : {}),
+                ...(rMeta.hash || oldBase.remoteHash ? {remoteHash: rMeta.hash || oldBase.remoteHash} : {}),
+            };
+        };
+        const finish = (lMeta: FileMeta, rMeta: FileMeta): void => {
+            const appliedLocal: FileMeta = {size: sizeKnown(lMeta.size) ? lMeta.size : oldBase.size, mtimeMs: lMeta.mtimeMs > 0 ? lMeta.mtimeMs : oldBase.localMtime, ...(lMeta.hash || oldBase.localHash ? {hash: lMeta.hash || oldBase.localHash} : {})};
+            const appliedRemote: FileMeta = {size: sizeKnown(rMeta.size) ? rMeta.size : oldBase.remoteSize, mtimeMs: rMeta.mtimeMs > 0 ? rMeta.mtimeMs : oldBase.remoteMtime, ...(rMeta.hash ? {hash: rMeta.hash} : {})};
+            plan(sc.newRel, isLocal ? "pull" : "push", appliedLocal, appliedRemote, reasonText);
+            if (isLocal) {
+                report.renamedLocal ||= [];
+                report.renamedLocal.push(`${sc.oldRel} → ${sc.newRel}`);
+                detailLog(taskId, "info", "rename-local-shortcut", `重命名捷径：本机 ${sc.oldRel} → ${sc.newRel}（未重新下载内容）`, {rel: sc.newRel, data: {原路径: sc.oldRel, 新路径: sc.newRel}});
+            } else {
+                report.renamedRemote ||= [];
+                report.renamedRemote.push(`${sc.oldRel} → ${sc.newRel}`);
+                detailLog(taskId, "info", "rename-remote-shortcut", `重命名捷径：对端 ${sc.oldRel} → ${sc.newRel}（未重新上传内容）`, {rel: sc.newRel, data: {原路径: sc.oldRel, 新路径: sc.newRel}});
+            }
+            commit(sc.oldRel, null);
+            commit(sc.newRel, makeBaseline(lMeta, rMeta));
+            clearIgnoredForPath(sc.oldRel);
+            clearIgnoredForPath(sc.newRel);
+            renameDone.add(sc.oldRel);
+            renameDone.add(sc.newRel);
+            onProgress?.(`${isLocal ? "本机" : "对端"}重命名 ${sc.oldRel} → ${sc.newRel}`);
+        };
+        if (preview) {
+            finish(localMeta, remoteMeta);
+            return true;
+        }
+        if (isLocal) {
+            if (!localFs.rename) return false;
+            try {
+                await localFs.rename(localRoot, sc.oldRel, sc.newRel);
+                const st = await localFs.stat(localRoot, sc.newRel);
+                if (!st) throw new Error("重命名后查不到目标文件");
+                finish({...localMeta, ...(sizeKnown(st.size) ? {size: st.size} : {}), ...(st.mtimeMs > 0 ? {mtimeMs: st.mtimeMs} : {})}, remoteMeta);
+                return true;
+            } catch (e) {
+                if (isTransientSyncError(e)) throw e;
+                detailLog(taskId, "warn", "rename-local-fallback", `重命名捷径失败，回退普通同步: ${(e as Error)?.message || e}`, {rel: sc.oldRel, data: {新路径: sc.newRel}});
+                return false;
+            }
+        }
+        if (!remote.rename) return false;
+        try {
+            const res = await remote.rename(sc.oldRel, sc.newRel);
+            const rNewSize = res?.size !== undefined && sizeKnown(Number(res.size)) ? Number(res.size) : remoteMeta.size;
+            const rNewMtime = Number(res?.mtimeMs) > 0 ? Number(res.mtimeMs) : remoteMeta.mtimeMs;
+            if (sizeKnown(rNewSize) && sizeKnown(localMeta.size) && rNewSize !== localMeta.size) {
+                throw new Error(`重命名后体积不一致(${rNewSize} ≠ ${localMeta.size})`);
+            }
+            finish(localMeta, {...remoteMeta, ...(sizeKnown(rNewSize) ? {size: rNewSize} : {}), ...(rNewMtime > 0 ? {mtimeMs: rNewMtime} : {})});
+            return true;
+        } catch (e) {
+            if (isTransientSyncError(e)) throw e;
+            detailLog(taskId, "warn", "rename-remote-fallback", `远端重命名捷径失败，回退普通同步: ${(e as Error)?.message || e}`, {rel: sc.oldRel, data: {新路径: sc.newRel}});
+            return false;
+        }
+    };
+    for (let i = 0; i < renameShortcuts.length; i++) {
+        if (aborted()) break;
+        if (i > 0 && i % 20 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+        await runRenameShortcut(renameShortcuts[i]);
+    }
     const ancestorsOf = (rel: string): string[] => {
         const parts = rel.split("/");
         const out: string[] = [];
@@ -7309,6 +7794,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const candidates = new Set<string>();
         for (const rel of Object.keys(baseline)) {
             if (!allowPath(rel) || forcedPath(rel) || ignoredTaskMap[rel]) continue;
+            if (renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
             const l = local[rel];
             const r = remoteMap[rel];
             const b = baseline[rel];
@@ -7325,7 +7811,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
             const blockedDirs = new Set<string>();
             for (const [rel, b] of Object.entries(baseline)) {
-                if (!allowPath(rel)) continue;
+                if (!allowPath(rel) || renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 if (everRemote && !candidates.has(rel)) {
                     for (const d of ancestorsOf(rel)) blockedDirs.add(d);
@@ -7355,6 +7841,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (!preserveFilteredBaseline) {
         for (const rel of rels) {
             if (!allowPath(rel) || forcedPath(rel)) continue;
+            if (renameDone.has(rel) || renamePairPaths.has(rel) || windowsBlocked.has(rel)) continue;
             const l = local[rel];
             const r = remoteMap[rel];
             const b = baseline[rel];
@@ -8168,6 +8655,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const l = local[rel];
         const r = remoteMap[rel];
         const b = baseline[rel];
+        // Windows 非法文件名 / 重命名目标不兼容:明确跳过，保留两侧原状与基线
+        const winSkip = windowsBlocked.get(rel);
+        if (winSkip) {
+            plan(rel, "skip", l, r, winSkip);
+            skipRel(rel, winSkip);
+            continue;
+        }
+        // 已由重命名捷径处理的旧路径与新路径不再进入普通推送/拉取/删除分支
+        if (renameDone.has(rel)) continue;
         // 批量删除保护挂起：不删除、不更新基线，等用户确认后重跑
         const held = holdDeletes.get(rel);
         if (held) {
@@ -9175,11 +9671,12 @@ function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean):
     const ignoredCount = report.ignoredRemoteDeletes?.length || 0;
     const receiveOnlyCount = (report.localChanges?.length || 0) + (report.localAdditions?.length || 0) + (report.localDeletions?.length || 0);
     const revertedCount = report.revertedLocal?.length || 0;
-    const total = report.pushed.length + report.pulled.length + report.skipped.length + ignoredCount;
+    const renamedCount = (report.renamedLocal?.length || 0) + (report.renamedRemote?.length || 0);
+    const total = report.pushed.length + report.pulled.length + renamedCount + report.skipped.length + ignoredCount;
     const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
     detailLog(taskId, "info", "run-done",
-        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${receiveOnlyCount ? ` · 仅拉取本机改动保护 ${receiveOnlyCount}` : ""}${revertedCount ? ` · 还原本地更改 ${revertedCount}` : ""}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
-        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length, 仅拉取保护: receiveOnlyCount, 还原: revertedCount}});
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length}${renamedCount ? ` · 重命名 ${renamedCount}` : ""} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${receiveOnlyCount ? ` · 仅拉取本机改动保护 ${receiveOnlyCount}` : ""}${revertedCount ? ` · 还原本地更改 ${revertedCount}` : ""}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length, 仅拉取保护: receiveOnlyCount, 还原: revertedCount, 本机重命名: report.renamedLocal?.length || 0, 远端重命名: report.renamedRemote?.length || 0}});
     if (preview) return;
 
     // 结构化明细优先;老报告只有「路径(原因)」整串,这里按计划里的跳过路径反拆,
@@ -9244,6 +9741,7 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
         },
         write: async (rel, dataBase64, mtimeMs) => await withRetry(() => lanWrite(task, rel, dataBase64, mtimeMs)),
         remove: (rel) => withRetry(() => lanDelete(task, rel)),
+        rename: (fromRel, toRel) => withRetry(() => lanRename(task, fromRel, toRel)),
         // 设备隧道:问对端要单文件真实体积(内核 readDir 不带 size)
         stat: async (rel) => {
             const agent = localAgentFor(task);
@@ -9665,6 +10163,9 @@ async function runLanSyncTaskCore(
             })(),
             choices: options?.choices,
             conflictStrategy: options?.conflictStrategy,
+            localIsWindows: syncHostIsWindows(),
+            remoteIsWindows: remoteRoot.windows === true,
+            remoteSupportsRename: remoteRoot.rename === true,
             signal: options?.signal,
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,
@@ -9726,6 +10227,8 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     };
     push("推送远端", report.pushed);
     push("拉取本地", report.pulled);
+    push("本机重命名(捷径，未重新下载)", report.renamedLocal || []);
+    push("远端重命名(捷径，未重新上传)", report.renamedRemote || []);
     push("已提交远端删除", report.deletedRemote);
     push("远端已删除(本地保留)", report.remoteDeleted);
     push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);

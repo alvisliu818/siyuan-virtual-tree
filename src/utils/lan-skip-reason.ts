@@ -2,10 +2,11 @@
 // 详细日志和历史记录都会同时出现「超过单文件上限」「写入失败」「删除墓碑」等
 // 完全不同性质的原因;只把原始字符串堆给用户,既看不出重点,也没法归并。
 // 这里用同一套归类,日志页签的汇总、历史记录的分组都用它,避免两处口径不一致。
-export type LanSkipCategory = "limit" | "write" | "tombstone" | "user" | "conflict" | "delete" | "read" | "baseline" | "other";
+export type LanSkipCategory = "limit" | "filename" | "write" | "tombstone" | "user" | "conflict" | "delete" | "read" | "baseline" | "other";
 
 export function lanSkipCategory(reason: string): LanSkipCategory {
     const s = String(reason || "");
+    if (/Windows\s*(文件名|保留设备名|不兼容)|保留设备名/i.test(s)) return "filename";
     if (/超过(单文件)?上限|文件过大|too large/i.test(s)) return "limit";
     if (/墓碑|tombstone/i.test(s)) return "tombstone";
     if (/用户跳过|手动跳过/i.test(s)) return "user";
@@ -21,6 +22,7 @@ export function lanSkipCategory(reason: string): LanSkipCategory {
 
 const LABELS: Record<LanSkipCategory, string> = {
     limit: "超过单文件上限",
+    filename: "Windows 文件名不兼容",
     write: "写入/传输失败",
     tombstone: "删除墓碑",
     user: "用户跳过",
@@ -38,6 +40,7 @@ export function lanSkipCategoryLabel(cat: LanSkipCategory): string {
 /** 面板状态行用的更短标签：跳过 25(失败 21 · 超限 4) */
 const SHORT_LABELS: Record<LanSkipCategory, string> = {
     limit: "超限",
+    filename: "文件名",
     write: "失败",
     tombstone: "墓碑",
     user: "用户跳过",
@@ -59,7 +62,7 @@ export interface LanSkipDetail {
 
 // 原因常见开头。路径本身可能带括号（如 `xxx (2).py`），所以不能简单用
 // 最后一个右括号反推；从右往左找「括号里的内容像原因」的那一个。
-const REASON_PREFIX = /^(推送失败|拉取失败|写入|读取|删除|超过|墓碑|用户跳过|当前文件后端|本地已删除|保留|仅拉取|自动合并|冲突|校验|路径非法|重新上传|拉取未完成|未知|同步)/;
+const REASON_PREFIX = /^(推送失败|拉取失败|写入|读取|删除|超过|墓碑|用户跳过|当前文件后端|本地已删除|保留|仅拉取|自动合并|冲突|校验|路径非法|重新上传|拉取未完成|未知|同步|Windows|重命名)/;
 
 /** 把历史记录里的 `路径(原因)` 拆开，兼容路径中带括号/中文括号的情况。 */
 export function splitSkipEntry(text: string): LanSkipDetail {
@@ -125,7 +128,7 @@ export function lanSkipCompactSummary(reasons: string[]): string {
         const cat = lanSkipCategory(reason);
         counts.set(cat, (counts.get(cat) || 0) + 1);
     }
-    const order: LanSkipCategory[] = ["write", "limit", "tombstone", "conflict", "delete", "read", "baseline", "user", "other"];
+    const order: LanSkipCategory[] = ["write", "filename", "limit", "tombstone", "conflict", "delete", "read", "baseline", "user", "other"];
     return order
         .filter(cat => counts.has(cat))
         .map(cat => `${lanSkipShortLabel(cat)} ${counts.get(cat)}`)
@@ -140,7 +143,7 @@ export function lanSkipCategorySummary(reasons: string[]): string {
         counts.set(cat, (counts.get(cat) || 0) + 1);
     }
     // 固定顺序,避免同一批数据每次渲染顺序不同
-    const order: LanSkipCategory[] = ["write", "limit", "tombstone", "conflict", "delete", "read", "baseline", "user", "other"];
+    const order: LanSkipCategory[] = ["write", "filename", "limit", "tombstone", "conflict", "delete", "read", "baseline", "user", "other"];
     return order
         .filter(cat => counts.has(cat))
         .map(cat => `${lanSkipCategoryLabel(cat)} ${counts.get(cat)}`)
