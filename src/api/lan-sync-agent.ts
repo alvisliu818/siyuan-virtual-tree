@@ -195,6 +195,8 @@ export interface AgentEntry {
     deviceId?: string;
     conn: WsServerConn;
     roots: Array<{id: string; name: string}>;
+    /** agent 声明的隧道能力(如 readRange: 支持按偏移分片拉取大文件) */
+    caps?: string[];
     /** 对端连进来时的源地址(手机在局域网里的 IP),用来在面板上显示「对端地址」 */
     ip?: string;
     /** 移动端临时接收登记:开启时由服务端按临时令牌把 /temp/* 转发给该 agent */
@@ -238,6 +240,8 @@ export interface AgentRoot {
     /** 对端(手机/平板)在局域网里的 IP */
     ip?: string;
     device?: string;
+    /** 该 agent 是否支持分片拉取(旧版手机未声明时为 false,不能误走分片) */
+    chunked?: boolean;
 }
 
 // 所有 agent 上报的共享根(ping 时与 server 本地根聚合)
@@ -245,7 +249,8 @@ export function agentRootsAll(): AgentRoot[] {
     // 同一设备重连时旧连接可能尚未触发 onClose,按 rootId 去重且以最新连接为准
     const byId = new Map<string, AgentRoot>();
     for (const a of agents.values()) {
-        for (const r of a.roots) byId.set(r.id, {...r, ip: a.ip, device: a.device});
+        const chunked = Array.isArray(a.caps) && a.caps.includes("readRange");
+        for (const r of a.roots) byId.set(r.id, {...r, ip: a.ip, device: a.device, chunked});
     }
     return Array.from(byId.values());
 }
@@ -290,9 +295,11 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             ? 600000
             : opName === "write" || opName === "read"
                 ? 90000
-                : opName === "tempUpload"
-                    ? 180000
-                    : 60000;
+                : opName === "readRange"
+                    ? 300000
+                    : opName === "tempUpload"
+                        ? 180000
+                        : 60000;
         const reqId = ++fwdSeq;
         const timer = setTimeout(() => {
             pendingFwd.delete(reqId);
@@ -339,6 +346,7 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string)
     if (msg.type === "register") {
         entry.device = String(msg.device || "agent");
         entry.deviceId = String(msg.deviceId || "");
+        entry.caps = Array.isArray(msg.caps) ? msg.caps.map((c: any) => String(c)) : [];
         entry.roots = Array.isArray(msg.roots)
             ? msg.roots.filter((r: any) => r && typeof r.id === "string").map((r: any) => ({id: String(r.id), name: String(r.name || r.id)}))
             : [];
@@ -816,6 +824,7 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
         type: "register",
         device: cfg.device || "设备",
         deviceId: cfg.deviceId || "",
+        caps: ["readRange"],
         roots,
         temp: {
             enabled: tempEnabled && !!tempToken,

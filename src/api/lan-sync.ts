@@ -1070,10 +1070,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         json(res, 200, {
             device: "SiYuan",
             // 本地任务根 + 各 agent 设备上报的根(移动端经隧道接入)
-            // chunked 表示该根支持分片/断点续传;设备隧道仍是整文件转发
+            // chunked 表示该根支持分片/断点续传;agent 需在注册时声明 readRange 能力
             roots: [
                 ...roots.map(r => ({id: r.id, name: r.name, chunked: true})),
-                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: false, ip: r.ip || ""})),
+                ...agentRootsAll().map(r => ({id: r.id, name: r.name, chunked: r.chunked === true, ip: r.ip || ""})),
             ],
         });
         return;
@@ -1200,14 +1200,45 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         return;
     }
     if (pathname === "/api/lan-sync/read" && req.method === "GET") {
-        // 设备隧道只能整文件转发,分片请求直接拒绝,让对端回退整文件路径
-        if (query.has("offset") && findAgentForRoot(query.get("rootId") || "")) {
-            json(res, 400, {error: "设备隧道不支持分片读取,请使用桌面端共享根"});
+        const rootId = query.get("rootId") || "";
+        const rel = query.get("path") || "";
+        // 设备隧道分片读取:仅对已声明 readRange 能力的新版 agent 开放;旧版返回 400 提示升级
+        if (query.has("offset") && findAgentForRoot(rootId)) {
+            const agent = findAgentForRoot(rootId)!;
+            if (!(Array.isArray(agent.caps) && agent.caps.includes("readRange"))) {
+                json(res, 400, {error: "对端插件版本过旧,不支持设备隧道分片读取,请升级对端插件"});
+                return;
+            }
+            if (!rel || rel.includes("..")) {
+                json(res, 400, {error: "参数无效"});
+                return;
+            }
+            const offset = Math.max(0, Math.floor(Number(query.get("offset")) || 0));
+            const length = Math.max(1, Math.min(CHUNK_BYTES, Math.floor(Number(query.get("length")) || CHUNK_BYTES)));
+            try {
+                const result = await forwardToAgent(agent, {op: "readRange", rootId, rel, offset, length});
+                const size = Number(result?.size) || 0;
+                const total = Number(result?.total) || 0;
+                detailLog(netTaskId(rootId), "net", "net:read",
+                    `对端读取 分片 ${(size / 1024).toFixed(0)}KB`, {
+                        rel,
+                        data: {字节: size, 起点: offset, 总大小: total},
+                    });
+                json(res, 200, {
+                    data: String(result?.data || ""),
+                    mtimeMs: Number(result?.mtimeMs) || 0,
+                    size,
+                    total,
+                    offset,
+                    eof: result?.eof === true || offset + size >= total,
+                });
+            } catch (e) {
+                json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
+            }
             return;
         }
-        if (await tryAgentRoute("read", query.get("rootId") || "", {rel: query.get("path") || ""})) return;
-        const abs = findRoot(query.get("rootId") || "");
-        const rel = query.get("path") || "";
+        if (await tryAgentRoute("read", rootId, {rel})) return;
+        const abs = findRoot(rootId);
         if (!abs || !rel || rel.includes("..")) {
             json(res, 400, {error: "参数无效"});
             return;
@@ -1798,6 +1829,8 @@ function lanRememberDirect(url: string, ok: boolean): void {
 
 function lanBinaryUsable(task: LanSyncTask): boolean {
     if (isNodeModulesAvailable() || typeof fetch !== "function") return false;
+    // 设备隧道根(agent:)没有 /read-bin 裸二进制入口,分片读取统一走 JSON /read?offset
+    if (String(task.remoteRootId || "").startsWith("agent:")) return false;
     if (task.encrypt === true && lanEncryptionSupported()) return false;
     const url = remoteUrl(task, "/");
     if (!lanCanUseDirect(url)) return false;
@@ -2087,7 +2120,21 @@ async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; m
 // 分片读取:offset/length 以字节计,服务端返回 total/eof 供客户端校验进度。
 // 移动端 WebView 直连时优先裸二进制(/read-bin),避免 base64 + JSON 往返;
 // 加密链路、旧版服务端或直连不可用时自动回退 JSON 分片。
+// 本机 agent 根(设备隧道)的拉取分片直接走 forwardToAgent,少绕一次本地 HTTP。
 async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+    const agent = localAgentFor(task);
+    if (agent) {
+        const r = await forwardToAgent(agent, {op: "readRange", rootId: task.remoteRootId, rel, offset, length});
+        const size = Number(r?.size) || 0;
+        const total = Number(r?.total) || 0;
+        return {
+            dataBase64: String(r?.data || ""),
+            size,
+            total,
+            mtimeMs: Number(r?.mtimeMs) || 0,
+            eof: r?.eof === true || offset + size >= total,
+        };
+    }
     if (lanBinaryUsable(task)) {
         const url = remoteUrl(task, `/api/lan-sync/read-bin?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}&offset=${offset}&length=${length}`);
         const origin = lanOriginOf(url);
@@ -2553,9 +2600,9 @@ interface SyncFs {
     writeBytes?(root: string, rel: string, data: Uint8Array, mtimeMs: number): Promise<void>;
     /** 大文件分段落盘收尾:以磁盘 Blob 作为 multipart body 交给内核,避免整文件进 JS 内存 */
     writeBlob?(root: string, rel: string, blob: Blob, mtimeMs: number): Promise<void>;
-    // ===== 分片/断点续传(仅原生 fs 后端提供;内核后端整文件收发) =====
+    // ===== 分片/断点续传(原生/共享/内核流式缓存后端都提供) =====
     /** 读取本地文件的 [offset, offset+length) 片段 */
-    readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}>;
+    readRange?(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number}>;
     /** 读取本地分片(裸字节,二进制直连用,省掉 base64 编解码) */
     readRangeBytes?(root: string, rel: string, offset: number, length: number): Promise<{bytes: Uint8Array; size: number; total: number}>;
     /** 已下载的断点字节数(没有断点或断点与本次 total/mtime 不匹配返回 0) */
@@ -3159,6 +3206,29 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const st = await localFs.stat(root, rel);
             return {data: buf.dataBase64, size: buf.size, mtimeMs: st?.mtimeMs || 0};
         }
+        // 隧道分片读取:让桌面端能把手机上的大文件按 4MB 分片拉走,不再受整文件读取/内存限制。
+        if (op === "readRange") {
+            if (!localFs.readRange) throw new Error("当前设备不支持分片读取");
+            const offset = Math.max(0, Math.floor(Number(args?.offset) || 0));
+            const length = Math.max(1, Math.min(CHUNK_BYTES, Math.floor(Number(args?.length) || CHUNK_BYTES)));
+            const part = await localFs.readRange(root, rel, offset, length);
+            // 只有后端完全没给 mtimeMs 时才回退 stat;内核 readDir 偶尔拿不到更新时间(0),
+            // 若因此每片都调 stat,kernelSyncFs.stat 会整读大文件一次,分片就退化成 18 次整读。
+            let mtimeMs = part.mtimeMs === undefined ? 0 : Number(part.mtimeMs);
+            if (part.mtimeMs === undefined) {
+                try {
+                    const st = await localFs.stat(root, rel);
+                    mtimeMs = st?.mtimeMs || 0;
+                } catch { /* 时间戳拿不到时由客户端按 total 校验 */ }
+            }
+            return {
+                data: part.dataBase64,
+                size: part.size,
+                total: part.total,
+                mtimeMs,
+                eof: offset + part.size >= part.total,
+            };
+        }
         if (op === "write") {
             await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
             const st = await localFs.stat(root, rel);
@@ -3401,6 +3471,221 @@ async function kernelPutFileCompat(root: string, rel: string, blob: Blob, mtimeM
     if (hasBackup) await kernelRemovePath(backup);
 }
 
+// ===== 内核后端分片读取:OPFS 流式缓存 =====
+// 手机/内网格路径没有本地路径可直接 fs.open,思源内核 /api/file/getFile 也没有 Range。
+// 为了支持桌面端按 4MB 分片拉取 >64MB 的大文件(断点续传、避免整文件 base64 进内存),
+// 首次 readRange 时把内核响应流原样写入 OPFS 临时文件,随后用 File.slice(offset, end)
+// 按任意偏移读取;同一文件分片请求复用缓存,换文件/过期后自动清理。
+const KERNEL_RANGE_CACHE_TTL = 10 * 60_000;
+const KERNEL_RANGE_CACHE_MAX = 2;
+interface KernelRangeCacheEntry {
+    dir: any;
+    name: string;
+    fileHandle: any;
+    ready: Promise<void>;
+    readyDone: boolean;
+    failed: boolean;
+    size: number;
+    mtimeMs: number;
+    mtimeSec: number;
+    lastUsed: number;
+}
+const kernelRangeCache = new Map<string, KernelRangeCacheEntry>();
+const kernelRangePending = new Map<string, Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}>>();
+
+async function dropKernelRangeEntry(key: string, entry: KernelRangeCacheEntry): Promise<void> {
+    kernelRangeCache.delete(key);
+    if (!entry.readyDone || entry.failed) return;
+    try {
+        await entry.dir?.removeEntry(entry.name);
+    } catch { /* 临时文件可能已被清理 */ }
+}
+
+async function pruneKernelRangeCache(keepKey: string, root: string, rel: string): Promise<void> {
+    const now = Date.now();
+    const samePathPrefix = root + "|" + rel + "|";
+    for (const [k, e] of Array.from(kernelRangeCache.entries())) {
+        if (k === keepKey) continue;
+        if (k.startsWith(samePathPrefix) || (e.readyDone && now - e.lastUsed > KERNEL_RANGE_CACHE_TTL)) {
+            await dropKernelRangeEntry(k, e);
+        }
+    }
+    if (kernelRangeCache.size >= KERNEL_RANGE_CACHE_MAX) {
+        const old = Array.from(kernelRangeCache.entries())
+            .filter(([, e]) => e.readyDone)
+            .sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+        while (kernelRangeCache.size >= KERNEL_RANGE_CACHE_MAX && old.length > 0) {
+            const [k, e] = old.shift()!;
+            await dropKernelRangeEntry(k, e);
+        }
+    }
+}
+
+async function cleanupStaleKernelRangeFiles(dir: any): Promise<void> {
+    try {
+        if (typeof dir?.keys !== "function") return;
+        const active = new Set(Array.from(kernelRangeCache.values()).map(e => e.name));
+        const staleNames: string[] = [];
+        for await (const rawName of dir.keys()) {
+            const name = String(rawName || "");
+            if (!name.startsWith("syfe-range-") || active.has(name)) continue;
+            staleNames.push(name);
+        }
+        for (const name of staleNames) {
+            try {
+                const fh = await dir.getFileHandle(name);
+                const f = await fh.getFile();
+                if (Date.now() - (Number(f.lastModified) || 0) > KERNEL_RANGE_CACHE_TTL) {
+                    await dir.removeEntry(name);
+                }
+            } catch { /* 忽略单个文件清理失败 */ }
+        }
+    } catch { /* OPFS keys 不支持时跳过清理 */ }
+}
+
+async function kernelReadDirMeta(root: string, rel: string): Promise<{full: string; total: number; mtimeMs: number; mtimeSec: number}> {
+    const full = joinPath(root, rel);
+    const parent = rel.includes("/") ? joinPath(root, rel.slice(0, rel.lastIndexOf("/"))) : root;
+    const name = rel.includes("/") ? rel.slice(rel.lastIndexOf("/") + 1) : rel;
+    let total = 0;
+    let mtimeSec = 0;
+    try {
+        const entries = (await readDir(parent)) as DirEntry[];
+        const hit = (entries || []).find(e => e.name === name && !e.isDir);
+        if (hit) {
+            const sz = Number((hit as any).size);
+            if (Number.isFinite(sz) && sz > 0) total = sz;
+            const upd = Number((hit as any).updated);
+            if (Number.isFinite(upd) && upd > 0) mtimeSec = upd;
+        }
+    } catch { /* 目录缓存不可用时流式读取后再取实际大小 */ }
+    return {full, total, mtimeMs: mtimeSec * 1000, mtimeSec};
+}
+
+async function streamKernelFileToOpfs(entry: KernelRangeCacheEntry, full: string): Promise<void> {
+    const w = window as any;
+    const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+    const writer = await entry.fileHandle.createWritable({keepExistingData: false});
+    try {
+        const resp = await fetch("/api/file/getFile", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                ...(token ? {Authorization: `Token ${token}`} : {}),
+            },
+            body: JSON.stringify({path: full}),
+            cache: "no-store",
+        });
+        if (!resp.ok) {
+            let detail = "";
+            try {
+                const txt = await resp.text();
+                try {
+                    const j = JSON.parse(txt);
+                    detail = String(j?.msg || j?.code || txt);
+                } catch {
+                    detail = txt;
+                }
+            } catch { /* 忽略 */ }
+            throw new Error(detail || `流式读取失败: HTTP ${resp.status}`);
+        }
+        const body: any = resp.body;
+        if (body && typeof body.getReader === "function") {
+            const reader = body.getReader();
+            for (;;) {
+                const part = await reader.read();
+                if (part.done) break;
+                if (part.value && part.value.byteLength) await writer.write(part.value);
+            }
+        } else {
+            const ab = await resp.arrayBuffer();
+            await writer.write(new Uint8Array(ab));
+        }
+        await writer.close();
+    } catch (e) {
+        try { await writer.abort?.(); } catch { /* 已关闭 */ }
+        throw e;
+    }
+}
+
+async function ensureKernelRangeEntry(root: string, rel: string): Promise<{entry: KernelRangeCacheEntry; total: number; mtimeMs: number}> {
+    const meta = await kernelReadDirMeta(root, rel);
+    const key = `${root}|${rel}|${meta.mtimeSec}`;
+    const cached = kernelRangeCache.get(key);
+    if (cached && cached.readyDone && !cached.failed) {
+        cached.lastUsed = Date.now();
+        return {entry: cached, total: cached.size, mtimeMs: cached.mtimeMs};
+    }
+    if (cached && !cached.readyDone) {
+        try {
+            await cached.ready;
+            cached.lastUsed = Date.now();
+            return {entry: cached, total: cached.size, mtimeMs: cached.mtimeMs};
+        } catch (e) {
+            throw e;
+        }
+    }
+    const pending = kernelRangePending.get(key);
+    if (pending) {
+        try {
+            const done = await pending;
+            done.entry.lastUsed = Date.now();
+            return done;
+        } catch (e) {
+            throw e;
+        }
+    }
+    const work = (async () => {
+        const storage: any = (navigator as any)?.storage;
+        if (!storage?.getDirectory) throw new Error("当前环境不支持 OPFS 分片缓存");
+        await pruneKernelRangeCache(key, root, rel);
+        const dir = await storage.getDirectory();
+        await cleanupStaleKernelRangeFiles(dir);
+        const tag = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+        const name = `syfe-range-${tag}.tmp`;
+        const fileHandle = await dir.getFileHandle(name, {create: true});
+        const entry: KernelRangeCacheEntry = {
+            dir,
+            name,
+            fileHandle,
+            ready: Promise.resolve(),
+            readyDone: false,
+            failed: false,
+            size: meta.total,
+            mtimeMs: meta.mtimeMs,
+            mtimeSec: meta.mtimeSec,
+            lastUsed: Date.now(),
+        };
+        kernelRangeCache.set(key, entry);
+        entry.ready = (async () => {
+            try {
+                await streamKernelFileToOpfs(entry, meta.full);
+                const f = await fileHandle.getFile();
+                entry.size = f.size;
+                entry.readyDone = true;
+                entry.lastUsed = Date.now();
+            } catch (e) {
+                entry.failed = true;
+                kernelRangeCache.delete(key);
+                try { await dir.removeEntry(name); } catch { /* 忽略 */ }
+                throw e;
+            }
+        })();
+        try {
+            await entry.ready;
+            return {entry, total: entry.size, mtimeMs: entry.mtimeMs};
+        } catch (e) {
+            throw new Error(`分片缓存失败(${rel}): ${(e as Error)?.message || e}`);
+        }
+    })();
+    kernelRangePending.set(key, work);
+    try {
+        return await work;
+    } finally {
+        if (kernelRangePending.get(key) === work) kernelRangePending.delete(key);
+    }
+}
+
 const kernelSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
         try {
@@ -3541,6 +3826,18 @@ const kernelSyncFs: SyncFs = {
     async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
         const buf = new Uint8Array(await readBinaryFile(joinPath(root, rel)));
         return {dataBase64: bytesToBase64(buf), size: buf.length};
+    },
+    async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number; mtimeMs?: number}> {
+        const {entry} = await ensureKernelRangeEntry(root, rel);
+        const f = await entry.fileHandle.getFile();
+        const total = f.size;
+        const start = Math.max(0, Math.min(Math.floor(offset) || 0, total));
+        const want = Math.max(1, Math.floor(length) || 1);
+        const end = Math.min(total, start + want);
+        const ab = await f.slice(start, end).arrayBuffer();
+        const bytes = new Uint8Array(ab);
+        entry.lastUsed = Date.now();
+        return {dataBase64: bytesToBase64(bytes), size: bytes.length, total, mtimeMs: entry.mtimeMs || 0};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
         await kernelEnsureDirs(root, rel);
@@ -5987,13 +6284,16 @@ function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
             }
         },
     };
-    // 只有对端声明支持分片(本地根,非设备隧道)时才启用,旧版对端自动回退整文件
+    // 只有对端声明支持分片(本地根,或声明了 readRange 的新版 agent)时才启用,旧版对端自动回退整文件
     if (chunked) {
         fs.readRange = (rel, offset, length) => lanReadRange(task, rel, offset, length);
-        fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
-        fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
-        if (lanBinaryUsable(task)) {
-            fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs);
+        // agent 根的写入仍由下方 writeStream 块协议承担,不挂 /upload-status、/write-bin 分片接口
+        if (!String(task.remoteRootId || "").startsWith("agent:")) {
+            fs.uploadOffset = (rel, total, mtimeMs) => lanUploadOffset(task, rel, total, mtimeMs);
+            fs.writeRange = (rel, dataBase64, offset, total, mtimeMs) => lanWriteRange(task, rel, dataBase64, offset, total, mtimeMs);
+            if (lanBinaryUsable(task)) {
+                fs.writeRangeBytes = (rel, bytes, offset, total, mtimeMs) => lanWriteRangeBytes(task, rel, bytes, offset, total, mtimeMs);
+            }
         }
     }
     // 设备隧道:分块写入(块协议)。整文件单帧是之前把渲染进程撑到 1GB 的元凶,
