@@ -8,7 +8,7 @@
 // 令牌与共享根校验通过才算命中,避免误连同网段其它服务。
 // 参考 obsidian lan-vault-sync 的 auto-network-switch,按本插件 HTTP 协议实现。
 import {localHttp} from "../api/search-service";
-import {localLanIPv4, parseLanLinks, serializeLanLinks} from "./lan-links";
+import {localLanIPv4, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "./lan-links";
 import {isNodeModulesAvailable} from "./native-require";
 
 export interface LanScanRoot {
@@ -881,6 +881,10 @@ export async function autoSwitchLanSyncTask(
     const token = String(task?.remoteToken || cfg.lanSyncToken || "").trim();
     const urls = [task?.remoteUrl || ""].filter(Boolean);
     if (!token || !urls.length) return null;
+    // 移动端任务地址可能被当前连接方式(lanLinks)解析成另一个地址;
+    // 切换成功后两条旧地址都要同步改掉,否则解析层仍会把新地址覆盖回旧地址。
+    const resolvedUrl = String(resolveLanTaskTarget(cfg, task).remoteUrl || "").trim().replace(/\/+$/, "");
+    const oldTaskUrl = String(task?.remoteUrl || "").trim().replace(/\/+$/, "");
     const key = `task:${task.id || task.remoteUrl}`;
     const now = Date.now();
     if (!opts?.force) {
@@ -896,7 +900,10 @@ export async function autoSwitchLanSyncTask(
         probeTimeoutMs: opts?.probeTimeoutMs,
         concurrency: opts?.concurrency,
     });
-    if (res) applySwitchedAddressToLinks(cfg, task.remoteUrl || "", res.url);
+    if (res) {
+        applySwitchedAddressToLinks(cfg, oldTaskUrl, res.url);
+        if (resolvedUrl && resolvedUrl !== oldTaskUrl) applySwitchedAddressToLinks(cfg, resolvedUrl, res.url);
+    }
     return res;
 }
 

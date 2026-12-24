@@ -59,7 +59,7 @@ import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-to
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
-import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
+import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
 import {localAgentLink, parseLanLinks, resolveLanTaskTarget} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
@@ -171,6 +171,23 @@ export function isTransientSyncError(e: unknown): boolean {
     if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
     const msg = String(err?.message || e || "");
     return /(failed to fetch|networkerror|network request failed|fetch failed|load failed|econnreset|econnrefused|etimedout|enetunreach|ehostunreach|epipe|socket hang up|network is unreachable|internet disconnected|err_internet_disconnected|请求超时|下载超时|网络中断|连接被中断|连接超时|请求已取消|network down|offline)/i.test(msg);
+}
+
+/**
+ * 对端地址不可达(而不是对端业务报错):移动端走思源内核代理时,连不上目标会拿到
+ * 502 connect target failed / connection refused;这类错误应当允许自动切换地址。
+ * 对端自身返回的「设备隧道失败」等 502 不算地址不可达,避免无意义地扫网段。
+ */
+function isLanConnectFailureError(e: unknown): boolean {
+    const err = e as any;
+    // 直连超时后回退内核代理也超时:传输层错误本身已标记为连接失败
+    if (err?.lanConnectFailure === true) return true;
+    const status = Number(err?.status) || 0;
+    if (status !== 502 && status !== 503 && status !== 504) return false;
+    const msg = String(err?.message || e || "");
+    if (/设备隧道失败|隧道未连接|没有共享根|共享根不存在/.test(msg)) return false;
+    if (status === 502) return true;
+    return /connect target failed|dial target failed|connection refused|ECONNREFUSED|i\/o timeout|context deadline exceeded|无法连接对端局域网服务/i.test(msg);
 }
 
 // 单文件传输上限:桌面端分片后续传,不再设固定上限(实际受磁盘剩余空间与文件系统限制)。
@@ -458,6 +475,54 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
     return isSyncPathIncludedByWhitelist(norm, includes);
 }
 
+// 服务端 /list 用的规则过滤器:由客户端把任务 include/exclude 规则带过来,遍历时直接剪掉
+// node_modules/.git 等黑名单目录、不 stat 白名单不匹配的文件(否则大云盘目录每次扫描都要 stat 十几万文件)。
+// 与 relPathAllowed 的规则语义一致;客户端拿到清单后仍会按完整任务规则再过滤一遍。
+function buildLanRuleAllow(includeRules: string, excludeRules: string): (rel: string) => boolean {
+    const excludes = compileSyncPathPatterns(excludeRules);
+    const includes = compileSyncPathPatterns(includeRules);
+    const hasRegexInclude = includes.some(p => p.kind === "regex");
+    const matchPatterns = (patterns: typeof includes, norm: string, lower?: string): boolean => {
+        for (const p of patterns) {
+            if (p.kind === "plain") {
+                const s = lower ?? norm.toLowerCase();
+                if (s === p.normalizedLower || s.startsWith(`${p.normalizedLower}/`)) return true;
+            } else {
+                p.regex.lastIndex = 0;
+                if (p.regex.test(norm)) return true;
+            }
+        }
+        return false;
+    };
+    return (rel: string): boolean => {
+        let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/");
+        const isDir = norm.endsWith("/");
+        norm = norm.replace(/^\/+|\/+$/g, "");
+        if (!norm) return false;
+        if (isKernelInternalRel(norm)) return false;
+        const lower = isDir ? undefined : norm.toLowerCase();
+        if (matchPatterns(excludes, norm, lower)) return false;
+        if (isDir) {
+            // 目录额外用带尾部 "/" 的形式判断 (^|/)目录/ 这类正则
+            for (const p of excludes) {
+                if (p.kind !== "regex") continue;
+                p.regex.lastIndex = 0;
+                if (p.regex.test(`${norm}/`)) return false;
+            }
+            if (!includes.length || hasRegexInclude) return true;
+            const folderLower = norm.toLowerCase();
+            for (const p of includes) {
+                if (p.kind !== "plain") continue;
+                const w = p.normalizedLower;
+                if (folderLower === w || w.startsWith(`${folderLower}/`) || folderLower.startsWith(`${w}/`)) return true;
+            }
+            return false;
+        }
+        if (!includes.length) return true;
+        return matchPatterns(includes, norm, lower);
+    };
+}
+
 // ===== 服务端 =====
 
 let server: any = null;
@@ -469,6 +534,16 @@ let serverTempToken = "";
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
 let serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const rootRevisions = new Map<string, {revision: number; updatedAt: number}>();
+// 大目录清单缓存:51k 文件逐个 stat 很慢,同一瞬间多个客户端/多轮请求命中同一版本时复用结果;
+// 版本号变化(fs.watch / 写入接口)立即失效,外部云盘同步带来的改动靠 watcher 推进版本号。
+const rootListCache = new Map<string, {
+    at: number;
+    revision: number;
+    updatedAt: number;
+    files: Record<string, {size: number; mtimeMs: number}>;
+}>();
+const rootListInflight = new Map<string, Promise<Record<string, {size: number; mtimeMs: number}>>>();
+const ROOT_LIST_CACHE_MS = 4000;
 
 const rootWatchSuppressUntil = new Map<string, number>();
 // 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
@@ -547,6 +622,9 @@ function touchRootRevision(rootId: string, fromApi = false): void {
     const revision = (prev?.revision || 0) + 1;
     const updatedAt = Date.now();
     rootRevisions.set(key, {revision, updatedAt});
+    for (const cacheKey of Array.from(rootListCache.keys())) {
+        if (cacheKey === key || cacheKey.startsWith(key + "|")) rootListCache.delete(cacheKey);
+    }
     // 有客户端订阅这个根时立刻推送;没有订阅者时这个调用是空操作。
     broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt});
     recordLanSyncEvent({
@@ -751,7 +829,39 @@ function walkFiles(
 // 会因为机会锁(oplock)争用阻塞几十秒到几分钟,而渲染进程的 Node 事件循环
 // 就是 UI 主线程 —— 一旦同步调用卡住,整个页面连同局域网 HTTP 服务一起假死。
 // 这里改走 fs.promises + 目录并发,并把单次 stat 包上超时。
-const WALK_CONCURRENCY = 8;
+const WALK_CONCURRENCY = 16;
+interface WalkLimiter {
+    active: number;
+    queue: Array<() => void>;
+    head: number;
+    /** 已收集文件数(缓存计数,避免每个目录都 Object.keys(out) 复制几万键拖成 CPU 瓶颈) */
+    files: number;
+}
+function acquireWalkSlot(slot: WalkLimiter): Promise<void> {
+    if (slot.active < WALK_CONCURRENCY) {
+        slot.active++;
+        return Promise.resolve();
+    }
+    return new Promise<void>(resolve => slot.queue.push(resolve));
+}
+function releaseWalkSlot(slot: WalkLimiter): void {
+    slot.active--;
+    // 队列可能有上万个等待者(大目录单层几千个文件),用游标避免 Array.shift 的 O(n²)
+    while (slot.head < slot.queue.length) {
+        const next = slot.queue[slot.head];
+        slot.queue[slot.head] = undefined as any;
+        slot.head++;
+        if (next) {
+            slot.active++;
+            next();
+            break;
+        }
+    }
+    if (slot.head > 4096 && slot.head * 2 > slot.queue.length) {
+        slot.queue.splice(0, slot.head);
+        slot.head = 0;
+    }
+}
 async function walkFilesAsync(
     fsp: any,
     pathMod: any,
@@ -759,42 +869,49 @@ async function walkFilesAsync(
     rel: string,
     out: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}>,
     allow?: (rel: string) => boolean,
-    limiter?: {active: number; waiters: Array<() => void>},
+    limiter?: WalkLimiter,
     onScan?: (dir: string, files: number) => void,
 ): Promise<void> {
-    if (Object.keys(out).length >= MAX_SCAN_FILES) return;
-    const slot = limiter || {active: 0, waiters: [] as Array<() => void>};
-    if (slot.active >= WALK_CONCURRENCY) await new Promise<void>(resolve => slot.waiters.push(resolve));
-    slot.active++;
+    const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
+    if (slot.files >= MAX_SCAN_FILES) return;
+    await acquireWalkSlot(slot);
     let entries: any[] = [];
     try {
         entries = await withFsTimeout(fsp.readdir(abs, {withFileTypes: true}), 30000, abs);
     } catch {
         entries = [];
     } finally {
-        slot.active--;
-        slot.waiters.shift()?.();
+        releaseWalkSlot(slot);
     }
-    const subdirs: Array<Promise<void>> = [];
+    const pending: Array<Promise<void>> = [];
     // 逐目录汇报扫描进度:目录很多时界面不再只显示「扫描本地…」,能看到具体走到哪
-    onScan?.(rel || "/", Object.keys(out).length);
+    onScan?.(rel || "/", slot.files);
     for (const e of entries) {
+        if (slot.files >= MAX_SCAN_FILES) break;
         if (e.isSymbolicLink()) continue;
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
-            subdirs.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan));
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan));
             continue;
         }
         if (!e.isFile()) continue;
-        try {
-            const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
-            out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
-        } catch { /* 单文件失败忽略 */ }
+        if (slot.files >= MAX_SCAN_FILES) break;
+        slot.files++;
+        // 单文件 stat 也走全局并发池:云盘上每文件 stat 有固定延迟,串行等 5 万次会拖几分钟
+        pending.push((async () => {
+            await acquireWalkSlot(slot);
+            try {
+                const st: any = await withFsTimeout(fsp.stat(childAbs), 20000, childRel);
+                out[childRel] = {size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs};
+            } catch { /* 单文件失败忽略 */ slot.files--; } finally {
+                releaseWalkSlot(slot);
+            }
+        })());
     }
-    if (subdirs.length > 0) await Promise.all(subdirs);
+    if (pending.length > 0) await Promise.all(pending);
 }
 
 function ensureParentDirs(f: any, pathMod: any, absFile: string): void {
@@ -1097,18 +1214,75 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         return;
     }
     if (pathname === "/api/lan-sync/list" && req.method === "GET") {
-        if (await tryAgentRoute("list", query.get("rootId") || "", {})) return;
-        const abs = findRoot(query.get("rootId") || "");
+        const rootId = query.get("rootId") || "";
+        if (await tryAgentRoute("list", rootId, {})) return;
+        const abs = findRoot(rootId);
         if (!abs) {
             json(res, 404, {error: "共享根不存在(对端可能没有同名任务)"});
             return;
         }
-        const nreq = reqNode();
-        const f = nreq("fs");
-        const pathMod = nreq("path");
-        const files: Record<string, {size: number; mtimeMs: number}> = {};
-        walkFiles(f, pathMod, abs, "", files);
-        json(res, 200, {files});
+        // 必须异步遍历:同步 readdirSync/statSync 扫 5 万文件会把渲染进程主线程(同时是局域网 HTTP 服务线程)
+        // 卡住几十秒,期间对端 ping/分片请求全部排队超时,手机端内核代理随后报 HTTP 502。
+        // 同时把进度写到 scan-state,让对端界面能显示「正在扫哪个目录」。
+        // 客户端把任务的 include/exclude 规则随请求带过来:遍历期直接剪掉被排除的大目录、
+        // 不 stat 白名单不匹配的文件(客户端仍会按完整任务规则再过滤一遍,结果不变)。
+        let allow: ((rel: string) => boolean) | undefined;
+        const rawRules = query.get("rules") || "";
+        if (rawRules) {
+            try {
+                const parsed = JSON.parse(rawRules);
+                if (parsed && typeof parsed.include === "string" && typeof parsed.exclude === "string") {
+                    allow = buildLanRuleAllow(parsed.include, parsed.exclude);
+                }
+            } catch { /* 规则参数无效时退回全量清单 */ }
+        }
+        const cacheKey = `${rootId}|${rawRules}`;
+        const rev = rootRevisions.get(rootId);
+        const currentRevision = rev?.revision || 0;
+        const cached = rootListCache.get(cacheKey);
+        if (cached && Date.now() - cached.at < ROOT_LIST_CACHE_MS
+            && cached.revision === currentRevision && cached.updatedAt === (rev?.updatedAt || 0)) {
+            json(res, 200, {files: cached.files});
+            return;
+        }
+        let pending = rootListInflight.get(cacheKey);
+        if (!pending) {
+            // 先锁定本次扫描开始前的版本号:扫描期间若文件变化,缓存版本与当前版本不一致,下次自动重扫
+            const startedRevision = currentRevision;
+            const startedUpdatedAt = rev?.updatedAt || 0;
+            pending = (async () => {
+                const nreq = reqNode();
+                const f = nreq("fs");
+                const pathMod = nreq("path");
+                const files: Record<string, {size: number; mtimeMs: number}> = {};
+                const startedAt = Date.now();
+                markAgentScan({running: true, dir: "", files: 0, startedAt});
+                try {
+                    await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
+                        markAgentScan({running: true, dir, files: count});
+                    });
+                } finally {
+                    markAgentScan({running: false, dir: "", files: Object.keys(files).length});
+                }
+                rootListCache.set(cacheKey, {
+                    at: Date.now(),
+                    revision: startedRevision,
+                    updatedAt: startedUpdatedAt,
+                    files,
+                });
+                return files;
+            })();
+            rootListInflight.set(cacheKey, pending);
+            void pending.catch(() => undefined).finally(() => {
+                if (rootListInflight.get(cacheKey) === pending) rootListInflight.delete(cacheKey);
+            });
+        }
+        try {
+            const files = await pending;
+            json(res, 200, {files});
+        } catch (e) {
+            json(res, 500, {error: `扫描共享根失败: ${(e as Error)?.message || e}`});
+        }
         return;
     }
     if (pathname === "/api/lan-sync/scan-state" && req.method === "GET") {
@@ -1160,24 +1334,29 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
-            const st = f.statSync(full);
+            const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
             const offset = Math.min(Math.max(0, Number(query.get("offset")) || 0), st.size);
             const want = Number(query.get("length")) || CHUNK_BYTES;
             const length = Math.max(0, Math.min(want, st.size - offset));
             const data = Buffer.allocUnsafe(length);
-            const fd = f.openSync(full, "r");
             let read = 0;
+            // 异步读分片:同步 readSync 遇到云盘占用会把整个局域网服务线程一起卡住
+            const fh: any = await withFsTimeout<any>(f.promises.open(full, "r"), 20000, rel);
             try {
                 while (read < length) {
-                    const n = f.readSync(fd, data, read, length - read, offset + read);
+                    const r: any = await withFsTimeout<any>(fh.read(data, read, length - read, offset + read), 60000, rel);
+                    const n = Number(r?.bytesRead) || 0;
                     if (!n || n <= 0) break;
                     read += n;
                 }
             } finally {
-                f.closeSync(fd);
+                await fh.close().catch(() => undefined);
             }
             const body = data.subarray(0, read);
-            const st2 = f.statSync(full);
+            let st2: any = st;
+            try {
+                st2 = await withFsTimeout(f.promises.stat(full), 20000, rel);
+            } catch { /* 取不到二次 stat 时沿用首次大小 */ }
             detailLog(netTaskId(query.get("rootId") || ""), "net", "net:read-bin",
                 `对端二进制分片读取 ${(body.length / 1024).toFixed(0)}KB`, {
                     rel,
@@ -1368,11 +1547,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
-            ensureParentDirs(f, pathMod, full);
+            await ensureParentDirsAsync(f, pathMod, full);
             const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
             let cur = 0;
             try {
-                cur = f.statSync(tmp).size;
+                cur = ((await withFsTimeout<any>(f.promises.stat(tmp), 20000, rel)).size) || 0;
             } catch { /* 没有临时文件,从头写 */ }
             const offset = Number(query.get("offset")) || 0;
             if (offset !== cur) {
@@ -1383,8 +1562,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             }
             ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘");
             const buf = await readBody(req);
-            if (cur === 0) f.writeFileSync(tmp, buf);
-            else f.appendFileSync(tmp, buf);
+            if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
+            else await withFsTimeout(f.promises.appendFile(tmp, buf), 60000, rel);
             const after = cur + buf.length;
             if (after > total) {
                 json(res, 400, {error: "分片长度超出文件总大小"});
@@ -1394,13 +1573,13 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                 return;
             }
-            f.renameSync(tmp, full);
+            await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
-                    f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                    await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
                 } catch { /* utimes 失败不影响写入 */ }
             }
-            const st = f.statSync(full);
+            const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
             touchRootRevision(rootId, true);
             detailLog(netTaskId(rootId), "net", "net:write-bin",
                 `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
@@ -1783,8 +1962,12 @@ function remoteHeaders(task: LanSyncTask): Record<string, string> {
     return {"x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || ""};
 }
 
+// 本轮运行内已切换/固定地址的任务(预览模式不落盘,不能被配置里的旧地址再解析回去)
+const lanAddressPinnedTasks = new WeakSet<LanSyncTask>();
+
 /** 按当前连接方式/链路解析任务对端地址;兼容云同步下来、仍带 127.0.0.1/旧 IP 的任务。 */
 function taskWithResolvedAddress(task: LanSyncTask): LanSyncTask {
+    if (lanAddressPinnedTasks.has(task)) return task;
     try {
         const config = (window as any)?.syfePlugin?.config;
         if (!config) return task;
@@ -1823,9 +2006,12 @@ interface LanHttpResponse {
 
 type LanHttpBody = string | Uint8Array | ArrayBuffer | Blob | null;
 
-const lanDirectState = new Map<string, {ok: boolean; at: number}>();
+const lanDirectState = new Map<string, {ok: boolean; at: number; timeout?: boolean}>();
 const lanBinaryState = new Map<string, boolean>();
+// 旧版对端没有 CORS 时直连会一直失败,缓存 60s 避免每个分片都白试一次;
+// 但服务端临时卡顿导致的「直连超时」只冷却 2s,让重试尽快重新尝试直连,别长期困在会报 502 的内核代理上。
 const LAN_DIRECT_RETRY_MS = 60000;
+const LAN_DIRECT_TIMEOUT_RETRY_MS = 2000;
 
 function lanOriginOf(url: string): string {
     try {
@@ -1840,12 +2026,14 @@ function lanCanUseDirect(url: string): boolean {
     const origin = lanOriginOf(url);
     if (!origin) return false;
     const state = lanDirectState.get(origin);
-    return !state || state.ok || Date.now() - state.at > LAN_DIRECT_RETRY_MS;
+    if (!state || state.ok) return true;
+    const retryMs = state.timeout ? LAN_DIRECT_TIMEOUT_RETRY_MS : LAN_DIRECT_RETRY_MS;
+    return Date.now() - state.at > retryMs;
 }
 
-function lanRememberDirect(url: string, ok: boolean): void {
+function lanRememberDirect(url: string, ok: boolean, timeout = false): void {
     const origin = lanOriginOf(url);
-    if (origin) lanDirectState.set(origin, {ok, at: Date.now()});
+    if (origin) lanDirectState.set(origin, {ok, at: Date.now(), timeout});
 }
 
 function lanBinaryUsable(task: LanSyncTask): boolean {
@@ -1898,7 +2086,8 @@ async function lanHttpRequest(
             lanRememberDirect(url, true);
             return resp;
         } catch (e) {
-            lanRememberDirect(url, false);
+            const timeout = (e as any)?.name === "AbortError" || /timeout|timed out|请求超时/i.test(String((e as any)?.message || e || ""));
+            lanRememberDirect(url, false, timeout);
             // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
             if (typeof body !== "string" && body !== null) throw e;
         }
@@ -1906,7 +2095,24 @@ async function lanHttpRequest(
     if (typeof body !== "string" && body !== null) {
         throw new Error("当前环境无法直连局域网服务");
     }
-    const resp = await localHttp(url, method, headers, body ?? null, timeoutMs);
+    const resp = await (async () => {
+        try {
+            return await localHttp(url, method, headers, body ?? null, timeoutMs);
+        } catch (e) {
+            const msg = String((e as any)?.message || e || "");
+            // 内核代理端点本身不可用(404)保持原样,避免误报成对端不可达
+            if (/思源内核代理不可用/.test(msg)) throw e;
+            const name = String((e as any)?.name || "");
+            const timeout = name === "TimeoutError" || name === "AbortError"
+                || /signal timed out|timed out|timeout|超时/i.test(msg);
+            const err = new Error(timeout
+                ? `连接对端局域网服务超时(${url})`
+                : `无法连接对端局域网服务(${url}): ${msg || "网络错误"}`);
+            (err as any).lanConnectFailure = true;
+            (err as any).lanTimeout = timeout;
+            throw err;
+        }
+    })();
     // 思源内核代理会把上游响应头加 Siyuan-Proxy- 前缀,这里还原成原始头,
     // 否则移动端回退内核代理时读不到 x-lansync-package-version / total / eof 等元数据。
     const normalizedHeaders: Record<string, string> = {};
@@ -1926,10 +2132,14 @@ function lanHttpErrorMessage(status: number, data: any): string {
     const detail = lanErrorDetail(data);
     if (detail) {
         // 移动端内核代理连不上对端时返回 502 + connect target failed,把真正原因透出来
-        if (status === 502 && /connect target failed|dial target failed|connection refused|ECONNREFUSED/i.test(detail)) {
+        if (status === 502 && /connect target failed|dial target failed|connection refused|ECONNREFUSED|i\/o timeout|context deadline exceeded/i.test(detail)) {
             return `无法连接对端局域网服务(HTTP 502): ${detail}`;
         }
+        if (status === 502) return `局域网同步服务暂时不可用(HTTP 502): ${detail}`;
         return detail;
+    }
+    if (status === 502) {
+        return "无法连接对端局域网服务(HTTP 502)，请确认电脑端思源已启动、局域网同步服务正在运行，且两端在同一网络";
     }
     return `请求失败: HTTP ${status}`;
 }
@@ -2135,6 +2345,19 @@ function localAgentFor(task: LanSyncTask) {
     return ownAgentForTask(task);
 }
 
+// 让服务端 /list 在遍历阶段就剪掉黑名单目录/白名单外文件;规则太长(会超 URL 上限)时不带,退回全量清单。
+function lanListRulesQuery(task: LanSyncTask): string {
+    try {
+        const rules = encodeURIComponent(JSON.stringify({
+            include: String((task as any).includeRules || ""),
+            exclude: String((task as any).excludeRules || ""),
+        }));
+        return rules.length <= 7000 ? `&rules=${rules}` : "";
+    } catch {
+        return "";
+    }
+}
+
 async function lanList(task: LanSyncTask): Promise<Record<string, {size: number; mtimeMs: number}>> {
     try {
         const agent = localAgentFor(task);
@@ -2142,7 +2365,7 @@ async function lanList(task: LanSyncTask): Promise<Record<string, {size: number;
             const data = await forwardToAgent(agent, {op: "list", rootId: task.remoteRootId});
             return data?.files || {};
         }
-        const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}`, "GET");
+        const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}${lanListRulesQuery(task)}`, "GET");
         return data?.files || {};
     } catch (e) {
         throw new Error(`列举对端目录失败: ${(e as Error)?.message || e}`);
@@ -6411,38 +6634,56 @@ export async function runLanSyncTask(
             ping = await pingOnce();
         } catch (pingErr) {
             // 换热点/换 Wi-Fi/DHCP 换 IP 后旧地址会一直连不上:按当前网段扫同一令牌的服务,
-            // 找到后写回任务地址并重试一轮。预演不落盘,直接按原错误返回。
+            // 找到后写回任务地址并重试一轮。预演只在本轮内存里换地址,不落盘/不记录事件。
             const status = Number((pingErr as any)?.status) || 0;
             const aborted = !!options?.signal?.aborted;
             const fatalHttp = status >= 400 && status < 500;
-            const transientHttp = status >= 500 && status <= 599;
-            if (preview || aborted || fatalHttp) throw pingErr;
+            // 地址不可达经内核代理会变成 502:不能按普通 5xx 只重试旧地址,要像连接失败一样触发换网扫描
+            const connectFailure = isLanConnectFailureError(pingErr);
+            const transientHttp = status >= 500 && status <= 599 && !connectFailure;
+            if (aborted || fatalHttp) throw pingErr;
             if (plugin.config.lanSyncAutoSwitch === false || transientHttp) {
                 // 用户关了换网自动切换,或对端明确返回 5xx:按原来的瞬时错误退避重试
                 ping = await withRetry(pingOnce, options?.signal);
             } else {
                 onProgress?.("地址不可达，正在搜索同网段新地址...");
-                const switched = await autoSwitchLanSyncTask(plugin, task);
+                let switched: Awaited<ReturnType<typeof autoSwitchLanSyncTask>> = null;
+                if (preview) {
+                    const token = String(task.remoteToken || plugin.config?.lanSyncToken || "").trim();
+                    if (token && task.remoteUrl) {
+                        switched = await scanLanSyncServer({
+                            urls: [task.remoteUrl],
+                            token,
+                            expectedRootId: task.remoteRootId,
+                        });
+                    }
+                } else {
+                    switched = await autoSwitchLanSyncTask(plugin, task);
+                }
                 if (!switched) {
                     ping = await withRetry(pingOnce, options?.signal);
                 } else {
                     const oldUrl = task.remoteUrl || "";
                     task.remoteUrl = switched.url;
-                    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
-                    const stored = tasks.find(t => t.id === task.id);
-                    if (stored) stored.remoteUrl = switched.url;
-                    await saveLanSyncTasks(plugin, tasks);
-                    recordLanSyncEvent({
-                        source: "client",
-                        kind: "run",
-                        taskId: task.id,
-                        taskName: task.name,
-                        message: `地址不可达，已自动切换到 ${switched.ip}:${switched.port}（${switched.device}）`,
-                        detail: {旧地址: oldUrl, 新地址: switched.url},
-                    });
-                    detailLog(task.id, "info", "lan-auto-switch",
-                        `换网自动切换地址:${oldUrl} → ${switched.url}(${switched.device})`,
-                        {data: {旧地址: oldUrl, 新地址: switched.url, 设备: switched.device}});
+                    // 本轮固定使用切到的新地址:预览不落盘,正式同步也避免请求前又被配置里的旧地址解析回去
+                    lanAddressPinnedTasks.add(task);
+                    if (!preview) {
+                        const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+                        const stored = tasks.find(t => t.id === task.id);
+                        if (stored) stored.remoteUrl = switched.url;
+                        await saveLanSyncTasks(plugin, tasks);
+                        recordLanSyncEvent({
+                            source: "client",
+                            kind: "run",
+                            taskId: task.id,
+                            taskName: task.name,
+                            message: `地址不可达，已自动切换到 ${switched.ip}:${switched.port}（${switched.device}）`,
+                            detail: {旧地址: oldUrl, 新地址: switched.url},
+                        });
+                        detailLog(task.id, "info", "lan-auto-switch",
+                            `换网自动切换地址:${oldUrl} → ${switched.url}(${switched.device})`,
+                            {data: {旧地址: oldUrl, 新地址: switched.url, 设备: switched.device}});
+                    }
                     ping = await withRetry(() => lanPing(task, 8000), options?.signal);
                 }
             }
