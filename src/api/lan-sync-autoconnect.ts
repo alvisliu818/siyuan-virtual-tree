@@ -139,7 +139,10 @@ function requestNetworkConnect(plugin: PluginWithConfig, reason: string): void {
     const now = Date.now();
     if (now - lastNetworkTriggerAt < 1800) return;
     lastNetworkTriggerAt = now;
-    void runAutoConnect(plugin, reason, {networkChange: true, syncNow: true});
+    // 窗口最小化后重新显示只是恢复可见性,不代表网络变了;
+    // 这里只做连接/服务端检查,不能当成网络变化去重启实时监听并立即全量同步。
+    const fromVisibility = reason === "visibility";
+    void runAutoConnect(plugin, reason, {networkChange: !fromVisibility, syncNow: !fromVisibility});
 }
 
 async function ensureServer(plugin: PluginWithConfig): Promise<void> {
@@ -202,7 +205,7 @@ async function runAutoConnect(
         return;
     }
     running = true;
-    const isNetworkEvent = opts.networkChange === true || reason === "online" || reason === "visibility";
+    const isNetworkEvent = opts.networkChange === true || reason === "online" || reason === "network-change";
     state = {
         ...state,
         enabled: true,
@@ -292,8 +295,8 @@ async function runAutoConnect(
             const next = pendingReason;
             pendingReason = "";
             void runAutoConnect(plugin, next, {
-                networkChange: next === "network-change" || next === "online" || next === "visibility",
-                syncNow: next !== "startup",
+                networkChange: next !== "visibility" && next !== "startup",
+                syncNow: next !== "startup" && next !== "visibility",
             });
         }
     }

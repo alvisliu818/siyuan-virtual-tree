@@ -542,6 +542,7 @@ export async function runLanSync(
             detachDaemonSignal?.();
             runningTasks.delete(task.id);
             activeRuns.delete(task.id);
+            noteLiveSyncRunFinished(task);
         }
     }
     runningTasks.add(task.id);
@@ -697,6 +698,7 @@ export async function runLanSync(
         }
         if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
         runningTasks.delete(task.id);
+        noteLiveSyncRunFinished(task);
     }
 }
 
@@ -889,6 +891,11 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     for (const task of tasks) {
         const minutes = getLanAutoMinutes(plugin, task);
         if (minutes <= 0) continue;
+        const ownAuto = Math.floor(Number(task.autoMinutes) || 0);
+        // 开启实时同步且没有显式设置任务自动间隔时,不再用全局默认 1 分钟轮询重复全量扫描:
+        // 大目录一轮扫描本身要数分钟,周期轮询会让「同步完成」瞬间又变成「同步中」。
+        // 用户若为该任务明确填了 >0 的自动间隔,仍按显式配置执行。
+        if (task.liveSync === true && ownAuto <= 0 && !opts?.immediate) continue;
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
@@ -977,6 +984,22 @@ interface LiveWatch {
 const liveWatches = new Map<string, LiveWatch>();
 const liveErrors = new Map<string, string>();
 let livePlugin: PluginWithConfig | null = null;
+
+/** 任意一轮同步(手动/自动/实时)结束后的收尾:
+ * 1) 给实时监听留 5 秒抑制窗口,覆盖同步末尾落盘产生的 fs.watch 事件;
+ * 2) 重新读取对端 revision 作为基线,避免本轮自己写入触发的版本通知再引发一轮同步。 */
+function noteLiveSyncRunFinished(task: LanSyncTask): void {
+    const live = liveWatches.get(task.id);
+    if (!live) return;
+    live.suppressUntil = Date.now() + 5000;
+    if (task.direction === "push") return;
+    void lanRemoteRevision(task).then(rev => {
+        if (liveWatches.get(task.id) !== live) return;
+        live.remoteLastKey = `${rev.serverId}:${rev.revision}`;
+    }).catch(() => {
+        // 对端暂时不可达/旧版:保持原值,下一次通知或轮询会自愈
+    });
+}
 
 export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number}>; errors: Record<string, string>} {
     return {
@@ -1252,7 +1275,9 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                     const schedule = (filename: string | Buffer | null): void => {
                         live.lastEventAt = Date.now();
                         live.lastEventPath = String(filename || "");
-                        if (Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                        // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
+                        // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
+                        if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
                         recordLanSyncEvent({
                             source: "client",
                             kind: "local",
