@@ -34,6 +34,11 @@ $script:baseIcon = $null
 $script:badgeIcon = $null
 $script:docLinkScanOk = $true
 $script:badgeCount = 0
+$script:showHotkeyLabels = $true
+$script:currentHotkey = ""
+$script:currentNewDocHotkey = ""
+$script:currentJournalHotkey = ""
+$script:currentStopAllHotkey = ""
 
 # ===== 思源文档链接：全局快捷键 + 子进程命令窗口 =====
 # 托盘注册一个隐藏窗口收 WM_HOTKEY；命令窗口由 tray-doc-link.ps1 单独进程承载，
@@ -345,11 +350,25 @@ function Convert-Hotkey([string]$text) {
     return @{ Mods = $mods; Vk = $vk }
 }
 
-# 菜单快捷键标注只看「当前配置是否启用」：关闭快捷键或勾选「关闭所有快捷键」时不显示，
-# 打开时即使系统全局注册被占用也保留配置的快捷键标注，避免看起来像功能缺失。
+# 托盘菜单是否显示快捷键标注：默认显示（prefs 没这个字段也显示）；
+# 设置里关闭后只隐藏标注文本，快捷键注册与功能不受影响。
+function Get-DesiredShowHotkeyLabels {
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($null -ne $p.showTrayHotkeys) { return [bool]$p.showTrayHotkeys }
+        } catch {
+        }
+    }
+    return $true
+}
+
+# 菜单快捷键标注只看「当前配置是否启用」且设置里允许显示：关闭快捷键、勾选「关闭所有快捷键」
+# 或关闭「显示快捷键标注」时不显示；打开时即使系统全局注册被占用也保留配置的快捷键标注，
+# 避免看起来像功能缺失。
 function Update-HotkeyMenuText($item, [string]$label, [string]$text) {
     if ($null -eq $item) { return }
-    if ($text -and -not $script:allHotkeysDisabled) {
+    if ($text -and -not $script:allHotkeysDisabled -and $script:showHotkeyLabels) {
         $item.Text = "$label    $text"
     } else {
         $item.Text = $label
@@ -426,6 +445,17 @@ function Set-StopAllHotkey([string]$text) {
     }
     $script:currentStopAllHotkey = $text
     Update-HotkeyMenuText $script:stopAllItem "停止后台服务" $text
+}
+
+# 面板/设置里切换「托盘:显示快捷键标注」后无需重启：每轮同步并刷新四个菜单项文案。
+function Sync-HotkeyMenuLabels {
+    $show = Get-DesiredShowHotkeyLabels
+    if ($show -eq $script:showHotkeyLabels) { return }
+    $script:showHotkeyLabels = $show
+    Update-HotkeyMenuText $script:linkItem "思源文档链接…" $script:currentHotkey
+    Update-HotkeyMenuText $script:newLinkItem "新建思源文档…" $script:currentNewDocHotkey
+    Update-HotkeyMenuText $script:journalItem "打开日志流…" $script:currentJournalHotkey
+    Update-HotkeyMenuText $script:stopAllItem "停止后台服务" $script:currentStopAllHotkey
 }
 
 # 托盘「退出托盘（后台继续运行）」是否隐藏：默认隐藏（prefs 没这个字段也隐藏），
@@ -872,6 +902,7 @@ $script:journalHotkeyRegistered = $false
 $script:currentStopAllHotkey = ""
 $script:stopAllHotkeyRegistered = $false
 $script:allHotkeysDisabled = $false
+$script:showHotkeyLabels = Get-DesiredShowHotkeyLabels
 try {
     $script:hotWindow = New-Object SyfeHotKeyWindow
     $script:hotWindow.ShowInTaskbar = $false
@@ -935,7 +966,8 @@ $timer.add_Tick({
             Set-StopAllHotkey $desiredStopAllHotkey
         }
     }
-    # 面板勾选变化后无需重启托盘：每轮同步「退出托盘（后台继续运行）」是否显示
+    # 面板/设置勾选变化后无需重启托盘：每轮同步「退出托盘（后台继续运行）」与快捷键标注显示
+    Sync-HotkeyMenuLabels
     Sync-TrayExitVisibility
     $h = Get-Health
     if ($null -eq $h) {

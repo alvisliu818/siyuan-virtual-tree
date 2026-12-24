@@ -103,6 +103,10 @@ export function openDaemonDialog(): Dialog {
             <input type="checkbox" id="syfe-daemon-show-tray-exit" />
             <span>托盘菜单显示「退出托盘（后台继续运行）」（默认隐藏；隐藏后只能从本面板或快捷键停止服务）</span>
         </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-show-tray-hotkeys" />
+            <span>托盘菜单显示快捷键标注（默认开启；关闭只隐藏标注，快捷键仍然有效）</span>
+        </label>
         <div class="syfe-daemon__actions">
             <button class="b3-button" id="syfe-daemon-save">保存设置</button>
             <button class="b3-button b3-button--outline" id="syfe-daemon-restart">保存并重启</button>
@@ -133,6 +137,7 @@ export function openDaemonDialog(): Dialog {
     const stopAllHotkeyEnabledEl = root.querySelector("#syfe-daemon-stop-all-hotkey-enabled") as HTMLInputElement;
     const followKernelEl = root.querySelector("#syfe-daemon-follow-kernel") as HTMLInputElement;
     const showTrayExitEl = root.querySelector("#syfe-daemon-show-tray-exit") as HTMLInputElement;
+    const showTrayHotkeysEl = root.querySelector("#syfe-daemon-show-tray-hotkeys") as HTMLInputElement;
 
     autoEl.checked = prefs.autoStart;
     trayEl.checked = prefs.tray;
@@ -147,6 +152,7 @@ export function openDaemonDialog(): Dialog {
     stopAllHotkeyEnabledEl.checked = prefs.stopAllHotkeyEnabled;
     followKernelEl.checked = prefs.followKernel;
     showTrayExitEl.checked = !prefs.hideTrayExit;
+    showTrayHotkeysEl.checked = prefs.showTrayHotkeys;
 
     // 点进输入框后按组合键直接录入；Backspace/Delete 清空
     const bindHotkeyInput = (el: HTMLInputElement): void => {
@@ -238,6 +244,7 @@ export function openDaemonDialog(): Dialog {
             stopAllHotkeyEnabled: stopAllHotkeyEnabledEl.checked,
             followKernel: followKernelEl.checked,
             hideTrayExit: !showTrayExitEl.checked,
+            showTrayHotkeys: showTrayHotkeysEl.checked,
         };
     };
 

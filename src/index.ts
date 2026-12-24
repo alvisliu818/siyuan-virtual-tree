@@ -2210,6 +2210,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncEnabledInput?: HTMLInputElement;
     private lanLinksInfoEl?: HTMLElement;
     private daemonAutoStartInput?: HTMLInputElement;
+    private daemonShowTrayHotkeysInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncDeviceNameInput?: HTMLInputElement;
     private lanSyncInfoEl?: HTMLElement;
@@ -14630,6 +14631,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.daemonAutoStartInput.className = "b3-switch";
         addRow("virtualTree", "内核:随思源启动", "打开思源后自动拉起虚拟文档树的后台服务进程（属性索引、OCR、长任务都在里面跑），不需要每次手动点启动；关闭后仍可从命令面板或「后台服务」页手动启动。与「后台服务」面板里的同名开关是同一个设置，改一边另一边同步", this.daemonAutoStartInput);
 
+        this.daemonShowTrayHotkeysInput = document.createElement("input");
+        this.daemonShowTrayHotkeysInput.type = "checkbox";
+        this.daemonShowTrayHotkeysInput.className = "b3-switch";
+        addRow("virtualTree", "托盘:显示快捷键标注", "控制后台服务托盘右键菜单项是否显示快捷键标注（默认开启；关闭只隐藏标注，不影响快捷键本身）。与「后台服务」面板里的同名开关共用 daemon-prefs.json，保存后约 5 秒内生效", this.daemonShowTrayHotkeysInput);
+
         const daemonPanelBtn = document.createElement("button");
         daemonPanelBtn.className = "b3-button b3-button--outline";
         daemonPanelBtn.textContent = "后台服务面板…";
@@ -16369,9 +16375,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private syncSettingUI(): void {
         if (this.daemonAutoStartInput) {
             try {
-                this.daemonAutoStartInput.checked = loadDaemonPrefs().autoStart;
+                const prefs = loadDaemonPrefs();
+                this.daemonAutoStartInput.checked = prefs.autoStart;
+                if (this.daemonShowTrayHotkeysInput) this.daemonShowTrayHotkeysInput.checked = prefs.showTrayHotkeys;
             } catch {
                 this.daemonAutoStartInput.checked = true;
+                if (this.daemonShowTrayHotkeysInput) this.daemonShowTrayHotkeysInput.checked = true;
             }
         }
         if (this.closeUnsavedSelect) this.closeUnsavedSelect.value = this.config.closeUnsavedAction || "ask";
@@ -17482,11 +17491,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         // 内核（后台服务）随思源启动：写 daemon-prefs.json；从关切到开时顺手拉起来，
         // 不必等下次启动（从开切到关只改设置，不强行停掉正在跑的服务）。
-        if (this.daemonAutoStartInput) {
+        if (this.daemonAutoStartInput || this.daemonShowTrayHotkeysInput) {
             try {
-                const prefs = {...loadDaemonPrefs(), autoStart: this.daemonAutoStartInput.checked};
+                const prev = loadDaemonPrefs();
+                const prefs = {
+                    ...prev,
+                    ...(this.daemonAutoStartInput ? {autoStart: this.daemonAutoStartInput.checked} : {}),
+                    ...(this.daemonShowTrayHotkeysInput ? {showTrayHotkeys: this.daemonShowTrayHotkeysInput.checked} : {}),
+                };
                 saveDaemonPrefs(prefs);
-                if (prefs.autoStart && !prevDaemonAutoStart) {
+                if (this.daemonAutoStartInput && prefs.autoStart && !prevDaemonAutoStart) {
                     void ensureDaemon(prefs).catch((e) => {
                         console.warn("[siyuan-virtual-tree] 后台服务启动失败:", e);
                     });

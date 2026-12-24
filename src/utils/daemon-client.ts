@@ -53,6 +53,8 @@ export interface DaemonPrefs {
     followKernel: boolean;
     /** 托盘菜单是否隐藏「退出托盘（后台继续运行）」：true = 隐藏（默认），false = 显示 */
     hideTrayExit: boolean;
+    /** 托盘菜单项是否显示快捷键标注（默认 true；关闭只隐藏标注，不影响快捷键本身） */
+    showTrayHotkeys: boolean;
 }
 
 export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
@@ -69,6 +71,7 @@ export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     stopAllHotkeyEnabled: true,
     followKernel: true,
     hideTrayExit: true,
+    showTrayHotkeys: true,
 };
 
 function node(): {fs: any; path: any; cp: any} {
@@ -183,6 +186,7 @@ export function loadDaemonPrefs(): DaemonPrefs {
             stopAllHotkeyEnabled: raw?.stopAllHotkeyEnabled !== false,
             followKernel: raw?.followKernel !== false,
             hideTrayExit: raw?.hideTrayExit !== false,
+            showTrayHotkeys: raw?.showTrayHotkeys !== false,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};
