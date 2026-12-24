@@ -984,6 +984,8 @@ interface LiveWatch {
     timer: ReturnType<typeof setTimeout> | null;
     suppressUntil: number;
     root: string;
+    /** 上一次同步收尾/开始监听的时间:用于识别云盘占位文件属性刷新等“只有元数据、没有内容变化”的 fs.watch 噪声 */
+    localBaseTs?: number;
     lastEventAt?: number;
     lastEventPath?: string;
     lastRunAt?: number;
@@ -1017,6 +1019,7 @@ function noteLiveSyncRunFinished(task: LanSyncTask): void {
     const live = liveWatches.get(task.id);
     if (!live) return;
     live.suppressUntil = Date.now() + 5000;
+    live.localBaseTs = Math.max(live.localBaseTs || 0, Date.now());
     if (task.direction === "push") return;
     void lanRemoteRevision(task).then(rev => {
         if (liveWatches.get(task.id) !== live) return;
@@ -1068,7 +1071,28 @@ function baselineRootOf(task: LanSyncTask): string {
 function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
     const text = String(filename || "").replace(/\\/g, "/");
     if (!text) return false;
+    if (/(^|\/)\.baiduyun\.[^/]*$/i.test(text)) return true;
     return /(^|\/)(\.git|node_modules|\.siyuan|\.tmp|trash)(\/|$)/i.test(text);
+}
+
+/**
+ * 云盘同步盘（如 BaiduSyncdisk）里的文件在后台预热/刷新占位属性时，Windows 会发出
+ * `change` 事件，但文件内容的大小与 mtime 都没有变。这类噪声不应触发整轮局域网全量扫描，
+ * 否则同步刚完成就会因为云盘后台操作再次进入「同步中」。
+ * 只过滤 `change` 且 mtime 不晚于上次同步时间的路径；`rename`（新增/删除/改名，包含云盘新下载的
+ * 0 时间戳文件）以及 mtime 更新的真实编辑都照常触发；stat 失败（文件已删除）也按真实变化处理。
+ */
+function isMetadataOnlyLocalWatchEvent(fs: any, root: string, filename: string | Buffer | null, eventType: string, baseTs: number): boolean {
+    if (eventType !== "change" || !filename || !baseTs) return false;
+    try {
+        const pathMod = getNativeRequire()?.("path");
+        const text = String(filename);
+        const full = pathMod?.resolve ? pathMod.resolve(root, text) : `${root}/${text}`;
+        const st = fs.statSync(full);
+        return Number(st.mtimeMs || 0) <= baseTs;
+    } catch {
+        return false;
+    }
 }
 
 /** 任务是否指向本机配置的局域网服务端口(127.0.0.1/localhost)。 */
@@ -1129,15 +1153,25 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
             return;
         }
         if (key === live.remoteLastKey) return;
+        const prevCut = live.remoteLastKey.lastIndexOf(":");
+        const prevSid = prevCut > 0 ? live.remoteLastKey.slice(0, prevCut) : "";
+        if (serverId && prevSid && serverId !== prevSid) {
+            // 对端服务端进程重启(更新插件/重启思源/设置里重启服务):serverId 变化、revision 归零,
+            // 不代表共享文件有改动。切换窗口后 WebSocket 重连收到 hello 时如果把它当成新版本,
+            // 就会在同步刚完成后立刻又跑一轮全量扫描(agent 根和普通共享根都一样)。
+            // 这里只更新版本基线,不触发同步;真正的新改动会由后续 revision 通知带来。
+            live.remoteLastKey = key;
+            recordLanSyncEvent({
+                source: "client",
+                kind: "ws",
+                taskId: task.id,
+                taskName: task.name || task.id,
+                message: "对端服务已重启，已更新版本基线",
+                detail: `${prevSid} → ${serverId}`,
+            });
+            return;
+        }
         if (String(task.remoteRootId || "").startsWith("agent:")) {
-            const [oldSid, oldRevRaw] = live.remoteLastKey.split(":");
-            const oldRev = Number(oldRevRaw) || 0;
-            if (serverId && oldSid && serverId !== oldSid && revision <= oldRev) {
-                // 对端服务端实例重启(重载插件/设置变更):agent 根版本号不在本机维护,
-                // 实例变化不等于文件有改动,更新基线即可,避免无端全量扫描。
-                live.remoteLastKey = key;
-                return;
-            }
             if (isLanAgentTaskOnline(task) === false) {
                 // 手机/设备隧道离线时先记下版本和待同步标记,等设备接入后服务端会广播新版本再触发;
                 // 这里不发起同步,避免刚连上就报「隧道未连接」。
@@ -1350,18 +1384,20 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
         const needsRemote = task.direction !== "push";
         const root = liveRootOf(task);
         const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root};
+        live.localBaseTs = Number(task.lastSyncTs) || 0;
 
         if (needsLocal && fs?.watch) {
             try {
                 if (!fs.statSync(root).isDirectory()) {
                     liveErrors.set(task.id, `目录不存在: ${root}`);
                 } else {
-                    const schedule = (filename: string | Buffer | null): void => {
-                        live.lastEventAt = Date.now();
-                        live.lastEventPath = String(filename || "");
+                    const schedule = (filename: string | Buffer | null, eventType = "change"): void => {
                         // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
                         // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
                         if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                        if (isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
+                        live.lastEventAt = Date.now();
+                        live.lastEventPath = String(filename || "");
                         recordLanSyncEvent({
                             source: "client",
                             kind: "local",
@@ -1379,9 +1415,9 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                     // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
                     const platform = (window as any).process?.platform || "";
                     try {
-                        live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+                        live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (eventType: string, filename: string | Buffer | null) => schedule(filename, eventType));
                     } catch {
-                        live.watcher = fs.watch(root, {recursive: false}, (_event: string, filename: string | Buffer | null) => schedule(filename));
+                        live.watcher = fs.watch(root, {recursive: false}, (eventType: string, filename: string | Buffer | null) => schedule(filename, eventType));
                     }
                     console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
                 }
