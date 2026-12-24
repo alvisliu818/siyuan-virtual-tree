@@ -1643,7 +1643,7 @@ export const PLUGIN_DEFS: SettingDef[] = [
         kind: "boolean",
         group: G_TREE,
         title: "属性挂载",
-        description: "文档自定义属性（如 parent）指向父文档时，在虚拟文档树中把它额外挂到父文档名下作为子行显示；也可用父文档的 tags 等属性值匹配挂载；真实位置不动、原位置仍保留，可逐级嵌套，成环的文档保持原位。虚拟文档树工具栏也有快捷开关",
+        description: "文档自定义属性（如 parent）指向父文档时，在虚拟文档树中把它额外挂到父文档名下作为子行显示；也可用父文档的 tags 等属性值匹配挂载；真实位置不动、原位置仍保留，可逐级嵌套，成环的文档保持原位。",
         default: true,
         get: (c) => c.mountTreePropertyMount !== false,
         set: (c, v) => { c.mountTreePropertyMount = v !== false; },

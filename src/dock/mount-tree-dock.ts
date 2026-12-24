@@ -313,7 +313,6 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "mount-all-notebooks", attr: "action", value: "mount-all-notebooks", label: "挂载所有思源笔记本", icon: "iconNotebook"},
     {key: "trash", attr: "action", value: "trash", label: "打开回收站", icon: "iconTrashcan"},
     {key: "reload-tags", attr: "action", value: "reload-tags", label: "重新加载标签", icon: "iconRefresh"},
-    {key: "prop-mount", attr: "action", value: "prop-mount", label: "属性挂载", icon: "iconLink"},
     {key: "rel-refresh", attr: "rel-action", value: "refresh", label: "刷新引用关系", icon: "iconRefresh"},
     {key: "rel-collapse-all", attr: "rel-action", value: "collapse-all", label: "折叠引用关系", icon: "iconContract"},
     {key: "rel-expand-all", attr: "rel-action", value: "expand-all", label: "展开引用关系", icon: "iconExpand"},
@@ -325,8 +324,9 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
 // 老用户升级/首次使用都按这个初始化;之后以用户在编辑工具栏里的开关为准。
 const MENU_ONLY_DEFAULTS = ["new-file", "new-folder", "mount", "trash", "reload-tags"];
 // 配置结构版本:v1 = hidden 是「彻底隐藏」;v2 = hidden 是「收进更多」;v3 = 属性关系树并入虚拟文档树后默认显示在顶栏;
-// v4 = 移除独立属性关系树按钮（属性关系改为虚拟文档树内的属性挂载自动子行）。
-const TOOLBAR_CFG_VERSION = 4;
+// v4 = 移除独立属性关系树按钮（属性关系改为虚拟文档树内的属性挂载自动子行）;
+// v5 = 移除工具栏「属性挂载」入口（开关与属性名改在 设置 → 虚拟文档树 配置）。
+const TOOLBAR_CFG_VERSION = 5;
 const byKey = (k: string) => TREE_TOOLBAR_BUTTONS.find(b => b.key === k);
 const TOOLBAR_KEY = "tree-toolbar.json";
 const TOOLBAR_FIXED = "more";   // 「更多」是编辑入口,固定在顶栏(否则没法再打开配置)
@@ -388,6 +388,12 @@ async function loadToolbarCfg(plugin: IPluginForMountTree): Promise<TreeToolbarC
         cfg.hidden = cfg.hidden.filter(k => k !== "abstract-folder");
         cfg.order = cfg.order.filter(k => k !== "abstract-folder");
         cfg.ver = 4;
+    }
+    if ((cfg.ver || 1) < 5) {
+        // v4 → v5:移除工具栏「属性挂载」入口（开关与属性名改在 设置 → 虚拟文档树 配置）
+        cfg.hidden = cfg.hidden.filter(k => k !== "prop-mount");
+        cfg.order = cfg.order.filter(k => k !== "prop-mount");
+        cfg.ver = 5;
     }
     return cfg;
 }
@@ -2092,7 +2098,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             title="${escapeHTML(r.name)}&#10;ID: ${escapeHTML(r.docId)}${r.hpath ? "\n" + escapeHTML(r.hpath) : ""}${propTip}">
                             ${toggleArrow(r.expanded, r.hasChildren)}
                             <span class="syfe-mtree__icon">${docIcon}</span>
-                            <span class="syfe-mtree__text">
+                            <span class="syfe-mtree__text${isPropRow ? " syfe-mtree__text--inline" : ""}">
                                 <span class="syfe-mtree__name">${escapeHTML(r.name)}</span>${isPropRow ? `<span class="syfe-mtree__propbadge">属性</span>` : ""}
                             </span>
                             ${LINK_BTN}
@@ -3802,77 +3808,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     mountingAllNotebooks = false;
                 }
             };
-            // 属性挂载快捷设置:开关 + 按哪些属性挂载（父级属性名/父级标识属性名/子级属性名）
-            const openPropertyMountDialog = () => {
-                const cfg = (plugin as any).config || {};
-                const escAttr = (v: unknown) => String(v ?? "")
-                    .replace(/&/g, "&amp;").replace(/"/g, "&quot;")
-                    .replace(/</g, "&lt;").replace(/>/g, "&gt;");
-                const enabled = cfg.mountTreePropertyMount !== false;
-                const parentProps = cfg.abstractFolderParentProps ?? "parent,parents,up,父级";
-                const childProps = cfg.abstractFolderChildProps ?? "children,child,子级";
-                const keyProps = cfg.abstractFolderParentKeyProps ?? "tags";
-                const dlg = new Dialog({
-                    title: "属性挂载设置",
-                    width: "580px",
-                    content: `<div class="b3-dialog__content">
-                        <label class="b3-form__label">属性挂载</label>
-                        <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px;">
-                            <input type="checkbox" class="b3-switch" id="syfe-pm-enabled" ${enabled ? "checked" : ""}>
-                            <span>开启属性挂载（在虚拟文档树中按属性关系把文档额外挂到父文档名下）</span>
-                        </div>
-                        <label class="b3-form__label" for="syfe-pm-parents">子文档父级属性名</label>
-                        <input id="syfe-pm-parents" class="b3-text-field fn__block" value="${escAttr(parentProps)}" placeholder="parent,parents,up,父级" />
-                        <div class="b3-form__help" style="margin-bottom:8px;">子文档这些属性的值指向父文档：支持块 ID、siyuan:// 链接、文档标题/路径，也可匹配父文档的「父级标识属性名」值。多个属性名用逗号分隔。</div>
-                        <label class="b3-form__label" for="syfe-pm-keys">父级标识属性名（默认 tags）</label>
-                        <input id="syfe-pm-keys" class="b3-text-field fn__block" value="${escAttr(keyProps)}" placeholder="tags" />
-                        <div class="b3-form__help" style="margin-bottom:8px;">子文档父级属性值会匹配父文档这些属性的值来挂载。例如父文档 tags 为 项目A、子文档 parent 为 项目A → 自动挂到该父文档下；支持 tags、title、alias、name 或自定义属性名（逗号分隔），留空只按 ID/链接/标题/路径挂载。</div>
-                        <label class="b3-form__label" for="syfe-pm-children">父文档子级属性名（反向关系）</label>
-                        <input id="syfe-pm-children" class="b3-text-field fn__block" value="${escAttr(childProps)}" placeholder="children,child,子级" />
-                        <div class="b3-form__help" style="margin-top:4px;">父文档这些属性的值指向子文档时反向建立挂载关系；多个属性名用逗号分隔。</div>
-                    </div>`,
-                });
-                const bar = document.createElement("div");
-                bar.className = "b3-dialog__content";
-                bar.innerHTML = `<div class="b3-dialog__actions" style="padding-top:4px;"><button class="b3-button b3-button--cancel" id="syfe-pm-cancel">取消</button><button class="b3-button b3-button--text" id="syfe-pm-save">保存</button></div>`;
-                dlg.element.querySelector(".b3-dialog__content")!.insertAdjacentElement("afterend", bar);
-                const enabledEl = dlg.element.querySelector("#syfe-pm-enabled") as HTMLInputElement;
-                const parentsEl = dlg.element.querySelector("#syfe-pm-parents") as HTMLInputElement;
-                const keysEl = dlg.element.querySelector("#syfe-pm-keys") as HTMLInputElement;
-                const childrenEl = dlg.element.querySelector("#syfe-pm-children") as HTMLInputElement;
-                const commit = () => {
-                    const nextEnabled = !!enabledEl?.checked;
-                    const nextParents = (parentsEl?.value || "").trim() || "parent,parents,up,父级";
-                    const nextChildren = (childrenEl?.value || "").trim() || "children,child,子级";
-                    const nextKeys = (keysEl?.value || "").trim();
-                    const nextCfg = {
-                        ...((plugin as any).config || {}),
-                        mountTreePropertyMount: nextEnabled,
-                        abstractFolderParentProps: nextParents,
-                        abstractFolderChildProps: nextChildren,
-                        abstractFolderParentKeyProps: nextKeys,
-                    };
-                    (plugin as any).config = nextCfg;
-                    renderToolbar();
-                    void saveConfig(plugin as any, nextCfg).then(() => {
-                        window.dispatchEvent(new CustomEvent(SYFE_RELATION_TREE_CHANGED_EVENT));
-                        showMessage(nextEnabled ? "属性挂载设置已保存并启用" : "属性挂载设置已保存（当前关闭）", 2500, "info");
-                        dlg.destroy();
-                    }).catch((err: unknown) => {
-                        showMessage(`保存属性挂载设置失败：${(err as Error)?.message || err}`, 4000, "error");
-                    });
-                };
-                dlg.element.querySelector("#syfe-pm-save")?.addEventListener("click", commit);
-                dlg.element.querySelector("#syfe-pm-cancel")?.addEventListener("click", () => dlg.destroy());
-                dlg.element.addEventListener("keydown", (ke: KeyboardEvent) => {
-                    if (ke.key === "Enter" && !(ke.target as HTMLElement | null)?.closest("button")) {
-                        ke.preventDefault();
-                        commit();
-                    } else if (ke.key === "Escape") {
-                        dlg.destroy();
-                    }
-                });
-            };
             // 工具栏动作统一入口:顶栏按钮与「更多」菜单共用,避免两份实现漂移。
             // 「更多」= 收进去的按钮(hidden)的动态菜单 + 固定的「编辑工具栏」入口。
             const runToolbarAction = (action: string) => {
@@ -3943,17 +3878,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 } else if (action === "reload-tags") {
                     renderChips();
                     render();
-                } else if (action === "prop-mount") {
-                    const next = !propMountEnabled();
-                    const cfg = {...((plugin as any).config || {}), mountTreePropertyMount: next};
-                    (plugin as any).config = cfg;
-                    renderToolbar();
-                    void saveConfig(plugin as any, cfg).then(() => {
-                        window.dispatchEvent(new CustomEvent(SYFE_RELATION_TREE_CHANGED_EVENT));
-                        showMessage(next ? "属性挂载已开启" : "属性挂载已关闭", 2500, "info");
-                    }).catch((err: unknown) => {
-                        showMessage(`保存属性挂载开关失败：${(err as Error)?.message || err}`, 4000, "error");
-                    });
                 } else if (action === "more") {
                     // 「更多」= 编辑工具栏里开关关掉的按钮(收进来的),按顶栏同序渲染;
                     // 末尾固定「编辑工具栏…」入口(它不能被配置走,否则没法再打开配置);同按钮再点关闭
@@ -3973,11 +3897,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             });
                         }
                         m.addSeparator();
-                        m.addItem({
-                            icon: "iconSettings",
-                            label: "属性挂载设置…",
-                            click: () => openPropertyMountDialog(),
-                        });
                         m.addItem({
                             icon: "iconLayout",
                             label: "在标签页打开",
@@ -4025,14 +3944,6 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const toolbar = mountPanelToolbar(toolbarEl);
             self._toolbar = toolbar;
             toolbarEl.addEventListener("click", actionHandler);
-            // 属性挂载按钮：左键切换开关，右键打开属性挂载设置（配置按哪些属性挂载）
-            toolbarEl.addEventListener("contextmenu", (e: MouseEvent) => {
-                const actionEl = (e.target as HTMLElement).closest('[data-action="prop-mount"]') as HTMLElement | null;
-                if (!actionEl) return;
-                e.preventDefault();
-                e.stopPropagation();
-                openPropertyMountDialog();
-            });
 
             // ===== 顶栏按钮渲染(配置驱动)=====
             // 同步先按默认顺序画一遍(面板打开立即可用),配置异步读回来再校正
@@ -4057,14 +3968,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         // 拖拽模式/类型视图/移动端只读的开启态要跟着画(重绘配置后不丢);
                         // 引用关系按钮始终显示,开关关闭时点击给提示(见 runRelationAction)
                         const ro = k === "readonly" && (plugin as any).config?.mobileDefaultReadOnly === true;
-                        const pm = k === "prop-mount" && propMountEnabled();
                         const icon = k === "readonly" ? (ro ? "iconUnlock" : "iconLock") : b.icon;
                         const label = k === "readonly"
                             ? (ro ? "移动端编辑" : "移动端禁用编辑")
-                            : (k === "prop-mount"
-                                ? `属性挂载：${pm ? "已开启" : "已关闭"}（左键切换，右键设置属性）`
-                                : b.label);
-                        const on = ((k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro || pm)
+                            : b.label;
+                        const on = ((k === "drag-mode" && dragMode) || (k === "type-view" && typeViewOn) || ro)
                             ? " syfe-mtree__icon--on" : "";
                         // block__icon--show:思源 3.8.8 起顶栏图标默认 opacity:0、悬停容器才浮现,
                         // 加官方常显修饰类让按钮始终可见

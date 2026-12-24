@@ -6299,10 +6299,16 @@ button.syfe-editor__arrow--exp:hover {
     overscroll-behavior-x: contain;
 }
 
-/* 虚拟文档树「属性挂载」自动子行:行内轻量徽标 */
+/* 虚拟文档树「属性挂载」自动子行:行内轻量徽标，与标题同一行排列 */
+.syfe-mtree__row--prop .syfe-mtree__text--inline {
+    flex-direction: row;
+    align-items: center;
+    gap: 4px;
+}
+
 .syfe-mtree__row--prop .syfe-mtree__propbadge {
     flex: none;
-    margin-left: 4px;
+    margin-left: 0;
     padding: 0 4px;
     border-radius: 4px;
     border: 1px solid var(--b3-border-color);

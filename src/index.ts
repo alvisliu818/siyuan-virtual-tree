@@ -14793,7 +14793,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreePropertyMountInput = document.createElement("input");
         this.mountTreePropertyMountInput.type = "checkbox";
         this.mountTreePropertyMountInput.className = "b3-switch";
-        addRow("virtualTree", "属性挂载", "文档自定义属性(如 parent)指向父文档，或用父文档的 tags 等属性值匹配时，在「虚拟文档树」里把那篇文档额外挂到父文档名下作为子行显示；文档真实位置不动、原位置仍保留；可逐级嵌套，成环的文档保持原位。虚拟文档树工具栏也有快捷开关", this.mountTreePropertyMountInput);
+        addRow("virtualTree", "属性挂载", "文档自定义属性(如 parent)指向父文档，或用父文档的 tags 等属性值匹配时，在「虚拟文档树」里把那篇文档额外挂到父文档名下作为子行显示；文档真实位置不动、原位置仍保留；可逐级嵌套，成环的文档保持原位。", this.mountTreePropertyMountInput);
 
         this.mountTreePropertyParentPropsInput = document.createElement("input");
         this.mountTreePropertyParentPropsInput.className = "b3-text-field";
