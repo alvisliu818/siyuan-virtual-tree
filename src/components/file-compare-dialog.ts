@@ -7,6 +7,7 @@
 // 二进制字节与 SHA-256 比较）。
 import {Dialog, showMessage} from "siyuan";
 import {openFilePicker} from "./file-picker";
+import {openPluginDialog} from "./plugin-dialog";
 import {navigateBacklink} from "./backlink-panel";
 import {openFileDiffDialog} from "../diff/diff-dialog";
 import {
@@ -24,6 +25,38 @@ export interface FileCompareDialogOptions {
     leftPath?: string;
     rightPath?: string;
     rootPath?: string;
+}
+
+const FILE_COMPARE_WINDOW_STATE_KEY = "syfe-filecompare-window-state-v1";
+
+function persistFileCompareOptions(opts: FileCompareDialogOptions): void {
+    try {
+        localStorage.setItem(FILE_COMPARE_WINDOW_STATE_KEY, JSON.stringify({
+            initialTab: opts.initialTab === "compare" ? "compare" : "duplicates",
+            leftPath: opts.leftPath || "",
+            rightPath: opts.rightPath || "",
+            rootPath: opts.rootPath || "",
+        }));
+    } catch {
+        // 忽略存储异常，分离窗口重建时使用默认页签
+    }
+}
+
+/** 读取最近一次文件比较弹窗状态，供分离窗口工厂重建时恢复当前页签与左右路径。 */
+export function readFileCompareWindowOptions(): FileCompareDialogOptions | undefined {
+    try {
+        const raw = localStorage.getItem(FILE_COMPARE_WINDOW_STATE_KEY);
+        if (!raw) return undefined;
+        const saved = JSON.parse(raw);
+        const opts: FileCompareDialogOptions = {};
+        if (saved?.initialTab === "compare" || saved?.initialTab === "duplicates") opts.initialTab = saved.initialTab;
+        if (typeof saved?.leftPath === "string" && saved.leftPath) opts.leftPath = saved.leftPath;
+        if (typeof saved?.rightPath === "string" && saved.rightPath) opts.rightPath = saved.rightPath;
+        if (typeof saved?.rootPath === "string" && saved.rootPath) opts.rootPath = saved.rootPath;
+        return opts;
+    } catch {
+        return undefined;
+    }
 }
 
 function esc(s: string): string {
@@ -103,13 +136,20 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
     let scanning = false;
     let scannedOnce = false;
     let scanToken = 0;
+    persistFileCompareOptions({
+        initialTab: currentTab,
+        leftPath: initialLeft,
+        rightPath: initialRight,
+        rootPath: opts?.rootPath,
+    });
 
-    const dialog = new Dialog({
+    const dialog = openPluginDialog(plugin, {
         title: "文件比较与查重",
+        className: "syfe-filecmp",
+        factoryId: "fileCompare",
         width: "min(1120px, 96vw)",
         height: "86vh",
-        content: `<div class="b3-dialog__content syfe-filecmp">
-            <div class="syfe-filecmp__tabs">
+        content: `<div class="syfe-filecmp__tabs">
                 <button class="syfe-filecmp__tab${currentTab === "duplicates" ? " is-active" : ""}" data-tab="duplicates">重复文件与引用</button>
                 <button class="syfe-filecmp__tab${currentTab === "compare" ? " is-active" : ""}" data-tab="compare">比较两个文件</button>
             </div>
@@ -125,10 +165,8 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
             </div>
             <div class="syfe-filecmp__pane" data-pane="compare"${currentTab === "compare" ? "" : " hidden"}>
                 ${buildCompareTabHTML(initialLeft, initialRight)}
-            </div>
-        </div>`,
-    });
-
+            </div>`,
+        onMount: (dialog) => {
     const root = dialog.element;
     const q = <T extends HTMLElement = HTMLElement>(sel: string): T => root.querySelector(sel) as T;
     const statsEl = q(".syfe-filedup__stats");
@@ -150,6 +188,14 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
         cmpStatus.textContent = left && right
             ? "将读取两侧内容并生成差异；不会修改任何文件。"
             : "两侧都填好或选好后才能开始比较。";
+    };
+    const syncWindowState = (): void => {
+        persistFileCompareOptions({
+            initialTab: currentTab,
+            leftPath: leftInput.value,
+            rightPath: rightInput.value,
+            rootPath: opts?.rootPath,
+        });
     };
     const pickRoot = (): string => {
         const left = leftInput.value.trim();
@@ -341,6 +387,7 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
         tab.addEventListener("click", () => {
             const next = tab.dataset.tab === "compare" ? "compare" : "duplicates";
             currentTab = next;
+            syncWindowState();
             root.querySelectorAll<HTMLElement>("[data-tab]").forEach(t => t.classList.toggle("is-active", t === tab));
             paneDup.hidden = next !== "duplicates";
             paneCmp.hidden = next !== "compare";
@@ -360,6 +407,7 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
                 onPick: (path) => {
                     input.value = path;
                     refreshCompare();
+                    syncWindowState();
                 },
             });
         });
@@ -368,13 +416,20 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
     const pickRightBtn = root.querySelector<HTMLElement>('[data-act="pick-right"]');
     if (pickLeftBtn) bindPick(pickLeftBtn, leftInput, "选择左侧文件");
     if (pickRightBtn) bindPick(pickRightBtn, rightInput, "选择右侧文件");
-    leftInput.addEventListener("input", refreshCompare);
-    rightInput.addEventListener("input", refreshCompare);
+    leftInput.addEventListener("input", () => {
+        refreshCompare();
+        syncWindowState();
+    });
+    rightInput.addEventListener("input", () => {
+        refreshCompare();
+        syncWindowState();
+    });
     root.querySelector('[data-act="cmp-swap"]')?.addEventListener("click", () => {
         const t = leftInput.value;
         leftInput.value = rightInput.value;
         rightInput.value = t;
         refreshCompare();
+        syncWindowState();
     });
     cmpGoBtn.addEventListener("click", () => {
         const left = leftInput.value.trim();
@@ -385,9 +440,11 @@ export function openFileCompareDialog(plugin: any, opts?: FileCompareDialogOptio
     });
 
     refreshCompare();
+    syncWindowState();
     if (currentTab === "duplicates") void runScan();
     else if (initialLeft && !initialRight) setTimeout(() => rightInput.focus(), 0);
-
+        },
+    });
     return dialog;
 }
 

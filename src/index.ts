@@ -509,7 +509,7 @@ import {buildStyleSettingCss, generateColorVariables, parseStyleColor} from "./u
 import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
 import {openFileDiffDialog} from "./diff/diff-dialog";
-import {openFileCompareDialog, openDuplicateFilesDialog} from "./components/file-compare-dialog";
+import {openFileCompareDialog, openDuplicateFilesDialog, readFileCompareWindowOptions} from "./components/file-compare-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {
     openAdvancedUriDialog,
@@ -1981,6 +1981,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private registerDialogFactories(): void {
         registerDialogFactory("attachmentManager", (p: any) => openAttachmentManagerDialog(p));
         registerDialogFactory("shellCommands", (p: any) => openShellCommandsDialog(p));
+        registerDialogFactory("fileCompare", (p: any) => openFileCompareDialog(p, readFileCompareWindowOptions()));
         registerDialogFactory("editingToolbarConfig", (p: any) => openEditingToolbarConfigDialog(p));
         registerDialogFactory("daemonPanel", () => openDaemonDialog());
         registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
