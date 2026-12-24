@@ -297,7 +297,9 @@ function reportCounts(r: any): string {
     return parts.join(" · ");
 }
 
-/** 手机端展示桌面端回传的轻量完成计数(只有数字,没有完整明细数组) */
+/** 手机端展示桌面端回传的轻量完成计数(只有数字,没有完整明细数组)。
+ *  文案保持桌面任务报告的「对端」视角,由 agentFinalStateText 统一在句首标注「对端消息：」，
+ *  让用户明确这是桌面端同步引擎回传的结果。 */
 function compactSummaryCounts(s: any): string {
     const n = (k: string): number => Math.max(0, Math.floor(Number(s?.[k]) || 0));
     const parts: string[] = [];
@@ -316,9 +318,9 @@ function compactSummaryCounts(s: any): string {
 function agentFinalStateText(f: ReturnType<typeof getLanAgentRemoteFinal>): string {
     if (!f) return "";
     const counts = compactSummaryCounts(f.summary);
-    if (f.phase === "error") return `失败 · ${f.error || counts || "原因见桌面端日志"}`;
-    if (f.phase === "cancelled") return `已取消${counts ? ` · ${counts}` : ""}`;
-    return `${f.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : " · 两侧已一致"}`;
+    if (f.phase === "error") return `对端消息：失败 · ${f.error || counts || "原因见桌面端日志"}`;
+    if (f.phase === "cancelled") return `对端消息：已取消${counts ? ` · ${counts}` : ""}`;
+    return `对端消息：${f.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : " · 两侧已一致"}`;
 }
 
 /** 把报告里的文件清单摊平成可渲染的行(推送/拉取/删除/冲突/跳过/错误) */
