@@ -14,16 +14,49 @@ export function isValidPropName(name: string): boolean {
     return /^[a-z][a-z0-9-]*$/.test(name);
 }
 
-export type PropType = "text" | "number" | "checkbox" | "date" | "datetime" | "tags" | "select" | "link";
+export type PropType = "text" | "number" | "checkbox" | "date" | "datetime" | "tags" | "list" | "select" | "link";
 
 export const PROP_TYPES: PropType[] = [
-    "text", "number", "checkbox", "date", "datetime", "tags", "select", "link",
+    "text", "number", "checkbox", "date", "datetime", "tags", "list", "select", "link",
 ];
 
 export const PROP_TYPE_LABELS: Record<PropType, string> = {
     text: "文本", number: "数字", checkbox: "复选框", date: "日期",
-    datetime: "日期时间", tags: "标签", select: "下拉", link: "链接",
+    datetime: "日期时间", tags: "标签", list: "列表", select: "下拉", link: "链接",
 };
+
+/** 列表/标签类属性:底层是逗号分隔字符串,面板按多值芯片展示编辑。
+ *  拆分时忽略 [] / () 内的逗号,避免把 [带,逗号的标题](siyuan://blocks/id) 拆坏。 */
+export function parseListValue(value: string): string[] {
+    const text = String(value ?? "").trim();
+    if (!text) return [];
+    const out: string[] = [];
+    let cur = "";
+    let bracket = 0;
+    let paren = 0;
+    const push = () => {
+        const item = cur.trim();
+        if (item) out.push(item);
+        cur = "";
+    };
+    for (const ch of text) {
+        if (ch === "[") bracket++;
+        else if (ch === "]") bracket = Math.max(0, bracket - 1);
+        else if (ch === "(") paren++;
+        else if (ch === ")") paren = Math.max(0, paren - 1);
+        if ((ch === "," || ch === "，" || ch === "\n" || ch === "\r") && bracket === 0 && paren === 0) {
+            push();
+            continue;
+        }
+        cur += ch;
+    }
+    push();
+    return out;
+}
+
+export function serializeListValue(values: string[]): string {
+    return (values || []).map(v => String(v ?? "").trim()).filter(Boolean).join(", ");
+}
 
 /** 面板固定显示、可编辑的思源内置属性 */
 export const BUILTIN_PROPS: Array<{key: string; name: string; type: PropType}> = [
@@ -59,7 +92,7 @@ export interface PropEntry {
 /**
  * 设置页文本框的语法:每行 `名称=类型:选项1,选项2`。
  * 省略类型 = text,# 开头为注释,中文逗号同样可分隔选项,非法类型回落 text。
- * 例:状态=select:未开始,进行中,完成 / 截止=date / 优先级=number
+ * 例:状态=select:未开始,进行中,完成 / 截止=date / 优先级=number / 分类=list
  */
 export function parseSchema(text: string): PropSchema[] {
     const map = new Map<string, PropSchema>();
@@ -161,16 +194,13 @@ export async function suggestValues(entry: PropEntry): Promise<string[]> {
             return [];
         }
     }
-    if (entry.type === "tags") {
+    if (entry.type === "tags" || entry.type === "list") {
         try {
             const rows = await querySQL(
-                "SELECT DISTINCT value FROM attributes WHERE name IN ('tags','alias') AND value <> '' LIMIT 100");
+                `SELECT DISTINCT value FROM attributes WHERE name IN ('tags','alias','${sqlStr(entry.key)}') AND value <> '' LIMIT 100`);
             const out = new Set<string>();
             for (const r of (rows || [])) {
-                for (const v of String(r?.value || "").split(/[,，]/)) {
-                    const t = v.trim();
-                    if (t) out.add(t);
-                }
+                for (const v of parseListValue(String(r?.value || ""))) out.add(v);
             }
             return [...out].slice(0, 100);
         } catch {

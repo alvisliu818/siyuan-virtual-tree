@@ -17,6 +17,7 @@ let g_selectionTimer: number | undefined;
 const g_initialTimers: number[] = [];
 const inlinePanels = new Map<HTMLElement, {host: HTMLElement; panel: DocPropertiesPanelHandle; docId: string}>();
 let dockPanel: DocPropertiesPanelHandle | null = null;
+let inlineResizeObserver: ResizeObserver | null = null;
 
 export function getCurrentDocId(): string {
     return g_currentDocId;
@@ -44,11 +45,21 @@ function focusedBlockId(scope?: HTMLElement): string | null {
     return el?.closest?.("[data-node-id]")?.getAttribute("data-node-id") || null;
 }
 
-/** 面板目标由模块状态维护(不现读 selection):焦点在面板输入框里时不会漂回文档。 */
-function inlineTarget(protyleEl: HTMLElement, docId: string): string {
-    const target = getCurrentTargetId();
-    if (!target || target === docId) return docId;
-    return protyleEl.querySelector(`[data-node-id="${target}"]`) ? target : docId;
+/** 与文档层级导航(子文档)对齐:标题有主题缩进时,属性面板同步同样的左右边距与最大宽度。 */
+function syncInlineMargins(host: HTMLElement, title: HTMLElement): void {
+    try {
+        const cs = getComputedStyle(title);
+        if (host.style.marginLeft !== cs.marginLeft) host.style.marginLeft = cs.marginLeft;
+        if (host.style.marginRight !== cs.marginRight) host.style.marginRight = cs.marginRight;
+        const w = Math.floor(title.getBoundingClientRect().width);
+        if (w > 0) {
+            const px = `${w}px`;
+            if (host.style.width !== px) host.style.width = px;
+            if (host.style.maxWidth !== px) host.style.maxWidth = px;
+        }
+    } catch {
+        // 测量失败时保持默认布局
+    }
 }
 
 /** 目标变化才广播,避免光标在块内移动时反复重建面板。 */
@@ -73,10 +84,16 @@ function scheduleScan(): void {
     g_scanTimer = window.setTimeout(scanInline, 120);
 }
 
+function forgetInlineHost(host: HTMLElement): void {
+    const title = host.previousElementSibling;
+    if (title) inlineResizeObserver?.unobserve(title);
+    host.remove();
+}
+
 function clearInline(): void {
     for (const rec of inlinePanels.values()) {
         rec.panel.dispose();
-        rec.host.remove();
+        forgetInlineHost(rec.host);
     }
     inlinePanels.clear();
 }
@@ -93,28 +110,35 @@ function scanInline(): void {
         const docId = title?.getAttribute("data-node-id") || "";
         if (!title || !docId) return;
         seen.add(protyleEl);
+        inlineResizeObserver?.observe(protyleEl);
+        inlineResizeObserver?.observe(title);
         const old = inlinePanels.get(protyleEl);
         if (old && old.docId === docId && old.host.isConnected
-            && old.host.previousElementSibling === title) return;
+            && old.host.previousElementSibling === title) {
+            syncInlineMargins(old.host, title);
+            return;
+        }
         if (old) {
             old.panel.dispose();
-            old.host.remove();
+            forgetInlineHost(old.host);
             inlinePanels.delete(protyleEl);
         }
         const host = document.createElement("div");
         host.className = "syfe-dp-inline";
         title.insertAdjacentElement("afterend", host);
+        syncInlineMargins(host, title);
         const panel = createDocPropertiesPanel({
-            plugin: g_plugin, host,
-            getDocId: () => inlineTarget(protyleEl, docId),
-            getLabel: () => inlineTarget(protyleEl, docId) === docId ? "文档属性" : "块属性",
+            plugin: g_plugin, host, variant: "inline",
+            // 页面名下方固定展示「页面属性」(文档级);焦点块属性仍走侧边「文档属性」dock
+            getDocId: () => docId,
+            getLabel: () => "页面属性",
         });
         inlinePanels.set(protyleEl, {host, panel, docId});
     });
     for (const [protyleEl, rec] of inlinePanels) {
         if (seen.has(protyleEl)) continue;
         rec.panel.dispose();
-        rec.host.remove();
+        forgetInlineHost(rec.host);
         inlinePanels.delete(protyleEl);
     }
 }
@@ -146,6 +170,10 @@ const onSelectionChange = () => {
     }, 120);
 };
 
+const onWindowResize = () => {
+    scheduleScan();
+};
+
 export function initDocProperties(plugin: any): void {
     if (g_registered) return;
     g_registered = true;
@@ -157,6 +185,10 @@ export function initDocProperties(plugin: any): void {
     plugin.eventBus.on("switch-protyle", onProtyleEvent);
     document.addEventListener("click", onFocusClick, true);
     document.addEventListener("selectionchange", onSelectionChange);
+    window.addEventListener("resize", onWindowResize);
+    if (typeof ResizeObserver !== "undefined") {
+        inlineResizeObserver = new ResizeObserver(() => scheduleScan());
+    }
     // 布局恢复的文档晚于 onload:600ms / 2000ms 双补扫(同 code-render 的惯例)
     g_initialTimers.push(window.setTimeout(() => {
         setCurrentDocId(activeDocIdFromDOM());
@@ -186,6 +218,9 @@ export function destroyDocProperties(): void {
     }
     document.removeEventListener("click", onFocusClick, true);
     document.removeEventListener("selectionchange", onSelectionChange);
+    window.removeEventListener("resize", onWindowResize);
+    inlineResizeObserver?.disconnect();
+    inlineResizeObserver = null;
     clearInline();
     dockPanel = null;   // dock 实例自己会在 destroy 里 dispose
     for (const t of g_initialTimers) window.clearTimeout(t);

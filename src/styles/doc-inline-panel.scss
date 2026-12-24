@@ -1,0 +1,66 @@
+/* 思源文档内面板公共样式：页面属性、文档层级导航等位于文档标题下方的紧凑面板。
+ * 统一结构：.syfe-docpanel > .syfe-docpanel__head(点击折叠) + .syfe-docpanel__body
+ * 标题在上方、内容在下方；折叠状态用 .is-collapsed。 */
+.syfe-docpanel {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.syfe-docpanel__head {
+    align-self: stretch;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 4px;
+    min-width: 0;
+    height: 22px;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    letter-spacing: .02em;
+    opacity: .72;
+    white-space: nowrap;
+    text-align: left;
+    cursor: pointer;
+    transition: color .12s ease, opacity .12s ease;
+
+    &:hover {
+        opacity: 1;
+        color: var(--b3-theme-primary, #3575f0);
+    }
+
+    &:focus-visible {
+        outline: 2px solid var(--b3-theme-primary, #3575f0);
+        outline-offset: 2px;
+    }
+}
+
+.syfe-docpanel__title {
+    flex: none;
+}
+
+.syfe-docpanel__count {
+    font-size: 10px;
+    font-weight: 500;
+    opacity: .72;
+}
+
+.syfe-docpanel__body {
+    min-width: 0;
+    max-width: 100%;
+}
+
+.syfe-docpanel.is-collapsed > .syfe-docpanel__body {
+    display: none;
+}

@@ -2295,6 +2295,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private newTabItemSortSelect?: HTMLSelectElement;
     private newTabPlannerOrderInput?: HTMLInputElement;
     private docPropertiesShowInDocInput?: HTMLInputElement;
+    private docPropertiesHiddenInPageInput?: HTMLInputElement;
     private docPropertiesSchemaInput?: HTMLTextAreaElement;
     // 导入 md 到思源时,是否在文档顶部插入源文件资源引述块
     private importMdSourceAssetInput?: HTMLInputElement;
@@ -16243,13 +16244,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.docPropertiesShowInDocInput = document.createElement("input");
         this.docPropertiesShowInDocInput.type = "checkbox";
         this.docPropertiesShowInDocInput.className = "b3-switch";
-        addRow("docProperties", "在文档里显示属性面板", "开启后在思源文档标题下方插入可编辑的属性面板(位于标题区、正文之外,不会污染文档内容);关闭后仍可用侧边功能栏的「文档属性」面板。默认关闭", this.docPropertiesShowInDocInput);
+        addRow("docProperties", "页面属性显示在页面名下方", "开启后在文档标题下方显示「页面属性」紧凑面板,与文档层级导航(父/子文档)同款样式:可直接编辑属性值、列表多值芯片、输入 [[ 筛选双链选择;位于标题区、正文之外,不会污染文档内容。关闭后仍可用侧边功能栏的「文档属性」面板。默认关闭", this.docPropertiesShowInDocInput);
+
+        this.docPropertiesHiddenInPageInput = document.createElement("input");
+        this.docPropertiesHiddenInPageInput.className = "b3-text-field";
+        this.docPropertiesHiddenInPageInput.type = "text";
+        this.docPropertiesHiddenInPageInput.placeholder = "例如 tags,due,notes (逗号分隔)";
+        addRow("docProperties", "不显示在页面名下方的属性", "逗号或换行分隔属性名(可写 custom- 前缀或去掉前缀,不区分大小写);只影响页面名下方的紧凑面板,侧边「文档属性」面板仍显示全部。内核只读属性(id/title/type/updated 等)不会显示在页面名下方;默认隐藏思源的 sy-tag-created 内部属性,清空则不额外隐藏可编辑属性", this.docPropertiesHiddenInPageInput);
 
         this.docPropertiesSchemaInput = document.createElement("textarea");
         this.docPropertiesSchemaInput.className = "b3-text-field";
         this.docPropertiesSchemaInput.rows = 6;
-        this.docPropertiesSchemaInput.placeholder = "status=select:未开始,进行中,完成\ndue=date\npriority=number";
-        addRow("docProperties", "属性类型配置", "每行一条:属性名=类型:选项(多个选项用逗号分隔),例「status=select:未开始,进行中,完成」。⚠ 属性名只能用小写英文字母/数字/连字符且以字母开头(思源内核限制),存为 custom-<属性名>。类型:text 文本 / number 数字 / checkbox 复选框 / date 日期 / datetime 日期时间 / tags 标签 / select 下拉 / link 链接。text/link 输入 [[ 提示思源文档、(( 提示思源块，选中后保存为思源链接格式，面板只显示名称，右键链接可打开/编辑/复制/移除。未配置的属性按文本处理;属性名与属性值都有自动补全", this.docPropertiesSchemaInput);
+        this.docPropertiesSchemaInput.placeholder = "status=select:未开始,进行中,完成\ndue=date\npriority=number\ntags=list";
+        addRow("docProperties", "属性类型配置", "每行一条:属性名=类型:选项(多个选项用逗号分隔),例「status=select:未开始,进行中,完成」。⚠ 属性名只能用小写英文字母/数字/连字符且以字母开头(思源内核限制),存为 custom-<属性名>。类型:text 文本 / number 数字 / checkbox 复选框 / date 日期 / datetime 日期时间 / tags 标签(多值) / list 列表(多值) / select 下拉 / link 链接。text/link 输入 [[ 提示思源文档、(( 提示思源块;tags/list 为多值芯片,输入框回车添加,输入 [[ 可按关键字筛选文档并直接加入一个双链值;选中后保存为思源链接格式,面板只显示名称,右键链接可打开/编辑/复制/移除。未配置的属性按文本处理;属性名与属性值都有自动补全", this.docPropertiesSchemaInput);
 
         // ---------- 运行内核 ----------
         // 默认运行内核:代码块(内核模式)/py 文件 ▶ 运行/ipynb 共用的全局兜底环境。
@@ -16690,6 +16697,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.newTabItemSortSelect) this.newTabItemSortSelect.value = this.config.newTabItemSort || "time";
         if (this.newTabPlannerOrderInput) this.newTabPlannerOrderInput.value = this.config.newTabPlannerOrder || "goals,habits,countdowns,calendar";
         if (this.docPropertiesShowInDocInput) this.docPropertiesShowInDocInput.checked = this.config.docPropertiesShowInDoc === true;
+        if (this.docPropertiesHiddenInPageInput) this.docPropertiesHiddenInPageInput.value = this.config.docPropertiesHiddenInPage ?? DEFAULT_CONFIG.docPropertiesHiddenInPage;
         if (this.docPropertiesSchemaInput) this.docPropertiesSchemaInput.value = this.config.docPropertiesSchema || "";
         if (this.importMdSourceAssetInput) this.importMdSourceAssetInput.checked = this.config.importMdSourceAsset === true;
         if (this.snapshotAutoInput) this.snapshotAutoInput.checked = this.config.snapshotAuto === true;
@@ -17404,6 +17412,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             newTabItemSort: (this.newTabItemSortSelect?.value as "time" | "name" | "type") || "time",
             newTabPlannerOrder: (this.newTabPlannerOrderInput?.value || "").trim() || DEFAULT_CONFIG.newTabPlannerOrder,
             docPropertiesShowInDoc: this.docPropertiesShowInDocInput?.checked ?? false,
+            docPropertiesHiddenInPage: (this.docPropertiesHiddenInPageInput?.value ?? this.config.docPropertiesHiddenInPage ?? DEFAULT_CONFIG.docPropertiesHiddenInPage).trim(),
             docPropertiesSchema: this.docPropertiesSchemaInput?.value ?? "",
             // 属性挂载设置由虚拟文档树设置维护；设置页保存时原样保留
             abstractFolderParentProps: this.mountTreePropertyParentPropsInput

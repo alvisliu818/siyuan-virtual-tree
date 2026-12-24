@@ -389,6 +389,7 @@ export interface EditorConfig {
     gdriveSyncTasks: string;         // Google Drive 同步任务列表(JSON 数组,见 api/gdrive-sync.ts GdriveSyncTask)
     syncIgnorePath: string;          // 桌面端所有同步任务默认忽略的工作空间路径(空 = 关闭)
     docPropertiesShowInDoc: boolean; // 是否在思源文档标题下插入属性面板(侧边 dock 常驻)
+    docPropertiesHiddenInPage: string; // 不显示在页面名下方属性面板的属性名,逗号/换行分隔
     docPropertiesSchema: string;     // 属性名 → 类型/选项 全局配置(每行 名称=类型:选项)
     // 文档层级导航(参考 syplugin-hierarchyNavigate):文档标题下方显示父/同级/子/相邻/反链等导航
     docHierarchyNavEnabled: boolean;
@@ -961,6 +962,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     gdriveSyncTasks: "",             // 空 = 无 Google Drive 同步任务
     syncIgnorePath: "data/external", // 桌面端同步默认忽略工作空间 data/external;空 = 关闭
     docPropertiesShowInDoc: false,   // 文档内面板默认隐藏(侧边 dock 常驻可用)
+    docPropertiesHiddenInPage: "sy-tag-created",
     docPropertiesSchema: "",         // 未配置的属性按文本处理
     docHierarchyNavEnabled: true,    // 文档层级导航默认开启
     docHierarchyNavSections: "parent,child",

@@ -280,18 +280,31 @@ function makeDocLink(item: HnDocItem, currentId: string, opts: RenderOptions): H
     return node;
 }
 
+const HN_COLLAPSED_KEY = "syfe-doc-hierarchy-nav-collapsed";
+const collapsedSections = new Set<string>();
+try {
+    const raw = JSON.parse(window.localStorage.getItem(HN_COLLAPSED_KEY) || "[]");
+    if (Array.isArray(raw)) raw.forEach(k => { if (typeof k === "string" && k) collapsedSections.add(k); });
+} catch {
+    // localStorage 不可用时仅保留当前会话内的折叠状态
+}
+
 function makeSection(key: HnSectionKey, label: string, count?: number): {sec: HTMLElement; content: HTMLElement} {
-    const sec = el("div", `syfe-hn__section syfe-hn__section--${key}`);
+    const collapsed = collapsedSections.has(key);
+    const sec = el("div", `syfe-hn__section syfe-docpanel syfe-hn__section--${key}${collapsed ? " is-collapsed" : ""}`);
     sec.dataset.section = key;
     if (label) {
-        const lab = el("span", "syfe-hn__label");
-        lab.title = "右键切换该行展开/收起高度";
-        const text = el("span", "syfe-hn__label-text", label);
-        lab.appendChild(text);
-        if (count != null && count > 0) lab.appendChild(el("span", "syfe-hn__count", String(count)));
-        sec.appendChild(lab);
+        const head = el("button", "syfe-hn__head syfe-docpanel__head");
+        head.type = "button";
+        head.dataset.hnToggle = key;
+        head.title = "点击折叠/展开；右键切换展开高度";
+        head.setAttribute("aria-expanded", String(!collapsed));
+        const text = el("span", "syfe-hn__label-text syfe-docpanel__title", label);
+        head.appendChild(text);
+        if (count != null && count > 0) head.appendChild(el("span", "syfe-hn__count syfe-docpanel__count", String(count)));
+        sec.appendChild(head);
     }
-    const content = el("div", "syfe-hn__content");
+    const content = el("div", "syfe-hn__content syfe-docpanel__body");
     sec.appendChild(content);
     return {sec, content};
 }
@@ -574,6 +587,25 @@ function placeContainer(pageEl: HTMLElement, container: HTMLElement): boolean {
 function bindContainerEvents(container: HTMLElement): void {
     container.addEventListener("click", (ev) => {
         const target = ev.target as HTMLElement | null;
+        const toggle = target?.closest?.("[data-hn-toggle]") as HTMLElement | null;
+        if (toggle) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            const sec = toggle.closest(".syfe-hn__section") as HTMLElement | null;
+            const key = toggle.dataset.hnToggle || sec?.dataset.section || "";
+            if (!sec || !key) return;
+            const collapsed = !sec.classList.contains("is-collapsed");
+            sec.classList.toggle("is-collapsed", collapsed);
+            toggle.setAttribute("aria-expanded", String(!collapsed));
+            if (collapsed) collapsedSections.add(key);
+            else collapsedSections.delete(key);
+            try {
+                window.localStorage.setItem(HN_COLLAPSED_KEY, JSON.stringify([...collapsedSections]));
+            } catch {
+                // ignore
+            }
+            return;
+        }
         const link = target?.closest?.(".syfe-hn__link[data-doc-id]") as HTMLElement | null;
         if (!link || link.dataset.current === "1") return;
         ev.preventDefault();

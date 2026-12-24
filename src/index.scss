@@ -4,6 +4,7 @@
 @use "./styles/status-popover.scss";
 @use "./styles/status-bar.scss";
 @use "./styles/lan-sync-extra.scss";
+@use "./styles/doc-inline-panel.scss";
 @use "./styles/doc-hierarchy-nav.scss";
 @use "./styles/obsidian-features.scss";
 @use "./styles/save-control-extra.scss";
@@ -11269,17 +11270,332 @@ span.syfe-cm-properties__star {
     opacity: .6;
 }
 
-// 文档标题下的插入宿主:.protyle-top 内、.protyle-wysiwyg 外,不会被序列化进正文
-.syfe-dp-inline {
-    margin: 4px 0 8px;
-    padding: 4px 0;
-    border: 1px solid var(--b3-border-color);
-    border-radius: 6px;
-    background: var(--b3-theme-surface);
+// 多值(列表/标签):芯片 + 行内追加输入框
+.syfe-dp__listfield {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 4px;
+    width: 100%;
+    min-width: 0;
+}
 
-    .syfe-dp__list {
-        max-height: none;
+.syfe-dp__chips {
+    display: contents;
+}
+
+.syfe-dp__chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 1px;
+    max-width: 100%;
+    padding: 1px 3px 1px 7px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 10px;
+    background: var(--b3-theme-surface);
+    font-size: 11.5px;
+    line-height: 18px;
+    box-sizing: border-box;
+}
+
+.syfe-dp__chip-body {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.syfe-dp__chip-del {
+    flex: none;
+    padding: 0 2px;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    line-height: 14px;
+    cursor: pointer;
+    opacity: .45;
+
+    &:hover {
+        opacity: 1;
+        color: var(--b3-theme-error);
+        background: var(--b3-list-hover);
     }
+}
+
+.syfe-dp__listfield .syfe-dp__listinput {
+    flex: 1 1 110px;
+    width: auto;
+    min-width: 96px;
+    max-width: 100%;
+}
+
+// 页面名下方:页面属性面板,横向与文档正文同宽,标题在上方可点击折叠
+// 插入宿主在 .protyle-top 内、.protyle-wysiwyg 外,不会被序列化进正文
+.syfe-dp-inline {
+    width: 100%;
+    margin: 2px 0 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-dp--inline {
+    display: block;
+    width: 100%;
+    max-width: 100%;
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-dp__inline-section {
+    width: 100%;
+    max-width: 100%;
+    padding: 2px 0 4px;
+}
+
+.syfe-dp__inline-content {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 2px;
+    width: 100%;
+    min-width: 0;
+    max-height: 18em;
+    overflow-x: hidden;
+    overflow-y: auto;
+    padding-right: 2px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--b3-scroll-color, rgba(127, 127, 127, .28)) transparent;
+}
+
+.syfe-dp__row.syfe-dp__row--inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 22px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.syfe-dp__row--inline .syfe-dp__name {
+    flex: 0 0 96px;
+    max-width: 96px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: .02em;
+    opacity: .68;
+}
+
+.syfe-dp__row--inline .syfe-dp__ctrl {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    gap: 3px;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.syfe-dp__row--inline .syfe-dp__input,
+.syfe-dp__row--inline .syfe-dp__linkinput {
+    box-sizing: border-box;
+    width: auto;
+    min-width: 52px;
+    max-width: 230px;
+    height: 22px;
+    padding: 0 5px;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    outline: none;
+    field-sizing: content;
+    background: transparent;
+    font-size: 12px;
+    line-height: 20px;
+
+    &:hover {
+        border-color: var(--b3-border-color);
+        outline: none;
+        background: var(--b3-theme-background);
+    }
+
+    &:focus {
+        border-color: var(--b3-theme-primary);
+        outline: none;
+        background: var(--b3-theme-background);
+    }
+}
+
+.syfe-dp__row--inline .syfe-dp__ro {
+    padding: 0 4px;
+    background: transparent;
+    font-size: 11px;
+    line-height: 22px;
+}
+
+.syfe-dp__row--inline .syfe-dp__linkfield {
+    display: inline-flex;
+    align-items: center;
+    width: auto;
+    max-width: 100%;
+}
+
+.syfe-dp__row--inline .syfe-dp__linkfield .syfe-dp__linkinput {
+    width: auto;
+    min-width: 72px;
+    max-width: 230px;
+}
+
+.syfe-dp__row--inline .syfe-dp__linkview {
+    display: inline-block;
+    min-height: 20px;
+    padding: 0 3px;
+    border-color: transparent;
+    line-height: 22px;
+    cursor: pointer;
+}
+
+.syfe-dp__row--inline .syfe-dp__listfield {
+    width: auto;
+    max-width: 100%;
+    flex-wrap: wrap;
+}
+
+.syfe-dp__row--inline .syfe-dp__listfield .syfe-dp__listinput {
+    display: none;
+    flex: 0 1 auto;
+    width: auto;
+    min-width: 72px;
+    max-width: 200px;
+}
+
+.syfe-dp__row--inline .syfe-dp__listfield.is-editing .syfe-dp__listinput {
+    display: inline-block;
+}
+
+.syfe-dp__listadd {
+    display: none;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: .6;
+
+    &:hover {
+        opacity: 1;
+        color: var(--b3-theme-primary);
+        background: var(--b3-list-hover);
+    }
+}
+
+.syfe-dp__row--inline:hover .syfe-dp__listadd,
+.syfe-dp__row--inline:focus-within .syfe-dp__listadd {
+    display: inline-flex;
+}
+
+.syfe-dp__row--inline .syfe-dp__listfield.is-editing .syfe-dp__listadd {
+    display: none;
+}
+
+.syfe-dp__row--inline .syfe-dp__chip .syfe-dp__chip-del {
+    opacity: 0;
+    transition: opacity .12s ease;
+}
+
+.syfe-dp__row--inline .syfe-dp__chip .syfe-dp__chip-del:hover,
+.syfe-dp__row--inline .syfe-dp__chip .syfe-dp__chip-del:focus-visible {
+    opacity: .75;
+}
+
+.syfe-dp__empty--inline {
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 4px;
+    font-size: 12px;
+    opacity: .42;
+}
+
+.syfe-dp__add--inline {
+    display: flex;
+    align-items: center;
+    align-self: stretch;
+    width: 100%;
+    min-height: 18px;
+    margin: -2px 0 0;
+    padding: 0;
+}
+
+.syfe-dp__add--inline .syfe-dp__addbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .12s ease, color .12s ease, background-color .12s ease;
+}
+
+.syfe-dp__add--inline:hover .syfe-dp__addbtn,
+.syfe-dp__add--inline:focus-within .syfe-dp__addbtn {
+    opacity: .62;
+    pointer-events: auto;
+}
+
+.syfe-dp__add--inline:hover .syfe-dp__addbtn:hover {
+    opacity: 1;
+    color: var(--b3-theme-primary);
+    background: var(--b3-list-hover);
+}
+
+.syfe-dp__add--inline.is-editing .syfe-dp__addbtn {
+    display: none;
+}
+
+.syfe-dp__add--inline .syfe-dp__addinput {
+    display: none;
+    box-sizing: border-box;
+    width: 136px;
+    height: 22px;
+    padding: 0 5px;
+    border: 0;
+    border-bottom: 1px solid var(--b3-theme-primary);
+    border-radius: 0;
+    outline: none;
+    background: transparent;
+    font-size: 12px;
+
+    &:focus {
+        outline: none;
+        background: var(--b3-theme-background);
+    }
+}
+
+.syfe-dp__add--inline.is-editing .syfe-dp__addinput {
+    display: inline-block;
 }
 
 .syfe-dp-dock__body {

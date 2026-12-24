@@ -20,41 +20,11 @@
 }
 
 .syfe-hn__section {
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    min-width: 0;
-}
-
-.syfe-hn__label {
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 4px;
-    min-width: auto;
-    height: 22px;
-    padding: 0;
-    margin-top: 0;
-    border-radius: 0;
-    background: transparent;
-    color: var(--b3-theme-on-surface);
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: .02em;
-    opacity: .68;
-    white-space: nowrap;
-    cursor: default;
-}
-
-.syfe-hn__count {
-    font-size: 10px;
-    font-weight: 500;
-    opacity: .72;
+    gap: 1px;
 }
 
 .syfe-hn__content {
-    flex: 1 1 auto;
+    flex: none;
     min-width: 0;
     display: flex;
     flex-wrap: wrap;
@@ -84,6 +54,16 @@
 .syfe-hn__section--expanded .syfe-hn__content {
     max-height: none;
     overflow-y: visible;
+}
+
+.syfe-hn__content .syfe-hn__link {
+    padding-left: 0;
+    padding-right: 0;
+    gap: 0;
+}
+
+.syfe-hn__content .syfe-hn__link .syfe-hn__icon {
+    display: none;
 }
 
 .syfe-hn__link {
@@ -218,10 +198,6 @@
 
 @media (max-width: 720px) {
     .syfe-hn {
-        padding: 0;
-    }
-
-    .syfe-hn__label {
         padding: 0;
     }
 }
