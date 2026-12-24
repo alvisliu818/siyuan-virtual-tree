@@ -731,6 +731,8 @@ let autoTimer: ReturnType<typeof setInterval> | null = null;
 const autoLastTry = new Map<string, number>();
 // 自动同步失败原因去重:同一错误每轮都打 console.error 会刷屏,只在变化时打一条
 const autoErrLast = new Map<string, string>();
+// 自动同步因运行条件/暂停被跳过的原因（供调试与面板展示）
+const autoConditionSkips = new Map<string, string>();
 
 const AUTO_LOCK_PREFIX = "syfe-lan-autosync-lock:";
 const AUTO_LOCK_TTL = 15 * 60_000;
@@ -805,6 +807,7 @@ export function getLanSyncAutoDebug(): any {
         autoLastTry: Object.fromEntries(autoLastTry),
         autoErrLast: Object.fromEntries(autoErrLast),
         running: Array.from(runningTasks),
+        conditionSkips: Object.fromEntries(autoConditionSkips),
     };
 }
 
@@ -831,6 +834,161 @@ export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncT
     }
     if (minutes > 0 && task?.liveSync === true && !isMobileFrontend() && opts?.forceLive !== true) return 0;
     return minutes;
+}
+
+// ===== 同步运行条件（参考 Syncthing Android RunConditionMonitor） =====
+// 规则：所有字段缺省/空 = 放行（保持旧任务行为）；手动同步不受条件与 paused 限制。
+export interface LanRunConditionResult {
+    ok: boolean;
+    reason?: string;
+}
+
+export function parseLanWifiWhitelist(raw: string | undefined): string[] {
+    return String(raw || "").split(/[\r\n,，;；]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function readLanEnvMock(): any {
+    const g = globalThis as any;
+    const src = g.__syfeLanEnvMock ?? (typeof window !== "undefined" ? (window as any).__syfeLanEnvMock : null);
+    if (typeof src === "function") {
+        try {
+            const v = src();
+            return v && typeof v === "object" ? v : {};
+        } catch {
+            return {};
+        }
+    }
+    return src && typeof src === "object" ? src : {};
+}
+
+let lanWifiProbeCache: {at: number; ssid?: string; isWifi?: boolean} | null = null;
+
+function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
+    if (lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) return lanWifiProbeCache;
+    let ssid: string | undefined;
+    let isWifi: boolean | undefined;
+    try {
+        const req = getNativeRequire();
+        if (req) {
+            const cp = req("child_process");
+            const platform = String((globalThis as any).process?.platform || "");
+            if (platform === "win32") {
+                const out = String(cp.execFileSync("netsh", ["wlan", "show", "interfaces"], {encoding: "utf8", timeout: 2500, windowsHide: true}) || "");
+                const m = /^\s*SSID\s*:\s*(.+?)\s*$/mi.exec(out);
+                if (m && m[1]) {
+                    ssid = m[1].trim();
+                    isWifi = true;
+                }
+            } else if (platform === "darwin") {
+                const out = String(cp.execFileSync(
+                    "/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport",
+                    ["-I"],
+                    {encoding: "utf8", timeout: 2500},
+                ) || "");
+                const m = /^\s*SSID:\s*(.+?)\s*$/mi.exec(out);
+                if (m && m[1]) {
+                    ssid = m[1].trim();
+                    isWifi = true;
+                }
+            } else {
+                const out = String(cp.execFileSync("iwgetid", ["-r"], {encoding: "utf8", timeout: 2500}) || "");
+                if (out.trim()) {
+                    ssid = out.trim();
+                    isWifi = true;
+                }
+            }
+        }
+    } catch { /* 没有无线网卡/命令不可用/权限不足 */ }
+    lanWifiProbeCache = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
+    return lanWifiProbeCache;
+}
+
+async function readLanBatterySnapshot(): Promise<{pct?: number; charging?: boolean}> {
+    const nav: any = typeof navigator !== "undefined" ? navigator : {};
+    const gb = nav.getBattery;
+    if (typeof gb !== "function") return {};
+    try {
+        const b: any = await Promise.race([
+            gb.call(nav),
+            new Promise(resolve => setTimeout(() => resolve(null), 800)),
+        ]);
+        if (!b) return {};
+        const level = Number(b.level);
+        return {
+            ...(Number.isFinite(level) ? {pct: Math.round(level * 100)} : {}),
+            charging: !!b.charging,
+        };
+    } catch {
+        return {};
+    }
+}
+
+export async function evaluateLanRunConditions(task: LanSyncTask): Promise<LanRunConditionResult> {
+    const mock = readLanEnvMock();
+    const now = Date.now();
+    const schedMin = Math.max(0, Number(task.scheduleIntervalMin) || 0);
+    const last = Number(task.lastSyncTs) || 0;
+    if (schedMin > 0 && last > 0 && now - last < schedMin * 60_000) {
+        return {ok: false, reason: `距上次同步不足 ${schedMin} 分钟（时间计划）`};
+    }
+    const nav: any = typeof navigator !== "undefined" ? navigator : {};
+    const online = mock.online !== undefined ? mock.online !== false : nav.onLine !== false;
+    if (!online) return {ok: false, reason: "当前离线"};
+    const conn: any = nav.connection || nav.mozConnection || nav.webkitConnection || {};
+    let netType = String(mock.type !== undefined ? mock.type : (conn.type || "")).toLowerCase();
+    let metered: boolean | undefined;
+    if (mock.metered !== undefined) metered = !!mock.metered;
+    else if (typeof conn.metered === "boolean") metered = conn.metered;
+    const roaming = mock.roaming !== undefined ? !!mock.roaming : conn.roaming === true;
+    const whitelist = parseLanWifiWhitelist(task.syncWifiWhitelist);
+    let wifiInfo: {ssid?: string; isWifi?: boolean} = {};
+    const netTypeKnown = !!netType && netType !== "unknown" && netType !== "none" && netType !== "other";
+    const needProbe = whitelist.length > 0 || (task.syncWifiOnly === true && !netTypeKnown);
+    if (needProbe) wifiInfo = {...probeLanWifiInfo()};
+    if (mock.ssid !== undefined) wifiInfo.ssid = String(mock.ssid || "");
+    if (mock.isWifi !== undefined) wifiInfo.isWifi = !!mock.isWifi;
+    if (task.syncWifiOnly === true && !netTypeKnown && wifiInfo.isWifi === true) netType = "wifi";
+    const isCellular = /(cellular|mobile|2g|3g|4g|5g)/.test(netType);
+    const isWifi = netType === "wifi" || (wifiInfo.isWifi === true && (!netTypeKnown || netType === "wifi"));
+    const isWired = netType === "ethernet" || netType === "wired";
+    if (task.syncWifiOnly === true) {
+        if (isCellular) return {ok: false, reason: "仅允许 Wi‑Fi/有线网络（当前为移动数据）"};
+        if (netTypeKnown && !isWifi && !isWired) return {ok: false, reason: "仅允许 Wi‑Fi/有线网络"};
+        if (isWifi && metered === true && task.syncAllowMeteredWifi === false) {
+            return {ok: false, reason: "当前为计费 Wi‑Fi，任务已禁止"};
+        }
+    } else {
+        if (task.syncAllowMobileData === false && isCellular) return {ok: false, reason: "已禁止移动数据同步"};
+        if (task.syncAllowMeteredWifi === false && isWifi && metered === true) return {ok: false, reason: "已禁止计费 Wi‑Fi 同步"};
+    }
+    if (task.syncAllowRoaming === false && roaming) return {ok: false, reason: "已禁止漫游网络同步"};
+    if (whitelist.length > 0) {
+        const ssid = wifiInfo.ssid;
+        if (!ssid) return {ok: false, reason: "无法读取当前 Wi‑Fi SSID，无法匹配白名单"};
+        if (!whitelist.includes(ssid)) return {ok: false, reason: `当前 Wi‑Fi「${ssid}」不在白名单`};
+    }
+    const chargingOnly = task.chargingOnly === true;
+    let minPct = Math.max(0, Number(task.minBatteryPct) || 0);
+    if (chargingOnly || minPct > 0) {
+        let pct: number | undefined = mock.batteryPct !== undefined ? Number(mock.batteryPct) : undefined;
+        let charging: boolean | undefined = mock.charging !== undefined ? !!mock.charging : undefined;
+        if (pct === undefined || charging === undefined) {
+            const snap = await readLanBatterySnapshot();
+            if (pct === undefined && snap.pct !== undefined) pct = snap.pct;
+            if (charging === undefined && snap.charging !== undefined) charging = snap.charging;
+        }
+        if (pct !== undefined && !Number.isFinite(pct)) pct = undefined;
+        if (chargingOnly && charging === false) return {ok: false, reason: "仅充电时自动同步（当前未充电）"};
+        if (minPct > 0 && pct !== undefined && charging === false && pct < minPct) {
+            return {ok: false, reason: `电量 ${pct}% 低于要求 ${minPct}%`};
+        }
+    }
+    return {ok: true};
+}
+
+/** 调试/面板用：读取某任务最近一次自动同步被跳过时的条件原因。 */
+export function getLanRunConditionSkip(taskId: string): string {
+    return autoConditionSkips.get(taskId) || "";
 }
 
 /** 按当前连接方式解析任务对端地址(不修改原对象) */
@@ -939,6 +1097,18 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
+        if (task.paused === true) {
+            autoConditionSkips.set(task.id, "任务已暂停");
+            continue;
+        }
+        try {
+            const cond = await evaluateLanRunConditions(task);
+            if (!cond.ok) {
+                autoConditionSkips.set(task.id, cond.reason || "同步运行条件不满足");
+                continue;
+            }
+        } catch { /* 条件探测异常时放行，避免误阻断 */ }
+        autoConditionSkips.delete(task.id);
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
         if (!opts?.immediate && now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
@@ -1025,6 +1195,10 @@ interface LiveWatch {
     remoteWsClosed?: boolean;
     /** agent 隧道离线期间积压的待同步标记:设备重连后触发一轮同步并清掉 */
     pendingSync?: boolean;
+    /** 运行条件不满足时的延迟重试定时器 */
+    conditionRetryTimer?: ReturnType<typeof setTimeout> | null;
+    /** 最近一次因运行条件被跳过的原因 */
+    lastConditionSkip?: string;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
@@ -1133,6 +1307,7 @@ export function stopLanSyncLiveSync(): void {
     for (const live of liveWatches.values()) {
         live.remoteWsClosed = true;
         if (live.timer) clearTimeout(live.timer);
+        if (live.conditionRetryTimer) clearTimeout(live.conditionRetryTimer);
         if (live.remoteTimer) clearInterval(live.remoteTimer);
         if (live.remoteWsReconnectTimer) clearTimeout(live.remoteWsReconnectTimer);
         if (live.remoteWs) {
@@ -1426,10 +1601,15 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                             detail: live.lastEventPath || undefined,
                         });
                         if (live.timer) clearTimeout(live.timer);
+                        // 本机变化防抖秒数可配置（参考 Syncthing FSWatcherDelayS）；缺省 3.5 秒
+                        const rawDelay = task.watcherDelaySec;
+                        const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
+                            ? 3.5
+                            : Math.max(0, Number(rawDelay) || 0);
                         live.timer = setTimeout(() => {
                             live.timer = null;
                             void runLiveSync(task.id, "local");
-                        }, 3500);
+                        }, delaySec * 1000);
                     };
                     // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
                     const platform = (window as any).process?.platform || "";
@@ -1462,6 +1642,15 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     }
 }
 
+function scheduleLanConditionRetry(taskId: string, live: LiveWatch, reason: "local" | "remote"): void {
+    if (live.conditionRetryTimer) return;
+    live.conditionRetryTimer = setTimeout(() => {
+        live.conditionRetryTimer = null;
+        if (liveWatches.get(taskId) !== live) return;
+        void runLiveSync(taskId, reason);
+    }, 30_000);
+}
+
 async function runLiveSync(taskId: string, reason: "local" | "remote" = "local"): Promise<void> {
     const plugin = livePlugin;
     if (!plugin) return;
@@ -1471,6 +1660,26 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
     if (runningTasks.has(task.id)) return;
     if (getLanSyncState(task.id)?.phase === "paused") return;
+    // 持久暂停与运行条件：只约束自动/实时触发；手动「立即同步」不受影响。
+    if (task.paused === true) {
+        live.lastConditionSkip = "任务已暂停";
+        live.lastError = "任务已暂停（自动/实时同步已关闭）";
+        autoConditionSkips.set(task.id, live.lastConditionSkip);
+        return;
+    }
+    try {
+        const cond = await evaluateLanRunConditions(task);
+        if (!cond.ok) {
+            live.lastConditionSkip = cond.reason || "同步运行条件不满足";
+            live.lastError = `运行条件不满足: ${live.lastConditionSkip}`;
+            autoConditionSkips.set(task.id, live.lastConditionSkip);
+            detailLog(task.id, "info", "condition-skip", `实时同步跳过: ${live.lastConditionSkip}`);
+            scheduleLanConditionRetry(taskId, live, reason);
+            return;
+        }
+        live.lastConditionSkip = undefined;
+        autoConditionSkips.delete(task.id);
+    } catch { /* 条件探测失败时放行 */ }
     if (isLanAgentTaskOnline(task) === false) {
         // 设备隧道离线(手机退后台/重连中):记下待同步标记,等设备接入后由版本广播触发
         live.pendingSync = true;

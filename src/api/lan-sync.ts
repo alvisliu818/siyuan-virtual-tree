@@ -37,6 +37,7 @@ import {
     sharedRemove,
     sharedRename,
     sharedStat,
+    sharedMkdir,
     sharedWriteBinaryFile,
     sharedWriteRange,
 } from "./shared-storage";
@@ -134,10 +135,10 @@ function diskFreeBytes(dir: string): number | null {
 }
 
 /** 大文件落盘前先确认空间:剩余字节 + 256MB 余量,不够就明确报错而不是传一半写爆磁盘 */
-function ensureDiskSpace(dir: string, needBytes: number, where: string): void {
+function ensureDiskSpace(dir: string, needBytes: number, where: string, marginBytes = 256 * 1024 * 1024): void {
     const free = diskFreeBytes(dir);
     if (free === null) return;
-    const margin = 256 * 1024 * 1024;
+    const margin = Math.max(0, Number.isFinite(marginBytes) ? marginBytes : 256 * 1024 * 1024);
     if (free < needBytes + margin) {
         throw new Error(`${where}空间不足:需要 ${formatDiskBytes(needBytes + margin)},可用 ${formatDiskBytes(free)}`);
     }
@@ -145,7 +146,161 @@ function ensureDiskSpace(dir: string, needBytes: number, where: string): void {
 
 // 内核内部目录(回收站/快照等),任何后端都不同步
 function isKernelInternalRel(rel: string): boolean {
-    return rel.split("/").includes(".siyuan");
+    const parts = rel.split("/");
+    if (parts.includes(".siyuan")) return true;
+    // 版本归档目录只在任务本机保留，绝不能被扫描/同步到对端
+    return parts[0] === ".lansync-versions";
+}
+
+// ===== Syncthing .stignore 风格忽略规则（glob） =====
+// 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
+// (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
+// 尾部 / 匹配整个目录子树；普通模式同时按「相对任意层」与「目录下全部内容」匹配。
+interface LanIgnoreRule {
+    negated: boolean;
+    regexes: RegExp[];
+}
+
+function globToRegExpSource(pattern: string): string {
+    let re = "";
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i];
+        if (ch === "*") {
+            if (pattern[i + 1] === "*") {
+                re += ".*";
+                i++;
+                // "**/" 允许匹配零层或多层目录
+                if (pattern[i + 1] === "/") {
+                    re = re.replace(/\.\*$/, "(?:.*/)?");
+                    i++;
+                }
+            } else {
+                re += "[^/]*";
+            }
+        } else if (ch === "?") {
+            re += "[^/]";
+        } else if (ch === "[") {
+            const close = pattern.indexOf("]", i + 1);
+            if (close < 0) {
+                re += "\\[";
+                continue;
+            }
+            let body = pattern.slice(i + 1, close);
+            let neg = false;
+            if (body.startsWith("!") || body.startsWith("^")) {
+                neg = true;
+                body = body.slice(1);
+            }
+            body = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+            re += `[${neg ? "^" : ""}${body || "\\s\\S"}]`;
+            i = close;
+        } else if (ch === "\\") {
+            if (i + 1 < pattern.length) {
+                re += pattern[i + 1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                i++;
+            } else {
+                re += "\\\\";
+            }
+        } else {
+            re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        }
+    }
+    return re;
+}
+
+function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
+    const rules: LanIgnoreRule[] = [];
+    for (const rawLine of String(raw || "").split(/\r?\n/)) {
+        let line = rawLine.trim();
+        if (!line || line.startsWith("//")) continue;
+        if (line.startsWith("#escape=") || line.startsWith("#include")) continue;
+        let negated = false;
+        let caseInsensitive = false;
+        for (;;) {
+            if (line.startsWith("!")) {
+                negated = !negated;
+                line = line.slice(1);
+            } else if (line.startsWith("(?i)")) {
+                caseInsensitive = true;
+                line = line.slice(4);
+            } else if (line.startsWith("(?d)")) {
+                line = line.slice(3);
+            } else {
+                break;
+            }
+        }
+        line = line.trim();
+        if (!line) continue;
+        const anchored = line.startsWith("/");
+        if (anchored) line = line.slice(1);
+        const dirPattern = line.endsWith("/");
+        if (dirPattern) line = line.slice(0, -1);
+        if (!line) continue;
+        // 根锚定模式统一去掉开头 "/" 后按完整相对路径匹配
+        const forms = new Set<string>();
+        if (dirPattern) {
+            forms.add(`${line}/**`);
+            if (!anchored) {
+                forms.add(`**/${line}/**`);
+                forms.add(line);
+                forms.add(`**/${line}`);
+            } else {
+                forms.add(line);
+            }
+        } else if (line.endsWith("/**")) {
+            forms.add(line);
+            if (!anchored) {
+                forms.add(`**/${line}`);
+            }
+        } else {
+            forms.add(line);
+            if (!anchored) forms.add(`**/${line}`);
+            forms.add(`${line}/**`);
+            if (!anchored) forms.add(`**/${line}/**`);
+        }
+        const regexes: RegExp[] = [];
+        for (const form of forms) {
+            try {
+                // 目录路径传入时末尾带 "/"；让 "**/x" 同时覆盖 "x/" 与目录本身
+                regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, caseInsensitive ? "i" : ""));
+            } catch { /* 非法模式忽略 */ }
+        }
+        if (regexes.length) rules.push({negated, regexes});
+    }
+    return rules;
+}
+
+const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => boolean>();
+
+/** 返回 (rel, isDir) => 是否被忽略；按规则顺序后者覆盖前者（! 取反可重新包含）。 */
+export function compileSyncthingIgnore(raw: string): (rel: string, isDir?: boolean) => boolean {
+    const key = String(raw || "");
+    const cached = ignoreMatcherCache.get(key);
+    if (cached) return cached;
+    const rules = compileLanIgnoreRules(key);
+    const matcher = (rel: string, isDir = false): boolean => {
+        let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+        if (!norm) return false;
+        const candidates = isDir ? [norm, `${norm}/`] : [norm];
+        let ignored = false;
+        for (const rule of rules) {
+            let hit = false;
+            for (const re of rule.regexes) {
+                for (const cand of candidates) {
+                    if (re.test(cand)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit) break;
+            }
+            if (hit) ignored = !rule.negated;
+        }
+        return ignored;
+    };
+    if (ignoreMatcherCache.size > 32) ignoreMatcherCache.clear();
+    ignoreMatcherCache.set(key, matcher);
+    return matcher;
 }
 
 // OneDrive 移动端下载未完成但断点仍在:本轮不能把它记成“已同步”,
@@ -296,7 +451,66 @@ export interface LanSyncTask {
     collab?: boolean;
     /** 实时协作轮询间隔毫秒（空 = 默认 800ms，范围 200~10000） */
     collabPollMs?: number;
+    // ===== Syncthing 兼容高级能力（缺省值均保持旧行为，避免升级后改变既有任务） =====
+    /** 黑名单规则语法：regex（默认，逐行正则）或 glob（Syncthing .stignore 风格） */
+    ignoreSyntax?: "regex" | "glob";
+    /** 文件传输顺序（默认沿用既有顺序） */
+    transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
+    /** 文件版本保留：none（默认）/ simple / staggered / trashcan */
+    versioningType?: "none" | "simple" | "staggered" | "trashcan";
+    /** simple：每个文件最多保留几份（默认 5） */
+    versionKeep?: number;
+    /** simple / trashcan：超过多少天的旧版本自动清理（0 = 不按天清理） */
+    versionCleanoutDays?: number;
+    /** staggered：最长保留天数（默认 365） */
+    versionMaxAgeDays?: number;
+    /** 所有版本目录总大小上限 MiB（0/空 = 不限） */
+    versionMaxSizeMb?: number;
+    /** 同一路径最多保留的冲突副本数（空 = 默认 10；0 = 不限） */
+    maxConflicts?: number;
+    /** 发送/接收限速 KB/s（0/空 = 不限） */
+    maxSendKbps?: number;
+    maxRecvKbps?: number;
+    /** 拉取写盘前要求的最小磁盘剩余空间 MiB（空 = 默认 256） */
+    minDiskFreeMb?: number;
+    /** 修改时间容差秒：缺哈希时 |mtime 差| ≤ 容差视为未变化（空 = 0） */
+    modTimeWindowSec?: number;
+    /** 实时同步本机变化防抖秒数（空 = 3.5） */
+    watcherDelaySec?: number;
+    /** 持久暂停：自动/实时同步跳过该任务（手动「立即同步」仍可运行） */
+    paused?: boolean;
+    // ===== 同步运行条件（参考 Syncthing Android；空/默认均放行，手动同步不受限） =====
+    /** 仅允许非计费网络（Wi‑Fi/有线）；true 时禁用移动数据/计费 Wi‑Fi/漫游 */
+    syncWifiOnly?: boolean;
+    /** 是否允许移动数据（仅 syncWifiOnly=true 时生效；默认允许） */
+    syncAllowMobileData?: boolean;
+    /** 是否允许计费 Wi‑Fi（仅 syncWifiOnly=true 时生效；默认允许） */
+    syncAllowMeteredWifi?: boolean;
+    /** 是否允许漫游网络（默认允许） */
+    syncAllowRoaming?: boolean;
+    /** 指定 Wi‑Fi SSID 白名单（逗号/换行分隔；空 = 不限制） */
+    syncWifiWhitelist?: string;
+    /** 仅充电时自动/实时同步 */
+    chargingOnly?: boolean;
+    /** 自动/实时同步所需最低电量百分比（0 = 不限；仅电池供电时生效） */
+    minBatteryPct?: number;
+    /** 距上次同步至少间隔多少分钟才允许自动/实时触发（0 = 不限） */
+    scheduleIntervalMin?: number;
     lastSyncTs?: number;
+}
+
+export interface LanSyncVersionEntry {
+    /** 版本文件相对任务根的路径（.lansync-versions/...） */
+    archiveRel: string;
+    /** 原始文件相对路径 */
+    rel: string;
+    size: number;
+    /** 归档时间（毫秒时间戳） */
+    archivedAt: number;
+    /** 原文件修改时间 */
+    mtimeMs?: number;
+    /** 保留版本类型 */
+    kind: "simple" | "staggered" | "trashcan";
 }
 
 export type SyncPlanKind = "push" | "pull" | "deleteRemote" | "remoteDeleted" | "conflict" | "skip";
@@ -423,7 +637,8 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
         && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string"))
         .map((t: any) => ({
             ...t,
-            excludeRules: effectiveSyncExcludeRules(t.excludeRules),
+            excludeRules: t.ignoreSyntax === "glob" ? String(t.excludeRules || "") : effectiveSyncExcludeRules(t.excludeRules),
+            ...(t.ignoreSyntax === "glob" ? {ignoreSyntax: "glob" as const} : {}),
             liveSync: t.liveSync !== false,
         })) as LanSyncTask[];
 }
@@ -468,7 +683,7 @@ export function refreshLanSyncRootWatchers(plugin: PluginWithConfig): void {
 // ===== 规则匹配(白/黑名单:普通路径前缀或 /正则/flags,每行一条,匹配相对路径) =====
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean; ignoreSyntax?: "regex" | "glob"}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
@@ -485,9 +700,14 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
         }
     }
     const isDir = norm.endsWith("/");
-    const excludes = compileSyncPathPatterns(effectiveSyncExcludeRules(task.excludeRules));
-    if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
-    if (isDir && isSyncFolderExcludedByPatterns(norm, excludes)) return false;
+    const normKey = norm.replace(/^\/+|\/+$/g, "");
+    if (task.ignoreSyntax === "glob") {
+        if (compileSyncthingIgnore(String(task.excludeRules || ""))(normKey, isDir)) return false;
+    } else {
+        const excludes = compileSyncPathPatterns(effectiveSyncExcludeRules(task.excludeRules));
+        if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
+        if (isDir && isSyncFolderExcludedByPatterns(norm, excludes)) return false;
+    }
     const includes = compileSyncPathPatterns(task.includeRules);
     // 目录扫描标记带尾部 "/"：白名单正则(如 \.md$)不能直接匹配目录名，
     // 这里用目录剪枝判断是否继续遍历（普通路径按祖先/前缀剪枝，正则保守保留）。
@@ -498,8 +718,9 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
 // 服务端 /list 用的规则过滤器:由客户端把任务 include/exclude 规则带过来,遍历时直接剪掉
 // node_modules/.git 等黑名单目录、不 stat 白名单不匹配的文件(否则大云盘目录每次扫描都要 stat 十几万文件)。
 // 与 relPathAllowed 的规则语义一致;客户端拿到清单后仍会按完整任务规则再过滤一遍。
-function buildLanRuleAllow(includeRules: string, excludeRules: string): (rel: string) => boolean {
-    const excludes = compileSyncPathPatterns(excludeRules);
+function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyntax: "regex" | "glob" = "regex"): (rel: string) => boolean {
+    const globExcludes = ignoreSyntax === "glob" ? compileSyncthingIgnore(excludeRules) : null;
+    const excludes = globExcludes ? [] : compileSyncPathPatterns(excludeRules);
     const includes = compileSyncPathPatterns(includeRules);
     const hasRegexInclude = includes.some(p => p.kind === "regex");
     const matchPatterns = (patterns: typeof includes, norm: string, lower?: string): boolean => {
@@ -521,22 +742,18 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string): (rel: st
         if (!norm) return false;
         if (isKernelInternalRel(norm)) return false;
         const lower = isDir ? undefined : norm.toLowerCase();
-        if (matchPatterns(excludes, norm, lower)) return false;
-        if (isDir) {
-            // 目录额外用带尾部 "/" 的形式判断 (^|/)目录/ 这类正则
-            for (const p of excludes) {
-                if (p.kind !== "regex") continue;
-                p.regex.lastIndex = 0;
-                if (p.regex.test(`${norm}/`)) return false;
+        if (globExcludes) {
+            if (globExcludes(norm, isDir)) return false;
+        } else {
+            if (matchPatterns(excludes, norm, lower)) return false;
+            if (isDir) {
+                // 目录额外用带尾部 "/" 的形式判断 (^|/)目录/ 这类正则
+                for (const p of excludes) {
+                    if (p.kind !== "regex") continue;
+                    p.regex.lastIndex = 0;
+                    if (p.regex.test(`${norm}/`)) return false;
+                }
             }
-            if (!includes.length || hasRegexInclude) return true;
-            const folderLower = norm.toLowerCase();
-            for (const p of includes) {
-                if (p.kind !== "plain") continue;
-                const w = p.normalizedLower;
-                if (folderLower === w || w.startsWith(`${folderLower}/`) || folderLower.startsWith(`${w}/`)) return true;
-            }
-            return false;
         }
         if (!includes.length) return true;
         return matchPatterns(includes, norm, lower);
@@ -869,6 +1086,7 @@ function walkFiles(
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
+        if (isKernelInternalRel(childRel)) continue;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
             walkFiles(f, pathMod, childAbs, childRel, out, allow);
@@ -949,6 +1167,7 @@ async function walkFilesAsync(
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
+        if (isKernelInternalRel(childRel)) continue;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
             pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan));
@@ -1306,7 +1525,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             try {
                 const parsed = JSON.parse(rawRules);
                 if (parsed && typeof parsed.include === "string" && typeof parsed.exclude === "string") {
-                    allow = buildLanRuleAllow(parsed.include, parsed.exclude);
+                    allow = buildLanRuleAllow(parsed.include, parsed.exclude, parsed.ignoreSyntax === "glob" ? "glob" : "regex");
                 }
             } catch { /* 规则参数无效时退回全量清单 */ }
         }
@@ -2676,9 +2895,11 @@ function localAgentFor(task: LanSyncTask) {
 // 让服务端 /list 在遍历阶段就剪掉黑名单目录/白名单外文件;规则太长(会超 URL 上限)时不带,退回全量清单。
 function lanListRulesQuery(task: LanSyncTask): string {
     try {
+        const ignoreSyntax = task.ignoreSyntax === "glob" ? "glob" : "regex";
         const rules = encodeURIComponent(JSON.stringify({
             include: String((task as any).includeRules || ""),
-            exclude: effectiveSyncExcludeRules((task as any).excludeRules),
+            exclude: ignoreSyntax === "glob" ? String(task.excludeRules || "") : effectiveSyncExcludeRules((task as any).excludeRules),
+            ignoreSyntax,
         }));
         return rules.length <= 7000 ? `&rules=${rules}` : "";
     } catch {
@@ -5180,7 +5401,20 @@ export interface ThreeWaySyncOptions {
      * OneDrive 使用 pull-first：先把远端新增/远端修改落到本端，再推送本端变化。
      */
     order?: "push-first" | "pull-first";
-    rules: {includeRules: string; excludeRules: string; localRoot?: string};
+    rules: {includeRules: string; excludeRules: string; localRoot?: string; ignoreSyntax?: "regex" | "glob"};
+    /** 文件传输顺序（默认 default 保持旧顺序） */
+    transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
+    /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
+    versioning?: {type: "simple" | "staggered" | "trashcan"; keep?: number; cleanoutDays?: number; maxAgeDays?: number; maxSizeMb?: number};
+    /** 同一路径冲突副本保留上限（默认 10；0 = 不限） */
+    maxConflicts?: number;
+    /** 发送/接收限速 KB/s（0/空 = 不限） */
+    maxSendKbps?: number;
+    maxRecvKbps?: number;
+    /** 拉取写盘前最小磁盘余量字节（空 = 256MB） */
+    minDiskFreeBytes?: number;
+    /** 修改时间容差毫秒（缺哈希时 |mtime 差| ≤ 容差视为未变化） */
+    modTimeWindowMs?: number;
     preview?: boolean;
     onProgress?: LanSyncProgress;
     /** 覆盖单文件上限(OneDrive 分片上传后可放宽;LAN 桌面端默认不限、移动端按设置) */
@@ -5251,6 +5485,440 @@ export function syncMaxFileBytes(): number {
     return mb * 1024 * 1024;
 }
 
+// ===== 文件版本归档（参考 Syncthing simple / staggered / trashcan） =====
+const LAN_VERSIONS_KEY = "lan-sync-versions.json";
+const LAN_VERSIONS_DIR = ".lansync-versions";
+
+type LanVersionStore = Record<string, LanSyncVersionEntry[]>;
+
+function isLanVersionPath(rel: string): boolean {
+    return String(rel || "").replace(/\\/g, "/").startsWith(`${LAN_VERSIONS_DIR}/`);
+}
+
+async function readLanVersionStore(plugin: PluginWithConfig): Promise<LanVersionStore> {
+    try {
+        const raw = await loadLocalStateJsonMigrated<LanVersionStore>(plugin, LAN_VERSIONS_KEY);
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+        return raw;
+    } catch {
+        return {};
+    }
+}
+
+/** 读取某任务的版本归档清单（按归档时间从新到旧）。 */
+export async function loadLanSyncVersions(plugin: PluginWithConfig, taskId: string): Promise<LanSyncVersionEntry[]> {
+    const store = await readLanVersionStore(plugin);
+    const list = Array.isArray(store[taskId]) ? store[taskId] : [];
+    return list.slice().sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0));
+}
+
+function lanVersionStamp(ms: number): string {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+}
+
+function buildVersionArchiveRel(rel: string, kind: LanSyncVersionEntry["kind"], stamp: string, seq: number): string {
+    if (kind === "trashcan") return `${LAN_VERSIONS_DIR}/trashcan/${rel}`;
+    const slash = rel.lastIndexOf("/");
+    const dir = slash >= 0 ? rel.slice(0, slash) : "";
+    const name = slash >= 0 ? rel.slice(slash + 1) : rel;
+    const dot = name.lastIndexOf(".");
+    const stem = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    const tagged = `${stem}~${stamp}${seq > 1 ? `-${seq}` : ""}${ext}`;
+    return `${LAN_VERSIONS_DIR}/versions/${dir ? `${dir}/` : ""}${tagged}`;
+}
+
+async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta): Promise<void> {
+    if (isSharedStoragePath(localRoot)) {
+        const vRoot = normalizeSharedStorageVPath(localRoot);
+        let cur = "";
+        for (const seg of archiveRel.split("/").slice(0, -1)) {
+            cur = cur ? `${cur}/${seg}` : seg;
+            try {
+                await sharedMkdir(joinPath(vRoot, cur));
+            } catch { /* 已存在或并发创建 */ }
+        }
+        const src = joinPath(vRoot, rel);
+        const dst = joinPath(vRoot, archiveRel);
+        const CHUNK = 4 * 1024 * 1024;
+        let total = Math.max(0, Number(meta.size) || 0);
+        if (total === 0) {
+            await sharedWriteBinaryFile(dst, new Uint8Array(0), meta.mtimeMs || Date.now());
+            return;
+        }
+        let offset = 0;
+        while (offset < total) {
+            const want = Math.min(CHUNK, total - offset);
+            const {bytes, total: probedTotal} = await sharedReadRange(src, offset, want);
+            if (!bytes.length) break;
+            if (probedTotal > 0 && probedTotal !== total) total = probedTotal;
+            await sharedWriteRange(dst, offset, bytes, meta.mtimeMs || 0);
+            offset += bytes.length;
+            if (bytes.length < want) break;
+        }
+        return;
+    }
+    if (fs === nativeSyncFs) {
+        const nreq = reqNode();
+        const f = nreq("fs");
+        const pathMod = nreq("path");
+        const rootAbs = resolveRootAbs(localRoot);
+        const fullSrc = pathMod.join(rootAbs, rel);
+        const fullDst = pathMod.join(rootAbs, archiveRel);
+        await ensureParentDirsAsync(f, pathMod, fullDst);
+        await withFsTimeout(f.promises.copyFile(fullSrc, fullDst), 120000, rel);
+        if (meta.mtimeMs > 0) {
+            try {
+                await f.promises.utimes(fullDst, new Date(meta.mtimeMs), new Date(meta.mtimeMs));
+            } catch { /* 忽略 */ }
+        }
+        return;
+    }
+    // 移动端内核后端：整文件读回再写入归档路径（受单文件上限约束）
+    const read = await fs.read(localRoot, rel);
+    await fs.write(localRoot, archiveRel, read.dataBase64, meta.mtimeMs || Date.now());
+}
+
+async function removeVersionArchive(fs: SyncFs, localRoot: string, archiveRel: string): Promise<void> {
+    if (isSharedStoragePath(localRoot)) {
+        await sharedRemove(joinPath(normalizeSharedStorageVPath(localRoot), archiveRel));
+        return;
+    }
+    if (fs === nativeSyncFs) {
+        const nreq = reqNode();
+        const pathMod = nreq("path");
+        const full = pathMod.join(resolveRootAbs(localRoot), archiveRel);
+        try {
+            await nreq("fs").promises.unlink(full);
+        } catch { /* 已不存在 */ }
+        return;
+    }
+    if (fs.remove) await fs.remove(localRoot, archiveRel);
+}
+
+interface LanVersioningRuntime {
+    plugin: PluginWithConfig;
+    taskId: string;
+    localRoot: string;
+    localFs: SyncFs;
+    preview: boolean;
+    cfg: NonNullable<ThreeWaySyncOptions["versioning"]>;
+    store: LanVersionStore;
+    list: LanSyncVersionEntry[];
+    byRel: Map<string, LanSyncVersionEntry[]>;
+    dirty: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+}
+
+function buildVersioningRuntime(plugin: PluginWithConfig, opts: ThreeWaySyncOptions, store: LanVersionStore): LanVersioningRuntime | null {
+    const cfg = opts.versioning;
+    if (!cfg || isLanVersionPath(opts.localRoot)) return null;
+    const list = Array.isArray(store[opts.taskId]) ? store[opts.taskId].slice() : [];
+    const byRel = new Map<string, LanSyncVersionEntry[]>();
+    for (const e of list) {
+        if (!byRel.has(e.rel)) byRel.set(e.rel, []);
+        byRel.get(e.rel)!.push(e);
+    }
+    return {plugin, taskId: opts.taskId, localRoot: opts.localRoot, localFs: opts.localFs, preview: !!opts.preview, cfg, store, list, byRel, dirty: false, timer: null};
+}
+
+function scheduleVersionStoreSave(rt: LanVersioningRuntime): void {
+    rt.dirty = true;
+    if (rt.timer) return;
+    rt.timer = setTimeout(() => {
+        rt.timer = null;
+        void flushVersionStoreSave(rt).catch(e => detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`));
+    }, 800);
+}
+
+async function flushVersionStoreSave(rt: LanVersioningRuntime): Promise<void> {
+    if (rt.timer) {
+        clearTimeout(rt.timer);
+        rt.timer = null;
+    }
+    if (!rt.dirty) return;
+    rt.dirty = false;
+    rt.store[rt.taskId] = rt.list.slice();
+    await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
+}
+
+function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): LanSyncVersionEntry[] {
+    const {cfg} = rt;
+    const removed: LanSyncVersionEntry[] = [];
+    const groups = new Map<string, LanSyncVersionEntry[]>();
+    for (const e of rt.list) {
+        if (!groups.has(e.rel)) groups.set(e.rel, []);
+        groups.get(e.rel)!.push(e);
+    }
+    const cleanoutMs = Math.max(0, Number(cfg.cleanoutDays) || 0) * 86400 * 1000;
+    const maxAgeMs = Math.max(1, Number(cfg.maxAgeDays) || 365) * 86400 * 1000;
+    const keepCount = Math.max(1, Number(cfg.keep) || 5);
+    const maxTotalBytes = Math.max(0, Number(cfg.maxSizeMb) || 0) * 1024 * 1024;
+    const forEachRel = (fn: (rel: string, items: LanSyncVersionEntry[]) => LanSyncVersionEntry[]): void => {
+        for (const [rel, items] of groups) {
+            groups.set(rel, fn(rel, items));
+        }
+    };
+    forEachRel((rel, items) => {
+        // 旧 → 新排序
+        const sorted = items.slice().sort((a, b) => (a.archivedAt || 0) - (b.archivedAt || 0));
+        const kept: LanSyncVersionEntry[] = [];
+        if (cfg.type === "trashcan") {
+            const latest = sorted[sorted.length - 1];
+            if (latest) {
+                kept.push(latest);
+                for (const old of sorted.slice(0, -1)) removed.push(old);
+            }
+        } else if (cfg.type === "simple") {
+            for (const e of sorted) {
+                if (cleanoutMs > 0 && now - (e.archivedAt || 0) > cleanoutMs) {
+                    removed.push(e);
+                } else {
+                    kept.push(e);
+                }
+            }
+            while (kept.length > keepCount) removed.push(kept.shift()!);
+        } else {
+            // staggered：最老版本保留；之后按年龄区间限制同区间内保留间隔
+            const steps: Array<{end: number; step: number}> = [
+                {end: 3600, step: 30},
+                {end: 86400, step: 3600},
+                {end: 30 * 86400, step: 86400},
+                {end: maxAgeMs / 1000, step: 7 * 86400},
+            ];
+            let prevAge = Infinity;
+            for (const e of sorted) {
+                const age = (now - (e.archivedAt || 0)) / 1000;
+                if (age > maxAgeMs / 1000) {
+                    removed.push(e);
+                    continue;
+                }
+                if (prevAge === Infinity) {
+                    kept.push(e);
+                    prevAge = age;
+                    continue;
+                }
+                const step = steps.find(s => age < s.end)?.step || steps[steps.length - 1].step;
+                if (prevAge - age < step) {
+                    removed.push(e);
+                } else {
+                    kept.push(e);
+                    prevAge = age;
+                }
+            }
+        }
+        return kept;
+    });
+    rt.byRel = groups;
+    // 总大小上限：按归档时间从旧到新删除，直到不超限
+    let totalBytes = 0;
+    const survivors: LanSyncVersionEntry[] = [];
+    for (const items of groups.values()) {
+        for (const e of items) {
+            totalBytes += Math.max(0, Number(e.size) || 0);
+            survivors.push(e);
+        }
+    }
+    if (maxTotalBytes > 0 && totalBytes > maxTotalBytes) {
+        survivors.sort((a, b) => (a.archivedAt || 0) - (b.archivedAt || 0));
+        const dropped = new Set<LanSyncVersionEntry>();
+        for (const e of survivors) {
+            if (totalBytes <= maxTotalBytes) break;
+            dropped.add(e);
+            totalBytes -= Math.max(0, Number(e.size) || 0);
+        }
+        if (dropped.size) {
+            for (const [rel, items] of groups) {
+                groups.set(rel, items.filter(e => !dropped.has(e)));
+            }
+            for (const e of dropped) removed.push(e);
+        }
+    }
+    rt.list = [];
+    for (const items of groups.values()) rt.list.push(...items);
+    return removed;
+}
+
+/** 在覆盖/删除本机文件前归档一份旧版本；失败只记日志、不阻断同步。 */
+async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, note = ""): Promise<boolean> {
+    if (!rt || rt.preview || isLanVersionPath(rel) || isKernelInternalRel(rel)) return false;
+    try {
+        const meta = await rt.localFs.stat(rt.localRoot, rel);
+        if (!meta || meta.size < 0) return false;
+        const now = Date.now();
+        const existing = rt.byRel.get(rel) || [];
+        let archiveRel: string;
+        const prevTrash = rt.cfg.type === "trashcan" ? existing.find(e => e.kind === "trashcan") : undefined;
+        if (rt.cfg.type === "trashcan") {
+            archiveRel = prevTrash?.archiveRel || buildVersionArchiveRel(rel, "trashcan", lanVersionStamp(now), 1);
+        } else {
+            const stamp = lanVersionStamp(now);
+            let seq = 1;
+            do {
+                archiveRel = buildVersionArchiveRel(rel, rt.cfg.type, stamp, seq++);
+            } while (existing.some(e => e.archiveRel === archiveRel));
+        }
+        await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta);
+        const entry: LanSyncVersionEntry = {
+            archiveRel,
+            rel,
+            size: Math.max(0, Number(meta.size) || 0),
+            archivedAt: now,
+            mtimeMs: meta.mtimeMs || 0,
+            kind: rt.cfg.type,
+        };
+        const next = existing.filter(e => !(rt.cfg.type === "trashcan" && e.kind === "trashcan"));
+        next.push(entry);
+        rt.byRel.set(rel, next);
+        rt.list = rt.list.filter(e => !(rt.cfg.type === "trashcan" && e.rel === rel));
+        rt.list.push(entry);
+        scheduleVersionStoreSave(rt);
+        if (note) detailLog(rt.taskId, "info", "version", `保留旧版本 ${rel}（${note}）`, {rel});
+        return true;
+    } catch (e) {
+        detailLog(rt.taskId, "warn", "version", `归档旧版本失败 ${rel}: ${(e as Error)?.message || e}`, {rel});
+        return false;
+    }
+}
+
+async function finalizeVersioning(rt: LanVersioningRuntime | null): Promise<void> {
+    if (!rt) return;
+    try {
+        const removed = pruneVersionList(rt);
+        for (const e of removed) {
+            try {
+                await removeVersionArchive(rt.localFs, rt.localRoot, e.archiveRel);
+            } catch { /* 单个清理失败忽略 */ }
+        }
+        rt.store[rt.taskId] = rt.list.slice();
+        if (!rt.list.length) delete rt.store[rt.taskId];
+        rt.dirty = true;
+        await flushVersionStoreSave(rt);
+    } catch (e) {
+        detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`);
+    }
+}
+
+/** 手动清理某任务的全部历史版本。 */
+export async function clearLanSyncVersions(plugin: PluginWithConfig, task: LanSyncTask): Promise<number> {
+    const store = await readLanVersionStore(plugin);
+    const list = Array.isArray(store[task.id]) ? store[task.id] : [];
+    const {fs, root} = pickSyncFs(task);
+    let n = 0;
+    for (const e of list) {
+        try {
+            await removeVersionArchive(fs, root, e.archiveRel);
+            n++;
+        } catch { /* 忽略 */ }
+    }
+    delete store[task.id];
+    await saveLocalStateJson(LAN_VERSIONS_KEY, store);
+    return n;
+}
+
+/** 删除单个历史版本。 */
+export async function deleteLanSyncVersion(plugin: PluginWithConfig, task: LanSyncTask, entry: LanSyncVersionEntry): Promise<void> {
+    const store = await readLanVersionStore(plugin);
+    const list = Array.isArray(store[task.id]) ? store[task.id] : [];
+    const {fs, root} = pickSyncFs(task);
+    await removeVersionArchive(fs, root, entry.archiveRel);
+    store[task.id] = list.filter(e => e.archiveRel !== entry.archiveRel);
+    if (!store[task.id]!.length) delete store[task.id];
+    await saveLocalStateJson(LAN_VERSIONS_KEY, store);
+}
+
+/** 恢复某个历史版本到原路径（若原路径存在，先按当前版本策略归档现有文件）。 */
+export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanSyncTask, entry: LanSyncVersionEntry): Promise<void> {
+    const {fs, root} = pickSyncFs(task);
+    const store = await readLanVersionStore(plugin);
+    const taskType = task.versioningType && task.versioningType !== "none" ? task.versioningType : "simple";
+    const rt = buildVersioningRuntime(plugin, {
+        taskId: task.id,
+        localRoot: root,
+        localFs: fs,
+        remote: {} as any,
+        direction: "both",
+        rules: {includeRules: "", excludeRules: ""},
+        versioning: {
+            type: taskType,
+            keep: task.versionKeep,
+            cleanoutDays: task.versionCleanoutDays,
+            maxAgeDays: task.versionMaxAgeDays,
+            maxSizeMb: task.versionMaxSizeMb,
+        },
+    }, store);
+    const cur = await fs.stat(root, entry.rel);
+    if (cur && cur.size >= 0) await archiveLanVersion(rt, entry.rel, "恢复旧版本前保留当前文件");
+    if (isSharedStoragePath(root)) {
+        const vRoot = normalizeSharedStorageVPath(root);
+        const src = joinPath(vRoot, entry.archiveRel);
+        const dst = joinPath(vRoot, entry.rel);
+        const parentRel = entry.rel.includes("/") ? entry.rel.slice(0, entry.rel.lastIndexOf("/")) : "";
+        if (parentRel) {
+            let curDir = "";
+            for (const seg of parentRel.split("/")) {
+                curDir = curDir ? `${curDir}/${seg}` : seg;
+                try { await sharedMkdir(joinPath(vRoot, curDir)); } catch { /* 已存在 */ }
+            }
+        }
+        const total = Math.max(0, Number(entry.size) || 0);
+        const CHUNK = 4 * 1024 * 1024;
+        if (total === 0) {
+            await sharedWriteBinaryFile(dst, new Uint8Array(0), entry.mtimeMs || Date.now());
+        } else {
+            let offset = 0;
+            while (offset < total) {
+                const {bytes} = await sharedReadRange(src, offset, Math.min(CHUNK, total - offset));
+                if (!bytes.length) break;
+                await sharedWriteRange(dst, offset, bytes, entry.mtimeMs || 0);
+                offset += bytes.length;
+                if (bytes.length < CHUNK) break;
+            }
+        }
+    } else if (fs === nativeSyncFs) {
+        const nreq = reqNode();
+        const pathMod = nreq("path");
+        const fullSrc = pathMod.join(resolveRootAbs(root), entry.archiveRel);
+        const fullDst = pathMod.join(resolveRootAbs(root), entry.rel);
+        await ensureParentDirsAsync(nreq("fs"), pathMod, fullDst);
+        await nreq("fs").promises.copyFile(fullSrc, fullDst);
+        if (entry.mtimeMs && entry.mtimeMs > 0) {
+            try { await nreq("fs").promises.utimes(fullDst, new Date(entry.mtimeMs), new Date(entry.mtimeMs)); } catch { /* 忽略 */ }
+        }
+    } else {
+        const data = await fs.read(root, entry.archiveRel);
+        await fs.write(root, entry.rel, data.dataBase64, entry.mtimeMs || Date.now());
+    }
+    if (rt) await finalizeVersioning(rt);
+    window.dispatchEvent(new CustomEvent(SYNC_TASKS_CHANGED_EVENT));
+}
+
+// ===== 带宽限速（发送 / 接收各自独立时间槽，参考 Syncthing MaxSendKbps/MaxRecvKbps） =====
+interface LanRateLimiter {
+    readonly bytesPerSec: number;
+    /** 预约传输 bytes 字节的发送时间槽；超速时在真正传输前等待 */
+    consume(bytes: number): Promise<void>;
+}
+function makeLanRateLimiter(kbps: number): LanRateLimiter {
+    const n = Number(kbps);
+    const bytesPerSec = Number.isFinite(n) && n > 0 ? n * 1024 : 0;
+    let nextAt = 0;
+    return {
+        bytesPerSec,
+        async consume(bytes: number): Promise<void> {
+            if (!bytesPerSec || bytes <= 0) return;
+            const now = Date.now();
+            const start = Math.max(now, nextAt);
+            const duration = (bytes / bytesPerSec) * 1000;
+            nextAt = start + duration;
+            const wait = start - now;
+            if (wait > 0) await sleepMs(Math.min(wait, 30000));
+        },
+    };
+}
+
 /** 服务端收到的对端请求:rootId 里如果是 agent:设备:任务 就还原成任务 id,便于按任务筛日志 */
 function netTaskId(rootId: string): string {
     const raw = String(rootId || "");
@@ -5285,7 +5953,22 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0} = opts;
+    // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
+    let versionRuntime: LanVersioningRuntime | null = null;
+    if (versioning && !preview) {
+        try {
+            versionRuntime = buildVersioningRuntime(plugin, opts, await readLanVersionStore(plugin));
+        } catch (e) {
+            console.warn("[siyuan-virtual-tree] 初始化版本归档失败，本轮不同步版本:", e);
+        }
+    }
+    const archiveLocalBeforeChange = async (rel: string, note: string): Promise<void> => {
+        if (versionRuntime) await archiveLanVersion(versionRuntime, rel, note);
+    };
+    // 限速：发送/接收各自独立的令牌时间槽，0 = 不限
+    const sendLimiter = makeLanRateLimiter(maxSendKbps);
+    const recvLimiter = makeLanRateLimiter(maxRecvKbps);
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -5484,10 +6167,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 同侧前后比较:有哈希用哈希,任何一侧缺哈希就回退 size+mtime。
     // size 任意一侧未知(SIZE_UNKNOWN,内核 readDir 不给体积)时,只比 mtime —— 未知不等于 0。
     const sizeDiffers = (a: number, b: number): boolean => sizeKnown(a) && sizeKnown(b) && a !== b;
+    const mtWindow = Math.max(0, Number(modTimeWindowMs) || 0);
+    const mtimeDiffers = (a: number, b: number): boolean => {
+        if (mtWindow <= 0) return a !== b;
+        if (!Number.isFinite(a) || !Number.isFinite(b)) return a !== b;
+        return Math.abs(a - b) > mtWindow;
+    };
     const localChangedOf = (l: FileMeta, b: BaselineEntry): boolean =>
-        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || l.mtimeMs !== b.localMtime;
+        l.hash && b.localHash ? l.hash !== b.localHash : sizeDiffers(l.size, b.size) || mtimeDiffers(l.mtimeMs, b.localMtime);
     const remoteChangedOf = (r: FileMeta, b: BaselineEntry): boolean =>
-        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || r.mtimeMs !== b.remoteMtime;
+        r.hash && b.remoteHash ? r.hash !== b.remoteHash : sizeDiffers(r.size, b.remoteSize) || mtimeDiffers(r.mtimeMs, b.remoteMtime);
     // 未改动/跳过时顺手把补算出来的哈希写进基线(旧基线升级后下一轮即可走哈希)
     const refresh = (b: BaselineEntry, l?: FileMeta, r?: FileMeta): BaselineEntry => ({
         ...b,
@@ -5495,6 +6184,30 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         ...(r?.hash ? {remoteHash: r.hash} : {}),
     });
     const rels = Array.from(new Set([...Object.keys(local), ...Object.keys(remoteMap), ...Object.keys(baseline)]));
+    // 文件传输顺序（Syncthing Pull Order 对齐）：random/alphabetic/smallest/largest/oldest/newest
+    if (transferOrder && transferOrder !== "default") {
+        const metaOfRel = (rel: string): FileMeta | undefined => local[rel] || remoteMap[rel];
+        const sizeOfRel = (rel: string): number => {
+            const m = metaOfRel(rel);
+            return m && sizeKnown(m.size) ? m.size : 0;
+        };
+        const mtimeOfRel = (rel: string): number => {
+            const m = metaOfRel(rel);
+            return m && Number.isFinite(m.mtimeMs) ? m.mtimeMs : 0;
+        };
+        if (transferOrder === "alphabetic") rels.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+        else if (transferOrder === "smallest") rels.sort((a, b) => sizeOfRel(a) - sizeOfRel(b) || (a < b ? -1 : 1));
+        else if (transferOrder === "largest") rels.sort((a, b) => sizeOfRel(b) - sizeOfRel(a) || (a < b ? -1 : 1));
+        else if (transferOrder === "oldest") rels.sort((a, b) => mtimeOfRel(a) - mtimeOfRel(b) || (a < b ? -1 : 1));
+        else if (transferOrder === "newest") rels.sort((a, b) => mtimeOfRel(b) - mtimeOfRel(a) || (a < b ? -1 : 1));
+        else if (transferOrder === "random") {
+            for (let i = rels.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [rels[i], rels[j]] = [rels[j], rels[i]];
+            }
+        }
+        detailLog(taskId, "info", "transfer-order", `文件传输顺序: ${transferOrder}`, {data: {顺序: transferOrder, 数量: rels.length}});
+    }
     // 已忽略的对端删除标记：每次运行直接读盘（daemon/渲染层不共享内存缓存）；
     // 预览只做内存推演不落盘，真正同步时在收尾/异常路径统一持久化。
     const ignoredStore = await loadLanIgnoredDeleteStore(plugin);
@@ -5758,6 +6471,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     rel,
                     async (offset, length) => {
                         const part = await localFs.readRange!(localRoot, rel, offset, length);
+                        await sendLimiter.consume(part.size);
                         debugLanPush(`blk-read\t${offset}\t${part.size}\t${rel}`);
                         return part;
                     },
@@ -5803,6 +6517,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     // 明文直连快路径:本地读裸字节 → 裸二进制 POST,省掉 33% base64 与 JSON 编解码
                     const chunk = await localFs.readRangeBytes(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
+                    await sendLimiter.consume(chunk.size);
                     res = await withRetry(async () => {
                         const fast = await remote.writeRangeBytes!(rel, chunk.bytes, offset, meta.size, meta.mtimeMs);
                         if (fast) return fast;
@@ -5812,6 +6527,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 } else {
                     const chunk = await localFs.readRange!(localRoot, rel, offset, want);
                     if (!chunk.size) throw new Error(`读取本地分片失败:${rel}`);
+                    await sendLimiter.consume(chunk.size);
                     res = await withRetry(() => remote.writeRange!(rel, chunk.dataBase64 || "", offset, meta.size, meta.mtimeMs), signal);
                     if (!res.resync) offset = res.size > 0 ? res.size : offset + chunk.size;
                 }
@@ -5834,6 +6550,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             const fb = await withRetry(() => localFs.read(localRoot, rel), signal);
             fullBuf = fb;
             debugLanPush(`read-ok\t${fb.size}\t${rel}`);
+            await sendLimiter.consume(fb.size || meta.size);
             wr = await withRetry(() => remote.write(rel, fb.dataBase64, meta.mtimeMs), signal);
             debugLanPush(`write-ok\t${wr?.size || 0}\t${rel}`);
             if (!localHash && meta.size <= HASH_MAX_BYTES) {
@@ -5939,6 +6656,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         // 大文件走分片下载:先落 .lansync-part 断点文件,到齐后 rename 成正式文件。
         // 中途断网/退出时断点保留,下一次从 partSize 继续,不重下整个文件。
         const streamable = !!(remote.readRange && localFs.partSize && localFs.appendPart && localFs.commitPart && localFs.dropPart) && rmeta.size > HASH_MAX_BYTES;
+        const minDiskMargin = minDiskFreeBytes !== undefined && Number.isFinite(Number(minDiskFreeBytes))
+            ? Math.max(0, Number(minDiskFreeBytes))
+            : 256 * 1024 * 1024;
         const historyLocalMeta = local[rel];
         const historyCapture = !streamable && historyWanted(rel, sizeKnown(rmeta.size) ? rmeta.size : undefined);
         let historyBefore: string | undefined;
@@ -5955,7 +6675,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 offset = 0;
             }
             // 落盘前先确认空间,避免传到一半写爆磁盘(拿不到磁盘信息时跳过)
-            ensureDiskSpace(localRoot, Math.max(0, rmeta.size - offset), "本地磁盘");
+            ensureDiskSpace(localRoot, Math.max(0, rmeta.size - offset), "本地磁盘", minDiskMargin);
             let guard = 0;
             const maxSteps = Math.ceil(rmeta.size / CHUNK_BYTES) + 16;
             while (offset < rmeta.size) {
@@ -5966,6 +6686,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 if (++guard > maxSteps) throw new Error("分片下载重试次数过多,已中止");
                 const want = Math.min(CHUNK_BYTES, rmeta.size - offset);
+                await recvLimiter.consume(want);
                 const chunk = await withRetry(() => remote.readRange!(rel, offset, want), signal);
                 if (!chunk.size) throw new Error(`对端返回空分片:${rel}`);
                 if (chunk.total && chunk.total !== rmeta.size) {
@@ -5982,8 +6703,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 offset = next;
                 onProgress?.(`拉取 ${rel} ${Math.min(100, Math.round(offset / rmeta.size * 100))}%`);
             }
+            await archiveLocalBeforeChange(rel, "分片拉取覆盖");
             const st = await localFs.commitPart!(localRoot, rel, rmeta.size, rmeta.mtimeMs);
             if (!st || (rmeta.size > 0 && st.size !== rmeta.size)) {
+                // commitPart 已替换目标文件但校验失败：尽量不留半成品基线；旧版本在提交前已归档
                 throw new Error(`写入后校验失败(期望 ${rmeta.size} 字节,实际 ${st ? st.size : "无"})`);
             }
             report.pulled.push(rel);
@@ -6005,6 +6728,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!isMobileFrontend() && rmeta.size > LEGACY_READ_LIMIT) {
             throw new Error(`对端不支持分片传输,「${rel}」超过 ${Math.round(LEGACY_READ_LIMIT / 1024 / 1024)}MB,无法整文件拉取(请升级对端)`);
         }
+        await recvLimiter.consume(sizeKnown(rmeta.size) ? rmeta.size : HASH_MAX_BYTES);
         const buf = await withRetry(() => remote.read(rel), signal);
         const downloaded = base64ToBytes(buf.dataBase64);
         // 体积未知的远端(手机内核)以真实下载字节数为准,而不是 0 —— 基线写 0 会导致下一轮来回推拉
@@ -6012,6 +6736,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (rmeta.hash && !(await verifyRemoteContentHash(downloaded, rmeta.hash))) {
             throw new Error("下载内容哈希与云端记录不一致,已拒绝写入");
         }
+        ensureDiskSpace(localRoot, realSize, "本地磁盘", minDiskMargin);
+        await archiveLocalBeforeChange(rel, "拉取覆盖");
         await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs);
         const st = await localFs.stat(localRoot, rel);
         if (!st || (realSize > 0 && st.size !== realSize)) {
@@ -6096,6 +6822,53 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 远端副本的 mtime 是上传时间(不是源文件时间),只按大小判同,避免失败重试每轮再造一份
     const sameCopySize = (meta: FileMeta | undefined, src: FileMeta): boolean =>
         !!meta && meta.size === src.size;
+    // Syncthing MaxConflicts：同一原路径的冲突副本超过上限时清理最旧的副本（两侧同步清理）。
+    const pruneConflictCopies = async (origRel: string, keepCopyRel: string): Promise<void> => {
+        const rawMax = maxConflicts === undefined || maxConflicts === null ? 10 : Number(maxConflicts);
+        const limit = Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : 10;
+        if (limit <= 0 || preview) return;
+        const slash = origRel.lastIndexOf("/");
+        const dir = slash >= 0 ? origRel.slice(0, slash + 1) : "";
+        const base = slash >= 0 ? origRel.slice(slash + 1) : origRel;
+        const dot = base.lastIndexOf(".");
+        const stem = dot > 0 ? base.slice(0, dot) : base;
+        const ext = dot > 0 ? base.slice(dot) : "";
+        const prefix = `${dir}${stem}（冲突副本 `;
+        const suffix = `）${ext}`;
+        const isCopyOf = (p: string): boolean =>
+            p !== origRel && p !== keepCopyRel && p.startsWith(prefix) && p.endsWith(suffix);
+        const names = new Set<string>();
+        for (const p of Object.keys(local)) if (isCopyOf(p)) names.add(p);
+        for (const p of Object.keys(remoteMap)) if (isCopyOf(p)) names.add(p);
+        for (const p of reserved) if (isCopyOf(p)) names.add(p);
+        let copies = names.size + 1; // +1 = 新建/保留的 keepCopyRel
+        if (copies <= limit) return;
+        const sorted = Array.from(names).map(p => ({
+            rel: p,
+            mtime: (local[p]?.mtimeMs || remoteMap[p]?.mtimeMs || 0),
+        })).sort((a, b) => a.mtime - b.mtime);
+        for (const item of sorted) {
+            if (copies <= limit) break;
+            const oldRel = item.rel;
+            if (remoteMap[oldRel] && !remote.remove) continue;
+            try {
+                if (local[oldRel] && localFs.remove) {
+                    await localFs.remove(localRoot, oldRel);
+                    delete local[oldRel];
+                }
+                if (remoteMap[oldRel] && remote.remove) {
+                    await remote.remove(oldRel);
+                    delete remoteMap[oldRel];
+                }
+                reserved.add(oldRel);
+                commit(oldRel, null);
+                copies--;
+                detailLog(taskId, "info", "conflict-prune", `清理旧冲突副本（上限 ${limit}）: ${oldRel}`, {rel: oldRel, data: {原路径: origRel}});
+            } catch (e) {
+                detailLog(taskId, "warn", "conflict-prune", `清理旧冲突副本失败 ${oldRel}: ${(e as Error)?.message || e}`, {rel: oldRel});
+            }
+        }
+    };
     const rememberDiscarded = async (rel: string, dataBase64: string, size: number, note: string): Promise<void> => {
         if (preview || !contentHooks?.onDiscardedLocal) return;
         try {
@@ -6132,6 +6905,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const merged = hook.merge ? hook.merge(baseText, localText, remoteText) : mergeTextThreeWay(baseText, localText, remoteText);
         if (!merged.ok || merged.text === undefined) return false;
         const bytes = new TextEncoder().encode(merged.text);
+        await archiveLocalBeforeChange(rel, "自动合并前保留");
         await localFs.write(localRoot, rel, bytesToBase64(bytes), Date.now());
         const st = await localFs.stat(localRoot, rel);
         if (!st || st.size !== bytes.length) return false;
@@ -6228,6 +7002,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
             reserved.add(copyRel);
             report.conflictCopies.push(`${rel} → ${copyRel}`);
+            await pruneConflictCopies(rel, copyRel);
             await rememberDiscarded(rel, localBuf.dataBase64, l.size, `仅拉取冲突,本机版本另存为 ${copyRel}`);
             await doPull(rel, r);
             return;
@@ -6238,6 +7013,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await remote.write(copyRel, remoteBuf.dataBase64, remoteBuf.mtimeMs || r.mtimeMs);
         reserved.add(copyRel);
         report.conflictCopies.push(`${rel} → ${copyRel}`);
+        await pruneConflictCopies(rel, copyRel);
         await doPush(rel, l);
     };
 
@@ -6418,6 +7194,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             skipRel(rel, "当前文件后端不支持删除本机文件");
                         } else {
                             try {
+                                await archiveLocalBeforeChange(rel, "镜像远端删除");
                                 await localFs.remove(localRoot, rel);
                                 report.deletedLocal.push(rel);
                                 commit(rel, null);
@@ -6540,6 +7317,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
                         }
                     }
+                    await archiveLocalBeforeChange(rel, "删除本机前保留");
                     await localFs.remove(localRoot, rel);
                     await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
                     clearIgnoredForPath(rel);
@@ -6602,6 +7380,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                                         console.warn("[siyuan-file-editor] 记录待删本机版本失败:", rel, e);
                                     }
                                 }
+                                await archiveLocalBeforeChange(rel, "跟随删除前保留");
                                 await localFs.remove(localRoot, rel);
                                 if (!preview) await addLanTombstone(plugin, taskId, rel, Date.now(), "local-delete");
                                 report.deletedLocal.push(rel);
@@ -7012,11 +7791,13 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }
     logRunSummary(taskId, report, preview);
     await persistIgnoredDeletes();
+    await finalizeVersioning(versionRuntime);
     return report;
     } catch (e) {
         // 取消/中断/异常也要把已经提交的文件基线/忽略标记落盘,
         // 否则下一次同步会按旧基线重新下载这些"已完成"的文件。
         await persistIgnoredDeletes();
+        await finalizeVersioning(versionRuntime);
         if (!preview) await flushBaseline(plugin);
         if (aborted()) {
             report.cancelled = true;
@@ -7449,6 +8230,21 @@ export async function runLanSyncTask(
             allowBulkDeletes: options?.allowBulkDeletes === true,
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
+            transferOrder: task.transferOrder && task.transferOrder !== "default" ? task.transferOrder : undefined,
+            versioning: task.versioningType && task.versioningType !== "none" ? {
+                type: task.versioningType,
+                keep: task.versionKeep,
+                cleanoutDays: task.versionCleanoutDays,
+                maxAgeDays: task.versionMaxAgeDays,
+                maxSizeMb: task.versionMaxSizeMb,
+            } : undefined,
+            maxConflicts: task.maxConflicts,
+            maxSendKbps: Number(task.maxSendKbps) || 0,
+            maxRecvKbps: Number(task.maxRecvKbps) || 0,
+            minDiskFreeBytes: Number.isFinite(Number(task.minDiskFreeMb)) && task.minDiskFreeMb !== undefined && task.minDiskFreeMb !== null && String(task.minDiskFreeMb) !== ""
+                ? Math.max(0, Number(task.minDiskFreeMb)) * 1024 * 1024
+                : undefined,
+            modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
         });
     } catch (e) {
         // 连对端就失败(手机没开、隧道没连、共享根不匹配)也要进详细日志,

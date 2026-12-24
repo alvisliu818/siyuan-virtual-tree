@@ -12,6 +12,11 @@ import {
     clearSyncBaseline,
     formatLanSyncReport,
     lanUpdatePluginFromPeer,
+    loadLanSyncVersions,
+    restoreLanSyncVersion,
+    deleteLanSyncVersion,
+    clearLanSyncVersions,
+    type LanSyncVersionEntry,
 } from "../api/lan-sync";
 import {
     LAN_SYNC_STATE_EVENT,
@@ -178,6 +183,87 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field"><span>白名单</span><textarea class="b3-text-field" id="syfe-ls-include" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-include-tree">目录选择…</button></div>
                             <div class="syfe-gitrepo__field"><span>黑名单</span><textarea class="b3-text-field" id="syfe-ls-exclude" rows="3" style="flex:1"></textarea><button class="b3-button b3-button--outline" id="syfe-ls-exclude-tree">目录选择…</button></div>
                         </div>
+                        <div class="syfe-gitrepo__sec syfe-lansync__advanced">
+                            <div class="syfe-gitrepo__hint">
+                                <b>高级同步设置（参考 Syncthing / Syncthing Android）</b><br />
+                                黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；白名单与旧任务仍按原正则/路径前缀规则解析。<br />
+                                版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版。<br />
+                                「暂停」与下方同步条件只约束自动/实时触发，手动点「立即同步」始终执行；未勾选/留空的条件不生效。
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>忽略规则</span>
+                                <select class="b3-select" id="syfe-ls-ignore-syntax">
+                                    <option value="regex">正则 / 路径前缀（默认）</option>
+                                    <option value="glob">glob（.stignore 风格）</option>
+                                </select>
+                                <span class="syfe-lansync__hint">仅作用于上方黑名单</span>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>传输顺序</span>
+                                <select class="b3-select" id="syfe-ls-order">
+                                    <option value="default">默认（保持原有顺序）</option>
+                                    <option value="alphabetic">按文件名 A → Z</option>
+                                    <option value="smallest">最小文件优先</option>
+                                    <option value="largest">最大文件优先</option>
+                                    <option value="oldest">最旧修改优先</option>
+                                    <option value="newest">最新修改优先</option>
+                                    <option value="random">随机顺序</option>
+                                </select>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>版本保留</span>
+                                <select class="b3-select" id="syfe-ls-version-type">
+                                    <option value="none">关闭（不保留旧版本）</option>
+                                    <option value="simple">simple（按份数保留）</option>
+                                    <option value="staggered">staggered（按时间稀疏保留）</option>
+                                    <option value="trashcan">trashcan（每路径保留最新旧版）</option>
+                                </select>
+                                <button class="b3-button b3-button--text" id="syfe-ls-versions" type="button" title="查看、恢复或删除历史版本">历史版本…</button>
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>版本参数</span>
+                                <input class="b3-text-field" id="syfe-ls-version-keep" type="number" min="1" step="1" placeholder="simple 保留份数（默认 5）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-version-cleanout" type="number" min="0" step="1" placeholder="清理天数（0=不限）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-version-maxage" type="number" min="1" step="1" placeholder="staggered 最长天数（默认 365）" style="flex:1;min-width:150px" />
+                                <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="1" placeholder="版本总大小上限 MB（0=不限）" style="flex:1;min-width:160px" />
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>高级参数</span>
+                                <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
+                                <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span></span>
+                                <input class="b3-text-field" id="syfe-ls-min-free" type="number" min="0" step="1" placeholder="最小磁盘余量 MB（默认 256）" style="flex:1;min-width:150px" />
+                                <input class="b3-text-field" id="syfe-ls-mtime-window" type="number" min="0" step="0.5" placeholder="mtime 容差秒（默认 0）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>暂停</span>
+                                <label class="syfe-lansync__check">
+                                    <input id="syfe-ls-paused" type="checkbox" />
+                                    暂停该任务的自动/实时同步（手动「立即同步」仍可运行）
+                                </label>
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>同步条件</span>
+                                <label class="syfe-lansync__check"><input id="syfe-ls-wifi-only" type="checkbox" />仅 Wi‑Fi/有线网络</label>
+                                <label class="syfe-lansync__check"><input id="syfe-ls-allow-mobile" type="checkbox" checked />允许移动数据</label>
+                                <label class="syfe-lansync__check"><input id="syfe-ls-allow-metered" type="checkbox" checked />允许计费 Wi‑Fi</label>
+                                <label class="syfe-lansync__check"><input id="syfe-ls-allow-roaming" type="checkbox" checked />允许漫游</label>
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span></span>
+                                <label class="syfe-lansync__check"><input id="syfe-ls-charging-only" type="checkbox" />仅充电时自动同步</label>
+                                <input class="b3-text-field" id="syfe-ls-min-battery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" style="flex:1;min-width:140px" />
+                                <input class="b3-text-field" id="syfe-ls-schedule-interval" type="number" min="0" step="1" placeholder="距上次同步间隔分钟（0=不限）" style="flex:1;min-width:170px" />
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>SSID 白名单</span>
+                                <input class="b3-text-field" id="syfe-ls-wifi-whitelist" placeholder="多个 Wi‑Fi 名称用逗号或换行分隔；空 = 不限制（移动端无法读取 SSID 时会跳过自动同步）" style="flex:1" />
+                            </div>
+                        </div>
                         <div class="syfe-gitrepo__actions">
                             <button class="b3-button b3-button--text" id="syfe-ls-save">保存任务</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
@@ -291,7 +377,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         tasksEl.innerHTML = tasks.map(t => `
             <div class="syfe-lansync__task${t.id === currentId ? " syfe-lansync__task--on" : ""}" data-id="${esc(t.id)}">
                 <span class="syfe-lansync__task-name">${esc(t.name || t.id)}</span>
-                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}</span>
+                <span class="syfe-lansync__task-sub">${esc(deviceLocalRoot(t))}${getLanAutoMinutes(plugin, t) > 0 ? ` · 自动 ${getLanAutoMinutes(plugin, t)}′` : ""}${t.liveSync ? " · 实时" : ""}${t.collab ? " · 协作" : ""}${t.paused ? " · 已暂停" : ""}${t.versioningType && t.versioningType !== "none" ? " · 版本" : ""}</span>
             </div>`).join("");
     };
 
@@ -326,6 +412,29 @@ export function openLanSyncDialog(plugin: any): Dialog {
         fillSyncProfileSelect(q("#syfe-ls-scope-profile") as HTMLSelectElement, syncProfiles.profiles, t?.scopeId || syncProfiles.defaultId);
         taOf("#syfe-ls-include").value = t?.includeRules || "";
         taOf("#syfe-ls-exclude").value = t?.excludeRules || "";
+        const optStr = (v: any): string => v === undefined || v === null ? "" : String(v);
+        inputOf("#syfe-ls-ignore-syntax").value = t?.ignoreSyntax === "glob" ? "glob" : "regex";
+        inputOf("#syfe-ls-order").value = t?.transferOrder || "default";
+        inputOf("#syfe-ls-version-type").value = t?.versioningType || "none";
+        inputOf("#syfe-ls-version-keep").value = optStr(t?.versionKeep);
+        inputOf("#syfe-ls-version-cleanout").value = optStr(t?.versionCleanoutDays);
+        inputOf("#syfe-ls-version-maxage").value = optStr(t?.versionMaxAgeDays);
+        inputOf("#syfe-ls-version-maxsize").value = optStr(t?.versionMaxSizeMb);
+        inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
+        inputOf("#syfe-ls-max-send").value = optStr(t?.maxSendKbps);
+        inputOf("#syfe-ls-max-recv").value = optStr(t?.maxRecvKbps);
+        inputOf("#syfe-ls-min-free").value = optStr(t?.minDiskFreeMb);
+        inputOf("#syfe-ls-mtime-window").value = optStr(t?.modTimeWindowSec);
+        inputOf("#syfe-ls-watcher-delay").value = optStr(t?.watcherDelaySec);
+        inputOf("#syfe-ls-paused").checked = t?.paused === true;
+        inputOf("#syfe-ls-wifi-only").checked = t?.syncWifiOnly === true;
+        inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
+        inputOf("#syfe-ls-allow-metered").checked = t?.syncAllowMeteredWifi !== false;
+        inputOf("#syfe-ls-allow-roaming").checked = t?.syncAllowRoaming !== false;
+        inputOf("#syfe-ls-charging-only").checked = t?.chargingOnly === true;
+        inputOf("#syfe-ls-min-battery").value = optStr(t?.minBatteryPct);
+        inputOf("#syfe-ls-schedule-interval").value = optStr(t?.scheduleIntervalMin);
+        inputOf("#syfe-ls-wifi-whitelist").value = t?.syncWifiWhitelist || "";
         remoteRootSel.innerHTML = t?.remoteRootId
             ? `<option value="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</option>` : "";
     };
@@ -381,6 +490,21 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const collectEditor = (): LanSyncTask => {
         const existing = cur();
         const maxMb = Math.max(0, Math.floor(Number(inputOf("#syfe-ls-maxmb").value) || 0));
+        const optInt = (sel: string, min = 0): number | undefined => {
+            const raw = inputOf(sel).value.trim();
+            if (raw === "") return undefined;
+            const n = Math.floor(Number(raw));
+            return Number.isFinite(n) ? Math.max(min, n) : undefined;
+        };
+        const optNum = (sel: string, min = 0): number | undefined => {
+            const raw = inputOf(sel).value.trim();
+            if (raw === "") return undefined;
+            const n = Number(raw);
+            return Number.isFinite(n) ? Math.max(min, n) : undefined;
+        };
+        const ignoreSyntax = (q("#syfe-ls-ignore-syntax") as HTMLSelectElement).value === "glob" ? "glob" : undefined;
+        const order = (q("#syfe-ls-order") as HTMLSelectElement).value || "default";
+        const versionType = (q("#syfe-ls-version-type") as HTMLSelectElement).value || "none";
         const base: LanSyncTask = {
             id: existing?.id || newTaskId(),
             name: inputOf("#syfe-ls-name").value.trim() || "同步任务",
@@ -405,6 +529,28 @@ export function openLanSyncDialog(plugin: any): Dialog {
             scopeId: (q("#syfe-ls-scope-profile") as HTMLSelectElement).value !== "__new__"
                 ? (q("#syfe-ls-scope-profile") as HTMLSelectElement).value || undefined
                 : undefined,
+            ...(ignoreSyntax ? {ignoreSyntax} : {}),
+            transferOrder: order !== "default" ? order as LanSyncTask["transferOrder"] : undefined,
+            versioningType: versionType !== "none" ? versionType as LanSyncTask["versioningType"] : undefined,
+            versionKeep: optInt("#syfe-ls-version-keep", 1),
+            versionCleanoutDays: optInt("#syfe-ls-version-cleanout", 0),
+            versionMaxAgeDays: optInt("#syfe-ls-version-maxage", 1),
+            versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
+            maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
+            maxSendKbps: optInt("#syfe-ls-max-send", 0),
+            maxRecvKbps: optInt("#syfe-ls-max-recv", 0),
+            minDiskFreeMb: optInt("#syfe-ls-min-free", 0),
+            modTimeWindowSec: optNum("#syfe-ls-mtime-window", 0),
+            watcherDelaySec: optNum("#syfe-ls-watcher-delay", 0),
+            paused: inputOf("#syfe-ls-paused").checked || undefined,
+            syncWifiOnly: inputOf("#syfe-ls-wifi-only").checked || undefined,
+            syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,
+            syncAllowMeteredWifi: inputOf("#syfe-ls-allow-metered").checked ? undefined : false,
+            syncAllowRoaming: inputOf("#syfe-ls-allow-roaming").checked ? undefined : false,
+            chargingOnly: inputOf("#syfe-ls-charging-only").checked || undefined,
+            minBatteryPct: optInt("#syfe-ls-min-battery", 0),
+            scheduleIntervalMin: optInt("#syfe-ls-schedule-interval", 0),
+            syncWifiWhitelist: inputOf("#syfe-ls-wifi-whitelist").value.trim() || undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
         // 只写本机平台的目录字段;另一端若是「按盘符推出来的镜像」就一起更新
@@ -413,8 +559,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
 
     const saveCurrent = async (silent = false): Promise<void> => {
         const t = collectEditor();
-        // 正则校验:无效正则保存时直接拦下,避免运行时静默忽略
-        for (const [label, text] of [["白名单", t.includeRules], ["黑名单", t.excludeRules]] as Array<[string, string]>) {
+        // 正则校验:无效正则保存时直接拦下,避免运行时静默忽略;glob 模式下黑名单按 .stignore 语义解析
+        const ruleChecks: Array<[string, string]> = [["白名单", t.includeRules]];
+        if (t.ignoreSyntax !== "glob") ruleChecks.push(["黑名单", t.excludeRules]);
+        for (const [label, text] of ruleChecks) {
             const bad = validateSyncRuleText(text).invalid[0];
             if (bad) {
                 showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
@@ -676,6 +824,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
         })();
     });
 
+    q("#syfe-ls-versions").addEventListener("click", () => {
+        void (async () => {
+            await saveCurrent(true);
+            const t = cur();
+            if (t) openLanSyncVersionsDialog(plugin, t);
+        })();
+    });
     q("#syfe-ls-save").addEventListener("click", () => void saveCurrent());
 
     q("#syfe-ls-ping").addEventListener("click", withTask(async (t) => {
@@ -824,4 +979,121 @@ export function openLanSyncDialog(plugin: any): Dialog {
         peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">移动端不支持设备发现;请直接填写桌面端的 IP:端口</div>`;
     }
     return attachDialogHost(plugin, dialog, "lanSync", "局域网同步");
+}
+
+/** 历史版本管理：列出本机 `.lansync-versions/` 中归档的旧版本，支持恢复/删除/清空。 */
+export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialog {
+    const dialog = new Dialog({
+        title: `历史版本 - ${task.name || task.id}`,
+        width: "760px",
+        height: "540px",
+        content: `
+            <div class="b3-dialog__content syfe-lv">
+                <div class="syfe-lv__bar">
+                    <span class="syfe-lv__summary" id="syfe-lv-summary">加载中…</span>
+                    <button class="b3-button b3-button--outline" id="syfe-lv-refresh" type="button">刷新</button>
+                    <button class="b3-button b3-button--outline" id="syfe-lv-clear" type="button">清空全部…</button>
+                </div>
+                <div class="syfe-lv__list" id="syfe-lv-list"></div>
+                <div class="syfe-lv__status" id="syfe-lv-status"></div>
+            </div>`,
+    });
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const summaryEl = q("#syfe-lv-summary");
+    const listEl = q("#syfe-lv-list");
+    const statusEl = q("#syfe-lv-status");
+    let entries: LanSyncVersionEntry[] = [];
+    const fmtTime = (ms: number): string => new Date(ms || Date.now()).toLocaleString("zh-CN", {hour12: false});
+    const fmtSize = (n: number): string => {
+        const v = Number(n) || 0;
+        if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+        if (v >= 1024) return `${Math.round(v / 1024)} KB`;
+        return `${v} B`;
+    };
+    const setStatus = (text: string, err = false): void => {
+        statusEl.textContent = text;
+        statusEl.classList.toggle("syfe-lv__status--err", err);
+    };
+    const render = (): void => {
+        const totalBytes = entries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
+        summaryEl.textContent = entries.length
+            ? `共 ${entries.length} 个历史版本 · ${fmtSize(totalBytes)} · 保存在 .lansync-versions/（仅本机，不同步）`
+            : "暂无历史版本";
+        (q("#syfe-lv-clear") as HTMLButtonElement).disabled = !entries.length;
+        if (!entries.length) {
+            listEl.innerHTML = `<div class="syfe-lv__empty">当前任务还没有保留的历史版本。在任务里开启「版本保留」后，覆盖或删除本机文件前会自动归档旧版本。</div>`;
+            return;
+        }
+        listEl.innerHTML = entries.map((e, i) => `
+            <div class="syfe-lv__row">
+                <div class="syfe-lv__main">
+                    <div class="syfe-lv__path" title="${esc(e.rel)}">${esc(e.rel)}</div>
+                    <div class="syfe-lv__meta">${esc(fmtTime(e.archivedAt))} · ${fmtSize(e.size)} · ${esc(e.kind)}</div>
+                </div>
+                <div class="syfe-lv__actions">
+                    <button class="b3-button b3-button--outline" data-act="restore" data-idx="${i}" type="button">恢复</button>
+                    <button class="b3-button b3-button--text" data-act="delete" data-idx="${i}" type="button">删除</button>
+                </div>
+            </div>`).join("");
+    };
+    const reload = async (): Promise<void> => {
+        try {
+            entries = await loadLanSyncVersions(plugin, task.id);
+            render();
+        } catch (e) {
+            setStatus(`读取历史版本失败: ${(e as Error)?.message || e}`, true);
+        }
+    };
+    q("#syfe-lv-refresh").addEventListener("click", () => void reload());
+    listEl.addEventListener("click", (ev: MouseEvent) => {
+        const btn = (ev.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null;
+        if (!btn) return;
+        const idx = Number(btn.dataset.idx);
+        const entry = entries[idx];
+        if (!entry) return;
+        const act = btn.dataset.act;
+        if (act === "restore") {
+            confirm("恢复历史版本", `把「${entry.rel}」恢复为 ${fmtTime(entry.archivedAt)} 的版本吗？当前文件会先按版本策略归档。`, () => {
+                void (async () => {
+                    setStatus("恢复中…");
+                    try {
+                        await restoreLanSyncVersion(plugin, task, entry);
+                        setStatus(`已恢复 ${entry.rel}`);
+                        await reload();
+                    } catch (e) {
+                        setStatus(`恢复失败: ${(e as Error)?.message || e}`, true);
+                    }
+                })();
+            });
+        } else if (act === "delete") {
+            confirm("删除历史版本", `删除「${entry.rel}」在 ${fmtTime(entry.archivedAt)} 的历史版本？此操作不可恢复。`, () => {
+                void (async () => {
+                    try {
+                        await deleteLanSyncVersion(plugin, task, entry);
+                        setStatus(`已删除 ${entry.rel} 的该历史版本`);
+                        await reload();
+                    } catch (e) {
+                        setStatus(`删除失败: ${(e as Error)?.message || e}`, true);
+                    }
+                })();
+            });
+        }
+    });
+    q("#syfe-lv-clear").addEventListener("click", () => {
+        if (!entries.length) return;
+        confirm("清空历史版本", `删除任务「${task.name || task.id}」的全部 ${entries.length} 个历史版本？此操作不可恢复。`, () => {
+            void (async () => {
+                setStatus("清理中…");
+                try {
+                    const n = await clearLanSyncVersions(plugin, task);
+                    setStatus(`已清空 ${n} 个历史版本`);
+                    await reload();
+                } catch (e) {
+                    setStatus(`清空失败: ${(e as Error)?.message || e}`, true);
+                }
+            })();
+        });
+    });
+    void reload();
+    return attachDialogHost(plugin, dialog, "lanSyncVersions", "历史版本");
 }
