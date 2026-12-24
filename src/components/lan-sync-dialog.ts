@@ -28,6 +28,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} from "../utils/sync-root";
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
+import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
 import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
@@ -604,7 +605,7 @@ export function openLanSyncDialog(plugin: any): void {
             remoteToken: "",
             direction: "both",
             includeRules: "",
-            excludeRules: "",
+            excludeRules: DEFAULT_SYNC_EXCLUDE_RULES,
         };
         tasks.push(t);
         currentId = t.id;

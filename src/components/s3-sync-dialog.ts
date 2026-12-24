@@ -10,6 +10,7 @@ import {
     startS3AutoSync,
 } from "../api/s3-sync";
 import {isMobileFrontend} from "../utils/platform";
+import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {
     collectSyncEngineExtrasFields,
@@ -245,7 +246,7 @@ export function openS3SyncDialog(plugin: any): void {
             pathStyle: true,
             direction: "both",
             includeRules: "",
-            excludeRules: "",
+            excludeRules: DEFAULT_SYNC_EXCLUDE_RULES,
         };
         tasks.push(t);
         currentId = t.id;

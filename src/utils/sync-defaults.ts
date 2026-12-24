@@ -10,6 +10,40 @@
 
 export const DEFAULT_SYNC_IGNORE_PATH = "data/external";
 
+// 预设同步排除规则:新建同步任务时直接写入任务配置(黑名单可编辑),
+// 任务尚未自定义黑名单(空串/缺失)时也回退到这份预设,避免把
+// .git / node_modules / .venv / __pycache__ 这类依赖或缓存目录搬来搬去。
+export const DEFAULT_SYNC_EXCLUDE_RULES = [
+    "(^|/)\\.git/",
+    "(^|/)\\.svn/",
+    "(^|/)\\.hg/",
+    "(^|/)node_modules/",
+    "(^|/)\\.venv/",
+    "(^|/)venv/",
+    "(^|/)\\.tox/",
+    "(^|/)\\.nox/",
+    "(^|/)__pycache__/",
+    "(^|/)\\.pytest_cache/",
+    "(^|/)\\.mypy_cache/",
+    "(^|/)\\.ruff_cache/",
+    "(^|/)\\.ipynb_checkpoints/",
+    "(^|/)\\.trash/",
+    "(^|/)\\.stversions/",
+    "(^|/)\\.stfolder/",
+    "(^|/)\\.stfolder\\.removed-/",
+    "(^|/)\\.lan-vault-sync/",
+    "(^|/)_trash/",
+    "(^|/)\\.DS_Store$",
+    "(^|/)Thumbs\\.db$",
+    "(^|/)~\\$",
+].join("\n");
+
+/** 任务生效的同步排除规则:已自定义(非空)用任务自己的,否则用默认预设。 */
+export function effectiveSyncExcludeRules(raw: string | undefined | null): string {
+    const text = String(raw ?? "");
+    return text.trim() ? text : DEFAULT_SYNC_EXCLUDE_RULES;
+}
+
 function normPath(p: string): string {
     const raw = String(p || "").replace(/\\/g, "/");
     const trimmed = raw.replace(/\/+$/, "");

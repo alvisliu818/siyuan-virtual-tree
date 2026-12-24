@@ -24,7 +24,7 @@ import {getNativeRequire, isNodeModulesAvailable} from "../utils/native-require"
 import {decodeBase64} from "../utils/base64";
 import {isNativeFsAvailable} from "./native-fs";
 import {toSystemPath, getWorkspacePath} from "../utils/system-path";
-import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH} from "../utils/sync-defaults";
+import {isDesktopSyncIgnoredPath, DEFAULT_SYNC_IGNORE_PATH, effectiveSyncExcludeRules} from "../utils/sync-defaults";
 import {resolveTaskSyncScope, syncScopeFilter} from "../utils/sync-scope";
 import {compileSyncPathPatterns, isSyncPathIncludedByWhitelist, isSyncPathExcludedByPatterns, isSyncFolderKeptByWhitelist, isSyncFolderExcludedByPatterns} from "../utils/sync-path-filter";
 import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
@@ -407,7 +407,11 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
     // 只要任一字段给了字符串就认为任务有效,具体取值交给 deviceLocalRoot。
     return data.filter((t: any) => t && typeof t.id === "string"
         && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string"))
-        .map((t: any) => ({...t, liveSync: t.liveSync !== false})) as LanSyncTask[];
+        .map((t: any) => ({
+            ...t,
+            excludeRules: effectiveSyncExcludeRules(t.excludeRules),
+            liveSync: t.liveSync !== false,
+        })) as LanSyncTask[];
 }
 
 export function serializeLanSyncTasks(tasks: LanSyncTask[]): string {
@@ -467,7 +471,7 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
         }
     }
     const isDir = norm.endsWith("/");
-    const excludes = compileSyncPathPatterns(task.excludeRules);
+    const excludes = compileSyncPathPatterns(effectiveSyncExcludeRules(task.excludeRules));
     if (isSyncPathExcludedByPatterns(norm, excludes)) return false;
     if (isDir && isSyncFolderExcludedByPatterns(norm, excludes)) return false;
     const includes = compileSyncPathPatterns(task.includeRules);
@@ -2602,7 +2606,7 @@ function lanListRulesQuery(task: LanSyncTask): string {
     try {
         const rules = encodeURIComponent(JSON.stringify({
             include: String((task as any).includeRules || ""),
-            exclude: String((task as any).excludeRules || ""),
+            exclude: effectiveSyncExcludeRules((task as any).excludeRules),
         }));
         return rules.length <= 7000 ? `&rules=${rules}` : "";
     } catch {

@@ -25,6 +25,7 @@ import {openOdRemoteOnlyDialog} from "./od-remote-only-dialog";
 import {openSyncConflictMergeDialog} from "./sync-conflict-merge-dialog";
 import {showOpenDialog} from "../utils/open-dialog";
 import {isMobileFrontend} from "../utils/platform";
+import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {validateSyncRuleText} from "../utils/sync-path-filter";
 import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot} from "../utils/sync-root";
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
@@ -514,7 +515,7 @@ export function openOdSyncDialog(plugin: any): void {
             remotePath: "",
             direction: "both",
             includeRules: "",
-            excludeRules: "",
+            excludeRules: DEFAULT_SYNC_EXCLUDE_RULES,
         };
         tasks.push(t);
         currentId = t.id;
