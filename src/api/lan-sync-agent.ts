@@ -508,6 +508,77 @@ let agentCandidateIdx = 0;
 let agentAttempted = 0;
 let agentAutoSwitchBusy = false;
 
+// ===== 入站同步活跃态(仅内存) =====
+// 移动端作为 agent 共享根时,文件由对端 server 经隧道直接写入,不跑本地同步任务,
+// 因此本地任务运行态/预览结果不会变化;这里记录入站写/删操作,让侧栏能显示「同步中」。
+export interface LanAgentIncomingActivity {
+    taskId: string;
+    startedAt: number;
+    updatedAt: number;
+    rel: string;
+    files: number;
+}
+
+const AGENT_INCOMING_IDLE_MS = 30_000;
+const agentIncomingActivity = new Map<string, LanAgentIncomingActivity>();
+
+function notifyLanSyncUiState(): void {
+    try {
+        if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+            window.dispatchEvent(new CustomEvent("syfe-lan-sync-state"));
+        }
+    } catch { /* 忽略 */ }
+}
+
+function agentTaskIdFromRoot(rootId: string): string {
+    return String(rootId || "").replace(/^agent:[^:]*:/, "");
+}
+
+function pruneAgentIncomingActivity(now: number): void {
+    for (const [id, a] of agentIncomingActivity) {
+        if (now - a.updatedAt > AGENT_INCOMING_IDLE_MS) agentIncomingActivity.delete(id);
+    }
+}
+
+function noteAgentIncomingOp(op: string, rootId: string, args: any, done: boolean, ok: boolean): void {
+    if (op !== "write" && op !== "writeBegin" && op !== "writeBlock" && op !== "writeFinish" && op !== "delete") return;
+    const taskId = agentTaskIdFromRoot(rootId);
+    if (!taskId) return;
+    const now = Date.now();
+    pruneAgentIncomingActivity(now);
+    const prev = agentIncomingActivity.get(taskId);
+    const active = prev && now - prev.updatedAt <= AGENT_INCOMING_IDLE_MS ? prev : undefined;
+    const next: LanAgentIncomingActivity = active
+        ? {...active, updatedAt: now}
+        : {taskId, startedAt: now, updatedAt: now, rel: "", files: 0};
+    const rel = String(args?.rel || "");
+    if (rel) next.rel = rel;
+    if (done && ok && (op === "write" || op === "writeFinish" || op === "delete")) {
+        next.files = (active?.files || 0) + 1;
+    }
+    const started = !active;
+    agentIncomingActivity.set(taskId, next);
+    if (started) notifyLanSyncUiState();
+}
+
+/** 读取指定任务当前的入站同步活跃态;超过空闲窗口自动视为结束。 */
+export function getLanAgentIncomingActivity(taskId: string, now = Date.now()): LanAgentIncomingActivity | undefined {
+    const key = String(taskId || "");
+    const a = agentIncomingActivity.get(key);
+    if (!a) return undefined;
+    if (now - a.updatedAt > AGENT_INCOMING_IDLE_MS) {
+        agentIncomingActivity.delete(key);
+        return undefined;
+    }
+    return a;
+}
+
+function clearAgentIncomingActivity(): void {
+    if (!agentIncomingActivity.size) return;
+    agentIncomingActivity.clear();
+    notifyLanSyncUiState();
+}
+
 // 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
 function tryAgentAutoSwitch(plugin: PluginWithConfig, cfg: LanSyncAgentConfig): void {
     if (agentAutoSwitchBusy || !cfg.token || agentCandidates.length === 0) return;
@@ -697,6 +768,7 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     let failedBeforeOpen = false;
     let connectTimer: any = null;
     const cleanup = (closeSocket: boolean): void => {
+        clearAgentIncomingActivity();
         if (C.connectTimer === connectTimer) {
             if (connectTimer) clearTimeout(connectTimer);
             connectTimer = null;
@@ -777,11 +849,16 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             }
             if (msg.type !== "req" || !runtime) return;
             const reqId = msg.reqId;
+            const op = String(msg.op || "");
+            const rootId = String(msg.rootId || "");
             void (async () => {
+                noteAgentIncomingOp(op, rootId, msg, false, false);
                 try {
-                    const result = await runtime!.execOp(String(msg.op || ""), String(msg.rootId || ""), msg);
+                    const result = await runtime!.execOp(op, rootId, msg);
+                    noteAgentIncomingOp(op, rootId, msg, true, true);
                     sock.send(JSON.stringify({type: "res", reqId, ok: true, result}));
                 } catch (e) {
+                    noteAgentIncomingOp(op, rootId, msg, true, false);
                     sock.send(JSON.stringify({type: "res", reqId, ok: false, error: String((e as Error)?.message || e)}));
                 }
             })();

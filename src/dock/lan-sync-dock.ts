@@ -33,6 +33,7 @@ import {
     reloadLanSyncStates,
     runLanSync,
 } from "../api/lan-sync-runtime";
+import {getLanAgentIncomingActivity} from "../api/lan-sync-agent";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
@@ -574,6 +575,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const auto = tasks.filter(t => Number(t.autoMinutes) > 0).length;
                 const live = tasks.filter(t => t.liveSync).length;
                 const running = tasks.filter(t => states[t.id]?.phase === "running" || isLanTaskRunning(t.id)
+                    || !!getLanAgentIncomingActivity(t.id)
                     || (!!self._daemon?.[t.id] && self._daemon[t.id].done !== true)).length;
                 const latest = tasks.reduce((max, t) => Math.max(max, Number(t.lastSyncTs) || 0), 0);
 
@@ -628,6 +630,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
                     const peerAddr = peerAddressInfo(t);
+                    // agent 共享根收到对端经隧道写入/删除时,本机没有本地任务运行态,单独合并入站活跃态。
+                    const incoming = getLanAgentIncomingActivity(t.id);
+                    const incomingActive = !!incoming;
                     // daemon 里的真实运行态优先:引擎跑在后台进程,渲染进程那份状态
                     // 刷新后会停在「扫描…」或误报「上次同步被中断」。
                     const dr = self._daemon?.[t.id];
@@ -647,7 +652,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const localAt = Number(st?.finishedAt || st?.startedAt || 0);
                     const localNewerThanHistory = !!st && localAt > 0 && localAt >= Number(histRun?.startedAt || 0);
                     const historySuperseded = localNewerThanHistory && !staleInterrupted;
-                    const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
+                    const useHistory = !incomingActive && !drRunning && !dr?.error && !drReport && !!histRun
                         && phase !== "paused" && (phase !== "error" || staleInterrupted)
                         && !historySuperseded;
                     const verifyFailed = drReport
@@ -655,30 +660,34 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         : useHistory
                             ? Number(histRun?.details?.verify?.failed?.length) || 0
                             : 0;
-                    const phaseShown: string = drRunning
+                    const phaseShown: string = incomingActive
                         ? "running"
-                        : dr?.error
-                            ? "error"
-                            : drReport
-                                ? (drReport.cancelled ? "cancelled" : "done")
-                                : useHistory
-                                    ? (histRun!.phase || "done")
-                                    : phase;
-                    const busy = drRunning || phase === "running" || isLanTaskRunning(t.id);
+                        : drRunning
+                            ? "running"
+                            : dr?.error
+                                ? "error"
+                                : drReport
+                                    ? (drReport.cancelled ? "cancelled" : "done")
+                                    : useHistory
+                                        ? (histRun!.phase || "done")
+                                        : phase;
+                    const busy = incomingActive || drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
                     // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
                     const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
                     // 圆点颜色和文字颜色同源:完成=绿,校验失败=橙,失败=红,避免文字/圆点再出现矛盾色
                     const dotShown = busy ? "running" : stateTone === "done" ? "done" : stateTone === "warn" ? "paused" : stateTone === "error" ? "error" : phaseShown;
-                    const stateText = drRunning
-                        ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
-                        : dr?.error
-                            ? `失败 · ${dr.error}`
-                            : drReport
-                                ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
-                                : useHistory
-                                    ? historyStateSummary(histRun!, histCounts)
-                                    : stateSummary(st, Number(t.lastSyncTs) > 0);
+                    const stateText = incomingActive
+                        ? `同步中 · 接收 ${incoming!.rel || "文件"}${incoming!.files ? ` · 已接收 ${incoming!.files} 个` : ""}`
+                        : drRunning
+                            ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
+                            : dr?.error
+                                ? `失败 · ${dr.error}`
+                                : drReport
+                                    ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
+                                    : useHistory
+                                        ? historyStateSummary(histRun!, histCounts)
+                                        : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
                     // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
