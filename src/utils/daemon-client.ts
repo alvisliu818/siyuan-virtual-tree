@@ -6,6 +6,7 @@
 import {getNativeRequire} from "./native-require";
 
 declare const __SYFE_PLUGIN_NAME__: string;
+declare const __SYFE_VERSION__: string | undefined;
 
 export interface DaemonInfo {
     pid: number;
@@ -282,8 +283,17 @@ export async function ensureDaemon(
     // followKernel=false 时不传内核端口，后台服务不跟随思源退出（常驻到手动停止）
     const followKernel = prefs.followKernel !== false;
     const kernelPort = followKernel ? kernelApiPort() : 0;
+    const currentVersion = typeof __SYFE_VERSION__ === "string" ? __SYFE_VERSION__ : "";
+    // 升级插件后旧 daemon 进程仍可能活着(仍是老代码,例如 /lan-sync/state brief 不带 summary);
+    // 版本不一致时也走重启流程,保证后台服务始终运行与当前插件一致的构建。
+    const versionMatches = (health: DaemonInfo | DaemonHealth | null): boolean => {
+        if (!health) return false;
+        const v = String((health as any).version || "");
+        if (!currentVersion || !v || v === "0.0.0") return true;
+        return v === currentVersion;
+    };
     const matches = (health: DaemonInfo | DaemonHealth | null): boolean =>
-        !!health && (!kernelPort || Number(health.kernelPort) === kernelPort);
+        !!health && (!kernelPort || Number(health.kernelPort) === kernelPort) && versionMatches(health);
 
     let alive = await pingDaemon();
     if (matches(alive)) return alive!;

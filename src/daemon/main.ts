@@ -421,12 +421,32 @@ interface LanJob {
     progress: string;
     startedAt: number;
     done: boolean;
+    finishedAt?: number;
+    preview?: boolean;
     error?: string;
     report?: any;
     /** 本轮日志起点(seq),用来统计「这轮已经同步了哪些文件」 */
     logFrom?: number;
     /** 换网自动切换后的任务地址(由渲染层回写配置并记事件) */
     switchedUrl?: string;
+}
+
+// 轻量完成摘要:agent/移动端进度查询带 brief=1 时不能回传几 MB 的 report 明细数组,
+// 只回各计数字段,移动端据此显示「同步完成 · 推送/拉取/跳过…」。
+function lanReportCompactSummary(report: any): Record<string, any> {
+    const count = (k: string): number => Array.isArray(report?.[k]) ? report[k].length : 0;
+    return {
+        pushed: count("pushed"),
+        pulled: count("pulled"),
+        deletedRemote: count("deletedRemote"),
+        deletedLocal: count("deletedLocal"),
+        ignoredRemoteDeletes: count("ignoredRemoteDeletes"),
+        conflicts: count("conflicts"),
+        conflictCopies: count("conflictCopies"),
+        skipped: count("skipped"),
+        verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        cancelled: report?.cancelled === true,
+    };
 }
 const lanJobs = new Map<string, LanJob>();
 
@@ -1341,6 +1361,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 progress: "",
                 startedAt: Date.now(),
                 done: false,
+                preview: body?.preview === true,
                 logFrom: detailEntries({taskId: task.id, limit: 1}).lastSeq,
             };
             lanJobs.set(task.id, job);
@@ -1389,6 +1410,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 } finally {
                     const finalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
                     if (finalRemoteUrl && finalRemoteUrl !== originalRemoteUrl) job.switchedUrl = finalRemoteUrl;
+                    job.finishedAt = Date.now();
                     job.done = true;
                     jobs.delete(`lan:${task.id}`);
                     log(`lan-sync ${task.id} ${job.error ? "error: " + job.error : "done"} in ${Date.now() - job.startedAt}ms`);
@@ -1444,7 +1466,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             return send(res, 200, {
                 ok: true,
                 job: job
-                    ? {progress: job.progress, done: job.done, error: job.error, ...(brief ? {} : {report: job.report, items}), switchedUrl: job.switchedUrl, startedAt: job.startedAt}
+                    ? {
+                        progress: job.progress,
+                        done: job.done,
+                        error: job.error,
+                        startedAt: job.startedAt,
+                        finishedAt: job.finishedAt || job.startedAt,
+                        preview: job.preview === true,
+                        switchedUrl: job.switchedUrl,
+                        ...(brief ? {summary: job.report ? lanReportCompactSummary(job.report) : undefined} : {report: job.report, items}),
+                    }
                     : null,
                 state: brief ? null : state || null,
             });

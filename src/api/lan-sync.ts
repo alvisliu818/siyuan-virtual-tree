@@ -1868,6 +1868,41 @@ let agentProgressPollStartedAt = 0;
 const agentProgressLast = new Map<string, {sig: string; at: number}>();
 const agentProgressSeen = new Set<string>();
 const agentProgressXY = new Map<string, {current: number; total: number; rel: string}>();
+const agentProgressSnapshotCache = new Map<string, Record<string, any>>();
+
+function compactReportSummary(report: any): Record<string, any> {
+    const count = (k: string): number => Array.isArray(report?.[k]) ? report[k].length : 0;
+    return {
+        pushed: count("pushed"),
+        pulled: count("pulled"),
+        deletedRemote: count("deletedRemote"),
+        deletedLocal: count("deletedLocal"),
+        ignoredRemoteDeletes: count("ignoredRemoteDeletes"),
+        conflicts: count("conflicts"),
+        conflictCopies: count("conflictCopies"),
+        skipped: count("skipped"),
+        verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
+        cancelled: report?.cancelled === true,
+    };
+}
+
+// 把 daemon 的完成态整理成手机端可展示的轻量结果;brief=1 时 daemon 只回 summary 计数,
+// 旧 daemon 若带了完整 report 则现场压缩;绝不把几 MB 的明细数组经隧道发出去。
+function buildAgentJobFinal(job: any): Record<string, any> | null {
+    if (!job) return null;
+    const summary = job.summary && typeof job.summary === "object"
+        ? job.summary
+        : compactReportSummary(job.report || {});
+    const phase = summary?.cancelled === true ? "cancelled" : (job.error ? "error" : "done");
+    const finishedAt = Number(job.finishedAt) || Number(job.startedAt) || Date.now();
+    return {
+        phase,
+        finishedAt,
+        error: String(job.error || ""),
+        preview: job.preview === true,
+        summary,
+    };
+}
 
 function parseAgentProgressXY(progress: string): {current: number; total: number; rel: string} | null {
     const xyMatch = /^同步中\s+(\d+)\/(\d+)：(.*)$/.exec(progress);
@@ -1893,12 +1928,19 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
             headers: {"x-syfe-token": info.token},
             signal: ctrl.signal,
         });
-        if (!resp.ok) return null;
+        if (!resp.ok) return agentProgressSnapshotCache.get(remoteRootId) || null;
         const data = await resp.json() as any;
         const job = data?.job;
-        if (!job || job.done || job.error) return {final: true};
-        const progress = String(job.progress || "").trim();
-        if (!progress) return null;
+        if (!job) {
+            agentProgressSnapshotCache.delete(remoteRootId);
+            return {final: true};
+        }
+        if (job.done || job.error) {
+            agentProgressSnapshotCache.delete(remoteRootId);
+            return {final: true, result: buildAgentJobFinal(job)};
+        }
+        // 运行中即使进度还没吐出第一行,也要给手机一个活跃信号,否则初始扫描阶段会被误判为空闲。
+        const progress = String(job.progress || "").trim() || "准备中…";
         const parsed = parseAgentProgressXY(progress);
         if (parsed && parsed.total > 0 && parsed.current > 0) {
             agentProgressXY.set(remoteRootId, parsed);
@@ -1910,9 +1952,11 @@ async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId
             payload.total = xy.total;
             payload.rel = xy.rel;
         }
+        agentProgressSnapshotCache.set(remoteRootId, payload);
         return payload;
     } catch {
-        return null;
+        // daemon 短暂繁忙/超时:回上一次仍处于运行中的快照,避免手机端出现「同步中 → 预览完成」闪烁
+        return agentProgressSnapshotCache.get(remoteRootId) || null;
     } finally {
         clearTimeout(timer);
     }
@@ -1928,6 +1972,7 @@ function stopAgentProgressBridge(): void {
     agentProgressLast.clear();
     agentProgressSeen.clear();
     agentProgressXY.clear();
+    agentProgressSnapshotCache.clear();
 }
 
 function startAgentProgressBridge(plugin: PluginWithConfig): void {
@@ -1975,7 +2020,7 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
             } finally {
                 clearTimeout(timer);
             }
-            const progress = String(job?.progress || "").trim();
+            const progress = String(job?.progress || "").trim() || (job && !job.done && !job.error ? "准备中…" : "");
             const parsedXY = parseAgentProgressXY(progress);
             if (parsedXY && parsedXY.total > 0 && parsedXY.current > 0) {
                 agentProgressXY.set(rootId, parsedXY);
@@ -2003,7 +2048,8 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
                 if (agentProgressSeen.delete(rootId)) {
                     agentProgressLast.delete(rootId);
                     agentProgressXY.delete(rootId);
-                    sendAgentProgress(rootId, {final: true});
+                    const result = buildAgentJobFinal(job);
+                    sendAgentProgress(rootId, result ? {final: true, result} : {final: true});
                 }
             }
         }

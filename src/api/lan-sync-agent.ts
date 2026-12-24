@@ -395,9 +395,8 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
         void onProgressQuery(remoteRootId).then((snap) => {
             if (!snap || !conn.alive) return;
             try {
-                conn.sendText(JSON.stringify(snap.final === true
-                    ? {type: "progress", rootId: remoteRootId, final: true}
-                    : {type: "progress", rootId: remoteRootId, ...snap}));
+                // final 也要把 result(完成摘要)整包带给手机,否则手机只能清活跃态并掉回旧的本地预览结果。
+                conn.sendText(JSON.stringify({type: "progress", rootId: remoteRootId, ...snap}));
             } catch { /* 查询响应失败不影响同步 */ }
         }).catch(() => { /* 忽略单次查询失败 */ });
     }
@@ -544,8 +543,75 @@ export interface LanAgentIncomingActivity {
     total?: number;
 }
 
-const AGENT_INCOMING_IDLE_MS = 30_000;
+export interface LanAgentRemoteFinal {
+    taskId: string;
+    /** 对端同步任务完成时间 */
+    at: number;
+    phase: "done" | "error" | "cancelled";
+    error?: string;
+    preview?: boolean;
+    summary?: {
+        pushed?: number;
+        pulled?: number;
+        deletedRemote?: number;
+        deletedLocal?: number;
+        ignoredRemoteDeletes?: number;
+        conflicts?: number;
+        conflictCopies?: number;
+        skipped?: number;
+        verifyFailed?: number;
+    };
+}
+
+const AGENT_INCOMING_IDLE_MS = 120_000;
 const agentIncomingActivity = new Map<string, LanAgentIncomingActivity>();
+const agentRemoteFinal = new Map<string, LanAgentRemoteFinal>();
+
+/** 对端(桌面端)最近一次同步的完成态;用于同步结束后显示「同步完成·推送/拉取…」而不是旧的预览结果。 */
+export function getLanAgentRemoteFinal(taskId: string): LanAgentRemoteFinal | undefined {
+    const id = String(taskId || "");
+    if (!id) return undefined;
+    const cached = agentRemoteFinal.get(id);
+    if (cached) return cached;
+    // 手机应用重启后内存 Map 会清空:从 localStorage 兜底恢复最近一次对端完成摘要,
+    // 但调用方仍会用本地预览时间做新旧比较,不会盖掉用户之后自己新跑的预览。
+    try {
+        const raw = localStorage.getItem(`syfe-lan-agent-final:${id}`);
+        if (!raw) return undefined;
+        const parsed = JSON.parse(raw) as LanAgentRemoteFinal;
+        if (!parsed || !Number(parsed.at)) return undefined;
+        agentRemoteFinal.set(id, parsed);
+        return parsed;
+    } catch {
+        return undefined;
+    }
+}
+
+function noteAgentRemoteFinal(rootId: string, msg: any): void {
+    const taskId = agentTaskIdFromRoot(rootId);
+    const result = msg?.result;
+    if (!taskId || !result || typeof result !== "object") return;
+    const phase: LanAgentRemoteFinal["phase"] = result.phase === "error"
+        ? "error"
+        : result.phase === "cancelled"
+            ? "cancelled"
+            : "done";
+    const next: LanAgentRemoteFinal = {
+        taskId,
+        at: Number(result.finishedAt) || Date.now(),
+        phase,
+        error: String(result.error || ""),
+        preview: result.preview === true,
+        summary: result.summary && typeof result.summary === "object" ? result.summary : undefined,
+    };
+    const prev = agentRemoteFinal.get(taskId);
+    if (prev && prev.at === next.at && prev.phase === next.phase && prev.error === next.error
+        && prev.preview === next.preview
+        && JSON.stringify(prev.summary || {}) === JSON.stringify(next.summary || {})) return;
+    agentRemoteFinal.set(taskId, next);
+    try { localStorage.setItem(`syfe-lan-agent-final:${taskId}`, JSON.stringify(next)); } catch { /* 忽略 */ }
+    notifyLanSyncUiState();
+}
 
 function notifyLanSyncUiState(): void {
     try {
@@ -636,7 +702,7 @@ function clearAgentIncomingActivity(): void {
 }
 
 /** server → agent:把同步引擎的「x/y」进度经隧道推给共享根所在设备。 */
-export function sendAgentProgress(rootId: string, p: {current?: number; total?: number; rel?: string; progress?: string; final?: boolean}): void {
+export function sendAgentProgress(rootId: string, p: {current?: number; total?: number; rel?: string; progress?: string; final?: boolean; result?: any}): void {
     const agent = findAgentForRoot(rootId);
     if (!agent || !agent.conn.alive) return;
     try {
@@ -692,6 +758,17 @@ export function kickLanSyncAgentAutoSwitch(plugin: PluginWithConfig): void {
     if (agentCandidates.length === 0) agentCandidates = agentCandidateUrls(plugin);
     if (agentCandidates.length === 0) return;
     tryAgentAutoSwitch(plugin, cfg);
+}
+
+/** 立即主动查询一次对端同步进度/完成态(供连接建立、手机面板定时刷新时调用)。
+ *  不依赖手机端 setInterval 是否在后台被节流:只要面板在渲染就顺带刷新一次。 */
+export function requestLanSyncAgentProgressRefresh(): void {
+    if (agentState !== "connected" || !runtime) return;
+    const sock = agentWs || sharedAgentConn().ws;
+    if (!sock || sock.readyState !== 1) return;
+    for (const r of runtime.getRoots()) {
+        try { sock.send(JSON.stringify({type: "progressQuery", rootId: r.id})); } catch { /* 忽略 */ }
+    }
 }
 
 function agentServerWsUrl(serverUrl: string): string {
@@ -905,15 +982,9 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
             sock.send(JSON.stringify(buildAgentRegister(plugin)));
-            const queryProgress = (): void => {
-                if (!runtime || sock.readyState !== 1) return;
-                for (const r of runtime.getRoots()) {
-                    try { sock.send(JSON.stringify({type: "progressQuery", rootId: r.id})); } catch { /* 忽略 */ }
-                }
-            };
-            queryProgress();
+            requestLanSyncAgentProgressRefresh();
             if (agentProgressQueryTimer) clearInterval(agentProgressQueryTimer);
-            agentProgressQueryTimer = setInterval(queryProgress, 2000);
+            agentProgressQueryTimer = setInterval(requestLanSyncAgentProgressRefresh, 2000);
         };
         sock.onmessage = (ev) => {
             if (C.gen !== gen) return;
@@ -929,8 +1000,10 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             }
             if (msg.type === "progress") {
                 const rootId = String(msg.rootId || "");
-                if (msg.final === true) clearAgentIncomingActivityForRoot(rootId);
-                else noteAgentIncomingProgress(rootId, msg);
+                if (msg.final === true) {
+                    clearAgentIncomingActivityForRoot(rootId);
+                    noteAgentRemoteFinal(rootId, msg);
+                } else noteAgentIncomingProgress(rootId, msg);
                 return;
             }
             if (msg.type !== "req" || !runtime) return;

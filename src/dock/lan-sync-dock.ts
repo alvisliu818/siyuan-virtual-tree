@@ -33,7 +33,7 @@ import {
     reloadLanSyncStates,
     runLanSync,
 } from "../api/lan-sync-runtime";
-import {getLanAgentIncomingActivity} from "../api/lan-sync-agent";
+import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
@@ -295,6 +295,30 @@ function reportCounts(r: any): string {
         parts.push(`校验 ${Number(v.checked) - failed}/${Number(v.checked)}${failed ? `(${failed} 项未落地)` : ""}`);
     }
     return parts.join(" · ");
+}
+
+/** 手机端展示桌面端回传的轻量完成计数(只有数字,没有完整明细数组) */
+function compactSummaryCounts(s: any): string {
+    const n = (k: string): number => Math.max(0, Math.floor(Number(s?.[k]) || 0));
+    const parts: string[] = [];
+    if (n("pushed")) parts.push(`推送 ${n("pushed")}`);
+    if (n("pulled")) parts.push(`拉取 ${n("pulled")}`);
+    if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
+    if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
+    if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
+    if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
+    else if (n("conflicts")) parts.push(`冲突 ${n("conflicts")}`);
+    if (n("skipped")) parts.push(`跳过 ${n("skipped")}`);
+    if (n("verifyFailed")) parts.push(`校验失败 ${n("verifyFailed")} 项`);
+    return parts.join(" · ");
+}
+
+function agentFinalStateText(f: ReturnType<typeof getLanAgentRemoteFinal>): string {
+    if (!f) return "";
+    const counts = compactSummaryCounts(f.summary);
+    if (f.phase === "error") return `失败 · ${f.error || counts || "原因见桌面端日志"}`;
+    if (f.phase === "cancelled") return `已取消${counts ? ` · ${counts}` : ""}`;
+    return `${f.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : " · 两侧已一致"}`;
 }
 
 /** 把报告里的文件清单摊平成可渲染的行(推送/拉取/删除/冲突/跳过/错误) */
@@ -650,16 +674,24 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     // 本地状态比历史记录更新(典型:刚跑完一次预览,预览不写历史)时,
                     // 不能让更早的失败历史盖住当前预览结果,否则会出现「失败 · 两侧已一致」。
                     const localAt = Number(st?.finishedAt || st?.startedAt || 0);
+                    const agentFinal = getLanAgentRemoteFinal(t.id);
+                    const agentFinalAt = Number(agentFinal?.at || 0);
+                    // 桌面端刚完成的同步结果比手机本地残留的旧预览结果更新;
+                    // 但如果手机之后自己又跑了一轮预览(localAt 更新),仍以本地为准。
+                    const useAgentFinal = !incomingActive && !drRunning && !dr?.error && !drReport
+                        && !!agentFinal && (!st || agentFinalAt >= localAt);
                     const localNewerThanHistory = !!st && localAt > 0 && localAt >= Number(histRun?.startedAt || 0);
                     const historySuperseded = localNewerThanHistory && !staleInterrupted;
-                    const useHistory = !incomingActive && !drRunning && !dr?.error && !drReport && !!histRun
+                    const useHistory = !incomingActive && !drRunning && !dr?.error && !drReport && !useAgentFinal && !!histRun
                         && phase !== "paused" && (phase !== "error" || staleInterrupted)
                         && !historySuperseded;
                     const verifyFailed = drReport
                         ? Number(drReport.verify?.failed?.length) || 0
-                        : useHistory
-                            ? Number(histRun?.details?.verify?.failed?.length) || 0
-                            : 0;
+                        : useAgentFinal
+                            ? Number(agentFinal!.summary?.verifyFailed) || 0
+                            : useHistory
+                                ? Number(histRun?.details?.verify?.failed?.length) || 0
+                                : 0;
                     const phaseShown: string = incomingActive
                         ? "running"
                         : drRunning
@@ -668,9 +700,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 ? "error"
                                 : drReport
                                     ? (drReport.cancelled ? "cancelled" : "done")
-                                    : useHistory
-                                        ? (histRun!.phase || "done")
-                                        : phase;
+                                    : useAgentFinal
+                                        ? agentFinal!.phase
+                                        : useHistory
+                                            ? (histRun!.phase || "done")
+                                            : phase;
                     const busy = incomingActive || drRunning || phase === "running" || isLanTaskRunning(t.id);
                     const paused = phase === "paused";
                     // 成功就整行绿(文字与圆点同一套颜色);只有校验未落地才退成橙色提示。
@@ -700,14 +734,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 ? `失败 · ${dr.error}`
                                 : drReport
                                     ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
-                                    : useHistory
-                                        ? historyStateSummary(histRun!, histCounts)
-                                        : stateSummary(st, Number(t.lastSyncTs) > 0);
+                                    : useAgentFinal
+                                        ? agentFinalStateText(agentFinal)
+                                        : useHistory
+                                            ? historyStateSummary(histRun!, histCounts)
+                                            : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
                     // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
                     // 本地已有更新的结果(例如预览完成)时不再拿旧历史条目充数。
-                    const histRows = !drReport && !drRunning && histRun && !historySuperseded ? reportRows(histRun.details) : [];
+                    const histRows = !drReport && !drRunning && !useAgentFinal && histRun && !historySuperseded ? reportRows(histRun.details) : [];
                     const rawSource = rows.length ? rows : histRows;
                     const fromHistory = !rows.length && histRows.length > 0;
                     const ignoredNow = recentlyIgnored.get(t.id);
@@ -1351,6 +1387,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             this._timer = window.setInterval(() => {
                 if (!self.element.offsetParent) return;
+                // 手机面板可见时主动拉一次对端同步进度/完成态,不依赖后台定时器是否被节流。
+                requestLanSyncAgentProgressRefresh();
                 // 引擎在后台进程里跑:这里顺带把 daemon 的真实运行态拉回来,
                 // 否则界面会一直停在「扫描…」或刷新后误报「上次同步被中断」。
                 void (async () => {
