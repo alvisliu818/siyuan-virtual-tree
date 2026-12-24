@@ -4,6 +4,7 @@
 // 而且同步圆点与行同时带 title 时会叠出两层提示。这里在根容器做事件委托:
 //   - 捕获阶段发现带 title 的元素 → 暂存到 data-syfe-tip 并摘掉 title(压掉原生提示)
 //   - 悬停 450ms 后在元素上方显示插件自己的浅色气泡,放不下自动翻到下方并调整箭头
+//   - 行本身已有悬停预览卡片时由预览卡片独占展示,避免同一行同时冒出两个框
 //   - 离开元素/滚动/按下/窗口失焦立即隐藏并还原 title,动态重绘后的新节点同样生效
 const TIP_ATTR = "data-syfe-tip";
 const SHOW_DELAY_MS = 450;
@@ -21,7 +22,7 @@ export class TreeTooltip {
     private readonly onHide: () => void;
     private readonly onScroll: () => void;
 
-    constructor(private root: HTMLElement) {
+    constructor(private root: HTMLElement, private readonly shouldSuppress?: (el: HTMLElement) => boolean) {
         this.tip = document.createElement("div");
         this.tip.className = "syfe-tree-tooltip";
         this.tip.setAttribute("role", "tooltip");
@@ -71,6 +72,8 @@ export class TreeTooltip {
     private show(): void {
         const el = this.active;
         if (!el || !el.isConnected || !this.root.contains(el)) return;
+        // 行已有悬停预览卡片时,小气泡主动让位;title 仍由 onOver 摘掉,避免原生提示叠出来
+        if (this.shouldSuppress?.(el)) return;
         const text = this.activeText;
         if (!text) return;
         this.tip.textContent = text;

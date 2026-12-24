@@ -14806,7 +14806,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreeHoverPreviewInput = document.createElement("input");
         this.mountTreeHoverPreviewInput.type = "checkbox";
         this.mountTreeHoverPreviewInput.className = "b3-switch";
-        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档行上约半秒，浮出正文/内容摘要预览（对齐 Obsidian virtual-tree）", this.mountTreeHoverPreviewInput);
+        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档/文件夹行上约半秒，浮出自绘预览卡片，合并显示标题、路径/ID 与正文/内容摘要；关闭后仅显示路径/说明气泡", this.mountTreeHoverPreviewInput);
 
         this.mountTreeClickBehaviorSelect = document.createElement("select");
         this.mountTreeClickBehaviorSelect.className = "b3-select";

@@ -564,7 +564,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const scrollEl = self.element.querySelector(".syfe-mtree__scroll") as HTMLElement;
             self._listEl = listEl;
             self._scrollEl = scrollEl;
-            self._treeTooltip = new TreeTooltip(self.element);
+            self._treeTooltip = new TreeTooltip(self.element, el => el.classList.contains("syfe-mtree__row") && treeUiCfg().hoverPreview);
             self._rows = [];
             self._expanded = new Set<string>();
             self._cache = new Map<string, DirEntry[] | BlockNode[]>();
@@ -2699,10 +2699,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             self._dblClickHandler = dblClickHandler;
             scrollEl.addEventListener("dblclick", dblClickHandler);
 
-            // 悬停预览(对齐 Obsidian virtual-tree hoverPreview):悬停 .45s 浮出标题+正文摘要
+            // 悬停预览:悬停 .45s 后浮出插件自绘的统一卡片(标题 + 路径/ID + 正文摘要)
+            // 行本身只显示这一张卡片,TreeTooltip 对行让位,避免同一行同时冒出两个框
             const previewCard = document.createElement("div");
             previewCard.className = "syfe-mtree-preview";
-            previewCard.style.display = "none";
+            previewCard.setAttribute("role", "tooltip");
             document.body.appendChild(previewCard);
             const previewCache = new Map<string, string>();
             let previewTimer: number | undefined;
@@ -2711,30 +2712,60 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const hidePreview = () => {
                 if (previewTimer) { window.clearTimeout(previewTimer); previewTimer = undefined; }
                 previewSeq++;
-                previewCard.style.display = "none";
+                previewCard.classList.remove("is-open", "is-loading", "is-left");
                 previewRowEl = null;
+            };
+            const previewSubtitle = (rowEl: HTMLElement, title: string): string => {
+                // TreeTooltip 捕获阶段会把行 title 暂存到 data-syfe-tip,两处都读
+                const raw = (rowEl.getAttribute("title") || rowEl.getAttribute("data-syfe-tip") || "").replace(/\r\n/g, "\n").trim();
+                if (!raw) return "";
+                const lines = raw.split("\n").map(s => s.trim()).filter(Boolean);
+                if (!lines.length) return "";
+                if (lines[0] === title.trim()) lines.shift();
+                return lines.join(" · ").trim();
             };
             const positionPreview = (rowEl: HTMLElement) => {
                 const rect = rowEl.getBoundingClientRect();
-                const cardW = 320;
-                let left = rect.right + 8;
-                if (left + cardW > window.innerWidth - 8) left = Math.max(8, rect.left - cardW - 8);
-                const estH = Math.min(230, previewCard.offsetHeight || 120);
-                const top = Math.max(8, Math.min(rect.top, window.innerHeight - estH - 8));
+                const cardW = previewCard.offsetWidth || 328;
+                const cardH = previewCard.offsetHeight || 120;
+                const gap = 10;
+                const viewport = 8;
+                let side: "right" | "left" = "right";
+                let left = rect.right + gap;
+                if (left + cardW > window.innerWidth - viewport) {
+                    left = rect.left - cardW - gap;
+                    side = "left";
+                }
+                if (left < viewport) left = viewport;
+                if (left + cardW > window.innerWidth - viewport) {
+                    left = Math.max(viewport, window.innerWidth - cardW - viewport);
+                }
+                const centerY = rect.top + rect.height / 2;
+                const top = Math.max(viewport, Math.min(centerY - cardH / 2, window.innerHeight - cardH - viewport));
                 previewCard.style.left = `${Math.round(left)}px`;
                 previewCard.style.top = `${Math.round(top)}px`;
+                previewCard.classList.toggle("is-left", side === "left");
+                const arrowY = Math.max(18, Math.min(cardH - 18, centerY - top));
+                previewCard.style.setProperty("--syfe-mtree-preview-arrow-y", `${Math.round(arrowY)}px`);
             };
-            const renderPreview = (rowEl: HTMLElement, row: Row, title: string, body: string) => {
+            const renderPreview = (rowEl: HTMLElement, title: string, body: string) => {
                 if (rowEl !== previewRowEl) return;
-                previewCard.innerHTML = `<div class="syfe-mtree-preview__title">${escapeHTML(title)}</div><div class="syfe-mtree-preview__body">${escapeHTML(body)}</div>`;
-                previewCard.style.display = "";
+                const sub = previewSubtitle(rowEl, title);
+                const hasBody = body !== "";
+                const loading = body === "加载预览…";
+                previewCard.innerHTML = `<div class="syfe-mtree-preview__head"><div class="syfe-mtree-preview__title">${escapeHTML(title)}</div>${sub ? `<div class="syfe-mtree-preview__sub">${escapeHTML(sub)}</div>` : ""}</div>${hasBody ? `<div class="syfe-mtree-preview__divider"></div><div class="syfe-mtree-preview__body">${escapeHTML(body)}</div>` : ""}`;
+                previewCard.classList.add("is-open");
+                previewCard.classList.toggle("is-loading", loading);
                 positionPreview(rowEl);
+                const bodyEl = previewCard.querySelector(".syfe-mtree-preview__body") as HTMLElement | null;
+                if (bodyEl) bodyEl.classList.toggle("is-overflow", bodyEl.scrollHeight > bodyEl.clientHeight + 1);
             };
             const fetchPreview = async (row: Row): Promise<{title: string; body: string; key: string}> => {
                 const sqlEsc = (s: string) => s.replace(/'/g, "''");
                 if (row.kind === "file") {
                     const key = `file:${row.path}`;
                     const title = row.name;
+                    if (row.isDir) return {title, body: "", key: `dir:${row.path}`};
                     const cached = previewCache.get(key);
                     if (cached !== undefined) return {title, body: cached, key};
                     let body = "";
@@ -2755,9 +2786,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     const it = row.item;
                     if (it.kind === "file") {
                         const path = it.path || "";
+                        const title = it.name || basename(path);
+                        if (it.isDir) return {title, body: "", key: `dir:${path}`};
                         const key = `file:${path}`;
                         const cached = previewCache.get(key);
-                        if (cached !== undefined) return {title: it.name || basename(path), body: cached, key};
+                        if (cached !== undefined) return {title, body: cached, key};
                         let body = "";
                         if (/\.(md|markdown|txt|json|ya?ml|toml|ini|log|csv|tsv|js|mjs|cjs|jsx|ts|tsx|vue|css|scss|html?|xml|java|kt|py|go|rs|c|cpp|h|hpp|sh|ps1|sql|bat)$/i.test(path)) {
                             try { body = String(await readTextFile(path)).replace(/\r\n/g, "\n").trim().slice(0, 600) || "（空文件）"; }
@@ -2813,35 +2846,37 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             const schedulePreview = (rowEl: HTMLElement, row: Row) => {
                 if (!treeUiCfg().hoverPreview) { hidePreview(); return; }
-                if (row.kind === "loading" || row.kind === "empty") return;
-                if (row.kind === "file" && row.isDir) return;
-                if (row.kind === "mount" && row.item.kind === "file" && row.item.isDir) return;
-                if (previewRowEl === rowEl && previewCard.style.display !== "none") return;
+                if (row.kind === "loading" || row.kind === "empty") { if (previewRowEl) hidePreview(); return; }
+                if (previewRowEl === rowEl && previewCard.classList.contains("is-open")) return;
                 if (previewTimer) window.clearTimeout(previewTimer);
                 previewRowEl = rowEl;
                 previewTimer = window.setTimeout(() => {
                     previewTimer = undefined;
-                    if (!rowEl.isConnected) return;
+                    if (!rowEl.isConnected || previewRowEl !== rowEl) return;
                     const seq = ++previewSeq;
                     const fallbackTitle = row.kind === "file" ? row.name
                         : row.kind === "auto" || row.kind === "doc" ? row.name
                             : row.kind === "mount" ? (row.item.name || "") : "";
-                    renderPreview(rowEl, row, fallbackTitle, "加载预览…");
+                    renderPreview(rowEl, fallbackTitle, "加载预览…");
                     void fetchPreview(row).then(res => {
                         if (seq !== previewSeq || previewRowEl !== rowEl || !rowEl.isConnected) return;
-                        renderPreview(rowEl, row, res.title || fallbackTitle, res.body);
+                        renderPreview(rowEl, res.title || fallbackTitle, res.body);
                     }).catch(() => {
                         if (seq !== previewSeq || previewRowEl !== rowEl) return;
-                        renderPreview(rowEl, row, fallbackTitle, "（预览加载失败）");
+                        renderPreview(rowEl, fallbackTitle, "（预览加载失败）");
                     });
                 }, 450);
             };
             const hoverHandler = (e: MouseEvent) => {
-                if (!treeUiCfg().hoverPreview) { hidePreview(); return; }
-                const rowEl = (e.target as HTMLElement).closest(".syfe-mtree__row") as HTMLElement | null;
+                if (!treeUiCfg().hoverPreview) { if (previewRowEl) hidePreview(); return; }
+                const target = e.target as HTMLElement;
+                const rowEl = target.closest(".syfe-mtree__row") as HTMLElement | null;
                 if (!rowEl) { if (previewRowEl) hidePreview(); return; }
+                // 行内自带提示的控件(查看引用/折叠按钮/更多按钮等)只显示小气泡,不拉出整行预览
+                const controlEl = target.closest("[data-syfe-tip], .syfe-mtree__toggle, .syfe-mtree__linkbtn, .syfe-mtree__morebtn") as HTMLElement | null;
+                if (controlEl && controlEl !== rowEl) { if (previewRowEl) hidePreview(); return; }
                 const row = rowOf(rowEl);
-                if (!row) { hidePreview(); return; }
+                if (!row) { if (previewRowEl) hidePreview(); return; }
                 schedulePreview(rowEl, row);
             };
             const previewHideOnLeave = () => hidePreview();
