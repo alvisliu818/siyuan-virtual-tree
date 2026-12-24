@@ -1344,10 +1344,16 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             const task = body?.task as LanSyncTask | undefined;
             if (!task?.id) return send(res, 400, {ok: false, error: "missing task"});
             const existed = lanJobs.get(task.id);
-            if (existed && !existed.done) return send(res, 409, {ok: false, error: "任务正在同步"});
+            // 同一任务已在运行:返回 200 + alreadyRunning(幂等),让调用方直接轮询当前进度。
+            // 以前返回 409 会在渲染进程控制台留下 "Failed to load resource: 409 (Conflict)"。
+            if (existed && !existed.done) {
+                return send(res, 200, {ok: true, alreadyRunning: true, startedAt: existed.startedAt, pid: process.pid});
+            }
             // 引擎内部(时间片续跑)可能还在跑同一个任务,这时不能再起一份,
             // 否则两份会同时写基线/写文件。
-            if (isLanTaskRunning(task.id)) return send(res, 409, {ok: false, error: "任务正在同步"});
+            if (isLanTaskRunning(task.id)) {
+                return send(res, 200, {ok: true, alreadyRunning: true, startedAt: Date.now(), pid: process.pid});
+            }
             if (body?.kernelBase || body?.token) {
                 setLanHost({
                     kernelBase: String(body.kernelBase || ""),

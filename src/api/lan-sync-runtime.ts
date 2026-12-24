@@ -465,6 +465,11 @@ export async function runLanSync(
     // daemon 不可用(移动端 / 老版本 / 起不来)时自动退回进程内执行。
     const daemonHost = await canRunInDaemon(plugin);
     if (daemonHost) {
+        // canRunInDaemon 是异步的:两个入口(自动/手动/实时)同时触发时,在上面那次检查之后
+        // 可能都已经通过;这里同步复查一次,避免重复 POST /lan-sync/run。
+        if (runningTasks.has(task.id)) {
+            throw new Error(`任务「${task.name || task.id}」正在同步,请稍候`);
+        }
         runningTasks.add(task.id);
         const startedAt = Date.now();
         const controller = new AbortController();
