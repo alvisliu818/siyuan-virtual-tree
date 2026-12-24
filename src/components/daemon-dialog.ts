@@ -18,6 +18,7 @@ import {
 import {formatHotkey, hotkeyFromEvent, normalizeHotkeyText} from "../utils/hotkey";
 
 const DEFAULT_HOTKEY = "Ctrl+Alt+L";
+const DEFAULT_NEW_DOC_HOTKEY = "Ctrl+Alt+Shift+L";
 const DEFAULT_JOURNAL_HOTKEY = "Ctrl+Alt+J";
 const DEFAULT_STOP_ALL_HOTKEY = "Ctrl+Alt+Shift+Q";
 
@@ -67,12 +68,20 @@ export function openDaemonDialog(): Dialog {
             <input class="b3-text-field" id="syfe-daemon-idle" type="number" min="0" step="5" />
         </label>
         <label class="syfe-daemon__field">
-            <span>文档链接快捷键（点输入框后直接按组合键）</span>
+            <span>思源文档链接快捷键（点输入框后直接按组合键）</span>
             <input class="b3-text-field" id="syfe-daemon-hotkey" type="text" placeholder="Ctrl+Alt+L" spellcheck="false" />
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-hotkey-enabled" />
-            <span>启用全局快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用思源文档链接快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+        </label>
+        <label class="syfe-daemon__field">
+            <span>新建思源文档快捷键（点输入框后直接按组合键）</span>
+            <input class="b3-text-field" id="syfe-daemon-new-doc-hotkey" type="text" placeholder="Ctrl+Alt+Shift+L" spellcheck="false" />
+        </label>
+        <label class="syfe-daemon__check">
+            <input type="checkbox" id="syfe-daemon-new-doc-hotkey-enabled" />
+            <span>启用新建思源文档快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__field">
             <span>日志流快捷键（点输入框后直接按组合键）</span>
@@ -116,6 +125,8 @@ export function openDaemonDialog(): Dialog {
     const idleEl = root.querySelector("#syfe-daemon-idle") as HTMLInputElement;
     const hotkeyEl = root.querySelector("#syfe-daemon-hotkey") as HTMLInputElement;
     const hotkeyEnabledEl = root.querySelector("#syfe-daemon-hotkey-enabled") as HTMLInputElement;
+    const newDocHotkeyEl = root.querySelector("#syfe-daemon-new-doc-hotkey") as HTMLInputElement;
+    const newDocHotkeyEnabledEl = root.querySelector("#syfe-daemon-new-doc-hotkey-enabled") as HTMLInputElement;
     const journalHotkeyEl = root.querySelector("#syfe-daemon-journal-hotkey") as HTMLInputElement;
     const journalHotkeyEnabledEl = root.querySelector("#syfe-daemon-journal-hotkey-enabled") as HTMLInputElement;
     const stopAllHotkeyEl = root.querySelector("#syfe-daemon-stop-all-hotkey") as HTMLInputElement;
@@ -128,6 +139,8 @@ export function openDaemonDialog(): Dialog {
     idleEl.value = String(prefs.idleMinutes);
     hotkeyEl.value = formatHotkey(prefs.docLinkHotkey) || DEFAULT_HOTKEY;
     hotkeyEnabledEl.checked = prefs.docLinkHotkeyEnabled;
+    newDocHotkeyEl.value = formatHotkey(prefs.newDocHotkey) || DEFAULT_NEW_DOC_HOTKEY;
+    newDocHotkeyEnabledEl.checked = prefs.newDocHotkeyEnabled;
     journalHotkeyEl.value = formatHotkey(prefs.journalsHotkey) || DEFAULT_JOURNAL_HOTKEY;
     journalHotkeyEnabledEl.checked = prefs.journalsHotkeyEnabled;
     stopAllHotkeyEl.value = formatHotkey(prefs.stopAllHotkey) || DEFAULT_STOP_ALL_HOTKEY;
@@ -153,6 +166,7 @@ export function openDaemonDialog(): Dialog {
         });
     };
     bindHotkeyInput(hotkeyEl);
+    bindHotkeyInput(newDocHotkeyEl);
     bindHotkeyInput(journalHotkeyEl);
     bindHotkeyInput(stopAllHotkeyEl);
 
@@ -202,8 +216,10 @@ export function openDaemonDialog(): Dialog {
             el.value = text;
             return text;
         };
-        const hotkey = readHotkey(hotkeyEl, hotkeyEnabledEl.checked, "全局");
+        const hotkey = readHotkey(hotkeyEl, hotkeyEnabledEl.checked, "思源文档链接");
         if (hotkey === null) return null;
+        const newDocHotkey = readHotkey(newDocHotkeyEl, newDocHotkeyEnabledEl.checked, "新建思源文档");
+        if (newDocHotkey === null) return null;
         const journalHotkey = readHotkey(journalHotkeyEl, journalHotkeyEnabledEl.checked, "日志流");
         if (journalHotkey === null) return null;
         const stopAllHotkey = readHotkey(stopAllHotkeyEl, stopAllHotkeyEnabledEl.checked, "停止后台服务");
@@ -214,6 +230,8 @@ export function openDaemonDialog(): Dialog {
             idleMinutes: Math.max(0, Number(idleEl.value) || 0),
             docLinkHotkey: hotkey,
             docLinkHotkeyEnabled: hotkeyEnabledEl.checked,
+            newDocHotkey: newDocHotkey,
+            newDocHotkeyEnabled: newDocHotkeyEnabledEl.checked,
             journalsHotkey: journalHotkey,
             journalsHotkeyEnabled: journalHotkeyEnabledEl.checked,
             stopAllHotkey,

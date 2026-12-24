@@ -37,6 +37,10 @@ export interface DaemonPrefs {
     docLinkHotkey: string;
     /** 是否启用上面的全局快捷键（false 时保留组合，但托盘不注册） */
     docLinkHotkeyEnabled: boolean;
+    /** 托盘「新建思源文档…」的全局快捷键，如 "Ctrl+Alt+Shift+L"；空串 = 关闭 */
+    newDocHotkey: string;
+    /** 是否启用新建思源文档全局快捷键（false 时保留组合，但托盘不注册） */
+    newDocHotkeyEnabled: boolean;
     /** 托盘「打开日志流」的全局快捷键，如 "Ctrl+Alt+J"；空串 = 关闭 */
     journalsHotkey: string;
     /** 是否启用日志流全局快捷键（false 时保留组合，但托盘不注册） */
@@ -57,6 +61,8 @@ export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     idleMinutes: 30,
     docLinkHotkey: "Ctrl+Alt+L",
     docLinkHotkeyEnabled: true,
+    newDocHotkey: "Ctrl+Alt+Shift+L",
+    newDocHotkeyEnabled: true,
     journalsHotkey: "Ctrl+Alt+J",
     journalsHotkeyEnabled: true,
     stopAllHotkey: "Ctrl+Alt+Shift+Q",
@@ -169,6 +175,8 @@ export function loadDaemonPrefs(): DaemonPrefs {
             idleMinutes: Number.isFinite(Number(raw?.idleMinutes)) ? Math.max(0, Number(raw.idleMinutes)) : 30,
             docLinkHotkey: typeof raw?.docLinkHotkey === "string" ? raw.docLinkHotkey : DEFAULT_DAEMON_PREFS.docLinkHotkey,
             docLinkHotkeyEnabled: raw?.docLinkHotkeyEnabled !== false,
+            newDocHotkey: typeof raw?.newDocHotkey === "string" ? raw.newDocHotkey : DEFAULT_DAEMON_PREFS.newDocHotkey,
+            newDocHotkeyEnabled: raw?.newDocHotkeyEnabled !== false,
             journalsHotkey: typeof raw?.journalsHotkey === "string" ? raw.journalsHotkey : DEFAULT_DAEMON_PREFS.journalsHotkey,
             journalsHotkeyEnabled: raw?.journalsHotkeyEnabled !== false,
             stopAllHotkey: typeof raw?.stopAllHotkey === "string" ? raw.stopAllHotkey : DEFAULT_DAEMON_PREFS.stopAllHotkey,

@@ -79,6 +79,8 @@ public class SyfeHotKeyWindow : Form {
     public void Unregister2() { UnregisterHotKey(this.Handle, 0x535A); }
     public bool Register3(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x535B, mods, vk); }
     public void Unregister3() { UnregisterHotKey(this.Handle, 0x535B); }
+    public bool Register4(uint mods, uint vk) { return RegisterHotKey(this.Handle, 0x535C, mods, vk); }
+    public void Unregister4() { UnregisterHotKey(this.Handle, 0x535C); }
     protected override void WndProc(ref Message m) {
         if (m.Msg == 0x0312) {
             HotKeyId = m.WParam.ToInt32();
@@ -229,6 +231,21 @@ function Get-DesiredHotkey {
     return $Hotkey
 }
 
+# 新建思源文档快捷键：默认 Ctrl+Alt+Shift+L；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+function Get-DesiredNewDocHotkey {
+    $fallback = "Ctrl+Alt+Shift+L"
+    if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
+        try {
+            $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($p.newDocHotkeyEnabled -eq $false) { return "" }
+            if ($null -ne $p.newDocHotkey) { return ([string]$p.newDocHotkey).Trim() }
+            return $fallback
+        } catch {
+        }
+    }
+    return $fallback
+}
+
 # 日志流快捷键：默认 Ctrl+Alt+J；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
 function Get-DesiredJournalHotkey {
     $fallback = "Ctrl+Alt+J"
@@ -328,6 +345,17 @@ function Convert-Hotkey([string]$text) {
     return @{ Mods = $mods; Vk = $vk }
 }
 
+# 菜单快捷键标注只看「当前配置是否启用」：关闭快捷键或勾选「关闭所有快捷键」时不显示，
+# 打开时即使系统全局注册被占用也保留配置的快捷键标注，避免看起来像功能缺失。
+function Update-HotkeyMenuText($item, [string]$label, [string]$text) {
+    if ($null -eq $item) { return }
+    if ($text -and -not $script:allHotkeysDisabled) {
+        $item.Text = "$label    $text"
+    } else {
+        $item.Text = $label
+    }
+}
+
 function Set-DocLinkHotkey([string]$text) {
     if ($null -eq $script:hotWindow) { return }
     if ($text -eq $script:currentHotkey -and $script:hotkeyRegistered) { return }
@@ -343,13 +371,25 @@ function Set-DocLinkHotkey([string]$text) {
         }
     }
     $script:currentHotkey = $text
-    if ($null -ne $script:linkItem) {
-        if ($script:hotkeyRegistered) {
-            $script:linkItem.Text = "思源文档链接…    $text"
-        } else {
-            $script:linkItem.Text = "思源文档链接…"
+    Update-HotkeyMenuText $script:linkItem "思源文档链接…" $text
+}
+
+function Set-NewDocHotkey([string]$text) {
+    if ($null -eq $script:hotWindow) { return }
+    if ($text -eq $script:currentNewDocHotkey -and $script:newDocHotkeyRegistered) { return }
+    try { $script:hotWindow.Unregister4() } catch {
+    }
+    $script:newDocHotkeyRegistered = $false
+    $def = Convert-Hotkey $text
+    if ($def) {
+        try {
+            $script:newDocHotkeyRegistered = [bool]$script:hotWindow.Register4([uint32]$def.Mods, [uint32]$def.Vk)
+        } catch {
+            $script:newDocHotkeyRegistered = $false
         }
     }
+    $script:currentNewDocHotkey = $text
+    Update-HotkeyMenuText $script:newLinkItem "新建思源文档…" $text
 }
 
 function Set-JournalHotkey([string]$text) {
@@ -367,13 +407,7 @@ function Set-JournalHotkey([string]$text) {
         }
     }
     $script:currentJournalHotkey = $text
-    if ($null -ne $script:journalItem) {
-        if ($script:journalHotkeyRegistered) {
-            $script:journalItem.Text = "打开日志流…    $text"
-        } else {
-            $script:journalItem.Text = "打开日志流…"
-        }
-    }
+    Update-HotkeyMenuText $script:journalItem "打开日志流…" $text
 }
 
 function Set-StopAllHotkey([string]$text) {
@@ -391,13 +425,7 @@ function Set-StopAllHotkey([string]$text) {
         }
     }
     $script:currentStopAllHotkey = $text
-    if ($null -ne $script:stopAllItem) {
-        if ($script:stopAllHotkeyRegistered) {
-            $script:stopAllItem.Text = "停止后台服务    $text"
-        } else {
-            $script:stopAllItem.Text = "停止后台服务"
-        }
-    }
+    Update-HotkeyMenuText $script:stopAllItem "停止后台服务" $text
 }
 
 # 托盘「退出托盘（后台继续运行）」是否隐藏：默认隐藏（prefs 没这个字段也隐藏），
@@ -421,15 +449,17 @@ function Sync-TrayExitVisibility {
 }
 
 # 托盘「关闭所有快捷键」开关：临时注销全部全局热键，不改配置；
-# 重新启用时按当前 prefs 恢复三个快捷键。定时同步在关闭期间跳过，避免被自动抢回。
+# 重新启用时按当前 prefs 恢复四个快捷键。定时同步在关闭期间跳过，避免被自动抢回。
 function Set-AllHotkeysDisabled([bool]$disabled) {
     $script:allHotkeysDisabled = $disabled
     if ($disabled) {
         Set-DocLinkHotkey ""
+        Set-NewDocHotkey ""
         Set-JournalHotkey ""
         Set-StopAllHotkey ""
     } else {
         Set-DocLinkHotkey (Get-DesiredHotkey)
+        Set-NewDocHotkey (Get-DesiredNewDocHotkey)
         Set-JournalHotkey (Get-DesiredJournalHotkey)
         Set-StopAllHotkey (Get-DesiredStopAllHotkey)
     }
@@ -776,10 +806,10 @@ $script:linkItem.Text = "思源文档链接…"
 $script:linkItem.add_Click({ Open-DocLink "existing" })
 [void]$menu.Items.Add($script:linkItem)
 
-$newLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
-$newLinkItem.Text = "新建思源文档…"
-$newLinkItem.add_Click({ Open-DocLink "new" })
-[void]$menu.Items.Add($newLinkItem)
+$script:newLinkItem = New-Object System.Windows.Forms.ToolStripMenuItem
+$script:newLinkItem.Text = "新建思源文档…"
+$script:newLinkItem.add_Click({ Open-DocLink "new" })
+[void]$menu.Items.Add($script:newLinkItem)
 
 $script:journalItem = New-Object System.Windows.Forms.ToolStripMenuItem
 $script:journalItem.Text = "打开日志流…"
@@ -830,27 +860,13 @@ Sync-TrayExitVisibility
 $notify.ContextMenuStrip = $menu
 $notify.add_MouseDoubleClick({ Start-SiYuanGui | Out-Null })
 
-# 自测入口：按当前 prefs 打印菜单项可见性/文本后直接退出（部署验证用，不进消息循环）
-if ($TestMenuDump -gt 0) {
-    foreach ($it in $menu.Items) {
-        if ($it -is [System.Windows.Forms.ToolStripSeparator]) {
-            Write-Output "item separator"
-            continue
-        }
-        # 菜单未弹出时 Visible 恒为 false，用 Available 判定「是否进菜单」
-        $vis = if ($it.Available) { 1 } else { 0 }
-        Write-Output ("item available=$vis visible=" + $(if ($it.Visible) { 1 } else { 0 }) + " text=" + $it.Text)
-    }
-    try { $notify.Visible = $false; $notify.Dispose() } catch {
-    }
-    exit 0
-}
-
 # 全局快捷键：默认 Ctrl+Alt+L，可在后台服务面板改成任意组合或关闭；
 # 被别的软件占用时静默失败，托盘菜单仍可用。
 $script:hotWindow = $null
 $script:currentHotkey = ""
 $script:hotkeyRegistered = $false
+$script:currentNewDocHotkey = ""
+$script:newDocHotkeyRegistered = $false
 $script:currentJournalHotkey = ""
 $script:journalHotkeyRegistered = $false
 $script:currentStopAllHotkey = ""
@@ -868,14 +884,33 @@ try {
             Open-Journals
         } elseif ($script:hotWindow.HotKeyId -eq 0x535B) {
             Stop-AllBackgroundServices
+        } elseif ($script:hotWindow.HotKeyId -eq 0x535C) {
+            Open-DocLink "new"
         } else {
             Open-DocLink "existing"
         }
     })
     Set-DocLinkHotkey (Get-DesiredHotkey)
+    Set-NewDocHotkey (Get-DesiredNewDocHotkey)
     Set-JournalHotkey (Get-DesiredJournalHotkey)
     Set-StopAllHotkey (Get-DesiredStopAllHotkey)
 } catch {
+}
+
+# 自测入口：初始化快捷键后按当前 prefs 打印菜单项可见性/文本后直接退出（部署验证用，不进消息循环）
+if ($TestMenuDump -gt 0) {
+    foreach ($it in $menu.Items) {
+        if ($it -is [System.Windows.Forms.ToolStripSeparator]) {
+            Write-Output "item separator"
+            continue
+        }
+        # 菜单未弹出时 Visible 恒为 false，用 Available 判定「是否进菜单」
+        $vis = if ($it.Available) { 1 } else { 0 }
+        Write-Output ("item available=$vis visible=" + $(if ($it.Visible) { 1 } else { 0 }) + " text=" + $it.Text)
+    }
+    try { $notify.Visible = $false; $notify.Dispose() } catch {
+    }
+    exit 0
 }
 
 $timer = New-Object System.Windows.Forms.Timer
@@ -886,6 +921,10 @@ $timer.add_Tick({
         $desiredHotkey = Get-DesiredHotkey
         if ($desiredHotkey -ne $script:currentHotkey -or (-not $script:hotkeyRegistered -and $desiredHotkey)) {
             Set-DocLinkHotkey $desiredHotkey
+        }
+        $desiredNewDocHotkey = Get-DesiredNewDocHotkey
+        if ($desiredNewDocHotkey -ne $script:currentNewDocHotkey -or (-not $script:newDocHotkeyRegistered -and $desiredNewDocHotkey)) {
+            Set-NewDocHotkey $desiredNewDocHotkey
         }
         $desiredJournalHotkey = Get-DesiredJournalHotkey
         if ($desiredJournalHotkey -ne $script:currentJournalHotkey -or (-not $script:journalHotkeyRegistered -and $desiredJournalHotkey)) {
