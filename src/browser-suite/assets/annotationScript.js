@@ -72,12 +72,13 @@
         ".sy-ann-point:hover{z-index:2147483642;}",
         ".sy-ann-pc-yellow{color:#f5c542;}", ".sy-ann-pc-green{color:#5ec86a;}",
         ".sy-ann-pc-blue{color:#4d9df6;}", ".sy-ann-pc-pink{color:#f06aa8;}", ".sy-ann-pc-purple{color:#a76bf0;}",
-        ".sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%;height:100%;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));}",
+        ".sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%;height:100%;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));opacity:var(--sy-ann-point-opacity,1);transition:opacity .15s ease;}",
         ".sy-ann-point-core svg{display:block;width:100%;height:100%;overflow:visible;}",
         ".sy-ann-point-emoji .sy-ann-point-core{border-radius:50%;background:rgba(255,255,255,.96);border:2px solid currentColor;box-sizing:border-box;font-size:calc(var(--sy-ann-point-size,24px) * .58);line-height:1;font-family:'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif;}",
         ".sy-ann-point-emoji .sy-ann-point-core svg{display:none;}",
-        ".sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);}",
+        ".sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);opacity:calc(.4 + var(--sy-ann-point-opacity,1) * .6);}",
         ".sy-ann-point-named .sy-ann-point-name{display:block;}",
+        ".sy-ann-point[data-draft='1'] .sy-ann-point-name{opacity:calc(.3 + var(--sy-ann-point-opacity,1) * .6);}",
         ".sy-ann-point:hover .sy-ann-point-name{z-index:2147483643;max-width:240px;box-shadow:0 4px 14px rgba(15,23,42,.24);}",
         "@keyframes syAnnPointFlash{0%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}35%{transform:translate(-50%,-50%) scale(1.45);filter:brightness(1.2);}100%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}}",
         ".sy-ann-point.sy-ann-flash{animation:syAnnPointFlash .8s ease-out 2;}",
@@ -323,6 +324,13 @@
         if (!isFinite(n)) n = 24;
         return Math.min(56, Math.max(16, n));
     }
+    function cleanPointOpacity(v) {
+        var n = Number(v);
+        if (!isFinite(n)) n = 1;
+        if (n > 1) n = n / 100;
+        n = Math.round(n * 100) / 100;
+        return Math.min(1, Math.max(0.1, n));
+    }
 
     function ensurePointLayer() {
         var layer = document.getElementById("sy-ann-point-layer");
@@ -360,6 +368,7 @@
         var name = cleanPointName(item.name);
         var showName = item.showName !== false;
         var size = cleanPointSize(item.size);
+        var opacity = cleanPointOpacity(item.opacity);
         var cls = "sy-ann-point sy-ann-pc-" + color + (emoji ? " sy-ann-point-emoji" : "") + (showName && name ? " sy-ann-point-named" : "");
         var isDraft = draft ? "1" : "0";
         var core = emoji
@@ -371,7 +380,9 @@
         if (el.getAttribute("data-shape") !== shape) el.setAttribute("data-shape", shape);
         if (el.getAttribute("data-color") !== color) el.setAttribute("data-color", color);
         if (el.getAttribute("data-size") !== String(size)) el.setAttribute("data-size", String(size));
+        if (el.getAttribute("data-opacity") !== String(opacity)) el.setAttribute("data-opacity", String(opacity));
         el.style.setProperty("--sy-ann-point-size", size + "px");
+        el.style.setProperty("--sy-ann-point-opacity", String(opacity));
         if (el.__syPointHtml !== html) { el.innerHTML = html; el.__syPointHtml = html; }
         var label = name || "位置标注";
         el.setAttribute("title", label + " (" + Math.round(item.pos.x) + ", " + Math.round(item.pos.y) + ")");
@@ -411,7 +422,7 @@
         var draft = {
             id: String(d.id), pos: pos, color: normPointColor(d.color), shape: normPointShape(d.shape),
             emoji: cleanPointEmoji(d.emoji), name: cleanPointName(d.name), size: cleanPointSize(d.size),
-            showName: d.showName !== false, hlOff: false
+            opacity: cleanPointOpacity(d.opacity), showName: d.showName !== false, hlOff: false
         };
         pointDrafts[draft.id] = draft;
         syncPointMarker(draft, true);
@@ -427,6 +438,7 @@
         if (patch.shape !== undefined) d.shape = normPointShape(patch.shape);
         if (patch.emoji !== undefined) d.emoji = cleanPointEmoji(patch.emoji);
         if (patch.size !== undefined) d.size = cleanPointSize(patch.size);
+        if (patch.opacity !== undefined) d.opacity = cleanPointOpacity(patch.opacity);
         if (patch.showName !== undefined) d.showName = patch.showName !== false;
         syncPointMarker(d, true);
         return true;

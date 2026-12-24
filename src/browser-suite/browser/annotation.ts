@@ -54,6 +54,8 @@ export interface AnnPointPayload {
     emoji?: string;
     /** 标记大小（像素直径，16–56） */
     size?: number;
+    /** 标记不透明度（0.1–1，默认 1） */
+    opacity?: number;
     /** 是否在页内显示标注名称（默认 true） */
     showName?: boolean;
     tags?: string[];
@@ -64,11 +66,22 @@ export const ANN_POINT_SHAPES: AnnPointShape[] = ["circle", "square", "diamond",
 export const ANN_POINT_SIZE_MIN = 16;
 export const ANN_POINT_SIZE_MAX = 56;
 export const ANN_POINT_SIZE_DEFAULT = 24;
+export const ANN_POINT_OPACITY_MIN = 0.1;
+export const ANN_POINT_OPACITY_MAX = 1;
+export const ANN_POINT_OPACITY_DEFAULT = 1;
 
 export function normalizePointSize(size: unknown): number {
     const n = Math.round(Number(size));
     if (!Number.isFinite(n)) return ANN_POINT_SIZE_DEFAULT;
     return Math.min(ANN_POINT_SIZE_MAX, Math.max(ANN_POINT_SIZE_MIN, n));
+}
+
+export function normalizePointOpacity(opacity: unknown): number {
+    let n = Number(opacity);
+    if (!Number.isFinite(n)) return ANN_POINT_OPACITY_DEFAULT;
+    if (n > 1) n = n / 100;
+    n = Math.round(n * 100) / 100;
+    return Math.min(ANN_POINT_OPACITY_MAX, Math.max(ANN_POINT_OPACITY_MIN, n));
 }
 
 export function normalizeAnnColor(color: unknown): string {
@@ -136,6 +149,8 @@ interface AnnItem {
     name?: string;
     /** 位置标记大小（像素直径，16–56） */
     size?: number;
+    /** 位置标记不透明度（0.1–1，默认 1；仅作用于图标，名称保持可读） */
+    opacity?: number;
     /** 是否在页内显示位置标注名称（默认 true） */
     showName?: boolean;
 }
@@ -240,14 +255,14 @@ const ANN_CSS = `
 .sy-ann-pc-blue{color:#4d9df6!important;}
 .sy-ann-pc-pink{color:#f06aa8!important;}
 .sy-ann-pc-purple{color:#a76bf0!important;}
-.sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%!important;height:100%!important;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));}
+.sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%!important;height:100%!important;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));opacity:var(--sy-ann-point-opacity,1);transition:opacity .15s ease;}
 .sy-ann-point-core svg{display:block;width:100%!important;height:100%!important;overflow:visible;}
 .sy-ann-point-slash{display:none;}
 .sy-ann-point-emoji .sy-ann-point-core{border-radius:50%;background:rgba(255,255,255,.96);border:2px solid currentColor;box-sizing:border-box;font-size:calc(var(--sy-ann-point-size,24px) * .58)!important;line-height:1;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;}
 .sy-ann-point-emoji .sy-ann-point-core svg{display:none;}
-.sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);}
+.sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);opacity:calc(.4 + var(--sy-ann-point-opacity,1) * .6);}
 .sy-ann-point-named .sy-ann-point-name{display:block;}
-.sy-ann-point[data-draft="1"] .sy-ann-point-name{opacity:.82;}
+.sy-ann-point[data-draft="1"] .sy-ann-point-name{opacity:calc(.3 + var(--sy-ann-point-opacity,1) * .6);}
 .sy-ann-point:hover .sy-ann-point-name{z-index:2147483643;max-width:240px;box-shadow:0 4px 14px rgba(15,23,42,.24);}
 @keyframes syAnnPointFlash{0%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}35%{transform:translate(-50%,-50%) scale(1.45);filter:brightness(1.2);}100%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}}
 .sy-ann-point.sy-ann-flash{animation:syAnnPointFlash .8s ease-out 2!important;}
@@ -325,6 +340,7 @@ export class AnnotationController {
                         if (patch.shape !== undefined) draft.item.shape = normalizePointShape(patch.shape);
                         if (patch.emoji !== undefined) draft.item.emoji = sanitizeAnnEmoji(patch.emoji);
                         if (patch.size !== undefined) draft.item.size = normalizePointSize(patch.size);
+                        if (patch.opacity !== undefined) draft.item.opacity = normalizePointOpacity(patch.opacity);
                         if (patch.showName !== undefined) draft.item.showName = patch.showName !== false;
                         if (patch.tags !== undefined) draft.item.tags = sanitizeAnnTags(patch.tags);
                         this.updateDraftMarker(draft);
@@ -428,6 +444,7 @@ export class AnnotationController {
             base.emoji = sanitizeAnnEmoji(item.emoji);
             base.name = sanitizeAnnName(item.name);
             base.size = normalizePointSize(item.size);
+            base.opacity = normalizePointOpacity(item.opacity);
             base.showName = item.showName !== false;
         }
         return JSON.stringify(base);
@@ -489,6 +506,7 @@ export class AnnotationController {
             shape: normalizePointShape(draft.item.shape),
             emoji: sanitizeAnnEmoji(draft.item.emoji),
             size: normalizePointSize(draft.item.size),
+            opacity: normalizePointOpacity(draft.item.opacity),
             showName: draft.item.showName !== false,
         };
         draft.webview.executeJavaScript(
@@ -590,6 +608,7 @@ export class AnnotationController {
                 hlOff: item.hlOff === true, inlineOff: item.inlineOff === true,
                 shape: normalizePointShape(item.shape), emoji: sanitizeAnnEmoji(item.emoji),
                 name: sanitizeAnnName(item.name), size: normalizePointSize(item.size),
+                opacity: normalizePointOpacity(item.opacity),
                 showName: item.showName !== false,
                 pos: item.pos || null, draft: false,
                 hover: isPoint ? false : !!payload?.hover,
@@ -649,7 +668,7 @@ export class AnnotationController {
             const seed = {
                 id: draftId, clientX: Math.round(Number(clientX) || 0), clientY: Math.round(Number(clientY) || 0),
                 color: "yellow", shape: "circle", emoji: "", name: "", size: ANN_POINT_SIZE_DEFAULT,
-                showName: true,
+                opacity: ANN_POINT_OPACITY_DEFAULT, showName: true,
             };
             const runDraftStart = async (): Promise<any> => {
                 try {
@@ -677,7 +696,7 @@ export class AnnotationController {
             const item: AnnItem = {
                 id: draftId, kind: "point", quote: "", prefix: "", suffix: "", note: "",
                 created: now, color: "yellow", tags: [], shape: "circle", emoji: "", name: "",
-                size: ANN_POINT_SIZE_DEFAULT, showName: true,
+                size: ANN_POINT_SIZE_DEFAULT, opacity: ANN_POINT_OPACITY_DEFAULT, showName: true,
                 pos: { x: Math.round(Number(pos.x)), y: Math.round(Number(pos.y)) },
             };
             this.pointDrafts.set(draftId, { id: draftId, url, urlKey, title, webview, item });
@@ -689,7 +708,7 @@ export class AnnotationController {
             const data = {
                 id: draftId, url, kind: "point", draft: true, quote: "", note: "",
                 color: "yellow", shape: "circle", emoji: "", name: "", tags: [],
-                size: ANN_POINT_SIZE_DEFAULT, showName: true,
+                size: ANN_POINT_SIZE_DEFAULT, opacity: ANN_POINT_OPACITY_DEFAULT, showName: true,
                 pos: item.pos, x: seed.clientX, y: seed.clientY,
             };
             const winW = 420;
@@ -766,13 +785,14 @@ export class AnnotationController {
         const shape = normalizePointShape(payload.shape);
         const emoji = sanitizeAnnEmoji(payload.emoji);
         const size = normalizePointSize(payload.size);
+        const opacity = normalizePointOpacity(payload.opacity);
         const showName = payload.showName !== false;
         const tags = sanitizeAnnTags(payload.tags);
         const noteText = String(payload.note || "").replace(/\r/g, "").trim();
         const item: AnnItem = {
             id: annId, kind: "point", quote: "", prefix: "", suffix: "", note: noteText,
             created: now, color, tags, pos: { x: Math.round(x), y: Math.round(y) },
-            shape, emoji, name, size, showName,
+            shape, emoji, name, size, opacity, showName,
         };
         const anchorMd = "- " + this.pointAnchorContent(urlKey, item) + "\n    - （批注）";
         const { anchorId, noteItemId } = await this.insertAnchorBlocks(page.docId, anchorMd);
@@ -809,6 +829,7 @@ export class AnnotationController {
                 shape: normalizePointShape(payload.shape),
                 emoji: sanitizeAnnEmoji(payload.emoji),
                 size: normalizePointSize(payload.size),
+                opacity: normalizePointOpacity(payload.opacity),
                 showName: payload.showName !== false,
                 tags: sanitizeAnnTags(payload.tags),
             };
@@ -824,6 +845,7 @@ export class AnnotationController {
             item.shape = next.shape;
             item.emoji = next.emoji;
             item.size = next.size;
+            item.opacity = next.opacity;
             item.showName = next.showName;
             item.tags = next.tags;
             const wv = this.webviews.get(urlKey);
@@ -859,7 +881,7 @@ export class AnnotationController {
                     color: normalizeAnnColor(i.color), tags: sanitizeAnnTags(i.tags),
                     kind: i.kind || "text", name: sanitizeAnnName(i.name),
                     shape: normalizePointShape(i.shape), emoji: sanitizeAnnEmoji(i.emoji),
-                    size: normalizePointSize(i.size),
+                    size: normalizePointSize(i.size), opacity: normalizePointOpacity(i.opacity),
                     showName: i.showName !== false,
                     pos: i.pos || null,
                 })),
@@ -1704,6 +1726,7 @@ export class AnnotationController {
                         emoji: sanitizeAnnEmoji(anchor.emoji),
                         name: sanitizeAnnName(anchor.name),
                         size: normalizePointSize(anchor.size),
+                        opacity: normalizePointOpacity(anchor.opacity),
                         showName: anchor.showName !== false,
                     });
                     continue;

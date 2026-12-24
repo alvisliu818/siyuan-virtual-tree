@@ -92,6 +92,13 @@
   .pt-size-row input[type=range]{flex:1;min-width:0;accent-color:#2563eb;cursor:pointer;}
   .pt-size-val{font-size:11px;color:#475569;min-width:40px;text-align:right;font-variant-numeric:tabular-nums;}
   .pt-size-ticks{display:flex;justify-content:space-between;font-size:10px;color:#9ca3af;margin-top:1px;padding-right:74px;}
+  .pt-presets{display:flex;flex-wrap:wrap;gap:6px;}
+  .pt-preset{display:inline-flex;align-items:center;gap:5px;border:1px solid #d7dde7;border-radius:8px;background:#fff;padding:4px 8px 4px 5px;font-size:11px;color:#475569;cursor:pointer;line-height:1.2;transition:background-color .15s ease,border-color .15s ease;}
+  .pt-preset:hover{background:#f3f6fb;}
+  .pt-preset.on{border-color:#1a73e8;background:#eff6ff;color:#1d4ed8;box-shadow:0 0 0 1px #1a73e8;}
+  .pt-preset .pm{width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;flex:0 0 18px;}
+  .pt-preset .pm svg{width:14px;height:14px;display:block;overflow:visible;}
+  .pt-preset-sub{font-size:10px;color:#9ca3af;margin-left:2px;font-weight:400;}
   .pt-status{font-size:11px;min-height:14px;margin-top:4px;color:#c33;}
   .pt-status.ok{color:#15803d;}
   .li .li-mark{flex:0 0 18px;width:18px;height:18px;display:flex;align-items:center;justify-content:center;margin-top:1px;font-size:14px;line-height:1;}
@@ -135,13 +142,22 @@
     { id: "diamond", label: "菱形" }, { id: "triangle", label: "三角形" }, { id: "star", label: "星形" }
   ];
   var POINT_EMOJIS = ["📍", "⭐", "❤️", "🔥", "✅", "❗", "❓", "💡", "🎯", "📌", "👍", "⚠️"];
+  var POINT_PRESETS = [
+    { id: "standard", label: "标准", shape: "circle", color: "yellow", size: 24, opacity: 1 },
+    { id: "bold", label: "醒目", shape: "circle", color: "pink", size: 36, opacity: 1 },
+    { id: "light", label: "轻量", shape: "circle", color: "blue", size: 20, opacity: 0.55 },
+    { id: "refined", label: "精致", shape: "diamond", color: "green", size: 18, opacity: 0.85 },
+    { id: "focus", label: "重点", shape: "star", color: "purple", size: 32, opacity: 1 }
+  ];
   var POINT_SIZE_MIN = 16, POINT_SIZE_MAX = 56, POINT_SIZE_DEFAULT = 24;
+  var POINT_OPACITY_MIN = 10, POINT_OPACITY_MAX = 100, POINT_OPACITY_DEFAULT = 100;
   var color = data.color || "yellow";
   var tags = (data.tags || []).slice();
   var ptName = data.name || "";
   var ptShape = data.shape || "circle";
   var ptEmoji = data.emoji || "";
   var ptSize = normPointSize(data.size);
+  var ptOpacity = normPointOpacity(data.opacity);
   var ptShowName = data.showName !== false;
   var ptSaving = false;
   var pinned = false;
@@ -250,9 +266,10 @@
         : (it.quote || (it.kind === "rect" ? "(框选)" : "(页面级)"));
       var sub = nt;
       if (!sub && isPt && it.pos) sub = "位置 (" + Math.round(Number(it.pos.x) || 0) + ", " + Math.round(Number(it.pos.y) || 0) + ")";
+      var markStyle = isPt ? ' style="opacity:' + normPointOpacity(it.opacity) + '"' : "";
       var mark = isPt && it.emoji
-        ? '<span class="li-mark">' + esc(it.emoji) + "</span>"
-        : '<span class="li-mark"><span class="dot dot-' + esc(it.color || "yellow") + '"></span></span>';
+        ? '<span class="li-mark"' + markStyle + '>' + esc(it.emoji) + "</span>"
+        : '<span class="li-mark"><span class="dot dot-' + esc(it.color || "yellow") + '"' + markStyle + "></span></span>";
       h += '<div class="li" data-id="' + esc(it.id) + '">' + mark + '<span class="tx">' +
         '<div class="q">' + esc(title) + "</div>" +
         (sub ? '<div class="n">' + esc(sub) + "</div>" : "") +
@@ -273,6 +290,41 @@
     if (!isFinite(n)) n = POINT_SIZE_DEFAULT;
     return Math.min(POINT_SIZE_MAX, Math.max(POINT_SIZE_MIN, n));
   }
+  function normPointOpacity(v) {
+    var n = Number(v);
+    if (!isFinite(n)) n = 1;
+    if (n > 1) n = n / 100;
+    n = Math.round(n * 100) / 100;
+    return Math.min(1, Math.max(0.1, n));
+  }
+  function opacityPct(v) { return Math.round(normPointOpacity(v) * 100); }
+  function pointShapeLabel(id) {
+    for (var i = 0; i < POINT_SHAPES.length; i++) if (POINT_SHAPES[i].id === id) return POINT_SHAPES[i].label;
+    return id;
+  }
+  function activePointPreset() {
+    if (ptEmoji) return "";
+    for (var i = 0; i < POINT_PRESETS.length; i++) {
+      var p = POINT_PRESETS[i];
+      if (p.shape === ptShape && p.color === color && p.size === normPointSize(ptSize) && Math.abs(p.opacity - normPointOpacity(ptOpacity)) < 0.001) return p.id;
+    }
+    return "";
+  }
+  function applyPointPreset(id) {
+    var p = null;
+    for (var i = 0; i < POINT_PRESETS.length; i++) if (POINT_PRESETS[i].id === id) p = POINT_PRESETS[i];
+    if (!p) return;
+    color = normPointColor(p.color);
+    ptShape = p.shape;
+    ptEmoji = "";
+    ptSize = normPointSize(p.size);
+    ptOpacity = normPointOpacity(p.opacity);
+    var ce = document.getElementById("ptEmojiCustom"); if (ce) ce.value = "";
+    var sz = document.getElementById("ptSize"); if (sz) sz.value = String(ptSize);
+    var op = document.getElementById("ptOpacity"); if (op) op.value = String(opacityPct(ptOpacity));
+    updatePointPreview();
+    pushDraftPreview();
+  }
   function applyPointItem(item) {
     if (!item) return;
     data.name = item.name || "";
@@ -281,6 +333,7 @@
     data.shape = item.shape || "circle";
     data.emoji = cleanPointEmoji(item.emoji);
     data.size = normPointSize(item.size);
+    data.opacity = normPointOpacity(item.opacity);
     data.showName = item.showName !== false;
     data.tags = (item.tags || []).slice();
     data.hlOff = !!item.hlOff;
@@ -289,17 +342,20 @@
     ptShape = data.shape;
     ptEmoji = data.emoji;
     ptSize = data.size;
+    ptOpacity = data.opacity;
     ptShowName = data.showName;
     tags = data.tags.slice();
   }
   function updatePointPreview() {
     var sz = normPointSize(ptSize);
+    var op = normPointOpacity(ptOpacity);
     var mk = document.getElementById("ptPv");
     if (mk) {
       mk.style.color = COLOR_HEX[color] || "#d9a400";
       mk.style.width = sz + "px";
       mk.style.height = sz + "px";
       mk.style.flexBasis = sz + "px";
+      mk.style.opacity = String(op);
       mk.style.setProperty("--pt-marker-size", sz + "px");
       mk.innerHTML = ptEmoji
         ? '<span class="pv-emoji">' + esc(ptEmoji) + "</span>"
@@ -309,6 +365,13 @@
     if (sv) sv.textContent = sz + "px";
     var sl = document.getElementById("ptSize");
     if (sl && String(sl.value) !== String(sz)) sl.value = String(sz);
+    var ov = document.getElementById("ptOpacityVal");
+    if (ov) ov.textContent = opacityPct(op) + "%";
+    var ol = document.getElementById("ptOpacity");
+    if (ol && String(ol.value) !== String(opacityPct(op))) ol.value = String(opacityPct(op));
+    var activePreset = activePointPreset();
+    var pbs = document.querySelectorAll(".pt-preset");
+    for (var pi = 0; pi < pbs.length; pi++) pbs[pi].classList.toggle("on", pbs[pi].getAttribute("data-preset") === activePreset);
     var nm = document.getElementById("ptPvName");
     if (nm) {
       nm.textContent = ptShowName ? (ptName || "位置标注") : "标注名称已隐藏";
@@ -346,13 +409,14 @@
     data.shape = ptShape;
     data.emoji = cleanPointEmoji(ptEmoji);
     data.size = normPointSize(ptSize);
+    data.opacity = normPointOpacity(ptOpacity);
     data.showName = ptShowName !== false;
     data.tags = tags.slice();
   }
   function pushDraftPreview() {
     if (!data.draft || !chan) return;
     syncPointData();
-    if (chan) chan.postMessage({ type: "pointDraft", id: data.id, patch: { name: data.name, color: color, shape: ptShape, emoji: data.emoji, size: data.size, showName: data.showName, tags: data.tags } });
+    if (chan) chan.postMessage({ type: "pointDraft", id: data.id, patch: { name: data.name, color: color, shape: ptShape, emoji: data.emoji, size: data.size, opacity: data.opacity, showName: data.showName, tags: data.tags } });
   }
   function savePoint() {
     if (ptSaving) return;
@@ -372,7 +436,7 @@
       type: data.draft ? "savePoint" : "updatePoint",
       id: data.id,
       name: data.name, note: data.note, color: data.color,
-      shape: ptShape, emoji: data.emoji, size: data.size, showName: data.showName, tags: data.tags
+      shape: ptShape, emoji: data.emoji, size: data.size, opacity: data.opacity, showName: data.showName, tags: data.tags
     });
   }
   function renderPoint() {
@@ -383,6 +447,16 @@
     var px = isFinite(Number(pos.x)) ? Math.round(Number(pos.x)) : 0;
     var py = isFinite(Number(pos.y)) ? Math.round(Number(pos.y)) : 0;
     var h = '<div class="pt-preview"><span class="pv-marker" id="ptPv"></span><div style="min-width:0;flex:1;"><div class="pv-name" id="ptPvName"></div><div class="pv-sub">相对页面位置 (' + px + ", " + py + ")</div></div></div>";
+    h += '<div class="pt-field"><div class="pt-field-head"><label>预设样式</label><span class="pt-preset-sub">一键设置颜色/形状/大小/透明度</span></div><div class="pt-presets">';
+    for (var pre = 0; pre < POINT_PRESETS.length; pre++) {
+      var pr = POINT_PRESETS[pre];
+      var prHex = COLOR_HEX[pr.color] || "#d9a400";
+      var prTitle = pr.label + " · " + pointShapeLabel(pr.shape) + " · " + pr.size + "px · " + Math.round(pr.opacity * 100) + "%";
+      h += '<button class="pt-preset" type="button" data-preset="' + pr.id + '" title="' + esc(prTitle) + '" aria-label="预设：' + esc(prTitle) + '">' +
+        '<span class="pm" style="color:' + prHex + ';opacity:' + pr.opacity + '"><svg viewBox="0 0 24 24" aria-hidden="true">' + (SHAPE_SVGS[pr.shape] || SHAPE_SVGS.circle) + "</svg></span>" +
+        "<span>" + esc(pr.label) + "</span></button>";
+    }
+    h += "</div></div>";
     h += '<div class="pt-field"><div class="pt-field-head"><label>名称</label><label class="pt-showname" title="在页内显示或隐藏标注名称"><input id="ptShowName" type="checkbox"' + (ptShowName !== false ? " checked" : "") + ' /><span>显示名称</span></label></div><input id="ptName" class="pt-input" maxlength="60" placeholder="给这个标注起个名字（可选）" /></div>';
     h += '<div class="pt-field"><label>批注</label><textarea id="ptNote" class="pt-ta" placeholder="补充批注内容（可选）"></textarea></div>';
     h += '<div class="pt-field"><label>颜色</label><div class="sws" id="ptColors">';
@@ -400,6 +474,12 @@
       '<span class="pt-size-val" id="ptSizeVal">' + psz + 'px</span>' +
       '<button id="ptSizeReset" class="pt-emoji-clear" type="button" title="恢复默认大小">默认</button></div>' +
       '<div class="pt-size-ticks"><span>小</span><span>大</span></div></div>';
+    var pop = opacityPct(ptOpacity);
+    h += '<div class="pt-field"><label>透明度</label><div class="pt-size-row">' +
+      '<input id="ptOpacity" type="range" min="' + POINT_OPACITY_MIN + '" max="' + POINT_OPACITY_MAX + '" step="5" value="' + pop + '" />' +
+      '<span class="pt-size-val" id="ptOpacityVal">' + pop + '%</span>' +
+      '<button id="ptOpacityReset" class="pt-emoji-clear" type="button" title="恢复默认透明度">默认</button></div>' +
+      '<div class="pt-size-ticks"><span>透明</span><span>不透明</span></div></div>';
     h += '<div class="pt-field"><label>Emoji</label><div class="pt-emoji-grid">';
     for (var k = 0; k < POINT_EMOJIS.length; k++) h += '<button class="pt-emoji-btn" data-emoji="' + esc(POINT_EMOJIS[k]) + '" title="使用 ' + esc(POINT_EMOJIS[k]) + '">' + POINT_EMOJIS[k] + "</button>";
     h += '<input id="ptEmojiCustom" class="pt-emoji-custom" maxlength="16" placeholder="自定义" /><button id="ptEmojiClear" class="pt-emoji-clear" type="button">用形状</button></div></div>';
@@ -440,6 +520,15 @@
       var szReset = document.getElementById("ptSizeReset");
       if (szReset) szReset.onclick = function () { ptSize = POINT_SIZE_DEFAULT; szEl.value = String(ptSize); updatePointPreview(); pushDraftPreview(); };
     }
+    var opEl = document.getElementById("ptOpacity");
+    if (opEl) {
+      opEl.value = String(opacityPct(ptOpacity));
+      opEl.oninput = function () { ptOpacity = normPointOpacity(Number(this.value) / 100); updatePointPreview(); pushDraftPreview(); };
+      var opReset = document.getElementById("ptOpacityReset");
+      if (opReset) opReset.onclick = function () { ptOpacity = 1; opEl.value = String(POINT_OPACITY_DEFAULT); updatePointPreview(); pushDraftPreview(); };
+    }
+    var pbs = document.querySelectorAll(".pt-preset");
+    for (var pri = 0; pri < pbs.length; pri++) pbs[pri].onclick = function () { applyPointPreset(this.getAttribute("data-preset")); };
     var ebs = document.querySelectorAll(".pt-emoji-btn");
     for (var ei = 0; ei < ebs.length; ei++) ebs[ei].onclick = function () {
       ptEmoji = this.getAttribute("data-emoji") || "";
