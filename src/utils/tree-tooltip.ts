@@ -3,9 +3,13 @@
 // 树上大量行/图标/同步圆点使用原生 title,浏览器提示延迟长、样式不受控,
 // 而且同步圆点与行同时带 title 时会叠出两层提示。这里在根容器做事件委托:
 //   - 捕获阶段发现带 title 的元素 → 暂存到 data-syfe-tip 并摘掉 title(压掉原生提示)
-//   - 悬停 70ms 后在元素上方显示插件自己的气泡,放不下自动翻到下方
+//   - 悬停 450ms 后在元素上方显示插件自己的浅色气泡,放不下自动翻到下方并调整箭头
 //   - 离开元素/滚动/按下/窗口失焦立即隐藏并还原 title,动态重绘后的新节点同样生效
 const TIP_ATTR = "data-syfe-tip";
+const SHOW_DELAY_MS = 450;
+const TIP_GAP_PX = 10;
+const VIEWPORT_MARGIN_PX = 8;
+const ARROW_PADDING_PX = 16;
 
 export class TreeTooltip {
     private tip: HTMLDivElement;
@@ -39,7 +43,7 @@ export class TreeTooltip {
             // 摘掉原生 title,避免浏览器延迟后弹出系统提示叠在自绘气泡上
             el.setAttribute(TIP_ATTR, title);
             el.removeAttribute("title");
-            this.showTimer = window.setTimeout(() => this.show(), 70);
+            this.showTimer = window.setTimeout(() => this.show(), SHOW_DELAY_MS);
         };
         this.onOut = (ev: MouseEvent): void => {
             if (!this.active) return;
@@ -81,14 +85,20 @@ export class TreeTooltip {
         this.tip.style.top = "0px";
         const tw = this.tip.offsetWidth;
         const th = this.tip.offsetHeight;
-        const gap = 7;
-        const margin = 6;
         let left = rect.left + rect.width / 2 - tw / 2;
-        left = Math.max(margin, Math.min(left, window.innerWidth - tw - margin));
-        let top = rect.top - th - gap;
-        if (top < margin) top = Math.min(rect.bottom + gap, window.innerHeight - th - margin);
+        left = Math.max(VIEWPORT_MARGIN_PX, Math.min(left, window.innerWidth - tw - VIEWPORT_MARGIN_PX));
+        let top = rect.top - th - TIP_GAP_PX;
+        let below = false;
+        if (top < VIEWPORT_MARGIN_PX) {
+            top = Math.min(rect.bottom + TIP_GAP_PX, window.innerHeight - th - VIEWPORT_MARGIN_PX);
+            below = true;
+        }
         this.tip.style.left = `${Math.round(left)}px`;
         this.tip.style.top = `${Math.round(top)}px`;
+        const anchorX = rect.left + rect.width / 2 - left;
+        const arrowX = Math.max(ARROW_PADDING_PX, Math.min(tw - ARROW_PADDING_PX, anchorX));
+        this.tip.style.setProperty("--syfe-tree-tooltip-arrow-x", `${Math.round(arrowX)}px`);
+        this.tip.classList.toggle("is-below", below);
     }
 
     private restore(): void {

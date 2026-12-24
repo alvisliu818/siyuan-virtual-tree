@@ -31176,24 +31176,50 @@ body.syfe-workplace-focus .toolbar { display: none !important; }
 .syfe-tree-tooltip {
     position: fixed;
     z-index: 99999;
-    max-width: min(420px, calc(100vw - 24px));
-    padding: 5px 8px;
-    border-radius: 6px;
-    background: var(--b3-tooltips-background, rgba(28, 30, 36, 0.94));
-    color: var(--b3-tooltips-color, #fff);
+    box-sizing: border-box;
+    max-width: min(460px, calc(100vw - 24px));
+    padding: 7px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    background: var(--b3-menu-background, var(--b3-theme-surface, var(--b3-theme-background, #fff)));
+    color: var(--b3-theme-on-background, var(--b3-theme-on-surface, #222));
+    font-family: var(--b3-font-family, inherit);
     font-size: 12px;
-    line-height: 1.45;
+    line-height: 1.55;
     white-space: pre-line;
     word-break: break-word;
+    overflow-wrap: anywhere;
     pointer-events: none;
+    visibility: hidden;
     opacity: 0;
-    transform: translateY(2px);
-    transition: opacity 0.1s ease, transform 0.1s ease;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+    transform: translateY(4px);
+    transition: opacity .14s ease, transform .14s ease;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, .14), 0 2px 6px rgba(0, 0, 0, .08);
 }
 .syfe-tree-tooltip.is-visible {
+    visibility: visible;
     opacity: 1;
     transform: none;
+}
+.syfe-tree-tooltip::after {
+    content: "";
+    position: absolute;
+    left: var(--syfe-tree-tooltip-arrow-x, 50%);
+    bottom: -5px;
+    width: 8px;
+    height: 8px;
+    background: var(--b3-menu-background, var(--b3-theme-surface, var(--b3-theme-background, #fff)));
+    border-right: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    border-bottom: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    transform: translateX(-50%) rotate(45deg);
+}
+.syfe-tree-tooltip.is-below::after {
+    bottom: auto;
+    top: -5px;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
+    border-top: 1px solid var(--b3-border-color, rgba(128, 128, 128, .28));
 }
 
 /* 局域网同步历史：每轮独立快照的文件列表与差异查看 */
