@@ -801,14 +801,25 @@ export function getLanAutoLastTry(taskId: string): number {
     return autoLastTry.get(taskId) || 0;
 }
 
-/** 任务实际使用的自动同步间隔(分钟):任务自己填了 >0 就用任务的,否则跟随全局默认(默认 1 分钟,0 = 关闭)。 */
-export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncTask): number {
+/**
+ * 任务实际使用的自动同步间隔(分钟):任务自己填了 >0 就用任务的,否则跟随全局默认(默认 1 分钟,0 = 关闭)。
+ * 桌面端开启实时同步后,FS 监听 + 对端 WebSocket 通知已覆盖双向变化,周期自动轮询自动关闭,
+ * 避免大目录一轮扫描刚结束就又被定时器拉起来;显式 forceLive(如隧道恢复重试)可临时放行。
+ * 移动端没有本机 fs.watch,本机改动仍要靠自动间隔上传,所以移动端不自动关闭。
+ */
+export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncTask, opts?: {forceLive?: boolean}): number {
     const own = Math.floor(Number(task?.autoMinutes) || 0);
-    if (own > 0) return own;
-    const raw = plugin?.config?.lanSyncAutoMinutes;
-    // 旧配置里没有这个字段时按默认 1 分钟启用「自动局域网同步」;显式填 0 才关闭
-    if (raw === undefined || raw === null || raw === "") return 1;
-    return Math.max(0, Math.floor(Number(raw) || 0));
+    let minutes: number;
+    if (own > 0) {
+        minutes = own;
+    } else {
+        const raw = plugin?.config?.lanSyncAutoMinutes;
+        // 旧配置里没有这个字段时按默认 1 分钟启用「自动局域网同步」;显式填 0 才关闭
+        if (raw === undefined || raw === null || raw === "") minutes = 1;
+        else minutes = Math.max(0, Math.floor(Number(raw) || 0));
+    }
+    if (minutes > 0 && task?.liveSync === true && !isMobileFrontend() && opts?.forceLive !== true) return 0;
+    return minutes;
 }
 
 /** 按当前连接方式解析任务对端地址(不修改原对象) */
@@ -910,13 +921,10 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     if (tasks.length === 0) return;
     const now = Date.now();
     for (const task of tasks) {
-        const minutes = getLanAutoMinutes(plugin, task);
+        // 桌面端实时同步开启时 getLanAutoMinutes 返回 0(自动轮询自动关闭);
+        // forceLive 用于隧道恢复/换网重试,可临时放行一次自动检查。
+        const minutes = getLanAutoMinutes(plugin, task, {forceLive: opts?.forceLive === true});
         if (minutes <= 0) continue;
-        const ownAuto = Math.floor(Number(task.autoMinutes) || 0);
-        // 开启实时同步且没有显式设置任务自动间隔时,不再用全局默认 1 分钟轮询重复全量扫描:
-        // 大目录一轮扫描本身要数分钟,周期轮询会让「同步完成」瞬间又变成「同步中」。
-        // 用户若为该任务明确填了 >0 的自动间隔,仍按显式配置执行。
-        if (task.liveSync === true && ownAuto <= 0 && !opts?.forceLive) continue;
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;

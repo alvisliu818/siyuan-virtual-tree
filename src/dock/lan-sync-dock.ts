@@ -598,7 +598,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             const render = (): void => {
                 const tasks = tasksNow();
                 const states = getLanSyncStates();
-                const auto = tasks.filter(t => Number(t.autoMinutes) > 0).length;
+                const auto = tasks.filter(t => getLanAutoMinutes(plugin, t) > 0).length;
                 const live = tasks.filter(t => t.liveSync).length;
                 const running = tasks.filter(t => states[t.id]?.phase === "running" || isLanTaskRunning(t.id)
                     || !!getLanAgentIncomingActivity(t.id)

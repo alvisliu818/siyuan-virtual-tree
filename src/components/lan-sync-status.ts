@@ -254,7 +254,7 @@ async function refresh(plugin: any): Promise<void> {
             }
 
             const minutes = getLanAutoMinutes(plugin, t);
-            const autoDetail = minutes > 0 ? `自动每 ${minutes} 分钟` : "自动同步已关闭";
+            const autoDetail = minutes > 0 ? `自动每 ${minutes} 分钟` : (t.liveSync ? "自动轮询已关闭（实时同步接管）" : "自动同步已关闭");
             return {
                 task: t,
                 tone,

@@ -101,13 +101,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>自动同步</span>
-                                <input class="b3-text-field" id="syfe-ls-auto" type="number" min="0" step="1" placeholder="0 = 跟随全局(默认 1 分钟);单位分钟" />
+                                <input class="b3-text-field" id="syfe-ls-auto" type="number" min="0" step="1" placeholder="0 = 跟随全局(默认 1 分钟);单位分钟" title="桌面端开启实时同步后自动轮询会自动关闭;关闭实时同步后恢复此间隔" />
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>实时同步</span>
                                 <label class="syfe-lansync__check" title="桌面端监听本机目录并接收对端 WebSocket 通知；移动端主要接收对端通知，本机改动建议配合自动同步间隔">
                                     <input id="syfe-ls-live" type="checkbox" checked />
-                                    本机或对端变化后自动同步（默认开启；移动端为对端实时推送）
+                                    本机或对端变化后自动同步（默认开启；桌面端开启后自动轮询自动关闭；移动端为对端实时推送）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -251,6 +251,23 @@ export function openLanSyncDialog(plugin: any): Dialog {
         // 本机改动仍建议设置自动同步间隔,这里不再禁用实时开关。
         live.title = "移动端接收对端实时推送；本机改动建议同时设置自动同步间隔";
     }
+    // 桌面端开启实时同步时周期自动轮询自动关闭:输入框置灰并暂存原间隔,关掉实时同步后恢复。
+    const syncAutoFieldState = (): void => {
+        const live = inputOf("#syfe-ls-live") as HTMLInputElement;
+        const auto = inputOf("#syfe-ls-auto") as HTMLInputElement;
+        const suspended = live.checked && !mobile;
+        if (suspended) {
+            if (auto.dataset.liveBackup === undefined) auto.dataset.liveBackup = auto.value;
+            auto.value = "";
+            auto.placeholder = "实时同步已开启,自动轮询已自动关闭";
+        } else if (auto.dataset.liveBackup !== undefined) {
+            auto.value = auto.dataset.liveBackup;
+            delete auto.dataset.liveBackup;
+            auto.placeholder = "0 = 跟随全局(默认 1 分钟);单位分钟";
+        }
+        auto.disabled = suspended;
+    };
+    q("#syfe-ls-live").addEventListener("change", syncAutoFieldState);
 
     const refreshRunButtons = (): void => {
         const st = currentId ? getLanSyncState(currentId) : undefined;
@@ -292,9 +309,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-url").value = t?.remoteUrl || "";
         inputOf("#syfe-ls-token").value = t?.remoteToken || "";
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
-        inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
+        const autoInput = inputOf("#syfe-ls-auto") as HTMLInputElement;
+        delete autoInput.dataset.liveBackup;
+        autoInput.disabled = false;
+        autoInput.placeholder = "0 = 跟随全局(默认 1 分钟);单位分钟";
+        autoInput.value = t ? String(t.autoMinutes || 0) : "";
         // 实时同步默认开启:新建任务直接勾选;旧任务字段缺省也视为开启,只有显式关闭才是未勾选。
         inputOf("#syfe-ls-live").checked = t ? t.liveSync !== false : true;
+        syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;
@@ -371,7 +393,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
             direction: ((q("#syfe-ls-dir") as HTMLSelectElement).value || "both") as LanSyncTask["direction"],
             includeRules: taOf("#syfe-ls-include").value,
             excludeRules: taOf("#syfe-ls-exclude").value,
-            autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value) || 0)),
+            // 实时同步开启时输入框被暂存清空,保存时保留原间隔,关掉实时同步后还能恢复。
+            autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value || inputOf("#syfe-ls-auto").dataset.liveBackup || "") || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
