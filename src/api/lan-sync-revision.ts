@@ -23,10 +23,13 @@ export interface LanRevisionNotice {
     rootId: string;
     revision: number;
     updatedAt: number;
+    /** 触发本次版本变化的本插件实例标识（自己写入的版本回显用于客户端忽略） */
+    origin?: string;
 }
 
 interface RevisionSubscription {
     rootId: string;
+    clientId?: string;
     conn: WsConn;
 }
 
@@ -229,7 +232,7 @@ export function handleLanRevisionUpgrade(opts: {
         `Sec-WebSocket-Accept: ${accept}\r\n\r\n`);
 
     const conn = new WsConn(opts.socket);
-    const sub: RevisionSubscription = {rootId, conn};
+    const sub: RevisionSubscription = {rootId, clientId: query.get("clientId") || "", conn};
     subscriptions.add(sub);
     conn.onClose = () => {
         subscriptions.delete(sub);

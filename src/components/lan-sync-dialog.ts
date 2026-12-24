@@ -46,6 +46,11 @@ import {lanEncryptionSupported} from "../api/lan-sync-crypto";
 import {scanLanSyncServer} from "../utils/lan-auto-switch";
 import {isSharedStorageBridgeAvailable} from "../api/shared-storage";
 import {openSharedStorageDialog} from "./shared-storage-dialog";
+import {
+    applyLanSyncConfigBackup,
+    buildLanSyncSupportBundle,
+    serializeLanSyncConfigBackup,
+} from "../api/lan-sync-diagnostics";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -260,6 +265,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
+                                <input class="b3-text-field" id="syfe-ls-pull-delay" type="number" min="0" max="60" step="0.5" placeholder="对端变更聚合延迟秒（默认 1；0=立即）" style="flex:1;min-width:220px" title="参考 Syncthing PullerDelayS：收到对端版本变化后等待该秒数再拉取，窗口内多次变化合并成一轮；运行/抑制窗口内到达的对端变化不丢弃，结束后补跑" />
                                 <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 Syncthing PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
                                 <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 Syncthing KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
                             </div>
@@ -483,6 +489,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-watcher-delay").value = optStr(t?.watcherDelaySec);
         inputOf("#syfe-ls-watcher-timeout").value = optStr(t?.fsWatcherTimeoutSec);
         inputOf("#syfe-ls-marker-name").value = t?.markerName || "";
+        inputOf("#syfe-ls-pull-delay").value = optStr(t?.pullDelaySec);
         inputOf("#syfe-ls-pull-pause").value = optStr(t?.pullPauseSec);
         inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
         inputOf("#syfe-ls-disable-fsync").checked = t?.disableFsync === true;
@@ -634,6 +641,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 const raw = inputOf("#syfe-ls-marker-name").value.trim();
                 return raw && raw !== ".stfolder" ? raw : undefined;
             })(),
+            pullDelaySec: optNum("#syfe-ls-pull-delay", 0),
             pullPauseSec: optNum("#syfe-ls-pull-pause", 0),
             keepTemporariesHours: optNum("#syfe-ls-keep-temp", 0),
             disableFsync: inputOf("#syfe-ls-disable-fsync").checked || undefined,
@@ -1216,4 +1224,108 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
     });
     void reload();
     return attachDialogHost(plugin, dialog, "lanSyncVersions", "历史版本");
+}
+
+// ===== 局域网同步配置备份/恢复与诊断支持包（参考 Syncthing Android 设置导入导出 / Support Bundle） =====
+
+function triggerLanBlobDownload(blob: Blob, fileName: string): void {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch { /* 忽略 */ }
+    }, 10_000);
+}
+
+/** 导出局域网同步配置为 JSON 备份文件（任务、共享根、令牌、连接方式与全局局域网开关；不含其它插件设置）。 */
+export function downloadLanSyncConfigBackup(plugin: any): string {
+    const {fileName, json} = serializeLanSyncConfigBackup(plugin);
+    triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
+    return fileName;
+}
+
+/** 生成并下载诊断支持包 zip（脱敏配置 + 诊断报告 + 运行态，不含令牌明文）。 */
+export async function downloadLanSyncSupportBundle(plugin: any): Promise<string> {
+    const bundle = await buildLanSyncSupportBundle(plugin);
+    const blob = await bundle.zip.generateAsync({type: "blob", compression: "DEFLATE"});
+    triggerLanBlobDownload(blob, bundle.fileName);
+    return bundle.fileName;
+}
+
+/** 导入局域网同步配置备份：选择/粘贴 JSON -> 校验并只覆盖局域网同步字段 -> 立即应用并刷新设置页。 */
+export function openLanSyncImportDialog(plugin: any): Dialog {
+    const dialog = new Dialog({
+        title: "导入局域网同步配置",
+        width: "780px",
+        height: "580px",
+        content: `<div class="syfe-gitrepo" style="height:100%;display:flex;flex-direction:column;gap:10px">
+            <div class="syfe-gitrepo__hint">选择或粘贴由「导出配置」生成的 JSON 备份。导入只覆盖备份中包含的局域网同步字段（任务、共享根、令牌、连接方式与全局开关），不会改动其它插件设置；导入确认后立即应用并刷新设置页显示。</div>
+            <div class="fn__flex" style="gap:8px;align-items:center">
+                <input type="file" id="syfe-ls-import-file" accept=".json,application/json" style="display:none" />
+                <button class="b3-button b3-button--outline" id="syfe-ls-import-pick" type="button">选择备份文件…</button>
+                <span class="syfe-gitrepo__hint" id="syfe-ls-import-file-name">未选择文件</span>
+            </div>
+            <textarea class="b3-text-field" id="syfe-ls-import-text" style="flex:1;min-height:220px;resize:none;font-family:var(--b3-font-family-code);font-size:12px;line-height:1.5" placeholder='在此粘贴备份 JSON（{"kind":"siyuan-virtual-tree-lan-sync-backup",...}）'></textarea>
+            <div class="syfe-gitrepo__hint" id="syfe-ls-import-status"></div>
+            <div class="fn__flex" style="gap:8px;align-items:center">
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--cancel" id="syfe-ls-import-cancel" type="button">取消</button>
+                <button class="b3-button b3-button--outline" id="syfe-ls-import-apply" type="button">导入并应用</button>
+            </div>
+        </div>`,
+    });
+    const q = (sel: string): HTMLElement => dialog.element.querySelector(sel) as HTMLElement;
+    const fileInput = q("#syfe-ls-import-file") as HTMLInputElement;
+    const fileLabel = q("#syfe-ls-import-file-name");
+    const textarea = q("#syfe-ls-import-text") as HTMLTextAreaElement;
+    const statusEl = q("#syfe-ls-import-status");
+    const applyBtn = q("#syfe-ls-import-apply") as HTMLButtonElement;
+
+    q("#syfe-ls-import-pick").addEventListener("click", () => fileInput.click());
+    fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        if (!file) return;
+        fileLabel.textContent = `${file.name}（${Math.max(1, Math.round(file.size / 1024))} KB）`;
+        const reader = new FileReader();
+        reader.onload = () => {
+            textarea.value = String(reader.result || "");
+            statusEl.textContent = "已读取备份文件，点击「导入并应用」生效";
+        };
+        reader.onerror = () => {
+            statusEl.textContent = `读取文件失败：${reader.error?.message || "未知错误"}`;
+        };
+        reader.readAsText(file, "utf-8");
+    });
+    q("#syfe-ls-import-cancel").addEventListener("click", () => dialog.destroy());
+    applyBtn.addEventListener("click", () => {
+        const text = textarea.value.trim();
+        if (!text) {
+            showMessage("请先选择备份文件或粘贴备份 JSON", 3000, "info");
+            return;
+        }
+        statusEl.textContent = "正在导入…";
+        applyBtn.disabled = true;
+        void (async () => {
+            try {
+                const raw = typeof plugin?.lanSyncImportConfigBackup === "function"
+                    ? await plugin.lanSyncImportConfigBackup(text)
+                    : JSON.stringify(await applyLanSyncConfigBackup(plugin, text));
+                const res = JSON.parse(String(raw || "{}"));
+                statusEl.textContent = "导入成功";
+                showMessage(`已导入局域网同步配置：${res.fields || 0} 项字段、${res.tasks || 0} 个任务、${res.sharedRoots || 0} 个共享根`, 5000, "info");
+                dialog.destroy();
+            } catch (e) {
+                const msg = String((e as Error)?.message || e);
+                statusEl.textContent = `导入失败：${msg}`;
+                showMessage(`导入失败：${msg}`, 5000, "error");
+                applyBtn.disabled = false;
+            }
+        })();
+    });
+    return attachDialogHost(plugin, dialog, "lanImportConfig", "导入局域网同步配置");
 }

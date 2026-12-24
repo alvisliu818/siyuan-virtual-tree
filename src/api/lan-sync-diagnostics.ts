@@ -2,13 +2,24 @@
 // 实时通道、最近事件与同步结果汇总成一段可复制的文本。
 // 用于用户反馈问题时直接贴日志,不包含任何令牌明文。
 import type {Plugin} from "siyuan";
-import {isLanSyncServerRunning, lanSyncServerPort, parseLanSyncTasks} from "./lan-sync";
-import {getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
+import JSZip from "jszip";
+import {
+    getLanSyncConcurrencyDebug,
+    isLanSyncServerRunning,
+    lanSyncServerPort,
+    parseLanSyncTasks,
+    resolveLanMaxFolderConcurrency,
+    resolveLanProgressIntervalMs,
+    resolveLanPullDelaySec,
+} from "./lan-sync";
+import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
+import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {lanLocalIPv4} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
+import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {listLanTombstones} from "./lan-sync-tombstones";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
@@ -52,6 +63,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 运行:${isLanSyncServerRunning() ? "运行中" : "未运行"}`,
         `- 端口:${lanSyncServerPort() || Number(config.lanSyncPort) || 39099}`,
         `- 令牌:${maskToken(config.lanSyncToken)}`,
+        `- 并发同步上限:${resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency)}${Number(config.lanSyncMaxFolderConcurrency) < 0 ? "（不限）" : "（参考 Syncthing MaxFolderConcurrency）"}`,
+        `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
         "",
         "## 设备隧道(移动端 agent)",
         "",
@@ -78,10 +91,10 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
-                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"}`,
+                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
                 `- 当前:${runStateLabel(state)}`,
-                `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}` : "未启动"}`,
+                `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}` : "未启动"}`,
                 `${live?.remoteError ? `- 对端错误:${live.remoteError}` : ""}`,
             );
             if (live?.lastEventAt || live?.remoteWsLastEventAt) {
@@ -121,4 +134,354 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
 
     lines.push("## 事件明细", "", formatLanSyncEvents(events.slice(-60)));
     return lines.join("\n");
+}
+
+// ===== 局域网同步配置备份 / 恢复（参考 Syncthing Android 配置导入导出）与诊断支持包（Support Bundle） =====
+
+const LAN_BACKUP_KIND = "siyuan-virtual-tree-lan-sync-backup";
+const LAN_BACKUP_SCHEMA = 1;
+const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links)[A-Za-z0-9]*$/;
+const LAN_BACKUP_BOOL_KEYS = new Set([
+    "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept",
+    "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect",
+]);
+const LAN_BACKUP_NUM_KEYS = new Set([
+    "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
+    "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
+]);
+const LAN_BACKUP_STRING_KEYS = new Set([
+    "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
+    "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
+]);
+
+type LanBackupParseResult = {
+    patch: Record<string, any>;
+    fields: number;
+    tasks: number;
+    sharedRoots: number;
+};
+
+function formatLanFileStamp(date: Date): string {
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`;
+}
+
+function parseJsonTextForBackup(raw: any, label: string): any {
+    if (typeof raw !== "string") throw new Error(`${label} 必须是 JSON 字符串`);
+    const text = raw.trim();
+    if (!text) return label === "lanSyncTasks" || label === "lanSyncSharedRoots" || label === "lanLinks" ? [] : {};
+    try {
+        return JSON.parse(text);
+    } catch {
+        throw new Error(`备份中的 ${label} 不是有效 JSON`);
+    }
+}
+
+/** 导出当前局域网同步相关配置字段（不含其它插件设置）。 */
+export function serializeLanSyncConfigBackup(plugin: Plugin & {config: any}): {fileName: string; json: string} {
+    const config = plugin?.config || {};
+    const subset: Record<string, any> = {};
+    for (const key of Object.keys(config).sort()) {
+        if (LAN_BACKUP_KEY_RE.test(key)) subset[key] = config[key];
+    }
+    const now = new Date();
+    const fileName = `siyuan-virtual-tree-lan-sync-backup-${formatLanFileStamp(now)}.json`;
+    const version = String((plugin as any)?.version || (globalThis as any)?.syfePluginVersion || "");
+    const json = JSON.stringify({
+        kind: LAN_BACKUP_KIND,
+        schemaVersion: LAN_BACKUP_SCHEMA,
+        exportedAt: now.toISOString(),
+        ...(version ? {pluginVersion: version} : {}),
+        config: subset,
+    }, null, 2);
+    return {fileName, json};
+}
+
+/** 校验备份文本并生成只含局域网同步字段的补丁（不直接写配置，便于测试与 UI 确认）。 */
+export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
+    let parsed: any;
+    try {
+        parsed = JSON.parse(String(raw || ""));
+    } catch {
+        throw new Error("备份文件不是有效的 JSON");
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("备份文件格式不正确");
+    }
+    if (parsed.kind !== LAN_BACKUP_KIND) {
+        throw new Error("不是局域网同步配置备份文件（kind 不匹配）");
+    }
+    if (Number(parsed.schemaVersion) !== LAN_BACKUP_SCHEMA) {
+        throw new Error(`不支持的备份版本：${parsed.schemaVersion}`);
+    }
+    const cfg = parsed.config;
+    if (!cfg || typeof cfg !== "object" || Array.isArray(cfg)) {
+        throw new Error("备份缺少 config 配置对象");
+    }
+    const patch: Record<string, any> = {};
+    for (const [key, value] of Object.entries(cfg)) {
+        if (!LAN_BACKUP_KEY_RE.test(key)) continue;
+        if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+        if (value === null || value === undefined || (typeof value === "object")) {
+            throw new Error(`配置字段 ${key} 类型无效`);
+        }
+        patch[key] = value;
+    }
+    if (!Object.keys(patch).length) throw new Error("备份里没有可导入的局域网同步字段");
+
+    for (const key of Object.keys(patch)) {
+        if (LAN_BACKUP_BOOL_KEYS.has(key)) {
+            if (typeof patch[key] !== "boolean") throw new Error(`配置字段 ${key} 必须是布尔值`);
+            continue;
+        }
+        if (LAN_BACKUP_NUM_KEYS.has(key)) {
+            const n = Number(patch[key]);
+            if (!Number.isFinite(n)) throw new Error(`配置字段 ${key} 必须是数字`);
+            if (key === "lanSyncPort") {
+                if (n < 1 || n > 65535) throw new Error("备份中的监听端口必须在 1~65535 之间");
+                patch[key] = Math.floor(n);
+            } else if (key === "lanSyncMobileMaxMb") {
+                if (![20, 50, 100].includes(n)) throw new Error("备份中的移动端单文件上限只能是 20 / 50 / 100");
+                patch[key] = n;
+            } else if (key === "lanSyncMaxFolderConcurrency") {
+                const i = Math.trunc(n);
+                if (i < -1) throw new Error("备份中的并发上限不能小于 -1（-1 = 不限，0 = CPU 核心数）");
+                patch[key] = Math.min(64, i);
+            } else if (key === "lanSyncProgressIntervalSec") {
+                if (n < 0 || n > 3600) throw new Error("备份中的进度刷新间隔必须在 0~3600 秒之间");
+                patch[key] = n;
+            } else if (key === "lanSyncAutoMinutes") {
+                if (n < 0) throw new Error("备份中的自动同步间隔不能为负数");
+                patch[key] = Math.floor(n);
+            }
+            continue;
+        }
+        if (LAN_BACKUP_STRING_KEYS.has(key) && typeof patch[key] !== "string") {
+            throw new Error(`配置字段 ${key} 必须是字符串`);
+        }
+        if (typeof patch[key] !== "string" && typeof patch[key] !== "number" && typeof patch[key] !== "boolean") {
+            throw new Error(`配置字段 ${key} 类型无效`);
+        }
+    }
+
+    let taskCount = 0;
+    if ("lanSyncTasks" in patch) {
+        const tasks = parseJsonTextForBackup(patch.lanSyncTasks, "lanSyncTasks");
+        if (!Array.isArray(tasks)) throw new Error("备份中的同步任务列表格式无效");
+        for (const item of tasks) {
+            if (!item || typeof item !== "object" || typeof item.id !== "string" || !item.id.trim()) {
+                throw new Error("备份中存在缺少 id 的同步任务");
+            }
+        }
+        patch.lanSyncTasks = tasks.length ? JSON.stringify(tasks) : "";
+        taskCount = tasks.length;
+    }
+    let sharedRootCount = 0;
+    if ("lanSyncSharedRoots" in patch) {
+        const roots = parseJsonTextForBackup(patch.lanSyncSharedRoots, "lanSyncSharedRoots");
+        if (!Array.isArray(roots)) throw new Error("备份中的共享根列表格式无效");
+        const normalized: Array<{id: string; name: string; path: string}> = [];
+        for (const item of roots) {
+            // 老版本共享根可能只有 path（运行时由 parseLanSharedRoots 自动补 id），导入时同样兼容并补齐稳定 id
+            if (!item || typeof item !== "object" || Array.isArray(item)) {
+                throw new Error("备份中的共享根条目格式无效");
+            }
+            const path = typeof item.path === "string" ? item.path.trim() : "";
+            if (!path) throw new Error("备份中存在缺少 path 的共享根");
+            normalized.push({
+                id: typeof item.id === "string" ? item.id.trim() : "",
+                name: typeof item.name === "string" ? item.name.trim() : "",
+                path,
+            });
+        }
+        patch.lanSyncSharedRoots = normalized.length ? serializeLanSharedRoots(normalized as any) : "";
+        sharedRootCount = normalized.length;
+    }
+    if ("lanSyncAgent" in patch && String(patch.lanSyncAgent || "").trim()) {
+        const agent = parseJsonTextForBackup(patch.lanSyncAgent, "lanSyncAgent");
+        if (!agent || typeof agent !== "object" || Array.isArray(agent)) throw new Error("备份中的设备隧道配置格式无效");
+    }
+    if ("lanLinks" in patch && String(patch.lanLinks || "").trim()) {
+        const linksRaw = parseJsonTextForBackup(patch.lanLinks, "lanLinks");
+        // 当前配置格式是 {activeId, links:[...]}；同时兼容老版本的裸数组格式
+        let list: any[];
+        if (Array.isArray(linksRaw)) {
+            list = linksRaw;
+        } else if (linksRaw && typeof linksRaw === "object" && Array.isArray((linksRaw as any).links)) {
+            list = (linksRaw as any).links;
+        } else {
+            throw new Error("备份中的连接方式列表格式无效");
+        }
+        for (const item of list) {
+            if (!item || typeof item !== "object" || Array.isArray(item) || typeof item.id !== "string" || !item.id.trim()) {
+                throw new Error("备份中存在缺少 id 的连接方式");
+            }
+        }
+        const activeId = Array.isArray(linksRaw)
+            ? ""
+            : (typeof (linksRaw as any).activeId === "string" ? (linksRaw as any).activeId : "");
+        patch.lanLinks = JSON.stringify({activeId, links: list});
+    }
+    if ("lanSyncForceMode" in patch && patch.lanSyncForceMode !== "" && patch.lanSyncForceMode !== "force-start" && patch.lanSyncForceMode !== "force-stop") {
+        throw new Error("备份中的强制开关模式无效");
+    }
+    return {patch, fields: Object.keys(patch).length, tasks: taskCount, sharedRoots: sharedRootCount};
+}
+
+/** 应用局域网同步配置备份：只覆盖备份中包含的局域网字段并持久化（运行态由插件入口统一重启）。 */
+export async function applyLanSyncConfigBackup(plugin: Plugin & {config: any}, raw: string): Promise<{fields: number; tasks: number; sharedRoots: number}> {
+    const parsed = parseLanSyncConfigBackup(raw);
+    const merged = {...(plugin.config || {}), ...parsed.patch};
+    const beforeTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).length;
+    const beforeRootsLen = (() => {
+        try {
+            const a = JSON.parse(String(plugin.config?.lanSyncSharedRoots || "[]"));
+            return Array.isArray(a) ? a.length : 0;
+        } catch {
+            return 0;
+        }
+    })();
+    plugin.config = merged;
+    if (typeof (plugin as any).saveData === "function") {
+        await (plugin as any).saveData("config.json", JSON.stringify(merged));
+    }
+    return {
+        fields: parsed.fields,
+        tasks: "lanSyncTasks" in parsed.patch ? parsed.tasks : beforeTasks,
+        sharedRoots: "lanSyncSharedRoots" in parsed.patch ? parsed.sharedRoots : beforeRootsLen,
+    };
+}
+
+function redactSecretValues(value: any): any {
+    if (Array.isArray(value)) return value.map(redactSecretValues);
+    if (value && typeof value === "object") {
+        const out: Record<string, any> = {};
+        for (const [key, raw] of Object.entries(value)) {
+            if (/token|password|passwd|secret|passphrase/i.test(key)) {
+                out[key] = typeof raw === "string" && raw ? "(已脱敏)" : raw;
+            } else {
+                out[key] = redactSecretValues(raw);
+            }
+        }
+        return out;
+    }
+    return value;
+}
+
+/** 供支持包使用的脱敏 LAN 配置：JSON 字符串字段展开为可读对象，令牌/密码类字段一律替换为“(已脱敏)”。 */
+export function buildLanSyncRedactedConfig(plugin: Plugin & {config: any}): Record<string, any> {
+    const config = plugin?.config || {};
+    const out: Record<string, any> = {};
+    const jsonFields = ["lanSyncTasks", "lanSyncSharedRoots", "lanSyncAgent", "lanLinks"];
+    for (const key of Object.keys(config).sort()) {
+        if (!LAN_BACKUP_KEY_RE.test(key)) continue;
+        const raw = config[key];
+        if (jsonFields.includes(key)) {
+            const text = String(raw ?? "").trim();
+            if (!text) {
+                out[key] = key === "lanSyncAgent" ? {} : [];
+            } else {
+                try {
+                    out[key] = redactSecretValues(JSON.parse(text));
+                } catch {
+                    out[key] = redactSecretValues(text);
+                }
+            }
+        } else {
+            out[key] = redactSecretValues(raw);
+        }
+    }
+    return redactSecretValues(out);
+}
+
+/** 生成诊断支持包（参考 Syncthing Android Support Bundle）：zip 内含 README、诊断报告、脱敏配置与机器可读运行态。 */
+export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}): Promise<{fileName: string; files: Record<string, string>; zip: JSZip}> {
+    const generatedAt = new Date();
+    const config = plugin?.config || {};
+    const safeDevice = String(config.lanSyncDeviceName || "device").replace(/[^\w.\-]+/g, "_").slice(0, 40) || "device";
+    const fileName = `siyuan-lan-sync-support-bundle-${safeDevice}-${formatLanFileStamp(generatedAt)}.zip`;
+    let diagnostics = "";
+    try {
+        diagnostics = await buildLanSyncDiagnosticsReport(plugin);
+    } catch (e) {
+        diagnostics = `生成诊断报告失败：${(e as Error)?.message || e}`;
+    }
+    let autoConnect: any = {};
+    try {
+        autoConnect = getLanSyncAutoConnectDebug();
+    } catch { /* 诊断字段缺失不影响支持包 */ }
+    let autoDebug: any = {};
+    try {
+        autoDebug = getLanSyncAutoDebug();
+    } catch { /* 忽略 */ }
+    let recentRuns: any[] = [];
+    try {
+        recentRuns = (await listLanSyncRuns(plugin)).slice(0, 30).map((run: any) => ({
+            taskId: run.taskId,
+            taskName: run.taskName,
+            startedAt: run.startedAt,
+            durationMs: run.durationMs,
+            trigger: run.trigger,
+            phase: run.phase,
+            message: run.message,
+            error: run.error,
+            pushed: run.details?.pushed?.length || 0,
+            pulled: run.details?.pulled?.length || 0,
+            conflicts: (run.details?.conflicts?.length || 0) + (run.details?.conflictCopies?.length || 0),
+        }));
+    } catch { /* 忽略 */ }
+    const runtime = {
+        generatedAt: generatedAt.toISOString(),
+        pluginVersion: String((plugin as any)?.version || ""),
+        platform: {
+            userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
+            platform: typeof navigator !== "undefined" ? String((navigator as any).platform || "") : "",
+            language: typeof navigator !== "undefined" ? navigator.language : "",
+        },
+        server: {
+            running: isLanSyncServerRunning(),
+            port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
+        },
+        concurrency: getLanSyncConcurrencyDebug(),
+        resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),
+        resolvedProgressIntervalMs: resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec),
+        tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
+            id: task.id,
+            name: task.name,
+            direction: task.direction,
+            liveSync: task.liveSync === true,
+            autoMinutes: task.autoMinutes,
+            pullDelaySec: resolveLanPullDelaySec(task),
+            paused: task.paused === true,
+            encrypt: task.encrypt === true,
+        })),
+        liveStatus: getLanSyncLiveStatus(),
+        states: getLanSyncStates(),
+        autoConnect,
+        autoDebug,
+        recentRuns,
+        recentEvents: listLanSyncEvents(200),
+    };
+    const readme = [
+        "思源虚拟文档树 · 局域网同步诊断支持包",
+        "",
+        `生成时间：${generatedAt.toLocaleString()}`,
+        "",
+        "文件说明：",
+        "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
+        "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、任务参数与最近事件）",
+        "",
+        "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
+        "",
+    ].join("\n");
+    const files: Record<string, string> = {
+        "README.txt": readme,
+        "diagnostics.txt": diagnostics,
+        "config.redacted.json": JSON.stringify(buildLanSyncRedactedConfig(plugin), null, 2),
+        "runtime.json": JSON.stringify(runtime, null, 2),
+    };
+    const zip = new JSZip();
+    for (const [name, text] of Object.entries(files)) zip.file(name, text);
+    return {fileName, files, zip};
 }

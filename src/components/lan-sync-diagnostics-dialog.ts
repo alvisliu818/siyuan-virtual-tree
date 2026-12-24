@@ -1,6 +1,7 @@
 // 局域网同步诊断对话框:生成一份可复制的纯文本报告。
 import {Dialog, showMessage} from "siyuan";
 import {buildLanSyncDiagnosticsReport} from "../api/lan-sync-diagnostics";
+import {downloadLanSyncSupportBundle} from "./lan-sync-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 async function copyText(text: string): Promise<boolean> {
@@ -36,6 +37,7 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
             <div class="fn__flex" style="gap:8px;align-items:center">
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-landiag-refresh">重新生成</button>
+                <button class="b3-button b3-button--text" id="syfe-landiag-bundle" title="打包诊断报告、脱敏配置与运行态 zip（不含令牌明文）">导出支持包</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-copy">复制全部</button>
                 <button class="b3-button b3-button--cancel" id="syfe-landiag-close">关闭</button>
             </div>
@@ -60,6 +62,17 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
     };
 
     q("#syfe-landiag-refresh").addEventListener("click", () => void load());
+    q("#syfe-landiag-bundle").addEventListener("click", () => {
+        const btn = q("#syfe-landiag-bundle") as HTMLButtonElement;
+        btn.disabled = true;
+        void downloadLanSyncSupportBundle(plugin).then(name => {
+            showMessage(`诊断支持包已导出：${name}`, 4000, "info");
+        }).catch(e => {
+            showMessage(`导出支持包失败：${(e as Error)?.message || e}`, 4000, "error");
+        }).finally(() => {
+            btn.disabled = false;
+        });
+    });
     q("#syfe-landiag-copy").addEventListener("click", () => {
         if (!report) {
             showMessage("诊断报告还没生成", 2500, "info");

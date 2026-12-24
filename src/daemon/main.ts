@@ -1383,6 +1383,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncTasks: JSON.stringify([task]),
                     lanSyncToken: String(body?.lanSyncToken || ""),
                     lanSyncAutoSwitch: body?.lanSyncAutoSwitch !== false,
+                    lanSyncMaxFolderConcurrency: body?.lanSyncMaxFolderConcurrency,
+                    lanSyncProgressIntervalSec: body?.lanSyncProgressIntervalSec,
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,

@@ -26,7 +26,10 @@ import {
     startLanSyncServer,
     isLanSyncServerRunning,
     isLanAgentTaskOnline,
+    lanSyncLocalClientId,
     resolveFolderMarkerName,
+    resolveLanPullDelaySec,
+    resolveLanProgressIntervalMs,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -413,6 +416,8 @@ async function runLanSyncInDaemon(
         token: String((window as any)?.siyuan?.config?.api?.token || ""),
         lanSyncToken: String(plugin.config?.lanSyncToken || ""),
         lanSyncAutoSwitch: plugin.config?.lanSyncAutoSwitch !== false,
+        lanSyncMaxFolderConcurrency: plugin.config?.lanSyncMaxFolderConcurrency,
+        lanSyncProgressIntervalSec: plugin.config?.lanSyncProgressIntervalSec,
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);
@@ -430,6 +435,7 @@ async function runLanSyncInDaemon(
         throw new Error("任务正在后台同步，请等当前同步完成后再强制同步");
     }
     let lastProgress = "";
+    let lastStateJson = "";
     let stopped = false;
     for (;;) {
         if (signal.aborted && !stopped) {
@@ -439,8 +445,13 @@ async function runLanSyncInDaemon(
         const resp = await daemonCall(daemon, `/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {method: "GET"}, 30000);
         const data = await resp.json().catch(() => null);
         if (data?.state) {
-            // 把 daemon 里的状态镜像到本窗口(侧边栏/对话框都监听这一个来源)
-            publishLanState(data.state as LanSyncRunState);
+            // 把 daemon 里的状态镜像到本窗口(侧边栏/对话框都监听这一个来源);
+            // 轮询间隔内状态未变化时不重复派发事件,避免进度节流被 600ms 轮询绕开。
+            const stateJson = JSON.stringify(data.state);
+            if (stateJson !== lastStateJson) {
+                lastStateJson = stateJson;
+                publishLanState(data.state as LanSyncRunState);
+            }
         }
         const job = data?.job as DaemonRunState | null;
         if (job?.progress && job.progress !== lastProgress) {
@@ -503,8 +514,10 @@ export async function runLanSync(
             startedAt,
             preview,
         }, true);
+        let finalReport: LanSyncReport | undefined;
         try {
             const report = await runLanSyncInDaemon(plugin, task, preview, onProgress, options, daemonHost, controller.signal, historyRunId);
+            finalReport = report;
             // 后台跑完必须把「完成」写回本地状态:以前只镜像 daemon 的瞬时状态,
             // 轮询恰好在 done 前结束,localStorage 就永远停在 running,下次打开思源
             // 被 markStaleLanRunning 判成「上次同步已中断」——明明同步成功了却显示失败。
@@ -562,7 +575,7 @@ export async function runLanSync(
             detachDaemonSignal?.();
             runningTasks.delete(task.id);
             activeRuns.delete(task.id);
-            noteLiveSyncRunFinished(task);
+            noteLiveSyncRunFinished(task, finalReport);
         }
     }
     runningTasks.add(task.id);
@@ -607,13 +620,50 @@ export async function runLanSync(
         preview,
     };
     publishLanState(state, true);
-    const historyCollector = preview ? null : createLanHistoryCollector();
-    try {
-        const report = await runLanSyncTask(plugin, task, preview, (msg: string) => {
-            state = {...state, message: msg};
+    const progressIntervalMs = resolveLanProgressIntervalMs(plugin?.config?.lanSyncProgressIntervalSec);
+    let lastProgressAt = Date.now();
+    let progressTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingProgressMsg = "";
+    const flushProgress = (): void => {
+        progressTimer = null;
+        if (!pendingProgressMsg) return;
+        pendingProgressMsg = "";
+        lastProgressAt = Date.now();
+        publishLanState(state);
+    };
+    const publishProgress = (msg: string): void => {
+        state = {...state, message: msg};
+        onProgress?.(msg);
+        if (progressIntervalMs <= 0) {
+            if (progressTimer) {
+                clearTimeout(progressTimer);
+                progressTimer = null;
+            }
+            pendingProgressMsg = "";
+            lastProgressAt = Date.now();
             publishLanState(state);
-            onProgress?.(msg);
-        }, {
+            return;
+        }
+        const now = Date.now();
+        if (now - lastProgressAt >= progressIntervalMs) {
+            if (progressTimer) {
+                clearTimeout(progressTimer);
+                progressTimer = null;
+            }
+            pendingProgressMsg = "";
+            lastProgressAt = now;
+            publishLanState(state);
+            return;
+        }
+        pendingProgressMsg = msg;
+        if (!progressTimer) {
+            progressTimer = setTimeout(flushProgress, Math.max(0, progressIntervalMs - (now - lastProgressAt)));
+        }
+    };
+    const historyCollector = preview ? null : createLanHistoryCollector();
+    let finalReport: LanSyncReport | undefined;
+    try {
+        const report = await runLanSyncTask(plugin, task, preview, publishProgress, {
             choices: options?.choices,
             onlyPaths: options?.onlyPaths,
             forcePaths: options?.forcePaths,
@@ -625,6 +675,7 @@ export async function runLanSync(
             budgetMs: options?.budgetMs
                 ?? (task.remoteRootId.startsWith("agent:") ? 8 * 60_000 : 0),
         });
+        finalReport = report;
         const paused = !!report.cancelled && active.intent === "pause";
         const cancelled = !!report.cancelled;
         const partial = !!report.partial && !paused && !cancelled && !preview;
@@ -712,13 +763,18 @@ export async function runLanSync(
         }
         throw e;
     } finally {
+        if (progressTimer) {
+            clearTimeout(progressTimer);
+            progressTimer = null;
+        }
+        pendingProgressMsg = "";
         detachExternal?.();
         if (controlStorageHandler && typeof window !== "undefined") {
             window.removeEventListener("storage", controlStorageHandler);
         }
         if (activeRuns.get(task.id) === active) activeRuns.delete(task.id);
         runningTasks.delete(task.id);
-        noteLiveSyncRunFinished(task);
+        noteLiveSyncRunFinished(task, finalReport);
     }
 }
 
@@ -1356,6 +1412,15 @@ interface LiveWatch {
     nextRetryAt?: number;
     backoffTimer?: ReturnType<typeof setTimeout> | null;
     backoffReason?: "local" | "remote";
+    /** 本轮实时同步运行中标记：期间到达的对端通知记为待补同步，结束后按聚合延迟补跑 */
+    running?: boolean;
+    /** 运行期间/抑制窗口内又收到对端新版本（参考 Syncthing PullerDelayS）：标记待补同步，不丢弃 */
+    remotePending?: boolean;
+    remotePendingKey?: string;
+    pendingRemoteNotifications?: number;
+    /** 对端变更聚合延迟定时器与预计触发时间 */
+    remotePullTimer?: ReturnType<typeof setTimeout> | null;
+    remotePullAt?: number;
 }
 
 /**
@@ -1376,24 +1441,123 @@ const liveWatches = new Map<string, LiveWatch>();
 const liveErrors = new Map<string, string>();
 let livePlugin: PluginWithConfig | null = null;
 
+function clearRemotePending(live: LiveWatch): void {
+    live.remotePending = false;
+    live.remotePendingKey = undefined;
+    live.pendingRemoteNotifications = 0;
+    live.remotePullAt = undefined;
+    if (live.remotePullTimer) {
+        clearTimeout(live.remotePullTimer);
+        live.remotePullTimer = null;
+    }
+}
+
+/** 安排一次对端聚合拉取（参考 Syncthing PullerDelayS）：多次版本通知在延迟窗口内合并；
+ *  抑制窗口/失败退避期间延后到窗口结束，运行中则由本轮收尾负责补跑。 */
+function scheduleRemotePull(taskId: string, live: LiveWatch, task: LanSyncTask): void {
+    if (liveWatches.get(taskId) !== live || !live.remotePending) return;
+    if (live.running || runningTasks.has(taskId)) return;
+    if (live.remotePullTimer) {
+        clearTimeout(live.remotePullTimer);
+        live.remotePullTimer = null;
+    }
+    if (live.backoffTimer) {
+        // 已有失败退避重试在排队，到点统一运行（会消费 pending）
+        live.remotePullAt = Number(live.nextRetryAt || 0);
+        return;
+    }
+    const delayMs = resolveLanPullDelaySec(task) * 1000;
+    const now = Date.now();
+    const suppressAt = live.suppressUntil && now < live.suppressUntil ? live.suppressUntil + 50 : 0;
+    const backoffAt = Number(live.nextRetryAt || 0) > now ? Number(live.nextRetryAt) : 0;
+    const runAt = Math.max(now + delayMs, suppressAt, backoffAt);
+    live.remotePullAt = runAt;
+    live.remotePullTimer = setTimeout(() => {
+        live.remotePullTimer = null;
+        live.remotePullAt = undefined;
+        flushPendingRemotePull(taskId, live);
+    }, Math.max(0, runAt - now));
+}
+
+function flushPendingRemotePull(taskId: string, live: LiveWatch): void {
+    if (liveWatches.get(taskId) !== live || !live.remotePending) return;
+    if (live.running || runningTasks.has(taskId)) return;
+    const plugin = livePlugin;
+    if (!plugin) return;
+    const found = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
+    const task = found ? resolveLanSyncTask(plugin.config, found) : undefined;
+    if (!task?.liveSync || task.paused === true || getLanSyncState(taskId)?.phase === "paused") {
+        clearRemotePending(live);
+        return;
+    }
+    if (Date.now() < live.suppressUntil) {
+        scheduleRemotePull(taskId, live, task);
+        return;
+    }
+    if (Number(live.nextRetryAt || 0) > Date.now()) {
+        live.backoffReason = live.backoffReason || "remote";
+        scheduleLiveBackoffRetry(taskId, live, "remote");
+        return;
+    }
+    void runLiveSync(taskId, "remote");
+}
+
+function resumePendingRemotePull(taskId: string): void {
+    const live = liveWatches.get(taskId);
+    if (!live || !live.remotePending) return;
+    if (live.running || runningTasks.has(taskId)) return;
+    const plugin = livePlugin;
+    if (!plugin) return;
+    const found = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
+    const task = found ? resolveLanSyncTask(plugin.config, found) : undefined;
+    if (!task?.liveSync || task.paused === true || getLanSyncState(taskId)?.phase === "paused") {
+        clearRemotePending(live);
+        return;
+    }
+    if (Number(live.nextRetryAt || 0) > Date.now()) {
+        live.backoffReason = live.backoffReason || "remote";
+        scheduleLiveBackoffRetry(taskId, live, "remote");
+        return;
+    }
+    scheduleRemotePull(taskId, live, task);
+}
+
 /** 任意一轮同步(手动/自动/实时)结束后的收尾:
  * 1) 给实时监听留 5 秒抑制窗口,覆盖同步末尾落盘产生的 fs.watch 事件;
- * 2) 重新读取对端 revision 作为基线,避免本轮自己写入触发的版本通知再引发一轮同步。 */
-function noteLiveSyncRunFinished(task: LanSyncTask): void {
+ * 2) 重新读取对端 revision 作为基线,避免本轮自己写入触发的版本通知再引发一轮同步;
+ * 3) 运行期间/抑制窗口内收到过对端新版本时保留待补标记，按 PullerDelayS 聚合延迟补跑。 */
+function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): void {
     const live = liveWatches.get(task.id);
     if (!live) return;
+    live.running = false;
     live.suppressUntil = Date.now() + 5000;
     live.localBaseTs = Math.max(live.localBaseTs || 0, Date.now());
-    if (task.direction === "push") return;
+    if (task.direction === "push") {
+        resumePendingRemotePull(task.id);
+        return;
+    }
+    const wroteRemote = !!report && (report.pushed.length > 0 || report.deletedRemote.length > 0);
     void lanRemoteRevision(task).then(rev => {
         if (liveWatches.get(task.id) !== live) return;
-        live.remoteLastKey = `${rev.serverId}:${rev.revision}`;
+        const latestKey = `${rev.serverId}:${rev.revision}`;
+        if (live.remotePending) {
+            // 本轮自己写入对端会触发一次版本回显；只有「仅收到一次通知、通知版本就是本轮写入后的最新版本」才吞掉，
+            // 运行期间真正的对端改动（多次通知，或本轮没有写对端）保留下来补跑。
+            if (wroteRemote && live.pendingRemoteNotifications === 1 && live.remotePendingKey === latestKey) {
+                clearRemotePending(live);
+            }
+            if (!live.remotePending) live.remoteLastKey = latestKey;
+            return;
+        }
+        live.remoteLastKey = latestKey;
     }).catch(() => {
         // 对端暂时不可达/旧版:保持原值,下一次通知或轮询会自愈
+    }).finally(() => {
+        setTimeout(() => resumePendingRemotePull(task.id), 0);
     });
 }
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -1411,6 +1575,8 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             remoteWsState: live.remoteWsState,
             remoteWsError: live.remoteWsError,
             remoteWsLastEventAt: live.remoteWsLastEventAt,
+            remotePending: live.remotePending === true,
+            remotePullAt: live.remotePullAt || 0,
         })),
         errors: Object.fromEntries(liveErrors),
     };
@@ -1483,6 +1649,7 @@ export function stopLanSyncLiveSync(): void {
         if (live.timer) clearTimeout(live.timer);
         if (live.conditionRetryTimer) clearTimeout(live.conditionRetryTimer);
         if (live.backoffTimer) clearTimeout(live.backoffTimer);
+        if (live.remotePullTimer) clearTimeout(live.remotePullTimer);
         if (live.remoteTimer) clearInterval(live.remoteTimer);
         if (live.remoteWsReconnectTimer) clearTimeout(live.remoteWsReconnectTimer);
         if (live.remoteWs) {
@@ -1532,11 +1699,17 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
     live.remoteWsClosed = false;
     live.remoteWsState = "off";
 
-    const acceptRevision = (serverId: string, revision: number): void => {
+    const acceptRevision = (serverId: string, revision: number, origin = ""): void => {
         live.remoteLastCheckAt = Date.now();
         live.remoteSupported = true;
         live.remoteError = undefined;
         const key = `${serverId}:${revision}`;
+        // 本插件实例写入对端触发的版本回显（服务端广播带 origin）：推进版本基线但不当作对端改动，
+        // 否则一次推送多个文件会产生多条通知，被误判为对端新改动并在抑制窗口后补跑一轮。
+        if (origin && origin === lanSyncLocalClientId()) {
+            live.remoteLastKey = key;
+            return;
+        }
         if (!live.remoteLastKey) {
             // 首轮只记基线,不立刻触发:插件启动/重载时对端没变就不该无端跑一轮
             live.remoteLastKey = key;
@@ -1588,11 +1761,13 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
             message: "收到对端版本变化",
             detail: key,
         });
-        if (Date.now() < live.suppressUntil) return;
-        if (runningTasks.has(task.id)) return;
-        if (getLanSyncState(task.id)?.phase === "paused") return;
-        console.log("[siyuan-file-editor] 局域网实时同步:对端有新改动,立即拉取", task.name || task.id);
-        void runLiveSync(task.id, "remote");
+        if (getLanSyncState(task.id)?.phase === "paused" || task.paused === true) return;
+        // 不丢弃运行中/抑制窗口内到达的对端变更：先记待补同步，再按 PullerDelayS 聚合延迟补跑
+        live.remotePending = true;
+        live.remotePendingKey = key;
+        live.pendingRemoteNotifications = (live.pendingRemoteNotifications || 0) + 1;
+        if (live.running || runningTasks.has(task.id)) return;
+        scheduleRemotePull(task.id, live, task);
     };
 
     const tick = async (): Promise<void> => {
@@ -1723,7 +1898,7 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
             }
             if (msg?.type !== "hello" && msg?.type !== "revision") return;
             if (String(msg.rootId || "") !== String(task.remoteRootId || "")) return;
-            acceptRevision(String(msg.serverId || ""), Number(msg.revision) || 0);
+            acceptRevision(String(msg.serverId || ""), Number(msg.revision) || 0, String(msg.origin || ""));
         };
         ws.onerror = () => {
             if (live.remoteWs !== ws || live.remoteWsClosed) return;
@@ -1873,9 +2048,21 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     const found = parseLanSyncTasks(plugin.config?.lanSyncTasks).find(t => t.id === taskId);
     const task = found ? resolveLanSyncTask(plugin.config, found) : undefined;
     const live = liveWatches.get(taskId);
-    if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
-    if (runningTasks.has(task.id)) return;
-    if (getLanSyncState(task.id)?.phase === "paused") return;
+    if (!live) return;
+    if (!task?.liveSync || task.paused === true) {
+        clearRemotePending(live);
+        return;
+    }
+    if (live.running || runningTasks.has(task.id)) return;
+    if (Date.now() < live.suppressUntil) {
+        // 抑制窗口内到达的对端变更不丢弃：安排到窗口结束后按 PullerDelayS 补跑
+        if (live.remotePending) scheduleRemotePull(taskId, live, task);
+        return;
+    }
+    if (getLanSyncState(task.id)?.phase === "paused") {
+        clearRemotePending(live);
+        return;
+    }
     const backoffLeft = Number(live.nextRetryAt || 0) - Date.now();
     if (backoffLeft > 0) {
         // 失败退避窗口内忽略新的触发，保持原错误信息，确保退避定时器已安排。
@@ -1883,13 +2070,8 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         scheduleLiveBackoffRetry(taskId, live, reason);
         return;
     }
-    // 持久暂停与运行条件：只约束自动/实时触发；手动「立即同步」不受影响。
-    if (task.paused === true) {
-        live.lastConditionSkip = "任务已暂停";
-        live.lastError = "任务已暂停（自动/实时同步已关闭）";
-        autoConditionSkips.set(task.id, live.lastConditionSkip);
-        return;
-    }
+    // 进入真实运行（含条件/基线检查）后立即占住实时通道，避免检查期间又触发第二轮
+    live.running = true;
     try {
         const cond = await evaluateLanRunConditions(task, {forceMode: getLanSyncForceMode(plugin)});
         if (!cond.ok) {
@@ -1898,6 +2080,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             autoConditionSkips.set(task.id, live.lastConditionSkip);
             detailLog(task.id, "info", "condition-skip", `实时同步跳过: ${live.lastConditionSkip}`);
             scheduleLanConditionRetry(taskId, live, reason);
+            live.running = false;
             return;
         }
         live.lastConditionSkip = undefined;
@@ -1907,6 +2090,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         // 设备隧道离线(手机退后台/重连中):记下待同步标记,等设备接入后由版本广播触发
         live.pendingSync = true;
         live.lastError = "等待手机/设备隧道接入";
+        live.running = false;
         return;
     }
     live.pendingSync = false;
@@ -1915,6 +2099,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     const lock = acquireAutoLock(task.id);
     if (!lock) {
         live.lastError = "自动同步锁被其他窗口占用";
+        live.running = false;
         return;
     }
     try {
@@ -1922,6 +2107,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
         const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
         if (!hasBaseline && !rebuildMissing) {
+            clearRemotePending(live);
             resetLiveBackoff(live);
             live.lastError = "首轮需先生成计划";
             console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);
@@ -1934,6 +2120,8 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             });
             return;
         }
+        // 本轮即将扫描对端最新状态：先消费等待中的待补标记；运行期间再到的对端通知会重新置位
+        clearRemotePending(live);
         recordLanSyncEvent({
             source: "client",
             kind: "run",
@@ -1944,16 +2132,6 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
         resetLiveBackoff(live);
         live.suppressUntil = Date.now() + 5000;
-        // 本轮可能刚把本机改动推给对端(对端 revision 因此变化),同步后重读一次,
-        // 避免把自己的写入误判成「对端新改动」再跑一轮。
-        if (live.remoteTimer) {
-            try {
-                const rev = await lanRemoteRevision(task);
-                live.remoteLastKey = `${rev.serverId}:${rev.revision}`;
-            } catch {
-                // 离线/旧版对端:保持原值,下一轮会自愈
-            }
-        }
         if (!report.cancelled) {
             const fresh = parseLanSyncTasks(plugin.config?.lanSyncTasks);
             const hit = fresh.find(t => t.id === task.id);
@@ -1998,7 +2176,9 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             detail: `${live.lastError}（连续失败 ${live.failures} 次，约 ${Math.max(1, Math.round(delayMs / 1000))} 秒后重试）`,
         });
     } finally {
+        live.running = false;
         releaseAutoLock(task.id, lock);
+        resumePendingRemotePull(taskId);
     }
 }
 

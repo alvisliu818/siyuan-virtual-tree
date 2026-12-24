@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
@@ -379,8 +379,8 @@ import {
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
 import {listLanSyncEvents} from "./api/lan-sync-events";
-import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
-import {openLanSyncDialog} from "./components/lan-sync-dialog";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup} from "./api/lan-sync-diagnostics";
+import {downloadLanSyncConfigBackup, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -2261,6 +2261,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAutoSwitchInput?: HTMLInputElement;
     private lanSyncAutoConnectInput?: HTMLInputElement;
     private lanSyncForceModeInput?: HTMLSelectElement;
+    private lanSyncMaxFolderConcurrencyInput?: HTMLInputElement;
+    private lanSyncProgressIntervalSecInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -12873,6 +12875,63 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return buildLanSyncDiagnosticsReport(this as any);
     }
 
+    /** 调试/诊断:当前进程内局域网同步并发槽位状态（跨任务信号量） */
+    lanSyncConcurrencyDebug(): string {
+        return JSON.stringify(getLanSyncConcurrencyDebug());
+    }
+
+    /** 导出局域网同步配置备份（返回文件名与原始 JSON 文本；UI 直接下载文件） */
+    lanSyncExportConfigBackup(): string {
+        const {fileName, json} = serializeLanSyncConfigBackup(this as any);
+        return JSON.stringify({fileName, json});
+    }
+
+    /** 导入局域网同步配置备份并立即应用（只覆盖局域网同步字段，刷新设置页） */
+    async lanSyncImportConfigBackup(raw: string): Promise<string> {
+        const res = await applyLanSyncConfigBackup(this as any, raw);
+        await this.applyLanSyncRuntimeSettings();
+        try {
+            this.syncSettingUI();
+        } catch {
+            // 设置页未打开时无需回填输入框
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试:生成诊断支持包并返回条目清单、脱敏配置与运行态摘要（不落盘） */
+    async lanSyncSupportBundleForTest(): Promise<string> {
+        const bundle = await buildLanSyncSupportBundle(this as any);
+        let cfg: any = {};
+        let rt: any = {};
+        try { cfg = JSON.parse(bundle.files["config.redacted.json"] || "{}"); } catch { /* 忽略 */ }
+        try { rt = JSON.parse(bundle.files["runtime.json"] || "{}"); } catch { /* 忽略 */ }
+        let zipSize = 0;
+        try {
+            const bytes = await bundle.zip.generateAsync({type: "uint8array"});
+            zipSize = bytes.length || 0;
+        } catch { /* 忽略 */ }
+        const diagnostics = String(bundle.files["diagnostics.txt"] || "");
+        return JSON.stringify({
+            fileName: bundle.fileName,
+            entries: Object.keys(bundle.files),
+            zipSize,
+            configRedacted: cfg,
+            runtimeSummary: {
+                concurrency: rt.concurrency,
+                resolvedConcurrencyLimit: rt.resolvedConcurrencyLimit,
+                resolvedProgressIntervalMs: rt.resolvedProgressIntervalMs,
+                tasks: rt.tasks,
+                liveStatus: rt.liveStatus,
+                states: rt.states,
+            },
+            diagnosticsChecks: {
+                hasPullDelay: diagnostics.includes("对端聚合延迟"),
+                hasConcurrency: diagnostics.includes("并发同步上限"),
+                hasProgressInterval: diagnostics.includes("进度刷新间隔"),
+            },
+        });
+    }
+
     /** 调试/诊断:自动连接局域网同步状态(不含令牌) */
     lanSyncAutoConnectStatus(): string {
         return JSON.stringify(getLanSyncAutoConnectDebug());
@@ -16154,6 +16213,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         addRow("lanSync", "强制启动/停止", "全局强制开关（对应 Syncthing Android 强制启动/停止）：强制启动忽略任务运行条件立即触发一轮自动/实时同步；强制停止跳过所有自动/实时同步。手动「立即同步」始终不受影响", this.lanSyncForceModeInput);
 
+        this.lanSyncMaxFolderConcurrencyInput = document.createElement("input");
+        this.lanSyncMaxFolderConcurrencyInput.id = "syfe-ls-settings-concurrency";
+        this.lanSyncMaxFolderConcurrencyInput.type = "number";
+        this.lanSyncMaxFolderConcurrencyInput.min = "-1";
+        this.lanSyncMaxFolderConcurrencyInput.step = "1";
+        this.lanSyncMaxFolderConcurrencyInput.className = "b3-text-field";
+        this.lanSyncMaxFolderConcurrencyInput.style.width = "120px";
+        this.lanSyncMaxFolderConcurrencyInput.placeholder = "空/0 = CPU 核心数";
+        addRow("lanSync", "并发同步上限", "参考 Syncthing MaxFolderConcurrency：同一时间最多并行运行多少个局域网同步任务/扫描（跨自动、实时与手动任务）；空或 0 = 按 CPU 核心数，-1 = 不限，正数 = 上限（1~64）。超出的任务显示「等待并发同步槽位」，上一轮完成后自动接续", this.lanSyncMaxFolderConcurrencyInput);
+
+        this.lanSyncProgressIntervalSecInput = document.createElement("input");
+        this.lanSyncProgressIntervalSecInput.id = "syfe-ls-settings-progress-interval";
+        this.lanSyncProgressIntervalSecInput.type = "number";
+        this.lanSyncProgressIntervalSecInput.min = "0";
+        this.lanSyncProgressIntervalSecInput.max = "3600";
+        this.lanSyncProgressIntervalSecInput.step = "0.5";
+        this.lanSyncProgressIntervalSecInput.className = "b3-text-field";
+        this.lanSyncProgressIntervalSecInput.style.width = "120px";
+        this.lanSyncProgressIntervalSecInput.placeholder = "默认 1 秒";
+        addRow("lanSync", "进度刷新间隔", "参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -16171,6 +16251,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             openLanSyncDialog(this);
         });
         addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持按分钟自动同步、桌面端实时双向触发、暂停/取消/继续;侧边栏「局域网同步」可查看进度并执行计划", lanSyncTaskBtn);
+
+        const lanBackupWrap = document.createElement("div");
+        lanBackupWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
+        const lanExportBtn = document.createElement("button");
+        lanExportBtn.id = "syfe-ls-settings-export";
+        lanExportBtn.type = "button";
+        lanExportBtn.className = "b3-button b3-button--outline";
+        lanExportBtn.textContent = "导出配置";
+        lanExportBtn.title = "导出局域网同步任务、共享根、令牌、连接方式与全局开关为 JSON 备份（参考 Syncthing Android 配置备份）";
+        lanExportBtn.addEventListener("click", () => {
+            try {
+                const name = downloadLanSyncConfigBackup(this as any);
+                showMessage(`局域网同步配置已导出：${name}`, 4000, "info");
+            } catch (e) {
+                showMessage(`导出配置失败：${(e as Error)?.message || e}`, 4000, "error");
+            }
+        });
+        const lanImportBtn = document.createElement("button");
+        lanImportBtn.id = "syfe-ls-settings-import";
+        lanImportBtn.type = "button";
+        lanImportBtn.className = "b3-button b3-button--outline";
+        lanImportBtn.textContent = "导入配置…";
+        lanImportBtn.title = "从 JSON 备份恢复局域网同步配置（只覆盖局域网同步字段，校验后应用）";
+        lanImportBtn.addEventListener("click", () => {
+            openLanSyncImportDialog(this as any);
+        });
+        const lanBundleBtn = document.createElement("button");
+        lanBundleBtn.id = "syfe-ls-settings-bundle";
+        lanBundleBtn.type = "button";
+        lanBundleBtn.className = "b3-button b3-button--text";
+        lanBundleBtn.textContent = "导出诊断支持包";
+        lanBundleBtn.title = "打包脱敏配置、诊断报告与运行态 zip（不含令牌明文；参考 Syncthing Android Support Bundle）";
+        lanBundleBtn.addEventListener("click", () => {
+            const btn = lanBundleBtn;
+            btn.disabled = true;
+            void downloadLanSyncSupportBundle(this as any).then(name => {
+                showMessage(`诊断支持包已导出：${name}`, 4000, "info");
+            }).catch(e => {
+                showMessage(`导出诊断支持包失败：${(e as Error)?.message || e}`, 4000, "error");
+            }).finally(() => {
+                btn.disabled = false;
+            });
+        });
+        lanBackupWrap.append(lanExportBtn, lanImportBtn, lanBundleBtn);
+        addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
 
         // 设备隧道 agent:本机(移动端也可)主动连到对端 server,本机任务成为被同步的共享根
         this.lanSyncAgentEnabledInput = document.createElement("input");
@@ -16473,6 +16598,54 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 同步设置面板控件值为当前配置
+    /** 局域网同步配置(服务端/实时监听/设备隧道/自动连接)跟随配置即时生效；设置保存与配置备份导入共用。 */
+    private async applyLanSyncRuntimeSettings(): Promise<void> {
+        // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
+        if (!isMobileFrontend()) {
+            try {
+                if (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true) {
+                    stopLanSyncServer();
+                    await startLanSyncServer(this);
+                } else if (isLanSyncServerRunning()) {
+                    stopLanSyncServer();
+                }
+            } catch (e) {
+                showMessage(`局域网同步服务端启动失败: ${(e as Error)?.message || e}`, 4000, "error");
+            }
+            // 首次启用时服务端会自动生成令牌:回填到输入框,连接串才能复制完整
+            if (this.lanSyncTokenInput && this.config.lanSyncToken) {
+                this.lanSyncTokenInput.value = this.config.lanSyncToken;
+            }
+            this.renderLanSyncInfo();
+        }
+        // 局域网任务变更后重启桌面端实时监听(自动定时器每轮直接读最新任务)
+        try {
+            startLanSyncLiveSync(this as any);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网实时同步监听重启失败:", e);
+        }
+        // 设备隧道 agent 跟随设置即时生效(移动端/桌面端都可)
+        try {
+            stopLanSyncAgent();
+            if (this.agentConfigNow().enabled) {
+                startLanSyncAgent(this);
+            }
+        } catch (e) {
+            console.error("[siyuan-file-editor] 局域网同步 agent 启动失败:", e);
+        }
+        // 自动连接局域网同步开关跟随设置即时生效
+        try {
+            if (isLanSyncAutoConnectEnabled(this.config)) {
+                startLanSyncAutoConnect(this as any);
+                void triggerLanSyncAutoConnectNow(this as any, "settings");
+            } else {
+                stopLanSyncAutoConnect();
+            }
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网自动连接开关应用失败:", e);
+        }
+    }
+
     private syncSettingUI(): void {
         if (this.daemonAutoStartInput) {
             try {
@@ -16684,6 +16857,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncAutoSwitchInput) this.lanSyncAutoSwitchInput.checked = this.config.lanSyncAutoSwitch !== false;
         if (this.lanSyncAutoConnectInput) this.lanSyncAutoConnectInput.checked = this.config.lanSyncAutoConnect !== false;
         if (this.lanSyncForceModeInput) this.lanSyncForceModeInput.value = this.config.lanSyncForceMode === "force-start" || this.config.lanSyncForceMode === "force-stop" ? this.config.lanSyncForceMode : "";
+        if (this.lanSyncMaxFolderConcurrencyInput) {
+            const rawMax = this.config.lanSyncMaxFolderConcurrency;
+            this.lanSyncMaxFolderConcurrencyInput.value = rawMax === undefined || rawMax === null ? "" : String(rawMax);
+        }
+        if (this.lanSyncProgressIntervalSecInput) {
+            const rawInterval = this.config.lanSyncProgressIntervalSec;
+            this.lanSyncProgressIntervalSecInput.value = rawInterval === undefined || rawInterval === null ? "" : String(rawInterval);
+        }
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -17391,6 +17572,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncForceMode: this.lanSyncForceModeInput
                 ? (this.lanSyncForceModeInput.value === "force-start" || this.lanSyncForceModeInput.value === "force-stop" ? this.lanSyncForceModeInput.value : "")
                 : (this.config.lanSyncForceMode === "force-start" || this.config.lanSyncForceMode === "force-stop" ? this.config.lanSyncForceMode : ""),
+            lanSyncMaxFolderConcurrency: (() => {
+                const raw = (this.lanSyncMaxFolderConcurrencyInput?.value ?? "").trim();
+                if (raw === "") return Number(this.config.lanSyncMaxFolderConcurrency) || 0;
+                const n = Math.trunc(Number(raw));
+                return Number.isFinite(n) ? Math.min(64, Math.max(-1, n)) : 0;
+            })(),
+            lanSyncProgressIntervalSec: (() => {
+                const raw = (this.lanSyncProgressIntervalSecInput?.value ?? "").trim();
+                if (raw === "") return this.config.lanSyncProgressIntervalSec === undefined ? 1 : Number(this.config.lanSyncProgressIntervalSec) || 0;
+                const n = Number(raw);
+                return Number.isFinite(n) ? Math.min(3600, Math.max(0, n)) : 1;
+            })(),
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护
@@ -17662,50 +17855,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 "info",
             );
         }
-        // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
-        if (!isMobileFrontend()) {
-            try {
-                if (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true) {
-                    stopLanSyncServer();
-                    await startLanSyncServer(this);
-                } else if (isLanSyncServerRunning()) {
-                    stopLanSyncServer();
-                }
-            } catch (e) {
-                showMessage(`局域网同步服务端启动失败: ${(e as Error)?.message || e}`, 4000, "error");
-            }
-            // 首次启用时服务端会自动生成令牌:回填到输入框,连接串才能复制完整
-            if (this.lanSyncTokenInput && this.config.lanSyncToken) {
-                this.lanSyncTokenInput.value = this.config.lanSyncToken;
-            }
-            this.renderLanSyncInfo();
-        }
-        // 局域网任务变更后重启桌面端实时监听(自动定时器每轮直接读最新任务)
-        try {
-            startLanSyncLiveSync(this as any);
-        } catch (e) {
-            console.warn("[siyuan-file-editor] 局域网实时同步监听重启失败:", e);
-        }
-        // 设备隧道 agent 跟随设置即时生效(移动端/桌面端都可)
-        try {
-            stopLanSyncAgent();
-            if (this.agentConfigNow().enabled) {
-                startLanSyncAgent(this);
-            }
-        } catch (e) {
-            console.error("[siyuan-file-editor] 局域网同步 agent 启动失败:", e);
-        }
-        // 自动连接局域网同步开关跟随设置即时生效
-        try {
-            if (isLanSyncAutoConnectEnabled(this.config)) {
-                startLanSyncAutoConnect(this as any);
-                void triggerLanSyncAutoConnectNow(this as any, "settings");
-            } else {
-                stopLanSyncAutoConnect();
-            }
-        } catch (e) {
-            console.warn("[siyuan-file-editor] 局域网自动连接开关应用失败:", e);
-        }
+        // 局域网同步配置(服务端/实时监听/设备隧道/自动连接)跟随设置即时生效
+        await this.applyLanSyncRuntimeSettings();
         // 面板值即用户值:回写 settings.json(只写与默认不同的项,与 VS Code 一致)
         syncUserSettingsFromConfig(this.config);
         await flushUserSettings();

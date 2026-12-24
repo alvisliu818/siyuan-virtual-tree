@@ -657,6 +657,8 @@ export interface LanSyncTask {
     autoNormalize?: boolean;
     /** 连续失败后的重试退避基数秒（空/0 = 默认 1 秒；每次失败翻倍，上限 60 倍，参考 Syncthing PullerPauseS） */
     pullPauseSec?: number;
+    /** 对端变更聚合延迟秒（参考 Syncthing PullerDelayS）：收到对端版本通知后等待该秒数再拉取，期间多次变更合并成一轮；0 = 立即（仍走下一事件循环合并同一批通知）；默认 1 */
+    pullDelaySec?: number;
     /** 扫描时清理超过该小时数的断点/临时文件（.lansync-part-* / .lansync-upload-*；默认 24；0 = 扫描时立即清理；参考 Syncthing KeepTemporariesH） */
     keepTemporariesHours?: number;
     /** 版本归档清理检查间隔分钟（0/空 = 每次同步后清理；>0 = 距上次清理超过该分钟数才清理，参考 Syncthing CleanupIntervalS） */
@@ -973,6 +975,13 @@ let serverStartPromise: Promise<void> | null = null;
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
 let serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+// 本插件实例标识：客户端请求带 x-lansync-client-id，服务端把它放进 revision 广播（origin）。
+// 实时监听据此识别「自己写入对端触发的版本回显」，避免多文件推送时误当成对端新改动再补跑一轮。
+export const LAN_SYNC_CLIENT_HEADER = "x-lansync-client-id";
+const localClientInstanceId = "cli" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+export function lanSyncLocalClientId(): string {
+    return localClientInstanceId;
+}
 const rootRevisions = new Map<string, {revision: number; updatedAt: number}>();
 // 大目录清单缓存:51k 文件逐个 stat 很慢,同一瞬间多个客户端/多轮请求命中同一版本时复用结果;
 // 版本号变化(fs.watch / 写入接口)立即失效,外部云盘同步带来的改动靠 watcher 推进版本号。
@@ -1059,7 +1068,7 @@ export function releaseLanSyncRootWatch(rootId: string, quietMs = 2500): void {
     rootWatchBaseTs.set(key, Date.now());
 }
 
-function touchRootRevision(rootId: string, fromApi = false): void {
+function touchRootRevision(rootId: string, fromApi = false, origin = ""): void {
     const key = String(rootId || "");
     if (!key) return;
     // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
@@ -1073,7 +1082,7 @@ function touchRootRevision(rootId: string, fromApi = false): void {
         if (cacheKey === key || cacheKey.startsWith(key + "|")) rootListCache.delete(cacheKey);
     }
     // 有客户端订阅这个根时立刻推送;没有订阅者时这个调用是空操作。
-    broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt});
+    broadcastLanRevision({serverId: serverInstanceId, rootId: key, revision, updatedAt, origin: origin || undefined});
     recordLanSyncEvent({
         source: "server",
         kind: "revision",
@@ -1714,6 +1723,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         json(res, 401, {error: "令牌不匹配"});
         return;
     }
+    const clientOrigin = String(req.headers[LAN_SYNC_CLIENT_HEADER] || "").trim();
     // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
     if (pathname === "/api/lan-sync/plugin-package" && req.method === "GET") {
         try {
@@ -1752,7 +1762,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         try {
             const result = await forwardToAgent(agent, {op, rootId, ...args});
             // 隧道写入/删除也推进版本号,桌面端实时轮询才能看到手机侧的新改动
-            if (op === "write" || op === "delete") touchRootRevision(rootId, true);
+            if (op === "write" || op === "delete") touchRootRevision(rootId, true, clientOrigin);
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -2118,7 +2128,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             // 背压:队列里积压超过 4MB 就先等它排空,再推下一块
             await waitAgentWritable(agent, 4 * 1024 * 1024, 15000);
             const result = await forwardToAgent(agent, {op, rootId, ...args});
-            if (op === "writeFinish") touchRootRevision(rootId, true);
+            if (op === "writeFinish") touchRootRevision(rootId, true, clientOrigin);
             json(res, 200, result);
         } catch (e) {
             json(res, 502, {error: `设备隧道失败: ${(e as Error)?.message || e}`});
@@ -2193,7 +2203,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 } catch { /* utimes 失败不影响写入 */ }
             }
             const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
-            touchRootRevision(rootId, true);
+            touchRootRevision(rootId, true, clientOrigin);
             detailLog(netTaskId(rootId), "net", "net:write-bin",
                 `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
             json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
@@ -2279,7 +2289,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     } catch { /* utimes 失败不影响写入 */ }
                 }
                 const st = f.statSync(full);
-                touchRootRevision(String(body.rootId || ""), true);
+                touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                 detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                     `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
                 json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
@@ -2315,7 +2325,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 } catch { /* utimes 失败不影响写入 */ }
             }
             const st = f.statSync(full);
-            touchRootRevision(String(body.rootId || ""), true);
+            touchRootRevision(String(body.rootId || ""), true, clientOrigin);
             detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
                 `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
             json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
@@ -2369,7 +2379,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 isDir = f.statSync(full).isDirectory();
             } catch { /* 已不存在，交给 deleteToTrash 报错 */ }
             await deleteToTrash(full, isDir, {forcePluginTrash: true});
-            touchRootRevision(String(body.rootId || ""), true);
+            touchRootRevision(String(body.rootId || ""), true, clientOrigin);
             json(res, 200, {ok: true});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
@@ -2461,7 +2471,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                             try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
                             f.writeFileSync(full, result.text, "utf8");
                         }
-                        touchRootRevision(rootId, true);
+                        touchRootRevision(rootId, true, clientOrigin);
                     } catch (e) {
                         console.warn("[siyuan-file-editor] 协作合并文本写入共享根失败:", rel, e);
                     }
@@ -2826,7 +2836,10 @@ export function isLanSyncServerRunning(): boolean {
 // ===== 客户端(对端 HTTP 调用) =====
 
 function remoteHeaders(task: LanSyncTask): Record<string, string> {
-    return {"x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || ""};
+    return {
+        "x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "",
+        [LAN_SYNC_CLIENT_HEADER]: localClientInstanceId,
+    };
 }
 
 // 本轮运行内已切换/固定地址的任务(预览模式不落盘,不能被配置里的旧地址再解析回去)
@@ -3087,7 +3100,7 @@ export function lanRevisionWsUrl(task: LanSyncTask): string {
     else base = "ws://" + raw;
     const token = task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "";
     const rootId = task.remoteRootId || "";
-    return `${base}/api/lan-sync/ws?rootId=${encodeURIComponent(rootId)}&token=${encodeURIComponent(token)}`;
+    return `${base}/api/lan-sync/ws?rootId=${encodeURIComponent(rootId)}&token=${encodeURIComponent(token)}&clientId=${encodeURIComponent(localClientInstanceId)}`;
 }
 
 // 客户端请求:桌面端 Node http 直连;移动端/浏览器端优先 WebView 直连,
@@ -3468,7 +3481,7 @@ async function lanWrite(task: LanSyncTask, rel: string, dataBase64: string, mtim
         const agent = localAgentFor(task);
         if (agent) {
             body = await forwardToAgent(agent, {op: "write", rootId: task.remoteRootId, rel, dataBase64, mtimeMs});
-            touchRootRevision(task.remoteRootId, true);
+            touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         } else {
             body = await remoteJson(task, "/api/lan-sync/write", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel, data: dataBase64, mtimeMs}));
         }
@@ -3483,7 +3496,7 @@ async function lanDelete(task: LanSyncTask, rel: string): Promise<void> {
     const agent = localAgentFor(task);
     if (agent) {
         await forwardToAgent(agent, {op: "delete", rootId: task.remoteRootId, rel});
-        touchRootRevision(task.remoteRootId, true);
+        touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         return;
     }
     await remoteJson(task, "/api/lan-sync/delete", "POST", JSON.stringify({rootId: task.remoteRootId, path: rel}));
@@ -3525,7 +3538,7 @@ async function lanWriteFinish(task: LanSyncTask, rel: string, size: number, mtim
             ? await forwardToAgent(agent, {op: "writeFinish", rootId: task.remoteRootId, rel, size, mtimeMs})
             : await remoteJson(task, "/api/lan-sync/write-finish", "POST",
                 JSON.stringify({rootId: task.remoteRootId, path: rel, size, mtimeMs}), 120000);
-        if (agent) touchRootRevision(task.remoteRootId, true);
+        if (agent) touchRootRevision(task.remoteRootId, true, localClientInstanceId);
         return {size: Number(body?.size) || 0, mtimeMs: Number(body?.mtimeMs) || 0, hash: body?.hash || undefined};
     } catch (e) {
         throw new Error(`完成写入「${rel}」失败: ${(e as Error)?.message || e}`);
@@ -3841,6 +3854,122 @@ export function resolveLanKeepTemporariesMs(task?: Pick<LanSyncTask, "keepTempor
     const h = Number(raw);
     if (!Number.isFinite(h)) return 24 * 3600_000;
     return Math.max(0, Math.min(24 * 365, h)) * 3600_000;
+}
+
+/** 解析对端变更聚合延迟（参考 Syncthing PullerDelayS）：默认 1 秒；0 = 立即；上限 60 秒。 */
+export function resolveLanPullDelaySec(task?: Pick<LanSyncTask, "pullDelaySec"> | null): number {
+    const raw: any = task?.pullDelaySec;
+    if (raw === undefined || raw === null || String(raw).trim() === "") return 1;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return 1;
+    return Math.max(0, Math.min(60, n));
+}
+
+/** 解析全局进度广播间隔（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS 的 UI 节流用法）：
+ *  默认 1 秒；空/非法回退 1 秒；0 或负数 = 不节流（每个进度都刷新）。 */
+export function resolveLanProgressIntervalMs(raw: unknown): number {
+    if (raw === undefined || raw === null || String(raw).trim() === "") return 1000;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.round(Math.min(3600, n) * 1000);
+}
+
+function defaultLanFolderConcurrency(): number {
+    try {
+        const os = getNativeRequire()?.("os");
+        const n = Number(os?.availableParallelism?.() || os?.cpus?.()?.length || 0);
+        if (Number.isFinite(n) && n > 0) return Math.floor(n);
+    } catch { /* 非 Node 环境回退 */ }
+    try {
+        const hc = Number((globalThis as any).navigator?.hardwareConcurrency || 0);
+        if (Number.isFinite(hc) && hc > 0) return Math.floor(hc);
+    } catch { /* 忽略 */ }
+    return 4;
+}
+
+/** 解析全局同步并发上限（参考 Syncthing MaxFolderConcurrency）：
+ *  空/0 = CPU 核心数；负数 = 不限（返回 0）；正数 = 上限（限制在 1~64）。 */
+export function resolveLanMaxFolderConcurrency(raw: unknown): number {
+    if (raw === undefined || raw === null || String(raw).trim() === "") return defaultLanFolderConcurrency();
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return defaultLanFolderConcurrency();
+    const i = Math.trunc(n);
+    if (i < 0) return 0;
+    if (i === 0) return defaultLanFolderConcurrency();
+    return Math.min(64, i);
+}
+
+interface LanFolderSlotWaiter {
+    limit: number;
+    resolve: (release: () => void) => void;
+    reject: (e: Error) => void;
+    signal?: AbortSignal;
+    onAbort?: () => void;
+}
+let lanFolderActive = 0;
+let lanFolderLastLimit = 0;
+const lanFolderWaiters: LanFolderSlotWaiter[] = [];
+
+/** 调试/诊断：当前进程内局域网同步引擎的并发槽位占用（跨任务信号量）。 */
+export function getLanSyncConcurrencyDebug(): {active: number; waiting: number; limit: number} {
+    return {active: lanFolderActive, waiting: lanFolderWaiters.length, limit: lanFolderLastLimit};
+}
+
+function drainLanFolderWaiters(): void {
+    for (let i = 0; i < lanFolderWaiters.length;) {
+        const w = lanFolderWaiters[i];
+        if (w.limit > 0 && lanFolderActive >= w.limit) {
+            i++;
+            continue;
+        }
+        lanFolderWaiters.splice(i, 1);
+        if (w.signal && w.onAbort) w.signal.removeEventListener("abort", w.onAbort);
+        lanFolderActive++;
+        let released = false;
+        w.resolve(() => {
+            if (released) return;
+            released = true;
+            lanFolderActive = Math.max(0, lanFolderActive - 1);
+            drainLanFolderWaiters();
+        });
+    }
+}
+
+async function acquireLanFolderSlot(
+    limit: number,
+    signal: AbortSignal | undefined,
+    onWait?: (msg: string) => void,
+): Promise<() => void> {
+    lanFolderLastLimit = limit;
+    if (signal?.aborted) throw new Error("同步已取消");
+    const makeRelease = (): (() => void) => {
+        lanFolderActive++;
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            lanFolderActive = Math.max(0, lanFolderActive - 1);
+            drainLanFolderWaiters();
+        };
+    };
+    if (limit <= 0 || lanFolderActive < limit) return makeRelease();
+    onWait?.(`等待并发同步槽位（进行中 ${lanFolderActive}/${limit}）…`);
+    return new Promise<() => void>((resolve, reject) => {
+        if (signal?.aborted) {
+            reject(new Error("同步已取消"));
+            return;
+        }
+        const waiter: LanFolderSlotWaiter = {limit, resolve, reject, signal};
+        if (signal) {
+            waiter.onAbort = () => {
+                const idx = lanFolderWaiters.indexOf(waiter);
+                if (idx >= 0) lanFolderWaiters.splice(idx, 1);
+                reject(new Error("同步已取消"));
+            };
+            signal.addEventListener("abort", waiter.onAbort, {once: true});
+        }
+        lanFolderWaiters.push(waiter);
+    });
 }
 
 interface SyncFs {
@@ -8885,6 +9014,28 @@ async function runLanSyncCompleteScripts(task: LanSyncTask, localRoot: string, l
 }
 
 export async function runLanSyncTask(
+    plugin: PluginWithConfig,
+    task: LanSyncTask,
+    preview = false,
+    onProgress?: LanSyncProgress,
+    options?: LanSyncRunOptions,
+): Promise<LanSyncReport> {
+    const releaseFolderSlot = await acquireLanFolderSlot(
+        resolveLanMaxFolderConcurrency(plugin?.config?.lanSyncMaxFolderConcurrency),
+        options?.signal,
+        msg => {
+            detailLog(task?.id || "", "info", "lan-wait", msg);
+            onProgress?.(msg);
+        },
+    );
+    try {
+        return await runLanSyncTaskCore(plugin, task, preview, onProgress, options);
+    } finally {
+        releaseFolderSlot();
+    }
+}
+
+async function runLanSyncTaskCore(
     plugin: PluginWithConfig,
     task: LanSyncTask,
     preview = false,
