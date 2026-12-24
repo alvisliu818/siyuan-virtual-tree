@@ -225,12 +225,19 @@ function ensureDiskSpace(dir: string, needBytes: number, where: string, marginBy
     }
 }
 
-// 内核内部目录(回收站/快照等),任何后端都不同步
+// 内核内部目录(回收站/快照等)与 Syncthing 内部路径,任何后端都不同步。
+// 对齐 lib/fs/filesystem.go IsInternal：根目录的 .stfolder、.stignore、.stversions 只在本机存在。
+// 子目录里的 .stignore 不属于内部路径（与 Syncthing 一致，仍按普通文件同步）。
 function isKernelInternalRel(rel: string): boolean {
-    const parts = rel.split("/");
+    const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!norm) return false;
+    if (norm === ".stignore") return true;
+    const parts = norm.split("/");
     if (parts.includes(".siyuan")) return true;
     // 版本归档目录只在任务本机保留，绝不能被扫描/同步到对端
     if (parts[0] === ".lansync-versions") return true;
+    // Syncthing 默认版本目录同样只在本机保留
+    if (parts[0] === ".stversions") return true;
     // Syncthing 文件夹标记目录只在任务本机存在，不能被同步到对端
     return parts[0] === ".stfolder";
 }
@@ -406,7 +413,7 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 line = line.slice(4);
             } else if (!seenDeletable && line.startsWith("(?d)")) {
                 seenDeletable = true;
-                line = line.slice(3);
+                line = line.slice(4);
             } else {
                 break;
             }
@@ -494,6 +501,25 @@ interface StignoreLoadState {
     lines: Set<string>;
 }
 
+/** 与 Syncthing lib/ignore 一致：Windows 默认用 `|` 作转义符（`\` 是路径分隔符），其它平台默认用 `\`。 */
+function stignoreDefaultEscapeChar(): string {
+    try {
+        const proc = (globalThis as any)?.process || (typeof window !== "undefined" ? (window as any).process : null);
+        return String(proc?.platform || "").toLowerCase() === "win32" ? "|" : "\\";
+    } catch {
+        return "\\";
+    }
+}
+
+function isStignoreWindowsHost(): boolean {
+    try {
+        const proc = (globalThis as any)?.process || (typeof window !== "undefined" ? (window as any).process : null);
+        return String(proc?.platform || "").toLowerCase() === "win32";
+    } catch {
+        return false;
+    }
+}
+
 function normalizeStignoreIncludePath(baseFileRel: string, includeRel: string): string | null {
     const raw = String(includeRel || "").replace(/\\/g, "/").trim();
     if (!raw || raw.startsWith("/") || /^[a-zA-Z]:/.test(raw)) return null;
@@ -534,12 +560,15 @@ async function loadStignoreInto(
         if (optional && String((e as any)?.code || "").toUpperCase() === "ENOENT") return false;
         throw new Error(`读取 ${optional ? "根目录 .stignore" : `#include 文件「${rel}」`} 失败: ${(e as Error)?.message || e}`);
     }
-    let escapeChar = "\\";
+    let escapeChar = stignoreDefaultEscapeChar();
     let escapeSeen = false;
+    let patternLineCount = 0;
     for (const rawLine of text.split(/\r?\n/)) {
         const trimmed = rawLine.trim();
         if (trimmed.startsWith("#escape")) {
             if (escapeSeen) throw new Error(`ignore 文件「${rel}」出现多个 #escape= 指令`);
+            // 对齐 Syncthing parseIgnoreFile：本文件已有普通模式后不能再改转义符
+            if (patternLineCount > 0) throw new Error(`ignore 文件「${rel}」的 #escape= 指令必须写在规则之前`);
             const m = /^#escape\s*=\s*(\S)$/.exec(trimmed);
             if (!m) throw new Error(`ignore 文件「${rel}」的 #escape= 指令格式无效: ${trimmed}`);
             escapeChar = m[1];
@@ -551,8 +580,10 @@ async function loadStignoreInto(
         state.lines.add(trimmed);
         let line = trimmed;
         if (escapeChar !== "\\") {
-            // 与 Syncthing 一致：自定义转义符时，反斜杠视为路径分隔符，转义符统一换成反斜杠
-            line = line.replace(/\\/g, "/").split(escapeChar).join("\\").split("\\\\").join("\\" + escapeChar);
+            // 与 Syncthing 一致：Windows 上把反斜杠视为路径分隔符；转义符统一换成反斜杠，
+            // 再把成对转义符还原为字面转义符（非 Windows 平台不转换路径分隔符）。
+            if (isStignoreWindowsHost()) line = line.replace(/\\/g, "/");
+            line = line.split(escapeChar).join("\\").split("\\\\").join("\\" + escapeChar);
         }
         if (line.startsWith("#include")) {
             const includeRel = line.slice("#include".length).trim();
@@ -562,6 +593,7 @@ async function loadStignoreInto(
             await loadStignoreInto(fs, root, normalized, out, state, false);
             continue;
         }
+        patternLineCount++;
         out.push(line);
     }
     return true;
@@ -1146,6 +1178,13 @@ const rootWatchSuppressUntil = new Map<string, number>();
 // 这类事件若也推进版本号,监听方会误以为远端有改动,反复全量扫描/拉取(手机上表现为一直同步中)。
 const rootWatchBaseTs = new Map<string, number>();
 const rootWatchDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+// 共享根监听失败后的自动重连（对齐 Syncthing monitorWatch：1 分钟起、指数退避、最长 1 小时）
+const rootWatchRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const rootWatchRetryPauseMs = new Map<string, number>();
+const rootWatchStartedAt = new Map<string, number>();
+const ROOT_WATCH_RETRY_MIN_MS = 60_000;
+const ROOT_WATCH_RETRY_MAX_MS = 60 * 60_000;
+let rootWatchGeneration = 0;
 // 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
 // 不应再被当成「本机新改动」推回对端,否则两端会来回触发。
 const rootWatchHolds = new Set<string>();
@@ -1243,8 +1282,13 @@ function touchRootRevision(rootId: string, fromApi = false, origin = ""): void {
 const rootWatchers = new Map<string, any>();
 
 function stopRootWatchers(): void {
+    rootWatchGeneration++;
     for (const timer of rootWatchDebounceTimers.values()) clearTimeout(timer);
     rootWatchDebounceTimers.clear();
+    for (const timer of rootWatchRetryTimers.values()) clearTimeout(timer);
+    rootWatchRetryTimers.clear();
+    rootWatchRetryPauseMs.clear();
+    rootWatchStartedAt.clear();
     rootWatchBaseTs.clear();
     for (const watcher of rootWatchers.values()) {
         try {
@@ -1283,15 +1327,65 @@ function watchServerRoots(plugin: PluginWithConfig): void {
     }
     const platform = String((window as any).process?.platform || "");
     const taskById = new Map(parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => [t.id, t] as [string, LanSyncTask]));
-    for (const root of serverRoots(plugin)) {
+    const gen = rootWatchGeneration;
+    const active = (): boolean => gen === rootWatchGeneration;
+
+    const attachRoot = (root: {id: string; name: string; abs: string}): void => {
+        if (!active()) return;
+        const rootTask = taskById.get(root.id);
+        const rootVersionDir = safeLanVersionDir(rootTask);
+        const scheduleRestart = (reason: string): void => {
+            if (!active()) return;
+            const now = Date.now();
+            let pause = rootWatchRetryPauseMs.get(root.id) || ROOT_WATCH_RETRY_MIN_MS;
+            const started = rootWatchStartedAt.get(root.id) || 0;
+            const ran = started > 0 ? now - started : 0;
+            rootWatchStartedAt.delete(root.id);
+            let next: number;
+            if (started > 0 && ran > pause) {
+                // 监听稳定运行超过当前退避间隔后再失败：重置为 1 分钟并立即重试（对齐 monitorWatch）
+                pause = ROOT_WATCH_RETRY_MIN_MS;
+                next = 0;
+            } else {
+                next = Math.max(0, pause - ran);
+                if (pause < ROOT_WATCH_RETRY_MAX_MS) pause = Math.min(ROOT_WATCH_RETRY_MAX_MS, pause * 2);
+            }
+            rootWatchRetryPauseMs.set(root.id, pause);
+            const waitText = next > 0 ? `${Math.max(1, Math.round(next / 1000))} 秒后重试` : "立即重试";
+            console.warn("[siyuan-file-editor] 局域网共享根监听失败，将自动重连:", root.name || root.id, reason, waitText);
+            recordLanSyncEvent({
+                source: "server",
+                kind: "ws",
+                taskId: root.id,
+                taskName: root.name || root.id,
+                message: "共享根文件监听失败，将自动重连",
+                detail: `${reason}；${waitText}`,
+            });
+            const oldTimer = rootWatchRetryTimers.get(root.id);
+            if (oldTimer) clearTimeout(oldTimer);
+            const timer = setTimeout(() => {
+                rootWatchRetryTimers.delete(root.id);
+                if (!active()) return;
+                attachRoot(root);
+            }, next);
+            rootWatchRetryTimers.set(root.id, timer);
+        };
         try {
-            if (!fs.statSync(root.abs).isDirectory()) continue;
-            const rootVersionDir = safeLanVersionDir(taskById.get(root.id));
+            if (!fs.statSync(root.abs).isDirectory()) throw new Error("目录不存在或不是文件夹");
             rootWatchBaseTs.set(root.id, Date.now());
-            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, (eventType: string, filename: string | Buffer | null) => {
-                if (rootWatchHolds.has(root.id)) return;
+            const onEvent = (eventType: string, filename: string | Buffer | null): void => {
+                if (!active() || rootWatchHolds.has(root.id)) return;
                 if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
-                const rel = String(filename ?? "").replace(/\\/g, "/");
+                const rel = String(filename ?? "").replace(/\\/g, "/").replace(/^\/+/, "");
+                // 任务规则/忽略规则排除的路径变化不广播给对端；根 .stignore 例外：服务端 /list 会读取它，
+                // 修改后需要推进版本号让对端重新获取清单（对齐 Syncthing 忽略文件变更触发重扫）。
+                if (rel) {
+                    if (rootTask) {
+                        if (rel !== ".stignore" && !relPathAllowed(rootTask, rel)) return;
+                    } else if (isKernelInternalRel(rel)) {
+                        return;
+                    }
+                }
                 // 思源内部目录/同步临时文件/云盘临时文件/版本归档目录的变化不广播给对端,否则会一直空转
                 if (rel && /(^|\/)(\.siyuan|\.git|node_modules|\.cache|temp|\.baiduyun\.)/i.test(rel)) return;
                 if (/(^|\/)\.(lansync-part-|syfe-lansync-)/i.test(rel)) return;
@@ -1304,9 +1398,10 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 if (pending) clearTimeout(pending);
                 rootWatchDebounceTimers.set(root.id, setTimeout(() => {
                     rootWatchDebounceTimers.delete(root.id);
-                    touchRootRevision(root.id);
+                    if (active()) touchRootRevision(root.id);
                 }, 1200));
-            });
+            };
+            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, onEvent);
             let watcher: any;
             try {
                 watcher = attach(platform === "win32" || platform === "darwin");
@@ -1314,20 +1409,30 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 watcher = attach(false);
             }
             watcher.on?.("error", (e: Error) => {
-                console.warn("[siyuan-file-editor] 局域网共享根监听失败:", root.name || root.id, e?.message || e);
+                const reason = String(e?.message || e || "监听中断");
+                console.warn("[siyuan-file-editor] 局域网共享根监听失败，将自动重连:", root.name || root.id, reason);
                 try {
                     watcher.close();
                 } catch {
                     // 忽略
                 }
                 if (rootWatchers.get(root.id) === watcher) rootWatchers.delete(root.id);
+                scheduleRestart(reason);
             });
             rootWatchers.set(root.id, watcher);
+            const wasRetrying = rootWatchRetryPauseMs.has(root.id);
+            rootWatchStartedAt.set(root.id, Date.now());
+            rootWatchRetryPauseMs.delete(root.id);
+            if (wasRetrying) {
+                // 监听中断期间可能漏掉文件变化：重连成功后推进一次版本，让客户端重新比对补漏
+                touchRootRevision(root.id);
+            }
         } catch (e) {
-            // 根目录可能还没建好;下一次保存设置/重启服务端会再试
-            console.warn("[siyuan-file-editor] 局域网共享根暂不可监听:", root.name || root.id, (e as Error)?.message || e);
+            scheduleRestart(String((e as Error)?.message || e));
         }
-    }
+    };
+
+    for (const root of serverRoots(plugin)) attachRoot(root);
 }
 
 
@@ -2036,13 +2141,28 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         const rootTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === rootId);
         const rootMarker = safeFolderMarkerName(rootTask);
         const rootVersionDir = safeLanVersionDir(rootTask);
+        // 对齐 Syncthing：.stignore 是每台设备本地生效的忽略规则，服务端共享根自己的 .stignore
+        // 与本端任务规则同样要在 /list 生效，否则本端忽略的文件仍会被列给对端并被拉走。
+        const serverStignoreRules = rootTask?.ignoreSyntax === "glob"
+            ? await loadLanStignoreRules(nativeSyncFs, abs)
+            : "";
+        const ownExclude = rootTask
+            ? (rootTask.ignoreSyntax === "glob"
+                ? [String(rootTask.excludeRules || ""), serverStignoreRules].filter(Boolean).join("\n")
+                : effectiveSyncExcludeRules(rootTask.excludeRules))
+            : "";
+        const ownAllow = rootTask
+            ? buildLanRuleAllow(String(rootTask.includeRules || ""), ownExclude, rootTask.ignoreSyntax === "glob" ? "glob" : "regex")
+            : null;
         const baseAllow = allow;
         allow = (rel: string): boolean => {
             if (isFolderMarkerRel(rel, {markerName: rootMarker})) return false;
             if (isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, rootVersionDir)) return false;
+            if (ownAllow && !ownAllow(rel)) return false;
             return baseAllow ? baseAllow(rel) : true;
         };
-        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${rawRules}`;
+        const ownRulesKey = JSON.stringify([rootTask?.ignoreSyntax || "regex", String(rootTask?.includeRules || ""), ownExclude]);
+        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${ownRulesKey}|${rawRules}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -4989,7 +5109,12 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                     } catch { /* 无本机基线时按不补齐处理 */ }
                 }
             }
-            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints, undefined, {
+            // 本机共享根自己的 .stignore 也要在 agent list 生效（对端只能看到本机实际参与同步的文件）
+            const stignoreRules = task.ignoreSyntax === "glob" ? await loadLanStignoreRules(localFs, root) : "";
+            const scanRules = stignoreRules
+                ? {...task, excludeRules: [String(task.excludeRules || ""), stignoreRules].filter(Boolean).join("\n")}
+                : task;
+            return {files: await localFs.scan(root, r => relPathAllowed(scanRules, r), hints, undefined, {
                 junctionsAsDirs: task.junctionsAsDirs === true,
                 autoNormalize: task.autoNormalize !== false,
                 keepTemporariesMs: resolveLanKeepTemporariesMs(task),
@@ -6444,7 +6569,7 @@ export function resolveLanVersionDir(task: {versionDir?: string; markerName?: st
     }
     const top = segs[0].toLowerCase();
     const marker = safeFolderMarkerName(task).toLowerCase();
-    if (top === ".siyuan" || top === ".stfolder" || top === marker) {
+    if (top === ".siyuan" || top === ".stfolder" || top === ".stignore" || top === ".stversions" || top === marker) {
         throw new Error(`版本目录不能使用系统目录或文件夹标记目录：${raw}`);
     }
     return segs.join("/");

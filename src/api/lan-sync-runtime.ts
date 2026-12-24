@@ -31,6 +31,7 @@ import {
     isLanVersionDirPath,
     resolveLanPullDelaySec,
     resolveLanProgressIntervalMs,
+    relPathAllowed,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -1455,6 +1456,13 @@ interface LiveWatch {
     /** 对端变更聚合延迟定时器与预计触发时间 */
     remotePullTimer?: ReturnType<typeof setTimeout> | null;
     remotePullAt?: number;
+    /** 本机 fs.watch 监听中断后的自动重连（参考 Syncthing monitorWatch：1 分钟起指数退避，最长 1 小时） */
+    watchRetryTimer?: ReturnType<typeof setTimeout> | null;
+    watchRetryAt?: number;
+    watchRetryPauseMs?: number;
+    watchStartedAt?: number;
+    watchError?: string;
+    watchRetries?: number;
 }
 
 /**
@@ -1591,7 +1599,7 @@ function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): voi
     });
 }
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -1603,6 +1611,9 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             lastConditionSkip: live.lastConditionSkip,
             failures: live.failures || 0,
             nextRetryAt: live.nextRetryAt || 0,
+            watchError: live.watchError,
+            watchRetryAt: live.watchRetryAt || 0,
+            watchRetries: live.watchRetries || 0,
             remoteSupported: live.remoteSupported,
             remoteError: live.remoteError,
             remoteLastCheckAt: live.remoteLastCheckAt,
@@ -1684,6 +1695,7 @@ export function stopLanSyncLiveSync(): void {
         if (live.conditionRetryTimer) clearTimeout(live.conditionRetryTimer);
         if (live.backoffTimer) clearTimeout(live.backoffTimer);
         if (live.remotePullTimer) clearTimeout(live.remotePullTimer);
+        if (live.watchRetryTimer) clearTimeout(live.watchRetryTimer);
         if (live.remoteTimer) clearInterval(live.remoteTimer);
         if (live.remoteWsReconnectTimer) clearTimeout(live.remoteWsReconnectTimer);
         if (live.remoteWs) {
@@ -1984,87 +1996,156 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
         const root = liveRootOf(task);
         const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root, failures: 0, nextRetryAt: 0};
         live.localBaseTs = Number(task.lastSyncTs) || 0;
+        // 先登记再挂监听：watch 初装失败/重试回调里要靠 liveWatches 身份校验避免已停止的旧监听复活
+        liveWatches.set(task.id, live);
 
-        if (needsLocal && fs?.watch) {
+        // 本机 fs.watch 失败/中断后的自动重连（对齐 Syncthing lib/model/folder.go monitorWatch）：
+        // 1 分钟起指数退避，最长 1 小时；监听稳定运行超过当前退避间隔后再失败则重置并立即重试。
+        const scheduleWatchRestart = (reason: string): void => {
+            if (!needsLocal || !fs?.watch) return;
+            if (live.watchRetryTimer) return;
+            const now = Date.now();
+            let pause = live.watchRetryPauseMs || 60_000;
+            const started = live.watchStartedAt || 0;
+            const ran = started > 0 ? now - started : 0;
+            live.watchStartedAt = 0;
+            let next: number;
+            if (started > 0 && ran > pause) {
+                pause = 60_000;
+                next = 0;
+            } else {
+                next = Math.max(0, pause - ran);
+                if (pause < 60 * 60_000) pause = Math.min(60 * 60_000, pause * 2);
+            }
+            live.watchRetryPauseMs = pause;
+            live.watchRetries = (live.watchRetries || 0) + 1;
+            live.watchRetryAt = now + next;
+            live.watchError = reason;
+            liveErrors.set(task.id, `本机文件监听中断，将自动重连: ${reason}`);
+            const waitText = next > 0 ? `${Math.max(1, Math.round(next / 1000))} 秒后重试` : "立即重试";
+            recordLanSyncEvent({
+                source: "client",
+                kind: "ws",
+                taskId: task.id,
+                taskName: task.name || task.id,
+                message: "本机文件监听中断，将自动重连",
+                detail: `${reason}；${waitText}`,
+            });
+            console.warn("[siyuan-file-editor] 局域网实时同步监听失败，将自动重连:", task.name || task.id, reason, waitText);
+            live.watchRetryTimer = setTimeout(() => {
+                live.watchRetryTimer = null;
+                live.watchRetryAt = 0;
+                if (liveWatches.get(task.id) !== live) return;
+                attachLocalWatcher();
+            }, next);
+        };
+
+        const attachLocalWatcher = (): void => {
+            if (!needsLocal || !fs?.watch) return;
+            if (liveWatches.get(task.id) !== live) return;
             try {
-                if (!fs.statSync(root).isDirectory()) {
-                    liveErrors.set(task.id, `目录不存在: ${root}`);
-                } else {
-                    const schedule = (filename: string | Buffer | null, eventType = "change"): void => {
-                        // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
-                        // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
-                        if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                if (!fs.statSync(root).isDirectory()) throw new Error(`目录不存在: ${root}`);
+                const schedule = (filename: string | Buffer | null, eventType = "change"): void => {
+                    // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
+                    // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
+                    if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                    const eventPath = filename ? String(filename).replace(/\\/g, "/").replace(/^\/+/, "") : "";
+                    if (eventPath) {
                         // 自定义 MarkerName 的标记目录只在本机使用，不同步；其中的文件变动不应触发同步
-                        if (filename) {
-                            let markerName = ".stfolder";
-                            try { markerName = resolveFolderMarkerName(task); } catch { /* 非法配置交给 runLanSyncTask 报错 */ }
-                            const eventPath = String(filename).replace(/\\/g, "/").replace(/^\/+/, "");
-                            if (eventPath === markerName || eventPath.startsWith(markerName + "/")) return;
-                            // 版本归档目录（默认或任务自定义）只在本机保留，写入/清理历史版本不触发同步
-                            if (isLanVersionDirPath(eventPath, task)) return;
-                        }
-                        if (isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
-                        if ((live.nextRetryAt || 0) > Date.now()) {
-                            // 失败退避中：记下本次事件但不重置退避计时，到点由退避定时器统一重试。
-                            live.lastEventAt = Date.now();
-                            live.lastEventPath = String(filename || "");
-                            live.backoffReason = live.backoffReason || "local";
-                            return;
-                        }
+                        let markerName = ".stfolder";
+                        try { markerName = resolveFolderMarkerName(task); } catch { /* 非法配置交给 runLanSyncTask 报错 */ }
+                        if (eventPath === markerName || eventPath.startsWith(markerName + "/")) return;
+                        // 版本归档目录（默认或任务自定义）只在本机保留，写入/清理历史版本不触发同步
+                        if (isLanVersionDirPath(eventPath, task)) return;
+                        // 任务黑名单/忽略规则排除的路径不触发同步（对齐 Syncthing watcher 的 ignores）；
+                        // 根 .stignore 例外：修改忽略规则后必须重新扫描让新规则生效。
+                        if (eventPath !== ".stignore" && !relPathAllowed(task, eventPath)) return;
+                    }
+                    if (eventPath !== ".stignore" && isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
+                    if ((live.nextRetryAt || 0) > Date.now()) {
+                        // 失败退避中：记下本次事件但不重置退避计时，到点由退避定时器统一重试。
                         live.lastEventAt = Date.now();
                         live.lastEventPath = String(filename || "");
-                        recordLanSyncEvent({
-                            source: "client",
-                            kind: "local",
-                            taskId: task.id,
-                            taskName: task.name || task.id,
-                            message: "检测到本机文件变化",
-                            detail: live.lastEventPath || undefined,
-                        });
-                        if (live.timer) clearTimeout(live.timer);
-                        // 本机变化防抖秒数可配置（参考 Syncthing FSWatcherDelayS）；缺省 3.5 秒
-                        const rawDelay = task.watcherDelaySec;
-                        const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
-                            ? 3.5
-                            : Math.max(0, Number(rawDelay) || 0);
-                        // 防抖被连续事件不断重置时，FSWatcherTimeoutS 到点强制触发，避免一直不同步
-                        if (!live.firstEventAt) live.firstEventAt = Date.now();
-                        const maxDelayMs = resolveLanWatcherTimeoutMs(task, delaySec);
-                        const remainingMs = Math.max(0, live.firstEventAt + maxDelayMs - Date.now());
-                        const waitMs = Math.max(0, Math.min(delaySec * 1000, remainingMs));
-                        live.timer = setTimeout(() => {
-                            live.timer = null;
-                            live.firstEventAt = 0;
-                            void runLiveSync(task.id, "local");
-                        }, waitMs);
-                    };
-                    // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
-                    const platform = (window as any).process?.platform || "";
-                    try {
-                        live.watcher = fs.watch(root, {recursive: platform === "win32" || platform === "darwin"}, (eventType: string, filename: string | Buffer | null) => schedule(filename, eventType));
-                    } catch {
-                        live.watcher = fs.watch(root, {recursive: false}, (eventType: string, filename: string | Buffer | null) => schedule(filename, eventType));
+                        live.backoffReason = live.backoffReason || "local";
+                        return;
                     }
-                    console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
+                    live.lastEventAt = Date.now();
+                    live.lastEventPath = String(filename || "");
+                    recordLanSyncEvent({
+                        source: "client",
+                        kind: "local",
+                        taskId: task.id,
+                        taskName: task.name || task.id,
+                        message: "检测到本机文件变化",
+                        detail: live.lastEventPath || undefined,
+                    });
+                    if (live.timer) clearTimeout(live.timer);
+                    // 本机变化防抖秒数可配置（参考 Syncthing FSWatcherDelayS）；缺省 3.5 秒
+                    const rawDelay = task.watcherDelaySec;
+                    const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
+                        ? 3.5
+                        : Math.max(0, Number(rawDelay) || 0);
+                    // 防抖被连续事件不断重置时，FSWatcherTimeoutS 到点强制触发，避免一直不同步
+                    if (!live.firstEventAt) live.firstEventAt = Date.now();
+                    const maxDelayMs = resolveLanWatcherTimeoutMs(task, delaySec);
+                    const remainingMs = Math.max(0, live.firstEventAt + maxDelayMs - Date.now());
+                    const waitMs = Math.max(0, Math.min(delaySec * 1000, remainingMs));
+                    live.timer = setTimeout(() => {
+                        live.timer = null;
+                        live.firstEventAt = 0;
+                        void runLiveSync(task.id, "local");
+                    }, waitMs);
+                };
+                // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
+                const platform = (window as any).process?.platform || "";
+                const attach = (recursive: boolean): any => fs.watch(root, {recursive}, (eventType: string, filename: string | Buffer | null) => schedule(filename, eventType));
+                let watcher: any;
+                try {
+                    watcher = attach(platform === "win32" || platform === "darwin");
+                } catch {
+                    watcher = attach(false);
                 }
+                watcher.on?.("error", (e: Error) => {
+                    const reason = String(e?.message || e || "监听中断");
+                    try {
+                        watcher.close();
+                    } catch {
+                        // 忽略
+                    }
+                    if (live.watcher === watcher) live.watcher = null;
+                    scheduleWatchRestart(reason);
+                });
+                live.watcher = watcher;
+                const recovered = !!live.watchError;
+                live.watchStartedAt = Date.now();
+                live.watchError = undefined;
+                live.watchRetryAt = 0;
+                if (recovered) {
+                    liveErrors.delete(task.id);
+                    // 监听恢复后补扫一轮，弥补中断期间可能漏掉的改动（对齐 Syncthing watch 错误后的扫描）
+                    void runLiveSync(task.id, "local");
+                }
+                console.log("[siyuan-file-editor] 局域网实时同步监听:", task.name || task.id, root);
             } catch (e) {
-                liveErrors.set(task.id, String((e as Error)?.message || e));
-                console.warn("[siyuan-file-editor] 局域网实时同步无法监听:", task.name || task.id, e);
+                scheduleWatchRestart(String((e as Error)?.message || e));
             }
-        }
+        };
+        attachLocalWatcher();
 
         if (needsRemote) startRemoteRevisionPoll(task, live);
         // 只要有任一方向的实时能力就保留条目;runLiveSync 会再按任务方向处理
-        if (live.watcher || live.remoteTimer) liveWatches.set(task.id, live);
-        if (live.watcher || live.remoteTimer) {
+        if (live.watcher || live.remoteTimer || live.watchRetryTimer) {
             recordLanSyncEvent({
                 source: "client",
                 kind: "ws",
                 taskId: task.id,
                 taskName: task.name || task.id,
                 message: "实时监听已启动",
-                detail: `${live.watcher ? "fs.watch" : "无本机监听"}${live.remoteTimer ? " + 对端通知" : ""}`,
+                detail: `${live.watcher ? "fs.watch" : (live.watchRetryTimer ? "本机监听重连中" : "无本机监听")}${live.remoteTimer ? " + 对端通知" : ""}`,
             });
+        } else {
+            // 双向/推送任务既没有本机 fs.watch 也没有对端轮询/重连安排：无需保留空条目
+            if (liveWatches.get(task.id) === live) liveWatches.delete(task.id);
         }
     }
 }
