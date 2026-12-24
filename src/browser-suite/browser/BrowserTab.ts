@@ -8,7 +8,7 @@ import type { HistoryStore } from "../storage/historyStore";
 import type { BookmarksStore } from "../storage/bookmarksStore";
 import type { SettingsStore } from "../storage/settingsStore";
 import type { AnnotationStore } from "../storage/annotationStore";
-import { AnnotationController, type AnnCreatePayload } from "./annotation";
+import { AnnotationController, isAnnotatablePageUrl, type AnnCreatePayload } from "./annotation";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { clipToSiYuan } from "./excerpt";
 import { EDGE_UA } from "../extensions/edgeStore";
@@ -2066,7 +2066,7 @@ export class BrowserTab {
     private async showAnnotationMenu(x?: number, y?: number): Promise<void> {
         if (!this.annotation) return;
         const url = this.controller.getCurrentUrl();
-        if (!url || !/^https?:\/\//i.test(url)) return;
+        if (!url || !isAnnotatablePageUrl(url)) return;
         // 读页内选区（宿主无法直接感知 guest 选区）
         let selText = "";
         try {

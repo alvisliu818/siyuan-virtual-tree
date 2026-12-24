@@ -418,7 +418,7 @@ export default class BrowserPlugin extends Plugin {
             const el = target.closest('a[href*="#syann="], [data-href*="#syann="]') as HTMLElement | null;
             if (!el) return;
             const href = el.getAttribute("data-href") || el.getAttribute("href") || "";
-            if (!href || !/^https?:\/\//i.test(href) || !href.includes("#syann=")) return;
+            if (!href || !/^(?:https?|file):\/\//i.test(href) || !href.includes("#syann=")) return;
             e.preventDefault();
             e.stopImmediatePropagation();
             const tab = this.getActiveBrowserTab();

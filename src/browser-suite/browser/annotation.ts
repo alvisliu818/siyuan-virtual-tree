@@ -4,6 +4,29 @@ import type { BrowserSettings, IWebviewTag } from "../types";
 import { AnnotationStore, type AnnotationPageInfo } from "../storage/annotationStore";
 import annotationScriptSource from "../assets/annotationScript.js";
 
+/** 可作为标注目标页面的 URL：普通网页 + 插件内浏览器打开的本地 file:// HTML/文档 */
+export function isAnnotatablePageUrl(url: string): boolean {
+    const raw = String(url || "").trim();
+    if (!raw) return false;
+    try {
+        const proto = new URL(raw).protocol;
+        return proto === "http:" || proto === "https:" || proto === "file:";
+    } catch {
+        return /^(https?|file):\/\//i.test(raw);
+    }
+}
+
+/** 本地文件页面在标注文档目录里归到「本地文件」分组；其它按域名分组 */
+function annotationDomainForUrl(url: string): string {
+    try {
+        const u = new URL(url);
+        if (u.protocol === "file:") return "本地文件";
+        return u.hostname || "";
+    } catch {
+        return "";
+    }
+}
+
 /**
  * 网页标注：选中文字 → 悬浮小气泡点「标注」→ 在思源生成/追加标注块。
  *
@@ -614,7 +637,7 @@ export class AnnotationController {
     /** 右键「在此处添加位置标注」：在右键点生成页内草稿点并弹出标注窗口 */
     async beginPointAnnotation(webview: IWebviewTag, url: string, title: string, clientX: number, clientY: number): Promise<void> {
         try {
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             if (!this.getSettings().annotationNotebook) {
                 showMessage(this.i18n.annotationNotebookRequired || "请先在插件设置中选择标注保存笔记本", 4000, "error");
                 return;
@@ -710,7 +733,7 @@ export class AnnotationController {
         pos: { x: number; y: number },
         payload: AnnPointPayload & { created?: number },
     ): Promise<AnnItem> {
-        if (!/^https?:\/\//i.test(url)) throw new Error("仅支持网页标注");
+        if (!isAnnotatablePageUrl(url)) throw new Error("仅支持网页或本地 HTML 标注");
         const s = this.getSettings();
         if (!s.annotationNotebook) throw new Error(this.i18n.annotationNotebookRequired || "请先在插件设置中选择标注保存笔记本");
         const x = Number(pos?.x), y = Number(pos?.y);
@@ -806,7 +829,7 @@ export class AnnotationController {
     /** 地址栏 ✎ 菜单「本页标注列表」→ 轻量浮动窗列出本页全部标注（可固定、点条目跳转） */
     async openListFloat(webview: IWebviewTag, url: string): Promise<void> {
         try {
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             const urlKey = AnnotationStore.normalizeKey(url);
             this.webviews.set(urlKey, webview);
             let items = this.pageCache.get(urlKey);
@@ -992,7 +1015,7 @@ export class AnnotationController {
     /** dom-ready 注入页内脚本并恢复本页标注高亮 */
     async onPageReady(webview: IWebviewTag, url: string, title: string): Promise<void> {
         try {
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             let items: AnnItem[] = [];
             const urlKey = AnnotationStore.normalizeKey(url);
             const page = this.store.find(urlKey);
@@ -1049,7 +1072,7 @@ export class AnnotationController {
     private async refreshNotes(webview: IWebviewTag): Promise<void> {
         try {
             const url = String((webview as any).getURL?.() || "");
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             const urlKey = AnnotationStore.normalizeKey(url);
             const page = this.store.find(urlKey);
             if (!page?.docId) return;
@@ -1069,7 +1092,7 @@ export class AnnotationController {
     async create(webview: IWebviewTag, url: string, title: string, payload: AnnCreatePayload): Promise<void> {
         const i18n = this.i18n;
         try {
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             const s = this.getSettings();
             if (!s.annotationNotebook) {
                 showMessage(i18n.annotationNotebookRequired || "请先在插件设置中选择标注保存笔记本", 4000, "error");
@@ -1320,7 +1343,7 @@ export class AnnotationController {
                          payload: { id?: string; rect?: { x: number; y: number; w: number; h: number } }): Promise<void> {
         const i18n = this.i18n;
         try {
-            if (!/^https?:\/\//i.test(url)) return;
+            if (!isAnnotatablePageUrl(url)) return;
             const rect = payload?.rect;
             if (!rect || rect.w < 10 || rect.h < 10) return;
             // 宿主侧截屏(视口坐标;遮罩已在页内移除,不会截进图里)
@@ -1328,9 +1351,8 @@ export class AnnotationController {
             const img: any = await (webview as any).capturePage(vrect);
             const dataUrl = typeof img?.toDataURL === "function" ? String(img.toDataURL()) : String(img?.dataURL || "");
             if (!dataUrl.startsWith("data:image/png;base64,")) throw new Error("截屏失败");
-            let domain = "";
-            try { domain = new URL(url).hostname; } catch {}
-            const shot = await this.uploadShot(dataUrl, domain);
+            let domain = annotationDomainForUrl(url);
+            const shot = await this.uploadShot(dataUrl, url.startsWith("file:") ? "local" : domain);
             const urlKey = AnnotationStore.normalizeKey(url);
             const reId = String(payload?.id || "");
             if (reId) {
@@ -1460,10 +1482,11 @@ export class AnnotationController {
     /** 顶层块是否文档元信息（来源 / 创建于） */
     private static isDocMetaRow(row: any): boolean {
         const t = String(row?.content || "").trim();
+        const hasSourceLink = /(?:https?|file):\/\//i.test(t);
         if (row?.type === "l") {
-            return t.length < 200 && /来源/.test(t) && (/创建于/.test(t) || /https?:\/\//.test(t));
+            return t.length < 200 && /来源/.test(t) && (/创建于/.test(t) || hasSourceLink);
         }
-        return (/^来源[：:\s]/.test(t) && /https?:\/\//.test(t)) || /^创建于\s*\d{4}-\d{2}-\d{2}/.test(t);
+        return (/^来源[：:\s]/.test(t) && hasSourceLink) || /^创建于\s*\d{4}-\d{2}-\d{2}/.test(t);
     }
 
     /**
@@ -1548,8 +1571,7 @@ export class AnnotationController {
 
     /** 定位/创建页面标注文档（存放路径 → 域名 → 页面标题） */
     private async ensurePageDoc(url: string, urlKey: string, title: string, s: BrowserSettings): Promise<AnnotationPageInfo | null> {
-        let domain = "";
-        try { domain = new URL(url).hostname; } catch {}
+        const domain = annotationDomainForUrl(url);
         const docTitle = this.safeTitle(title || domain || urlKey);
         const parentPath = (s.annotationParentPath || "/网页标注").trim() || "/网页标注";
         const hpath = joinPath(parentPath, domain, docTitle);

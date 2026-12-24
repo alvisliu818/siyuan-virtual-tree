@@ -41,6 +41,8 @@ export class AnnotationStore {
     static normalizeKey(url: string): string {
         try {
             const u = new URL(url);
+            // file:// 的 origin 是 "null"，不能用于 key（会丢盘符）；直接用协议 + 路径 + 查询
+            if (u.protocol === "file:") return "file://" + u.pathname + u.search;
             return u.origin + u.pathname + u.search;
         } catch {
             return url.split("#")[0];
