@@ -160,6 +160,16 @@ function isIncompleteDownload(e: unknown): boolean {
  * 注意只认真正的传输层故障。401/403/404、单文件超限、哈希不一致等
  * 都不是瞬时错误,仍按原逻辑跳过或报错。
  */
+/**
+ * 旧版移动端删除 shared:// 下的「文件」时误走目录接口,报 Path is not a directory。
+ * 这类错误只影响该单个远端文件删除,不是网络故障;先跳过保留基线,等对端更新插件后自动重试,
+ * 不能让整轮同步在最后几个文件处被 502 中断。
+ */
+function isLegacyRemoteSharedFileDeleteError(e: unknown): boolean {
+    const msg = String((e as any)?.message || e || "");
+    return /\bdelete\b[\s\S]*读取共享文件夹目录[\s\S]*Path is not a directory/i.test(msg);
+}
+
 export function isTransientSyncError(e: unknown): boolean {
     const err = e as any;
     const code = String(err?.code || "");
@@ -6160,8 +6170,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         report.deletedRemote.push(rel);
                         commit(rel, null);
                     } catch (e) {
-                        if (isTransientSyncError(e)) throw e;
-                        skipRel(rel, `镜像本机删除远端失败: ${(e as Error)?.message || e}`);
+                        if (isLegacyRemoteSharedFileDeleteError(e)) {
+                            skipRel(rel, `对端旧版插件无法删除共享文件（更新对端插件后会自动重试）: ${(e as Error)?.message || e}`);
+                        } else {
+                            if (isTransientSyncError(e)) throw e;
+                            skipRel(rel, `镜像本机删除远端失败: ${(e as Error)?.message || e}`);
+                        }
                         if (b) commit(rel, refresh(b));
                     }
                 } else {
@@ -6495,8 +6509,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                             commit(rel, null);
                             if (remoteId) await onRemoteDeleted?.(rel, String(remoteId));
                         } catch (e) {
-                            if (isTransientSyncError(e)) throw e;
-                            skipRel(rel, `删除远端失败: ${(e as Error)?.message || e}`);
+                            if (isLegacyRemoteSharedFileDeleteError(e)) {
+                                skipRel(rel, `对端旧版插件无法删除共享文件（更新对端插件后会自动重试）: ${(e as Error)?.message || e}`);
+                            } else {
+                                if (isTransientSyncError(e)) throw e;
+                                skipRel(rel, `删除远端失败: ${(e as Error)?.message || e}`);
+                            }
                             commit(rel, refresh(b));
                         }
                     } else {

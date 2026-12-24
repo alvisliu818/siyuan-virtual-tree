@@ -631,11 +631,14 @@ export async function moveEntry(src: string, destDir: string, isDir: boolean): P
         return dest;
     }
     // 共享文件夹:两端都在共享文件夹内走 rename;跨后端(工作空间/系统目录 ↔ 共享文件夹)用 复制+删源
+    // 跨后端移动文件必须走 copyFile:copyTree 会先 readDir(src),对文件调用共享/内核目录接口会报
+    // “Path is not a directory”(曾导致手机端把共享文件移入回收站/同步远端删除整轮失败)。
     if (isSharedStoragePath(src) || isSharedStoragePath(dest)) {
         if (isSharedStoragePath(src) && isSharedStoragePath(dest)) {
             await sharedRename(src, dest);
         } else {
-            await copyTree(src, dest);
+            if (isDir) await copyTree(src, dest);
+            else await copyFile(src, dest);
             await removeFile(src);
         }
         return dest;
@@ -645,7 +648,8 @@ export async function moveEntry(src: string, destDir: string, isDir: boolean): P
     } else if (!isKernelPath(src) && !isKernelPath(dest)) {
         await nativeRenameFile(src, dest);
     } else {
-        await copyTree(src, dest);
+        if (isDir) await copyTree(src, dest);
+        else await copyFile(src, dest);
         await removeFile(src);
     }
     return dest;
