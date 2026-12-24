@@ -26,7 +26,7 @@ export interface LanPeer {
     port: number;
     roots: LanPeerRoot[];
     lastSeen: number;
-    /** 是否开启 LocalSend 风格临时文件接收 */
+    /** 是否开启局域网临时文件接收 */
     tempEnabled?: boolean;
     /** 临时传送专用令牌（仅对端开启接收时随 UDP 广播，与服务端同步令牌隔离） */
     tempToken?: string;

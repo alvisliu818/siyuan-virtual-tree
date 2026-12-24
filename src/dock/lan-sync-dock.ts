@@ -442,7 +442,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel syfe-toolbar__edge-start" data-action="links" aria-label="连接方式(切换/新增)" data-position="north">
                         <svg><use xlink:href="#iconLink"></use></svg>
                     </span>
-                    <span class="block__icon ariaLabel" data-action="temp" aria-label="临时传送（LocalSend 风格，发送/接收文件）" data-position="north">
+                    <span class="block__icon ariaLabel" data-action="temp" aria-label="局域网临时传送（发送/接收文件）" data-position="north">
                         <svg><use xlink:href="#iconSend"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="send" aria-label="发送文件/文件夹到设备" data-position="north">

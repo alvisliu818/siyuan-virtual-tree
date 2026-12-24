@@ -1,4 +1,4 @@
-// 局域网临时文件传送（LocalSend 风格）
+// 局域网临时文件传送
 //
 // 与「局域网同步 / 主动发送到共享根」不同：临时传送不需要配对共享根、不写同步基线，
 // 接收端显式开启「允许临时接收」后，在 UDP 发现包里广播一个独立的临时令牌；
@@ -350,7 +350,7 @@ function emitTempChanged(plugin: any, id: string, kind: string, state?: LanTempI
     if (kind === "offer" && state && !tempUiState.count) {
         try {
             const count = state.files.length;
-            showMessage(`收到来自「${state.senderName || "局域网设备"}」的临时文件请求（${count} 个文件），请打开局域网同步 → 临时传送处理`, 7000, "info");
+            showMessage(`收到来自「${state.senderName || "局域网设备"}」的临时文件请求（${count} 个文件），请打开局域网同步 →「局域网临时传送」处理`, 7000, "info");
         } catch { /* 忽略 */ }
     }
     void plugin;
@@ -1187,7 +1187,7 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number)
     }
 }
 
-/** 把本地文件/文件夹临时发送给已开启临时接收的对端（LocalSend 风格，无需配对共享根）。 */
+/** 把本地文件/文件夹临时发送给已开启临时接收的对端（无需配对共享根）。 */
 export async function lanTempSendPaths(
     conn: LanTempConnection,
     paths: string[],

@@ -56,7 +56,7 @@ export const GIT_DOCK_TYPE = "siyuan-file-editor-git-dock";
 // 侧边栏「OneDrive 同步」面板(任务状态/进度/手动同步/预览差异)
 export const OD_SYNC_DOCK_TYPE = "siyuan-file-editor-od-sync-dock";
 export const LAN_SYNC_DOCK_TYPE = "siyuan-file-editor-lan-sync-dock";
-// 侧边栏「局域网收发」面板（LocalSend 风格：添加文件/文件夹监控修改与发送记录、临时收发）
+// 侧边栏「局域网收发」面板（局域网临时发送/接收、文件与文件夹监控、发送记录）
 export const LAN_TRANSFER_DOCK_TYPE = "siyuan-file-editor-lan-transfer-dock";
 // 侧边栏「局域网设备」面板（UDP 发现本机与同网段设备、经转发接入的移动端）
 export const LAN_DEVICES_DOCK_TYPE = "siyuan-file-editor-lan-devices-dock";

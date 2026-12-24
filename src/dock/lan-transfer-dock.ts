@@ -1,4 +1,4 @@
-// 侧栏「局域网收发」面板（LocalSend 风格，常驻侧栏）。
+// 侧栏「局域网收发」面板（常驻侧栏）。
 //
 // 发送侧：可添加任意文件/文件夹作为监控来源，面板定时扫描并感知文件是否修改；
 // 每个文件单独记录发送状态（未发送 / 已发送 / 已修改·待重发），发送成功后落盘记录，
@@ -163,7 +163,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     logo: {icon: LAN_TRANSFER_ICON_ID, text: "局域网收发"},
                     className: "syfe-odsync__toolbar syfe-lantransfer__toolbar",
                     buttons: `
-                    <span class="block__icon ariaLabel" data-action="open-temp" aria-label="打开临时传送对话框" data-position="north">
+                    <span class="block__icon ariaLabel" data-action="open-temp" aria-label="打开局域网临时传送对话框" data-position="north">
                         <svg><use xlink:href="#iconUpload"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="扫描文件并刷新" data-position="north">

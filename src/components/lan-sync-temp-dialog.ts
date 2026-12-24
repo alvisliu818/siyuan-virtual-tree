@@ -1,4 +1,4 @@
-// 局域网临时文件传送（LocalSend 风格）对话框：附近设备/手动连接码、发送进度、
+// 局域网临时文件传送对话框：附近设备/手动连接码、发送进度、
 // 接收开关与目录设置、待确认请求的接受/拒绝、接收进度与会话记录。
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
@@ -125,7 +125,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const startedAt = Date.now();
 
     const dialog = new Dialog({
-        title: "局域网临时传送（LocalSend 风格）",
+        title: "局域网临时传送",
         width: "720px",
         content: `
 <div class="b3-dialog__content syfe-lantemp">
@@ -167,7 +167,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">接收设置</div>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-recv-enabled" /> 允许附近设备临时发送文件到本机</label>
-            <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-auto-accept" /> 自动接收（跳过每次确认，类似 LocalSend 快速保存）</label>
+            <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-auto-accept" /> 自动接收（跳过每次确认，直接保存到接收目录）</label>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-dir" placeholder="接收目录：留空默认 电脑端系统下载目录 / 移动端 shared://Download，可填绝对路径或 shared://…" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-savedir">保存目录</button>
@@ -195,8 +195,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     <button class="b3-button b3-button--text" id="syfe-lantemp-send">发送</button>
 </div>`,
     });
-    markDialogHost(dialog, "lanTemp", "局域网临时传送（LocalSend 风格）");
-    decorateDialogHost(plugin, dialog, {title: "局域网临时传送（LocalSend 风格）", factoryId: "lanTemp"});
+    markDialogHost(dialog, "lanTemp", "局域网临时传送");
+    decorateDialogHost(plugin, dialog, {title: "局域网临时传送", factoryId: "lanTemp"});
 
     const root = dialog.element;
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;

@@ -353,7 +353,7 @@ export interface EditorConfig {
     lanSyncPort: number;             // 服务端监听端口
     lanSyncDeviceName: string;       // 局域网发现里显示的本机名称(空 = 用主机名)
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
-    lanTempReceiveEnabled: boolean; // 局域网临时传送（LocalSend 风格）允许附近设备发送文件到本机
+    lanTempReceiveEnabled: boolean; // 局域网临时传送允许附近设备发送文件到本机
     lanTempAutoAccept: boolean;     // 临时传送自动接收，跳过每次确认
     lanTempReceiveDir: string;      // 临时传送接收目录（空 = 电脑端系统下载目录 / 移动端 shared://Download）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）

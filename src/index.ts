@@ -12492,7 +12492,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openLanSendDialog(this as any, {initialPath: path, isDir});
     }
 
-    /** 局域网临时传送（LocalSend 风格）：发送/接收文件，无需配对共享根 */
+    /** 局域网临时传送：发送/接收文件，无需配对共享根 */
     openLanTempDialog(tab?: "send" | "receive", initialPaths?: string[]): void {
         openLanTempDialog(this as any, {tab, initialPaths});
     }
@@ -16024,7 +16024,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempReceiveDirInput.className = "b3-text-field";
         this.lanTempReceiveDirInput.type = "text";
         this.lanTempReceiveDirInput.placeholder = "(留空 = 电脑端系统下载目录 / 移动端 shared://Download)";
-        addRow("lanSync", "临时接收目录", "局域网临时传送（LocalSend 风格）收到文件的保存文件夹;留空使用默认目录:电脑端为系统下载目录(Downloads),移动端为共享目录的下载目录(shared://Download);也可填 /data/...、系统绝对路径或 shared://…", this.lanTempReceiveDirInput);
+        addRow("lanSync", "临时接收目录", "局域网临时传送收到文件的保存文件夹;留空使用默认目录:电脑端为系统下载目录(Downloads),移动端为共享目录的下载目录(shared://Download);也可填 /data/...、系统绝对路径或 shared://…", this.lanTempReceiveDirInput);
 
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
