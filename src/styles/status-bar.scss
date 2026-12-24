@@ -1,0 +1,14 @@
+/* ===== 底部状态栏圆点公共样式 ===== */
+/* 状态栏圆点统一用盒模型绘制，不依赖字体字形（●）的基线与字形中心，避免垂直偏移；
+   保存状态、局域网同步、插件运行情况等状态栏圆点共用此基础类。 */
+.syfe-status-dot {
+    flex: none;
+    display: block;
+    align-self: center;
+    box-sizing: border-box;
+    border-radius: 50%;
+    margin: 0;
+    padding: 0;
+    line-height: 0;
+    vertical-align: middle;
+}

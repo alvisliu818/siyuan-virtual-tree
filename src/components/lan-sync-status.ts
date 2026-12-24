@@ -285,7 +285,7 @@ export function initLanSyncStatus(plugin: any): void {
     item.removeAttribute("title");
 
     dot = document.createElement("span");
-    dot.className = "syfe-lanstatus__dot";
+    dot.className = "syfe-lanstatus__dot syfe-status-dot";
     label = document.createElement("span");
     label.className = "syfe-lanstatus__label";
     label.textContent = "局域网待同步";

@@ -916,7 +916,7 @@ export function initRuntimeStatus(plugin: Plugin): void {
     statusItem.setAttribute("aria-label", "插件运行情况");
 
     statusDot = document.createElement("span");
-    statusDot.className = "syfe-runtime-status__dot";
+    statusDot.className = "syfe-runtime-status__dot syfe-status-dot";
     statusLabel = document.createElement("span");
     statusLabel.className = "syfe-runtime-status__label";
     statusItem.append(statusDot, statusLabel);

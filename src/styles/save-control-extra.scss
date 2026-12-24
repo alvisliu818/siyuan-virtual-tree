@@ -26,9 +26,8 @@
     background: var(--b3-list-hover, rgba(127, 127, 127, .14));
 }
 .syfe-savestatus__dot {
-    display: inline-block;
-    line-height: 1;
-    transition: color .15s ease;
+    background: currentColor;
+    transition: background-color .15s ease, color .15s ease;
 }
 
 .syfe-savecolor {

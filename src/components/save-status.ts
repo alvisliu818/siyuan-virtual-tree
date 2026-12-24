@@ -110,6 +110,10 @@ export function refreshSaveStatus(plugin: any): void {
     if (!settings.enabled) pop?.hide();
     statusItem.dataset.tone = pending ? "pending" : "saved";
     statusDot.style.color = pending ? settings.pendingColor : settings.savedColor;
+    // 保持原有视觉尺寸：设置项是图标字号，圆点实际直径取其一半（默认 16 -> 8px，与其它状态栏圆点一致）
+    const dotPx = Math.max(4, Math.round(settings.iconSizePx / 2));
+    statusDot.style.width = `${dotPx}px`;
+    statusDot.style.height = `${dotPx}px`;
     statusDot.style.fontSize = `${settings.iconSizePx}px`;
     statusItem.style.color = statusDot.style.color;
 
@@ -323,8 +327,7 @@ export function initSaveStatus(plugin: any): void {
     item.removeAttribute("title");
 
     const dot = document.createElement("span");
-    dot.className = "syfe-savestatus__dot";
-    dot.textContent = "●";
+    dot.className = "syfe-savestatus__dot syfe-status-dot";
     item.appendChild(dot);
 
     item.addEventListener("click", () => openUnsavedListDialog(plugin));
