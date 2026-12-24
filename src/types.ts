@@ -364,6 +364,8 @@ export interface EditorConfig {
     lanSyncAutoMinutes: number;      // 局域网任务默认自动同步间隔(分钟);任务自身 autoMinutes>0 优先;0 关闭
     lanSyncAutoSwitch: boolean;      // 旧地址连接失败时自动在当前网段搜索并切换地址(默认开)
     lanSyncAutoConnect: boolean;     // 启动/换网时自动连接局域网同步(启动服务端、重连隧道、搜索并切换地址,默认开)
+    /** 全局强制启动/停止自动与实时同步（对应 Syncthing Android 强制开关；空 = 按任务条件；手动同步不受影响） */
+    lanSyncForceMode?: "" | "force-start" | "force-stop";
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -945,6 +947,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncAutoMinutes: 1,           // 默认自动局域网同步间隔(分钟)
     lanSyncAutoSwitch: true,         // 换热点/换 Wi-Fi 后自动扫描同网段并切换地址
     lanSyncAutoConnect: true,        // 启动/换网时自动连接局域网同步
+    lanSyncForceMode: "",            // 全局强制启动/停止自动同步（空 = 按任务条件）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

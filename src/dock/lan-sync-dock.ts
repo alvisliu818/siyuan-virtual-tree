@@ -27,6 +27,8 @@ import {
     getLanSyncState,
     getLanSyncStates,
     getLanSyncLiveStatus,
+    getLanRunConditionSkip,
+    getLanSyncForceMode,
     isLanTaskRunning,
     pauseLanSyncTask,
     previewLanSync,
@@ -607,10 +609,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
                 const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
+                const forceMode = getLanSyncForceMode(plugin);
+                const forceLabel = forceMode === "force-start" ? "强制启动" : (forceMode === "force-stop" ? "强制停止" : "");
                 const summaryText = [
                     `${tasks.length} 个任务`,
                     auto ? `自动 ${auto}` : "",
                     live ? `实时 ${live}` : "",
+                    forceLabel ? `全局${forceLabel}` : "",
                     running ? `同步中 ${running}` : (latest ? `最近 ${relativeTime(latest)}` : ""),
                 ].filter(Boolean).join(" · ");
                 // 自绘下拉打开时先保留触发条(弹层锚点),否则全量重绘会把锚点移走导致菜单悬空;
@@ -619,6 +624,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
+                       ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}</span>
                        <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                        ${linkStore.links.length >= 2 ? renderCompactSelect({
@@ -756,6 +762,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const shownRows = shownSource.slice(-(drRunning ? 40 : 30)).reverse();
                     const batchSkips = Array.from(new Set(shownSource.filter(r => r.cls === "skip").map(r => r.path)));
                     bulkSkipPaths.set(t.id, batchSkips);
+                    const conditionSkip = liveInfo?.lastConditionSkip || getLanRunConditionSkip(t.id) || "";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -766,6 +773,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt))}` : ""}</b></div>` : ""}
+                            ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
                             ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0)))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">

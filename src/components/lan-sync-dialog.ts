@@ -21,6 +21,7 @@ import {
 import {
     LAN_SYNC_STATE_EVENT,
     getLanSyncState,
+    getLanSyncForceMode,
     getLanAutoMinutes,
     isLanTaskRunning,
     pauseLanSyncTask,
@@ -28,6 +29,7 @@ import {
     previewLanSync,
     reloadLanSyncStates,
     runLanSync,
+    setLanSyncForceMode,
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {isMobileFrontend} from "../utils/platform";
@@ -74,6 +76,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                         <div class="syfe-lansync__side-actions">
                             <button class="b3-button b3-button--text" id="syfe-ls-new">新建任务</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-del">删除任务</button>
+                        </div>
+                        <div class="syfe-lansync__side-actions" style="padding-top:4px">
+                            <select class="b3-select" id="syfe-ls-force-mode" title="全局强制启动/停止自动与实时同步（对应 Syncthing Android 强制开关；手动「立即同步」不受影响）" style="width:100%">
+                                <option value="">自动同步：按任务条件</option>
+                                <option value="force-start">强制启动（忽略运行条件）</option>
+                                <option value="force-stop">强制停止自动同步</option>
+                            </select>
                         </div>
                     </div>
                     <div class="syfe-lansync__main">
@@ -188,6 +197,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <b>高级同步设置（参考 Syncthing / Syncthing Android）</b><br />
                                 黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符，规则追加在任务黑名单后面）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
                                 版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版；external 在覆盖/删除前执行本机外部命令（仅桌面端本机目录，支持 <code>%FILE_PATH%</code> / <code>%FOLDER_PATH%</code> / <code>%RELATIVE_PATH%</code> 占位符，命令需自行把原文件移走或删除）。<br />
+                                文件夹标记：桌面端本机任务首次同步会在任务根创建 <code>.stfolder</code>（不会同步到对端）；之后该标记缺失（如磁盘未挂载、目录被清空）会停止同步并提示，避免把空目录当成「本端全删」；最小磁盘余量支持固定 MB 或百分比（如 <code>256</code> / <code>1%</code>）。<br />
                                 「暂停」与下方同步条件只约束自动/实时触发，手动点「立即同步」始终执行；未勾选/留空的条件不生效。
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -231,6 +241,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-version-cleanout" type="number" min="0" step="1" placeholder="清理天数（0=不限）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-version-maxage" type="number" min="1" step="1" placeholder="staggered 最长天数（默认 365）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-version-maxsize" type="number" min="0" step="1" placeholder="版本总大小上限 MB（0=不限）" style="flex:1;min-width:160px" />
+                                <input class="b3-text-field" id="syfe-ls-version-cleanup" type="number" min="0" step="1" placeholder="版本清理间隔分钟（空/0=每次同步后清理）" style="flex:1;min-width:190px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>高级参数</span>
@@ -241,7 +252,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
-                                <input class="b3-text-field" id="syfe-ls-min-free" type="number" min="0" step="1" placeholder="最小磁盘余量 MB（默认 256）" style="flex:1;min-width:150px" />
+                                <input class="b3-text-field" id="syfe-ls-min-free" type="text" placeholder="最小磁盘余量 MB 或 %（如 256 或 1%；默认 256MB）" style="flex:1;min-width:190px" />
                                 <input class="b3-text-field" id="syfe-ls-mtime-window" type="number" min="0" step="0.5" placeholder="mtime 容差秒（默认 0）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
                             </div>
@@ -268,6 +279,22 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 </select>
                                 <input class="b3-text-field" id="syfe-ls-min-battery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-schedule-interval" type="number" min="0" step="1" placeholder="距上次同步间隔分钟（0=不限）" style="flex:1;min-width:170px" />
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>高级条件</span>
+                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的「尊重省电模式」；系统省电或浏览器数据节省开启时跳过自动/实时同步"><input id="syfe-ls-respect-battery-saving" type="checkbox" />省电模式时不自动同步</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的「尊重总同步开关」；系统/宿主报告总同步关闭时跳过自动/实时同步"><input id="syfe-ls-respect-master-sync" type="checkbox" />系统总同步关闭时不自动同步</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的飞行模式放行；离线时仍尝试同步（充电/电量等其它条件继续生效）"><input id="syfe-ls-allow-flight" type="checkbox" />离线/飞行模式下仍尝试同步</label>
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>定时窗口</span>
+                                <label class="syfe-lansync__check" title="对应 Syncthing Android 的定时运行：等待睡眠间隔后开放一段运行时长，窗口结束再进入睡眠"><input id="syfe-ls-time-schedule" type="checkbox" />启用定时运行窗口</label>
+                                <input class="b3-text-field" id="syfe-ls-sync-duration" type="number" min="1" step="1" placeholder="每次运行分钟（默认 5）" style="flex:1;min-width:150px" />
+                                <input class="b3-text-field" id="syfe-ls-sleep-interval" type="number" min="1" step="1" placeholder="睡眠间隔分钟（默认 60）" style="flex:1;min-width:160px" />
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>完成脚本</span>
+                                <label class="syfe-lansync__check" title="同步完成后按文件名顺序执行本端任务根 .stfolder 目录下的 *.sh，传入参数 sync_complete，工作目录为任务根；仅桌面端本机目录生效，脚本失败只记日志"><input id="syfe-ls-complete-script" type="checkbox" />同步完成后执行 .stfolder 下 *.sh（sync_complete）</label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>SSID 白名单</span>
@@ -304,6 +331,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const runBtn = q("#syfe-ls-run") as HTMLButtonElement;
     const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
+    (q("#syfe-ls-force-mode") as HTMLSelectElement).value = getLanSyncForceMode(plugin);
 
     const pickScopeTree = (mode: "include" | "exclude"): void => {
         const root = inputOf("#syfe-ls-root").value.trim();
@@ -431,6 +459,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-version-maxage").value = optStr(t?.versionMaxAgeDays);
         inputOf("#syfe-ls-version-maxsize").value = optStr(t?.versionMaxSizeMb);
         inputOf("#syfe-ls-version-command").value = t?.versionCommand || "";
+        inputOf("#syfe-ls-version-cleanup").value = optStr(t?.versionCleanupIntervalMin);
         inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
         inputOf("#syfe-ls-max-concurrent").value = optStr(t?.maxConcurrentWrites);
         inputOf("#syfe-ls-max-send").value = optStr(t?.maxSendKbps);
@@ -447,6 +476,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             ? "battery" : (t?.chargingOnly === true ? "charger" : "any");
         inputOf("#syfe-ls-min-battery").value = optStr(t?.minBatteryPct);
         inputOf("#syfe-ls-schedule-interval").value = optStr(t?.scheduleIntervalMin);
+        // 新任务默认开启“省电模式时不自动同步”（对齐 Syncthing Android 默认 true）；旧任务未保存过该字段时保持关闭
+        inputOf("#syfe-ls-respect-battery-saving").checked = t ? t.respectBatterySaving === true : true;
+        inputOf("#syfe-ls-respect-master-sync").checked = t?.respectMasterSync === true;
+        inputOf("#syfe-ls-allow-flight").checked = t?.allowFlightMode === true;
+        inputOf("#syfe-ls-time-schedule").checked = t?.runOnTimeSchedule === true;
+        inputOf("#syfe-ls-sync-duration").value = optStr(t?.syncDurationMin);
+        inputOf("#syfe-ls-sleep-interval").value = optStr(t?.sleepIntervalMin);
+        inputOf("#syfe-ls-complete-script").checked = t?.syncCompleteScript === true;
         inputOf("#syfe-ls-wifi-whitelist").value = t?.syncWifiWhitelist || "";
         remoteRootSel.innerHTML = t?.remoteRootId
             ? `<option value="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</option>` : "";
@@ -550,12 +587,23 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionCleanoutDays: optInt("#syfe-ls-version-cleanout", 0),
             versionMaxAgeDays: optInt("#syfe-ls-version-maxage", 1),
             versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
+            versionCleanupIntervalMin: optInt("#syfe-ls-version-cleanup", 0),
             versionCommand: versionType === "external" ? (inputOf("#syfe-ls-version-command").value.trim() || undefined) : undefined,
             maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
             maxConcurrentWrites: optInt("#syfe-ls-max-concurrent", 0),
             maxSendKbps: optInt("#syfe-ls-max-send", 0),
             maxRecvKbps: optInt("#syfe-ls-max-recv", 0),
-            minDiskFreeMb: optInt("#syfe-ls-min-free", 0),
+            minDiskFreeMb: (() => {
+                const raw = inputOf("#syfe-ls-min-free").value.trim();
+                if (!raw) return undefined;
+                if (/%$/.test(raw)) {
+                    const pct = Number(raw.replace(/%\s*$/, ""));
+                    if (!Number.isFinite(pct)) return undefined;
+                    return `${Math.max(0, Math.min(100, pct))}%`;
+                }
+                const n = Number(raw);
+                return Number.isFinite(n) ? Math.max(0, n) : undefined;
+            })(),
             modTimeWindowSec: optNum("#syfe-ls-mtime-window", 0),
             watcherDelaySec: optNum("#syfe-ls-watcher-delay", 0),
             paused: inputOf("#syfe-ls-paused").checked || undefined,
@@ -566,6 +614,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
             chargingOnly: powerSource === "charger" || undefined,
             batteryOnly: powerSource === "battery" || undefined,
             minBatteryPct: optInt("#syfe-ls-min-battery", 0),
+            respectBatterySaving: inputOf("#syfe-ls-respect-battery-saving").checked || undefined,
+            respectMasterSync: inputOf("#syfe-ls-respect-master-sync").checked || undefined,
+            allowFlightMode: inputOf("#syfe-ls-allow-flight").checked || undefined,
+            runOnTimeSchedule: inputOf("#syfe-ls-time-schedule").checked || undefined,
+            syncDurationMin: optInt("#syfe-ls-sync-duration", 1),
+            sleepIntervalMin: optInt("#syfe-ls-sleep-interval", 1),
+            syncCompleteScript: inputOf("#syfe-ls-complete-script").checked || undefined,
             scheduleIntervalMin: optInt("#syfe-ls-schedule-interval", 0),
             syncWifiWhitelist: inputOf("#syfe-ls-wifi-whitelist").value.trim() || undefined,
             lastSyncTs: existing?.lastSyncTs,
@@ -786,6 +841,16 @@ export function openLanSyncDialog(plugin: any): Dialog {
         statusEl.textContent = peer.roots.length
             ? `已填入 ${peer.name} (${peer.address}:${peer.port});共享根已选,点「测试连接」前请先填对端令牌或粘贴连接串`
             : `已填入 ${peer.name},但对端还没有共享任务:请先在对端建一个同步任务`;
+    });
+
+    q("#syfe-ls-force-mode").addEventListener("change", (e: Event) => {
+        const select = e.target as HTMLSelectElement;
+        void setLanSyncForceMode(plugin as any, select.value).then(mode => {
+            select.value = mode;
+            showMessage(mode === "force-start" ? "已全局强制启动自动同步（忽略运行条件；手动同步不受影响）"
+                : mode === "force-stop" ? "已全局强制停止自动同步（手动「立即同步」仍可运行）"
+                    : "自动同步恢复按任务条件运行", 3200, "info");
+        });
     });
 
     q("#syfe-ls-new").addEventListener("click", () => {

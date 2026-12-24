@@ -2260,6 +2260,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
     private lanSyncAutoConnectInput?: HTMLInputElement;
+    private lanSyncForceModeInput?: HTMLSelectElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -16143,6 +16144,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAutoConnectInput.className = "b3-switch";
         addRow("lanSync", "自动连接局域网同步", "默认开。思源启动、切换 Wi-Fi/热点（本机 IP 变化）或页面回到前台时自动保持局域网同步连接：按现有配置启动同步服务端、立即重连已配对设备并并行搜索同令牌对端切换地址，换网后立刻尝试一轮同步（仍尊重暂停与 0=关闭自动同步）；关闭后只在手动操作或原有定时器到点时连接", this.lanSyncAutoConnectInput);
 
+        this.lanSyncForceModeInput = document.createElement("select");
+        this.lanSyncForceModeInput.className = "b3-select";
+        for (const [val, label] of [["", "自动同步：按任务条件"], ["force-start", "强制启动（忽略运行条件）"], ["force-stop", "强制停止自动同步"]]) {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = label;
+            this.lanSyncForceModeInput.appendChild(opt);
+        }
+        addRow("lanSync", "强制启动/停止", "全局强制开关（对应 Syncthing Android 强制启动/停止）：强制启动忽略任务运行条件立即触发一轮自动/实时同步；强制停止跳过所有自动/实时同步。手动「立即同步」始终不受影响", this.lanSyncForceModeInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -16672,6 +16683,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
         if (this.lanSyncAutoSwitchInput) this.lanSyncAutoSwitchInput.checked = this.config.lanSyncAutoSwitch !== false;
         if (this.lanSyncAutoConnectInput) this.lanSyncAutoConnectInput.checked = this.config.lanSyncAutoConnect !== false;
+        if (this.lanSyncForceModeInput) this.lanSyncForceModeInput.value = this.config.lanSyncForceMode === "force-start" || this.config.lanSyncForceMode === "force-stop" ? this.config.lanSyncForceMode : "";
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -17376,6 +17388,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 ? Math.max(0, Math.floor(Number(this.lanSyncAutoMinutesInput.value) || 0)) : 1,
             lanSyncAutoSwitch: this.lanSyncAutoSwitchInput?.checked ?? true,
             lanSyncAutoConnect: this.lanSyncAutoConnectInput?.checked ?? true,
+            lanSyncForceMode: this.lanSyncForceModeInput
+                ? (this.lanSyncForceModeInput.value === "force-start" || this.lanSyncForceModeInput.value === "force-stop" ? this.lanSyncForceModeInput.value : "")
+                : (this.config.lanSyncForceMode === "force-start" || this.config.lanSyncForceMode === "force-stop" ? this.config.lanSyncForceMode : ""),
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护
