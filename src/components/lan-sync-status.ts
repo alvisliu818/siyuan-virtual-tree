@@ -180,8 +180,12 @@ async function refresh(plugin: any): Promise<void> {
             const histRun = latest[t.id];
             const localErrorText = st?.error || st?.message || "";
             const staleInterrupted = phase === "error" && /上次同步.*中断|后台进程已重启/.test(localErrorText);
+            // 同样避免更早的失败历史盖住刚完成的预览/本地结果(预览不写历史)
+            const localAt = Number(st?.finishedAt || st?.startedAt || 0);
+            const localNewerThanHistory = !!st && localAt > 0 && localAt >= Number(histRun?.startedAt || 0);
             const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
-                && phase !== "paused" && (phase !== "error" || staleInterrupted);
+                && phase !== "paused" && (phase !== "error" || staleInterrupted)
+                && !(localNewerThanHistory && !staleInterrupted);
 
             let tone: StatusTone = "idle";
             let text = "待同步";
@@ -232,8 +236,15 @@ async function refresh(plugin: any): Promise<void> {
                     text = "已同步";
                 }
             } else if (phase === "done") {
-                tone = "done";
-                text = "已同步";
+                if (st?.preview) {
+                    // 预览只读扫描不算真正同步完成,别在状态栏显示「已同步」误导用户
+                    tone = "idle";
+                    text = "预览完成";
+                    detail = "仅预览差异，尚未执行同步";
+                } else {
+                    tone = "done";
+                    text = "已同步";
+                }
             } else if (Number(t.lastSyncTs) > 0) {
                 tone = "done";
                 text = "已同步";

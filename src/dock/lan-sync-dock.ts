@@ -192,6 +192,16 @@ function stateSummary(st?: LanSyncRunState, hasSynced = false): string {
     return `${st.preview ? "预览完成" : "同步完成"}${counts ? ` · ${counts}` : ""}`;
 }
 
+/** 历史记录摘要:失败/取消的轮次没有文件计数时不能补「两侧已一致」,否则会同时出现失败和一致 */
+function historyStateSummary(run: LanSyncRunRecord, counts: string): string {
+    const label = lanPhaseLabel(run);
+    if (counts) return `${label} · ${counts}`;
+    if (run.phase === "error") return `失败 · ${run.error || run.message || "原因见同步记录"}`;
+    if (run.phase === "cancelled") return "已取消";
+    if (run.phase === "paused") return "已暂停";
+    return `${label} · 两侧已一致`;
+}
+
 function liveStateText(info?: ReturnType<typeof getLanSyncLiveStatus>["watched"][number]): string {
     if (!info) return "未启动";
     if (info.remoteWsState === "connected") return "WebSocket 已连接";
@@ -434,6 +444,16 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             const tasksNow = (): LanSyncTask[] => parseLanSyncTasks(plugin.config?.lanSyncTasks);
 
+            // 计划面板空列表提示:只有真正扫描完成且无变更时才显示「两侧已一致」;
+            // 执行失败等错误消息不能再配一句「两侧已一致」或「正在生成计划…」。
+            const planEmptyText = (p: LanPlanState): string => {
+                if (p.report.plan.length) return "";
+                const msg = String(p.message || "").trim();
+                if (!msg) return "两侧已一致,无需同步";
+                if (/正在|扫描|生成计划|准备/.test(msg)) return "正在生成计划…";
+                return "";
+            };
+
             const renderPlan = (t: LanSyncTask, p: LanPlanState): string => {
                 const order: SyncPlanKind[] = ["conflict", "remoteDeleted", "deleteRemote", "push", "pull", "skip"];
                 const items = [...p.report.plan].sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
@@ -455,7 +475,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (count("remoteDeleted")) countParts.push(`对端已删 ${count("remoteDeleted")}`);
                 if (conflicts) countParts.push(`冲突 ${conflicts}`);
                 if (skipped) countParts.push(`跳过 ${skipped}`);
-                const countsText = countParts.join(" · ") || (p.message && !items.length ? "扫描中…" : "无变更");
+                const planning = !!p.message && /正在|扫描|生成计划|准备/.test(String(p.message));
+                const countsText = countParts.join(" · ") || (planning && !items.length ? "扫描中…" : "无变更");
                 const selectedText = selectable.length ? `已选 ${selectedCount}/${selectable.length}` : "";
 
                 const choiceBtn = (path: string, choice: SyncPlanChoice, label: string): string => {
@@ -518,7 +539,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <button class="b3-button b3-button--text" data-plan-close="${esc(t.id)}"${running ? " disabled" : ""}>关闭</button>
                     </div>
                     ${p.message ? `<div class="syfe-odsync__planmsg">${esc(p.message)}</div>` : ""}
-                    <div class="syfe-odsync__planlist">${items.length ? rows : `<div class="syfe-odsync__planempty">${p.message && !p.report.plan.length ? "正在生成计划…" : "两侧已一致,无需同步"}</div>`}${items.length > shown.length ? `<div class="syfe-odsync__planempty">仅显示前 ${shown.length} 项,其余 ${items.length - shown.length} 项默认全部勾选</div>` : ""}</div>
+                    <div class="syfe-odsync__planlist">${items.length ? rows : `<div class="syfe-odsync__planempty">${esc(planEmptyText(p))}</div>`}${items.length > shown.length ? `<div class="syfe-odsync__planempty">仅显示前 ${shown.length} 项,其余 ${items.length - shown.length} 项默认全部勾选</div>` : ""}</div>
                 </div>`;
             };
 
@@ -595,8 +616,14 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     // 其它真实失败仍显示失败。文字、圆点、颜色统一从同一个来源(phaseShown)取,
                     // 避免再出现「完成 · 推送 21」却整行标红的自相矛盾。
                     const staleInterrupted = phase === "error" && /上次同步.*中断|后台进程已重启/.test(localErrorText);
+                    // 本地状态比历史记录更新(典型:刚跑完一次预览,预览不写历史)时,
+                    // 不能让更早的失败历史盖住当前预览结果,否则会出现「失败 · 两侧已一致」。
+                    const localAt = Number(st?.finishedAt || st?.startedAt || 0);
+                    const localNewerThanHistory = !!st && localAt > 0 && localAt >= Number(histRun?.startedAt || 0);
+                    const historySuperseded = localNewerThanHistory && !staleInterrupted;
                     const useHistory = !drRunning && !dr?.error && !drReport && !!histRun
-                        && phase !== "paused" && (phase !== "error" || staleInterrupted);
+                        && phase !== "paused" && (phase !== "error" || staleInterrupted)
+                        && !historySuperseded;
                     const verifyFailed = drReport
                         ? Number(drReport.verify?.failed?.length) || 0
                         : useHistory
@@ -624,12 +651,13 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             : drReport
                                 ? `${drReport.cancelled ? "已取消" : "同步完成"}${reportCounts(drReport) ? ` · ${reportCounts(drReport)}` : " · 两侧已一致"}`
                                 : useHistory
-                                    ? `${lanPhaseLabel(histRun!)}${histCounts ? ` · ${histCounts}` : " · 两侧已一致"}`
+                                    ? historyStateSummary(histRun!, histCounts)
                                     : stateSummary(st, Number(t.lastSyncTs) > 0);
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
                     // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
-                    const histRows = !drReport && !drRunning && histRun ? reportRows(histRun.details) : [];
+                    // 本地已有更新的结果(例如预览完成)时不再拿旧历史条目充数。
+                    const histRows = !drReport && !drRunning && histRun && !historySuperseded ? reportRows(histRun.details) : [];
                     const rawSource = rows.length ? rows : histRows;
                     const fromHistory = !rows.length && histRows.length > 0;
                     const ignoredNow = recentlyIgnored.get(t.id);
