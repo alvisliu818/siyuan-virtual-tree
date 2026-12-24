@@ -16613,6 +16613,349 @@ body.syfe-tab-max-width-on .layout-tab-bar > li.item[data-type="tab-header"]:not
     font-size: 11px;
 }
 
+/* === 文件比较与虚拟文档树查重 === */
+.syfe-filecmp {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+    padding: 10px 14px;
+    box-sizing: border-box;
+}
+
+.syfe-filecmp__tabs {
+    display: flex;
+    gap: 4px;
+    flex: none;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-filecmp__tab {
+    border: none;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.syfe-filecmp__tab.is-active {
+    color: var(--b3-theme-primary);
+    border-bottom-color: var(--b3-theme-primary);
+    font-weight: 600;
+}
+
+.syfe-filecmp__pane {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.syfe-filecmp__pane[hidden] {
+    display: none;
+}
+
+.syfe-filecmp__hint,
+.syfe-filedup__hint {
+    flex: none;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filedup__bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    flex: none;
+}
+
+.syfe-filedup__stats {
+    flex: none;
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface);
+}
+
+.syfe-filedup__list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: auto;
+    padding-right: 2px;
+}
+
+.syfe-filedup__empty {
+    padding: 24px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filedup__group {
+    margin: 0 0 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 6px);
+    overflow: hidden;
+    background: var(--b3-theme-background);
+}
+
+.syfe-filedup__ghead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 10px;
+    background: var(--b3-theme-surface);
+}
+
+.syfe-filedup__gtitle {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-filedup__gname {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+}
+
+.syfe-filedup__gbadge {
+    flex: none;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    background: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+}
+
+.syfe-filedup__gplan {
+    padding: 5px 10px;
+    font-size: 12px;
+    color: var(--b3-theme-primary);
+    border-bottom: 1px solid var(--b3-border-color);
+    background: rgba(127, 127, 127, 0.04);
+}
+
+.syfe-filedup__files {
+    display: flex;
+    flex-direction: column;
+}
+
+.syfe-filedup__file {
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--b3-border-color);
+}
+
+.syfe-filedup__file:last-child {
+    border-bottom: none;
+}
+
+.syfe-filedup__fmain {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.syfe-filedup__plan {
+    flex: none;
+    margin-top: 1px;
+    padding: 1px 6px;
+    border-radius: 10px;
+    font-size: 11px;
+    line-height: 17px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+}
+
+.syfe-filedup__plan--keep {
+    color: #2e9e44;
+    background: rgba(46, 160, 67, 0.12);
+    border-color: rgba(46, 160, 67, 0.3);
+}
+
+.syfe-filedup__plan--delete {
+    color: #d9480f;
+    background: rgba(217, 72, 15, 0.12);
+    border-color: rgba(217, 72, 15, 0.3);
+}
+
+.syfe-filedup__plan--repoint {
+    color: #3575f0;
+    background: rgba(56, 139, 253, 0.12);
+    border-color: rgba(56, 139, 253, 0.3);
+}
+
+.syfe-filedup__fpathbox {
+    flex: 1;
+    min-width: 0;
+}
+
+.syfe-filedup__fpath {
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.45;
+    word-break: break-all;
+}
+
+.syfe-filedup__fmeta {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filedup__factions {
+    flex: none;
+    display: flex;
+    gap: 2px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+
+.syfe-filedup__norefs {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filedup__refs {
+    margin: 5px 0 0;
+    padding-left: 8px;
+    border-left: 2px solid var(--b3-border-color);
+}
+
+.syfe-filedup__refs summary {
+    cursor: pointer;
+    font-size: 12px;
+    color: var(--b3-theme-primary);
+    user-select: none;
+}
+
+.syfe-filedup__refhint {
+    margin-left: 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filedup__reflist {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 5px;
+    max-height: 240px;
+    overflow: auto;
+}
+
+.syfe-filedup__ref {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px;
+    width: 100%;
+    text-align: left;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: inherit;
+    padding: 4px 7px;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.syfe-filedup__ref:hover {
+    border-color: var(--b3-theme-primary);
+}
+
+.syfe-filedup__refkind {
+    flex: none;
+    padding: 0 5px;
+    border-radius: 3px;
+    font-size: 10px;
+    line-height: 17px;
+}
+
+.syfe-filedup__refkind--doc {
+    color: #3575f0;
+    background: rgba(56, 139, 253, 0.12);
+}
+
+.syfe-filedup__refkind--file {
+    color: #2e9e44;
+    background: rgba(46, 160, 67, 0.12);
+}
+
+.syfe-filedup__reftitle {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 260px;
+}
+
+.syfe-filedup__refloc {
+    font-family: var(--b3-font-family-code);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.syfe-filedup__refsnippet {
+    flex-basis: 100%;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.syfe-filedup__refmore {
+    padding: 3px 0;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filecmp__cmp {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 4px;
+}
+
+.syfe-filecmp__cmprow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.syfe-filecmp__cmp-label {
+    flex: none;
+    width: 36px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.syfe-filecmp__cmpbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.syfe-filecmp__cmpstatus {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 .syfe-docpoints {
     display: flex;
     flex-direction: column;
@@ -32908,12 +33251,10 @@ body.syfe-drawio-align-left .syfe-drawio-embed__stage {
 .syfe-aiedit__path { font-size: 13px; font-weight: 600; word-break: break-all; }
 .syfe-aiedit__sub { font-size: 12px; opacity: 0.7; min-height: 1px; }
 .syfe-aiedit__actions { display: flex; gap: 8px; margin-top: 4px; }
-.syfe-aiedit__diff { flex: 1; overflow: auto; margin: 0; padding: 8px 0; font-family: var(--b3-font-family-code); font-size: 12px; line-height: 1.55; white-space: pre; tab-size: 4; }
-.syfe-aiedit__line { display: block; padding: 0 12px; white-space: pre-wrap; word-break: break-all; }
-.syfe-aiedit__line--add { background: rgba(46, 160, 67, 0.16); color: #1a7f37; }
-.syfe-aiedit__line--del { background: rgba(248, 81, 73, 0.15); color: #b62324; }
-.syfe-aiedit__line--hunk { color: #8250df; background: rgba(130, 80, 223, 0.08); }
-.syfe-aiedit__line--meta { color: var(--b3-theme-on-surface-variant); opacity: 0.8; }
+.syfe-aiedit__difftools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; border-bottom: 1px solid var(--b3-border-color); flex: none; }
+.syfe-aiedit__onlychk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; opacity: 0.82; cursor: pointer; }
+.syfe-aiedit__diffstats { font-size: 12px; opacity: 0.65; }
+.syfe-aiedit__diff { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 0; font-family: var(--b3-font-family-code); font-size: 12px; line-height: 1.55; tab-size: 4; }
 .syfe-aiedit__empty, .syfe-aiedit__nodiff { padding: 18px; font-size: 13px; opacity: 0.7; text-align: center; }
 
 /* Excalidraw 脚本 AI 用量对话框 */

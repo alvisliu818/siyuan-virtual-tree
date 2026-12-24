@@ -10,6 +10,7 @@ import {
     type AiEditEntry,
     type AiEditSource,
 } from "../utils/ai-edit-history";
+import {computeTextDiff, diffMessageHTML, diffStatsText, renderDiffView, type DiffMode} from "../diff/diff-view";
 
 function esc(s: string): string {
     return String(s || "").replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -26,18 +27,6 @@ function timeLabel(ts: number): string {
     const d = new Date(ts);
     const pad = (n: number) => String(n).padStart(2, "0");
     return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
-function diffHTML(diff: string): string {
-    if (!diff.trim()) return `<div class="syfe-aiedit__nodiff">修改前后内容相同，没有文本差异。</div>`;
-    return diff.split("\n").map(line => {
-        let cls = "ctx";
-        if (line.startsWith("+++") || line.startsWith("---")) cls = "meta";
-        else if (line.startsWith("@@")) cls = "hunk";
-        else if (line.startsWith("+")) cls = "add";
-        else if (line.startsWith("-")) cls = "del";
-        return `<span class="syfe-aiedit__line syfe-aiedit__line--${cls}">${esc(line) || " "}</span>`;
-    }).join("\n");
 }
 
 export function openAiEditHistoryDialog(plugin: Plugin, onChange?: () => void): void {
@@ -67,6 +56,34 @@ export function openAiEditHistoryDialog(plugin: Plugin, onChange?: () => void): 
 
     let entries: AiEditEntry[] = [];
     let selectedId = "";
+    let diffMode: DiffMode = "side";
+    let onlyChanges = false;
+
+    const paintDiff = (entry: AiEditEntry): void => {
+        const diffEl = detailEl.querySelector<HTMLElement>('[data-role="edit-diff"]');
+        const statsEl = detailEl.querySelector<HTMLElement>('[data-role="edit-diff-stats"]');
+        const modeBtn = detailEl.querySelector<HTMLButtonElement>('[data-edit-diff-mode]');
+        if (!diffEl) return;
+        if (modeBtn) modeBtn.textContent = diffMode === "side" ? "并排视图" : "内联视图";
+        const before = entry.before ?? "";
+        const after = entry.after ?? "";
+        if (!entry.before && !entry.after && !entry.diff) {
+            diffEl.innerHTML = diffMessageHTML("修改前后内容相同，没有文本差异。");
+            if (statsEl) statsEl.textContent = "";
+            return;
+        }
+        const result = computeTextDiff(before, after);
+        const rendered = renderDiffView(diffEl, result.ops, {mode: diffMode, onlyChanges, maxRows: 4000});
+        if (!diffEl.querySelector(".syfe-diff__row")) {
+            diffEl.innerHTML = diffMessageHTML(result.blocks === 0
+                ? "修改前后内容相同，没有文本差异。"
+                : "没有改动（已隐藏相同行）");
+        }
+        if (statsEl) {
+            statsEl.textContent = diffStatsText(result)
+                + (rendered.truncated > 0 ? ` · 已截断 ${rendered.truncated} 行` : "");
+        }
+    };
 
     const renderDetail = () => {
         const entry = entries.find(item => item.id === selectedId);
@@ -91,7 +108,23 @@ export function openAiEditHistoryDialog(plugin: Plugin, onChange?: () => void): 
                     <button class="b3-button b3-button--outline" data-edit-act="redo" data-edit-id="${esc(entry.id)}" title="重新应用这次修改后的内容">重做修改</button>
                 </div>
             </div>
-            <pre class="syfe-aiedit__diff">${diffHTML(entry.diff)}</pre>`;
+            <div class="syfe-aiedit__difftools">
+                <button class="b3-button b3-button--outline" data-edit-diff-mode title="在并排视图与内联视图之间切换">并排视图</button>
+                <label class="syfe-aiedit__onlychk"><input type="checkbox" data-edit-diff-only${onlyChanges ? " checked" : ""} /> 仅看改动</label>
+                <span class="syfe-aiedit__diffstats" data-role="edit-diff-stats"></span>
+            </div>
+            <div class="syfe-aiedit__diff" data-role="edit-diff"></div>`;
+        paintDiff(entry);
+        detailEl.querySelector('[data-edit-diff-mode]')?.addEventListener("click", () => {
+            diffMode = diffMode === "side" ? "inline" : "side";
+            const current = entries.find(item => item.id === selectedId);
+            if (current) paintDiff(current);
+        });
+        detailEl.querySelector('[data-edit-diff-only]')?.addEventListener("change", (ev) => {
+            onlyChanges = (ev.target as HTMLInputElement).checked;
+            const current = entries.find(item => item.id === selectedId);
+            if (current) paintDiff(current);
+        });
         detailEl.querySelectorAll<HTMLButtonElement>("[data-edit-act]").forEach(btn => {
             btn.addEventListener("click", async () => {
                 const target = entries.find(item => item.id === btn.dataset.editId);

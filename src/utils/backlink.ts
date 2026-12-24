@@ -11,7 +11,7 @@ import {readTextFile, readDir, querySQL} from "../api/file";
 import {basename, dirname, extname, isSiyuanPath, isRemotePath, unwrapVirtualFileUrl} from "./path";
 import {TEXT_EXTENSIONS} from "../constants";
 import {isBacklinkScanAllTextEnabled, getBacklinkScanFilter, getDeleteCleanupAttachmentEndings, getDeleteCleanupAttachmentProperties, frontmatterHasAnyProperty} from "./config";
-import {isPathIndexable} from "./index-filter";
+import {isPathIndexable, type IndexFilter} from "./index-filter";
 import {
     MD_LINK_RE, WIKILINK_RE, ATTR_RE,
     collectScanRoots, walkFiles, isDataRootPath,
@@ -608,28 +608,29 @@ const refCache = new Map<string, {key: string; refs: ExtractedRef[]; props?: boo
 const REF_FILES_TTL = 15 * 1000;
 let refFilesCache: {key: string; builtAt: number; files: Array<{path: string; name: string; size: number; updated: string}>} | null = null;
 
-async function listRefFiles(): Promise<Array<{path: string; name: string; size: number; updated: string}>> {
-    const roots = collectScanRoots();
+async function listRefFiles(opts?: {roots?: string[]; filter?: IndexFilter; bypassCache?: boolean}): Promise<Array<{path: string; name: string; size: number; updated: string}>> {
+    const roots = opts?.roots ?? collectScanRoots();
     if (roots.length === 0) return [];
     const scanAll = isBacklinkScanAllTextEnabled();
-    const key = `${roots.join("|")}|${scanAll ? "all" : "md"}`;
-    if (refFilesCache && refFilesCache.key === key && Date.now() - refFilesCache.builtAt < REF_FILES_TTL) {
+    const filter = opts?.filter ?? getBacklinkScanFilter();
+    const key = `${roots.join("|")}|${scanAll ? "all" : "md"}|${opts?.filter ? "custom" : "default"}`;
+    if (!opts?.bypassCache && refFilesCache && refFilesCache.key === key && Date.now() - refFilesCache.builtAt < REF_FILES_TTL) {
         return refFilesCache.files;
     }
     const files: Array<{path: string; name: string; size: number; updated: string}> = [];
     const exts = scanAll ? TEXT_EXTENSIONS : MD_ONLY_EXTS;
     for (const root of roots) {
         // 每根配额:超大挂载(盘根/同步盘全库)不至于把扫描拖死
-        await walkFiles(root, files, {exts, maxBytes: MAX_SCAN_BYTES, maxFiles: 5000, maxDirs: 8000, filter: getBacklinkScanFilter()}, isDataRootPath(root));
+        await walkFiles(root, files, {exts, maxBytes: MAX_SCAN_BYTES, maxFiles: 5000, maxDirs: 8000, filter}, isDataRootPath(root));
     }
-    refFilesCache = {key, builtAt: Date.now(), files};
+    if (!opts?.bypassCache) refFilesCache = {key, builtAt: Date.now(), files};
     return files;
 }
 
 // 遍历全部挂载根下文本文件的引用(读盘+refCache 共享层,各查询共用):
 // handler 对每条 (ref, 所在文件) 调用。
-async function forEachFileRef(handler: (ref: ExtractedRef, srcPath: string) => void): Promise<void> {
-    const files = await listRefFiles();
+async function forEachFileRef(handler: (ref: ExtractedRef, srcPath: string) => void, filesArg?: Array<{path: string; name: string; size: number; updated: string}>): Promise<void> {
+    const files = filesArg ?? await listRefFiles();
     // 分批并发读取,避免大目录一次发出过多请求
     const BATCH = 16;
     for (let i = 0; i < files.length; i += BATCH) {
@@ -776,6 +777,212 @@ export async function findBacklinks(path: string): Promise<BacklinkItem[]> {
     const items = [...docRefs, ...fileRefs];
     await resolveAnchorLines(path, items);
     return items;
+}
+
+// 批量查找多个文件的引用（虚拟文档树查重等一次分析一众文件时使用）。
+// 与 findBacklinks 语义一致（挂载根文本文件 + 思源文档块/属性），但只遍历一次
+// 文本引用缓存和一次（分块）思源 SQL，避免对每个重复文件重复全库扫描。
+// 返回 Map 的 key 与传入 paths 的原字符串一致；同一条引用按来源位置去重。
+export interface BacklinkBatchOptions {
+    /** 自定义扫描根（默认虚拟文档树全部挂载根）；查重时传入同一批扫描根 */
+    roots?: string[];
+    /** 自定义文件过滤（默认双链扫描黑白名单）；查重时传入与文件扫描一致的过滤 */
+    filter?: IndexFilter;
+}
+
+export async function findBacklinksBatch(paths: string[], opts?: BacklinkBatchOptions): Promise<Map<string, BacklinkItem[]>> {
+    const out = new Map<string, BacklinkItem[]>();
+    const normToKeys = new Map<string, string[]>();
+    for (const raw of paths) {
+        if (!raw) continue;
+        if (!out.has(raw)) out.set(raw, []);
+        const norm = normPath(raw);
+        const keys = normToKeys.get(norm);
+        if (keys) keys.push(raw);
+        else normToKeys.set(norm, [raw]);
+    }
+    if (normToKeys.size === 0) return out;
+
+    const push = (normTarget: string, item: BacklinkItem): void => {
+        const keys = normToKeys.get(normTarget);
+        if (!keys) return;
+        for (const key of keys) {
+            const list = out.get(key);
+            if (!list) continue;
+            const dup = list.some(it => it.kind === item.kind && it.sourcePath === item.sourcePath
+                && it.lineNo === item.lineNo && it.blockId === item.blockId && it.title === item.title);
+            if (!dup) list.push(item);
+        }
+    };
+
+    const index = await getLinkIndex();
+    const targets = Array.from(normToKeys.keys());
+    const targetsByBase = new Map<string, string[]>();
+    const addTargetBase = (base: string, norm: string): void => {
+        if (!base) return;
+        const list = targetsByBase.get(base);
+        if (list) list.push(norm);
+        else targetsByBase.set(base, [norm]);
+    };
+    for (const norm of targets) {
+        addTargetBase(normPath(basename(normToKeys.get(norm)![0])), norm);
+    }
+    const rawBaseName = (rawPath: string): string => {
+        let raw = String(rawPath || "");
+        try {
+            raw = decodeURIComponent(raw);
+        } catch {
+            // 保留原字符串
+        }
+        const seg = raw.split(/[\\/]+/).filter(s => s && s !== "." && s !== "..").pop() || "";
+        return normPath(seg);
+    };
+    const isAbsoluteRaw = (rawPath: string): boolean => /^[A-Za-z]:[\\/]|^\\\\|^\//.test(String(rawPath || ""));
+    // 从一条已提取引用解析它可能命中的目标文件集合
+    const matchTargets = (ref: ExtractedRef, srcNorm?: string): Set<string> => {
+        const matched = new Set<string>();
+        if (ref.target) {
+            const t = normPath(ref.target);
+            if (normToKeys.has(t)) matched.add(t);
+        }
+        if (ref.wikiname) {
+            const hit = lookupInIndex(index, ref.wikiname);
+            let resolved = false;
+            if (hit?.path) {
+                const t = normPath(hit.path);
+                if (normToKeys.has(t)) {
+                    matched.add(t);
+                    resolved = true;
+                }
+            }
+            // 目标在查重扫描范围内但不在全局短链索引里（例如根位于系统目录、
+            // 未进双链索引）时，按文件名/去扩展名兜底匹配裸名 wikilink。
+            if (!resolved) {
+                const wl = ref.wikiname.toLowerCase();
+                for (const n of targets) {
+                    const base = normPath(basename(normToKeys.get(n)![0])).toLowerCase();
+                    const stem = base.replace(/\.[^./]+$/, "");
+                    if (base === wl || stem === wl) matched.add(n);
+                }
+            }
+        }
+        if (ref.rawPath && !isAbsoluteRaw(ref.rawPath)) {
+            for (const t of targetsByBase.get(rawBaseName(ref.rawPath)) || []) {
+                if (refMatches(ref, t, index)) matched.add(t);
+            }
+        }
+        if (srcNorm) matched.delete(srcNorm); // 自引用不算
+        return matched;
+    };
+
+    // 1) 挂载根下的文本文件引用：共用 refCache，一次遍历匹配全部目标
+    const refFiles = await listRefFiles(opts?.roots || opts?.filter
+        ? {roots: opts.roots, filter: opts.filter, bypassCache: true}
+        : undefined);
+    await forEachFileRef((ref, srcPath) => {
+        const matched = matchTargets(ref, normPath(srcPath));
+        for (const t of matched) {
+            push(t, {
+                kind: "md-file",
+                sourcePath: srcPath,
+                title: basename(srcPath),
+                lineNo: ref.lineNo,
+                snippet: ref.line,
+                targetLine: ref.posLine,
+                targetAnchor: ref.posAnchor,
+                targetTime: ref.posTime,
+            });
+        }
+    }, refFiles);
+
+    // 2) 思源文档块正文 + 块属性：按所有目标文件名的 LIKE 候选一次性粗筛
+    const likeNamesSet = new Set<string>();
+    for (const norm of targets) {
+        const raw = normToKeys.get(norm)![0];
+        for (const n of siyuanLikeNames(basename(raw))) likeNamesSet.add(n);
+    }
+    const docSeen = new Map<string, Set<string>>();
+    const addDocItem = (target: string, blockId: string, rootId: string, hpath: string, snippet: string, ref: ExtractedRef): void => {
+        if (!blockId || !rootId) return;
+        let seen = docSeen.get(target);
+        if (!seen) {
+            seen = new Set<string>();
+            docSeen.set(target, seen);
+        }
+        // 思源 blocks 表会同时返回列表/列表项/段落等父容器与子块；同一条引用在
+        // 这些块里文本一样，按「文档 + 归一化引用行」去重，避免一条引用被算多次。
+        const normSnippet = snippet.replace(/^\s*(?:[-*+]|\d+\.)\s+/, "").trim();
+        const seenKey = `${rootId}|${normSnippet}`;
+        if (seen.has(seenKey)) return;
+        seen.add(seenKey);
+        const title = hpath ? hpath.split("/").filter(Boolean).pop() || hpath : rootId;
+        push(target, {
+            kind: "siyuan-doc",
+            sourcePath: rootId,
+            title,
+            docPath: hpath,
+            snippet: snippet.length > 160 ? snippet.slice(0, 160) + "…" : snippet,
+            blockId,
+            targetLine: ref.posLine,
+            targetAnchor: ref.posAnchor,
+            targetTime: ref.posTime,
+        });
+    };
+    const likeNames = Array.from(likeNamesSet);
+    // 单条 SQL 的条件过长会拖慢/超限：按 16 个候选分批查询，再看解析后的引用精确验证
+    for (let offset = 0; offset < likeNames.length; offset += 16) {
+        const chunk = likeNames.slice(offset, offset + 16);
+        try {
+            const rows = await querySQL(
+                `SELECT id, root_id, hpath, markdown FROM blocks ` +
+                `WHERE (${siyuanLikeClause("markdown", chunk)}) LIMIT 512`);
+            if (Array.isArray(rows)) {
+                for (const row of rows) {
+                    const md: string = row.markdown || "";
+                    if (!md) continue;
+                    const firstLine = md.split("\n").find((l: string) => l.trim()) || "";
+                    for (const ref of extractRefs("/data", md)) {
+                        for (const target of matchTargets(ref)) {
+                            addDocItem(target, row.id, row.root_id, row.hpath || "", ref.line || firstLine, ref);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // SQL 不可用（内核版本差异等）时静默跳过
+        }
+        try {
+            const rows = await querySQL(
+                `SELECT a.block_id, a.name AS attr_name, a.value, b.root_id, b.hpath ` +
+                `FROM attributes a JOIN blocks b ON b.id = a.block_id ` +
+                `WHERE (${siyuanLikeClause("a.value", chunk)}) LIMIT 256`);
+            if (Array.isArray(rows)) {
+                for (const row of rows) {
+                    const value: string = row.value || "";
+                    if (!value) continue;
+                    const snippet = `${row.attr_name || "属性"}: ${value}`;
+                    for (const ref of extractRefs("/data", value)) {
+                        for (const target of matchTargets(ref)) {
+                            addDocItem(target, row.block_id, row.root_id, row.hpath || "", snippet, ref);
+                        }
+                    }
+                }
+            }
+        } catch {
+            // attributes 表不可用时忽略
+        }
+    }
+
+    // 标题锚点仍按目标文件逐个换算行号（每个目标只读一次）
+    for (const [norm, keys] of normToKeys) {
+        const items = out.get(keys[0]) || [];
+        if (!items.some(it => it.targetAnchor && !it.targetLine)) continue;
+        const normItems = items;
+        const firstKey = keys[0];
+        await resolveAnchorLines(firstKey, normItems);
+        void norm;
+    }
+    return out;
 }
 
 // ===== 结果缓存 =====

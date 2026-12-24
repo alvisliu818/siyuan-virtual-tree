@@ -508,7 +508,8 @@ import {
 import {buildStyleSettingCss, generateColorVariables, parseStyleColor} from "./utils/style-settings-scan";
 import {initShellCommands, disposeShellCommands, getLastShellCommandId, getShellCommand, runShellCommandInteractive} from "./utils/shell-commands";
 import {openShellCommandsDialog} from "./components/shell-commands-dialog";
-import {openFileDiffPicker, openFileDiffDialog} from "./diff/diff-dialog";
+import {openFileDiffDialog} from "./diff/diff-dialog";
+import {openFileCompareDialog, openDuplicateFilesDialog} from "./components/file-compare-dialog";
 import {registerScriptMenu} from "./utils/script-menu";
 import {
     openAdvancedUriDialog,
@@ -3406,7 +3407,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.addCommand({
             langKey: "compareFiles",
             hotkey: "",
-            callback: () => openFileDiffPicker(),
+            callback: () => openFileCompareDialog(this, {initialTab: "compare"}),
+        });
+        // 命令:虚拟文档树重复文件查重与引用追踪
+        this.addCommand({
+            langKey: "findDuplicateFiles",
+            hotkey: "",
+            callback: () => openDuplicateFilesDialog(this),
         });
 
         // 命令:日志流(Journals)
@@ -12600,6 +12607,16 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         openFileDiffDialog(leftPath, rightPath);
     }
 
+    /** 文件比较与虚拟文档树查重入口（统一对话框，可选页签） */
+    openFileCompareDialog(opts?: {initialTab?: "duplicates" | "compare"; leftPath?: string; rightPath?: string; rootPath?: string}): void {
+        openFileCompareDialog(this, opts);
+    }
+
+    /** 快捷入口：虚拟文档树重复文件与引用分析 */
+    findDuplicateFiles(): void {
+        openDuplicateFilesDialog(this);
+    }
+
     // 设置面板用:刷新「新建思源文档」目标笔记本下拉的选项与当前值
     refreshNewDocSettingUI(): void {
         const sel = this.newDocNotebookSelect;
@@ -13905,6 +13922,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         dupAttachBtn.textContent = "查找重复附件…";
         dupAttachBtn.addEventListener("click", () => openDuplicateAttachmentsDialog(this));
         addRow("openFiles", "重复附件", "从 Obsidian attachment-manager 迁移：扫描 /data/assets 与当前附件保存目录，按 SHA-256 找出字节完全相同的附件，显示可回收体积；只读扫描，不删除。最多 800 个文件、单文件 15MB、目录深度 2 层", dupAttachBtn);
+
+        const fileCompareBtn = document.createElement("button");
+        fileCompareBtn.className = "b3-button b3-button--outline";
+        fileCompareBtn.textContent = "打开文件比较与查重…";
+        fileCompareBtn.addEventListener("click", () => openDuplicateFilesDialog(this));
+        addRow("openFiles", "文件比较与查重", "选择两个文件比较差异（纯文本提供并排/内联差异视图，二进制按字节与 SHA-256 比较）；按内容 SHA-256 找出虚拟文档树中相同的文件，列出引用这些文件的文本文件与思源文档，并生成保留 / 可删除 / 改引后删除的处理方案。只读分析，不自动删除", fileCompareBtn);
 
         const emptyDirsBtn = document.createElement("button");
         emptyDirsBtn.className = "b3-button b3-button--outline";

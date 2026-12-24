@@ -1,5 +1,6 @@
 {
   "compareFiles": "比较两个文件…",
+  "findDuplicateFiles": "查找虚拟文档树重复文件与引用…",
   "globalSearch": "全局搜索",
   "scrollViewTop": "滚动：回到当前页签顶部",
   "foldAnywhereSelection": "折叠：包裹所选文本并折叠",

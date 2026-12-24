@@ -4,7 +4,6 @@ import {Dialog, showMessage} from "siyuan";
 import {
     changeCount,
     clearVaultLogRecords,
-    diffLines,
     formatVaultLogMarkdown,
     formatVaultLogTime,
     getVaultLogBaseline,
@@ -23,6 +22,7 @@ import {
 } from "../utils/vault-log";
 import {basename} from "../utils/path";
 import {openContentDiffInVSCode} from "../utils/vscode-diff";
+import {computeTextDiff, diffMessageHTML, diffStatsText, renderDiffView, type DiffMode} from "../diff/diff-view";
 
 function escapeHTML(s: string): string {
     return s.replace(/[&<>"']/g, ch => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch] as string));
@@ -145,7 +145,11 @@ function settingsHtml(s: VaultLogSettings): string {
 export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord, path: string, entry: VaultLogDiffEntry, baseline: "record" | "git" = "record"): Promise<void> {
     let onlyChanges = false;
     let restored = false;
-    const ld = diffLines(entry.before, entry.after);
+    // 统一走公共差异算法与渲染（与版本历史/比较页签/通用比较共用同一套视图）
+    const diff = computeTextDiff(entry.before, entry.after);
+    let diffMode: DiffMode = "side";
+    const beforeLines = entry.before.length ? entry.before.split(/\r?\n/).length : 0;
+    const afterLines = entry.after.length ? entry.after.split(/\r?\n/).length : 0;
     const baseName = path.split("/").pop() || path;
     const baselineLabel = baseline === "git" ? "Git HEAD" : "上次库记录时点";
     const dialog = new Dialog({
@@ -156,6 +160,7 @@ export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord
             <div class="syfe-vlog__diffhead">
                 <div class="syfe-vlog__diffmeta"></div>
                 <div class="syfe-vlog__diffacts">
+                    <button class="b3-button b3-button--outline" id="syfe-vlog-diff-mode" title="在并排视图与内联视图之间切换">并排视图</button>
                     <label class="syfe-vlog__setcheck"><input type="checkbox" id="syfe-vlog-diff-only"> 仅看改动</label>
                     <button class="b3-button b3-button--outline" id="syfe-vlog-diff-open">打开文件</button>
                     <button class="b3-button b3-button--outline" id="syfe-vlog-diff-restore">还原为变更前</button>
@@ -170,22 +175,19 @@ export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord
     const wrapEl = dialog.element.querySelector("#syfe-vlog-diffwrap") as HTMLElement;
     const footEl = dialog.element.querySelector("#syfe-vlog-difffoot") as HTMLElement;
     const onlyEl = dialog.element.querySelector("#syfe-vlog-diff-only") as HTMLInputElement;
+    const modeBtn = dialog.element.querySelector("#syfe-vlog-diff-mode") as HTMLButtonElement;
     const restoreBtn = dialog.element.querySelector("#syfe-vlog-diff-restore") as HTMLButtonElement;
 
     const paint = () => {
-        const rows = onlyChanges ? ld.rows.filter(r => r.kind !== "ctx") : ld.rows;
-        const modCount = ld.modified.length + ld.added.length;
-        metaEl.textContent = `新增 ${ld.added.length} 行 · 修改 ${ld.modified.length} 行 · 删除 ${ld.deleted.length} 行 · 变更前 ${ld.beforeLines} 行 / 变更后 ${ld.afterLines} 行`;
-        wrapEl.innerHTML = rows.length ? rows.map(row => {
-            const sign = row.kind === "add" ? "+" : row.kind === "del" ? "-" : row.kind === "mod" ? "~" : " ";
-            const cls = row.kind === "add" ? "is-add" : row.kind === "del" ? "is-del" : row.kind === "mod" ? "is-mod" : "is-ctx";
-            return `<div class="syfe-vlog__diffrow ${cls}">
-                <span class="syfe-vlog__diffnum">${row.beforeLine ?? ""}</span>
-                <span class="syfe-vlog__diffnum">${row.afterLine ?? ""}</span>
-                <span class="syfe-vlog__diffsign">${sign}</span>
-                <pre class="syfe-vlog__difftext">${escapeHTML(row.text || " ")}</pre>
-            </div>`;
-        }).join("") : `<div class="syfe-orphan__empty">${onlyChanges ? "没有行级改动" : "（无文本内容）"}</div>`;
+        modeBtn.textContent = diffMode === "side" ? "并排视图" : "内联视图";
+        const rendered = renderDiffView(wrapEl, diff.ops, {mode: diffMode, onlyChanges, maxRows: 6000});
+        if (!wrapEl.querySelector(".syfe-diff__row")) {
+            wrapEl.innerHTML = diffMessageHTML(diff.blocks === 0
+                ? "两侧内容一致"
+                : (onlyChanges ? "没有行级改动" : "（无文本内容）"));
+        }
+        metaEl.textContent = `变更前 ${beforeLines} 行 / 变更后 ${afterLines} 行 · ${diffStatsText(diff)}`
+            + (rendered.truncated > 0 ? ` · 已截断 ${rendered.truncated} 行` : "");
         footEl.textContent = record.id === "current"
             ? `当前编辑实时对比 · 基线为「${baselineLabel}」${entry.kind === "added" ? "（文件为新增）" : entry.kind === "deleted" ? "（文件已删除）" : ""}`
             : `${triggerLabel(record.trigger)} · ${formatVaultLogTime(record.at)} · 对比基线为「${baselineLabel}」${record.diffs?.[path]?.kind === "added" ? "（文件为新增）" : record.diffs?.[path]?.kind === "deleted" ? "（文件已删除）" : ""}`;
@@ -193,10 +195,13 @@ export async function openVaultLogDiffDialog(plugin: any, record: VaultLogRecord
         restoreBtn.disabled = noRestore;
         restoreBtn.textContent = restored ? "已还原" : `还原为${baseline === "git" ? " Git HEAD" : "变更前"}`;
         restoreBtn.title = entry.kind === "added" ? "新增文件没有变更前内容可还原" : "";
-        void modCount;
     };
     paint();
 
+    modeBtn.addEventListener("click", () => {
+        diffMode = diffMode === "side" ? "inline" : "side";
+        paint();
+    });
     onlyEl.addEventListener("change", () => {
         onlyChanges = onlyEl.checked;
         paint();

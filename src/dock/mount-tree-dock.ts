@@ -50,6 +50,7 @@ import {openLocalVersionHistoryPanel} from "../version-control/version-ui";
 import {cloudProviderOf, openCloudHistoryDialog, openOneDriveHistoryBrowser} from "../components/od-version-dialog";
 // 面板工具栏公共组件:容器结构/横向滚动/右缘固定按钮行为
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
+import {openDuplicateFilesDialog} from "../components/file-compare-dialog";
 import {showBacklinkDialog} from "../components/backlink-dialog";
 import {BacklinkItem, findBacklinks, findDirBacklinks, findSiyuanRefBacklinks, findOutlinks, findFileBlockRefs} from "../utils/backlink";
 import {showDocMenu, showNotebookMenu, addPinFavEntries, DocMenuItem} from "../components/doc-menu";
@@ -303,6 +304,7 @@ const TREE_TOOLBAR_BUTTONS: TreeToolbarButton[] = [
     {key: "type-view", attr: "action", value: "type-view", label: "按类型浏览", icon: "iconFilter"},
     {key: "journals", attr: "action", value: "journals", label: "日志流", icon: "iconCalendar"},
     {key: "search", attr: "action", value: "search", label: "搜索", icon: "iconSearch"},
+    {key: "dup-files", attr: "action", value: "dup-files", label: "文件比较与查重", icon: "iconFiles"},
     {key: "refresh", attr: "action", value: "refresh", label: "刷新", icon: "iconRefresh"},
     {key: "collapse", attr: "action", value: "collapse", label: "全部收起", icon: "iconRight"},
     {key: "new-file", attr: "action", value: "new-file", label: "在当前目录新建文件", icon: "iconFile"},
@@ -3434,6 +3436,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                             click: () => openOneDriveHistoryBrowser(plugin, fPath, isDriveRoot),
                         });
                     }
+                    // 所有文件/目录行:快速进入虚拟文档树查重（内容相同文件 + 引用 + 处理方案）
+                    fileExtra.push({
+                        icon: "iconFiles",
+                        label: "查找重复文件与引用…",
+                        click: () => openDuplicateFilesDialog(plugin as any),
+                    });
                     showFileTreeMenu(e, fPath, fIsDir, rootEl, rootEl?.dataset.path || "", {
                         ...fileTreeActions,
                         createSiyuanDoc: (p, isDir) => {
@@ -3788,6 +3796,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         return;
                     }
                     (plugin as any).openSearch(target);
+                } else if (action === "dup-files") {
+                    openDuplicateFilesDialog(plugin as any);
                 } else if (action === "type-view") {
                     typeViewOn = !typeViewOn;
                     renderToolbar();

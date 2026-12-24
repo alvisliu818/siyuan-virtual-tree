@@ -1,5 +1,6 @@
 {
   "compareFiles": "Compare Files...",
+  "findDuplicateFiles": "Find Duplicate Files and References in Virtual Tree...",
   "globalSearch": "Global Search",
   "scrollViewTop": "Scroll: To top of current tab",
   "foldAnywhereSelection": "Fold: Wrap selection with markers and fold",
