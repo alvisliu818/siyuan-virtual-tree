@@ -20,6 +20,62 @@ export interface AnnCreatePayload {
     color?: string;
 }
 
+export type AnnPointShape = "circle" | "square" | "diamond" | "triangle" | "star";
+
+/** 位置标注（相对页面文档坐标的点标记）编辑数据 */
+export interface AnnPointPayload {
+    name?: string;
+    note?: string;
+    color?: string;
+    shape?: AnnPointShape;
+    emoji?: string;
+    /** 标记大小（像素直径，16–56） */
+    size?: number;
+    /** 是否在页内显示标注名称（默认 true） */
+    showName?: boolean;
+    tags?: string[];
+}
+
+export const ANN_COLORS = ["yellow", "green", "blue", "pink", "purple"] as const;
+export const ANN_POINT_SHAPES: AnnPointShape[] = ["circle", "square", "diamond", "triangle", "star"];
+export const ANN_POINT_SIZE_MIN = 16;
+export const ANN_POINT_SIZE_MAX = 56;
+export const ANN_POINT_SIZE_DEFAULT = 24;
+
+export function normalizePointSize(size: unknown): number {
+    const n = Math.round(Number(size));
+    if (!Number.isFinite(n)) return ANN_POINT_SIZE_DEFAULT;
+    return Math.min(ANN_POINT_SIZE_MAX, Math.max(ANN_POINT_SIZE_MIN, n));
+}
+
+export function normalizeAnnColor(color: unknown): string {
+    const c = String(color || "");
+    return (ANN_COLORS as readonly string[]).includes(c) ? c : "yellow";
+}
+
+export function normalizePointShape(shape: unknown): AnnPointShape {
+    const s = String(shape || "") as AnnPointShape;
+    return ANN_POINT_SHAPES.includes(s) ? s : "circle";
+}
+
+export function sanitizeAnnName(name: unknown): string {
+    return String(name || "").replace(/\s+/g, " ").trim().slice(0, 60);
+}
+
+export function sanitizeAnnEmoji(emoji: unknown): string {
+    return String(emoji || "").replace(/\s+/g, "").slice(0, 16);
+}
+
+export function sanitizeAnnTags(tags: unknown): string[] {
+    if (!Array.isArray(tags)) return [];
+    const out: string[] = [];
+    for (const raw of tags) {
+        const t = String(raw || "").replace(/\s+/g, " ").trim().slice(0, 30);
+        if (t && !out.includes(t)) out.push(t);
+    }
+    return out.slice(0, 20);
+}
+
 /** 传给页内脚本的标注项 */
 interface AnnItem {
     id: string;
@@ -41,12 +97,29 @@ interface AnnItem {
     hlOff?: boolean;
     /** 已取消页内批注小字（持久化在锚点 custom-syann 的 inline=false） */
     inlineOff?: boolean;
-    /** 标注类型：缺省 = 文字标注；rect = 框选截图标注 */
-    kind?: "text" | "rect";
+    /** 标注类型：缺省 = 文字标注；rect = 框选截图标注；point = 页面位置标注 */
+    kind?: "text" | "rect" | "point";
     /** 框选区域（页面文档坐标） */
     rect?: { x: number; y: number; w: number; h: number };
     /** 框选截图的 asset 路径（如 /assets/annot/xxx.png） */
     shot?: string;
+    /** 位置标注：页面文档坐标（滚动偏移已计入） */
+    pos?: { x: number; y: number };
+    /** 位置标注形状 */
+    shape?: AnnPointShape;
+    /** 位置标注 Emoji（非空时优先以 Emoji 展示） */
+    emoji?: string;
+    /** 位置标注名称 */
+    name?: string;
+    /** 位置标记大小（像素直径，16–56） */
+    size?: number;
+    /** 是否在页内显示位置标注名称（默认 true） */
+    showName?: boolean;
+}
+
+function stampOf(ts: number): string {
+    const d = new Date(ts);
+    return d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
 }
 
 function htmlUnescape(s: string): string {
@@ -135,6 +208,27 @@ const ANN_CSS = `
 .sy-ann-pop-resize{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;}
 @keyframes syAnnFlash{0%{box-shadow:0 0 0 0 rgba(255,140,0,.85);}70%{box-shadow:0 0 0 12px rgba(255,140,0,0);}100%{box-shadow:0 0 0 0 rgba(255,140,0,0);}}
 .sy-ann-flash{animation:syAnnFlash 0.9s ease-out 2;}
+.sy-ann-point-layer{position:absolute!important;left:0!important;top:0!important;width:0!important;height:0!important;margin:0!important;padding:0!important;border:0!important;z-index:2147483640!important;pointer-events:none!important;overflow:visible!important;}
+.sy-ann-point{position:absolute!important;width:var(--sy-ann-point-size,24px)!important;height:var(--sy-ann-point-size,24px)!important;margin:0!important;padding:0!important;border:0!important;background:transparent!important;box-sizing:border-box!important;cursor:pointer!important;pointer-events:auto!important;transform:translate(-50%,-50%)!important;font:12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif!important;z-index:2147483640!important;}
+.sy-ann-point[data-draft="1"]{pointer-events:none!important;}
+.sy-ann-point:hover{z-index:2147483642!important;}
+.sy-ann-pc-yellow{color:#f5c542!important;}
+.sy-ann-pc-green{color:#5ec86a!important;}
+.sy-ann-pc-blue{color:#4d9df6!important;}
+.sy-ann-pc-pink{color:#f06aa8!important;}
+.sy-ann-pc-purple{color:#a76bf0!important;}
+.sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%!important;height:100%!important;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));}
+.sy-ann-point-core svg{display:block;width:100%!important;height:100%!important;overflow:visible;}
+.sy-ann-point-slash{display:none;}
+.sy-ann-point-emoji .sy-ann-point-core{border-radius:50%;background:rgba(255,255,255,.96);border:2px solid currentColor;box-sizing:border-box;font-size:calc(var(--sy-ann-point-size,24px) * .58)!important;line-height:1;font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;}
+.sy-ann-point-emoji .sy-ann-point-core svg{display:none;}
+.sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);}
+.sy-ann-point-named .sy-ann-point-name{display:block;}
+.sy-ann-point[data-draft="1"] .sy-ann-point-name{opacity:.82;}
+.sy-ann-point:hover .sy-ann-point-name{z-index:2147483643;max-width:240px;box-shadow:0 4px 14px rgba(15,23,42,.24);}
+@keyframes syAnnPointFlash{0%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}35%{transform:translate(-50%,-50%) scale(1.45);filter:brightness(1.2);}100%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}}
+.sy-ann-point.sy-ann-flash{animation:syAnnPointFlash .8s ease-out 2!important;}
+html.sy-ann-hl-hidden .sy-ann-point{display:none!important;}
 `;
 
 export class AnnotationController {
@@ -146,6 +240,17 @@ export class AnnotationController {
     /** 标注 id → 浮动窗（复用，避免悬浮/点击重复弹窗） */
     private floatWins = new Map<string, any>();
     private floatChannel: BroadcastChannel | null = null;
+    /** 尚未保存的位置标注草稿（右键创建 → 弹窗编辑 → 保存/取消） */
+    private pointDrafts = new Map<string, {
+        id: string;
+        url: string;
+        urlKey: string;
+        title: string;
+        webview: IWebviewTag;
+        item: AnnItem;
+        transferred?: boolean;
+        saved?: boolean;
+    }>();
 
     constructor(
         private store: AnnotationStore,
@@ -176,12 +281,38 @@ export class AnnotationController {
                 }
                 else if (m.type === "openDoc") void this.openDoc(String(m.url || ""));
                 else if (m.type === "openTab" && m.data) {
-                    this.closeFloatById(String(m.id || ""));
+                    const did = String(m.id || "");
+                    if (this.pointDrafts.has(did)) this.pointDrafts.get(did)!.transferred = true;
+                    this.closeFloatById(did);
                     void openAnnPopupTab((window as any).browserPlugin, m.data);
                 }
                 else if (m.type === "openWindow" && m.data) {
-                    this.closeFloatById(String(m.id || ""));
+                    const did = String(m.id || "");
+                    if (this.pointDrafts.has(did)) this.pointDrafts.get(did)!.transferred = true;
+                    this.closeFloatById(did);
                     void openAnnPopupWindow((window as any).browserPlugin, m.data);
+                }
+                else if (m.type === "pointDraft" && m.id) {
+                    const draft = this.pointDrafts.get(String(m.id));
+                    if (draft) {
+                        const patch = m.patch || m;
+                        if (patch.name !== undefined) draft.item.name = sanitizeAnnName(patch.name);
+                        if (patch.note !== undefined) draft.item.note = String(patch.note || "");
+                        if (patch.color !== undefined) draft.item.color = normalizeAnnColor(patch.color);
+                        if (patch.shape !== undefined) draft.item.shape = normalizePointShape(patch.shape);
+                        if (patch.emoji !== undefined) draft.item.emoji = sanitizeAnnEmoji(patch.emoji);
+                        if (patch.size !== undefined) draft.item.size = normalizePointSize(patch.size);
+                        if (patch.showName !== undefined) draft.item.showName = patch.showName !== false;
+                        if (patch.tags !== undefined) draft.item.tags = sanitizeAnnTags(patch.tags);
+                        this.updateDraftMarker(draft);
+                    }
+                }
+                else if (m.type === "savePoint" && m.id) void this.savePointDraft(String(m.id), m);
+                else if (m.type === "updatePoint" && m.id) void this.updatePointMeta(String(m.id), m);
+                else if (m.type === "cancelPoint" && m.id) {
+                    const id = String(m.id);
+                    this.removePointDraft(id);
+                    this.closeFloatById(id);
                 }
                 else if (m.type === "saveNote" && m.id) void this.saveNoteFromFloat(String(m.id), String(m.note ?? ""));
                 else if (m.type === "removeDisplay" && m.id) {
@@ -198,14 +329,19 @@ export class AnnotationController {
                     }
                 }
                 else if (m.id && (m.type === "pin" || m.type === "hide" || m.type === "resize" || m.type === "move" || m.type === "close")) {
-                    const w = this.floatWins.get(String(m.id));
+                    const wid = String(m.id);
+                    const w = this.floatWins.get(wid);
+                    // 草稿窗口被关闭（X / 取消）：同步撤掉页内草稿点
+                    if (m.type === "close" && this.pointDrafts.has(wid) && !this.pointDrafts.get(wid)!.saved) {
+                        this.removePointDraft(wid);
+                    }
                     if (!w || w.isDestroyed()) return;
                     // 固定状态记在宿主侧：已固定的窗口一律忽略 hide 请求（弹窗侧调度失误的双保险）
                     if (m.type === "pin") { (w as any).__syPinned = !!m.value; w.setAlwaysOnTop(!!m.value); }
                     else if (m.type === "hide") { if (!(w as any).__syPinned) w.hide(); }
                     else if (m.type === "resize") w.setSize(Number(m.w) || 380, Number(m.h) || 340);
                     else if (m.type === "move") {
-                        // 标题栏手动拖动（弹窗页 pointer capture + rAF 节流）
+                        // 标题栏手动拖动（弹窗侧 pointer capture + rAF 节流）
                         const nx = Number(m.x), ny = Number(m.y);
                         if (Number.isFinite(nx) && Number.isFinite(ny)) w.setPosition(nx, ny);
                     }
@@ -238,22 +374,116 @@ export class AnnotationController {
         return null;
     }
 
+    /** 统一序列化 custom-syann，避免改颜色/标签/批注时丢失 rect/point 等扩展字段 */
+    private annJson(urlKey: string, item: AnnItem): string {
+        const base: Record<string, any> = {
+            id: item.id,
+            url: urlKey,
+            quote: item.quote || "",
+            prefix: item.prefix || "",
+            suffix: item.suffix || "",
+            created: item.created,
+            noteId: item.noteId,
+            color: normalizeAnnColor(item.color),
+            tags: sanitizeAnnTags(item.tags),
+            hl: item.hlOff !== true,
+            inline: item.inlineOff !== true,
+        };
+        if (item.kind === "rect") {
+            base.kind = "rect";
+            if (item.rect) {
+                base.rect = {
+                    x: Math.round(item.rect.x), y: Math.round(item.rect.y),
+                    w: Math.round(item.rect.w), h: Math.round(item.rect.h),
+                };
+            }
+            base.shot = item.shot || "";
+        } else if (item.kind === "point") {
+            base.kind = "point";
+            if (item.pos) base.pos = { x: Math.round(item.pos.x), y: Math.round(item.pos.y) };
+            base.shape = normalizePointShape(item.shape);
+            base.emoji = sanitizeAnnEmoji(item.emoji);
+            base.name = sanitizeAnnName(item.name);
+            base.size = normalizePointSize(item.size);
+            base.showName = item.showName !== false;
+        }
+        return JSON.stringify(base);
+    }
+
+    /** 位置标注在标注文档锚点里的正文（不含列表前缀；更新直接写列表项子段落） */
+    private pointAnchorContent(urlKey: string, item: AnnItem): string {
+        const name = sanitizeAnnName(item.name) || "位置标注";
+        const emoji = sanitizeAnnEmoji(item.emoji);
+        const prefix = emoji ? emoji + " " : "📍 ";
+        return prefix + "[" + escMd(name) + "](" + urlKey + "#syann=" + item.id + ") · " + stampOf(item.created || Date.now());
+    }
+
+    /**
+     * 把文本写入块（批注块 / 锚点块共用）。
+     * 列表项（i）不能直接 updateBlock("- ...")：思源会按列表语法重建并抛
+     * invalid block structure（NodeList cannot contain NodeParagraph），也会吞掉
+     * 嵌套子列表。这里改为定位/创建列表项自己的子段落，只更新该段落。
+     */
+    private async writeNoteBlock(blockId: string, text: string): Promise<void> {
+        if (!blockId) return;
+        const clean = String(text || "").replace(/\r/g, "").trim();
+        const md = clean.replace(/\n/g, "  \n");
+        const data = clean ? md : " ";
+        let targetId = blockId;
+        try {
+            const kids: any = await fetchSyncPost("/api/block/getChildBlocks", { id: blockId });
+            const pChild = (Array.isArray(kids?.data) ? kids.data : []).find((k: any) => k?.type === "p" && k?.id);
+            if (pChild?.id) targetId = String(pChild.id);
+            else if (Array.isArray(kids?.data) && kids.data.length) {
+                // 列表项存在但没有段落子块（异常/极旧数据）：补一个段落再写
+                await fetchSyncPost("/api/block/appendBlock", {
+                    parentID: blockId, dataType: "markdown", data,
+                });
+                return;
+            }
+        } catch {
+            // 查询失败时按原块尝试更新
+        }
+        const r: any = await fetchSyncPost("/api/block/updateBlock", { id: targetId, dataType: "markdown", data });
+        if (r?.code !== 0) throw new Error(r?.msg || "updateBlock failed");
+    }
+
+    /** 移除位置标注草稿（页内草稿点 + 内存记录） */
+    private removePointDraft(id: string): void {
+        const draft = this.pointDrafts.get(id);
+        if (!draft) return;
+        this.pointDrafts.delete(id);
+        draft.webview.executeJavaScript(
+            "window.__syAnnPointDraftRemove && window.__syAnnPointDraftRemove(" + JSON.stringify(id) + ");"
+        ).catch(() => {});
+    }
+
+    /** 把草稿当前样式同步到页内草稿点（名称/颜色/形状/Emoji 实时预览） */
+    private updateDraftMarker(draft: { id: string; item: AnnItem; webview: IWebviewTag }): void {
+        const patch = {
+            name: sanitizeAnnName(draft.item.name),
+            color: normalizeAnnColor(draft.item.color),
+            shape: normalizePointShape(draft.item.shape),
+            emoji: sanitizeAnnEmoji(draft.item.emoji),
+            size: normalizePointSize(draft.item.size),
+            showName: draft.item.showName !== false,
+        };
+        draft.webview.executeJavaScript(
+            "window.__syAnnPointDraftPatch && window.__syAnnPointDraftPatch(" + JSON.stringify(draft.id) + "," + JSON.stringify(patch) + ");"
+        ).catch(() => {});
+    }
+
     /** 页内小窗/浮动窗改颜色或标签 → 持久化到锚点 custom-syann 并回刷页内 */
     async applyMeta(payload: { id?: string; color?: string; tags?: string[] }): Promise<void> {
         try {
             const found = this.findItem(String(payload?.id || ""));
             if (!found) return;
             const { urlKey, item } = found;
-            if (payload.color) item.color = payload.color;
-            if (Array.isArray(payload.tags)) item.tags = payload.tags;
+            if (payload.color) item.color = normalizeAnnColor(payload.color);
+            if (Array.isArray(payload.tags)) item.tags = sanitizeAnnTags(payload.tags);
             const page = this.store.find(urlKey);
             if (!page?.docId || !item.anchorBlockId) return;
-            const json = JSON.stringify({
-                id: item.id, url: urlKey, quote: item.quote, prefix: item.prefix,
-                suffix: item.suffix, created: item.created, noteId: item.noteId,
-                color: item.color || "yellow", tags: item.tags || [],
-                hl: item.hlOff !== true, inline: item.inlineOff !== true,
-            });
+            const json = this.annJson(urlKey, item);
             await fetchSyncPost("/api/attr/setBlockAttrs", { id: item.anchorBlockId!, attrs: { "custom-syann": json } });
             const wv = this.webviews.get(urlKey);
             if (wv) {
@@ -293,14 +523,7 @@ export class AnnotationController {
                 ack(false);
                 return;
             }
-            const q: any = await fetchSyncPost("/api/query/sql", { stmt: "SELECT type FROM blocks WHERE id='" + target.replace(/'/g, "''") + "'" });
-            const btype = String(q?.data?.[0]?.type || "");
-            // 段内换行 → kramdown 硬换行（保持单块）；空批注恢复占位空块
-            const md = text.replace(/\n/g, "  \n");
-            let data = text ? md : " ";
-            if (btype === "i") data = text ? "- " + md : "- ";
-            const r: any = await fetchSyncPost("/api/block/updateBlock", { id: target, dataType: "markdown", data });
-            if (r?.code !== 0) throw new Error(r?.msg || "updateBlock failed");
+            await this.writeNoteBlock(target, text);
             item.note = text;
             ack(true, text);
             const wv = this.webviews.get(urlKey);
@@ -317,11 +540,6 @@ export class AnnotationController {
     /** 点击高亮 → 轻量浮动窗（独立 OS 窗：快、可多开、可拖出思源边界、可固定） */
     async openFloat(webview: IWebviewTag, url: string, payload: { id?: string; x?: number; y?: number; hover?: boolean }): Promise<void> {
         try {
-            // 设置开关关闭悬浮弹窗：悬停静默跳过；点击给一次性提示（避免「点了没反应」的困惑）
-            if (this.getSettings().showAnnFloat === false) {
-                if (!payload?.hover) showMessage(this.i18n.showAnnFloatOff || "批注悬浮弹窗已在设置中关闭", 2500, "info");
-                return;
-            }
             const urlKey = AnnotationStore.normalizeKey(url);
             this.webviews.set(urlKey, webview);
             let found = this.findItem(String(payload?.id || ""));
@@ -336,23 +554,35 @@ export class AnnotationController {
             }
             const item = found?.item;
             if (!item) return;
+            const isPoint = item.kind === "point";
+            // 设置开关关闭悬浮弹窗：位置标注仍需允许点击编辑/新建；文字/框选标注悬停静默跳过、点击提示
+            if (!isPoint && this.getSettings().showAnnFloat === false) {
+                if (!payload?.hover) showMessage(this.i18n.showAnnFloatOff || "批注悬浮弹窗已在设置中关闭", 2500, "info");
+                return;
+            }
             const data = {
                 id: item.id, quote: item.quote, note: item.note,
-                color: item.color || "yellow", tags: item.tags || [], url,
+                color: normalizeAnnColor(item.color), tags: sanitizeAnnTags(item.tags), url,
                 kind: item.kind || "text", shot: item.shot || "",
                 hlOff: item.hlOff === true, inlineOff: item.inlineOff === true,
-                hover: !!payload?.hover,
+                shape: normalizePointShape(item.shape), emoji: sanitizeAnnEmoji(item.emoji),
+                name: sanitizeAnnName(item.name), size: normalizePointSize(item.size),
+                showName: item.showName !== false,
+                pos: item.pos || null, draft: false,
+                hover: isPoint ? false : !!payload?.hover,
             };
             const remote = (window as any).require?.("@electron/remote");
             if (!remote?.BrowserWindow) return;
             // 光标处屏幕坐标（guest 视口坐标 + webview 偏移 + 宿主窗口屏幕位置）
+            const winW = isPoint ? 420 : 380;
+            const winH = isPoint ? Math.min(720, Math.max(520, (window.screen.availHeight || 1080) - 40)) : 340;
             const wr = webview.getBoundingClientRect();
-            const sx = Math.max(0, Math.min(Math.round(window.screenX + wr.left + (payload?.x || 0) + 12), (window.screen.availWidth || 1920) - 390));
-            const sy = Math.max(0, Math.min(Math.round(window.screenY + wr.top + (payload?.y || 0) + 12), (window.screen.availHeight || 1080) - 350));
+            const sx = Math.max(0, Math.min(Math.round(window.screenX + wr.left + (payload?.x || 0) + 12), Math.max(0, (window.screen.availWidth || 1920) - winW - 8)));
+            const sy = Math.max(0, Math.min(Math.round(window.screenY + wr.top + (payload?.y || 0) + 12), Math.max(0, (window.screen.availHeight || 1080) - winH - 8)));
             const exist = this.floatWins.get(item.id);
             if (exist && !exist.isDestroyed()) {
                 // 已固定的窗口不再下发 autohide 状态（保持 pinned 语义，防止被 hover 重触发改回自动收起）
-                if (!(exist as any).__syPinned) {
+                if (!isPoint && !(exist as any).__syPinned) {
                     exist.__syAutoHide = !!payload?.hover;
                     this.floatChannel?.postMessage({ type: "autohide", id: item.id, value: !!payload?.hover });
                 }
@@ -363,12 +593,12 @@ export class AnnotationController {
             }
             const base = window.location.origin + "/plugins/" + ((window as any).browserPlugin?.name || "siyuan-virtual-tree") + "/";
             const win = new remote.BrowserWindow({
-                width: 380, height: 340, x: sx, y: sy,
+                width: winW, height: winH, x: sx, y: sy,
                 frame: true, titleBarStyle: "hidden", resizable: false,
                 alwaysOnTop: false, skipTaskbar: true,
                 webPreferences: { nodeIntegration: true, contextIsolation: false },
             });
-            win.__syAutoHide = !!payload?.hover;
+            win.__syAutoHide = isPoint ? false : !!payload?.hover;
             this.floatWins.set(item.id, win);
             win.on("closed", () => this.floatWins.delete(item.id));
             win.on("move", () => {
@@ -378,6 +608,193 @@ export class AnnotationController {
             win.loadURL(base + "annotation-popup.html#" + encodeURIComponent(JSON.stringify(data)));
         } catch (e) {
             console.warn("[browser-plugin] annotation openFloat failed:", e);
+        }
+    }
+
+    /** 右键「在此处添加位置标注」：在右键点生成页内草稿点并弹出标注窗口 */
+    async beginPointAnnotation(webview: IWebviewTag, url: string, title: string, clientX: number, clientY: number): Promise<void> {
+        try {
+            if (!/^https?:\/\//i.test(url)) return;
+            if (!this.getSettings().annotationNotebook) {
+                showMessage(this.i18n.annotationNotebookRequired || "请先在插件设置中选择标注保存笔记本", 4000, "error");
+                return;
+            }
+            const urlKey = AnnotationStore.normalizeKey(url);
+            this.webviews.set(urlKey, webview);
+            const now = Date.now();
+            const draftId = "draft-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+            const seed = {
+                id: draftId, clientX: Math.round(Number(clientX) || 0), clientY: Math.round(Number(clientY) || 0),
+                color: "yellow", shape: "circle", emoji: "", name: "", size: ANN_POINT_SIZE_DEFAULT,
+                showName: true,
+            };
+            const pos: any = await webview.executeJavaScript(
+                "(function(){ return window.__syAnnPointDraftStart ? window.__syAnnPointDraftStart(" + JSON.stringify(seed) + ") : null; })()"
+            ).catch(() => null);
+            if (!pos || !Number.isFinite(Number(pos.x)) || !Number.isFinite(Number(pos.y))) {
+                showMessage(this.i18n.annotationFailed || "标注失败", 3000, "error");
+                return;
+            }
+            const item: AnnItem = {
+                id: draftId, kind: "point", quote: "", prefix: "", suffix: "", note: "",
+                created: now, color: "yellow", tags: [], shape: "circle", emoji: "", name: "",
+                size: ANN_POINT_SIZE_DEFAULT, showName: true,
+                pos: { x: Math.round(Number(pos.x)), y: Math.round(Number(pos.y)) },
+            };
+            this.pointDrafts.set(draftId, { id: draftId, url, urlKey, title, webview, item });
+            const remote = (window as any).require?.("@electron/remote");
+            if (!remote?.BrowserWindow) {
+                this.removePointDraft(draftId);
+                return;
+            }
+            const data = {
+                id: draftId, url, kind: "point", draft: true, quote: "", note: "",
+                color: "yellow", shape: "circle", emoji: "", name: "", tags: [],
+                size: ANN_POINT_SIZE_DEFAULT, showName: true,
+                pos: item.pos, x: seed.clientX, y: seed.clientY,
+            };
+            const winW = 420;
+            const winH = Math.min(720, Math.max(520, (window.screen.availHeight || 1080) - 40));
+            const wr = webview.getBoundingClientRect();
+            const sx = Math.max(0, Math.min(Math.round(window.screenX + wr.left + seed.clientX + 14), Math.max(0, (window.screen.availWidth || 1920) - winW - 8)));
+            const sy = Math.max(0, Math.min(Math.round(window.screenY + wr.top + seed.clientY + 12), Math.max(0, (window.screen.availHeight || 1080) - winH - 8)));
+            const base = window.location.origin + "/plugins/" + ((window as any).browserPlugin?.name || "siyuan-virtual-tree") + "/";
+            const win = new remote.BrowserWindow({
+                width: winW, height: winH, x: sx, y: sy,
+                frame: true, titleBarStyle: "hidden", resizable: false,
+                alwaysOnTop: false, skipTaskbar: true,
+                webPreferences: { nodeIntegration: true, contextIsolation: false },
+            });
+            win.__syAutoHide = false;
+            this.floatWins.set(draftId, win);
+            win.on("closed", () => {
+                this.floatWins.delete(draftId);
+                const d = this.pointDrafts.get(draftId);
+                if (d && !d.saved && !d.transferred) this.removePointDraft(draftId);
+            });
+            win.loadURL(base + "annotation-popup.html#" + encodeURIComponent(JSON.stringify(data)));
+        } catch (e: any) {
+            console.warn("[browser-plugin] annotation beginPoint failed:", e);
+            showMessage((this.i18n.annotationFailed || "标注失败") + ": " + (e?.message || e), 3500, "error");
+        }
+    }
+
+    /** 保存位置标注草稿（标注窗口点保存） */
+    private async savePointDraft(id: string, payload: AnnPointPayload): Promise<void> {
+        const ack = (ok: boolean, error?: string, item?: AnnItem) =>
+            this.floatChannel?.postMessage({ type: "pointSaved", id, ok, error, item });
+        try {
+            const draft = this.pointDrafts.get(id);
+            if (!draft) throw new Error("草稿已失效");
+            if (draft.saved) return;
+            if (!draft.item.pos) throw new Error("标注位置缺失");
+            const item = await this.createPointAnnotation(draft.webview, draft.url, draft.title, draft.item.pos, {
+                ...payload,
+                created: draft.item.created,
+            } as any);
+            draft.saved = true;
+            this.pointDrafts.delete(id);
+            await draft.webview.executeJavaScript(
+                "window.__syAnnPointDraftRemove && window.__syAnnPointDraftRemove(" + JSON.stringify(id) + ");"
+            ).catch(() => {});
+            ack(true, undefined, item);
+        } catch (e: any) {
+            console.warn("[browser-plugin] annotation savePoint failed:", e);
+            ack(false, String(e?.message || e || "保存失败"));
+        }
+    }
+
+    /** 创建位置标注并落库（草稿保存走这里） */
+    private async createPointAnnotation(
+        webview: IWebviewTag, url: string, title: string,
+        pos: { x: number; y: number },
+        payload: AnnPointPayload & { created?: number },
+    ): Promise<AnnItem> {
+        if (!/^https?:\/\//i.test(url)) throw new Error("仅支持网页标注");
+        const s = this.getSettings();
+        if (!s.annotationNotebook) throw new Error(this.i18n.annotationNotebookRequired || "请先在插件设置中选择标注保存笔记本");
+        const x = Number(pos?.x), y = Number(pos?.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error("标注位置无效");
+        const urlKey = AnnotationStore.normalizeKey(url);
+        let page = this.store.find(urlKey);
+        if (!page) page = await this.ensurePageDoc(url, urlKey, title, s);
+        if (!page) throw new Error("创建标注文档失败");
+        await this.ensureDocMetaTop(page.docId, url);
+        const now = Number(payload.created) || Date.now();
+        const annId = "ann-" + now.toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+        const name = sanitizeAnnName(payload.name);
+        const color = normalizeAnnColor(payload.color);
+        const shape = normalizePointShape(payload.shape);
+        const emoji = sanitizeAnnEmoji(payload.emoji);
+        const size = normalizePointSize(payload.size);
+        const showName = payload.showName !== false;
+        const tags = sanitizeAnnTags(payload.tags);
+        const noteText = String(payload.note || "").replace(/\r/g, "").trim();
+        const item: AnnItem = {
+            id: annId, kind: "point", quote: "", prefix: "", suffix: "", note: noteText,
+            created: now, color, tags, pos: { x: Math.round(x), y: Math.round(y) },
+            shape, emoji, name, size, showName,
+        };
+        const anchorMd = "- " + this.pointAnchorContent(urlKey, item) + "\n    - （批注）";
+        const { anchorId, noteItemId } = await this.insertAnchorBlocks(page.docId, anchorMd);
+        if (!noteItemId) throw new Error("未返回批注块 id");
+        await this.writeNoteBlock(noteItemId, noteText);
+        item.anchorBlockId = anchorId;
+        item.noteId = noteItemId;
+        const r: any = await fetchSyncPost("/api/attr/setBlockAttrs", { id: anchorId, attrs: { "custom-syann": this.annJson(urlKey, item) } });
+        if (r?.code !== 0) throw new Error(r?.msg || "setBlockAttrs failed");
+        await this.store.upsert(urlKey, page);
+        const cached = this.pageCache.get(urlKey) || [];
+        cached.push(item);
+        this.pageCache.set(urlKey, cached);
+        webview.executeJavaScript("window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
+        showMessage(this.i18n.annotationPointCreated || "已添加位置标注", 2000, "info");
+        return item;
+    }
+
+    /** 标注窗口保存已有位置标注（名称/批注/颜色/形状/Emoji/标签） */
+    private async updatePointMeta(id: string, payload: AnnPointPayload): Promise<void> {
+        const ack = (ok: boolean, error?: string, item?: AnnItem) =>
+            this.floatChannel?.postMessage({ type: "pointUpdated", id, ok, error, item });
+        try {
+            const found = this.findItem(id);
+            if (!found || found.item.kind !== "point") throw new Error("找不到位置标注");
+            const anchorId = found.item.anchorBlockId;
+            if (!anchorId) throw new Error("找不到位置标注");
+            const { urlKey, item } = found;
+            const next: AnnItem = {
+                ...item,
+                name: sanitizeAnnName(payload.name),
+                note: String(payload.note || "").replace(/\r/g, "").trim(),
+                color: normalizeAnnColor(payload.color),
+                shape: normalizePointShape(payload.shape),
+                emoji: sanitizeAnnEmoji(payload.emoji),
+                size: normalizePointSize(payload.size),
+                showName: payload.showName !== false,
+                tags: sanitizeAnnTags(payload.tags),
+            };
+            if (next.noteId) await this.writeNoteBlock(next.noteId, next.note);
+            await this.writeNoteBlock(anchorId, this.pointAnchorContent(urlKey, next));
+            const r: any = await fetchSyncPost("/api/attr/setBlockAttrs", {
+                id: anchorId, attrs: { "custom-syann": this.annJson(urlKey, next) },
+            });
+            if (r?.code !== 0) throw new Error(r?.msg || "setBlockAttrs failed");
+            item.name = next.name;
+            item.note = next.note;
+            item.color = next.color;
+            item.shape = next.shape;
+            item.emoji = next.emoji;
+            item.size = next.size;
+            item.showName = next.showName;
+            item.tags = next.tags;
+            const wv = this.webviews.get(urlKey);
+            if (wv) {
+                await wv.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+            }
+            ack(true, undefined, item);
+        } catch (e: any) {
+            console.warn("[browser-plugin] annotation updatePoint failed:", e);
+            ack(false, String(e?.message || e || "保存失败"));
         }
     }
 
@@ -398,7 +815,15 @@ export class AnnotationController {
             const listKey = "list:" + urlKey;
             const data = {
                 mode: "list", url, listKey,
-                items: (items || []).map((i) => ({ id: i.id, quote: i.quote, note: i.note, color: i.color || "yellow", tags: i.tags || [], kind: i.kind || "text" })),
+                items: (items || []).map((i) => ({
+                    id: i.id, quote: i.quote, note: i.note,
+                    color: normalizeAnnColor(i.color), tags: sanitizeAnnTags(i.tags),
+                    kind: i.kind || "text", name: sanitizeAnnName(i.name),
+                    shape: normalizePointShape(i.shape), emoji: sanitizeAnnEmoji(i.emoji),
+                    size: normalizePointSize(i.size),
+                    showName: i.showName !== false,
+                    pos: i.pos || null,
+                })),
             };
             const remote = (window as any).require?.("@electron/remote");
             if (!remote?.BrowserWindow) return;
@@ -512,15 +937,10 @@ export class AnnotationController {
             const newHlOff = unHl ? true : t.hlOff === true;
             const newInlineOff = unHl ? t.inlineOff === true : true;
             // 显示层状态写回锚点属性（不删块、不动批注内容）
-            const json = JSON.stringify({
-                id: t.id, url: urlKey, quote: t.quote, prefix: t.prefix,
-                suffix: t.suffix, created: t.created, noteId: t.noteId,
-                color: t.color || "yellow", tags: t.tags || [],
-                hl: !newHlOff, inline: !newInlineOff,
-            });
-            await fetchSyncPost("/api/attr/setBlockAttrs", { id: t.anchorBlockId!, attrs: { "custom-syann": json } });
             t.hlOff = newHlOff;
             t.inlineOff = newInlineOff;
+            const json = this.annJson(urlKey, t);
+            await fetchSyncPost("/api/attr/setBlockAttrs", { id: t.anchorBlockId!, attrs: { "custom-syann": json } });
             const call = unHl
                 ? "window.__syAnnSetMark && window.__syAnnSetMark(" + JSON.stringify(t.id) + ");"
                 : "window.__syAnnSetInlineOff && window.__syAnnSetInlineOff(" + JSON.stringify(t.id) + ");";
@@ -683,7 +1103,7 @@ export class AnnotationController {
             // 占位清空（保留空列表项，类似 Logseq 新建 bullet）；
             // 列表项必须用列表语法更新，data:" " 会被内核忽略
             if (noteItemBlockId) {
-                fetchSyncPost("/api/block/updateBlock", { id: noteItemBlockId, dataType: "markdown", data: "- " }).catch(() => {});
+                try { await this.writeNoteBlock(noteItemBlockId, ""); } catch {}
             }
             const color = String(payload?.color || "yellow");
             const anchorJson = JSON.stringify({
@@ -797,11 +1217,7 @@ export class AnnotationController {
                 if (ann.noteId && ann.anchorBlockId) {
                     fetchSyncPost("/api/attr/setBlockAttrs", {
                         id: ann.anchorBlockId,
-                        attrs: { "custom-syann": JSON.stringify({
-                            id: ann.id, url: urlKey, quote: ann.quote, prefix: ann.prefix,
-                            suffix: ann.suffix, created: ann.created, noteId: ann.noteId,
-                            hl: ann.hlOff !== true, inline: ann.inlineOff !== true,
-                        }) },
+                        attrs: { "custom-syann": this.annJson(urlKey, ann) },
                     }).catch(() => {});
                 }
             }
@@ -937,7 +1353,9 @@ export class AnnotationController {
             // 框选锚点 = 图片链接列表项(点击跳回网页并定位框选区)+ 嵌套批注项
             const anchorMd = "- [![框选](" + shot + ")](" + annUrl + ")\n    - （批注）";
             const { anchorId, noteItemId: noteItemBlockId } = await this.insertAnchorBlocks(page.docId, anchorMd);
-            fetchSyncPost("/api/block/updateBlock", { id: noteItemBlockId, dataType: "markdown", data: "- " }).catch(() => {});
+            if (noteItemBlockId) {
+                try { await this.writeNoteBlock(noteItemBlockId, ""); } catch {}
+            }
             const anchorJson = JSON.stringify({
                 id: annId, url: urlKey, kind: "rect",
                 rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h) },
@@ -980,13 +1398,7 @@ export class AnnotationController {
         if (r?.code !== 0) throw new Error(r?.msg || "updateBlock failed");
         item.shot = shot;
         item.rect = rect;
-        const json = JSON.stringify({
-            id: item.id, url: urlKey, kind: "rect",
-            rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.w), h: Math.round(rect.h) },
-            shot, created: item.created, noteId: item.noteId,
-            color: item.color || "yellow", tags: item.tags || [],
-            hl: item.hlOff !== true, inline: item.inlineOff !== true,
-        });
+        const json = this.annJson(urlKey, item);
         await fetchSyncPost("/api/attr/setBlockAttrs", { id: item.anchorBlockId!, attrs: { "custom-syann": json } });
         // 旧截图文件清理(每张截图文件唯一,不会被其他标注引用)
         if (oldShot) {
@@ -1004,7 +1416,7 @@ export class AnnotationController {
                        payload: { id?: string; quote?: string; prefix?: string; suffix?: string }): Promise<void> {
         const i18n = this.i18n;
         const found = this.findItem(String(payload?.id || ""));
-        if (!found || found.item.kind === "rect" || !found.item.anchorBlockId) {
+        if (!found || found.item.kind === "rect" || found.item.kind === "point" || !found.item.anchorBlockId) {
             showMessage(i18n.annotationReanchorNone || "只有文字标注支持重新选中(框选标注请用重新框选)", 4000, "info");
             return;
         }
@@ -1026,11 +1438,7 @@ export class AnnotationController {
             item.quote = quote;
             item.prefix = prefix;
             item.suffix = suffix;
-            const json = JSON.stringify({
-                id: item.id, url: urlKey, quote, prefix, suffix, created: item.created,
-                noteId: item.noteId, color: item.color || "yellow", tags: item.tags || [],
-                hl: item.hlOff !== true, inline: item.inlineOff !== true,
-            });
+            const json = this.annJson(urlKey, item);
             await fetchSyncPost("/api/attr/setBlockAttrs", { id: item.anchorBlockId!, attrs: { "custom-syann": json } });
             const wv = this.webviews.get(urlKey);
             if (wv) {
@@ -1227,12 +1635,38 @@ export class AnnotationController {
                         created: Number(anchor.created) || 0,
                         noteId: noteId || undefined,
                         anchorBlockId: String(row.id || ""),
-                        color: String(anchor.color || "yellow"),
-                        tags: Array.isArray(anchor.tags) ? anchor.tags.map(String) : [],
+                        color: normalizeAnnColor(anchor.color),
+                        tags: sanitizeAnnTags(anchor.tags),
                         hlOff: anchor.hl === false,
                         inlineOff: anchor.inline === false,
                         rect: anchor.rect && typeof anchor.rect === "object" ? anchor.rect : undefined,
                         shot: String(anchor.shot || ""),
+                    });
+                    continue;
+                }
+                if (anchor.kind === "point") {
+                    const px = Number(anchor?.pos?.x), py = Number(anchor?.pos?.y);
+                    if (!Number.isFinite(px) || !Number.isFinite(py)) continue;
+                    items.push({
+                        id: String(anchor.id || row.id),
+                        kind: "point",
+                        quote: "",
+                        prefix: "",
+                        suffix: "",
+                        note,
+                        created: Number(anchor.created) || 0,
+                        noteId: noteId || undefined,
+                        anchorBlockId: String(row.id || ""),
+                        color: normalizeAnnColor(anchor.color),
+                        tags: sanitizeAnnTags(anchor.tags),
+                        hlOff: anchor.hl === false,
+                        inlineOff: anchor.inline === false,
+                        pos: { x: Math.round(px), y: Math.round(py) },
+                        shape: normalizePointShape(anchor.shape),
+                        emoji: sanitizeAnnEmoji(anchor.emoji),
+                        name: sanitizeAnnName(anchor.name),
+                        size: normalizePointSize(anchor.size),
+                        showName: anchor.showName !== false,
                     });
                     continue;
                 }
@@ -1245,8 +1679,8 @@ export class AnnotationController {
                     created: Number(anchor.created) || 0,
                     noteId: noteId || undefined,
                     anchorBlockId: String(row.id || ""),
-                    color: String(anchor.color || "yellow"),
-                    tags: Array.isArray(anchor.tags) ? anchor.tags.map(String) : [],
+                    color: normalizeAnnColor(anchor.color),
+                    tags: sanitizeAnnTags(anchor.tags),
                     hlOff: anchor.hl === false,
                     inlineOff: anchor.inline === false,
                 });

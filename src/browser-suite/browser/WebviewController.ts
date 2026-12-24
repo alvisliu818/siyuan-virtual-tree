@@ -91,6 +91,8 @@ export class WebviewController {
         onAnnRemove?: (payload: { kind?: string; id?: string; quote?: string; prefix?: string; suffix?: string }) => void;
         onAnnRect?: (payload: { id?: string; rect?: { x: number; y: number; w: number; h: number }; vrect?: { x: number; y: number; w: number; h: number } }) => void;
         onAnnReanchor?: (payload: { id?: string; quote?: string; prefix?: string; suffix?: string }) => void;
+        /** 右键「在此处添加位置标注」：guest 视口坐标 */
+        onAnnPoint?: (payload: { x: number; y: number }) => void;
         /** Edge 加载项商店安装（详情页悬浮按钮 / 协议跳转拦截触发），resolve 安装结果供按钮回写 */
         onEdgeInstall?: (id: string, source: string) => Promise<{ ok: boolean; error?: string; ext?: any } | void>;
         /** webview 渲染进程崩溃（render-process-gone）：宿主应重建 webview 并恢复 lastKnownUrl */
@@ -480,6 +482,7 @@ export class WebviewController {
                 },
                 excerpt: (mode) => this.callbacks.onExcerpt?.(mode),
                 annotate: (hasSelection) => this.annotateFromContextMenu(hasSelection ? params.selectionText : ""),
+                annotatePoint: (x, y) => this.callbacks.onAnnPoint?.({ x, y }),
                 onExtensionMenuItem: (item) => this.onExtMenuItem?.(item),
             }, this.extMenuProvider ? this.extMenuProvider() : []);
         });

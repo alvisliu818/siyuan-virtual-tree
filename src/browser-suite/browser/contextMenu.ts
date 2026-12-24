@@ -74,6 +74,8 @@ export function showWebViewContextMenu(
         excerpt?: (mode: "article" | "part") => void;
         /** 标注到思源：有选区→选中文字，无选区→整页（右键菜单入口） */
         annotate?: (hasSelection: boolean) => void;
+        /** 在右键位置添加相对页面定位的位置标注 */
+        annotatePoint?: (x: number, y: number) => void;
         /** 点击扩展菜单项（触发 SW 的 onClicked） */
         onExtensionMenuItem?: (item: IExtensionMenuItem) => void;
     },
@@ -189,6 +191,15 @@ export function showWebViewContextMenu(
             : (i18n.annotatePageMenu || "标注此页"),
         click: () => callbacks.annotate?.(hasSelection),
     });
+    // 相对页面位置标注：网页任意位置（含链接/图片）右键都可添加
+    if (params.pageURL) {
+        menu.addItem({
+            id: "annotatePoint",
+            iconHTML: iconPoint(),
+            label: i18n.annotatePointMenu || "在此处添加位置标注",
+            click: () => callbacks.annotatePoint?.(Number(params.x) || 0, Number(params.y) || 0),
+        });
+    }
     if (hasSelection) {
         menu.addItem({
             id: "excerptPart",
@@ -255,4 +266,5 @@ const iconCopy = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="cu
 const iconSave = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M17 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16a3 3 0 110-6 3 3 0 010 6zm3-10H5V5h10v4z"/></svg>`;
 const iconCode = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0L19.2 12l-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>`;
 const iconExcerpt = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>`;
+const iconPoint = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11z"/><circle cx="12" cy="10" r="2.6" fill="currentColor" stroke="none"/></svg>`;
 const iconPuzzle = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20.5 11H19V7a2 2 0 0 0-2-2h-4V3.5A2.5 2.5 0 0 0 10.5 1 2.5 2.5 0 0 0 8 3.5V5H4a2 2 0 0 0-2 2v3.8h1.5A2.7 2.7 0 0 1 6.2 13.5 2.7 2.7 0 0 1 3.5 16.2H2V20a2 2 0 0 0 2 2h3.8v-1.5A2.7 2.7 0 0 1 10.5 17.8a2.7 2.7 0 0 1 2.7 2.7V22H17a2 2 0 0 0 2-2v-4h1.5a2.5 2.5 0 0 0 2.5-2.5 2.5 2.5 0 0 0-2.5-2.5z"/></svg>`;

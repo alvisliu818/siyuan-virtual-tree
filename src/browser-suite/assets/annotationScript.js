@@ -66,6 +66,22 @@
         ".sy-ann-flash{animation:syAnnFlash 0.9s ease-out 2;}",
         ".sy-ann-rect{position:absolute;box-sizing:border-box;border:2px solid rgba(255,170,0,.85);background:rgba(255,213,0,.12);cursor:pointer;z-index:2147483640;border-radius:2px;}",
         ".sy-ann-rect:hover{background:rgba(255,170,0,.2);}",
+        ".sy-ann-point-layer{position:absolute;left:0;top:0;width:0;height:0;margin:0;padding:0;border:0;z-index:2147483640;pointer-events:none;overflow:visible;}",
+        ".sy-ann-point{position:absolute;width:var(--sy-ann-point-size,24px);height:var(--sy-ann-point-size,24px);margin:0;padding:0;border:0;background:transparent;box-sizing:border-box;cursor:pointer;pointer-events:auto;transform:translate(-50%,-50%);font:12px/1.2 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;z-index:2147483640;}",
+        ".sy-ann-point[data-draft='1']{pointer-events:none;opacity:.95;}",
+        ".sy-ann-point:hover{z-index:2147483642;}",
+        ".sy-ann-pc-yellow{color:#f5c542;}", ".sy-ann-pc-green{color:#5ec86a;}",
+        ".sy-ann-pc-blue{color:#4d9df6;}", ".sy-ann-pc-pink{color:#f06aa8;}", ".sy-ann-pc-purple{color:#a76bf0;}",
+        ".sy-ann-point-core{display:flex;align-items:center;justify-content:center;width:100%;height:100%;filter:drop-shadow(0 2px 4px rgba(15,23,42,.35));}",
+        ".sy-ann-point-core svg{display:block;width:100%;height:100%;overflow:visible;}",
+        ".sy-ann-point-emoji .sy-ann-point-core{border-radius:50%;background:rgba(255,255,255,.96);border:2px solid currentColor;box-sizing:border-box;font-size:calc(var(--sy-ann-point-size,24px) * .58);line-height:1;font-family:'Apple Color Emoji','Segoe UI Emoji','Noto Color Emoji',sans-serif;}",
+        ".sy-ann-point-emoji .sy-ann-point-core svg{display:none;}",
+        ".sy-ann-point-name{display:none;position:absolute;left:calc(var(--sy-ann-point-size,24px) + 2px);top:50%;transform:translateY(-50%);max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 7px;border-radius:6px;border:1px solid rgba(15,23,42,.1);background:rgba(255,255,255,.97);color:#1f2937;font-size:12px;font-weight:500;line-height:1.5;box-shadow:0 2px 8px rgba(15,23,42,.18);}",
+        ".sy-ann-point-named .sy-ann-point-name{display:block;}",
+        ".sy-ann-point:hover .sy-ann-point-name{z-index:2147483643;max-width:240px;box-shadow:0 4px 14px rgba(15,23,42,.24);}",
+        "@keyframes syAnnPointFlash{0%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}35%{transform:translate(-50%,-50%) scale(1.45);filter:brightness(1.2);}100%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}}",
+        ".sy-ann-point.sy-ann-flash{animation:syAnnPointFlash .8s ease-out 2;}",
+        "html.sy-ann-hl-hidden .sy-ann-point{display:none!important;}",
         // 「隐藏高亮」：只去颜色/边框，保留 mark 节点与批注小字；html 类保证懒加载新加的高亮也继承
         "html.sy-ann-hl-hidden mark.sy-ann-hl,html.sy-ann-hl-hidden .sy-ann-hl-off{background:transparent!important;box-shadow:none!important;}",
         "html.sy-ann-hl-hidden mark.sy-ann-hl:hover{background:transparent!important;}",
@@ -116,7 +132,7 @@
                 var p = n.parentElement;
                 if (!p) return NodeFilter.FILTER_REJECT;
                 if (p.closest("script,style,noscript,textarea,xmp")) return NodeFilter.FILTER_REJECT;
-                if (p.closest(".sy-ann-hl,.sy-ann-bubble,.sy-ann-inline,.sy-ann-pop")) return NodeFilter.FILTER_REJECT;
+                if (p.closest(".sy-ann-hl,.sy-ann-bubble,.sy-ann-inline,.sy-ann-pop,.sy-ann-rect,.sy-ann-point,.sy-ann-point-layer,.sy-ann-hl-off")) return NodeFilter.FILTER_REJECT;
                 if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
                 return NodeFilter.FILTER_ACCEPT;
             }
@@ -272,6 +288,155 @@
     function pointInRect(x, y, r) {
         return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
     }
+
+    // ===== 位置标注（相对页面文档坐标的点标记）=====
+    var POINT_COLORS = ["yellow", "green", "blue", "pink", "purple"];
+    var POINT_SHAPES = ["circle", "square", "diamond", "triangle", "star"];
+    var POINT_SVGS = {
+        circle: '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="#fff" stroke-width="2"/>',
+        square: '<rect x="3.5" y="3.5" width="17" height="17" rx="4" fill="currentColor" stroke="#fff" stroke-width="2"/>',
+        diamond: '<path d="M12 2.5 21.5 12 12 21.5 2.5 12Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
+        triangle: '<path d="M12 3 22 20H2Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
+        star: '<path d="M12 2.4 14.9 8.3 21.4 9.2 16.7 13.8 17.8 20.3 12 17.2 6.2 20.3 7.3 13.8 2.6 9.2 9.1 8.3Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>'
+    };
+    var pointDrafts = {};
+
+    function safeAnnId(id) {
+        return String(id || "").replace(/[^A-Za-z0-9_-]/g, "");
+    }
+    function normPointColor(c) {
+        c = String(c || "");
+        return POINT_COLORS.indexOf(c) >= 0 ? c : "yellow";
+    }
+    function normPointShape(s) {
+        s = String(s || "");
+        return POINT_SHAPES.indexOf(s) >= 0 ? s : "circle";
+    }
+    function cleanPointName(s) {
+        return String(s || "").replace(/\s+/g, " ").trim().slice(0, 60);
+    }
+    function cleanPointEmoji(s) {
+        return String(s || "").replace(/\s+/g, "").slice(0, 16);
+    }
+    function cleanPointSize(v) {
+        var n = Math.round(Number(v));
+        if (!isFinite(n)) n = 24;
+        return Math.min(56, Math.max(16, n));
+    }
+
+    function ensurePointLayer() {
+        var layer = document.getElementById("sy-ann-point-layer");
+        if (!layer) {
+            layer = document.createElement("div");
+            layer.id = "sy-ann-point-layer";
+            layer.className = "sy-ann-point-layer";
+            (document.documentElement || document.body).appendChild(layer);
+        }
+        return layer;
+    }
+
+    /** 创建/更新位置标记 DOM；draft=true 为尚未保存的草稿预览 */
+    function syncPointMarker(item, draft) {
+        if (!item || !item.pos) return null;
+        var safeId = safeAnnId(item.id);
+        if (!safeId) return null;
+        if (item.hlOff === true && !draft) {
+            removePointMarker(item.id);
+            return null;
+        }
+        var layer = ensurePointLayer();
+        var el = document.querySelector('.sy-ann-point[data-ann-id="' + safeId + '"]');
+        if (!el) {
+            el = document.createElement("div");
+            el.setAttribute("data-ann-id", safeId);
+            el.id = "sy-ann-point-" + safeId;
+            layer.appendChild(el);
+        } else if (el.parentNode !== layer) {
+            layer.appendChild(el);
+        }
+        var color = normPointColor(item.color);
+        var shape = normPointShape(item.shape);
+        var emoji = cleanPointEmoji(item.emoji);
+        var name = cleanPointName(item.name);
+        var showName = item.showName !== false;
+        var size = cleanPointSize(item.size);
+        var cls = "sy-ann-point sy-ann-pc-" + color + (emoji ? " sy-ann-point-emoji" : "") + (showName && name ? " sy-ann-point-named" : "");
+        var isDraft = draft ? "1" : "0";
+        var core = emoji
+            ? '<span class="sy-ann-point-core"><span class="sy-ann-point-emoji-in">' + esc(emoji) + "</span></span>"
+            : '<span class="sy-ann-point-core"><svg viewBox="0 0 24 24" aria-hidden="true">' + (POINT_SVGS[shape] || POINT_SVGS.circle) + "</svg></span>";
+        var html = core + (showName && name ? '<span class="sy-ann-point-name">' + esc(name) + "</span>" : "");
+        if (el.getAttribute("class") !== cls) el.className = cls;
+        if (el.getAttribute("data-draft") !== isDraft) el.setAttribute("data-draft", isDraft);
+        if (el.getAttribute("data-shape") !== shape) el.setAttribute("data-shape", shape);
+        if (el.getAttribute("data-color") !== color) el.setAttribute("data-color", color);
+        if (el.getAttribute("data-size") !== String(size)) el.setAttribute("data-size", String(size));
+        el.style.setProperty("--sy-ann-point-size", size + "px");
+        if (el.__syPointHtml !== html) { el.innerHTML = html; el.__syPointHtml = html; }
+        var label = name || "位置标注";
+        el.setAttribute("title", label + " (" + Math.round(item.pos.x) + ", " + Math.round(item.pos.y) + ")");
+        setPos(el.id, Math.round(item.pos.x), Math.round(item.pos.y));
+        return el;
+    }
+
+    function removePointMarker(id) {
+        var safeId = safeAnnId(id);
+        if (!safeId) return;
+        var m = document.querySelector('.sy-ann-point[data-ann-id="' + safeId + '"]');
+        if (m && m.parentNode) m.parentNode.removeChild(m);
+    }
+
+    function wrapPointOne(item) {
+        if (!item || !item.pos) return;
+        if (item.hlOff === true) return;
+        syncPointMarker(item, false);
+    }
+
+    function clearPointMarkers() {
+        var layer = document.getElementById("sy-ann-point-layer");
+        if (layer) {
+            var els = layer.querySelectorAll(".sy-ann-point");
+            for (var i = 0; i < els.length; i++) if (els[i].parentNode) els[i].parentNode.removeChild(els[i]);
+        }
+    }
+
+    // 右键位置标注草稿：坐标从视口坐标转成页面文档坐标（随页面滚动固定在原内容位置）
+    window.__syAnnPointDraftStart = function (d) {
+        ensureStyle();
+        if (!d || !d.id) return null;
+        var pos = {
+            x: Math.max(0, Math.round(Number(d.clientX || 0) + (window.scrollX || 0))),
+            y: Math.max(0, Math.round(Number(d.clientY || 0) + (window.scrollY || 0)))
+        };
+        var draft = {
+            id: String(d.id), pos: pos, color: normPointColor(d.color), shape: normPointShape(d.shape),
+            emoji: cleanPointEmoji(d.emoji), name: cleanPointName(d.name), size: cleanPointSize(d.size),
+            showName: d.showName !== false, hlOff: false
+        };
+        pointDrafts[draft.id] = draft;
+        syncPointMarker(draft, true);
+        return pos;
+    };
+
+    window.__syAnnPointDraftPatch = function (id, patch) {
+        var d = pointDrafts[String(id || "")];
+        if (!d) return false;
+        patch = patch || {};
+        if (patch.name !== undefined) d.name = cleanPointName(patch.name);
+        if (patch.color !== undefined) d.color = normPointColor(patch.color);
+        if (patch.shape !== undefined) d.shape = normPointShape(patch.shape);
+        if (patch.emoji !== undefined) d.emoji = cleanPointEmoji(patch.emoji);
+        if (patch.size !== undefined) d.size = cleanPointSize(patch.size);
+        if (patch.showName !== undefined) d.showName = patch.showName !== false;
+        syncPointMarker(d, true);
+        return true;
+    };
+
+    window.__syAnnPointDraftRemove = function (id) {
+        var key = String(id || "");
+        delete pointDrafts[key];
+        removePointMarker(key);
+    };
 
     /**
      * 命中标注高亮：先按 elementFromPoint 精确命中；跨行 inline mark 的联合矩形
@@ -472,6 +637,19 @@
         if (suppressClick) { suppressClick = false; return; }
         var inPop = e.target.closest ? e.target.closest("#sy-ann-pop") : null;
         if (inPop) return;
+        var pt = e.target.closest ? e.target.closest(".sy-ann-point") : null;
+        if (pt) {
+            if (pt.getAttribute("data-draft") === "1") return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            hidePop(true);
+            window.__syAnnOpen = {
+                id: pt.getAttribute("data-ann-id"),
+                x: Math.round(e.clientX),
+                y: Math.round(e.clientY),
+            };
+            return;
+        }
         var m = markAtPoint(e.clientX, e.clientY);
         if (!m) { hidePop(); return; }
         e.preventDefault();
@@ -650,6 +828,7 @@
         if (showInline !== undefined) inlineVisible = !!showInline;
         if (showRemove !== undefined) removeVisible = !!showRemove;
         if (showBubble !== undefined) bubbleVisible = !!showBubble;
+        clearPointMarkers();
         list.length = 0;
         for (var i = 0; i < (items || []).length; i++) list.push(items[i]);
         window.__syAnnRender();
@@ -728,6 +907,11 @@
         for (var r = 0; r < rects.length; r++) {
             if (rects[r].parentNode) rects[r].parentNode.removeChild(rects[r]);
         }
+        // 位置标注的点标记一并移除
+        var pts = document.querySelectorAll('.sy-ann-point[data-ann-id="' + safeId + '"]');
+        for (var pi = 0; pi < pts.length; pi++) {
+            if (pts[pi].parentNode) pts[pi].parentNode.removeChild(pts[pi]);
+        }
         if (!keepInline) removeInline(safeId);
     }
 
@@ -740,15 +924,28 @@
 
     window.__syAnnRender = function () {
         for (var i = 0; i < list.length; i++) {
-            if (list[i].kind === "rect") wrapRectOne(list[i]); else wrapOne(list[i]);
+            if (list[i].kind === "point") wrapPointOne(list[i]);
+            else if (list[i].kind === "rect") wrapRectOne(list[i]);
+            else wrapOne(list[i]);
         }
     };
+
+    function putAnnItem(item) {
+        if (!item || !item.id) return;
+        for (var i = 0; i < list.length; i++) {
+            if (String(list[i].id) === String(item.id)) { list[i] = item; return; }
+        }
+        list.push(item);
+    }
 
     window.__syAnnApply = function (items) {
         ensureStyle();
         for (var i = 0; i < (items || []).length; i++) {
-            list.push(items[i]);
-            if (items[i].kind === "rect") wrapRectOne(items[i]); else wrapOne(items[i]);
+            var item = items[i];
+            putAnnItem(item);
+            if (item.kind === "point") wrapPointOne(item);
+            else if (item.kind === "rect") wrapRectOne(item);
+            else wrapOne(item);
         }
     };
 
@@ -756,6 +953,18 @@
     window.__syAnnSetNotes = function (items) {
         for (var i = 0; i < (items || []).length; i++) {
             var it = items[i];
+            if (it.kind === "point") {
+                for (var jp = 0; jp < list.length; jp++) {
+                    if (String(list[jp].id) === String(it.id)) {
+                        // 宿主更新后传入完整条目：覆盖名称/批注/颜色/形状/Emoji/位置/标签
+                        for (var k in it) if (Object.prototype.hasOwnProperty.call(it, k)) list[jp][k] = it[k];
+                        break;
+                    }
+                }
+                if (it.hlOff === true) removePointMarker(it.id);
+                else syncPointMarker(it, false);
+                continue;
+            }
             if (it.kind === "rect") {
                 // 框选标注:更新 overlay 位置与批注小字(重新框选后宿主推送)
                 var safeR = String(it.id || "").replace(/[^A-Za-z0-9_-]/g, "");
@@ -906,12 +1115,14 @@
         if (window.__syAnnFocused === id) return true;
         var safeId = String(id).replace(/[^A-Za-z0-9_-]/g, "");
         if (!safeId) return false;
-        var m = document.querySelector('mark.sy-ann-hl[data-ann-id="' + safeId + '"]');
+        var m = document.querySelector('mark.sy-ann-hl[data-ann-id="' + safeId + '"]')
+            || document.querySelector('.sy-ann-point[data-ann-id="' + safeId + '"]')
+            || document.querySelector('.sy-ann-rect[data-ann-id="' + safeId + '"]');
         if (!m) return false;
         window.__syAnnFocused = id;
         // 瞬时滚动（不用 smooth）：smooth 依赖 rAF，页签在后台（浮动窗在前台）时
         // rAF 被节流导致平滑滚动不生效;瞬时滚动后台也能跳到位
-        try { m.scrollIntoView({ block: "center" }); } catch (e) { m.scrollIntoView(); }
+        try { m.scrollIntoView({ block: "center", inline: "center" }); } catch (e) { m.scrollIntoView(); }
         // 重复跳转也能重新闪：先移除类+强制 reflow 再添加，重启动画
         m.classList.remove("sy-ann-flash");
         void m.offsetWidth;

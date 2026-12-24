@@ -52,6 +52,45 @@
   .dot-purple{background:rgba(190,140,255,.9);}
   .lempty{color:#999;font-style:italic;padding:12px 0;}
   #resize{position:fixed;right:0;bottom:0;width:16px;height:16px;cursor:nwse-resize;z-index:9;}
+  /* 位置标注编辑：名称 / 批注 / 颜色 / 形状 / Emoji */
+  .pt-preview{display:flex;align-items:center;gap:10px;padding:8px 10px;background:#f8fafc;border:1px solid #e5e7eb;border-radius:8px;margin-bottom:8px;}
+  .pt-preview .pv-marker{flex:0 0 56px;width:56px;height:56px;display:flex;align-items:center;justify-content:center;}
+  .pt-preview .pv-marker svg{width:100%;height:100%;display:block;overflow:visible;}
+  .pt-preview .pv-emoji{width:100%;height:100%;border-radius:50%;background:#fff;border:2px solid currentColor;display:flex;align-items:center;justify-content:center;font-size:calc(var(--pt-marker-size,24px) * .58);line-height:1;box-sizing:border-box;}
+  .pt-preview .pv-name{font-size:12px;font-weight:600;color:#222;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  .pt-preview .pv-name.empty{color:#9ca3af;font-weight:400;}
+  .pt-preview .pv-sub{font-size:11px;color:#888;margin-top:2px;}
+  .pt-field{margin:7px 0;}
+  .pt-field>label{display:block;font-size:11px;color:#666;margin-bottom:3px;font-weight:600;}
+  .pt-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:3px;}
+  .pt-field-head>label{font-size:11px;color:#666;font-weight:600;}
+  .pt-showname{display:inline-flex;align-items:center;gap:4px;font-size:11px;color:#475569;cursor:pointer;user-select:none;font-weight:400;}
+  .pt-showname input{margin:0;width:13px;height:13px;accent-color:#2563eb;cursor:pointer;}
+  .pt-input,.pt-ta{width:100%;box-sizing:border-box;border:1px solid #d1d5db;border-radius:6px;padding:6px 8px;font:inherit;font-size:12px;color:#222;background:#fff;}
+  .pt-input:focus,.pt-ta:focus{outline:none;border-color:#1a73e8;box-shadow:0 0 0 2px rgba(26,115,232,.12);}
+  .pt-ta{min-height:58px;resize:vertical;line-height:1.5;}
+  .pt-shapes{display:flex;gap:6px;flex-wrap:wrap;align-items:center;}
+  .pt-shape{width:30px;height:30px;border:1px solid #d1d5db;border-radius:8px;background:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center;padding:0;color:#64748b;}
+  .pt-shape svg{width:20px;height:20px;display:block;}
+  .pt-shape:hover{background:#f3f4f6;}
+  .pt-shape.on{border-color:#1a73e8;background:#eff6ff;box-shadow:0 0 0 1px #1a73e8;}
+  .pt-shape-label{font-size:11px;color:#9ca3af;margin-left:2px;}
+  .pt-emoji-grid{display:flex;flex-wrap:wrap;gap:4px;align-items:center;}
+  .pt-emoji-btn{width:28px;height:28px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;font-size:16px;line-height:1;padding:0;}
+  .pt-emoji-btn:hover{background:#eef3ff;}
+  .pt-emoji-btn.on{border-color:#1a73e8;background:#eff6ff;}
+  .pt-emoji-custom{width:56px;height:28px;border:1px solid #d1d5db;border-radius:6px;padding:2px 5px;font-size:13px;text-align:center;box-sizing:border-box;}
+  .pt-emoji-custom:focus{outline:none;border-color:#1a73e8;}
+  .pt-emoji-clear{font-size:11px;border:1px solid #d1d5db;background:#f7f7f7;border-radius:5px;padding:4px 7px;cursor:pointer;color:#555;}
+  .pt-emoji-clear:hover{background:#eef3ff;}
+  .pt-size-row{display:flex;align-items:center;gap:8px;}
+  .pt-size-row input[type=range]{flex:1;min-width:0;accent-color:#2563eb;cursor:pointer;}
+  .pt-size-val{font-size:11px;color:#475569;min-width:40px;text-align:right;font-variant-numeric:tabular-nums;}
+  .pt-size-ticks{display:flex;justify-content:space-between;font-size:10px;color:#9ca3af;margin-top:1px;padding-right:74px;}
+  .pt-status{font-size:11px;min-height:14px;margin-top:4px;color:#c33;}
+  .pt-status.ok{color:#15803d;}
+  .li .li-mark{flex:0 0 18px;width:18px;height:18px;display:flex;align-items:center;justify-content:center;margin-top:1px;font-size:14px;line-height:1;}
+  .li .li-mark .dot{margin-top:0;}
   /* 页签/思源新窗口内由宿主提供标题栏与关闭按钮 */
   body.embedded #bar,body.embedded #resize{display:none;}
   body.embedded #body{height:100%;}
@@ -75,8 +114,28 @@
   var embedded = !!data.embedded;
   if (embedded) document.body.classList.add("embedded");
   var COLORS = ["yellow", "green", "blue", "pink", "purple"];
+  var COLOR_HEX = { yellow: "#d9a400", green: "#3da94b", blue: "#3b82f6", pink: "#e05595", purple: "#8b5cf6" };
+  var SHAPE_SVGS = {
+    circle: '<circle cx="12" cy="12" r="9" fill="currentColor" stroke="#fff" stroke-width="2"/>',
+    square: '<rect x="3.5" y="3.5" width="17" height="17" rx="4" fill="currentColor" stroke="#fff" stroke-width="2"/>',
+    diamond: '<path d="M12 2.5 21.5 12 12 21.5 2.5 12Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
+    triangle: '<path d="M12 3 22 20H2Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>',
+    star: '<path d="M12 2.4 14.9 8.3 21.4 9.2 16.7 13.8 17.8 20.3 12 17.2 6.2 20.3 7.3 13.8 2.6 9.2 9.1 8.3Z" fill="currentColor" stroke="#fff" stroke-width="2" stroke-linejoin="round"/>'
+  };
+  var POINT_SHAPES = [
+    { id: "circle", label: "圆形" }, { id: "square", label: "方形" },
+    { id: "diamond", label: "菱形" }, { id: "triangle", label: "三角形" }, { id: "star", label: "星形" }
+  ];
+  var POINT_EMOJIS = ["📍", "⭐", "❤️", "🔥", "✅", "❗", "❓", "💡", "🎯", "📌", "👍", "⚠️"];
+  var POINT_SIZE_MIN = 16, POINT_SIZE_MAX = 56, POINT_SIZE_DEFAULT = 24;
   var color = data.color || "yellow";
   var tags = (data.tags || []).slice();
+  var ptName = data.name || "";
+  var ptShape = data.shape || "circle";
+  var ptEmoji = data.emoji || "";
+  var ptSize = normPointSize(data.size);
+  var ptShowName = data.showName !== false;
+  var ptSaving = false;
   var pinned = false;
   var chan = null;
   try { chan = new BroadcastChannel("sy-ann-float"); } catch (e) {}
@@ -122,6 +181,38 @@
       else if (m.kind === "inline") data.inlineOff = m.ok !== false;
       render();
     }
+    else if (m.type === "pointSaved" && m.id === data.id) {
+      ptSaving = false;
+      var psv = document.getElementById("ptSave");
+      if (psv) psv.disabled = false;
+      var pst = document.getElementById("ptStatus");
+      if (m.ok) {
+        if (m.item) applyPointItem(m.item);
+        data.draft = false;
+        if (pst) { pst.className = "pt-status ok"; pst.textContent = "已保存"; }
+        setTimeout(function () {
+          if (embedded) requestClose();
+          else if (chan) chan.postMessage({ type: "close", id: data.id });
+          else requestClose();
+        }, 180);
+      } else if (pst) {
+        pst.className = "pt-status";
+        pst.textContent = "保存失败：" + (m.error || "请重试");
+      }
+    }
+    else if (m.type === "pointUpdated" && m.id === data.id) {
+      ptSaving = false;
+      var psu = document.getElementById("ptSave");
+      if (psu) psu.disabled = false;
+      var pstu = document.getElementById("ptStatus");
+      if (m.ok) {
+        if (m.item) applyPointItem(m.item);
+        if (pstu) { pstu.className = "pt-status ok"; pstu.textContent = "已保存"; }
+      } else if (pstu) {
+        pstu.className = "pt-status";
+        pstu.textContent = "保存失败：" + (m.error || "请重试");
+      }
+    }
   };
   document.body.addEventListener("mouseenter", function () { hovered = true; cancelHide(); });
   document.body.addEventListener("mouseleave", function () { hovered = false; if (autoHide && !pinned) scheduleHide(); });
@@ -145,9 +236,18 @@
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       var nt = String(it.note || "").replace(/\s+/g, " ").trim();
-      h += '<div class="li" data-id="' + esc(it.id) + '"><span class="dot dot-' + esc(it.color || "yellow") + '"></span><span class="tx">' +
-        '<div class="q">' + esc(it.quote || (it.kind === "rect" ? "(框选)" : "(页面级)")) + "</div>" +
-        (nt ? '<div class="n">' + esc(nt) + "</div>" : "") +
+      var isPt = it.kind === "point";
+      var title = isPt
+        ? (it.name || "位置标注")
+        : (it.quote || (it.kind === "rect" ? "(框选)" : "(页面级)"));
+      var sub = nt;
+      if (!sub && isPt && it.pos) sub = "位置 (" + Math.round(Number(it.pos.x) || 0) + ", " + Math.round(Number(it.pos.y) || 0) + ")";
+      var mark = isPt && it.emoji
+        ? '<span class="li-mark">' + esc(it.emoji) + "</span>"
+        : '<span class="li-mark"><span class="dot dot-' + esc(it.color || "yellow") + '"></span></span>';
+      h += '<div class="li" data-id="' + esc(it.id) + '">' + mark + '<span class="tx">' +
+        '<div class="q">' + esc(title) + "</div>" +
+        (sub ? '<div class="n">' + esc(sub) + "</div>" : "") +
         ((it.tags || []).length ? '<div>' + it.tags.map(function (t) { return '<span class="tg">' + esc(t) + "</span>"; }).join("") + "</div>" : "") +
         "</span></div>";
     }
@@ -157,8 +257,234 @@
     document.getElementById("cp").onclick = function () { if (chan) chan.postMessage({ type: "createPage", url: data.url }); };
     document.getElementById("od").onclick = function () { if (chan) chan.postMessage({ type: "openDoc", url: data.url }); };
   }
+  function normPointColor(c) { return COLORS.indexOf(c) >= 0 ? c : "yellow"; }
+  function cleanPointName(s) { return String(s || "").replace(/\s+/g, " ").trim().slice(0, 60); }
+  function cleanPointEmoji(s) { return String(s || "").replace(/\s+/g, "").slice(0, 16); }
+  function normPointSize(v) {
+    var n = Math.round(Number(v));
+    if (!isFinite(n)) n = POINT_SIZE_DEFAULT;
+    return Math.min(POINT_SIZE_MAX, Math.max(POINT_SIZE_MIN, n));
+  }
+  function applyPointItem(item) {
+    if (!item) return;
+    data.name = item.name || "";
+    data.note = item.note || "";
+    data.color = normPointColor(item.color);
+    data.shape = item.shape || "circle";
+    data.emoji = cleanPointEmoji(item.emoji);
+    data.size = normPointSize(item.size);
+    data.showName = item.showName !== false;
+    data.tags = (item.tags || []).slice();
+    data.hlOff = !!item.hlOff;
+    color = data.color;
+    ptName = data.name;
+    ptShape = data.shape;
+    ptEmoji = data.emoji;
+    ptSize = data.size;
+    ptShowName = data.showName;
+    tags = data.tags.slice();
+  }
+  function updatePointPreview() {
+    var sz = normPointSize(ptSize);
+    var mk = document.getElementById("ptPv");
+    if (mk) {
+      mk.style.color = COLOR_HEX[color] || "#d9a400";
+      mk.style.width = sz + "px";
+      mk.style.height = sz + "px";
+      mk.style.flexBasis = sz + "px";
+      mk.style.setProperty("--pt-marker-size", sz + "px");
+      mk.innerHTML = ptEmoji
+        ? '<span class="pv-emoji">' + esc(ptEmoji) + "</span>"
+        : '<svg viewBox="0 0 24 24" aria-hidden="true">' + (SHAPE_SVGS[ptShape] || SHAPE_SVGS.circle) + "</svg>";
+    }
+    var sv = document.getElementById("ptSizeVal");
+    if (sv) sv.textContent = sz + "px";
+    var sl = document.getElementById("ptSize");
+    if (sl && String(sl.value) !== String(sz)) sl.value = String(sz);
+    var nm = document.getElementById("ptPvName");
+    if (nm) {
+      nm.textContent = ptShowName ? (ptName || "位置标注") : "标注名称已隐藏";
+      nm.className = "pv-name" + (ptShowName && ptName ? "" : " empty");
+    }
+    var sws = document.querySelectorAll("#ptColors .sw");
+    for (var i = 0; i < sws.length; i++) sws[i].classList.toggle("on", sws[i].getAttribute("data-c") === color);
+    var sbs = document.querySelectorAll(".pt-shape");
+    for (var j = 0; j < sbs.length; j++) {
+      var on = sbs[j].getAttribute("data-shape") === ptShape && !ptEmoji;
+      sbs[j].classList.toggle("on", on);
+      sbs[j].style.color = on ? (COLOR_HEX[color] || "#1a73e8") : "";
+    }
+    var ebs = document.querySelectorAll(".pt-emoji-btn");
+    for (var k = 0; k < ebs.length; k++) ebs[k].classList.toggle("on", ebs[k].getAttribute("data-emoji") === ptEmoji);
+  }
+  function renderPointTagList() {
+    var box = document.getElementById("ptTagsList");
+    if (!box) return;
+    var h = "";
+    for (var i = 0; i < tags.length; i++) h += '<span class="tag" data-t="' + esc(tags[i]) + '" title="点击移除">' + esc(tags[i]) + " ×</span>";
+    box.innerHTML = h;
+    var els = box.querySelectorAll(".tag");
+    for (var j = 0; j < els.length; j++) els[j].onclick = function () {
+      var t = this.getAttribute("data-t");
+      tags = tags.filter(function (x) { return x !== t; });
+      renderPointTagList();
+      pushDraftPreview();
+    };
+  }
+  function syncPointData() {
+    data.name = cleanPointName(ptName);
+    data.note = String(data.note || "");
+    data.color = color;
+    data.shape = ptShape;
+    data.emoji = cleanPointEmoji(ptEmoji);
+    data.size = normPointSize(ptSize);
+    data.showName = ptShowName !== false;
+    data.tags = tags.slice();
+  }
+  function pushDraftPreview() {
+    if (!data.draft || !chan) return;
+    syncPointData();
+    if (chan) chan.postMessage({ type: "pointDraft", id: data.id, patch: { name: data.name, color: color, shape: ptShape, emoji: data.emoji, size: data.size, showName: data.showName, tags: data.tags } });
+  }
+  function savePoint() {
+    if (ptSaving) return;
+    ptSaving = true;
+    var btn = document.getElementById("ptSave");
+    if (btn) btn.disabled = true;
+    var st = document.getElementById("ptStatus");
+    if (st) { st.className = "pt-status"; st.textContent = "保存中..."; }
+    syncPointData();
+    if (!chan) {
+      ptSaving = false;
+      if (btn) btn.disabled = false;
+      if (st) { st.className = "pt-status"; st.textContent = "保存失败：通信不可用"; }
+      return;
+    }
+    chan.postMessage({
+      type: data.draft ? "savePoint" : "updatePoint",
+      id: data.id,
+      name: data.name, note: data.note, color: data.color,
+      shape: ptShape, emoji: data.emoji, size: data.size, showName: data.showName, tags: data.tags
+    });
+  }
+  function renderPoint() {
+    var isDraft = !!data.draft;
+    data.kind = "point";
+    document.querySelector("#bar .t").textContent = isDraft ? "新建位置标注" : "位置标注";
+    var pos = data.pos || {};
+    var px = isFinite(Number(pos.x)) ? Math.round(Number(pos.x)) : 0;
+    var py = isFinite(Number(pos.y)) ? Math.round(Number(pos.y)) : 0;
+    var h = '<div class="pt-preview"><span class="pv-marker" id="ptPv"></span><div style="min-width:0;flex:1;"><div class="pv-name" id="ptPvName"></div><div class="pv-sub">相对页面位置 (' + px + ", " + py + ")</div></div></div>";
+    h += '<div class="pt-field"><div class="pt-field-head"><label>名称</label><label class="pt-showname" title="在页内显示或隐藏标注名称"><input id="ptShowName" type="checkbox"' + (ptShowName !== false ? " checked" : "") + ' /><span>显示名称</span></label></div><input id="ptName" class="pt-input" maxlength="60" placeholder="给这个标注起个名字（可选）" /></div>';
+    h += '<div class="pt-field"><label>批注</label><textarea id="ptNote" class="pt-ta" placeholder="补充批注内容（可选）"></textarea></div>';
+    h += '<div class="pt-field"><label>颜色</label><div class="sws" id="ptColors">';
+    for (var i = 0; i < COLORS.length; i++) h += '<button class="sw sw-' + COLORS[i] + '" data-c="' + COLORS[i] + '" title="' + COLORS[i] + '"></button>';
+    h += "</div></div>";
+    h += '<div class="pt-field"><label>形状</label><div class="pt-shapes">';
+    for (var j = 0; j < POINT_SHAPES.length; j++) {
+      var sh = POINT_SHAPES[j];
+      h += '<button class="pt-shape" data-shape="' + sh.id + '" title="' + sh.label + '"><svg viewBox="0 0 24 24" aria-hidden="true">' + (SHAPE_SVGS[sh.id] || SHAPE_SVGS.circle) + "</svg></button>";
+    }
+    h += '<span class="pt-shape-label">选中形状会取消 Emoji</span></div></div>';
+    var psz = normPointSize(ptSize);
+    h += '<div class="pt-field"><label>大小</label><div class="pt-size-row">' +
+      '<input id="ptSize" type="range" min="' + POINT_SIZE_MIN + '" max="' + POINT_SIZE_MAX + '" step="1" value="' + psz + '" />' +
+      '<span class="pt-size-val" id="ptSizeVal">' + psz + 'px</span>' +
+      '<button id="ptSizeReset" class="pt-emoji-clear" type="button" title="恢复默认大小">默认</button></div>' +
+      '<div class="pt-size-ticks"><span>小</span><span>大</span></div></div>';
+    h += '<div class="pt-field"><label>Emoji</label><div class="pt-emoji-grid">';
+    for (var k = 0; k < POINT_EMOJIS.length; k++) h += '<button class="pt-emoji-btn" data-emoji="' + esc(POINT_EMOJIS[k]) + '" title="使用 ' + esc(POINT_EMOJIS[k]) + '">' + POINT_EMOJIS[k] + "</button>";
+    h += '<input id="ptEmojiCustom" class="pt-emoji-custom" maxlength="16" placeholder="自定义" /><button id="ptEmojiClear" class="pt-emoji-clear" type="button">用形状</button></div></div>';
+    h += '<div class="pt-field"><label>标签</label><div class="tags"><span id="ptTagsList" style="display:contents;"></span><input id="taginput" placeholder="+标签(回车)" /></div></div>';
+    h += '<div class="pt-status" id="ptStatus"></div>';
+    var acts = "";
+    if (isDraft) {
+      acts = '<button id="ptCancel">取消</button><button id="ptSave" class="pri">保存标注</button>';
+    } else {
+      acts = '<button id="ptCancel">关闭</button>' +
+        '<button id="ptUnhl" class="danger"' + (data.hlOff ? " disabled" : "") + ">" + (data.hlOff ? "标注已取消" : "取消标注") + "</button>" +
+        '<button id="ptEdit">在思源编辑</button><button id="ptSave" class="pri">保存</button>';
+    }
+    h += '<div class="acts">' + acts + "</div>";
+    document.getElementById("body").innerHTML = h;
+
+    var nameEl = document.getElementById("ptName");
+    nameEl.value = ptName;
+    nameEl.oninput = function () { ptName = cleanPointName(this.value); updatePointPreview(); pushDraftPreview(); };
+    var showNameEl = document.getElementById("ptShowName");
+    if (showNameEl) showNameEl.onchange = function () { ptShowName = !!this.checked; updatePointPreview(); pushDraftPreview(); };
+    var noteEl = document.getElementById("ptNote");
+    noteEl.value = data.note || "";
+    noteEl.oninput = function () { data.note = this.value; };
+    var sws = document.querySelectorAll("#ptColors .sw");
+    for (var ci = 0; ci < sws.length; ci++) sws[ci].onclick = function () { color = this.getAttribute("data-c"); updatePointPreview(); pushDraftPreview(); };
+    var sbs = document.querySelectorAll(".pt-shape");
+    for (var si = 0; si < sbs.length; si++) sbs[si].onclick = function () {
+      ptShape = this.getAttribute("data-shape") || "circle";
+      ptEmoji = "";
+      var ce = document.getElementById("ptEmojiCustom"); if (ce) ce.value = "";
+      updatePointPreview(); pushDraftPreview();
+    };
+    var szEl = document.getElementById("ptSize");
+    if (szEl) {
+      szEl.value = String(normPointSize(ptSize));
+      szEl.oninput = function () { ptSize = normPointSize(this.value); updatePointPreview(); pushDraftPreview(); };
+      var szReset = document.getElementById("ptSizeReset");
+      if (szReset) szReset.onclick = function () { ptSize = POINT_SIZE_DEFAULT; szEl.value = String(ptSize); updatePointPreview(); pushDraftPreview(); };
+    }
+    var ebs = document.querySelectorAll(".pt-emoji-btn");
+    for (var ei = 0; ei < ebs.length; ei++) ebs[ei].onclick = function () {
+      ptEmoji = this.getAttribute("data-emoji") || "";
+      var ce = document.getElementById("ptEmojiCustom"); if (ce) ce.value = "";
+      updatePointPreview(); pushDraftPreview();
+    };
+    var custom = document.getElementById("ptEmojiCustom");
+    if (ptEmoji && POINT_EMOJIS.indexOf(ptEmoji) < 0) custom.value = ptEmoji;
+    custom.oninput = function () {
+      ptEmoji = cleanPointEmoji(this.value);
+      updatePointPreview(); pushDraftPreview();
+    };
+    document.getElementById("ptEmojiClear").onclick = function () {
+      ptEmoji = "";
+      custom.value = "";
+      updatePointPreview(); pushDraftPreview();
+    };
+    var ti = document.getElementById("taginput");
+    ti.onkeydown = function (ev) {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        var v = cleanPointName(ti.value);
+        if (v && tags.indexOf(v) < 0) {
+          tags.push(v);
+          ti.value = "";
+          renderPointTagList();
+          pushDraftPreview();
+        }
+      }
+    };
+    document.getElementById("ptSave").onclick = savePoint;
+    document.getElementById("ptCancel").onclick = function () {
+      if (data.draft) {
+        if (chan) chan.postMessage({ type: "cancelPoint", id: data.id });
+        requestClose();
+      } else {
+        requestClose();
+      }
+    };
+    var uh = document.getElementById("ptUnhl");
+    if (uh) uh.onclick = function () {
+      if (!chan) return;
+      uh.disabled = true; uh.textContent = "处理中...";
+      chan.postMessage({ type: "removeDisplay", id: data.id, url: data.url, kind: "hl" });
+    };
+    var ed = document.getElementById("ptEdit");
+    if (ed) ed.onclick = function () { if (chan) chan.postMessage({ type: "edit", id: data.id }); };
+    renderPointTagList();
+    updatePointPreview();
+  }
   function render() {
     if (data.mode === "list") { renderList(); return; }
+    if (data.kind === "point") { renderPoint(); return; }
     var h = "";
     if (data.kind === "rect" && data.shot) {
       h += '<div class="q"><img src="' + location.origin + esc(data.shot) + '" style="max-width:100%;display:block;border-radius:4px;"></div>';
@@ -243,12 +569,17 @@
     if (chan) chan.postMessage({ type: "pin", id: data.id, value: pinned });
   };
   document.getElementById("tab").onclick = function () {
+    if (data.kind === "point") syncPointData();
     if (chan) chan.postMessage({ type: "openTab", id: data.id, data: data });
   };
   document.getElementById("win").onclick = function () {
+    if (data.kind === "point") syncPointData();
     if (chan) chan.postMessage({ type: "openWindow", id: data.id, data: data });
   };
-  document.getElementById("close").onclick = function () { if (chan) chan.postMessage({ type: "close", id: data.id }); };
+  document.getElementById("close").onclick = function () {
+    if (data.kind === "point" && data.draft && chan) chan.postMessage({ type: "cancelPoint", id: data.id });
+    else if (chan) chan.postMessage({ type: "close", id: data.id });
+  };
   // 标题栏原生 app-region 拖拽移动窗口;这里只置 dragging 抑制自动收起。
   // 宿主监听 window move，停止 400ms 后发 dragend → 恢复收起判定（按指针是否仍在窗内）
   document.getElementById("bar").addEventListener("pointerdown", function (e) {

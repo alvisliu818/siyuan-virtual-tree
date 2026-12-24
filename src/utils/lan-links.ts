@@ -403,8 +403,18 @@ export function resolveLanTaskTarget(config: any, task: LanTaskAddressInput, for
     if (!store.links.length) return {remoteUrl: curUrl, remoteToken: curToken};
     const rootId = String(task.remoteRootId || "");
 
+    // 移动端任务对端只能是桌面端局域网服务:配置经云同步共用时,桌面端任务里的
+    // 对端地址可能是 127.0.0.1 或旧热点 IP,在手机上会直连自己/不可达(内核代理报 502)。
+    // 因此移动端统一改用当前已连通的 agent 链路地址(桌面端真实局域网地址)。
+    if (isMobileFrontend()) {
+        const mobileAgent = localAgentLink(store);
+        const mobileUrl = normalizeLanBaseUrl(mobileAgent?.url || "");
+        if (mobileUrl) {
+            return {remoteUrl: mobileUrl, remoteToken: String(mobileAgent?.token || curToken)};
+        }
+    }
+
     if (rootId.startsWith("agent:")) {
-        if (isMobileFrontend()) return {remoteUrl: curUrl, remoteToken: curToken};
         const server = activeLink(store, "server");
         const port = Number(server?.port) || 0;
         if (port > 0) {

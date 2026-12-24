@@ -14,7 +14,7 @@
 //   agent → server  {type:"res", reqId, ok, files?|data?|...|error?}
 // 心跳:server 30s 发 ping 帧(浏览器 WebSocket 自动回 pong),90s 无响应断开。
 import {getNativeRequire} from "../utils/native-require";
-import {effectiveAgentConfig, localAgentLink, parseLanLinks, serializeLanLinks} from "../utils/lan-links";
+import {applyLanLinkAddressToTasks, effectiveAgentConfig, localAgentLink, parseLanLinks, serializeLanLinks} from "../utils/lan-links";
 import {autoSwitchLanSyncAgent} from "../utils/lan-auto-switch";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import type {Plugin} from "siyuan";
@@ -638,6 +638,16 @@ function rememberAgentAddress(plugin: PluginWithConfig, usedUrl: string): void {
             });
             changed = true;
         }
+        // 地址切换/云同步覆盖后都同步回写局域网任务,避免任务仍保存 127.0.0.1/旧热点 IP
+        try {
+            const rawTasks = plugin.config?.lanSyncTasks;
+            const parsedTasks = typeof rawTasks === "string" ? JSON.parse(rawTasks || "[]") : rawTasks;
+            if (Array.isArray(parsedTasks) && parsedTasks.length
+                && applyLanLinkAddressToTasks(plugin.config, parsedTasks, false)) {
+                plugin.config.lanSyncTasks = JSON.stringify(parsedTasks);
+                changed = true;
+            }
+        } catch { /* 任务地址回写失败不影响当前连接 */ }
         if (changed) {
             void import("../utils/config").then(({saveConfig}) => saveConfig(plugin, plugin.config)).catch(() => {});
         }

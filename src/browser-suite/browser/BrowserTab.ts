@@ -258,6 +258,12 @@ export class BrowserTab {
                 onAnnReanchor: (payload: { id?: string; quote?: string; prefix?: string; suffix?: string }) => {
                     void this.annotation?.reanchorText(this.webview, this.controller.getCurrentUrl(), payload);
                 },
+                onAnnPoint: (payload: { x: number; y: number }) => {
+                    void this.annotation?.beginPointAnnotation(
+                        this.webview, this.controller.getCurrentUrl(), this.controller.getCurrentTitle(),
+                        Number(payload?.x) || 0, Number(payload?.y) || 0
+                    );
+                },
                 onAnnOpen: (payload: { id?: string; x?: number; y?: number; edit?: boolean }) => {
                     if (payload?.edit) void this.annotation?.showDialog(this.webview, this.controller.getCurrentUrl(), payload);
                     else void this.annotation?.openFloat(this.webview, this.controller.getCurrentUrl(), payload);

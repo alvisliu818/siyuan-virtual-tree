@@ -60,6 +60,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask} from "../utils/lan-auto-switch";
+import {localAgentLink, parseLanLinks, resolveLanTaskTarget} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -1782,6 +1783,26 @@ function remoteHeaders(task: LanSyncTask): Record<string, string> {
     return {"x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || ""};
 }
 
+/** 按当前连接方式/链路解析任务对端地址;兼容云同步下来、仍带 127.0.0.1/旧 IP 的任务。 */
+function taskWithResolvedAddress(task: LanSyncTask): LanSyncTask {
+    try {
+        const config = (window as any)?.syfePlugin?.config;
+        if (!config) return task;
+        // 只解析配置里真实存在的同步任务;发送探针等临时任务(手动填地址)保持原样
+        const configured = parseLanSyncTasks(config.lanSyncTasks).find(t => t.id === task.id);
+        if (!configured) return task;
+        const target = resolveLanTaskTarget(config, task);
+        const oldUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
+        const newUrl = String(target.remoteUrl || "").trim().replace(/\/+$/, "");
+        const oldToken = String(task.remoteToken || "");
+        const newToken = String(target.remoteToken || "");
+        if ((newUrl && newUrl !== oldUrl) || (newToken && newToken !== oldToken)) {
+            return {...task, remoteUrl: newUrl || task.remoteUrl, remoteToken: newToken || task.remoteToken};
+        }
+    } catch { /* 解析失败时沿用任务自身地址 */ }
+    return task;
+}
+
 function remoteUrl(task: LanSyncTask, pathQuery: string): string {
     const base = (task.remoteUrl || "").trim().replace(/\/+$/, "");
     if (!/^https?:\/\//i.test(base)) return "http://" + base + pathQuery;
@@ -1886,16 +1907,39 @@ async function lanHttpRequest(
         throw new Error("当前环境无法直连局域网服务");
     }
     const resp = await localHttp(url, method, headers, body ?? null, timeoutMs);
-    return {status: resp.status, bytes: resp.bytes, headers: resp.headers || {}, direct: false};
+    // 思源内核代理会把上游响应头加 Siyuan-Proxy- 前缀,这里还原成原始头,
+    // 否则移动端回退内核代理时读不到 x-lansync-package-version / total / eof 等元数据。
+    const normalizedHeaders: Record<string, string> = {};
+    for (const [rawKey, value] of Object.entries(resp.headers || {})) {
+        const low = String(rawKey || "").toLowerCase();
+        const key = low.startsWith("siyuan-proxy-") ? low.slice("siyuan-proxy-".length) : low;
+        if (key && !(key in normalizedHeaders)) normalizedHeaders[key] = String(value);
+    }
+    return {status: resp.status, bytes: resp.bytes, headers: normalizedHeaders, direct: false};
+}
+
+function lanErrorDetail(data: any): string {
+    return String(data?.error || data?.msg || data?.message || data?.data?.error || "").trim();
+}
+
+function lanHttpErrorMessage(status: number, data: any): string {
+    const detail = lanErrorDetail(data);
+    if (detail) {
+        // 移动端内核代理连不上对端时返回 502 + connect target failed,把真正原因透出来
+        if (status === 502 && /connect target failed|dial target failed|connection refused|ECONNREFUSED/i.test(detail)) {
+            return `无法连接对端局域网服务(HTTP 502): ${detail}`;
+        }
+        return detail;
+    }
+    return `请求失败: HTTP ${status}`;
 }
 
 function lanBinaryError(bytes: ArrayBuffer, status: number): Error {
-    let msg = "";
+    let data: any = null;
     try {
-        const data = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(bytes)));
-        if (data?.error) msg = String(data.error);
+        data = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(bytes)));
     } catch { /* 非 JSON 错误体 */ }
-    const err = new Error(msg || `请求失败: HTTP ${status}`);
+    const err = new Error(lanHttpErrorMessage(status, data));
     (err as any).status = status;
     return err;
 }
@@ -1976,7 +2020,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
         // 非 JSON 响应按空处理,下面的 status 检查给出错误
     }
     if (resp.status < 200 || resp.status >= 300) {
-        const err = new Error(data?.error || `请求失败: HTTP ${resp.status}`);
+        const err = new Error(lanHttpErrorMessage(resp.status, data));
         // 把状态码挂到错误上,withRetry 才能识别 5xx 做退避重试
         (err as any).status = resp.status;
         throw err;
@@ -2017,7 +2061,7 @@ async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise
 }
 
 export async function lanPing(task: LanSyncTask, timeoutMs = 8000): Promise<LanPingResult> {
-    return await remoteJson(task, "/api/lan-sync/ping", "GET", undefined, timeoutMs) as LanPingResult;
+    return await remoteJson(taskWithResolvedAddress(task), "/api/lan-sync/ping", "GET", undefined, timeoutMs) as LanPingResult;
 }
 
 export interface LanRemoteRevision {
@@ -6559,7 +6603,7 @@ export interface LanPluginPackage {
 }
 
 /** 从对端局域网服务端下载其当前已安装插件的 .syplugin.zip。 */
-export async function fetchLanPluginPackage(task: LanSyncTask): Promise<LanPluginPackage> {
+async function fetchLanPluginPackageRaw(task: LanSyncTask): Promise<LanPluginPackage> {
     const headers = remoteHeaders(task);
     const resp = await lanHttpRequest(remoteUrl(task, "/api/lan-sync/plugin-package"), "GET", headers, null, 600000);
     if (resp.status < 200 || resp.status >= 300) {
@@ -6572,6 +6616,10 @@ export async function fetchLanPluginPackage(task: LanSyncTask): Promise<LanPlugi
     try { filename = decodeURIComponent(String(h["x-lansync-package-name"] || "")); } catch { filename = String(h["x-lansync-package-name"] || ""); }
     if (!filename) filename = `siyuan-virtual-tree-${version || "latest"}.syplugin.zip`;
     return {bytes: resp.bytes, version, filename, size: resp.bytes.byteLength};
+}
+
+export async function fetchLanPluginPackage(task: LanSyncTask): Promise<LanPluginPackage> {
+    return await fetchLanPluginPackageRaw(taskWithResolvedAddress(task));
 }
 
 /** 把 .syplugin.zip 交给本机思源内核的本地插件安装接口(覆盖安装并触发内核推送更新)。 */
@@ -6591,6 +6639,39 @@ export async function installLanPluginPackage(pkg: LanPluginPackage): Promise<{u
     return {updated: data?.data?.updated, packageName: data?.data?.packageName};
 }
 
+/** 一键局域网更新插件时的候选对端地址:当前生效地址优先,再尝试同组其它可用链路。 */
+function pluginUpdateTaskCandidates(plugin: any, task: LanSyncTask): LanSyncTask[] {
+    const out: LanSyncTask[] = [];
+    const seen = new Set<string>();
+    const add = (t: LanSyncTask): void => {
+        const url = String(t.remoteUrl || "").trim().replace(/\/+$/, "");
+        if (!url) return;
+        const key = `${url}|${String(t.remoteToken || "")}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        out.push({...t, remoteUrl: url});
+    };
+    add(taskWithResolvedAddress(task));
+    // 保留任务自身填写且不是回环地址的地址(例如手机端手动填写的桌面局域网 IP)
+    const rawUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
+    if (rawUrl && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(rawUrl)) add(task);
+    try {
+        const store = parseLanLinks(plugin?.config?.lanLinks);
+        const active = localAgentLink(store);
+        const token = String(active?.token || task.remoteToken || plugin?.config?.lanSyncToken || "");
+        const pairId = String(active?.pairId || "");
+        for (const l of store.links) {
+            if (l.role !== "agent" || !l.url) continue;
+            const sameGroup = (!!pairId && l.pairId === pairId)
+                || (!!token && String(l.token || "") === token)
+                || !token;
+            if (!sameGroup) continue;
+            add({...task, remoteUrl: l.url, remoteToken: String(l.token || token)});
+        }
+    } catch { /* 链路枚举失败时只用已解析地址 */ }
+    return out.slice(0, 6);
+}
+
 /** 手机端一键局域网更新:从已配置任务的对端下载插件包并本地覆盖安装。 */
 export async function lanUpdatePluginFromPeer(plugin: any, taskId?: string): Promise<{version: string; previousVersion: string; updated?: boolean}> {
     const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
@@ -6598,14 +6679,41 @@ export async function lanUpdatePluginFromPeer(plugin: any, taskId?: string): Pro
         || tasks.find(t => t.remoteUrl && !String(t.remoteRootId || "").startsWith("agent:"))
         || tasks[0];
     if (!task) throw new Error("没有可用的局域网任务(请先在局域网同步里配置桌面端地址与令牌)");
-    if (!task.remoteUrl) throw new Error("局域网任务缺少对端地址");
+    const candidates = pluginUpdateTaskCandidates(plugin, task);
+    if (!candidates.length) throw new Error("局域网任务缺少对端地址");
     let previousVersion = "";
     try {
         const r = await fetch(`/plugins/${encodeURIComponent((plugin as any)?.name || "siyuan-virtual-tree")}/plugin.json`, {cache: "no-store"});
         if (r.ok) previousVersion = String((await r.json())?.version || "");
     } catch { /* 旧版本信息仅用于提示 */ }
-    const pkg = await fetchLanPluginPackage(task);
-    if (!pkg.size) throw new Error("对端返回的插件包为空");
+    let pkg: LanPluginPackage | null = null;
+    let lastErr: unknown = null;
+    for (const cand of candidates) {
+        try {
+            // 先快速探测对端可达性(6 秒),避免旧地址/不可达地址把 50MB 下载拖到超时
+            await remoteJson(cand, "/api/lan-sync/ping", "GET", undefined, 6000);
+        } catch (e) {
+            lastErr = e;
+            const status = Number((e as any)?.status || 0);
+            if (status >= 400 && status < 500) break;
+            continue;
+        }
+        try {
+            const downloaded = await fetchLanPluginPackageRaw(cand);
+            if (downloaded.size) {
+                pkg = downloaded;
+                break;
+            }
+        } catch (e) {
+            lastErr = e;
+            const status = Number((e as any)?.status || 0);
+            // 4xx 说明地址已到达对端但令牌/端点不对,换地址也多半无效(404 可能旧版本,不再试)
+            if (status >= 400 && status < 500) break;
+        }
+    }
+    if (!pkg || !pkg.size) {
+        throw lastErr instanceof Error ? lastErr : new Error("下载对端插件包失败");
+    }
     const res = await installLanPluginPackage(pkg);
     return {version: pkg.version, previousVersion, updated: res.updated};
 }

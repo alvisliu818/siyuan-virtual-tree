@@ -24,6 +24,13 @@ export interface AnnPopupPayload {
     hlOff?: boolean;
     inlineOff?: boolean;
     hover?: boolean;
+    draft?: boolean;
+    name?: string;
+    shape?: string;
+    emoji?: string;
+    pos?: { x: number; y: number } | null;
+    x?: number;
+    y?: number;
 }
 
 export interface AnnPopupTabData {
@@ -40,6 +47,10 @@ function popupTitle(popup: AnnPopupPayload): string {
     if (popup.mode === "list") {
         const count = Array.isArray(popup.items) ? popup.items.length : 0;
         return `本页标注 (${count})`;
+    }
+    if (popup.kind === "point") {
+        if (popup.draft) return "新建位置标注";
+        return popup.name ? `位置标注 · ${popup.name}` : "位置标注";
     }
     return "标注";
 }
@@ -75,8 +86,17 @@ export async function openAnnPopupTab(
     const opened: any[] = plugin.getOpenedTab?.()[ANN_POPUP_TAB_TYPE] || [];
     const exist = opened.find((tab) => String(tab.data?.key || "") === key);
     if (exist) {
-        focusTab(exist.tab || exist.parent);
-        return exist.tab || exist.parent;
+        const t = exist.tab || exist.parent;
+        try {
+            if (t?.data && popup) {
+                t.data.popup = popup;
+                if (title) t.data.title = title;
+            }
+        } catch {
+            // ignore readonly tab model
+        }
+        focusTab(t);
+        return t;
     }
     return openTab({
         app: plugin.app,
@@ -104,8 +124,8 @@ export async function openAnnPopupWindow(
         if (!tab) return;
         openWindow({
             tab,
-            width: popup.mode === "list" ? 620 : 520,
-            height: popup.mode === "list" ? 720 : 620,
+            width: popup.mode === "list" ? 620 : popup.kind === "point" ? 440 : 520,
+            height: popup.mode === "list" ? 720 : popup.kind === "point" ? 720 : 620,
         });
     } finally {
         // openWindow 是同步派发 IPC，给重复消息一点去重窗口即可，不必长期占用
@@ -157,8 +177,8 @@ export function createAnnPopupTabConfig(plugin: any) {
                 if (!tab) return;
                 openWindow({
                     tab,
-                    width: data.popup?.mode === "list" ? 620 : 520,
-                    height: data.popup?.mode === "list" ? 720 : 620,
+                    width: data.popup?.mode === "list" ? 620 : data.popup?.kind === "point" ? 440 : 520,
+                    height: data.popup?.mode === "list" ? 720 : data.popup?.kind === "point" ? 720 : 620,
                 });
             });
         },
