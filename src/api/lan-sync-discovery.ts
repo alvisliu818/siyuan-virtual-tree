@@ -9,9 +9,58 @@ import {agentTempReceivers} from "./lan-sync-agent";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
-const BROADCAST_INTERVAL_MS = 5000;
+export const DISCOVERY_PORT_MIN = 1024;
+export const DISCOVERY_PORT_MAX = 65535;
+export const DISCOVERY_INTERVAL_DEFAULT_SEC = 5;
+export const DISCOVERY_INTERVAL_MIN_SEC = 1;
+export const DISCOVERY_INTERVAL_MAX_SEC = 300;
+const BROADCAST_INTERVAL_MS = DISCOVERY_INTERVAL_DEFAULT_SEC * 1000;
 const PEER_TTL_MS = 20000;
 const DEVICE_ID_KEY = "syfe-lan-device-id";
+
+export interface LanDiscoverySettings {
+    enabled: boolean;
+    port: number;
+    intervalSec: number;
+    intervalMs: number;
+}
+
+/** 规范化局域网发现端口（参考 Syncthing LocalAnnPort；非法/留空回退默认 39098）。 */
+export function normalizeLanDiscoveryPort(raw: unknown): number {
+    const n = typeof raw === "string" ? Number(String(raw).trim()) : Number(raw);
+    if (!Number.isFinite(n)) return DISCOVERY_PORT;
+    const port = Math.trunc(n);
+    if (port < DISCOVERY_PORT_MIN || port > DISCOVERY_PORT_MAX) return DISCOVERY_PORT;
+    return port;
+}
+
+/** 规范化局域网发现广播间隔秒（参考 Syncthing LocalAnnInterval；非法/留空回退默认 5 秒，范围 1~300）。 */
+export function normalizeLanDiscoveryIntervalSec(raw: unknown): number {
+    const n = typeof raw === "string" ? Number(String(raw).trim()) : Number(raw);
+    if (!Number.isFinite(n)) return DISCOVERY_INTERVAL_DEFAULT_SEC;
+    return Math.min(DISCOVERY_INTERVAL_MAX_SEC, Math.max(DISCOVERY_INTERVAL_MIN_SEC, Math.round(n)));
+}
+
+export function resolveLanDiscoverySettings(config: any): LanDiscoverySettings {
+    const cfg = config && typeof config === "object" ? config : {};
+    const port = normalizeLanDiscoveryPort(cfg.lanDiscoveryPort);
+    const intervalSec = normalizeLanDiscoveryIntervalSec(cfg.lanDiscoveryIntervalSec);
+    return {
+        enabled: cfg.lanDiscoveryEnabled !== false,
+        port,
+        intervalSec,
+        intervalMs: intervalSec * 1000,
+    };
+}
+
+/** 当前插件配置下实际生效的设备发现参数（设置页/设备面板/同步对话框共用）。 */
+export function getLanDiscoverySettings(plugin?: any): LanDiscoverySettings {
+    return resolveLanDiscoverySettings(plugin?.config ?? pluginRef?.config ?? {});
+}
+
+export function lanDiscoveryPort(plugin?: any): number {
+    return getLanDiscoverySettings(plugin).port;
+}
 
 export interface LanPeerRoot {
     id: string;
@@ -50,6 +99,8 @@ let socket: any = null;
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
 let advertisePort = 0;
+let boundPort = DISCOVERY_PORT;
+let boundIntervalMs = BROADCAST_INTERVAL_MS;
 let started = false;
 let starting = false;
 const peers = new Map<string, LanPeer>();
@@ -180,7 +231,7 @@ function broadcast(): void {
     const data = packet();
     for (const address of broadcastAddresses()) {
         try {
-            socket.send(data, 0, data.length, DISCOVERY_PORT, address, (err: Error | null) => {
+            socket.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
                 if (!err) {
                     reportedErrors.delete(address);
                     return;
@@ -258,14 +309,28 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
     }
 }
 
-/** 启动 UDP 监听。幂等;移动端没有 Node dgram,直接返回 false。 */
+/** 启动 UDP 监听。幂等;移动端没有 Node dgram,直接返回 false。
+ *  设备发现开关/端口/广播间隔从插件配置读取（参考 Syncthing LocalAnnPort/LocalAnnInterval）；
+ *  配置变化后调用 restartLanDiscovery 重新绑定端口。 */
 export function startLanDiscovery(plugin: any): boolean {
     pluginRef = plugin;
-    if (started || starting) return true;
+    const settings = getLanDiscoverySettings(plugin);
+    if (!settings.enabled) {
+        if (started || starting || socket) stopLanDiscovery();
+        peers.clear();
+        return false;
+    }
+    if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs) return true;
+    if (started || starting || socket) {
+        stopLanDiscovery();
+        pluginRef = plugin;
+    }
     if (isMobileFrontend()) return false;
     const req = getNativeRequire();
     if (!req) return false;
     starting = true;
+    boundPort = settings.port;
+    boundIntervalMs = settings.intervalMs;
     try {
         const dgram = req("dgram");
         const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
@@ -282,7 +347,7 @@ export function startLanDiscovery(plugin: any): boolean {
             console.warn("[siyuan-file-editor] 局域网发现 UDP 错误:", err?.message || err);
         });
         sock.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
-        sock.bind(DISCOVERY_PORT, () => {
+        sock.bind(settings.port, () => {
             starting = false;
             started = true;
             try {
@@ -294,7 +359,7 @@ export function startLanDiscovery(plugin: any): boolean {
             broadcastTimer = setInterval(() => {
                 prune();
                 broadcast();
-            }, BROADCAST_INTERVAL_MS);
+            }, boundIntervalMs);
             broadcast();
         });
         // 保存 socket 以便 stop 时即使 bind 尚未完成也能关闭
@@ -305,6 +370,27 @@ export function startLanDiscovery(plugin: any): boolean {
         console.warn("[siyuan-file-editor] 局域网发现启动失败:", (e as Error)?.message || e);
         return false;
     }
+}
+
+/** 设备发现配置变更后重新读取配置并重启 UDP 监听（关闭时停掉监听与广播）。 */
+export function restartLanDiscovery(plugin: any): boolean {
+    stopLanDiscovery();
+    return startLanDiscovery(plugin);
+}
+
+export function getLanDiscoveryDebug(): Record<string, any> {
+    const settings = getLanDiscoverySettings();
+    return {
+        enabled: settings.enabled,
+        port: settings.port,
+        intervalSec: settings.intervalSec,
+        supported: lanDiscoverySupported(),
+        active: started,
+        starting,
+        boundPort,
+        boundIntervalMs,
+        peerCount: peers.size,
+    };
 }
 
 /** 服务端启动/停止时更新广播端口:0 表示本机未开同步服务,只监听不广播。 */
@@ -327,6 +413,9 @@ export function stopLanDiscovery(): void {
         socket = null;
     }
     started = false;
+    starting = false;
+    boundPort = DISCOVERY_PORT;
+    boundIntervalMs = BROADCAST_INTERVAL_MS;
     advertisePort = 0;
     peers.clear();
     reportedErrors.clear();

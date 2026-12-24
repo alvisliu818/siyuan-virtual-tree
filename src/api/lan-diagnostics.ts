@@ -25,6 +25,11 @@ export interface LanSyncRunDetails {
     conflicts: string[];
     conflictCopies: string[];
     autoMerged: string[];
+    /** 仅拉取(Receive Only)保护的本机修改/新增/删除，以及还原本地更改明细 */
+    localChanges?: string[];
+    localAdditions?: string[];
+    localDeletions?: string[];
+    revertedLocal?: string[];
     skipped: string[];
     /** 跳过项的路径与原因分开存:历史里能按原因分组,长路径也不会被截断 */
     skippedDetail: Array<{rel: string; reason: string}>;
@@ -132,6 +137,10 @@ function sanitizeRuns(raw: unknown): LanSyncRunRecord[] {
                 conflicts: cap(x.details?.conflicts),
                 conflictCopies: cap(x.details?.conflictCopies),
                 autoMerged: cap(x.details?.autoMerged),
+                localChanges: cap(x.details?.localChanges),
+                localAdditions: cap(x.details?.localAdditions),
+                localDeletions: cap(x.details?.localDeletions),
+                revertedLocal: cap(x.details?.revertedLocal),
                 skipped: rawSkipped,
                 skippedDetail: capSkipDetail(mergedSkip),
                 verify: capVerify(x.details?.verify),
@@ -214,6 +223,10 @@ export async function recordLanSyncRun(
             conflicts: cap(report?.conflicts),
             conflictCopies: cap(report?.conflictCopies),
             autoMerged: cap(report?.autoMerged),
+            localChanges: cap(report?.localChanges),
+            localAdditions: cap(report?.localAdditions),
+            localDeletions: cap(report?.localDeletions),
+            revertedLocal: cap(report?.revertedLocal),
             skipped: cap(report?.skipped),
             skippedDetail: capSkipDetail(skippedDetail),
             verify: capVerify(report?.verify),

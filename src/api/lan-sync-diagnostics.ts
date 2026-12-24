@@ -15,7 +15,7 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {lanLocalIPv4} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, lanLocalIPv4} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -65,6 +65,13 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 令牌:${maskToken(config.lanSyncToken)}`,
         `- 并发同步上限:${resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency)}${Number(config.lanSyncMaxFolderConcurrency) < 0 ? "（不限）" : "（参考 Syncthing MaxFolderConcurrency）"}`,
         `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
+        "",
+        "",
+        "## 设备发现",
+        "",
+        `- 开关:${getLanDiscoverySettings(plugin).enabled ? "开启" : "关闭"}`,
+        `- UDP 端口:${getLanDiscoverySettings(plugin).port}`,
+        `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
         "",
         "## 设备隧道(移动端 agent)",
         "",
@@ -140,15 +147,17 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
 
 const LAN_BACKUP_KIND = "siyuan-virtual-tree-lan-sync-backup";
 const LAN_BACKUP_SCHEMA = 1;
-const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links)[A-Za-z0-9]*$/;
+const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect",
+    "lanDiscoveryEnabled",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
+    "lanDiscoveryPort", "lanDiscoveryIntervalSec",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
@@ -257,6 +266,12 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanSyncMaxSendKbps" || key === "lanSyncMaxRecvKbps") {
                 if (n < 0 || n > 1000000) throw new Error(`备份中的${key === "lanSyncMaxSendKbps" ? "发送" : "接收"}限速必须在 0~1000000 KB/s 之间`);
                 patch[key] = Math.floor(n);
+            } else if (key === "lanDiscoveryPort") {
+                if (n < 1024 || n > 65535) throw new Error("备份中的设备发现 UDP 端口必须在 1024~65535 之间");
+                patch[key] = Math.floor(n);
+            } else if (key === "lanDiscoveryIntervalSec") {
+                if (n < 1 || n > 300) throw new Error("备份中的设备发现广播间隔必须在 1~300 秒之间");
+                patch[key] = Math.round(n);
             }
             continue;
         }
@@ -453,6 +468,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             send: Math.max(0, Math.floor(Number(config.lanSyncMaxSendKbps) || 0)),
             recv: Math.max(0, Math.floor(Number(config.lanSyncMaxRecvKbps) || 0)),
         },
+        discovery: getLanDiscoverySettings(plugin),
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
             id: task.id,
             name: task.name,

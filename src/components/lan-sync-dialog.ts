@@ -39,7 +39,7 @@ import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} fro
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
-import {DISCOVERY_PORT, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
+import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
@@ -332,6 +332,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <button class="b3-button b3-button--text" id="syfe-ls-ping">测试连接</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-baseline">重置基线</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-preview">预览差异</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-revert" style="display:none" title="参考 Syncthing Receive Only 的「Revert local changes」：丢弃本机修改/新增/删除，把本机恢复为远端版本；不会生成冲突副本，被移除的本机新增文件会进插件回收站（开启版本保留时先归档）">还原本地更改…</button>
+                            <button class="b3-button b3-button--text" id="syfe-ls-override" style="display:none" title="参考 Syncthing Send Only 的「Override Changes」：以本机目录为准覆盖对端——对端多出的文件会被删除（对端进插件回收站），本机文件全部上传；仅在确认本机是唯一正确版本时使用">覆盖对端更改…</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-run">立即同步</button>
                             <button class="b3-button b3-button--outline" id="syfe-ls-update-plugin" title="从当前对端服务端下载本插件 .syplugin.zip，并在本机思源内核覆盖安装（手机端一键更新用）">一键更新插件</button>
                             <button class="b3-button b3-button--text" id="syfe-ls-pause" style="display:none">暂停</button>
@@ -355,6 +357,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const scanStateEl = q("#syfe-ls-scan-state") as HTMLElement;
     let peerTimer: ReturnType<typeof setInterval> | null = null;
     const runBtn = q("#syfe-ls-run") as HTMLButtonElement;
+    const revertBtn = q("#syfe-ls-revert") as HTMLButtonElement;
+    const overrideBtn = q("#syfe-ls-override") as HTMLButtonElement;
     const pauseBtn = q("#syfe-ls-pause") as HTMLButtonElement;
     const cancelBtn = q("#syfe-ls-cancel") as HTMLButtonElement;
     (q("#syfe-ls-force-mode") as HTMLSelectElement).value = getLanSyncForceMode(plugin);
@@ -418,13 +422,26 @@ export function openLanSyncDialog(plugin: any): Dialog {
         auto.disabled = suspended;
     };
     q("#syfe-ls-live").addEventListener("change", syncAutoFieldState);
+    q("#syfe-ls-dir").addEventListener("change", () => refreshRunButtons());
 
     const refreshRunButtons = (): void => {
         const st = currentId ? getLanSyncState(currentId) : undefined;
         const running = !!currentId && (st?.phase === "running" || isLanTaskRunning(currentId));
         const paused = st?.phase === "paused";
-        runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : "立即同步";
+        const task = cur();
+        const liveDirection = currentId ? ((q("#syfe-ls-dir") as HTMLSelectElement)?.value || task?.direction || "both") : (task?.direction || "both");
+        const receiveOnly = liveDirection === "pull";
+        const sendOnly = liveDirection === "push";
+        runBtn.textContent = running ? "同步中…" : paused ? "继续同步" : receiveOnly ? "拉取同步" : sendOnly ? "推送同步" : "立即同步";
         runBtn.disabled = running || syncing || !currentId;
+        if (revertBtn) {
+            revertBtn.style.display = receiveOnly ? "" : "none";
+            revertBtn.disabled = running || syncing || !currentId;
+        }
+        if (overrideBtn) {
+            overrideBtn.style.display = sendOnly ? "" : "none";
+            overrideBtn.disabled = running || syncing || !currentId;
+        }
         pauseBtn.style.display = running ? "" : "none";
         pauseBtn.disabled = !running;
         cancelBtn.style.display = running || paused ? "" : "none";
@@ -538,7 +555,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         const peers = listLanPeers();
         if (!peers.length) {
-            peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">同网段暂未发现设备。确认对端已开「启用同步服务端」,并在同一 Wi-Fi/热点;防火墙需放行 UDP ${DISCOVERY_PORT} 与 TCP 同步端口。</div>`;
+            peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">同网段暂未发现设备。确认对端已开「启用同步服务端」,并在同一 Wi-Fi/热点;防火墙需放行 UDP ${getLanDiscoverySettings(plugin).port} 与 TCP 同步端口。</div>`;
             return;
         }
         peersEl.innerHTML = peers.map(peer => {
@@ -819,10 +836,15 @@ export function openLanSyncDialog(plugin: any): Dialog {
             showMessage("设备发现仅桌面端可用;移动端请直接填对端地址", 3500, "info");
             return;
         }
+        const discoveryCfg = getLanDiscoverySettings(plugin);
+        if (!discoveryCfg.enabled) {
+            showMessage("局域网设备发现已关闭，请在设置 → 局域网同步中开启", 3200, "info");
+            return;
+        }
         startLanDiscovery(plugin);
         stopPeerTimer();
         let left = seconds;
-        scanStateEl.textContent = `扫描中…(${DISCOVERY_PORT})`;
+        scanStateEl.textContent = `扫描中…(${discoveryCfg.port})`;
         renderPeers();
         peerTimer = setInterval(() => {
             left -= 1;
@@ -1037,15 +1059,17 @@ export function openLanSyncDialog(plugin: any): Dialog {
         setReport(report);
     }));
 
-    const runSyncOnce = async (t: LanSyncTask, allowBulkDeletes: boolean, keepStatus = false): Promise<ReturnType<typeof runLanSync>> => {
-        statusEl.textContent = allowBulkDeletes ? "已确认批量删除，同步中..." : "同步中...";
+    const runSyncOnce = async (t: LanSyncTask, allowBulkDeletes: boolean, keepStatus = false, extraOptions?: {receiveOnlyRevert?: boolean; overrideRemote?: boolean}): Promise<ReturnType<typeof runLanSync>> => {
+        const modeLabel = extraOptions?.receiveOnlyRevert ? "还原本地更改" : extraOptions?.overrideRemote ? "覆盖对端更改" : "";
+        statusEl.textContent = allowBulkDeletes ? "已确认批量删除，同步中..." : modeLabel ? `${modeLabel}…` : "同步中...";
         const report = await runLanSync(plugin, t, false, msg => {
             if (!keepStatus) statusEl.textContent = msg;
-        }, {trigger: "manual", allowBulkDeletes});
+        }, {trigger: "manual", allowBulkDeletes, receiveOnlyRevert: extraOptions?.receiveOnlyRevert === true, overrideRemote: extraOptions?.overrideRemote === true});
         if (!report.cancelled) {
             t.lastSyncTs = Date.now();
             await saveLanSyncTasks(plugin, tasks);
             if (report.heldDeletions?.length) statusEl.textContent = `批量删除保护：已暂停 ${report.heldDeletions.length} 项删除，等待确认`;
+            else if (modeLabel) statusEl.textContent = `${modeLabel}完成 ${new Date().toLocaleTimeString()}`;
             else statusEl.textContent = `同步完成 ${new Date().toLocaleTimeString()}`;
         } else {
             const st = getLanSyncState(t.id);
@@ -1078,6 +1102,46 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 },
             );
         }
+    }));
+
+    q("#syfe-ls-revert").addEventListener("click", withTask(async (t) => {
+        if (t.direction !== "pull") {
+            showMessage("只有「仅拉取」任务支持还原本地更改", 3000, "info");
+            return;
+        }
+        confirm(
+            "还原本地更改",
+            "参考 Syncthing Receive Only 的「Revert local changes」：\n\n将丢弃本机对「仅拉取」目录的修改、本机新增文件与本机删除，把本机恢复为远端版本。\n不会生成冲突副本；本机新增文件会进插件回收站（若开启版本保留会先归档旧版本）。\n\n确定还原本地更改吗？",
+            () => {
+                void (async () => {
+                    try {
+                        await runSyncOnce(t, false, false, {receiveOnlyRevert: true});
+                    } catch (e) {
+                        setReport(null, `还原本地更改失败: ${(e as Error)?.message || e}`);
+                    }
+                })();
+            },
+        );
+    }));
+
+    q("#syfe-ls-override").addEventListener("click", withTask(async (t) => {
+        if (t.direction !== "push") {
+            showMessage("只有「仅推送」任务支持覆盖对端更改", 3000, "info");
+            return;
+        }
+        confirm(
+            "覆盖对端更改",
+            "参考 Syncthing Send Only 的「Override Changes」：\n\n将以本机目录为准覆盖对端：本机文件全部上传覆盖对端版本，对端多出的文件会被删除（对端进插件回收站），对端删除过的本机文件会重新上传。\n\n此操作会改动对端文件，仅在确认本机是唯一正确版本时使用。确定覆盖对端更改吗？",
+            () => {
+                void (async () => {
+                    try {
+                        await runSyncOnce(t, false, false, {overrideRemote: true});
+                    } catch (e) {
+                        setReport(null, `覆盖对端更改失败: ${(e as Error)?.message || e}`);
+                    }
+                })();
+            },
+        );
     }));
 
     pauseBtn.addEventListener("click", () => {

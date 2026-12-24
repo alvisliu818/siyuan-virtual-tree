@@ -281,6 +281,10 @@ function reportCounts(r: any): string {
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
+    if (n("revertedLocal")) parts.push(`还原本地 ${n("revertedLocal")}`);
+    if (n("localChanges") || n("localAdditions") || n("localDeletions")) {
+        parts.push(`仅拉取保护 ${n("localChanges") + n("localAdditions") + n("localDeletions")}`);
+    }
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
     if (n("skipped")) {
         // 跳过里既有「超过上限」这种预期内的,也有「写入失败」这种真问题;
@@ -310,6 +314,10 @@ function compactSummaryCounts(s: any): string {
     if (n("deletedRemote")) parts.push(`对端删除 ${n("deletedRemote")}`);
     if (n("ignoredRemoteDeletes")) parts.push(`忽略对端删除 ${n("ignoredRemoteDeletes")}`);
     if (n("deletedLocal")) parts.push(`本机删除 ${n("deletedLocal")}`);
+    if (n("revertedLocal")) parts.push(`还原本地 ${n("revertedLocal")}`);
+    if (n("localChanges") || n("localAdditions") || n("localDeletions")) {
+        parts.push(`仅拉取保护 ${n("localChanges") + n("localAdditions") + n("localDeletions")}`);
+    }
     if (n("conflictCopies")) parts.push(`冲突 ${n("conflictCopies")}`);
     else if (n("conflicts")) parts.push(`冲突 ${n("conflicts")}`);
     if (n("skipped")) parts.push(`跳过 ${n("skipped")}`);
@@ -347,6 +355,10 @@ function reportRows(r: any): {icon: string; label: string; path: string; size: s
     add(r?.deletedRemote, "#iconTrashcan", "对端删除", "del");
     add(r?.ignoredRemoteDeletes, "#iconEyeoff", "忽略删除", "del");
     add(r?.deletedLocal, "#iconTrashcan", "本机删除", "del");
+    add(r?.revertedLocal, "#iconHistory", "还原本地", "del");
+    add(r?.localChanges, "#iconInfo", "本机修改未回传", "skip");
+    add(r?.localAdditions, "#iconInfo", "本机新增未回传", "skip");
+    add(r?.localDeletions, "#iconInfo", "本机删除保留", "skip");
     add(r?.conflictCopies, "#iconInfo", "冲突副本", "warn");
     // 跳过按「路径」去重后逐条显示完整原因;老记录没有 skippedDetail 时
     // normalizeSkipDetails 会从 `路径(原因)` 里反解,路径带括号也不会拆错。
@@ -410,6 +422,10 @@ function formatReport(report: LanSyncReport, outcome?: "paused" | "cancelled"): 
     push("对端已删除(本地保留)", report.remoteDeleted);
     push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);
     push("已删除本机(对端已删)", report.deletedLocal);
+    push("还原本地更改", report.revertedLocal || []);
+    push("仅拉取保护：本机修改(未回传)", report.localChanges || []);
+    push("仅拉取保护：本机新增(未回传)", report.localAdditions || []);
+    push("仅拉取保护：本机删除(未删远端)", report.localDeletions || []);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);
     push("冲突跳过", report.conflicts);

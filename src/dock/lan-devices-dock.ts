@@ -5,7 +5,7 @@ import type {Plugin} from "siyuan";
 import {LAN_DEVICES_DOCK_TYPE} from "../constants";
 import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
 import {
-    DISCOVERY_PORT,
+    getLanDiscoverySettings,
     lanDeviceDisplayName,
     lanDiscoverySupported,
     lanLocalDeviceId,
@@ -53,7 +53,9 @@ export interface LanDevicesLocalView {
     name: string;
     addresses: string[];
     discoverySupported: boolean;
+    discoveryEnabled: boolean;
     discoveryPort: number;
+    discoveryIntervalSec: number;
     syncRunning: boolean;
     syncPort: number;
     tempReceiveEnabled: boolean;
@@ -95,6 +97,7 @@ function peerTempConnection(peer: LanPeer): string {
 /** 当前设备发现快照（面板与调试接口共用）。 */
 export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const now = Date.now();
+    const discovery = getLanDiscoverySettings(plugin);
     const peers = listLanPeers().map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
         const baseUrl = peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "";
@@ -125,7 +128,9 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             name: lanDeviceDisplayName(plugin),
             addresses: lanLocalIPv4(),
             discoverySupported: lanDiscoverySupported(),
-            discoveryPort: DISCOVERY_PORT,
+            discoveryEnabled: discovery.enabled,
+            discoveryPort: discovery.port,
+            discoveryIntervalSec: discovery.intervalSec,
             syncRunning: isLanSyncServerRunning(),
             syncPort: lanSyncServerPort(),
             tempReceiveEnabled: plugin?.config?.lanTempReceiveEnabled === true,
@@ -207,7 +212,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__devices" id="syfe-landevices-devices"></div>
                     </div>
                     <div class="syfe-landevices__foot">
-                        同一 Wi-Fi/热点下自动发现；防火墙需放行 UDP ${DISCOVERY_PORT} 与同步端口。手机端经电脑端服务端接入后也会显示在这里。
+                        同一 Wi-Fi/热点下自动发现；防火墙需放行 UDP ${getLanDiscoverySettings(plugin).port} 与同步端口。手机端经电脑端服务端接入后也会显示在这里。
                     </div>
                 </div>`;
 
@@ -238,9 +243,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-local-code">复制连接码</button>
                         </div>`
                     : "";
-                const unsupported = local.discoverySupported
-                    ? ""
-                    : `<div class="syfe-landevices__note">当前端不支持 UDP 设备发现；请在桌面端打开此面板，手机可被电脑端发现并经电脑端转发。</div>`;
+                const unsupported = !local.discoverySupported
+                    ? `<div class="syfe-landevices__note">当前端不支持 UDP 设备发现；请在桌面端打开此面板，手机可被电脑端发现并经电脑端转发。</div>`
+                    : !local.discoveryEnabled
+                        ? `<div class="syfe-landevices__note">局域网设备发现已关闭；可在「设置 → 局域网同步」开启「启用局域网设备发现」，仍可手动填写地址/连接串同步。</div>`
+                        : "";
                 const html = `
                     <div class="syfe-landevices__localname">${esc(local.name)}</div>
                     <div class="syfe-landevices__addrrow">${ips}</div>
@@ -260,7 +267,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             const renderDevices = (snap: LanDevicesSnapshot): void => {
                 const scanning = Date.now() < scanningUntil;
                 if (!snap.peers.length) {
-                    const empty = snap.local.discoverySupported
+                    const empty = !snap.local.discoveryEnabled
+                        ? `<div class="syfe-landevices__empty">局域网设备发现已关闭。<br>可在「设置 → 局域网同步」开启「启用局域网设备发现」，或手动填写地址/连接串同步。</div>`
+                        : snap.local.discoverySupported
                         ? (scanning
                             ? `<div class="syfe-landevices__empty">正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）</div>`
                             : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试。</div>`)
@@ -320,9 +329,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (disposed) return;
                 const snap = lanDevicesSnapshot(plugin);
                 const scanning = Date.now() < scanningUntil;
-                const summary = scanning
-                    ? `正在扫描… · UDP ${snap.local.discoveryPort} · 已有 ${snap.peers.length} 台设备`
-                    : `在线 ${snap.peers.length} 台设备 · UDP ${snap.local.discoveryPort} · 每 5 秒广播`;
+                const summary = !snap.local.discoveryEnabled
+                    ? "设备发现已关闭"
+                    : scanning
+                        ? `正在扫描… · UDP ${snap.local.discoveryPort} · 已有 ${snap.peers.length} 台设备`
+                        : `在线 ${snap.peers.length} 台设备 · UDP ${snap.local.discoveryPort} · 每 ${snap.local.discoveryIntervalSec} 秒广播`;
                 if (summary !== lastSummaryHtml) {
                     lastSummaryHtml = summary;
                     summaryEl.textContent = summary;
@@ -332,6 +343,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             };
 
             const triggerScan = (): void => {
+                const discoveryCfg = getLanDiscoverySettings(plugin);
+                if (!discoveryCfg.enabled) {
+                    showMessage("局域网设备发现已关闭，请在设置 → 局域网同步中开启", 3000, "info");
+                    return;
+                }
                 scanningUntil = Date.now() + 2500;
                 if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);
                 this._scanTimers = [];
@@ -423,7 +439,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
 
             render();
             // 打开面板时主动重播一次广播，尽快刷新在线设备
-            if (lanDiscoverySupported()) {
+            if (lanDiscoverySupported() && getLanDiscoverySettings(plugin).enabled) {
                 try {
                     startLanDiscovery(plugin);
                     refreshLanDiscovery();

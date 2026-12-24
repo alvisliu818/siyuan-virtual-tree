@@ -60,6 +60,10 @@ function detailText(run: LanSyncRunRecord): string {
     block("对端已删除(本地保留)", d.remoteDeleted);
     block("已忽略对端删除(不回传)", d.ignoredRemoteDeletes || []);
     block("已删除本机(对端已删)", d.deletedLocal);
+    block("还原本地更改", d.revertedLocal || []);
+    block("仅拉取保护：本机修改(未回传)", d.localChanges || []);
+    block("仅拉取保护：本机新增(未回传)", d.localAdditions || []);
+    block("仅拉取保护：本机删除(未删远端)", d.localDeletions || []);
     block("自动合并", d.autoMerged);
     block("冲突已留副本", d.conflictCopies);
     block("冲突跳过", d.conflicts);

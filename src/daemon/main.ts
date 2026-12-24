@@ -444,6 +444,10 @@ function lanReportCompactSummary(report: any): Record<string, any> {
         conflicts: count("conflicts"),
         conflictCopies: count("conflictCopies"),
         skipped: count("skipped"),
+        localChanges: count("localChanges"),
+        localAdditions: count("localAdditions"),
+        localDeletions: count("localDeletions"),
+        revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
         cancelled: report?.cancelled === true,
     };
@@ -1385,6 +1389,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncAutoSwitch: body?.lanSyncAutoSwitch !== false,
                     lanSyncMaxFolderConcurrency: body?.lanSyncMaxFolderConcurrency,
                     lanSyncProgressIntervalSec: body?.lanSyncProgressIntervalSec,
+                    lanSyncMaxSendKbps: body?.lanSyncMaxSendKbps,
+                    lanSyncMaxRecvKbps: body?.lanSyncMaxRecvKbps,
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,
@@ -1400,6 +1406,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
                         forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
                         allowBulkDeletes: body?.allowBulkDeletes === true,
+                        receiveOnlyRevert: body?.receiveOnlyRevert === true,
+                        overrideRemote: body?.overrideRemote === true,
                         // 后台进程跑完整任务:显式保留 0(不分段),不能回退成引擎的 8 分钟默认预算
                         budgetMs: Number(body?.budgetMs) > 0 ? Number(body.budgetMs) : 0,
                         trigger: body?.trigger,

@@ -771,10 +771,18 @@ export interface LanSyncReport {
     verify?: {checked: number; failed: string[]};
     /** 批量删除保护拦下的推断删除（仅计划报告，等待用户确认后再同步） */
     heldDeletions?: LanHeldDeletion[];
+    /** 仅拉取(Receive Only)保护：本机已修改、未回传的路径（参考 Syncthing FlagLocalReceiveOnly） */
+    localChanges?: string[];
+    /** 仅拉取保护：本机多出、未回传的新增文件 */
+    localAdditions?: string[];
+    /** 仅拉取保护：本机已删除、未跟随远端删除的路径 */
+    localDeletions?: string[];
+    /** 「还原本地更改」(Revert) 实际还原的路径（含覆盖修改/移除本机新增/恢复本机删除） */
+    revertedLocal?: string[];
 }
 
 export function emptyLanSyncReport(): LanSyncReport {
-    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: []};
+    return {pushed: [], pulled: [], deletedRemote: [], remoteDeleted: [], ignoredRemoteDeletes: [], deletedLocal: [], conflicts: [], conflictCopies: [], autoMerged: [], skipped: [], skippedDetail: [], plan: [], localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: []};
 }
 
 // ===== 批量删除保护：待确认项持久化（库外 local-state） =====
@@ -2554,6 +2562,10 @@ function compactReportSummary(report: any): Record<string, any> {
         conflicts: count("conflicts"),
         conflictCopies: count("conflictCopies"),
         skipped: count("skipped"),
+        localChanges: count("localChanges"),
+        localAdditions: count("localAdditions"),
+        localDeletions: count("localDeletions"),
+        revertedLocal: count("revertedLocal"),
         verifyFailed: Array.isArray(report?.verify?.failed) ? report.verify.failed.length : 0,
         cancelled: report?.cancelled === true,
     };
@@ -6083,6 +6095,11 @@ export interface ThreeWaySyncOptions {
     mirrorDeletes?: boolean;
     /** 忽略其他端删除：标记为对端已删除并保留本端，不自动回传；对端重建后解除标记 */
     ignoreRemoteDeletes?: boolean;
+    /**
+     * 仅拉取(Receive Only)「还原本地更改」(Revert)：把本机修改/新增/删除恢复为远端版本，
+     * 覆盖前按版本策略归档，不生成冲突副本（参考 Syncthing folder_recvonly.go Revert）。
+     */
+    receiveOnlyRevert?: boolean;
     /** 写入忽略删除标记时记录的对端展示名（可选） */
     ignoredDeletePeer?: string;
     /**
@@ -6595,7 +6612,9 @@ async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, n
         rt.list.push(entry);
         scheduleVersionStoreSave(rt);
         if (note) detailLog(rt.taskId, "info", "version", `保留旧版本 ${rel}（${note}）`, {rel});
-        return true;
+        // 内置版本策略(simple/staggered/trashcan)只是复制一份到版本目录，原文件仍在，
+        // 返回 false 让调用方继续执行本地删除/覆盖；只有 external 命令会把原文件移走并返回 true。
+        return false;
     } catch (e) {
         detailLog(rt.taskId, "warn", "version", `归档旧版本失败 ${rel}: ${(e as Error)?.message || e}`, {rel});
         return false;
@@ -6878,7 +6897,16 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    // 仅拉取还原本地更改：真正成功拉取/覆盖本机的路径在收尾时并入 report.revertedLocal
+    const revertPullCandidates: string[] = [];
+    const finalizeRevertReport = (): void => {
+        if (!revertPullCandidates.length) return;
+        report.revertedLocal ||= [];
+        for (const rel of revertPullCandidates) {
+            if (report.pulled.includes(rel) && !report.revertedLocal.includes(rel)) report.revertedLocal.push(rel);
+        }
+    };
     const writeOpts: SyncWriteOptions = {disableFsync};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
@@ -8289,6 +8317,44 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 continue;
             }
+            if (!pushable && pullable && !bEverRemote) {
+                // 仅拉取(Receive Only)：本机多出来、从未同步到远端的文件属于「本机新增变动」，
+                // 不写入基线（避免以后远端出现同名文件时被误当成远端修改直接覆盖），
+                // 可用「还原本地更改」移除（进插件回收站/版本保留）。
+                if (receiveOnlyRevert) {
+                    plan(rel, "remoteDeleted", l, undefined, "还原本地更改：移除本机新增文件");
+                    if (preview) {
+                        report.deletedLocal.push(rel);
+                        report.revertedLocal ||= [];
+                        report.revertedLocal.push(rel);
+                        commit(rel, null);
+                        continue;
+                    }
+                    if (!localFs.remove) {
+                        skipRel(rel, "当前文件后端不支持删除本机文件");
+                        commit(rel, b || null);
+                        continue;
+                    }
+                    try {
+                        const movedByExternal = await archiveLocalBeforeChange(rel, "还原本地更改前保留");
+                        if (!movedByExternal) await localFs.remove(localRoot, rel);
+                        report.deletedLocal.push(rel);
+                        report.revertedLocal ||= [];
+                        report.revertedLocal.push(rel);
+                        commit(rel, null);
+                    } catch (e) {
+                        skipRel(rel, `还原本地更改移除本机文件失败: ${(e as Error)?.message || e}`);
+                        commit(rel, b || null);
+                    }
+                    continue;
+                }
+                report.localAdditions ||= [];
+                report.localAdditions.push(rel);
+                plan(rel, "skip", l, undefined, "仅拉取：本机新增文件，已保护（可用「还原本地更改」移除）");
+                skipRel(rel, "仅拉取：本机新增文件，已保护");
+                commit(rel, b || null);
+                continue;
+            }
             if (b) {
                 const everRemote = b.remoteSize > 0 || b.remoteMtime > 0;
                 // 远端已删、本地还在:本地已改 → 推送重建远端;未改 → 只报告保留基线
@@ -8389,9 +8455,40 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     report.pushed.push(rel);
                 }
             } else {
-                // pull-only:本地多出来的文件不动,保持现状
-                plan(rel, "skip", l, undefined, "仅拉取模式,本机文件不上传");
-                commit(rel, {size: l.size, localMtime: l.mtimeMs, remoteSize: 0, remoteMtime: 0, ...(l.hash ? {localHash: l.hash} : {})});
+                // pull-only：本机新增文件属于「仅拉取」的本地变动，默认保护保留、不写基线；
+                // 还原本地更改时移除（先归档/回收站）。
+                if (receiveOnlyRevert) {
+                    plan(rel, "remoteDeleted", l, undefined, "还原本地更改：移除本机新增文件");
+                    if (preview) {
+                        report.deletedLocal.push(rel);
+                        report.revertedLocal ||= [];
+                        report.revertedLocal.push(rel);
+                        commit(rel, null);
+                        continue;
+                    }
+                    if (!localFs.remove) {
+                        skipRel(rel, "当前文件后端不支持删除本机文件");
+                        commit(rel, null);
+                        continue;
+                    }
+                    try {
+                        const movedByExternal = await archiveLocalBeforeChange(rel, "还原本地更改前保留");
+                        if (!movedByExternal) await localFs.remove(localRoot, rel);
+                        report.deletedLocal.push(rel);
+                        report.revertedLocal ||= [];
+                        report.revertedLocal.push(rel);
+                        commit(rel, null);
+                    } catch (e) {
+                        skipRel(rel, `还原本地更改移除本机文件失败: ${(e as Error)?.message || e}`);
+                        commit(rel, null);
+                    }
+                    continue;
+                }
+                report.localAdditions ||= [];
+                report.localAdditions.push(rel);
+                plan(rel, "skip", l, undefined, "仅拉取：本机新增文件，已保护（可用「还原本地更改」移除）");
+                skipRel(rel, "仅拉取：本机新增文件，已保护");
+                commit(rel, null);
             }
             continue;
         }
@@ -8405,6 +8502,45 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             if (b && !forcePullPaths?.has(rel)) {
                 // 本地已删、远端还在 → 提交远端删除(基线不再保留该条目,删除定案)
                 const choice = choices?.[rel];
+                if (!pushable && pullable) {
+                    if (receiveOnlyRevert) {
+                        // 还原本地更改：从远端恢复本机已删除文件
+                        if (r.size > capFor(rel)) {
+                            skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                            plan(rel, "skip", undefined, r, "超过单文件上限");
+                            commit(rel, refresh(b));
+                            continue;
+                        }
+                        plan(rel, "pull", undefined, r, "还原本地更改：恢复本机已删除文件");
+                        revertPullCandidates.push(rel);
+                        if (!preview) {
+                            try {
+                                // doPull 成功后会自己写入精确基线（本地 mtime/哈希 + 远端信息），
+                                // 这里不能再 commit(refresh(b,...)) 用旧基线覆盖，否则下一轮会误判本机已修改。
+                                await doPull(rel, r);
+                            } catch (e) {
+                                if (isTransientSyncError(e)) throw e;
+                                skipRel(rel, `还原本地更改恢复文件失败: ${(e as Error)?.message || e}`);
+                                commit(rel, refresh(b));
+                            }
+                        } else {
+                            report.pulled.push(rel);
+                            report.revertedLocal ||= [];
+                            report.revertedLocal.push(rel);
+                            commit(rel, refresh(b || {size: r.size, localMtime: r.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, undefined, r));
+                        }
+                        continue;
+                    }
+                    if (choice !== "keepRemote" && choice !== "keepBoth") {
+                        // 仅拉取(Receive Only)：本机删除属于受保护的本地变动，不传播删除、不更新基线
+                        report.localDeletions ||= [];
+                        report.localDeletions.push(rel);
+                        plan(rel, "skip", undefined, r, "仅拉取：本机已删除，已保护（可用「还原本地更改」恢复）");
+                        skipRel(rel, "仅拉取：本机已删除，已保护");
+                        commit(rel, b);
+                        continue;
+                    }
+                }
                 if ((choice === "keepRemote" || choice === "keepBoth") && pullable) {
                     plan(rel, "pull", undefined, r, choice === "keepBoth" ? "用户选择保留两者:恢复本机副本" : "用户选择保留对端:恢复本机副本");
                     if (!preview) {
@@ -8498,6 +8634,38 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         const remoteChanged = !b || remoteChangedOf(r, b);
         if (!localChanged && !remoteChanged) {
             commit(rel, refresh(b!, l, r));
+            continue;
+        }
+        if (receiveOnlyRevert && !pushable && pullable) {
+            // 还原本地更改：无论本机/远端谁改了，都强制切成远端版本；不生成冲突副本，
+            // 覆盖前由 doPull 按版本策略归档旧版本（参考 Syncthing Receive Only Revert）。
+            if (r.size > capFor(rel)) {
+                skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                plan(rel, "skip", l, r, "超过单文件上限");
+                commit(rel, refresh(b!, l, r));
+                continue;
+            }
+            plan(rel, "pull", l, r, "还原本地更改：以远端版本覆盖本机");
+            revertPullCandidates.push(rel);
+            if (!preview) {
+                queuePull(rel, r, () => commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r)));
+                await waitPullSlot();
+            } else {
+                report.pulled.push(rel);
+                report.revertedLocal ||= [];
+                report.revertedLocal.push(rel);
+                commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
+            }
+            continue;
+        }
+        if (localChanged && !remoteChanged && !pushable && pullable) {
+            // 仅拉取(Receive Only)：本机修改默认受保护，不覆盖、不改基线；
+            // 用户点「还原本地更改」时走上面的 revert 分支。
+            report.localChanges ||= [];
+            report.localChanges.push(rel);
+            plan(rel, "skip", l, r, "仅拉取：本机已修改，已保护（可用「还原本地更改」还原）");
+            skipRel(rel, "仅拉取：本机已修改，已保护");
+            commit(rel, b || null);
             continue;
         }
         if (localChanged && !remoteChanged && pushable) {
@@ -8723,6 +8891,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     if (pushFailure) throw pushFailure;
     await Promise.all(pullQueue);
     if (pullFailure) throw pullFailure;
+    finalizeRevertReport();
 
     if (!preview) {
         // 收尾阶段要看得见:传输完成不代表已经落好盘。这里逐个回查本轮传过的文件,
@@ -8755,6 +8924,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!preview) await flushBaseline(plugin);
         if (aborted()) {
             report.cancelled = true;
+            finalizeRevertReport();
             logRunSummary(taskId, report, preview);
             return report;
         }
@@ -8853,11 +9023,13 @@ async function verifyLandedFiles(opts: {
 /** 一轮结束的汇总:跳过项按「路径 + 原因」逐条落日志,并额外写一条分类汇总 */
 function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean): void {
     const ignoredCount = report.ignoredRemoteDeletes?.length || 0;
+    const receiveOnlyCount = (report.localChanges?.length || 0) + (report.localAdditions?.length || 0) + (report.localDeletions?.length || 0);
+    const revertedCount = report.revertedLocal?.length || 0;
     const total = report.pushed.length + report.pulled.length + report.skipped.length + ignoredCount;
     const verified = report.verify ? ` · 校验 ${report.verify.checked - report.verify.failed.length}/${report.verify.checked}${report.verify.failed.length ? `(${report.verify.failed.length} 项未落地)` : ""}` : "";
     detailLog(taskId, "info", "run-done",
-        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
-        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length}});
+        `${preview ? "预演" : "同步"}结束:推送 ${report.pushed.length} · 拉取 ${report.pulled.length} · 忽略对端删除 ${ignoredCount} · 跳过 ${report.skipped.length} · 冲突 ${report.conflicts.length}${receiveOnlyCount ? ` · 仅拉取本机改动保护 ${receiveOnlyCount}` : ""}${revertedCount ? ` · 还原本地更改 ${revertedCount}` : ""}${verified}${report.partial ? " · 分片续跑" : ""}${report.cancelled ? " · 已取消" : ""}`,
+        {data: {合计: total, 忽略对端删除: ignoredCount, 删除本端: report.deletedLocal.length, 删除远端: report.deletedRemote.length, 冲突副本: report.conflictCopies.length, 仅拉取保护: receiveOnlyCount, 还原: revertedCount}});
     if (preview) return;
 
     // 结构化明细优先;老报告只有「路径(原因)」整串,这里按计划里的跳过路径反拆,
@@ -9001,6 +9173,10 @@ export interface LanSyncRunOptions {
     forcePaths?: string[];
     /** 用户已确认批量删除保护挂起的删除项；本轮放行推断删除 */
     allowBulkDeletes?: boolean;
+    /** 仅拉取任务：还原本地更改（以远端版本覆盖本机修改/恢复本机删除/移除本机新增） */
+    receiveOnlyRevert?: boolean;
+    /** 仅推送任务：覆盖对端更改（以本机为准镜像到对端，对端多出的文件删除） */
+    overrideRemote?: boolean;
 }
 
 // ===== Syncthing 文件夹标记(.stfolder)保护 =====
@@ -9341,6 +9517,9 @@ async function runLanSyncTaskCore(
             mirrorDeletes: task.mirrorDeletes === true,
             ignoreRemoteDeletes: task.ignoreRemoteDeletes === true,
             ignoredDeletePeer: task.remoteUrl || task.remoteRootId,
+            // 仅拉取还原本地更改 / 仅推送覆盖对端更改（参考 Syncthing Receive Only / Send Only）
+            receiveOnlyRevert: options?.receiveOnlyRevert === true && task.direction === "pull",
+            pathStrategy: options?.overrideRemote === true && task.direction === "push" ? () => "mirror-local" : undefined,
             allowBulkDeletes: options?.allowBulkDeletes === true,
             // 设备隧道:每次最多跑 8 分钟就开始收尾,由调用方自动续跑,避免单轮太久
             budgetMs: options?.budgetMs,
@@ -9398,6 +9577,10 @@ export function formatLanSyncReport(report: LanSyncReport): string {
     push("远端已删除(本地保留)", report.remoteDeleted);
     push("已忽略对端删除(不回传)", report.ignoredRemoteDeletes || []);
     push("已删除本机文件(远端已删)", report.deletedLocal);
+    push("还原本地更改", report.revertedLocal || []);
+    push("仅拉取保护：本机修改(未回传)", report.localChanges || []);
+    push("仅拉取保护：本机新增(未回传)", report.localAdditions || []);
+    push("仅拉取保护：本机删除(未删远端)", report.localDeletions || []);
     push("冲突已留副本", report.conflictCopies);
     if (report.autoMerged?.length) push("自动合并", report.autoMerged);
     if (report.heldDeletions?.length) {

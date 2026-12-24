@@ -81,6 +81,10 @@ export interface LanSyncRunState {
         conflicts: number;
         autoMerged?: number;
         skipped: number;
+        localChanges?: number;
+        localAdditions?: number;
+        localDeletions?: number;
+        revertedLocal?: number;
     };
 }
 
@@ -268,6 +272,10 @@ export interface LanSyncRunOptions {
     forcePaths?: string[];
     /** 用户已确认批量删除保护挂起的删除项；本轮放行推断删除 */
     allowBulkDeletes?: boolean;
+    /** 仅拉取任务：还原本地更改（参考 Syncthing Receive Only Revert） */
+    receiveOnlyRevert?: boolean;
+    /** 仅推送任务：覆盖对端更改（参考 Syncthing Send Only Override Changes） */
+    overrideRemote?: boolean;
     /** 本轮同步记录/内容快照 ID(daemon 路径由渲染层生成,保证两边写同一份) */
     historyRunId?: string;
     /** 内容快照落盘回调(daemon 内直接写工作区 external 目录);缺省写本机运行态目录 */
@@ -408,6 +416,8 @@ async function runLanSyncInDaemon(
         onlyPaths: options?.onlyPaths,
         forcePaths: options?.forcePaths,
         allowBulkDeletes: options?.allowBulkDeletes === true,
+        receiveOnlyRevert: options?.receiveOnlyRevert === true,
+        overrideRemote: options?.overrideRemote === true,
         // 后台 daemon 独立进程跑完整任务即可:不走时间片分段。否则 daemon 内部到点自动续跑时
         // job 已被标成 done,页面轮询会提前把“本轮完成”记成“同步完成”,并重复写历史记录。
         budgetMs: options?.budgetMs ?? 0,
@@ -419,6 +429,8 @@ async function runLanSyncInDaemon(
         lanSyncAutoSwitch: plugin.config?.lanSyncAutoSwitch !== false,
         lanSyncMaxFolderConcurrency: plugin.config?.lanSyncMaxFolderConcurrency,
         lanSyncProgressIntervalSec: plugin.config?.lanSyncProgressIntervalSec,
+        lanSyncMaxSendKbps: plugin.config?.lanSyncMaxSendKbps,
+        lanSyncMaxRecvKbps: plugin.config?.lanSyncMaxRecvKbps,
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);
@@ -465,6 +477,7 @@ async function runLanSyncInDaemon(
             return (job.report || {
                 pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
                 conflicts: [], conflictCopies: [], skipped: [], partial: false, cancelled: false,
+                localChanges: [], localAdditions: [], localDeletions: [], revertedLocal: [],
             }) as LanSyncReport;
         }
         await daemonSleep(600);
@@ -548,6 +561,10 @@ export async function runLanSync(
                     conflicts: report.conflicts.length + report.conflictCopies.length,
                     autoMerged: report.autoMerged?.length || 0,
                     skipped: report.skipped.length,
+                    localChanges: report.localChanges?.length || 0,
+                    localAdditions: report.localAdditions?.length || 0,
+                    localDeletions: report.localDeletions?.length || 0,
+                    revertedLocal: report.revertedLocal?.length || 0,
                 },
             };
             publishLanState(doneState, true);
@@ -669,6 +686,8 @@ export async function runLanSync(
             onlyPaths: options?.onlyPaths,
             forcePaths: options?.forcePaths,
             allowBulkDeletes: options?.allowBulkDeletes === true,
+            receiveOnlyRevert: options?.receiveOnlyRevert === true,
+            overrideRemote: options?.overrideRemote === true,
             signal: controller.signal,
             // 局域网同步不写「内容版本」版本库(单份 JSON 每次整份重写,批量首同步会卡死);
             // 这里只在内存收集少量小文本改动,整轮结束写一个独立的 per-run 快照文件供同步历史查看。
@@ -703,6 +722,10 @@ export async function runLanSync(
                 conflicts: report.conflicts.length + report.conflictCopies.length,
                 autoMerged: report.autoMerged?.length || 0,
                 skipped: report.skipped.length,
+                localChanges: report.localChanges?.length || 0,
+                localAdditions: report.localAdditions?.length || 0,
+                localDeletions: report.localDeletions?.length || 0,
+                revertedLocal: report.revertedLocal?.length || 0,
             },
         };
         publishLanState(state, true);
@@ -712,6 +735,8 @@ export async function runLanSync(
                 && !report.deletedRemote.length && !report.deletedLocal.length
                 && !report.remoteDeleted.length && !(report.ignoredRemoteDeletes?.length) && !report.conflicts.length
                 && !report.conflictCopies.length && !(report.autoMerged?.length)
+                && !(report.localChanges?.length) && !(report.localAdditions?.length)
+                && !(report.localDeletions?.length) && !(report.revertedLocal?.length)
                 && !report.skipped.length;
             // 实时同步由文件监听触发,无变更的重复扫描不写入历史,避免刷屏。
             if (!(options?.trigger === "live" && noop)) {

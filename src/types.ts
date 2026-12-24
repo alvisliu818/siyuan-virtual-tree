@@ -374,6 +374,12 @@ export interface EditorConfig {
     lanSyncMaxSendKbps?: number;
     /** 全局默认接收限速 KB/s（参考 Syncthing Android incomingRateLimit / Syncthing MaxRecvKbps；0 = 不限；任务留空时跟随） */
     lanSyncMaxRecvKbps?: number;
+    /** 局域网设备发现（UDP 广播/监听）总开关（参考 Syncthing LocalAnnEnabled / Android local discovery；默认开；关闭后仍可手动填地址/连接串） */
+    lanDiscoveryEnabled?: boolean;
+    /** 局域网设备发现 UDP 端口（参考 Syncthing LocalAnnPort；默认 39098；两端需一致，1024~65535） */
+    lanDiscoveryPort?: number;
+    /** 局域网设备发现广播间隔秒（参考 Syncthing LocalAnnInterval；默认 5；1~300） */
+    lanDiscoveryIntervalSec?: number;
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -960,6 +966,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncProgressIntervalSec: 1,   // 进度广播最小间隔秒（默认 1；0 = 不节流）
     lanSyncMaxSendKbps: 0,           // 全局默认发送限速 KB/s（0 = 不限）
     lanSyncMaxRecvKbps: 0,           // 全局默认接收限速 KB/s（0 = 不限）
+    lanDiscoveryEnabled: true,       // 局域网 UDP 设备发现默认开启（参考 Syncthing 本地发现）
+    lanDiscoveryPort: 39098,         // 局域网发现 UDP 端口（参考 Syncthing LocalAnnPort）
+    lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

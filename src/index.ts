@@ -364,7 +364,7 @@ import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -2265,6 +2265,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncProgressIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxSendKbpsInput?: HTMLInputElement;
     private lanSyncMaxRecvKbpsInput?: HTMLInputElement;
+    private lanDiscoveryEnabledInput?: HTMLInputElement;
+    private lanDiscoveryPortInput?: HTMLInputElement;
+    private lanDiscoveryIntervalSecInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -12703,13 +12706,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     // 同步执行入口(设置保存后命令面板/自动化/调试探针可用):按任务 id 跑一次同步,
-    // 返回可读报告。preview=true 只算差异不动文件。
-    async runLanSyncTaskById(id: string, preview = false, options?: {allowBulkDeletes?: boolean}): Promise<string> {
+    // 返回可读报告。preview=true 只算差异不动文件；receiveOnlyRevert / overrideRemote 对应
+    // 仅拉取「还原本地更改」与仅推送「覆盖对端更改」。
+    async runLanSyncTaskById(id: string, preview = false, options?: {allowBulkDeletes?: boolean; receiveOnlyRevert?: boolean; overrideRemote?: boolean}): Promise<string> {
         const task = parseLanSyncTasks(this.config.lanSyncTasks).find(t => t.id === id);
         if (!task) throw new Error(`没有局域网同步任务「${id}」`);
         const report = preview
             ? await previewLanSync(this, task)
-            : await runLanSync(this, task, false, undefined, {allowBulkDeletes: options?.allowBulkDeletes === true});
+            : await runLanSync(this, task, false, undefined, {
+                allowBulkDeletes: options?.allowBulkDeletes === true,
+                receiveOnlyRevert: options?.receiveOnlyRevert === true,
+                overrideRemote: options?.overrideRemote === true,
+            });
         return formatLanSyncReport(report);
     }
 
@@ -12903,6 +12911,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(await resetAllLanSyncBaselines(this as any));
     }
 
+    /** 调试/测试:读取设备发现规范配置与当前 UDP 监听运行时 */
+    lanSyncDiscoveryConfigForTest(): string {
+        return JSON.stringify({
+            debug: getLanDiscoveryDebug(),
+            configEnabled: this.config?.lanDiscoveryEnabled,
+            configPort: this.config?.lanDiscoveryPort,
+            configIntervalSec: this.config?.lanDiscoveryIntervalSec,
+            normalizedPorts: ["", "abc", "80", "65536", "41234", "49152", 0].map(v => normalizeLanDiscoveryPort(v)),
+            normalizedIntervals: ["", "abc", "0", "301", "7", 1].map(v => normalizeLanDiscoveryIntervalSec(v)),
+        });
+    }
+
     /** 导出局域网同步配置备份（返回文件名与原始 JSON 文本；UI 直接下载文件） */
     lanSyncExportConfigBackup(): string {
         const {fileName, json} = serializeLanSyncConfigBackup(this as any);
@@ -12943,6 +12963,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 concurrency: rt.concurrency,
                 resolvedConcurrencyLimit: rt.resolvedConcurrencyLimit,
                 resolvedProgressIntervalMs: rt.resolvedProgressIntervalMs,
+                discovery: rt.discovery,
                 tasks: rt.tasks,
                 liveStatus: rt.liveStatus,
                 states: rt.states,
@@ -16257,6 +16278,34 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncProgressIntervalSecInput.placeholder = "默认 1 秒";
         addRow("lanSync", "进度刷新间隔", "参考 Syncthing ProgressUpdateIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
 
+        this.lanDiscoveryEnabledInput = document.createElement("input");
+        this.lanDiscoveryEnabledInput.id = "syfe-ls-settings-discovery-enabled";
+        this.lanDiscoveryEnabledInput.type = "checkbox";
+        this.lanDiscoveryEnabledInput.className = "b3-switch";
+        addRow("lanSync", "启用局域网设备发现", "参考 Syncthing 本地发现开关（LocalAnnEnabled / Android 本地发现）：默认开启，通过 UDP 广播本机同步服务并监听同网段设备，供「扫描设备」「局域网设备」面板与自动连接使用；关闭后不监听也不广播，仍可在任务里手动填写地址/连接串同步", this.lanDiscoveryEnabledInput);
+
+        this.lanDiscoveryPortInput = document.createElement("input");
+        this.lanDiscoveryPortInput.id = "syfe-ls-settings-discovery-port";
+        this.lanDiscoveryPortInput.type = "number";
+        this.lanDiscoveryPortInput.min = "1024";
+        this.lanDiscoveryPortInput.max = "65535";
+        this.lanDiscoveryPortInput.step = "1";
+        this.lanDiscoveryPortInput.className = "b3-text-field";
+        this.lanDiscoveryPortInput.style.width = "120px";
+        this.lanDiscoveryPortInput.placeholder = "默认 39098";
+        addRow("lanSync", "设备发现 UDP 端口", "参考 Syncthing LocalAnnPort：局域网设备发现使用的 UDP 广播/监听端口（默认 39098，范围 1024~65535）。同一网段互相发现的设备需使用相同端口；修改后立即重新绑定并广播，无需重启思源", this.lanDiscoveryPortInput);
+
+        this.lanDiscoveryIntervalSecInput = document.createElement("input");
+        this.lanDiscoveryIntervalSecInput.id = "syfe-ls-settings-discovery-interval";
+        this.lanDiscoveryIntervalSecInput.type = "number";
+        this.lanDiscoveryIntervalSecInput.min = "1";
+        this.lanDiscoveryIntervalSecInput.max = "300";
+        this.lanDiscoveryIntervalSecInput.step = "1";
+        this.lanDiscoveryIntervalSecInput.className = "b3-text-field";
+        this.lanDiscoveryIntervalSecInput.style.width = "120px";
+        this.lanDiscoveryIntervalSecInput.placeholder = "默认 5 秒";
+        addRow("lanSync", "设备发现广播间隔", "参考 Syncthing 本地发现广播间隔：每隔多少秒广播一次本机同步服务信息（默认 5 秒，范围 1~300 秒）；间隔越短发现越快，网络开销略增", this.lanDiscoveryIntervalSecInput);
+
         this.lanSyncMaxSendKbpsInput = document.createElement("input");
         this.lanSyncMaxSendKbpsInput.id = "syfe-ls-settings-max-send";
         this.lanSyncMaxSendKbpsInput.type = "number";
@@ -16713,6 +16762,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-file-editor] 局域网实时同步监听重启失败:", e);
         }
+        // 设备发现开关/UDP 端口/广播间隔跟随设置即时生效（关闭时停止监听与广播）
+        try {
+            if (isDetachedSiYuanWindow()) stopLanDiscovery();
+            else restartLanDiscovery(this);
+        } catch (e) {
+            console.warn("[siyuan-file-editor] 局域网设备发现配置应用失败:", e);
+        }
         // 设备隧道 agent 跟随设置即时生效(移动端/桌面端都可)
         try {
             stopLanSyncAgent();
@@ -16962,6 +17018,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawRecv = this.config.lanSyncMaxRecvKbps;
             this.lanSyncMaxRecvKbpsInput.value = rawRecv === undefined || rawRecv === null ? "0" : String(rawRecv);
         }
+        if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
+        if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
+        if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
         if (this.odSyncOnStartupInput) this.odSyncOnStartupInput.checked = this.config.odSyncOnStartup === true;
@@ -17693,6 +17752,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const n = Number(raw);
                 return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
             })(),
+            lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
+            lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
+            lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",
             // 独立共享根由「共享根管理」对话框维护
