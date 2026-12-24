@@ -82,6 +82,11 @@
         ".sy-ann-point:hover .sy-ann-point-name{z-index:2147483643;max-width:240px;box-shadow:0 4px 14px rgba(15,23,42,.24);}",
         "@keyframes syAnnPointFlash{0%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}35%{transform:translate(-50%,-50%) scale(1.45);filter:brightness(1.2);}100%{transform:translate(-50%,-50%) scale(1);filter:brightness(1);}}",
         ".sy-ann-point.sy-ann-flash{animation:syAnnPointFlash .8s ease-out 2;}",
+        ".sy-ann-point[data-dragging='1']{cursor:grabbing!important;z-index:2147483644!important;}",
+        ".sy-ann-point[data-dragging='1']::after{content:'';position:absolute;left:-7px;top:-7px;right:-7px;bottom:-7px;border-radius:50%;border:2px dashed #2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.16);pointer-events:none;}",
+        "html.sy-ann-point-drag-active,html.sy-ann-point-drag-active *{cursor:crosshair!important;user-select:none!important;}",
+        "html.sy-ann-point-drag-active .sy-ann-point[data-dragging='1']{cursor:grabbing!important;}",
+        ".sy-ann-drag-tip{position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:2147483647;max-width:calc(100vw - 24px);padding:6px 12px;border-radius:8px;background:rgba(15,23,42,.9);color:#fff;font:12px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;white-space:nowrap;box-shadow:0 6px 20px rgba(15,23,42,.28);pointer-events:none;}",
         "html.sy-ann-hl-hidden .sy-ann-point{display:none!important;}",
         // 「隐藏高亮」：只去颜色/边框，保留 mark 节点与批注小字；html 类保证懒加载新加的高亮也继承
         "html.sy-ann-hl-hidden mark.sy-ann-hl,html.sy-ann-hl-hidden .sy-ann-hl-off{background:transparent!important;box-shadow:none!important;}",
@@ -404,6 +409,7 @@
     }
 
     function clearPointMarkers() {
+        if (pointDrag) { pointDrag = null; clearPointDragDom(); }
         var layer = document.getElementById("sy-ann-point-layer");
         if (layer) {
             var els = layer.querySelectorAll(".sy-ann-point");
@@ -449,6 +455,103 @@
         delete pointDrafts[key];
         removePointMarker(key);
     };
+
+    // ===== 已保存位置标注圆点：右键「拖动」后跟随指针，点击放下 / Esc 取消 =====
+    var pointDrag = null;
+    var pointDragTip = null;
+    function findPointItem(id) {
+        for (var i = 0; i < list.length; i++) {
+            if (String(list[i].id) === String(id) && (list[i].kind === "point" || list[i].pos)) return list[i];
+        }
+        return null;
+    }
+    function clearPointDragDom() {
+        var el = document.querySelector('.sy-ann-point[data-dragging="1"]');
+        if (el) el.removeAttribute("data-dragging");
+        var root = document.documentElement;
+        if (root) root.classList.remove("sy-ann-point-drag-active");
+        if (pointDragTip && pointDragTip.parentNode) pointDragTip.parentNode.removeChild(pointDragTip);
+        pointDragTip = null;
+    }
+    function finishPointDrag(clientX, clientY) {
+        if (!pointDrag) return;
+        var drag = pointDrag;
+        var nx = Math.max(0, Math.round(Number(clientX) + (window.scrollX || 0)));
+        var ny = Math.max(0, Math.round(Number(clientY) + (window.scrollY || 0)));
+        pointDrag = null;
+        clearPointDragDom();
+        drag.item.pos = { x: nx, y: ny };
+        syncPointMarker(drag.item, false);
+        window.__syAnnPointMoved = { id: drag.id, pos: { x: nx, y: ny } };
+    }
+    function cancelPointDrag() {
+        if (!pointDrag) return;
+        var drag = pointDrag;
+        pointDrag = null;
+        clearPointDragDom();
+        drag.item.pos = { x: drag.orig.x, y: drag.orig.y };
+        syncPointMarker(drag.item, false);
+    }
+    window.__syAnnPointDragStart = function (id) {
+        ensureStyle();
+        var key = String(id || "");
+        var item = findPointItem(key);
+        if (!item || !item.pos) return false;
+        var safeId = safeAnnId(key);
+        var el = document.querySelector('.sy-ann-point[data-ann-id="' + safeId + '"]');
+        if (!el || el.getAttribute("data-draft") === "1") return false;
+        if (pointDrag) cancelPointDrag();
+        hidePop(true);
+        pointDrag = { id: key, safeId: safeId, item: item, orig: { x: item.pos.x, y: item.pos.y } };
+        el.setAttribute("data-dragging", "1");
+        document.documentElement.classList.add("sy-ann-point-drag-active");
+        if (!pointDragTip) {
+            pointDragTip = document.createElement("div");
+            pointDragTip.className = "sy-ann-drag-tip";
+            pointDragTip.textContent = "拖动到目标位置后点击放下 · Esc 取消";
+            (document.body || document.documentElement).appendChild(pointDragTip);
+        }
+        return true;
+    };
+    document.addEventListener("mousemove", function (e) {
+        if (!pointDrag) return;
+        var nx = Math.max(0, Math.round(Number(e.clientX) + (window.scrollX || 0)));
+        var ny = Math.max(0, Math.round(Number(e.clientY) + (window.scrollY || 0)));
+        var el = document.getElementById("sy-ann-point-" + pointDrag.safeId);
+        if (!el) return;
+        setPos(el.id, nx, ny);
+        el.setAttribute("title", (cleanPointName(pointDrag.item.name) || "位置标注") + " (" + nx + ", " + ny + ")");
+    }, true);
+    document.addEventListener("mousedown", function (e) {
+        if (!pointDrag) return;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
+    document.addEventListener("contextmenu", function (e) {
+        if (pointDrag) {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelPointDrag();
+            return;
+        }
+        var pt = e.target && e.target.closest ? e.target.closest(".sy-ann-point") : null;
+        var pointId = "";
+        if (pt && pt.getAttribute("data-draft") !== "1") pointId = pt.getAttribute("data-ann-id") || "";
+        window.__syAnnLastCtx = {
+            x: Math.round(Number(e.clientX) || 0),
+            y: Math.round(Number(e.clientY) || 0),
+            pointId: pointId,
+        };
+    }, true);
+    document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape" && pointDrag) {
+            e.preventDefault();
+            e.stopPropagation();
+            cancelPointDrag();
+        }
+    }, true);
+    // 右键点标记时阻止浏览器默认菜单前，也要让宿主菜单知道目标圆点（见 contextmenu 捕获监听）。
+    // 拖动期间滚轮：下一次 mousemove 会按新的 scrollX/Y 重新计算；若未移动，落点时同样换算。
 
     /**
      * 命中标注高亮：先按 elementFromPoint 精确命中；跨行 inline mark 的联合矩形
@@ -647,6 +750,12 @@
     // 点击高亮/内联小字 → 固定快速小窗（不开思源窗口）;「在思源编辑」按钮才开。点别处收起
     document.addEventListener("click", function (e) {
         if (suppressClick) { suppressClick = false; return; }
+        if (pointDrag) {
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            finishPointDrag(e.clientX, e.clientY);
+            return;
+        }
         var inPop = e.target.closest ? e.target.closest("#sy-ann-pop") : null;
         if (inPop) return;
         var pt = e.target.closest ? e.target.closest(".sy-ann-point") : null;

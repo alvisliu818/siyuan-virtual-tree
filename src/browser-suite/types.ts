@@ -183,8 +183,14 @@ export interface IWebviewTag extends HTMLElement {
 
 /** 上下文菜单参数（webview context-menu 事件） */
 export interface IContextMenuParams {
+    /** 宿主窗口客户端坐标（用于 Menu.open 定位） */
     x: number;
     y: number;
+    /** guest 页面视口坐标（由页内 contextmenu 监听采集；缺省时回退 x/y） */
+    guestX?: number;
+    guestY?: number;
+    /** 右键命中的已保存位置标注圆点 id（用于「拖动」菜单项） */
+    pointId?: string;
     linkURL: string;
     srcURL: string;
     pageURL: string;

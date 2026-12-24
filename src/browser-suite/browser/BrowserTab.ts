@@ -269,6 +269,15 @@ export class BrowserTab {
                         Number(payload?.x) || 0, Number(payload?.y) || 0
                     );
                 },
+                onAnnDragPoint: (payload: { id: string }) => {
+                    void this.annotation?.beginPointDrag(this.webview, String(payload?.id || ""));
+                },
+                onAnnPointMoved: (payload: { id?: string; pos?: { x: number; y: number } }) => {
+                    void this.annotation?.movePointAnnotation(
+                        this.webview, this.controller.getCurrentUrl(),
+                        String(payload?.id || ""), payload?.pos
+                    );
+                },
                 onAnnOpen: (payload: { id?: string; x?: number; y?: number; edit?: boolean }) => {
                     if (payload?.edit) void this.annotation?.showDialog(this.webview, this.controller.getCurrentUrl(), payload);
                     else void this.annotation?.openFloat(this.webview, this.controller.getCurrentUrl(), payload);

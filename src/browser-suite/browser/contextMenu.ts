@@ -76,6 +76,8 @@ export function showWebViewContextMenu(
         annotate?: (hasSelection: boolean) => void;
         /** 在右键位置添加相对页面定位的位置标注 */
         annotatePoint?: (x: number, y: number) => void;
+        /** 右键已保存的位置标注圆点 → 进入拖动模式 */
+        dragPoint?: (id: string) => void;
         /** 点击扩展菜单项（触发 SW 的 onClicked） */
         onExtensionMenuItem?: (item: IExtensionMenuItem) => void;
     },
@@ -177,11 +179,13 @@ export function showWebViewContextMenu(
         label: i18n.savePageLocal || "保存为 MHTML…",
         click: () => callbacks.savePageMhtml?.(),
     });
+    const guestX = Number.isFinite(Number(params.guestX)) ? Number(params.guestX) : Number(params.x) || 0;
+    const guestY = Number.isFinite(Number(params.guestY)) ? Number(params.guestY) : Number(params.y) || 0;
     menu.addItem({
         id: "copyElementHtml",
         iconHTML: iconCode(),
         label: i18n.copyElementHtml || "复制元素为带样式 HTML",
-        click: () => callbacks.copyElement?.(params.x, params.y),
+        click: () => callbacks.copyElement?.(guestX, guestY),
     });
     menu.addSeparator();
 
@@ -214,7 +218,16 @@ export function showWebViewContextMenu(
             id: "annotatePoint",
             iconHTML: iconPoint(),
             label: i18n.annotatePointMenu || "在此处添加位置标注",
-            click: () => callbacks.annotatePoint?.(Number(params.x) || 0, Number(params.y) || 0),
+            click: () => callbacks.annotatePoint?.(guestX, guestY),
+        });
+    }
+    // 已保存位置标注圆点：提供「拖动」入口（坐标由页内脚本跟随指针，点击放下后持久化）
+    if (params.pointId) {
+        menu.addItem({
+            id: "dragPoint",
+            iconHTML: iconDrag(),
+            label: i18n.dragPointMenu || "拖动",
+            click: () => callbacks.dragPoint?.(String(params.pointId)),
         });
     }
 
@@ -276,4 +289,5 @@ const iconExcerpt = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill=
 const iconAnnotate = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 000-1.41l-2.34-2.34a.996.996 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
 const iconInspect = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z"/></svg>`;
 const iconPoint = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11z"/><circle cx="12" cy="10" r="2.6" fill="currentColor" stroke="none"/></svg>`;
+const iconDrag = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M10 9h4V6h3l-5-5-5 5h3v3zm-1 1H6V7l-5 5 5 5v-3h3v-4zm14 2-5-5v3h-3v4h3v3l5-5zm-9 3h-4v3H7l5 5 5-5h-3v-3z"/></svg>`;
 const iconPuzzle = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20.5 11H19V7a2 2 0 0 0-2-2h-4V3.5A2.5 2.5 0 0 0 10.5 1 2.5 2.5 0 0 0 8 3.5V5H4a2 2 0 0 0-2 2v3.8h1.5A2.7 2.7 0 0 1 6.2 13.5 2.7 2.7 0 0 1 3.5 16.2H2V20a2 2 0 0 0 2 2h3.8v-1.5A2.7 2.7 0 0 1 10.5 17.8a2.7 2.7 0 0 1 2.7 2.7V22H17a2 2 0 0 0 2-2v-4h1.5a2.5 2.5 0 0 0 2.5-2.5 2.5 2.5 0 0 0-2.5-2.5z"/></svg>`;

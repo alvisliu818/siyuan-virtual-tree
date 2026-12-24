@@ -750,6 +750,68 @@ export class AnnotationController {
         }
     }
 
+    /** 右键位置标注圆点「拖动」：页内脚本进入拖动模式（跟随指针，点击放下 / Esc 取消） */
+    async beginPointDrag(webview: IWebviewTag, id: string): Promise<void> {
+        const key = String(id || "");
+        if (!key) return;
+        try {
+            const ok = await safeWebviewExec(
+                webview,
+                "(function(){ return window.__syAnnPointDragStart ? window.__syAnnPointDragStart(" + JSON.stringify(key) + ") : false; })()"
+            );
+            if (!ok) {
+                showMessage(this.i18n.annotationPointDragFailed || "无法拖动该位置标注，请刷新页面后重试", 2500, "error");
+            }
+        } catch (e: any) {
+            console.warn("[browser-plugin] annotation beginPointDrag failed:", e);
+        }
+    }
+
+    /** 拖动落点后保存位置标注新坐标（写回锚点 custom-syann 并回刷页内圆点） */
+    async movePointAnnotation(webview: IWebviewTag, url: string, id: string, pos?: { x: number; y: number }): Promise<void> {
+        const key = String(id || "");
+        const x = Number(pos?.x), y = Number(pos?.y);
+        if (!key || !Number.isFinite(x) || !Number.isFinite(y)) return;
+        let found = this.findItem(key);
+        if (!found) {
+            try {
+                const urlKey = AnnotationStore.normalizeKey(url);
+                this.webviews.set(urlKey, webview);
+                const page = this.store.find(urlKey);
+                if (page?.docId) {
+                    const items = await this.fetchAnnotations(page.docId);
+                    this.pageCache.set(urlKey, items);
+                    found = this.findItem(key);
+                }
+            } catch {}
+        }
+        if (!found || found.item.kind !== "point") return;
+        const { urlKey, item } = found;
+        const prev = item.pos ? { ...item.pos } : null;
+        const nextPos = { x: Math.max(0, Math.round(x)), y: Math.max(0, Math.round(y)) };
+        item.pos = nextPos;
+        try {
+            if (!item.anchorBlockId) throw new Error("找不到位置标注锚点");
+            const r: any = await fetchSyncPost("/api/attr/setBlockAttrs", {
+                id: item.anchorBlockId, attrs: { "custom-syann": this.annJson(urlKey, item) },
+            });
+            if (r?.code !== 0) throw new Error(r?.msg || "setBlockAttrs failed");
+            const wv = webview || this.webviews.get(urlKey);
+            if (wv) {
+                await safeWebviewExec(wv, "window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+            }
+            showMessage(this.i18n.annotationPointMoved || "位置已更新", 1600, "info");
+        } catch (e: any) {
+            if (prev) item.pos = prev;
+            const wv = webview || this.webviews.get(urlKey);
+            if (wv) {
+                safeWebviewExec(wv, "window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+            }
+            console.warn("[browser-plugin] annotation movePoint failed:", e);
+            showMessage((this.i18n.annotationPointMoveFailed || "保存位置失败") + ": " + (e?.message || e), 3000, "error");
+        }
+    }
+
     /** 保存位置标注草稿（标注窗口点保存） */
     private async savePointDraft(id: string, payload: AnnPointPayload): Promise<void> {
         const ack = (ok: boolean, error?: string, item?: AnnItem) =>
