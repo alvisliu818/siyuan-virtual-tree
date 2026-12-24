@@ -4,6 +4,19 @@ import type { BrowserSettings, IWebviewTag } from "../types";
 import { AnnotationStore, type AnnotationPageInfo } from "../storage/annotationStore";
 import annotationScriptSource from "../assets/annotationScript.js";
 
+/** 安全执行页内脚本:webview 尚未 attach 或已从 DOM 移除时,executeJavaScript 会同步抛错
+ *  (不是返回 rejected Promise),导致 setTimeout 里的 .catch() 接不住。统一走本函数吞掉这类失效目标错误。 */
+function safeWebviewExec(webview: IWebviewTag | null | undefined, script: string): Promise<any> {
+    if (!webview) return Promise.resolve(undefined);
+    try {
+        const target = webview as any;
+        if (target.isConnected === false) return Promise.resolve(undefined);
+        return Promise.resolve(target.executeJavaScript(script)).catch(() => undefined);
+    } catch {
+        return Promise.resolve(undefined);
+    }
+}
+
 /** 可作为标注目标页面的 URL：普通网页 + 插件内浏览器打开的本地 file:// HTML/文档 */
 export function isAnnotatablePageUrl(url: string): boolean {
     const raw = String(url || "").trim();
@@ -493,7 +506,7 @@ export class AnnotationController {
         const draft = this.pointDrafts.get(id);
         if (!draft) return;
         this.pointDrafts.delete(id);
-        draft.webview.executeJavaScript(
+        safeWebviewExec(draft.webview,
             "window.__syAnnPointDraftRemove && window.__syAnnPointDraftRemove(" + JSON.stringify(id) + ");"
         ).catch(() => {});
     }
@@ -509,7 +522,7 @@ export class AnnotationController {
             opacity: normalizePointOpacity(draft.item.opacity),
             showName: draft.item.showName !== false,
         };
-        draft.webview.executeJavaScript(
+        safeWebviewExec(draft.webview,
             "window.__syAnnPointDraftPatch && window.__syAnnPointDraftPatch(" + JSON.stringify(draft.id) + "," + JSON.stringify(patch) + ");"
         ).catch(() => {});
     }
@@ -528,7 +541,7 @@ export class AnnotationController {
             await fetchSyncPost("/api/attr/setBlockAttrs", { id: item.anchorBlockId!, attrs: { "custom-syann": json } });
             const wv = this.webviews.get(urlKey);
             if (wv) {
-                wv.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+                safeWebviewExec(wv,"window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
             }
         } catch (e) {
             console.warn("[browser-plugin] annotation applyMeta failed:", e);
@@ -569,7 +582,7 @@ export class AnnotationController {
             ack(true, text);
             const wv = this.webviews.get(urlKey);
             if (wv) {
-                wv.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+                safeWebviewExec(wv,"window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
             }
         } catch (e) {
             console.warn("[browser-plugin] annotation saveNote failed:", e);
@@ -672,7 +685,7 @@ export class AnnotationController {
             };
             const runDraftStart = async (): Promise<any> => {
                 try {
-                    return await webview.executeJavaScript(
+                    return await safeWebviewExec(webview,
                         "(function(){ return window.__syAnnPointDraftStart ? window.__syAnnPointDraftStart(" + JSON.stringify(seed) + ") : null; })()"
                     );
                 } catch (e) {
@@ -752,7 +765,7 @@ export class AnnotationController {
             } as any);
             draft.saved = true;
             this.pointDrafts.delete(id);
-            await draft.webview.executeJavaScript(
+            await safeWebviewExec(draft.webview,
                 "window.__syAnnPointDraftRemove && window.__syAnnPointDraftRemove(" + JSON.stringify(id) + ");"
             ).catch(() => {});
             ack(true, undefined, item);
@@ -806,7 +819,7 @@ export class AnnotationController {
         const cached = this.pageCache.get(urlKey) || [];
         cached.push(item);
         this.pageCache.set(urlKey, cached);
-        webview.executeJavaScript("window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
+        safeWebviewExec(webview,"window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
         showMessage(this.i18n.annotationPointCreated || "已添加位置标注", 2000, "info");
         return item;
     }
@@ -850,7 +863,7 @@ export class AnnotationController {
             item.tags = next.tags;
             const wv = this.webviews.get(urlKey);
             if (wv) {
-                await wv.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+                await safeWebviewExec(wv,"window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
             }
             ack(true, undefined, item);
         } catch (e: any) {
@@ -915,7 +928,7 @@ export class AnnotationController {
     applyInlineVisibility(show?: boolean): void {
         const v = show === undefined ? !!this.getSettings().showAnnInline : !!show;
         for (const wv of this.webviews.values()) {
-            wv.executeJavaScript("window.__syAnnSetInlineVisible && window.__syAnnSetInlineVisible(" + JSON.stringify(v) + ");").catch(() => {});
+            safeWebviewExec(wv,"window.__syAnnSetInlineVisible && window.__syAnnSetInlineVisible(" + JSON.stringify(v) + ");").catch(() => {});
         }
     }
 
@@ -928,7 +941,7 @@ export class AnnotationController {
             ? "(function(){var d=document.documentElement;return !!(d&&d.classList.toggle('sy-ann-hl-hidden'));})()"
             : "(function(){var d=document.documentElement;if(d)d.classList.toggle('sy-ann-hl-hidden',!" + JSON.stringify(!!show) + ");return !!" + JSON.stringify(!show) + ";})()";
         try {
-            return !!(await webview.executeJavaScript(expr));
+            return !!(await safeWebviewExec(webview,expr));
         } catch (e) {
             console.warn("[browser-plugin] toggleHighlights failed:", e);
             return false;
@@ -939,7 +952,7 @@ export class AnnotationController {
     applyBubbleVisibility(show?: boolean): void {
         const v = show === undefined ? this.getSettings().showAnnBubble !== false : !!show;
         for (const wv of this.webviews.values()) {
-            wv.executeJavaScript("window.__syAnnSetBubbleVisible && window.__syAnnSetBubbleVisible(" + JSON.stringify(v) + ");").catch(() => {});
+            safeWebviewExec(wv,"window.__syAnnSetBubbleVisible && window.__syAnnSetBubbleVisible(" + JSON.stringify(v) + ");").catch(() => {});
         }
     }
 
@@ -947,7 +960,7 @@ export class AnnotationController {
     applyRemoveVisibility(show?: boolean): void {
         const v = show === undefined ? this.getSettings().showAnnRemove !== false : !!show;
         for (const wv of this.webviews.values()) {
-            wv.executeJavaScript("window.__syAnnSetRemoveVisible && window.__syAnnSetRemoveVisible(" + JSON.stringify(v) + ");").catch(() => {});
+            safeWebviewExec(wv,"window.__syAnnSetRemoveVisible && window.__syAnnSetRemoveVisible(" + JSON.stringify(v) + ");").catch(() => {});
         }
     }
 
@@ -1005,7 +1018,7 @@ export class AnnotationController {
             const call = unHl
                 ? "window.__syAnnSetMark && window.__syAnnSetMark(" + JSON.stringify(t.id) + ");"
                 : "window.__syAnnSetInlineOff && window.__syAnnSetInlineOff(" + JSON.stringify(t.id) + ");";
-            webview.executeJavaScript(call).catch(() => {});
+            safeWebviewExec(webview,call).catch(() => {});
             showMessage(unHl
                 ? (i18n.annotationRemovedHl || "已取消高亮（标注文档保留）")
                 : (i18n.annotationRemovedInline || "已取消小字"), 2000, "info");
@@ -1028,7 +1041,7 @@ export class AnnotationController {
             try { visible = (wv as any).offsetParent !== null; } catch {}
             if (currentKey === urlKey && visible) {
                 try {
-                    wv.executeJavaScript("window.__syAnnFocused=null; (window.__syAnnFocus && window.__syAnnFocus(" + JSON.stringify(id) + ")) || false")
+                    safeWebviewExec(wv,"window.__syAnnFocused=null; (window.__syAnnFocus && window.__syAnnFocus(" + JSON.stringify(id) + ")) || false")
                         .then((found: any) => {
                             if (!found && this.openLink) this.openLink(url + "#syann=" + id);
                         })
@@ -1070,7 +1083,7 @@ export class AnnotationController {
             } catch (e) {
                 console.warn("[browser-plugin] annotation insertCSS failed:", e);
             }
-            await webview.executeJavaScript(script);
+            await safeWebviewExec(webview,script);
             // 回到页签（如从思源编辑窗切回）时刷新批注文本，内联小字/小窗保持最新
             if (!(webview as any).__syAnnNoteHook) {
                 (webview as any).__syAnnNoteHook = true;
@@ -1080,7 +1093,7 @@ export class AnnotationController {
             // 慢页面/广告重的站点正文可能 10s 后才就位,给到 16s。
             for (const delay of [2000, 5000, 10000, 16000]) {
                 setTimeout(() => {
-                    webview.executeJavaScript("window.__syAnnRender && window.__syAnnRender()").catch(() => {});
+                    safeWebviewExec(webview,"window.__syAnnRender && window.__syAnnRender()").catch(() => {});
                 }, delay);
             }
             // 从标注文档链接跳转而来（url 带 #syann=<id>）：滚动到对应高亮；
@@ -1090,12 +1103,12 @@ export class AnnotationController {
             if (focusId) {
                 for (const delay of [600, 1600, 3200, 6500, 10000, 16000, 22000]) {
                     setTimeout(() => {
-                        webview.executeJavaScript("window.__syAnnFocus && window.__syAnnFocus(" + JSON.stringify(focusId) + ");").catch(() => {});
+                        safeWebviewExec(webview,"window.__syAnnFocus && window.__syAnnFocus(" + JSON.stringify(focusId) + ");").catch(() => {});
                     }, delay);
                 }
                 setTimeout(() => {
                     try {
-                        webview.executeJavaScript("window.__syAnnFocused === " + JSON.stringify(focusId)).then((ok: any) => {
+                        safeWebviewExec(webview,"window.__syAnnFocused === " + JSON.stringify(focusId)).then((ok: any) => {
                             if (!ok) showMessage(this.i18n.annotationJumpFailed || "未能在页面上定位该标注（页面内容可能已变化）", 4000, "info");
                         }).catch(() => {});
                     } catch {}
@@ -1116,7 +1129,7 @@ export class AnnotationController {
             if (!page?.docId) return;
             const items = await this.fetchAnnotations(page.docId);
             this.pageCache.set(urlKey, items);
-            await webview.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify(items) + ");");
+            await safeWebviewExec(webview,"window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify(items) + ");");
         } catch {}
     }
 
@@ -1198,7 +1211,7 @@ export class AnnotationController {
                 const cached = this.pageCache.get(urlKey) || [];
                 cached.push(item);
                 this.pageCache.set(urlKey, cached);
-                webview.executeJavaScript("window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
+                safeWebviewExec(webview,"window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
             }
             showMessage(i18n.annotationCreated || "已标注", 2000, "info");
         } catch (e: any) {
@@ -1367,12 +1380,12 @@ export class AnnotationController {
 
     /** 进入框选模式(id 为空 = 新建框选标注;有 id = 重新框选) */
     beginCapture(webview: IWebviewTag, id?: string): void {
-        void webview.executeJavaScript("window.__syAnnCaptureStart && window.__syAnnCaptureStart(" + JSON.stringify(id || null) + ");").catch(() => {});
+        void safeWebviewExec(webview,"window.__syAnnCaptureStart && window.__syAnnCaptureStart(" + JSON.stringify(id || null) + ");").catch(() => {});
     }
 
     /** 进入文字改锚模式:浮窗「重新选中文字」→ 下一次选区在气泡里点「改锚」 */
     beginReanchor(webview: IWebviewTag, id: string): void {
-        void webview.executeJavaScript("window.__syAnnReanchorPending = " + JSON.stringify(id) + ";").catch(() => {});
+        void safeWebviewExec(webview,"window.__syAnnReanchorPending = " + JSON.stringify(id) + ";").catch(() => {});
         showMessage(this.i18n.annotationReanchorHint || "请选中新的文字,气泡里点「改锚」", 4000, "info");
     }
 
@@ -1431,7 +1444,7 @@ export class AnnotationController {
             const cached = this.pageCache.get(urlKey) || [];
             cached.push(item);
             this.pageCache.set(urlKey, cached);
-            webview.executeJavaScript("window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
+            safeWebviewExec(webview,"window.__syAnnApply && window.__syAnnApply(" + JSON.stringify([item]) + ");").catch(() => {});
             showMessage(i18n.annotationRectCreated || "已框选标注", 2000, "info");
         } catch (e: any) {
             console.warn("[browser-plugin] annotation rect capture failed:", e);
@@ -1466,7 +1479,7 @@ export class AnnotationController {
         }
         const wv = this.webviews.get(urlKey);
         if (wv) {
-            wv.executeJavaScript("window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
+            safeWebviewExec(wv,"window.__syAnnSetNotes && window.__syAnnSetNotes(" + JSON.stringify([item]) + ");").catch(() => {});
         }
         showMessage(this.i18n.annotationRecaptured || "已重新框选(批注保持对应)", 2000, "info");
     }
@@ -1502,7 +1515,7 @@ export class AnnotationController {
             await fetchSyncPost("/api/attr/setBlockAttrs", { id: item.anchorBlockId!, attrs: { "custom-syann": json } });
             const wv = this.webviews.get(urlKey);
             if (wv) {
-                wv.executeJavaScript("window.__syAnnReanchorDone && window.__syAnnReanchorDone(" + JSON.stringify(item) + ");").catch(() => {});
+                safeWebviewExec(wv,"window.__syAnnReanchorDone && window.__syAnnReanchorDone(" + JSON.stringify(item) + ");").catch(() => {});
             }
             showMessage(i18n.annotationReanchored || "已重新选中文字(批注保持对应)", 2000, "info");
         } catch (e: any) {

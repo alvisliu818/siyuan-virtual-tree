@@ -2577,7 +2577,7 @@ export class ExtensionHost {
             if (!dirOk) {
                 if (!this.missingExtWarned.has(ext.id)) {
                     this.missingExtWarned.add(ext.id);
-                    console.warn(`[browser-plugin] skip legacy ext "${ext.name}": directory not found: ${ext.path}`);
+                    console.debug(`[browser-plugin] skip legacy ext "${ext.name}": directory not found: ${ext.path}`);
                 }
                 continue;
             }

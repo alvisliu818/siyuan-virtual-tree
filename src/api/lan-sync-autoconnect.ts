@@ -188,7 +188,7 @@ function scheduleTunnelRetry(plugin: PluginWithConfig, delay: number, attempt = 
                 && /隧道未连接|未连接|agent/i.test(String(st.error || st.message || ""));
         });
         if (!tunnelError) return;
-        void triggerLanSyncAutoNow(plugin)
+        void triggerLanSyncAutoNow(plugin, {forceLive: true})
             .then(() => scheduleTunnelRetry(plugin, 4500 + attempt * 1500, attempt + 1))
             .catch(() => scheduleTunnelRetry(plugin, 4500 + attempt * 1500, attempt + 1));
     }, delay);

@@ -23,6 +23,9 @@ import {
     lanRevisionWsUrl,
     lanRemoteIdentity,
     formatLanSyncReport,
+    startLanSyncServer,
+    isLanSyncServerRunning,
+    isLanAgentTaskOnline,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -844,16 +847,29 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
     autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
-    // 先对齐一次任务地址(含服务端换网后的端口/回环地址),再启动实时监听,
-    // 否则实时监听的 WebSocket/轮询会拿着上一次的旧地址。
+    // 先对齐一次任务地址(含服务端换网后的端口/回环地址),再启动实时监听;
+    // 桌面端必须先确保局域网服务端已监听,否则实时监听一开始就会连 127.0.0.1 报 ECONNREFUSED。
     void refreshLanSyncTaskAddresses(plugin).catch(e => {
         console.warn("[siyuan-file-editor] 刷新局域网任务地址失败:", e);
     }).finally(() => {
-        if (autoTimer) {
-            try { startLanSyncLiveSync(plugin); } catch (e) {
-                console.warn("[siyuan-file-editor] 局域网实时同步启动失败:", e);
+        void (async () => {
+            if (autoTimer && !isMobileFrontend()
+                && (plugin.config?.lanSyncEnabled === true || plugin.config?.lanTempReceiveEnabled === true)
+                && !isLanSyncServerRunning()) {
+                try {
+                    await startLanSyncServer(plugin);
+                } catch (e) {
+                    console.warn("[siyuan-file-editor] 局域网同步服务端启动失败:", e);
+                }
             }
-        }
+            if (autoTimer) {
+                try {
+                    startLanSyncLiveSync(plugin);
+                } catch (e) {
+                    console.warn("[siyuan-file-editor] 局域网实时同步启动失败:", e);
+                }
+            }
+        })();
     });
 }
 
@@ -877,7 +893,7 @@ async function canRebuildMissingBaseline(plugin: PluginWithConfig, task: any): P
     }
 }
 
-async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean}): Promise<void> {
+async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean; forceLive?: boolean}): Promise<void> {
     touchAutoLocks();
     try {
         await refreshLanSyncTaskAddresses(plugin);
@@ -895,7 +911,7 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
         // 开启实时同步且没有显式设置任务自动间隔时,不再用全局默认 1 分钟轮询重复全量扫描:
         // 大目录一轮扫描本身要数分钟,周期轮询会让「同步完成」瞬间又变成「同步中」。
         // 用户若为该任务明确填了 >0 的自动间隔,仍按显式配置执行。
-        if (task.liveSync === true && ownAuto <= 0 && !opts?.immediate) continue;
+        if (task.liveSync === true && ownAuto <= 0 && !opts?.forceLive) continue;
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
@@ -947,11 +963,13 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
 }
 
 /**
- * 自动连接/换网后立即尝试一轮自动同步,不必等任务的自动间隔计时。
- * 仍尊重暂停状态与 0=关闭自动同步 的任务/全局设置。
+ * 自动连接/网络事件后尝试一轮自动同步,不必等任务的自动间隔计时。
+ * 仍尊重暂停状态与 0=关闭自动同步 的任务/全局设置;
+ * 开启实时同步的任务默认跳过(除非调用方显式 forceLive,例如隧道恢复重试),
+ * 避免启动/换网时把实时任务立刻拉去全量扫描。
  */
-export async function triggerLanSyncAutoNow(plugin: PluginWithConfig): Promise<void> {
-    await lanAutoTick(plugin, {immediate: true});
+export async function triggerLanSyncAutoNow(plugin: PluginWithConfig, opts?: {forceLive?: boolean}): Promise<void> {
+    await lanAutoTick(plugin, {immediate: true, forceLive: opts?.forceLive === true});
 }
 
 // ----- 实时同步(桌面端 fs.watch;本机改动防抖后触发一次增量同步) -----
@@ -979,6 +997,8 @@ interface LiveWatch {
     remoteWsAttempt?: number;
     remoteWsReconnectTimer?: ReturnType<typeof setTimeout> | null;
     remoteWsClosed?: boolean;
+    /** agent 隧道离线期间积压的待同步标记:设备重连后触发一轮同步并清掉 */
+    pendingSync?: boolean;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
@@ -1046,6 +1066,21 @@ function shouldIgnoreLivePath(filename: string | Buffer | null): boolean {
     return /(^|\/)(\.git|node_modules|\.siyuan|\.tmp|trash)(\/|$)/i.test(text);
 }
 
+/** 任务是否指向本机配置的局域网服务端口(127.0.0.1/localhost)。 */
+function isConfiguredLocalServerTask(task: LanSyncTask): boolean {
+    const raw = String(task.remoteUrl || "").trim();
+    if (!raw) return false;
+    try {
+        const u = new URL(raw);
+        if (!/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(u.hostname)) return false;
+        const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
+        const configured = Number(livePlugin?.config?.lanSyncPort) || 39099;
+        return port === configured;
+    } catch {
+        return false;
+    }
+}
+
 export function stopLanSyncLiveSync(): void {
     for (const live of liveWatches.values()) {
         live.remoteWsClosed = true;
@@ -1089,6 +1124,31 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
             return;
         }
         if (key === live.remoteLastKey) return;
+        if (String(task.remoteRootId || "").startsWith("agent:")) {
+            const [oldSid, oldRevRaw] = live.remoteLastKey.split(":");
+            const oldRev = Number(oldRevRaw) || 0;
+            if (serverId && oldSid && serverId !== oldSid && revision <= oldRev) {
+                // 对端服务端实例重启(重载插件/设置变更):agent 根版本号不在本机维护,
+                // 实例变化不等于文件有改动,更新基线即可,避免无端全量扫描。
+                live.remoteLastKey = key;
+                return;
+            }
+            if (isLanAgentTaskOnline(task) === false) {
+                // 手机/设备隧道离线时先记下版本和待同步标记,等设备接入后服务端会广播新版本再触发;
+                // 这里不发起同步,避免刚连上就报「隧道未连接」。
+                live.remoteLastKey = key;
+                live.pendingSync = true;
+                live.lastError = "等待手机/设备隧道接入";
+                return;
+            }
+            if (!live.pendingSync) {
+                // agent 根版本变化大多来自服务端自身上报(设备接入/本机写入),
+                // 没有离线期间积压的改动时只更新基线,不触发全量扫描。
+                live.remoteLastKey = key;
+                return;
+            }
+            live.pendingSync = false;
+        }
         live.remoteLastKey = key;
         live.remoteWsLastEventAt = Date.now();
         recordLanSyncEvent({
@@ -1114,6 +1174,11 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
         if (Date.now() < (live.remoteNextAt || 0)) return;
         if (runningTasks.has(task.id)) return;
         if (getLanSyncState(task.id)?.phase === "paused") return;
+        if (isConfiguredLocalServerTask(task) && !isLanSyncServerRunning()) {
+            // 本机服务端还没起来(启动/设置重启瞬间):静默等下一轮,不刷 ECONNREFUSED 警告
+            live.remoteNextAt = Date.now() + 3000;
+            return;
+        }
         try {
             const rev = await lanRemoteRevision(task);
             acceptRevision(rev.serverId, rev.revision);
@@ -1136,6 +1201,13 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
                 return;
             }
             const message = String(err?.message || err);
+            const localNotReady = /ECONNREFUSED/i.test(message) && isConfiguredLocalServerTask(task);
+            if (localNotReady) {
+                // 本机服务端暂时不可达:静默快速重试,不记错误事件/不刷控制台警告
+                live.remoteError = undefined;
+                live.remoteNextAt = Date.now() + 2000;
+                return;
+            }
             if (live.remoteError !== message) {
                 live.remoteError = message;
                 console.warn("[siyuan-file-editor] 局域网实时同步:对端版本检查失败:", task.name || task.id, message);
@@ -1171,6 +1243,13 @@ function startRemoteRevisionPoll(task: LanSyncTask, live: LiveWatch): void {
         if (typeof WebSocket === "undefined") {
             live.remoteWsState = "error";
             live.remoteWsError = "当前环境不支持 WebSocket,已回退版本轮询";
+            return;
+        }
+        // 本机服务端尚未监听时不要 new WebSocket,否则控制台会刷一条连接失败;
+        // 等服务端就绪后再连(重连定时器继续尝试)。
+        if (isConfiguredLocalServerTask(task) && !isLanSyncServerRunning()) {
+            live.remoteWsState = "disconnected";
+            scheduleReconnect();
             return;
         }
         const url = lanRevisionWsUrl(task);
@@ -1332,6 +1411,13 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
     if (runningTasks.has(task.id)) return;
     if (getLanSyncState(task.id)?.phase === "paused") return;
+    if (isLanAgentTaskOnline(task) === false) {
+        // 设备隧道离线(手机退后台/重连中):记下待同步标记,等设备接入后由版本广播触发
+        live.pendingSync = true;
+        live.lastError = "等待手机/设备隧道接入";
+        return;
+    }
+    live.pendingSync = false;
     live.lastRunAt = Date.now();
     live.lastError = undefined;
     const lock = acquireAutoLock(task.id);
@@ -1393,13 +1479,18 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         });
     } catch (e) {
         live.lastError = String((e as Error)?.message || e);
-        console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
+        const transient = /隧道未连接|隧道未|已断开|ECONNREFUSED|无法连接对端局域网服务|connect refused/i.test(live.lastError);
+        if (transient) {
+            console.warn("[siyuan-file-editor] 局域网实时同步暂不可用(等待对端接入):", task.name || task.id, live.lastError);
+        } else {
+            console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
+        }
         recordLanSyncEvent({
             source: "client",
             kind: "error",
             taskId: task.id,
             taskName: task.name || task.id,
-            message: "实时同步失败",
+            message: transient ? "等待对端接入" : "实时同步失败",
             detail: live.lastError,
         });
     } finally {

@@ -336,7 +336,7 @@ export async function waitAgentWritable(agent: AgentEntry, limitBytes: number, t
     }
 }
 
-function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>): void {
+function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void): void {
     let msg: any;
     try {
         msg = JSON.parse(text);
@@ -372,6 +372,10 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
                 (a.conn as any).socket?.destroy?.();
             } catch { /* 忽略 */ }
         }
+        // 设备接入/重连完成后通知服务端刷新其共享根版本,让等待中的客户端触发一轮同步
+        if (onAgentRegister && entry.roots.length) {
+            try { onAgentRegister(entry.roots.map(r => r.id)); } catch { /* 忽略 */ }
+        }
         return;
     }
     if (msg.type === "res" && typeof msg.reqId === "number") {
@@ -403,7 +407,7 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
 }
 
 // HTTP server 的 upgrade 事件入口:校验令牌(query token,浏览器 WebSocket 不能带自定义头)→ 完成握手
-export function handleAgentUpgrade(req: any, socket: any, serverToken: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>): void {
+export function handleAgentUpgrade(req: any, socket: any, serverToken: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void): void {
     const url = String(req.url || "");
     const query = new URLSearchParams(url.split("?")[1] || "");
     const token = query.get("token") || "";
@@ -436,7 +440,7 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string, o
     const rawIp = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
     const entry: AgentEntry = {device: "agent", conn, roots: [], ip: rawIp || undefined};
     const id = ++agentSeq;
-    conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery);
+    conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery, onAgentRegister);
     conn.onClose = () => {
         agents.delete(id);
         // 清掉挂在这个 agent 上的等待请求

@@ -531,6 +531,7 @@ let server: any = null;
 let serverPort = 0;
 let serverToken = "";
 let serverTempToken = "";
+let serverStartPromise: Promise<void> | null = null;
 // 服务端实例 id + 共享根版本号:对端实时同步轮询 /revision 判断「有没有新改动」。
 // 版本号来自两条:① 经本服务端写入/删除(含 agent 隧道);② 共享根被本机其他程序
 // 直接改动(fs.watch 监听)。服务端重启后 instance 变化,对端会重新比对一轮,不会漏掉。
@@ -2061,8 +2062,18 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
     }
 }
 
-// 启动服务端(幂等:已运行先停再起)。失败抛错(端口占用等),调用方提示。
+// 启动服务端(幂等 + 并发合并:已运行直接返回;启动中复用同一个 Promise)。
+// 显式重启(设置里改端口/令牌)需先 stopLanSyncServer() 再调用。
 export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void> {
+    if (isLanSyncServerRunning()) return;
+    if (serverStartPromise) return serverStartPromise;
+    serverStartPromise = doStartLanSyncServer(plugin).finally(() => {
+        serverStartPromise = null;
+    });
+    return serverStartPromise;
+}
+
+async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (!isNativeFsAvailable()) {
         throw new Error("局域网同步需要思源桌面端");
     }
@@ -2109,7 +2120,11 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
             return;
         }
         if (pathname === "/api/lan-sync/agent") {
-            handleAgentUpgrade(req, socket, serverToken, (remoteRootId) => queryAgentProgressSnapshot(plugin, remoteRootId));
+            handleAgentUpgrade(req, socket, serverToken, (remoteRootId) => queryAgentProgressSnapshot(plugin, remoteRootId), (rootIds) => {
+                // 设备隧道重连后递增其共享根版本并广播:等待设备接入的实时监听
+                // 收到版本通知后立即补一轮同步,不用等下一次轮询/手动点击。
+                for (const rootId of rootIds) touchRootRevision(rootId, true);
+            });
             return;
         }
         try {
@@ -2120,6 +2135,11 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     await new Promise<void>((resolve, reject) => {
         server.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
         server.listen(port, "0.0.0.0", () => resolve());
+    }).catch((e) => {
+        try { server?.close?.(); } catch { /* 忽略 */ }
+        server = null;
+        serverPort = 0;
+        throw e;
     });
     serverPort = port;
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
@@ -2376,22 +2396,40 @@ function ownLanHosts(): Set<string> {
     return hosts;
 }
 
-/** 任务指向本机正在运行的局域网服务端且对端是本机 server 上注册的 agent → 直接走内存转发。 */
-function ownAgentForTask(task: LanSyncTask): ReturnType<typeof findAgentForRoot> {
-    if (!(serverPort > 0)) return null;
-    const rootId = String(task.remoteRootId || "");
-    if (!rootId.startsWith("agent:")) return null;
+/** 任务目标是否指向本机正在运行的局域网服务端。 */
+function taskTargetsOwnLanServer(task: LanSyncTask): boolean {
+    if (!(serverPort > 0)) return false;
     let u: URL;
     try {
         u = new URL(remoteUrl(task, "/"));
     } catch {
-        return null;
+        return false;
     }
     const port = Number(u.port || (u.protocol === "https:" ? 443 : 80));
-    if (port !== serverPort) return null;
+    if (port !== serverPort) return false;
     const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-    if (!ownLanHosts().has(host)) return null;
+    return ownLanHosts().has(host);
+}
+
+/** 任务指向本机正在运行的局域网服务端且对端是本机 server 上注册的 agent → 直接走内存转发。 */
+function ownAgentForTask(task: LanSyncTask): ReturnType<typeof findAgentForRoot> {
+    if (!taskTargetsOwnLanServer(task)) return null;
+    const rootId = String(task.remoteRootId || "");
+    if (!rootId.startsWith("agent:")) return null;
     return findAgentForRoot(rootId);
+}
+
+/**
+ * 指向本机服务端的 agent 隧道任务当前是否已有设备接入:
+ * - true:agent 在线;
+ * - false:本机服务端在跑但对应设备隧道离线(例如手机思源退后台/重连中);
+ * - null:不是本机服务端的 agent 任务(或本机服务端未运行),无法本地判断,交给请求阶段。
+ */
+export function isLanAgentTaskOnline(task: LanSyncTask): boolean | null {
+    const rootId = String(task.remoteRootId || "");
+    if (!rootId.startsWith("agent:")) return true;
+    if (!taskTargetsOwnLanServer(task)) return null;
+    return !!findAgentForRoot(rootId);
 }
 
 /** 对端 revision WebSocket 地址;令牌走 query,浏览器 WebSocket 不能带自定义头。 */

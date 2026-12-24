@@ -17551,6 +17551,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!isMobileFrontend()) {
             try {
                 if (this.config.lanSyncEnabled === true || this.config.lanTempReceiveEnabled === true) {
+                    stopLanSyncServer();
                     await startLanSyncServer(this);
                 } else if (isLanSyncServerRunning()) {
                     stopLanSyncServer();
