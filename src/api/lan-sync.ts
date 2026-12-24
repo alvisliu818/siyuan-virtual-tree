@@ -173,14 +173,17 @@ function isLegacyRemoteSharedFileDeleteError(e: unknown): boolean {
 export function isTransientSyncError(e: unknown): boolean {
     const err = e as any;
     const code = String(err?.code || "");
+    if (code === "LAN_LOCAL_READ_FAILED") return false;
     if (code === "OD_BROWSER_DOWNLOAD_INCOMPLETE") return true;
     // 主动取消也要从逐文件 catch 里抛出去,交给同步引擎标记 cancelled;
     // 但 runOdSyncTask 的自动重试会检查 signal.aborted,不会重试取消操作。
     if (err?.name === "AbortError") return true;
+    const msg = String(err?.message || e || "");
+    // 对端单个文件读不了(云盘占位未下载)不是网络抖动:旧版对端以 500 返回时也只跳过该文件,不能中断整轮
+    if (/UNKNOWN: unknown error, read|尚未从云盘下载到本地|无法读取共享根文件/i.test(msg)) return false;
     const status = Number(err?.status);
     if (status === 429 || (status >= 500 && status <= 599)) return true;
     if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
-    const msg = String(err?.message || e || "");
     return /(failed to fetch|networkerror|network request failed|fetch failed|load failed|econnreset|econnrefused|etimedout|enetunreach|ehostunreach|epipe|socket hang up|network is unreachable|internet disconnected|err_internet_disconnected|请求超时|下载超时|网络中断|连接被中断|连接超时|请求已取消|network down|offline)/i.test(msg);
 }
 
@@ -563,6 +566,11 @@ const rootListInflight = new Map<string, Promise<Record<string, {size: number; m
 const ROOT_LIST_CACHE_MS = 4000;
 
 const rootWatchSuppressUntil = new Map<string, number>();
+// 每个共享根最近一次「确认真实内容变化」的时间基线。
+// 云盘(百度网盘等)会周期性刷新占位文件的属性并触发 fs.watch change,但文件 mtime 仍停留在旧时间;
+// 这类事件若也推进版本号,监听方会误以为远端有改动,反复全量扫描/拉取(手机上表现为一直同步中)。
+const rootWatchBaseTs = new Map<string, number>();
+const rootWatchDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
 // 同步引擎自己写盘时挂起监听:这些写入只是把对端内容落到本机,
 // 不应再被当成「本机新改动」推回对端,否则两端会来回触发。
 const rootWatchHolds = new Set<string>();
@@ -628,6 +636,7 @@ export function releaseLanSyncRootWatch(rootId: string, quietMs = 2500): void {
     if (!key) return;
     rootWatchHolds.delete(key);
     rootWatchSuppressUntil.set(key, Date.now() + quietMs);
+    rootWatchBaseTs.set(key, Date.now());
 }
 
 function touchRootRevision(rootId: string, fromApi = false): void {
@@ -635,6 +644,7 @@ function touchRootRevision(rootId: string, fromApi = false): void {
     if (!key) return;
     // API 写入会同时触发 fs.watch;短暂忽略同一次写入的监听回调,避免版本号翻倍
     if (fromApi) rootWatchSuppressUntil.set(key, Date.now() + 2500);
+    rootWatchBaseTs.set(key, Date.now());
     const prev = rootRevisions.get(key);
     const revision = (prev?.revision || 0) + 1;
     const updatedAt = Date.now();
@@ -658,6 +668,9 @@ function touchRootRevision(rootId: string, fromApi = false): void {
 const rootWatchers = new Map<string, any>();
 
 function stopRootWatchers(): void {
+    for (const timer of rootWatchDebounceTimers.values()) clearTimeout(timer);
+    rootWatchDebounceTimers.clear();
+    rootWatchBaseTs.clear();
     for (const watcher of rootWatchers.values()) {
         try {
             watcher?.close?.();
@@ -668,12 +681,28 @@ function stopRootWatchers(): void {
     rootWatchers.clear();
 }
 
+// change 事件但文件 mtime 不晚于上次确认的内容基线 → 云盘占位属性刷新/元数据抖动噪声,不推进版本号。
+// rename(新增/删除/改名,含 0 时间戳的云盘新文件)与 stat 失败的已删除文件仍按真实改动处理。
+function isMetadataOnlyRootWatchEvent(fs: any, pathMod: any, rootAbs: string, rel: string, eventType: string, baseTs: number): boolean {
+    if (!baseTs || eventType !== "change" || !rel) return false;
+    try {
+        const st = fs.statSync(pathMod.join(rootAbs, rel));
+        const mt = Number(st?.mtimeMs) || 0;
+        return mt > 0 && mt <= baseTs;
+    } catch {
+        return false;
+    }
+}
+
 function watchServerRoots(plugin: PluginWithConfig): void {
     stopRootWatchers();
     if (!isNativeFsAvailable()) return;
     let fs: any;
+    let pathMod: any;
     try {
-        fs = reqNode()("fs");
+        const nreq = reqNode();
+        fs = nreq("fs");
+        pathMod = nreq("path");
     } catch {
         return;
     }
@@ -681,14 +710,24 @@ function watchServerRoots(plugin: PluginWithConfig): void {
     for (const root of serverRoots(plugin)) {
         try {
             if (!fs.statSync(root.abs).isDirectory()) continue;
-            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, (_event: string, filename: string | Buffer | null) => {
+            rootWatchBaseTs.set(root.id, Date.now());
+            const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, (eventType: string, filename: string | Buffer | null) => {
                 if (rootWatchHolds.has(root.id)) return;
                 if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
                 const rel = String(filename ?? "").replace(/\\/g, "/");
-                // 思源内部目录/同步临时文件的变化不广播给对端,否则会一直空转
-                if (rel && /(^|\/)(\.siyuan|\.git|node_modules|\.cache|temp)(\/|$)/i.test(rel)) return;
+                // 思源内部目录/同步临时文件/云盘临时文件的变化不广播给对端,否则会一直空转
+                if (rel && /(^|\/)(\.siyuan|\.git|node_modules|\.cache|temp|\.baiduyun\.)/i.test(rel)) return;
                 if (/(^|\/)\.(lansync-part-|syfe-lansync-)/i.test(rel)) return;
-                touchRootRevision(root.id);
+                const kind = String(eventType || "change").toLowerCase();
+                if (isMetadataOnlyRootWatchEvent(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)) return;
+                // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
+                // 合并成一次版本推进,避免对端连续触发多轮同步
+                const pending = rootWatchDebounceTimers.get(root.id);
+                if (pending) clearTimeout(pending);
+                rootWatchDebounceTimers.set(root.id, setTimeout(() => {
+                    rootWatchDebounceTimers.delete(root.id);
+                    touchRootRevision(root.id);
+                }, 1200));
             });
             let watcher: any;
             try {
@@ -1392,7 +1431,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             });
             res.end(body);
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            // 云盘占位文件(仅在线、未下载到本地)读取会抛 UNKNOWN: unknown error, read。
+            // 用 409 而不是 500:5xx 会被客户端当成网络瞬时错误并中断整轮同步,4xx 则只跳过该文件。
+            json(res, 409, {error: `无法读取共享根文件（可能尚未从云盘下载到本地）: ${String((e as Error)?.message || e)}`, code: "LAN_LOCAL_READ_FAILED"});
         }
         return;
     }
@@ -1493,7 +1534,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 eof: offset + data.length >= st2.size,
             });
         } catch (e) {
-            json(res, 500, {error: String((e as Error)?.message || e)});
+            json(res, 409, {error: `无法读取共享根文件（可能尚未从云盘下载到本地）: ${String((e as Error)?.message || e)}`, code: "LAN_LOCAL_READ_FAILED"});
         }
         return;
     }
@@ -2187,6 +2228,7 @@ export function stopLanSyncServer(): void {
     stopRootWatchers();
     rootWatchHolds.clear();
     rootWatchSuppressUntil.clear();
+    rootWatchBaseTs.clear();
     setLanDiscoveryAdvertise(0);
 }
 
@@ -2389,6 +2431,7 @@ function lanBinaryError(bytes: ArrayBuffer, status: number): Error {
     } catch { /* 非 JSON 错误体 */ }
     const err = new Error(lanHttpErrorMessage(status, data));
     (err as any).status = status;
+    if (data?.code) (err as any).code = String(data.code);
     return err;
 }
 
@@ -2489,6 +2532,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
         const err = new Error(lanHttpErrorMessage(resp.status, data));
         // 把状态码挂到错误上,withRetry 才能识别 5xx 做退避重试
         (err as any).status = resp.status;
+        if (data?.code) (err as any).code = String(data.code);
         throw err;
     }
     return data;
@@ -2640,6 +2684,15 @@ async function lanList(task: LanSyncTask): Promise<Record<string, {size: number;
     }
 }
 
+function lanFileTransferError(e: unknown, prefix: string): Error {
+    const src = e as any;
+    const err = new Error(`${prefix}: ${src?.message || e}`);
+    if (src?.status !== undefined) (err as any).status = src.status;
+    if (src?.code !== undefined) (err as any).code = src.code;
+    if (src?.lanConnectFailure) (err as any).lanConnectFailure = true;
+    return err;
+}
+
 async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; mtimeMs: number; size: number}> {
     try {
         const agent = localAgentFor(task);
@@ -2648,7 +2701,7 @@ async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; m
         }
         return await remoteJson(task, `/api/lan-sync/read?rootId=${encodeURIComponent(task.remoteRootId)}&path=${encodeURIComponent(rel)}`, "GET");
     } catch (e) {
-        throw new Error(`读取对端「${rel}」失败: ${(e as Error)?.message || e}`);
+        throw lanFileTransferError(e, `读取对端「${rel}」失败`);
     }
 }
 
@@ -2656,7 +2709,7 @@ async function lanRead(task: LanSyncTask, rel: string): Promise<{data: string; m
 // 移动端 WebView 直连时优先裸二进制(/read-bin),避免 base64 + JSON 往返;
 // 加密链路、旧版服务端或直连不可用时自动回退 JSON 分片。
 // 本机 agent 根(设备隧道)的拉取分片直接走 forwardToAgent,少绕一次本地 HTTP。
-async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
     const agent = localAgentFor(task);
     if (agent) {
         const r = await forwardToAgent(agent, {op: "readRange", rootId: task.remoteRootId, rel, offset, length});
@@ -2706,6 +2759,14 @@ async function lanReadRange(task: LanSyncTask, rel: string, offset: number, leng
         mtimeMs: Number(data?.mtimeMs) || 0,
         eof: !!data?.eof,
     };
+}
+
+async function lanReadRange(task: LanSyncTask, rel: string, offset: number, length: number): Promise<{dataBase64?: string; bytes?: Uint8Array; size: number; total: number; mtimeMs: number; eof: boolean}> {
+    try {
+        return await lanReadRangeRaw(task, rel, offset, length);
+    } catch (e) {
+        throw lanFileTransferError(e, `读取对端分片「${rel}」失败`);
+    }
 }
 
 // 分片上传进度:重试前问服务端已经收到多少字节,从断点继续
