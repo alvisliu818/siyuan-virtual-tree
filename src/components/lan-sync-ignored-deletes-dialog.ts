@@ -60,6 +60,9 @@ function groupKeyOf(e: LanIgnoredRemoteDelete): string {
     return JSON.stringify([e.taskId, e.dir ? `dir:${e.dir}` : `file:${e.path}`]);
 }
 
+const COLLAPSED_PREVIEW = 8;
+const EXPAND_STEP = 200;
+
 function taskPushBlocker(task: LanSyncTask | undefined): string {
     if (!task) return "任务已删除，仅可移除标记";
     if (task.direction === "pull") return "任务方向为仅拉取，无法同步到对端；请先把方向改为双向或仅推送";
@@ -77,6 +80,11 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     let statusError = false;
     const selected = new Set<string>();
     const expandedGroups = new Set<string>();
+    // 大文件夹分组按批显示:一次只渲染 200 行,避免 9000+ 标记同时展开/重绘把窗口卡死
+    const groupLimits = new Map<string, number>();
+    let entryIndex = new Map<string, LanIgnoredRemoteDelete>();
+    let lastGroupsByKey = new Map<string, IgnoredGroup>();
+    let lastVisible: LanIgnoredRemoteDelete[] = [];
 
     const content = `
         <div class="syfe-ignored">
@@ -144,9 +152,9 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         });
     };
 
-    const visibleGroups = (): IgnoredGroup[] => {
+    const visibleGroups = (vis: LanIgnoredRemoteDelete[] = visibleEntries()): IgnoredGroup[] => {
         const map = new Map<string, IgnoredGroup>();
-        for (const e of visibleEntries()) {
+        for (const e of vis) {
             const key = groupKeyOf(e);
             let g = map.get(key);
             if (!g) {
@@ -176,8 +184,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
 
     const selectedEntries = (): LanIgnoredRemoteDelete[] => entries.filter(e => selected.has(entryKey(e)));
 
-    const updateFooter = (): void => {
-        const vis = visibleEntries();
+    const updateFooter = (vis: LanIgnoredRemoteDelete[] = visibleEntries()): void => {
         const selectedVisible = vis.filter(e => selected.has(entryKey(e)));
         const allOn = vis.length > 0 && selectedVisible.length === vis.length;
         allCheck.checked = allOn;
@@ -211,7 +218,9 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
 
     const renderList = (): void => {
         const vis = visibleEntries();
-        const groups = visibleGroups();
+        lastVisible = vis;
+        const groups = visibleGroups(vis);
+        lastGroupsByKey = new Map(groups.map(g => [g.key, g]));
         const folderCount = groups.filter(g => g.dir).length;
         summaryEl.textContent = entries.length
             ? `共 ${entries.length} 个文件${folderCount ? `，${folderCount} 个文件夹分组` : ""}${taskFilter !== "__all__" || search.trim() ? `；当前筛选 ${vis.length} 个` : ""}`
@@ -225,7 +234,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                 <b>${entries.length ? "没有匹配当前筛选的标记" : "没有需要处理的已忽略删除"}</b>
                 <span>${entries.length ? "换个任务或搜索关键词试试" : "在任务里开启「忽略对端删除」后，对端删除的文件/文件夹会出现在这里"}</span>
             </div>`;
-            updateFooter();
+            updateFooter(vis);
             return;
         }
 
@@ -270,7 +279,8 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             const timeText = g.entries.length > 1 ? `最近标记于 ${fmtTime(latest)}` : `标记于 ${fmtTime(latest)}`;
             if (g.dir) {
                 const expanded = expandedGroups.has(g.key);
-                const visibleChildren = expanded ? g.entries : g.entries.slice(0, 8);
+                const limit = expanded ? Math.max(EXPAND_STEP, groupLimits.get(g.key) || EXPAND_STEP) : COLLAPSED_PREVIEW;
+                const visibleChildren = expanded ? g.entries.slice(0, limit) : g.entries.slice(0, COLLAPSED_PREVIEW);
                 const more = g.entries.length - visibleChildren.length;
                 return `<div class="syfe-ignored__group syfe-ignored__group--dir" data-group="${esc(g.key)}">
                     <div class="syfe-ignored__grouphead">
@@ -295,8 +305,8 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                     </div>
                     <div class="syfe-ignored__children">
                         ${visibleChildren.map(e => renderFileRow(e, true)).join("")}
-                        ${more > 0 ? `<button class="b3-button b3-button--text syfe-ignored__more" data-toggle-group="${esc(g.key)}">展开其余 ${more} 个文件</button>` : ""}
-                        ${expanded && g.entries.length > 8 ? `<button class="b3-button b3-button--text syfe-ignored__more" data-toggle-group="${esc(g.key)}">收起</button>` : ""}
+                        ${more > 0 ? `<button class="b3-button b3-button--text syfe-ignored__more" data-toggle-group="${esc(g.key)}"${expanded ? ' data-more-group="1"' : ""}>${expanded ? `再显示 ${Math.min(EXPAND_STEP, more)} 个（剩余 ${more}）` : `展开其余 ${more} 个文件`}</button>` : ""}
+                        ${expanded && g.entries.length > COLLAPSED_PREVIEW ? `<button class="b3-button b3-button--text syfe-ignored__more" data-toggle-group="${esc(g.key)}">收起</button>` : ""}
                     </div>
                 </div>`;
             }
@@ -307,13 +317,14 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         for (const box of Array.from(listEl.querySelectorAll<HTMLInputElement>("input[data-check-group][data-indeterminate='1']"))) {
             box.indeterminate = true;
         }
-        updateFooter();
+        updateFooter(vis);
     };
 
     const refresh = async (keepStatus = false): Promise<void> => {
         tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
         entries = await listLanIgnoredDeletes(plugin);
-        const valid = new Set(entries.map(entryKey));
+        entryIndex = new Map(entries.map(e => [entryKey(e), e]));
+        const valid = new Set(entryIndex.keys());
         for (const k of Array.from(selected)) if (!valid.has(k)) selected.delete(k);
         if (!keepStatus) {
             status = "";
@@ -323,10 +334,8 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         renderList();
     };
 
-    const entryByKey = (key: string): LanIgnoredRemoteDelete | undefined =>
-        entries.find(e => entryKey(e) === key);
-    const groupByKey = (key: string): IgnoredGroup | undefined =>
-        visibleGroups().find(g => g.key === key);
+    const entryByKey = (key: string): LanIgnoredRemoteDelete | undefined => entryIndex.get(key);
+    const groupByKey = (key: string): IgnoredGroup | undefined => lastGroupsByKey.get(key);
 
     const removeEntries = async (targets: LanIgnoredRemoteDelete[], wholeDir = false): Promise<void> => {
         if (busy || !targets.length) return;
@@ -453,6 +462,25 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         }
     };
 
+    // 勾选状态只改已有 DOM,不重建整份列表(9000+ 条目时重建一次会卡住窗口)
+    const syncSelectionDom = (): void => {
+        for (const box of Array.from(listEl.querySelectorAll<HTMLInputElement>("input[data-check-entry]"))) {
+            const key = box.dataset.checkEntry || "";
+            const on = selected.has(key);
+            if (box.checked !== on) box.checked = on;
+            box.closest(".syfe-ignored__file")?.classList.toggle("syfe-ignored__file--on", on);
+        }
+        for (const box of Array.from(listEl.querySelectorAll<HTMLInputElement>("input[data-check-group]"))) {
+            const g = groupByKey(box.dataset.checkGroup || "");
+            if (!g) continue;
+            let n = 0;
+            for (const e of g.entries) if (selected.has(entryKey(e))) n++;
+            box.checked = n > 0 && n === g.entries.length;
+            box.indeterminate = n > 0 && n < g.entries.length;
+        }
+        updateFooter(lastVisible);
+    };
+
     // 事件绑定
     taskSel.addEventListener("change", () => {
         taskFilter = taskSel.value || "__all__";
@@ -469,10 +497,10 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     });
     refreshBtn.addEventListener("click", () => { void refresh(); });
     allCheck.addEventListener("change", () => {
-        const vis = visibleEntries();
+        const vis = lastVisible;
         if (allCheck.checked) for (const e of vis) selected.add(entryKey(e));
         else for (const e of vis) selected.delete(entryKey(e));
-        renderList();
+        syncSelectionDom();
     });
     removeSelectedBtn.addEventListener("click", () => { void removeEntries(selectedEntries()); });
     forceSelectedBtn.addEventListener("click", () => { void forceEntries(selectedEntries()); });
@@ -483,7 +511,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
         if (input.dataset.checkEntry) {
             const key = input.dataset.checkEntry;
             if (input.checked) selected.add(key); else selected.delete(key);
-            renderList();
+            syncSelectionDom();
             return;
         }
         if (input.dataset.checkGroup) {
@@ -493,7 +521,7 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
                 if (input.checked) selected.add(entryKey(e));
                 else selected.delete(entryKey(e));
             }
-            renderList();
+            syncSelectionDom();
         }
     });
 
@@ -516,8 +544,14 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
             if (g) void removeEntries(g.entries, !!g.dir);
         } else if (ds.toggleGroup) {
             const key = ds.toggleGroup;
-            if (expandedGroups.has(key)) expandedGroups.delete(key);
-            else expandedGroups.add(key);
+            if (ds.moreGroup) {
+                groupLimits.set(key, (groupLimits.get(key) || EXPAND_STEP) + EXPAND_STEP);
+            } else if (expandedGroups.has(key)) {
+                expandedGroups.delete(key);
+            } else {
+                expandedGroups.add(key);
+                groupLimits.set(key, EXPAND_STEP);
+            }
             renderList();
         }
     });

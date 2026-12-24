@@ -1270,6 +1270,23 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         });
         return;
     }
+    // POST /api/lan-sync/list: 扫描共享目录的大目录补齐线索(hintDirs)可能有几十万字节,
+    // 走 query 会超 URL 上限;daemon 进程没有本机 agent 连接,也必须经这里转给 renderer 再转发给手机。
+    if (pathname === "/api/lan-sync/list" && req.method === "POST") {
+        let body: any = {};
+        try {
+            body = JSON.parse((await readBody(req)).toString("utf8") || "{}");
+        } catch (e) {
+            json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
+            return;
+        }
+        const rootId = String(body?.rootId || "");
+        const hintDirs = body?.hintDirs && typeof body.hintDirs === "object" ? body.hintDirs : undefined;
+        if (await tryAgentRoute("list", rootId, hintDirs ? {hintDirs} : {})) return;
+        // 本地根不需要截断补齐,让客户端退回 GET(保持旧对端/本地根兼容)
+        json(res, 405, {error: "POST list 仅用于 agent 隧道根"});
+        return;
+    }
     if (pathname === "/api/lan-sync/list" && req.method === "GET") {
         const rootId = query.get("rootId") || "";
         if (await tryAgentRoute("list", rootId, {})) return;
@@ -2669,12 +2686,64 @@ function lanListRulesQuery(task: LanSyncTask): string {
     }
 }
 
-async function lanList(task: LanSyncTask): Promise<Record<string, {size: number; mtimeMs: number}>> {
+// Android 共享目录单次 list 最多返回 2000 项:只把基线里「直接子项 >= 1000」的大目录
+// 连同其子树路径带给对端。对端扫描遇到 truncated 时按这些路径逐个 stat 补齐,
+// 避免大目录(Logseq/assets 9000+ 图)后半段被漏掉后误判成「对端已删除」。
+// 只带大目录子树,常规任务不增加请求体积;阈值 1000 能覆盖所有可能超过 2000 项的基线目录。
+const LAN_LIST_HINT_DIR_MIN = 1000;
+function buildLanListHintDirs(hints?: Record<string, ScanHint>): Record<string, string[]> | undefined {
+    if (!hints) return undefined;
+    const keys = Object.keys(hints);
+    if (!keys.length) return undefined;
+    const parentOf = (rel: string): string => {
+        const i = rel.lastIndexOf("/");
+        return i < 0 ? "" : rel.slice(0, i);
+    };
+    const direct = new Map<string, number>();
+    for (const rel of keys) {
+        const p = parentOf(rel);
+        direct.set(p, (direct.get(p) || 0) + 1);
+    }
+    const big = new Set<string>();
+    for (const [dir, n] of direct) if (n >= LAN_LIST_HINT_DIR_MIN) big.add(dir);
+    if (!big.size) return undefined;
+    const out: Record<string, string[]> = {};
+    for (const rel of keys) {
+        let cur = parentOf(rel);
+        for (;;) {
+            if (big.has(cur)) {
+                const prefix = cur ? cur + "/" : "";
+                (out[cur] || (out[cur] = [])).push(rel.slice(prefix.length));
+            }
+            if (!cur) break;
+            cur = parentOf(cur);
+        }
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+
+async function lanList(task: LanSyncTask, hints?: Record<string, ScanHint>): Promise<Record<string, {size: number; mtimeMs: number}>> {
     try {
+        const hintDirs = buildLanListHintDirs(hints);
         const agent = localAgentFor(task);
         if (agent) {
-            const data = await forwardToAgent(agent, {op: "list", rootId: task.remoteRootId});
+            const data = await forwardToAgent(agent, {
+                op: "list",
+                rootId: task.remoteRootId,
+                ...(hintDirs ? {hintDirs} : {}),
+            });
             return data?.files || {};
+        }
+        // daemon 跑同步时本进程没有 agent 连接,请求会先打到本机 LAN 服务的 POST /list,
+        // 由 renderer 再把 hintDirs 转发给手机 agent;旧对端不支持 POST 时退回 GET。
+        if (hintDirs && Object.keys(hintDirs).length) {
+            try {
+                const data = await remoteJson(task, "/api/lan-sync/list", "POST", JSON.stringify({rootId: task.remoteRootId, hintDirs}), 960000);
+                return data?.files || {};
+            } catch (e) {
+                const status = Number((e as any)?.status || 0);
+                if (status !== 404 && status !== 405) throw e;
+            }
         }
         // 手机端 shared:// 共享存储逐个目录走 JSAndroid 桥,几万文件可能要 5~10 分钟;
         // agent 侧 list 等 15 分钟,这里客户端要比它再多留一点余量,避免扫描还在跑就被超时打断。
@@ -3841,7 +3910,36 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
     let rel = "";
     if (op === "list") {
         try {
-            return {files: await localFs.scan(root, r => relPathAllowed(task, r))};
+            // 共享目录单次 list 最多 2000 项:调用方(桌面端)把基线里大目录的子路径放在
+            // hintDirs 里传过来,扫描遇到 truncated 时按这些路径逐个 stat 补齐。
+            // 旧版调用方没传 hintDirs 时,退回本机该任务的同步基线当补齐线索。
+            let hints: Record<string, ScanHint> | undefined;
+            if (isSharedStoragePath(root)) {
+                const hintDirs = (args as any)?.hintDirs;
+                if (hintDirs && typeof hintDirs === "object") {
+                    const built: Record<string, ScanHint> = {};
+                    for (const [rawDir, rawSubs] of Object.entries(hintDirs)) {
+                        if (!Array.isArray(rawSubs)) continue;
+                        const dir = String(rawDir || "").replace(/^\/+|\/+$/g, "");
+                        for (const rawSub of rawSubs) {
+                            const sub = String(rawSub || "").replace(/^\/+/, "");
+                            if (!sub) continue;
+                            built[dir ? `${dir}/${sub}` : sub] = {size: 0, mtimeMs: 0};
+                        }
+                    }
+                    if (Object.keys(built).length) hints = built;
+                }
+                if (!hints) {
+                    try {
+                        const baselineAll = await loadBaseline(plugin);
+                        const own = baselineAll[taskId] || {};
+                        const built: Record<string, ScanHint> = {};
+                        for (const rel of Object.keys(own)) built[rel] = {size: 0, mtimeMs: 0};
+                        if (Object.keys(built).length) hints = built;
+                    } catch { /* 无本机基线时按不补齐处理 */ }
+                }
+            }
+            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints)};
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
@@ -5012,8 +5110,8 @@ export async function previewLanSyncTask(plugin: PluginWithConfig, task: LanSync
 // 远端访问抽象:LAN(HTTP 对端/agent 隧道)与 OneDrive(Graph API)各提供一个实现,
 // 三方比对/删除语义/冲突策略完全共用。
 export interface RemoteFs {
-    /** 递归文件清单 {rel: {size, mtimeMs}} */
-    list(): Promise<Record<string, FileMeta>>;
+    /** 递归文件清单 {rel: {size, mtimeMs}};hints 仅作共享目录截断补齐线索 */
+    list(hints?: Record<string, ScanHint>): Promise<Record<string, FileMeta>>;
     read(rel: string): Promise<{dataBase64: string; size: number; mtimeMs: number}>;
     /** 写入;返回远端**真实** size/mtime(OneDrive 是服务端时间,LAN 是 utimes 后的值)与内容哈希 */
     write(rel: string, dataBase64: string, mtimeMs: number): Promise<{size: number; mtimeMs: number; hash?: string}>;
@@ -5304,7 +5402,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }, 2000);
             }
             try {
-                const list = await remote.list();
+                const list = await remote.list(scanHints);
                 scanRemote("/", Object.keys(list).length);
                 onProgress?.(`对端清单 ${Object.keys(list).length} 个文件，开始比对…`);
                 return list;
@@ -7082,7 +7180,7 @@ function logRunSummary(taskId: string, report: LanSyncReport, preview: boolean):
 // LAN 远端实现:HTTP 对端直连/内核代理/agent 隧道请求(写入返回远端 utimes 后的真实值)
 function lanRemoteFs(task: LanSyncTask, chunked = false): RemoteFs {
     const fs: RemoteFs = {
-        list: () => withRetry(() => lanList(task)),
+        list: (hints) => withRetry(() => lanList(task, hints)),
         read: async (rel) => {
             const rd = await withRetry(() => lanRead(task, rel));
             return {dataBase64: rd.data, size: rd.size, mtimeMs: rd.mtimeMs};

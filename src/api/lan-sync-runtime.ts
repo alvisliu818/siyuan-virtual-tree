@@ -334,6 +334,11 @@ async function daemonCall(info: {port: number; token: string}, route: string, in
             headers: {"x-syfe-token": info.token, "Content-Type": "application/json", ...(init.headers || {})},
             signal: ctrl.signal,
         });
+    } catch (e) {
+        // 超时 abort 在 Chromium 里只会抛 "signal is aborted without reason",用户完全看不懂;
+        // 换成明确的后台服务响应超时提示(调用方的日志/界面都直接展示 message)。
+        if (ctrl.signal.aborted) throw new Error(`后台同步服务响应超时(${Math.round(timeoutMs / 1000)}s)`);
+        throw e;
     } finally {
         clearTimeout(timer);
     }
@@ -408,7 +413,7 @@ async function runLanSyncInDaemon(
         lanSyncToken: String(plugin.config?.lanSyncToken || ""),
         lanSyncAutoSwitch: plugin.config?.lanSyncAutoSwitch !== false,
     });
-    const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 20000);
+    const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);
     if (!started.ok || !startJson?.ok) {
         const why = String(startJson?.error || started.status || "");
@@ -417,6 +422,12 @@ async function runLanSyncInDaemon(
             throw new Error(`后台同步启动失败: ${why}`);
         }
     }
+    // 强制/定向同步必须由本轮参数启动:若后台已在跑另一轮(另一个窗口/实时同步的普通全量),
+    // 不能直接挂过去轮询——那轮没有 onlyPaths/forcePaths,只会「同步 0 个文件」甚至被别的重启打断。
+    const targetedRun = !!(options?.onlyPaths?.length || options?.forcePaths?.length);
+    if (startJson?.alreadyRunning && targetedRun) {
+        throw new Error("任务正在后台同步，请等当前同步完成后再强制同步");
+    }
     let lastProgress = "";
     let stopped = false;
     for (;;) {
@@ -424,7 +435,7 @@ async function runLanSyncInDaemon(
             stopped = true;
             await daemonCall(daemon, "/lan-sync/stop", {method: "POST", body: JSON.stringify({taskId: task.id})}, 8000).catch(() => undefined);
         }
-        const resp = await daemonCall(daemon, `/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {method: "GET"}, 15000);
+        const resp = await daemonCall(daemon, `/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {method: "GET"}, 30000);
         const data = await resp.json().catch(() => null);
         if (data?.state) {
             // 把 daemon 里的状态镜像到本窗口(侧边栏/对话框都监听这一个来源)
