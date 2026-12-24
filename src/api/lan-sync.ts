@@ -2488,12 +2488,22 @@ export interface LanPingResult {
 // 网络抖动重试:只对瞬时错误(5xx/超时/连接重置)退避重试,
 // 4xx、参数错误、哈希不一致等仍然立刻失败,避免掩盖真问题。
 const RETRY_DELAYS = [400, 1200, 3000];
+// 本机插件服务(127.0.0.1)在插件重载/面板刷新时会短暂停止监听,
+// 此时后台守护进程发起的请求会立刻 ECONNREFUSED;给本机回环更长的重试窗口,
+// 避免一次正常的插件刷新就把正在跑的长同步任务记成失败。
+const LOOPBACK_RETRY_DELAYS = [400, 1200, 2500, 4000, 6000, 8000, 10000];
 function sleepMs(ms: number): Promise<void> {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
+function retryDelaysFor(e: unknown): number[] {
+    const msg = String((e as any)?.message || e || "");
+    if (/econnrefused/i.test(msg) && /(127\.0\.0\.1|localhost|\[::1\])/i.test(msg)) {
+        return LOOPBACK_RETRY_DELAYS;
+    }
+    return RETRY_DELAYS;
+}
 async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    let lastErr: unknown;
-    for (let attempt = 0; attempt <= RETRY_DELAYS.length; attempt++) {
+    for (let attempt = 0; ; attempt++) {
         if (signal?.aborted) {
             const err = new Error("已取消");
             err.name = "AbortError";
@@ -2502,14 +2512,14 @@ async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal): Promise
         try {
             return await fn();
         } catch (e) {
-            lastErr = e;
             if ((e as any)?.name === "AbortError") throw e;
-            if (attempt >= RETRY_DELAYS.length || !isTransientSyncError(e)) throw e;
-            console.warn(`[siyuan-file-editor] 局域网请求失败,${RETRY_DELAYS[attempt]}ms 后重试:`, (e as Error)?.message || e);
-            await sleepMs(RETRY_DELAYS[attempt]);
+            if (!isTransientSyncError(e)) throw e;
+            const delays = retryDelaysFor(e);
+            if (attempt >= delays.length) throw e;
+            console.warn(`[siyuan-file-editor] 局域网请求失败,${delays[attempt]}ms 后重试:`, (e as Error)?.message || e);
+            await sleepMs(delays[attempt]);
         }
     }
-    throw lastErr;
 }
 
 export async function lanPing(task: LanSyncTask, timeoutMs = 8000): Promise<LanPingResult> {
@@ -2607,7 +2617,9 @@ async function lanList(task: LanSyncTask): Promise<Record<string, {size: number;
             const data = await forwardToAgent(agent, {op: "list", rootId: task.remoteRootId});
             return data?.files || {};
         }
-        const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}${lanListRulesQuery(task)}`, "GET");
+        // 手机端 shared:// 共享存储逐个目录走 JSAndroid 桥,几万文件可能要 5~10 分钟;
+        // agent 侧 list 等 15 分钟,这里客户端要比它再多留一点余量,避免扫描还在跑就被超时打断。
+        const data = await remoteJson(task, `/api/lan-sync/list?rootId=${encodeURIComponent(task.remoteRootId)}${lanListRulesQuery(task)}`, "GET", undefined, 960000);
         return data?.files || {};
     } catch (e) {
         throw new Error(`列举对端目录失败: ${(e as Error)?.message || e}`);
@@ -3184,6 +3196,37 @@ async function withFsTimeout<T>(promise: Promise<T>, ms: number, rel: string): P
     }
 }
 
+// Windows 云盘占位文件(百度网盘/OneDrive 等)首次读取、或云盘客户端正在回写时会返回
+// "UNKNOWN: unknown error, read" —— libuv 无法把它映射成具体 errno,但往往稍后重试即可读到。
+// 这里只对文件读做短退避重试,不改整个同步流程;重试仍失败时补一句可读的说明,避免只看到 UNKNOWN。
+const FS_READ_RETRY_DELAYS = [300, 900, 2000];
+function isRetryableFsReadError(e: unknown): boolean {
+    const err = e as any;
+    const code = String(err?.code || "").toUpperCase();
+    if (code === "UNKNOWN" || code === "EBUSY" || code === "EAGAIN" || code === "EIO" || code === "EPERM" || code === "EACCES") return true;
+    const msg = String(err?.message || e || "");
+    return /\bunknown:\s*unknown error,?\s*(read|open)\b/i.test(msg) || /\b(EBUSY|EAGAIN|EIO)\b/i.test(msg);
+}
+function fsReadError(rel: string, e: unknown): Error {
+    const msg = String((e as any)?.message || e || "");
+    if (isRetryableFsReadError(e) && /unknown error/i.test(msg)) {
+        const wrapped = new Error(`读取本地文件失败(文件可能正被云盘占用或尚未下载到本地，已重试仍失败): ${msg}`);
+        (wrapped as any).cause = e;
+        return wrapped;
+    }
+    return e instanceof Error ? e : new Error(msg);
+}
+async function retryFsRead<T>(rel: string, fn: () => Promise<T>): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await fn();
+        } catch (e) {
+            if (attempt >= FS_READ_RETRY_DELAYS.length || !isRetryableFsReadError(e)) throw fsReadError(rel, e);
+            await sleepMs(FS_READ_RETRY_DELAYS[attempt]);
+        }
+    }
+}
+
 const nativeSyncFs: SyncFs = {
     async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
@@ -3246,7 +3289,7 @@ const nativeSyncFs: SyncFs = {
         if (Number(st.size) > 64 * 1024 * 1024) {
             throw new Error(`文件过大,跳过整文件读取: ${rel}`);
         }
-        const buf: any = await withFsTimeout(f.promises.readFile(full), 120000, rel);
+        const buf: any = await retryFsRead(rel, () => withFsTimeout(f.promises.readFile(full), 120000, rel));
         return {dataBase64: buf.toString("base64"), size: st.size};
     },
     async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
@@ -3297,18 +3340,21 @@ const nativeSyncFs: SyncFs = {
         const start = Math.max(0, Math.min(Number(offset) || 0, st.size));
         const len = Math.max(0, Math.min(Number(length) || 0, st.size - start));
         if (len <= 0) return {dataBase64: "", size: 0, total: st.size};
-        const buf = Buffer.alloc(len);
-        const handle: any = await withFsTimeout(f.promises.open(full, "r"), 20000, rel);
-        let read = 0;
-        try {
-            while (read < len) {
-                const got: any = await withFsTimeout(handle.read(buf, read, len - read, start + read), 60000, rel);
-                if (!got || !got.bytesRead) break;
-                read += got.bytesRead;
+        const {buf, read} = await retryFsRead(rel, async () => {
+            const out = Buffer.alloc(len);
+            let done = 0;
+            const handle: any = await withFsTimeout(f.promises.open(full, "r"), 20000, rel);
+            try {
+                while (done < len) {
+                    const got: any = await withFsTimeout(handle.read(out, done, len - done, start + done), 60000, rel);
+                    if (!got || !got.bytesRead) break;
+                    done += got.bytesRead;
+                }
+            } finally {
+                try { await handle.close(); } catch { /* 忽略 */ }
             }
-        } finally {
-            try { await handle.close(); } catch { /* 忽略 */ }
-        }
+            return {buf: out, read: done};
+        });
         return {dataBase64: buf.subarray(0, read).toString("base64"), size: read, total: st.size};
     },
     async partSize(root: string, rel: string, total: number, mtimeMs: number): Promise<number> {

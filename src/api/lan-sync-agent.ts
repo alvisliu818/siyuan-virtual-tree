@@ -287,12 +287,12 @@ export function forwardToAgent(agent: AgentEntry, payload: Record<string, unknow
             reject(new Error(`agent「${agent.device}」已断开`));
             return;
         }
-        // 转发请求到 agent:list 给 10 分钟(移动端扫大目录慢),write/read 90 秒
+        // 转发请求到 agent:list 给 15 分钟(移动端扫大目录/共享存储很慢),write/read 90 秒
         // (手机内核偶发卡住时快速失败、按文件跳过,而不是整轮卡 4 分钟),
         // delete 等其余操作 60 秒。
         const opName = String((payload as any)?.op || "");
         const timeoutMs = opName === "list"
-            ? 600000
+            ? 900000
             : opName === "write" || opName === "read"
                 ? 90000
                 : opName === "readRange"
