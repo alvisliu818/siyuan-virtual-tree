@@ -442,8 +442,11 @@ export async function deleteToTrash(path: string, isDir: boolean, opts?: DeleteO
     // 共享文件夹(Android shared://):数据在公共存储,不能用内核 rename 进回收站;
     // 统一跨后端移入插件回收站(复制到回收站后删源),恢复时再复制回 shared://。
     if (isSharedStoragePath(path)) {
-        const exists = (await sharedStat(path))?.exists;
-        if (!exists) throw new Error(`文件不存在: ${path}`);
+        const st = await sharedStat(path);
+        if (!st?.exists) throw new Error(`文件不存在: ${path}`);
+        // 共享存储上不能用 readDir 探测目录:对文件调用目录桥接会抛异常,容易误判成目录,
+        // 进而把文件当目录 copyTree → 报 "path is a directory"。以 stat 的 isDir 为准。
+        isDir = !!st.isDir;
         const mirror = await resolveCollision(mirrorPath(path), true);
         await moveEntry(path, dirname(mirror), isDir);
         const idx = await loadIndex();

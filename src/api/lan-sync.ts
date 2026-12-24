@@ -31,6 +31,7 @@ import {isKernelPath, joinPath, basename, dirname} from "../utils/path";
 import {isSharedStoragePath, normalizeSharedStorageVPath, sharedStorageParent} from "../utils/shared-storage-path";
 import {
     sharedListDir,
+    sharedListDirDetailed,
     sharedReadBinaryFile,
     sharedReadRange,
     sharedRemove,
@@ -4038,10 +4039,14 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             // 对端(桌面)发起的删除:本机只移入插件回收站,不做物理删除
             const full = joinPath(root, rel);
             let isDir = false;
-            try {
-                await readDir(full);
-                isDir = true;
-            } catch { /* 文件 */ }
+            if (isSharedStoragePath(full)) {
+                try { isDir = !!(await sharedStat(full))?.isDir; } catch { /* 按文件处理 */ }
+            } else {
+                try {
+                    await readDir(full);
+                    isDir = true;
+                } catch { /* 文件 */ }
+            }
             await deleteToTrash(full, isDir, {forcePluginTrash: true});
             return {ok: true};
         }
@@ -4561,10 +4566,14 @@ const kernelSyncFs: SyncFs = {
         // 与桌面端同口径:同步删除进插件回收站(移动端本来也只有内核 API,天然走插件回收站)
         const full = joinPath(root, rel);
         let isDir = false;
-        try {
-            await readDir(full);
-            isDir = true;
-        } catch { /* 不是目录,按文件处理 */ }
+        if (isSharedStoragePath(full)) {
+            try { isDir = !!(await sharedStat(full))?.isDir; } catch { /* 按文件处理 */ }
+        } else {
+            try {
+                await readDir(full);
+                isDir = true;
+            } catch { /* 不是目录,按文件处理 */ }
+        }
         await deleteToTrash(full, isDir, {forcePluginTrash: true});
     },
 };
@@ -4623,11 +4632,50 @@ const sharedSyncFs: SyncFs = {
             if (count >= MAX_SCAN_FILES) return;
             onScan?.(rel || "/", count);
             markAgentScan({dir: rel || "/", files: count});
-            let entries: DirEntry[];
+            let entries: DirEntry[] = [];
+            let truncated = false;
             try {
-                entries = await withSharedDirSlot(() => sharedListDir(dir));
+                const listed = await withSharedDirSlot(() => sharedListDirDetailed(dir));
+                entries = listed.entries;
+                truncated = listed.truncated;
             } catch {
                 return;
+            }
+            // Android 共享目录桥接单次最多返回 2000 项并标 truncated:若忽略该标记,
+            // 大目录(如 Logseq/assets 9000+ 图)后半段会被静默漏掉,同步端把它们误判成
+            // 「对端已删除」写入忽略标记;这里用基线里已知的路径逐个 stat 补齐,确保不漏文件。
+            if (truncated && hints) {
+                const known = new Set(entries.map(e => e.name));
+                const prefix = rel ? rel + "/" : "";
+                const extraDirs = new Map<string, DirEntry>();
+                const leafNames: string[] = [];
+                for (const hrel of Object.keys(hints)) {
+                    if (!hrel.startsWith(prefix)) continue;
+                    const rest = hrel.slice(prefix.length);
+                    if (!rest) continue;
+                    const slash = rest.indexOf("/");
+                    const name = slash < 0 ? rest : rest.slice(0, slash);
+                    if (!name || known.has(name)) continue;
+                    if (slash >= 0) {
+                        if (!extraDirs.has(name)) extraDirs.set(name, {name, isDir: true, size: 0, updated: "0"});
+                    } else {
+                        leafNames.push(name);
+                    }
+                }
+                for (const d of extraDirs.values()) entries.push(d);
+                let leafCursor = 0;
+                const statWorkers = Array.from({length: Math.min(8, leafNames.length)}, async () => {
+                    while (leafCursor < leafNames.length) {
+                        const name = leafNames[leafCursor++];
+                        try {
+                            const st = await sharedStat(joinPath(dir, name));
+                            if (!st?.exists || st.isDir) continue;
+                            const updated = Math.floor((st.mtimeMs || 0) / 1000);
+                            entries.push({name, isDir: false, size: st.size, updated: String(updated > 0 ? updated : 0)});
+                        } catch { /* 单文件 stat 失败按不存在处理 */ }
+                    }
+                });
+                await Promise.all(statWorkers);
             }
             const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {

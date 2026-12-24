@@ -139,7 +139,7 @@ function encodeBase64(bytes: Uint8Array): string {
 
 // ===== 目录 =====
 
-export async function sharedListDir(vPath: string): Promise<DirEntry[]> {
+export async function sharedListDirDetailed(vPath: string): Promise<{entries: DirEntry[]; truncated: boolean}> {
     const b = bridge();
     const rel = sharedStorageRelPath(vPath);
     const res = await call(`读取共享文件夹目录 ${vPath}`, () => b.listSharedDir!(rel));
@@ -150,7 +150,11 @@ export async function sharedListDir(vPath: string): Promise<DirEntry[]> {
         // 与内核 readDir 一致:updated 为 Unix 秒数(同步引擎按 Number(updated)*1000 取 mtime)
         updated: String(Number(e.updated) || 0),
     })).filter(e => e.name);
-    return sortFileEntries(list);
+    return {entries: sortFileEntries(list), truncated: res?.truncated === true};
+}
+
+export async function sharedListDir(vPath: string): Promise<DirEntry[]> {
+    return (await sharedListDirDetailed(vPath)).entries;
 }
 
 // ===== 读取 =====
