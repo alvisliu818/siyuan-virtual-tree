@@ -86,120 +86,112 @@ export function showWebViewContextMenu(
     if (!menu) return;
     trackBrowserMenu(menu);
 
-    // 后退/前进/刷新
+    const hasLink = !!String(params.linkURL || "").trim();
+    const hasImage = params.mediaType === "image" && !!String(params.srcURL || "").trim();
+    const hasSelection = !!String(params.selectionText || "").trim();
+    let canBack = true;
+    let canForward = true;
+    try {
+        if (typeof (webview as any).canGoBack === "function") canBack = !!(webview as any).canGoBack();
+        if (typeof (webview as any).canGoForward === "function") canForward = !!(webview as any).canGoForward();
+    } catch {}
+
+    // ① 导航区：不可后退/前进时置灰，避免点了没反应
     menu.addItem({
         id: "back",
         iconHTML: iconBack(),
-        label: i18n.back,
+        label: i18n.back || "后退",
+        disabled: !canBack,
         click: () => webview.goBack(),
     });
     menu.addItem({
         id: "forward",
         iconHTML: iconForward(),
-        label: i18n.forward,
+        label: i18n.forward || "前进",
+        disabled: !canForward,
         click: () => webview.goForward(),
     });
     menu.addItem({
         id: "reload",
         iconHTML: iconReload(),
-        label: i18n.reload,
+        label: i18n.reload || "刷新",
         click: () => webview.reload(),
     });
     menu.addSeparator();
 
-    // 链接相关
-    if (params.linkURL) {
+    // ② 当前上下文区：链接 / 图片 / 选中文字，只在真正命中时出现，避免空项干扰
+    let hasContextSection = false;
+    if (hasLink) {
         menu.addItem({
             id: "openInNewTab",
             iconHTML: iconTab(),
-            label: i18n.openInNewTab,
+            label: i18n.openInNewTab || "在新标签页中打开",
             click: () => callbacks.openInNewTab?.(params.linkURL),
         });
         menu.addItem({
             id: "copyLink",
             iconHTML: iconCopy(),
-            label: i18n.copyLink,
+            label: i18n.copyLink || "复制链接",
             click: () => copyText(params.linkURL),
         });
+        hasContextSection = true;
     }
-
-    // 图片相关
-    if (params.mediaType === "image" && params.srcURL) {
+    if (hasImage) {
         menu.addItem({
             id: "copyImage",
             iconHTML: iconCopy(),
-            label: i18n.copyImage,
+            label: i18n.copyImage || "复制图片",
             click: () => callbacks.copyImage?.(params.srcURL),
         });
         menu.addItem({
             id: "saveImage",
             iconHTML: iconSave(),
-            label: i18n.saveAs,
+            label: i18n.saveImageAs || "图片另存为…",
             click: () => callbacks.saveAs?.(params.srcURL),
         });
+        hasContextSection = true;
     }
+    if (hasSelection) {
+        menu.addItem({
+            id: "copySelection",
+            iconHTML: iconCopy(),
+            label: i18n.copySelection || "复制选中文字",
+            click: () => copyText(params.selectionText),
+        });
+        hasContextSection = true;
+    }
+    if (hasContextSection) menu.addSeparator();
 
-    // 另存为页面（仅在无链接/图片时）
-    if (!params.linkURL && params.mediaType !== "image" && params.pageURL) {
+    // ③ 页面工具区：另存为 / MHTML 归档 / 复制元素 HTML
+    if (!hasLink && !hasImage && params.pageURL) {
         menu.addItem({
             id: "savePage",
             iconHTML: iconSave(),
-            label: i18n.saveAs,
+            label: i18n.savePageAs || "页面另存为…",
             click: () => callbacks.saveAs?.(params.pageURL),
         });
     }
-    // 保存完整网页到本地（MHTML 单文件，离线保留样式/图片；参考 my obsidian 浏览器）
     menu.addItem({
         id: "savePageMhtml",
-        iconHTML: iconSave(),
-        label: i18n.savePageLocal || "保存网页到本地（MHTML）…",
+        iconHTML: iconArchive(),
+        label: i18n.savePageLocal || "保存为 MHTML…",
         click: () => callbacks.savePageMhtml?.(),
     });
-    // 复制右键处元素为带内联样式的 HTML（参考 my obsidian 浏览器「复制元素」）
     menu.addItem({
         id: "copyElementHtml",
         iconHTML: iconCode(),
         label: i18n.copyElementHtml || "复制元素为带样式 HTML",
         click: () => callbacks.copyElement?.(params.x, params.y),
     });
-
-    if (params.selectionText) {
-        menu.addItem({
-            id: "copySelection",
-            iconHTML: iconCopy(),
-            label: i18n.copyLink,
-            click: () => copyText(params.selectionText),
-        });
-    }
-
     menu.addSeparator();
 
-    // 摘录到思源（与官方剪藏扩展一致：整页走 Readability，选区复制 Markdown 到剪贴板）
+    // ④ 思源协作区：摘录 / 标注，按选区动态调整顺序和文案
     menu.addItem({
         id: "excerptArticle",
         iconHTML: iconExcerpt(),
         label: i18n.excerpt || "摘录到思源",
         click: () => callbacks.excerpt?.("article"),
     });
-    // 标注：始终显示；有选区标注选中文字，无选区标注整页
-    const hasSelection = !!String(params.selectionText || "").trim();
-    menu.addItem({
-        id: "annotate",
-        iconHTML: iconExcerpt(),
-        label: hasSelection
-            ? (i18n.annotateSelection || "标注选中文字")
-            : (i18n.annotatePageMenu || "标注此页"),
-        click: () => callbacks.annotate?.(hasSelection),
-    });
-    // 相对页面位置标注：网页任意位置（含链接/图片）右键都可添加
-    if (params.pageURL) {
-        menu.addItem({
-            id: "annotatePoint",
-            iconHTML: iconPoint(),
-            label: i18n.annotatePointMenu || "在此处添加位置标注",
-            click: () => callbacks.annotatePoint?.(Number(params.x) || 0, Number(params.y) || 0),
-        });
-    }
     if (hasSelection) {
         menu.addItem({
             id: "excerptPart",
@@ -208,10 +200,25 @@ export function showWebViewContextMenu(
             click: () => callbacks.excerpt?.("part"),
         });
     }
+    menu.addItem({
+        id: "annotate",
+        iconHTML: iconAnnotate(),
+        label: hasSelection
+            ? (i18n.annotateSelection || "标注选中文字")
+            : (i18n.annotatePageMenu || "标注此页"),
+        click: () => callbacks.annotate?.(hasSelection),
+    });
+    // 相对页面位置标注：网页或本地 file:// 页面任意位置（含链接/图片）右键都可添加
+    if (params.pageURL) {
+        menu.addItem({
+            id: "annotatePoint",
+            iconHTML: iconPoint(),
+            label: i18n.annotatePointMenu || "在此处添加位置标注",
+            click: () => callbacks.annotatePoint?.(Number(params.x) || 0, Number(params.y) || 0),
+        });
+    }
 
-    // 扩展经 SW 注册的 contextMenus 项（如 SiYuan Clip 的「复制到思源/发送」）。
-    // 按 create 时声明的 contexts 过滤（manifest 惯例：selection/image → 需选区或图片；
-    // page → 总是显示）。缓存来自预热查询；SW 不在（无 CDP/未唤醒）时为空不显示。
+    // ⑤ 扩展菜单区（如 SiYuan Clip 经 SW 注册的菜单项）
     if (extensionItems.length > 0) {
         menu.addSeparator();
         for (const item of extensionItems) {
@@ -224,11 +231,12 @@ export function showWebViewContextMenu(
         }
     }
 
-    // 查看源代码
+    // ⑥ 开发者区：独立分组并用不同图标区分「查看源代码」与「检查元素」
+    menu.addSeparator();
     menu.addItem({
         id: "viewSource",
         iconHTML: iconCode(),
-        label: i18n.viewSource,
+        label: i18n.viewSource || "查看网页源代码",
         click: async () => {
             const url = webview.getURL();
             if (url) {
@@ -236,12 +244,10 @@ export function showWebViewContextMenu(
             }
         },
     });
-
-    // 检查元素
     menu.addItem({
         id: "inspect",
-        iconHTML: iconCode(),
-        label: i18n.inspect,
+        iconHTML: iconInspect(),
+        label: i18n.inspect || "检查元素",
         click: () => {
             try {
                 webview.openDevTools();
@@ -264,7 +270,10 @@ const iconReload = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="
 const iconTab = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 3H5c-1.11 0-2 .89-2 2v14a2 2 0 002 2h14c1.11 0 2-.89 2-2V5a2 2 0 00-2-2zm0 16H5V5h14v14z"/></svg>`;
 const iconCopy = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M16 1H4a2 2 0 00-2 2v14h2V3h12V1zm3 4H8a2 2 0 00-2 2v14a2 2 0 002 2h11a2 2 0 002-2V7a2 2 0 00-2-2zm0 16H8V7h11v14z"/></svg>`;
 const iconSave = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M17 3H5a2 2 0 00-2 2v14a2 2 0 002 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16a3 3 0 110-6 3 3 0 010 6zm3-10H5V5h10v4z"/></svg>`;
+const iconArchive = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>`;
 const iconCode = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M9.4 16.6L4.8 12l4.6-4.6L8 6l-6 6 6 6 1.4-1.4zm5.2 0L19.2 12l-4.6-4.6L16 6l6 6-6 6-1.4-1.4z"/></svg>`;
 const iconExcerpt = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 14H7v-2h7v2zm3-4H7v-2h10v2zm0-4H7V7h10v2z"/></svg>`;
+const iconAnnotate = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 000-1.41l-2.34-2.34a.996.996 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>`;
+const iconInspect = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20 8h-2.81c-.45-.78-1.07-1.45-1.82-1.96L17 4.41 15.59 3l-2.17 2.17C12.96 5.06 12.49 5 12 5s-.96.06-1.41.17L8.41 3 7 4.41l1.62 1.63C7.88 6.55 7.26 7.22 6.81 8H4v2h2.09c-.05.33-.09.66-.09 1v1H4v2h2v1c0 .34.04.67.09 1H4v2h2.81c1.04 1.79 2.97 3 5.19 3s4.15-1.21 5.19-3H20v-2h-2.09c.05-.33.09-.66.09-1v-1h2v-2h-2v-1c0-.34-.04-.67-.09-1H20V8zm-6 8h-4v-2h4v2zm0-4h-4v-2h4v2z"/></svg>`;
 const iconPoint = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 21s7-5.4 7-11a7 7 0 1 0-14 0c0 5.6 7 11 7 11z"/><circle cx="12" cy="10" r="2.6" fill="currentColor" stroke="none"/></svg>`;
 const iconPuzzle = () => `<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M20.5 11H19V7a2 2 0 0 0-2-2h-4V3.5A2.5 2.5 0 0 0 10.5 1 2.5 2.5 0 0 0 8 3.5V5H4a2 2 0 0 0-2 2v3.8h1.5A2.7 2.7 0 0 1 6.2 13.5 2.7 2.7 0 0 1 3.5 16.2H2V20a2 2 0 0 0 2 2h3.8v-1.5A2.7 2.7 0 0 1 10.5 17.8a2.7 2.7 0 0 1 2.7 2.7V22H17a2 2 0 0 0 2-2v-4h1.5a2.5 2.5 0 0 0 2.5-2.5 2.5 2.5 0 0 0-2.5-2.5z"/></svg>`;

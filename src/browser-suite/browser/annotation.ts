@@ -651,10 +651,26 @@ export class AnnotationController {
                 color: "yellow", shape: "circle", emoji: "", name: "", size: ANN_POINT_SIZE_DEFAULT,
                 showName: true,
             };
-            const pos: any = await webview.executeJavaScript(
-                "(function(){ return window.__syAnnPointDraftStart ? window.__syAnnPointDraftStart(" + JSON.stringify(seed) + ") : null; })()"
-            ).catch(() => null);
+            const runDraftStart = async (): Promise<any> => {
+                try {
+                    return await webview.executeJavaScript(
+                        "(function(){ return window.__syAnnPointDraftStart ? window.__syAnnPointDraftStart(" + JSON.stringify(seed) + ") : null; })()"
+                    );
+                } catch (e) {
+                    console.warn("[browser-plugin] annotation point draft start failed:", e);
+                    return null;
+                }
+            };
+            let pos: any = await runDraftStart();
+            if (!pos) {
+                // 兜底：页面加载早于标注脚本注入（热重载/本地 file:// 页面/恢复的旧页签）时，
+                // 在点击位置标注这一刻补注入一次脚本再重试，避免只提示笼统的「标注失败」。
+                console.warn("[browser-plugin] annotation point draft missing, re-injecting page script");
+                await this.onPageReady(webview, url, title);
+                pos = await runDraftStart();
+            }
             if (!pos || !Number.isFinite(Number(pos.x)) || !Number.isFinite(Number(pos.y))) {
+                console.warn("[browser-plugin] annotation point draft failed: script unavailable or no position returned", { url });
                 showMessage(this.i18n.annotationFailed || "标注失败", 3000, "error");
                 return;
             }

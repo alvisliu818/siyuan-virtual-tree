@@ -329,13 +329,14 @@ export class WebviewController {
             this.maybeRecordHistory(url);
         });
         this.on("dom-ready", () => {
-            // 每次页面导航完成后触发：Chrome 扩展内容脚本在此注入。
+            // 每次页面导航完成后触发：Chrome 扩展内容脚本、网页标注脚本在此注入。
             // chrome-extension:// 页面（整页打开的扩展 popup/options）也要通知 ——
             // 它们需要宿主注入扩展专属世界垫片，此前被 http(s) 过滤掉导致
             // 页面脚本跑在 Electron 原生受限主世界里卡死在 loading。
+            // file:// 本地 HTML 也要通知：否则网页标注脚本不会注入，右键位置标注会失败。
             try {
                 const url = this.webview.getURL?.() || "";
-                if (/^(https?:|chrome-extension:)\/\//i.test(url)) {
+                if (/^(https?:|chrome-extension:|file:)\/\//i.test(url)) {
                     this.onDomReady?.(this.webview, url);
                 } else if (/^(about:blank|chrome-error:)/i.test(url) && this.pendingExtPageUrl) {
                     // 原生加载失败落地（about:blank 兜底改道残留 / chrome-error
