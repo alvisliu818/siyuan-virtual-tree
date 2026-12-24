@@ -5,15 +5,20 @@
 <title>标注</title>
 <style>
   html{margin:0;height:100%;background:transparent;}
-  body{margin:0;height:100%;font-family:sans-serif;font-size:13px;color:#222;background:#fff;border-radius:10px;overflow:hidden;box-sizing:border-box;}
+  body{margin:0;height:100%;display:flex;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:13px;color:#222;background:#fff;border-radius:10px;overflow:hidden;box-sizing:border-box;}
   /* 标题栏原生拖拽（app-region）：OS 级移动窗口，resizable:false 保证拖动不缩放;
      拖动期间 dragging 抑制自动收起，宿主 move 停止 400ms 发 dragend 恢复判定 */
-  #bar{display:flex;align-items:center;gap:6px;padding:6px 8px;background:#f5f5f5;border-bottom:1px solid #e0e0e0;cursor:move;user-select:none;border-radius:10px 10px 0 0;-webkit-app-region:drag;}
-  #bar .t{flex:1;font-weight:600;font-size:12px;color:#555;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
-  #bar button{border:none;background:transparent;cursor:pointer;font-size:14px;padding:2px 6px;border-radius:4px;color:#555;-webkit-app-region:no-drag;}
-  #bar button:hover{background:#e0e0e0;}
-  #bar button.on{color:#1a73e8;background:#dbeafe;}
-  #body{padding:10px 12px;overflow:auto;height:calc(100% - 33px);box-sizing:border-box;}
+  #bar{flex:none;display:flex;align-items:center;gap:8px;height:44px;box-sizing:border-box;padding:0 8px 0 14px;background:linear-gradient(180deg,#fbfcfe 0%,#f4f6f9 100%);border-bottom:1px solid #e4e8ee;cursor:move;user-select:none;border-radius:10px 10px 0 0;-webkit-app-region:drag;}
+  #bar .t{flex:1;min-width:0;font-weight:600;font-size:13px;color:#1f2937;letter-spacing:.01em;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+  #bar .bar-actions{display:flex;align-items:center;gap:2px;-webkit-app-region:no-drag;}
+  #bar button{width:28px;height:28px;padding:0;border:0;border-radius:7px;background:transparent;color:#64748b;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background-color .15s ease,color .15s ease,transform .1s ease;-webkit-app-region:no-drag;}
+  #bar button svg{width:16px;height:16px;display:block;pointer-events:none;}
+  #bar button:hover{background:#e7ecf3;color:#1f2937;}
+  #bar button:active{transform:scale(.94);}
+  #bar button.on{color:#2563eb;background:#e0ecff;}
+  #bar button.bar-btn--close:hover{background:#fee2e2;color:#dc2626;}
+  #bar .bar-sep{width:1px;height:16px;background:#dce2ea;margin:0 4px;}
+  #body{padding:12px 14px;overflow:auto;flex:1;min-height:0;box-sizing:border-box;}
   .q{font-size:12px;color:#666;border-left:3px solid #f5c542;padding-left:8px;margin-bottom:6px;white-space:pre-wrap;}
   .n{white-space:pre-wrap;margin-bottom:6px;}
   .empty{color:#999;font-style:italic;}
@@ -99,10 +104,13 @@
 <body>
 <div id="bar">
   <span class="t">标注</span>
-  <button id="tab" title="在页签打开">▣</button>
-  <button id="win" title="在思源新窗口打开">⧉</button>
-  <button id="pin" title="固定（置顶，点别处不消失）">📌</button>
-  <button id="close" title="关闭">×</button>
+  <div class="bar-actions">
+    <button id="tab" type="button" title="在页签打开" aria-label="在页签打开"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M8 4.5v15"/></svg></button>
+    <button id="win" type="button" title="在思源新窗口打开" aria-label="在思源新窗口打开"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="7.5" width="12.5" height="12.5" rx="2.2"/><path d="M14.5 4H20v5.5"/><path d="M20 4l-8.5 8.5"/></svg></button>
+    <span class="bar-sep" aria-hidden="true"></span>
+    <button id="pin" type="button" title="固定（置顶，点别处不消失）" aria-label="固定窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3.5h6l-1 6 4 3.2v2H6v-2l4-3.2-1-6Z"/><path d="M12 14.7v6"/></svg></button>
+    <button id="close" type="button" class="bar-btn--close" title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
 </div>
 <div id="body"></div>
 <div id="resize" title="拖动缩放"></div>

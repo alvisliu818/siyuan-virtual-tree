@@ -13387,6 +13387,81 @@ span.syfe-cm-properties__star {
     background: var(--b3-theme-background);
 }
 
+/* 浏览器网页右键菜单：Menu 单例通过 data-name 精确限定，只美化本插件的菜单 */
+#commonMenu[data-name="sy-browser-ctx-menu"] {
+    min-width: 248px;
+    max-width: 340px;
+    padding: 6px;
+    border: 1px solid var(--b3-border-color, rgba(15, 23, 42, .1));
+    border-radius: 12px;
+    background: var(--b3-menu-background, #fff);
+    box-shadow: 0 12px 32px rgba(15, 23, 42, .16), 0 2px 8px rgba(15, 23, 42, .08);
+    overflow: hidden;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] > .b3-menu__items {
+    padding: 0;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__separator {
+    height: 1px;
+    margin: 5px 8px;
+    background: var(--b3-border-color, rgba(15, 23, 42, .08));
+    opacity: .65;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item {
+    display: flex;
+    align-items: center;
+    height: 34px;
+    line-height: 34px;
+    margin: 1px 0;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--b3-theme-on-background, #1f2937);
+    font-size: 13px;
+    transition: background-color .12s ease, color .12s ease;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item:hover:not([disabled]),
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item--current:not([disabled]) {
+    background: var(--b3-list-hover, rgba(37, 99, 235, .08));
+    color: var(--b3-theme-on-background, #1f2937);
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item[disabled] {
+    opacity: .4;
+    background: transparent;
+    cursor: default;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item > svg:first-child {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    margin: 0 10px 0 0;
+    display: block;
+    color: var(--b3-theme-on-surface-light, #64748b);
+    transition: color .12s ease;
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item:hover:not([disabled]) > svg:first-child,
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__item--current:not([disabled]) > svg:first-child {
+    color: var(--b3-theme-primary, #2563eb);
+}
+
+#commonMenu[data-name="sy-browser-ctx-menu"] .b3-menu__label {
+    flex: 1;
+    min-width: 0;
+    align-self: center;
+    line-height: 1.4;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* --- 录音机 / 媒体录制 --- */
 .syfe-recorder {
     display: flex;
