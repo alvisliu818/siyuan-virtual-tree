@@ -149,6 +149,31 @@ function peerIp(t: LanSyncTask): string {
     }
 }
 
+/**
+ * 「对端地址」详情行文案。
+ * 只有 remoteRootId 以 agent: 开头才是「对端设备主动连入本机服务」的任务，本机记录了
+ * 它的源 IP；手机端直连电脑共享根（如 home-baidusyncdisk）时 remoteRootId 不是
+ * agent:，lanPeerAddresses() 里永远没有记录，不能误报「对方未连接」，应展示任务
+ * 实际连接的对端地址。
+ */
+function peerAddressInfo(t: LanSyncTask): {text: string; title: string} {
+    const rootId = String(t.remoteRootId || "");
+    if (rootId.startsWith("agent:")) {
+        const ip = peerIp(t);
+        return ip
+            ? {text: `${ip}（对方 IP）`, title: "手机/平板在局域网里的 IP（它主动连入本机服务的源地址）"}
+            : {text: "对方未连接", title: "手机/平板尚未连入本机局域网服务"};
+    }
+    const raw = String(t.remoteUrl || "").trim();
+    if (!raw) return {text: "未配置", title: "任务未配置对端地址"};
+    try {
+        const u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `http://${raw}`);
+        return {text: `${u.host}（直连）`, title: `直连的对端服务地址：${raw}`};
+    } catch {
+        return {text: raw, title: `直连的对端服务地址：${raw}`};
+    }
+}
+
 function peerLabel(t: LanSyncTask, plugin?: any): string {
     const rootId = String(t.remoteRootId || "");
     if (rootId.startsWith("agent:")) {
@@ -602,6 +627,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (t.liveSync) badges.push(`<span class="syfe-odsync__badge" title="${esc(liveStateText(liveInfo))}">实时</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     const on = self._selected === t.id;
+                    const peerAddr = peerAddressInfo(t);
                     // daemon 里的真实运行态优先:引擎跑在后台进程,渲染进程那份状态
                     // 刷新后会停在「扫描…」或误报「上次同步被中断」。
                     const dr = self._daemon?.[t.id];
@@ -672,7 +698,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
                             <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}</b></div>
-                            <div class="syfe-odsync__kv"><span>对端地址</span><b title="${esc("手机/平板在局域网里的 IP（它主动连入本机服务的源地址）")}">${esc(peerIp(t) ? `${peerIp(t)}（对方 IP）` : "对方未连接")}</b></div>
+                            <div class="syfe-odsync__kv"><span>对端地址</span><b title="${esc(peerAddr.title)}">${esc(peerAddr.text)}</b></div>
                             <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
                             <div class="syfe-odsync__kv"><span>共享根</span><b title="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
