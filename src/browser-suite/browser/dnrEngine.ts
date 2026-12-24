@@ -113,8 +113,19 @@ export class DnrBlocker {
         this.loadingPromise = (async () => {
             try {
                 const { fs, path: pathMod } = dnrNodeMods();
-                const dir = pathMod.join(extPath, "filters", "declarative");
+                const dir = pathMod.join(extPath || "", "filters", "declarative");
+                // 只有携带 DNR 规则集的扩展（如 AdGuard）才有 filters/declarative；
+                // 普通扩展、原生内置扩展或尚未落盘的扩展没有该目录时直接跳过，
+                // 不打印 ENOENT 错误（后续扩展安装/更新后再次进入可正常加载）。
+                if (!extPath || !fs.existsSync(dir)) {
+                    console.debug?.("[browser-plugin] 扩展不含 DNR 规则集目录，跳过加载:", dir);
+                    return;
+                }
                 const entries = fs.readdirSync(dir).filter((d: string) => /^ruleset_\d+$/.test(d));
+                if (!entries.length) {
+                    console.debug?.("[browser-plugin] DNR 规则集目录为空，跳过加载:", dir);
+                    return;
+                }
                 for (const rs of entries) {
                     const file = pathMod.join(dir, rs, rs + ".json");
                     if (!fs.existsSync(file)) continue;
