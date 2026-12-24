@@ -30,6 +30,10 @@ import {
     REFERENCE_RESOURCES_STORAGE_FILE,
     REFERENCE_STATUS_LABELS,
     REFERENCE_STATUS_ORDER,
+    REFERENCE_SYNC_MODE_LABELS,
+    REFERENCE_SYNC_MODE_ORDER,
+    REFERENCE_SYNC_STATUS_LABELS,
+    REFERENCE_SYNC_STATUS_ORDER,
     REFERENCE_TASK_TYPES,
     REFERENCE_TYPE_LABELS,
     REFERENCE_TYPE_ORDER,
@@ -38,6 +42,8 @@ import {
     ReferenceResourceSettings,
     ReferenceResourceStatus,
     ReferenceResourceType,
+    ReferenceSyncMode,
+    ReferenceSyncStatus,
     referenceResourceHasUpdates,
     refreshAllReferenceResourceUpstream,
     refreshReferenceResourceUpstream,
@@ -399,6 +405,8 @@ export function openReferenceResourcesDialog(plugin: any): void {
                         <div class="syfe-rr__badges">
                             <span class="syfe-rr__statuspill syfe-rr__statuspill--${item.status}">${esc(REFERENCE_STATUS_LABELS[item.status])}</span>
                             <span class="syfe-rr__taskpill">${esc(item.taskType || "未分类")}</span>
+                            ${item.syncMode === "bidirectional" ? `<span class="syfe-rr__syncpill syfe-rr__syncpill--bidirectional" title="协作方向：${esc(REFERENCE_SYNC_MODE_LABELS.bidirectional)}">⇄ 双向</span>` : ""}
+                            ${item.syncMode === "bidirectional" ? `<span class="syfe-rr__syncpill syfe-rr__syncpill--${item.syncStatus}" title="双向同步状态：${esc(REFERENCE_SYNC_STATUS_LABELS[item.syncStatus])}">${esc(REFERENCE_SYNC_STATUS_LABELS[item.syncStatus])}</span>` : ""}
                             ${hasUpdates ? `<span class="syfe-rr__updatepill">参考后有更新${item.newVersion ? ` · ${esc(item.newVersion)}` : ""}</span>` : ""}
                             ${localBadge}
                             ${tagBadges}${moreTags}
@@ -428,6 +436,12 @@ export function openReferenceResourcesDialog(plugin: any): void {
         ).join("");
         const statusOptions = REFERENCE_STATUS_ORDER.map(
             (status) => `<option value="${status}" ${item.status === status ? "selected" : ""}>${REFERENCE_STATUS_LABELS[status]}</option>`,
+        ).join("");
+        const syncModeOptions = REFERENCE_SYNC_MODE_ORDER.map(
+            (mode) => `<option value="${mode}" ${item.syncMode === mode ? "selected" : ""}>${REFERENCE_SYNC_MODE_LABELS[mode]}</option>`,
+        ).join("");
+        const syncStatusOptions = REFERENCE_SYNC_STATUS_ORDER.map(
+            (status) => `<option value="${status}" ${item.syncStatus === status ? "selected" : ""}>${REFERENCE_SYNC_STATUS_LABELS[status]}</option>`,
         ).join("");
         const taskTypeChoices = [...REFERENCE_TASK_TYPES];
         for (const taskType of allReferenceTaskTypes(settings.resources)) {
@@ -462,6 +476,30 @@ export function openReferenceResourcesDialog(plugin: any): void {
                     <select class="b3-select syfe-rr__input" id="rr-f-status">${statusOptions}</select>
                 </div>
             </div>
+            <div class="syfe-rr__grid2">
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">同步方向</div>
+                    <select class="b3-select syfe-rr__input" id="rr-f-syncmode">${syncModeOptions}</select>
+                    <div class="syfe-rr__fielddesc">单向参考：只参考对方；双向同步：双方改动互相同步。</div>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">同步状态</div>
+                    <select class="b3-select syfe-rr__input" id="rr-f-syncstatus" ${item.syncMode === "bidirectional" ? "" : "disabled"}>${syncStatusOptions}</select>
+                    <div class="syfe-rr__fielddesc">双向同步条目用于标注当前是否已同步；暂只标注，不自动回写对端。</div>
+                </div>
+            </div>
+            ${item.syncMode === "bidirectional" ? `<div class="syfe-rr__archivecard syfe-rr__synccard">
+                <div class="syfe-rr__sectiontitle">双向同步标注</div>
+                <div class="syfe-rr__fielddesc">只记录本插件相对对端的差异与相关提交，不会自动修改或同步对端仓库。</div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">差异</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea syfe-rr__textarea--tall" id="rr-f-syncdiff" placeholder="记录本插件相对对端的差异（哪些改动尚未同步/已同步）">${esc(item.syncDiff)}</textarea>
+                </div>
+                <div class="syfe-rr__field">
+                    <div class="syfe-rr__fieldlabel">相关提交</div>
+                    <textarea class="b3-text-field syfe-rr__input syfe-rr__textarea" id="rr-f-synccommits" placeholder="本插件侧相关提交，每行一条（短 hash 标题）">${esc(item.syncCommits)}</textarea>
+                </div>
+            </div>` : ""}
             <div class="syfe-rr__grid2">
                 <div class="syfe-rr__field">
                     <div class="syfe-rr__fieldlabel">任务类型</div>
@@ -952,6 +990,16 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 saveSettings();
                 renderList();
                 return;
+            case "syncdiff":
+                patchReferenceResource(item, {syncDiff: value.slice(0, 8000)});
+                saveSettings();
+                renderList();
+                return;
+            case "synccommits":
+                patchReferenceResource(item, {syncCommits: value.slice(0, 6000)});
+                saveSettings();
+                renderList();
+                return;
             default:
                 return;
         }
@@ -1043,6 +1091,33 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 }
                 return;
             }
+            case "rr-f-syncmode": {
+                const item = resourceById(currentId);
+                if (item) {
+                    const mode = target.value as ReferenceSyncMode;
+                    const patch: Partial<ReferenceResource> = {syncMode: mode};
+                    if (mode === "bidirectional" && item.syncMode !== "bidirectional") patch.syncStatus = "unsynced";
+                    if (mode === "one-way") patch.syncStatus = "synced";
+                    patchReferenceResource(item, patch);
+                    saveSettings();
+                    renderAll();
+                    setStatus(
+                        mode === "bidirectional"
+                            ? `已将「${item.name}」设为双向同步（仅标注差异/提交/未同步，不会自动同步对端仓库）`
+                            : `已将「${item.name}」设为单向参考`,
+                    );
+                }
+                return;
+            }
+            case "rr-f-syncstatus": {
+                const item = resourceById(currentId);
+                if (item) {
+                    patchReferenceResource(item, {syncStatus: target.value as ReferenceSyncStatus});
+                    saveSettings();
+                    renderAll();
+                }
+                return;
+            }
             case "rr-f-tasktype":
                 updateDetailField("tasktype", target.value);
                 return;
@@ -1100,6 +1175,12 @@ export function openReferenceResourcesDialog(plugin: any): void {
                 return;
             case "rr-f-note":
                 updateDetailField("note", target.value);
+                return;
+            case "rr-f-syncdiff":
+                updateDetailField("syncdiff", target.value);
+                return;
+            case "rr-f-synccommits":
+                updateDetailField("synccommits", target.value);
                 return;
             default:
                 return;

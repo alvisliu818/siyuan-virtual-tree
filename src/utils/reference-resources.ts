@@ -8,6 +8,21 @@ import {gitLocalRead} from "../api/git-local";
 
 export type ReferenceResourceType = "obsidian" | "siyuan" | "other";
 export type ReferenceResourceStatus = "included" | "referenced" | "pending" | "excluded";
+/** 与参考资源的协作方向：单向参考（只参考对方）/ 双向同步（双方改动互相同步）。 */
+export type ReferenceSyncMode = "one-way" | "bidirectional";
+/** 双向同步的当前状态：已同步 / 未同步。 */
+export type ReferenceSyncStatus = "synced" | "unsynced";
+
+export const REFERENCE_SYNC_MODE_LABELS: Record<ReferenceSyncMode, string> = {
+    "one-way": "单向参考",
+    bidirectional: "双向同步",
+};
+export const REFERENCE_SYNC_MODE_ORDER: ReferenceSyncMode[] = ["one-way", "bidirectional"];
+export const REFERENCE_SYNC_STATUS_LABELS: Record<ReferenceSyncStatus, string> = {
+    synced: "已同步",
+    unsynced: "未同步",
+};
+export const REFERENCE_SYNC_STATUS_ORDER: ReferenceSyncStatus[] = ["unsynced", "synced"];
 
 export interface ReferenceResource {
     id: string;
@@ -44,6 +59,14 @@ export interface ReferenceResource {
     newFeatures: string;
     /** 参考完成之后上游发布的新版本。 */
     newVersion: string;
+    /** 协作方向：默认单向参考；双向同步的条目会在列表与详情里标记方向。 */
+    syncMode: ReferenceSyncMode;
+    /** 双向同步状态：已同步 / 未同步。 */
+    syncStatus: ReferenceSyncStatus;
+    /** 双向差异说明（本插件相对对端的差异，多行文本）。 */
+    syncDiff: string;
+    /** 本插件侧相关提交（多行文本，每行一条）。 */
+    syncCommits: string;
     favorite: boolean;
     /** 是否来自内置目录（恢复内置目录时用于重新补种）。 */
     builtin: boolean;
@@ -117,6 +140,10 @@ export interface BuiltinReferenceSeed {
     newCommits?: string;
     newFeatures?: string;
     newVersion?: string;
+    syncMode?: ReferenceSyncMode;
+    syncStatus?: ReferenceSyncStatus;
+    syncDiff?: string;
+    syncCommits?: string;
 }
 
 type BuiltinReferenceOverride = {
@@ -131,6 +158,10 @@ type BuiltinReferenceOverride = {
     newCommits?: string;
     newFeatures?: string;
     newVersion?: string;
+    syncMode?: ReferenceSyncMode;
+    syncStatus?: ReferenceSyncStatus;
+    syncDiff?: string;
+    syncCommits?: string;
 };
 
 type BuiltinSeedTuple = [string, string, string, string, string, string, string, string[], string];
@@ -1227,6 +1258,25 @@ const BUILTIN_STATUS_OVERRIDES: Record<string, BuiltinReferenceOverride> = {
     },
 };
 
+/** 思源浏览器插件（双向同步）的差异标注：只记录差异，不自动回写或同步到对端仓库。 */
+export const BROWSER_SYNC_DIFF = [
+    "虚拟文档树浏览器套件相对 siyuan-plugin-browser@0.3.33（dd93ebb）的差异（尚未同步回思源浏览器插件）：",
+    "1. 网页相对位置标注：任意位置右键生成圆点标注，支持形状/Emoji/颜色/大小/名称显示开关/名称/标签/备注/列表浮窗/高亮开关，并写入标注文档",
+    "2. 标注弹窗重构：支持页签与独立窗口宿主（annotation-popup-tab），弹窗含大小与「显示名称」开关，页签切换图标右对齐",
+    "3. 右键「保存网页到本地（MHTML）」：单文件保存完整页面（含样式、图片、字体）",
+    "4. 右键「复制元素为带样式 HTML」：克隆右键处元素并写入关键计算样式",
+    "5. 右键/面板菜单图标补齐：浏览器标注与设置菜单、书签/历史/下载面板菜单、插件菜单项均带图标",
+    "6. 虚拟树宿主集成差异（统一设置弹窗、外部存储根目录、插件名/路径）属宿主适配，不回写独立浏览器插件",
+].join("\n");
+
+/** 思源浏览器插件双向差异对应的虚拟文档树提交（只标注）。 */
+export const BROWSER_SYNC_COMMITS = [
+    "a481d44 Add tab and detached window support for annotation popups",
+    "5f2a99e feat: 0.6.184 任务 AI 快速添加/DDL、财务预测分配、对话风格、ntfy 推送与浏览器 MHTML",
+    "671c440 fix: 补齐插件右键菜单图标并移除无效图标 (0.6.428)",
+    "deb6412 feat: 浏览器相对位置标注支持大小、名称显示开关及弹窗优化，修复移动端同步 502 (0.6.433)",
+].join("\n");
+
 const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [
     {
         type: "siyuan",
@@ -1234,13 +1284,19 @@ const BUILTIN_EXTRA_RESOURCES: BuiltinReferenceSeed[] = [
         name: "思源浏览器",
         description: "思源浏览器插件，基于 Electron <webview>，支持多页签、书签、历史、下载；已按功能并入本插件浏览器套件。",
         author: "alvisliu818",
-        version: "",
+        version: "0.3.33",
         license: "",
         url: "https://github.com/alvisliu818/siyuan-plugin-browser",
         tags: ["思源插件", "浏览器", "工具"],
         feature: "浏览器套件",
         status: "included",
-        note: "并入浏览器套件；旧存储迁移与兼容逻辑见 src/browser-suite/index.ts。",
+        referenceVersion: "0.3.33",
+        referenceCommit: "dd93ebb",
+        syncMode: "bidirectional",
+        syncStatus: "unsynced",
+        syncDiff: BROWSER_SYNC_DIFF,
+        syncCommits: BROWSER_SYNC_COMMITS,
+        note: "双向同步（先只标注，暂不同步）：仅记录差异、相关提交与未同步状态，暂不回写/不自动同步到 siyuan-plugin-browser；旧存储迁移与兼容逻辑见 src/browser-suite/index.ts。",
     },
     {
         type: "siyuan",
@@ -1466,6 +1522,10 @@ function toBuiltinSeeds(settings: ReferenceResourceSettings): BuiltinReferenceSe
             newCommits: override.newCommits,
             newFeatures: override.newFeatures,
             newVersion: override.newVersion,
+            syncMode: override.syncMode,
+            syncStatus: override.syncStatus,
+            syncDiff: override.syncDiff,
+            syncCommits: override.syncCommits,
         });
     }
     seeds.push(...BUILTIN_EXTRA_RESOURCES.map((item) => ({...item, tags: [...item.tags]})));
@@ -1505,6 +1565,10 @@ function seedToResource(seed: BuiltinReferenceSeed, settings: ReferenceResourceS
         newCommits: seed.newCommits || "",
         newFeatures: seed.newFeatures || "",
         newVersion: seed.newVersion || "",
+        syncMode: validSyncMode(seed.syncMode, seed.sourceId),
+        syncStatus: validSyncStatus(seed.syncStatus, validSyncMode(seed.syncMode, seed.sourceId)),
+        syncDiff: seed.syncDiff || "",
+        syncCommits: seed.syncCommits || "",
         favorite: false,
         builtin: true,
         createdAt: now,
@@ -1540,6 +1604,17 @@ function validStatus(value: unknown): ReferenceResourceStatus {
     return value === "included" || value === "referenced" || value === "pending" || value === "excluded" ? value : "referenced";
 }
 
+function validSyncMode(value: unknown, sourceId = ""): ReferenceSyncMode {
+    if (value === "one-way" || value === "bidirectional") return value;
+    // 旧数据没有该字段：思源浏览器插件默认按双向同步处理，其余默认单向参考。
+    return sourceId === "siyuan-plugin-browser" ? "bidirectional" : "one-way";
+}
+
+function validSyncStatus(value: unknown, syncMode: ReferenceSyncMode): ReferenceSyncStatus {
+    if (value === "synced" || value === "unsynced") return value;
+    return syncMode === "bidirectional" ? "unsynced" : "synced";
+}
+
 function sanitizeResource(raw: unknown, index: number, idSeed?: string): ReferenceResource | null {
     if (!raw || typeof raw !== "object") return null;
     const obj = raw as Record<string, unknown>;
@@ -1554,6 +1629,8 @@ function sanitizeResource(raw: unknown, index: number, idSeed?: string): Referen
     const now = Date.now();
     const createdAt = typeof obj.createdAt === "number" && Number.isFinite(obj.createdAt) ? obj.createdAt : now;
     const updatedAt = typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : createdAt;
+    const syncMode = validSyncMode(obj.syncMode, sourceId);
+    const isBrowserResource = sourceId === "siyuan-plugin-browser";
     return {
         id,
         name,
@@ -1603,6 +1680,20 @@ function sanitizeResource(raw: unknown, index: number, idSeed?: string): Referen
                   ? stringList(obj.newFeatures, 200).join("\n")
                   : "",
         newVersion: text(obj.newVersion ?? obj.new_version).slice(0, 80),
+        syncMode,
+        syncStatus: validSyncStatus(obj.syncStatus, syncMode),
+        syncDiff:
+            typeof obj.syncDiff === "string"
+                ? obj.syncDiff.slice(0, 8000)
+                : isBrowserResource
+                  ? BROWSER_SYNC_DIFF
+                  : "",
+        syncCommits:
+            typeof obj.syncCommits === "string"
+                ? obj.syncCommits.slice(0, 6000)
+                : isBrowserResource
+                  ? BROWSER_SYNC_COMMITS
+                  : "",
         favorite: obj.favorite === true,
         builtin: obj.builtin === true,
         createdAt,
@@ -1699,6 +1790,10 @@ export function createReferenceResource(settings: ReferenceResourceSettings, typ
         newCommits: "",
         newFeatures: "",
         newVersion: "",
+        syncMode: "one-way",
+        syncStatus: "synced",
+        syncDiff: "",
+        syncCommits: "",
         favorite: false,
         builtin: false,
         createdAt: now,
@@ -1739,6 +1834,10 @@ export function referenceResourceMatches(resource: ReferenceResource, filter: Re
         resource.newCommits,
         resource.newFeatures,
         resource.newVersion,
+        REFERENCE_SYNC_MODE_LABELS[resource.syncMode],
+        resource.syncMode === "bidirectional" ? REFERENCE_SYNC_STATUS_LABELS[resource.syncStatus] : "",
+        resource.syncDiff,
+        resource.syncCommits,
         resource.tags.join(" "),
     ]
         .join("\n")
@@ -2117,6 +2216,10 @@ function scannedToResource(
         newCommits: "",
         newFeatures: "",
         newVersion: "",
+        syncMode: "one-way",
+        syncStatus: "synced",
+        syncDiff: "",
+        syncCommits: "",
         favorite: false,
         builtin: false,
         createdAt: now,
