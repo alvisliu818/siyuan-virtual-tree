@@ -225,50 +225,107 @@ interface LanIgnoreRule {
 }
 
 function globToRegExpSource(pattern: string): string {
-    let re = "";
-    for (let i = 0; i < pattern.length; i++) {
-        const ch = pattern[i];
-        if (ch === "*") {
-            if (pattern[i + 1] === "*") {
-                re += ".*";
-                i++;
-                // "**/" 允许匹配零层或多层目录
-                if (pattern[i + 1] === "/") {
-                    re = re.replace(/\.\*$/, "(?:.*/)?");
+    const escapeRegex = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const convert = (pat: string): string => {
+        let re = "";
+        for (let i = 0; i < pat.length; i++) {
+            const ch = pat[i];
+            if (ch === "*") {
+                if (pat[i + 1] === "*") {
+                    re += ".*";
                     i++;
+                    // "**/" 允许匹配零层或多层目录
+                    if (pat[i + 1] === "/") {
+                        re = re.replace(/\.\*$/, "(?:.*/)?");
+                        i++;
+                    }
+                } else {
+                    re += "[^/]*";
+                }
+            } else if (ch === "?") {
+                re += "[^/]";
+            } else if (ch === "[") {
+                // 字符类：支持范围 [0-9]、否定 [!0-9]/[^0-9]，跳过转义字符后再找闭合 ]
+                let j = i + 1;
+                if (pat[j] === "!" || pat[j] === "^") j++;
+                if (pat[j] === "]") j++;
+                while (j < pat.length && pat[j] !== "]") {
+                    if (pat[j] === "\\") j++;
+                    j++;
+                }
+                if (j >= pat.length) {
+                    re += "\\[";
+                    continue;
+                }
+                let body = pat.slice(i + 1, j);
+                let neg = false;
+                if (body.startsWith("!") || body.startsWith("^")) {
+                    neg = true;
+                    body = body.slice(1);
+                }
+                body = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
+                re += `[${neg ? "^" : ""}${body || "\\s\\S"}]`;
+                i = j;
+            } else if (ch === "\\") {
+                if (i + 1 < pat.length) {
+                    re += escapeRegex(pat[i + 1]);
+                    i++;
+                } else {
+                    re += "\\\\";
+                }
+            } else if (ch === "{") {
+                // gobwas/glob 备选语法：{a,b,c}，支持嵌套、字符类与转义；没有逗号时当作普通字符
+                let depth = 1;
+                let j = i + 1;
+                let inClass = false;
+                for (; j < pat.length; j++) {
+                    const c = pat[j];
+                    if (c === "\\") { j++; continue; }
+                    if (c === "[") { inClass = true; continue; }
+                    if (c === "]" && inClass) { inClass = false; continue; }
+                    if (inClass) continue;
+                    if (c === "{") depth++;
+                    else if (c === "}") {
+                        depth--;
+                        if (depth === 0) break;
+                    }
+                }
+                if (j >= pat.length) {
+                    re += "\\{";
+                    continue;
+                }
+                const inner = pat.slice(i + 1, j);
+                const alts: string[] = [];
+                let last = 0;
+                depth = 0;
+                inClass = false;
+                for (let k = 0; k < inner.length; k++) {
+                    const c = inner[k];
+                    if (c === "\\") { k++; continue; }
+                    if (c === "[") { inClass = true; continue; }
+                    if (c === "]" && inClass) { inClass = false; continue; }
+                    if (inClass) continue;
+                    if (c === "{") depth++;
+                    else if (c === "}") depth--;
+                    else if (c === "," && depth === 0) {
+                        alts.push(inner.slice(last, k));
+                        last = k + 1;
+                    }
+                }
+                alts.push(inner.slice(last));
+                if (alts.length > 1) {
+                    re += `(?:${alts.map(part => convert(part)).join("|")})`;
+                    i = j;
+                } else {
+                    re += "\\{";
                 }
             } else {
-                re += "[^/]*";
+                re += escapeRegex(ch);
             }
-        } else if (ch === "?") {
-            re += "[^/]";
-        } else if (ch === "[") {
-            const close = pattern.indexOf("]", i + 1);
-            if (close < 0) {
-                re += "\\[";
-                continue;
-            }
-            let body = pattern.slice(i + 1, close);
-            let neg = false;
-            if (body.startsWith("!") || body.startsWith("^")) {
-                neg = true;
-                body = body.slice(1);
-            }
-            body = body.replace(/\\/g, "\\\\").replace(/\]/g, "\\]");
-            re += `[${neg ? "^" : ""}${body || "\\s\\S"}]`;
-            i = close;
-        } else if (ch === "\\") {
-            if (i + 1 < pattern.length) {
-                re += pattern[i + 1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                i++;
-            } else {
-                re += "\\\\";
-            }
-        } else {
-            re += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         }
-    }
-    return re;
+        return re;
+    };
+    return convert(pattern);
 }
 
 function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
@@ -279,14 +336,22 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
         if (line.startsWith("#escape=") || line.startsWith("#include")) continue;
         let negated = false;
         let caseInsensitive = false;
+        let seenNeg = false;
+        let seenCase = false;
+        let seenDeletable = false;
+        // 与 Syncthing parseLine 一致：! / (?i) / (?d) 可任意顺序、但每种前缀只解析一次；
+        // 重复前缀留在模式里当普通字符，不再反复剥离。
         for (;;) {
-            if (line.startsWith("!")) {
+            if (!seenNeg && line.startsWith("!")) {
+                seenNeg = true;
                 negated = !negated;
                 line = line.slice(1);
-            } else if (line.startsWith("(?i)")) {
+            } else if (!seenCase && line.startsWith("(?i)")) {
+                seenCase = true;
                 caseInsensitive = true;
                 line = line.slice(4);
-            } else if (line.startsWith("(?d)")) {
+            } else if (!seenDeletable && line.startsWith("(?d)")) {
+                seenDeletable = true;
                 line = line.slice(3);
             } else {
                 break;
@@ -456,8 +521,9 @@ export async function loadLanStignoreRules(fs: SyncFs, root: string): Promise<st
         const loaded = await loadStignoreInto(fs, root, ".stignore", out, state, true);
         if (!loaded) return "";
     } catch (e) {
-        console.warn("[siyuan-virtual-tree] 读取 .stignore 失败，本轮忽略文件规则不生效:", e);
-        return "";
+        // 与 Syncthing parseIgnoreFile 一致：后面的 #include 失败不应丢掉前面已经解析出的规则；
+        // 记录告警并继续使用已收集的部分，避免一个坏 include 让整个 .stignore 静默失效。
+        console.warn("[siyuan-virtual-tree] 读取 .stignore 部分规则失败，已保留此前解析出的规则:", e);
     }
     return out.join("\n");
 }
@@ -7802,6 +7868,12 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 远端副本的 mtime 是上传时间(不是源文件时间),只按大小判同,避免失败重试每轮再造一份
     const sameCopySize = (meta: FileMeta | undefined, src: FileMeta): boolean =>
         !!meta && meta.size === src.size;
+    // 对齐 Syncthing moveForConflict 的 isConflict：原路径本身已经是冲突副本时不再“副本套副本”，
+    // 再次冲突直接由胜者覆盖/删除败者；兼容本插件中文副本名与 Syncthing .sync-conflict- 命名。
+    const isConflictCopyRel = (rel: string): boolean => {
+        const base = rel.slice(rel.lastIndexOf("/") + 1);
+        return base.includes("（冲突副本 ") || base.includes(".sync-conflict-");
+    };
     // Syncthing MaxConflicts：同一原路径的冲突副本超过上限时清理最旧的副本（两侧同步清理）。
     const pruneConflictCopies = async (origRel: string, keepCopyRel: string): Promise<void> => {
         const rawMax = maxConflicts === undefined || maxConflicts === null ? 10 : Number(maxConflicts);
@@ -7978,23 +8050,27 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         if (pullable && !pushable) {
             // 仅拉取:远端胜。本地旧版留本地副本,再拉远端覆盖原路径。
-            const localBuf = await localFs.read(localRoot, rel);
-            const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
-            reserved.add(copyRel);
-            report.conflictCopies.push(`${rel} → ${copyRel}`);
-            await pruneConflictCopies(rel, copyRel);
-            await rememberDiscarded(rel, localBuf.dataBase64, l.size, `仅拉取冲突,本机版本另存为 ${copyRel}`);
+            if (!isConflictCopyRel(rel)) {
+                const localBuf = await localFs.read(localRoot, rel);
+                const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
+                reserved.add(copyRel);
+                report.conflictCopies.push(`${rel} → ${copyRel}`);
+                await pruneConflictCopies(rel, copyRel);
+                await rememberDiscarded(rel, localBuf.dataBase64, l.size, `仅拉取冲突,本机版本另存为 ${copyRel}`);
+            }
             await doPull(rel, r);
             return;
         }
-        // 双向/仅推送:本地胜。远端旧版留远端副本,再推本地覆盖原路径。
-        const remoteBuf = await remote.read(rel);
-        const copyRel = conflictCopyRel(rel, r.mtimeMs, meta => sameCopySize(meta, r));
-        await remote.write(copyRel, remoteBuf.dataBase64, remoteBuf.mtimeMs || r.mtimeMs);
-        reserved.add(copyRel);
-        report.conflictCopies.push(`${rel} → ${copyRel}`);
-        await pruneConflictCopies(rel, copyRel);
+        // 双向/仅推送:本地胜。远端旧版留远端副本,再推本地覆盖原路径；已是冲突副本则不再套娃。
+        if (!isConflictCopyRel(rel)) {
+            const remoteBuf = await remote.read(rel);
+            const copyRel = conflictCopyRel(rel, r.mtimeMs, meta => sameCopySize(meta, r));
+            await remote.write(copyRel, remoteBuf.dataBase64, remoteBuf.mtimeMs || r.mtimeMs);
+            reserved.add(copyRel);
+            report.conflictCopies.push(`${rel} → ${copyRel}`);
+            await pruneConflictCopies(rel, copyRel);
+        }
         await doPush(rel, l);
     };
 
@@ -8541,7 +8617,46 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         continue;
                     }
                 }
-                if ((choice === "keepRemote" || choice === "keepBoth") && pullable) {
+                const remoteModified = remoteChangedOf(r, b);
+                const deleteConflict = pushable && remoteModified;
+                const deleteConflictStrategy = opts.conflictStrategy || "keep-both";
+                const deleteConflictChoice: SyncPlanChoice | undefined = deleteConflict
+                    ? (choice ?? (deleteConflictStrategy === "remote-wins" ? "keepRemote" : deleteConflictStrategy === "skip" ? "skip" : "keepBoth"))
+                    : undefined;
+                // 对齐 Syncthing folder_sendrecv.go deleteFileWithCurrent/moveForConflict：
+                // 本机已删除但远端已修改属于删除↔修改冲突，不能静默删掉远端改动。
+                // 预览统一列为冲突让用户选择；实际执行按逐项选择或任务冲突策略裁决。
+                if (deleteConflict && preview) {
+                    report.conflicts.push(rel);
+                    plan(rel, "conflict", undefined, r, "本机已删除但远端已修改");
+                    commit(rel, refresh(b, undefined, r));
+                    continue;
+                }
+                if (deleteConflict && deleteConflictChoice === "skip") {
+                    report.conflicts.push(rel);
+                    plan(rel, "conflict", undefined, r, "本机已删除但远端已修改(跳过)");
+                    skipRel(rel, "本机已删除但远端已修改，已跳过");
+                    commit(rel, b);
+                    continue;
+                }
+                if (deleteConflict && deleteConflictChoice === "keepRemote" && pullable) {
+                    if (r.size > capFor(rel)) {
+                        report.conflicts.push(rel);
+                        skipRel(rel, `超过上限 ${(capFor(rel) / 1024 / 1024).toFixed(0)}MB`);
+                        plan(rel, "skip", undefined, r, "超过单文件上限");
+                        commit(rel, refresh(b));
+                        continue;
+                    }
+                    try {
+                        await doPull(rel, r);
+                    } catch (e) {
+                        if (isTransientSyncError(e)) throw e;
+                        skipRel(rel, `恢复远端修改版本失败: ${(e as Error)?.message || e}`);
+                        commit(rel, refresh(b));
+                    }
+                    continue;
+                }
+                if ((choice === "keepRemote" || (choice === "keepBoth" && !deleteConflict)) && pullable) {
                     plan(rel, "pull", undefined, r, choice === "keepBoth" ? "用户选择保留两者:恢复本机副本" : "用户选择保留对端:恢复本机副本");
                     if (!preview) {
                         try {
@@ -8565,7 +8680,36 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     continue;
                 }
                 if (pushable) {
-                    plan(rel, "deleteRemote", undefined, r, "本机已删除");
+                    if (deleteConflict && !isConflictCopyRel(rel)) {
+                        if (r.size > capFor(rel) || r.size > CONFLICT_MAX_INLINE) {
+                            report.conflicts.push(rel);
+                            plan(rel, "conflict", undefined, r, "本机已删除但远端已修改：文件过大，未自动留冲突副本");
+                            skipRel(rel, `本机已删除但远端已修改，文件超过 ${Math.round(CONFLICT_MAX_INLINE / 1024 / 1024)}MB 或单文件上限，未自动处理`);
+                            commit(rel, refresh(b));
+                            continue;
+                        }
+                        try {
+                            const remoteBuf = await remote.read(rel);
+                            const copyRel = conflictCopyRel(rel, r.mtimeMs, meta => sameCopySize(meta, r));
+                            await remote.write(copyRel, remoteBuf.dataBase64, remoteBuf.mtimeMs || r.mtimeMs);
+                            reserved.add(copyRel);
+                            report.conflictCopies.push(`${rel} → ${copyRel}`);
+                            await pruneConflictCopies(rel, copyRel);
+                            detailLog(taskId, "info", "delete-conflict-copy",
+                                `本机已删除但远端已修改，远端版本先另存为冲突副本 ${copyRel}，再提交删除`,
+                                {rel, data: {冲突副本: copyRel}});
+                        } catch (e) {
+                            if (isTransientSyncError(e)) throw e;
+                            report.conflicts.push(rel);
+                            plan(rel, "conflict", undefined, r, "本机已删除但远端已修改：保存冲突副本失败，未删除远端");
+                            skipRel(rel, `本机已删除但远端已修改，保存冲突副本失败: ${(e as Error)?.message || e}`);
+                            commit(rel, refresh(b));
+                            continue;
+                        }
+                    }
+                    plan(rel, "deleteRemote", undefined, r, deleteConflict
+                        ? (isConflictCopyRel(rel) ? "本机已删除但远端已修改(已是冲突副本,直接处理)" : "本机已删除但远端已修改：远端版本已另存冲突副本")
+                        : "本机已删除");
                     if (!preview) {
                         try {
                             let deleteBefore: string | undefined;
@@ -8675,12 +8819,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     plan(rel, "pull", l, r, "用户选择保留对端");
                     if (!preview) {
                         try {
-                            const localBuf = await localFs.read(localRoot, rel);
-                            const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
-                            reserved.add(copyRel);
-                            report.conflictCopies.push(`${rel} → ${copyRel}`);
-                            await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留对端,本机版本另存为 ${copyRel}`);
+                            if (!isConflictCopyRel(rel)) {
+                                const localBuf = await localFs.read(localRoot, rel);
+                                const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
+                                reserved.add(copyRel);
+                                report.conflictCopies.push(`${rel} → ${copyRel}`);
+                                await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留对端,本机版本另存为 ${copyRel}`);
+                            }
                             await doPull(rel, r);
                         } catch (e) {
                             if (isTransientSyncError(e)) throw e;
@@ -8796,12 +8942,14 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 plan(rel, "conflict", l, r, conflictChoice === "keepBoth" ? "首次同步:保留两者(本机留副本)" : "首次同步:保留云端");
                 if (!preview) {
                     try {
-                        const localBuf = await localFs.read(localRoot, rel);
-                        const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                        await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
-                        reserved.add(copyRel);
-                        report.conflictCopies.push(`${rel} → ${copyRel}`);
-                        await rememberDiscarded(rel, localBuf.dataBase64, l.size, `首次同步保留云端,本机版本另存为 ${copyRel}`);
+                        if (!isConflictCopyRel(rel)) {
+                            const localBuf = await localFs.read(localRoot, rel);
+                            const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
+                            reserved.add(copyRel);
+                            report.conflictCopies.push(`${rel} → ${copyRel}`);
+                            await rememberDiscarded(rel, localBuf.dataBase64, l.size, `首次同步保留云端,本机版本另存为 ${copyRel}`);
+                        }
                         await doPull(rel, r);
                     } catch (e) {
                         if (isTransientSyncError(e)) throw e;
@@ -8853,13 +9001,15 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         if ((conflictChoice === "keepRemote" || (conflictChoice === "keepBoth" && !pushable)) && pullable) {
             try {
-                // 保留云端:先把被舍弃的本机版本留一份副本,再拉云端覆盖原路径
-                const localBuf = await localFs.read(localRoot, rel);
-                const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
-                reserved.add(copyRel);
-                report.conflictCopies.push(`${rel} → ${copyRel}`);
-                await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留云端,本机版本另存为 ${copyRel}`);
+                // 保留云端:先把被舍弃的本机版本留一份副本,再拉云端覆盖原路径；已是冲突副本则不再套娃
+                if (!isConflictCopyRel(rel)) {
+                    const localBuf = await localFs.read(localRoot, rel);
+                    const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
+                    await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
+                    reserved.add(copyRel);
+                    report.conflictCopies.push(`${rel} → ${copyRel}`);
+                    await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留云端,本机版本另存为 ${copyRel}`);
+                }
                 await doPull(rel, r);
             } catch (e) {
                 if (isTransientSyncError(e)) throw e;
@@ -9162,6 +9312,8 @@ function lanRemoteFs(task: LanSyncTask, chunked = false, stignoreRules = ""): Re
 
 export interface LanSyncRunOptions {
     choices?: Record<string, SyncPlanChoice>;
+    /** 任务级冲突策略（逐项 choices 优先；缺省保持旧行为 keep-both） */
+    conflictStrategy?: ThreeWaySyncOptions["conflictStrategy"];
     signal?: AbortSignal;
     /** 同步前后留档钩子(版本回收站) */
     contentHooks?: SyncContentHooks;
@@ -9512,6 +9664,7 @@ async function runLanSyncTaskCore(
                 return configured;
             })(),
             choices: options?.choices,
+            conflictStrategy: options?.conflictStrategy,
             signal: options?.signal,
             contentHooks: options?.contentHooks,
             mirrorDeletes: task.mirrorDeletes === true,

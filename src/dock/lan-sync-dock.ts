@@ -571,7 +571,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         actions = `<button class="b3-button b3-button--text syfe-odsync__choice${isSkip ? " syfe-odsync__choice--on" : ""}" data-plan-toggle="${esc(item.path)}">${isSkip ? "恢复" : "跳过"}</button>`;
                     }
                     const hint = item.kind === "conflict" && !choice
-                        ? (t.direction === "pull" ? "默认:对端优先,本机版本留冲突副本" : "默认:本机优先,对端版本留冲突副本")
+                        ? (item.reason && /删除/.test(item.reason) ? item.reason : (t.direction === "pull" ? "默认:对端优先,本机版本留冲突副本" : "默认:本机优先,对端版本留冲突副本"))
                         : item.kind === "remoteDeleted" && !choice
                             ? "默认:保留本机文件"
                             : (item.reason || "");

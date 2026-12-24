@@ -261,6 +261,8 @@ export function cancelLanSyncTask(taskId: string): boolean {
 
 export interface LanSyncRunOptions {
     choices?: Record<string, SyncPlanChoice>;
+    /** 任务级冲突策略（逐项 choices 优先；缺省保持旧行为 keep-both） */
+    conflictStrategy?: "keep-both" | "smart-merge" | "local-wins" | "remote-wins" | "newer-wins" | "skip";
     signal?: AbortSignal;
     /** 触发方式,用于同步记录;默认手动。 */
     trigger?: LanSyncRunTrigger;
@@ -413,6 +415,7 @@ async function runLanSyncInDaemon(
         task,
         preview,
         choices: options?.choices,
+        conflictStrategy: options?.conflictStrategy,
         onlyPaths: options?.onlyPaths,
         forcePaths: options?.forcePaths,
         allowBulkDeletes: options?.allowBulkDeletes === true,
@@ -683,6 +686,7 @@ export async function runLanSync(
     try {
         const report = await runLanSyncTask(plugin, task, preview, publishProgress, {
             choices: options?.choices,
+            conflictStrategy: options?.conflictStrategy,
             onlyPaths: options?.onlyPaths,
             forcePaths: options?.forcePaths,
             allowBulkDeletes: options?.allowBulkDeletes === true,

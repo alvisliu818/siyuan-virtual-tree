@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
@@ -12708,7 +12708,13 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 同步执行入口(设置保存后命令面板/自动化/调试探针可用):按任务 id 跑一次同步,
     // 返回可读报告。preview=true 只算差异不动文件；receiveOnlyRevert / overrideRemote 对应
     // 仅拉取「还原本地更改」与仅推送「覆盖对端更改」。
-    async runLanSyncTaskById(id: string, preview = false, options?: {allowBulkDeletes?: boolean; receiveOnlyRevert?: boolean; overrideRemote?: boolean}): Promise<string> {
+    async runLanSyncTaskById(id: string, preview = false, options?: {
+        allowBulkDeletes?: boolean;
+        receiveOnlyRevert?: boolean;
+        overrideRemote?: boolean;
+        choices?: Record<string, SyncPlanChoice>;
+        conflictStrategy?: "keep-both" | "smart-merge" | "local-wins" | "remote-wins" | "newer-wins" | "skip";
+    }): Promise<string> {
         const task = parseLanSyncTasks(this.config.lanSyncTasks).find(t => t.id === id);
         if (!task) throw new Error(`没有局域网同步任务「${id}」`);
         const report = preview
@@ -12717,6 +12723,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 allowBulkDeletes: options?.allowBulkDeletes === true,
                 receiveOnlyRevert: options?.receiveOnlyRevert === true,
                 overrideRemote: options?.overrideRemote === true,
+                choices: options?.choices,
+                conflictStrategy: options?.conflictStrategy,
             });
         return formatLanSyncReport(report);
     }

@@ -1403,6 +1403,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         job.progress = msg;
                     }, {
                         choices: body?.choices,
+                        conflictStrategy: body?.conflictStrategy,
                         onlyPaths: Array.isArray(body?.onlyPaths) ? body.onlyPaths : undefined,
                         forcePaths: Array.isArray(body?.forcePaths) ? body.forcePaths : undefined,
                         allowBulkDeletes: body?.allowBulkDeletes === true,
