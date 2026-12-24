@@ -381,6 +381,10 @@ export interface EditorConfig {
     lanDiscoveryPort?: number;
     /** 局域网设备发现广播间隔秒（参考 Syncthing LocalAnnInterval；默认 5；1~300） */
     lanDiscoveryIntervalSec?: number;
+    /** 局域网同步事件审计日志开关（参考 Syncthing Options.AuditEnabled；默认关；把事件流逐行写入 JSONL，16MB 轮转） */
+    lanSyncAuditEnabled?: boolean;
+    /** 事件审计日志文件（参考 Syncthing Options.AuditFile；留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间） */
+    lanSyncAuditFile?: string;
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -971,6 +975,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanDiscoveryEnabled: true,       // 局域网 UDP 设备发现默认开启（参考 Syncthing 本地发现）
     lanDiscoveryPort: 39098,         // 局域网发现 UDP 端口（参考 Syncthing LocalAnnPort）
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）
+    lanSyncAuditEnabled: false,      // 同步事件审计日志默认关闭（参考 Syncthing AuditEnabled）
+    lanSyncAuditFile: "",            // 空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

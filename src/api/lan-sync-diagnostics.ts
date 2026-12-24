@@ -16,7 +16,7 @@ import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan
 import {lanSyncAgentStatus, parseAgentConfig} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {getLanDiscoverySettings, lanLocalIPv4} from "./lan-sync-discovery";
-import {formatLanSyncEvents, listLanSyncEvents} from "./lan-sync-events";
+import {formatLanSyncEvents, listLanSyncEvents, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
@@ -72,6 +72,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${getLanDiscoverySettings(plugin).enabled ? "开启" : "关闭"}`,
         `- UDP 端口:${getLanDiscoverySettings(plugin).port}`,
         `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
+        "",
+        "## 事件审计",
+        "",
+        `- 开关:${config.lanSyncAuditEnabled === true ? "开启" : "关闭"}（参考 Syncthing AuditEnabled）`,
+        `- 文件:${config.lanSyncAuditEnabled === true ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "(仅桌面端可用/未解析)") : "未启用"}`,
         "",
         "## 设备隧道(移动端 agent)",
         "",
@@ -151,7 +156,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect",
-    "lanDiscoveryEnabled",
+    "lanDiscoveryEnabled", "lanSyncAuditEnabled",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
@@ -162,6 +167,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
+    "lanSyncAuditFile",
 ]);
 
 type LanBackupParseResult = {
@@ -277,6 +283,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (LAN_BACKUP_STRING_KEYS.has(key) && typeof patch[key] !== "string") {
             throw new Error(`配置字段 ${key} 必须是字符串`);
+        }
+        if (key === "lanSyncAuditFile" && String(patch[key]).length > 1024) {
+            throw new Error("备份中的事件审计日志文件路径过长（最多 1024 字符）");
         }
         if (typeof patch[key] !== "string" && typeof patch[key] !== "number" && typeof patch[key] !== "boolean") {
             throw new Error(`配置字段 ${key} 类型无效`);
@@ -469,6 +478,12 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             recv: Math.max(0, Math.floor(Number(config.lanSyncMaxRecvKbps) || 0)),
         },
         discovery: getLanDiscoverySettings(plugin),
+        audit: {
+            enabled: config.lanSyncAuditEnabled === true,
+            file: config.lanSyncAuditEnabled === true
+                ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "")
+                : "",
+        },
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
             id: task.id,
             name: task.name,

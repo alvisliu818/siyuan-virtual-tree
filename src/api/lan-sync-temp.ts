@@ -327,6 +327,69 @@ function moveIntoPlaceAbs(partAbs: string, destAbs: string, overwrite: boolean, 
     }
 }
 
+/** 临时接收保留发送端 mtime（与同步传输一致；失败不影响文件落盘）。 */
+function applyTempMtimeAbs(fs: any, abs: string, mtimeMs?: number): void {
+    const mt = Number(mtimeMs);
+    if (!Number.isFinite(mt) || mt <= 0) return;
+    try {
+        fs.utimesSync(abs, new Date(mt), new Date(mt));
+    } catch { /* 忽略 */ }
+}
+
+async function applyTempMtimeShared(vpath: string, size: number, mtimeMs?: number): Promise<void> {
+    const mt = Number(mtimeMs);
+    if (!Number.isFinite(mt) || mt <= 0) return;
+    try {
+        // 零字节区间写只更新 mtime/长度声明，不改变已落盘内容；失败时保持原 mtime
+        await sharedWriteRange(vpath, Math.max(0, Math.floor(size)), new Uint8Array(0), mt);
+    } catch { /* 忽略 */ }
+}
+
+// 临时传送也受全局发送/接收限速约束（参考 Syncthing MaxSendKbps/MaxRecvKbps 对全部流量的语义）。
+// 令牌桶按完成时间预约：首个分片就等待，避免 4MB 大分片首片绕过限速。
+interface TempRateBucket {
+    kbps: number;
+    nextAt: number;
+}
+
+const tempFallbackRateBuckets: Record<"send" | "recv", TempRateBucket> = {
+    send: {kbps: 0, nextAt: 0},
+    recv: {kbps: 0, nextAt: 0},
+};
+const tempPluginRateBuckets = new WeakMap<object, Record<"send" | "recv", TempRateBucket>>();
+
+function tempRateBucketOf(plugin: any, dir: "send" | "recv"): TempRateBucket {
+    if (!plugin || (typeof plugin !== "object" && typeof plugin !== "function")) return tempFallbackRateBuckets[dir];
+    let pair = tempPluginRateBuckets.get(plugin);
+    if (!pair) {
+        pair = {send: {kbps: 0, nextAt: 0}, recv: {kbps: 0, nextAt: 0}};
+        tempPluginRateBuckets.set(plugin, pair);
+    }
+    return pair[dir];
+}
+
+async function throttleTempBytes(plugin: any, dir: "send" | "recv", bytes: number, signal?: AbortSignal): Promise<void> {
+    const raw = dir === "send" ? plugin?.config?.lanSyncMaxSendKbps : plugin?.config?.lanSyncMaxRecvKbps;
+    const kbps = Number(raw);
+    if (!(bytes > 0) || !Number.isFinite(kbps) || kbps <= 0) return;
+    const bucket = tempRateBucketOf(plugin, dir);
+    if (bucket.kbps !== kbps) {
+        bucket.kbps = kbps;
+        bucket.nextAt = 0;
+    }
+    const now = Date.now();
+    const finish = Math.max(now, bucket.nextAt) + (bytes / (kbps * 1024)) * 1000;
+    bucket.nextAt = finish;
+    while (Date.now() < finish) {
+        if (signal?.aborted) {
+            const err = new Error("已取消");
+            err.name = "AbortError";
+            throw err;
+        }
+        await new Promise<void>(resolve => setTimeout(resolve, Math.min(250, Math.max(1, finish - Date.now()))));
+    }
+}
+
 function tempView(state: LanTempIncomingState): LanTempTransferView {
     return {
         id: state.id,
@@ -767,6 +830,7 @@ export async function handleLanTempRequest(
                 return;
             }
             if (chunk.length > 0) {
+                await throttleTempBytes(plugin, "recv", chunk.length);
                 fs.mkdirSync(state.stagingDir, {recursive: true});
                 fs.appendFileSync(partAbs, chunk);
             }
@@ -784,6 +848,7 @@ export async function handleLanTempRequest(
                     if (!fs.existsSync(partAbs)) fs.writeFileSync(partAbs, Buffer.alloc(0));
                 }
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
+                applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs);
                 state.savedFiles.push({rel: dest.rel, path: dest.abs, size: entry.size});
                 state.doneFiles[index] = true;
                 fileDone = true;
@@ -1048,6 +1113,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 return {__status: 409, error: "分片偏移不一致", expectedOffset: currentSize, receivedBytes: state.receivedBytes};
             }
             if (chunk.length > 0) {
+                await throttleTempBytes(plugin, "recv", chunk.length);
                 await sharedMkdir(state.stagingDir);
                 await sharedWriteRange(partVPath, offset, chunk, 0);
             }
@@ -1069,6 +1135,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                     }
                 }
                 await moveIntoPlaceShared(partVPath, dest.vpath, dest.overwrite);
+                await applyTempMtimeShared(dest.vpath, entry.size, entry.mtimeMs);
                 state.savedFiles.push({rel: dest.rel, path: dest.vpath, size: entry.size});
                 state.doneFiles[index] = true;
                 fileDone = true;
@@ -1342,9 +1409,11 @@ export async function lanTempSendPaths(
                 sentPaths.push(local.absPath);
                 continue;
             }
+            const sendPlugin = (globalThis as any)?.syfePlugin;
             while (offset < size) {
                 checkAbort(opts.signal);
                 const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
+                await throttleTempBytes(sendPlugin, "send", length, opts.signal);
                 report({
                     stage: "uploading",
                     message: `发送 ${i + 1}/${totalFiles}: ${entry.rel}`,

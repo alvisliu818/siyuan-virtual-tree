@@ -378,7 +378,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {listLanSyncEvents} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup} from "./api/lan-sync-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
@@ -2266,6 +2266,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncProgressIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxSendKbpsInput?: HTMLInputElement;
     private lanSyncMaxRecvKbpsInput?: HTMLInputElement;
+    private lanSyncAuditEnabledInput?: HTMLInputElement;
+    private lanSyncAuditFileInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -2699,6 +2701,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         // 恢复的页签初始化,那时才知道开关就来不及了。
         try {
             this.config = await loadConfig(this);
+            configureLanSyncAudit({
+                enabled: this.config?.lanSyncAuditEnabled === true,
+                file: this.config?.lanSyncAuditFile,
+                workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+            });
             setGitExecutableOverride(getTimeMachineGitPath());
             setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
             configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
@@ -6693,6 +6700,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             window.setTimeout(() => this.promptBrowserConflict(), 4000);
         }
         this.config = await loadConfig(this);
+        configureLanSyncAudit({
+            enabled: this.config?.lanSyncAuditEnabled === true,
+            file: this.config?.lanSyncAuditFile,
+            workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+        });
         setGitExecutableOverride(getTimeMachineGitPath());
         configureLocalStateStorage(this);
         configureTrashStorage(this);
@@ -16342,6 +16354,20 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxRecvKbpsInput.placeholder = "0 = 不限";
         addRow("lanSync", "全局接收限速", "参考 Syncthing Android 全局 incomingRateLimit / Syncthing MaxRecvKbps：单位 KB/s（默认 0 = 不限）。任务里「接收限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxRecvKbpsInput);
 
+        this.lanSyncAuditEnabledInput = document.createElement("input");
+        this.lanSyncAuditEnabledInput.id = "syfe-ls-settings-audit-enabled";
+        this.lanSyncAuditEnabledInput.type = "checkbox";
+        this.lanSyncAuditEnabledInput.className = "b3-switch";
+        addRow("lanSync", "同步事件审计日志", "参考 Syncthing Options.AuditEnabled：默认关闭。开启后把局域网同步事件流（连接/断开、同步触发、失败、定时重扫、清理等）逐行追加为 JSONL；超过 16MB 自动轮转为 .1 备份；仅桌面端可写文件，浏览器/移动端自动忽略。审计写入失败不会影响同步", this.lanSyncAuditEnabledInput);
+
+        this.lanSyncAuditFileInput = document.createElement("input");
+        this.lanSyncAuditFileInput.id = "syfe-ls-settings-audit-file";
+        this.lanSyncAuditFileInput.type = "text";
+        this.lanSyncAuditFileInput.className = "b3-text-field";
+        this.lanSyncAuditFileInput.style.width = "360px";
+        this.lanSyncAuditFileInput.placeholder = "留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl";
+        addRow("lanSync", "事件审计日志文件", "参考 Syncthing Options.AuditFile：留空使用工作空间 external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -17033,6 +17059,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawRecv = this.config.lanSyncMaxRecvKbps;
             this.lanSyncMaxRecvKbpsInput.value = rawRecv === undefined || rawRecv === null ? "0" : String(rawRecv);
         }
+        if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
+        if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -17768,6 +17796,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const n = Number(raw);
                 return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
             })(),
+            lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
+            lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
@@ -17959,6 +17989,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             // 环境扫描失败不影响其他设置保存
         }
         await saveConfig(this, this.config);
+        configureLanSyncAudit({
+            enabled: this.config.lanSyncAuditEnabled === true,
+            file: this.config.lanSyncAuditFile,
+            workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+        });
         setGitExecutableOverride(getTimeMachineGitPath());
         if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {
             const cleared = await clearAllImageAiCache(this);

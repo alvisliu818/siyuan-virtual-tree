@@ -438,6 +438,8 @@ async function runLanSyncInDaemon(
         lanSyncProgressIntervalSec: plugin.config?.lanSyncProgressIntervalSec,
         lanSyncMaxSendKbps: plugin.config?.lanSyncMaxSendKbps,
         lanSyncMaxRecvKbps: plugin.config?.lanSyncMaxRecvKbps,
+        lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
+        lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);

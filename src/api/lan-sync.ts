@@ -1472,6 +1472,12 @@ function serverRoots(plugin?: PluginWithConfig): Array<{id: string; name: string
     return out;
 }
 
+/** 服务端写入时按所属任务解析最小磁盘余量（参考 Syncthing MinDiskFree：本端任务配置在接收对端推送时同样生效）。 */
+function serverDiskMarginBytes(plugin: any, rootId: string, abs: string): number {
+    const task = parseLanSyncTasks(plugin?.config?.lanSyncTasks).find(t => t.id === rootId);
+    return resolveLanMinDiskFreeBytes(task?.minDiskFreeMb, abs);
+}
+
 function lanCorsHeaders(): Record<string, string> {
     return {
         "Access-Control-Allow-Origin": "*",
@@ -2490,7 +2496,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
                 return;
             }
-            ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘");
+            ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", serverDiskMarginBytes(plugin, rootId, abs));
             const buf = await readBody(req);
             if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
             else await withFsTimeout(f.promises.appendFile(tmp, buf), 60000, rel);
@@ -2547,9 +2553,9 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
             // 参考 Syncthing DisableFsync：默认在 rename 前 fsync 临时文件；任务显式关闭时跳过
-            const writeTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks)
-                .find(t => t.id === String(body.rootId || ""));
+            const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
             const disableFsync = writeTask?.disableFsync === true;
+            const writeDiskMargin = resolveLanMinDiskFreeBytes(writeTask?.minDiskFreeMb, abs);
             const nreq = reqNode();
             const f = nreq("fs");
             const pathMod = nreq("path");
@@ -2577,8 +2583,8 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
                     return;
                 }
-                // 写盘前先确认对端磁盘空间,别把服务端磁盘写满
-                ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘");
+                // 写盘前先确认对端磁盘空间,别把服务端磁盘写满（按接收任务的 MinDiskFree 配置，含百分比/自定义值）
+                ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", writeDiskMargin);
                 const buf = Buffer.from(String(body.data || ""), "base64");
                 if (cur === 0) f.writeFileSync(tmp, buf);
                 else f.appendFileSync(tmp, buf);
@@ -2612,6 +2618,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 return;
             }
             const buf = Buffer.from(String(body.data || ""), "base64");
+            ensureDiskSpace(pathMod.dirname(full), buf.length, "同步目录所在磁盘", writeDiskMargin);
             // Syncthing 式原子写:先写同目录临时文件(沿用协议跳过扫描的 .lansync-part- 前缀),
             // 再 rename 覆盖;Windows 目标被占用时退化为直接覆盖,任何失败都清理临时文件。
             const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
