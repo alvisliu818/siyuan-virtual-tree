@@ -678,7 +678,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     // 圆点颜色和文字颜色同源:完成=绿,校验失败=橙,失败=红,避免文字/圆点再出现矛盾色
                     const dotShown = busy ? "running" : stateTone === "done" ? "done" : stateTone === "warn" ? "paused" : stateTone === "error" ? "error" : phaseShown;
                     const stateText = incomingActive
-                        ? `同步中 · 接收 ${incoming!.rel || "文件"}${incoming!.files ? ` · 已接收 ${incoming!.files} 个` : ""}`
+                        ? (incoming!.total && incoming!.current
+                            ? `同步中 ${incoming!.current}/${incoming!.total}${incoming!.rel ? `：${incoming!.rel}` : ""}`
+                            : `同步中 · 接收 ${incoming!.rel || "文件"}${incoming!.files ? ` · 已接收 ${incoming!.files} 个` : ""}`)
                         : drRunning
                             ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
                             : dr?.error

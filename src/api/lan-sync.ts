@@ -52,7 +52,8 @@ import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
 import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
-import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
+import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
+import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
@@ -1859,6 +1860,93 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     json(res, 404, {error: "未知端点"});
 }
 
+// 后台 daemon 负责真正跑同步并持有「x/y」进度;agent 共享根(手机)自己没有任务运行态,
+// 由服务端轮询 daemon 状态后经隧道转发给 agent,让对端也能显示 41441/80507 这种进度。
+let agentProgressTimer: any = null;
+let agentProgressPolling = false;
+const agentProgressLast = new Map<string, {sig: string; at: number}>();
+const agentProgressSeen = new Set<string>();
+
+function stopAgentProgressBridge(): void {
+    if (agentProgressTimer) {
+        clearInterval(agentProgressTimer);
+        agentProgressTimer = null;
+    }
+    agentProgressPolling = false;
+    agentProgressLast.clear();
+    agentProgressSeen.clear();
+}
+
+function startAgentProgressBridge(plugin: PluginWithConfig): void {
+    stopAgentProgressBridge();
+    agentProgressTimer = setInterval(() => {
+        void pollAgentProgressBridge(plugin);
+    }, 1000);
+    try { agentProgressTimer?.unref?.(); } catch { /* 忽略 */ }
+}
+
+async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> {
+    if (agentProgressPolling) return;
+    if (!agentRootsAll().length) return;
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
+        .filter(t => String(t.remoteRootId || "").startsWith("agent:"));
+    if (!tasks.length) return;
+    const info = readDaemonInfo();
+    if (!info?.port || !info?.token) return;
+    agentProgressPolling = true;
+    try {
+        for (const task of tasks) {
+            const rootId = String(task.remoteRootId || "");
+            if (!findAgentForRoot(rootId)) continue;
+            let job: any = null;
+            try {
+                const ctrl = new AbortController();
+                const timer = setTimeout(() => ctrl.abort(), 1500);
+                let resp: any;
+                try {
+                    resp = await fetch(`http://127.0.0.1:${info.port}/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {
+                        headers: {"x-syfe-token": info.token},
+                        signal: ctrl.signal,
+                    });
+                } finally {
+                    clearTimeout(timer);
+                }
+                if (!resp.ok) continue;
+                const data = await resp.json() as any;
+                job = data?.job || null;
+            } catch {
+                // daemon 暂时不可达:保留上一次手机端状态,等下一轮
+                continue;
+            }
+            const progress = String(job?.progress || "");
+            const m = /^同步中\s+(\d+)\/(\d+)：(.*)$/.exec(progress);
+            if (job && !job.done && !job.error && m) {
+                const current = Number(m[1]) || 0;
+                const total = Number(m[2]) || 0;
+                if (total <= 0 || current <= 0) continue;
+                const rel = m[3] || "";
+                const sig = `${current}/${total}|${rel}`;
+                const prev = agentProgressLast.get(rootId);
+                const now = Date.now();
+                // 相同进度每 5 秒补发一次:刷新手机端活跃时间,也让重连后的 agent 尽快恢复显示
+                if (prev && prev.sig === sig && now - prev.at < 5000) continue;
+                agentProgressLast.set(rootId, {sig, at: now});
+                agentProgressSeen.add(rootId);
+                sendAgentProgress(rootId, {current, total, rel});
+                continue;
+            }
+            if (!job || job.done || job.error) {
+                if (agentProgressSeen.delete(rootId)) {
+                    agentProgressLast.delete(rootId);
+                    sendAgentProgress(rootId, {final: true});
+                }
+            }
+        }
+    } finally {
+        agentProgressPolling = false;
+    }
+}
+
 // 启动服务端(幂等:已运行先停再起)。失败抛错(端口占用等),调用方提示。
 export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (!isNativeFsAvailable()) {
@@ -1925,6 +2013,7 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     rootRevisions.clear();
     setLanDiscoveryAdvertise(port);
     watchServerRoots(plugin);
+    startAgentProgressBridge(plugin);
     recordLanSyncEvent({
         source: "server",
         kind: "server",
@@ -1934,6 +2023,7 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
 }
 
 export function stopLanSyncServer(): void {
+    stopAgentProgressBridge();
     stopLanRevisionSockets();
     resetLanTempState();
     if (server) {

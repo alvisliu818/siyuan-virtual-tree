@@ -517,6 +517,9 @@ export interface LanAgentIncomingActivity {
     updatedAt: number;
     rel: string;
     files: number;
+    /** 对端同步引擎报告的总条目数与当前处理到第几条(1-based);旧版对端不传时缺省 */
+    current?: number;
+    total?: number;
 }
 
 const AGENT_INCOMING_IDLE_MS = 30_000;
@@ -573,10 +576,48 @@ export function getLanAgentIncomingActivity(taskId: string, now = Date.now()): L
     return a;
 }
 
+function clearAgentIncomingActivityForRoot(rootId: string): void {
+    const taskId = agentTaskIdFromRoot(rootId);
+    if (!taskId || !agentIncomingActivity.delete(taskId)) return;
+    notifyLanSyncUiState();
+}
+
+function noteAgentIncomingProgress(rootId: string, msg: any): void {
+    const taskId = agentTaskIdFromRoot(rootId);
+    const total = Math.max(0, Math.floor(Number(msg?.total) || 0));
+    const current = Math.max(0, Math.floor(Number(msg?.current) || 0));
+    if (!taskId || total <= 0 || current <= 0) return;
+    const now = Date.now();
+    pruneAgentIncomingActivity(now);
+    const prev = agentIncomingActivity.get(taskId);
+    const active = prev && now - prev.updatedAt <= AGENT_INCOMING_IDLE_MS ? prev : undefined;
+    const next: LanAgentIncomingActivity = active
+        ? {...active, updatedAt: now}
+        : {taskId, startedAt: now, updatedAt: now, rel: "", files: 0};
+    next.current = Math.min(current, total);
+    next.total = total;
+    const rel = String(msg?.rel || "");
+    if (rel) next.rel = rel;
+    const started = !active;
+    agentIncomingActivity.set(taskId, next);
+    if (started) notifyLanSyncUiState();
+}
+
 function clearAgentIncomingActivity(): void {
     if (!agentIncomingActivity.size) return;
     agentIncomingActivity.clear();
     notifyLanSyncUiState();
+}
+
+/** server → agent:把同步引擎的「x/y」进度经隧道推给共享根所在设备。 */
+export function sendAgentProgress(rootId: string, p: {current?: number; total?: number; rel?: string; final?: boolean}): void {
+    const agent = findAgentForRoot(rootId);
+    if (!agent || !agent.conn.alive) return;
+    try {
+        agent.conn.sendText(JSON.stringify({type: "progress", rootId, ...p}));
+    } catch {
+        // 进度推送失败不影响同步本身
+    }
 }
 
 // 候选地址全部失败后,在后台按当前网段扫同一令牌的服务端;切网/DHCP 换 IP 时能自己找回来。
@@ -845,6 +886,12 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             }
             if (msg.type === "synced" && runtime) {
                 void runtime.onRemoteSynced?.(String(msg.rootId || ""), Number(msg.ts) || Date.now());
+                return;
+            }
+            if (msg.type === "progress") {
+                const rootId = String(msg.rootId || "");
+                if (msg.final === true) clearAgentIncomingActivityForRoot(rootId);
+                else noteAgentIncomingProgress(rootId, msg);
                 return;
             }
             if (msg.type !== "req" || !runtime) return;
