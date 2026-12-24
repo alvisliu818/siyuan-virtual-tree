@@ -36,6 +36,8 @@ export interface VirtualFolderGroup {
 export interface VirtualFolderSettings {
     parentProps: string[];
     childProps: string[];
+    /** 父文档用于提供父级标识值的属性名（默认 tags）：子文档 parent 值可匹配父文档这些属性的值 */
+    parentKeyProps: string[];
     showAliases: boolean;
     relatedOnly: boolean;
     viewStyle: VirtualViewStyle;
@@ -154,6 +156,7 @@ export interface VirtualFolderGraph {
 export interface VirtualFolderPatch {
     parentProps?: string[];
     childProps?: string[];
+    parentKeyProps?: string[];
     showAliases?: boolean;
     relatedOnly?: boolean;
     viewStyle?: VirtualViewStyle;
@@ -204,6 +207,7 @@ export interface VirtualFolderPatch {
 
 const DEFAULT_PARENT_PROPS = ["parent", "parents", "up", "父级"];
 const DEFAULT_CHILD_PROPS = ["children", "child", "子级"];
+const DEFAULT_PARENT_KEY_PROPS = ["tags"];
 const DEFAULT_MAX_DOCS = 5000;
 const DEFAULT_BAR_HOVER_DELAY_MS = 500;
 
@@ -228,6 +232,15 @@ function splitList(value: unknown, fallback: string[]): string[] {
     }
     const out = asString(value).split(/[,，;；\n]+/).map(v => v.trim()).filter(Boolean);
     return out.length ? out : fallback.slice();
+}
+
+/** 与 splitList 相同，但允许显式留空表示不启用（仅 undefined/null 使用默认值）。 */
+function splitOptionalList(value: unknown, fallback: string[]): string[] {
+    if (value === undefined || value === null) return fallback.slice();
+    if (Array.isArray(value)) {
+        return value.map(v => asString(v).trim()).filter(Boolean);
+    }
+    return asString(value).split(/[,，;；\n]+/).map(v => v.trim()).filter(Boolean);
 }
 
 function sqlStr(value: string): string {
@@ -462,6 +475,7 @@ export function readVirtualFolderSettings(plugin?: any): VirtualFolderSettings {
     return {
         parentProps: splitList(configValue(plugin, "abstractFolderParentProps"), DEFAULT_PARENT_PROPS),
         childProps: splitList(configValue(plugin, "abstractFolderChildProps"), DEFAULT_CHILD_PROPS),
+        parentKeyProps: splitOptionalList(configValue(plugin, "abstractFolderParentKeyProps"), DEFAULT_PARENT_KEY_PROPS),
         showAliases: configValue(plugin, "abstractFolderShowAliases") !== false,
         relatedOnly: configValue(plugin, "abstractFolderRelatedOnly") !== false,
         viewStyle,
@@ -524,6 +538,7 @@ export async function saveVirtualFolderSettings(plugin: any, patch: VirtualFolde
     const next: Record<string, unknown> = {...(plugin?.config || {})};
     if (patch.parentProps) next.abstractFolderParentProps = patch.parentProps.join(",");
     if (patch.childProps) next.abstractFolderChildProps = patch.childProps.join(",");
+    if (patch.parentKeyProps !== undefined) next.abstractFolderParentKeyProps = patch.parentKeyProps.join(",");
     if (patch.showAliases !== undefined) next.abstractFolderShowAliases = patch.showAliases;
     if (patch.relatedOnly !== undefined) next.abstractFolderRelatedOnly = patch.relatedOnly;
     if (patch.viewStyle !== undefined) next.abstractFolderViewStyle = patch.viewStyle;
@@ -590,6 +605,7 @@ export function virtualFolderPaletteColor(palette: VirtualFolderSettings["rainbo
 const VIRTUAL_FOLDER_CONFIG_DEFAULTS: Record<string, unknown> = {
     abstractFolderParentProps: "parent,parents,up,父级",
     abstractFolderChildProps: "children,child,子级",
+    abstractFolderParentKeyProps: "tags",
     abstractFolderShowAliases: true,
     abstractFolderRelatedOnly: true,
     abstractFolderViewStyle: "tree",
@@ -672,6 +688,7 @@ export function buildVirtualFolderDiagnostics(
         settings: {
             parentProps: settings.parentProps,
             childProps: settings.childProps,
+            parentKeyProps: settings.parentKeyProps,
             showAliases: settings.showAliases,
             relatedOnly: settings.relatedOnly,
             viewStyle: settings.viewStyle,
@@ -798,16 +815,74 @@ function docTitle(row: Record<string, any>): string {
     return asString(row.content || row.name || pathTail(row.hpath) || row.id).trim() || asString(row.id);
 }
 
-function buildIndexes(nodes: Map<string, VirtualFolderNode>): {
+/** 标签匹配键：去掉首尾 #、引号/括号与空白并忽略大小写，兼容 #标签# / ["标签"] 等写法。 */
+function normalizeTagKey(value: unknown): string {
+    return asString(value)
+        .trim()
+        .replace(/^[\[\]{}"'\s]+|[\[\]{}"'\s]+$/g, "")
+        .replace(/^#+|#+$/g, "")
+        .trim()
+        .toLowerCase();
+}
+
+function nodeParentKeys(node: VirtualFolderNode, parentKeyProps: string[]): string[] {
+    const out = new Set<string>();
+    const add = (raw: unknown) => {
+        const key = normalizeTagKey(raw);
+        if (key) out.add(key);
+    };
+    for (const field of parentKeyProps || []) {
+        const fieldName = asString(field).trim();
+        if (!fieldName) continue;
+        const bare = fieldName.startsWith("custom-") ? fieldName.slice(7) : fieldName;
+        const lower = bare.toLowerCase();
+        if (lower === "title") add(node.title);
+        if (lower === "name") add(node.name);
+        if (lower === "alias" || lower === "aliases") {
+            for (const alias of node.alias || []) add(alias);
+        }
+        if (lower === "tags" || lower === "tag") {
+            for (const tag of node.tags || []) add(tag);
+        }
+        // 兼容 built-in 属性（tags/alias 等）与 custom-* 自定义属性
+        const candidates = fieldName.startsWith("custom-")
+            ? [fieldName]
+            : [fieldName, `custom-${fieldName}`];
+        for (const key of candidates) {
+            const raw = node.attrs[key];
+            if (!raw) continue;
+            for (const ref of extractTargetRefs(raw)) {
+                add(ref.target);
+                if (ref.label) add(ref.label);
+            }
+            for (const part of splitAliases(raw)) {
+                add(part);
+                // #标签A# #标签B# 这种空格分隔的标签串进一步拆开
+                const hashes = part.match(/#[^#]+#/g);
+                if (hashes && hashes.length > 1) {
+                    for (const h of hashes) add(h);
+                }
+            }
+        }
+    }
+    return [...out];
+}
+
+function buildIndexes(
+    nodes: Map<string, VirtualFolderNode>,
+    parentKeyProps: string[],
+): {
     byPath: Map<string, string>;
     byTitle: Map<string, string[]>;
     byAlias: Map<string, string[]>;
     byName: Map<string, string[]>;
+    byParentKey: Map<string, string[]>;
 } {
     const byPath = new Map<string, string>();
     const byTitle = new Map<string, string[]>();
     const byAlias = new Map<string, string[]>();
     const byName = new Map<string, string[]>();
+    const byParentKey = new Map<string, string[]>();
     const add = (map: Map<string, string[]>, key: string, id: string) => {
         const k = asString(key).trim().toLowerCase();
         if (!k) return;
@@ -826,8 +901,9 @@ function buildIndexes(nodes: Map<string, VirtualFolderNode>): {
         add(byName, node.name, node.id);
         const stem = node.name.replace(/\.sy$/i, "");
         if (stem !== node.name) add(byName, stem, node.id);
+        for (const key of nodeParentKeys(node, parentKeyProps)) add(byParentKey, key, node.id);
     }
-    return {byPath, byTitle, byAlias, byName};
+    return {byPath, byTitle, byAlias, byName, byParentKey};
 }
 
 function resolveRef(
@@ -853,6 +929,13 @@ function resolveRef(
     if (aliasHits.length === 1) return aliasHits[0];
     const nameHits = indexes.byName.get(target.toLowerCase()) || [];
     if (nameHits.length === 1) return nameHits[0];
+    // 父文档指定属性的值可作为父级标识（默认 tags）：子文档父级属性值匹配父文档这些属性的值时挂到该父文档下；
+    // 多个父文档匹配同一值时无法唯一确定，不猜测。
+    const parentKey = normalizeTagKey(target);
+    if (parentKey) {
+        const keyHits = (indexes.byParentKey.get(parentKey) || []).filter(id => id !== fromId);
+        if (keyHits.length === 1) return keyHits[0];
+    }
     // 多候选时按标题精确匹配，仍不唯一就不猜。
     return null;
 }
@@ -989,7 +1072,7 @@ export async function scanSiYuanVirtualFolderGraph(plugin?: any): Promise<Virtua
             children: [],
         });
     }
-    const indexes = buildIndexes(nodes);
+    const indexes = buildIndexes(nodes, settings.parentKeyProps);
     const edgeMap = new Map<string, VirtualFolderEdge>();
     const unresolved: VirtualUnresolvedRef[] = [];
 

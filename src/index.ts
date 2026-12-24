@@ -2388,6 +2388,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mountTreePropertyMountInput?: HTMLInputElement;
     private mountTreePropertyParentPropsInput?: HTMLInputElement;
     private mountTreePropertyChildPropsInput?: HTMLInputElement;
+    private mountTreePropertyKeyPropsInput?: HTMLInputElement;
     private mountTreeCustomPopupInput?: HTMLInputElement;
     private mountTreeHoverPreviewInput?: HTMLInputElement;
     private mountTreeHoverPreviewContentInput?: HTMLInputElement;
@@ -14792,19 +14793,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreePropertyMountInput = document.createElement("input");
         this.mountTreePropertyMountInput.type = "checkbox";
         this.mountTreePropertyMountInput.className = "b3-switch";
-        addRow("virtualTree", "属性挂载", "文档自定义属性(如 parent)指向其他文档时，在「虚拟文档树」里把那篇文档额外挂到父文档名下作为子行显示；文档真实位置不动、原位置仍保留；可逐级嵌套，成环的文档保持原位", this.mountTreePropertyMountInput);
+        addRow("virtualTree", "属性挂载", "文档自定义属性(如 parent)指向父文档，或用父文档的 tags 等属性值匹配时，在「虚拟文档树」里把那篇文档额外挂到父文档名下作为子行显示；文档真实位置不动、原位置仍保留；可逐级嵌套，成环的文档保持原位。虚拟文档树工具栏也有快捷开关", this.mountTreePropertyMountInput);
 
         this.mountTreePropertyParentPropsInput = document.createElement("input");
         this.mountTreePropertyParentPropsInput.className = "b3-text-field";
         this.mountTreePropertyParentPropsInput.type = "text";
         this.mountTreePropertyParentPropsInput.placeholder = "parent,parents,up,父级";
-        addRow("virtualTree", "属性挂载:父级属性名", "逗号分隔的属性名列表；文档这些属性指向父文档(支持块 ID、siyuan:// 链接、文档标题或路径)", this.mountTreePropertyParentPropsInput);
+        addRow("virtualTree", "属性挂载:父级属性名", "逗号分隔的属性名列表；文档这些属性指向父文档(支持块 ID、siyuan:// 链接、文档标题/路径，或匹配父文档的父级标识属性值)", this.mountTreePropertyParentPropsInput);
 
         this.mountTreePropertyChildPropsInput = document.createElement("input");
         this.mountTreePropertyChildPropsInput.className = "b3-text-field";
         this.mountTreePropertyChildPropsInput.type = "text";
         this.mountTreePropertyChildPropsInput.placeholder = "children,child,子级";
         addRow("virtualTree", "属性挂载:子级属性名", "逗号分隔的属性名列表；文档这些属性指向子文档(反向建立属性挂载关系)", this.mountTreePropertyChildPropsInput);
+
+        this.mountTreePropertyKeyPropsInput = document.createElement("input");
+        this.mountTreePropertyKeyPropsInput.className = "b3-text-field";
+        this.mountTreePropertyKeyPropsInput.type = "text";
+        this.mountTreePropertyKeyPropsInput.placeholder = "tags";
+        addRow("virtualTree", "属性挂载:父级标识属性名", "逗号分隔的父文档属性名列表(默认 tags)；子文档父级属性值匹配父文档这些属性的值时挂到该父文档下(如父文档 tags 为 项目A、子文档 parent 为 项目A)；支持 tags/title/alias/name 或自定义属性名；留空则只按块 ID、链接、标题、路径挂载", this.mountTreePropertyKeyPropsInput);
 
         this.mountTreeCustomPopupInput = document.createElement("input");
         this.mountTreeCustomPopupInput.type = "checkbox";
@@ -16733,6 +16740,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreePropertyMountInput) this.mountTreePropertyMountInput.checked = this.config.mountTreePropertyMount !== false;
         if (this.mountTreePropertyParentPropsInput) this.mountTreePropertyParentPropsInput.value = this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps;
         if (this.mountTreePropertyChildPropsInput) this.mountTreePropertyChildPropsInput.value = this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps;
+        if (this.mountTreePropertyKeyPropsInput) this.mountTreePropertyKeyPropsInput.value = this.config.abstractFolderParentKeyProps ?? DEFAULT_CONFIG.abstractFolderParentKeyProps;
         if (this.mountTreeCustomPopupInput) this.mountTreeCustomPopupInput.checked = this.config.mountTreeCustomPopup === true;
         if (this.mountTreeHoverPreviewInput) this.mountTreeHoverPreviewInput.checked = this.config.mountTreeHoverPreview !== false;
         if (this.mountTreeHoverPreviewContentInput) this.mountTreeHoverPreviewContentInput.checked = this.config.mountTreeHoverPreviewContent === true;
@@ -17421,6 +17429,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             abstractFolderChildProps: this.mountTreePropertyChildPropsInput
                 ? ((this.mountTreePropertyChildPropsInput.value || "").trim() || DEFAULT_CONFIG.abstractFolderChildProps)
                 : (this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps),
+            abstractFolderParentKeyProps: this.mountTreePropertyKeyPropsInput
+                ? (this.mountTreePropertyKeyPropsInput.value || "").trim()
+                : (this.config.abstractFolderParentKeyProps ?? DEFAULT_CONFIG.abstractFolderParentKeyProps),
             mountTreePropertyMount: this.mountTreePropertyMountInput
                 ? this.mountTreePropertyMountInput.checked
                 : (this.config.mountTreePropertyMount !== false),

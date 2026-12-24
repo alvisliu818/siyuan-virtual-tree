@@ -1730,6 +1730,10 @@ export function mountAbstractFolderPanel(
                     <label class="syfe-afolder-settings__row"><span>子级属性名</span>
                         <input class="b3-text-field" id="af-settings-children" value="${esc(settings.childProps.join(","))}" placeholder="children,child,子级">
                     </label>
+                    <label class="syfe-afolder-settings__row"><span>父级标识属性名</span>
+                        <input class="b3-text-field" id="af-settings-keys" value="${esc((settings.parentKeyProps || []).join(","))}" placeholder="tags">
+                    </label>
+                    <div class="syfe-afolder-settings__hint">父级标识属性名：子文档父级属性值可匹配父文档这些属性的值（默认 tags，如父文档 tags 为 项目A、子文档 parent 为 项目A）；支持 tags/title/alias/name 或自定义属性名，留空关闭按属性值匹配。</div>
                 </div>
                 <div class="syfe-afolder-settings__section">
                     <h4>显示</h4>
@@ -1852,6 +1856,7 @@ export function mountAbstractFolderPanel(
         const el = dialogSettings.element;
         const parentInput = el.querySelector("#af-settings-parents") as HTMLInputElement;
         const childInput = el.querySelector("#af-settings-children") as HTMLInputElement;
+        const keyInput = el.querySelector("#af-settings-keys") as HTMLInputElement;
         const viewSelect = el.querySelector("#af-settings-view") as HTMLSelectElement;
         const sortSelect = el.querySelector("#af-settings-sort") as HTMLSelectElement;
         const orderSelect = el.querySelector("#af-settings-order") as HTMLSelectElement;
@@ -1971,6 +1976,7 @@ export function mountAbstractFolderPanel(
                 const patch: VirtualFolderPatch = {
                     parentProps: splitText(parentInput.value, ["parent", "parents", "up", "父级"]),
                     childProps: splitText(childInput.value, ["children", "child", "子级"]),
+                    parentKeyProps: splitText(keyInput.value, []),
                     showAliases: aliases.checked,
                     relatedOnly: related.checked,
                     viewStyle: viewSelect.value === "column" ? "column" : "tree",

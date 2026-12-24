@@ -402,6 +402,7 @@ export interface EditorConfig {
     // 虚拟文件夹（Abstract Folder 思源移植）：父子关系属性、视图、排序与分组
     abstractFolderParentProps: string;   // 父级属性名，逗号分隔；写入时自动 custom-
     abstractFolderChildProps: string;    // 子级属性名，逗号分隔
+    abstractFolderParentKeyProps: string; // 父级标识属性名（默认 tags）：子文档父级属性值匹配父文档这些属性的值
     abstractFolderShowAliases: boolean;  // 优先显示别名
     abstractFolderRelatedOnly: boolean;  // 默认只显示有父子关系的文档
     abstractFolderViewStyle: "tree" | "column";
@@ -974,6 +975,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 虚拟文件夹(Abstract Folder 移植)默认值
     abstractFolderParentProps: "parent,parents,up,父级",
     abstractFolderChildProps: "children,child,子级",
+    abstractFolderParentKeyProps: "tags",
     abstractFolderShowAliases: true,
     abstractFolderRelatedOnly: true,
     abstractFolderViewStyle: "tree",
