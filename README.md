@@ -15,7 +15,7 @@
 ### 文件与编辑器
 
 - 多页签、分屏与分离窗口；支持 Markdown（CM6 / Vditor / 结构化）、代码（Monaco）、Notebook、纯文本、终端、Excalidraw、Draw.io、Canvas。
-- 图片、音视频、PDF、Office 预览与标注；可选接入 OnlyOffice Document Server 完整编辑；支持附件元数据笔记、批量导入附件、代码块运行、代码符号导航与链接、HTML/Markdown 导出；HTML 文件右键「用浏览器打开」可选择本机 Edge / 火狐 / Chrome 或插件内浏览器打开。
+- 图片、音视频、PDF、Office 预览与标注；可选接入 OnlyOffice Document Server 完整编辑；支持附件元数据笔记、批量导入附件、代码块运行、代码符号导航与链接、HTML/Markdown 导出；HTML 文件右键「用浏览器打开」可选择本机 Edge / Firefox / Chrome 或插件内浏览器打开。
 
 ### 搜索与导航
 

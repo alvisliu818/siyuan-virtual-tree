@@ -1824,7 +1824,7 @@ export function showFileTreeMenu(
    submenu: openWith,
     });
 
-    // HTML 文件:直接用指定浏览器打开(支持系统 Edge / 火狐 / Chrome / 插件内浏览器)
+    // HTML 文件:直接用指定浏览器打开(支持系统 Edge / Firefox / Chrome / 插件内浏览器)
     if (!isDir && !mobile && /\.html?$/i.test(path) && !isRemotePath(path) && !isVirtualPath(path)) {
         menu.addItem({
             icon: "iconOpenWindow",
@@ -1837,7 +1837,7 @@ export function showFileTreeMenu(
                 },
                 {
                     icon: "iconOpen",
-                    label: "用火狐打开",
+                    label: "用Firefox打开",
                     click: () => runExternal(() => openWithExternalBrowser(path, "firefox")),
                 },
                 {
