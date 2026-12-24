@@ -677,12 +677,23 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const stateTone = phaseShown === "error" ? "error" : phaseShown === "done" ? (verifyFailed ? "warn" : "done") : "";
                     // 圆点颜色和文字颜色同源:完成=绿,校验失败=橙,失败=红,避免文字/圆点再出现矛盾色
                     const dotShown = busy ? "running" : stateTone === "done" ? "done" : stateTone === "warn" ? "paused" : stateTone === "error" ? "error" : phaseShown;
+                    // 对端同步引擎的进度文本以「对端」为视角(手机就是它的对端),
+                    // 在移动端展示时换成手机视角的措辞,避免出现「扫描对端」这种看起来自己在扫描自己的文案。
+                    const rawIncomingProgress = String(incoming?.progress || "").trim();
+                    const incomingProgress = rawIncomingProgress
+                        ? (() => {
+                            const translated = rawIncomingProgress
+                                .replace(/^扫描对端/, "对端扫描本机")
+                                .replace(/^推送\s+/, "接收 ")
+                                .replace(/^拉取\s+/, "对端拉取 ");
+                            return translated.startsWith("同步中") ? translated : `同步中 · ${translated}`;
+                        })()
+                        : "";
                     const stateText = incomingActive
-                        ? (incoming!.progress
-                            ? (incoming!.progress.startsWith("同步中") ? incoming!.progress : `同步中 · ${incoming!.progress}`)
-                            : incoming!.total && incoming!.current
+                        ? (incomingProgress
+                            || (incoming!.total && incoming!.current
                                 ? `同步中 ${incoming!.current}/${incoming!.total}${incoming!.rel ? `：${incoming!.rel}` : ""}`
-                                : `同步中 · 接收 ${incoming!.rel || "文件"}${incoming!.files ? ` · 已接收 ${incoming!.files} 个` : ""}`)
+                                : `同步中 · 接收 ${incoming!.rel || "文件"}${incoming!.files ? ` · 已接收 ${incoming!.files} 个` : ""}`))
                         : drRunning
                             ? `同步中 · ${dr?.progress || "准备中…"}（后台进程）`
                             : dr?.error
