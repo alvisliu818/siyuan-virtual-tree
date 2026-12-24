@@ -336,7 +336,7 @@ export async function waitAgentWritable(agent: AgentEntry, limitBytes: number, t
     }
 }
 
-function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string): void {
+function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>): void {
     let msg: any;
     try {
         msg = JSON.parse(text);
@@ -381,11 +381,30 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string)
         clearTimeout(p.timer);
         if (msg.ok) p.resolve(msg.result);
         else p.reject(new Error(String(msg.error || "agent 执行失败")));
+        return;
+    }
+    // 移动端主动拉取对端同步进度:桌面窗口最小化/后台时渲染进程定时器会被节流,
+    // 由手机端按需发起查询(WS 消息不受后台定时器节流影响)才能持续拿到「同步中 x/y」。
+    if (msg.type === "progressQuery" && typeof msg.rootId === "string" && onProgressQuery) {
+        const localRootId = String(msg.rootId || "");
+        if (!localRootId) return;
+        // 移动端 agentOwnRoots() 上报的 rootId 已带 agent:<deviceId>: 前缀;旧版则只报本机任务 id。
+        const remoteRootId = localRootId.startsWith("agent:")
+            ? localRootId
+            : (entry.deviceId ? `agent:${entry.deviceId}:${localRootId}` : localRootId);
+        void onProgressQuery(remoteRootId).then((snap) => {
+            if (!snap || !conn.alive) return;
+            try {
+                conn.sendText(JSON.stringify(snap.final === true
+                    ? {type: "progress", rootId: remoteRootId, final: true}
+                    : {type: "progress", rootId: remoteRootId, ...snap}));
+            } catch { /* 查询响应失败不影响同步 */ }
+        }).catch(() => { /* 忽略单次查询失败 */ });
     }
 }
 
 // HTTP server 的 upgrade 事件入口:校验令牌(query token,浏览器 WebSocket 不能带自定义头)→ 完成握手
-export function handleAgentUpgrade(req: any, socket: any, serverToken: string): void {
+export function handleAgentUpgrade(req: any, socket: any, serverToken: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>): void {
     const url = String(req.url || "");
     const query = new URLSearchParams(url.split("?")[1] || "");
     const token = query.get("token") || "";
@@ -418,7 +437,7 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string): 
     const rawIp = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
     const entry: AgentEntry = {device: "agent", conn, roots: [], ip: rawIp || undefined};
     const id = ++agentSeq;
-    conn.onMessage = (text) => handleAgentMessage(entry, conn, text);
+    conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery);
     conn.onClose = () => {
         agents.delete(id);
         // 清掉挂在这个 agent 上的等待请求
@@ -501,6 +520,7 @@ function sharedAgentConn(): SharedAgentConn {
 
 let agentWs: WebSocket | null = null;
 let agentReconnectTimer: any = null;
+let agentProgressQueryTimer: any = null;
 let agentState: "off" | "connecting" | "connected" | "error" = "off";
 let agentLastError = "";
 let agentCandidates: string[] = [];
@@ -517,6 +537,8 @@ export interface LanAgentIncomingActivity {
     updatedAt: number;
     rel: string;
     files: number;
+    /** 对端同步引擎报告的原始进度文本(如「同步中 123/456：路径」「拉取 路径 76%」); */
+    progress?: string;
     /** 对端同步引擎报告的总条目数与当前处理到第几条(1-based);旧版对端不传时缺省 */
     current?: number;
     total?: number;
@@ -584,9 +606,10 @@ function clearAgentIncomingActivityForRoot(rootId: string): void {
 
 function noteAgentIncomingProgress(rootId: string, msg: any): void {
     const taskId = agentTaskIdFromRoot(rootId);
+    const progressText = String(msg?.progress || "").trim();
     const total = Math.max(0, Math.floor(Number(msg?.total) || 0));
     const current = Math.max(0, Math.floor(Number(msg?.current) || 0));
-    if (!taskId || total <= 0 || current <= 0) return;
+    if (!taskId || (!progressText && (total <= 0 || current <= 0))) return;
     const now = Date.now();
     pruneAgentIncomingActivity(now);
     const prev = agentIncomingActivity.get(taskId);
@@ -594,10 +617,13 @@ function noteAgentIncomingProgress(rootId: string, msg: any): void {
     const next: LanAgentIncomingActivity = active
         ? {...active, updatedAt: now}
         : {taskId, startedAt: now, updatedAt: now, rel: "", files: 0};
-    next.current = Math.min(current, total);
-    next.total = total;
-    const rel = String(msg?.rel || "");
-    if (rel) next.rel = rel;
+    if (progressText) next.progress = progressText;
+    if (total > 0 && current > 0) {
+        next.current = Math.min(current, total);
+        next.total = total;
+        const rel = String(msg?.rel || "");
+        if (rel) next.rel = rel;
+    }
     const started = !active;
     agentIncomingActivity.set(taskId, next);
     if (started) notifyLanSyncUiState();
@@ -610,7 +636,7 @@ function clearAgentIncomingActivity(): void {
 }
 
 /** server → agent:把同步引擎的「x/y」进度经隧道推给共享根所在设备。 */
-export function sendAgentProgress(rootId: string, p: {current?: number; total?: number; rel?: string; final?: boolean}): void {
+export function sendAgentProgress(rootId: string, p: {current?: number; total?: number; rel?: string; progress?: string; final?: boolean}): void {
     const agent = findAgentForRoot(rootId);
     if (!agent || !agent.conn.alive) return;
     try {
@@ -810,6 +836,10 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     let connectTimer: any = null;
     const cleanup = (closeSocket: boolean): void => {
         clearAgentIncomingActivity();
+        if (agentProgressQueryTimer) {
+            clearInterval(agentProgressQueryTimer);
+            agentProgressQueryTimer = null;
+        }
         if (C.connectTimer === connectTimer) {
             if (connectTimer) clearTimeout(connectTimer);
             connectTimer = null;
@@ -875,6 +905,15 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
             rememberAgentAddress(plugin, candidate);
             // 注册:本机全部任务作为共享根,rootId 带 agent: 前缀保证全局唯一
             sock.send(JSON.stringify(buildAgentRegister(plugin)));
+            const queryProgress = (): void => {
+                if (!runtime || sock.readyState !== 1) return;
+                for (const r of runtime.getRoots()) {
+                    try { sock.send(JSON.stringify({type: "progressQuery", rootId: r.id})); } catch { /* 忽略 */ }
+                }
+            };
+            queryProgress();
+            if (agentProgressQueryTimer) clearInterval(agentProgressQueryTimer);
+            agentProgressQueryTimer = setInterval(queryProgress, 2000);
         };
         sock.onmessage = (ev) => {
             if (C.gen !== gen) return;
@@ -1019,6 +1058,10 @@ export function stopLanSyncAgent(): void {
     if (agentReconnectTimer) {
         clearTimeout(agentReconnectTimer);
         agentReconnectTimer = null;
+    }
+    if (agentProgressQueryTimer) {
+        clearInterval(agentProgressQueryTimer);
+        agentProgressQueryTimer = null;
     }
     if (C.connectTimer) {
         clearTimeout(C.connectTimer);

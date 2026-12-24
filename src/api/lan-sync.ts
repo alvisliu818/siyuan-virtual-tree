@@ -1867,6 +1867,56 @@ let agentProgressPolling = false;
 let agentProgressPollStartedAt = 0;
 const agentProgressLast = new Map<string, {sig: string; at: number}>();
 const agentProgressSeen = new Set<string>();
+const agentProgressXY = new Map<string, {current: number; total: number; rel: string}>();
+
+function parseAgentProgressXY(progress: string): {current: number; total: number; rel: string} | null {
+    const xyMatch = /^同步中\s+(\d+)\/(\d+)：(.*)$/.exec(progress);
+    const verifyMatch = /^校验落地\s+(\d+)\/(\d+)(?:\s*[·:：]\s*(.*))?$/.exec(progress);
+    if (xyMatch) return {current: Number(xyMatch[1]) || 0, total: Number(xyMatch[2]) || 0, rel: xyMatch[3] || ""};
+    if (verifyMatch) return {current: Number(verifyMatch[1]) || 0, total: Number(verifyMatch[2]) || 0, rel: verifyMatch[3] || ""};
+    return null;
+}
+
+// 移动端通过 agent 隧道主动查询时的实时快照;渲染进程定时器在窗口最小化时会被系统节流,
+// 因此不能只靠桌面侧 setInterval 推进度,必须让手机按需拉取。
+async function queryAgentProgressSnapshot(plugin: PluginWithConfig, remoteRootId: string): Promise<Record<string, any> | null> {
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    const task = tasks.find(t => String(t.remoteRootId || "") === remoteRootId)
+        || tasks.find(t => !!remoteRootId && String(t.remoteRootId || "").endsWith(`:${remoteRootId}`));
+    if (!task) return null;
+    const info = readDaemonInfo();
+    if (!info?.port || !info?.token) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    try {
+        const resp = await fetch(`http://127.0.0.1:${info.port}/lan-sync/state?taskId=${encodeURIComponent(task.id)}&brief=1`, {
+            headers: {"x-syfe-token": info.token},
+            signal: ctrl.signal,
+        });
+        if (!resp.ok) return null;
+        const data = await resp.json() as any;
+        const job = data?.job;
+        if (!job || job.done || job.error) return {final: true};
+        const progress = String(job.progress || "").trim();
+        if (!progress) return null;
+        const parsed = parseAgentProgressXY(progress);
+        if (parsed && parsed.total > 0 && parsed.current > 0) {
+            agentProgressXY.set(remoteRootId, parsed);
+        }
+        const xy = parsed || agentProgressXY.get(remoteRootId) || null;
+        const payload: Record<string, any> = {progress};
+        if (xy && xy.total > 0 && xy.current > 0) {
+            payload.current = xy.current;
+            payload.total = xy.total;
+            payload.rel = xy.rel;
+        }
+        return payload;
+    } catch {
+        return null;
+    } finally {
+        clearTimeout(timer);
+    }
+}
 
 function stopAgentProgressBridge(): void {
     if (agentProgressTimer) {
@@ -1877,6 +1927,7 @@ function stopAgentProgressBridge(): void {
     agentProgressPollStartedAt = 0;
     agentProgressLast.clear();
     agentProgressSeen.clear();
+    agentProgressXY.clear();
 }
 
 function startAgentProgressBridge(plugin: PluginWithConfig): void {
@@ -1924,26 +1975,34 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
             } finally {
                 clearTimeout(timer);
             }
-            const progress = String(job?.progress || "");
-            const m = /^同步中\s+(\d+)\/(\d+)：(.*)$/.exec(progress);
-            if (job && !job.done && !job.error && m) {
-                const current = Number(m[1]) || 0;
-                const total = Number(m[2]) || 0;
-                if (total <= 0 || current <= 0) continue;
-                const rel = m[3] || "";
-                const sig = `${current}/${total}|${rel}`;
+            const progress = String(job?.progress || "").trim();
+            const parsedXY = parseAgentProgressXY(progress);
+            if (parsedXY && parsedXY.total > 0 && parsedXY.current > 0) {
+                agentProgressXY.set(rootId, parsedXY);
+            }
+            const xy = parsedXY || agentProgressXY.get(rootId) || null;
+            if (job && !job.done && !job.error && progress) {
+                const payload: {progress: string; current?: number; total?: number; rel?: string} = {progress};
+                if (xy && xy.total > 0 && xy.current > 0) {
+                    payload.current = xy.current;
+                    payload.total = xy.total;
+                    payload.rel = xy.rel;
+                }
+                // 任何阶段(逐条 x/y、校验 x/y、单文件推送/拉取百分比)都算同步中;
+                // 相同进度每 5 秒补发一次,既刷新手机端活跃时间,也避免拉取/校验大文件超过 30 秒时状态掉回旧预览结果。
+                const sig = progress;
                 const prev = agentProgressLast.get(rootId);
                 const now = Date.now();
-                // 相同进度每 5 秒补发一次:刷新手机端活跃时间,也让重连后的 agent 尽快恢复显示
                 if (prev && prev.sig === sig && now - prev.at < 5000) continue;
                 agentProgressLast.set(rootId, {sig, at: now});
                 agentProgressSeen.add(rootId);
-                sendAgentProgress(rootId, {current, total, rel});
+                sendAgentProgress(rootId, payload);
                 continue;
             }
             if (!job || job.done || job.error) {
                 if (agentProgressSeen.delete(rootId)) {
                     agentProgressLast.delete(rootId);
+                    agentProgressXY.delete(rootId);
                     sendAgentProgress(rootId, {final: true});
                 }
             }
@@ -2003,7 +2062,7 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
             return;
         }
         if (pathname === "/api/lan-sync/agent") {
-            handleAgentUpgrade(req, socket, serverToken);
+            handleAgentUpgrade(req, socket, serverToken, (remoteRootId) => queryAgentProgressSnapshot(plugin, remoteRootId));
             return;
         }
         try {
