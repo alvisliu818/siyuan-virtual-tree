@@ -2388,6 +2388,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mountTreePropertyParentPropsInput?: HTMLInputElement;
     private mountTreePropertyChildPropsInput?: HTMLInputElement;
     private mountTreeHoverPreviewInput?: HTMLInputElement;
+    private mountTreeHoverPreviewContentInput?: HTMLInputElement;
     private mountTreePlaceholderInput?: HTMLInputElement;
     private mountTreeClickBehaviorSelect?: HTMLSelectElement;
     // 文档面包屑(并入自 fake-doc-breadcrumb)总开关
@@ -14806,7 +14807,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreeHoverPreviewInput = document.createElement("input");
         this.mountTreeHoverPreviewInput.type = "checkbox";
         this.mountTreeHoverPreviewInput.className = "b3-switch";
-        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档/文件夹行上约半秒，浮出自绘预览卡片，合并显示标题、路径/ID 与正文/内容摘要；关闭后仅显示路径/说明气泡", this.mountTreeHoverPreviewInput);
+        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档/文件夹行上约半秒，浮出自绘预览卡片，显示标题与路径/ID；关闭后仅显示路径/说明气泡", this.mountTreeHoverPreviewInput);
+
+        this.mountTreeHoverPreviewContentInput = document.createElement("input");
+        this.mountTreeHoverPreviewContentInput.type = "checkbox";
+        this.mountTreeHoverPreviewContentInput.className = "b3-switch";
+        addRow("virtualTree", "弹窗预览内容", "悬停预览卡片中加载并显示文件/文档的正文或内容摘要；默认关闭，关闭时仅显示标题与路径/ID，不读取文件内容", this.mountTreeHoverPreviewContentInput);
 
         this.mountTreeClickBehaviorSelect = document.createElement("select");
         this.mountTreeClickBehaviorSelect.className = "b3-select";
@@ -16714,6 +16720,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreePropertyParentPropsInput) this.mountTreePropertyParentPropsInput.value = this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps;
         if (this.mountTreePropertyChildPropsInput) this.mountTreePropertyChildPropsInput.value = this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps;
         if (this.mountTreeHoverPreviewInput) this.mountTreeHoverPreviewInput.checked = this.config.mountTreeHoverPreview !== false;
+        if (this.mountTreeHoverPreviewContentInput) this.mountTreeHoverPreviewContentInput.checked = this.config.mountTreeHoverPreviewContent === true;
         if (this.mountTreeClickBehaviorSelect) this.mountTreeClickBehaviorSelect.value = this.config.mountTreeClickBehavior === "toggle" ? "toggle" : "open";
         if (this.mountTreePlaceholderInput) this.mountTreePlaceholderInput.value = String(this.config.mountTreePlaceholder || "");
         // 文档面包屑总开关回填
@@ -17496,6 +17503,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 defaultExpandLevel: parseInt(this.mountTreeRelationExpandInput?.value || "1", 10) || 0,
             },
             mountTreeHoverPreview: this.mountTreeHoverPreviewInput ? this.mountTreeHoverPreviewInput.checked : (this.config.mountTreeHoverPreview !== false),
+            mountTreeHoverPreviewContent: this.mountTreeHoverPreviewContentInput ? this.mountTreeHoverPreviewContentInput.checked : (this.config.mountTreeHoverPreviewContent === true),
             mountTreeClickBehavior: this.mountTreeClickBehaviorSelect?.value === "toggle" ? "toggle" : "open",
             mountTreePlaceholder: (this.mountTreePlaceholderInput?.value || "").trim(),
         };

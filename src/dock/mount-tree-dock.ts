@@ -682,6 +682,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             // 虚拟文档树 UI 设置(对齐 Obsidian virtual-tree):悬停预览 / 空树占位 / 单击行为
             const treeUiCfg = () => ({
                 hoverPreview: plugin.config?.mountTreeHoverPreview !== false,
+                hoverPreviewContent: plugin.config?.mountTreeHoverPreviewContent === true,
                 placeholder: String(plugin.config?.mountTreePlaceholder || "").trim(),
                 clickBehavior: plugin.config?.mountTreeClickBehavior === "toggle" ? "toggle" as const : "open" as const,
             });
@@ -2845,7 +2846,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 return {title: "", body: "", key: ""};
             };
             const schedulePreview = (rowEl: HTMLElement, row: Row) => {
-                if (!treeUiCfg().hoverPreview) { hidePreview(); return; }
+                const cfg = treeUiCfg();
+                if (!cfg.hoverPreview) { hidePreview(); return; }
                 if (row.kind === "loading" || row.kind === "empty") { if (previewRowEl) hidePreview(); return; }
                 if (previewRowEl === rowEl && previewCard.classList.contains("is-open")) return;
                 if (previewTimer) window.clearTimeout(previewTimer);
@@ -2853,10 +2855,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 previewTimer = window.setTimeout(() => {
                     previewTimer = undefined;
                     if (!rowEl.isConnected || previewRowEl !== rowEl) return;
-                    const seq = ++previewSeq;
                     const fallbackTitle = row.kind === "file" ? row.name
                         : row.kind === "auto" || row.kind === "doc" ? row.name
                             : row.kind === "mount" ? (row.item.name || "") : "";
+                    // 「弹窗预览内容」关闭（默认）或文件夹：只展示标题与路径/ID，不读取/加载正文
+                    if (!cfg.hoverPreviewContent) {
+                        renderPreview(rowEl, fallbackTitle, "");
+                        return;
+                    }
+                    const seq = ++previewSeq;
                     renderPreview(rowEl, fallbackTitle, "加载预览…");
                     void fetchPreview(row).then(res => {
                         if (seq !== previewSeq || previewRowEl !== rowEl || !rowEl.isConnected) return;

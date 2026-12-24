@@ -534,6 +534,8 @@ export interface EditorConfig {
     // 虚拟文档树 UI(对齐 Obsidian virtual-tree 设置):
     // 悬停预览 / 空树占位文字 / 单击行为(open=直接打开,toggle=折叠展开且双击打开)
     mountTreeHoverPreview: boolean;
+    // 悬停预览卡片是否展示正文/内容摘要（默认关闭，只显示标题与路径/ID）
+    mountTreeHoverPreviewContent: boolean;
     mountTreePlaceholder: string;
     mountTreeClickBehavior: "open" | "toggle";
     // 文档面包屑(并入自 fake-doc-breadcrumb 模块)总开关:在思源文档顶部插入一层虚拟文档层级面包屑。
@@ -1073,6 +1075,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     // 属性挂载默认开启（对齐 Obsidian virtual-tree 的 parent 属性挂载）
     mountTreePropertyMount: true,
     mountTreeHoverPreview: true,
+    mountTreeHoverPreviewContent: false,
     mountTreePlaceholder: "",
     mountTreeClickBehavior: "open",
     // 文档面包屑默认开启(并入该模块即为使用它;不需要时在设置「文档面包屑」页关掉总开关)
