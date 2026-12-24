@@ -186,8 +186,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                         <div class="syfe-gitrepo__sec syfe-lansync__advanced">
                             <div class="syfe-gitrepo__hint">
                                 <b>高级同步设置（参考 Syncthing / Syncthing Android）</b><br />
-                                黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；白名单与旧任务仍按原正则/路径前缀规则解析。<br />
-                                版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版。<br />
+                                黑名单选「glob（.stignore 风格）」时支持逐行 glob：<code>!规则</code> 取反重新包含、<code>/foo</code> 仅从根锚定、<code>cache/</code> 匹配整个目录、<code>**</code> 跨目录通配、<code>(?i)</code> 忽略大小写、<code>//</code> 注释；该模式下还会自动读取本端任务根目录的 <code>.stignore</code>（支持 <code>#include 文件</code> 递归引入、<code>#escape=字符</code> 替换转义符，规则追加在任务黑名单后面）。白名单与旧任务仍按原正则/路径前缀规则解析。<br />
+                                版本归档保存在本端任务根目录的 <code>.lansync-versions/</code>（不会被同步到对端）；simple 按每个文件保留份数，staggered 按年龄区间稀疏保留，trashcan 只保留每个路径的最新一份旧版；external 在覆盖/删除前执行本机外部命令（仅桌面端本机目录，支持 <code>%FILE_PATH%</code> / <code>%FOLDER_PATH%</code> / <code>%RELATIVE_PATH%</code> 占位符，命令需自行把原文件移走或删除）。<br />
                                 「暂停」与下方同步条件只约束自动/实时触发，手动点「立即同步」始终执行；未勾选/留空的条件不生效。
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -217,8 +217,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <option value="simple">simple（按份数保留）</option>
                                     <option value="staggered">staggered（按时间稀疏保留）</option>
                                     <option value="trashcan">trashcan（每路径保留最新旧版）</option>
+                                    <option value="external">external（外部命令，仅桌面端本机目录）</option>
                                 </select>
                                 <button class="b3-button b3-button--text" id="syfe-ls-versions" type="button" title="查看、恢复或删除历史版本">历史版本…</button>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>版本命令</span>
+                                <input class="b3-text-field" id="syfe-ls-version-command" placeholder="external 命令，支持 %FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH%（需移走或删除原文件）" style="flex:1" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>版本参数</span>
@@ -230,6 +235,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>高级参数</span>
                                 <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
+                                <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="32" step="1" placeholder="最大并发写入（默认推送 6 / 拉取 4）" style="flex:1;min-width:170px" />
                                 <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
                             </div>
@@ -424,7 +430,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-version-cleanout").value = optStr(t?.versionCleanoutDays);
         inputOf("#syfe-ls-version-maxage").value = optStr(t?.versionMaxAgeDays);
         inputOf("#syfe-ls-version-maxsize").value = optStr(t?.versionMaxSizeMb);
+        inputOf("#syfe-ls-version-command").value = t?.versionCommand || "";
         inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
+        inputOf("#syfe-ls-max-concurrent").value = optStr(t?.maxConcurrentWrites);
         inputOf("#syfe-ls-max-send").value = optStr(t?.maxSendKbps);
         inputOf("#syfe-ls-max-recv").value = optStr(t?.maxRecvKbps);
         inputOf("#syfe-ls-min-free").value = optStr(t?.minDiskFreeMb);
@@ -542,7 +550,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionCleanoutDays: optInt("#syfe-ls-version-cleanout", 0),
             versionMaxAgeDays: optInt("#syfe-ls-version-maxage", 1),
             versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
+            versionCommand: versionType === "external" ? (inputOf("#syfe-ls-version-command").value.trim() || undefined) : undefined,
             maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
+            maxConcurrentWrites: optInt("#syfe-ls-max-concurrent", 0),
             maxSendKbps: optInt("#syfe-ls-max-send", 0),
             maxRecvKbps: optInt("#syfe-ls-max-recv", 0),
             minDiskFreeMb: optInt("#syfe-ls-min-free", 0),
@@ -575,6 +585,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 showMessage(`${label}规则无效: ${bad.raw}（${bad.reason}）`, 4000, "error");
                 return;
             }
+        }
+        if (t.versioningType === "external" && !t.versionCommand) {
+            showMessage("版本保留选 external 时需要填写版本命令（命令负责把原文件移走或删除）", 4000, "error");
+            return;
         }
         if (!deviceLocalRoot(t)) {
             showMessage(isMobileFrontend()
