@@ -2297,8 +2297,21 @@ export function openDashboardCardFloating(plugin: any, cardKey: string): Dialog 
     return dlg;
 }
 
+/** 新布局里默认隐藏的卡片（用户可手动显示，显示后正常持久化） */
+const DEFAULT_HIDDEN_DASH_CARDS = new Set<string>(["pet"]);
+/** 默认隐藏策略版本：已保存的旧布局只迁移一次，避免之后用户手动显示宠物又被强制隐藏 */
+const DASH_LAYOUT_DEFAULTS_VERSION = 1;
+
 function defaultDashLayout(): DashLayoutItem[] {
-    return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: false, wide: !!def.wide}));
+    return DASH_CARD_DEFS.map(def => ({key: def.key, hidden: DEFAULT_HIDDEN_DASH_CARDS.has(def.key), wide: !!def.wide}));
+}
+
+/** 旧布局缺省隐藏迁移：pet 卡片默认关闭一次（已固定/pinned 的保持可见） */
+function applyHiddenDashDefaults(panels: DashPanel[]): void {
+    for (const panel of panels) {
+        const pet = panel.cards.find(c => c.key === "pet");
+        if (pet && !pet.pinned) pet.hidden = true;
+    }
 }
 
 function normalizeViewMeta(raw: any, views: string[]): Record<string, {label?: string; icon?: string}> | undefined {
@@ -2356,7 +2369,7 @@ function normalizeLayoutItems(saved: any): DashLayoutItem[] {
         out.push(next);
     }
     for (const def of DASH_CARD_DEFS) {
-        if (!seen.has(def.key)) out.push({key: def.key, hidden: false, wide: !!def.wide});
+        if (!seen.has(def.key)) out.push({key: def.key, hidden: DEFAULT_HIDDEN_DASH_CARDS.has(def.key), wide: !!def.wide});
     }
     return out;
 }
@@ -2460,6 +2473,8 @@ interface DashPanelsState {
     panels: DashPanel[];
     /** 所有面板共享的置顶卡片：定义 / 样式 / 自由画布位置共用一份 */
     sharedPins?: Record<string, SharedPinEntry>;
+    /** 默认隐藏策略已应用到的版本（旧布局一次性迁移用） */
+    hiddenDefaultsVersion?: number;
 }
 
 function normalizeSharedPins(raw: any): Record<string, SharedPinEntry> {
@@ -2604,6 +2619,9 @@ function loadPanelsState(): DashPanelsState {
             }
         }
         if (panels.length) {
+            if (Number(raw?.hiddenDefaultsVersion || 0) < DASH_LAYOUT_DEFAULTS_VERSION) {
+                applyHiddenDashDefaults(panels);
+            }
             let activeId = panels.some(p => p.id === raw?.activeId) ? String(raw.activeId) : panels[0].id;
             if (dashDeviceRememberEnabled()) {
                 try {
@@ -2622,21 +2640,37 @@ function loadPanelsState(): DashPanelsState {
                 }
             }
             const sharedPins = normalizeSharedPins(raw?.sharedPins);
-            return {activeId, panels, ...(Object.keys(sharedPins).length ? {sharedPins} : {})};
+            return {
+                activeId,
+                panels,
+                hiddenDefaultsVersion: DASH_LAYOUT_DEFAULTS_VERSION,
+                ...(Object.keys(sharedPins).length ? {sharedPins} : {}),
+            };
         }
     } catch {
         // 损坏时从旧单面板存储迁移
     }
     const legacyLayout = loadLegacyLayout();
+    const legacyDashPanel: DashPanel = {
+        id: "default",
+        name: "默认面板",
+        cards: legacyLayout,
+        free: {enabled: false, positions: {}},
+        appearance: {...DEFAULT_DASH_APPEARANCE},
+        cardStyles: {},
+    };
+    applyHiddenDashDefaults([legacyDashPanel]);
     let legacyFree: FreeLayoutState = {enabled: false, positions: {}};
     try {
         legacyFree = normalizeFreeState(JSON.parse(localStorage.getItem(DASH_FREE_STORAGE) || "null"));
     } catch {
         // ignore
     }
+    legacyDashPanel.free = legacyFree;
     return {
         activeId: "default",
-        panels: [{id: "default", name: "默认面板", cards: legacyLayout, free: legacyFree, appearance: {...DEFAULT_DASH_APPEARANCE}, cardStyles: {}}],
+        hiddenDefaultsVersion: DASH_LAYOUT_DEFAULTS_VERSION,
+        panels: [legacyDashPanel],
     };
 }
 
@@ -5548,11 +5582,11 @@ export function handleStartDashboardClick(e: MouseEvent, plugin: any): boolean {
             for (const item of defaultDashLayout()) {
                 const card = root.querySelector(`[data-dash-card="${item.key}"]`) as HTMLElement | null;
                 if (!card) continue;
-                card.dataset.hidden = "false";
+                card.dataset.hidden = item.hidden ? "true" : "false";
                 card.dataset.wide = item.wide ? "true" : "false";
                 card.classList.toggle("syfe-start__dash-card--wide", !!item.wide);
                 const hideBtn = card.querySelector('[data-dash-action="dash-hide"]') as HTMLElement | null;
-                if (hideBtn) hideBtn.textContent = "隐藏";
+                if (hideBtn) hideBtn.textContent = item.hidden ? "显示" : "隐藏";
                 const wideBtn = card.querySelector('[data-dash-action="dash-wide"]') as HTMLElement | null;
                 if (wideBtn) wideBtn.textContent = item.wide ? "常规" : "加宽";
                 root.appendChild(card);

@@ -129,6 +129,14 @@ function defaultExtensionsRoot(plugin?: any): string {
     return workspaceRuntimeFolder(EXTERNAL_FOLDER_EXTENSIONS, configured, workspaceDir);
 }
 
+/** 旧独立浏览器插件的设置文件（合并插件只补齐缺失文件，旧插件后来改过的 extensionsDir 不会同步过来） */
+function legacyStandalonePluginSettingsPath(): string {
+    const { path } = nodeModules();
+    const workspaceDir = (window as any).siyuan?.config?.system?.workspaceDir;
+    if (!workspaceDir) return "";
+    return path.join(workspaceDir, "data", "storage", "petal", "siyuan-plugin-browser", "settings.json");
+}
+
 /**
  * 旧版默认扩展目录 <工作空间>/data/storage/petal/<插件>/extensions →
  * 新库外根 <外部根>/<工作空间>/extensions 一次性迁移。
@@ -314,6 +322,9 @@ export class ExtensionHost {
         }
         // 扩展数据目录改到库外（settings.extensionsDir）后，运行态 registry 里可能还留着
         // 旧的库内路径（petal/.../extensions/...），导致 manifest 读不到、扩展全部失效。
+        // 合并插件首次迁移时复制了旧独立插件的 settings.json，但旧插件之后更正的
+        // extensionsDir 不会再同步；当前根失效/无匹配时先从旧独立插件设置自愈配置。
+        await this.adoptLegacyStandaloneExtensionsDir();
         // 按目录名在当前扩展根目录/旧目录里重新定位并回写，避免注入垫片与原生加载继续报 ENOENT。
         const healedPaths = this.healExtensionPaths();
         this.backfillManifestExtras();
@@ -2118,6 +2129,75 @@ export class ExtensionHost {
         return p;
     }
 
+    /** 旧独立插件 settings.json 里配置且当前仍存在的扩展根目录；未配置/失效时返回空串 */
+    private legacyStandaloneExtensionsDir(): string {
+        const { fs, path } = nodeModules();
+        try {
+            const file = legacyStandalonePluginSettingsPath();
+            if (!file || !fs.existsSync(file)) return "";
+            const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+            const configured = String(raw?.extensionsDir || "").trim();
+            if (!configured) return "";
+            const resolved = path.resolve(this.expandPath(configured));
+            return fs.existsSync(resolved) && fs.statSync(resolved).isDirectory() ? resolved : "";
+        } catch {
+            return "";
+        }
+    }
+
+    /** 列出扩展根目录下含 manifest.json 的子目录名 */
+    private extensionDirNames(root: string): Set<string> {
+        const { fs, path } = nodeModules();
+        const out = new Set<string>();
+        try {
+            if (!root || !fs.existsSync(root)) return out;
+            for (const name of fs.readdirSync(root)) {
+                if (fs.existsSync(path.join(root, name, "manifest.json"))) out.add(name);
+            }
+        } catch {}
+        return out;
+    }
+
+    /**
+     * 当前 extensionsDir（或默认根）下找不到任何已登记扩展、但旧独立插件
+     * siyuan-plugin-browser/settings.json 配置的扩展根有效且能找到扩展目录时，
+     * 采纳并持久化旧根。避免设置迁移后旧插件更正的目录永远丢失，导致扩展图标退化
+     * 成首字母且原生扩展无法加载。
+     */
+    private async adoptLegacyStandaloneExtensionsDir(): Promise<boolean> {
+        try {
+            const { path } = nodeModules();
+            const legacyRoot = this.legacyStandaloneExtensionsDir();
+            if (!legacyRoot) return false;
+            const currentRoot = this.extensionsRoot();
+            if (currentRoot && samePath(currentRoot, legacyRoot)) return false;
+            const legacyDirs = this.extensionDirNames(legacyRoot);
+            if (!legacyDirs.size) return false;
+            const registryNames = this.extensions
+                .map((ext) => path.basename(String(ext?.path || "").replace(/\\/g, "/")))
+                .filter(Boolean);
+            const legacyMatches = registryNames.filter((name) => legacyDirs.has(name));
+            if (!legacyMatches.length) return false;
+            const currentDirs = currentRoot ? this.extensionDirNames(currentRoot) : new Set<string>();
+            const currentMatches = registryNames.filter((name) => currentDirs.has(name));
+            // 当前根还能定位到已安装扩展时尊重当前配置；仅当前根缺失/完全不匹配时回退。
+            if (currentMatches.length > 0) return false;
+            const nextDir = legacyRoot.replace(/\\/g, "/");
+            if (typeof this.plugin?.settingsStore?.save === "function") {
+                await this.plugin.settingsStore.save({ extensionsDir: nextDir });
+            } else if (this.plugin?.settings) {
+                this.plugin.settings.extensionsDir = nextDir;
+            }
+            console.log(
+                `[browser-plugin] extensionsDir healed from legacy standalone plugin: ${currentRoot || "(default)"} -> ${nextDir}`
+            );
+            return true;
+        } catch (e) {
+            console.warn("[browser-plugin] legacy extensionsDir adoption skipped:", e);
+            return false;
+        }
+    }
+
     /** 修复 registry 里失效的扩展目录：按目录名在生效/历史扩展根目录里重新定位 */
     private healExtensionPaths(): boolean {
         const { fs, path } = nodeModules();
@@ -2130,6 +2210,7 @@ export class ExtensionHost {
         const roots = [
             currentRoot,
             defaultExtensionsRoot(this.plugin),
+            this.legacyStandaloneExtensionsDir(),
             ...legacyRoots,
         ].filter(Boolean);
         const isUnder = (child: string, parent: string): boolean => {

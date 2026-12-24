@@ -120,10 +120,15 @@ export class BrowserTab {
     /** webview guest 视口同步（见 setupViewportSync 注释） */
     private viewportRO: ResizeObserver | null = null;
     private zoomMO: MutationObserver | null = null;
+    private layoutMO: MutationObserver | null = null;
     private onWinResize: (() => void) | null = null;
+    private onLayoutTransitionEnd: (() => void) | null = null;
+    /** 抑制窗口结束时补做一次视口同步的尾随定时器（连续 resize 只保留一个） */
+    private viewportRetryTimer: any = null;
     /** 视口同步自激抑制：syncViewport 写 webview 尺寸/zoom 会改变容器矩形进而再触发
      *  ResizeObserver，形成「写→RO→写」反馈环（开新窗口时布局/zoom 刷新kick它→工具栏
-     *  抖动）。写入后短暂忽略非 force 回调，打断自激;真实外部 resize 稍后仍会同步。 */
+     *  抖动）。写入后短暂忽略非 force 回调，打断自激；抑制期间的新尺寸变化由尾随
+     *  timer 在窗口结束后复测，不能直接丢弃（侧栏收起/展开会触发这种连续变化）。 */
     private syncSuppressUntil = 0;
     private lastViewport = { w: 0, h: 0, z: 1 };
     private lastNudgeAt = 0;
@@ -1790,6 +1795,10 @@ export class BrowserTab {
         } catch {}
         this.onWinResize = () => this.syncViewport();
         window.addEventListener("resize", this.onWinResize);
+        // 思源侧栏收起/展开、分屏拖动用 CSS 过渡改布局：过渡结束补一次同步，
+        // 避免 RO 在抑制窗口内/动画中间态停住后 webview 永远停在旧宽度。
+        this.onLayoutTransitionEnd = () => this.syncViewport();
+        document.addEventListener("transitionend", this.onLayoutTransitionEnd, true);
         // 思源界面缩放（documentElement style.zoom 内联修改）时重新同步
         try {
             // 非 force：仅当尺寸/zoom 真变（lastViewport 守卫检出）才写样式，避免开新窗
@@ -1797,13 +1806,38 @@ export class BrowserTab {
             this.zoomMO = new MutationObserver(() => this.syncViewport());
             this.zoomMO.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
         } catch {}
+        // 思源侧栏收起/展开通过 .layout__dockl/.layout__dockr 内联 style.width 过渡实现；
+        // 在窗口暂时不可见/无渲染帧（RO 不派发）时也能靠 style 变更即时触发一次同步。
+        try {
+            this.layoutMO = new MutationObserver(() => this.syncViewport());
+            for (const sel of [".layout__dockl", ".layout__dockr", ".layout__dockb", ".layout__center"]) {
+                document.querySelectorAll(sel).forEach((el) => {
+                    this.layoutMO?.observe(el, { attributes: true, attributeFilter: ["style", "class"] });
+                });
+            }
+        } catch {}
         this.syncViewport(true);
+    }
+
+    /** 在抑制窗口结束后补做一次非 force 视口同步；多次回调只保留一个尾随定时器 */
+    private scheduleViewportRetry(delayMs = 20): void {
+        if (this.disposed || this.viewportRetryTimer) return;
+        this.viewportRetryTimer = setTimeout(() => {
+            this.viewportRetryTimer = null;
+            this.syncViewport();
+        }, Math.max(0, delayMs));
     }
 
     private syncViewport(force = false): void {
         if (this.disposed) return;
-        // 自激抑制窗口内的非 force 回调（自身写入引发的 RO）直接跳过，打断反馈环
-        if (!force && Date.now() < this.syncSuppressUntil) return;
+        const now = Date.now();
+        // 自激抑制窗口内的非 force 回调不能直接丢弃：侧栏收起/展开等连续布局变化
+        // 的最终宽度回调若正好落在抑制窗口内，丢弃后 webview 会永远停在旧像素宽度，
+        // 右侧露出大块空白。这里改排尾随同步，等抑制结束后按最新容器矩形复测。
+        if (!force && now < this.syncSuppressUntil) {
+            this.scheduleViewportRetry(this.syncSuppressUntil - now + 20);
+            return;
+        }
         const container = this.element.querySelector(".sy-browser-content") as HTMLElement | null;
         const wv = this.webview as unknown as HTMLElement | null;
         if (!container || !wv) return;
@@ -1826,8 +1860,11 @@ export class BrowserTab {
         wv.style.zoom = z === 1 ? "" : String(1 / z);
         wv.style.width = w + "px";
         wv.style.height = h + "px";
-        // 本次写入会扰动容器矩形触发 RO;短暂抑制非 force 回调防自激抖动
+        // 本次写入会扰动容器矩形触发 RO；短暂抑制非 force 回调防自激抖动。
+        // 同时必排一次尾随复测：过渡动画最后几帧的尺寸变化常在抑制窗口内到达，
+        // 不能假设之后一定还有 RO 回调。
         this.syncSuppressUntil = Date.now() + 150;
+        this.scheduleViewportRetry(170);
     }
 
     /** guest 视口与目标尺寸不一致时强制 guest 重排（10s 节流防循环）。
@@ -1837,6 +1874,9 @@ export class BrowserTab {
         const now = Date.now();
         if (now - this.lastNudgeAt < 10_000) return;
         this.lastNudgeAt = now;
+        // 先按当前容器矩形重新钉尺寸，不沿用可能过期的 lastViewport；
+        // 否则侧栏收起后容器已变宽而 RO 通知丢失时，nudge 只会把旧宽度再写一次。
+        this.syncViewport(true);
         const t = this.lastViewport;
         const wv = this.webview as unknown as HTMLElement | null;
         if (!t.w || !wv) return;
@@ -1845,6 +1885,7 @@ export class BrowserTab {
             wv.style.width = t.w + "px";
             wv.style.height = t.h + "px";
             this.syncSuppressUntil = Date.now() + 150;
+            this.scheduleViewportRetry(170);
         } catch {}
         try {
             this.webview.executeJavaScript("window.dispatchEvent(new Event('resize'))").catch(() => {});
@@ -1906,6 +1947,9 @@ export class BrowserTab {
                     }
                 } else {
                     this.healthFailCount = 0;
+                    // 容器尺寸兜底复测：RO 回调可能因窗口遮挡/侧栏过渡动画丢失，
+                    // 每轮健康检查按当前容器矩形对齐一次（尺寸未变时 sync 直接返回）。
+                    this.syncViewport();
                     // 视口校验：guest 视口停在旧尺寸时抖动重排（容器缩放/zoom 变化后
                     // Electron webview 不主动同步，页面按小视口排版露白）
                     const t = this.lastViewport;
@@ -2283,6 +2327,10 @@ export class BrowserTab {
             clearInterval(this.healthTimer);
             this.healthTimer = null;
         }
+        if (this.viewportRetryTimer) {
+            clearTimeout(this.viewportRetryTimer);
+            this.viewportRetryTimer = null;
+        }
         if (this.onExtHostLoaded) {
             window.removeEventListener("sy-browser-ext-host-loaded", this.onExtHostLoaded);
             this.onExtHostLoaded = null;
@@ -2296,9 +2344,17 @@ export class BrowserTab {
             try { this.zoomMO.disconnect(); } catch {}
             this.zoomMO = null;
         }
+        if (this.layoutMO) {
+            try { this.layoutMO.disconnect(); } catch {}
+            this.layoutMO = null;
+        }
         if (this.onWinResize) {
             window.removeEventListener("resize", this.onWinResize);
             this.onWinResize = null;
+        }
+        if (this.onLayoutTransitionEnd) {
+            document.removeEventListener("transitionend", this.onLayoutTransitionEnd, true);
+            this.onLayoutTransitionEnd = null;
         }
         try {
             (window as any).browserPlugin?.extensionHost?.disposeCsRuntime?.(this.webview);
