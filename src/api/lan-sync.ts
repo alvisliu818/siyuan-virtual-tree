@@ -823,6 +823,8 @@ export interface LanSyncTask {
     pullPauseSec?: number;
     /** 对端变更聚合延迟秒（参考 Syncthing PullerDelayS）：收到对端版本通知后等待该秒数再拉取，期间多次变更合并成一轮；0 = 立即（仍走下一事件循环合并同一批通知）；默认 1 */
     pullDelaySec?: number;
+    /** 定时全量重扫间隔秒（参考 Syncthing RescanIntervalS；空/0 = 关闭，正数启用；下一次间隔带 75%~125% 随机抖动） */
+    rescanIntervalSec?: number;
     /** 扫描时清理超过该小时数的断点/临时文件（.lansync-part-* / .lansync-upload-*；默认 24；0 = 扫描时立即清理；参考 Syncthing KeepTemporariesH） */
     keepTemporariesHours?: number;
     /** 版本归档清理检查间隔分钟（0/空 = 每次同步后清理；>0 = 距上次清理超过该分钟数才清理，参考 Syncthing CleanupIntervalS） */
@@ -7075,6 +7077,53 @@ async function finalizeVersioning(rt: LanVersioningRuntime | null, forceCleanup 
         await flushVersionStoreSave(rt);
     } catch (e) {
         detailLog(rt.taskId, "warn", "versions-save", `保存版本清单失败: ${(e as Error)?.message || e}`);
+    }
+}
+
+/**
+ * 空闲版本清理（参考 Syncthing folder.go 的 versionCleanupTimer）：
+ * 配置了 versionCleanupIntervalMin 时，即使长时间没有同步，也按间隔清理过期历史版本；
+ * 0/空保持旧行为（仅在每次同步收尾时清理）。返回本次移除的条目数。
+ */
+export async function runLanVersionCleanupIfDue(plugin: PluginWithConfig, task: LanSyncTask): Promise<number> {
+    const type = task?.versioningType;
+    if (!type || type === "none" || type === "external") return 0;
+    const intervalMin = Math.max(0, Number(task.versionCleanupIntervalMin) || 0);
+    if (intervalMin <= 0) return 0;
+    const now = Date.now();
+    try {
+        const cleanupStore = await readVersionCleanupStore(plugin);
+        const last = Number(cleanupStore[task.id]) || 0;
+        if (last > 0 && now - last < intervalMin * 60_000) return 0;
+        const store = await readLanVersionStore(plugin);
+        const list = Array.isArray(store[task.id]) ? store[task.id] : [];
+        if (!list.length) return 0;
+        const {fs, root} = pickSyncFs(task);
+        const rt = buildVersioningRuntime(plugin, {
+            taskId: task.id,
+            localRoot: root,
+            localFs: fs,
+            preview: false,
+            versioning: {
+                type,
+                keep: task.versionKeep,
+                cleanoutDays: task.versionCleanoutDays,
+                maxAgeDays: task.versionMaxAgeDays,
+                maxSizeMb: task.versionMaxSizeMb,
+                cleanupIntervalMin: intervalMin,
+                dir: safeLanVersionDir(task),
+                command: task.versionCommand,
+            },
+        } as any, store);
+        if (!rt) return 0;
+        const before = rt.list.length;
+        await finalizeVersioning(rt, false);
+        const removed = Math.max(0, before - rt.list.length);
+        if (removed > 0) detailLog(task.id, "info", "version-cleanup", `空闲版本清理移除 ${removed} 个过期版本`);
+        return removed;
+    } catch (e) {
+        detailLog(task.id, "warn", "version-cleanup", `空闲版本清理失败: ${(e as Error)?.message || e}`);
+        return 0;
     }
 }
 

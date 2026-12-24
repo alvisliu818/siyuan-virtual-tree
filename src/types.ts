@@ -355,6 +355,7 @@ export interface EditorConfig {
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
     lanTempReceiveEnabled: boolean; // 局域网临时传送允许附近设备发送文件到本机
     lanTempAutoAccept: boolean;     // 临时传送自动接收，跳过每次确认
+    lanTempOverwrite: boolean;      // 临时传送接收同名文件时直接覆盖已有文件（默认关；关闭时自动改名 (1)）
     lanTempReceiveDir: string;      // 临时传送接收目录（空 = 电脑端系统下载目录 / 移动端 shared://Download）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
@@ -952,6 +953,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncToken: "",
             lanTempReceiveEnabled: false,
             lanTempAutoAccept: false,
+            lanTempOverwrite: false,
             lanTempReceiveDir: "",
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务

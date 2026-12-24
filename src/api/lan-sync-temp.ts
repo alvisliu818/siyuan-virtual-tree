@@ -150,6 +150,11 @@ export function lanTempReceiveEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempReceiveEnabled === true;
 }
 
+/** 参考 Syncthing Android「允许覆盖已有文件」(allow overwrite files)：接收同名文件时直接覆盖，而不是自动改名 (1)。 */
+export function lanTempOverwriteEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempOverwrite === true;
+}
+
 /** 默认接收目录：电脑端系统下载目录，移动端共享目录的下载目录（shared://Download）。 */
 export function defaultLanTempReceiveDir(): string {
     if (isMobileFrontend()) return LAN_TEMP_DEFAULT_MOBILE_DIR;
@@ -290,6 +295,36 @@ function uniqueDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod:
         if (!fs.existsSync(candidate)) return {abs: candidate, rel: candidateRel};
     }
     throw new Error("同名文件过多，无法保存");
+}
+
+/**
+ * 同名覆盖（参考 Syncthing Android allow overwrite files）：
+ * overwrite=true 且目标已存在的是普通文件时沿用原名覆盖；目标是目录或 overwrite=false 时退回 uniqueDestinationAbs 自动改名。
+ */
+function pickDestinationAbs(receiveDir: string, rel: string, fs: any, pathMod: any, overwrite: boolean): {abs: string; rel: string; overwrite: boolean} {
+    const candidate = pathMod.join(receiveDir, ...rel.split("/"));
+    if (overwrite) {
+        try {
+            if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+                return {abs: candidate, rel, overwrite: true};
+            }
+        } catch { /* 无法 stat 时按自动改名处理 */ }
+    }
+    return {...uniqueDestinationAbs(receiveDir, rel, fs, pathMod), overwrite: false};
+}
+
+/** 覆盖写收尾：先尝试原子 rename；Windows 目标占用/权限导致覆盖失败时删除目标再重试一次。 */
+function moveIntoPlaceAbs(partAbs: string, destAbs: string, overwrite: boolean, fs: any): void {
+    if (!overwrite) {
+        fs.renameSync(partAbs, destAbs);
+        return;
+    }
+    try {
+        fs.renameSync(partAbs, destAbs);
+    } catch {
+        try { fs.rmSync(destAbs, {force: true}); } catch { /* 忽略 */ }
+        fs.renameSync(partAbs, destAbs);
+    }
 }
 
 function tempView(state: LanTempIncomingState): LanTempTransferView {
@@ -743,12 +778,12 @@ export async function handleLanTempRequest(
             if (newSize === entry.size) {
                 state.savedDir = resolveLanTempReceiveDir(plugin);
                 fs.mkdirSync(state.savedDir, {recursive: true});
-                const dest = uniqueDestinationAbs(state.savedDir, entry.rel, fs, pathMod);
+                const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
                 if (entry.size === 0) {
                     if (!fs.existsSync(partAbs)) fs.writeFileSync(partAbs, Buffer.alloc(0));
                 }
-                fs.renameSync(partAbs, dest.abs);
+                moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
                 state.savedFiles.push({rel: dest.rel, path: dest.abs, size: entry.size});
                 state.doneFiles[index] = true;
                 fileDone = true;
@@ -842,6 +877,31 @@ async function uniqueDestinationShared(receiveDir: string, rel: string): Promise
         if (!(await exists(candidateRel))) return {vpath: tempJoinVPath(receiveDir, candidateRel), rel: candidateRel};
     }
     throw new Error("同名文件过多，无法保存");
+}
+
+/** 移动端共享存储版本的 pickDestinationAbs：目标是普通文件且开启覆盖时沿用原名，目录则自动改名。 */
+async function pickDestinationShared(receiveDir: string, rel: string, overwrite: boolean): Promise<{vpath: string; rel: string; overwrite: boolean}> {
+    if (overwrite) {
+        try {
+            const target = tempJoinVPath(receiveDir, rel);
+            const st = await sharedStat(target);
+            if (st && !st.isDir) return {vpath: target, rel, overwrite: true};
+        } catch { /* 无法 stat 时按自动改名处理 */ }
+    }
+    return {...(await uniqueDestinationShared(receiveDir, rel)), overwrite: false};
+}
+
+async function moveIntoPlaceShared(partVPath: string, destVPath: string, overwrite: boolean): Promise<void> {
+    if (!overwrite) {
+        await sharedRename(partVPath, destVPath);
+        return;
+    }
+    try {
+        await sharedRename(partVPath, destVPath);
+    } catch {
+        try { await sharedRemove(destVPath); } catch { /* 忽略 */ }
+        await sharedRename(partVPath, destVPath);
+    }
 }
 
 async function ensureSharedParent(vpath: string): Promise<void> {
@@ -999,7 +1059,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             if (newSize === entry.size) {
                 state.savedDir = resolveAgentReceiveDir(plugin);
                 await sharedMkdir(state.savedDir);
-                const dest = await uniqueDestinationShared(state.savedDir, entry.rel);
+                const dest = await pickDestinationShared(state.savedDir, entry.rel, lanTempOverwriteEnabled(plugin));
                 await ensureSharedParent(dest.vpath);
                 if (entry.size === 0) {
                     const partSt = await sharedStat(partVPath);
@@ -1008,7 +1068,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                         await sharedWriteRange(partVPath, 0, new Uint8Array(0), 0);
                     }
                 }
-                await sharedRename(partVPath, dest.vpath);
+                await moveIntoPlaceShared(partVPath, dest.vpath, dest.overwrite);
                 state.savedFiles.push({rel: dest.rel, path: dest.vpath, size: entry.size});
                 state.doneFiles[index] = true;
                 fileDone = true;

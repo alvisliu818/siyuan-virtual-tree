@@ -2256,6 +2256,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanTempReceiveDirInput?: HTMLInputElement;
+    private lanTempOverwriteInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
@@ -16222,6 +16223,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempReceiveDirInput.placeholder = "(留空 = 电脑端系统下载目录 / 移动端 shared://Download)";
         addRow("lanSync", "临时接收目录", "局域网临时传送收到文件的保存文件夹;留空使用默认目录:电脑端为系统下载目录(Downloads),移动端为共享目录的下载目录(shared://Download);也可填 /data/...、系统绝对路径或 shared://…", this.lanTempReceiveDirInput);
 
+        this.lanTempOverwriteInput = document.createElement("input");
+        this.lanTempOverwriteInput.type = "checkbox";
+        this.lanTempOverwriteInput.className = "b3-switch";
+        addRow("lanSync", "临时接收同名覆盖", "参考 Syncthing Android「允许覆盖已有文件」：开启后收到与接收目录已存在的同名文件时直接覆盖原文件；关闭（默认）时自动改名为「文件名 (1)」等副本。目标同名的是文件夹时始终自动改名，不覆盖文件夹", this.lanTempOverwriteInput);
+
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
@@ -17004,6 +17010,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncDeviceNameInput) this.lanSyncDeviceNameInput.value = this.config.lanSyncDeviceName || "";
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.lanTempReceiveDirInput) this.lanTempReceiveDirInput.value = this.config.lanTempReceiveDir || "";
+        if (this.lanTempOverwriteInput) this.lanTempOverwriteInput.checked = this.config.lanTempOverwrite === true;
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
@@ -17727,6 +17734,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempReceiveDir: this.lanTempReceiveDirInput ? (this.lanTempReceiveDirInput.value || "").trim() : String(this.config.lanTempReceiveDir || ""),
             lanTempReceiveEnabled: this.config.lanTempReceiveEnabled === true,
             lanTempAutoAccept: this.config.lanTempAutoAccept === true,
+            lanTempOverwrite: this.lanTempOverwriteInput ? this.lanTempOverwriteInput.checked : this.config.lanTempOverwrite === true,
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")

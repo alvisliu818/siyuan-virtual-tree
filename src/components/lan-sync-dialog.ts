@@ -274,6 +274,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-pull-delay" type="number" min="0" max="60" step="0.5" placeholder="对端变更聚合延迟秒（默认 1；0=立即）" style="flex:1;min-width:220px" title="参考 Syncthing PullerDelayS：收到对端版本变化后等待该秒数再拉取，窗口内多次变化合并成一轮；运行/抑制窗口内到达的对端变化不丢弃，结束后补跑" />
                                 <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 Syncthing PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
                                 <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 Syncthing KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
+                                <input class="b3-text-field" id="syfe-ls-rescan-interval" type="number" min="0" step="1" placeholder="定时全量重扫间隔秒（空/0=关闭；默认关闭）" style="flex:1;min-width:230px" title="参考 Syncthing RescanIntervalS：按间隔触发一次完整扫描与同步，下一次间隔在 75%~125% 间随机抖动；即使开启实时同步或关闭周期自动同步也独立生效，尊重暂停/运行条件/失败退避" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
@@ -517,6 +518,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-pull-delay").value = optStr(t?.pullDelaySec);
         inputOf("#syfe-ls-pull-pause").value = optStr(t?.pullPauseSec);
         inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
+        inputOf("#syfe-ls-rescan-interval").value = optStr(t?.rescanIntervalSec);
         inputOf("#syfe-ls-disable-fsync").checked = t?.disableFsync === true;
         inputOf("#syfe-ls-case-sensitive").checked = t?.caseSensitiveFS === true;
         inputOf("#syfe-ls-junctions").checked = t?.junctionsAsDirs === true;
@@ -671,6 +673,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             pullDelaySec: optNum("#syfe-ls-pull-delay", 0),
             pullPauseSec: optNum("#syfe-ls-pull-pause", 0),
             keepTemporariesHours: optNum("#syfe-ls-keep-temp", 0),
+            rescanIntervalSec: optInt("#syfe-ls-rescan-interval", 0) || undefined,
             disableFsync: inputOf("#syfe-ls-disable-fsync").checked || undefined,
             caseSensitiveFS: inputOf("#syfe-ls-case-sensitive").checked || undefined,
             junctionsAsDirs: inputOf("#syfe-ls-junctions").checked || undefined,

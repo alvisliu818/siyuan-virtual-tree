@@ -149,7 +149,7 @@ const LAN_BACKUP_KIND = "siyuan-virtual-tree-lan-sync-backup";
 const LAN_BACKUP_SCHEMA = 1;
 const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
-    "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept",
+    "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect",
     "lanDiscoveryEnabled",
 ]);
@@ -475,6 +475,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             direction: task.direction,
             liveSync: task.liveSync === true,
             autoMinutes: task.autoMinutes,
+            rescanIntervalSec: task.rescanIntervalSec,
             pullDelaySec: resolveLanPullDelaySec(task),
             paused: task.paused === true,
             encrypt: task.encrypt === true,

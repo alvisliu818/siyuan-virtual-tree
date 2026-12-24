@@ -208,6 +208,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         </div>
                         <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-recv-enabled" /> 允许附近设备发送文件到本机</label>
                         <label class="syfe-lantransfer__check"><input type="checkbox" id="syfe-lantransfer-auto-accept" /> 自动接收（无需逐个确认）</label>
+                        <label class="syfe-lantransfer__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantransfer-overwrite" /> 同名文件覆盖已有文件</label>
                         <div class="syfe-lantransfer__addrow">
                             <input type="text" class="b3-text-field syfe-lantransfer__input" id="syfe-lantransfer-dir" placeholder="留空默认下载目录 / shared://Download" />
                             <button class="b3-button b3-button--outline syfe-lantransfer__btn" data-action="save-dir">保存目录</button>
@@ -239,6 +240,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const codeInput = q<HTMLInputElement>("#syfe-lantransfer-code");
             const recvEnabledEl = q<HTMLInputElement>("#syfe-lantransfer-recv-enabled");
             const autoAcceptEl = q<HTMLInputElement>("#syfe-lantransfer-auto-accept");
+            const overwriteEl = q<HTMLInputElement>("#syfe-lantransfer-overwrite");
             const dirInput = q<HTMLInputElement>("#syfe-lantransfer-dir");
             const dirInfoEl = q<HTMLElement>("#syfe-lantransfer-dirinfo");
             const codeInfoEl = q<HTMLElement>("#syfe-lantransfer-codeinfo");
@@ -444,6 +446,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             const renderReceiveControls = (): void => {
                 recvEnabledEl.checked = plugin.config?.lanTempReceiveEnabled === true;
                 autoAcceptEl.checked = plugin.config?.lanTempAutoAccept === true;
+                overwriteEl.checked = plugin.config?.lanTempOverwrite === true;
                 if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
                 dirInfoEl.textContent = `实际接收目录：${resolveLanTempReceiveDir(plugin)}`;
                 dirInfoEl.title = dirInfoEl.textContent;
@@ -861,6 +864,15 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                         await saveConfig(plugin as any, plugin.config);
                         syncReceiveControls();
                         showMessage(autoAcceptEl.checked ? "已开启自动接收" : "已关闭自动接收，新请求需手动确认", 2500, "info");
+                    })();
+                    return;
+                }
+                if (target === overwriteEl) {
+                    void (async () => {
+                        plugin.config.lanTempOverwrite = overwriteEl.checked;
+                        await saveConfig(plugin as any, plugin.config);
+                        syncReceiveControls();
+                        showMessage(overwriteEl.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
                     })();
                 }
             };

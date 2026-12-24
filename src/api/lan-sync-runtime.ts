@@ -32,6 +32,7 @@ import {
     resolveLanPullDelaySec,
     resolveLanProgressIntervalMs,
     relPathAllowed,
+    runLanVersionCleanupIfDue,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -829,6 +830,125 @@ const autoBackoffUntil = new Map<string, number>();
 // 自动同步因运行条件/暂停被跳过的原因（供调试与面板展示）
 const autoConditionSkips = new Map<string, string>();
 
+// ----- 定时全量重扫（参考 Syncthing RescanIntervalS + folder.Reschedule 随机抖动） -----
+// 即使任务关闭了周期自动同步/实时监听，也能按间隔重新扫描两侧，弥补文件监听遗漏或网络盘无事件。
+interface RescanSchedule {
+    taskId: string;
+    key: string;
+    intervalSec: number;
+    nextAt: number;
+    lastAt: number;
+    lastSkipAt?: number;
+    timer: ReturnType<typeof setTimeout> | null;
+}
+const rescanSchedules = new Map<string, RescanSchedule>();
+
+export function resolveLanRescanIntervalSec(task: Pick<LanSyncTask, "rescanIntervalSec"> | null | undefined): number {
+    const raw = Number(task?.rescanIntervalSec);
+    if (!Number.isFinite(raw) || raw <= 0) return 0;
+    // Syncthing 用整数秒；最少 1 秒，最多 7 天，防止误填极大值把定时器撑爆
+    return Math.min(86400 * 7, Math.max(1, Math.floor(raw)));
+}
+
+/** Syncthing folder.Reschedule：在 3/4 ~ 5/4 个间隔之间随机取下一次扫描时间。 */
+export function resolveLanRescanJitterMs(intervalSec: number, random = Math.random): number {
+    const sec = Math.max(1, Math.floor(Number(intervalSec) || 0));
+    return Math.round(sec * 1000 * (0.75 + Math.max(0, Math.min(1, random())) * 0.5));
+}
+
+function rescanScheduleKey(plugin: PluginWithConfig, task: LanSyncTask): string {
+    const interval = resolveLanRescanIntervalSec(task);
+    const root = deviceLocalRoot(resolveLanSyncTask(plugin.config, task));
+    return `${interval}|${root}|${String(task?.ignoreSyntax || "")}`;
+}
+
+function syncLanRescanSchedules(plugin: PluginWithConfig): void {
+    if (!plugin) return;
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => resolveLanSyncTask(plugin.config, t));
+    const keep = new Set<string>();
+    for (const task of tasks) {
+        const intervalSec = resolveLanRescanIntervalSec(task);
+        if (intervalSec <= 0 || task.paused === true) continue;
+        keep.add(task.id);
+        const key = rescanScheduleKey(plugin, task);
+        const prev = rescanSchedules.get(task.id);
+        if (prev && prev.key === key) continue;
+        if (prev?.timer) clearTimeout(prev.timer);
+        const delay = resolveLanRescanJitterMs(intervalSec);
+        const st: RescanSchedule = {
+            taskId: task.id,
+            key,
+            intervalSec,
+            nextAt: Date.now() + delay,
+            lastAt: prev?.lastAt || 0,
+            timer: null,
+        };
+        st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, task.id); }, delay);
+        rescanSchedules.set(task.id, st);
+        console.log(`[siyuan-file-editor] 局域网定时重扫已安排: ${task.name || task.id} 每 ${intervalSec} 秒（抖动后 ${Math.round(delay / 1000)} 秒）`);
+    }
+    for (const [id, st] of Array.from(rescanSchedules.entries())) {
+        if (keep.has(id)) continue;
+        if (st.timer) clearTimeout(st.timer);
+        rescanSchedules.delete(id);
+    }
+}
+
+function clearLanRescanSchedules(): void {
+    for (const st of rescanSchedules.values()) {
+        if (st.timer) clearTimeout(st.timer);
+        st.timer = null;
+    }
+    rescanSchedules.clear();
+}
+
+async function runLanScheduledRescan(plugin: PluginWithConfig, taskId: string): Promise<void> {
+    const st = rescanSchedules.get(taskId);
+    if (!st) return;
+    st.timer = null;
+    const freshTask = () => parseLanSyncTasks(plugin.config?.lanSyncTasks)
+        .map(t => resolveLanSyncTask(plugin.config, t))
+        .find(t => t.id === taskId);
+    let task = freshTask();
+    if (!task || resolveLanRescanIntervalSec(task) <= 0 || task.paused === true) {
+        if (rescanSchedules.get(taskId) === st) rescanSchedules.delete(taskId);
+        return;
+    }
+    try {
+        recordLanSyncEvent({
+            source: "client",
+            kind: "ws",
+            taskId,
+            taskName: task.name || task.id,
+            message: "定时全量重扫触发",
+            detail: `间隔 ${st.intervalSec} 秒（Syncthing RescanIntervalS，实际间隔按 75%~125% 随机抖动）`,
+        });
+        const attempted = await lanAutoTick(plugin, {onlyTaskId: taskId, rescanTaskId: taskId});
+        if (attempted.includes(taskId)) st.lastAt = Date.now();
+        else st.lastSkipAt = Date.now();
+    } catch (e) {
+        const msg = String((e as Error)?.message || e);
+        st.lastSkipAt = Date.now();
+        recordLanSyncEvent({source: "client", kind: "error", taskId, taskName: task.name || task.id, message: "定时全量重扫失败", detail: msg});
+    }
+    // 运行期间任务被删除/暂停/停止自动同步：不再续期
+    if (rescanSchedules.get(taskId) !== st) return;
+    task = freshTask();
+    const latestInterval = resolveLanRescanIntervalSec(task);
+    if (!task || latestInterval <= 0 || task.paused === true) {
+        rescanSchedules.delete(taskId);
+        return;
+    }
+    if (rescanScheduleKey(plugin, task) !== st.key) {
+        // 间隔或根目录在运行期间改了：按新配置重建调度
+        syncLanRescanSchedules(plugin);
+        return;
+    }
+    const delay = resolveLanRescanJitterMs(st.intervalSec);
+    st.nextAt = Date.now() + delay;
+    st.timer = setTimeout(() => { void runLanScheduledRescan(plugin, taskId); }, delay);
+}
+
 /**
  * 拉取/实时同步失败后的指数退避毫秒数（参考 Syncthing PullerPauseS + folder.go pullPause）：
  * 基数秒取任务 pullPauseSec（空/0 = 1 秒），第 N 次连续失败等待 base × 2^(N-1)，最长 60 × base。
@@ -917,6 +1037,14 @@ export function getLanSyncAutoDebug(): any {
         autoBackoffUntil: Object.fromEntries(autoBackoffUntil),
         running: Array.from(runningTasks),
         conditionSkips: Object.fromEntries(autoConditionSkips),
+        rescan: Array.from(rescanSchedules.values()).map(st => ({
+            taskId: st.taskId,
+            intervalSec: st.intervalSec,
+            lastAt: st.lastAt || 0,
+            lastSkipAt: st.lastSkipAt || 0,
+            nextAt: st.nextAt || 0,
+            active: !!st.timer,
+        })),
     };
 }
 
@@ -1258,6 +1386,7 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     }
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
     autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
+    syncLanRescanSchedules(plugin);
     // 先对齐一次任务地址(含服务端换网后的端口/回环地址),再启动实时监听;
     // 桌面端必须先确保局域网服务端已监听,否则实时监听一开始就会连 127.0.0.1 报 ECONNREFUSED。
     void refreshLanSyncTaskAddresses(plugin).catch(e => {
@@ -1289,6 +1418,7 @@ export function stopLanSyncAutoSync(): void {
         clearInterval(autoTimer);
         autoTimer = null;
     }
+    clearLanRescanSchedules();
     stopLanSyncLiveSync();
 }
 
@@ -1304,7 +1434,8 @@ async function canRebuildMissingBaseline(plugin: PluginWithConfig, task: any): P
     }
 }
 
-async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean; forceLive?: boolean}): Promise<void> {
+async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean; forceLive?: boolean; onlyTaskId?: string; rescanTaskId?: string}): Promise<string[]> {
+    const attempted: string[] = [];
     touchAutoLocks();
     try {
         await refreshLanSyncTaskAddresses(plugin);
@@ -1313,13 +1444,34 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     }
     const rawTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const tasks = rawTasks.map(t => resolveLanSyncTask(plugin.config, t));
-    if (tasks.length === 0) return;
+    if (tasks.length === 0) return attempted;
     const now = Date.now();
+    // 空闲版本清理（Syncthing versionCleanupTimer）：不依赖本轮是否同步/网络条件，
+    // 仅跳过暂停任务；未配置清理间隔或未启用版本保留时函数内部直接返回。
     for (const task of tasks) {
+        if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
+        if (task.paused === true) continue;
+        try {
+            const removed = await runLanVersionCleanupIfDue(plugin, task);
+            if (removed > 0) {
+                recordLanSyncEvent({
+                    source: "client",
+                    kind: "ws",
+                    taskId: task.id,
+                    taskName: task.name || task.id,
+                    message: "清理过期历史版本",
+                    detail: `空闲清理移除 ${removed} 个版本（清理间隔 ${task.versionCleanupIntervalMin} 分钟）`,
+                });
+            }
+        } catch { /* 清理失败已在函数内记日志，不阻断同步 */ }
+    }
+    for (const task of tasks) {
+        if (opts?.onlyTaskId && task.id !== opts.onlyTaskId) continue;
+        const isRescan = opts?.rescanTaskId === task.id;
         // 桌面端实时同步开启时 getLanAutoMinutes 返回 0(自动轮询自动关闭);
-        // forceLive 用于隧道恢复/换网重试,可临时放行一次自动检查。
+        // forceLive 用于隧道恢复/换网重试,可临时放行一次自动检查；定时重扫独立于自动间隔。
         const minutes = getLanAutoMinutes(plugin, task, {forceLive: opts?.forceLive === true});
-        if (minutes <= 0) continue;
+        if (minutes <= 0 && !isRescan) continue;
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
@@ -1341,8 +1493,9 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
         } catch { /* 条件探测异常时放行，避免误阻断 */ }
         autoConditionSkips.delete(task.id);
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
-        if (!opts?.immediate && now - last < minutes * 60_000) continue;
+        if (!isRescan && !opts?.immediate && now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
+        attempted.push(task.id);
         const lock = acquireAutoLock(task.id);
         if (!lock) continue;
         try {
@@ -1394,6 +1547,7 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
             releaseAutoLock(task.id, lock);
         }
     }
+    return attempted;
 }
 
 /**
@@ -1599,7 +1753,7 @@ function noteLiveSyncRunFinished(task: LanSyncTask, report?: LanSyncReport): voi
     });
 }
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; rescan: Array<{taskId: string; intervalSec: number; lastAt: number; lastSkipAt: number; nextAt: number; active: boolean}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -1622,6 +1776,14 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             remoteWsLastEventAt: live.remoteWsLastEventAt,
             remotePending: live.remotePending === true,
             remotePullAt: live.remotePullAt || 0,
+        })),
+        rescan: Array.from(rescanSchedules.values()).map(st => ({
+            taskId: st.taskId,
+            intervalSec: st.intervalSec,
+            lastAt: st.lastAt || 0,
+            lastSkipAt: st.lastSkipAt || 0,
+            nextAt: st.nextAt || 0,
+            active: !!st.timer,
         })),
         errors: Object.fromEntries(liveErrors),
     };
@@ -1982,6 +2144,8 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     stopLanSyncLiveSync();
     livePlugin = plugin;
     if (!plugin) return;
+    // 定时全量重扫与实时监听分开维护：重扫调度保留已存在的同配置定时器，不会因重启监听被反复重置
+    syncLanRescanSchedules(plugin);
     let fs: any = null;
     try {
         fs = getNativeRequire()?.("fs") || null;

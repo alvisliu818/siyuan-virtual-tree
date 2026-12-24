@@ -168,6 +168,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__label">接收设置</div>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-recv-enabled" /> 允许附近设备临时发送文件到本机</label>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-auto-accept" /> 自动接收（跳过每次确认，直接保存到接收目录）</label>
+            <label class="syfe-lantemp__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantemp-overwrite" /> 同名文件覆盖已有文件（关闭时自动改名保存副本）</label>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-dir" placeholder="接收目录：留空默认 电脑端系统下载目录 / 移动端 shared://Download，可填绝对路径或 shared://…" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-savedir">保存目录</button>
@@ -211,6 +212,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const msgInput = q<HTMLInputElement>("#syfe-lantemp-msg");
     const recvEnabled = q<HTMLInputElement>("#syfe-lantemp-recv-enabled");
     const autoAccept = q<HTMLInputElement>("#syfe-lantemp-auto-accept");
+    const overwrite = q<HTMLInputElement>("#syfe-lantemp-overwrite");
     const dirInput = q<HTMLInputElement>("#syfe-lantemp-dir");
     const sendBtn = q<HTMLButtonElement>("#syfe-lantemp-send");
     const cancelBtn = q<HTMLButtonElement>("#syfe-lantemp-cancel");
@@ -247,6 +249,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const syncReceiveControls = (): void => {
         recvEnabled.checked = plugin.config?.lanTempReceiveEnabled === true;
         autoAccept.checked = plugin.config?.lanTempAutoAccept === true;
+        overwrite.checked = plugin.config?.lanTempOverwrite === true;
         if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
         dirInfoEl.textContent = `实际保存位置：${resolveLanTempReceiveDir(plugin)}`;
         const code = lanTempConnectionString(plugin);
@@ -548,6 +551,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         plugin.config.lanTempAutoAccept = autoAccept.checked;
         await saveConfig(plugin as any, plugin.config);
         showMessage(autoAccept.checked ? "已开启自动接收" : "已关闭自动接收，新请求需手动确认", 2500, "info");
+    });
+    overwrite.addEventListener("change", async () => {
+        plugin.config.lanTempOverwrite = overwrite.checked;
+        await saveConfig(plugin as any, plugin.config);
+        showMessage(overwrite.checked ? "已开启同名覆盖：收到同名文件会直接覆盖已有文件" : "已关闭同名覆盖：同名文件自动改名为副本", 3000, "info");
     });
     q<HTMLButtonElement>("#syfe-lantemp-savedir").addEventListener("click", async () => {
         plugin.config.lanTempReceiveDir = dirInput.value.trim();
