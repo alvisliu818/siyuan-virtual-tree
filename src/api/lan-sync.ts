@@ -653,6 +653,12 @@ export interface LanSyncTask {
     caseSensitiveFS?: boolean;
     /** 将 Windows junction（目录联接）视作普通目录扫描（参考 Syncthing JunctionsAsDirs；默认跳过） */
     junctionsAsDirs?: boolean;
+    /** 自动规范化非 NFC/NFD 文件名并改本机磁盘名（参考 Syncthing AutoNormalize；默认开启；规范化后同名已存在时跳过该非规范条目） */
+    autoNormalize?: boolean;
+    /** 连续失败后的重试退避基数秒（空/0 = 默认 1 秒；每次失败翻倍，上限 60 倍，参考 Syncthing PullerPauseS） */
+    pullPauseSec?: number;
+    /** 扫描时清理超过该小时数的断点/临时文件（.lansync-part-* / .lansync-upload-*；默认 24；0 = 扫描时立即清理；参考 Syncthing KeepTemporariesH） */
+    keepTemporariesHours?: number;
     /** 版本归档清理检查间隔分钟（0/空 = 每次同步后清理；>0 = 距上次清理超过该分钟数才清理，参考 Syncthing CleanupIntervalS） */
     versionCleanupIntervalMin?: number;
     /** 同步完成后执行本端 .stfolder 目录下的 *.sh 脚本（参数 sync_complete，工作目录为任务根；参考 Syncthing Android 文件夹完成脚本） */
@@ -1349,6 +1355,45 @@ function isWindowsJunction(abs: string): Promise<boolean> {
     });
 }
 
+// 参考 Syncthing scanner/walk.go + scanner/walk.go:applyNormalization：
+// 遇到非规范 Unicode 文件名（Linux/Windows 非 NFC、macOS 非 NFD）时改本机磁盘名；
+// 规范化后同名已存在则跳过该非规范条目（避免把同一路径当两份文件互相覆盖）。
+async function normalizeWalkedEntryName(
+    fsp: any,
+    pathMod: any,
+    dirAbs: string,
+    name: string,
+    normalized: string,
+): Promise<boolean | null> {
+    const fromAbs = pathMod.join(dirAbs, name);
+    const toAbs = pathMod.join(dirAbs, normalized);
+    try {
+        await withFsTimeout(fsp.lstat(toAbs), 5000, normalized);
+        return false;
+    } catch (err: any) {
+        const code = err && err.code;
+        if (code !== "ENOENT" && code !== "ENOTDIR") return false;
+    }
+    try {
+        await withFsTimeout(fsp.rename(fromAbs, toAbs), 10000, name);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// 参考 Syncthing scanner/walk.go：命中断点/临时文件且 mtime 超过 KeepTemporariesH 时清理；
+// 正在传输的临时文件 mtime 很新，不会被误删。
+async function cleanupStaleWalkTemp(fsp: any, absFile: string, keepTemporariesMs?: number): Promise<void> {
+    if (typeof keepTemporariesMs !== "number" || !Number.isFinite(keepTemporariesMs) || keepTemporariesMs < 0) return;
+    try {
+        const st: any = await withFsTimeout(fsp.stat(absFile), 5000, absFile);
+        if (Date.now() - Number(st.mtimeMs || 0) > keepTemporariesMs) {
+            await withFsTimeout(fsp.unlink(absFile), 5000, absFile);
+        }
+    } catch { /* 正在写入/已被删除/无权限：忽略，下次扫描再试 */ }
+}
+
 async function walkFilesAsync(
     fsp: any,
     pathMod: any,
@@ -1360,6 +1405,8 @@ async function walkFilesAsync(
     onScan?: (dir: string, files: number) => void,
     visitedDirs?: Set<string>,
     junctionsAsDirs = false,
+    autoNormalize = false,
+    keepTemporariesMs?: number,
 ): Promise<void> {
     const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
     if (slot.files >= MAX_SCAN_FILES) return;
@@ -1397,13 +1444,33 @@ async function walkFilesAsync(
             } catch { /* 断链或读不到目标的链接按普通符号链接跳过 */ }
             if (!junctionIsDir) continue;
         }
-        if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
-        const childAbs = pathMod.join(abs, e.name);
-        const childRel = rel ? rel + "/" + e.name : e.name;
-        if (isKernelInternalRel(childRel)) continue;
-        if (allow && !allow((e.isDirectory() || junctionIsDir) ? childRel + "/" : childRel)) continue;
+        let entryName = String(e.name || "");
+        const originalAbs = pathMod.join(abs, entryName);
+        // 分片传输的中间文件(.lansync-part-*/.lansync-upload-*)永远不同步；
+        // 同时按 Syncthing KeepTemporariesH 清理超过保留时长的旧临时文件（正在写入的 mtime 很新，不会误删）。
+        if (entryName.includes(".lansync-part-") || entryName.includes(".lansync-upload-")) {
+            if (e.isFile()) await cleanupStaleWalkTemp(fsp, originalAbs, keepTemporariesMs);
+            continue;
+        }
+        // 自动规范化放在忽略规则判断之后（与 Syncthing walk.go 一致）：被忽略的路径不改名、不进入扫描。
+        let normalizedName = entryName;
+        if (autoNormalize && !isSymlink && entryName) {
+            const platform = String((globalThis as any).process?.platform || "");
+            const normalized = platform === "darwin" ? entryName.normalize("NFD") : entryName.normalize("NFC");
+            if (normalized) normalizedName = normalized;
+        }
+        const candidateRel = rel ? rel + "/" + normalizedName : normalizedName;
+        if (isKernelInternalRel(candidateRel)) continue;
+        if (allow && !allow((e.isDirectory() || junctionIsDir) ? candidateRel + "/" : candidateRel)) continue;
+        if (normalizedName !== entryName) {
+            const ok = await normalizeWalkedEntryName(fsp, pathMod, abs, entryName, normalizedName);
+            if (!ok) continue;
+            entryName = normalizedName;
+        }
+        const childAbs = pathMod.join(abs, entryName);
+        const childRel = rel ? rel + "/" + entryName : entryName;
         if (e.isDirectory() || junctionIsDir) {
-            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs));
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs, autoNormalize, keepTemporariesMs));
             continue;
         }
         if (!e.isFile()) continue;
@@ -1771,7 +1838,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             if (isFolderMarkerRel(rel, {markerName: rootMarker})) return false;
             return baseAllow ? baseAllow(rel) : true;
         };
-        const cacheKey = `${rootId}|${rootMarker}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rawRules}`;
+        const cacheKey = `${rootId}|${rootMarker}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${rawRules}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -1795,7 +1862,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 try {
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
-                    }, undefined, rootTask?.junctionsAsDirs === true);
+                    }, undefined, rootTask?.junctionsAsDirs === true, rootTask?.autoNormalize !== false, resolveLanKeepTemporariesMs(rootTask));
                 } finally {
                     markAgentScan({running: false, dir: "", files: Object.keys(files).length});
                 }
@@ -3761,6 +3828,19 @@ export interface SyncWriteOptions {
 export interface SyncScanOptions {
     /** 将 Windows junction（目录联接）当目录遍历，并用真实路径防循环（参考 Syncthing JunctionsAsDirs） */
     junctionsAsDirs?: boolean;
+    /** 自动把非规范文件名（非 NFC；macOS 为 NFD）改名为规范形式（参考 Syncthing AutoNormalize） */
+    autoNormalize?: boolean;
+    /** 清理超过该毫秒数的 .lansync-part-* / .lansync-upload-* 临时文件（参考 Syncthing KeepTemporariesH） */
+    keepTemporariesMs?: number;
+}
+
+/** 解析任务保留临时文件的小时数：默认 24 小时（Syncthing KeepTemporariesH）；0 = 扫描时立即清理。 */
+export function resolveLanKeepTemporariesMs(task?: Pick<LanSyncTask, "keepTemporariesHours"> | null): number {
+    const raw: any = task?.keepTemporariesHours;
+    if (raw === undefined || raw === null || String(raw).trim() === "") return 24 * 3600_000;
+    const h = Number(raw);
+    if (!Number.isFinite(h)) return 24 * 3600_000;
+    return Math.max(0, Math.min(24 * 365, h)) * 3600_000;
 }
 
 interface SyncFs {
@@ -3927,7 +4007,7 @@ const nativeSyncFs: SyncFs = {
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true, opts?.autoNormalize === true, opts?.keepTemporariesMs);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -4506,7 +4586,11 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                     } catch { /* 无本机基线时按不补齐处理 */ }
                 }
             }
-            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints, undefined, {junctionsAsDirs: task.junctionsAsDirs === true})};
+            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints, undefined, {
+                junctionsAsDirs: task.junctionsAsDirs === true,
+                autoNormalize: task.autoNormalize !== false,
+                keepTemporariesMs: resolveLanKeepTemporariesMs(task),
+            })};
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
@@ -5754,6 +5838,10 @@ export interface ThreeWaySyncOptions {
     caseSensitiveFS?: boolean;
     /** 将 Windows junction 当目录扫描（参考 Syncthing JunctionsAsDirs） */
     junctionsAsDirs?: boolean;
+    /** 自动规范化非规范文件名（参考 Syncthing AutoNormalize；默认关闭，LAN 任务默认开启） */
+    autoNormalize?: boolean;
+    /** 扫描时清理超过该毫秒数的断点/临时文件（参考 Syncthing KeepTemporariesH；不传 = 不清理） */
+    keepTemporariesMs?: number;
     /** 文件传输顺序（默认 default 保持旧顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
@@ -6540,7 +6628,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs} = opts;
     const writeOpts: SyncWriteOptions = {disableFsync};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
@@ -6654,8 +6742,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     //
     // 设备隧道对端(手机)的扫描发生在手机侧,这里只能在拿到清单后报总数;
     // 对端支持回传进度时会走 scanRemote 逐目录刷新。
+    const localScanOptions: SyncScanOptions | undefined = (junctionsAsDirs || autoNormalize || keepTemporariesMs !== undefined)
+        ? {junctionsAsDirs, autoNormalize, keepTemporariesMs}
+        : undefined;
     const [allLocal, allRemote] = await Promise.all([
-        localFs.scan(localRoot, allowPath, scanHints, scanLocal, junctionsAsDirs ? {junctionsAsDirs: true} : undefined),
+        localFs.scan(localRoot, allowPath, scanHints, scanLocal, localScanOptions),
         (async () => {
             const t0 = Date.now();
             // 设备隧道(手机)的扫描在手机侧跑:轮询对端的 /scan-state,
@@ -8998,6 +9089,8 @@ export async function runLanSyncTask(
             disableFsync: task.disableFsync === true,
             caseSensitiveFS: task.caseSensitiveFS === true,
             junctionsAsDirs: task.junctionsAsDirs === true,
+            autoNormalize: task.autoNormalize !== false,
+            keepTemporariesMs: resolveLanKeepTemporariesMs(task),
         });
         if (!preview && !report.cancelled && !report.partial && !report.incomplete) {
             await runLanSyncCompleteScripts(task, localRoot, localFs);

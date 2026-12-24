@@ -259,10 +259,16 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span></span>
+                                <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 Syncthing PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
+                                <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 Syncthing KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
                                 <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
                                 <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing AutoNormalize；默认开启。扫描时自动把非 NFC（Linux/Windows）/非 NFD（macOS）文件名改成规范形式，规范化后同名已存在则跳过该非规范条目"><input id="syfe-ls-auto-normalize" type="checkbox" />自动规范化文件名（Unicode NFC/NFD，默认开启）</label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>暂停</span>
@@ -477,9 +483,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-watcher-delay").value = optStr(t?.watcherDelaySec);
         inputOf("#syfe-ls-watcher-timeout").value = optStr(t?.fsWatcherTimeoutSec);
         inputOf("#syfe-ls-marker-name").value = t?.markerName || "";
+        inputOf("#syfe-ls-pull-pause").value = optStr(t?.pullPauseSec);
+        inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
         inputOf("#syfe-ls-disable-fsync").checked = t?.disableFsync === true;
         inputOf("#syfe-ls-case-sensitive").checked = t?.caseSensitiveFS === true;
         inputOf("#syfe-ls-junctions").checked = t?.junctionsAsDirs === true;
+        // 新任务默认开启自动文件名规范化（对齐 Syncthing AutoNormalize 默认 true）；旧任务未保存字段时按开启显示
+        inputOf("#syfe-ls-auto-normalize").checked = t ? t.autoNormalize !== false : true;
         inputOf("#syfe-ls-paused").checked = t?.paused === true;
         inputOf("#syfe-ls-wifi-only").checked = t?.syncWifiOnly === true;
         inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
@@ -624,9 +634,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
                 const raw = inputOf("#syfe-ls-marker-name").value.trim();
                 return raw && raw !== ".stfolder" ? raw : undefined;
             })(),
+            pullPauseSec: optNum("#syfe-ls-pull-pause", 0),
+            keepTemporariesHours: optNum("#syfe-ls-keep-temp", 0),
             disableFsync: inputOf("#syfe-ls-disable-fsync").checked || undefined,
             caseSensitiveFS: inputOf("#syfe-ls-case-sensitive").checked || undefined,
             junctionsAsDirs: inputOf("#syfe-ls-junctions").checked || undefined,
+            autoNormalize: inputOf("#syfe-ls-auto-normalize").checked ? undefined : false,
             paused: inputOf("#syfe-ls-paused").checked || undefined,
             syncWifiOnly: inputOf("#syfe-ls-wifi-only").checked || undefined,
             syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,

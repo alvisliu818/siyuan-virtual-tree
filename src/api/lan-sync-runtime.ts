@@ -732,8 +732,23 @@ let autoTimer: ReturnType<typeof setInterval> | null = null;
 const autoLastTry = new Map<string, number>();
 // 自动同步失败原因去重:同一错误每轮都打 console.error 会刷屏,只在变化时打一条
 const autoErrLast = new Map<string, string>();
+// 自动同步连续失败次数与退避截止时间（参考 Syncthing PullerPauseS 指数退避）
+const autoFailures = new Map<string, number>();
+const autoBackoffUntil = new Map<string, number>();
 // 自动同步因运行条件/暂停被跳过的原因（供调试与面板展示）
 const autoConditionSkips = new Map<string, string>();
+
+/**
+ * 拉取/实时同步失败后的指数退避毫秒数（参考 Syncthing PullerPauseS + folder.go pullPause）：
+ * 基数秒取任务 pullPauseSec（空/0 = 1 秒），第 N 次连续失败等待 base × 2^(N-1)，最长 60 × base。
+ */
+export function resolveLanPullBackoffMs(task: Pick<LanSyncTask, "pullPauseSec"> | null | undefined, failures: number): number {
+    const raw = Number(task?.pullPauseSec);
+    const baseSec = Number.isFinite(raw) && raw > 0 ? Math.min(3600, raw) : 1;
+    const n = Math.max(1, Math.floor(Number(failures) || 1));
+    const multiplier = Math.min(60, Math.pow(2, Math.min(30, n - 1)));
+    return Math.round(baseSec * multiplier * 1000);
+}
 
 const AUTO_LOCK_PREFIX = "syfe-lan-autosync-lock:";
 const AUTO_LOCK_TTL = 15 * 60_000;
@@ -807,6 +822,8 @@ export function getLanSyncAutoDebug(): any {
         timerActive: !!autoTimer,
         autoLastTry: Object.fromEntries(autoLastTry),
         autoErrLast: Object.fromEntries(autoErrLast),
+        autoFailures: Object.fromEntries(autoFailures),
+        autoBackoffUntil: Object.fromEntries(autoBackoffUntil),
         running: Array.from(runningTasks),
         conditionSkips: Object.fromEntries(autoConditionSkips),
     };
@@ -1215,6 +1232,11 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
         if (runningTasks.has(task.id)) continue;
         // 用户手动暂停后,自动同步不再自动恢复;必须手动「继续同步」。
         if (getLanSyncState(task.id)?.phase === "paused") continue;
+        const backoffUntil = autoBackoffUntil.get(task.id) || 0;
+        if (backoffUntil > now) {
+            autoConditionSkips.set(task.id, `上次同步失败，${Math.max(1, Math.ceil((backoffUntil - now) / 1000))} 秒后重试`);
+            continue;
+        }
         if (task.paused === true) {
             autoConditionSkips.set(task.id, "任务已暂停");
             continue;
@@ -1260,8 +1282,17 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
             }
             console.log("[siyuan-file-editor] 局域网自动同步完成:", formatLanSyncReport(report));
             autoErrLast.delete(task.id);
+            if (!report.cancelled) {
+                autoFailures.delete(task.id);
+                autoBackoffUntil.delete(task.id);
+            }
         } catch (e) {
             const msg = String((e as Error)?.message || e);
+            const failures = (autoFailures.get(task.id) || 0) + 1;
+            const delayMs = resolveLanPullBackoffMs(task, failures);
+            autoFailures.set(task.id, failures);
+            autoBackoffUntil.set(task.id, Date.now() + delayMs);
+            autoConditionSkips.set(task.id, `上次同步失败，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
             if (autoErrLast.get(task.id) !== msg) {
                 autoErrLast.set(task.id, msg);
                 console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
@@ -1319,6 +1350,12 @@ interface LiveWatch {
     conditionRetryTimer?: ReturnType<typeof setTimeout> | null;
     /** 最近一次因运行条件被跳过的原因 */
     lastConditionSkip?: string;
+    /** 连续同步失败次数（参考 Syncthing PullerPauseS；成功后清零） */
+    failures?: number;
+    /** 失败退避截止时间戳；未到点前忽略新触发，到点由 backoffTimer 重试 */
+    nextRetryAt?: number;
+    backoffTimer?: ReturnType<typeof setTimeout> | null;
+    backoffReason?: "local" | "remote";
 }
 
 /**
@@ -1356,7 +1393,7 @@ function noteLiveSyncRunFinished(task: LanSyncTask): void {
     });
 }
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -1366,6 +1403,8 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             lastRunAt: live.lastRunAt,
             lastError: live.lastError,
             lastConditionSkip: live.lastConditionSkip,
+            failures: live.failures || 0,
+            nextRetryAt: live.nextRetryAt || 0,
             remoteSupported: live.remoteSupported,
             remoteError: live.remoteError,
             remoteLastCheckAt: live.remoteLastCheckAt,
@@ -1443,6 +1482,7 @@ export function stopLanSyncLiveSync(): void {
         live.remoteWsClosed = true;
         if (live.timer) clearTimeout(live.timer);
         if (live.conditionRetryTimer) clearTimeout(live.conditionRetryTimer);
+        if (live.backoffTimer) clearTimeout(live.backoffTimer);
         if (live.remoteTimer) clearInterval(live.remoteTimer);
         if (live.remoteWsReconnectTimer) clearTimeout(live.remoteWsReconnectTimer);
         if (live.remoteWs) {
@@ -1460,6 +1500,27 @@ export function stopLanSyncLiveSync(): void {
     liveWatches.clear();
     liveErrors.clear();
     livePlugin = null;
+}
+
+function resetLiveBackoff(live: LiveWatch): void {
+    live.failures = 0;
+    live.nextRetryAt = 0;
+    if (live.backoffTimer) {
+        clearTimeout(live.backoffTimer);
+        live.backoffTimer = null;
+    }
+}
+
+// 参考 Syncthing folder.go pullFailTimer：失败后按指数退避安排下一次拉取/实时同步，
+// 退避期间新的本机/对端触发不会立刻重跑，避免对端不可达时反复全量扫描。
+function scheduleLiveBackoffRetry(taskId: string, live: LiveWatch, reason: "local" | "remote"): void {
+    if (liveWatches.get(taskId) !== live || live.backoffTimer) return;
+    const delay = Math.max(0, Number(live.nextRetryAt || 0) - Date.now());
+    live.backoffTimer = setTimeout(() => {
+        live.backoffTimer = null;
+        if (liveWatches.get(taskId) !== live) return;
+        void runLiveSync(taskId, live.backoffReason || reason);
+    }, delay);
 }
 
 // 对端版本号通知:
@@ -1712,7 +1773,7 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
         const needsLocal = task.direction !== "pull";
         const needsRemote = task.direction !== "push";
         const root = liveRootOf(task);
-        const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root};
+        const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root, failures: 0, nextRetryAt: 0};
         live.localBaseTs = Number(task.lastSyncTs) || 0;
 
         if (needsLocal && fs?.watch) {
@@ -1732,6 +1793,13 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                             if (eventPath === markerName || eventPath.startsWith(markerName + "/")) return;
                         }
                         if (isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
+                        if ((live.nextRetryAt || 0) > Date.now()) {
+                            // 失败退避中：记下本次事件但不重置退避计时，到点由退避定时器统一重试。
+                            live.lastEventAt = Date.now();
+                            live.lastEventPath = String(filename || "");
+                            live.backoffReason = live.backoffReason || "local";
+                            return;
+                        }
                         live.lastEventAt = Date.now();
                         live.lastEventPath = String(filename || "");
                         recordLanSyncEvent({
@@ -1808,6 +1876,13 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
     if (!task?.liveSync || !live || Date.now() < live.suppressUntil) return;
     if (runningTasks.has(task.id)) return;
     if (getLanSyncState(task.id)?.phase === "paused") return;
+    const backoffLeft = Number(live.nextRetryAt || 0) - Date.now();
+    if (backoffLeft > 0) {
+        // 失败退避窗口内忽略新的触发，保持原错误信息，确保退避定时器已安排。
+        live.backoffReason = live.backoffReason || reason;
+        scheduleLiveBackoffRetry(taskId, live, reason);
+        return;
+    }
     // 持久暂停与运行条件：只约束自动/实时触发；手动「立即同步」不受影响。
     if (task.paused === true) {
         live.lastConditionSkip = "任务已暂停";
@@ -1847,6 +1922,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         const hasBaseline = await hasSyncBaseline(plugin, task.id, baselineRootOf(task), remoteIdentity);
         const rebuildMissing = !hasBaseline && await canRebuildMissingBaseline(plugin, task);
         if (!hasBaseline && !rebuildMissing) {
+            resetLiveBackoff(live);
             live.lastError = "首轮需先生成计划";
             console.log("[siyuan-file-editor] 局域网实时同步跳过:首轮需先生成计划", task.name || task.id);
             recordLanSyncEvent({
@@ -1866,6 +1942,7 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
             message: reason === "remote" ? "对端改动触发实时同步" : "本机改动触发实时同步",
         });
         const report = await runLanSync(plugin, task, false, undefined, {trigger: "live"});
+        resetLiveBackoff(live);
         live.suppressUntil = Date.now() + 5000;
         // 本轮可能刚把本机改动推给对端(对端 revision 因此变化),同步后重读一次,
         // 避免把自己的写入误判成「对端新改动」再跑一轮。
@@ -1896,19 +1973,29 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         });
     } catch (e) {
         live.lastError = String((e as Error)?.message || e);
+        live.failures = (live.failures || 0) + 1;
+        const delayMs = resolveLanPullBackoffMs(task, live.failures);
+        live.nextRetryAt = Date.now() + delayMs;
+        live.backoffReason = reason;
+        if (live.backoffTimer) {
+            clearTimeout(live.backoffTimer);
+            live.backoffTimer = null;
+        }
+        scheduleLiveBackoffRetry(taskId, live, reason);
         const transient = /隧道未连接|隧道未|已断开|ECONNREFUSED|无法连接对端局域网服务|connect refused/i.test(live.lastError);
         if (transient) {
             console.warn("[siyuan-file-editor] 局域网实时同步暂不可用(等待对端接入):", task.name || task.id, live.lastError);
         } else {
             console.error("[siyuan-file-editor] 局域网实时同步失败:", task.name || task.id, e);
         }
+        detailLog(task.id, "warn", "live-backoff", `连续失败 ${live.failures} 次，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
         recordLanSyncEvent({
             source: "client",
             kind: "error",
             taskId: task.id,
             taskName: task.name || task.id,
             message: transient ? "等待对端接入" : "实时同步失败",
-            detail: live.lastError,
+            detail: `${live.lastError}（连续失败 ${live.failures} 次，约 ${Math.max(1, Math.round(delayMs / 1000))} 秒后重试）`,
         });
     } finally {
         releaseAutoLock(task.id, lock);
