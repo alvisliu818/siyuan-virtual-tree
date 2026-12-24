@@ -1864,6 +1864,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
 // 由服务端轮询 daemon 状态后经隧道转发给 agent,让对端也能显示 41441/80507 这种进度。
 let agentProgressTimer: any = null;
 let agentProgressPolling = false;
+let agentProgressPollStartedAt = 0;
 const agentProgressLast = new Map<string, {sig: string; at: number}>();
 const agentProgressSeen = new Set<string>();
 
@@ -1873,6 +1874,7 @@ function stopAgentProgressBridge(): void {
         agentProgressTimer = null;
     }
     agentProgressPolling = false;
+    agentProgressPollStartedAt = 0;
     agentProgressLast.clear();
     agentProgressSeen.clear();
 }
@@ -1880,43 +1882,47 @@ function stopAgentProgressBridge(): void {
 function startAgentProgressBridge(plugin: PluginWithConfig): void {
     stopAgentProgressBridge();
     agentProgressTimer = setInterval(() => {
-        void pollAgentProgressBridge(plugin);
+        void pollAgentProgressBridge(plugin).catch(() => {
+            agentProgressPolling = false;
+        });
     }, 1000);
     try { agentProgressTimer?.unref?.(); } catch { /* 忽略 */ }
 }
 
 async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> {
-    if (agentProgressPolling) return;
-    if (!agentRootsAll().length) return;
-    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
-        .filter(t => String(t.remoteRootId || "").startsWith("agent:"));
-    if (!tasks.length) return;
-    const info = readDaemonInfo();
-    if (!info?.port || !info?.token) return;
+    const started = Date.now();
+    // 单次轮询卡住超过 6 秒时允许下一轮兜底接管,避免一次挂起的响应永久停掉进度桥
+    if (agentProgressPolling && started - agentProgressPollStartedAt < 6000) return;
     agentProgressPolling = true;
+    agentProgressPollStartedAt = started;
     try {
+        if (!agentRootsAll().length) return;
+        const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks)
+            .filter(t => String(t.remoteRootId || "").startsWith("agent:"));
+        if (!tasks.length) return;
+        const info = readDaemonInfo();
+        if (!info?.port || !info?.token) return;
         for (const task of tasks) {
             const rootId = String(task.remoteRootId || "");
             if (!findAgentForRoot(rootId)) continue;
             let job: any = null;
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 2500);
             try {
-                const ctrl = new AbortController();
-                const timer = setTimeout(() => ctrl.abort(), 1500);
-                let resp: any;
-                try {
-                    resp = await fetch(`http://127.0.0.1:${info.port}/lan-sync/state?taskId=${encodeURIComponent(task.id)}`, {
-                        headers: {"x-syfe-token": info.token},
-                        signal: ctrl.signal,
-                    });
-                } finally {
-                    clearTimeout(timer);
-                }
+                // brief=1:新 daemon 跳过 6000 条明细 items 与 state,只回进度/完成态;
+                // 旧 daemon 会忽略该参数,但仍受下面的中止超时约束(包括读取响应体阶段)。
+                const resp = await fetch(`http://127.0.0.1:${info.port}/lan-sync/state?taskId=${encodeURIComponent(task.id)}&brief=1`, {
+                    headers: {"x-syfe-token": info.token},
+                    signal: ctrl.signal,
+                });
                 if (!resp.ok) continue;
                 const data = await resp.json() as any;
                 job = data?.job || null;
             } catch {
-                // daemon 暂时不可达:保留上一次手机端状态,等下一轮
+                // daemon 暂时不可达/超时:保留上一次手机端状态,等下一轮
                 continue;
+            } finally {
+                clearTimeout(timer);
             }
             const progress = String(job?.progress || "");
             const m = /^同步中\s+(\d+)\/(\d+)：(.*)$/.exec(progress);
@@ -1942,6 +1948,8 @@ async function pollAgentProgressBridge(plugin: PluginWithConfig): Promise<void> 
                 }
             }
         }
+    } catch {
+        // 配置解析/daemon 探测异常不打断下一轮
     } finally {
         agentProgressPolling = false;
     }

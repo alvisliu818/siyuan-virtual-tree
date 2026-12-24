@@ -1398,12 +1398,14 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         }
         if (route === "/lan-sync/state" && req.method === "GET") {
             const taskId = url.searchParams.get("taskId") || "";
+            // 进度桥只要进度/完成态,不需要 6000 条明细;带上 brief=1 时省掉明细和 state 的构造与传输
+            const brief = url.searchParams.get("brief") === "1";
             const job = lanJobs.get(taskId);
             const state = taskId ? getLanSyncState(taskId) : undefined;
             // 面板要能"边跑边看":把后台详细日志里已完成的条目压成一份清单,
             // 一次轮询就能拿到,不用页面再去翻日志。
             let items: Array<{kind: string; label: string; rel: string; size: number; reason?: string}> = [];
-            if (job && !job.done) {
+            if (!brief && job && !job.done) {
                 const seen = new Map<string, number>();
                 const entries = detailEntries({taskId, since: job.logFrom || 0, limit: 6000}).entries as any[];
                 for (const e of entries) {
@@ -1442,9 +1444,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             return send(res, 200, {
                 ok: true,
                 job: job
-                    ? {progress: job.progress, done: job.done, error: job.error, report: job.report, switchedUrl: job.switchedUrl, startedAt: job.startedAt, items}
+                    ? {progress: job.progress, done: job.done, error: job.error, ...(brief ? {} : {report: job.report, items}), switchedUrl: job.switchedUrl, startedAt: job.startedAt}
                     : null,
-                state: state || null,
+                state: brief ? null : state || null,
             });
         }
         if (route === "/lan-sync/stop" && req.method === "POST") {
