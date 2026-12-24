@@ -181,6 +181,32 @@ function isKernelInternalRel(rel: string): boolean {
     return parts[0] === ".stfolder";
 }
 
+/** 解析任务的自定义文件夹标记名（参考 Syncthing MarkerName；限制为根目录下的单级名称）。 */
+export function resolveFolderMarkerName(task: {markerName?: string} | null | undefined): string {
+    const raw = String(task?.markerName ?? "").trim();
+    if (!raw || raw === ".") return ".stfolder";
+    if (raw === ".." || raw.includes("/") || raw.includes("\\") || /[<>:"|?*\x00-\x1f]/.test(raw)) {
+        throw new Error(`文件夹标记名无效（只能是根目录下的单级名称，如 .stfolder）：${raw}`);
+    }
+    return raw;
+}
+
+/** 不抛异常的标记名（扫描/规则过滤时使用；非法配置回退默认 .stfolder）。 */
+function safeFolderMarkerName(task: {markerName?: string} | null | undefined): string {
+    try {
+        return resolveFolderMarkerName(task);
+    } catch {
+        return ".stfolder";
+    }
+}
+
+/** 相对路径是否位于任务标记目录（自定义 MarkerName 或默认 .stfolder）内。 */
+function isFolderMarkerRel(rel: string, task: {markerName?: string} | null | undefined): boolean {
+    const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const top = norm.split("/")[0];
+    return top === safeFolderMarkerName(task) || top === ".stfolder";
+}
+
 // ===== Syncthing .stignore 风格忽略规则（glob） =====
 // 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
 // (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
@@ -617,6 +643,16 @@ export interface LanSyncTask {
     modTimeWindowSec?: number;
     /** 实时同步本机变化防抖秒数（空 = 3.5） */
     watcherDelaySec?: number;
+    /** 实时同步监听事件持续不断时的最长等待秒数（空 = 按 Syncthing 自动公式；最小为防抖秒数） */
+    fsWatcherTimeoutSec?: number;
+    /** 文件夹标记目录名（空/默认 .stfolder；参考 Syncthing MarkerName；扫描与同步时排除） */
+    markerName?: string;
+    /** 关闭写盘后的 fsync（默认开启；关闭可提速，但断电/崩溃时可能丢最近写入；参考 Syncthing DisableFsync） */
+    disableFsync?: boolean;
+    /** 假定本机文件系统大小写敏感，关闭大小写冲突检测（默认关闭；Windows/macOS 自动检测仅大小写不同的同名路径） */
+    caseSensitiveFS?: boolean;
+    /** 将 Windows junction（目录联接）视作普通目录扫描（参考 Syncthing JunctionsAsDirs；默认跳过） */
+    junctionsAsDirs?: boolean;
     /** 版本归档清理检查间隔分钟（0/空 = 每次同步后清理；>0 = 距上次清理超过该分钟数才清理，参考 Syncthing CleanupIntervalS） */
     versionCleanupIntervalMin?: number;
     /** 同步完成后执行本端 .stfolder 目录下的 *.sh 脚本（参数 sync_complete，工作目录为任务根；参考 Syncthing Android 文件夹完成脚本） */
@@ -841,11 +877,13 @@ export function refreshLanSyncRootWatchers(plugin: PluginWithConfig): void {
 // ===== 规则匹配(白/黑名单:普通路径前缀或 /正则/flags,每行一条,匹配相对路径) =====
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean; ignoreSyntax?: "regex" | "glob"}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean; ignoreSyntax?: "regex" | "glob"; markerName?: string}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
     if (isKernelInternalRel(norm)) return false;
+    // 自定义文件夹标记目录（MarkerName）同样只在任务本机存在，绝不同步
+    if (isFolderMarkerRel(norm, task)) return false;
     // 固定默认排除工作空间 data/external:移动端 OneDrive 外部资料暂存目录。
     // 路径来自设置(默认 data/external,留空关闭),与任务黑名单无关;移动端任务不受影响。
     // 任务显式勾选 allowIgnoredPath 时只为本任务放行,不改变全局设置与其他任务。
@@ -1295,6 +1333,22 @@ function releaseWalkSlot(slot: WalkLimiter): void {
         slot.head = 0;
     }
 }
+/** Windows junction/符号链接候选：用 fsutil reparsepoint query 的 tag 精确识别 Mount Point（0xA0000003）。 */
+function isWindowsJunction(abs: string): Promise<boolean> {
+    return new Promise(resolve => {
+        try {
+            const cp = reqNode()("child_process");
+            cp.execFile("fsutil", ["reparsepoint", "query", abs], {windowsHide: true, timeout: 3000}, (err: any, stdout: any) => {
+                if (err) return resolve(false);
+                const m = /0x([0-9a-fA-F]+)/.exec(String(stdout || ""));
+                resolve(!!m && parseInt(m[1], 16) === 0xa0000003);
+            });
+        } catch {
+            resolve(false);
+        }
+    });
+}
+
 async function walkFilesAsync(
     fsp: any,
     pathMod: any,
@@ -1304,9 +1358,20 @@ async function walkFilesAsync(
     allow?: (rel: string) => boolean,
     limiter?: WalkLimiter,
     onScan?: (dir: string, files: number) => void,
+    visitedDirs?: Set<string>,
+    junctionsAsDirs = false,
 ): Promise<void> {
     const slot: WalkLimiter = limiter || {active: 0, queue: [] as Array<() => void>, head: 0, files: Object.keys(out).length};
     if (slot.files >= MAX_SCAN_FILES) return;
+    if (junctionsAsDirs) {
+        // junction 可能指向祖先目录形成环，也可能让同一目标被多个路径扫到：按真实路径去重。
+        let real = abs;
+        try { real = await withFsTimeout(fsp.realpath(abs), 10000, rel || abs); } catch { /* 拿不到真实路径时按原路径 */ }
+        const key = String((globalThis as any).process?.platform || "") === "win32" ? real.toLowerCase() : real;
+        const seen = visitedDirs || (visitedDirs = new Set<string>());
+        if (seen.has(key)) return;
+        seen.add(key);
+    }
     await acquireWalkSlot(slot);
     let entries: any[] = [];
     try {
@@ -1321,14 +1386,24 @@ async function walkFilesAsync(
     onScan?.(rel || "/", slot.files);
     for (const e of entries) {
         if (slot.files >= MAX_SCAN_FILES) break;
-        if (e.isSymbolicLink()) continue;
+        const isSymlink = e.isSymbolicLink();
+        let junctionIsDir = false;
+        if (isSymlink) {
+            if (!junctionsAsDirs) continue;
+            try {
+                const st: any = await withFsTimeout(fsp.stat(pathMod.join(abs, e.name)), 5000, e.name);
+                junctionIsDir = st.isDirectory() && String((globalThis as any).process?.platform || "") === "win32"
+                    && await isWindowsJunction(pathMod.join(abs, e.name));
+            } catch { /* 断链或读不到目标的链接按普通符号链接跳过 */ }
+            if (!junctionIsDir) continue;
+        }
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
         if (isKernelInternalRel(childRel)) continue;
-        if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
-        if (e.isDirectory()) {
-            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan));
+        if (allow && !allow((e.isDirectory() || junctionIsDir) ? childRel + "/" : childRel)) continue;
+        if (e.isDirectory() || junctionIsDir) {
+            pending.push(walkFilesAsync(fsp, pathMod, childAbs, childRel, out, allow, slot, onScan, visitedDirs, junctionsAsDirs));
             continue;
         }
         if (!e.isFile()) continue;
@@ -1687,7 +1762,16 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 }
             } catch { /* 规则参数无效时退回全量清单 */ }
         }
-        const cacheKey = `${rootId}|${rawRules}`;
+        // 本地共享根若对应某个任务，扫描时同样排除该任务的自定义 MarkerName 目录，
+        // 并按任务的 JunctionsAsDirs 决定是否遍历 Windows junction。
+        const rootTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === rootId);
+        const rootMarker = safeFolderMarkerName(rootTask);
+        const baseAllow = allow;
+        allow = (rel: string): boolean => {
+            if (isFolderMarkerRel(rel, {markerName: rootMarker})) return false;
+            return baseAllow ? baseAllow(rel) : true;
+        };
+        const cacheKey = `${rootId}|${rootMarker}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rawRules}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -1711,7 +1795,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 try {
                     await walkFilesAsync(f.promises, pathMod, abs, "", files as any, allow, undefined, (dir, count) => {
                         markAgentScan({running: true, dir, files: count});
-                    });
+                    }, undefined, rootTask?.junctionsAsDirs === true);
                 } finally {
                     markAgentScan({running: false, dir: "", files: Object.keys(files).length});
                 }
@@ -2069,6 +2153,10 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "参数无效"});
                 return;
             }
+            // 参考 Syncthing DisableFsync：默认在 rename 前 fsync 临时文件；任务显式关闭时跳过
+            const writeTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks)
+                .find(t => t.id === String(body.rootId || ""));
+            const disableFsync = writeTask?.disableFsync === true;
             const nreq = reqNode();
             const f = nreq("fs");
             const pathMod = nreq("path");
@@ -2110,6 +2198,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                     json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
                     return;
                 }
+                if (!disableFsync) fsyncNativeFileSync(f, tmp);
                 try {
                     f.renameSync(tmp, full);
                 } catch (renameErr) {
@@ -2135,6 +2224,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
             try {
                 f.writeFileSync(atomicTmp, buf);
+                if (!disableFsync) fsyncNativeFileSync(f, atomicTmp);
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
                         f.utimesSync(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
@@ -2145,6 +2235,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 } catch (renameErr) {
                     try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
                     f.writeFileSync(full, buf);
+                    if (!disableFsync) fsyncNativeFileSync(f, full);
                 }
             } catch (writeErr) {
                 try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
@@ -3663,12 +3754,21 @@ export function lanPeerAddresses(): Record<string, string> {
     return out;
 }
 
+export interface SyncWriteOptions {
+    /** 跳过 fsync（参考 Syncthing DisableFsync；仅原生桌面文件系统写盘生效） */
+    disableFsync?: boolean;
+}
+export interface SyncScanOptions {
+    /** 将 Windows junction（目录联接）当目录遍历，并用真实路径防循环（参考 Syncthing JunctionsAsDirs） */
+    junctionsAsDirs?: boolean;
+}
+
 interface SyncFs {
     /** 递归清单;allow 用于遍历期整棵跳过被规则排除的目录(目录传 "rel/");
      *  onScan 逐目录汇报进度(界面显示「扫到哪个目录、已多少个文件」) */
-    scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>>;
+    scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>>;
     read(root: string, rel: string): Promise<{dataBase64: string; size: number}>;
-    write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void>;
+    write(root: string, rel: string, dataBase64: string, mtimeMs: number, opts?: SyncWriteOptions): Promise<void>;
     /** 单文件状态(pull 后取真实 mtime 记基线;拿不到返回 null) */
     stat(root: string, rel: string): Promise<FileMeta | null>;
     /** 删除单个本机文件(仅在用户确认“云端已删 → 删除本机”时调用) */
@@ -3693,7 +3793,7 @@ interface SyncFs {
     /** 追加原始字节分片(二进制直连用,省掉 base64 解码) */
     appendPartBytes?(root: string, rel: string, bytes: Uint8Array, offset: number, total: number, mtimeMs: number): Promise<number>;
     /** 断点文件落成正式文件(rename + 对齐 mtime),返回真实 stat */
-    commitPart?(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta>;
+    commitPart?(root: string, rel: string, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<FileMeta>;
     /** 丢弃断点文件 */
     dropPart?(root: string, rel: string, total: number, mtimeMs: number): Promise<void>;
 }
@@ -3800,8 +3900,21 @@ async function retryFsRead<T>(rel: string, fn: () => Promise<T>): Promise<T> {
     }
 }
 
+/** 原生文件写盘后强制刷盘（参考 Syncthing 默认 fsync；失败向上抛出，由调用方保留旧文件/断点）。 */
+function fsyncNativeFileSync(f: any, abs: string): void {
+    let fd = -1;
+    try {
+        fd = f.openSync(abs, "r+");
+        f.fsyncSync(fd);
+    } finally {
+        if (fd >= 0) {
+            try { f.closeSync(fd); } catch { /* 忽略 */ }
+        }
+    }
+}
+
 const nativeSyncFs: SyncFs = {
-    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void): Promise<Record<string, FileMeta>> {
+    async scan(root: string, allow?: (rel: string) => boolean, hints?: Record<string, ScanHint>, onScan?: (dir: string, files: number) => void, opts?: SyncScanOptions): Promise<Record<string, FileMeta>> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
@@ -3814,7 +3927,7 @@ const nativeSyncFs: SyncFs = {
         }
         if (!rootStat.isDirectory()) throw new Error(`本地同步目录不是文件夹：「${root}」`);
         const files: Record<string, {size: number; mtimeMs: number; ctimeMs?: number}> = {};
-        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan);
+        await walkFilesAsync(f.promises, pathMod, root, "", files, allow, undefined, onScan, undefined, opts?.junctionsAsDirs === true);
         const out: Record<string, FileMeta> = {};
         for (const [rel, meta] of Object.entries(files)) {
             const m = metaOf(rel, meta);
@@ -3865,18 +3978,28 @@ const nativeSyncFs: SyncFs = {
         const buf: any = await retryFsRead(rel, () => withFsTimeout(f.promises.readFile(full), 120000, rel));
         return {dataBase64: buf.toString("base64"), size: st.size};
     },
-    async write(root: string, rel: string, dataBase64: string, mtimeMs: number): Promise<void> {
+    async write(root: string, rel: string, dataBase64: string, mtimeMs: number, opts?: SyncWriteOptions): Promise<void> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
         await ensureParentDirsAsync(f, pathMod, full);
         const buf = Buffer.from(dataBase64, "base64");
+        const disableFsync = opts?.disableFsync === true;
         // 对齐 Syncthing 原子写：先写同目录临时文件（.lansync-part- 前缀会被扫描跳过），
-        // 改完 mtime 再 rename 覆盖正式文件，避免写到一半崩溃/断网留下半截文档。
+        // fsync 后改 mtime 再 rename 覆盖正式文件，避免写到一半崩溃/断网留下半截文档。
         const tmp = full + `.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        const writeFull = async (target: string): Promise<void> => {
+            const handle: any = await withFsTimeout(f.promises.open(target, "w"), 20000, rel);
+            try {
+                await withFsTimeout(handle.writeFile(buf), 120000, rel);
+                if (!disableFsync) await withFsTimeout(handle.sync(), 60000, rel);
+            } finally {
+                try { await handle.close(); } catch { /* 忽略 */ }
+            }
+        };
         try {
-            await withFsTimeout(f.promises.writeFile(tmp, buf), 120000, rel);
+            await writeFull(tmp);
             if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                 try {
                     await f.promises.utimes(tmp, new Date(mtimeMs), new Date(mtimeMs));
@@ -3887,7 +4010,7 @@ const nativeSyncFs: SyncFs = {
             } catch (renameErr) {
                 // Windows 上目标被其他进程占用时 rename 覆盖可能失败：退化为直接覆盖写，保证同步不中断
                 try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
-                await withFsTimeout(f.promises.writeFile(full, buf), 120000, rel);
+                await writeFull(full);
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
                         await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
@@ -3982,12 +4105,13 @@ const nativeSyncFs: SyncFs = {
         else f.appendFileSync(p, buf);
         return offset + buf.length;
     },
-    async commitPart(root: string, rel: string, total: number, mtimeMs: number): Promise<FileMeta> {
+    async commitPart(root: string, rel: string, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<FileMeta> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
         const p = partPathFor(root, rel, total, mtimeMs);
+        if (opts?.disableFsync !== true) fsyncNativeFileSync(f, p);
         // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
         // 仅当目标被占用/平台不支持覆盖时才删旧文件再 rename，且先确认分片仍在，避免误删正式文件。
         try {
@@ -4382,7 +4506,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
                     } catch { /* 无本机基线时按不补齐处理 */ }
                 }
             }
-            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints)};
+            return {files: await localFs.scan(root, r => relPathAllowed(task, r), hints, undefined, {junctionsAsDirs: task.junctionsAsDirs === true})};
         } catch (e) {
             throw new Error(`list ${root}: ${(e as Error)?.message || e}`);
         }
@@ -4437,7 +4561,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             };
         }
         if (op === "write") {
-            await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0);
+            await localFs.write(root, rel, String(args.dataBase64 || ""), Number(args.mtimeMs) || 0, {disableFsync: task.disableFsync === true});
             const st = await localFs.stat(root, rel);
             return {ok: true, size: st?.size || 0, mtimeMs: st?.mtimeMs || 0};
         }
@@ -4534,7 +4658,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             const mtimeFinal = st.mtimeMs || Number(args?.mtimeMs) || 0;
             if (st.kind === "shared") {
                 if (!localFs.commitPart) throw new Error("当前环境不支持分段落盘");
-                const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal);
+                const meta = await localFs.commitPart(root, rel, st.size, mtimeFinal, {disableFsync: task.disableFsync === true});
                 await dropAgentPartial(key);
                 return {ok: true, size: meta.size || st.size, mtimeMs: meta.mtimeMs || st.mtimeMs};
             }
@@ -4567,7 +4691,7 @@ export async function executeAgentOp(op: string, rootId: string, args: any): Pro
             }
             const hash = await sha256Hex(st.buf);
             if (localFs.writeBytes) await localFs.writeBytes(root, rel, st.buf, mtimeFinal);
-            else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal);
+            else await localFs.write(root, rel, bytesToBase64(st.buf), mtimeFinal, {disableFsync: task.disableFsync === true});
             await dropAgentPartial(key);
             const st2 = await localFs.stat(root, rel);
             return {ok: true, size: st2?.size || st.size, mtimeMs: st2?.mtimeMs || st.mtimeMs, hash};
@@ -5623,7 +5747,13 @@ export interface ThreeWaySyncOptions {
      * OneDrive 使用 pull-first：先把远端新增/远端修改落到本端，再推送本端变化。
      */
     order?: "push-first" | "pull-first";
-    rules: {includeRules: string; excludeRules: string; localRoot?: string; ignoreSyntax?: "regex" | "glob"};
+    rules: {includeRules: string; excludeRules: string; localRoot?: string; ignoreSyntax?: "regex" | "glob"; markerName?: string};
+    /** 关闭原生写盘 fsync（参考 Syncthing DisableFsync；默认开启 fsync） */
+    disableFsync?: boolean;
+    /** 假定文件系统大小写敏感；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖（参考 Syncthing CaseSensitiveFS） */
+    caseSensitiveFS?: boolean;
+    /** 将 Windows junction 当目录扫描（参考 Syncthing JunctionsAsDirs） */
+    junctionsAsDirs?: boolean;
     /** 文件传输顺序（默认 default 保持旧顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
@@ -6339,6 +6469,55 @@ function netTaskId(rootId: string): string {
 //   远端已删、本地还在 → **绝不自动删本地**;只报告保留观察;若本地相对基线已改
 //     (用户在远端删除后继续编辑了本地)→ 推送本地新版本重建远端,否则本地编辑永远出不去
 //   无基线一侧独有 → 当作该侧新文件(首次同步语义)
+/**
+ * 检测大小写冲突（参考 Syncthing CaseSensitiveFS / casefs.go）：
+ * Windows/macOS 默认把仅大小写不同的路径视为同一文件，若对端存在 `Foo.md` / `foo.md`
+ * 或本端已有 `Foo.md` 而远端要写入 `foo.md`，直接覆盖会丢数据。命中时返回冲突组，
+ * 由调用方把相关路径从两侧清单移除并记为冲突，避免误删/误覆盖。
+ */
+export function findLanCaseConflicts(
+    local: Record<string, FileMeta>,
+    remote: Record<string, FileMeta>,
+    caseSensitiveFS = false,
+): Array<{rels: string[]; reason: string}> {
+    const platform = String((globalThis as any).process?.platform || "");
+    if (caseSensitiveFS || (platform !== "win32" && platform !== "darwin")) return [];
+    const groups = new Map<string, {locals: string[]; remotes: string[]}>();
+    const add = (side: "locals" | "remotes", rel: string): void => {
+        const key = rel.toLowerCase();
+        let g = groups.get(key);
+        if (!g) {
+            g = {locals: [], remotes: []};
+            groups.set(key, g);
+        }
+        if (!g[side].includes(rel)) g[side].push(rel);
+    };
+    for (const rel of Object.keys(local)) add("locals", rel);
+    for (const rel of Object.keys(remote)) add("remotes", rel);
+    const out: Array<{rels: string[]; reason: string}> = [];
+    for (const g of groups.values()) {
+        const remoteNames = g.remotes;
+        const localNames = g.locals;
+        let conflict = false;
+        let reason = "";
+        if (remoteNames.length > 1) {
+            conflict = true;
+            reason = `大小写冲突：对端存在仅大小写不同的同名文件（${remoteNames.join(" / ")}），无法在大小写不敏感的文件系统同时落盘`;
+        } else if (remoteNames.length === 1) {
+            const rn = remoteNames[0];
+            const others = localNames.filter(n => n !== rn);
+            if (others.length) {
+                conflict = true;
+                reason = `大小写冲突：本端「${others[0]}」与远端「${rn}」仅大小写不同，为避免互相覆盖已跳过`;
+            }
+        }
+        if (!conflict) continue;
+        const rels = Array.from(new Set([...localNames, ...remoteNames])).sort();
+        out.push({rels, reason});
+    }
+    return out;
+}
+
 export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySyncOptions): Promise<LanSyncReport> {
     const report = emptyLanSyncReport();
     // 本轮真正传过的文件及期望体积:收尾时逐个回查,确认不是「日志说完成、实际没落地」
@@ -6361,7 +6540,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false} = opts;
+    const writeOpts: SyncWriteOptions = {disableFsync};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
     if (versioning && !preview) {
@@ -6475,7 +6655,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 设备隧道对端(手机)的扫描发生在手机侧,这里只能在拿到清单后报总数;
     // 对端支持回传进度时会走 scanRemote 逐目录刷新。
     const [allLocal, allRemote] = await Promise.all([
-        localFs.scan(localRoot, allowPath, scanHints, scanLocal),
+        localFs.scan(localRoot, allowPath, scanHints, scanLocal, junctionsAsDirs ? {junctionsAsDirs: true} : undefined),
         (async () => {
             const t0 = Date.now();
             // 设备隧道(手机)的扫描在手机侧跑:轮询对端的 /scan-state,
@@ -6516,6 +6696,22 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const remoteMap: Record<string, FileMeta> = {};
     for (const [rel, st] of Object.entries(allRemote)) {
         if (allowPath(rel)) remoteMap[rel] = st;
+    }
+
+    // 大小写冲突先于比对处理：命中路径从两侧清单同时移除并记入 conflicts，
+    // 既不覆盖本端已有文件，也不把本端路径当成「对端已删除」跟随删除。
+    const caseConflicts = findLanCaseConflicts(local, remoteMap, caseSensitiveFS);
+    for (const group of caseConflicts) {
+        for (const rel of group.rels) {
+            const l = local[rel];
+            const r = remoteMap[rel];
+            delete local[rel];
+            delete remoteMap[rel];
+            report.conflicts.push(rel);
+            plan(rel, "conflict", l, r, group.reason);
+            detailLog(taskId, "warn", "case-conflict", group.reason, {rel, data: {本端: l?.size, 远端: r?.size}});
+        }
+        onProgress?.(group.reason);
     }
 
     onProgress?.("比对差异...");
@@ -7151,7 +7347,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
         ensureDiskSpace(localRoot, realSize, "本地磁盘", minDiskMargin);
         await archiveLocalBeforeChange(rel, "拉取覆盖");
-        await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs);
+        await localFs.write(localRoot, rel, buf.dataBase64, buf.mtimeMs || rmeta.mtimeMs, writeOpts);
         const st = await localFs.stat(localRoot, rel);
         if (!st || (realSize > 0 && st.size !== realSize)) {
             throw new Error(`写入后校验失败(期望 ${realSize} 字节,实际 ${st ? st.size : "无"})`);
@@ -7320,7 +7516,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         if (!merged.ok || merged.text === undefined) return false;
         const bytes = new TextEncoder().encode(merged.text);
         await archiveLocalBeforeChange(rel, "自动合并前保留");
-        await localFs.write(localRoot, rel, bytesToBase64(bytes), Date.now());
+        await localFs.write(localRoot, rel, bytesToBase64(bytes), Date.now(), writeOpts);
         const st = await localFs.stat(localRoot, rel);
         if (!st || st.size !== bytes.length) return false;
         plan(rel, "conflict", l, r, "两侧改到不同行,已自动合并");
@@ -7413,7 +7609,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             // 仅拉取:远端胜。本地旧版留本地副本,再拉远端覆盖原路径。
             const localBuf = await localFs.read(localRoot, rel);
             const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
             reserved.add(copyRel);
             report.conflictCopies.push(`${rel} → ${copyRel}`);
             await pruneConflictCopies(rel, copyRel);
@@ -7970,7 +8166,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                         try {
                             const localBuf = await localFs.read(localRoot, rel);
                             const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+                            await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
                             reserved.add(copyRel);
                             report.conflictCopies.push(`${rel} → ${copyRel}`);
                             await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留对端,本机版本另存为 ${copyRel}`);
@@ -8091,7 +8287,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                     try {
                         const localBuf = await localFs.read(localRoot, rel);
                         const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                        await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+                        await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
                         reserved.add(copyRel);
                         report.conflictCopies.push(`${rel} → ${copyRel}`);
                         await rememberDiscarded(rel, localBuf.dataBase64, l.size, `首次同步保留云端,本机版本另存为 ${copyRel}`);
@@ -8149,7 +8345,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 // 保留云端:先把被舍弃的本机版本留一份副本,再拉云端覆盖原路径
                 const localBuf = await localFs.read(localRoot, rel);
                 const copyRel = conflictCopyRel(rel, l.mtimeMs, meta => sameCopy(meta, l));
-                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs);
+                await localFs.write(localRoot, copyRel, localBuf.dataBase64, l.mtimeMs, writeOpts);
                 reserved.add(copyRel);
                 report.conflictCopies.push(`${rel} → ${copyRel}`);
                 await rememberDiscarded(rel, localBuf.dataBase64, l.size, `保留云端,本机版本另存为 ${copyRel}`);
@@ -8472,6 +8668,8 @@ const LAN_FOLDER_MARKERS_KEY = "lan-sync-folder-markers.json";
 interface LanFolderMarkerRecord {
     root: string;
     updatedAt: number;
+    /** 记录当时使用的标记目录名，切换 MarkerName 时允许自动创建新标记而不误报“标记缺失” */
+    markerName?: string;
 }
 
 function normalizeFolderMarkerRoot(root: string): string {
@@ -8502,7 +8700,7 @@ async function ensureLanFolderMarker(
     if (!st.isDirectory()) {
         throw new Error(`本端同步目录不是文件夹：${rootAbs}`);
     }
-    const markerName = ".stfolder";
+    const markerName = resolveFolderMarkerName(task);
     const markerAbs = pathMod.join(rootAbs, markerName);
     let hasMarker = false;
     try {
@@ -8515,8 +8713,9 @@ async function ensureLanFolderMarker(
     } catch { /* 首次使用/读取失败按未初始化处理 */ }
     const rec = store[task.id];
     const sameRoot = !!rec && normalizeFolderMarkerRoot(rec.root) === normalizeFolderMarkerRoot(rootAbs);
+    const sameMarker = (rec?.markerName || ".stfolder") === markerName;
     if (!hasMarker) {
-        if (rec && sameRoot) {
+        if (rec && sameRoot && sameMarker) {
             throw new Error(
                 `文件夹标记缺失（${markerName} 不在「${rootAbs}」）：可能是磁盘未挂载或目录被清空，已停止同步以防误删；` +
                 `确认目录内容无误后重新创建 ${markerName} 文件夹再同步`,
@@ -8528,24 +8727,25 @@ async function ensureLanFolderMarker(
             fs.writeFileSync(markerAbs + pathMod.sep + "siyuan-virtual-tree", JSON.stringify({
                 taskId: task.id,
                 root: rootAbs,
+                markerName,
                 createdAt: Date.now(),
             }, null, 2), "utf8");
         } catch (e) {
             throw new Error(`创建文件夹标记 ${markerName} 失败：${(e as Error)?.message || e}`);
         }
-        store[task.id] = {root: rootAbs, updatedAt: Date.now()};
+        store[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
         await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
         detailLog(task.id, "info", "folder-marker", `已创建文件夹标记 ${markerName}：${rootAbs}`);
         return;
     }
-    if (!rec || !sameRoot) {
+    if (!rec || !sameRoot || !sameMarker) {
         if (preview) return;
-        store[task.id] = {root: rootAbs, updatedAt: Date.now()};
+        store[task.id] = {root: rootAbs, updatedAt: Date.now(), markerName};
         await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
     }
 }
 
-/** 同步完成后执行本端 .stfolder 下所有 *.sh（参数 sync_complete，工作目录为任务根；参考 Syncthing Android）。 */
+/** 同步完成后执行本端标记目录（默认 .stfolder，可自定义 MarkerName）下所有 *.sh（参数 sync_complete，工作目录为任务根；参考 Syncthing Android）。 */
 async function runLanSyncCompleteScripts(task: LanSyncTask, localRoot: string, localFs: SyncFs): Promise<void> {
     if (task.syncCompleteScript !== true || localFs !== nativeSyncFs) return;
     const nreq = reqNode();
@@ -8553,7 +8753,7 @@ async function runLanSyncCompleteScripts(task: LanSyncTask, localRoot: string, l
     const pathMod = nreq("path");
     const cp = nreq("child_process");
     const rootAbs = resolveRootAbs(localRoot);
-    const scriptDir = pathMod.join(rootAbs, ".stfolder");
+    const scriptDir = pathMod.join(rootAbs, resolveFolderMarkerName(task));
     let names: string[] = [];
     try {
         names = (fs.readdirSync(scriptDir) as unknown[])
@@ -8795,6 +8995,9 @@ export async function runLanSyncTask(
             maxRecvKbps: Number(task.maxRecvKbps) || 0,
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
+            disableFsync: task.disableFsync === true,
+            caseSensitiveFS: task.caseSensitiveFS === true,
+            junctionsAsDirs: task.junctionsAsDirs === true,
         });
         if (!preview && !report.cancelled && !report.partial && !report.incomplete) {
             await runLanSyncCompleteScripts(task, localRoot, localFs);

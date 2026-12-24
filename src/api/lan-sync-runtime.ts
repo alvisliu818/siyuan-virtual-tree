@@ -26,6 +26,7 @@ import {
     startLanSyncServer,
     isLanSyncServerRunning,
     isLanAgentTaskOnline,
+    resolveFolderMarkerName,
     SyncContentHooks,
 } from "./lan-sync";
 import {applyLanLinkAddressToTasks, applyLinksToConfig, parseLanLinks, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
@@ -1293,6 +1294,8 @@ interface LiveWatch {
     /** 上一次同步收尾/开始监听的时间:用于识别云盘占位文件属性刷新等“只有元数据、没有内容变化”的 fs.watch 噪声 */
     localBaseTs?: number;
     lastEventAt?: number;
+    /** 当前这一串连续事件首次到达时间：用于 FSWatcherTimeoutS 最长等待（防抖一直被新事件重置时的兜底） */
+    firstEventAt?: number;
     lastEventPath?: string;
     lastRunAt?: number;
     lastError?: string;
@@ -1316,6 +1319,20 @@ interface LiveWatch {
     conditionRetryTimer?: ReturnType<typeof setTimeout> | null;
     /** 最近一次因运行条件被跳过的原因 */
     lastConditionSkip?: string;
+}
+
+/**
+ * 实时监听最长等待（参考 Syncthing FSWatcherTimeoutS / aggregator.go notifyTimeout）：
+ * 事件持续不断时防抖定时器会一直被重置，超过该上限必须强制触发一轮同步。
+ * 显式配置 > 0 时取 max(配置, 防抖)；否则短延迟(3.5s)→6×，30~60s→60s，≥60s→原值。
+ */
+export function resolveLanWatcherTimeoutMs(task: Pick<LanSyncTask, "fsWatcherTimeoutSec">, delaySec: number): number {
+    const raw = Number(task?.fsWatcherTimeoutSec);
+    const delay = Math.max(0, Number.isFinite(delaySec) ? delaySec : 3.5);
+    if (Number.isFinite(raw) && raw > 0) return Math.max(raw, delay) * 1000;
+    if (delay < 10) return delay * 6 * 1000;
+    if (delay < 60) return 60_000;
+    return delay * 1000;
 }
 
 const liveWatches = new Map<string, LiveWatch>();
@@ -1707,6 +1724,13 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                         // 同步引擎自己跑的时候落盘会触发 fs.watch;运行期间与结束后的抑制窗口都忽略,
                         // 否则每次同步完都会把自己的写入当成新一轮本机改动再次触发全量扫描。
                         if (runningTasks.has(task.id) || Date.now() < live.suppressUntil || shouldIgnoreLivePath(filename)) return;
+                        // 自定义 MarkerName 的标记目录只在本机使用，不同步；其中的文件变动不应触发同步
+                        if (filename) {
+                            let markerName = ".stfolder";
+                            try { markerName = resolveFolderMarkerName(task); } catch { /* 非法配置交给 runLanSyncTask 报错 */ }
+                            const eventPath = String(filename).replace(/\\/g, "/").replace(/^\/+/, "");
+                            if (eventPath === markerName || eventPath.startsWith(markerName + "/")) return;
+                        }
                         if (isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
                         live.lastEventAt = Date.now();
                         live.lastEventPath = String(filename || "");
@@ -1724,10 +1748,16 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                         const delaySec = rawDelay === undefined || rawDelay === null || String(rawDelay) === ""
                             ? 3.5
                             : Math.max(0, Number(rawDelay) || 0);
+                        // 防抖被连续事件不断重置时，FSWatcherTimeoutS 到点强制触发，避免一直不同步
+                        if (!live.firstEventAt) live.firstEventAt = Date.now();
+                        const maxDelayMs = resolveLanWatcherTimeoutMs(task, delaySec);
+                        const remainingMs = Math.max(0, live.firstEventAt + maxDelayMs - Date.now());
+                        const waitMs = Math.max(0, Math.min(delaySec * 1000, remainingMs));
                         live.timer = setTimeout(() => {
                             live.timer = null;
+                            live.firstEventAt = 0;
                             void runLiveSync(task.id, "local");
-                        }, delaySec * 1000);
+                        }, waitMs);
                     };
                     // Windows/macOS 支持 recursive;Linux 退化为根目录监听(子目录改动仍会触发)
                     const platform = (window as any).process?.platform || "";

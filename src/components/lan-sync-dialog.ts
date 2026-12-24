@@ -255,6 +255,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-min-free" type="text" placeholder="最小磁盘余量 MB 或 %（如 256 或 1%；默认 256MB）" style="flex:1;min-width:190px" />
                                 <input class="b3-text-field" id="syfe-ls-mtime-window" type="number" min="0" step="0.5" placeholder="mtime 容差秒（默认 0）" style="flex:1;min-width:130px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
+                                <input class="b3-text-field" id="syfe-ls-watcher-timeout" type="number" min="0" step="1" placeholder="实时最长等待秒（空=自动）" style="flex:1;min-width:150px" />
+                                <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />
+                            </div>
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
+                                <span>文件夹行为</span>
+                                <label class="syfe-lansync__check" title="对应 Syncthing DisableFsync；默认写盘后 fsync，关闭可提速但崩溃时可能丢最近写入"><input id="syfe-ls-disable-fsync" type="checkbox" />关闭写盘 fsync（更快，掉电可能损坏）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing CaseSensitiveFS；默认在 Windows/macOS 检测仅大小写不同的同名路径并阻断覆盖，勾选后关闭检测"><input id="syfe-ls-case-sensitive" type="checkbox" />假定文件系统大小写敏感（关闭大小写冲突检测）</label>
+                                <label class="syfe-lansync__check" title="对应 Syncthing JunctionsAsDirs；默认跳过符号链接/junction，勾选后把 Windows 目录联接按普通目录扫描（真实路径防循环）"><input id="syfe-ls-junctions" type="checkbox" />将 Windows junction（目录联接）当作目录扫描</label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>暂停</span>
@@ -294,7 +302,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>完成脚本</span>
-                                <label class="syfe-lansync__check" title="同步完成后按文件名顺序执行本端任务根 .stfolder 目录下的 *.sh，传入参数 sync_complete，工作目录为任务根；仅桌面端本机目录生效，脚本失败只记日志"><input id="syfe-ls-complete-script" type="checkbox" />同步完成后执行 .stfolder 下 *.sh（sync_complete）</label>
+                                <label class="syfe-lansync__check" title="同步完成后按文件名顺序执行本端任务根标记目录（默认 .stfolder，可自定义 MarkerName）下的 *.sh，传入参数 sync_complete，工作目录为任务根；仅桌面端本机目录生效，脚本失败只记日志"><input id="syfe-ls-complete-script" type="checkbox" />同步完成后执行标记目录下 *.sh（sync_complete）</label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>SSID 白名单</span>
@@ -467,6 +475,11 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-min-free").value = optStr(t?.minDiskFreeMb);
         inputOf("#syfe-ls-mtime-window").value = optStr(t?.modTimeWindowSec);
         inputOf("#syfe-ls-watcher-delay").value = optStr(t?.watcherDelaySec);
+        inputOf("#syfe-ls-watcher-timeout").value = optStr(t?.fsWatcherTimeoutSec);
+        inputOf("#syfe-ls-marker-name").value = t?.markerName || "";
+        inputOf("#syfe-ls-disable-fsync").checked = t?.disableFsync === true;
+        inputOf("#syfe-ls-case-sensitive").checked = t?.caseSensitiveFS === true;
+        inputOf("#syfe-ls-junctions").checked = t?.junctionsAsDirs === true;
         inputOf("#syfe-ls-paused").checked = t?.paused === true;
         inputOf("#syfe-ls-wifi-only").checked = t?.syncWifiOnly === true;
         inputOf("#syfe-ls-allow-mobile").checked = t?.syncAllowMobileData !== false;
@@ -606,6 +619,14 @@ export function openLanSyncDialog(plugin: any): Dialog {
             })(),
             modTimeWindowSec: optNum("#syfe-ls-mtime-window", 0),
             watcherDelaySec: optNum("#syfe-ls-watcher-delay", 0),
+            fsWatcherTimeoutSec: optNum("#syfe-ls-watcher-timeout", 0),
+            markerName: (() => {
+                const raw = inputOf("#syfe-ls-marker-name").value.trim();
+                return raw && raw !== ".stfolder" ? raw : undefined;
+            })(),
+            disableFsync: inputOf("#syfe-ls-disable-fsync").checked || undefined,
+            caseSensitiveFS: inputOf("#syfe-ls-case-sensitive").checked || undefined,
+            junctionsAsDirs: inputOf("#syfe-ls-junctions").checked || undefined,
             paused: inputOf("#syfe-ls-paused").checked || undefined,
             syncWifiOnly: inputOf("#syfe-ls-wifi-only").checked || undefined,
             syncAllowMobileData: inputOf("#syfe-ls-allow-mobile").checked ? undefined : false,
