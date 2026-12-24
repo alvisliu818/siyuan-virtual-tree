@@ -2022,11 +2022,13 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     let html = `<li class="syfe-mtree__typebar"><span class="syfe-mtree__typebar-label">类型:</span>` +
                         TYPE_CATEGORIES.map((c) => `<span class="syfe-mtree__typechip${typeSel.size === 0 || typeSel.has(c.key) ? " is-on" : ""}" data-type="${c.key}">${c.label}</span>`).join("") +
                         `<span class="syfe-mtree__typechip${typeSel.has("other") ? " is-on" : ""}" data-type="other">其他</span></li>`;
+                    const curFile = currentFilePath();
                     let idx = 0;
                     const fileRow = (f: {path: string; name: string}) => {
                         const i = idx++;
                         rows.push({kind: "file", path: f.path, name: f.name, isDir: false, depth: 0, expanded: false});
-                        return `<li class="syfe-mtree__row" data-idx="${i}" style="padding-left:20px" title="${escapeHTML(f.path)}"><span class="syfe-mtree__icon">${fileIconHTML(f.name)}</span><span class="syfe-mtree__text"><span class="syfe-mtree__name">${escapeHTML(f.name)}</span></span>${LINK_BTN}${syncDotsFor(f.path)}</li>`;
+                        const cur = curFile && sameFsPath(curFile, f.path) ? " syfe-mtree__row--current" : "";
+                        return `<li class="syfe-mtree__row${cur}" data-idx="${i}" style="padding-left:20px" title="${escapeHTML(f.path)}"><span class="syfe-mtree__icon">${fileIconHTML(f.name)}</span><span class="syfe-mtree__text"><span class="syfe-mtree__name">${escapeHTML(f.name)}</span></span>${LINK_BTN}${syncDotsFor(f.path)}</li>`;
                     };
                     for (const g of visible) {
                         if (g.files.length === 0) continue;
@@ -2074,7 +2076,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     : manualRows;
                 self._rows = shown;
                 renderChips();
-                const curFile = currentFilePath(); // 焦点页签打开的本地文件(file 行高亮用)
+                const curFile = currentFilePath(); // 焦点页签打开的本地文件(file/mount 行高亮用)
+                const curDocId = currentDocRootId(); // 当前激活文档(doc/auto/mount 文档行统一高亮)
                 listEl.innerHTML = focusBar + shown.map((r, i) => {
                     const pad = 6 + r.depth * 14;
                     if (r.kind === "loading") {
@@ -2087,7 +2090,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         // 与文档自身是否含子文档无关,会导致同一文档两处图标不一样。
                         const docIcon = docTreeIconHTML(cachedDocIcon(r.docId) || "", (r.subFileCount ?? 0) > 0 ? "folder" : "file");
                         const flashing = relationLocateFlash === r.docId ? " syfe-mtree__row--flash" : "";
-                        const cur = currentDocRootId() === r.docId ? " syfe-mtree__row--current" : "";
+                        const cur = curDocId === r.docId ? " syfe-mtree__row--current" : "";
                         const isPropRow = !!r.prop;
                         const propTip = isPropRow ? "\n属性挂载" : "";
                         return `
@@ -2162,8 +2165,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         const dots = it.kind === "file"
                             ? syncDotsFor(it.path || "", it.isDir === true)
                             : (it.kind === "notebook" && it.targetId ? syncDotsFor("/data/" + it.targetId, true) : "");
+                        // 挂载的文档/文件直接打开时同样高亮当前项(与虚拟 doc/file 行一致)
+                        const curMountDoc = it.kind === "doc" && !!curDocId && it.targetId === curDocId ? " syfe-mtree__row--current" : "";
+                        const curMountFile = it.kind === "file" && !it.isDir && !!curFile && !!it.path && sameFsPath(curFile, it.path)
+                            ? " syfe-mtree__row--current" : "";
                         return `
-                        <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}"
+                        <li class="syfe-mtree__row syfe-mtree__row--mount${r.expanded ? " syfe-mtree__row--open" : ""}${mountLocateFlashUid === r.uid ? " syfe-mtree__row--flash" : ""}${curMountDoc}${curMountFile}"
                             data-idx="${i}" data-mount-uid="${escapeHTML(r.uid)}" draggable="${dragMode ? "true" : "false"}"
                             style="padding-left:${pad}px"
                             title="${escapeHTML(merged ? `合并挂载:${it.merge!.join(" + ")}` : (it.kind === "file" ? (it.path || name) : (sub || it.targetId || name)))}">
@@ -2197,8 +2204,9 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                     }
                     if (r.kind === "doc") {
                         const docIcon = docTreeIconHTML(r.icon || "", (r.subFileCount ?? 0) > 0 ? "folder" : "file");
+                        const cur = curDocId === r.docId ? " syfe-mtree__row--current" : "";
                         return `
-                        <li class="syfe-mtree__row syfe-mtree__row--doc${relationLocateFlash === r.docId ? " syfe-mtree__row--flash" : ""}" data-idx="${i}" data-doc-path="${escapeHTML(r.docId)}" style="padding-left:${pad}px"
+                        <li class="syfe-mtree__row syfe-mtree__row--doc${relationLocateFlash === r.docId ? " syfe-mtree__row--flash" : ""}${cur}" data-idx="${i}" data-doc-path="${escapeHTML(r.docId)}" style="padding-left:${pad}px"
                             title="思源文档:${escapeHTML(r.docId)}">
                             ${arrow}
                             <span class="syfe-mtree__icon">${docIcon}</span>
@@ -2297,6 +2305,15 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 }
             };
             render();
+
+            // 点击打开文档/文件后尽快重绘一次当前项高亮(不等 switch-protyle 800ms 防抖刷新)
+            const nudgeHighlight = () => {
+                const paint = () => {
+                    if (self._listEl) render();
+                };
+                window.setTimeout(paint, 60);
+                window.setTimeout(paint, 320);
+            };
 
             const rowOf = (el: HTMLElement | null): Row | null => {
                 if (!el) return null;
@@ -2631,6 +2648,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         toggleRow(row);
                     } else {
                         openMount(row.item);
+                        nudgeHighlight();
                     }
                     return;
                 }
@@ -2644,6 +2662,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         // .url/.sylink 快捷方式:单击(移动端单指点按同一条路径)直达思源文档
                         if (/\.(url|sylink|syfe)$/i.test(row.path)) {
                             void openUrlShortcutFile(row.path);
+                            nudgeHighlight();
                             return;
                         }
                         const mod = e.ctrlKey || e.metaKey;
@@ -2653,10 +2672,12 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                                 const prevHead = captureActiveHead();
                                 openWithModBehavior(row.path, behavior, isPreviewTabs());
                                 restoreActiveHead(prevHead);
+                                nudgeHighlight();
                                 return;
                             }
                         }
                         openFileTab(plugin as any, row.path, {preview: isPreviewTabs()});
+                        nudgeHighlight();
                     }
                     return;
                 }
@@ -2666,6 +2687,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         return;
                     }
                     openSiyuanDoc(row.docId, plugin.app);
+                    nudgeHighlight();
                     return;
                 }
                 // 自动挂载行:点名称打开文档(箭头由上面统一分支处理展开/收起)
@@ -2675,6 +2697,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                         return;
                     }
                     openSiyuanDoc(row.docId, plugin.app);
+                    nudgeHighlight();
                     return;
                 }
                 if (row.kind === "block") {
@@ -4171,11 +4194,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             //   也补一次轻量重绘(内容不变、无加载帧,不闪)。
             // 不再清空全部缓存全量重绘 —— 否则每次切文档整棵树回退"加载中"再重载,
             // 看起来就是面板时不时闪烁。手动刷新按钮仍是全量清缓存重绘。
-            let lastHighlightKey: string | null = null;
+            let lastHighlightKey: string | null = (currentDocRootId() || "") + "|" + (currentFilePath() || "");
             const filesChangedHandler = () => {
                 void silentRefreshExpanded().then((changed) => {
                     const hk = (currentDocRootId() || "") + "|" + (currentFilePath() || "");
-                    const highlightMoved = lastHighlightKey !== null && hk !== lastHighlightKey;
+                    const highlightMoved = hk !== lastHighlightKey;
                     lastHighlightKey = hk;
                     if (changed || highlightMoved) render();
                 });
