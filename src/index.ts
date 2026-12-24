@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, buildLanConnectionString, lanLocalIPv4} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
@@ -2263,6 +2263,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncForceModeInput?: HTMLSelectElement;
     private lanSyncMaxFolderConcurrencyInput?: HTMLInputElement;
     private lanSyncProgressIntervalSecInput?: HTMLInputElement;
+    private lanSyncMaxSendKbpsInput?: HTMLInputElement;
+    private lanSyncMaxRecvKbpsInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
     private syncIgnorePathInput?: HTMLInputElement;
     private lanSyncAgentEnabledInput?: HTMLInputElement;
@@ -12880,6 +12882,27 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(getLanSyncConcurrencyDebug());
     }
 
+    /** 调试/测试:解析任务限速回退与扫描进度间隔（不依赖实际同步） */
+    lanSyncRateLimitsForTest(taskJson?: string): string {
+        let task: any = {};
+        try { task = taskJson ? JSON.parse(taskJson) : {}; } catch { task = {}; }
+        return JSON.stringify({
+            send: resolveLanSyncRateLimit(task.maxSendKbps, this.config?.lanSyncMaxSendKbps),
+            recv: resolveLanSyncRateLimit(task.maxRecvKbps, this.config?.lanSyncMaxRecvKbps),
+            scanIntervalMs: resolveLanScanProgressIntervalMs(task),
+        });
+    }
+
+    /** 调试/测试:清空全部历史版本并返回统计 */
+    async lanSyncClearAllVersionsForTest(): Promise<string> {
+        return JSON.stringify(await clearAllLanSyncVersions(this as any));
+    }
+
+    /** 调试/测试:重置全部同步基线并返回统计 */
+    async lanSyncResetAllBaselinesForTest(): Promise<string> {
+        return JSON.stringify(await resetAllLanSyncBaselines(this as any));
+    }
+
     /** 导出局域网同步配置备份（返回文件名与原始 JSON 文本；UI 直接下载文件） */
     lanSyncExportConfigBackup(): string {
         const {fileName, json} = serializeLanSyncConfigBackup(this as any);
@@ -16232,7 +16255,29 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncProgressIntervalSecInput.className = "b3-text-field";
         this.lanSyncProgressIntervalSecInput.style.width = "120px";
         this.lanSyncProgressIntervalSecInput.placeholder = "默认 1 秒";
-        addRow("lanSync", "进度刷新间隔", "参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
+        addRow("lanSync", "进度刷新间隔", "参考 Syncthing ProgressUpdateIntervalS：同步进度状态写入与广播的最小间隔秒数（默认 1 秒）；大文件/大量小文件时可减少界面刷新频率，0 = 不节流（每个进度都刷新），开始/完成/错误状态始终立即显示", this.lanSyncProgressIntervalSecInput);
+
+        this.lanSyncMaxSendKbpsInput = document.createElement("input");
+        this.lanSyncMaxSendKbpsInput.id = "syfe-ls-settings-max-send";
+        this.lanSyncMaxSendKbpsInput.type = "number";
+        this.lanSyncMaxSendKbpsInput.min = "0";
+        this.lanSyncMaxSendKbpsInput.max = "1000000";
+        this.lanSyncMaxSendKbpsInput.step = "1";
+        this.lanSyncMaxSendKbpsInput.className = "b3-text-field";
+        this.lanSyncMaxSendKbpsInput.style.width = "120px";
+        this.lanSyncMaxSendKbpsInput.placeholder = "0 = 不限";
+        addRow("lanSync", "全局发送限速", "参考 Syncthing Android 全局 outgoingRateLimit / Syncthing MaxSendKbps：单位 KB/s（默认 0 = 不限）。任务里「发送限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxSendKbpsInput);
+
+        this.lanSyncMaxRecvKbpsInput = document.createElement("input");
+        this.lanSyncMaxRecvKbpsInput.id = "syfe-ls-settings-max-recv";
+        this.lanSyncMaxRecvKbpsInput.type = "number";
+        this.lanSyncMaxRecvKbpsInput.min = "0";
+        this.lanSyncMaxRecvKbpsInput.max = "1000000";
+        this.lanSyncMaxRecvKbpsInput.step = "1";
+        this.lanSyncMaxRecvKbpsInput.className = "b3-text-field";
+        this.lanSyncMaxRecvKbpsInput.style.width = "120px";
+        this.lanSyncMaxRecvKbpsInput.placeholder = "0 = 不限";
+        addRow("lanSync", "全局接收限速", "参考 Syncthing Android 全局 incomingRateLimit / Syncthing MaxRecvKbps：单位 KB/s（默认 0 = 不限）。任务里「接收限速」留空时跟随这里；任务填 0 表示该任务不限速，填正数则覆盖全局", this.lanSyncMaxRecvKbpsInput);
 
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
@@ -16296,6 +16341,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         lanBackupWrap.append(lanExportBtn, lanImportBtn, lanBundleBtn);
         addRow("lanSync", "配置备份与诊断", "导出/导入局域网同步配置（任务、共享根、令牌、连接方式与全局开关，导入时校验 schema 并只覆盖局域网字段）；导出诊断支持包 zip（README + 诊断报告 + 脱敏配置 + 机器可读运行态，用于迁移或反馈排障）", lanBackupWrap);
+
+        const lanMaintenanceWrap = document.createElement("div");
+        lanMaintenanceWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
+        const lanClearVersionsBtn = document.createElement("button");
+        lanClearVersionsBtn.id = "syfe-ls-settings-clear-versions";
+        lanClearVersionsBtn.type = "button";
+        lanClearVersionsBtn.className = "b3-button b3-button--outline";
+        lanClearVersionsBtn.textContent = "清空全部历史版本";
+        lanClearVersionsBtn.title = "删除所有局域网同步任务保留的历史版本文件（参考 Syncthing Android ClearStVersionPreference）；不会影响当前同步文件";
+        lanClearVersionsBtn.addEventListener("click", () => {
+            confirm("清空全部历史版本", "删除所有局域网同步任务保留的历史版本？此操作不可恢复，但不会影响当前同步文件。", () => {
+                const btn = lanClearVersionsBtn;
+                btn.disabled = true;
+                void clearAllLanSyncVersions(this as any).then(res => {
+                    const msg = `已清空 ${res.versions} 个历史版本（涉及 ${res.tasks} 个任务）${res.failed ? `，${res.failed} 个任务清理失败` : ""}`;
+                    showMessage(msg, 4000, res.failed ? "error" : "info");
+                }).catch(e => {
+                    showMessage(`清空历史版本失败：${(e as Error)?.message || e}`, 4000, "error");
+                }).finally(() => {
+                    btn.disabled = false;
+                });
+            });
+        });
+        const lanResetBaselinesBtn = document.createElement("button");
+        lanResetBaselinesBtn.id = "syfe-ls-settings-reset-baselines";
+        lanResetBaselinesBtn.type = "button";
+        lanResetBaselinesBtn.className = "b3-button b3-button--outline";
+        lanResetBaselinesBtn.textContent = "重置全部同步基线";
+        lanResetBaselinesBtn.title = "清空全部局域网同步任务的同步基线与范围记录（参考 Syncthing Android 重置数据库）；不会删除任何文件，下次同步重新比对并建立新基线";
+        lanResetBaselinesBtn.addEventListener("click", () => {
+            confirm("重置全部同步基线", "清空所有局域网同步任务的基线？不会删除任何文件，下次同步会重新比对并建立新基线。", () => {
+                const btn = lanResetBaselinesBtn;
+                btn.disabled = true;
+                void resetAllLanSyncBaselines(this as any).then(res => {
+                    showMessage(`已重置 ${res.tasks} 个任务的同步基线（共 ${res.entries} 条基线记录）；下次同步将重新比对`, 4000, "info");
+                }).catch(e => {
+                    showMessage(`重置同步基线失败：${(e as Error)?.message || e}`, 4000, "error");
+                }).finally(() => {
+                    btn.disabled = false;
+                });
+            });
+        });
+        lanMaintenanceWrap.append(lanClearVersionsBtn, lanResetBaselinesBtn);
+        addRow("lanSync", "维护操作", "清空全部历史版本（参考 Syncthing Android ClearStVersionPreference）；重置全部同步基线（参考 Syncthing Android 重置数据库，不删除任何文件，仅下次同步重新比对建立基线）", lanMaintenanceWrap);
 
         // 设备隧道 agent:本机(移动端也可)主动连到对端 server,本机任务成为被同步的共享根
         this.lanSyncAgentEnabledInput = document.createElement("input");
@@ -16864,6 +16953,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncProgressIntervalSecInput) {
             const rawInterval = this.config.lanSyncProgressIntervalSec;
             this.lanSyncProgressIntervalSecInput.value = rawInterval === undefined || rawInterval === null ? "" : String(rawInterval);
+        }
+        if (this.lanSyncMaxSendKbpsInput) {
+            const rawSend = this.config.lanSyncMaxSendKbps;
+            this.lanSyncMaxSendKbpsInput.value = rawSend === undefined || rawSend === null ? "0" : String(rawSend);
+        }
+        if (this.lanSyncMaxRecvKbpsInput) {
+            const rawRecv = this.config.lanSyncMaxRecvKbps;
+            this.lanSyncMaxRecvKbpsInput.value = rawRecv === undefined || rawRecv === null ? "0" : String(rawRecv);
         }
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
         if (this.syncIgnorePathInput) this.syncIgnorePathInput.value = this.config.syncIgnorePath ?? DEFAULT_SYNC_IGNORE_PATH;
@@ -17583,6 +17680,18 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 if (raw === "") return this.config.lanSyncProgressIntervalSec === undefined ? 1 : Number(this.config.lanSyncProgressIntervalSec) || 0;
                 const n = Number(raw);
                 return Number.isFinite(n) ? Math.min(3600, Math.max(0, n)) : 1;
+            })(),
+            lanSyncMaxSendKbps: (() => {
+                const raw = (this.lanSyncMaxSendKbpsInput?.value ?? "").trim();
+                if (raw === "") return Math.max(0, Math.floor(Number(this.config.lanSyncMaxSendKbps) || 0));
+                const n = Number(raw);
+                return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
+            })(),
+            lanSyncMaxRecvKbps: (() => {
+                const raw = (this.lanSyncMaxRecvKbpsInput?.value ?? "").trim();
+                if (raw === "") return Math.max(0, Math.floor(Number(this.config.lanSyncMaxRecvKbps) || 0));
+                const n = Number(raw);
+                return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
             })(),
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
             lanSyncTasks: this.config.lanSyncTasks || "",

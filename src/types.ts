@@ -368,8 +368,12 @@ export interface EditorConfig {
     lanSyncForceMode?: "" | "force-start" | "force-stop";
     /** 全局局域网同步并发上限（参考 Syncthing MaxFolderConcurrency；空/0 = CPU 核心数；-1 = 不限；正数 = 上限） */
     lanSyncMaxFolderConcurrency?: number;
-    /** 局域网同步进度广播最小间隔秒（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS；默认 1；0 = 不节流） */
+    /** 局域网同步进度广播最小间隔秒（参考 Syncthing ProgressUpdateIntervalS；默认 1；0 = 不节流） */
     lanSyncProgressIntervalSec?: number;
+    /** 全局默认发送限速 KB/s（参考 Syncthing Android outgoingRateLimit / Syncthing MaxSendKbps；0 = 不限；任务留空时跟随） */
+    lanSyncMaxSendKbps?: number;
+    /** 全局默认接收限速 KB/s（参考 Syncthing Android incomingRateLimit / Syncthing MaxRecvKbps；0 = 不限；任务留空时跟随） */
+    lanSyncMaxRecvKbps?: number;
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -954,6 +958,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncForceMode: "",            // 全局强制启动/停止自动同步（空 = 按任务条件）
     lanSyncMaxFolderConcurrency: 0,  // 并发同步上限：0 = CPU 核心数；-1 = 不限
     lanSyncProgressIntervalSec: 1,   // 进度广播最小间隔秒（默认 1；0 = 不节流）
+    lanSyncMaxSendKbps: 0,           // 全局默认发送限速 KB/s（0 = 不限）
+    lanSyncMaxRecvKbps: 0,           // 全局默认接收限速 KB/s（0 = 不限）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

@@ -148,6 +148,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
+    "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
@@ -252,6 +253,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
                 patch[key] = n;
             } else if (key === "lanSyncAutoMinutes") {
                 if (n < 0) throw new Error("备份中的自动同步间隔不能为负数");
+                patch[key] = Math.floor(n);
+            } else if (key === "lanSyncMaxSendKbps" || key === "lanSyncMaxRecvKbps") {
+                if (n < 0 || n > 1000000) throw new Error(`备份中的${key === "lanSyncMaxSendKbps" ? "发送" : "接收"}限速必须在 0~1000000 KB/s 之间`);
                 patch[key] = Math.floor(n);
             }
             continue;
@@ -445,6 +449,10 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         concurrency: getLanSyncConcurrencyDebug(),
         resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),
         resolvedProgressIntervalMs: resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec),
+        globalRateLimitsKbps: {
+            send: Math.max(0, Math.floor(Number(config.lanSyncMaxSendKbps) || 0)),
+            recv: Math.max(0, Math.floor(Number(config.lanSyncMaxRecvKbps) || 0)),
+        },
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
             id: task.id,
             name: task.name,

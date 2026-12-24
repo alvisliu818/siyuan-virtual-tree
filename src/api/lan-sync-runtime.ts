@@ -28,6 +28,7 @@ import {
     isLanAgentTaskOnline,
     lanSyncLocalClientId,
     resolveFolderMarkerName,
+    isLanVersionDirPath,
     resolveLanPullDelaySec,
     resolveLanProgressIntervalMs,
     SyncContentHooks,
@@ -1966,6 +1967,8 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                             try { markerName = resolveFolderMarkerName(task); } catch { /* 非法配置交给 runLanSyncTask 报错 */ }
                             const eventPath = String(filename).replace(/\\/g, "/").replace(/^\/+/, "");
                             if (eventPath === markerName || eventPath.startsWith(markerName + "/")) return;
+                            // 版本归档目录（默认或任务自定义）只在本机保留，写入/清理历史版本不触发同步
+                            if (isLanVersionDirPath(eventPath, task)) return;
                         }
                         if (isMetadataOnlyLocalWatchEvent(fs, root, filename, eventType, Number(live.localBaseTs) || 0)) return;
                         if ((live.nextRetryAt || 0) > Date.now()) {

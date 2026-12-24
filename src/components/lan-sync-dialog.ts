@@ -16,6 +16,7 @@ import {
     restoreLanSyncVersion,
     deleteLanSyncVersion,
     clearLanSyncVersions,
+    resolveLanVersionDir,
     type LanSyncVersionEntry,
 } from "../api/lan-sync";
 import {
@@ -240,6 +241,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <span>版本命令</span>
                                 <input class="b3-text-field" id="syfe-ls-version-command" placeholder="external 命令，支持 %FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH%（需移走或删除原文件）" style="flex:1" />
                             </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>版本目录</span>
+                                <input class="b3-text-field" id="syfe-ls-version-dir" placeholder="相对任务根，默认 .lansync-versions（如 history/versions）" style="flex:1" title="参考 Syncthing FSPath：历史版本归档目录，只能填任务根内的相对路径（不支持绝对路径或 ..）；该目录始终不参与扫描与同步，自定义 MarkerName 目录/.siyuan 不可用作版本目录" />
+                            </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>版本参数</span>
                                 <input class="b3-text-field" id="syfe-ls-version-keep" type="number" min="1" step="1" placeholder="simple 保留份数（默认 5）" style="flex:1;min-width:130px" />
@@ -252,8 +257,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <span>高级参数</span>
                                 <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
                                 <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="32" step="1" placeholder="最大并发写入（默认推送 6 / 拉取 4）" style="flex:1;min-width:170px" />
-                                <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
-                                <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（0=不限）" style="flex:1;min-width:130px" />
+                                <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxSendKbps：留空跟随设置页「全局发送限速」；填 0 表示本任务不限速；正数覆盖全局" />
+                                <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxRecvKbps：留空跟随设置页「全局接收限速」；填 0 表示本任务不限速；正数覆盖全局" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
@@ -262,6 +267,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-watcher-delay" type="number" min="0" step="0.5" placeholder="实时防抖秒（默认 3.5）" style="flex:1;min-width:140px" />
                                 <input class="b3-text-field" id="syfe-ls-watcher-timeout" type="number" min="0" step="1" placeholder="实时最长等待秒（空=自动）" style="flex:1;min-width:150px" />
                                 <input class="b3-text-field" id="syfe-ls-marker-name" type="text" placeholder="文件夹标记名（默认 .stfolder）" style="flex:1;min-width:170px" />
+                                <input class="b3-text-field" id="syfe-ls-scan-progress-interval" type="number" min="0" max="3600" step="0.1" placeholder="扫描进度间隔秒（空/0=默认 0.3 秒）" style="flex:1;min-width:200px" title="参考 Syncthing ScanProgressIntervalS：扫描阶段界面进度刷新最小间隔秒数；空或 0 沿用默认 0.3 秒，正数越大刷新越少" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span></span>
@@ -479,6 +485,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-version-maxage").value = optStr(t?.versionMaxAgeDays);
         inputOf("#syfe-ls-version-maxsize").value = optStr(t?.versionMaxSizeMb);
         inputOf("#syfe-ls-version-command").value = t?.versionCommand || "";
+        inputOf("#syfe-ls-version-dir").value = t?.versionDir || "";
         inputOf("#syfe-ls-version-cleanup").value = optStr(t?.versionCleanupIntervalMin);
         inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
         inputOf("#syfe-ls-max-concurrent").value = optStr(t?.maxConcurrentWrites);
@@ -489,6 +496,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-watcher-delay").value = optStr(t?.watcherDelaySec);
         inputOf("#syfe-ls-watcher-timeout").value = optStr(t?.fsWatcherTimeoutSec);
         inputOf("#syfe-ls-marker-name").value = t?.markerName || "";
+        inputOf("#syfe-ls-scan-progress-interval").value = optStr(t?.scanProgressIntervalSec);
         inputOf("#syfe-ls-pull-delay").value = optStr(t?.pullDelaySec);
         inputOf("#syfe-ls-pull-pause").value = optStr(t?.pullPauseSec);
         inputOf("#syfe-ls-keep-temp").value = optStr(t?.keepTemporariesHours);
@@ -619,6 +627,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
             versionCleanupIntervalMin: optInt("#syfe-ls-version-cleanup", 0),
             versionCommand: versionType === "external" ? (inputOf("#syfe-ls-version-command").value.trim() || undefined) : undefined,
+            versionDir: inputOf("#syfe-ls-version-dir").value.trim() || undefined,
             maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
             maxConcurrentWrites: optInt("#syfe-ls-max-concurrent", 0),
             maxSendKbps: optInt("#syfe-ls-max-send", 0),
@@ -637,6 +646,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             modTimeWindowSec: optNum("#syfe-ls-mtime-window", 0),
             watcherDelaySec: optNum("#syfe-ls-watcher-delay", 0),
             fsWatcherTimeoutSec: optNum("#syfe-ls-watcher-timeout", 0),
+            scanProgressIntervalSec: optNum("#syfe-ls-scan-progress-interval", 0),
             markerName: (() => {
                 const raw = inputOf("#syfe-ls-marker-name").value.trim();
                 return raw && raw !== ".stfolder" ? raw : undefined;
@@ -685,6 +695,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
         }
         if (t.versioningType === "external" && !t.versionCommand) {
             showMessage("版本保留选 external 时需要填写版本命令（命令负责把原文件移走或删除）", 4000, "error");
+            return;
+        }
+        try {
+            resolveLanVersionDir({versionDir: t.versionDir, markerName: t.markerName});
+        } catch (e) {
+            showMessage(`版本目录无效：${(e as Error)?.message || e}`, 4000, "error");
             return;
         }
         if (!deviceLocalRoot(t)) {

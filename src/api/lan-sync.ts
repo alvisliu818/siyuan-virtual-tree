@@ -207,6 +207,14 @@ function isFolderMarkerRel(rel: string, task: {markerName?: string} | null | und
     return top === safeFolderMarkerName(task) || top === ".stfolder";
 }
 
+/** 相对路径是否等于目录 dir 或位于其下（忽略首尾斜杠与反斜杠差异）。 */
+function isUnderDirRel(rel: string, dir: string): boolean {
+    const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const base = String(dir || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!norm || !base) return false;
+    return norm === base || norm.startsWith(base + "/");
+}
+
 // ===== Syncthing .stignore 风格忽略规则（glob） =====
 // 语义对齐 syncthing/lib/ignore：逐行解析，// 注释与空行忽略；支持前缀 !（取反）、
 // (?i)（忽略大小写）、(?d)（deletable 标记，本插件只影响忽略匹配）；/ 开头仅从根锚定；
@@ -620,6 +628,8 @@ export interface LanSyncTask {
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
     /** 文件版本保留：none（默认）/ simple / staggered / trashcan / external（外部命令，仅桌面端本机目录） */
     versioningType?: "none" | "simple" | "staggered" | "trashcan" | "external";
+    /** 版本归档目录（参考 Syncthing FSPath；相对任务根，默认 .lansync-versions，如 history/versions；扫描与同步始终排除） */
+    versionDir?: string;
     /** external：归档命令模板，%FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH% 占位符；命令需把原文件移走或删除 */
     versionCommand?: string;
     /** simple：每个文件最多保留几份（默认 5） */
@@ -632,9 +642,11 @@ export interface LanSyncTask {
     versionMaxSizeMb?: number;
     /** 同一路径最多保留的冲突副本数（空 = 默认 10；0 = 不限） */
     maxConflicts?: number;
-    /** 发送/接收限速 KB/s（0/空 = 不限） */
+    /** 发送/接收限速 KB/s（留空跟随设置页全局限速；填 0 = 本任务不限；正数 = 覆盖全局） */
     maxSendKbps?: number;
     maxRecvKbps?: number;
+    /** 扫描进度刷新间隔秒（参考 Syncthing ScanProgressIntervalS；空/0 = 默认 0.3 秒） */
+    scanProgressIntervalSec?: number;
     /** 拉取写盘前要求的最小磁盘剩余空间：MiB 数字或百分比字符串（如 256 / "1%"；空 = 默认 256MB） */
     minDiskFreeMb?: number | string;
     /** 单轮最大并发传输/写入数（空 = 默认：推送 6 / 拉取 4；1~32） */
@@ -885,13 +897,15 @@ export function refreshLanSyncRootWatchers(plugin: PluginWithConfig): void {
 // ===== 规则匹配(白/黑名单:普通路径前缀或 /正则/flags,每行一条,匹配相对路径) =====
 
 /** 相对路径是否通过任务的规则(黑名单优先;白名单空 = 全部包含)。 */
-export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean; ignoreSyntax?: "regex" | "glob"; markerName?: string}, rel: string): boolean {
+export function relPathAllowed(task: {includeRules: string; excludeRules: string; localRoot?: string; localRootDesktop?: string; localRootMobile?: string; allowIgnoredPath?: boolean; ignoreSyntax?: "regex" | "glob"; markerName?: string; versionDir?: string}, rel: string): boolean {
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
     if (isKernelInternalRel(norm)) return false;
     // 自定义文件夹标记目录（MarkerName）同样只在任务本机存在，绝不同步
     if (isFolderMarkerRel(norm, task)) return false;
+    // 版本归档目录（默认 .lansync-versions 或任务自定义的相对目录）只在本机保留，不扫描/同步
+    if (isLanVersionDirPath(norm, task)) return false;
     // 固定默认排除工作空间 data/external:移动端 OneDrive 外部资料暂存目录。
     // 路径来自设置(默认 data/external,留空关闭),与任务黑名单无关;移动端任务不受影响。
     // 任务显式勾选 allowIgnoredPath 时只为本任务放行,不改变全局设置与其他任务。
@@ -1136,17 +1150,20 @@ function watchServerRoots(plugin: PluginWithConfig): void {
         return;
     }
     const platform = String((window as any).process?.platform || "");
+    const taskById = new Map(parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => [t.id, t] as [string, LanSyncTask]));
     for (const root of serverRoots(plugin)) {
         try {
             if (!fs.statSync(root.abs).isDirectory()) continue;
+            const rootVersionDir = safeLanVersionDir(taskById.get(root.id));
             rootWatchBaseTs.set(root.id, Date.now());
             const attach = (recursive: boolean): any => fs.watch(root.abs, {recursive}, (eventType: string, filename: string | Buffer | null) => {
                 if (rootWatchHolds.has(root.id)) return;
                 if (Date.now() < (rootWatchSuppressUntil.get(root.id) || 0)) return;
                 const rel = String(filename ?? "").replace(/\\/g, "/");
-                // 思源内部目录/同步临时文件/云盘临时文件的变化不广播给对端,否则会一直空转
+                // 思源内部目录/同步临时文件/云盘临时文件/版本归档目录的变化不广播给对端,否则会一直空转
                 if (rel && /(^|\/)(\.siyuan|\.git|node_modules|\.cache|temp|\.baiduyun\.)/i.test(rel)) return;
                 if (/(^|\/)\.(lansync-part-|syfe-lansync-)/i.test(rel)) return;
+                if (rel && (isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, rootVersionDir))) return;
                 const kind = String(eventType || "change").toLowerCase();
                 if (isMetadataOnlyRootWatchEvent(fs, pathMod, root.abs, rel, kind, rootWatchBaseTs.get(root.id) || 0)) return;
                 // 同一次保存常连发多个 rename/change(Windows 上可能分成几批延迟送达);
@@ -1843,12 +1860,14 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         // 并按任务的 JunctionsAsDirs 决定是否遍历 Windows junction。
         const rootTask = parseLanSyncTasks((window as any)?.syfePlugin?.config?.lanSyncTasks).find(t => t.id === rootId);
         const rootMarker = safeFolderMarkerName(rootTask);
+        const rootVersionDir = safeLanVersionDir(rootTask);
         const baseAllow = allow;
         allow = (rel: string): boolean => {
             if (isFolderMarkerRel(rel, {markerName: rootMarker})) return false;
+            if (isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, rootVersionDir)) return false;
             return baseAllow ? baseAllow(rel) : true;
         };
-        const cacheKey = `${rootId}|${rootMarker}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${rawRules}`;
+        const cacheKey = `${rootId}|${rootMarker}|${rootVersionDir}|${rootTask?.junctionsAsDirs === true ? "j" : "n"}|${rootTask?.autoNormalize === false ? "A" : "a"}|${resolveLanKeepTemporariesMs(rootTask)}|${rawRules}`;
         const rev = rootRevisions.get(rootId);
         const currentRevision = rev?.revision || 0;
         const cached = rootListCache.get(cacheKey);
@@ -5807,6 +5826,27 @@ export async function clearSyncBaseline(plugin: Plugin, taskId: string): Promise
         await saveBaselineScopes(plugin);
     }
 }
+
+/** 重置全部同步基线（参考 Syncthing Android“重置数据库”）：只清基线/范围记录，不删除任何用户文件，下次同步重新比对建基线。 */
+export async function resetAllLanSyncBaselines(plugin: Plugin): Promise<{tasks: number; entries: number}> {
+    const all = await loadBaseline(plugin);
+    const scopes = await loadBaselineScopes(plugin);
+    const ids = new Set([...Object.keys(all), ...Object.keys(scopes)]);
+    let tasks = 0;
+    let entries = 0;
+    for (const id of ids) {
+        const n = Object.keys(all[id] || {}).length;
+        if (n > 0 || !!scopes[id]) {
+            tasks++;
+            entries += n;
+        }
+        if (all[id]) delete all[id];
+        if (scopes[id]) delete scopes[id];
+    }
+    await flushBaseline(plugin);
+    await saveBaselineScopes(plugin);
+    return {tasks, entries};
+}
 let baselineWriteChain: Promise<void> = Promise.resolve();
 let baselineFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -5971,6 +6011,8 @@ export interface ThreeWaySyncOptions {
     autoNormalize?: boolean;
     /** 扫描时清理超过该毫秒数的断点/临时文件（参考 Syncthing KeepTemporariesH；不传 = 不清理） */
     keepTemporariesMs?: number;
+    /** 扫描进度界面刷新间隔秒（参考 Syncthing ScanProgressIntervalS；空/0 = 默认 300ms） */
+    scanProgressIntervalSec?: number;
     /** 文件传输顺序（默认 default 保持旧顺序） */
     transferOrder?: "default" | "alphabetic" | "smallest" | "largest" | "oldest" | "newest" | "random";
     /** 覆盖写盘/删除前保留旧版本（Syncthing simple/staggered/trashcan 语义） */
@@ -5980,6 +6022,8 @@ export interface ThreeWaySyncOptions {
         cleanoutDays?: number;
         maxAgeDays?: number;
         maxSizeMb?: number;
+        /** 版本归档目录（相对任务根；默认 .lansync-versions） */
+        dir?: string;
         /** 版本清理检查间隔分钟（0/空 = 每次同步后清理；参考 Syncthing CleanupIntervalS） */
         cleanupIntervalMin?: number;
         /** external：归档命令模板（%FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH%） */
@@ -6073,6 +6117,62 @@ const LAN_VERSIONS_DIR = ".lansync-versions";
 
 type LanVersionStore = Record<string, LanSyncVersionEntry[]>;
 
+/** 解析任务的自定义版本归档目录（参考 Syncthing FSPath；相对任务根，默认 .lansync-versions）。 */
+export function resolveLanVersionDir(task: {versionDir?: string; markerName?: string} | null | undefined): string {
+    const raw = String(task?.versionDir ?? "").trim().replace(/\\/g, "/");
+    if (!raw) return LAN_VERSIONS_DIR;
+    if (raw.startsWith("/") || /^[A-Za-z]:/.test(raw)) {
+        throw new Error(`版本目录只能填任务根内的相对路径（如 .lansync-versions 或 history/versions）：${raw}`);
+    }
+    const cleaned = raw.replace(/\/+$/g, "");
+    if (!cleaned || cleaned === "." || cleaned === "..") {
+        throw new Error(`版本目录无效：${raw}`);
+    }
+    const segs = cleaned.split("/");
+    if (segs.some(seg => !seg || seg === "." || seg === "..")) {
+        throw new Error(`版本目录不能包含空段或 . / ..：${raw}`);
+    }
+    if (/[<>:"|?*\x00-\x1f]/.test(cleaned)) {
+        throw new Error(`版本目录包含非法字符：${raw}`);
+    }
+    const top = segs[0].toLowerCase();
+    const marker = safeFolderMarkerName(task).toLowerCase();
+    if (top === ".siyuan" || top === ".stfolder" || top === marker) {
+        throw new Error(`版本目录不能使用系统目录或文件夹标记目录：${raw}`);
+    }
+    return segs.join("/");
+}
+
+/** 不抛异常的版本目录（扫描/监听/规则过滤时使用；非法配置回退默认 .lansync-versions）。 */
+function safeLanVersionDir(task: {versionDir?: string; markerName?: string} | null | undefined): string {
+    try {
+        return resolveLanVersionDir(task);
+    } catch {
+        return LAN_VERSIONS_DIR;
+    }
+}
+
+/** 相对路径是否位于默认或任务自定义版本归档目录内（目录本身及其子项都算）。 */
+export function isLanVersionDirPath(rel: string, task?: {versionDir?: string; markerName?: string} | null): boolean {
+    return isUnderDirRel(rel, LAN_VERSIONS_DIR) || isUnderDirRel(rel, safeLanVersionDir(task));
+}
+
+/** 发送/接收限速：任务留空/undefined 跟随设置页全局限速；任务显式填 0 表示本任务不限；正数覆盖全局。 */
+export function resolveLanSyncRateLimit(taskValue: unknown, globalValue: unknown): number {
+    if (taskValue === undefined || taskValue === null || String(taskValue).trim() === "") {
+        const g = Math.floor(Number(globalValue));
+        return Number.isFinite(g) && g > 0 ? g : 0;
+    }
+    const n = Math.floor(Number(taskValue));
+    return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** 扫描进度界面刷新间隔毫秒（参考 Syncthing ScanProgressIntervalS；空/0 = 默认 300ms；上限 3600 秒）。 */
+export function resolveLanScanProgressIntervalMs(task: {scanProgressIntervalSec?: number} | null | undefined): number {
+    const n = Number(task?.scanProgressIntervalSec);
+    return Number.isFinite(n) && n > 0 ? Math.min(3600, n) * 1000 : 300;
+}
+
 function isLanVersionPath(rel: string): boolean {
     return String(rel || "").replace(/\\/g, "/").startsWith(`${LAN_VERSIONS_DIR}/`);
 }
@@ -6100,16 +6200,17 @@ function lanVersionStamp(ms: number): string {
     return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-function buildVersionArchiveRel(rel: string, kind: LanSyncVersionEntry["kind"], stamp: string, seq: number): string {
-    if (kind === "trashcan") return `${LAN_VERSIONS_DIR}/trashcan/${rel}`;
+function buildVersionArchiveRel(rel: string, kind: LanSyncVersionEntry["kind"], stamp: string, seq: number, dir = LAN_VERSIONS_DIR): string {
+    const base = String(dir || LAN_VERSIONS_DIR).replace(/\\/g, "/").replace(/^\/+|\/+$/g, "") || LAN_VERSIONS_DIR;
+    if (kind === "trashcan") return `${base}/trashcan/${rel}`;
     const slash = rel.lastIndexOf("/");
-    const dir = slash >= 0 ? rel.slice(0, slash) : "";
+    const dirName = slash >= 0 ? rel.slice(0, slash) : "";
     const name = slash >= 0 ? rel.slice(slash + 1) : rel;
     const dot = name.lastIndexOf(".");
     const stem = dot > 0 ? name.slice(0, dot) : name;
     const ext = dot > 0 ? name.slice(dot) : "";
     const tagged = `${stem}~${stamp}${seq > 1 ? `-${seq}` : ""}${ext}`;
-    return `${LAN_VERSIONS_DIR}/versions/${dir ? `${dir}/` : ""}${tagged}`;
+    return `${base}/versions/${dirName ? `${dirName}/` : ""}${tagged}`;
 }
 
 async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta): Promise<void> {
@@ -6430,7 +6531,7 @@ async function runExternalLanVersionCommand(command: string, folderPath: string,
 
 /** 在覆盖/删除本机文件前归档一份旧版本；失败只记日志、不阻断同步（external 命令失败则中止当前文件变更）。 */
 async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, note = ""): Promise<boolean> {
-    if (!rt || rt.preview || isLanVersionPath(rel) || isKernelInternalRel(rel)) return false;
+    if (!rt || rt.preview || isLanVersionPath(rel) || isUnderDirRel(rel, rt.cfg.dir || "") || isKernelInternalRel(rel)) return false;
     if (rt.cfg.type === "external") {
         const command = String(rt.cfg.command || "").trim();
         if (!command) {
@@ -6470,12 +6571,12 @@ async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, n
         let archiveRel: string;
         const prevTrash = rt.cfg.type === "trashcan" ? existing.find(e => e.kind === "trashcan") : undefined;
         if (rt.cfg.type === "trashcan") {
-            archiveRel = prevTrash?.archiveRel || buildVersionArchiveRel(rel, "trashcan", lanVersionStamp(now), 1);
+            archiveRel = prevTrash?.archiveRel || buildVersionArchiveRel(rel, "trashcan", lanVersionStamp(now), 1, rt.cfg.dir);
         } else {
             const stamp = lanVersionStamp(now);
             let seq = 1;
             do {
-                archiveRel = buildVersionArchiveRel(rel, rt.cfg.type, stamp, seq++);
+                archiveRel = buildVersionArchiveRel(rel, rt.cfg.type, stamp, seq++, rt.cfg.dir);
             } while (existing.some(e => e.archiveRel === archiveRel));
         }
         await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta);
@@ -6560,6 +6661,25 @@ export async function clearLanSyncVersions(plugin: PluginWithConfig, task: LanSy
     return n;
 }
 
+/** 清空全部局域网任务的历史版本（参考 Syncthing Android ClearStVersionPreference）。 */
+export async function clearAllLanSyncVersions(plugin: PluginWithConfig): Promise<{tasks: number; versions: number; failed: number}> {
+    const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
+    let tasksCleared = 0;
+    let versions = 0;
+    let failed = 0;
+    for (const task of tasks) {
+        const list = await loadLanSyncVersions(plugin, task.id);
+        if (!list.length) continue;
+        try {
+            versions += await clearLanSyncVersions(plugin, task);
+            tasksCleared++;
+        } catch {
+            failed++;
+        }
+    }
+    return {tasks: tasksCleared, versions, failed};
+}
+
 /** 删除单个历史版本。 */
 export async function deleteLanSyncVersion(plugin: PluginWithConfig, task: LanSyncTask, entry: LanSyncVersionEntry): Promise<void> {
     const store = await readLanVersionStore(plugin);
@@ -6590,6 +6710,7 @@ export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanS
             cleanoutDays: task.versionCleanoutDays,
             maxAgeDays: task.versionMaxAgeDays,
             maxSizeMb: task.versionMaxSizeMb,
+            dir: safeLanVersionDir(task),
             command: task.versionCommand,
         },
     }, store);
@@ -6757,7 +6878,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec} = opts;
     const writeOpts: SyncWriteOptions = {disableFsync};
     // 版本归档运行时：仅真正同步且开启版本保留时启用；收尾统一清理并落盘清单
     let versionRuntime: LanVersioningRuntime | null = null;
@@ -6843,7 +6964,9 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         };
     }
     // 扫描进度的节流上报:目录遍历很快,逐目录直发会把界面刷成走马灯,
-    // 这里 300ms 一条;详细日志另外按 2s 采样,避免上万条把环形缓冲挤爆。
+    // 默认 300ms 一条(任务可用 scanProgressIntervalSec 调整,参考 Syncthing ScanProgressIntervalS);
+    // 详细日志另外按 2s 采样,避免上万条把环形缓冲挤爆。
+    const scanUiIntervalMs = resolveLanScanProgressIntervalMs({scanProgressIntervalSec});
     const scanReporter = (side: string) => {
         let lastUi = 0;
         let lastLog = 0;
@@ -6851,7 +6974,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         return (dir: string, files: number): void => {
             const now = Date.now();
             const shown = dir.length > 48 ? "…" + dir.slice(-48) : dir;
-            if (now - lastUi >= 300) {
+            if (now - lastUi >= scanUiIntervalMs) {
                 lastUi = now;
                 const text = `扫描${side} ${files} 个文件 · ${shown}`;
                 if (text !== lastText) {
@@ -9229,12 +9352,13 @@ async function runLanSyncTaskCore(
                 maxAgeDays: task.versionMaxAgeDays,
                 maxSizeMb: task.versionMaxSizeMb,
                 cleanupIntervalMin: task.versionCleanupIntervalMin,
+                dir: safeLanVersionDir(task),
                 command: task.versionCommand,
             } : undefined,
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
-            maxSendKbps: Number(task.maxSendKbps) || 0,
-            maxRecvKbps: Number(task.maxRecvKbps) || 0,
+            maxSendKbps: resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps),
+            maxRecvKbps: resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps),
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
             disableFsync: task.disableFsync === true,
@@ -9242,6 +9366,7 @@ async function runLanSyncTaskCore(
             junctionsAsDirs: task.junctionsAsDirs === true,
             autoNormalize: task.autoNormalize !== false,
             keepTemporariesMs: resolveLanKeepTemporariesMs(task),
+            scanProgressIntervalSec: task.scanProgressIntervalSec,
         });
         if (!preview && !report.cancelled && !report.partial && !report.incomplete) {
             await runLanSyncCompleteScripts(task, localRoot, localFs);
