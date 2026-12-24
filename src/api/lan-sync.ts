@@ -3200,22 +3200,35 @@ async function withFsTimeout<T>(promise: Promise<T>, ms: number, rel: string): P
     }
 }
 
-// Windows 云盘占位文件(百度网盘/OneDrive 等)首次读取、或云盘客户端正在回写时会返回
-// "UNKNOWN: unknown error, read" —— libuv 无法把它映射成具体 errno,但往往稍后重试即可读到。
-// 这里只对文件读做短退避重试,不改整个同步流程;重试仍失败时补一句可读的说明,避免只看到 UNKNOWN。
-const FS_READ_RETRY_DELAYS = [300, 900, 2000];
-function isRetryableFsReadError(e: unknown): boolean {
+// Windows 云盘占位文件(百度网盘/OneDrive 等)读取时会返回 "UNKNOWN: unknown error, read":
+// 若云文件提供程序没运行/文件未下载到本地,这个错误是稳定失败,重试 3.2 秒也只是白白拖慢整轮同步
+// (实测上万个云盘占位文件每条等 3.2 秒,同步直接退化成每秒 1 个文件)。因此 UNKNOWN 快速失败,
+// 让本轮跳到下一个文件并给出明确提示;EBUSY/EAGAIN/EIO 这类可能瞬时恢复的才做短退避重试。
+const FS_READ_RETRY_DELAYS = [150, 400, 900];
+function isCloudPlaceholderReadError(e: unknown): boolean {
     const err = e as any;
     const code = String(err?.code || "").toUpperCase();
-    if (code === "UNKNOWN" || code === "EBUSY" || code === "EAGAIN" || code === "EIO" || code === "EPERM" || code === "EACCES") return true;
     const msg = String(err?.message || e || "");
-    return /\bunknown:\s*unknown error,?\s*(read|open)\b/i.test(msg) || /\b(EBUSY|EAGAIN|EIO)\b/i.test(msg);
+    return (code === "UNKNOWN" || /\bunknown:\s*unknown error/i.test(msg))
+        && (/unknown error,?\s*(read|open)\b/i.test(msg) || /云文件提供程序/i.test(msg));
+}
+function isRetryableFsReadError(e: unknown): boolean {
+    if (isCloudPlaceholderReadError(e)) return false;
+    const err = e as any;
+    const code = String(err?.code || "").toUpperCase();
+    if (code === "EBUSY" || code === "EAGAIN" || code === "EIO" || code === "EPERM" || code === "EACCES") return true;
+    const msg = String(err?.message || e || "");
+    return /\b(EBUSY|EAGAIN|EIO)\b/i.test(msg);
 }
 function fsReadError(rel: string, e: unknown): Error {
     const msg = String((e as any)?.message || e || "");
-    if (isRetryableFsReadError(e) && /unknown error/i.test(msg)) {
-        const wrapped = new Error(`读取本地文件失败(文件可能正被云盘占用或尚未下载到本地，已重试仍失败): ${msg}`);
+    if (isCloudPlaceholderReadError(e) || (isRetryableFsReadError(e) && /unknown error/i.test(msg))) {
+        const cloud = isCloudPlaceholderReadError(e);
+        const wrapped = new Error(cloud
+            ? `读取本地文件失败(文件可能尚未从云盘下载到本地，或云文件提供程序未运行；已跳过，可下载到本地后重试): ${msg}`
+            : `读取本地文件失败(文件可能正被占用，已重试仍失败): ${msg}`);
         (wrapped as any).cause = e;
+        (wrapped as any).code = cloud ? "LAN_CLOUD_FILE_UNAVAILABLE" : "LAN_FS_READ_FAILED";
         return wrapped;
     }
     return e instanceof Error ? e : new Error(msg);
@@ -3615,33 +3628,55 @@ export async function verifyRemoteContentHash(bytes: Uint8Array, remoteHash?: st
 
 // 已确认存在的目录:同一轮同步里几千个文件往往共享父目录,
 // 逐个文件逐级 putFile(isDir) 会产生几万次内核请求,既慢又容易卡住。
+// 前缀命中即跳过(建过 a/b/c 就代表 a、a/b 都在),同一目录的并发建目录请求合并成一次。
 const ensuredKernelDirs = new Set<string>();
+const ensuringKernelDirs = new Map<string, Promise<void>>();
 
 // 内核路径 → 移动端安全写:逐级建父目录(putFile isDir 幂等,已存在报错也忽略)
 async function kernelEnsureDirs(root: string, rel: string): Promise<void> {
     const segs = rel.split("/").slice(0, -1).filter(Boolean);
-    let cur = root.replace(/\/+$/, "");
-    if (segs.length && ensuredKernelDirs.has(cur + "/" + segs.join("/"))) return;
-    for (const seg of segs) {
-        cur = cur + "/" + seg;
-        try {
-            const fd = new FormData();
-            fd.append("path", cur);
-            fd.append("isDir", "true");
-            const w = window as any;
-            const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
-            const resp = await fetch("/api/file/putFile", {
-                method: "POST",
-                headers: token ? {Authorization: `Token ${token}`} : {},
-                body: fd,
-            });
-            // 已存在等非零 code 一律忽略
-            void resp;
-        } catch {
-            // 忽略,真正写入时失败会抛错
+    const base = root.replace(/\/+$/, "");
+    if (!segs.length) return;
+    const full = base + "/" + segs.join("/");
+    if (ensuredKernelDirs.has(full)) return;
+    const ensureSeg = (path: string): Promise<void> => {
+        if (ensuredKernelDirs.has(path)) return Promise.resolve();
+        const running = ensuringKernelDirs.get(path);
+        if (running) return running;
+        const task = (async () => {
+            try {
+                const fd = new FormData();
+                fd.append("path", path);
+                fd.append("isDir", "true");
+                const w = window as any;
+                const token = w?.siyuan?.config?.api?.token || w?.siyuan?.config?.system?.conf?.api?.token;
+                const resp = await fetch("/api/file/putFile", {
+                    method: "POST",
+                    headers: token ? {Authorization: `Token ${token}`} : {},
+                    body: fd,
+                });
+                // 已存在等非零 code 一律忽略
+                void resp;
+            } catch {
+                // 忽略,真正写入时失败会抛错
+            }
+            ensuredKernelDirs.add(path);
+        })().finally(() => ensuringKernelDirs.delete(path));
+        ensuringKernelDirs.set(path, task);
+        return task;
+    };
+    let start = 0;
+    for (let i = segs.length - 1; i >= 1; i--) {
+        if (ensuredKernelDirs.has(base + "/" + segs.slice(0, i).join("/"))) {
+            start = i;
+            break;
         }
     }
-    if (segs.length) ensuredKernelDirs.add(root.replace(/\/+$/, "") + "/" + segs.join("/"));
+    let cur = start > 0 ? base + "/" + segs.slice(0, start).join("/") : base;
+    for (let i = start; i < segs.length; i++) {
+        cur = cur + "/" + segs[i];
+        await ensureSeg(cur);
+    }
 }
 
 // ===== 设备隧道分块写入(块协议) =====
@@ -4279,8 +4314,8 @@ const kernelSyncFs: SyncFs = {
         let count = 0;
         markAgentScan({running: true, dir: "", files: 0, startedAt: Date.now()});
         // 本地目录读取限并发:移动端内核 API 每次都要走一次 HTTP,
-        // 串行递归在几千个目录上会非常慢;4 路并发足以掩盖往返延迟。
-        const DIR_CONCURRENCY = 4;
+        // 串行递归在几千个目录上会非常慢;8 路并发更适合大目录树扫描。
+        const DIR_CONCURRENCY = 8;
         let activeDirs = 0;
         const dirWaiters: Array<() => void> = [];
         const withDirSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
@@ -4334,11 +4369,17 @@ const kernelSyncFs: SyncFs = {
                 // 只为中小文件回读校正体积(避免手机内核 readDir 缓存返回 0 影响比较);
                 // 超过 32MB 的文件绝不 readBinaryFile 整读探测,靠 mtime 比较即可,
                 // 否则每次扫描都会把几百 MB/GB 的文件整份读进手机内存。
-                if (meta.size === SIZE_UNKNOWN && hint && hint.size > 0 && hint.size <= 32 * 1024 * 1024) {
-                    try {
-                        const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
-                        meta = {...meta, size: probed.length};
-                    } catch { /* 读失败,保持未知 */ }
+                // 关键提速:如果 mtime 与基线一致,文件没改过,直接用基线里的体积,绝不再整读探测。
+                if (meta.size === SIZE_UNKNOWN && hint && hint.size > 0) {
+                    const unchanged = hint.mtimeMs > 0 && meta.mtimeMs > 0 && Math.abs(meta.mtimeMs - hint.mtimeMs) <= 2000;
+                    if (unchanged) {
+                        meta = {...meta, size: hint.size};
+                    } else if (hint.size <= 32 * 1024 * 1024) {
+                        try {
+                            const probed = new Uint8Array(await readBinaryFile(joinPath(root, childRel)));
+                            meta = {...meta, size: probed.length};
+                        } catch { /* 读失败,保持未知 */ }
+                    }
                 }
                 out[childRel] = meta;
             }
@@ -4360,7 +4401,7 @@ const kernelSyncFs: SyncFs = {
             return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
         });
         let hashCursor = 0;
-        const hashWorkers = Array.from({length: Math.min(4, hashJobs.length)}, async () => {
+        const hashWorkers = Array.from({length: Math.min(6, hashJobs.length)}, async () => {
             while (true) {
                 const i = hashCursor++;
                 if (i >= hashJobs.length) return;
@@ -4491,23 +4532,40 @@ const sharedSyncFs: SyncFs = {
         const out: Record<string, FileMeta> = {};
         let count = 0;
         markAgentScan({running: true, dir: "", files: 0, startedAt: Date.now()});
+        // 共享目录读取走 Android 桥接,单次较慢;目录遍历同样改为多路并发。
+        const SHARED_DIR_CONCURRENCY = 6;
+        let activeSharedDirs = 0;
+        const sharedDirWaiters: Array<() => void> = [];
+        const withSharedDirSlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+            if (activeSharedDirs >= SHARED_DIR_CONCURRENCY) {
+                await new Promise<void>(resolve => sharedDirWaiters.push(resolve));
+            }
+            activeSharedDirs++;
+            try {
+                return await fn();
+            } finally {
+                activeSharedDirs--;
+                sharedDirWaiters.shift()?.();
+            }
+        };
         const walk = async (dir: string, rel: string): Promise<void> => {
             if (count >= MAX_SCAN_FILES) return;
             onScan?.(rel || "/", count);
             markAgentScan({dir: rel || "/", files: count});
             let entries: DirEntry[];
             try {
-                entries = await sharedListDir(dir);
+                entries = await withSharedDirSlot(() => sharedListDir(dir));
             } catch {
                 return;
             }
+            const childDirs: Promise<void>[] = [];
             for (const e of entries || []) {
                 if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
                 if (isKernelInternalRel(childRel)) continue;
                 if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
                 if (e.isDir) {
-                    await walk(joinPath(dir, e.name), childRel);
+                    childDirs.push(walk(joinPath(dir, e.name), childRel));
                     continue;
                 }
                 count++;
@@ -4517,6 +4575,7 @@ const sharedSyncFs: SyncFs = {
                     mtimeMs: Number.isFinite(updated) && updated > 0 ? updated * 1000 : 0,
                 };
             }
+            if (childDirs.length > 0) await Promise.all(childDirs);
         };
         await walk(root, "");
         markAgentScan({running: false, dir: "", files: Object.keys(out).length});
@@ -4527,15 +4586,22 @@ const sharedSyncFs: SyncFs = {
             if (!hint || !hint.hash) return false;
             return !(hint.size === m.size && hint.mtimeMs > 0 && hint.mtimeMs === m.mtimeMs);
         });
-        for (const [rel, meta] of hashJobs) {
-            try {
-                const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
-                if (buf.length === meta.size) {
-                    const hash = await sha256Hex(buf);
-                    if (hash) out[rel] = {...meta, hash};
-                }
-            } catch { /* 单文件读失败:回退 size+mtime */ }
-        }
+        let sharedHashCursor = 0;
+        const sharedHashWorkers = Array.from({length: Math.min(4, hashJobs.length)}, async () => {
+            while (true) {
+                const i = sharedHashCursor++;
+                if (i >= hashJobs.length) return;
+                const [rel, meta] = hashJobs[i];
+                try {
+                    const buf = new Uint8Array(await sharedReadBinaryFile(joinPath(root, rel)));
+                    if (buf.length === meta.size) {
+                        const hash = await sha256Hex(buf);
+                        if (hash) out[rel] = {...meta, hash};
+                    }
+                } catch { /* 单文件读失败:回退 size+mtime */ }
+            }
+        });
+        await Promise.all(sharedHashWorkers);
         return out;
     },
     async read(root: string, rel: string): Promise<{dataBase64: string; size: number}> {
@@ -5958,10 +6024,32 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         await doPush(rel, l);
     };
 
+    // 并行传输:小文件多路并发掩盖单次往返+落地延迟;大文件(手机端 writeBegin 需要整文件
+    // 缓冲)单独限成 1 路,避免 6 路大文件同时进内存把手机端顶爆。
+    const PUSH_CONCURRENCY = 6;
+    const PULL_CONCURRENCY = 4;
+    const HEAVY_TRANSFER_BYTES = 8 * 1024 * 1024;
+    let heavyActive = 0;
+    const heavyWaiters: Array<() => void> = [];
+    const withHeavySlot = async <T>(fn: () => Promise<T>): Promise<T> => {
+        if (heavyActive > 0) await new Promise<void>(resolve => heavyWaiters.push(resolve));
+        else heavyActive++;
+        try {
+            return await fn();
+        } finally {
+            // 把名额直接交接给下一个等待者(heavyActive 保持 1),没人等才释放
+            const next = heavyWaiters.shift();
+            if (next) next();
+            else heavyActive--;
+        }
+    };
+    const maybeHeavy = <T>(size: number, fn: () => Promise<T>): Promise<T> =>
+        sizeKnown(size) && size > HEAVY_TRANSFER_BYTES ? withHeavySlot(fn) : fn();
+
     const pushQueue: Promise<void>[] = [];
     let pushFailure: unknown;
     const queuePush = (rel: string, meta: FileMeta, onError?: () => void): void => {
-        const p = doPush(rel, meta).catch(e => {
+        const p = maybeHeavy(meta.size, () => doPush(rel, meta)).catch(e => {
             if (isTransientSyncError(e)) {
                 pushFailure ||= e;
                 return;
@@ -5976,8 +6064,40 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         });
     };
     const waitPushSlot = async (): Promise<void> => {
-        if (pushQueue.length >= 3) await Promise.race(pushQueue);
-        if (pushFailure) throw pushFailure;
+        while (pushQueue.length >= PUSH_CONCURRENCY) await Promise.race(pushQueue);
+        if (pushFailure) {
+            await Promise.all(pushQueue);
+            throw pushFailure;
+        }
+    };
+    const pullQueue: Promise<void>[] = [];
+    let pullFailure: unknown;
+    const queuePull = (rel: string, meta: FileMeta, onError?: () => void): void => {
+        const p = maybeHeavy(meta.size, () => doPull(rel, meta)).catch(e => {
+            if (isIncompleteDownload(e)) {
+                skipRel(rel, `拉取未完成,断点已保留`);
+                report.incomplete = true;
+                return;
+            }
+            if (isTransientSyncError(e)) {
+                pullFailure ||= e;
+                return;
+            }
+            skipRel(rel, `拉取失败: ${(e as Error)?.message || e}`);
+            onError?.();
+        });
+        pullQueue.push(p);
+        void p.finally(() => {
+            const i = pullQueue.indexOf(p);
+            if (i >= 0) pullQueue.splice(i, 1);
+        });
+    };
+    const waitPullSlot = async (): Promise<void> => {
+        while (pullQueue.length >= PULL_CONCURRENCY) await Promise.race(pullQueue);
+        if (pullFailure) {
+            await Promise.all(pullQueue);
+            throw pullFailure;
+        }
     };
 
     for (let index = 0; index < rels.length; index++) {
@@ -6404,18 +6524,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
                 }
                 plan(rel, "pull", undefined, r);
                 if (!preview) {
-                    try {
-                        await doPull(rel, r);
-                    } catch (e) {
-                        if (isIncompleteDownload(e)) {
-                            skipRel(rel, `拉取未完成,断点已保留`);
-                            report.incomplete = true;
-                        } else if (isTransientSyncError(e)) {
-                            throw e;
-                        } else {
-                            skipRel(rel, `拉取失败: ${(e as Error)?.message || e}`);
-                        }
-                    }
+                    queuePull(rel, r);
+                    await waitPullSlot();
                 } else {
                     report.pulled.push(rel);
                 }
@@ -6504,20 +6614,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             }
             plan(rel, "pull", l, r, "云端已修改");
             if (!preview) {
-                try {
-                    await doPull(rel, r);
-                } catch (e) {
-                    if (isIncompleteDownload(e)) {
-                        // 下载分片还在,只是本轮没下完:不推进基线,但可以先把
-                        // 其余文件跑完;报告标记 incomplete,调用方马上再续传。
-                        skipRel(rel, `拉取未完成,断点已保留`);
-                        report.incomplete = true;
-                        continue;
-                    }
-                    if (isTransientSyncError(e)) throw e;
-                    skipRel(rel, `拉取失败: ${(e as Error)?.message || e}`);
-                    commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
-                }
+                queuePull(rel, r, () => commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r)));
+                await waitPullSlot();
             } else {
                 report.pulled.push(rel);
                 commit(rel, refresh(b || {size: l.size, localMtime: l.mtimeMs, remoteSize: r.size, remoteMtime: r.mtimeMs}, l, r));
@@ -6662,9 +6760,11 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         }
     }
 
-    // 收尾前必须等所有并行推送落盘,否则基线/校验会漏掉还在传的文件。
+    // 收尾前必须等所有并行推送/拉取落盘,否则基线/校验会漏掉还在传的文件。
     await Promise.all(pushQueue);
     if (pushFailure) throw pushFailure;
+    await Promise.all(pullQueue);
+    if (pullFailure) throw pullFailure;
 
     if (!preview) {
         // 收尾阶段要看得见:传输完成不代表已经落好盘。这里逐个回查本轮传过的文件,
