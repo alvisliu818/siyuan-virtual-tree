@@ -104,8 +104,8 @@ export function openLanSyncDialog(plugin: any): void {
                             <div class="syfe-gitrepo__field">
                                 <span>实时同步</span>
                                 <label class="syfe-lansync__check" title="桌面端监听本机目录并接收对端 WebSocket 通知；移动端主要接收对端通知，本机改动建议配合自动同步间隔">
-                                    <input id="syfe-ls-live" type="checkbox" />
-                                    本机或对端变化后自动同步（移动端为对端实时推送）
+                                    <input id="syfe-ls-live" type="checkbox" checked />
+                                    本机或对端变化后自动同步（默认开启；移动端为对端实时推送）
                                 </label>
                             </div>
                             <div class="syfe-gitrepo__field">
@@ -291,7 +291,8 @@ export function openLanSyncDialog(plugin: any): void {
         inputOf("#syfe-ls-token").value = t?.remoteToken || "";
         (q("#syfe-ls-dir") as HTMLSelectElement).value = t?.direction || "both";
         inputOf("#syfe-ls-auto").value = t ? String(t.autoMinutes || 0) : "";
-        inputOf("#syfe-ls-live").checked = t?.liveSync === true;
+        // 实时同步默认开启:新建任务直接勾选;旧任务字段缺省也视为开启,只有显式关闭才是未勾选。
+        inputOf("#syfe-ls-live").checked = t ? t.liveSync !== false : true;
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
         inputOf("#syfe-ls-mirror-deletes").checked = t?.mirrorDeletes === true;

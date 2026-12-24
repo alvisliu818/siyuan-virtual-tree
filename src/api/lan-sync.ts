@@ -406,7 +406,8 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
     // 配置在两端共用(官方 S3 同步),本端目录允许按平台拆开存;
     // 只要任一字段给了字符串就认为任务有效,具体取值交给 deviceLocalRoot。
     return data.filter((t: any) => t && typeof t.id === "string"
-        && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string")) as LanSyncTask[];
+        && (typeof t.localRoot === "string" || typeof t.localRootDesktop === "string" || typeof t.localRootMobile === "string"))
+        .map((t: any) => ({...t, liveSync: t.liveSync !== false})) as LanSyncTask[];
 }
 
 export function serializeLanSyncTasks(tasks: LanSyncTask[]): string {
