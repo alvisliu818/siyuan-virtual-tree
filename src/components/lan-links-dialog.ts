@@ -16,6 +16,7 @@ import {
     removeLink,
     saveLanLinks,
 } from "../utils/lan-links";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 export interface ILanLinksHost {
     config: any;
@@ -38,7 +39,7 @@ function groupLinks(store: LanLinksStore): Array<{pairId: string; links: LanLink
     return [...map.entries()].map(([pairId, links]) => ({pairId, links}));
 }
 
-export function openLanLinksDialog(plugin: ILanLinksHost): void {
+export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const store = () => parseLanLinks(plugin.config?.lanLinks);
     const save = async (next: LanLinksStore, restart = true): Promise<void> => {
         await saveLanLinks(plugin, next);
@@ -240,4 +241,5 @@ export function openLanLinksDialog(plugin: ILanLinksHost): void {
     }
 
     render();
+    return attachDialogHost(plugin, dialog, "lanLinks", "连接方式");
 }

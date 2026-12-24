@@ -2,6 +2,7 @@
 // 故意不依赖第三方包:内置 MIT 的单文件 qrcode-generator。
 import {Dialog, showMessage} from "siyuan";
 import qrcode from "../vendor/qrcode-generator";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 function svgFor(text: string): string {
     const qr = qrcode(0, "M");
@@ -10,11 +11,11 @@ function svgFor(text: string): string {
     return qr.createSvgTag({cellSize: 5, margin: 16, scalable: true});
 }
 
-export function openLanPairingDialog(connectionString: string, title = "局域网同步配对"): void {
+export function openLanPairingDialog(connectionString: string, title = "局域网同步配对", plugin?: any): Dialog | null {
     const text = String(connectionString || "").trim();
     if (!text) {
         showMessage("连接串为空:请先设置端口与令牌", 3000, "error");
-        return;
+        return null;
     }
     const dialog = new Dialog({
         title,
@@ -37,4 +38,10 @@ export function openLanPairingDialog(connectionString: string, title = "局域�
             .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
     });
     q("#syfe-lanpair-close").addEventListener("click", () => dialog.destroy());
+    try {
+        localStorage.setItem("syfe-lan-pairing-last", JSON.stringify({conn: text, title}));
+    } catch {
+        // 忽略存储异常，仅影响分离窗口重建时的配对串
+    }
+    return attachDialogHost(plugin || (window as any)?.syfePlugin, dialog, "lanPairing", title);
 }

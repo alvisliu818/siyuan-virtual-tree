@@ -15,6 +15,7 @@ import {deviceLocalRoot} from "../utils/sync-root";
 import {readDir} from "../api/file";
 import {showOpenDialog} from "../utils/open-dialog";
 import {basename} from "../utils/path";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -31,7 +32,7 @@ function rowHTML(root: LanSharedRoot): string {
     </div>`;
 }
 
-export function openLanSyncRootsDialog(plugin: any): void {
+export function openLanSyncRootsDialog(plugin: any): Dialog {
     let roots: LanSharedRoot[] = listLanSharedRoots(plugin);
     const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
     const taskRoots = tasks
@@ -166,4 +167,5 @@ export function openLanSyncRootsDialog(plugin: any): void {
     listEl.addEventListener("input", syncFromInputs);
 
     render();
+    return attachDialogHost(plugin, dialog, "lanRoots", "局域网独立共享根");
 }

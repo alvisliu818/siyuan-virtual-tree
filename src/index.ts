@@ -381,6 +381,10 @@ import {
 import {listLanSyncEvents} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport} from "./api/lan-sync-diagnostics";
 import {openLanSyncDialog} from "./components/lan-sync-dialog";
+import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
+import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
+import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
+import {openLanIgnoredDeletesDialog} from "./components/lan-sync-ignored-deletes-dialog";
 import {openLanLinksDialog} from "./components/lan-links-dialog";
 import {
     activeLink,
@@ -1980,6 +1984,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         registerDialogFactory("daemonPanel", () => openDaemonDialog());
         registerDialogFactory("lanTemp", (p: any) => openLanTempDialog(p));
         registerDialogFactory("diagnostics", (p: any) => openDiagnosticsDialog(p));
+        registerDialogFactory("lanSync", (p: any) => openLanSyncDialog(p));
+        registerDialogFactory("lanIgnoredDeletes", (p: any) => openLanIgnoredDeletesDialog(p));
+        registerDialogFactory("lanSend", (p: any) => openLanSendDialog(p));
+        registerDialogFactory("lanRoots", (p: any) => openLanSyncRootsDialog(p));
+        registerDialogFactory("lanHistory", (p: any) => {
+            let taskId = "";
+            try {
+                taskId = localStorage.getItem("syfe-lan-history-task") || "";
+            } catch {
+                // 忽略存储异常，退回第一个任务
+            }
+            const tasks = parseLanSyncTasks(p?.config?.lanSyncTasks);
+            const task = tasks.find((t: any) => String(t.id) === taskId) || tasks[0];
+            return task ? openLanSyncHistoryDialog(p, task) : null;
+        });
+        registerDialogFactory("lanEvents", (p: any) => openLanSyncEventsDialog(p));
+        registerDialogFactory("lanDiagnostics", (p: any) => openLanSyncDiagnosticsDialog(p));
+        registerDialogFactory("lanUnsynced", (p: any) => openLanUnsyncedDialog(p));
+        registerDialogFactory("lanLinks", (p: any) => openLanLinksDialog(p));
+        registerDialogFactory("lanPairing", (p: any) => {
+            try {
+                const raw = localStorage.getItem("syfe-lan-pairing-last");
+                if (raw) {
+                    const saved = JSON.parse(raw);
+                    if (saved?.conn) {
+                        return openLanPairingDialog(String(saved.conn), String(saved.title || "局域网同步配对"), p);
+                    }
+                }
+            } catch {
+                // 忽略存储或解析异常
+            }
+            return null;
+        });
+        registerDialogFactory("odRecovery", (p: any) => openOdRecoveryDialog(p));
     }
 
     /** 原生 require / 工作区路径就绪后再挂命令信箱，避免冷启动早期静默失效。 */
@@ -6350,7 +6388,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         menu.addItem({
             icon: "iconTrashcan",
             label: "同步回收站…",
-            click: () => openOdRecoveryDialog(this),
+            click: () => {
+                openOdRecoveryDialog(this);
+            },
         });
         const rect = this.odTopBarIconEl?.getBoundingClientRect();
         const x = event?.clientX ?? rect?.left ?? 80;

@@ -6,6 +6,7 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {LanSyncTask, lanPing, lanSendLocalPath, parseLanSyncTasks} from "../api/lan-sync";
 import {showOpenDialog} from "../utils/open-dialog";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -35,7 +36,7 @@ export interface LanSendDialogOptions {
     isDir?: boolean;
 }
 
-export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendDialogOptions = {}): void {
+export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendDialogOptions = {}): Dialog {
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const taskOptions = tasks.map(t =>
         `<option value="${esc(t.id)}">${esc(t.name || t.id)} · ${esc(t.remoteUrl)} / ${esc(t.remoteRootId)}</option>`,
@@ -234,4 +235,5 @@ export function openLanSendDialog(plugin: Plugin & {config: any}, opts: LanSendD
             runBtn.textContent = "开始发送";
         }
     });
+    return attachDialogHost(plugin, dialog, "lanSend", "发送文件 / 文件夹到局域网设备");
 }

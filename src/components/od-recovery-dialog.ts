@@ -3,6 +3,7 @@
 //   - 本机删除前留档 / 冲突丢弃的本机版本 / 上次同步前版本
 // 两类记录都按设置页的「同步历史保留」策略清理;本机版本恢复总是写同目录副本,不覆盖当前文件。
 import {Dialog, showMessage} from "siyuan";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {
     OdDeletionEntry,
     listOdDeletions,
@@ -38,7 +39,7 @@ type Row =
     | {type: "remote"; id: string; path: string; task: string; ts: number; size?: number; entry: OdDeletionEntry}
     | {type: "local"; id: string; path: string; task: string; ts: number; size: number; label: string; entry: OdVersionEntry};
 
-export function openOdRecoveryDialog(plugin: any): void {
+export function openOdRecoveryDialog(plugin: any): Dialog {
     let all: Row[] = [];
     let needle = "";
     let busy = false;
@@ -193,4 +194,5 @@ export function openOdRecoveryDialog(plugin: any): void {
     });
 
     void load();
+    return attachDialogHost(plugin, dialog, "odRecovery", "同步回收站与版本");
 }

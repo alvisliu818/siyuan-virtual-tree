@@ -12,6 +12,7 @@ import {
     listLanSyncEvents,
     subscribeLanSyncEvents,
 } from "../api/lan-sync-events";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -44,7 +45,7 @@ async function copyText(text: string): Promise<boolean> {
     }
 }
 
-export function openLanSyncEventsDialog(): void {
+export function openLanSyncEventsDialog(plugin?: any): Dialog {
     let all: LanSyncEvent[] = [];
     let filter = "";
     let renderTimer: ReturnType<typeof setTimeout> | null = null;
@@ -177,4 +178,5 @@ export function openLanSyncEventsDialog(): void {
     all = listLanSyncEvents(500);
     render();
     statusEl.textContent = `已加载 ${all.length} 条`;
+    return attachDialogHost(plugin || (window as any)?.syfePlugin, dialog, "lanEvents", "局域网实时事件");
 }

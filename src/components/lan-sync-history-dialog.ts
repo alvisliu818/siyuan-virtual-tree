@@ -16,6 +16,7 @@ import {
 import {lanSkipCategory, lanSkipCategoryLabel, lanSkipCategorySummary, normalizeSkipDetails} from "../utils/lan-skip-reason";
 import {loadLanHistoryDocLocal, type LanHistoryFileEntry} from "../utils/lan-history";
 import {computeTextDiff, diffMessageHTML, diffStatsText, renderDiffView} from "../diff/diff-view";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {canOpenExternalDiff, openContentDiffInVSCode} from "../utils/vscode-diff";
 
 function esc(s: string): string {
@@ -202,7 +203,7 @@ function openLanHistoryFileDialog(run: LanSyncRunRecord, file: LanHistoryFileEnt
     render();
 }
 
-export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): void {
+export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): Dialog {
     let runs: LanSyncRunRecord[] = [];
 
     const dialog = new Dialog({
@@ -366,5 +367,11 @@ export function openLanSyncHistoryDialog(plugin: any, task: LanSyncTask): void {
     });
 
     q("#syfe-lanhist-close").addEventListener("click", () => dialog.destroy());
+    try {
+        localStorage.setItem("syfe-lan-history-task", String(task.id || ""));
+    } catch {
+        // 忽略存储异常，仅影响分离窗口重建时选中的任务
+    }
     void load();
+    return attachDialogHost(plugin, dialog, "lanHistory", `同步记录 · ${task.name || task.id}`);
 }

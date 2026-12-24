@@ -12,6 +12,7 @@ import {
     saveLanSyncTasks,
 } from "../api/lan-sync";
 import {isLanTaskRunning, previewLanSync, runLanSync} from "../api/lan-sync-runtime";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {
     isOdTaskRunning,
     parseOdSyncTasks,
@@ -62,7 +63,7 @@ const cacheByPlugin = new WeakMap<object, CacheEntry>();
 export function openLanUnsyncedDialog(
     plugin: Plugin & {config: any},
     onOpenTask?: (taskId: string, engine?: "lan" | "od") => void,
-): void {
+): Dialog {
     const lanTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const odTasks = parseOdSyncTasks(plugin.config?.odSyncTasks);
     const allTasks = (): Array<{engine: "lan" | "od"; id: string; name: string}> => [
@@ -421,4 +422,5 @@ export function openLanUnsyncedDialog(
     // 首次打开自动扫一遍;缓存仍新鲜(5 分钟)则直接用缓存
     const cached = cacheByPlugin.get(plugin);
     if (!cached || Date.now() - cached.at > 5 * 60_000) void scan();
+    return attachDialogHost(plugin, dialog, "lanUnsynced", "未同步中心");
 }

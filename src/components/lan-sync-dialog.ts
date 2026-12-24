@@ -2,6 +2,7 @@
 // 任务 = 本端目录 + 对端地址/共享根 + 方向 + 白/黑名单正则。
 // 两个操作:预览差异(只算不动手)、立即同步(按三方比对模型执行,见 api/lan-sync.ts)。
 import {Dialog, showMessage, confirm} from "siyuan";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 import {
     LanSyncTask,
     LanSyncReport,
@@ -47,7 +48,7 @@ function newTaskId(): string {
     return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
 
-export function openLanSyncDialog(plugin: any): void {
+export function openLanSyncDialog(plugin: any): Dialog {
     // 移动端也可作为客户端:本端目录须为 /data/... 内核路径(文件走内核 API 读写),
     // 对端地址填桌面端服务端(http://桌面机IP:39099)。服务端本身仅桌面端可开。
     let tasks: LanSyncTask[] = parseLanSyncTasks(plugin.config?.lanSyncTasks);
@@ -799,4 +800,5 @@ export function openLanSyncDialog(plugin: any): void {
     } else {
         peersEl.innerHTML = `<div class="syfe-lansync__peer-empty">移动端不支持设备发现;请直接填写桌面端的 IP:端口</div>`;
     }
+    return attachDialogHost(plugin, dialog, "lanSync", "局域网同步");
 }

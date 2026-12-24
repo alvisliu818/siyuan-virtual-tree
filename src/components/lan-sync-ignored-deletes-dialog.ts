@@ -14,6 +14,7 @@ import {
     type LanIgnoredRemoteDelete,
 } from "../api/lan-sync-ignored-deletes";
 import {isLanTaskRunning, runLanSync} from "../api/lan-sync-runtime";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 interface LanIgnoredDialogPlugin extends Plugin {
     app: any;
@@ -66,7 +67,7 @@ function taskPushBlocker(task: LanSyncTask | undefined): string {
     return "";
 }
 
-export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, initialTaskId?: string): void {
+export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, initialTaskId?: string): Dialog {
     let entries: LanIgnoredRemoteDelete[] = [];
     let tasks: LanSyncTask[] = [];
     let taskFilter = initialTaskId || "__all__";
@@ -524,4 +525,5 @@ export function openLanIgnoredDeletesDialog(plugin: LanIgnoredDialogPlugin, init
     // 防止误触「移除全部」没有入口；close 时清掉搜索防抖
     dialog.element.addEventListener("close", () => clearTimeout(searchTimer));
     void refresh();
+    return attachDialogHost(plugin, dialog, "lanIgnoredDeletes", "已忽略的对端删除");
 }

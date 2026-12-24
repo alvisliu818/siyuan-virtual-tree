@@ -218,6 +218,21 @@ export async function adoptDialogToWindow(plugin: any, dialog: any, factoryId: s
     }
 }
 
+function appendWindowButton(actions: HTMLElement, plugin: any, dialog: any, factoryId: string, title: string): void {
+    if (actions.querySelector("[data-syfe-host-action='window']")) return;
+    const winBtn = document.createElement("button");
+    winBtn.className = "b3-button b3-button--text syfe-dh__btn";
+    winBtn.dataset.syfeHostAction = "window";
+    winBtn.textContent = "窗口";
+    winBtn.title = "在思源分离窗口里打开这个浮层";
+    winBtn.addEventListener("click", () => {
+        void adoptDialogToWindow(plugin, dialog, factoryId, title).catch((e) => {
+            console.warn("[syfe-dh] 转窗口失败", e);
+        });
+    });
+    actions.appendChild(winBtn);
+}
+
 /** 给浮层标题栏插入「页签 / 窗口」两个入口。 */
 export function decorateDialogHost(
     plugin: any,
@@ -227,40 +242,43 @@ export function decorateDialogHost(
     const header = dialog?.element?.querySelector?.(".b3-dialog__header") as HTMLElement | null;
     if (!header) return;
     header.classList.add("syfe-dh__header");
-    if (header.querySelector(".syfe-dh__actions")) return;
-    const actions = document.createElement("div");
-    actions.className = "syfe-dh__actions";
+    let actions = header.querySelector(".syfe-dh__actions") as HTMLElement | null;
+    if (!actions) {
+        actions = document.createElement("div");
+        actions.className = "syfe-dh__actions";
 
-    const tabBtn = document.createElement("button");
-    tabBtn.className = "b3-button b3-button--text syfe-dh__btn";
-    tabBtn.textContent = "页签";
-    tabBtn.title = "把这个浮层停靠成页签，方便和文档并排操作";
-    tabBtn.addEventListener("click", () => {
-        void adoptDialogToTab(plugin, dialog, options.title)
-            .then(() => {
-                tabBtn.remove();
-            })
-            .catch((e) => {
-                console.warn("[syfe-dh] 转页签失败", e);
-            });
-    });
-    actions.appendChild(tabBtn);
-
-    if (options.factoryId && factories.has(options.factoryId)) {
-        const winBtn = document.createElement("button");
-        winBtn.className = "b3-button b3-button--text syfe-dh__btn";
-        winBtn.textContent = "窗口";
-        winBtn.title = "在思源分离窗口里打开这个浮层";
-        winBtn.addEventListener("click", () => {
-            void adoptDialogToWindow(plugin, dialog, options.factoryId as string, options.title).catch((e) => {
-                console.warn("[syfe-dh] 转窗口失败", e);
-            });
+        const tabBtn = document.createElement("button");
+        tabBtn.className = "b3-button b3-button--text syfe-dh__btn";
+        tabBtn.dataset.syfeHostAction = "tab";
+        tabBtn.textContent = "页签";
+        tabBtn.title = "把这个浮层停靠成页签，方便和文档并排操作";
+        tabBtn.addEventListener("click", () => {
+            void adoptDialogToTab(plugin, dialog, options.title)
+                .then(() => {
+                    tabBtn.remove();
+                })
+                .catch((e) => {
+                    console.warn("[syfe-dh] 转页签失败", e);
+                });
         });
-        actions.appendChild(winBtn);
+        actions.appendChild(tabBtn);
+
+        const close = header.querySelector(".b3-dialog__close");
+        header.insertBefore(actions, close || null);
     }
 
-    const close = header.querySelector(".b3-dialog__close");
-    header.insertBefore(actions, close || null);
+    // 自动装饰器可能先只补了「页签」；这里按 factoryId 幂等补「窗口」，
+    // 避免调用顺序不同导致标题栏永久少一个入口。
+    if (options.factoryId && factories.has(options.factoryId)) {
+        appendWindowButton(actions, plugin, dialog, options.factoryId, options.title);
+    }
+}
+
+/** 统一登记并装饰一个插件浮层：标题栏同时具备「页签 / 窗口」，并记住窗口重建元数据。 */
+export function attachDialogHost<T>(plugin: any, dialog: T, factoryId: string, title: string): T {
+    markDialogHost(dialog, factoryId, title);
+    decorateDialogHost(plugin || (typeof window !== "undefined" ? (window as any)?.syfePlugin : null), dialog, {title, factoryId});
+    return dialog;
 }
 
 /** 取当前最上层的浮层（后插入的优先）。 */

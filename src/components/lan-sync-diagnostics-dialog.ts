@@ -1,6 +1,7 @@
 // 局域网同步诊断对话框:生成一份可复制的纯文本报告。
 import {Dialog, showMessage} from "siyuan";
 import {buildLanSyncDiagnosticsReport} from "../api/lan-sync-diagnostics";
+import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 async function copyText(text: string): Promise<boolean> {
     try {
@@ -23,7 +24,7 @@ async function copyText(text: string): Promise<boolean> {
     }
 }
 
-export function openLanSyncDiagnosticsDialog(plugin: any): void {
+export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
     let report = "";
     const dialog = new Dialog({
         title: "局域网同步诊断",
@@ -70,4 +71,5 @@ export function openLanSyncDiagnosticsDialog(plugin: any): void {
     });
     q("#syfe-landiag-close").addEventListener("click", () => dialog.destroy());
     void load();
+    return attachDialogHost(plugin, dialog, "lanDiagnostics", "局域网同步诊断");
 }
