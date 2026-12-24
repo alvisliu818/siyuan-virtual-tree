@@ -564,7 +564,11 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             const scrollEl = self.element.querySelector(".syfe-mtree__scroll") as HTMLElement;
             self._listEl = listEl;
             self._scrollEl = scrollEl;
-            self._treeTooltip = new TreeTooltip(self.element, el => el.classList.contains("syfe-mtree__row") && treeUiCfg().hoverPreview);
+            self._treeTooltip = new TreeTooltip(
+                self.element,
+                el => el.classList.contains("syfe-mtree__row") && treeUiCfg().hoverPreview && treeUiCfg().customPopup,
+                () => treeUiCfg().customPopup,
+            );
             self._rows = [];
             self._expanded = new Set<string>();
             self._cache = new Map<string, DirEntry[] | BlockNode[]>();
@@ -681,6 +685,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             // 虚拟文档树 UI 设置(对齐 Obsidian virtual-tree):悬停预览 / 空树占位 / 单击行为
             const treeUiCfg = () => ({
+                customPopup: plugin.config?.mountTreeCustomPopup === true,
                 hoverPreview: plugin.config?.mountTreeHoverPreview !== false,
                 hoverPreviewContent: plugin.config?.mountTreeHoverPreviewContent === true,
                 placeholder: String(plugin.config?.mountTreePlaceholder || "").trim(),
@@ -2847,7 +2852,7 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
             };
             const schedulePreview = (rowEl: HTMLElement, row: Row) => {
                 const cfg = treeUiCfg();
-                if (!cfg.hoverPreview) { hidePreview(); return; }
+                if (!cfg.customPopup || !cfg.hoverPreview) { hidePreview(); return; }
                 if (row.kind === "loading" || row.kind === "empty") { if (previewRowEl) hidePreview(); return; }
                 if (previewRowEl === rowEl && previewCard.classList.contains("is-open")) return;
                 if (previewTimer) window.clearTimeout(previewTimer);
@@ -2875,7 +2880,8 @@ export function mountTreePanelInit(self: MountTreeDockInstance, plugin: IPluginF
                 }, 450);
             };
             const hoverHandler = (e: MouseEvent) => {
-                if (!treeUiCfg().hoverPreview) { if (previewRowEl) hidePreview(); return; }
+                const cfg = treeUiCfg();
+                if (!cfg.customPopup || !cfg.hoverPreview) { if (previewRowEl) hidePreview(); return; }
                 const target = e.target as HTMLElement;
                 const rowEl = target.closest(".syfe-mtree__row") as HTMLElement | null;
                 if (!rowEl) { if (previewRowEl) hidePreview(); return; }

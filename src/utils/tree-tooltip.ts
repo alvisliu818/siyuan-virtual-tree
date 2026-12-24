@@ -22,13 +22,19 @@ export class TreeTooltip {
     private readonly onHide: () => void;
     private readonly onScroll: () => void;
 
-    constructor(private root: HTMLElement, private readonly shouldSuppress?: (el: HTMLElement) => boolean) {
+    constructor(private root: HTMLElement, private readonly shouldSuppress?: (el: HTMLElement) => boolean, private readonly isEnabled?: () => boolean) {
         this.tip = document.createElement("div");
         this.tip.className = "syfe-tree-tooltip";
         this.tip.setAttribute("role", "tooltip");
         document.body.appendChild(this.tip);
 
         this.onOver = (ev: MouseEvent): void => {
+            // 自绘弹窗关闭时不接管 title，让原生提示照常工作
+            if (this.isEnabled && !this.isEnabled()) {
+                this.restore();
+                this.hideTip();
+                return;
+            }
             const target = ev.target as Element | null;
             const el = target && (target as HTMLElement).closest
                 ? (target as HTMLElement).closest("[title]") as HTMLElement | null
@@ -72,6 +78,7 @@ export class TreeTooltip {
     private show(): void {
         const el = this.active;
         if (!el || !el.isConnected || !this.root.contains(el)) return;
+        if (this.isEnabled && !this.isEnabled()) return;
         // 行已有悬停预览卡片时,小气泡主动让位;title 仍由 onOver 摘掉,避免原生提示叠出来
         if (this.shouldSuppress?.(el)) return;
         const text = this.activeText;

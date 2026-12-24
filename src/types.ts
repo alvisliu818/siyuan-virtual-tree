@@ -533,6 +533,8 @@ export interface EditorConfig {
     mountTreePropertyMount: boolean;
     // 虚拟文档树 UI(对齐 Obsidian virtual-tree 设置):
     // 悬停预览 / 空树占位文字 / 单击行为(open=直接打开,toggle=折叠展开且双击打开)
+    // 虚拟文档树自绘弹窗总开关（默认关闭，关闭时保留原生 title 提示）
+    mountTreeCustomPopup: boolean;
     mountTreeHoverPreview: boolean;
     // 悬停预览卡片是否展示正文/内容摘要（默认关闭，只显示标题与路径/ID）
     mountTreeHoverPreviewContent: boolean;
@@ -1074,6 +1076,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     },
     // 属性挂载默认开启（对齐 Obsidian virtual-tree 的 parent 属性挂载）
     mountTreePropertyMount: true,
+    mountTreeCustomPopup: false,
     mountTreeHoverPreview: true,
     mountTreeHoverPreviewContent: false,
     mountTreePlaceholder: "",

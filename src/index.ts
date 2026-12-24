@@ -2387,6 +2387,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private mountTreePropertyMountInput?: HTMLInputElement;
     private mountTreePropertyParentPropsInput?: HTMLInputElement;
     private mountTreePropertyChildPropsInput?: HTMLInputElement;
+    private mountTreeCustomPopupInput?: HTMLInputElement;
     private mountTreeHoverPreviewInput?: HTMLInputElement;
     private mountTreeHoverPreviewContentInput?: HTMLInputElement;
     private mountTreePlaceholderInput?: HTMLInputElement;
@@ -14804,10 +14805,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.mountTreePropertyChildPropsInput.placeholder = "children,child,子级";
         addRow("virtualTree", "属性挂载:子级属性名", "逗号分隔的属性名列表；文档这些属性指向子文档(反向建立属性挂载关系)", this.mountTreePropertyChildPropsInput);
 
+        this.mountTreeCustomPopupInput = document.createElement("input");
+        this.mountTreeCustomPopupInput.type = "checkbox";
+        this.mountTreeCustomPopupInput.className = "b3-switch";
+        addRow("virtualTree", "自绘弹窗", "虚拟文档树悬停提示与悬停预览使用插件自绘弹窗（预览卡片与行内控件气泡）；默认关闭，关闭时保留原生 title 提示", this.mountTreeCustomPopupInput);
+
         this.mountTreeHoverPreviewInput = document.createElement("input");
         this.mountTreeHoverPreviewInput.type = "checkbox";
         this.mountTreeHoverPreviewInput.className = "b3-switch";
-        addRow("virtualTree", "悬停预览", "鼠标悬停在虚拟文档树的文件/文档/文件夹行上约半秒，浮出自绘预览卡片，显示标题与路径/ID；关闭后仅显示路径/说明气泡", this.mountTreeHoverPreviewInput);
+        addRow("virtualTree", "悬停预览", "开启「自绘弹窗」后生效：鼠标悬停在虚拟文档树的文件/文档/文件夹行上约半秒，浮出自绘预览卡片，显示标题与路径/ID；关闭后仅显示路径/说明气泡", this.mountTreeHoverPreviewInput);
 
         this.mountTreeHoverPreviewContentInput = document.createElement("input");
         this.mountTreeHoverPreviewContentInput.type = "checkbox";
@@ -16719,6 +16725,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.mountTreePropertyMountInput) this.mountTreePropertyMountInput.checked = this.config.mountTreePropertyMount !== false;
         if (this.mountTreePropertyParentPropsInput) this.mountTreePropertyParentPropsInput.value = this.config.abstractFolderParentProps ?? DEFAULT_CONFIG.abstractFolderParentProps;
         if (this.mountTreePropertyChildPropsInput) this.mountTreePropertyChildPropsInput.value = this.config.abstractFolderChildProps ?? DEFAULT_CONFIG.abstractFolderChildProps;
+        if (this.mountTreeCustomPopupInput) this.mountTreeCustomPopupInput.checked = this.config.mountTreeCustomPopup === true;
         if (this.mountTreeHoverPreviewInput) this.mountTreeHoverPreviewInput.checked = this.config.mountTreeHoverPreview !== false;
         if (this.mountTreeHoverPreviewContentInput) this.mountTreeHoverPreviewContentInput.checked = this.config.mountTreeHoverPreviewContent === true;
         if (this.mountTreeClickBehaviorSelect) this.mountTreeClickBehaviorSelect.value = this.config.mountTreeClickBehavior === "toggle" ? "toggle" : "open";
@@ -17502,6 +17509,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 maxNodes: Math.max(10, parseInt(this.mountTreeRelationNodesInput?.value || "500", 10) || 500),
                 defaultExpandLevel: parseInt(this.mountTreeRelationExpandInput?.value || "1", 10) || 0,
             },
+            mountTreeCustomPopup: this.mountTreeCustomPopupInput ? this.mountTreeCustomPopupInput.checked : (this.config.mountTreeCustomPopup === true),
             mountTreeHoverPreview: this.mountTreeHoverPreviewInput ? this.mountTreeHoverPreviewInput.checked : (this.config.mountTreeHoverPreview !== false),
             mountTreeHoverPreviewContent: this.mountTreeHoverPreviewContentInput ? this.mountTreeHoverPreviewContentInput.checked : (this.config.mountTreeHoverPreviewContent === true),
             mountTreeClickBehavior: this.mountTreeClickBehaviorSelect?.value === "toggle" ? "toggle" : "open",
