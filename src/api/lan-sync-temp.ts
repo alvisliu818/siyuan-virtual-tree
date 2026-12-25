@@ -29,6 +29,14 @@ const LOCALSEND_PROTOCOL_VERSION = "2.2";
 // 参考 LocalSend server/v2（d73532df）：小 JSON 请求体限制 64 KiB，上传清单限制 64 MiB，超限返回 413。
 const LOCALSEND_SMALL_JSON_BODY_LIMIT = 64 * 1024;
 const LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT = 64 * 1024 * 1024;
+// 参考 LocalSend v3/server（packages/core/src/http/server/v3.rs + crypto/nonce.rs）：
+// 每个客户端保留收到的随机数与服务端生成的随机数（LRU 200 条）；随机数解码后 16~128 字节。
+const LOCALSEND_V3_NONCE_CACHE_LIMIT = 200;
+const LOCALSEND_V3_NONCE_MIN_BYTES = 16;
+const LOCALSEND_V3_NONCE_MAX_BYTES = 128;
+const LOCALSEND_V3_NONCE_GENERATE_BYTES = 32;
+// 参考 Syncthing KeepTemporariesH 默认 24 小时：准备启动/开启接收时清理崩溃遗留的暂存目录与下载临时文件。
+const LAN_TEMP_STALE_ARTIFACT_MS = 24 * 60 * 60 * 1000;
 // 参考 LocalSend 541689d1 PINNED_CONNECT_TIMEOUT：已固定指纹/目标的连接建立（TCP + TLS 握手）最多 5 秒，请求本身不缩短。
 const LOCALSEND_PINNED_CONNECT_TIMEOUT_MS = 5000;
 // 参考 LocalSend e05d12a9：取消时若 prepare-upload 响应即将到达，短暂等待拿到 sessionId 并通知对端取消，避免对端留下孤立会话。
@@ -515,6 +523,44 @@ function sharedOutboundLocalSendSessions(): Map<string, LocalSendOutboundSession
 }
 
 const outboundLocalSendSessions = sharedOutboundLocalSendSessions();
+
+interface LocalSendV3NonceEntry {
+    nonce: string;
+    bytes: number;
+    at: number;
+}
+
+interface LocalSendV3NonceState {
+    received: Map<string, LocalSendV3NonceEntry>;
+    generated: Map<string, LocalSendV3NonceEntry>;
+    lastReceivedBytes: number;
+    lastGeneratedBytes: number;
+}
+
+function sharedLocalSendV3NonceState(): LocalSendV3NonceState {
+    try {
+        const w = window as any;
+        if (!(w.__syfeLocalSendV3Nonces && w.__syfeLocalSendV3Nonces.received instanceof Map
+            && w.__syfeLocalSendV3Nonces.generated instanceof Map)) {
+            w.__syfeLocalSendV3Nonces = {
+                received: new Map<string, LocalSendV3NonceEntry>(),
+                generated: new Map<string, LocalSendV3NonceEntry>(),
+                lastReceivedBytes: 0,
+                lastGeneratedBytes: 0,
+            };
+        }
+        return w.__syfeLocalSendV3Nonces as LocalSendV3NonceState;
+    } catch {
+        return {
+            received: new Map<string, LocalSendV3NonceEntry>(),
+            generated: new Map<string, LocalSendV3NonceEntry>(),
+            lastReceivedBytes: 0,
+            lastGeneratedBytes: 0,
+        };
+    }
+}
+
+const localSendV3NonceState = sharedLocalSendV3NonceState();
 const tempUiState = sharedTempUiActive();
 let tempSeq = 0;
 
@@ -2374,6 +2420,114 @@ export function clearFinishedLanTempTransfers(): void {
     }
 }
 
+/**
+ * 关闭临时接收/停止服务时终止所有非终态接收会话（参考 LocalSend df428285：
+ * 已停止服务器排队的 prepare-upload 事件不能再被确认或继续上传）。
+ * 返回被终止的会话数；v2 会话会向发送端回发 /v2/cancel。
+ */
+export function cancelActiveLanTempTransfers(plugin: any, reason = "接收方已关闭临时接收"): number {
+    pruneTempIncoming();
+    const msg = String(reason || "接收方已关闭临时接收").slice(0, 200);
+    let count = 0;
+    for (const state of incomingTransfers.values()) {
+        if (isTerminalTempStatus(state.status)) continue;
+        if (state.v2Mode) notifyLocalSendSenderCancel(state);
+        state.status = "cancelled";
+        state.error = msg;
+        state.updatedAt = Date.now();
+        removeDirQuiet(state.stagingDir);
+        emitTempChanged(plugin, state.id, "cancelled", state);
+        count++;
+    }
+    return count;
+}
+
+export interface LanTempStaleCleanupResult {
+    removed: number;
+    scanned: number;
+    errors: string[];
+}
+
+/**
+ * 清理接收目录下崩溃/强制退出遗留的临时产物：
+ * - `.syfe-temp-*` 暂存目录（仅目录，且跳过仍在进行的会话）；
+ * - `.syfe-ldl-*.part` 远端共享下载写到一半的临时文件。
+ * 默认只清理超过 24 小时（参考 Syncthing KeepTemporariesH）的条目，支持本地目录与移动端共享目录。
+ */
+export async function cleanupStaleLanTempArtifacts(
+    plugin: any,
+    opts?: {maxAgeMs?: number; receiveDir?: string},
+): Promise<LanTempStaleCleanupResult> {
+    const out: LanTempStaleCleanupResult = {removed: 0, scanned: 0, errors: []};
+    const configuredAge = Number(opts?.maxAgeMs);
+    const maxAgeMs = Number.isFinite(configuredAge) && configuredAge >= 0 ? configuredAge : LAN_TEMP_STALE_ARTIFACT_MS;
+    const dir = String(opts?.receiveDir || resolveLanTempReceiveDir(plugin) || "").trim();
+    if (!dir) return out;
+    const now = Date.now();
+    const activeNames = new Set<string>();
+    for (const state of incomingTransfers.values()) {
+        if (isTerminalTempStatus(state.status) || !state.stagingDir) continue;
+        const base = state.stagingDir.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "";
+        if (base) activeNames.add(base);
+    }
+    const isCandidate = (name: string, isDir: boolean): boolean => {
+        if (!name) return false;
+        if (name.startsWith(".syfe-temp-")) return isDir;
+        return /^\.syfe-ldl-.*\.part$/.test(name);
+    };
+    if (isSharedStoragePath(dir)) {
+        if (!isSharedStorageBridgeAvailable()) return out;
+        try {
+            const entries = await sharedListDir(dir);
+            for (const e of entries) {
+                if (!isCandidate(e.name, !!e.isDir) || activeNames.has(e.name)) continue;
+                out.scanned++;
+                const updatedMs = (Number(e.updated) || 0) * 1000;
+                if (updatedMs > 0 && now - updatedMs < maxAgeMs) continue;
+                try {
+                    await sharedRemove(tempJoinVPath(dir, e.name));
+                    out.removed++;
+                } catch (err) {
+                    out.errors.push(`${e.name}: ${(err as Error)?.message || err}`);
+                }
+            }
+        } catch (err) {
+            out.errors.push(String((err as Error)?.message || err));
+        }
+        return out;
+    }
+    const req = getNativeRequire();
+    if (!req) return out;
+    try {
+        const fs = req("fs");
+        const pathMod = req("path");
+        if (!fs.existsSync(dir)) return out;
+        for (const ent of fs.readdirSync(dir, {withFileTypes: true})) {
+            const name = String(ent?.name || "");
+            const isDir = !!ent?.isDirectory?.();
+            if (!isCandidate(name, isDir) || activeNames.has(name)) continue;
+            out.scanned++;
+            const full = pathMod.join(dir, name);
+            let mtimeMs = 0;
+            try {
+                mtimeMs = Number(fs.statSync(full).mtimeMs) || 0;
+            } catch {
+                continue;
+            }
+            if (mtimeMs > 0 && now - mtimeMs < maxAgeMs) continue;
+            try {
+                fs.rmSync(full, {recursive: true, force: true});
+                out.removed++;
+            } catch (err) {
+                out.errors.push(`${name}: ${(err as Error)?.message || err}`);
+            }
+        }
+    } catch (err) {
+        out.errors.push(String((err as Error)?.message || err));
+    }
+    return out;
+}
+
 export function resetLanTempState(): void {
     for (const state of incomingTransfers.values()) removeDirQuiet(state.stagingDir);
     incomingTransfers.clear();
@@ -2381,6 +2535,10 @@ export function resetLanTempState(): void {
         try { out.abort(); } catch { /* 忽略 */ }
     }
     outboundLocalSendSessions.clear();
+    localSendV3NonceState.received.clear();
+    localSendV3NonceState.generated.clear();
+    localSendV3NonceState.lastReceivedBytes = 0;
+    localSendV3NonceState.lastGeneratedBytes = 0;
 }
 
 export function openLanTempReceiveFolder(pathToShow?: string, asDirectory = false): Promise<void> {
@@ -2908,6 +3066,135 @@ function localSendRequestTlsState(req: any): LocalSendRequestTlsState {
         tls: verified || anonymousTls,
         verified,
         peerFp: verified ? String(sock.__syfeTlsPeerFp || "").trim().toUpperCase() : "",
+    };
+}
+
+/** 参考 LocalSend RequestClientInfo::identifier：有客户端证书时按证书身份区分，否则按来源 IP 区分。 */
+function localSendV3NonceClientKey(req: any, remoteAddr: string): string {
+    const tlsState = localSendRequestTlsState(req);
+    if (tlsState.verified && tlsState.peerFp) return `cert:${tlsState.peerFp}`;
+    return `ip:${String(remoteAddr || "").trim().toLowerCase()}`;
+}
+
+function localSendV3CachePut(
+    cache: Map<string, LocalSendV3NonceEntry>,
+    key: string,
+    entry: LocalSendV3NonceEntry,
+): void {
+    cache.delete(key);
+    cache.set(key, entry);
+    while (cache.size > LOCALSEND_V3_NONCE_CACHE_LIMIT) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+    }
+}
+
+type LocalSendV3DecodedNonce = {ok: true; nonce: string; bytes: number} | {ok: false; error: string};
+
+/** 参考 LocalSend v3 nonce.rs：严格 base64 解码后长度必须为 16~128 字节。 */
+function decodeLocalSendV3Nonce(raw: unknown): LocalSendV3DecodedNonce {
+    if (typeof raw !== "string") return {ok: false, error: "Invalid nonce format"};
+    const text = raw.trim();
+    if (!text || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(text)) {
+        return {ok: false, error: "Invalid nonce format"};
+    }
+    let buf: Buffer;
+    try {
+        buf = Buffer.from(text, "base64");
+    } catch {
+        return {ok: false, error: "Invalid nonce format"};
+    }
+    if (buf.toString("base64") !== text) return {ok: false, error: "Invalid nonce format"};
+    if (buf.length < LOCALSEND_V3_NONCE_MIN_BYTES || buf.length > LOCALSEND_V3_NONCE_MAX_BYTES) {
+        return {ok: false, error: "Invalid nonce"};
+    }
+    return {ok: true, nonce: text, bytes: buf.length};
+}
+
+function generateLocalSendV3Nonce(): {nonce: string; bytes: number} {
+    const req = getNativeRequire();
+    const cryptoMod = req ? req("crypto") : null;
+    if (!cryptoMod || typeof cryptoMod.randomBytes !== "function") {
+        throw new Error("当前环境不支持安全随机数");
+    }
+    const buf: Buffer = cryptoMod.randomBytes(LOCALSEND_V3_NONCE_GENERATE_BYTES);
+    return {nonce: buf.toString("base64"), bytes: buf.length};
+}
+
+async function handleLocalSendV3NonceExchange(
+    req: any,
+    res: any,
+    remoteAddr: string,
+    json: LanTempRequestIo["json"],
+): Promise<void> {
+    let body: any;
+    try {
+        body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "随机数交换");
+    } catch (e) {
+        json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
+        return;
+    }
+    const decoded = decodeLocalSendV3Nonce(body?.nonce);
+    if (!decoded.ok) {
+        json(res, 400, {error: decoded.error});
+        return;
+    }
+    let generated: {nonce: string; bytes: number};
+    try {
+        generated = generateLocalSendV3Nonce();
+    } catch (e) {
+        json(res, 500, {error: (e as Error)?.message || "生成随机数失败"});
+        return;
+    }
+    const key = localSendV3NonceClientKey(req, remoteAddr);
+    const now = Date.now();
+    localSendV3CachePut(localSendV3NonceState.received, key, {nonce: decoded.nonce, bytes: decoded.bytes, at: now});
+    localSendV3NonceState.lastReceivedBytes = decoded.bytes;
+    localSendV3CachePut(localSendV3NonceState.generated, key, {nonce: generated.nonce, bytes: generated.bytes, at: now});
+    localSendV3NonceState.lastGeneratedBytes = generated.bytes;
+    json(res, 200, {nonce: generated.nonce});
+}
+
+async function handleLocalSendV3Register(
+    plugin: any,
+    req: any,
+    res: any,
+    json: LanTempRequestIo["json"],
+): Promise<void> {
+    try {
+        await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
+    } catch (e) {
+        json(res, Number((e as any)?.status) || 400, {error: (e as Error)?.message || String(e)});
+        return;
+    }
+    const tlsState = localSendRequestTlsState(req);
+    const info = localSendDeviceInfo(plugin, tlsState.tls);
+    const payload: Record<string, unknown> = {
+        alias: info.alias,
+        version: info.version,
+        token: String(info.fingerprint || ""),
+    };
+    if (info.deviceModel) payload.deviceModel = info.deviceModel;
+    if (info.deviceType) payload.deviceType = info.deviceType;
+    if (info.download === true) payload.hasWebInterface = true;
+    json(res, 200, payload);
+}
+
+/** 测试/诊断用：v3 nonce 交换缓存快照（不泄露 nonce 原文）。 */
+export function getLocalSendV3NonceSnapshot(): {
+    limit: number;
+    received: number;
+    generated: number;
+    lastReceivedBytes: number;
+    lastGeneratedBytes: number;
+} {
+    return {
+        limit: LOCALSEND_V3_NONCE_CACHE_LIMIT,
+        received: localSendV3NonceState.received.size,
+        generated: localSendV3NonceState.generated.size,
+        lastReceivedBytes: localSendV3NonceState.lastReceivedBytes,
+        lastGeneratedBytes: localSendV3NonceState.lastGeneratedBytes,
     };
 }
 
@@ -4144,6 +4431,28 @@ export async function handleLocalSendRequest(
         return;
     }
     const downloadActive = isLanTempDownloadShareActive();
+    // 参考 LocalSend v3/server（v3/nonce、v3/register）：为后续 v3 协议客户端预留握手与设备信息端点；
+    // 仍受第三方客户端兼容开关与「临时接收/共享下载」可用性约束，避免仅开启网页互传时暴露客户端接口。
+    if (pathname === "/api/localsend/v3/nonce" || pathname === "/api/localsend/v3/register") {
+        if (!lanTempLocalSendCompatEnabled(plugin)) {
+            json(res, 404, {error: "未启用局域网互传客户端兼容接收"});
+            return;
+        }
+        if (method !== "POST") {
+            json(res, 405, {error: "Method not allowed"});
+            return;
+        }
+        if (!lanTempReceiveEnabled(plugin) && !downloadActive) {
+            json(res, 403, {error: "本机未开启临时接收"});
+            return;
+        }
+        if (pathname === "/api/localsend/v3/nonce") {
+            await handleLocalSendV3NonceExchange(req, res, remoteAddr, json);
+            return;
+        }
+        await handleLocalSendV3Register(plugin, req, res, json);
+        return;
+    }
     const isInfo = method === "GET" && (pathname === "/api/localsend/v1/info" || pathname === "/api/localsend/v2/info");
     // 共享下载接口在仅共享下载（未开启临时接收）时也应可用；/v2/info 用于让对方探测 download:true。
     if (isInfo) {

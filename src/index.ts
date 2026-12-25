@@ -509,6 +509,7 @@ import {
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
+    cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -13008,6 +13009,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：HTTPS 匿名发送者不采用声明指纹（参考 LocalSend 0d9060ee）。 */
     lanTempSenderIdentityForTest(tls: boolean, verified: boolean, peerFp = "", claimedFp = ""): string {
         return resolveLocalSendSenderIdentity(!!tls, !!verified, String(peerFp || ""), String(claimedFp || ""));
+    }
+
+    /** 测试用：LocalSend v3 nonce 交换缓存（不暴露 nonce 原文）。 */
+    lanTempV3NonceSnapshotForTest(): any {
+        return getLocalSendV3NonceSnapshot();
+    }
+
+    /** 测试用：清理过期的临时接收暂存目录与共享下载 .part 文件。 */
+    lanTempCleanupStaleForTest(opts?: {maxAgeMs?: number; receiveDir?: string}): any {
+        return cleanupStaleLanTempArtifacts(this as any, opts || {});
+    }
+
+    /** 测试用：关闭临时接收时取消活跃会话。 */
+    lanTempCancelActiveForTest(reason?: string): number {
+        return cancelActiveLanTempTransfers(this as any, reason || "接收方已关闭临时接收");
     }
 
     lanDiscoveryClearLogsForTest(deviceId?: string): void {

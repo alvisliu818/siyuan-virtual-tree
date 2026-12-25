@@ -10,7 +10,9 @@ import {LAN_TRANSFER_DOCK_TYPE} from "../constants";
 import {isLanSyncServerRunning} from "../api/lan-sync";
 import {
     acceptLanTempTransfer,
+    cancelActiveLanTempTransfers,
     cancelLanTempTransfer,
+    cleanupStaleLanTempArtifacts,
     clearFinishedLanTempTransfers,
     ensureLanTempToken,
     lanTempConnectionString,
@@ -843,6 +845,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                             if (!lanTempReceiveSupported()) throw new Error("临时文件接收需要思源桌面端或已启用共享存储的移动端");
                             if (want) {
                                 ensureLanTempToken(plugin);
+                                void cleanupStaleLanTempArtifacts(plugin as any).catch(() => undefined);
                                 plugin.config.lanTempReceiveEnabled = true;
                                 if (!isMobileFrontend() && !isLanSyncServerRunning()) {
                                     const starter = (plugin as any).startLanSync;
@@ -851,6 +854,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                                 }
                             } else {
                                 plugin.config.lanTempReceiveEnabled = false;
+                                cancelActiveLanTempTransfers(plugin as any, "接收方已关闭临时接收");
                             }
                             await saveConfig(plugin as any, plugin.config);
                             refreshLanDiscovery();

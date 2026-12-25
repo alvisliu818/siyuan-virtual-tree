@@ -55,7 +55,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
-import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
+import {cleanupStaleLanTempArtifacts, ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -5164,6 +5164,12 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         message: "局域网同步服务已启动",
         detail: `端口 ${port} · ${serverRoots(plugin).length} 个共享根`,
     });
+    // 服务启动后异步清理崩溃/断电遗留的临时传送暂存目录与共享下载 .part 文件（只清理 24 小时前的条目）。
+    void cleanupStaleLanTempArtifacts(plugin).then(res => {
+        if (res.removed > 0) {
+            recordLanVerbose("server", `已清理过期临时传送文件 ${res.removed} 个`, {errors: res.errors.slice(0, 5)});
+        }
+    }).catch(() => undefined);
 }
 
 export function stopLanSyncServer(): void {

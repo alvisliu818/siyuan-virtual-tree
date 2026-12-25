@@ -8,7 +8,9 @@ import {
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
     applyLanTempPendingQuickRename,
+    cancelActiveLanTempTransfers,
     cancelLanTempTransfer,
+    cleanupStaleLanTempArtifacts,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
     buildLanTempHashtagHosts,
@@ -2109,6 +2111,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try {
             if (want) {
                 ensureLanTempToken(plugin);
+                void cleanupStaleLanTempArtifacts(plugin as any).catch(() => undefined);
                 plugin.config.lanTempReceiveEnabled = true;
                 if (!isMobileFrontend() && !isLanSyncServerRunning()) {
                     const starter = (plugin as any).startLanSync;
@@ -2117,6 +2120,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 }
             } else {
                 plugin.config.lanTempReceiveEnabled = false;
+                cancelActiveLanTempTransfers(plugin as any, "接收方已关闭临时接收");
                 if (isLanTempDownloadShareActive()) stopLanTempDownloadShare();
             }
             await saveConfig(plugin as any, plugin.config);
