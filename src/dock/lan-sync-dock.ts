@@ -61,6 +61,8 @@ import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openLanIgnoredDeletesDialog} from "../components/lan-sync-ignored-deletes-dialog";
 import {openLanFailedItemsDialog} from "../components/lan-sync-failed-dialog";
 import {openLanFolderIgnoresDialog} from "../components/lan-sync-ignores-dialog";
+import {openLanFolderStatusDialog} from "../components/lan-sync-folder-status-dialog";
+import {formatLanFolderStatusBrief, getLanFolderStatusSnapshot} from "../api/lan-sync-folder-status";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
@@ -914,6 +916,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const statsSource = drReport?.stats || (useAgentFinal ? agentFinal!.summary?.stats : undefined) || (useHistory ? histRun?.details?.stats : undefined) || st?.summary?.stats;
                     const statsText = summaryStatsText(statsSource);
                     const folderStatsText = formatLanFolderStatsBrief(getLanFolderStatsForTask(t.id), {exactTimes: showExactTimes});
+                    const folderStatusSnap = getLanFolderStatusSnapshot(t.id);
+                    const folderStatusText = folderStatusSnap ? formatLanFolderStatusBrief(folderStatusSnap) : "暂无状态快照";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -926,6 +930,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 Syncthing FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>文件统计</span><b data-folder-stats-detail="${esc(t.id)}" title="持久化的任务（文件夹）统计（参考 Syncthing /rest/stats/folder）：最近扫描、最近同步、最近处理的文件（含删除标记）与失败次数">${esc(folderStatsText)}</b></div>
+                            <div class="syfe-odsync__kv"><span>文件夹状态</span><b data-folder-status-brief="${esc(t.id)}" title="最近一次预览/同步记录的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）：本机/全局/需处理/已同步文件数、删除项、完成度、忽略规则、仅拉取未回传、失败项与监听异常">${esc(folderStatusText)}</b></div>
                             <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 Syncthing /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 Syncthing /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>
@@ -946,6 +951,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
+                                <button class="b3-button b3-button--text" data-folder-status="${esc(t.id)}" title="查看该任务最新的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）">文件夹状态…</button>
                                 <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 Syncthing /rest/db/ignores）">忽略规则…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
@@ -1511,6 +1517,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     openLanFailedItemsDialog(plugin as any, String(failedItemsEl.dataset.failedItems || ""), () => {
                         void refreshFailedCounts();
                     });
+                    return;
+                }
+                const folderStatusEl = target.closest("[data-folder-status]") as HTMLElement | null;
+                if (folderStatusEl) {
+                    openLanFolderStatusDialog(plugin as any, String(folderStatusEl.dataset.folderStatus || ""));
                     return;
                 }
                 const ignoreRulesEl = target.closest("[data-ignore-rules]") as HTMLElement | null;

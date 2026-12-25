@@ -368,6 +368,7 @@ import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeL
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
 import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
 import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
+import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel} from "./api/lan-sync-folder-status";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -15328,6 +15329,221 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
         } catch { /* 忽略 */ }
         delete (window as any).__syfeTest0522Saved;
+    }
+
+    /** 调试/测试：0.6.523 文件夹状态快照（Syncthing /rest/db/status 与 Android FolderStatus） */
+    async lanSyncReferenceEnhancements0523ForTest(seedUi = false): Promise<string> {
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const cfg = (this as any).config || ((this as any).config = {});
+        const savedTasksRaw = cfg.lanSyncTasks;
+        let savedStatusRaw: string | null = null;
+        try { savedStatusRaw = localStorage.getItem(LAN_FOLDER_STATUS_STORAGE_KEY); } catch { /* 忽略 */ }
+        resetLanFolderStatusStoreForTest();
+        const nreq = getNativeRequire();
+        if (!nreq) return JSON.stringify({fsOk: false});
+        const fs = nreq("fs");
+        const path = nreq("path");
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const base = path.join(ws, "temp", "syfe-folder-status-0523");
+        const root = path.join(base, "root");
+        const rmrf = (p: string): void => {
+            try { fs.rmSync(p, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        };
+        const T0 = Date.UTC(2026, 11, 25, 8, 0, 0); // 2026-12-25 16:00:00 CST
+        let res: any = {};
+        try {
+            rmrf(base);
+            fs.mkdirSync(root, {recursive: true});
+            const stats = computeLanSyncSummaryStats(
+                {a: {size: 10}, b: {size: 20}, c: {size: 30}},
+                {a: {size: 10}, d: {size: 40}},
+                ["b", "c", "d"],
+                2,
+                [],
+                ["b", "c"],
+                ["c"],
+                ["c"],
+            );
+            const plan = [
+                {path: "b", kind: "push"},
+                {path: "c", kind: "deleteRemote"},
+                {path: "d", kind: "pull"},
+            ];
+            const pureTask: any = {
+                id: "task-0523-pure", name: "文件夹状态纯函数", direction: "both",
+                remoteUrl: "http://127.0.0.1:39199", paused: false,
+            };
+            const first = buildLanFolderStatusSnapshot({
+                task: pureTask, stats, plan, preview: false, phase: "done", trigger: "manual",
+                message: "同步完成", failedCount: 1, health: {state: "ok", ok: true}, now: T0,
+            } as any);
+            const firstOk = first.state === "idle" && first.hasStats && first.revision === 1
+                && first.localFiles === 3 && first.localBytes === 60
+                && first.remoteFiles === 2 && first.remoteBytes === 50
+                && first.needFiles === 2 && first.needDeletes === 1 && first.needTotalItems === 3
+                && first.needBytes === 90 && first.inSyncFiles === 1 && first.inSyncBytes === 10
+                && first.globalFiles === 3 && first.globalTotalItems === 4 && first.globalBytes === 100
+                && first.ignoreRuleCount === 2 && first.ignorePatterns === true
+                && first.invalidFiles === 0 && first.invalidBytes === 0
+                && first.receiveOnlyChangedFiles === 2 && first.receiveOnlyChangedDeletes === 1
+                && first.receiveOnlyChangedBytes === 50 && first.receiveOnlyTotalItems === 3
+                && first.completion === 10 && first.remoteCompletion === 70
+                && first.remoteNeedFiles === 1 && first.remoteNeedBytes === 30
+                && first.pullErrors === 1 && first.errors === 1
+                && first.healthOk === true && first.healthState === "ok" && !first.watchError
+                && first.stateChanged === T0 && formatLanFolderStatusBrief(first).includes("空闲")
+                && formatLanFolderStatusBrief(first).includes("需处理 3 项/90 B")
+                && formatLanFolderStatusBrief(first).includes("含删除 1");
+            const second = buildLanFolderStatusSnapshot({
+                task: pureTask, stats, plan, preview: false, phase: "done", trigger: "manual",
+                message: "同步完成", failedCount: 1, health: {state: "ok", ok: true}, now: T0 + 5000,
+            } as any, first);
+            const sameStateOk = second.revision === 2 && second.recordedAt === T0 + 5000
+                && second.stateChanged === T0 && second.state === "idle";
+            const errSnap = buildLanFolderStatusSnapshot({
+                task: pureTask, preview: false, phase: "error", trigger: "auto",
+                message: "同步中断", error: "端口未监听", failedCount: 0,
+                health: {state: "path-missing", ok: false, error: "目录不存在"},
+                now: T0 + 8000,
+            } as any, second);
+            const errorOk = errSnap.state === "error" && errSnap.phase === "error"
+                && errSnap.error === "端口未监听" && errSnap.hasStats
+                && errSnap.localFiles === 3 && errSnap.needDeletes === 1 && errSnap.revision === 3
+                && errSnap.stateChanged === T0 + 8000 && errSnap.errors === 1 && errSnap.pullErrors === 0
+                && errSnap.healthOk === false && errSnap.watchError === "目录不存在"
+                && formatLanFolderStatusBrief(errSnap).includes("错误")
+                && formatLanFolderStatusBrief(errSnap).includes("目录不存在");
+            const pausedSnap = buildLanFolderStatusSnapshot({
+                task: {...pureTask, paused: true}, stats, plan, preview: false, phase: "done",
+                trigger: "manual", message: "暂停", failedCount: 0,
+                health: {state: "ok", ok: true}, now: T0 + 9000,
+            } as any, errSnap);
+            const pausedOk = pausedSnap.state === "paused" && pausedSnap.paused && !pausedSnap.watchError
+                && lanFolderStatusStateLabel(pausedSnap.state) === "已暂停";
+
+            const task: any = {
+                id: "task-0523", name: "文件夹状态测试",
+                localRoot: root, localRootDesktop: root, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "*.log",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            const recorded = recordLanFolderStatusForRun(this as any, task, {
+                stats, plan, preview: false, phase: "done", trigger: "manual",
+                message: "同步完成", failedCount: 1, now: T0,
+            });
+            const rec = getLanFolderStatusSnapshot("task-0523");
+            const recordOk = !!recorded && !!rec && rec.taskId === "task-0523"
+                && rec.localRoot === root && rec.localFiles === 3 && rec.needDeletes === 1
+                && rec.pullErrors === 1 && rec.revision === 1
+                && !!getLanFolderStatusSnapshot("task-0523")?.recordedAt;
+            // 预览路径：recordLanSyncRun 应为预览任务写入最新状态快照
+            const previewTask: any = {...task, id: "task-0523-run", name: "预览状态测试"};
+            await recordLanSyncRun(this as any, previewTask, {
+                startedAt: T0 - 1000, preview: true, trigger: "plan",
+                report: {pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                    conflicts: [], conflictCopies: [], skipped: [], localChanges: [], localAdditions: [], localDeletions: [],
+                    plan: plan as any, stats} as any,
+                phase: "done", message: "预览完成",
+            });
+            const runSnap = getLanFolderStatusSnapshot("task-0523-run");
+            const previewOk = !!runSnap && runSnap.preview === true && runSnap.state === "idle"
+                && runSnap.message === "预览完成" && runSnap.localFiles === 3
+                && runSnap.needDeletes === 1 && runSnap.revision === 1;
+            const snaps = getLanFolderStatusSnapshots();
+            const summary = summarizeLanFolderStatus(snaps);
+            const summaryOk = snaps.length === 2 && summary.total === 2 && summary.idle === 2
+                && summary.withNeed === 2 && summary.withFailed === 1
+                && formatLanFolderStatusSummaryDetail(summary).includes("2 个任务");
+            const reportLines = formatLanFolderStatusReportLines([rec!]).join("\n");
+            const formatOk = reportLines.includes("文件夹状态测试") && reportLines.includes("pullErrors=1")
+                && reportLines.includes("需处理 3 项/90 B") && reportLines.includes("文件 2 · 删除 1")
+                && reportLines.includes("完成度 10%") && reportLines.includes("对端完成度 70%")
+                && formatLanFolderStatusTime(T0).includes("-") && formatLanFolderStatusBrief(rec!).includes("忽略规则 2 条");
+            try { await saveLanSyncTasks(this as any, [task]); } catch { cfg.lanSyncTasks = JSON.stringify([task]); }
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 文件夹状态（/rest/db/status，2 个任务）")
+                && diag.includes("文件夹状态测试") && diag.includes("预览状态测试")
+                && diag.includes("pullErrors=1") && diag.includes("需处理 3 项/90 B");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const statusJson = JSON.parse(bundle.files["folder-status.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const bundleOk = statusJson.summary?.total === 2 && statusJson.snapshots?.length === 2
+                && statusJson.snapshots?.some((s: any) => s.taskId === "task-0523" && s.needDeletes === 1)
+                && runtimeJson.folderStatusSummary?.total === 2
+                && runtimeJson.folderStatus?.some((s: any) => s.taskId === "task-0523-run" && s.preview === true)
+                && readme.includes("folder-status.json");
+            // 删除单个任务快照后不影响其它任务
+            clearLanFolderStatusSnapshots("task-0523-run");
+            const clearOk = !getLanFolderStatusSnapshot("task-0523-run") && !!getLanFolderStatusSnapshot("task-0523");
+            res = {firstOk, sameStateOk, errorOk, pausedOk, recordOk, previewOk, summaryOk, formatOk, diagOk, bundleOk, clearOk};
+        } finally {
+            try { await saveLanSyncTasks(this as any, parseLanSyncTasks(savedTasksRaw)); } catch { cfg.lanSyncTasks = savedTasksRaw; }
+            rmrf(base);
+            resetLanFolderStatusStoreForTest();
+            try {
+                if (savedStatusRaw !== null) localStorage.setItem(LAN_FOLDER_STATUS_STORAGE_KEY, savedStatusRaw);
+            } catch { /* 忽略 */ }
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            resetLanFolderStatusStoreForTest();
+            const uiRoot = path.join(ws, "temp", "syfe-folder-status-ui-0523");
+            rmrf(uiRoot);
+            fs.mkdirSync(uiRoot, {recursive: true});
+            const rawTasks = cfg.lanSyncTasks;
+            const existing = parseLanSyncTasks(rawTasks);
+            const uiTask: any = {
+                id: "task-ui-folder-status-0523", name: "文件夹状态 UI 测试",
+                localRoot: uiRoot, localRootDesktop: uiRoot, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            if (!existing.some(t => t.id === uiTask.id)) existing.push(uiTask);
+            try { await saveLanSyncTasks(this as any, existing); } catch { cfg.lanSyncTasks = JSON.stringify(existing); }
+            const uiStats = computeLanSyncSummaryStats(
+                {a: {size: 10}, b: {size: 20}, c: {size: 30}},
+                {a: {size: 10}, d: {size: 40}},
+                ["b", "c", "d"], 2, [], ["b", "c"], ["c"], ["c"],
+            );
+            recordLanFolderStatus({
+                task: {id: uiTask.id, name: uiTask.name, direction: "both", remoteUrl: "http://127.0.0.1:39199", paused: false, localRoot: uiRoot},
+                stats: uiStats,
+                plan: [{path: "b", kind: "push"}, {path: "c", kind: "deleteRemote"}, {path: "d", kind: "pull"}],
+                preview: false, phase: "done", trigger: "manual", message: "状态 UI 测试",
+                failedCount: 1, health: {state: "ok", ok: true}, now: T0,
+            });
+            (window as any).__syfeTest0523Saved = {__saved: true, tasksRaw: rawTasks, dirs: [uiRoot, path.join(ws, "temp", "syfe-folder-status-0523")]};
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.523 文件夹状态测试临时目录并恢复 UI 测试任务配置（仅测试窗口使用）。 */
+    async lanSyncFolderStatusResetForTest(): Promise<void> {
+        const saved: any = (window as any).__syfeTest0523Saved;
+        if (!saved || !saved.__saved) return;
+        try {
+            const nreq = getNativeRequire();
+            const fs = nreq?.("fs");
+            if (fs) {
+                for (const dir of (saved.dirs || [])) {
+                    try { fs.rmSync(String(dir), {recursive: true, force: true}); } catch { /* 忽略 */ }
+                }
+            }
+        } catch { /* 忽略 */ }
+        try {
+            const cfg = (this as any).config;
+            if (cfg) cfg.lanSyncTasks = saved.tasksRaw;
+            await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
+        } catch { /* 忽略 */ }
+        clearLanFolderStatusSnapshots("task-ui-folder-status-0523");
+        delete (window as any).__syfeTest0523Saved;
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

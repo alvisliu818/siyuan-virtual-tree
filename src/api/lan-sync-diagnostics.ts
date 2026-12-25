@@ -32,6 +32,7 @@ import {summarizeLanPendingAccess, formatLanPendingAccessDetail} from "./lan-syn
 import {summarizeLanPersistentStats, formatLanStatsSummaryDetail, getLanDeviceStatsSnapshot, getLanFolderStatsSnapshot, formatLanDeviceStatsReportLines, formatLanFolderStatsReportLines, buildLanPersistentStatsRecord} from "./lan-sync-peer-stats";
 import {buildLanCompletionSnapshot, getLanTotalSyncCompletion, formatLanCompletionSummaryDetail, formatLanCompletionReportLines} from "./lan-sync-completion";
 import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLanFolderIgnores} from "./lan-sync-ignores";
+import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
@@ -225,6 +226,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const folderStats = getLanFolderStatsSnapshot();
     const completionSnapshot = buildLanCompletionSnapshot();
     const completionTotal = getLanTotalSyncCompletion({connectedDeviceIds: completionSnapshot.devices.map(d => d.deviceId)});
+    const folderStatusSnapshots = getLanFolderStatusSnapshots();
+    const folderStatusSummary = summarizeLanFolderStatus(folderStatusSnapshots);
     let folderIgnores: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
     try {
         folderIgnores = await collectLanFolderIgnores(tasks);
@@ -280,6 +283,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 待确认访问:${formatLanPendingAccessDetail(pendingAccess)}（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）`,
         `- 设备与文件夹统计:${formatLanStatsSummaryDetail(persistentStats)}（参考 Syncthing /rest/stats/device、/rest/stats/folder 与 Syncthing Android RestApi 的 DeviceStat lastSeen 缓存）`,
         `- 对端完成度与总体同步进度:${formatLanCompletionSummaryDetail(completionTotal, {allRecordedDevices: true})}（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）`,
+        `- 文件夹状态:${formatLanFolderStatusSummaryDetail(folderStatusSummary)}（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus / RestApi.getFolderStatus）`,
         `- 任务本机文件监听:任务级 FSWatcherEnabled 可用（关闭后不再 fs.watch 本机目录，仍接收对端实时通知；本机改动靠自动同步或定时重扫发现）`,
         "",
         "",
@@ -315,6 +319,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         "- 机制:逐任务读取本端根目录 .stignore（不读取对端），解析 #include/#escape 得到展开规则后再与任务黑名单按运行时相同顺序匹配（任务黑名单在前、.stignore 在后，可用 ! 规则取反覆盖）；仅任务忽略规则语法为 glob（.stignore 风格）时生效；保存空内容会删除该文件；参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList/postFolderIgnoreList",
         ...formatLanFolderIgnoresReportLines(folderIgnores),
+        "",
+        `## 文件夹状态（/rest/db/status，${folderStatusSnapshots.length} 个任务）`,
+        "",
+        "- 机制:每轮预览/同步结束记录任务状态（空闲/已暂停/错误）、触发方式、状态变化时间、本机/对端/全局/已同步/需处理文件数与字节、待删除项、完成度、对端完成度、忽略规则数、无效文件名、仅拉取未回传、失败项与文件夹健康/监听异常；出错且无本轮统计时沿用上次扫描统计；文件级协议不记录目录/符号链接与块级版本序列；参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus / RestApi.getFolderStatus",
+        ...formatLanFolderStatusReportLines(folderStatusSnapshots),
         "",
         "## 会话传输统计",
         "",
@@ -1069,6 +1078,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundleStatsRecord = buildLanPersistentStatsRecord();
     const bundleCompletionSnapshot = buildLanCompletionSnapshot();
     const bundleCompletionTotal = getLanTotalSyncCompletion({connectedDeviceIds: bundleCompletionSnapshot.devices.map(d => d.deviceId)});
+    const bundleFolderStatus = getLanFolderStatusSnapshots();
+    const bundleFolderStatusSummary = summarizeLanFolderStatus(bundleFolderStatus);
     const bundleTasks = parseLanSyncTasks(config.lanSyncTasks);
     let bundleIgnoreRecords: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
     try {
@@ -1091,6 +1102,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         completion: bundleCompletionTotal,
         completionDevices: bundleCompletionSnapshot.devices,
         completionRecords: bundleCompletionSnapshot.records,
+        folderStatusSummary: bundleFolderStatusSummary,
+        folderStatus: bundleFolderStatus,
         ignoreSummary: summarizeLanFolderIgnores(bundleIgnoreRecords),
         server: {
             running: isLanSyncServerRunning(),
@@ -1193,6 +1206,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "- stats.json：持久化的设备统计（lastSeen / lastConnectionDurationS / 设备名 / 地址 / 连接与请求次数）与任务文件夹统计（lastScan / lastSync / lastFile 含删除标记 / 成功与失败次数；参考 Syncthing /rest/stats/device、/rest/stats/folder）",
         "- completion.json：任务对端完成度记录与设备汇总（对端完成度、还需文件数/字节数、本机完成度、预览/暂停标记；参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）",
         "- ignores.json：各任务根目录 .stignore 原文、展开后的有效规则、错误与生效状态（参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList）",
+        "- folder-status.json：各任务最新的文件夹状态快照（状态/状态变化时间、本机与全局文件数/字节、需处理与待删除项、已同步、完成度、对端完成度、忽略规则、无效文件、仅拉取未回传、失败项、健康与监听异常；参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1210,6 +1224,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "stats.json": JSON.stringify(bundleStatsRecord, null, 2),
         "completion.json": JSON.stringify(bundleCompletionSnapshot, null, 2),
         "ignores.json": JSON.stringify({generatedAt: generatedAt.toISOString(), tasks: bundleIgnoreRecords}, null, 2),
+        "folder-status.json": JSON.stringify({generatedAt: generatedAt.toISOString(), summary: bundleFolderStatusSummary, snapshots: bundleFolderStatus}, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({

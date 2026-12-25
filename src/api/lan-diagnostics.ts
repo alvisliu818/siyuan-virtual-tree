@@ -3,10 +3,11 @@
 // 不写访问令牌。预览(计划生成)不写入,避免把只读扫描混进同步历史。
 import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
-import {lanSyncCompletionPercent, resolveLanTaskPeerIdentity} from "./lan-sync";
+import {lanSyncCompletionPercent, listLanFailedItems, resolveLanTaskPeerIdentity} from "./lan-sync";
 import {recordLanRecentChangesFromReport} from "./lan-sync-recent-changes";
 import {recordLanFolderScan, recordLanFolderStatsFromReport} from "./lan-sync-peer-stats";
 import {recordLanTaskCompletion} from "./lan-sync-completion";
+import {recordLanFolderStatusForRun} from "./lan-sync-folder-status";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -243,6 +244,21 @@ export async function recordLanSyncRun(
             } catch { /* 统计写入失败不影响预览 */ }
             recordLanRunRemoteCompletion(task, input.report, true, Date.now());
         }
+        try {
+            let failedCount = 0;
+            try { failedCount = (await listLanFailedItems(plugin as any, task.id)).length; } catch { /* 读取失败项失败按 0 */ }
+            recordLanFolderStatusForRun(plugin, task, {
+                stats: input.report?.stats,
+                plan: input.report?.plan,
+                preview: true,
+                phase: input.phase,
+                trigger: input.trigger,
+                message: input.message,
+                error: input.error,
+                failedCount,
+                now: Date.now(),
+            });
+        } catch { /* 状态快照写入失败不影响预览 */ }
         return;
     }
     const report = input.report;
@@ -309,6 +325,21 @@ export async function recordLanSyncRun(
         /* 持久化文件夹统计写入失败不影响同步记录 */
     }
     recordLanRunRemoteCompletion(task, report, false, finishedAt);
+    try {
+        let failedCount = 0;
+        try { failedCount = (await listLanFailedItems(plugin as any, task.id)).length; } catch { /* 读取失败项失败按 0 */ }
+        recordLanFolderStatusForRun(plugin, task, {
+            stats: report?.stats,
+            plan: report?.plan,
+            preview: false,
+            phase: input.phase,
+            trigger: input.trigger,
+            message: input.message,
+            error: input.error,
+            failedCount,
+            now: finishedAt,
+        });
+    } catch { /* 状态快照写入失败不影响同步记录 */ }
 }
 
 /**
