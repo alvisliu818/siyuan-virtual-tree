@@ -4,6 +4,7 @@
 @use "./styles/status-popover.scss";
 @use "./styles/status-bar.scss";
 @use "./styles/lan-sync-extra.scss";
+@use "./styles/lan-verify-font.scss";
 @use "./styles/doc-inline-panel.scss";
 @use "./styles/doc-hierarchy-nav.scss";
 @use "./styles/obsidian-features.scss";
@@ -321,6 +322,45 @@ span.syfe-mount__icon {
     gap: 12px;
     height: 100%;
     box-sizing: border-box;
+    overflow-y: auto;
+}
+
+.syfe-lanpair__pin {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: var(--b3-theme-background);
+    border: 1px solid var(--b3-border-color);
+    font-size: 12px;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
+.syfe-lanpair__pin b {
+    font-family: var(--b3-font-family-code);
+    font-size: 13px;
+    word-break: break-all;
+}
+
+.syfe-lanpair__pinkey {
+    font-size: 15px;
+    color: var(--b3-theme-primary);
+}
+
+.syfe-lanpair__pending {
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: center;
+    box-sizing: border-box;
+    color: var(--b3-theme-error, #d32f2f);
+    background: color-mix(in srgb, var(--b3-theme-error, #d32f2f) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--b3-theme-error, #d32f2f) 45%, transparent);
 }
 
 .syfe-lanpair__qr {

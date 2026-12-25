@@ -20,6 +20,7 @@ import {
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempPing,
+    lanTempReceivePin,
     lanTempReceiveSupported,
     lanTempSendPaths,
     lanTempSendText,
@@ -1343,15 +1344,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage("请先开启网页互传", 2000, "info");
             return;
         }
+        const activeDownloadShare = isLanTempDownloadShareActive();
+        const pin = lanTempReceivePin(plugin);
         openLanQrCodeDialog(
             qrText,
             "网页互传二维码",
-            isLanTempDownloadShareActive()
+            (activeDownloadShare
                 ? "用同一局域网的手机扫描二维码打开共享下载页；如需上传可复制下方地址并把 ?mode=download 改为 ?mode=upload。"
-                : "用同一局域网的手机扫描二维码打开网页互传页面（上传/下载）；也可在浏览器地址栏直接输入下方地址。",
+                : "用同一局域网的手机扫描二维码打开网页互传页面（上传/下载）；也可在浏览器地址栏直接输入下方地址。")
+                + (pin ? " 二维码已内嵌 PIN，扫码后会自动填入。" : ""),
             "复制网页地址",
             "已复制网页互传地址",
             plugin,
+            {pin, watchPendingDownloads: activeDownloadShare},
         );
     });
     autoFinish.addEventListener("change", async () => {

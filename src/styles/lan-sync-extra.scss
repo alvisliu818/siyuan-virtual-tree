@@ -2106,3 +2106,134 @@
     flex-wrap: wrap;
     row-gap: 4px;
 }
+
+/* ===== 设备发现记录操作（收藏/验证/日志复制）与联合指纹验证页（参考 LocalSend device_details_page.dart / verify_page.dart） ===== */
+.syfe-landisc__badge--fav {
+    color: var(--b3-protyle-inline-mark-color, #f5a623);
+    border-color: currentColor;
+}
+.syfe-landisc__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 6px 0 2px;
+}
+.syfe-landisc__actions .b3-button {
+    padding: 2px 8px;
+    font-size: 11px;
+    line-height: 1.6;
+}
+.syfe-landisc__actions .b3-button[disabled] {
+    opacity: .45;
+    cursor: not-allowed;
+}
+.syfe-lanverify {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 100%;
+    box-sizing: border-box;
+}
+.syfe-lanverify__bar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.syfe-lanverify__title {
+    font-size: 13px;
+    word-break: break-word;
+}
+.syfe-lanverify__segs {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+.syfe-lanverify__mode.is-active {
+    color: var(--b3-theme-on-primary, #fff);
+    background: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+}
+.syfe-lanverify__hint {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+    line-height: 1.6;
+}
+.syfe-lanverify__stage {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+.syfe-lanverify__grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    width: 100%;
+    max-width: 240px;
+    margin: 0 auto;
+}
+.syfe-lanverify__icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 46px;
+    margin: 0 auto;
+    border-radius: 8px;
+    border: 1px solid var(--b3-border-color);
+    background: var(--b3-theme-background);
+    font-family: "syfe-lan-verify-icons", "Material Icons", sans-serif;
+    font-size: 30px;
+    line-height: 1;
+    font-weight: normal;
+    font-style: normal;
+    user-select: none;
+    -webkit-font-smoothing: antialiased;
+}
+.syfe-lanverify__combined {
+    width: 100%;
+    height: 104px;
+    resize: none;
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    line-height: 1.6;
+    word-break: break-all;
+}
+.syfe-lanverify__question {
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lanverify__meta {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 100%;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+.syfe-lanverify__meta code {
+    font-family: var(--b3-font-family-code);
+    font-size: 10px;
+    user-select: all;
+}
+.syfe-lanverify__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+.syfe-lanverify__muted {
+    color: var(--b3-theme-on-surface-light);
+    font-size: 11px;
+}

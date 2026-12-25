@@ -490,8 +490,9 @@ import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
 import {lanEncryptionSupported} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
-import {openLanPairingDialog, openLanQrCodeDialog} from "./components/lan-sync-pairing-dialog";
-import {openLanDeviceDiscoveryDialog, openLanDeviceDiscoveryDialogForWindow, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
+import {buildLanQrPayloadWithPin, openLanPairingDialog, openLanQrCodeDialog, readLanQrDialogSnapshot} from "./components/lan-sync-pairing-dialog";
+import {formatLanDeviceDiscoveryLogs, openLanDeviceDiscoveryDialog, openLanDeviceDiscoveryDialogForWindow, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
+import {buildLanFingerprintVerification} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
 import {initLanSyncStatus, disposeLanSyncStatus} from "./components/lan-sync-status";
 import {
@@ -2096,6 +2097,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                     String(saved.copyLabel || "复制地址"),
                     String(saved.copiedMessage || "地址已复制"),
                     p,
+                    {
+                        pin: String(saved.pin || ""),
+                        watchPendingDownloads: saved.watchPendingDownloads === true,
+                    },
                 );
             } catch {
                 // 忽略损坏缓存
@@ -12952,6 +12957,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanDeviceDiscoveryDialogSnapshotForTest(): any {
         return readLanDeviceDiscoveryDialogSnapshot();
+    }
+
+    /** 测试用：联合证书指纹验证（排序拼接 / SHA-256 前 128 位 / 260 图标字母表映射）。 */
+    lanFingerprintVerifyForTest(myFingerprint: string, peerFingerprint: string): any {
+        return buildLanFingerprintVerification(myFingerprint, peerFingerprint);
+    }
+
+    /** 测试用：设备发现记录复制日志文本（与界面同序，新 → 旧）。 */
+    lanDiscoveryLogTextForTest(deviceId: string): string {
+        return formatLanDeviceDiscoveryLogs(getLanDeviceDiscoveryRecord(deviceId));
+    }
+
+    /** 测试用：网页互传二维码载荷（内嵌 PIN）与弹窗快照。 */
+    lanQrPayloadForTest(text: string, pin?: string): string {
+        return buildLanQrPayloadWithPin(text, pin);
+    }
+
+    async lanQrDialogOpenForTest(text: string, title = "网页互传二维码", hint = "扫码打开", copyLabel = "复制网页地址", copiedMessage = "地址已复制", extra?: any): Promise<any> {
+        openLanQrCodeDialog(text, title, hint, copyLabel, copiedMessage, this, extra || {});
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return readLanQrDialogSnapshot();
+    }
+
+    lanQrDialogSnapshotForTest(): any {
+        return readLanQrDialogSnapshot();
     }
 
     /** 测试用：重置临时传送内存状态（接收/发送会话与暂存目录）。 */

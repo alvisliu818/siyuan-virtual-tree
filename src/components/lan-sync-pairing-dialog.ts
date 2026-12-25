@@ -1,14 +1,32 @@
 // 二维码配对/分享:把连接串或网页互传地址渲染成二维码,方便手机相机/扫码工具读取或直接打开。
 // 故意不依赖第三方包:内置 MIT 的单文件 qrcode-generator。
+// 0.6.537 参考 LocalSend QrDialog：网页互传二维码内嵌 `?pin=`，弹窗单独显示 PIN 与等待确认的共享下载请求数。
 import {Dialog, showMessage} from "siyuan";
 import qrcode from "../vendor/qrcode-generator";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
+import {getLanTempDownloadShareSnapshot} from "../api/lan-sync-temp";
+
+function escAttr(s: unknown): string {
+    return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
 
 function svgFor(text: string): string {
     const qr = qrcode(0, "M");
     qr.addData(text, "Byte");
     qr.make();
     return qr.createSvgTag({cellSize: 5, margin: 16, scalable: true});
+}
+
+/** 把 `pin` 作为查询参数拼到分享地址上（保留原查询串与 # 片段；PIN 为空时原样返回）。 */
+export function buildLanQrPayloadWithPin(rawText: string, rawPin?: string): string {
+    const text = String(rawText || "").trim();
+    const pin = String(rawPin ?? "").trim();
+    if (!text || !pin) return text;
+    const hashIndex = text.indexOf("#");
+    const head = hashIndex >= 0 ? text.slice(0, hashIndex) : text;
+    const hash = hashIndex >= 0 ? text.slice(hashIndex) : "";
+    const sep = head.includes("?") ? "&" : "?";
+    return `${head}${sep}pin=${encodeURIComponent(pin)}${hash}`;
 }
 
 interface LanQrDialogOptions {
@@ -20,22 +38,35 @@ interface LanQrDialogOptions {
     className?: string;
 }
 
-function openQrDialog(rawText: string, title: string, options: LanQrDialogOptions, plugin?: any): Dialog | null {
+export interface LanQrDialogExtraOptions {
+    /** 网页互传接收 PIN：仅写入二维码数据与弹窗 PIN 行，不改变展示/复制的明文地址 */
+    pin?: string;
+    /** 共享下载进行中：扫码弹窗轮询显示等待本机确认的下载请求数（参考 LocalSend QrDialog） */
+    watchPendingDownloads?: boolean;
+}
+
+function openQrDialog(rawText: string, title: string, options: LanQrDialogOptions, plugin?: any, extra?: LanQrDialogExtraOptions): Dialog | null {
     const text = String(rawText || "").trim();
     if (!text) {
         showMessage("二维码内容为空", 3000, "error");
         return null;
     }
+    const pin = String(extra?.pin ?? "").trim();
+    const watchPending = extra?.watchPendingDownloads === true;
+    const qrData = buildLanQrPayloadWithPin(text, pin);
+    const pl = plugin || (window as any)?.syfePlugin;
     const dialog = new Dialog({
         title,
         width: "420px",
-        height: "560px",
-        content: `<div class="b3-dialog__content syfe-lanpair${options.className ? ` ${options.className}` : ""}" data-lan-qr-dialog="1">
-            <div class="syfe-lanpair__qr">${svgFor(text)}</div>
-            <div class="syfe-lanpair__hint">${options.hint.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</div>
-            <textarea class="b3-text-field syfe-lanpair__text" readonly>${text.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea>
+        height: pin || watchPending ? "620px" : "560px",
+        content: `<div class="b3-dialog__content syfe-lanpair${options.className ? ` ${options.className}` : ""}" data-lan-qr-dialog="1" data-lan-qr-payload="${escAttr(qrData)}" data-lan-qr-pin-present="${pin ? "1" : "0"}" data-lan-qr-watch-pending="${watchPending ? "1" : "0"}">
+            <div class="syfe-lanpair__qr">${svgFor(qrData)}</div>
+            <div class="syfe-lanpair__hint">${escAttr(options.hint)}</div>
+            <textarea class="b3-text-field syfe-lanpair__text" readonly data-lan-qr-label="1">${escAttr(text)}</textarea>
+            ${pin ? `<div class="syfe-lanpair__pin" data-lan-qr-pin="1"><span class="syfe-lanpair__pinkey" aria-hidden="true">⚿</span><span>密钥 PIN</span><b>${escAttr(pin)}</b></div>` : ""}
+            <div class="syfe-lanpair__pending" data-lan-qr-pending="1" data-pending="0" style="display:none"></div>
             <div class="syfe-lanpair__actions">
-                <button class="b3-button b3-button--outline" id="syfe-lanpair-copy">${options.copyLabel.replace(/&/g, "&amp;").replace(/</g, "&lt;")}</button>
+                <button class="b3-button b3-button--outline" id="syfe-lanpair-copy">${escAttr(options.copyLabel)}</button>
                 <button class="b3-button b3-button--text" id="syfe-lanpair-close">关闭</button>
             </div>
         </div>`,
@@ -46,7 +77,40 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
             .then(() => showMessage(options.copiedMessage, 2500, "info"))
             .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
     });
-    q("#syfe-lanpair-close").addEventListener("click", () => dialog.destroy());
+    const pendingEl = q("[data-lan-qr-pending]");
+    let pendingTimer = 0;
+    const stopPendingTimer = (): void => {
+        if (pendingTimer) {
+            clearInterval(pendingTimer);
+            pendingTimer = 0;
+        }
+    };
+    const refreshPending = (): void => {
+        if (!dialog.element?.isConnected || !pendingEl) {
+            stopPendingTimer();
+            return;
+        }
+        const snap = getLanTempDownloadShareSnapshot(pl);
+        const pending = Math.max(0, Number(snap?.pendingDownloads) || 0);
+        pendingEl.dataset.pending = String(pending);
+        if (snap && pending > 0) {
+            pendingEl.textContent = `有 ${pending} 个下载请求等待本机确认，请回到共享下载请求列表处理。`;
+            pendingEl.style.display = "";
+            pendingEl.classList.add("is-warn");
+        } else {
+            pendingEl.textContent = "";
+            pendingEl.style.display = "none";
+            pendingEl.classList.remove("is-warn");
+        }
+    };
+    if (watchPending) {
+        refreshPending();
+        pendingTimer = window.setInterval(refreshPending, 1000);
+    }
+    q("#syfe-lanpair-close").addEventListener("click", () => {
+        stopPendingTimer();
+        dialog.destroy();
+    });
     if (options.persistKey) {
         try {
             localStorage.setItem(options.persistKey, JSON.stringify({conn: text, title}));
@@ -61,6 +125,8 @@ function openQrDialog(rawText: string, title: string, options: LanQrDialogOption
                 hint: options.hint,
                 copyLabel: options.copyLabel,
                 copiedMessage: options.copiedMessage,
+                pin,
+                watchPendingDownloads: watchPending,
             }));
         } catch {
             // 忽略存储异常，仅影响分离窗口重建时的分享二维码
@@ -79,11 +145,32 @@ export function openLanPairingDialog(connectionString: string, title = "局域�
 }
 
 /** 通用二维码分享弹窗（网页互传地址等）；不复用配对连接串缓存，避免分离窗口重建时显示旧连接串。 */
-export function openLanQrCodeDialog(text: string, title: string, hint: string, copyLabel = "复制地址", copiedMessage = "地址已复制", plugin?: any): Dialog | null {
+export function openLanQrCodeDialog(text: string, title: string, hint: string, copyLabel = "复制地址", copiedMessage = "地址已复制", plugin?: any, extra?: LanQrDialogExtraOptions): Dialog | null {
     return openQrDialog(text, title, {
         hint,
         copyLabel,
         copiedMessage,
         className: "syfe-lanpair--share",
-    }, plugin);
+    }, plugin, extra);
+}
+
+/** 测试/调试：读取当前最上层二维码弹窗的载荷、PIN 与待确认下载提示（不依赖思源内部结构）。 */
+export function readLanQrDialogSnapshot(): any {
+    const list = Array.from(document.querySelectorAll("[data-lan-qr-dialog]")) as HTMLElement[];
+    const el = list[list.length - 1];
+    if (!el) return null;
+    const pendingEl = el.querySelector("[data-lan-qr-pending]") as HTMLElement | null;
+    const pinEl = el.querySelector("[data-lan-qr-pin]") as HTMLElement | null;
+    return {
+        payload: el.dataset.lanQrPayload || "",
+        label: (el.querySelector("[data-lan-qr-label]") as HTMLTextAreaElement | null)?.value || "",
+        pin: pinEl ? String(pinEl.querySelector("b")?.textContent || "") : "",
+        pinPresent: el.dataset.lanQrPinPresent === "1",
+        watchPending: el.dataset.lanQrWatchPending === "1",
+        pending: Number(pendingEl?.dataset.pending || 0),
+        pendingVisible: !!pendingEl && pendingEl.style.display !== "none",
+        pendingText: pendingEl?.textContent || "",
+        hasSvg: !!el.querySelector("svg"),
+        dialogWidth: Math.round(el.getBoundingClientRect().width || 0),
+    };
 }
