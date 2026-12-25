@@ -364,10 +364,10 @@ import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
-import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime} from "./api/lan-sync-stats";
+import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget} from "./api/lan-sync-stats";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -14306,6 +14306,103 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 && !!runtimeJson.discoveryChannels && typeof runtimeJson.discoveryChannels.total === "number";
         } catch { /* 支持包生成失败只影响 bundleOk */ }
         return JSON.stringify({statsReceiveOnlyOk, reportReceiveOnlyOk, uptimeOk, runtimeOk, channelsOk, diagOk, bundleOk});
+    }
+
+    /** 调试/测试：0.6.516 服务监听状态（connectionServiceStatus）+ 最近连接尝试（lastDialStatus）+ 发现错误（discoveryErrors） */
+    async lanSyncReferenceEnhancements0516ForTest(seedUi = false): Promise<string> {
+        const savedServer = getLanConnectionServiceStatus();
+        const savedDials = getLanDialStatuses();
+        let res: any = {};
+        try {
+            const t0 = 1_800_000_000_000;
+            resetLanConnectionServiceStatusForTest();
+            noteLanServerStarting("0.0.0.0", 39099, t0);
+            const starting = getLanConnectionServiceStatus();
+            noteLanServerListening("0.0.0.0", 39099, t0);
+            const running = getLanConnectionServiceStatus();
+            const runningText = formatLanServerStatusDetail(running, t0 + 125_000);
+            noteLanServerError("EACCES: permission denied", t0 + 130_000);
+            const erroredText = formatLanServerStatusDetail(getLanConnectionServiceStatus(), t0 + 131_000);
+            noteLanServerStopped();
+            const stopped = getLanConnectionServiceStatus();
+            noteLanServerFailed("127.0.0.1", 39100, "端口 39100 监听失败: EADDRINUSE", t0 + 140_000);
+            const failed = getLanConnectionServiceStatus();
+            const failedText = formatLanServerStatusDetail(failed, t0 + 141_000);
+            const serverOk = starting.starting === true && starting.running === false
+                && running.running === true && running.boundHost === "0.0.0.0" && running.boundPort === 39099
+                && runningText === "运行中 · 监听 0.0.0.0:39099 · 已监听 2m"
+                && erroredText.includes("最近错误 EACCES")
+                && stopped.running === false && stopped.startedAt === 0 && stopped.lastError === "EACCES: permission denied"
+                && failed.running === false && failed.configuredPort === 39100 && failedText === "未运行 · 最近错误 端口 39100 监听失败: EADDRINUSE";
+
+            resetLanDialStatuses();
+            const target1 = normalizeLanDialTarget("http://192.168.1.5:39099/api/lan-sync/ping?token=x");
+            const target2 = normalizeLanDialTarget("http://[fe80::1]:39099/api/lan-sync/list");
+            noteLanDialAttempt({url: "http://192.168.1.5:39099/api/lan-sync/ping?token=secret", ok: true, status: 200, via: "direct", at: t0, ms: 12});
+            noteLanDialAttempt({url: "http://192.168.1.5:39099/api/lan-sync/list", ok: false, error: "connect ECONNREFUSED 192.168.1.5:39099", via: "direct", at: t0 + 1000, ms: 5});
+            noteLanDialAttempt({url: "http://127.0.0.1:39099/api/lan-sync/ping", ok: false, status: 502, error: "HTTP 502", via: "proxy", at: t0 + 2000, ms: 30});
+            noteLanDialAttempt({url: "http://[fe80::1]:39099/api/lan-sync/list", ok: true, status: 409, via: "proxy", at: t0 + 3000, ms: 8});
+            const dials = getLanDialStatuses();
+            const d1 = dials.find(d => d.target === "http://192.168.1.5:39099");
+            const d2 = dials.find(d => d.target === "http://[fe80::1]:39099");
+            const dialsOk = dials.length === 3
+                && target1 === "http://192.168.1.5:39099" && target2 === "http://[fe80::1]:39099"
+                && dials[0].target === "http://[fe80::1]:39099" && dials[0].status === 409 && dials[0].via === "proxy"
+                && !!d1 && d1.ok === false && d1.error.includes("ECONNREFUSED")
+                && formatLanDialStatusSummary(d1).includes("直连失败（connect ECONNREFUSED")
+                && !!d2 && d2.ok === true
+                && formatLanDialStatusSummary(d2).includes("经内核代理成功（HTTP 409，8 ms）")
+                && formatLanDialStatusDetail(dials, true).includes("；")
+                && formatLanDialStatusDetail([]) === "无连接记录";
+
+            const errChannels = resolveLanDiscoveryChannelStatus(
+                {enabled: true, multicastEnabled: true},
+                {supported: true, active: true, advertisePort: 39199, multicastActive: false, ipv4Error: "EADDRINUSE", multicastError: "加入 IPv6 组播组失败: EACCES"},
+            );
+            const cleanChannels = resolveLanDiscoveryChannelStatus(
+                {enabled: true, multicastEnabled: true},
+                {supported: true, active: true, advertisePort: 39199, multicastActive: true},
+            );
+            const discoveryErrorsOk = errChannels.ipv4Error === "EADDRINUSE"
+                && errChannels.ipv6Error.includes("EACCES")
+                && describeLanDiscoveryChannels(errChannels).includes("IPv4 错误 EADDRINUSE")
+                && describeLanDiscoveryChannels(errChannels).includes("IPv6 错误 加入 IPv6 组播组失败")
+                && formatLanDiscoveryErrors(errChannels).includes("IPv4 广播: EADDRINUSE")
+                && formatLanDiscoveryErrors(errChannels).includes("IPv6 组播: 加入 IPv6 组播组失败")
+                && formatLanDiscoveryErrors(cleanChannels) === ""
+                && describeLanDiscoveryChannels(cleanChannels) === "2/2（IPv4 广播 活跃 · IPv6 组播 活跃）";
+
+            // 恢复真实服务状态后再生成诊断/支持包断言，避免测试状态污染报告
+            restoreLanConnectionServiceStatusForTest(savedServer);
+            resetLanDialStatuses();
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("- 服务监听:") && diag.includes("connectionServiceStatus")
+                && diag.includes("- 发现错误:") && diag.includes("discoveryErrors")
+                && diag.includes("- 最近连接尝试:") && diag.includes("lastDialStatus");
+            let bundleOk = false;
+            try {
+                const bundle = await buildLanSyncSupportBundle(this as any);
+                const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+                bundleOk = !!runtimeJson.connectionServiceStatus && typeof runtimeJson.connectionServiceStatus.running === "boolean"
+                    && Array.isArray(runtimeJson.lastDialStatus)
+                    && !!runtimeJson.discoveryErrors && typeof runtimeJson.discoveryErrors.ipv4 === "string"
+                    && typeof runtimeJson.discoveryErrors.ipv6 === "string";
+            } catch { /* 支持包生成失败只影响 bundleOk */ }
+            res = {serverOk, dialsOk, discoveryErrorsOk, diagOk, bundleOk};
+        } finally {
+            restoreLanConnectionServiceStatusForTest(savedServer);
+            resetLanDialStatuses();
+            for (const e of savedDials) {
+                noteLanDialAttempt({target: e.target, ok: e.ok, status: e.status, error: e.error, via: e.via, at: e.at, ms: e.ms});
+            }
+        }
+        if (seedUi) {
+            noteLanDialAttempt({
+                url: "http://192.168.250.250:39099/api/lan-sync/ping", ok: false,
+                error: "connect ECONNREFUSED 192.168.250.250:39099", via: "direct", at: Date.now(), ms: 6,
+            });
+        }
+        return JSON.stringify(res);
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

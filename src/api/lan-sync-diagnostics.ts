@@ -25,10 +25,10 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue} from "./lan-sync-runtime";
 import {listLanRecentChanges, lanRecentActionLabel, lanRecentTypeLabel} from "./lan-sync-recent-changes";
 import {getLanFolderHealthStates, refreshLanFolderHealth} from "./lan-sync-health";
-import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRuntimeStatusDetail, getLanRuntimeStatusSnapshot} from "./lan-sync-stats";
+import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRuntimeStatusDetail, getLanRuntimeStatusSnapshot, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusDetail} from "./lan-sync-stats";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -71,6 +71,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const transferStats = getLanTransferStatsSnapshot();
     const runtimeStatus = getLanRuntimeStatusSnapshot();
     const discoveryChannels = getLanDiscoveryChannelStatus();
+    const serverStatus = getLanConnectionServiceStatus();
+    const dialStatuses = getLanDialStatuses();
     const agent = lanSyncAgentStatus();
     const agentConfig = parseAgentConfig(config.lanSyncAgent);
     let tombstones: Awaited<ReturnType<typeof listLanTombstones>> = [];
@@ -97,6 +99,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 运行:${isLanSyncServerRunning() ? "运行中" : "未运行"}`,
         `- 端口:${lanSyncServerPort() || Number(config.lanSyncPort) || 39099}`,
         `- 监听地址:${normalizeLanSyncListenHost(config.lanSyncListenHost)}${isLanSyncServerRunning() && lanSyncServerListenHost() ? `（实际绑定 ${lanSyncServerListenHost()}）` : ""}（参考 Syncthing ListenAddresses）`,
+        `- 服务监听:${formatLanServerStatusDetail(serverStatus)}（参考 Syncthing /rest/system/status 的 connectionServiceStatus）`,
         `- 始终视为局域网的网段:${normalizeLanAlwaysLocalNets(config.lanSyncAlwaysLocalNets).join(", ") || "未配置"}（参考 Syncthing AlwaysLocalNets；本机网卡同网段地址自动视为局域网）`,
         `- 工作空间最小磁盘余量:${(() => { const st = getLanMinHomeDiskFreeStatus(plugin); if (!st.spec) return "关闭（参考 Syncthing MinHomeDiskFree）"; const mb = (b: number) => `${(b / 1048576).toFixed(0)} MB`; return `${st.spec}（保留 ${mb(st.marginBytes)}${st.freeBytes !== null ? `；当前可用 ${mb(st.freeBytes)}` : ""}）`; })()}`,
         `- 连接时覆盖远端设备名称:${config.lanSyncOverwriteRemoteDevNames === true ? "开启" : "关闭"}（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect）`,
@@ -124,12 +127,14 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
         `- IPv6 组播发现:${getLanDiscoverySettings(plugin).multicastEnabled ? "开启" : "关闭"} · 地址 ${getLanDiscoverySettings(plugin).multicastAddr}（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
+        `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
         "",
         "## 会话传输统计",
         "",
         `- ${formatLanTransferStatsDetail(transferStats, false)}`,
         `- 运行状态:${formatLanRuntimeStatusDetail(runtimeStatus, discoveryChannels)}（参考 Syncthing /rest/system/status 的 uptime/sys 与 Syncthing Android StatusFragment 的运行时长/内存占用）`,
+        `- 最近连接尝试:${formatLanDialStatusDetail(dialStatuses, false)}（参考 Syncthing /rest/system/status lastDialStatus；仅记录最近一次直连/内核代理连接结果）`,
         "- 说明:统计本机本次插件运行会话内的局域网同步 HTTP 请求体/响应体与远端非回环入站数据；不含临时收发与发现广播（参考 Syncthing Android StatusFragment 的上传/下载速率与累计流量）。",
         "",
         "## 事件审计",
@@ -911,6 +916,12 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         transferStats: getLanTransferStatsSnapshot(),
         runtimeStatus: getLanRuntimeStatusSnapshot(),
         discoveryChannels: getLanDiscoveryChannelStatus(),
+        discoveryErrors: (() => {
+            const channels = getLanDiscoveryChannelStatus();
+            return {ipv4: channels.ipv4Error || "", ipv6: channels.ipv6Error || ""};
+        })(),
+        connectionServiceStatus: getLanConnectionServiceStatus(),
+        lastDialStatus: getLanDialStatuses(),
         folderHealth: getLanFolderHealthStates(),
         autoConnect,
         autoDebug,
@@ -927,7 +938,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误与最近事件）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",

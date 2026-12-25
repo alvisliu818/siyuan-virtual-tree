@@ -58,7 +58,7 @@ import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, h
 import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent, recordLanVerbose} from "./lan-sync-events";
-import {noteLanTransferRequest, recordLanTransfer} from "./lan-sync-stats";
+import {noteLanTransferRequest, recordLanTransfer, noteLanServerStarting, noteLanServerListening, noteLanServerStopped, noteLanServerFailed, noteLanServerError, noteLanDialAttempt} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
@@ -4489,6 +4489,11 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             } catch { /* 响应已发出 */ }
         });
     });
+    noteLanServerStarting(listenHost, port);
+    // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
+    server.on("error", (e: any) => {
+        noteLanServerError(`端口 ${port}: ${e?.message || e}`);
+    });
     // 两个 WebSocket 入口:
     //   /api/lan-sync/agent  移动端注册共享根(双向文件操作隧道)
     //   /api/lan-sync/ws     同步客户端订阅根 revision(只推“有改动”通知)
@@ -4535,10 +4540,12 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
         server = null;
         serverPort = 0;
         serverListenHost = "";
+        noteLanServerFailed(listenHost, port, String((e as Error)?.message || e));
         throw e;
     });
     serverPort = port;
     serverListenHost = listenHost;
+    noteLanServerListening(listenHost, port);
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     rootRevisions.clear();
@@ -4566,6 +4573,7 @@ export function stopLanSyncServer(): void {
     }
     serverPort = 0;
     serverListenHost = "";
+    noteLanServerStopped();
     serverToken = "";
     serverTempToken = "";
     stopRootWatchers();
@@ -4751,6 +4759,11 @@ async function lanHttpRequest(
             recordLanTransfer("up", requestBytes);
             recordLanTransfer("down", lanResponseByteLength(resp));
             noteLanTransferRequest(true);
+            noteLanDialAttempt({
+                url, ok: resp.status < 500, status: resp.status,
+                error: resp.status >= 500 ? `HTTP ${resp.status}` : "",
+                via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+            });
             recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
@@ -4760,12 +4773,20 @@ async function lanHttpRequest(
             // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
             if (typeof body !== "string" && body !== null) {
                 noteLanTransferRequest(false);
+                noteLanDialAttempt({
+                    url, ok: false, error: String((e as Error)?.message || e) || "直连失败",
+                    via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+                });
                 throw e;
             }
         }
     }
     if (typeof body !== "string" && body !== null) {
         noteLanTransferRequest(false);
+        noteLanDialAttempt({
+            url, ok: false, error: "当前环境无法直连局域网服务",
+            via: "direct", at: Date.now(), ms: Date.now() - startedAt,
+        });
         throw new Error("当前环境无法直连局域网服务");
     }
     const resp = await (async () => {
@@ -4775,7 +4796,13 @@ async function lanHttpRequest(
             noteLanTransferRequest(false);
             const msg = String((e as any)?.message || e || "");
             // 内核代理端点本身不可用(404)保持原样,避免误报成对端不可达
-            if (/思源内核代理不可用/.test(msg)) throw e;
+            if (/思源内核代理不可用/.test(msg)) {
+                noteLanDialAttempt({
+                    url, ok: false, error: msg,
+                    via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+                });
+                throw e;
+            }
             const name = String((e as any)?.name || "");
             const timeout = name === "TimeoutError" || name === "AbortError"
                 || /signal timed out|timed out|timeout|超时/i.test(msg);
@@ -4784,12 +4811,21 @@ async function lanHttpRequest(
                 : `无法连接对端局域网服务(${url}): ${msg || "网络错误"}`);
             (err as any).lanConnectFailure = true;
             (err as any).lanTimeout = timeout;
+            noteLanDialAttempt({
+                url, ok: false, error: timeout ? "连接超时" : (msg || "网络错误"),
+                via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+            });
             throw err;
         }
     })();
     recordLanTransfer("up", requestBytes);
     recordLanTransfer("down", lanResponseByteLength(resp));
     noteLanTransferRequest(true);
+    noteLanDialAttempt({
+        url, ok: resp.status < 500, status: resp.status,
+        error: resp.status >= 500 ? `HTTP ${resp.status}` : "",
+        via: "proxy", at: Date.now(), ms: Date.now() - startedAt,
+    });
     recordLanVerbose("http", `内核代理响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
     // 思源内核代理会把上游响应头加 Siyuan-Proxy- 前缀,这里还原成原始头,
     // 否则移动端回退内核代理时读不到 x-lansync-package-version / total / eof 等元数据。

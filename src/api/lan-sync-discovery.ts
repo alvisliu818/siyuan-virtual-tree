@@ -563,6 +563,7 @@ export function clearLanRecentPeers(): void {
 
 let socket: any = null;
 let socket6: any = null;
+let ipv4Error = "";
 let multicastReady = false;
 let multicastJoined = 0;
 let multicastError = "";
@@ -1098,7 +1099,9 @@ export function startLanDiscovery(plugin: any): boolean {
     try {
         const dgram = req("dgram");
         const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
+        ipv4Error = "";
         sock.on("error", (err: Error) => {
+            ipv4Error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 240);
             if (!started) {
                 starting = false;
                 try {
@@ -1114,6 +1117,7 @@ export function startLanDiscovery(plugin: any): boolean {
         sock.bind(settings.port, () => {
             starting = false;
             started = true;
+            ipv4Error = "";
             try {
                 sock.setBroadcast(true);
             } catch {
@@ -1132,6 +1136,7 @@ export function startLanDiscovery(plugin: any): boolean {
         return true;
     } catch (e) {
         starting = false;
+        ipv4Error = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 240);
         console.warn("[siyuan-file-editor] 局域网发现启动失败:", (e as Error)?.message || e);
         return false;
     }
@@ -1155,6 +1160,7 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         supported: lanDiscoverySupported(),
         active: started,
         starting,
+        ipv4Error,
         boundPort,
         advertisePort,
         boundIntervalMs,
@@ -1180,11 +1186,15 @@ export interface LanDiscoveryChannelStatus {
     ipv4Active: boolean;
     ipv6Enabled: boolean;
     ipv6Active: boolean;
+    /** IPv4 广播监听/发送错误（参考 Syncthing discoveryErrors） */
+    ipv4Error: string;
+    /** IPv6 组播监听/加组/发送错误 */
+    ipv6Error: string;
 }
 
 export function resolveLanDiscoveryChannelStatus(
     settings: {enabled?: boolean; multicastEnabled?: boolean},
-    debug: {supported?: boolean; active?: boolean; advertisePort?: number; multicastActive?: boolean},
+    debug: {supported?: boolean; active?: boolean; advertisePort?: number; multicastActive?: boolean; ipv4Error?: string; multicastError?: string},
 ): LanDiscoveryChannelStatus {
     const supported = debug?.supported === true;
     const enabled = settings?.enabled !== false && supported;
@@ -1198,6 +1208,8 @@ export function resolveLanDiscoveryChannelStatus(
         ipv4Active,
         ipv6Enabled,
         ipv6Active,
+        ipv4Error: String(debug?.ipv4Error || "").trim(),
+        ipv6Error: ipv6Enabled ? String(debug?.multicastError || "").trim() : "",
     };
 }
 
@@ -1213,13 +1225,25 @@ export function formatLanDiscoveryChannelCount(st: LanDiscoveryChannelStatus): s
     return `${active}/${total}`;
 }
 
-/** 诊断详情：2/2（IPv4 广播 活跃 · IPv6 组播 活跃）。 */
+/** 诊断详情：2/2（IPv4 广播 活跃 · IPv6 组播 活跃）；有错误时追加截断后的错误摘要。 */
 export function describeLanDiscoveryChannels(st: LanDiscoveryChannelStatus): string {
     const total = Math.max(0, Math.floor(Number(st?.total) || 0));
     if (total <= 0) return "未启用";
     const parts = [`IPv4 广播 ${st.ipv4Active ? "活跃" : "未广播"}`];
     if (st.ipv6Enabled) parts.push(`IPv6 组播 ${st.ipv6Active ? "活跃" : "未就绪"}`);
-    return `${formatLanDiscoveryChannelCount(st)}（${parts.join(" · ")}）`;
+    const errors: string[] = [];
+    if (st.ipv4Error) errors.push(`IPv4 错误 ${st.ipv4Error.slice(0, 80)}`);
+    if (st.ipv6Error) errors.push(`IPv6 错误 ${st.ipv6Error.slice(0, 80)}`);
+    const suffix = errors.length ? ` · ${errors.join(" · ")}` : "";
+    return `${formatLanDiscoveryChannelCount(st)}（${parts.join(" · ")}）${suffix}`;
+}
+
+/** 发现通道错误详情（参考 Syncthing /rest/system/status discoveryErrors）；无错误返回空串。 */
+export function formatLanDiscoveryErrors(st: LanDiscoveryChannelStatus): string {
+    const errors: string[] = [];
+    if (st?.ipv4Error) errors.push(`IPv4 广播: ${st.ipv4Error}`);
+    if (st?.ipv6Error) errors.push(`IPv6 组播: ${st.ipv6Error}`);
+    return errors.join("；");
 }
 
 /** 服务端启动/停止时更新广播端口:0 表示本机未开同步服务,只监听不广播。 */
@@ -1257,6 +1281,7 @@ export function stopLanDiscovery(): void {
     multicastReady = false;
     multicastJoined = 0;
     multicastError = "";
+    ipv4Error = "";
     multicastGroup = "";
     multicastPort = 0;
     advertisePort = 0;

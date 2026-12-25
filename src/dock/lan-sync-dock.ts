@@ -40,7 +40,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
-import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail} from "../api/lan-sync-stats";
+import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail} from "../api/lan-sync-stats";
 import {getLanDiscoveryChannelStatus} from "../api/lan-sync-discovery";
 import {LAN_SYNC_HEALTH_EVENT, LAN_SYNC_HEALTH_KEY, getLanFolderHealth, getLanFolderHealthStates, lanFolderHealthLabel, refreshLanFolderHealth, type LanSyncHealthState} from "../api/lan-sync-health";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
@@ -684,6 +684,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const netSummary = formatLanTransferSummary(netStats);
                 const netDetail = formatLanTransferStatsDetail(netStats, showExactTimes);
                 const runtimeDetail = formatLanRuntimeStatusDetail(getLanRuntimeStatusSnapshot(), getLanDiscoveryChannelStatus());
+                const serverStatusDetail = formatLanServerStatusDetail(getLanConnectionServiceStatus());
+                const dialStatuses = getLanDialStatuses();
+                const latestDial = dialStatuses[0];
+                const latestDialText = latestDial ? `${formatLanDialStatusSummary(latestDial)} · ${relativeTime(latestDial.at, showExactTimes)}` : "";
+                const allDialTitle = formatLanDialStatusDetail(dialStatuses, showExactTimes);
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
                 const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
@@ -878,6 +883,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 Syncthing /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
+                            <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 Syncthing /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>
+                            ${latestDialText ? `<div class="syfe-odsync__kv"><span>最近连接</span><b data-last-dial-detail="1" title="${esc(`最近连接尝试（参考 Syncthing /rest/system/status 的 lastDialStatus）：${allDialTitle}`)}">${esc(latestDialText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b data-watch-state="${esc(t.id)}" title="${esc([liveInfo?.remoteWsError || liveInfo?.remoteError || "", liveIssue?.title || ""].filter(Boolean).join("\n"))}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}

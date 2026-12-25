@@ -276,3 +276,236 @@ export function formatLanRuntimeStatusDetail(
     }
     return parts.join(" · ");
 }
+
+// ===== 服务监听状态与最近连接尝试（参考 Syncthing /rest/system/status 的
+// connectionServiceStatus / lastDialStatus 与 Android SystemStatus 模型） =====
+
+export interface LanConnectionServiceStatus {
+    id: string;
+    running: boolean;
+    starting: boolean;
+    configuredHost: string;
+    configuredPort: number;
+    boundHost: string;
+    boundPort: number;
+    startedAt: number;
+    lastError: string;
+    lastErrorAt: number;
+}
+
+export interface LanDialStatusEntry {
+    /** 规范化后的目标地址（protocol//host:port） */
+    target: string;
+    ok: boolean;
+    status: number;
+    error: string;
+    via: "direct" | "proxy";
+    at: number;
+    ms: number;
+}
+
+const MAX_DIAL_STATUS_ENTRIES = 32;
+let serverStarting = false;
+let serverRunning = false;
+let serverConfiguredHost = "";
+let serverConfiguredPort = 0;
+let serverBoundHost = "";
+let serverBoundPort = 0;
+let serverStartedAt = 0;
+let serverLastError = "";
+let serverLastErrorAt = 0;
+const dialStatuses = new Map<string, LanDialStatusEntry>();
+
+function cleanStatusText(value: unknown, max = 240): string {
+    return String(value ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+}
+
+/** 规范化连接目标：同一协议/主机/端口只保留最近一次尝试，不记录 URL 路径或查询串。 */
+export function normalizeLanDialTarget(url: string): string {
+    const raw = String(url || "").trim();
+    if (!raw) return "";
+    try {
+        const u = new URL(raw);
+        if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "ws:" || u.protocol === "wss:") {
+            return `${u.protocol}//${u.host}`;
+        }
+        return cleanStatusText(raw, 200);
+    } catch {
+        return cleanStatusText(raw, 200);
+    }
+}
+
+export function noteLanServerStarting(host: string, port: number, at = Date.now()): void {
+    serverStarting = true;
+    serverRunning = false;
+    serverConfiguredHost = cleanStatusText(host, 120);
+    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || 0));
+    serverBoundHost = "";
+    serverBoundPort = 0;
+    serverStartedAt = 0;
+    serverLastError = "";
+    serverLastErrorAt = Math.max(0, Number(at) || 0);
+}
+
+export function noteLanServerListening(host: string, port: number, at = Date.now()): void {
+    serverStarting = false;
+    serverRunning = true;
+    serverConfiguredHost = cleanStatusText(host, 120) || serverConfiguredHost;
+    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || serverConfiguredPort || 0));
+    serverBoundHost = cleanStatusText(host, 120);
+    serverBoundPort = Math.max(0, Math.floor(Number(port) || 0));
+    serverStartedAt = Math.max(0, Number(at) || 0);
+    serverLastError = "";
+    serverLastErrorAt = 0;
+}
+
+export function noteLanServerStopped(): void {
+    serverStarting = false;
+    serverRunning = false;
+    serverBoundHost = "";
+    serverBoundPort = 0;
+    serverStartedAt = 0;
+}
+
+export function noteLanServerFailed(host: string, port: number, error: string, at = Date.now()): void {
+    serverStarting = false;
+    serverRunning = false;
+    serverConfiguredHost = cleanStatusText(host, 120) || serverConfiguredHost;
+    serverConfiguredPort = Math.max(0, Math.floor(Number(port) || serverConfiguredPort || 0));
+    serverBoundHost = "";
+    serverBoundPort = 0;
+    serverStartedAt = 0;
+    serverLastError = cleanStatusText(error, 300);
+    serverLastErrorAt = Math.max(0, Number(at) || 0);
+}
+
+/** 监听运行期错误：保留 running 状态（由调用方决定是否停止服务），仅记录最近错误。 */
+export function noteLanServerError(error: string, at = Date.now()): void {
+    serverLastError = cleanStatusText(error, 300);
+    serverLastErrorAt = Math.max(0, Number(at) || 0);
+}
+
+export function getLanConnectionServiceStatus(): LanConnectionServiceStatus {
+    return {
+        id: "lan-sync",
+        running: serverRunning,
+        starting: serverStarting,
+        configuredHost: serverConfiguredHost,
+        configuredPort: serverConfiguredPort,
+        boundHost: serverBoundHost,
+        boundPort: serverBoundPort,
+        startedAt: serverStartedAt,
+        lastError: serverLastError,
+        lastErrorAt: serverLastErrorAt,
+    };
+}
+
+/** 测试恢复用：把服务监听状态还原为调用前快照。 */
+export function restoreLanConnectionServiceStatusForTest(s: LanConnectionServiceStatus): void {
+    if (!s) return;
+    serverStarting = s.starting === true;
+    serverRunning = s.running === true;
+    serverConfiguredHost = cleanStatusText(s.configuredHost, 120);
+    serverConfiguredPort = Math.max(0, Math.floor(Number(s.configuredPort) || 0));
+    serverBoundHost = cleanStatusText(s.boundHost, 120);
+    serverBoundPort = Math.max(0, Math.floor(Number(s.boundPort) || 0));
+    serverStartedAt = Math.max(0, Number(s.startedAt) || 0);
+    serverLastError = cleanStatusText(s.lastError, 300);
+    serverLastErrorAt = Math.max(0, Number(s.lastErrorAt) || 0);
+}
+
+export function resetLanConnectionServiceStatusForTest(): void {
+    serverStarting = false;
+    serverRunning = false;
+    serverConfiguredHost = "";
+    serverConfiguredPort = 0;
+    serverBoundHost = "";
+    serverBoundPort = 0;
+    serverStartedAt = 0;
+    serverLastError = "";
+    serverLastErrorAt = 0;
+}
+
+/** 服务监听单行文本：运行中 · 监听 0.0.0.0:39099 · 已监听 2m；未运行时透出最近错误。 */
+export function formatLanServerStatusDetail(s: LanConnectionServiceStatus, now = Date.now()): string {
+    if (!s) return "未运行";
+    if (s.running) {
+        const host = s.boundHost || s.configuredHost || "0.0.0.0";
+        const port = s.boundPort || s.configuredPort;
+        const up = s.startedAt > 0 ? ` · 已监听 ${formatLanRuntimeUptime(Math.max(0, Math.floor((Math.max(0, Number(now) || 0) - s.startedAt) / 1000)))}` : "";
+        const err = s.lastError ? ` · 最近错误 ${s.lastError}` : "";
+        return `运行中 · 监听 ${host}:${port || "?"}${up}${err}`;
+    }
+    if (s.starting) {
+        return `启动中 · 监听 ${s.configuredHost || "0.0.0.0"}:${s.configuredPort || "?"}`;
+    }
+    return s.lastError ? `未运行 · 最近错误 ${s.lastError}` : "未运行";
+}
+
+export function noteLanDialAttempt(input: {
+    url?: string;
+    target?: string;
+    ok: boolean;
+    status?: number;
+    error?: string;
+    via?: "direct" | "proxy";
+    at?: number;
+    ms?: number;
+}): void {
+    if (!input) return;
+    const target = input.target ? cleanStatusText(input.target, 200) : normalizeLanDialTarget(String(input.url || ""));
+    if (!target) return;
+    const at = Math.max(0, Number(input.at) || Date.now());
+    const entry: LanDialStatusEntry = {
+        target,
+        ok: input.ok === true,
+        status: Math.max(0, Math.floor(Number(input.status) || 0)),
+        error: input.ok === true ? "" : cleanStatusText(input.error, 240),
+        via: input.via === "proxy" ? "proxy" : "direct",
+        at,
+        ms: Math.max(0, Math.floor(Number(input.ms) || 0)),
+    };
+    // 先删后插：Map 迭代顺序保持最近一次尝试在最后，超限时淘汰最久未尝试的目标
+    if (dialStatuses.has(target)) dialStatuses.delete(target);
+    dialStatuses.set(target, entry);
+    while (dialStatuses.size > MAX_DIAL_STATUS_ENTRIES) {
+        const oldest = dialStatuses.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        dialStatuses.delete(oldest);
+    }
+}
+
+/** 最近连接尝试（按最近一次尝试时间倒序）。 */
+export function getLanDialStatuses(): LanDialStatusEntry[] {
+    return Array.from(dialStatuses.values()).sort((a, b) => b.at - a.at || a.target.localeCompare(b.target));
+}
+
+export function resetLanDialStatuses(): void {
+    dialStatuses.clear();
+}
+
+export function formatLanDialStatusSummary(e: LanDialStatusEntry): string {
+    if (!e) return "";
+    const via = e.via === "proxy" ? "经内核代理" : "直连";
+    if (e.ok) {
+        const code = e.status > 0 ? `HTTP ${e.status}，` : "";
+        return `${e.target} · ${via}成功（${code}${e.ms} ms）`;
+    }
+    const status = e.status > 0 ? `HTTP ${e.status}` : "";
+    const detail = [status, e.error].filter(Boolean).join(" ");
+    return `${e.target} · ${via}失败${detail ? `（${detail}）` : ""}`;
+}
+
+export function formatLanDialStatusDetail(entries: LanDialStatusEntry[], exactTimes = false): string {
+    const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+    if (!list.length) return "无连接记录";
+    const fmtTime = (at: number): string => {
+        if (!at) return "";
+        const d = new Date(at);
+        return exactTimes ? d.toLocaleString() : d.toLocaleTimeString();
+    };
+    return list.slice(0, 8).map(e => {
+        const when = fmtTime(e.at);
+        return `${formatLanDialStatusSummary(e)}${when ? ` · ${when}` : ""}`;
+    }).join("；");
+}
