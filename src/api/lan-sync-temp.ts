@@ -14,7 +14,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert} from "./lan-sync-discovery";
+import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel} from "./lan-sync-discovery";
 import {recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
@@ -86,6 +86,8 @@ export interface LanTempTransferView {
     autoAccepted: boolean;
     /** 自动接收命中「仅自动接收收藏设备」（参考 LocalSend QuickSaveMode.paired） */
     autoAcceptedFromFavorite?: boolean;
+    /** 自动接收命中「网页互传上传自动接收」（参考 LocalSend receiveViaLinkAutoAccept） */
+    autoAcceptedFromWebShare?: boolean;
     savedDir: string;
     savedFiles: LanTempSavedFile[];
     error: string;
@@ -319,11 +321,23 @@ export function lanTempWebShareEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempWebShareEnabled === true;
 }
 
+/** 网页互传上传自动接收（参考 LocalSend receiveViaLinkAutoAccept，默认关闭；仅对带网页上传标识且通过 PIN 校验的清单生效）。 */
+export function lanTempWebShareAutoAcceptEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempWebShareAutoAccept === true;
+}
+
+/** 判断本次 prepare-upload 是否命中「网页互传上传自动接收」：需网页互传开启、自动接收开启且请求带 X-Syfe-WebShare: upload。 */
+export function lanTempWebShareUploadShouldAutoAccept(plugin: any, headers: any): boolean {
+    if (!lanTempWebShareEnabled(plugin) || !lanTempWebShareAutoAcceptEnabled(plugin)) return false;
+    const raw = headers?.["x-syfe-webshare"] ?? headers?.["X-Syfe-WebShare"];
+    return String(Array.isArray(raw) ? raw[0] : (raw || "")).trim().toLowerCase() === "upload";
+}
+
 /** 网页互传入口地址（HTTP 主服务端口）；未开启返回空串。mode 指定 ?mode=upload / ?mode=download。 */
 export function lanTempWebShareUrl(plugin: any, mode: "auto" | "upload" | "download" = "auto"): string {
     if (!lanTempWebShareEnabled(plugin)) return "";
     const port = Number(configOf(plugin).lanSyncPort) || 39099;
-    const ip = lanLocalIPv4()[0] || "127.0.0.1";
+    const ip = lanLocalIPv4(plugin)[0] || "127.0.0.1";
     const base = `http://${formatLanHostForUrl(ip)}:${port}`;
     if (mode === "upload") return `${base}/?mode=upload`;
     if (mode === "download") return `${base}/?mode=download`;
@@ -335,7 +349,7 @@ export function lanTempWebShareHttpsUrl(plugin: any): string {
     if (!lanTempWebShareEnabled(plugin)) return "";
     const port = Number(getLocalSendHttpsEndpoint()?.port) || 0;
     if (port <= 0) return "";
-    const ip = lanLocalIPv4()[0] || "127.0.0.1";
+    const ip = lanLocalIPv4(plugin)[0] || "127.0.0.1";
     return `https://${formatLanHostForUrl(ip)}:${port}/`;
 }
 
@@ -868,7 +882,7 @@ export function lanTempConnectionString(plugin: any): string {
     }
     const port = Number(configOf(plugin).lanSyncPort) || 39099;
     const token = String(configOf(plugin).lanTempToken || "").trim();
-    const ip = lanLocalIPv4()[0] || "";
+    const ip = lanLocalIPv4(plugin)[0] || "";
     if (!port || !token || !ip) return "";
     return `syfe-temp://${ip}:${port}?token=${encodeURIComponent(token)}`;
 }
@@ -1071,6 +1085,7 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
         status: state.status,
         autoAccepted: state.autoAccepted,
         autoAcceptedFromFavorite: state.autoAcceptedFromFavorite === true,
+        autoAcceptedFromWebShare: state.autoAcceptedFromWebShare === true,
         savedDir: state.savedDir,
         savedFiles: state.savedFiles.map(f => ({...f})),
         error: state.error,
@@ -1779,13 +1794,12 @@ export async function handleLanTempRequest(
 // 仅在本机显式开始共享下载时声明 download:true 并放行；HTTPS 版本走独立 mTLS 旁路（requestCert + 自签证书校验 + 发现公告指纹固定）。
 
 function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
-    const mobile = isMobileFrontend();
     const identity = tls ? getLocalSendIdentity(plugin) : null;
     return {
         alias: lanDeviceDisplayName(plugin),
         version: "2.2",
-        deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
-        deviceType: mobile ? "mobile" : "desktop",
+        deviceModel: lanDeviceModel(plugin),
+        deviceType: lanDeviceType(plugin),
         fingerprint: identity?.fingerprint || lanLocalDeviceId(),
         download: isLanTempDownloadShareActive(),
     };
@@ -2350,7 +2364,7 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     try {
       resp = await fetch(prepareUrl, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "X-Syfe-WebShare": "upload" },
         body: JSON.stringify({ info: info, files: filesDto })
       });
     } catch (e) {
@@ -2862,11 +2876,13 @@ export async function handleLocalSendRequest(
             v2SenderFingerprint: tlsPeerFp || undefined,
         };
         incomingTransfers.set(sessionId, state);
-        if (lanTempShouldAutoAccept(plugin, senderId)) {
-            const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
+        const webShareUploadAutoAccept = lanTempWebShareUploadShouldAutoAccept(plugin, req?.headers);
+        if (lanTempShouldAutoAccept(plugin, senderId) || webShareUploadAutoAccept) {
+            const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites" && !webShareUploadAutoAccept;
             acceptLanTempTransfer(plugin, sessionId);
             state.autoAccepted = state.status === "accepted" || state.status === "completed";
             state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
+            state.autoAcceptedFromWebShare = state.autoAccepted && webShareUploadAutoAccept;
         }
         emitTempChanged(plugin, sessionId, "offer", state);
 
@@ -4019,8 +4035,8 @@ async function lanTempLocalSendSendPaths(
     const info = {
         alias: lanDeviceDisplayName(sendPlugin),
         version: LOCALSEND_PROTOCOL_VERSION,
-        deviceModel: isMobileFrontend() ? "SiYuan Mobile" : "SiYuan Desktop",
-        deviceType: isMobileFrontend() ? "mobile" : "desktop",
+        deviceModel: lanDeviceModel(sendPlugin),
+        deviceType: lanDeviceType(sendPlugin),
         fingerprint: httpsIdentity?.fingerprint || lanLocalDeviceId(),
         port: httpsIdentity ? httpsEndpoint.port : Math.max(1, Number(configOf(sendPlugin)?.lanSyncPort) || 39099),
         protocol: httpsIdentity ? "https" : "http",

@@ -321,7 +321,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
         local: {
             deviceId: localDeviceId,
             name: lanDeviceDisplayName(plugin),
-            addresses: lanLocalIPv4(),
+            addresses: lanLocalIPv4(plugin),
             discoverySupported: lanDiscoverySupported(),
             discoveryEnabled: discovery.enabled,
             discoveryPort: discovery.port,

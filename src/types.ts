@@ -364,6 +364,9 @@ export interface EditorConfig {
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
     lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
     lanTempWebShareEnabled?: boolean; // 网页互传：浏览器访问本机服务 / 上传/下载页面（参考 LocalSend Web Share，默认关）
+    lanTempWebShareAutoAccept?: boolean; // 网页互传上传自动接收（参考 LocalSend receiveViaLinkAutoAccept，默认关；仅对网页上传清单生效且仍需 PIN）
+    lanTempDeviceType?: string;      // 第三方互传上报设备类型（参考 LocalSend DeviceType：空=按平台；desktop/mobile/web/headless/server）
+    lanTempDeviceModel?: string;     // 第三方互传上报设备型号（参考 LocalSend deviceModel；空=SiYuan Desktop / SiYuan Mobile）
     lanTempLocalSendHttps?: boolean; // LocalSend v2 HTTPS/mTLS 旁路服务（官方客户端默认 HTTPS，默认开）
     lanTempLocalSendHttpsPort?: number; // LocalSend HTTPS/mTLS 旁路监听端口（默认 53317）
     lanTempLocalSendTlsCert?: string; // LocalSend HTTPS 自签证书 PEM（自动生成并持久化）
@@ -416,6 +419,12 @@ export interface EditorConfig {
     lanDiscoveryMulticast?: boolean;
     /** 局域网设备发现 IPv6 组播地址（参考 Syncthing LocalAnnMCAddr；留空 = [ff12::8384]:发现端口；可填 [组播组]:端口） */
     lanDiscoveryMulticastAddr?: string;
+    /** 局域网设备发现在线超时秒（参考 LocalSend discoveryTimeout；默认 20；5~300） */
+    lanDiscoveryTimeoutSec?: number;
+    /** 局域网设备发现网卡白名单（参考 LocalSend networkWhitelist；逗号/分号/换行分隔，支持 192.168.1.*；留空不限制） */
+    lanDiscoveryInterfaceWhitelist?: string;
+    /** 局域网设备发现网卡黑名单（参考 LocalSend networkBlacklist；任一地址命中即忽略该网卡；留空不限制） */
+    lanDiscoveryInterfaceBlacklist?: string;
     /** 局域网同步事件审计日志开关（参考 Syncthing Options.AuditEnabled；默认关；把事件流逐行写入 JSONL，16MB 轮转） */
     lanSyncAuditEnabled?: boolean;
     /** 事件审计日志文件（参考 Syncthing Options.AuditFile；留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间） */
@@ -1028,6 +1037,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempSaveHistory: true,
             lanTempLocalSendCompat: true,
             lanTempWebShareEnabled: false,
+            lanTempWebShareAutoAccept: false,
+            lanTempDeviceType: "",
+            lanTempDeviceModel: "",
             lanTempAutoFinish: false,
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务
@@ -1056,6 +1068,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）
     lanDiscoveryMulticast: true,     // 局域网发现 IPv6 组播默认开启（参考 Syncthing LocalAnnMCAddr）
     lanDiscoveryMulticastAddr: "",   // 空 = [ff12::8384]:发现端口（参考 Syncthing LocalAnnMCAddr）
+    lanDiscoveryTimeoutSec: 20,      // 在线设备超时秒（参考 LocalSend discoveryTimeout）
+    lanDiscoveryInterfaceWhitelist: "", // 发现网卡白名单（参考 LocalSend networkWhitelist；空 = 不限制）
+    lanDiscoveryInterfaceBlacklist: "", // 发现网卡黑名单（参考 LocalSend networkBlacklist；空 = 不限制）
     lanSyncAuditEnabled: false,      // 同步事件审计日志默认关闭（参考 Syncthing AuditEnabled）
     lanSyncAuditFile: "",            // 空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
     lanSyncVerboseLog: false,        // 详细调试日志默认关闭（参考 Syncthing Android PREF_VERBOSE_LOG）

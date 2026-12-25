@@ -35,7 +35,7 @@ import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLan
 import {formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, getLanFolderStatusSnapshots, summarizeLanFolderStatus} from "./lan-sync-folder-status";
 import {listLanSyncNeedSnapshots, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots} from "./lan-sync-need";
 import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncFileIndexBundles, formatLanSyncFileIndexAggregateDetail, formatLanSyncFileIndexReportLines, type LanSyncFileIndexBundle} from "./lan-sync-file-index";
-import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -268,7 +268,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "# 局域网同步诊断报告",
         "",
         `- 生成时间:${new Date().toLocaleString()}`,
-        `- 本机地址:${lanLocalIPv4() || "未检测到"}`,
+        `- 本机地址:${lanLocalIPv4(plugin) || "未检测到"}`,
         `- 版本与平台:${formatLanSystemVersionDetail(versionInfo)}（参考 Syncthing /rest/system/version 与支持包 version-platform.json）`,
         `- 系统路径:${formatLanSystemPathsDetail(systemPaths)}（参考 Syncthing /rest/system/paths）`,
         "",
@@ -310,7 +310,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${getLanDiscoverySettings(plugin).enabled ? "开启" : "关闭"}`,
         `- UDP 端口:${getLanDiscoverySettings(plugin).port}`,
         `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
+        `- 在线设备超时:${getLanDiscoverySettings(plugin).timeoutSec} 秒（参考第三方局域网互传客户端 discoveryTimeout，同时作用于同步发现与互传组播发现）`,
+        `- 发现网卡白名单:${getLanDiscoverySettings(plugin).interfaceWhitelist.join(", ") || "未配置（不限制）"}（参考第三方局域网互传客户端 networkWhitelist）`,
+        `- 发现网卡黑名单:${getLanDiscoverySettings(plugin).interfaceBlacklist.join(", ") || "未配置（不限制）"}（参考第三方局域网互传客户端 networkBlacklist）`,
         `- IPv6 组播发现:${getLanDiscoverySettings(plugin).multicastEnabled ? "开启" : "关闭"} · 地址 ${getLanDiscoverySettings(plugin).multicastAddr}（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go）`,
+        `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
@@ -528,7 +532,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly", "lanTempOverwrite",
     "lanTempCreateChecksums", "lanTempVerifyChecksums", "lanTempSaveHistory",
-    "lanTempLocalSendCompat", "lanTempWebShareEnabled", "lanTempAutoFinish",
+    "lanTempLocalSendCompat", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempAutoFinish",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanDiscoveryMulticast", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
@@ -541,7 +545,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
-    "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryMulticastAddr",
+    "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryTimeoutSec",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
@@ -549,6 +553,8 @@ const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
     "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
+    "lanDiscoveryMulticastAddr", "lanDiscoveryInterfaceWhitelist", "lanDiscoveryInterfaceBlacklist",
+    "lanTempDeviceType", "lanTempDeviceModel",
 ]);
 
 type LanBackupParseResult = {
@@ -867,6 +873,9 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanDiscoveryIntervalSec") {
                 if (n < 1 || n > 300) throw new Error("备份中的设备发现广播间隔必须在 1~300 秒之间");
                 patch[key] = Math.round(n);
+            } else if (key === "lanDiscoveryTimeoutSec") {
+                if (n < 5 || n > 300) throw new Error("备份中的在线设备超时必须在 5~300 秒之间");
+                patch[key] = Math.round(n);
             } else if (key === "lanSyncRunMinBatteryPct") {
                 if (n < 0 || n > 100) throw new Error("备份中的全局最低电量必须在 0~100% 之间");
                 patch[key] = Math.floor(n);
@@ -892,6 +901,20 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
                 throw new Error("备份中的设备发现 IPv6 组播地址无效（应形如 ff12::8384 或 [ff12::8384]:39098）");
             }
             patch[key] = normalizedMulticast;
+        }
+        if (key === "lanDiscoveryInterfaceWhitelist" || key === "lanDiscoveryInterfaceBlacklist") {
+            patch[key] = normalizeLanDiscoveryInterfaceList(patch[key]).join(", ");
+        }
+        if (key === "lanTempDeviceType") {
+            const rawDeviceType = String(patch[key] || "").trim();
+            const normalizedDeviceType = normalizeLanTempDeviceType(rawDeviceType);
+            if (rawDeviceType && !normalizedDeviceType) {
+                throw new Error("备份中的临时传送设备类型无效（只能是空、desktop、mobile、web、headless 或 server）");
+            }
+            patch[key] = normalizedDeviceType;
+        }
+        if (key === "lanTempDeviceModel") {
+            patch[key] = normalizeLanTempDeviceModel(patch[key]);
         }
         if (key === "lanSyncAlwaysLocalNets") {
             patch[key] = normalizeLanAlwaysLocalNets(patch[key]).join(", ");
@@ -1156,6 +1179,12 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
         },
+        discovery: getLanDiscoveryDebug(),
+        temporalDevice: {
+            type: lanDeviceType(plugin),
+            model: lanDeviceModel(plugin),
+            webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
+        },
         concurrency: getLanSyncConcurrencyDebug(),
         resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),
         resolvedProgressIntervalMs: resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec),
@@ -1186,7 +1215,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             maxRecvKbps: l.maxRecvKbps || 0,
             maxRequestKiB: l.maxRequestKiB === undefined ? null : l.maxRequestKiB,
         })),
-        discovery: getLanDiscoverySettings(plugin),
+        discoverySettings: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
         audit: {
             enabled: config.lanSyncAuditEnabled === true,

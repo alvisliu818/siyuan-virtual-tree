@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -440,6 +440,8 @@ import {
     lanTempLocalSendCompatEnabled,
     lanTempWebShareHttpsUrl,
     lanTempWebShareUrl,
+    lanTempWebShareAutoAcceptEnabled,
+    lanTempWebShareUploadShouldAutoAccept,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempPinRequired,
@@ -2307,6 +2309,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncPortInput?: HTMLInputElement;
     private lanSyncListenHostInput?: HTMLInputElement;
     private lanSyncDeviceNameInput?: HTMLInputElement;
+    private lanTempDeviceTypeInput?: HTMLSelectElement;
+    private lanTempDeviceModelInput?: HTMLInputElement;
     private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
     private lanTempReceiveDirInput?: HTMLInputElement;
@@ -2318,6 +2322,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempSaveHistoryInput?: HTMLInputElement;
     private lanTempLocalSendCompatInput?: HTMLInputElement;
     private lanTempWebShareEnabledInput?: HTMLInputElement;
+    private lanTempWebShareAutoAcceptInput?: HTMLInputElement;
     private lanTempLocalSendHttpsInput?: HTMLInputElement;
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
@@ -2365,6 +2370,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
+    private lanDiscoveryTimeoutSecInput?: HTMLInputElement;
+    private lanDiscoveryInterfaceWhitelistInput?: HTMLInputElement | HTMLTextAreaElement;
+    private lanDiscoveryInterfaceBlacklistInput?: HTMLInputElement | HTMLTextAreaElement;
     private lanDiscoveryMulticastInput?: HTMLInputElement;
     private lanDiscoveryMulticastAddrInput?: HTMLInputElement;
     private lanSyncMobileMaxInput?: HTMLSelectElement;
@@ -12680,8 +12688,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             receiveDir: resolveLanTempReceiveDir(this),
             connectionString: lanTempConnectionString(this),
             webShareEnabled: this.config?.lanTempWebShareEnabled === true,
+            webShareAutoAccept: this.config?.lanTempWebShareAutoAccept === true,
             webShareUrl: lanTempWebShareUrl(this),
             webShareHttpsUrl: lanTempWebShareHttpsUrl(this),
+            deviceType: lanDeviceType(this),
+            deviceModel: lanDeviceModel(this),
             supported: lanTempReceiveSupported(),
         };
     }
@@ -14072,6 +14083,111 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (this.config) {
                 this.config.lanTempWebShareEnabled = origWeb;
                 this.config.lanSyncPort = origPort;
+            }
+        }
+    }
+
+    /** 调试/测试：0.6.530 发现超时/网卡白黑名单/设备类型型号/网页上传自动接收与备份字段 */
+    async lanSyncReferenceEnhancements0530ForTest(): Promise<string> {
+        const keys = [
+            "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempDeviceType", "lanTempDeviceModel",
+            "lanDiscoveryTimeoutSec", "lanDiscoveryInterfaceWhitelist", "lanDiscoveryInterfaceBlacklist",
+            "lanDiscoveryMulticastAddr", "lanSyncPort",
+        ] as const;
+        const orig: Record<string, any> = {};
+        for (const key of keys) orig[key] = this.config?.[key];
+        try {
+            const timeoutOk = normalizeLanDiscoveryTimeoutSec(undefined) === 20
+                && normalizeLanDiscoveryTimeoutSec("7") === 7
+                && normalizeLanDiscoveryTimeoutSec(1) === 5
+                && normalizeLanDiscoveryTimeoutSec(999) === 300
+                && normalizeLanDiscoveryTimeoutSec("abc") === 20
+                && normalizeLanDiscoveryTimeoutSec("0") === 20;
+            const listOk = JSON.stringify(normalizeLanDiscoveryInterfaceList("192.168.1.*, 10.0.*;192.168.1.*\nFE80::1")) === JSON.stringify(["192.168.1.*", "10.0.*", "fe80::1"]);
+            const filterOk = isLanInterfaceFilterAllowed(["192.168.1.5", "fe80::1"], "192.168.1.*", "") === true
+                && isLanInterfaceFilterAllowed(["192.168.1.5", "fe80::1"], "192.168.1.*", "fe80:*") === false
+                && isLanInterfaceFilterAllowed(["192.168.1.5", "fe80::1"], "10.0.*", "") === false
+                && isLanInterfaceFilterAllowed(["192.168.1.5", "fe80::1"], "", "192.168.*.*") === false
+                && isLanInterfaceFilterAllowed(["172.17.0.1", "fe80::1"], "*.*.*.*", "") === true
+                && isLanInterfaceFilterAllowed(["192.168.1.5"], "", "") === true;
+            const resolved = resolveLanDiscoverySettings({
+                lanDiscoveryTimeoutSec: 35,
+                lanDiscoveryInterfaceWhitelist: "192.168.1.*, 10.0.*",
+                lanDiscoveryInterfaceBlacklist: "172.17.*",
+            });
+            const resolvedOk = resolved.timeoutSec === 35 && resolved.timeoutMs === 35000
+                && JSON.stringify(resolved.interfaceWhitelist) === JSON.stringify(["192.168.1.*", "10.0.*"])
+                && JSON.stringify(resolved.interfaceBlacklist) === JSON.stringify(["172.17.*"]);
+            const deviceNormalizeOk = normalizeLanTempDeviceType(" SERVER ") === "server"
+                && normalizeLanTempDeviceType("invalid") === ""
+                && normalizeLanTempDeviceType("") === ""
+                && normalizeLanTempDeviceModel("  Home   NAS  ") === "Home NAS";
+            if (this.config) {
+                this.config.lanTempWebShareEnabled = true;
+                this.config.lanTempWebShareAutoAccept = true;
+                this.config.lanTempDeviceType = "headless";
+                this.config.lanTempDeviceModel = "Home NAS";
+                this.config.lanSyncPort = 39330;
+                this.config.lanDiscoveryInterfaceWhitelist = "203.0.113.*";
+                this.config.lanDiscoveryInterfaceBlacklist = "";
+            }
+            const deviceOk = lanDeviceType(this) === "headless"
+                && lanDeviceModel(this) === "Home NAS"
+                && lanDeviceType({config: {}}) === (isMobileFrontend() ? "mobile" : "desktop");
+            const autoAcceptOk = lanTempWebShareAutoAcceptEnabled({config: {}}) === false
+                && lanTempWebShareAutoAcceptEnabled({config: {lanTempWebShareAutoAccept: true}}) === true
+                && lanTempWebShareUploadShouldAutoAccept({config: {lanTempWebShareEnabled: true, lanTempWebShareAutoAccept: true}}, {"x-syfe-webshare": "upload"}) === true
+                && lanTempWebShareUploadShouldAutoAccept({config: {lanTempWebShareEnabled: true, lanTempWebShareAutoAccept: true}}, {}) === false
+                && lanTempWebShareUploadShouldAutoAccept({config: {lanTempWebShareEnabled: false, lanTempWebShareAutoAccept: true}}, {"x-syfe-webshare": "upload"}) === false
+                && lanTempWebShareUploadShouldAutoAccept({config: {lanTempWebShareEnabled: true, lanTempWebShareAutoAccept: false}}, {"x-syfe-webshare": "upload"}) === false;
+            const filteredIps: string[] = lanLocalIPv4(this);
+            const filterRuntimeOk = Array.isArray(filteredIps) && filteredIps.length === 0;
+            const filteredUrl = lanTempWebShareUrl(this);
+            const filteredUrlOk = filteredUrl.startsWith("http://127.0.0.1:39330/");
+            const info = this.lanTempInfo();
+            const infoOk = info.webShareAutoAccept === true && info.deviceType === "headless" && info.deviceModel === "Home NAS";
+            if (this.config) {
+                this.config.lanDiscoveryInterfaceWhitelist = "192.168.1.*, 10.0.*";
+                this.config.lanDiscoveryInterfaceBlacklist = "172.17.*";
+                this.config.lanDiscoveryTimeoutSec = 45;
+                this.config.lanDiscoveryMulticastAddr = "[ff12::8384]:39123";
+                this.config.lanTempDeviceModel = "Home NAS";
+                this.config.lanTempWebShareAutoAccept = true;
+            }
+            const exported = serializeLanSyncConfigBackup(this as any);
+            const exportedCfg = JSON.parse(exported.json).config;
+            const dst: any = {config: {}};
+            await applyLanSyncConfigBackup(dst, exported.json);
+            const imported = dst.config || {};
+            const backupOk = exportedCfg.lanTempWebShareAutoAccept === true
+                && exportedCfg.lanTempDeviceType === "headless"
+                && exportedCfg.lanTempDeviceModel === "Home NAS"
+                && exportedCfg.lanDiscoveryTimeoutSec === 45
+                && exportedCfg.lanDiscoveryInterfaceWhitelist === "192.168.1.*, 10.0.*"
+                && exportedCfg.lanDiscoveryInterfaceBlacklist === "172.17.*"
+                && exportedCfg.lanDiscoveryMulticastAddr === "[ff12::8384]:39123"
+                && imported.lanDiscoveryTimeoutSec === 45
+                && imported.lanDiscoveryInterfaceWhitelist === "192.168.1.*, 10.0.*"
+                && imported.lanDiscoveryInterfaceBlacklist === "172.17.*"
+                && imported.lanDiscoveryMulticastAddr === "[ff12::8384]:39123"
+                && imported.lanTempDeviceType === "headless"
+                && imported.lanTempDeviceModel === "Home NAS"
+                && imported.lanTempWebShareAutoAccept === true;
+            let invalidBackupRejected = false;
+            try {
+                const bad = JSON.parse(exported.json);
+                bad.config.lanDiscoveryTimeoutSec = 3;
+                await applyLanSyncConfigBackup({config: {}} as any, JSON.stringify(bad));
+            } catch {
+                invalidBackupRejected = true;
+            }
+            return JSON.stringify({
+                timeoutOk, listOk, filterOk, resolvedOk, deviceNormalizeOk, deviceOk, autoAcceptOk,
+                filterRuntimeOk, filteredUrl, filteredUrlOk, infoOk, backupOk, invalidBackupRejected,
+            });
+        } finally {
+            if (this.config) {
+                for (const key of keys) (this.config as any)[key] = orig[key];
             }
         }
     }
@@ -19533,6 +19649,32 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncDeviceNameInput.placeholder = "(空 = 用主机名)";
         addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你", this.lanSyncDeviceNameInput);
 
+        this.lanTempDeviceTypeInput = document.createElement("select");
+        this.lanTempDeviceTypeInput.id = "syfe-ls-settings-temp-device-type";
+        this.lanTempDeviceTypeInput.className = "b3-select";
+        for (const [val, label] of [
+            ["", "自动（电脑端 desktop / 移动端 mobile）"],
+            ["desktop", "桌面设备 desktop"],
+            ["mobile", "移动设备 mobile"],
+            ["web", "网页设备 web"],
+            ["headless", "无界面设备 headless"],
+            ["server", "服务器 server"],
+        ]) {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = label;
+            this.lanTempDeviceTypeInput.appendChild(opt);
+        }
+        addRow("lanSync", "临时传送设备类型", "参考第三方局域网互传客户端的 DeviceType 设置：本机在发现公告与 v2 信息接口里上报的设备类型；默认「自动」按平台选择，可手动改为 desktop / mobile / web / headless / server（只影响对方显示与识别，不改变实际传输协议）", this.lanTempDeviceTypeInput);
+
+        this.lanTempDeviceModelInput = document.createElement("input");
+        this.lanTempDeviceModelInput.id = "syfe-ls-settings-temp-device-model";
+        this.lanTempDeviceModelInput.className = "b3-text-field";
+        this.lanTempDeviceModelInput.type = "text";
+        this.lanTempDeviceModelInput.maxLength = 80;
+        this.lanTempDeviceModelInput.placeholder = "(留空 = SiYuan Desktop / SiYuan Mobile)";
+        addRow("lanSync", "临时传送设备型号", "参考第三方局域网互传客户端的 deviceModel 设置：在发现公告与 v2 信息接口里上报的设备型号（最多 80 字符）；留空按平台显示 SiYuan Desktop / SiYuan Mobile；网页互传里的浏览器页面始终上报 Web Browser / web，不受此项影响", this.lanTempDeviceModelInput);
+
         this.lanSyncOverwriteRemoteDevNamesInput = document.createElement("input");
         this.lanSyncOverwriteRemoteDevNamesInput.id = "syfe-ls-settings-overwrite-remote-names";
         this.lanSyncOverwriteRemoteDevNamesInput.type = "checkbox";
@@ -19610,6 +19752,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempWebShareEnabledInput.type = "checkbox";
             this.lanTempWebShareEnabledInput.className = "b3-switch";
             addRow("lanSync", "网页互传（浏览器上传/下载）", "默认关闭：开启后同一局域网设备无需安装客户端，浏览器访问 http://本机IP:服务端口/ 即可上传/下载文件（/i18n.json 提供翻译）；已共享下载时默认进入下载页，否则进入上传页，也可追加 ?mode=upload 或 ?mode=download 强制指定；沿用临时接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史；开启时 HTTPS 旁路允许浏览器免客户端证书访问（需手动信任自签证书）。网页地址与入口也在「局域网临时传送 → 接收文件」里展示", this.lanTempWebShareEnabledInput);
+
+            this.lanTempWebShareAutoAcceptInput = document.createElement("input");
+            this.lanTempWebShareAutoAcceptInput.id = "syfe-ls-settings-temp-webshare-auto-accept";
+            this.lanTempWebShareAutoAcceptInput.type = "checkbox";
+            this.lanTempWebShareAutoAcceptInput.className = "b3-switch";
+            addRow("lanSync", "网页互传上传自动接收", "默认关闭：开启后通过网页上传页提交的文件清单会自动接收，无需在「待确认」列表手动点接受；仍先校验临时接收 PIN，并沿用校验和、同名改名与接收历史（接收记录标注「网页互传」）；普通第三方客户端的自动接收与「仅自动接收收藏设备」逻辑保持不变；关闭时网页上传仍需人工确认", this.lanTempWebShareAutoAcceptInput);
         }
 
         this.lanTempAutoFinishInput = document.createElement("input");
@@ -19710,6 +19858,17 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryIntervalSecInput.placeholder = "默认 5 秒";
         addRow("lanSync", "设备发现广播间隔", "参考 Syncthing 本地发现广播间隔：每隔多少秒广播一次本机同步服务信息（默认 5 秒，范围 1~300 秒）；间隔越短发现越快，网络开销略增", this.lanDiscoveryIntervalSecInput);
 
+        this.lanDiscoveryTimeoutSecInput = document.createElement("input");
+        this.lanDiscoveryTimeoutSecInput.id = "syfe-ls-settings-discovery-timeout";
+        this.lanDiscoveryTimeoutSecInput.type = "number";
+        this.lanDiscoveryTimeoutSecInput.min = "5";
+        this.lanDiscoveryTimeoutSecInput.max = "300";
+        this.lanDiscoveryTimeoutSecInput.step = "1";
+        this.lanDiscoveryTimeoutSecInput.className = "b3-text-field";
+        this.lanDiscoveryTimeoutSecInput.style.width = "120px";
+        this.lanDiscoveryTimeoutSecInput.placeholder = "默认 20 秒";
+        addRow("lanSync", "在线设备超时", "参考第三方局域网互传客户端的发现超时：超过多少秒没收到广播就把设备视为离线（默认 20 秒，范围 5~300 秒）；同时作用于局域网同步发现与第三方互传组播发现的在线设备列表，不影响已缓存的历史设备与收藏", this.lanDiscoveryTimeoutSecInput);
+
         this.lanDiscoveryMulticastInput = document.createElement("input");
         this.lanDiscoveryMulticastInput.id = "syfe-ls-settings-discovery-multicast";
         this.lanDiscoveryMulticastInput.type = "checkbox";
@@ -19723,6 +19882,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanDiscoveryMulticastAddrInput.style.width = "200px";
         this.lanDiscoveryMulticastAddrInput.placeholder = "默认 [ff12::8384]:发现端口";
         addRow("lanSync", "IPv6 组播地址", "参考 Syncthing LocalAnnMCAddr：格式为 IPv6 组播组或 [组播组]:端口，例如 ff12::8384 或 [ff12::8384]:39098；留空跟随设备发现 UDP 端口，组播组必须在 ff00::/8 范围内，自定义端口范围 1024~65535", this.lanDiscoveryMulticastAddrInput);
+
+        this.lanDiscoveryInterfaceWhitelistInput = document.createElement("textarea");
+        this.lanDiscoveryInterfaceWhitelistInput.id = "syfe-ls-settings-discovery-interface-whitelist";
+        this.lanDiscoveryInterfaceWhitelistInput.className = "b3-text-field";
+        this.lanDiscoveryInterfaceWhitelistInput.rows = 2;
+        this.lanDiscoveryInterfaceWhitelistInput.style.width = "360px";
+        this.lanDiscoveryInterfaceWhitelistInput.style.minHeight = "46px";
+        this.lanDiscoveryInterfaceWhitelistInput.spellcheck = false;
+        this.lanDiscoveryInterfaceWhitelistInput.placeholder = "可选：如 192.168.1.*, 10.0.*（逗号/分号/换行分隔）";
+        addRow("lanSync", "发现网卡白名单", "参考第三方局域网互传客户端的 networkWhitelist：留空不限制；填写后只有至少一个地址命中规则的网卡才参与设备发现、地址公告、广播/组播发送与监听（支持 * 通配一个地址段，如 192.168.1.*、*.*.*.*，IPv4/IPv6 均可）；按整张网卡的全部地址匹配；不改变服务端监听地址与局域网判定/限速规则；修改后保存设置立即重启发现服务", this.lanDiscoveryInterfaceWhitelistInput);
+
+        this.lanDiscoveryInterfaceBlacklistInput = document.createElement("textarea");
+        this.lanDiscoveryInterfaceBlacklistInput.id = "syfe-ls-settings-discovery-interface-blacklist";
+        this.lanDiscoveryInterfaceBlacklistInput.className = "b3-text-field";
+        this.lanDiscoveryInterfaceBlacklistInput.rows = 2;
+        this.lanDiscoveryInterfaceBlacklistInput.style.width = "360px";
+        this.lanDiscoveryInterfaceBlacklistInput.style.minHeight = "46px";
+        this.lanDiscoveryInterfaceBlacklistInput.spellcheck = false;
+        this.lanDiscoveryInterfaceBlacklistInput.placeholder = "可选：如 169.254.*, 172.17.*（逗号/分号/换行分隔）";
+        addRow("lanSync", "发现网卡黑名单", "参考第三方局域网互传客户端的 networkBlacklist：留空不限制；网卡的任意一个地址命中规则时整张网卡被排除（支持 * 通配，逗号/分号/换行分隔）；白名单与黑名单同时配置时先满足白名单再排除黑名单；被排除的网卡不会用于连接串/网页互传默认地址、广播/组播公告与组播监听；修改后保存设置立即重启发现服务", this.lanDiscoveryInterfaceBlacklistInput);
 
         this.lanSyncMaxSendKbpsInput = document.createElement("input");
         this.lanSyncMaxSendKbpsInput.id = "syfe-ls-settings-max-send";
@@ -20670,6 +20849,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
         if (this.lanSyncListenHostInput) this.lanSyncListenHostInput.value = normalizeLanSyncListenHost(this.config.lanSyncListenHost);
         if (this.lanSyncDeviceNameInput) this.lanSyncDeviceNameInput.value = this.config.lanSyncDeviceName || "";
+        if (this.lanTempDeviceTypeInput) this.lanTempDeviceTypeInput.value = normalizeLanTempDeviceType(this.config.lanTempDeviceType);
+        if (this.lanTempDeviceModelInput) this.lanTempDeviceModelInput.value = normalizeLanTempDeviceModel(this.config.lanTempDeviceModel);
         if (this.lanSyncOverwriteRemoteDevNamesInput) this.lanSyncOverwriteRemoteDevNamesInput.checked = this.config.lanSyncOverwriteRemoteDevNames === true;
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.lanTempReceiveDirInput) this.lanTempReceiveDirInput.value = this.config.lanTempReceiveDir || "";
@@ -20681,6 +20862,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
         if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
         if (this.lanTempWebShareEnabledInput) this.lanTempWebShareEnabledInput.checked = this.config.lanTempWebShareEnabled === true;
+        if (this.lanTempWebShareAutoAcceptInput) this.lanTempWebShareAutoAcceptInput.checked = this.config.lanTempWebShareAutoAccept === true;
         if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
@@ -20750,6 +20932,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
+        if (this.lanDiscoveryTimeoutSecInput) this.lanDiscoveryTimeoutSecInput.value = String(this.config.lanDiscoveryTimeoutSec ?? 20);
+        if (this.lanDiscoveryInterfaceWhitelistInput) this.lanDiscoveryInterfaceWhitelistInput.value = normalizeLanDiscoveryInterfaceList(this.config.lanDiscoveryInterfaceWhitelist).join(", ");
+        if (this.lanDiscoveryInterfaceBlacklistInput) this.lanDiscoveryInterfaceBlacklistInput.value = normalizeLanDiscoveryInterfaceList(this.config.lanDiscoveryInterfaceBlacklist).join(", ");
         if (this.lanDiscoveryMulticastInput) this.lanDiscoveryMulticastInput.checked = this.config.lanDiscoveryMulticast !== false;
         if (this.lanDiscoveryMulticastAddrInput) this.lanDiscoveryMulticastAddrInput.value = String(this.config.lanDiscoveryMulticastAddr || "");
         if (this.lanSyncMobileMaxInput) this.lanSyncMobileMaxInput.value = String(this.config.lanSyncMobileMaxMb || 20);
@@ -21087,7 +21272,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const port = Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099);
         const token = (this.lanSyncTokenInput?.value || "").trim();
         const listenHost = normalizeLanSyncListenHost(this.lanSyncListenHostInput?.value ?? this.config.lanSyncListenHost);
-        const ips = listenHost !== "0.0.0.0" && listenHost !== "::" ? [listenHost] : lanLocalIPv4();
+        const ips = listenHost !== "0.0.0.0" && listenHost !== "::" ? [listenHost] : lanLocalIPv4(this);
         el.innerHTML = "";
         el.style.display = "flex";
         el.style.flexDirection = "column";
@@ -21112,7 +21297,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             copy.className = "b3-button b3-button--text";
             copy.textContent = "复制连接串";
             copy.addEventListener("click", () => {
-                const text = buildLanConnectionString(port, token, ip);
+                const text = buildLanConnectionString(port, token, ip, this);
                 if (!text) {
                     showMessage("连接串生成失败:缺少地址或端口", 3000, "error");
                     return;
@@ -21131,7 +21316,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             qr.className = "b3-button b3-button--text";
             qr.textContent = "二维码";
             qr.addEventListener("click", () => {
-                const text = buildLanConnectionString(port, token, ip);
+                const text = buildLanConnectionString(port, token, ip, this);
                 if (!text || !token) {
                     showMessage("二维码需要完整连接串:请先保存设置或点「生成新令牌」", 3500, "error");
                     return;
@@ -21551,6 +21736,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
             lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
             lanTempWebShareEnabled: this.lanTempWebShareEnabledInput ? this.lanTempWebShareEnabledInput.checked : this.config.lanTempWebShareEnabled === true,
+            lanTempWebShareAutoAccept: this.lanTempWebShareAutoAcceptInput ? this.lanTempWebShareAutoAcceptInput.checked : this.config.lanTempWebShareAutoAccept === true,
+            lanTempDeviceType: this.lanTempDeviceTypeInput ? normalizeLanTempDeviceType(this.lanTempDeviceTypeInput.value) : normalizeLanTempDeviceType(this.config.lanTempDeviceType),
+            lanTempDeviceModel: this.lanTempDeviceModelInput ? normalizeLanTempDeviceModel(this.lanTempDeviceModelInput.value) : normalizeLanTempDeviceModel(this.config.lanTempDeviceModel),
         lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,
         lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
@@ -21628,6 +21816,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
+            lanDiscoveryTimeoutSec: normalizeLanDiscoveryTimeoutSec(this.lanDiscoveryTimeoutSecInput?.value ?? this.config.lanDiscoveryTimeoutSec),
+            lanDiscoveryInterfaceWhitelist: normalizeLanDiscoveryInterfaceList(this.lanDiscoveryInterfaceWhitelistInput?.value ?? this.config.lanDiscoveryInterfaceWhitelist).join(", "),
+            lanDiscoveryInterfaceBlacklist: normalizeLanDiscoveryInterfaceList(this.lanDiscoveryInterfaceBlacklistInput?.value ?? this.config.lanDiscoveryInterfaceBlacklist).join(", "),
             lanDiscoveryMulticast: this.lanDiscoveryMulticastInput?.checked ?? this.config.lanDiscoveryMulticast !== false,
             lanDiscoveryMulticastAddr: normalizeLanDiscoveryMulticastAddr(this.lanDiscoveryMulticastAddrInput?.value ?? this.config.lanDiscoveryMulticastAddr),
             // 任务列表由「同步任务管理」对话框维护,设置保存时原样保留
