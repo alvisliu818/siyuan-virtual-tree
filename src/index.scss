@@ -26819,6 +26819,22 @@ body.syfe-dock-bars-hidden .layout__dockr {
     }
 }
 
+.syfe-odsync__summary .syfe-odsync__syserr {
+    flex: none;
+    height: 18px;
+    line-height: 18px;
+    padding: 0 4px;
+    font-size: 11px;
+    color: var(--b3-card-error-color);
+    cursor: pointer;
+    border-radius: 3px;
+    background: var(--b3-card-error-background);
+
+    &:hover {
+        text-decoration: underline;
+    }
+}
+
 // ===== 侧边栏 / 对话框「分享收件箱」 =====
 .syfe-sinbox-dock {
     min-height: 0;

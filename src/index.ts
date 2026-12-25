@@ -364,11 +364,11 @@ import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
-import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget} from "./api/lan-sync-stats";
+import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -14312,6 +14312,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     async lanSyncReferenceEnhancements0516ForTest(seedUi = false): Promise<string> {
         const savedServer = getLanConnectionServiceStatus();
         const savedDials = getLanDialStatuses();
+        const savedErrors = getLanSystemErrors();
         let res: any = {};
         try {
             const t0 = 1_800_000_000_000;
@@ -14395,12 +14396,116 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             for (const e of savedDials) {
                 noteLanDialAttempt({target: e.target, ok: e.ok, status: e.status, error: e.error, via: e.via, at: e.at, ms: e.ms});
             }
+            restoreLanSystemErrorsForTest(savedErrors);
         }
         if (seedUi) {
             noteLanDialAttempt({
                 url: "http://192.168.250.250:39099/api/lan-sync/ping", ok: false,
                 error: "connect ECONNREFUSED 192.168.250.250:39099", via: "direct", at: Date.now(), ms: 6,
             });
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：0.6.517 系统错误日志（/rest/system/error）+ 运行判定说明（getRunDecisionExplanation） */
+    async lanSyncReferenceEnhancements0517ForTest(seedUi = false): Promise<string> {
+        const savedErrors = getLanSystemErrors();
+        const savedServer = getLanConnectionServiceStatus();
+        const savedDials = getLanDialStatuses();
+        const win: any = typeof window !== "undefined" ? window : {};
+        const prevMock = win.__syfeLanEnvMock;
+        let res: any = {};
+        try {
+            const t0 = 1_800_000_000_000;
+            resetLanSystemErrorsForTest();
+            noteLanSystemError("服务监听", "EADDRINUSE 端口 39099 被占用", t0);
+            noteLanSystemError("服务监听", "EADDRINUSE 端口 39099 被占用", t0 + 5000);
+            const dup = getLanSystemErrors();
+            noteLanSystemError("同步", "任务「手机」：GET http://192.168.1.8:39099/ping?token=abc123 失败", t0 + 9000);
+            const list = getLanSystemErrors();
+            const systemErrorOk = dup.length === 1 && dup[0].count === 2
+                && dup[0].when === t0 + 5000 && dup[0].when > t0
+                && list.length === 2 && list[1].source === "同步"
+                && !list[1].message.includes("abc123")
+                && list[1].message.includes("token=***")
+                && formatLanSystemErrorLine(list[0], true).includes("×2")
+                && formatLanSystemErrorLine(list[0]).includes("服务监听：EADDRINUSE")
+                && formatLanSystemErrorDetail(list).includes("；")
+                && formatLanSystemErrorDetail([]) === "无系统错误"
+                && getLanSystemErrorCount() === 2;
+
+            noteLanSystemError("设备发现", "IPv4 广播：EADDRINUSE", t0 + 12000);
+            noteLanServerFailed("127.0.0.1", 39100, "端口 39100 监听失败: EADDRINUSE", t0 + 13000);
+            const autoList = getLanSystemErrors();
+            const autoRecordOk = autoList.some(e => e.source === "服务监听" && e.message.includes("39100"))
+                && autoList.some(e => e.source === "设备发现" && e.message.includes("IPv4 广播"))
+                && getLanSystemErrorCount() === 4
+                && clearLanSystemErrors() === 4 && getLanSystemErrorCount() === 0;
+            noteLanSystemError("测试", "仅为测试", t0 + 14000);
+            const restored = getLanSystemErrors();
+            restoreLanSystemErrorsForTest(savedErrors);
+            const restoreOk = restored.length === 1 && getLanSystemErrors().length === savedErrors.length;
+
+            // 运行判定：正向原因（网络/电量/充电）+ 强制模式 + 暂停 + 跳过 + 仅手动
+            win.__syfeLanEnvMock = {online: true, type: "wifi", metered: false, roaming: false, ssid: "Home", charging: true, batteryPct: 80, batterySaving: false, masterSync: true};
+            const baseTask: any = {id: "t-0517", name: "手机", remoteUrl: "http://192.168.1.8:39099", remoteRootId: "r", remoteToken: "x", localRoot: "E:/HOME/Local/siyuan-test-ws", direction: "both", includeRules: "", excludeRules: "", syncWifiOnly: true, minBatteryPct: 30};
+            const cond = await evaluateLanRunConditions(baseTask, {plugin: {config: {}}});
+            const condText = (cond.reasons || []).join(" · ");
+            const chargingCond = await evaluateLanRunConditions({...baseTask, chargingOnly: true}, {plugin: {config: {}}});
+            const chargingText = (chargingCond.reasons || []).join(" · ");
+            const forceStart = await evaluateLanRunConditions(baseTask, {forceMode: "force-start", plugin: {config: {}}});
+            win.__syfeLanEnvMock = {online: true, type: "cellular", metered: true, roaming: false, ssid: "", charging: false, batteryPct: 25, batterySaving: false, masterSync: true};
+            const condFail = await evaluateLanRunConditions(baseTask, {plugin: {config: {}}});
+            const runDecisionOk = cond.ok === true
+                && condText.includes("Wi‑Fi（非计费）") && condText.includes("电量 80%（≥30%）")
+                && chargingCond.ok === true && chargingText.includes("正在充电")
+                && forceStart.ok === true && (forceStart.reasons || []).includes("全局强制启动（忽略运行条件）")
+                && condFail.ok === false && (condFail.reason || "").includes("移动数据")
+                && formatLanRunDecision({paused: true, autoEnabled: true}) === "任务已暂停"
+                && formatLanRunDecision({forceMode: "force-start", autoEnabled: true}) === "全局强制启动（忽略运行条件）"
+                && formatLanRunDecision({forceMode: "force-stop", autoEnabled: true}) === "全局强制停止（不自动/实时同步）"
+                && formatLanRunDecision({autoEnabled: true, conditionSkip: "当前离线"}) === "不满足运行条件（自动/实时同步已跳过）"
+                && formatLanRunDecision({autoEnabled: false, liveEnabled: false}) === "未启用自动/实时同步（仅手动）"
+                && formatLanRunDecision({autoEnabled: true, conditionAllow: condText}) === `允许：${condText}`
+                && formatLanRunDecision({liveEnabled: true}) === "跟随运行条件（等待下次检查）";
+
+            resetLanSystemErrorsForTest();
+            noteLanSystemError("测试", "诊断占位错误 token=secret123", t0 + 15000);
+            const origTasks = this.config?.lanSyncTasks;
+            if (this.config) this.config.lanSyncTasks = JSON.stringify([{...baseTask, autoMinutes: 5}]);
+            let diag = "";
+            try {
+                diag = await buildLanSyncDiagnosticsReport(this as any);
+            } finally {
+                if (this.config) this.config.lanSyncTasks = origTasks;
+            }
+            const diagOk = diag.includes("## 系统错误(1)") && diag.includes("测试：诊断占位错误 token=***")
+                && diag.includes("- 运行判定:") && diag.includes("RunConditionMonitor.getRunDecisionExplanation");
+            let bundleOk = false;
+            try {
+                const bundle = await buildLanSyncSupportBundle(this as any);
+                const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+                const errorsJson = JSON.parse(bundle.files["errors.json"] || "[]");
+                bundleOk = Array.isArray(runtimeJson.systemErrors) && runtimeJson.systemErrors.length >= 1
+                    && runtimeJson.systemErrors.some((e: any) => e.source === "测试")
+                    && Array.isArray(errorsJson) && errorsJson.length >= 1 && errorsJson[0].source === "测试"
+                    && !String(errorsJson[0].message || "").includes("secret123")
+                    && bundle.files["README.txt"].includes("errors.json");
+            } catch { /* 支持包生成失败只影响 bundleOk */ }
+            res = {systemErrorOk, autoRecordOk, restoreOk, runDecisionOk, diagOk, bundleOk};
+        } finally {
+            restoreLanConnectionServiceStatusForTest(savedServer);
+            resetLanDialStatuses();
+            for (const e of savedDials) {
+                noteLanDialAttempt({target: e.target, ok: e.ok, status: e.status, error: e.error, via: e.via, at: e.at, ms: e.ms});
+            }
+            restoreLanSystemErrorsForTest(savedErrors);
+            if (prevMock === undefined) delete win.__syfeLanEnvMock;
+            else win.__syfeLanEnvMock = prevMock;
+        }
+        if (seedUi) {
+            clearLanSystemErrors();
+            noteLanSystemError("测试", "侧栏系统错误角标测试（点击可打开诊断并清除）", Date.now());
         }
         return JSON.stringify(res);
     }

@@ -7,6 +7,7 @@ import {parseLanSharedRoots} from "../utils/lan-shared-roots";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {agentTempReceivers} from "./lan-sync-agent";
 import {recordLanVerbose} from "./lan-sync-events";
+import {noteLanSystemError} from "./lan-sync-stats";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
@@ -1024,6 +1025,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
         socket6 = sock6;
         sock6.on("error", (err: Error) => {
             multicastError = String(err?.message || err);
+            noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
             console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播错误:", multicastError);
         });
         sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
@@ -1055,6 +1057,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
                     joined = 1;
                 } catch (e) {
                     multicastError = `加入 IPv6 组播组失败: ${(e as Error)?.message || e}`;
+                    noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
                     recordLanVerbose("discovery", multicastError);
                 }
             }
@@ -1068,6 +1071,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
         });
     } catch (e) {
         multicastError = String((e as Error)?.message || e);
+        noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
         console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播启动失败:", multicastError);
     }
 }
@@ -1102,6 +1106,7 @@ export function startLanDiscovery(plugin: any): boolean {
         ipv4Error = "";
         sock.on("error", (err: Error) => {
             ipv4Error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 240);
+            noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
             if (!started) {
                 starting = false;
                 try {
@@ -1137,6 +1142,7 @@ export function startLanDiscovery(plugin: any): boolean {
     } catch (e) {
         starting = false;
         ipv4Error = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 240);
+        noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
         console.warn("[siyuan-file-editor] 局域网发现启动失败:", (e as Error)?.message || e);
         return false;
     }

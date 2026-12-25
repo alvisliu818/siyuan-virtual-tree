@@ -31,6 +31,8 @@ import {
     getLanSyncLiveStatus,
     describeLanWatcherIssue,
     getLanRunConditionSkip,
+    getLanRunConditionAllow,
+    formatLanRunDecision,
     getLanSyncForceMode,
     isLanTaskRunning,
     pauseLanSyncTask,
@@ -40,7 +42,7 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
-import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail} from "../api/lan-sync-stats";
+import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, getLanSystemErrors, formatLanSystemErrorDetail} from "../api/lan-sync-stats";
 import {getLanDiscoveryChannelStatus} from "../api/lan-sync-discovery";
 import {LAN_SYNC_HEALTH_EVENT, LAN_SYNC_HEALTH_KEY, getLanFolderHealth, getLanFolderHealthStates, lanFolderHealthLabel, refreshLanFolderHealth, type LanSyncHealthState} from "../api/lan-sync-health";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
@@ -689,6 +691,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 const latestDial = dialStatuses[0];
                 const latestDialText = latestDial ? `${formatLanDialStatusSummary(latestDial)} · ${relativeTime(latestDial.at, showExactTimes)}` : "";
                 const allDialTitle = formatLanDialStatusDetail(dialStatuses, showExactTimes);
+                const systemErrors = getLanSystemErrors();
+                const systemErrorTitle = systemErrors.length
+                    ? `本次运行会话记录的系统错误（参考 Syncthing /rest/system/error，点击打开诊断报告并清除）：${formatLanSystemErrorDetail(systemErrors, showExactTimes)}`
+                    : "";
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
                 const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
@@ -710,6 +716,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                        ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest, showExactTimes)}</span>` : "")}</span>
                        ${netSummary ? `<span class="syfe-odsync__netstat" data-net-stats="1" title="${esc(netDetail)}">${esc(netSummary)}</span>` : ""}
+                       ${systemErrors.length ? `<span class="syfe-odsync__syserr" data-action="diagnostics" data-system-errors="${systemErrors.length}" title="${esc(systemErrorTitle)}">系统错误 ${systemErrors.length}</span>` : ""}
                        <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                        ${linkStore.links.length >= 2 ? renderCompactSelect({
                            className: "syfe-odsync__linkselect",
@@ -868,6 +875,15 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const batchSkips = Array.from(new Set(shownSource.filter(r => r.cls === "skip").map(r => r.path)));
                     bulkSkipPaths.set(t.id, batchSkips);
                     const conditionSkip = liveInfo?.lastConditionSkip || getLanRunConditionSkip(t.id) || "";
+                    const conditionAllow = liveInfo?.lastConditionAllow || getLanRunConditionAllow(t.id) || "";
+                    const runDecision = formatLanRunDecision({
+                        paused: t.paused === true || paused,
+                        forceMode,
+                        autoEnabled: getLanAutoMinutes(plugin, t) > 0,
+                        liveEnabled: t.liveSync === true,
+                        conditionSkip,
+                        conditionAllow,
+                    });
                     const statsSource = drReport?.stats || (useAgentFinal ? agentFinal!.summary?.stats : undefined) || (useHistory ? histRun?.details?.stats : undefined) || st?.summary?.stats;
                     const statsText = summaryStatsText(statsSource);
                     const detail = on ? `
@@ -888,6 +904,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b data-watch-state="${esc(t.id)}" title="${esc([liveInfo?.remoteWsError || liveInfo?.remoteError || "", liveIssue?.title || ""].filter(Boolean).join("\n"))}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
+                            <div class="syfe-odsync__kv"><span>运行判定</span><b data-run-decision="${esc(t.id)}" title="${esc(`自动/实时同步当前判定（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）：${runDecision}${conditionAllow ? `；命中条件：${conditionAllow}` : ""}`)}">${esc(runDecision)}</b></div>
                             ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0), showExactTimes))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">

@@ -377,12 +377,14 @@ export function noteLanServerFailed(host: string, port: number, error: string, a
     serverStartedAt = 0;
     serverLastError = cleanStatusText(error, 300);
     serverLastErrorAt = Math.max(0, Number(at) || 0);
+    noteLanSystemError("服务监听", serverLastError, at);
 }
 
 /** 监听运行期错误：保留 running 状态（由调用方决定是否停止服务），仅记录最近错误。 */
 export function noteLanServerError(error: string, at = Date.now()): void {
     serverLastError = cleanStatusText(error, 300);
     serverLastErrorAt = Math.max(0, Number(at) || 0);
+    noteLanSystemError("服务监听", serverLastError, at);
 }
 
 export function getLanConnectionServiceStatus(): LanConnectionServiceStatus {
@@ -508,4 +510,84 @@ export function formatLanDialStatusDetail(entries: LanDialStatusEntry[], exactTi
         const when = fmtTime(e.at);
         return `${formatLanDialStatusSummary(e)}${when ? ` · ${when}` : ""}`;
     }).join("；");
+}
+
+// ===== 系统错误日志（参考 Syncthing /rest/system/error、/rest/system/error/clear 与
+// 支持包 errors.json：收集服务监听/设备发现/同步失败等运行期错误，内存环形缓冲，
+// 连续相同错误合并计数，需手动清除；不落盘、不包含文件内容或令牌） =====
+
+export interface LanSystemErrorEntry {
+    when: number;
+    source: string;
+    message: string;
+    /** 连续相同错误合并次数（默认 1） */
+    count: number;
+}
+
+const MAX_SYSTEM_ERRORS = 100;
+const systemErrors: LanSystemErrorEntry[] = [];
+
+export function noteLanSystemError(source: string, message: unknown, at = Date.now()): void {
+    const src = cleanStatusText(source, 20) || "同步";
+    // 错误文本可能夹带请求 URL，把查询里的令牌/密码参数脱敏后再入缓冲
+    const msg = cleanStatusText(message, 400).replace(/(^|[\s?&(])((?:token|password|passwd|pwd|secret)=)[^&\s"')]+/gi, "$1$2***");
+    if (!msg) return;
+    const when = Math.max(0, Number(at) || 0);
+    const last = systemErrors[systemErrors.length - 1];
+    if (last && last.source === src && last.message === msg) {
+        last.when = when;
+        last.count = Math.max(1, Number(last.count) || 1) + 1;
+        return;
+    }
+    systemErrors.push({when, source: src, message: msg, count: 1});
+    if (systemErrors.length > MAX_SYSTEM_ERRORS) systemErrors.splice(0, systemErrors.length - MAX_SYSTEM_ERRORS);
+}
+
+export function getLanSystemErrors(): LanSystemErrorEntry[] {
+    return systemErrors.map(e => ({...e}));
+}
+
+export function getLanSystemErrorCount(): number {
+    return systemErrors.length;
+}
+
+export function clearLanSystemErrors(): number {
+    const n = systemErrors.length;
+    systemErrors.length = 0;
+    return n;
+}
+
+/** 测试恢复用：把系统错误缓冲还原为调用前快照。 */
+export function restoreLanSystemErrorsForTest(entries: LanSystemErrorEntry[]): void {
+    systemErrors.length = 0;
+    if (!Array.isArray(entries)) return;
+    for (const e of entries.slice(-MAX_SYSTEM_ERRORS)) {
+        const msg = cleanStatusText(e?.message, 400);
+        if (!msg) continue;
+        systemErrors.push({
+            when: Math.max(0, Number(e?.when) || 0),
+            source: cleanStatusText(e?.source, 20) || "同步",
+            message: msg,
+            count: Math.max(1, Math.floor(Number(e?.count) || 1)),
+        });
+    }
+}
+
+export function resetLanSystemErrorsForTest(): void {
+    systemErrors.length = 0;
+}
+
+/** 单条系统错误：时间 · 来源：消息（连续相同错误 ×N） */
+export function formatLanSystemErrorLine(e: LanSystemErrorEntry, exactTimes = false): string {
+    if (!e) return "";
+    const when = e.when > 0 ? (exactTimes ? new Date(e.when).toLocaleString() : new Date(e.when).toLocaleTimeString()) : "";
+    const count = e.count > 1 ? `（×${e.count}）` : "";
+    return `${when ? `${when} · ` : ""}${e.source || "同步"}：${e.message}${count}`;
+}
+
+/** 多条系统错误单行摘要（最多最近 8 条，按时间倒序之外保持追加顺序） */
+export function formatLanSystemErrorDetail(entries: LanSystemErrorEntry[], exactTimes = false): string {
+    const list = Array.isArray(entries) ? entries.filter(Boolean) : [];
+    if (!list.length) return "无系统错误";
+    return list.slice(-8).map(e => formatLanSystemErrorLine(e, exactTimes)).join("；");
 }

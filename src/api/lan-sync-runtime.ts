@@ -58,6 +58,7 @@ import {detailLog} from "../utils/lan-detail-log";
 import {notifyAgentSynced, resolveLanSyncReconnectIntervalMs} from "./lan-sync-agent";
 import {clearDetailLog, detailEntries} from "../utils/lan-detail-log";
 import {readDaemonInfo} from "../utils/daemon-client";
+import {noteLanSystemError} from "./lan-sync-stats";
 
 type PluginWithConfig = Plugin & {config: any};
 
@@ -621,6 +622,7 @@ export async function runLanSync(
             return report;
         } catch (e) {
             const msg = String((e as Error)?.message || e);
+            noteLanSyncTaskFailure(task, msg);
             publishLanState({
                 taskId: task.id, phase: "error", message: msg, error: msg,
                 startedAt, finishedAt: Date.now(), preview,
@@ -810,6 +812,7 @@ export async function runLanSync(
         return report;
     } catch (e) {
         const msg = String((e as Error)?.message || e);
+        noteLanSyncTaskFailure(task, msg);
         state = {...state, phase: "error", message: msg, error: msg, finishedAt: Date.now()};
         publishLanState(state, true);
         if (historyCollector) await persistLanHistoryDoc(plugin, historyRunId, task.id, historyCollector, options);
@@ -858,6 +861,25 @@ const autoFailures = new Map<string, number>();
 const autoBackoffUntil = new Map<string, number>();
 // 自动同步因运行条件/暂停被跳过的原因（供调试与面板展示）
 const autoConditionSkips = new Map<string, string>();
+// 最近一次运行条件评估通过时命中的正向观察（参考 Android RunConditionMonitor.getRunDecisionExplanation）
+const autoConditionAllows = new Map<string, string>();
+function markLanConditionSkip(taskId: string, reason: string): void {
+    autoConditionSkips.set(taskId, reason);
+    autoConditionAllows.delete(taskId);
+}
+function markLanConditionAllowed(taskId: string, reasons?: string[]): void {
+    autoConditionSkips.delete(taskId);
+    const text = (Array.isArray(reasons) ? reasons : []).map(s => String(s || "").trim()).filter(Boolean).join(" · ");
+    if (text) autoConditionAllows.set(taskId, text);
+    else autoConditionAllows.delete(taskId);
+}
+function noteLanSyncTaskFailure(task: LanSyncTask, message: string): void {
+    const msg = String(message || "").trim();
+    if (!msg) return;
+    // 用户暂停/取消触发的 AbortError 不算系统错误
+    if (/abort|cancel|取消|已暂停/i.test(msg)) return;
+    noteLanSystemError("同步", `任务「${task.name || task.id}」：${msg}`);
+}
 
 // ----- 定时全量重扫（参考 Syncthing RescanIntervalS + folder.Reschedule 随机抖动） -----
 // 即使任务关闭了周期自动同步/实时监听，也能按间隔重新扫描两侧，弥补文件监听遗漏或网络盘无事件。
@@ -1107,6 +1129,8 @@ export function getLanAutoMinutes(plugin: PluginWithConfig | any, task: LanSyncT
 export interface LanRunConditionResult {
     ok: boolean;
     reason?: string;
+    /** 条件满足时命中的正向观察（网络类型/充电/电量等，用于运行判定说明） */
+    reasons?: string[];
 }
 
 export function parseLanWifiWhitelist(raw: string | undefined): string[] {
@@ -1295,10 +1319,10 @@ function evaluateLanTimeWindow(task: LanSyncTask, now: number): LanRunConditionR
     if (!state || !Number.isFinite(state.windowStart) || state.windowStart <= 0 || now < state.windowStart) {
         map[task.id] = {windowStart: now};
         writeLanTimeWindows(map);
-        return {ok: true};
+        return {ok: true, reasons: ["处于定时运行窗口"]};
     }
     const elapsed = now - state.windowStart;
-    if (elapsed < durationMs) return {ok: true};
+    if (elapsed < durationMs) return {ok: true, reasons: ["处于定时运行窗口"]};
     const nextAt = state.windowStart + durationMs + sleepMs;
     if (now < nextAt) {
         const minutes = Math.max(1, Math.ceil((nextAt - now) / 60_000));
@@ -1306,7 +1330,7 @@ function evaluateLanTimeWindow(task: LanSyncTask, now: number): LanRunConditionR
     }
     map[task.id] = {windowStart: now};
     writeLanTimeWindows(map);
-    return {ok: true};
+    return {ok: true, reasons: ["处于定时运行窗口"]};
 }
 
 /**
@@ -1420,6 +1444,7 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
     const now = Date.now();
     const timeWindow = evaluateLanTimeWindow(task, now);
     if (timeWindow && !timeWindow.ok) return timeWindow;
+    const reasons: string[] = [...(timeWindow?.reasons || [])];
     const schedMin = Math.max(0, Number(task.scheduleIntervalMin) || 0);
     const last = Number(task.lastSyncTs) || 0;
     if (schedMin > 0 && last > 0 && now - last < schedMin * 60_000) {
@@ -1469,12 +1494,23 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
             if (!whitelist.includes(ssid)) return {ok: false, reason: `当前 Wi‑Fi「${ssid}」不在白名单`};
         }
     }
+    if (offlineAllowed) {
+        reasons.push("离线（已允许飞行模式）");
+    } else {
+        if (isWifi) reasons.push(metered === true ? "计费 Wi‑Fi" : metered === false ? "Wi‑Fi（非计费）" : "Wi‑Fi");
+        else if (isWired) reasons.push("有线网络");
+        else if (isCellular) reasons.push("移动数据");
+        else if (netType) reasons.push(`网络类型 ${netType}`);
+        if (whitelist.length > 0 && wifiInfo.ssid) reasons.push(`白名单 Wi‑Fi「${wifiInfo.ssid}」`);
+    }
     const chargingOnly = task.chargingOnly === true;
     const batteryOnly = task.batteryOnly === true && !chargingOnly;
     let minPct = Math.max(0, Number(task.minBatteryPct) || 0);
+    let pct: number | undefined;
+    let charging: boolean | undefined;
     if (chargingOnly || batteryOnly || minPct > 0) {
-        let pct: number | undefined = mock.batteryPct !== undefined ? Number(mock.batteryPct) : undefined;
-        let charging: boolean | undefined = mock.charging !== undefined ? !!mock.charging : undefined;
+        pct = mock.batteryPct !== undefined ? Number(mock.batteryPct) : undefined;
+        charging = mock.charging !== undefined ? !!mock.charging : undefined;
         if (pct === undefined || charging === undefined) {
             const snap = await readLanBatterySnapshot();
             if (pct === undefined && snap.pct !== undefined) pct = snap.pct;
@@ -1486,6 +1522,9 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
         if (minPct > 0 && pct !== undefined && charging === false && pct < minPct) {
             return {ok: false, reason: `电量 ${pct}% 低于要求 ${minPct}%`};
         }
+        if (chargingOnly && charging === true) reasons.push("正在充电");
+        if (batteryOnly && charging === false) reasons.push("电池供电");
+        if (minPct > 0 && pct !== undefined) reasons.push(`电量 ${pct}%（≥${minPct}%）`);
     }
     // 参考 Syncthing Android respect_battery_saving / respect_master_sync（可选开关，缺省不阻断旧任务）
     const g = globalThis as any;
@@ -1503,8 +1542,7 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
     if (task.respectMasterSync === true && !masterSync) {
         return {ok: false, reason: "系统已关闭自动同步（总同步开关关闭）"};
     }
-    if (offlineAllowed) return {ok: true};
-    return {ok: true};
+    return {ok: true, reasons};
 }
 
 /**
@@ -1515,17 +1553,20 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
     const forceMode = String(opts?.forceMode || "");
     // 参考 Syncthing Android PREF_BTNSTATE_FORCE_START_STOP：全局强制开关优先于所有条件
     if (forceMode === "force-stop") return {ok: false, reason: "已强制停止自动同步（全局强制停止）"};
-    if (forceMode === "force-start") return {ok: true};
+    if (forceMode === "force-start") return {ok: true, reasons: ["全局强制启动（忽略运行条件）"]};
+    const reasons: string[] = [];
     const plugin = opts?.plugin;
     if (plugin) {
         const pausedLink = pausedLanLinkForTask(plugin.config, task);
         if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 Syncthing DeviceConfiguration.Paused）`};
         const globalCond = await evaluateLanGlobalRunConditions(plugin.config);
         if (!globalCond.ok) return {ok: false, reason: `全局运行条件：${globalCond.reason || "当前不满足"}`};
+        if (globalCond.reasons?.length) reasons.push(`全局条件：${globalCond.reasons.join("、")}`);
     }
     const base = await evaluateLanTaskConditions(task);
     if (!base.ok) return base;
-    if (!plugin) return base;
+    if (base.reasons?.length) reasons.push(...base.reasons);
+    if (!plugin) return {...base, reasons: Array.from(new Set(reasons))};
     const links = matchingLanLinksForTask(plugin.config, task);
     for (const link of links) {
         const cond = link.conditions || {};
@@ -1555,13 +1596,42 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
         };
         const res = await evaluateLanTaskConditions(linkTask);
         if (!res.ok) return {ok: false, reason: `设备「${link.name || link.id}」：${res.reason}`};
+        if (res.reasons?.length) reasons.push(`设备「${link.name || link.id}」：${res.reasons.join("、")}`);
     }
-    return base;
+    return {ok: true, reasons: Array.from(new Set(reasons))};
 }
 
 /** 调试/面板用：读取某任务最近一次自动同步被跳过时的条件原因。 */
 export function getLanRunConditionSkip(taskId: string): string {
     return autoConditionSkips.get(taskId) || "";
+}
+
+/** 调试/面板用：读取某任务最近一次运行条件评估通过时命中的正向条件。 */
+export function getLanRunConditionAllow(taskId: string): string {
+    return autoConditionAllows.get(taskId) || "";
+}
+
+/**
+ * 运行判定说明（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）：
+ * 告诉用户自动/实时同步当前为何运行、为何被跳过或为何不参与自动运行。
+ */
+export function formatLanRunDecision(input: {
+    paused?: boolean;
+    forceMode?: string;
+    autoEnabled?: boolean;
+    liveEnabled?: boolean;
+    conditionSkip?: string;
+    conditionAllow?: string;
+}): string {
+    if (input?.paused) return "任务已暂停";
+    const force = String(input?.forceMode || "");
+    if (force === "force-start") return "全局强制启动（忽略运行条件）";
+    if (force === "force-stop") return "全局强制停止（不自动/实时同步）";
+    const skip = String(input?.conditionSkip || "").trim();
+    if (skip) return "不满足运行条件（自动/实时同步已跳过）";
+    if (!input?.autoEnabled && !input?.liveEnabled) return "未启用自动/实时同步（仅手动）";
+    const allow = String(input?.conditionAllow || "").trim();
+    return allow ? `允许：${allow}` : "跟随运行条件（等待下次检查）";
 }
 
 /** 全局强制启动/停止自动同步（参考 Syncthing Android PREF_BTNSTATE_FORCE_START_STOP）。 */
@@ -1583,11 +1653,14 @@ export async function setLanSyncForceMode(plugin: PluginWithConfig, mode: LanSyn
         void triggerLanSyncAutoNow(plugin, {forceLive: true});
     } else if (next === "force-stop") {
         for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
-            autoConditionSkips.set(task.id, "已强制停止自动同步（全局强制停止）");
+            markLanConditionSkip(task.id, "已强制停止自动同步（全局强制停止）");
         }
     } else {
         for (const task of parseLanSyncTasks(plugin.config?.lanSyncTasks)) {
-            if (autoConditionSkips.get(task.id) === "已强制停止自动同步（全局强制停止）") autoConditionSkips.delete(task.id);
+            if (autoConditionSkips.get(task.id) === "已强制停止自动同步（全局强制停止）") {
+                autoConditionSkips.delete(task.id);
+                autoConditionAllows.delete(task.id);
+            }
         }
     }
     return next;
@@ -1736,21 +1809,23 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
         if (getLanSyncState(task.id)?.phase === "paused") continue;
         const backoffUntil = autoBackoffUntil.get(task.id) || 0;
         if (backoffUntil > now) {
-            autoConditionSkips.set(task.id, `上次同步失败，${Math.max(1, Math.ceil((backoffUntil - now) / 1000))} 秒后重试`);
+            markLanConditionSkip(task.id, `上次同步失败，${Math.max(1, Math.ceil((backoffUntil - now) / 1000))} 秒后重试`);
             continue;
         }
         if (task.paused === true) {
-            autoConditionSkips.set(task.id, "任务已暂停");
+            markLanConditionSkip(task.id, "任务已暂停");
             continue;
         }
+        let allowedReasons: string[] | undefined;
         try {
             const cond = await evaluateLanRunConditions(task, {forceMode: getLanSyncForceMode(plugin), plugin});
             if (!cond.ok) {
-                autoConditionSkips.set(task.id, cond.reason || "同步运行条件不满足");
+                markLanConditionSkip(task.id, cond.reason || "同步运行条件不满足");
                 continue;
             }
+            allowedReasons = cond.reasons;
         } catch { /* 条件探测异常时放行，避免误阻断 */ }
-        autoConditionSkips.delete(task.id);
+        markLanConditionAllowed(task.id, allowedReasons);
         const last = Math.max(Number(task.lastSyncTs) || 0, autoLastTry.get(task.id) || 0);
         if (!isRescan && !opts?.immediate && now - last < minutes * 60_000) continue;
         autoLastTry.set(task.id, now);
@@ -1795,7 +1870,7 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
             const delayMs = resolveLanPullBackoffMs(task, failures);
             autoFailures.set(task.id, failures);
             autoBackoffUntil.set(task.id, Date.now() + delayMs);
-            autoConditionSkips.set(task.id, `上次同步失败，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
+            markLanConditionSkip(task.id, `上次同步失败，${Math.max(1, Math.round(delayMs / 1000))} 秒后重试`);
             if (autoErrLast.get(task.id) !== msg) {
                 autoErrLast.set(task.id, msg);
                 console.error("[siyuan-file-editor] 局域网自动同步失败:", task.name || task.id, e);
@@ -1854,6 +1929,8 @@ interface LiveWatch {
     conditionRetryTimer?: ReturnType<typeof setTimeout> | null;
     /** 最近一次因运行条件被跳过的原因 */
     lastConditionSkip?: string;
+    /** 最近一次运行条件评估通过时命中的正向条件 */
+    lastConditionAllow?: string;
     /** 连续同步失败次数（参考 Syncthing PullerPauseS；成功后清零） */
     failures?: number;
     /** 失败退避截止时间戳；未到点前忽略新触发，到点由 backoffTimer 重试 */
@@ -2040,7 +2117,7 @@ export function describeLanWatcherIssue(
     return {label, detail, title, retryInSec};
 }
 
-export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; rescan: Array<{taskId: string; intervalSec: number; lastAt: number; lastSkipAt: number; nextAt: number; active: boolean}>; errors: Record<string, string>} {
+export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: string; lastEventAt?: number; lastEventPath?: string; lastRunAt?: number; lastError?: string; lastConditionSkip?: string; lastConditionAllow?: string; failures?: number; nextRetryAt?: number; watchError?: string; watchRetryAt?: number; watchRetries?: number; remoteSupported?: boolean; remoteError?: string; remoteLastCheckAt?: number; remoteWsState?: string; remoteWsError?: string; remoteWsLastEventAt?: number; remotePending?: boolean; remotePullAt?: number}>; rescan: Array<{taskId: string; intervalSec: number; lastAt: number; lastSkipAt: number; nextAt: number; active: boolean}>; errors: Record<string, string>} {
     return {
         watched: Array.from(liveWatches.entries()).map(([taskId, live]) => ({
             taskId,
@@ -2050,6 +2127,7 @@ export function getLanSyncLiveStatus(): {watched: Array<{taskId: string; root: s
             lastRunAt: live.lastRunAt,
             lastError: live.lastError,
             lastConditionSkip: live.lastConditionSkip,
+            lastConditionAllow: live.lastConditionAllow,
             failures: live.failures || 0,
             nextRetryAt: live.nextRetryAt || 0,
             watchError: live.watchError,
@@ -2647,15 +2725,17 @@ async function runLiveSync(taskId: string, reason: "local" | "remote" = "local")
         const cond = await evaluateLanRunConditions(task, {forceMode: getLanSyncForceMode(plugin), plugin});
         if (!cond.ok) {
             live.lastConditionSkip = cond.reason || "同步运行条件不满足";
+            live.lastConditionAllow = undefined;
             live.lastError = `运行条件不满足: ${live.lastConditionSkip}`;
-            autoConditionSkips.set(task.id, live.lastConditionSkip);
+            markLanConditionSkip(task.id, live.lastConditionSkip);
             detailLog(task.id, "info", "condition-skip", `实时同步跳过: ${live.lastConditionSkip}`);
             scheduleLanConditionRetry(taskId, live, reason);
             live.running = false;
             return;
         }
         live.lastConditionSkip = undefined;
-        autoConditionSkips.delete(task.id);
+        live.lastConditionAllow = (cond.reasons || []).join(" · ") || undefined;
+        markLanConditionAllowed(task.id, cond.reasons);
     } catch { /* 条件探测失败时放行 */ }
     if (isLanAgentTaskOnline(task) === false) {
         // 设备隧道离线(手机退后台/重连中):记下待同步标记,等设备接入后由版本广播触发

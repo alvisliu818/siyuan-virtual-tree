@@ -22,10 +22,10 @@ import {
     resolveLanSyncMaxConcurrentIncomingMb,
     lanSyncCompletionPercent,
 } from "./lan-sync";
-import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue} from "./lan-sync-runtime";
+import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions, describeLanWatcherIssue, formatLanRunDecision, getLanSyncForceMode, getLanRunConditionSkip, getLanRunConditionAllow} from "./lan-sync-runtime";
 import {listLanRecentChanges, lanRecentActionLabel, lanRecentTypeLabel} from "./lan-sync-recent-changes";
 import {getLanFolderHealthStates, refreshLanFolderHealth} from "./lan-sync-health";
-import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRuntimeStatusDetail, getLanRuntimeStatusSnapshot, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusDetail} from "./lan-sync-stats";
+import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRuntimeStatusDetail, getLanRuntimeStatusSnapshot, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusDetail, getLanSystemErrors, formatLanSystemErrorLine} from "./lan-sync-stats";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
@@ -73,6 +73,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const discoveryChannels = getLanDiscoveryChannelStatus();
     const serverStatus = getLanConnectionServiceStatus();
     const dialStatuses = getLanDialStatuses();
+    const systemErrors = getLanSystemErrors();
     const agent = lanSyncAgentStatus();
     const agentConfig = parseAgentConfig(config.lanSyncAgent);
     let tombstones: Awaited<ReturnType<typeof listLanTombstones>> = [];
@@ -137,6 +138,13 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 最近连接尝试:${formatLanDialStatusDetail(dialStatuses, false)}（参考 Syncthing /rest/system/status lastDialStatus；仅记录最近一次直连/内核代理连接结果）`,
         "- 说明:统计本机本次插件运行会话内的局域网同步 HTTP 请求体/响应体与远端非回环入站数据；不含临时收发与发现广播（参考 Syncthing Android StatusFragment 的上传/下载速率与累计流量）。",
         "",
+        `## 系统错误(${systemErrors.length})`,
+        "",
+        `- 机制:内存环形缓冲最多 100 条，连续相同错误合并计数（×N），需手动清除；参考 Syncthing /rest/system/error、/rest/system/error/clear 与支持包 errors.json`,
+        ...(systemErrors.length
+            ? systemErrors.slice(-100).map(e => `- ${formatLanSystemErrorLine(e, true)}`)
+            : ["- 暂无系统错误。"]),
+        "",
         "## 事件审计",
         "",
         `- 开关:${config.lanSyncAuditEnabled === true ? "开启" : "关闭"}（参考 Syncthing AuditEnabled）`,
@@ -177,6 +185,14 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
             const watchIssue = describeLanWatcherIssue(live);
             const summaryReceiveOnly = Number(summaryStats?.receiveOnlyChangedFiles) || 0;
             const summaryReceiveOnlyDeletes = Number(summaryStats?.receiveOnlyChangedDeletes) || 0;
+            const runDecision = formatLanRunDecision({
+                paused: task.paused === true || state?.phase === "paused",
+                forceMode: getLanSyncForceMode(plugin),
+                autoEnabled: Number(task.autoMinutes) > 0,
+                liveEnabled: task.liveSync === true,
+                conditionSkip: live?.lastConditionSkip || getLanRunConditionSkip(task.id),
+                conditionAllow: live?.lastConditionAllow || getLanRunConditionAllow(task.id),
+            });
             lines.push(
                 `### ${task.name || task.id}`,
                 "",
@@ -190,6 +206,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天) · 失败项:${failedItems.filter(item => item.taskId === task.id).length} 条（参考 Syncthing Failed Items）`,
                 `- 当前:${runStateLabel(state)}`,
+                `- 运行判定:${runDecision}（参考 Syncthing Android RunConditionMonitor.getRunDecisionExplanation）`,
                 `- 最近同步摘要:${summaryStats ? `完成度 ${summaryCompletion}%（参考 Syncthing FolderCompletion / Android LocalCompletion）/ 本机 ${Number(summaryStats.localFiles) || 0} 个 / 对端 ${Number(summaryStats.remoteFiles) || 0} 个 / 需处理 ${Number(summaryStats.needFiles) || 0} 个 / 已同步 ${Number(summaryStats.inSyncFiles) || 0} 个 / 无效文件名 ${Number(summaryStats.invalidFiles) || 0} 个（不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）${summaryReceiveOnly > 0 ? ` / 仅拉取本机变更 ${summaryReceiveOnly} 个 / ${Number(summaryStats.receiveOnlyChangedBytes) || 0} 字节${summaryReceiveOnlyDeletes > 0 ? `（含本机删除 ${summaryReceiveOnlyDeletes} 个）` : ""}（参考 Syncthing FolderSummary.ReceiveOnlyChanged*）` : ""}` : "暂无（无效文件名 0 个，不计入需处理；参考 Syncthing FolderSummary.InvalidFiles）"}`,
                 `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}${watchIssue ? ` · ${watchIssue.label}` : ""}` : "未启动"}`,
                 `${live?.watchError ? `- 本机监听异常:${live.watchError}（第 ${Number(live.watchRetries) || 0} 次重试${live.watchRetryAt ? `，约 ${Math.max(0, Math.ceil((live.watchRetryAt - Date.now()) / 1000))} 秒后重试` : ""}；参考 Syncthing FolderSummary.WatchError）` : ""}`,
@@ -929,6 +946,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         recentEvents: listLanSyncEvents(200),
         recentChanges: listLanRecentChanges().slice(0, 100),
         failedItems,
+        systemErrors: getLanSystemErrors(),
     };
     const readme = [
         "思源虚拟文档树 · 局域网同步诊断支持包",
@@ -938,17 +956,27 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误/系统错误与最近事件）",
+        "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
     ].join("\n");
+    const systemErrors = getLanSystemErrors();
     const files: Record<string, string> = {
         "README.txt": readme,
         "diagnostics.txt": diagnostics,
         "config.redacted.json": JSON.stringify(buildLanSyncRedactedConfig(plugin), null, 2),
         "runtime.json": JSON.stringify(runtime, null, 2),
     };
+    if (systemErrors.length) {
+        files["errors.json"] = JSON.stringify(systemErrors.map(e => ({
+            when: e.when > 0 ? new Date(e.when).toISOString() : "",
+            source: e.source,
+            message: e.message,
+            count: e.count,
+        })), null, 2);
+    }
     const zip = new JSZip();
     for (const [name, text] of Object.entries(files)) zip.file(name, text);
     return {fileName, files, zip};
