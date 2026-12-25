@@ -362,10 +362,11 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
+import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -386,6 +387,7 @@ import {
 import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
+import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -14962,6 +14964,221 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/测试：清理 0.6.520 设备/文件夹统计存储（仅测试窗口使用）。 */
     lanSyncPeerStatsResetForTest(): void {
         resetLanPersistentStatsForTest();
+    }
+
+    /** 调试/测试：0.6.521 远程完成度与总体同步进度（Syncthing /rest/db/completion?device= 与 Android RemoteCompletion） */
+    async lanSyncReferenceEnhancements0521ForTest(seedUi = false): Promise<string> {
+        const savedCompletion = getLanCompletionStoreForTest();
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const t0 = Date.now() - 120_000;
+        let res: any = {};
+        try {
+            resetLanCompletionForTest();
+            const planned = new Map<string, any>([
+                ["push.md", "push"], ["del.md", "deleteRemote"], ["pull.md", "pull"],
+                ["conf-remote.md", "conflict"], ["conf-local.md", "conflict"],
+                ["skip-diff.md", "skip"], ["skip-same.md", "skip"],
+                ["blocked.md", "push"], ["ignored.md", "push"],
+            ]);
+            const choices = new Map<string, any>([["conf-remote.md", "keepRemote"], ["conf-local.md", "keepLocal"]]);
+            const local = {
+                "push.md": {size: 100, mtimeMs: 1000}, "del.md": {size: 0}, "pull.md": {size: 50},
+                "conf-remote.md": {size: 10}, "conf-local.md": {size: 20},
+                "skip-diff.md": {size: 30, mtimeMs: 1000}, "skip-same.md": {size: 40, mtimeMs: 1000},
+                "blocked.md": {size: 70}, "ignored.md": {size: 80},
+            };
+            const remote = {
+                "pull.md": {size: 50}, "conf-remote.md": {size: 10}, "conf-local.md": {size: 20},
+                "skip-diff.md": {size: 31, mtimeMs: 1000}, "skip-same.md": {size: 40, mtimeMs: 1000},
+                "ignored.md": {size: 80},
+            };
+            const previewSet = collectLanRemotePlannedPaths({
+                plannedKinds: planned, planChoices: choices, local, remote,
+                invalidPaths: ["blocked.md"], ignoredPaths: ["ignored.md"], preview: true,
+            });
+            const remotePlanOk = previewSet.length === 4
+                && ["push.md", "del.md", "conf-local.md", "skip-diff.md"].every(p => previewSet.includes(p))
+                && !previewSet.includes("conf-remote.md") && !previewSet.includes("pull.md")
+                && !previewSet.includes("ignored.md") && !previewSet.includes("blocked.md");
+            const doneSet = collectLanRemotePlannedPaths({
+                plannedKinds: planned, planChoices: choices, local, remote,
+                invalidPaths: ["blocked.md"], ignoredPaths: ["ignored.md"],
+                donePaths: ["push.md", "del.md"], preview: false,
+            });
+            const doneOk = doneSet.length === 2 && doneSet.includes("conf-local.md") && doneSet.includes("skip-diff.md");
+            const stats = computeLanSyncSummaryStats(
+                {a: {size: 100}, b: {size: 300}, c: {size: 50}},
+                {a: {size: 100}, b: {size: 200}},
+                ["b", "c"], 0, undefined, undefined, undefined, ["b"],
+            );
+            const statsOk = stats.completion === 22 && stats.remoteCompletion === 33
+                && stats.remoteNeedFiles === 1 && stats.remoteNeedBytes === 300;
+            const reportText = formatLanSyncReport({
+                stats, pushed: ["b"], pulled: ["c"], deletedRemote: [], deletedLocal: [], remoteDeleted: [],
+                conflicts: [], conflictCopies: [], skipped: [], plan: [],
+            } as any);
+            const formatOk = reportText.includes("完成度 22%")
+                && reportText.includes("对端完成度 33%")
+                && reportText.includes("对端还需 1 个/300B");
+            // 存储与 Android 口径：设备完成度忽略 0%/100%，还需字节/文件按未暂停任务累加
+            const rec1 = recordLanTaskCompletion({
+                taskId: "t1-0521", taskName: "手机同步", deviceId: "dev-phone-0521", deviceName: "Pixel 9",
+                completion: 60, needFiles: 2, needBytes: 1500, localCompletion: 80,
+                globalFiles: 5, globalBytes: 3000, preview: false, updatedAt: t0,
+            });
+            recordLanTaskCompletion({
+                taskId: "t2-0521", taskName: "电脑同步", deviceId: "dev-phone-0521", deviceName: "Pixel 9",
+                completion: 100, needFiles: 0, needBytes: 0, localCompletion: 100, updatedAt: t0 + 1000,
+            });
+            recordLanTaskCompletion({
+                taskId: "t3-0521", taskName: "异常任务", deviceId: "dev-phone-0521", deviceName: "Pixel 9",
+                completion: 0, needFiles: 0, needBytes: 0, localCompletion: 50, updatedAt: t0 + 2000,
+            });
+            const devSummary = getLanDeviceCompletionSummary("dev-phone-0521");
+            const storeOk = !!rec1 && !!devSummary && devSummary.completion === 60
+                && devSummary.needFiles === 2 && devSummary.needBytes === 1500
+                && devSummary.taskCount === 3 && devSummary.syncing === true;
+            const devPaused = getLanDeviceCompletionSummary("dev-phone-0521", {pausedTaskIds: ["t1-0521"]});
+            const pausedOk = !!devPaused && devPaused.completion === 100
+                && devPaused.needFiles === 0 && devPaused.needBytes === 0 && devPaused.syncing === false;
+            const localTotal = getLanLocalTotalCompletion();
+            const total = getLanTotalSyncCompletion({connectedDeviceIds: ["dev-phone-0521"]});
+            const summaryOk = localTotal.completion === 65 && total.localCompletion === 65
+                && total.remoteCompletion === 60 && total.overall === 62 && total.connectedDeviceCount === 1;
+            const totalOff = getLanTotalSyncCompletion({connectedDeviceIds: []});
+            const offlineOk = totalOff.overall === -1 && totalOff.remoteCompletion === -1 && totalOff.localCompletion === 65;
+            const formatLineOk = formatLanDeviceCompletionBrief(devSummary).includes("对端完成度 60%")
+                && formatLanDeviceCompletionBrief(devSummary).includes("还需 2 个/1.5 KB")
+                && formatLanDeviceCompletionBrief(devSummary).includes("3 个任务")
+                && formatLanTaskCompletionLine(rec1!, {exactTimes: true}).includes("对端完成度 60%")
+                && formatLanCompletionSummaryDetail(total).includes("总体 62%")
+                && formatLanCompletionSummaryDetail(total).includes("对端 60%");
+            flushLanPersistentStats();
+            const raw = localStorage.getItem("syfe-lan-sync-completion") || "";
+            const persistedOk = raw.includes("dev-phone-0521") && raw.includes("t1-0521")
+                && raw.includes("Pixel 9") && raw.includes("手机同步");
+            // 预览记录集成：agent 根解析对端设备 ID 并写入对端完成度
+            resetLanCompletionForTest();
+            const fakeTask: any = {
+                id: "task-0521", name: "手机同步", remoteUrl: "", remoteRootId: "agent:dev-agent-0521:root-0521", direction: "both",
+            };
+            await recordLanSyncRun(this as any, fakeTask, {
+                startedAt: t0, preview: true, trigger: "plan", phase: "done", message: "预览完成",
+                report: {
+                    stats, pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [],
+                    conflicts: [], conflictCopies: [], skipped: [], plan: [],
+                } as any,
+            });
+            const taskRecs = getLanTaskCompletionRecords("task-0521");
+            const runOk = taskRecs.length === 1 && taskRecs[0].deviceId === "dev-agent-0521"
+                && taskRecs[0].completion === 33 && taskRecs[0].needFiles === 1 && taskRecs[0].needBytes === 300
+                && taskRecs[0].localCompletion === 22 && taskRecs[0].preview === true
+                && getLatestLanTaskCompletion("task-0521")?.taskId === "task-0521";
+            // 上限剪枝
+            resetLanCompletionForTest();
+            for (let i = 0; i < LAN_COMPLETION_MAX_ENTRIES + 5; i++) {
+                recordLanTaskCompletion({
+                    taskId: `t-cap-${i}`, taskName: `任务${i}`, deviceId: `dev-cap-${i % 10}`,
+                    deviceName: `设备${i % 10}`, completion: i % 100, needFiles: 1, needBytes: 10,
+                    updatedAt: t0 + 100_000 + i,
+                });
+            }
+            const capOk = getLanCompletionRecords().length === LAN_COMPLETION_MAX_ENTRIES;
+            // 诊断报告与支持包
+            resetLanCompletionForTest();
+            recordLanTaskCompletion({
+                taskId: "task-0521", taskName: "手机同步", deviceId: "dev-phone-0521", deviceName: "Pixel 9",
+                completion: 60, needFiles: 2, needBytes: 1500, localCompletion: 80,
+                globalFiles: 5, globalBytes: 3000, preview: false, updatedAt: t0 + 5000,
+            });
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("对端完成度与总体同步进度:总体 70% · 本机 80% · 对端 60%（1 台已记录设备，1 个未完成任务）")
+                && diag.includes("## 对端完成度与总体同步进度(1 条记录)")
+                && diag.includes("Pixel 9 · 手机同步: 对端完成度 60%")
+                && diag.includes("还需 2 个/1.5 KB")
+                && diag.includes("/rest/db/completion?device=")
+                && diag.includes("getTotalSyncCompletion");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const compJson = JSON.parse(bundle.files["completion.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const bundleOk = compJson.records?.length === 1
+                && compJson.records?.[0]?.completion === 60
+                && compJson.devices?.[0]?.deviceId === "dev-phone-0521"
+                && compJson.devices?.[0]?.completion === 60
+                && runtimeJson.completion?.overall === 70
+                && runtimeJson.completionDevices?.[0]?.completion === 60
+                && runtimeJson.completionRecords?.[0]?.needBytes === 1500
+                && readme.includes("completion.json");
+            res = {remotePlanOk, doneOk, statsOk, formatOk, storeOk, pausedOk, summaryOk, offlineOk, formatLineOk, persistedOk, runOk, capOk, diagOk, bundleOk};
+        } finally {
+            restoreLanCompletionForTest(savedCompletion);
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            resetLanCompletionForTest();
+            const now = Date.now();
+            const cfg = (this as any).config || ((this as any).config = {});
+            const saved: any = (window as any).__syfeTest0521Saved || {__saved: true};
+            if (saved.tasksRaw === undefined) saved.tasksRaw = cfg.lanSyncTasks;
+            if (saved.linksRaw === undefined) saved.linksRaw = cfg.lanLinks;
+            try {
+                addLanTempFavorite({
+                    deviceId: "dev-ui-phone-0521", senderId: "", name: "Pixel 9",
+                    address: "192.168.137.25", port: 39199, tempToken: "tk-ui-0521",
+                    pinRequired: false, lastSeen: now - 5000,
+                });
+                saved.addedFavorite = true;
+            } catch { /* 忽略 */ }
+            try {
+                const store = parseLanLinks("");
+                const link = addLink(store, "server", {
+                    url: "http://192.168.137.25:39199", token: "tk-ui-0521", port: 39199,
+                    deviceId: "dev-ui-phone-0521", deviceName: "Pixel 9",
+                });
+                store.activeId = link.id;
+                cfg.lanLinks = serializeLanLinks(store);
+            } catch { /* 忽略 */ }
+            const existing = parseLanSyncTasks(cfg.lanSyncTasks);
+            if (!existing.some(t => t.id === "task-ui-0521")) {
+                existing.push({
+                    id: "task-ui-0521", name: "手机同步",
+                    localRoot: "E:\\HOME\\Local\\siyuan-test-ws\\data\\assets",
+                    localRootDesktop: "E:\\HOME\\Local\\siyuan-test-ws\\data\\assets",
+                    localRootMobile: "", remoteUrl: "", remoteRootId: "agent:dev-ui-phone-0521:root-ui-0521",
+                    remoteToken: "", direction: "both", group: "", includeRules: "", excludeRules: "",
+                    ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                } as any);
+            }
+            try { await saveLanSyncTasks(this as any, existing); } catch { /* 忽略 */ }
+            recordLanTaskCompletion({
+                taskId: "task-ui-0521", taskName: "手机同步", deviceId: "dev-ui-phone-0521", deviceName: "Pixel 9",
+                completion: 64, needFiles: 2, needBytes: 2048000, localCompletion: 100,
+                globalFiles: 12, globalBytes: 8192000, preview: false, updatedAt: now - 4000,
+            });
+            recordLanFolderStatsFromReport({id: "task-ui-0521", name: "手机同步"}, {pulled: ["Tine/a.md"], pushed: ["Tine/b.md"]}, {startedAt: now - 60_000, finishedAt: now - 4000, phase: "done"});
+            flushLanPersistentStats();
+            (window as any).__syfeTest0521Saved = saved;
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.521 对端完成度存储并恢复 UI 测试种子配置（仅测试窗口使用）。 */
+    async lanSyncCompletionResetForTest(): Promise<void> {
+        resetLanCompletionForTest();
+        const saved: any = (window as any).__syfeTest0521Saved;
+        if (!saved || !saved.__saved) return;
+        try {
+            if (saved.addedFavorite) removeLanTempFavorite("dev-ui-phone-0521");
+        } catch { /* 忽略 */ }
+        try {
+            const cfg = (this as any).config || ((this as any).config = {});
+            cfg.lanLinks = saved.linksRaw;
+            await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
+        } catch { /* 忽略 */ }
+        delete (window as any).__syfeTest0521Saved;
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

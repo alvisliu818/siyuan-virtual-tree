@@ -3,9 +3,10 @@
 // 不写访问令牌。预览(计划生成)不写入,避免把只读扫描混进同步历史。
 import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
-import {lanSyncCompletionPercent} from "./lan-sync";
+import {lanSyncCompletionPercent, resolveLanTaskPeerIdentity} from "./lan-sync";
 import {recordLanRecentChangesFromReport} from "./lan-sync-recent-changes";
 import {recordLanFolderScan, recordLanFolderStatsFromReport} from "./lan-sync-peer-stats";
+import {recordLanTaskCompletion} from "./lan-sync-completion";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -105,6 +106,12 @@ function capStats(raw: unknown): LanSyncSummaryStats | undefined {
     const completion = Number.isFinite(completionRaw) && s.completion !== undefined && s.completion !== null
         ? Math.max(0, Math.min(100, Math.floor(completionRaw)))
         : lanSyncCompletionPercent(inSyncBytes + needBytes, needBytes, needFiles);
+    const hasRemote = s.remoteCompletion !== undefined && s.remoteCompletion !== null && Number.isFinite(Number(s.remoteCompletion));
+    const remoteNeedFiles = num(s.remoteNeedFiles);
+    const remoteNeedBytes = num(s.remoteNeedBytes);
+    const remoteCompletion = hasRemote
+        ? Math.max(0, Math.min(100, Math.floor(Number(s.remoteCompletion))))
+        : undefined;
     return {
         localFiles: num(s.localFiles),
         localBytes: num(s.localBytes),
@@ -121,6 +128,7 @@ function capStats(raw: unknown): LanSyncSummaryStats | undefined {
         receiveOnlyChangedDeletes: num(s.receiveOnlyChangedDeletes),
         receiveOnlyChangedBytes: num(s.receiveOnlyChangedBytes),
         completion,
+        ...(hasRemote ? {remoteNeedFiles, remoteNeedBytes, remoteCompletion} : {}),
     };
 }
 
@@ -233,6 +241,7 @@ export async function recordLanSyncRun(
             try {
                 recordLanFolderScan(task, Date.now());
             } catch { /* 统计写入失败不影响预览 */ }
+            recordLanRunRemoteCompletion(task, input.report, true, Date.now());
         }
         return;
     }
@@ -298,6 +307,40 @@ export async function recordLanSyncRun(
         });
     } catch {
         /* 持久化文件夹统计写入失败不影响同步记录 */
+    }
+    recordLanRunRemoteCompletion(task, report, false, finishedAt);
+}
+
+/**
+ * 记录一轮预览/同步后的对端完成度快照（参考 Syncthing /rest/db/completion?device= 与
+ * Syncthing Android RemoteCompletionInfo）。对端身份解析复用设备统计的 resolveLanTaskPeerIdentity。
+ */
+function recordLanRunRemoteCompletion(task: LanSyncTask, report: LanSyncReport | undefined, preview: boolean, finishedAt: number): void {
+    try {
+        const stats = report?.stats;
+        if (!stats || stats.remoteCompletion === undefined || stats.remoteCompletion === null) return;
+        if (!Number.isFinite(Number(stats.remoteCompletion))) return;
+        const peer = resolveLanTaskPeerIdentity(task);
+        if (!peer) return;
+        const globalFiles = Math.max(0, Math.floor(Number(stats.inSyncFiles) || 0)) + Math.max(0, Math.floor(Number(stats.needFiles) || 0));
+        const globalBytes = Math.max(0, Math.floor(Number(stats.inSyncBytes) || 0)) + Math.max(0, Math.floor(Number(stats.needBytes) || 0));
+        recordLanTaskCompletion({
+            taskId: task.id,
+            taskName: task.name || task.id,
+            deviceId: peer.deviceId,
+            deviceName: peer.deviceName || peer.address,
+            completion: Number(stats.remoteCompletion),
+            needFiles: Number(stats.remoteNeedFiles) || 0,
+            needBytes: Number(stats.remoteNeedBytes) || 0,
+            localCompletion: Number(stats.completion) || 0,
+            globalFiles,
+            globalBytes,
+            paused: (task as any).paused === true,
+            preview,
+            updatedAt: finishedAt,
+        });
+    } catch {
+        /* 持久化对端完成度失败不影响同步记录 */
     }
 }
 

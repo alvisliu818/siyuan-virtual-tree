@@ -44,7 +44,8 @@ import {
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
 import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, getLanSystemErrors, formatLanSystemErrorDetail} from "../api/lan-sync-stats";
 import {getLanFolderStatsForTask, formatLanFolderStatsBrief} from "../api/lan-sync-peer-stats";
-import {getLanDiscoveryChannelStatus} from "../api/lan-sync-discovery";
+import {getLanTotalSyncCompletion, formatLanCompletionSummaryDetail, LAN_COMPLETION_EVENT} from "../api/lan-sync-completion";
+import {getLanDiscoveryChannelStatus, listLanPeers} from "../api/lan-sync-discovery";
 import {LAN_SYNC_HEALTH_EVENT, LAN_SYNC_HEALTH_KEY, getLanFolderHealth, getLanFolderHealthStates, lanFolderHealthLabel, refreshLanFolderHealth, type LanSyncHealthState} from "../api/lan-sync-health";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
@@ -101,6 +102,7 @@ interface LanSyncDockInstance {
     _changeHandler?: (e: Event) => void;
     _stateHandler?: () => void;
     _healthHandler?: () => void;
+    _completionHandler?: () => void;
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
     _renderTimer?: number;
@@ -313,7 +315,14 @@ function summaryStatsText(s: any): string {
         : (inSyncBytes + needBytes > 0 ? Math.floor((inSyncBytes / (inSyncBytes + needBytes)) * 100) : 100);
     const receiveOnly = n("receiveOnlyChangedFiles");
     const receiveOnlyDeletes = n("receiveOnlyChangedDeletes");
-    return `完成度 ${completion}% · 本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}${invalid ? ` · 无效文件名 ${invalid} 个 / ${bytes("invalidBytes")}（不计入需处理）` : ""}${receiveOnly ? ` · 仅拉取本机变更 ${receiveOnly} 个 / ${bytes("receiveOnlyChangedBytes")}${receiveOnlyDeletes ? `（含删除 ${receiveOnlyDeletes} 个）` : ""}` : ""}`;
+    const hasRemote = s.remoteCompletion !== undefined && s.remoteCompletion !== null && Number.isFinite(Number(s.remoteCompletion));
+    const remoteCompletion = hasRemote ? Math.max(0, Math.min(100, Math.floor(Number(s.remoteCompletion)))) : 100;
+    const remoteNeedFiles = n("remoteNeedFiles");
+    const remoteNeedBytes = n("remoteNeedBytes");
+    const remotePart = hasRemote
+        ? ` · 对端完成度 ${remoteCompletion}%${remoteNeedFiles || remoteNeedBytes ? `（对端还需 ${remoteNeedFiles} 个 / ${bytes("remoteNeedBytes")}）` : ""}`
+        : "";
+    return `完成度 ${completion}%${remotePart} · 本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}${invalid ? ` · 无效文件名 ${invalid} 个 / ${bytes("invalidBytes")}（不计入需处理）` : ""}${receiveOnly ? ` · 仅拉取本机变更 ${receiveOnly} 个 / ${bytes("receiveOnlyChangedBytes")}${receiveOnlyDeletes ? `（含删除 ${receiveOnlyDeletes} 个）` : ""}` : ""}`;
 }
 
 /** 一轮同步的条数摘要(推送 12 · 拉取 3 · 跳过 5…) */
@@ -699,10 +708,22 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
                 const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
+                const onlineDeviceIds = new Set<string>();
+                try {
+                    for (const peer of listLanPeers()) {
+                        if (peer?.deviceId) onlineDeviceIds.add(peer.deviceId);
+                        if (peer?.tempSenderId) onlineDeviceIds.add(peer.tempSenderId);
+                    }
+                } catch { /* 发现列表不可用时仅按已记录设备统计 */ }
+                if (activeLink?.deviceId) onlineDeviceIds.add(String(activeLink.deviceId));
+                const pausedTaskIds = new Set(tasks.filter(t => t.paused === true).map(t => t.id));
+                const totalCompletion = getLanTotalSyncCompletion({connectedDeviceIds: onlineDeviceIds, pausedTaskIds});
+                const totalCompletionDetail = totalCompletion.overall >= 0 ? formatLanCompletionSummaryDetail(totalCompletion) : "";
                 const forceMode = getLanSyncForceMode(plugin);
                 const forceLabel = forceMode === "force-start" ? "强制启动" : (forceMode === "force-stop" ? "强制停止" : "");
                 const summaryText = [
                     `${tasks.length} 个任务`,
+                    totalCompletionDetail ? `总体完成度 ${totalCompletion.overall}%` : "",
                     auto ? `自动 ${auto}` : "",
                     live ? `实时 ${live}` : "",
                     forceLabel ? `全局${forceLabel}` : "",
@@ -712,6 +733,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 // 选择回调/关闭后下一轮重绘再更新摘要。
                 if (!isCompactSelectMenuOpen(summaryEl)) {
                     summaryEl.innerHTML = `<span class="syfe-odsync__summarytext" title="${esc(summaryText)}">${tasks.length} 个任务
+                       ${totalCompletion.overall >= 0 ? `<span class="syfe-odsync__completion" data-total-completion="${totalCompletion.overall}" title="${esc(`总体同步进度（参考 Syncthing Android getTotalSyncCompletion）：${totalCompletionDetail}`)}">· 总体完成度 ${totalCompletion.overall}%</span>` : ""}
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
@@ -1581,6 +1603,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             this._healthHandler = healthHandler;
             this._health = getLanFolderHealthStates();
             window.addEventListener(LAN_SYNC_HEALTH_EVENT, healthHandler);
+            const completionHandler = (): void => scheduleRender();
+            this._completionHandler = completionHandler;
+            window.addEventListener(LAN_COMPLETION_EVENT, completionHandler);
 
             const storageHandler = (e: StorageEvent): void => {
                 if (!e.key || e.key === LAN_SYNC_STATE_KEY) {
@@ -1661,6 +1686,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
             if (this._stateHandler) window.removeEventListener(LAN_SYNC_STATE_EVENT, this._stateHandler);
             if (this._healthHandler) window.removeEventListener(LAN_SYNC_HEALTH_EVENT, this._healthHandler);
+            if (this._completionHandler) window.removeEventListener(LAN_COMPLETION_EVENT, this._completionHandler);
             if (this._storageHandler) window.removeEventListener("storage", this._storageHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._renderTimer) clearTimeout(this._renderTimer);

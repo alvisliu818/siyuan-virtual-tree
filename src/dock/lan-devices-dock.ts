@@ -3,7 +3,7 @@
 import {showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {LAN_DEVICES_DOCK_TYPE} from "../constants";
-import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
+import {isLanSyncServerRunning, lanSyncServerPort, parseLanSyncTasks} from "../api/lan-sync";
 import {
     formatLanHostForUrl,
     getLanDiscoverySettings,
@@ -29,6 +29,7 @@ import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {openLanSyncPendingDialog} from "../components/lan-sync-pending-dialog";
 import {LAN_PENDING_ACCESS_EVENT, summarizeLanPendingAccess} from "../api/lan-sync-pending";
 import {getLanDeviceStatsSnapshot, formatLanDeviceStatsBrief, LAN_PEER_STATS_EVENT} from "../api/lan-sync-peer-stats";
+import {getLanDeviceCompletionSummary, formatLanDeviceCompletionBrief, LAN_COMPLETION_EVENT} from "../api/lan-sync-completion";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网设备」专属图标：中心节点连向四周设备节点，表示局域网设备发现。
@@ -56,6 +57,7 @@ interface LanDevicesDockInstance {
     _clickHandler?: (e: MouseEvent) => void;
     _pendingHandler?: () => void;
     _statsHandler?: () => void;
+    _completionHandler?: () => void;
     _timer?: number;
     _scanTimers?: number[];
     _toolbar?: PanelToolbarHandle;
@@ -95,6 +97,8 @@ export interface LanDevicesPeerView {
     tempConnectionString: string;
     /** 持久化设备统计摘要（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数 */
     statsText?: string;
+    /** 对端完成度摘要（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion） */
+    completionText?: string;
 }
 
 /** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
@@ -108,6 +112,7 @@ export interface LanDevicesRecentPeerView {
     ageMs: number;
     favorite: boolean;
     statsText?: string;
+    completionText?: string;
 }
 
 /** 收藏设备（参考 LocalSend FavoriteDevice；在线时优先用实时地址/令牌，离线时用保存的令牌直达）。 */
@@ -125,6 +130,7 @@ export interface LanDevicesFavoriteView {
     lastSeen: number;
     ageMs: number;
     statsText?: string;
+    completionText?: string;
 }
 
 export interface LanDevicesSnapshot {
@@ -152,6 +158,22 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const statsTextFor = (deviceId: string, senderId = ""): string => {
         const entry = statsById.get(deviceId) || (senderId ? statsById.get(senderId) : undefined);
         return formatLanDeviceStatsBrief(entry, {now});
+    };
+    let pausedTaskIds: string[] = [];
+    try {
+        pausedTaskIds = parseLanSyncTasks(plugin?.config?.lanSyncTasks).filter(t => t.paused === true).map(t => t.id);
+    } catch { /* 配置异常时按未暂停处理 */ }
+    const completionTextFor = (deviceId: string, senderId = "", address = "", port = 0): string => {
+        const candidates = [
+            deviceId,
+            senderId,
+            address && port > 0 ? `addr:${address}:${port}` : "",
+        ].filter(Boolean);
+        for (const id of candidates) {
+            const summary = getLanDeviceCompletionSummary(id, {pausedTaskIds});
+            if (summary) return formatLanDeviceCompletionBrief(summary);
+        }
+        return "";
     };
     const rawPeers = listLanPeers();
     const peers = rawPeers.map(peer => {
@@ -181,6 +203,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             baseUrl,
             tempConnectionString: peerTempConnection(peer),
             statsText: statsTextFor(peer.deviceId, tempSenderId),
+            completionText: completionTextFor(peer.deviceId, tempSenderId, peer.address || "", peer.port || 0),
         };
     });
     const localDeviceId = lanLocalDeviceId();
@@ -197,6 +220,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             ageMs: Math.max(0, now - peer.lastSeen),
             favorite: isLanTempFavorite(peer.deviceId),
             statsText: statsTextFor(peer.deviceId),
+            completionText: completionTextFor(peer.deviceId, "", peer.address || "", peer.port || 0),
         }));
     const favorites: LanDevicesFavoriteView[] = listLanTempFavorites().map(fav => {
         const live = rawPeers.find(peer => peer.deviceId === fav.deviceId
@@ -246,6 +270,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             lastSeen,
             ageMs: lastSeen ? Math.max(0, now - lastSeen) : Number.MAX_SAFE_INTEGER,
             statsText: statsTextFor(fav.deviceId, senderId),
+            completionText: completionTextFor(fav.deviceId, senderId, address, port),
         };
     });
     return {
@@ -420,6 +445,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     </div>
                     <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)}</div>
                     ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
+                    ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
                     <div class="syfe-landevices__actions">
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-recent="1" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-recent="1" data-peer-id="${esc(peer.deviceId)}">复制地址</button>
@@ -458,6 +484,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         </div>
                         <div class="syfe-landevices__peeraddr">${esc(addrText)}</div>
                         ${fav.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(fav.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）">${esc(fav.statsText)}</div>` : ""}
+                        ${fav.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(fav.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(fav.completionText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("");
@@ -526,6 +553,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         <div class="syfe-landevices__badges">${recvBadge}${rootBadge}${favBadge}</div>
                         ${rootsLine}
                         ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
+                        ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
                 }).join("") + recentHtml;
@@ -755,6 +783,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             window.addEventListener(LAN_PENDING_ACCESS_EVENT, this._pendingHandler);
             this._statsHandler = () => render();
             window.addEventListener(LAN_PEER_STATS_EVENT, this._statsHandler);
+            this._completionHandler = () => render();
+            window.addEventListener(LAN_COMPLETION_EVENT, this._completionHandler);
 
             render();
             // 打开面板时主动重播一次广播，尽快刷新在线设备
@@ -782,11 +812,13 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._pendingHandler) window.removeEventListener(LAN_PENDING_ACCESS_EVENT, this._pendingHandler);
             if (this._statsHandler) window.removeEventListener(LAN_PEER_STATS_EVENT, this._statsHandler);
+            if (this._completionHandler) window.removeEventListener(LAN_COMPLETION_EVENT, this._completionHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._scanTimers) for (const timer of this._scanTimers) clearTimeout(timer);
             this._clickHandler = undefined;
             this._pendingHandler = undefined;
             this._statsHandler = undefined;
+            this._completionHandler = undefined;
             this._timer = undefined;
             this._scanTimers = undefined;
         },

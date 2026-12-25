@@ -30,6 +30,7 @@ import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalS
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {summarizeLanPendingAccess, formatLanPendingAccessDetail} from "./lan-sync-pending";
 import {summarizeLanPersistentStats, formatLanStatsSummaryDetail, getLanDeviceStatsSnapshot, getLanFolderStatsSnapshot, formatLanDeviceStatsReportLines, formatLanFolderStatsReportLines, buildLanPersistentStatsRecord} from "./lan-sync-peer-stats";
+import {buildLanCompletionSnapshot, getLanTotalSyncCompletion, formatLanCompletionSummaryDetail, formatLanCompletionReportLines} from "./lan-sync-completion";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
@@ -221,6 +222,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const persistentStats = summarizeLanPersistentStats();
     const deviceStats = getLanDeviceStatsSnapshot();
     const folderStats = getLanFolderStatsSnapshot();
+    const completionSnapshot = buildLanCompletionSnapshot();
+    const completionTotal = getLanTotalSyncCompletion({connectedDeviceIds: completionSnapshot.devices.map(d => d.deviceId)});
     const systemPaths = getLanSystemPathsSnapshot(plugin);
     const versionInfo = getLanSystemVersionSnapshot(plugin);
     const agent = lanSyncAgentStatus();
@@ -271,6 +274,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）`,
         `- 待确认访问:${formatLanPendingAccessDetail(pendingAccess)}（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）`,
         `- 设备与文件夹统计:${formatLanStatsSummaryDetail(persistentStats)}（参考 Syncthing /rest/stats/device、/rest/stats/folder 与 Syncthing Android RestApi 的 DeviceStat lastSeen 缓存）`,
+        `- 对端完成度与总体同步进度:${formatLanCompletionSummaryDetail(completionTotal, {allRecordedDevices: true})}（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）`,
         `- 任务本机文件监听:任务级 FSWatcherEnabled 可用（关闭后不再 fs.watch 本机目录，仍接收对端实时通知；本机改动靠自动同步或定时重扫发现）`,
         "",
         "",
@@ -296,6 +300,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "- 机制:持久化保存在本机 localStorage（设备最多 100 台、任务最多 100 个）；设备最近访问来自鉴权通过的远端请求或客户端成功访问，访问间隔超过 60 秒视为新连接会话并冻结上一会话时长；任务最近扫描/最近同步来自实际同步与预览运行，最近文件记录最近一次变更并标注是否删除（参考 Syncthing /rest/stats/device、/rest/stats/folder 与 Syncthing Android RestApi 的 lastSeen 缓存；本插件 lastFile 覆盖拉取/推送/删除，不限于拉取）",
         ...formatLanDeviceStatsReportLines(deviceStats, true),
         ...formatLanFolderStatsReportLines(folderStats, true),
+        "",
+        `## 对端完成度与总体同步进度(${completionSnapshot.records.length} 条记录)`,
+        "",
+        "- 机制:每轮预览/同步按最终计划中对端还需拉取/删除的路径估算对端完成度（完成度 = 全局字节 - 对端还需字节），与本机完成度一起持久化到 localStorage（最多 200 条）；设备完成度忽略 0% 与 100% 后取平均，总体同步进度为本机任务完成度与在线设备对端完成度的平均（参考 Syncthing /rest/db/completion?device=、Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）",
+        ...formatLanCompletionReportLines(completionSnapshot.records, completionSnapshot.devices),
         "",
         "## 会话传输统计",
         "",
@@ -1048,6 +1057,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundlePendingAccess = summarizeLanPendingAccess();
     const bundleStatsSummary = summarizeLanPersistentStats();
     const bundleStatsRecord = buildLanPersistentStatsRecord();
+    const bundleCompletionSnapshot = buildLanCompletionSnapshot();
+    const bundleCompletionTotal = getLanTotalSyncCompletion({connectedDeviceIds: bundleCompletionSnapshot.devices.map(d => d.deviceId)});
     const runtime = {
         generatedAt: generatedAt.toISOString(),
         pluginVersion: bundleVersionInfo.pluginVersion || String((plugin as any)?.version || ""),
@@ -1062,6 +1073,9 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         pendingAccess: bundlePendingAccess,
         persistentStats: bundleStatsSummary,
         stats: bundleStatsRecord,
+        completion: bundleCompletionTotal,
+        completionDevices: bundleCompletionSnapshot.devices,
+        completionRecords: bundleCompletionSnapshot.records,
         server: {
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
@@ -1154,13 +1168,14 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、待确认访问、设备与文件夹统计摘要/快照、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、待确认访问、设备与文件夹统计摘要/快照、对端完成度与总体同步进度、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
         "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
         "- log-inmemory.txt：本次运行会话的系统日志（内存环形缓冲最多 1000 条，按时间正序；参考 Syncthing 支持包 log-inmemory.txt / /rest/system/log）",
         "- paths.json：展开后的工作空间/插件数据/配置/外部目录/审计日志/备份目录路径（参考 Syncthing /rest/system/paths）",
         "- version-platform.json：插件版本、思源版本、平台、架构与运行时（参考 Syncthing /rest/system/version）",
         "- pending-access.json：未配对设备访问申请、未知共享目录请求与已忽略列表（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）",
         "- stats.json：持久化的设备统计（lastSeen / lastConnectionDurationS / 设备名 / 地址 / 连接与请求次数）与任务文件夹统计（lastScan / lastSync / lastFile 含删除标记 / 成功与失败次数；参考 Syncthing /rest/stats/device、/rest/stats/folder）",
+        "- completion.json：任务对端完成度记录与设备汇总（对端完成度、还需文件数/字节数、本机完成度、预览/暂停标记；参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1176,6 +1191,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "version-platform.json": JSON.stringify(bundleVersionInfo, null, 2),
         "pending-access.json": JSON.stringify(bundlePendingAccess, null, 2),
         "stats.json": JSON.stringify(bundleStatsRecord, null, 2),
+        "completion.json": JSON.stringify(bundleCompletionSnapshot, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({

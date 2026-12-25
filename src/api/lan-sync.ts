@@ -1056,6 +1056,68 @@ export interface LanSyncSummaryStats {
     receiveOnlyChangedBytes: number;
     /** 文件夹完成度百分比（0–100，向下取整；参考 Syncthing FolderCompletion / Android LocalCompletion） */
     completion: number;
+    /** 对端完成度的还需文件数/字节数（参考 Syncthing /rest/db/completion?device= 与 Android RemoteCompletionInfo） */
+    remoteNeedFiles?: number;
+    remoteNeedBytes?: number;
+    /** 对端完成度百分比（0–100，向下取整）；旧历史记录无此字段时省略 */
+    remoteCompletion?: number;
+}
+
+/** 对端还需从本端拉取/删除的路径（纯函数；供摘要统计与测试复用）。
+ *  - push / deleteRemote：未在 donePaths 中即计入（预览时全部计入）；
+ *  - conflict：仅 keepRemote 视为对端已有最新内容，其余计入；
+ *  - skip：本机有文件且对端缺失或大小/哈希/mtime 不同才计入（只拉取保护、忽略对端删除、无效文件名等不计）；
+ *  - pull / remoteDeleted：对端已有或已删除，不计入。 */
+export function collectLanRemotePlannedPaths(input: {
+    plannedKinds: Iterable<[string, SyncPlanKind]> | Map<string, SyncPlanKind> | Record<string, SyncPlanKind>;
+    planChoices?: Map<string, SyncPlanChoice> | Record<string, SyncPlanChoice>;
+    local: Record<string, {size?: number; mtimeMs?: number; hash?: string}>;
+    remote: Record<string, {size?: number; mtimeMs?: number; hash?: string}>;
+    invalidPaths?: Iterable<string>;
+    ignoredPaths?: Iterable<string>;
+    donePaths?: Iterable<string>;
+    preview?: boolean;
+}): string[] {
+    const invalid = new Set<string>(input.invalidPaths || []);
+    const ignored = new Set<string>(input.ignoredPaths || []);
+    const done = input.preview ? new Set<string>() : new Set<string>(input.donePaths || []);
+    const choices = input.planChoices instanceof Map
+        ? input.planChoices
+        : new Map<string, SyncPlanChoice>(Object.entries(input.planChoices || {}));
+    const entries: Array<[string, SyncPlanKind]> = input.plannedKinds instanceof Map
+        ? Array.from(input.plannedKinds.entries())
+        : Symbol.iterator in Object(input.plannedKinds)
+            ? Array.from(input.plannedKinds as Iterable<[string, SyncPlanKind]>)
+            : Object.entries(input.plannedKinds as Record<string, SyncPlanKind>);
+    const differs = (rel: string): boolean => {
+        const l = input.local[rel];
+        const r = input.remote[rel];
+        if (!l) return false;
+        if (!r) return true;
+        const ls = Number(l.size) || 0;
+        const rs = Number(r.size) || 0;
+        if (ls !== rs) return true;
+        if (l.hash && r.hash) return l.hash !== r.hash;
+        return Math.abs((Number(l.mtimeMs) || 0) - (Number(r.mtimeMs) || 0)) > 1000;
+    };
+    const out: string[] = [];
+    for (const [rel, kind] of entries) {
+        if (invalid.has(rel) || ignored.has(rel)) continue;
+        if (kind === "pull" || kind === "remoteDeleted") continue;
+        if (kind === "push" || kind === "deleteRemote") {
+            if (!done.has(rel)) out.push(rel);
+            continue;
+        }
+        if (kind === "conflict") {
+            const choice = choices.get(rel);
+            if (choice !== "keepRemote" && choice !== "deleteLocal" && !done.has(rel)) out.push(rel);
+            continue;
+        }
+        if (kind === "skip") {
+            if (differs(rel)) out.push(rel);
+        }
+    }
+    return out;
 }
 
 /** 计算文件夹完成度百分比（参考 Syncthing FolderCompletion.setCompletionPct / Android LocalCompletion）：
@@ -1080,6 +1142,7 @@ export function computeLanSyncSummaryStats(
     invalidPaths?: Iterable<string>,
     receiveOnlyPaths?: Iterable<string>,
     receiveOnlyDeletedPaths?: Iterable<string>,
+    remotePlannedPaths?: Iterable<string>,
 ): LanSyncSummaryStats {
     const planned = new Set<string>();
     for (const rel of plannedPaths) planned.add(rel);
@@ -1128,6 +1191,14 @@ export function computeLanSyncSummaryStats(
     for (const rel of new Set<string>(receiveOnlyDeletedPaths || [])) {
         if (receiveOnlyValid.has(rel)) receiveOnlyChangedDeletes++;
     }
+    let remoteNeedFiles = 0;
+    let remoteNeedBytes = 0;
+    for (const rel of new Set<string>(remotePlannedPaths || [])) {
+        if (!allRels.has(rel) || invalidSet.has(rel)) continue;
+        remoteNeedFiles++;
+        remoteNeedBytes += Math.max(knownSize(local[rel]), knownSize(remote[rel]));
+    }
+    const globalBytes = inSyncBytes + needBytes;
     return {
         localFiles: Object.keys(local).length,
         localBytes,
@@ -1143,7 +1214,10 @@ export function computeLanSyncSummaryStats(
         receiveOnlyChangedFiles,
         receiveOnlyChangedDeletes,
         receiveOnlyChangedBytes,
-        completion: lanSyncCompletionPercent(inSyncBytes + needBytes, needBytes, needFiles),
+        completion: lanSyncCompletionPercent(globalBytes, needBytes, needFiles),
+        remoteNeedFiles,
+        remoteNeedBytes,
+        remoteCompletion: lanSyncCompletionPercent(globalBytes, remoteNeedBytes, remoteNeedFiles),
     };
 }
 
@@ -5017,7 +5091,18 @@ export function lanRevisionWsUrl(task: LanSyncTask): string {
  * 客户端成功访问对端后记录对端设备统计（参考 Syncthing /rest/stats/device）：
  * 优先使用链路配置里的设备 ID/名称；缺少设备 ID 时按远端地址归并，指向本机服务的回环任务不记录。
  */
-function noteRemoteTaskPeerSeen(task: LanSyncTask): void {
+export interface LanTaskPeerIdentity {
+    deviceId: string;
+    deviceName: string;
+    address: string;
+}
+
+/**
+ * 解析任务对应的对端设备身份（对端访问统计与对端完成度共用）：
+ * 优先使用链路配置里的设备 ID/名称；其次识别 agent:<deviceId>:<rootId> 共享根；缺少设备 ID 时按远端地址归并。
+ * 指向本机服务的回环任务或无法确定身份时返回 null（不记录统计）。
+ */
+export function resolveLanTaskPeerIdentity(task: LanSyncTask): LanTaskPeerIdentity | null {
     try {
         const pluginConfig = typeof window !== "undefined" ? (window as any)?.syfePlugin?.config : null;
         const links = pluginConfig ? matchingLanLinksForTask(pluginConfig, task, true) : [];
@@ -5037,14 +5122,31 @@ function noteRemoteTaskPeerSeen(task: LanSyncTask): void {
         let deviceId = String(link?.deviceId || "").trim();
         const deviceName = String(link?.deviceName || link?.name || "").trim();
         const address = host ? (port ? `${host}:${port}` : host) : "";
-        if (deviceId && deviceId === localId) return;
         if (!deviceId) {
-            if (!host) return;
-            if (taskTargetsOwnLanServer(task)) return;
+            const rootId = String(task.remoteRootId || "");
+            if (rootId.startsWith("agent:")) {
+                const parts = rootId.split(":");
+                if (parts.length >= 2 && parts[1]) deviceId = parts[1].trim();
+            }
+        }
+        if (deviceId && deviceId === localId) return null;
+        if (!deviceId) {
+            if (!host) return null;
+            if (taskTargetsOwnLanServer(task)) return null;
             deviceId = `addr:${host}:${port || "80"}`;
         }
-        if (!deviceName && !address) return;
-        recordLanDeviceSeen({deviceId, deviceName: deviceName || address, address});
+        if (!deviceName && !address && !deviceId) return null;
+        return {deviceId, deviceName: deviceName || address || deviceId, address};
+    } catch {
+        return null;
+    }
+}
+
+function noteRemoteTaskPeerSeen(task: LanSyncTask): void {
+    try {
+        const identity = resolveLanTaskPeerIdentity(task);
+        if (!identity) return;
+        recordLanDeviceSeen(identity);
     } catch { /* 设备统计失败不影响同步请求 */ }
 }
 
@@ -9462,6 +9564,33 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     finalizeSummaryStats = (): void => {
         if (report.stats) return;
         const receiveOnly = [...(report.localChanges || []), ...(report.localAdditions || []), ...(report.localDeletions || [])];
+        const doneRemote = new Set<string>();
+        if (!preview) {
+            for (const rel of report.pushed || []) doneRemote.add(rel);
+            for (const rel of report.deletedRemote || []) doneRemote.add(rel);
+            for (const rel of report.autoMerged || []) doneRemote.add(rel);
+            for (const pair of report.renamedRemote || []) {
+                const parts = String(pair || "").split("→");
+                for (const part of parts) {
+                    const rel = part.trim();
+                    if (rel) doneRemote.add(rel);
+                }
+            }
+        }
+        const choicesByPath = new Map<string, SyncPlanChoice>();
+        for (const item of report.plan || []) {
+            if (item && item.path && item.choice) choicesByPath.set(item.path, item.choice);
+        }
+        const remotePlanned = collectLanRemotePlannedPaths({
+            plannedKinds,
+            planChoices: choicesByPath,
+            local,
+            remote: remoteMap,
+            invalidPaths: windowsBlocked.keys(),
+            ignoredPaths: [...(report.ignoredRemoteDeletes || []), ...(report.remoteDeleted || [])],
+            donePaths: doneRemote,
+            preview,
+        });
         report.stats = computeLanSyncSummaryStats(
             local,
             remoteMap,
@@ -9470,6 +9599,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             windowsBlocked.keys(),
             receiveOnly,
             report.localDeletions || [],
+            remotePlanned,
         );
     };
 
@@ -12489,7 +12619,16 @@ export function formatLanSyncReport(report: LanSyncReport): string {
         const completion = Number.isFinite(Number(s.completion))
             ? Math.max(0, Math.min(100, Math.floor(Number(s.completion))))
             : lanSyncCompletionPercent(s.inSyncBytes + s.needBytes, s.needBytes, s.needFiles);
-        lines.push(`同步统计: 完成度 ${completion}% · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}${(Number(s.receiveOnlyChangedFiles) || 0) > 0 ? ` · 仅拉取本机变更 ${Number(s.receiveOnlyChangedFiles)} 个/${fmt(Number(s.receiveOnlyChangedBytes) || 0)}${(Number(s.receiveOnlyChangedDeletes) || 0) > 0 ? `（含本机删除 ${Number(s.receiveOnlyChangedDeletes)} 个）` : ""}` : ""}`);
+        const hasRemote = s.remoteCompletion !== undefined && s.remoteCompletion !== null && Number.isFinite(Number(s.remoteCompletion));
+        const remoteCompletion = hasRemote
+            ? Math.max(0, Math.min(100, Math.floor(Number(s.remoteCompletion))))
+            : 100;
+        const remoteNeedFiles = Math.max(0, Math.floor(Number(s.remoteNeedFiles) || 0));
+        const remoteNeedBytes = Math.max(0, Math.floor(Number(s.remoteNeedBytes) || 0));
+        const remotePart = hasRemote
+            ? ` · 对端完成度 ${remoteCompletion}%${remoteNeedFiles > 0 || remoteNeedBytes > 0 ? `（对端还需 ${remoteNeedFiles} 个/${fmt(remoteNeedBytes)}）` : ""}`
+            : "";
+        lines.push(`同步统计: 完成度 ${completion}%${remotePart} · 本机 ${s.localFiles} 个/${fmt(s.localBytes)} · 对端 ${s.remoteFiles} 个/${fmt(s.remoteBytes)} · 需处理 ${s.needFiles} 个/${fmt(s.needBytes)} · 已同步 ${s.inSyncFiles} 个/${fmt(s.inSyncBytes)}${(Number(s.receiveOnlyChangedFiles) || 0) > 0 ? ` · 仅拉取本机变更 ${Number(s.receiveOnlyChangedFiles)} 个/${fmt(Number(s.receiveOnlyChangedBytes) || 0)}${(Number(s.receiveOnlyChangedDeletes) || 0) > 0 ? `（含本机删除 ${Number(s.receiveOnlyChangedDeletes)} 个）` : ""}` : ""}`);
     }
     const push = (label: string, list: string[]) => {
         if (list.length === 0) return;
