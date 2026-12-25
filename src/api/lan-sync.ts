@@ -5048,7 +5048,11 @@ async function lanFetchDirect(
     timeoutMs: number,
 ): Promise<LanHttpResponse> {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), Math.max(1000, timeoutMs)) : null;
+    let timedOut = false;
+    const timer = ctrl ? setTimeout(() => {
+        timedOut = true;
+        ctrl.abort();
+    }, Math.max(1000, timeoutMs)) : null;
     try {
         const resp = await fetch(url, {
             method,
@@ -5061,8 +5065,37 @@ async function lanFetchDirect(
         const outHeaders: Record<string, string> = {};
         resp.headers.forEach((value, key) => { outHeaders[String(key).toLowerCase()] = String(value); });
         return {status: resp.status, bytes, headers: outHeaders, direct: true};
+    } catch (e) {
+        // 浏览器 AbortController.abort() 抛出的原生消息是 "signal is aborted without reason"，
+        // 直接冒泡到同步失败提示会让用户无法判断是超时还是文件/网络错误。
+        if (timedOut) {
+            const err: any = new Error(`请求超时(${Math.round(Math.max(1000, timeoutMs) / 1000)}s)：${method} ${url}`);
+            err.name = "TimeoutError";
+            throw err;
+        }
+        if ((e as any)?.name === "AbortError" || /signal is aborted/i.test(String((e as any)?.message || ""))) {
+            const err: any = new Error(`请求被中止：${method} ${url}`);
+            err.name = "AbortError";
+            throw err;
+        }
+        throw e;
     } finally {
         if (timer) clearTimeout(timer);
+    }
+}
+
+export async function lanFetchDirectForTest(
+    url: string,
+    method: string,
+    headers: Record<string, string>,
+    body: LanHttpBody,
+    timeoutMs: number,
+): Promise<{ok: boolean; status?: number; name?: string; message?: string}> {
+    try {
+        const r = await lanFetchDirect(url, method, headers, body, timeoutMs);
+        return {ok: true, status: r.status};
+    } catch (e) {
+        return {ok: false, name: (e as any)?.name || "", message: (e as Error)?.message || String(e)};
     }
 }
 
@@ -5117,7 +5150,7 @@ async function lanHttpRequest(
             recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
-            const timeout = (e as any)?.name === "AbortError" || /timeout|timed out|请求超时/i.test(String((e as any)?.message || e || ""));
+            const timeout = (e as any)?.name === "AbortError" || (e as any)?.name === "TimeoutError" || /timeout|timed out|请求超时|超时/i.test(String((e as any)?.message || e || ""));
             lanRememberDirect(url, false, timeout);
             recordLanVerbose("http", "直连失败", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout});
             // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
@@ -5155,7 +5188,7 @@ async function lanHttpRequest(
             }
             const name = String((e as any)?.name || "");
             const timeout = name === "TimeoutError" || name === "AbortError"
-                || /signal timed out|timed out|timeout|超时/i.test(msg);
+                || /signal timed out|signal is aborted|timed out|timeout|请求超时|超时/i.test(msg);
             const err = new Error(timeout
                 ? `连接对端局域网服务超时(${url})`
                 : `无法连接对端局域网服务(${url}): ${msg || "网络错误"}`);

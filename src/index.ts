@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -430,12 +430,16 @@ import {
     clearLanTempFavorites,
     clearLanTempHistory,
     defaultLanTempReceiveDir,
+    getLanTempDownloadShareSnapshot,
+    isLanTempDownloadShareActive,
     isLanTempFavorite,
     lanTempAutoAcceptMode,
     lanTempAutoFinishEnabled,
     lanTempConnectionString,
     lanTempCreateChecksumsEnabled,
     lanTempLocalSendCompatEnabled,
+    lanTempLocalSendDownloadFile,
+    lanTempLocalSendPrepareDownload,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -456,6 +460,9 @@ import {
     removeLanTempHistoryEntry,
     resetLanTempState,
     resetLanTempPinFailures,
+    resetLanTempDownloadShareForTest,
+    startLanTempDownloadShare,
+    stopLanTempDownloadShare,
     updateLanTempPendingSelection,
     resolveLanTempReceiveDir,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
@@ -12813,6 +12820,39 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         resetLanTempState();
     }
 
+    /** 测试用：共享下载（LocalSend v2.2 Download API）状态、启停与客户端拉取。 */
+    lanTempDownloadShareForTest(): any {
+        return {active: isLanTempDownloadShareActive(), snapshot: getLanTempDownloadShareSnapshot()};
+    }
+
+    async lanTempStartDownloadShareForTest(paths: string[]): Promise<any> {
+        return await startLanTempDownloadShare(this, paths);
+    }
+
+    lanTempStopDownloadShareForTest(): void {
+        stopLanTempDownloadShare();
+    }
+
+    lanTempResetDownloadShareForTest(): void {
+        resetLanTempDownloadShareForTest();
+    }
+
+    resetLanTempPinFailuresForTest(): void {
+        resetLanTempPinFailures();
+    }
+
+    async lanFetchDirectForTest(url: string, method: string, headers: Record<string, string>, body: any, timeoutMs: number): Promise<any> {
+        return await lanFetchDirectForTest(url, method, headers, body, timeoutMs);
+    }
+
+    async lanTempLocalSendPrepareDownloadForTest(baseUrl: string, opts?: any): Promise<any> {
+        return await lanTempLocalSendPrepareDownload(baseUrl, opts || {});
+    }
+
+    async lanTempLocalSendDownloadFileForTest(baseUrl: string, opts: any): Promise<any> {
+        return await lanTempLocalSendDownloadFile(baseUrl, opts || {});
+    }
+
     /** 通用差异入口:文本/二进制由 diff-dialog 自动分流 */
     openFileDiffDialog(leftPath: string, rightPath: string): void {
         openFileDiffDialog(leftPath, rightPath);
@@ -19515,7 +19555,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempLocalSendCompatInput.className = "b3-switch";
         if (!isMobileFrontend()) {
             // v2 兼容接收需要电脑端插件内置 HTTP 服务监听端口；手机端没有 Node 监听，由电脑端经设备隧道转发临时传送，故只在电脑端显示该开关
-            addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供 /api/localsend/v1|v2/info、/v2/register、/v2/prepare-upload、/v2/upload、/v2/cancel，支持该协议的第三方客户端可直接发送文件到本机（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史）", this.lanTempLocalSendCompatInput);
+            addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供 /api/localsend/v1|v2/info、/v2/register、/v2/prepare-upload、/v2/upload、/v2/cancel、/v2/prepare-download、/v2/download，支持该协议的第三方客户端可直接发送文件到本机或在临时传送对话框开启共享下载供对方拉取（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史；register 64KB、prepare-upload 64MB JSON 请求体限制）", this.lanTempLocalSendCompatInput);
 
             this.lanTempLocalSendHttpsInput = document.createElement("input");
             this.lanTempLocalSendHttpsInput.id = "syfe-ls-settings-temp-localsend-https";

@@ -106,6 +106,8 @@ export interface LanDevicesPeerView {
     /** LocalSend HTTPS/mTLS 对端与证书指纹 */
     tls?: boolean;
     fingerprint?: string;
+    /** LocalSend v2.2 对端公告支持共享下载 */
+    hasDownload?: boolean;
 }
 
 /** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
@@ -138,6 +140,11 @@ export interface LanDevicesFavoriteView {
     ageMs: number;
     statsText?: string;
     completionText?: string;
+    /** 收藏的第三方互传 v2 设备协议、HTTPS/指纹与下载能力 */
+    protocol?: "syfe" | "localsend";
+    tls?: boolean;
+    fingerprint?: string;
+    hasDownload?: boolean;
 }
 
 export interface LanDevicesSnapshot {
@@ -209,7 +216,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             hasTempToken: !!peer.tempToken,
             tempPinRequired: peer.tempPinRequired === true,
             tempSenderId,
-            favorite: isLocalSend ? false : (isLanTempFavorite(peer.deviceId) || (!!tempSenderId && isLanTempFavorite(tempSenderId))),
+            favorite: isLanTempFavorite(peer.deviceId) || (!!tempSenderId && isLanTempFavorite(tempSenderId)),
             viaAgent: peer.viaAgent === true,
             localAgent,
             baseUrl,
@@ -221,6 +228,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             deviceModel: isLocalSend ? String(peer.deviceModel || "") : undefined,
             tls: lsTls || undefined,
             fingerprint: lsTls ? String(peer.certFingerprint || "") : undefined,
+            hasDownload: isLocalSend && peer.hasDownload === true,
         };
     });
     const localDeviceId = lanLocalDeviceId();
@@ -242,13 +250,24 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const favorites: LanDevicesFavoriteView[] = listLanTempFavorites().map(fav => {
         const live = rawPeers.find(peer => peer.deviceId === fav.deviceId
             || (!!fav.senderId && (peer.tempSenderId === fav.senderId || peer.deviceId === fav.senderId)));
-        const liveTempEnabled = !!live && live.tempEnabled === true && !!live.tempToken && !!live.address && live.port > 0;
+        const liveLocalSend = live?.protocol === "localsend";
+        const favLocalSend = fav.protocol === "localsend" || String(fav.deviceId || "").startsWith("localsend:");
+        const localSend = liveLocalSend || (!live && favLocalSend);
+        const liveTempEnabled = !!live && (
+            liveLocalSend
+                ? live.tempEnabled !== false && !!live.address && live.port > 0
+                : live.tempEnabled === true && !!live.tempToken && !!live.address && live.port > 0
+        );
         const address = live?.address || fav.address || "";
         const port = live?.port || fav.port || 0;
-        const tempToken = live ? (liveTempEnabled ? String(live.tempToken || "") : "") : String(fav.tempToken || "");
+        const tempToken = live ? (liveTempEnabled && !liveLocalSend ? String(live.tempToken || "") : "") : String(fav.tempToken || "");
         const pinRequired = live ? live.tempPinRequired === true : fav.pinRequired === true;
         const senderId = String(live?.tempSenderId || fav.senderId || "");
         const name = String(live?.name || fav.name || "局域网设备");
+        const lsTls = localSend && (live ? (live.tls === true || !!live.certFingerprint) : fav.tls === true);
+        const fingerprint = localSend
+            ? String(live?.certFingerprint || live?.tempSenderId || fav.fingerprint || "").toUpperCase() || undefined
+            : undefined;
         if (live && liveTempEnabled) {
             const changed = live.deviceId !== fav.deviceId
                 || (senderId && senderId !== (fav.senderId || ""))
@@ -256,7 +275,10 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
                 || port !== fav.port
                 || tempToken !== (fav.tempToken || "")
                 || name !== fav.name
-                || pinRequired !== (fav.pinRequired === true);
+                || pinRequired !== (fav.pinRequired === true)
+                || (liveLocalSend && fav.protocol !== "localsend")
+                || (liveLocalSend && (lsTls === true) !== (fav.tls === true))
+                || (liveLocalSend && (fingerprint || "") !== (fav.fingerprint || ""));
             if (changed) {
                 try {
                     addLanTempFavorite({
@@ -267,6 +289,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
                         port,
                         tempToken,
                         pinRequired,
+                        ...(liveLocalSend ? {protocol: "localsend" as const, tls: lsTls, fingerprint, version: String(live.version || "")} : {}),
                         lastSeen: live.lastSeen || now,
                     });
                 } catch { /* 忽略存储异常 */ }
@@ -279,15 +302,19 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             name,
             address,
             port,
-            baseUrl: address && port ? `http://${formatLanHostForUrl(address)}:${port}` : "",
+            baseUrl: address && port ? `${lsTls ? "https" : "http"}://${formatLanHostForUrl(address)}:${port}` : "",
             tempToken,
-            tempEnabled: !!tempToken && !!address && port > 0 && (!live || liveTempEnabled),
+            tempEnabled: !!address && port > 0 && (localSend ? (live ? liveTempEnabled : true) : !!tempToken && (!live || liveTempEnabled)),
             pinRequired,
             online: !!live,
             lastSeen,
             ageMs: lastSeen ? Math.max(0, now - lastSeen) : Number.MAX_SAFE_INTEGER,
             statsText: statsTextFor(fav.deviceId, senderId),
             completionText: completionTextFor(fav.deviceId, senderId, address, port),
+            protocol: localSend ? "localsend" as const : undefined,
+            tls: lsTls || undefined,
+            fingerprint,
+            hasDownload: localSend && live?.hasDownload === true,
         };
     });
     return {
@@ -482,6 +509,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     const pinBadge = fav.pinRequired
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">需要 PIN</span>`
                         : "";
+                    const dlBadge = fav.hasDownload
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可共享下载</span>`
+                        : "";
                     const actions = [
                         fav.tempEnabled
                             ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send-favorite" data-favorite-id="${esc(fav.deviceId)}">发送文件</button>`
@@ -495,7 +525,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span class="syfe-landevices__dot${fav.online ? "" : " syfe-landevices__dot--offline"}"></span>
                             <span class="syfe-landevices__devicename" title="${esc(fav.name)}">${esc(fav.name)}</span>
                             <span class="syfe-landevices__badge syfe-landevices__badge--fav">已收藏</span>
-                            ${onlineBadge}${pinBadge}
+                            ${onlineBadge}${pinBadge}${dlBadge}
                             <span class="fn__flex-1"></span>
                             <span class="syfe-landevices__age">${esc(ageText)}</span>
                         </div>
@@ -532,7 +562,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 const html = snap.peers.map(peer => {
                     const isLocalSend = peer.protocol === "localsend";
                     const meta = isLocalSend
-                        ? `第三方互传 v2 直连${peer.tls ? " · HTTPS" : ""}${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}`
+                        ? `第三方互传 v2 直连${peer.tls ? " · HTTPS" : ""}${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}${peer.hasDownload ? " · 支持共享下载" : ""}`
                         : peer.viaAgent
                             ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
                             : "局域网直连";
@@ -547,6 +577,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     const rootBadge = peer.roots.length
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可同步 · ${peer.roots.length} 个共享根</span>`
                         : "";
+                    const dlBadge = peer.hasDownload
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可共享下载</span>`
+                        : "";
                     const favBadge = peer.favorite
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--fav">已收藏</span>`
                         : "";
@@ -557,9 +590,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         peer.tempEnabled
                             ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send" data-peer-id="${esc(peer.deviceId)}">发送文件</button>`
                             : "",
-                        isLocalSend
-                            ? ""
-                            : `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
                         peer.tempConnectionString
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-code" data-peer-id="${esc(peer.deviceId)}">复制连接码</button>`
@@ -574,7 +605,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span class="syfe-landevices__age">${esc(fmtAge(peer.ageMs))}</span>
                         </div>
                         <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)} <span class="syfe-landevices__muted">· ${esc(meta)}</span></div>
-                        <div class="syfe-landevices__badges">${recvBadge}${rootBadge}${favBadge}</div>
+                        <div class="syfe-landevices__badges">${recvBadge}${rootBadge}${dlBadge}${favBadge}</div>
                         ${rootsLine}
                         ${peer.statsText ? `<div class="syfe-landevices__stats" data-device-stats-detail="${esc(peer.deviceId)}" title="持久化的对端访问统计（参考 Syncthing /rest/stats/device）：最近访问、连接时长与请求次数">${esc(peer.statsText)}</div>` : ""}
                         ${peer.completionText ? `<div class="syfe-landevices__stats syfe-landevices__completion" data-device-completion-detail="${esc(peer.deviceId)}" title="对端完成度（参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）：对端还需要从本端拉取或删除的文件数与字节数">${esc(peer.completionText)}</div>` : ""}
@@ -693,8 +724,8 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         render();
                         return;
                     }
-                    if (!fav.tempEnabled || !fav.tempToken || !fav.baseUrl) {
-                        showMessage("该设备暂未开启临时接收，无法发送", 3000, "error");
+                    if (!fav.tempEnabled || !fav.baseUrl || (fav.protocol !== "localsend" && !fav.tempToken)) {
+                        showMessage(fav.protocol === "localsend" ? "该设备暂不可发送" : "该设备暂未开启临时接收，无法发送", 3000, "error");
                         return;
                     }
                     openLanTempDialog(plugin as any, {
@@ -702,9 +733,13 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         target: {
                             name: fav.name || "局域网设备",
                             baseUrl: fav.baseUrl,
-                            token: fav.tempToken,
+                            token: fav.protocol === "localsend" ? "" : fav.tempToken,
                             peerId: fav.deviceId,
                             pinRequired: fav.pinRequired,
+                            protocol: fav.protocol,
+                            tls: fav.tls,
+                            fingerprint: fav.fingerprint,
+                            download: fav.hasDownload === true,
                         },
                     });
                     return;
@@ -756,6 +791,11 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
                         showMessage("已取消收藏", 2000);
                     } else {
+                        const isLocalSendPeer = peer.protocol === "localsend";
+                        const lsTls = isLocalSendPeer && (peer.tls === true || !!peer.certFingerprint);
+                        const favoriteFp = isLocalSendPeer
+                            ? String(peer.tls && peer.certFingerprint ? peer.certFingerprint : (peer.tempSenderId || "")).toUpperCase()
+                            : "";
                         addLanTempFavorite({
                             deviceId: peer.deviceId,
                             senderId: peer.tempSenderId || "",
@@ -764,9 +804,17 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             port: peer.port || 0,
                             tempToken: peer.tempEnabled && peer.tempToken ? peer.tempToken : "",
                             pinRequired: peer.tempPinRequired === true,
+                            ...(isLocalSendPeer ? {
+                                protocol: "localsend" as const,
+                                tls: lsTls,
+                                fingerprint: favoriteFp || undefined,
+                                version: String(peer.version || ""),
+                            } : {}),
                             lastSeen: peer.lastSeen || Date.now(),
                         });
-                        showMessage("已收藏该设备（下线后仍可直达发送，可设为仅自动接收收藏设备）", 2800);
+                        showMessage(isLocalSendPeer
+                            ? "已收藏该第三方互传设备（发送时校验保存的指纹，离线仍可直达）"
+                            : "已收藏该设备（下线后仍可直达发送，可设为仅自动接收收藏设备）", 2800);
                     }
                     render();
                     return;
@@ -803,6 +851,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             protocol: isLocalSendPeer ? "localsend" : undefined,
                             tls: lsTls || undefined,
                             fingerprint: lsTls ? String(peer.certFingerprint || "") : undefined,
+                            download: isLocalSendPeer && peer.hasDownload === true,
                         },
                     });
                 }

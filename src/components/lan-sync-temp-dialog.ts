@@ -10,8 +10,12 @@ import {
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
     ensureLanTempToken,
+    getLanTempDownloadShareSnapshot,
+    isLanTempDownloadShareActive,
     isLanTempFavorite,
     lanTempConnectionString,
+    lanTempLocalSendDownloadFile,
+    lanTempLocalSendPrepareDownload,
     lanTempPing,
     lanTempReceiveSupported,
     lanTempSendPaths,
@@ -26,8 +30,11 @@ import {
     rejectLanTempTransfer,
     removeLanTempHistoryEntry,
     resolveLanTempReceiveDir,
+    startLanTempDownloadShare,
+    stopLanTempDownloadShare,
     updateLanTempPendingSelection,
     type LanTempConnection,
+    type LanTempDownloadFileView,
     type LanTempHistoryEntry,
     type LanTempSendProgress,
     type LanTempTransferView,
@@ -135,6 +142,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             protocol: opts.target.protocol,
             tls: opts.target.tls,
             fingerprint: opts.target.fingerprint,
+            download: opts.target.download === true,
         }
         : null;
     let manualTarget: TempTarget | null = null;
@@ -170,6 +178,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field syfe-lantemp__pin" id="syfe-lantemp-pin" placeholder="接收 PIN（对端设置了接收 PIN 时填写，可留空）" maxlength="32" autocomplete="off" />
             </div>
+            <div class="syfe-lantemp__dl" id="syfe-lantemp-dl" hidden>
+                <div class="syfe-lantemp__label">对方共享下载（第三方局域网互传 v2.2 下载接口）</div>
+                <div class="syfe-lantemp__row">
+                    <button class="b3-button b3-button--outline" id="syfe-lantemp-dl-prepare">查看共享文件</button>
+                    <button class="b3-button b3-button--outline" id="syfe-lantemp-dl-all" hidden>全部下载</button>
+                    <span class="syfe-lantemp__muted" id="syfe-lantemp-dl-info"></span>
+                </div>
+                <div class="syfe-lantemp__paths" id="syfe-lantemp-dl-files"></div>
+            </div>
             <div class="syfe-lantemp__hint">临时传送不需要配置共享根或同步任务；对端确认接收后直接保存到其接收目录，不写同步基线。</div>
         </div>
         <div class="syfe-lantemp__sec">
@@ -182,6 +199,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             </div>
             <div class="syfe-lantemp__paths" id="syfe-lantemp-paths"></div>
             <div class="syfe-lantemp__hint">支持多文件/文件夹；单文件上限 4GB、总量 16GB，按 4MB 分片传输；同名文件自动改名不覆盖。</div>
+            <div class="syfe-lantemp__row">
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-share-start" title="把上方选择的文件/文件夹通过第三方局域网互传 v2.2 下载接口共享，供对端客户端拉取；需先在「接收文件」页开启允许临时接收并兼容第三方互传，关闭窗口会停止共享">开始共享下载</button>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-share-stop" hidden>停止共享下载</button>
+                <span class="syfe-lantemp__muted" id="syfe-lantemp-share-info">未共享下载</span>
+            </div>
         </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">留言（可选）</div>
@@ -284,11 +306,23 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const dirInfoEl = q<HTMLElement>("#syfe-lantemp-dirinfo");
     const historyEl = q<HTMLElement>("#syfe-lantemp-history");
     const connectBtn = q<HTMLButtonElement>("#syfe-lantemp-connect");
+    const dlSecEl = q<HTMLElement>("#syfe-lantemp-dl");
+    const dlPrepareBtn = q<HTMLButtonElement>("#syfe-lantemp-dl-prepare");
+    const dlAllBtn = q<HTMLButtonElement>("#syfe-lantemp-dl-all");
+    const dlInfoEl = q<HTMLElement>("#syfe-lantemp-dl-info");
+    const dlFilesEl = q<HTMLElement>("#syfe-lantemp-dl-files");
+    const shareStartBtn = q<HTMLButtonElement>("#syfe-lantemp-share-start");
+    const shareStopBtn = q<HTMLButtonElement>("#syfe-lantemp-share-stop");
+    const shareInfoEl = q<HTMLElement>("#syfe-lantemp-share-info");
 
     let lastPeersHtml = "";
     let lastTransfersHtml = "";
     let lastProgressHtml = "";
     let lastHistoryHtml = "";
+    let lastDlHtml = "";
+    let dlBusy = false;
+    let dlInfo = "";
+    let dlPrepared: {key: string; sessionId: string; files: LanTempDownloadFileView[]} | null = null;
 
     const setTab = (tab: "send" | "receive"): void => {
         activeTab = tab;
@@ -318,6 +352,72 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         pinInput.placeholder = need
             ? "对端设置了接收 PIN：请填写后发送"
             : "接收 PIN（对端设置了接收 PIN 时填写，可留空）";
+    };
+
+    const renderShareControls = (): void => {
+        const snap = getLanTempDownloadShareSnapshot();
+        shareStartBtn.hidden = !!snap;
+        shareStopBtn.hidden = !snap;
+        shareStartBtn.disabled = !!snap;
+        shareInfoEl.textContent = snap
+            ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}（关闭窗口即停止）`
+            : "未共享下载";
+    };
+
+    const stopShareIfPathChanged = (): void => {
+        if (!isLanTempDownloadShareActive()) return;
+        stopLanTempDownloadShare();
+        refreshLanDiscovery();
+        renderShareControls();
+        showMessage("文件列表已变更，已停止共享下载", 2500, "info");
+    };
+
+    const dlKeyForTarget = (): string => {
+        if (!selectedTarget || selectedTarget.protocol !== "localsend") return "";
+        return `${selectedTarget.baseUrl}|${normalizeLanTempPin(pinInput.value)}|${selectedTarget.fingerprint || ""}`;
+    };
+
+    const renderDownloadSection = (force = false): void => {
+        const isLocalSend = selectedTarget?.protocol === "localsend";
+        if (!selectedTarget || !isLocalSend) {
+            dlPrepared = null;
+            dlInfo = "";
+        } else if (dlPrepared && dlPrepared.key !== dlKeyForTarget()) {
+            dlPrepared = null;
+            dlInfo = "";
+        }
+        const shown = !!selectedTarget && isLocalSend;
+        const key = dlKeyForTarget();
+        const prepared = dlPrepared && dlPrepared.key === key ? dlPrepared : null;
+        const total = prepared ? prepared.files.reduce((sum, f) => sum + f.size, 0) : 0;
+        const defaultInfo = prepared
+            ? (prepared.files.length ? `已获取 ${prepared.files.length} 个共享文件 · ${fmtSize(total)} · 保存到 ${resolveLanTempReceiveDir(plugin)}` : "对方共享列表为空")
+            : (selectedTarget?.download ? "对方公告支持共享下载；点击「查看共享文件」获取列表。" : "点击「查看共享文件」探测对方是否开启共享下载（v2.2）。");
+        const infoText = dlInfo || defaultInfo;
+        const rows = prepared?.files.length
+            ? prepared.files.slice(0, 50).map((f, i) => `
+                <div class="syfe-lantemp__pathitem" title="${esc(f.fileName)}">
+                    <span class="syfe-lantemp__pathname">${esc(f.fileName)}</span>
+                    <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span>
+                    <button class="b3-button b3-button--text" data-dl-file="${i}"${dlBusy || busy ? " disabled" : ""}>下载</button>
+                </div>`).join("")
+                + (prepared.files.length > 50 ? `<div class="syfe-lantemp__muted">… 其余 ${prepared.files.length - 50} 个文件可用「全部下载」</div>` : "")
+            : "";
+        const html = shown ? `${esc(infoText)}|${rows}|${prepared?.files.length ? prepared.files.length : 0}` : "";
+        if (!force && html === lastDlHtml) return;
+        lastDlHtml = html;
+        dlSecEl.hidden = !shown;
+        if (!shown) {
+            dlFilesEl.innerHTML = "";
+            return;
+        }
+        dlPrepareBtn.disabled = dlBusy || busy;
+        dlPrepareBtn.textContent = dlBusy ? "获取中…" : "查看共享文件";
+        dlAllBtn.hidden = !prepared?.files.length;
+        dlAllBtn.disabled = dlBusy || busy;
+        dlAllBtn.textContent = dlBusy ? "处理中…" : "全部下载";
+        dlInfoEl.textContent = infoText;
+        dlFilesEl.innerHTML = rows;
     };
 
     const syncReceiveControls = (): void => {
@@ -368,7 +468,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             pickedPaths.push(p);
             added++;
         }
-        if (added) renderPaths();
+        if (added) {
+            renderPaths();
+            stopShareIfPathChanged();
+        }
     };
 
     const renderPeers = (force = false): void => {
@@ -392,22 +495,29 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 address: p.address,
                 port: p.port,
                 pinRequired: p.tempPinRequired === true,
-                favorite: isLocalSend ? false : (isLanTempFavorite(p.deviceId) || (!!senderId && isLanTempFavorite(senderId))),
+                favorite: isLanTempFavorite(p.deviceId) || (!!senderId && isLanTempFavorite(senderId)),
+                download: isLocalSend && p.hasDownload === true,
             });
         }
-        // 收藏设备即使离线（或不在同一网段）也保留在列表中，可用保存的令牌直达发送
+        // 收藏设备即使离线（或不在同一网段）也保留在列表中，可用保存的令牌/地址与指纹直达发送
         for (const fav of listLanTempFavorites()) {
             if (!fav.address || !fav.port) continue;
             const already = cache.some(p => p.peerId === fav.deviceId
                 || (!!fav.senderId && p.peerId === fav.senderId)
                 || (!!fav.tempToken && p.token === fav.tempToken));
             if (already) continue;
+            const isLocalSend = fav.protocol === "localsend" || String(fav.deviceId || "").startsWith("localsend:");
+            const tls = isLocalSend && fav.tls === true;
             cache.push({
                 name: fav.name || "局域网设备",
-                baseUrl: `http://${formatLanHostForUrl(fav.address)}:${fav.port}`,
+                baseUrl: `${tls ? "https" : "http"}://${formatLanHostForUrl(fav.address)}:${fav.port}`,
                 token: fav.tempToken || "",
                 peerId: fav.deviceId,
-                tempEnabled: !!fav.tempToken,
+                protocol: isLocalSend ? "localsend" : undefined,
+                tls: tls || undefined,
+                fingerprint: isLocalSend ? String(fav.fingerprint || "") || undefined : undefined,
+                version: isLocalSend ? String(fav.version || "") : undefined,
+                tempEnabled: isLocalSend ? true : !!fav.tempToken,
                 address: fav.address,
                 port: fav.port,
                 pinRequired: fav.pinRequired === true,
@@ -433,6 +543,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     protocol: first.protocol,
                     tls: first.tls,
                     fingerprint: first.fingerprint,
+                    download: first.download === true,
                 };
             }
         }
@@ -448,6 +559,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const addr = p.address ? `${formatLanHostForUrl(p.address)}:${p.port}` : p.baseUrl;
             const tags = [
                 p.protocol === "localsend" ? `第三方互传 v2${p.tls ? " · HTTPS" : " · HTTP"}${p.version ? " · " + p.version : ""}` : "",
+                p.download ? "可共享下载" : "",
                 p.favorite ? (p.offline ? "收藏设备 · 离线缓存" : "收藏设备") : "",
                 p.pinRequired && p.tempEnabled ? "需要 PIN" : "",
             ].filter(Boolean).join(" · ");
@@ -464,6 +576,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             </button>`;
         }).join("") : `<div class="syfe-lantemp__empty">暂未发现设备：请确认两台设备在同一 Wi-Fi/热点，或使用下方手动连接码。</div>`;
         syncPinHint();
+        renderDownloadSection();
         if (!force && html === lastPeersHtml) return;
         lastPeersHtml = html;
         peersEl.innerHTML = html;
@@ -590,6 +703,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const cleanup = (): void => {
         if (closed) return;
         closed = true;
+        if (isLanTempDownloadShareActive()) {
+            try {
+                stopLanTempDownloadShare();
+                refreshLanDiscovery();
+            } catch { /* 忽略 */ }
+        }
         if (timer !== undefined) {
             window.clearInterval(timer);
             timer = undefined;
@@ -624,6 +743,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             protocol: hit.protocol,
             tls: hit.tls,
             fingerprint: hit.fingerprint,
+            download: hit.download === true,
         };
         renderPeers(true);
     });
@@ -662,6 +782,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     protocol: "localsend",
                     tls: lsPing?.tls === true,
                     fingerprint: lsPing?.fingerprint || undefined,
+                    download: lsPing?.download === true,
                 };
                 selectedTarget = manualTarget;
                 renderPeers(true);
@@ -701,6 +822,147 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
 
+    const downloadSharedFiles = async (files: LanTempDownloadFileView[]): Promise<void> => {
+        const target = selectedTarget;
+        const prepared = dlPrepared;
+        if (!target || target.protocol !== "localsend" || !prepared || dlBusy) return;
+        if (busy) {
+            showMessage("正在发送文件，请稍候再下载", 2500, "info");
+            return;
+        }
+        const items = files.filter(f => prepared.files.some(x => x.id === f.id));
+        if (!items.length) return;
+        dlBusy = true;
+        let done = 0;
+        let savedDir = "";
+        const errors: string[] = [];
+        try {
+            for (let i = 0; i < items.length; i++) {
+                const f = items[i];
+                dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}…`;
+                renderDownloadSection(true);
+                try {
+                    const res = await lanTempLocalSendDownloadFile(target.baseUrl, {
+                        sessionId: prepared.sessionId,
+                        fileId: f.id,
+                        fileName: f.fileName,
+                        size: f.size,
+                        sha256: f.sha256,
+                        mtimeMs: f.mtimeMs,
+                        fingerprint: target.fingerprint,
+                        timeoutMs: 20000,
+                        onProgress: (n) => {
+                            dlInfo = `正在下载 ${i + 1}/${items.length}：${f.fileName}（${fmtSize(n)} / ${fmtSize(f.size)}）`;
+                            if (dlInfoEl.textContent !== dlInfo) dlInfoEl.textContent = dlInfo;
+                        },
+                    });
+                    done++;
+                    savedDir = res.savedDir;
+                } catch (e) {
+                    errors.push(`${f.fileName}：${(e as Error)?.message || e}`);
+                }
+            }
+        } finally {
+            dlBusy = false;
+        }
+        if (errors.length) {
+            dlInfo = `下载完成 ${done}/${items.length} 个文件${errors.length ? `，失败 ${errors.length} 个` : ""}`;
+            showMessage(`共享下载失败：${errors[0]}`, 6000, "error");
+        } else {
+            dlInfo = `已下载 ${done} 个文件到 ${savedDir || resolveLanTempReceiveDir(plugin)}`;
+            showMessage(dlInfo, 3500, "info");
+        }
+        renderHistory(true);
+        renderDownloadSection(true);
+    };
+
+    dlPrepareBtn.addEventListener("click", async () => {
+        if (!selectedTarget || selectedTarget.protocol !== "localsend" || dlBusy) return;
+        if (busy) {
+            showMessage("正在发送文件，请稍候", 2500, "info");
+            return;
+        }
+        const target = selectedTarget;
+        const key = dlKeyForTarget();
+        dlBusy = true;
+        dlInfo = "正在向对方请求共享文件列表…";
+        renderDownloadSection(true);
+        try {
+            const res = await lanTempLocalSendPrepareDownload(target.baseUrl, {
+                pin: normalizeLanTempPin(pinInput.value) || undefined,
+                fingerprint: target.fingerprint,
+                timeoutMs: 15000,
+            });
+            if (selectedTarget !== target) return;
+            dlPrepared = {key, sessionId: res.sessionId, files: res.files};
+            dlInfo = "";
+        } catch (e) {
+            if (selectedTarget === target) {
+                dlPrepared = null;
+                dlInfo = `获取共享文件失败：${(e as Error)?.message || e}`;
+            }
+            showMessage(`获取共享文件失败：${(e as Error)?.message || e}`, 5000, "error");
+        } finally {
+            dlBusy = false;
+            renderDownloadSection(true);
+        }
+    });
+    dlAllBtn.addEventListener("click", () => {
+        if (dlPrepared) void downloadSharedFiles(dlPrepared.files);
+    });
+    dlFilesEl.addEventListener("click", (e) => {
+        const btn = (e.target as HTMLElement).closest("[data-dl-file]") as HTMLElement | null;
+        if (!btn || btn.hasAttribute("disabled") || !dlPrepared) return;
+        const idx = Number(btn.dataset.dlFile);
+        if (Number.isInteger(idx) && idx >= 0 && idx < dlPrepared.files.length) {
+            void downloadSharedFiles([dlPrepared.files[idx]]);
+        }
+    });
+    pinInput.addEventListener("input", () => {
+        if (dlPrepared) {
+            dlPrepared = null;
+            dlInfo = "";
+        }
+        renderDownloadSection(true);
+    });
+    shareStartBtn.addEventListener("click", async () => {
+        if (isMobileFrontend()) {
+            showMessage("共享下载需要思源桌面端", 3000, "error");
+            return;
+        }
+        if (plugin.config?.lanTempReceiveEnabled !== true) {
+            showMessage("请先到「接收文件」页开启允许临时接收（用于启动本机局域网服务）", 4000, "error");
+            setTab("receive");
+            return;
+        }
+        if (plugin.config?.lanTempLocalSendCompat === false) {
+            showMessage("请先到「接收文件」页开启兼容第三方局域网互传客户端", 4000, "error");
+            setTab("receive");
+            return;
+        }
+        if (!pickedPaths.length) {
+            showMessage("请先选择要共享下载的文件或文件夹", 3000, "error");
+            return;
+        }
+        shareStartBtn.disabled = true;
+        try {
+            const snap = await startLanTempDownloadShare(plugin, pickedPaths);
+            refreshLanDiscovery();
+            renderShareControls();
+            showMessage(`已开始共享下载：${snap.fileCount} 个文件（${fmtSize(snap.totalBytes)}）${snap.pinRequired ? "，对端拉取需填写接收 PIN" : ""}`, 4000, "info");
+        } catch (e) {
+            showMessage(`开始共享下载失败：${(e as Error)?.message || e}`, 5000, "error");
+        } finally {
+            renderShareControls();
+        }
+    });
+    shareStopBtn.addEventListener("click", () => {
+        stopLanTempDownloadShare();
+        refreshLanDiscovery();
+        renderShareControls();
+        showMessage("已停止共享下载", 2500, "info");
+    });
+
     q<HTMLButtonElement>("#syfe-lantemp-addpath").addEventListener("click", () => {
         if (!pathInput.value.trim()) return;
         addPaths([pathInput.value]);
@@ -729,6 +991,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (Number.isInteger(idx) && idx >= 0 && idx < pickedPaths.length) {
             pickedPaths.splice(idx, 1);
             renderPaths();
+            stopShareIfPathChanged();
         }
     });
 
@@ -746,6 +1009,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 }
             } else {
                 plugin.config.lanTempReceiveEnabled = false;
+                if (isLanTempDownloadShareActive()) stopLanTempDownloadShare();
             }
             await saveConfig(plugin as any, plugin.config);
             refreshLanDiscovery();
@@ -771,6 +1035,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             recvEnabled.disabled = false;
             recvEnabled.checked = plugin.config.lanTempReceiveEnabled === true;
             syncReceiveControls();
+            renderShareControls();
         }
     });
     autoAccept.addEventListener("change", async () => {
@@ -819,6 +1084,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
     localSendCompat.addEventListener("change", async () => {
         plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
+        if (!localSendCompat.checked && isLanTempDownloadShareActive()) {
+            stopLanTempDownloadShare();
+            renderShareControls();
+        }
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
         showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）", 3200, "info");
@@ -1050,6 +1319,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     sendBtn.addEventListener("click", async () => {
         if (busy) return;
+        if (dlBusy) {
+            showMessage("正在下载共享文件，请稍候", 2500, "info");
+            return;
+        }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
         if (!pickedPaths.length) {
@@ -1061,6 +1334,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     sendTextBtn.addEventListener("click", async () => {
         if (busy) return;
+        if (dlBusy) {
+            showMessage("正在下载共享文件，请稍候", 2500, "info");
+            return;
+        }
         const text = String(textMsgInput.value || "").trim();
         if (!text) {
             showMessage("请先输入要发送的文本内容", 3000, "error");
@@ -1089,6 +1366,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     renderPaths();
+    renderShareControls();
     syncReceiveControls();
     setTab(activeTab);
     timer = window.setInterval(() => {

@@ -654,6 +654,8 @@ export interface LanPeer {
     tls?: boolean;
     /** LocalSend 对端 HTTPS 证书指纹（SHA-256 DER 大写十六进制；HTTP 模式无） */
     certFingerprint?: string;
+    /** LocalSend 对端公告支持 v2.2 共享下载接口（download: true） */
+    hasDownload?: boolean;
 }
 
 interface DiscoveryPacket {
@@ -1034,8 +1036,18 @@ function packet(): Uint8Array {
     return new Uint8Array(new TextEncoder().encode(payload));
 }
 
+/** 与临时传送共享下载状态解耦读取：临时传送模块把共享快照挂在 globalThis.__syfeLanTempDownloadShare。 */
+function localSendDownloadActive(): boolean {
+    try {
+        return !!(globalThis as any)?.__syfeLanTempDownloadShare?.share;
+    } catch {
+        return false;
+    }
+}
+
 function localSendAnnouncementPacket(): Uint8Array | null {
-    if (pluginRef?.config?.lanTempReceiveEnabled !== true) return null;
+    const downloadActive = localSendDownloadActive();
+    if (pluginRef?.config?.lanTempReceiveEnabled !== true && !downloadActive) return null;
     if (pluginRef?.config?.lanTempLocalSendCompat === false) return null;
     const mobile = isMobileFrontend();
     let port = advertisePort;
@@ -1058,7 +1070,7 @@ function localSendAnnouncementPacket(): Uint8Array | null {
         fingerprint,
         port,
         protocol,
-        download: false,
+        download: downloadActive,
     });
     return new Uint8Array(new TextEncoder().encode(payload));
 }
@@ -1187,6 +1199,7 @@ function parseLocalSendAnnouncement(text: string, address: string): LanPeer | nu
             deviceModel: String(data.deviceModel || "").trim().slice(0, 80),
             tls,
             certFingerprint: tls ? fingerprint.toUpperCase() : undefined,
+            hasDownload: data.download === true,
         };
     } catch {
         return null;

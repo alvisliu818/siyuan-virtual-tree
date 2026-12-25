@@ -25,6 +25,9 @@ export const LAN_TEMP_MAX_TOTAL_BYTES = 16 * 1024 * 1024 * 1024;
 export const LAN_TEMP_MAX_FILES = 2000;
 export const LOCALSEND_DEFAULT_PORT = 53317;
 const LOCALSEND_PROTOCOL_VERSION = "2.2";
+// 参考 LocalSend server/v2（d73532df）：小 JSON 请求体限制 64 KiB，上传清单限制 64 MiB，超限返回 413。
+const LOCALSEND_SMALL_JSON_BODY_LIMIT = 64 * 1024;
+const LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT = 64 * 1024 * 1024;
 const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
 const TEMP_STATUS_WAIT_MS = 3 * 60 * 1000;
@@ -120,6 +123,8 @@ export interface LanTempConnection {
     fingerprint?: string;
     /** 是否以 HTTPS（mTLS）访问对端；缺省按 baseUrl 协议判断 */
     tls?: boolean;
+    /** 对端公告支持第三方互传 v2.2 下载接口（download: true） */
+    download?: boolean;
 }
 
 export interface LanTempSendProgress {
@@ -178,6 +183,11 @@ export interface LanTempFavoriteDevice {
     port: number;
     tempToken?: string;
     pinRequired?: boolean;
+    /** 收藏的第三方互传 v2 设备协议与指纹（参考 LocalSend 179ac170：发送到收藏设备时校验保存的指纹） */
+    protocol?: "syfe" | "localsend";
+    tls?: boolean;
+    fingerprint?: string;
+    version?: string;
     lastSeen: number;
     addedAt: number;
 }
@@ -190,6 +200,10 @@ export interface LanTempFavoriteInput {
     port?: number;
     tempToken?: string;
     pinRequired?: boolean;
+    protocol?: "syfe" | "localsend";
+    tls?: boolean;
+    fingerprint?: string;
+    version?: string;
     lastSeen?: number;
 }
 
@@ -396,10 +410,19 @@ export function clearLanTempHistory(): void {
     } catch { /* 忽略 */ }
 }
 
-function recordTempHistory(plugin: any, state: LanTempIncomingState, file: LanTempSavedFile): void {
+function pushTempHistory(plugin: any, entry: Omit<LanTempHistoryEntry, "id">): void {
     if (!lanTempSaveHistoryEnabled(plugin)) return;
-    const entry: LanTempHistoryEntry = {
+    const full: LanTempHistoryEntry = {
         id: "th" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+        ...entry,
+    };
+    const list = readTempHistory();
+    list.unshift(full);
+    writeTempHistory(list);
+}
+
+function recordTempHistory(plugin: any, state: LanTempIncomingState, file: LanTempSavedFile): void {
+    pushTempHistory(plugin, {
         transferId: state.id,
         fileName: file.rel,
         fileSize: Math.max(0, Number(file.size) || 0),
@@ -411,10 +434,7 @@ function recordTempHistory(plugin: any, state: LanTempIncomingState, file: LanTe
         timestamp: Date.now(),
         sha256: file.sha256,
         verified: file.verified === true,
-    };
-    const list = readTempHistory();
-    list.unshift(entry);
-    writeTempHistory(list);
+    });
 }
 
 // ===== 收藏设备（参考 LocalSend FavoriteDevice + QuickSaveMode.paired） =====
@@ -439,6 +459,10 @@ function readTempFavorites(): LanTempFavoriteDevice[] {
                 port: Math.max(0, Number(item?.port) || 0),
                 tempToken: String(item?.tempToken || "").trim() || undefined,
                 pinRequired: item?.pinRequired === true,
+                protocol: item?.protocol === "localsend" ? "localsend" : undefined,
+                tls: item?.tls === true || undefined,
+                fingerprint: String(item?.fingerprint || "").trim() || undefined,
+                version: String(item?.version || "").trim() || undefined,
                 lastSeen: Math.max(0, Number(item?.lastSeen) || 0),
                 addedAt: Math.max(0, Number(item?.addedAt) || 0),
             });
@@ -479,6 +503,10 @@ export function addLanTempFavorite(input: LanTempFavoriteInput): LanTempFavorite
         port: Math.max(0, Number(input.port) || prev?.port || 0),
         tempToken: (input.tempToken !== undefined ? String(input.tempToken || "").trim() : "") || prev?.tempToken || undefined,
         pinRequired: input.pinRequired !== undefined ? input.pinRequired === true : prev?.pinRequired === true,
+        protocol: input.protocol !== undefined ? (input.protocol === "localsend" ? "localsend" : undefined) : prev?.protocol,
+        tls: input.tls !== undefined ? (input.tls === true || undefined) : prev?.tls,
+        fingerprint: (input.fingerprint !== undefined ? String(input.fingerprint || "").trim() : "") || prev?.fingerprint || undefined,
+        version: (input.version !== undefined ? String(input.version || "").trim() : "") || prev?.version || undefined,
         lastSeen: Math.max(0, Number(input.lastSeen) || prev?.lastSeen || 0) || Date.now(),
         addedAt: prev?.addedAt || Date.now(),
     };
@@ -498,6 +526,123 @@ export function clearLanTempFavorites(): void {
     try {
         localStorage.removeItem(TEMP_FAVORITES_KEY);
     } catch { /* 忽略 */ }
+}
+
+// ===== 共享下载（参考 LocalSend v2.2 Download API：prepare-download / download） =====
+// 用户在临时传送对话框显式「开始共享下载」后才在 /v2/info 中声明 download:true 并广播；
+// 会话按客户端 IP 绑定，未共享或会话不匹配时返回 403；关窗/停止共享/修改文件列表即失效。
+
+export interface LanTempDownloadFileView {
+    id: string;
+    fileName: string;
+    size: number;
+    fileType: string;
+    sha256?: string;
+    mtimeMs?: number;
+}
+
+export interface LanTempDownloadShareSnapshot {
+    startedAt: number;
+    fileCount: number;
+    totalBytes: number;
+    pinRequired: boolean;
+}
+
+interface LanTempDownloadShareInternal {
+    startedAt: number;
+    totalBytes: number;
+    pinRequired: boolean;
+    files: Array<LanTempDownloadFileView & {absPath: string; mtimeMs: number}>;
+}
+
+interface LanTempDownloadSession {
+    ip: string;
+    acceptedAt: number;
+}
+
+interface LanTempDownloadRuntime {
+    share: LanTempDownloadShareInternal | null;
+    sessions: Map<string, LanTempDownloadSession>;
+    seq: number;
+}
+
+function sharedDownloadRuntime(): LanTempDownloadRuntime {
+    try {
+        const w = globalThis as any;
+        if (!w.__syfeLanTempDownloadShare || typeof w.__syfeLanTempDownloadShare !== "object") {
+            w.__syfeLanTempDownloadShare = {share: null, sessions: new Map(), seq: 0};
+        }
+        if (!(w.__syfeLanTempDownloadShare.sessions instanceof Map)) w.__syfeLanTempDownloadShare.sessions = new Map();
+        return w.__syfeLanTempDownloadShare as LanTempDownloadRuntime;
+    } catch {
+        return {share: null, sessions: new Map(), seq: 0};
+    }
+}
+
+function downloadShareSnapshot(share: LanTempDownloadShareInternal | null): LanTempDownloadShareSnapshot | null {
+    if (!share) return null;
+    return {
+        startedAt: share.startedAt,
+        fileCount: share.files.length,
+        totalBytes: share.totalBytes,
+        pinRequired: share.pinRequired,
+    };
+}
+
+export function isLanTempDownloadShareActive(): boolean {
+    return !!sharedDownloadRuntime().share;
+}
+
+export function getLanTempDownloadShareSnapshot(): LanTempDownloadShareSnapshot | null {
+    return downloadShareSnapshot(sharedDownloadRuntime().share);
+}
+
+/** 开始共享下载：扫描选中的文件/文件夹并快照文件清单，清空旧下载会话。 */
+export async function startLanTempDownloadShare(plugin: any, paths: string[]): Promise<LanTempDownloadShareSnapshot> {
+    const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
+    if (!cleanPaths.length) throw new Error("请先选择要共享下载的文件或文件夹");
+    const scanned = scanTempSendPaths(cleanPaths);
+    const files = scanned.map((item, i) => ({
+        id: `d${i}`,
+        fileName: item.rel,
+        size: Math.max(0, Number(item.size) || 0),
+        fileType: guessLocalSendFileType(item.rel),
+        absPath: item.absPath,
+        mtimeMs: Math.max(0, Number(item.mtimeMs) || Date.now()),
+    }));
+    if (!files.length) throw new Error("选中的路径中没有可共享的文件");
+    if (files.length > LAN_TEMP_MAX_FILES) throw new Error(`共享文件数超过上限（最多 ${LAN_TEMP_MAX_FILES} 个）`);
+    const totalBytes = files.reduce((sum, item) => sum + item.size, 0);
+    if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) throw new Error("共享文件总量超过 16GB 上限");
+    const rt = sharedDownloadRuntime();
+    rt.share = {
+        startedAt: Date.now(),
+        totalBytes,
+        pinRequired: lanTempPinRequired(plugin),
+        files,
+    };
+    rt.sessions.clear();
+    recordLanVerbose("server", `开始共享下载：${files.length} 个文件`, {totalBytes, pinRequired: rt.share.pinRequired});
+    return downloadShareSnapshot(rt.share)!;
+}
+
+export function stopLanTempDownloadShare(): void {
+    const rt = sharedDownloadRuntime();
+    if (!rt.share) {
+        rt.sessions.clear();
+        return;
+    }
+    rt.share = null;
+    rt.sessions.clear();
+    recordLanVerbose("server", "已停止共享下载");
+}
+
+/** 测试/清理用：清空共享下载状态与会话。 */
+export function resetLanTempDownloadShareForTest(): void {
+    const rt = sharedDownloadRuntime();
+    rt.share = null;
+    rt.sessions.clear();
+    rt.seq = 0;
 }
 
 /** 规范化 SHA-256 文本：合法 64 位十六进制返回小写；空值返回 ""；非法返回 null。 */
@@ -1194,6 +1339,55 @@ function readTempBody(req: any): Promise<any> {
     });
 }
 
+/** LocalSend 请求体读取（参考 LocalSend d73532df：限制 JSON 体积，超限返回 413，不销毁连接以便回包）。 */
+function readLocalSendJsonBody(req: any, limit: number, label: string): Promise<any> {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const fail = (status: number, message: string): void => {
+            if (settled) return;
+            settled = true;
+            const err: any = new Error(message);
+            err.status = status;
+            reject(err);
+        };
+        const declared = Number(req?.headers?.["content-length"]);
+        if (Number.isFinite(declared) && declared > limit) {
+            fail(413, `${label}请求体过大（上限 ${Math.floor(limit / 1024)} KiB）`);
+            try { req.resume?.(); } catch { /* 忽略 */ }
+            return;
+        }
+        const chunks: Buffer[] = [];
+        let size = 0;
+        req.on("data", (c: Buffer) => {
+            if (settled) return;
+            size += c.length;
+            if (size > limit) {
+                chunks.length = 0;
+                fail(413, `${label}请求体过大（上限 ${Math.floor(limit / 1024)} KiB）`);
+                try {
+                    req.removeAllListeners("data");
+                    req.resume?.();
+                } catch { /* 忽略 */ }
+                return;
+            }
+            chunks.push(c);
+        });
+        req.on("end", () => {
+            if (settled) return;
+            settled = true;
+            try {
+                const raw = Buffer.concat(chunks).toString("utf8") || "{}";
+                resolve(JSON.parse(raw));
+            } catch (e) {
+                const err: any = new Error(`请求体不是有效 JSON: ${(e as Error)?.message || e}`);
+                err.status = 400;
+                reject(err);
+            }
+        });
+        req.on("error", (e: Error) => fail(400, `读取请求体失败: ${e?.message || e}`));
+    });
+}
+
 function tempStatusPayload(state: LanTempIncomingState): Record<string, unknown> {
     return {
         id: state.id,
@@ -1552,8 +1746,8 @@ export async function handleLanTempRequest(
 
 // ===== LocalSend v2 协议兼容接收端（参考 LocalSend packages/core/src/http/server/v2.rs） =====
 // 复用现有临时接收状态机：prepare-upload 生成 pending 记录 → 面板确认/自动接收 → upload 原始二进制流
-// 直接落到现有分段/校验/历史/目录逻辑；不实现 LocalSend 的 download/Web Share；
-// HTTPS 版本走独立 mTLS 旁路（requestCert + 自签证书校验 + 发现公告指纹固定）。
+// 直接落到现有分段/校验/历史/目录逻辑；另实现 v2.2 共享下载接口（prepare-download / download），
+// 仅在本机显式开始共享下载时声明 download:true 并放行；HTTPS 版本走独立 mTLS 旁路（requestCert + 自签证书校验 + 发现公告指纹固定）。
 
 function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
     const mobile = isMobileFrontend();
@@ -1564,7 +1758,7 @@ function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
         deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
         deviceType: mobile ? "mobile" : "desktop",
         fingerprint: identity?.fingerprint || lanLocalDeviceId(),
-        download: false,
+        download: isLanTempDownloadShareActive(),
     };
 }
 
@@ -1588,6 +1782,173 @@ function isLocalSendPeerAddress(host: string, remoteAddr: string): boolean {
     const hIsIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(":");
     // 目标以主机名配置时无法同步做 DNS 反查，参考 LocalSend 的 IP 匹配但放宽为允许该主机名来源
     return !hIsIp;
+}
+
+function pruneLocalSendDownloadSessions(rt: LanTempDownloadRuntime): void {
+    const cutoff = Date.now() - 4 * 60 * 60 * 1000;
+    for (const [sid, session] of rt.sessions) {
+        if (!session || session.acceptedAt < cutoff) rt.sessions.delete(sid);
+    }
+    while (rt.sessions.size > 128) {
+        const oldest = rt.sessions.keys().next().value;
+        if (!oldest) break;
+        rt.sessions.delete(oldest);
+    }
+}
+
+function localSendDownloadListPayload(plugin: any, share: LanTempDownloadShareInternal, sessionId: string, tls: boolean): Record<string, any> {
+    const files: Record<string, any> = {};
+    for (const file of share.files) {
+        files[file.id] = {
+            id: file.id,
+            fileName: file.fileName,
+            size: file.size,
+            fileType: file.fileType,
+            ...(file.sha256 ? {sha256: file.sha256} : {}),
+            metadata: {modified: new Date(file.mtimeMs || Date.now()).toISOString()},
+        };
+    }
+    return {info: localSendDeviceInfo(plugin, tls), sessionId, files};
+}
+
+/** POST /api/localsend/v2/prepare-download：按客户端 IP 建立/复用下载会话，支持 PIN 与 401/403/429。 */
+function handleLocalSendPrepareDownload(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): void {
+    const rt = sharedDownloadRuntime();
+    const share = rt.share;
+    if (!share) {
+        json(res, 403, {error: "Web download not initialized."});
+        return;
+    }
+    pruneLocalSendDownloadSessions(rt);
+    const tls = req?.socket?.__syfeTlsVerified === true;
+    const existingSid = String(query.get("sessionId") || "").trim();
+    if (existingSid) {
+        const existing = rt.sessions.get(existingSid);
+        if (existing && existing.ip === remoteAddr) {
+            json(res, 200, localSendDownloadListPayload(plugin, share, existingSid, tls));
+            return;
+        }
+    }
+    const pin = normalizeLanTempPin(query.get("pin") || req?.headers?.["x-localsend-pin"] || "");
+    const pinErr = verifyLanTempPin(plugin, pin, remoteAddr);
+    if (pinErr) {
+        json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+        return;
+    }
+    for (const [sid, session] of rt.sessions) {
+        if (session?.ip === remoteAddr) rt.sessions.delete(sid);
+    }
+    const sessionId = "lsdl" + Date.now().toString(36) + (++rt.seq).toString(36) + Math.random().toString(36).slice(2, 7);
+    rt.sessions.set(sessionId, {ip: remoteAddr, acceptedAt: Date.now()});
+    recordLanVerbose("server", `共享下载会话已建立：${share.files.length} 个文件`, {from: remoteAddr});
+    json(res, 200, localSendDownloadListPayload(plugin, share, sessionId, tls));
+}
+
+function localSendDownloadContentDisposition(fileName: string): string {
+    const safe = String(fileName || "download.bin").replace(/\//g, "-");
+    return `attachment; filename="${encodeURIComponent(safe)}"`;
+}
+
+/** GET /api/localsend/v2/download?sessionId=&fileId=：校验会话 IP 后流式返回文件（受全局限速约束）。 */
+function handleLocalSendDownloadFile(plugin: any, req: any, res: any, query: URLSearchParams, remoteAddr: string, json: LanTempRequestIo["json"]): void {
+    const rt = sharedDownloadRuntime();
+    const share = rt.share;
+    if (!share) {
+        json(res, 403, {error: "Web download not initialized."});
+        return;
+    }
+    const sessionId = String(query.get("sessionId") || "").trim();
+    const fileId = String(query.get("fileId") || "").trim();
+    const session = sessionId ? rt.sessions.get(sessionId) : undefined;
+    if (!session || session.ip !== remoteAddr) {
+        json(res, 403, {error: "Invalid or expired download session"});
+        return;
+    }
+    const file = fileId ? share.files.find(item => item.id === fileId) : undefined;
+    if (!file) {
+        json(res, 404, {error: "File not found"});
+        return;
+    }
+    let fs: any;
+    try {
+        fs = readNodeFs().fs;
+    } catch (e) {
+        json(res, 500, {error: (e as Error)?.message || String(e)});
+        return;
+    }
+    let stat: any;
+    try {
+        stat = fs.statSync(file.absPath);
+    } catch {
+        json(res, 404, {error: "File not found"});
+        return;
+    }
+    if (!stat?.isFile?.()) {
+        json(res, 404, {error: "File not found"});
+        return;
+    }
+    try {
+        res.writeHead(200, {
+            "Content-Type": "application/octet-stream",
+            "Content-Length": String(stat.size),
+            "Content-Disposition": localSendDownloadContentDisposition(file.fileName),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        });
+    } catch {
+        return;
+    }
+    const stream = fs.createReadStream(file.absPath);
+    let closed = false;
+    let chain = Promise.resolve();
+    const closeAll = (): void => {
+        if (closed) return;
+        closed = true;
+        try { stream.destroy(); } catch { /* 忽略 */ }
+    };
+    res.on?.("close", () => {
+        if (!res.writableEnded) closeAll();
+    });
+    stream.on("data", (chunk: Buffer) => {
+        if (closed) return;
+        stream.pause();
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        chain = chain.then(async () => {
+            if (closed) return;
+            await throttleTempBytes(plugin, "send", buf.length, undefined, remoteAddr);
+            if (closed || res.destroyed || res.writableEnded) {
+                closeAll();
+                return;
+            }
+            if (!res.write(buf)) {
+                await new Promise<void>(resolveDrain => {
+                    const onDrain = (): void => { res.removeListener?.("close", onClose); resolveDrain(); };
+                    const onClose = (): void => { res.removeListener?.("drain", onDrain); resolveDrain(); };
+                    res.once?.("drain", onDrain);
+                    res.once?.("close", onClose);
+                });
+            }
+            if (!closed) stream.resume();
+        }).catch(() => {
+            closeAll();
+            try { res.destroy(); } catch { /* 忽略 */ }
+        });
+    });
+    stream.on("end", () => {
+        void chain.then(() => {
+            if (closed) return;
+            closed = true;
+            try { if (!res.writableEnded) res.end(); } catch { /* 忽略 */ }
+        });
+    });
+    stream.on("error", () => {
+        closeAll();
+        if (!res.headersSent) {
+            try { json(res, 500, {error: "读取共享文件失败"}); } catch { /* 忽略 */ }
+        } else {
+            try { res.destroy(); } catch { /* 忽略 */ }
+        }
+    });
 }
 
 /** 处理 LocalSend v2 取消通知（双向）：
@@ -1702,20 +2063,40 @@ export async function handleLocalSendRequest(
         localSendEmpty(res, 200);
         return;
     }
+    const downloadActive = isLanTempDownloadShareActive();
+    const isInfo = method === "GET" && (pathname === "/api/localsend/v1/info" || pathname === "/api/localsend/v2/info");
+    // 共享下载接口在仅共享下载（未开启临时接收）时也应可用；/v2/info 用于让对方探测 download:true。
+    if (isInfo) {
+        if (!lanTempReceiveEnabled(plugin) && !downloadActive) {
+            json(res, 403, {error: "本机未开启临时接收"});
+            return;
+        }
+        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
+        return;
+    }
+    if (method === "POST" && pathname === "/api/localsend/v2/prepare-download") {
+        handleLocalSendPrepareDownload(plugin, req, res, query, remoteAddr, json);
+        return;
+    }
+    if (method === "GET" && pathname === "/api/localsend/v2/download") {
+        handleLocalSendDownloadFile(plugin, req, res, query, remoteAddr, json);
+        return;
+    }
     if (!lanTempReceiveEnabled(plugin)) {
         json(res, 403, {error: "本机未开启临时接收"});
         return;
     }
     pruneTempIncoming();
 
-    if (method === "GET" && (pathname === "/api/localsend/v1/info" || pathname === "/api/localsend/v2/info")) {
-        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
-        return;
-    }
-
     if (method === "POST" && pathname === "/api/localsend/v2/register") {
-        let body: any = {};
-        try { body = await readTempBody(req); } catch { body = {}; }
+        let body: any;
+        try {
+            body = await readLocalSendJsonBody(req, LOCALSEND_SMALL_JSON_BODY_LIMIT, "注册");
+        } catch (e) {
+            const status = Number((e as any)?.status) || 400;
+            json(res, status, {error: (e as Error)?.message || String(e)});
+            return;
+        }
         recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: String(body?.fingerprint || "")});
         json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
         return;
@@ -1730,9 +2111,10 @@ export async function handleLocalSendRequest(
         }
         let body: any;
         try {
-            body = await readTempBody(req);
+            body = await readLocalSendJsonBody(req, LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT, "上传清单");
         } catch (e) {
-            json(res, 400, {error: (e as Error)?.message || String(e)});
+            const status = Number((e as any)?.status) || 400;
+            json(res, status, {error: (e as Error)?.message || String(e)});
             return;
         }
         const rawFiles = body?.files && typeof body.files === "object" && !Array.isArray(body.files) ? body.files : {};
@@ -2758,12 +3140,36 @@ async function localSendUploadFile(
     });
 }
 
-function localSendHttpError(phase: "ping" | "prepare" | "upload", status: number, bytes: Buffer): any {
+function localSendHttpError(phase: "ping" | "prepare" | "upload" | "download", status: number, bytes: Buffer): any {
     const data = localSendParseJson(bytes);
     const detail = String(data?.error || data?.message || "").trim();
     const err: any = new Error("请求失败");
     err.status = status;
     err.data = data;
+    if (phase === "download") {
+        if (status === 401) {
+            err.message = "对方需要接收 PIN 或 PIN 不正确";
+            err.data = {...(data || {}), pinRequired: true};
+            return err;
+        }
+        if (status === 403) {
+            const notStarted = /not initialized|web download/i.test(detail);
+            err.message = notStarted ? "对方当前未开启共享下载" : `下载请求被拒绝${detail ? `（${detail}）` : ""}`;
+            err.data = {...(data || {}), rejected: true};
+            return err;
+        }
+        if (status === 404) {
+            err.message = "共享文件不存在或下载会话已失效";
+            return err;
+        }
+        if (status === 429) {
+            err.message = "PIN 尝试次数过多，请稍后再试";
+            err.data = {...(data || {}), pinRequired: true};
+            return err;
+        }
+        err.message = `下载失败: HTTP ${status}${detail ? " " + detail : ""}`;
+        return err;
+    }
     if (phase === "prepare") {
         if (status === 401) {
             err.message = "对方需要接收 PIN 或 PIN 不正确";
@@ -2832,6 +3238,7 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
         deviceType: String(data.deviceType || ""),
+        download: data.download === true,
         tls: ep.tls,
         baseUrl: base,
     };
@@ -2869,6 +3276,27 @@ function localSendPinQuery(pin?: string): string {
     return clean ? "?pin=" + encodeURIComponent(clean) : "";
 }
 
+function normalizeLocalSendFingerprint(raw: unknown): string {
+    return String(raw || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+}
+
+/** 参考 LocalSend 179ac170：向收藏设备发送时校验保存的指纹；HTTPS 由 mTLS 证书固定保证，HTTP 在发送前用 /v2/info 核对。 */
+async function verifyLocalSendHttpSavedFingerprint(baseUrl: string, expectedFp: string, timeoutMs = 8000): Promise<void> {
+    if (!expectedFp) return;
+    const ep = localSendEndpointInfo(baseUrl);
+    if (ep.tls) return;
+    let ping: any;
+    try {
+        ping = await lanTempLocalSendPing(baseUrl, timeoutMs);
+    } catch (e) {
+        throw new Error(`无法校验收藏设备指纹：${(e as Error)?.message || e}`);
+    }
+    const actual = normalizeLocalSendFingerprint(ping?.fingerprint);
+    if (!actual || actual !== expectedFp) {
+        throw new Error("收藏设备指纹不匹配：目标地址上的设备不是收藏时保存的设备");
+    }
+}
+
 /** LocalSend v2 官方发送端流程（prepare-upload → upload → 失败/取消时 /v2/cancel）：
  *  参考 packages/core/src/http/client/v2.rs 与 app/lib/provider/network/send_provider.dart。 */
 async function lanTempLocalSendSendPaths(
@@ -2884,7 +3312,8 @@ async function lanTempLocalSendSendPaths(
     if (!base) throw new Error("无法识别第三方互传目标地址");
     // 提前校验协议（http/https 均支持；https 需要桌面端证书身份）
     localSendEndpointInfo(base);
-    const expectedFp = String(conn.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+    const expectedFp = normalizeLocalSendFingerprint(conn.fingerprint);
+    await verifyLocalSendHttpSavedFingerprint(base, expectedFp);
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
@@ -2940,7 +3369,7 @@ async function lanTempLocalSendSendPaths(
         fingerprint: httpsIdentity?.fingerprint || lanLocalDeviceId(),
         port: httpsIdentity ? httpsEndpoint.port : Math.max(1, Number(configOf(sendPlugin)?.lanSyncPort) || 39099),
         protocol: httpsIdentity ? "https" : "http",
-        download: false,
+        download: isLanTempDownloadShareActive(),
     };
     const fileIds: string[] = [];
     const filesDto: Record<string, any> = {};
@@ -3108,6 +3537,306 @@ async function lanTempLocalSendSendPaths(
         outerSignal?.removeEventListener("abort", onOuterAbort);
         if (sessionId) outboundLocalSendSessions.delete(sessionId);
     }
+}
+
+export interface LanTempLocalSendPrepareDownloadOptions {
+    sessionId?: string;
+    pin?: string;
+    fingerprint?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+}
+
+export interface LanTempLocalSendDownloadList {
+    sessionId: string;
+    info: any;
+    files: LanTempDownloadFileView[];
+}
+
+/** 客户端：POST /api/localsend/v2/prepare-download，获取对方共享下载会话与文件清单。 */
+export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: LanTempLocalSendPrepareDownloadOptions = {}): Promise<LanTempLocalSendDownloadList> {
+    const base = normalizeLocalSendBase(baseUrl);
+    if (!base) throw new Error("无法识别第三方互传地址");
+    const ep = localSendEndpointInfo(base);
+    const expectedFp = normalizeLocalSendFingerprint(opts.fingerprint);
+    await verifyLocalSendHttpSavedFingerprint(base, expectedFp);
+    const params = new URLSearchParams();
+    const sid = String(opts.sessionId || "").trim();
+    if (sid) params.set("sessionId", sid);
+    const pin = normalizeLanTempPin(opts.pin);
+    if (pin) params.set("pin", pin);
+    const qs = params.toString();
+    let resp: {status: number; bytes: Buffer; fingerprint?: string};
+    try {
+        resp = await localSendRawRequest(
+            base,
+            "/api/localsend/v2/prepare-download" + (qs ? `?${qs}` : ""),
+            "POST",
+            {Accept: "application/json"},
+            null,
+            Math.max(2000, Number(opts.timeoutMs) || 15000),
+            opts.signal,
+            expectedFp,
+        );
+    } catch (e) {
+        if ((e as any)?.name === "AbortError" && opts.signal?.aborted) throw localSendAbortError();
+        throw new Error(`请求共享下载失败：${(e as Error)?.message || e}`);
+    }
+    if (resp.status !== 200) throw localSendHttpError("download", resp.status, resp.bytes);
+    const data = localSendParseJson(resp.bytes);
+    if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("对方返回的共享下载响应无效");
+    const sessionId = String(data.sessionId || "").trim();
+    if (!sessionId) throw new Error("对方未返回共享下载会话编号");
+    const infoFp = ep.tls ? normalizeLocalSendFingerprint(resp.fingerprint) : normalizeLocalSendFingerprint(data?.info?.fingerprint);
+    if (expectedFp && infoFp && infoFp !== expectedFp) {
+        throw new Error("收藏设备指纹不匹配：目标地址上的设备不是收藏时保存的设备");
+    }
+    const rawFiles = data.files && typeof data.files === "object" && !Array.isArray(data.files) ? data.files : {};
+    const files: LanTempDownloadFileView[] = [];
+    for (const key of Object.keys(rawFiles)) {
+        const dto: any = rawFiles[key] || {};
+        const id = String(dto.id || key || "").trim();
+        const fileName = String(dto.fileName || dto.file_name || dto.name || "").trim();
+        if (!id || !fileName) continue;
+        const size = Math.max(0, Number(dto.size) || 0);
+        const sha = dto.sha256 ? normalizeLanTempSha256(dto.sha256) : "";
+        const parsedMtime = Date.parse(String(dto?.metadata?.modified || dto?.metadata?.lastModified || ""));
+        files.push({
+            id,
+            fileName: fileName.slice(0, 1024),
+            size,
+            fileType: String(dto.fileType || dto.file_type || "") || guessLocalSendFileType(fileName),
+            ...(sha ? {sha256: sha} : {}),
+            mtimeMs: Number.isFinite(parsedMtime) && parsedMtime > 0 ? parsedMtime : undefined,
+        });
+    }
+    return {sessionId, info: data.info && typeof data.info === "object" ? data.info : {}, files};
+}
+
+export interface LanTempLocalSendDownloadOptions {
+    sessionId: string;
+    fileId: string;
+    fileName?: string;
+    size?: number;
+    sha256?: string;
+    mtimeMs?: number;
+    fingerprint?: string;
+    signal?: AbortSignal;
+    destDir?: string;
+    timeoutMs?: number;
+    onProgress?: (bytesDone: number) => void;
+}
+
+export interface LanTempLocalSendDownloadResult {
+    saved: LanTempSavedFile;
+    savedDir: string;
+}
+
+/** 客户端：GET /api/localsend/v2/download 流式下载共享文件到本机接收目录（.part 临时文件 + 原子改名 + 同名策略 + 历史记录）。 */
+export async function lanTempLocalSendDownloadFile(baseUrl: string, opts: LanTempLocalSendDownloadOptions): Promise<LanTempLocalSendDownloadResult> {
+    const base = normalizeLocalSendBase(baseUrl);
+    if (!base) throw new Error("无法识别第三方互传地址");
+    const ep = localSendEndpointInfo(base);
+    const originReq = getNativeRequire();
+    const reqMod = originReq?.("http");
+    if (!reqMod) throw new Error("第三方互传 v2 下载需要思源桌面端");
+    const {fs, path: pathMod} = readNodeFs();
+    const plugin = (globalThis as any)?.syfePlugin;
+    const sessionId = String(opts.sessionId || "").trim();
+    const fileId = String(opts.fileId || "").trim();
+    if (!sessionId || !fileId) throw new Error("缺少共享下载会话或文件编号");
+    const receiveDir = String(opts.destDir || resolveLanTempReceiveDir(plugin) || "").trim();
+    if (!receiveDir) throw new Error("无法确定下载目录");
+    fs.mkdirSync(receiveDir, {recursive: true});
+    const partAbs = pathMod.join(receiveDir, ".syfe-ldl-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8) + ".part");
+    const expectedSha = opts.sha256 ? normalizeLanTempSha256(opts.sha256) : "";
+    if (expectedSha === null) throw new Error("共享文件校验和格式无效");
+    const shouldHash = !!expectedSha && lanTempVerifyChecksumsEnabled(plugin);
+    const hasher = shouldHash ? createTempSha256() : null;
+    const signal = opts.signal;
+    let fd = -1;
+    try { fd = fs.openSync(partAbs, "w"); } catch (e) { throw new Error(`无法创建下载临时文件：${(e as Error)?.message || e}`); }
+    let tlsSocket: any = null;
+    if (ep.tls) {
+        try {
+            const opened = await openLocalSendTlsSocket(ep, normalizeLocalSendFingerprint(opts.fingerprint), Math.min(Math.max(1000, Number(opts.timeoutMs) || 12000), 12000), signal);
+            tlsSocket = opened.socket;
+        } catch (e) {
+            try { fs.closeSync(fd); } catch { /* 忽略 */ }
+            try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+            throw e instanceof Error ? e : new Error(String(e));
+        }
+    }
+    const cleanupPart = (): void => {
+        if (fd >= 0) {
+            try { fs.closeSync(fd); } catch { /* 忽略 */ }
+            fd = -1;
+        }
+        try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+    };
+    const params = new URLSearchParams();
+    params.set("sessionId", sessionId);
+    params.set("fileId", fileId);
+    const pathQuery = "/api/localsend/v2/download?" + params.toString();
+    return await new Promise((resolve, reject) => {
+        let settled = false;
+        let req: any = null;
+        let resRef: any = null;
+        let queue = Promise.resolve();
+        let receivedBytes = 0;
+        let headerTimer: ReturnType<typeof setTimeout> | null = null;
+        const destroySockets = (): void => {
+            try { req?.destroy(); } catch { /* 忽略 */ }
+            try { tlsSocket?.destroy(); } catch { /* 忽略 */ }
+        };
+        const cleanup = (): void => {
+            if (headerTimer) {
+                clearTimeout(headerTimer);
+                headerTimer = null;
+            }
+            signal?.removeEventListener("abort", onAbort);
+        };
+        const fail = (err: any): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            try { resRef?.destroy?.(); } catch { /* 忽略 */ }
+            cleanupPart();
+            destroySockets();
+            reject(err instanceof Error ? err : new Error(String(err)));
+        };
+        const onAbort = (): void => fail(localSendAbortError());
+        const finalize = (): void => {
+            if (settled) return;
+            try {
+                if (fd < 0) throw new Error("下载临时文件已关闭");
+                fs.closeSync(fd);
+                fd = -1;
+                const received = Number(receivedBytes);
+                if (opts.size != null && Number(opts.size) >= 0 && received !== Number(opts.size)) {
+                    throw new Error(`下载文件大小不匹配（期望 ${opts.size} 字节，实际 ${received} 字节）`);
+                }
+                let hex = "";
+                if (hasher) {
+                    hex = hasher.hex();
+                    if (expectedSha && hex.toLowerCase() !== expectedSha.toLowerCase()) {
+                        throw new Error("下载文件校验失败（SHA-256 不匹配）");
+                    }
+                }
+                const relClean = cleanTempRel(opts.fileName || "download.bin");
+                const dest = pickDestinationAbs(receiveDir, relClean, fs, pathMod, lanTempOverwriteEnabled(plugin));
+                fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+                moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
+                applyTempMtimeAbs(fs, dest.abs, opts.mtimeMs);
+                const saved: LanTempSavedFile = {
+                    rel: dest.rel,
+                    path: dest.abs,
+                    size: received,
+                    ...(hex ? {sha256: hex} : {}),
+                    ...(shouldHash ? {verified: hex.toLowerCase() === String(expectedSha).toLowerCase()} : {}),
+                };
+                pushTempHistory(plugin, {
+                    transferId: "ldl-" + sessionId,
+                    fileName: saved.rel,
+                    fileSize: saved.size,
+                    senderId: "localsend-download",
+                    senderName: "对端共享下载",
+                    message: "第三方局域网互传 v2 共享下载",
+                    path: saved.path,
+                    savedDir: receiveDir,
+                    timestamp: Date.now(),
+                    sha256: saved.sha256,
+                    verified: saved.verified === true,
+                });
+                settled = true;
+                cleanup();
+                destroySockets();
+                resolve({saved, savedDir: receiveDir});
+            } catch (e) {
+                fail(e);
+            }
+        };
+        try {
+            const headers: Record<string, string> = {Accept: "application/octet-stream"};
+            if (ep.tls) {
+                headers.Host = localSendHostHeader(ep);
+                headers.Connection = "close";
+            }
+            const options: any = {
+                host: ep.hostname,
+                port: ep.port,
+                path: pathQuery,
+                method: "GET",
+                headers,
+            };
+            if (ep.tls) options.createConnection = () => tlsSocket;
+            req = reqMod.request(options, (res: any) => {
+                resRef = res;
+                if (headerTimer) {
+                    clearTimeout(headerTimer);
+                    headerTimer = null;
+                }
+                const status = Number(res.statusCode) || 0;
+                if (status !== 200) {
+                    const chunks: Buffer[] = [];
+                    let n = 0;
+                    res.on("data", (c: Buffer) => {
+                        if (n >= 64 * 1024) return;
+                        chunks.push(c);
+                        n += c.length;
+                    });
+                    res.on("end", () => fail(localSendHttpError("download", status, Buffer.concat(chunks))));
+                    res.on("error", (e: Error) => fail(e));
+                    return;
+                }
+                res.on("data", (chunk: Buffer) => {
+                    if (settled) return;
+                    res.pause();
+                    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                    queue = queue.then(async () => {
+                        if (settled) return;
+                        await throttleTempBytes(plugin, "recv", buf.length, signal, base);
+                        if (settled) return;
+                        receivedBytes += buf.length;
+                        if (opts.size != null && Number(opts.size) >= 0 && receivedBytes > Number(opts.size)) {
+                            throw new Error("下载内容超过声明的文件大小");
+                        }
+                        if (fd < 0) throw new Error("下载临时文件已关闭");
+                        fs.writeSync(fd, buf);
+                        hasher?.update(buf);
+                        try { opts.onProgress?.(receivedBytes); } catch { /* 忽略进度回调异常 */ }
+                        if (!settled) res.resume();
+                    }).catch((e: any) => fail(e));
+                });
+                res.on("end", () => {
+                    void queue.then(() => { if (!settled) finalize(); }).catch((e: any) => fail(e));
+                });
+                res.on("error", (e: Error) => fail(e));
+            });
+        } catch (e) {
+            fail(e);
+            return;
+        }
+        req.on("error", (e: Error) => {
+            if (signal?.aborted) fail(localSendAbortError());
+            else fail(e);
+        });
+        headerTimer = setTimeout(() => {
+            fail(Object.assign(new Error("下载请求超时"), {name: "TimeoutError"}));
+        }, Math.max(2000, Number(opts.timeoutMs) || 20000));
+        if (signal) {
+            if (signal.aborted) {
+                onAbort();
+                return;
+            }
+            signal.addEventListener("abort", onAbort, {once: true});
+        }
+        try {
+            req.end();
+        } catch (e) {
+            fail(e);
+        }
+    });
 }
 
 export async function lanTempPing(conn: LanTempConnection, timeoutMs = 6000): Promise<any> {
