@@ -383,6 +383,14 @@ export interface EditorConfig {
     lanSyncMaxConcurrentIncomingMb?: number;
     /** 配置备份密码（参考 Syncthing Android PREF_BACKUP_PASSWORD；留空 = 导出明文 JSON；非空 = AES-GCM 加密，不写入导出备份） */
     lanSyncBackupPassword?: string;
+    /** 同步服务端监听地址（参考 Syncthing ListenAddresses；默认 0.0.0.0 全部网卡，也可填 127.0.0.1 或指定网卡 IP） */
+    lanSyncListenHost?: string;
+    /** 始终视为局域网的网段（参考 Syncthing AlwaysLocalNets；IP/CIDR 逗号或换行分隔，匹配地址在关闭「局域网内同样限速」时跳过限速） */
+    lanSyncAlwaysLocalNets?: string;
+    /** 工作空间最小磁盘余量（参考 Syncthing MinHomeDiskFree；MB 或百分比如 256 / 1%，留空/0 = 关闭；同步与服务端接收前校验） */
+    lanSyncMinHomeDiskFree?: string;
+    /** 连接时用远端设备上报名称覆盖已保存的设备名（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect；默认关） */
+    lanSyncOverwriteRemoteDevNames?: boolean;
     /** 局域网设备发现（UDP 广播/监听）总开关（参考 Syncthing LocalAnnEnabled / Android local discovery；默认开；关闭后仍可手动填地址/连接串） */
     lanDiscoveryEnabled?: boolean;
     /** 局域网设备发现 UDP 端口（参考 Syncthing LocalAnnPort；默认 39098；两端需一致，1024~65535） */
@@ -984,6 +992,10 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncReconnectIntervalSec: 5,  // 隧道/连接重连间隔秒（参考 Syncthing ReconnectIntervalS；保留现有 5 秒默认）
     lanSyncMaxConcurrentIncomingMb: 0, // 服务端并发入站请求上限 MB（0 = 默认 256MB；-1 = 不限）
     lanSyncBackupPassword: "",       // 配置备份加密密码（可选；不写入导出备份）
+    lanSyncListenHost: "0.0.0.0",     // 服务端监听地址（参考 Syncthing ListenAddresses；0.0.0.0 = 全部网卡）
+    lanSyncAlwaysLocalNets: "",      // 始终视为局域网的网段（参考 Syncthing AlwaysLocalNets；IP/CIDR 列表）
+    lanSyncMinHomeDiskFree: "",      // 工作空间最小磁盘余量（参考 Syncthing MinHomeDiskFree；留空 = 关闭）
+    lanSyncOverwriteRemoteDevNames: false, // 连接时覆盖远端设备名称（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect）
     lanDiscoveryEnabled: true,       // 局域网 UDP 设备发现默认开启（参考 Syncthing 本地发现）
     lanDiscoveryPort: 39098,         // 局域网发现 UDP 端口（参考 Syncthing LocalAnnPort）
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）

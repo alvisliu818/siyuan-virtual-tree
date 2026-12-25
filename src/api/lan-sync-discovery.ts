@@ -45,37 +45,284 @@ function extractLanHost(raw: string): string {
     return s.replace(/^\[|\]$/g, "").replace(/%.+$/, "").trim().toLowerCase().replace(/\.$/, "");
 }
 
+type ParsedLanIp =
+    | {family: 4; value: number}
+    | {family: 6; words: number[]};
+
+interface LanNetRule {
+    family: 4 | 6;
+    prefix: number;
+    v4?: number;
+    v6?: number[];
+    text: string;
+}
+
+function parseIpv4Value(raw: string): number | null {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(String(raw || "").trim());
+    if (!m) return null;
+    const nums = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+    if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+    return ((nums[0] * 256 + nums[1]) * 256 + nums[2]) * 256 + nums[3];
+}
+
+function formatIpv4Value(value: number): string {
+    const n = value >>> 0;
+    return [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join(".");
+}
+
+function parseIpv6Words(raw: string): number[] | null {
+    let s = String(raw || "").trim().toLowerCase();
+    if (!s || !s.includes(":")) return null;
+    s = s.replace(/^\[|\]$/g, "").split("%")[0];
+    const halves = s.split("::");
+    if (halves.length > 2) return null;
+    const parseHalf = (part: string): number[] | null => {
+        if (!part) return [];
+        const tokens = part.split(":");
+        const out: number[] = [];
+        for (let i = 0; i < tokens.length; i++) {
+            const tok = tokens[i];
+            if (!tok) return null;
+            if (i === tokens.length - 1 && tok.includes(".")) {
+                const v4 = parseIpv4Value(tok);
+                if (v4 === null) return null;
+                out.push((v4 >>> 16) & 0xffff, v4 & 0xffff);
+                continue;
+            }
+            if (!/^[0-9a-f]{1,4}$/i.test(tok)) return null;
+            out.push(parseInt(tok, 16));
+        }
+        return out;
+    };
+    const head = parseHalf(halves[0]);
+    if (!head) return null;
+    const tail = halves.length === 2 ? parseHalf(halves[1]) : [];
+    if (!tail) return null;
+    if (halves.length === 1) {
+        return head.length === 8 ? head : null;
+    }
+    if (head.length + tail.length >= 8) return null;
+    const zeros = new Array(8 - head.length - tail.length).fill(0);
+    return [...head, ...zeros, ...tail];
+}
+
+function formatIpv6Words(words: number[]): string {
+    const hex = words.map(w => (w & 0xffff).toString(16));
+    let bestStart = -1;
+    let bestLen = 1;
+    for (let i = 0; i < hex.length;) {
+        if (hex[i] !== "0") { i++; continue; }
+        let j = i;
+        while (j < hex.length && hex[j] === "0") j++;
+        if (j - i > bestLen) { bestStart = i; bestLen = j - i; }
+        i = j;
+    }
+    if (bestStart < 0) return hex.join(":");
+    const before = hex.slice(0, bestStart).join(":");
+    const after = hex.slice(bestStart + bestLen).join(":");
+    return `${before}::${after}`;
+}
+
+function parseLanIp(raw: string): ParsedLanIp | null {
+    const text = String(raw || "").trim().replace(/^\[|\]$/g, "").split("%")[0];
+    if (!text) return null;
+    const v4 = parseIpv4Value(text);
+    if (v4 !== null) return {family: 4, value: v4};
+    if (text.includes(":")) {
+        const words = parseIpv6Words(text);
+        if (words) return {family: 6, words};
+    }
+    return null;
+}
+
+function ipv4Mask(prefix: number): number {
+    if (prefix <= 0) return 0;
+    if (prefix >= 32) return 0xffffffff;
+    return (0xffffffff << (32 - prefix)) >>> 0;
+}
+
+function ipv6Masked(words: number[], prefix: number): number[] {
+    return words.map((word, index) => {
+        const bits = prefix - index * 16;
+        if (bits <= 0) return 0;
+        if (bits >= 16) return word & 0xffff;
+        const mask = (0xffff << (16 - bits)) & 0xffff;
+        return word & mask;
+    });
+}
+
+function ipv6MaskPrefix(words: number[]): number {
+    let prefix = 0;
+    for (const raw of words) {
+        const word = raw & 0xffff;
+        if (word === 0xffff) { prefix += 16; continue; }
+        for (let bit = 15; bit >= 0; bit--) {
+            if ((word & (1 << bit)) !== 0) prefix++;
+            else return prefix;
+        }
+    }
+    return prefix;
+}
+
+function ruleFromLanText(rawEntry: string): LanNetRule | null {
+    let text = String(rawEntry || "").trim().toLowerCase();
+    if (!text) return null;
+    text = text.replace(/^\[([^\]]+)\](?=\/|$)/, "$1");
+    const slash = text.lastIndexOf("/");
+    const addrText = slash >= 0 ? text.slice(0, slash) : text;
+    const ip = parseLanIp(addrText);
+    if (!ip) return null;
+    const maxPrefix = ip.family === 4 ? 32 : 128;
+    let prefix = maxPrefix;
+    if (slash >= 0) {
+        const prefixText = text.slice(slash + 1).trim();
+        if (!/^\d+$/.test(prefixText)) return null;
+        const n = Number(prefixText);
+        if (!Number.isInteger(n) || n < 0 || n > maxPrefix) return null;
+        prefix = n;
+    }
+    if (ip.family === 4) {
+        const network = (ip.value & ipv4Mask(prefix)) >>> 0;
+        return {family: 4, prefix, v4: network, text: `${formatIpv4Value(network)}/${prefix}`};
+    }
+    const masked = ipv6Masked(ip.words, prefix);
+    return {family: 6, prefix, v6: masked, text: `${formatIpv6Words(masked)}/${prefix}`};
+}
+
+/** 解析并规范化「始终视为局域网的网段」（参考 Syncthing AlwaysLocalNets，支持 IP / IPv4 CIDR / IPv6 CIDR，逗号或换行分隔）。 */
+export function normalizeLanAlwaysLocalNets(raw: unknown): string[] {
+    const list: string[] = Array.isArray(raw)
+        ? raw.map(v => String(v || ""))
+        : String(raw ?? "").split(/[\s,;，；]+/);
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+        const rule = ruleFromLanText(item);
+        if (!rule) continue;
+        const key = `${rule.family}:${rule.prefix}:${rule.family === 4 ? rule.v4 : (rule.v6 || []).join(".")}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(rule.text);
+    }
+    return out;
+}
+
+function parseAlwaysLocalRules(raw: unknown): LanNetRule[] {
+    const list = normalizeLanAlwaysLocalNets(raw);
+    const out: LanNetRule[] = [];
+    for (const item of list) {
+        const rule = ruleFromLanText(item);
+        if (rule) out.push(rule);
+    }
+    return out;
+}
+
+let localNetsCache: {at: number; rules: LanNetRule[]} | null = null;
+
+function localInterfaceLanRules(): LanNetRule[] {
+    const now = Date.now();
+    if (localNetsCache && now - localNetsCache.at < 10000) return localNetsCache.rules;
+    const rules: LanNetRule[] = [];
+    try {
+        const req = getNativeRequire();
+        const os = req?.("os");
+        const nets = os?.networkInterfaces?.() || {};
+        for (const list of Object.values(nets) as any[][]) {
+            for (const item of list || []) {
+                if (!item || item.internal) continue;
+                const familyText = String(item.family || "");
+                const isV6 = familyText === "IPv6" || familyText === "6" || Number(item.family) === 6;
+                const address = String(item.address || "").split("%")[0];
+                let prefix = isV6 ? -1 : -1;
+                if (item.cidr) {
+                    const slash = String(item.cidr).lastIndexOf("/");
+                    if (slash >= 0) {
+                        const n = Number(String(item.cidr).slice(slash + 1));
+                        if (Number.isInteger(n)) prefix = n;
+                    }
+                }
+                if (isV6) {
+                    const words = parseIpv6Words(address);
+                    if (!words) continue;
+                    if (prefix < 0) {
+                        const mask = parseIpv6Words(String(item.netmask || ""));
+                        if (!mask) continue;
+                        prefix = ipv6MaskPrefix(mask);
+                    }
+                    if (prefix < 0 || prefix > 128) continue;
+                    const masked = ipv6Masked(words, prefix);
+                    rules.push({family: 6, prefix, v6: masked, text: `${formatIpv6Words(masked)}/${prefix}`});
+                } else {
+                    const value = parseIpv4Value(address);
+                    if (value === null) continue;
+                    if (prefix < 0) {
+                        const maskValue = parseIpv4Value(String(item.netmask || ""));
+                        if (maskValue === null) continue;
+                        const mask = maskValue >>> 0;
+                        let bits = 0;
+                        for (let bit = 31; bit >= 0; bit--) {
+                            if ((mask & (1 << bit)) !== 0) bits++;
+                            else break;
+                        }
+                        prefix = bits;
+                    }
+                    if (prefix < 0 || prefix > 32) continue;
+                    const masked = (value & ipv4Mask(prefix)) >>> 0;
+                    rules.push({family: 4, prefix, v4: masked, text: `${formatIpv4Value(masked)}/${prefix}`});
+                }
+            }
+        }
+    } catch {
+        // 拿不到网卡信息时只按内建私有网段/额外网段判断
+    }
+    localNetsCache = {at: now, rules};
+    return rules;
+}
+
+function ipMatchesLanRule(ip: ParsedLanIp, rule: LanNetRule): boolean {
+    if (ip.family !== rule.family) return false;
+    if (ip.family === 4 && rule.v4 !== undefined) {
+        return ((ip.value & ipv4Mask(rule.prefix)) >>> 0) === rule.v4;
+    }
+    if (ip.family === 6 && rule.v6) {
+        const masked = ipv6Masked(ip.words, rule.prefix);
+        return masked.every((word, index) => word === rule.v6![index]);
+    }
+    return false;
+}
+
 /**
- * 判断对端地址是否属于局域网/本机（参考 Syncthing connections.isLANHost：
- * 环回、链路本地、私有网段、同网段地址视为 LAN）。用于 LimitBandwidthInLan 关闭时跳过限速。
+ * 判断对端地址是否属于局域网/本机（参考 Syncthing connections.isLANHost）：
+ * 环回、链路本地、私有网段、本机各网卡同网段地址、以及用户配置的 AlwaysLocalNets 视为 LAN。
+ * 用于 LimitBandwidthInLan 关闭时跳过限速。
  */
-export function isLanOrLocalHost(rawHostOrUrl: string): boolean {
+export function isLanOrLocalHost(rawHostOrUrl: string, extraNets?: unknown): boolean {
     const host = extractLanHost(rawHostOrUrl);
     if (!host) return false;
     if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true;
-    const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-    if (v4) {
-        const a = Number(v4[1]);
-        const b = Number(v4[2]);
-        const c = Number(v4[3]);
-        const d = Number(v4[4]);
-        if ([a, b, c, d].some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+    let ip = parseLanIp(host);
+    if (!ip) return false;
+    if (ip.family === 6 && ip.words.slice(0, 5).every(w => w === 0) && ip.words[5] === 0xffff) {
+        ip = {family: 4, value: ((ip.words[6] << 16) | ip.words[7]) >>> 0};
+    }
+    if (ip.family === 4) {
+        const value = ip.value >>> 0;
+        const a = value >>> 24;
+        const b = (value >>> 16) & 255;
         if (a === 127 || a === 10) return true;
         if (a === 172 && b >= 16 && b <= 31) return true;
         if (a === 192 && b === 168) return true;
         if (a === 169 && b === 254) return true;
         // CGNAT / Tailscale 等 100.64.0.0/10 常见于同一虚拟局域网；Syncthing 会把本机同网段接口地址视为 LAN
         if (a === 100 && b >= 64 && b <= 127) return true;
-        return false;
+    } else {
+        const words = ip.words;
+        if (words.every(w => w === 0) || (words.slice(0, 7).every(w => w === 0) && words[7] === 1)) return true;
+        if ((words[0] & 0xffc0) === 0xfe80) return true;
+        if ((words[0] & 0xfe00) === 0xfc00) return true;
     }
-    if (host.includes(":")) {
-        if (host.startsWith("::ffff:")) return isLanOrLocalHost(host.slice(7));
-        if (host === "::1" || host === "0:0:0:0:0:0:0:1") return true;
-        const first = host.split(":")[0] || "";
-        if (first.startsWith("fe80") || /^f[cd][0-9a-f]{2}$/.test(first)) return true;
-        return false;
-    }
-    return false;
+    const rules = [...localInterfaceLanRules(), ...parseAlwaysLocalRules(extraNets)];
+    return rules.some(rule => ipMatchesLanRule(ip!, rule));
 }
 
 /** 规范化局域网发现端口（参考 Syncthing LocalAnnPort；非法/留空回退默认 39098）。 */
@@ -427,7 +674,10 @@ export function startLanDiscovery(plugin: any): boolean {
 
 /** 设备发现配置变更后重新读取配置并重启 UDP 监听（关闭时停掉监听与广播）。 */
 export function restartLanDiscovery(plugin: any): boolean {
+    // 重启发现服务不应丢掉同步服务端刚设置的广播端口（否则保存设置后 0.0.0.0 也不再广播）
+    const prevAdvertisePort = advertisePort;
     stopLanDiscovery();
+    if (getLanDiscoverySettings(plugin).enabled) advertisePort = prevAdvertisePort;
     return startLanDiscovery(plugin);
 }
 
@@ -441,6 +691,7 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         active: started,
         starting,
         boundPort,
+        advertisePort,
         boundIntervalMs,
         peerCount: peers.size,
     };

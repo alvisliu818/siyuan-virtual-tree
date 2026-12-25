@@ -4,9 +4,13 @@
 import type {Plugin} from "siyuan";
 import JSZip from "jszip";
 import {
+    getLanMinHomeDiskFreeStatus,
     getLanSyncConcurrencyDebug,
     isLanSyncServerRunning,
+    lanSyncServerListenHost,
     lanSyncServerPort,
+    normalizeLanMinHomeDiskFree,
+    normalizeLanSyncListenHost,
     parseLanSyncTasks,
     resolveLanMaxFolderConcurrency,
     resolveLanProgressIntervalMs,
@@ -16,7 +20,7 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {getLanDiscoverySettings, lanLocalIPv4} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, lanLocalIPv4, normalizeLanAlwaysLocalNets} from "./lan-sync-discovery";
 import {formatLanSyncEvents, listLanSyncEvents, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -63,6 +67,10 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${config.lanSyncEnabled ? "开启" : "关闭"}`,
         `- 运行:${isLanSyncServerRunning() ? "运行中" : "未运行"}`,
         `- 端口:${lanSyncServerPort() || Number(config.lanSyncPort) || 39099}`,
+        `- 监听地址:${normalizeLanSyncListenHost(config.lanSyncListenHost)}${isLanSyncServerRunning() && lanSyncServerListenHost() ? `（实际绑定 ${lanSyncServerListenHost()}）` : ""}（参考 Syncthing ListenAddresses）`,
+        `- 始终视为局域网的网段:${normalizeLanAlwaysLocalNets(config.lanSyncAlwaysLocalNets).join(", ") || "未配置"}（参考 Syncthing AlwaysLocalNets；本机网卡同网段地址自动视为局域网）`,
+        `- 工作空间最小磁盘余量:${(() => { const st = getLanMinHomeDiskFreeStatus(plugin); if (!st.spec) return "关闭（参考 Syncthing MinHomeDiskFree）"; const mb = (b: number) => `${(b / 1048576).toFixed(0)} MB`; return `${st.spec}（保留 ${mb(st.marginBytes)}${st.freeBytes !== null ? `；当前可用 ${mb(st.freeBytes)}` : ""}）`; })()}`,
+        `- 连接时覆盖远端设备名称:${config.lanSyncOverwriteRemoteDevNames === true ? "开启" : "关闭"}（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect）`,
         `- 令牌:${maskToken(config.lanSyncToken)}`,
         `- 并发同步上限:${resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency)}${Number(config.lanSyncMaxFolderConcurrency) < 0 ? "（不限）" : "（参考 Syncthing MaxFolderConcurrency）"}`,
         `- 进度刷新间隔:${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec)} ms${resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec) === 0 ? "（不节流）" : "（参考 Syncthing ProgressUpdateIntervalS / ScanProgressIntervalS）"}`,
@@ -164,6 +172,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
+    "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanSyncAuditEnabled",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
@@ -176,7 +185,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
-    "lanSyncAuditFile",
+    "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
 ]);
 
 type LanBackupParseResult = {
@@ -415,6 +424,20 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (key === "lanSyncAuditFile" && String(patch[key]).length > 1024) {
             throw new Error("备份中的事件审计日志文件路径过长（最多 1024 字符）");
+        }
+        if (key === "lanSyncListenHost") {
+            patch[key] = normalizeLanSyncListenHost(patch[key]);
+        }
+        if (key === "lanSyncAlwaysLocalNets") {
+            patch[key] = normalizeLanAlwaysLocalNets(patch[key]).join(", ");
+        }
+        if (key === "lanSyncMinHomeDiskFree") {
+            const rawHomeFree = String(patch[key] || "").trim();
+            const normalizedHomeFree = normalizeLanMinHomeDiskFree(rawHomeFree);
+            if (rawHomeFree && !normalizedHomeFree && rawHomeFree !== "0" && rawHomeFree !== "0%") {
+                throw new Error("备份中的工作空间最小磁盘余量格式无效（填 MB 或百分比，如 256 或 1%）");
+            }
+            patch[key] = normalizedHomeFree;
         }
         if (typeof patch[key] !== "string" && typeof patch[key] !== "number" && typeof patch[key] !== "boolean") {
             throw new Error(`配置字段 ${key} 类型无效`);

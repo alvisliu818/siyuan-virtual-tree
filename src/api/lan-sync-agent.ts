@@ -342,7 +342,7 @@ export async function waitAgentWritable(agent: AgentEntry, limitBytes: number, t
     }
 }
 
-function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void): void {
+function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void, onAgentIdentity?: (info: {deviceName: string; deviceId: string}) => void): void {
     let msg: any;
     try {
         msg = JSON.parse(text);
@@ -364,6 +364,9 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
                 name: String(tempRaw.name || entry.device || "设备"),
             }
             : undefined;
+        if (onAgentIdentity) {
+            try { onAgentIdentity({deviceName: entry.device, deviceId: entry.deviceId}); } catch { /* 忽略 */ }
+        }
         // 同一共享根/同一设备/同一临时令牌只保留最新连接:清理重连或插件热更新残留的旧连接,
         // 避免 ping 重复、临时传送 offer/status 落到旧 bundle 实例的模块状态里。
         const rootIds = new Set(entry.roots.map(r => r.id));
@@ -413,7 +416,7 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
 }
 
 // HTTP server 的 upgrade 事件入口:校验令牌(query token,浏览器 WebSocket 不能带自定义头)→ 完成握手
-export function handleAgentUpgrade(req: any, socket: any, serverToken: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void): void {
+export function handleAgentUpgrade(req: any, socket: any, serverToken: string, onProgressQuery?: (remoteRootId: string) => Promise<Record<string, any> | null>, onAgentRegister?: (rootIds: string[]) => void, onAgentIdentity?: (info: {deviceName: string; deviceId: string}) => void): void {
     const url = String(req.url || "");
     const query = new URLSearchParams(url.split("?")[1] || "");
     const token = query.get("token") || "";
@@ -446,7 +449,7 @@ export function handleAgentUpgrade(req: any, socket: any, serverToken: string, o
     const rawIp = String(socket.remoteAddress || "").replace(/^::ffff:/, "");
     const entry: AgentEntry = {device: "agent", conn, roots: [], ip: rawIp || undefined};
     const id = ++agentSeq;
-    conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery, onAgentRegister);
+    conn.onMessage = (text) => handleAgentMessage(entry, conn, text, onProgressQuery, onAgentRegister, onAgentIdentity);
     conn.onClose = () => {
         agents.delete(id);
         // 清掉挂在这个 agent 上的等待请求

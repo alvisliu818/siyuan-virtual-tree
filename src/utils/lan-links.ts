@@ -208,6 +208,40 @@ export function touchLinkOk(store: LanLinksStore, id: string): void {
     if (hit) hit.lastOkAt = Date.now();
 }
 
+/**
+ * 远端设备连接后更新已保存的设备显示名（参考 Syncthing OverwriteRemoteDeviceNamesOnConnect）：
+ * 设备名为空时总会补全；开启 lanSyncOverwriteRemoteDevNames 后用对端上报名称覆盖。
+ * 只更新接入链路（role=agent）且不改手动命名（autoName=false）的显示名。
+ */
+export function applyRemoteDeviceNameToLinks(
+    plugin: {config?: any} | null | undefined,
+    remote: {deviceName?: string; deviceId?: string; token?: string},
+): boolean {
+    const config = plugin?.config;
+    const name = String(remote?.deviceName || "").trim();
+    if (!config || !name) return false;
+    const overwrite = config.lanSyncOverwriteRemoteDevNames === true;
+    const deviceId = String(remote?.deviceId || "").trim();
+    const token = String(remote?.token || config.lanSyncToken || "").trim();
+    const store = parseLanLinks(config.lanLinks);
+    let changed = false;
+    for (const link of store.links) {
+        if (link.role !== "agent") continue;
+        const matchById = !!deviceId && !!link.deviceId && link.deviceId === deviceId;
+        const matchLegacy = !!deviceId && !link.deviceId && !!token && link.token === token;
+        if (!matchById && !matchLegacy) continue;
+        const nextName = !link.deviceName || overwrite ? name : link.deviceName;
+        const nextId = link.deviceId || deviceId;
+        if (link.deviceName === nextName && link.deviceId === nextId) continue;
+        link.deviceName = nextName;
+        if (nextId) link.deviceId = nextId;
+        if (link.autoName) link.name = autoLinkName(link);
+        changed = true;
+    }
+    if (changed) config.lanLinks = serializeLanLinks(store);
+    return changed;
+}
+
 /** 迁移:旧配置里只有单套 port/token 与 agent,首次启动实例化出一条链路 */
 export function migrateLanLinks(config: any): LanLinksStore {
     const store = parseLanLinks(config?.lanLinks);

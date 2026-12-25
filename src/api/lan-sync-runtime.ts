@@ -439,6 +439,8 @@ async function runLanSyncInDaemon(
         lanSyncMaxSendKbps: plugin.config?.lanSyncMaxSendKbps,
         lanSyncMaxRecvKbps: plugin.config?.lanSyncMaxRecvKbps,
         lanSyncLimitBandwidthInLan: plugin.config?.lanSyncLimitBandwidthInLan !== false,
+        lanSyncAlwaysLocalNets: String(plugin.config?.lanSyncAlwaysLocalNets || ""),
+        lanSyncMinHomeDiskFree: String(plugin.config?.lanSyncMinHomeDiskFree || ""),
         lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
         lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
     });

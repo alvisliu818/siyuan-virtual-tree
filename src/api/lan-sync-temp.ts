@@ -370,7 +370,7 @@ function tempRateBucketOf(plugin: any, dir: "send" | "recv"): TempRateBucket {
 
 async function throttleTempBytes(plugin: any, dir: "send" | "recv", bytes: number, signal?: AbortSignal, peer?: string): Promise<void> {
     // 参考 Syncthing LimitBandwidthInLan：关闭后对端为局域网/本机地址时跳过临时传送限速
-    if (plugin?.config?.lanSyncLimitBandwidthInLan === false && peer && isLanOrLocalHost(peer)) return;
+    if (plugin?.config?.lanSyncLimitBandwidthInLan === false && peer && isLanOrLocalHost(peer, plugin?.config?.lanSyncAlwaysLocalNets)) return;
     const raw = dir === "send" ? plugin?.config?.lanSyncMaxSendKbps : plugin?.config?.lanSyncMaxRecvKbps;
     const kbps = Number(raw);
     if (!(bytes > 0) || !Number.isFinite(kbps) || kbps <= 0) return;

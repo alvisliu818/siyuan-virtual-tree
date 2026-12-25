@@ -1395,6 +1395,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncMaxSendKbps: body?.lanSyncMaxSendKbps,
                     lanSyncMaxRecvKbps: body?.lanSyncMaxRecvKbps,
                     lanSyncLimitBandwidthInLan: body?.lanSyncLimitBandwidthInLan !== false,
+                    lanSyncAlwaysLocalNets: String(body?.lanSyncAlwaysLocalNets || ""),
+                    lanSyncMinHomeDiskFree: String(body?.lanSyncMinHomeDiskFree || ""),
                     lanSyncAuditEnabled: body?.lanSyncAuditEnabled === true,
                     lanSyncAuditFile: String(body?.lanSyncAuditFile || ""),
                 },

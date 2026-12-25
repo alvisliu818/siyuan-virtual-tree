@@ -362,9 +362,9 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, isLanOrLocalHost} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -389,6 +389,7 @@ import {openLanLinksDialog} from "./components/lan-links-dialog";
 import {
     activeLink,
     applyLinksToConfig,
+    applyRemoteDeviceNameToLinks,
     autoLinkName,
     effectiveAgentConfig,
     localAgentLink,
@@ -2252,6 +2253,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private daemonAutoStartInput?: HTMLInputElement;
     private daemonShowTrayHotkeysInput?: HTMLInputElement;
     private lanSyncPortInput?: HTMLInputElement;
+    private lanSyncListenHostInput?: HTMLInputElement;
     private lanSyncDeviceNameInput?: HTMLInputElement;
     private lanSyncInfoEl?: HTMLElement;
     private lanSyncTokenInput?: HTMLInputElement;
@@ -2269,6 +2271,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncLimitBandwidthInLanInput?: HTMLInputElement;
     private lanSyncReconnectIntervalSecInput?: HTMLInputElement;
     private lanSyncMaxConcurrentIncomingMbInput?: HTMLInputElement;
+    private lanSyncAlwaysLocalNetsInput?: HTMLInputElement;
+    private lanSyncMinHomeDiskFreeInput?: HTMLInputElement;
+    private lanSyncOverwriteRemoteDevNamesInput?: HTMLInputElement;
     private lanSyncBackupPasswordInput?: HTMLInputElement;
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
@@ -12999,6 +13004,78 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    /** 调试/测试：0.6.500 参考增强项（AlwaysLocalNets/监听地址/工作空间磁盘余量/远端设备名称覆盖） */
+    lanSyncReferenceEnhancements0500ForTest(): string {
+        const base = this.config || {};
+        const extra = "203.0.113.0/24, 2001:db8::/32";
+        const limitPlugin = {config: {...base, lanSyncLimitBandwidthInLan: false, lanSyncAlwaysLocalNets: extra}};
+        const linksOrig = base.lanLinks;
+        const overwriteOrig = base.lanSyncOverwriteRemoteDevNames;
+        let nameResults: any = {};
+        try {
+            const token = "test-token-0500";
+            const now = Date.now();
+            const makeStore = () => ({
+                activeId: "auto1",
+                links: [
+                    {id: "auto1", pairId: "p", role: "agent", name: "", autoName: true, url: "http://192.168.1.2:39099", token, deviceName: "", deviceId: "devA", createdAt: now},
+                    {id: "auto2", pairId: "p", role: "agent", name: "", autoName: true, url: "http://192.168.1.3:39099", token, deviceName: "旧名", deviceId: "devA", createdAt: now},
+                    {id: "manual1", pairId: "p", role: "agent", name: "手动名", autoName: false, url: "http://192.168.1.4:39099", token, deviceName: "旧名", deviceId: "devA", createdAt: now},
+                ],
+            });
+            if (this.config) {
+                this.config.lanLinks = JSON.stringify(makeStore());
+                this.config.lanSyncOverwriteRemoteDevNames = false;
+            }
+            const first = applyRemoteDeviceNameToLinks(this as any, {deviceName: "手机A", deviceId: "devA", token});
+            const second = applyRemoteDeviceNameToLinks(this as any, {deviceName: "手机A改名", deviceId: "devA", token});
+            const afterOff = JSON.parse(String(this.config?.lanLinks || "{}"));
+            if (this.config) this.config.lanSyncOverwriteRemoteDevNames = true;
+            const third = applyRemoteDeviceNameToLinks(this as any, {deviceName: "手机A最终名", deviceId: "devA", token});
+            const afterOn = JSON.parse(String(this.config?.lanLinks || "{}"));
+            nameResults = {
+                first, second, third,
+                offNames: (afterOff.links || []).map((l: any) => [l.id, l.deviceName, l.name]),
+                onNames: (afterOn.links || []).map((l: any) => [l.id, l.deviceName, l.name]),
+            };
+        } catch (e) {
+            nameResults = {error: String((e as Error)?.message || e)};
+        } finally {
+            if (this.config) {
+                this.config.lanLinks = linksOrig;
+                this.config.lanSyncOverwriteRemoteDevNames = overwriteOrig;
+            }
+        }
+        const ws = String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "");
+        let homeDiskBlockError = "";
+        try {
+            checkLanHomeDiskFree({config: {lanSyncMinHomeDiskFree: "999999999"}}, "同步测试");
+        } catch (e) {
+            homeDiskBlockError = String((e as Error)?.message || e);
+        }
+        return JSON.stringify({
+            alwaysLocalNets: normalizeLanAlwaysLocalNets("192.168.1.7/24, 203.0.113.7/24, fd12::5/64, [fe80::1], invalid, 10.0.0.1/33"),
+            lanHostsExtra: [
+                ["http://203.0.113.9:39099", isLanOrLocalHost("http://203.0.113.9:39099")],
+                ["http://203.0.113.9:39099", isLanOrLocalHost("http://203.0.113.9:39099", extra)],
+                ["http://[2001:db8::5]:39099", isLanOrLocalHost("http://[2001:db8::5]:39099")],
+                ["http://[2001:db8::5]:39099", isLanOrLocalHost("http://[2001:db8::5]:39099", extra)],
+                ["http://[::ffff:203.0.113.9]:39099", isLanOrLocalHost("http://[::ffff:203.0.113.9]:39099", extra)],
+            ],
+            shouldLimitExtra: [
+                ["limited-off-no-extra", shouldLimitLanSyncPeer({config: {...base, lanSyncLimitBandwidthInLan: false, lanSyncAlwaysLocalNets: ""}}, {remoteUrl: "http://203.0.113.9:39099"})],
+                ["limited-off-extra", shouldLimitLanSyncPeer(limitPlugin, {remoteUrl: "http://203.0.113.9:39099"})],
+            ],
+            listenHosts: [undefined, "", "default", "localhost", "127.0.0.1", "192.168.1.9", "[::1]", "::", "bad host", "999.1.1.1"].map(v => normalizeLanSyncListenHost(v)),
+            minHomeNormalized: ["", "0", "0%", "256", "1%", "150.5", "200%", "abc", "-5"].map(v => normalizeLanMinHomeDiskFree(v)),
+            minHomeBytes256: ws ? getLanMinHomeDiskFreeStatus({config: {lanSyncMinHomeDiskFree: "256"}}).marginBytes : null,
+            minHomeStatusOff: getLanMinHomeDiskFreeStatus({config: {lanSyncMinHomeDiskFree: ""}}),
+            homeDiskBlockError,
+            overwriteNames: nameResults,
+            runningListenHost: lanSyncServerListenHost(),
+        });
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -16298,11 +16375,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         addRow("lanSync", "监听端口", "同步服务端的 TCP 端口(默认 39099);两端防火墙需放行", this.lanSyncPortInput);
         this.lanSyncPortInput.addEventListener("input", () => this.renderLanSyncInfo());
 
+        this.lanSyncListenHostInput = document.createElement("input");
+        this.lanSyncListenHostInput.id = "syfe-ls-settings-listen-host";
+        this.lanSyncListenHostInput.className = "b3-text-field";
+        this.lanSyncListenHostInput.type = "text";
+        this.lanSyncListenHostInput.style.width = "150px";
+        this.lanSyncListenHostInput.placeholder = "0.0.0.0（全部网卡）";
+        addRow("lanSync", "监听地址", "参考 Syncthing ListenAddresses：同步服务端绑定的网卡地址（默认 0.0.0.0 全部网卡）；可填 127.0.0.1 仅本机访问，或指定某块网卡 IP。绑定 127.0.0.1 时不对外广播设备发现；修改后保存设置即重启服务端", this.lanSyncListenHostInput);
+        this.lanSyncListenHostInput.addEventListener("input", () => this.renderLanSyncInfo());
+
         this.lanSyncDeviceNameInput = document.createElement("input");
         this.lanSyncDeviceNameInput.className = "b3-text-field";
         this.lanSyncDeviceNameInput.type = "text";
         this.lanSyncDeviceNameInput.placeholder = "(空 = 用主机名)";
         addRow("lanSync", "设备名称", "局域网「扫描设备」列表里显示的本机名称;同网段另一台设备按这个名称选中你", this.lanSyncDeviceNameInput);
+
+        this.lanSyncOverwriteRemoteDevNamesInput = document.createElement("input");
+        this.lanSyncOverwriteRemoteDevNamesInput.id = "syfe-ls-settings-overwrite-remote-names";
+        this.lanSyncOverwriteRemoteDevNamesInput.type = "checkbox";
+        this.lanSyncOverwriteRemoteDevNamesInput.className = "b3-switch";
+        addRow("lanSync", "覆盖远端设备名称", "参考 Syncthing OverwriteRemoteDeviceNamesOnConnect：默认关闭（仅当连接方式里远端设备名为空时补全）；开启后设备隧道连接时用对端上报的设备名称覆盖已保存的名称，手动命名的链接显示名不变", this.lanSyncOverwriteRemoteDevNamesInput);
 
         this.lanTempReceiveDirInput = document.createElement("input");
         this.lanTempReceiveDirInput.id = "lanTempReceiveDirInput";
@@ -16434,7 +16526,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncLimitBandwidthInLanInput.id = "syfe-ls-settings-limit-in-lan";
         this.lanSyncLimitBandwidthInLanInput.type = "checkbox";
         this.lanSyncLimitBandwidthInLanInput.className = "b3-switch";
-        addRow("lanSync", "局域网内同样限速", "参考 Syncthing LimitBandwidthInLan：默认开启，保持现有行为（局域网连接也应用发送/接收限速与临时传送限速）；关闭后对端为本机/私有网段/链路本地地址（含局域网设备隧道）时跳过限速，非局域网地址仍受限速约束", this.lanSyncLimitBandwidthInLanInput);
+        addRow("lanSync", "局域网内同样限速", "参考 Syncthing LimitBandwidthInLan：默认开启，保持现有行为（局域网连接也应用发送/接收限速与临时传送限速）；关闭后对端为本机/私有网段/链路本地地址、本机网卡同网段地址、下方额外网段（含局域网设备隧道）时跳过限速，其他地址仍受限速约束", this.lanSyncLimitBandwidthInLanInput);
+
+        this.lanSyncAlwaysLocalNetsInput = document.createElement("input");
+        this.lanSyncAlwaysLocalNetsInput.id = "syfe-ls-settings-always-local-nets";
+        this.lanSyncAlwaysLocalNetsInput.type = "text";
+        this.lanSyncAlwaysLocalNetsInput.className = "b3-text-field";
+        this.lanSyncAlwaysLocalNetsInput.style.width = "360px";
+        this.lanSyncAlwaysLocalNetsInput.placeholder = "可选：IP 或 CIDR，逗号分隔，如 203.0.113.0/24, 10.20.0.0/16";
+        addRow("lanSync", "始终视为局域网的网段", "参考 Syncthing AlwaysLocalNets：额外把指定 IP/CIDR（支持 IPv4、IPv6，逗号或换行分隔）视为局域网地址；关闭「局域网内同样限速」时这些地址也跳过限速；本机各网卡所在同网段地址已自动识别，无需重复填写", this.lanSyncAlwaysLocalNetsInput);
 
         this.lanSyncReconnectIntervalSecInput = document.createElement("input");
         this.lanSyncReconnectIntervalSecInput.id = "syfe-ls-settings-reconnect-interval";
@@ -16457,6 +16557,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncMaxConcurrentIncomingMbInput.style.width = "120px";
         this.lanSyncMaxConcurrentIncomingMbInput.placeholder = "0 = 默认 256MB";
         addRow("lanSync", "最大并发入站请求", "参考 Syncthing MaxConcurrentIncomingRequestKiB：限制服务端同时处理的入站读写请求数据总量（单位 MB；0/留空 = 默认 256MB，-1 = 不限；正数最低按 32MB 生效）。超过上限的请求会排队等待，避免多端并发大文件占满内存", this.lanSyncMaxConcurrentIncomingMbInput);
+
+        this.lanSyncMinHomeDiskFreeInput = document.createElement("input");
+        this.lanSyncMinHomeDiskFreeInput.id = "syfe-ls-settings-min-home-disk";
+        this.lanSyncMinHomeDiskFreeInput.type = "text";
+        this.lanSyncMinHomeDiskFreeInput.className = "b3-text-field";
+        this.lanSyncMinHomeDiskFreeInput.style.width = "160px";
+        this.lanSyncMinHomeDiskFreeInput.placeholder = "MB 或 %，留空关闭";
+        addRow("lanSync", "工作空间最小磁盘余量", "参考 Syncthing MinHomeDiskFree：同步启动前及服务端接收对端写入前校验工作空间所在磁盘剩余空间，低于该值则拒绝执行并报错（支持 MB 或百分比，如 256 或 1%；留空/0 = 关闭，默认关闭）。与任务级「最小磁盘余量」相互独立", this.lanSyncMinHomeDiskFreeInput);
 
         this.lanSyncAuditEnabledInput = document.createElement("input");
         this.lanSyncAuditEnabledInput.id = "syfe-ls-settings-audit-enabled";
@@ -17157,7 +17265,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.startSearchWebUrlInput) this.startSearchWebUrlInput.value = this.config.startSearchWebUrl || DEFAULT_CONFIG.startSearchWebUrl;
         if (this.lanSyncEnabledInput) this.lanSyncEnabledInput.checked = this.config.lanSyncEnabled === true;
         if (this.lanSyncPortInput) this.lanSyncPortInput.value = String(this.config.lanSyncPort || 39099);
+        if (this.lanSyncListenHostInput) this.lanSyncListenHostInput.value = normalizeLanSyncListenHost(this.config.lanSyncListenHost);
         if (this.lanSyncDeviceNameInput) this.lanSyncDeviceNameInput.value = this.config.lanSyncDeviceName || "";
+        if (this.lanSyncOverwriteRemoteDevNamesInput) this.lanSyncOverwriteRemoteDevNamesInput.checked = this.config.lanSyncOverwriteRemoteDevNames === true;
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.lanTempReceiveDirInput) this.lanTempReceiveDirInput.value = this.config.lanTempReceiveDir || "";
         if (this.lanTempOverwriteInput) this.lanTempOverwriteInput.checked = this.config.lanTempOverwrite === true;
@@ -17184,6 +17294,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanSyncMaxRecvKbpsInput.value = rawRecv === undefined || rawRecv === null ? "0" : String(rawRecv);
         }
         if (this.lanSyncLimitBandwidthInLanInput) this.lanSyncLimitBandwidthInLanInput.checked = this.config.lanSyncLimitBandwidthInLan !== false;
+        if (this.lanSyncAlwaysLocalNetsInput) this.lanSyncAlwaysLocalNetsInput.value = normalizeLanAlwaysLocalNets(this.config.lanSyncAlwaysLocalNets).join(", ");
         if (this.lanSyncReconnectIntervalSecInput) {
             const rawReconnect = this.config.lanSyncReconnectIntervalSec;
             this.lanSyncReconnectIntervalSecInput.value = rawReconnect === undefined || rawReconnect === null ? "5" : String(normalizeLanSyncReconnectIntervalSec(rawReconnect));
@@ -17192,6 +17303,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             const rawIncoming = this.config.lanSyncMaxConcurrentIncomingMb;
             this.lanSyncMaxConcurrentIncomingMbInput.value = rawIncoming === undefined || rawIncoming === null ? "0" : String(rawIncoming);
         }
+        if (this.lanSyncMinHomeDiskFreeInput) this.lanSyncMinHomeDiskFreeInput.value = normalizeLanMinHomeDiskFree(this.config.lanSyncMinHomeDiskFree);
         if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
@@ -17464,7 +17576,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         const port = Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099);
         const token = (this.lanSyncTokenInput?.value || "").trim();
-        const ips = lanLocalIPv4();
+        const listenHost = normalizeLanSyncListenHost(this.lanSyncListenHostInput?.value ?? this.config.lanSyncListenHost);
+        const ips = listenHost !== "0.0.0.0" && listenHost !== "::" ? [listenHost] : lanLocalIPv4();
         el.innerHTML = "";
         el.style.display = "flex";
         el.style.flexDirection = "column";
@@ -17481,7 +17594,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             row.style.alignItems = "center";
             row.style.gap = "8px";
             const code = document.createElement("code");
-            code.textContent = `http://${ip}:${port}`;
+            const displayHost = ip.includes(":") ? `[${ip}]` : ip;
+            code.textContent = `http://${displayHost}:${port}`;
             code.style.flex = "1";
             code.style.userSelect = "all";
             const copy = document.createElement("button");
@@ -17891,7 +18005,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             startSearchWebUrl: (this.startSearchWebUrlInput?.value || "").trim() || DEFAULT_CONFIG.startSearchWebUrl,
             lanSyncEnabled: this.lanSyncEnabledInput?.checked ?? false,
             lanSyncPort: Math.max(1, parseInt(this.lanSyncPortInput?.value || "39099", 10) || 39099),
+            lanSyncListenHost: normalizeLanSyncListenHost(this.lanSyncListenHostInput?.value ?? this.config.lanSyncListenHost),
             lanSyncDeviceName: (this.lanSyncDeviceNameInput?.value || "").trim(),
+            lanSyncOverwriteRemoteDevNames: this.lanSyncOverwriteRemoteDevNamesInput?.checked ?? this.config.lanSyncOverwriteRemoteDevNames === true,
             lanSyncToken: (this.lanSyncTokenInput?.value || "").trim(),
             lanTempReceiveDir: this.lanTempReceiveDirInput ? (this.lanTempReceiveDirInput.value || "").trim() : String(this.config.lanTempReceiveDir || ""),
             lanTempReceiveEnabled: this.config.lanTempReceiveEnabled === true,
@@ -17931,6 +18047,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 return Number.isFinite(n) ? Math.min(1000000, Math.max(0, Math.floor(n))) : 0;
             })(),
             lanSyncLimitBandwidthInLan: this.lanSyncLimitBandwidthInLanInput?.checked ?? this.config.lanSyncLimitBandwidthInLan !== false,
+            lanSyncAlwaysLocalNets: normalizeLanAlwaysLocalNets(this.lanSyncAlwaysLocalNetsInput?.value ?? this.config.lanSyncAlwaysLocalNets).join(", "),
             lanSyncReconnectIntervalSec: this.lanSyncReconnectIntervalSecInput
                 ? normalizeLanSyncReconnectIntervalSec(this.lanSyncReconnectIntervalSecInput.value)
                 : normalizeLanSyncReconnectIntervalSec(this.config.lanSyncReconnectIntervalSec),
@@ -17942,6 +18059,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 if (base === 0) return 0;
                 return Math.min(1048576, Math.max(32, Math.floor(base)));
             })(),
+            lanSyncMinHomeDiskFree: normalizeLanMinHomeDiskFree(this.lanSyncMinHomeDiskFreeInput?.value ?? this.config.lanSyncMinHomeDiskFree),
             lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),

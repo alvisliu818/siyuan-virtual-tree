@@ -63,7 +63,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {localAgentLink, parseLanLinks, resolveLanTaskTarget} from "../utils/lan-links";
+import {applyRemoteDeviceNameToLinks, localAgentLink, parseLanLinks, resolveLanTaskTarget} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -213,6 +213,64 @@ export function resolveLanMinDiskFreeBytes(spec: unknown, dir: string): number {
     }
     const n = Number(text);
     return Number.isFinite(n) ? Math.max(0, n) * 1024 * 1024 : DEFAULT;
+}
+
+/** 规范化工作空间最小磁盘余量（参考 Syncthing MinHomeDiskFree；支持 MB 或百分比；空/0/非法 = 关闭）。 */
+export function normalizeLanMinHomeDiskFree(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (!text) return "";
+    if (/%$/.test(text)) {
+        const pct = Number(text.replace(/%\s*$/, "").trim());
+        if (!Number.isFinite(pct) || pct <= 0) return "";
+        return `${Number(Math.min(100, pct).toFixed(2))}%`;
+    }
+    const n = Number(text);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    return String(Math.round(n * 100) / 100);
+}
+
+/** 解析工作空间最小磁盘余量字节数；未配置/关闭/拿不到容量返回 0。 */
+export function resolveLanMinHomeDiskFreeBytes(spec: unknown, dir: string): number {
+    const normalized = normalizeLanMinHomeDiskFree(spec);
+    if (!normalized) return 0;
+    if (normalized.endsWith("%")) {
+        const info = diskSpaceBytes(dir);
+        if (!info || !info.total) return 0;
+        const pct = Number(normalized.slice(0, -1));
+        return Number.isFinite(pct) && pct > 0 ? Math.floor(info.total * pct / 100) : 0;
+    }
+    const n = Number(normalized);
+    return Number.isFinite(n) && n > 0 ? Math.round(n * 1024 * 1024) : 0;
+}
+
+export interface LanMinHomeDiskFreeStatus {
+    spec: string;
+    dir: string;
+    marginBytes: number;
+    freeBytes: number | null;
+    totalBytes: number | null;
+    ok: boolean;
+}
+
+/** 读取工作空间最小磁盘余量当前状态（设置页/诊断/实测共用）。 */
+export function getLanMinHomeDiskFreeStatus(plugin: any): LanMinHomeDiskFreeStatus {
+    const spec = normalizeLanMinHomeDiskFree(plugin?.config?.lanSyncMinHomeDiskFree);
+    const dir = getWorkspacePath() || "";
+    if (!spec || !dir) {
+        return {spec, dir, marginBytes: 0, freeBytes: null, totalBytes: null, ok: true};
+    }
+    const info = diskSpaceBytes(dir);
+    const marginBytes = resolveLanMinHomeDiskFreeBytes(spec, dir);
+    const freeBytes = info ? info.free : null;
+    const ok = freeBytes === null || marginBytes <= 0 || freeBytes >= marginBytes;
+    return {spec, dir, marginBytes, freeBytes, totalBytes: info ? info.total : null, ok};
+}
+
+/** 同步/服务端写入前校验工作空间所在磁盘余量（参考 Syncthing MinHomeDiskFree）；不足时抛错阻止写盘。 */
+export function checkLanHomeDiskFree(plugin: any, where = "同步"): void {
+    const status = getLanMinHomeDiskFreeStatus(plugin);
+    if (!status.spec || status.freeBytes === null || status.marginBytes <= 0 || status.ok) return;
+    throw new Error(`工作空间磁盘空间不足：需要至少保留 ${formatDiskBytes(status.marginBytes)}，当前可用 ${formatDiskBytes(status.freeBytes)}（${where}）`);
 }
 
 /** 大文件落盘前先确认空间:剩余字节 + 256MB 余量,不够就明确报错而不是传一半写爆磁盘 */
@@ -1148,6 +1206,7 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 let server: any = null;
 let serverPort = 0;
+let serverListenHost = "";
 let serverToken = "";
 let serverTempToken = "";
 let serverStartPromise: Promise<void> | null = null;
@@ -1440,6 +1499,31 @@ function watchServerRoots(plugin: PluginWithConfig): void {
 
 export function lanSyncServerPort(): number {
     return serverPort;
+}
+
+export function lanSyncServerListenHost(): string {
+    return serverListenHost;
+}
+
+/** 规范化服务端监听地址（参考 Syncthing ListenAddresses）；空/非法回退 0.0.0.0，localhost 视为 127.0.0.1。 */
+export function normalizeLanSyncListenHost(raw: unknown): string {
+    let text = String(raw ?? "").trim();
+    if (!text || /^(default|\*|any)$/i.test(text)) return "0.0.0.0";
+    if (/^localhost$/i.test(text)) return "127.0.0.1";
+    text = text.replace(/^\[([^\]]+)\]$/, "$1").split("%")[0];
+    if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(text)) {
+        const nums = text.split(".").map(Number);
+        return nums.every(n => Number.isInteger(n) && n >= 0 && n <= 255) ? nums.join(".") : "0.0.0.0";
+    }
+    if (text.includes(":") && /^[0-9a-f:]+$/i.test(text) && text.split(":").length >= 2) {
+        return text.toLowerCase();
+    }
+    return "0.0.0.0";
+}
+
+export function isLoopbackListenHost(raw: unknown): boolean {
+    const host = normalizeLanSyncListenHost(raw);
+    return host === "::1" || host === "127.0.0.1" || host.startsWith("127.");
 }
 
 // 内核路径(/data/...)转系统绝对路径;已是绝对路径原样返回
@@ -2632,6 +2716,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
                 return;
             }
+            checkLanHomeDiskFree(plugin, `接收 ${rel}`);
             ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", serverDiskMarginBytes(plugin, rootId, abs));
             const buf = await readBody(req);
             if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
@@ -2693,6 +2778,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const writeTask = parseLanSyncTasks((plugin as any)?.config?.lanSyncTasks).find(t => t.id === String(body.rootId || ""));
             const disableFsync = writeTask?.disableFsync === true;
             const writeDiskMargin = resolveLanMinDiskFreeBytes(writeTask?.minDiskFreeMb, abs);
+            checkLanHomeDiskFree(plugin, `接收 ${rel}`);
             const nreq = reqNode();
             const f = nreq("fs");
             const pathMod = nreq("path");
@@ -3228,6 +3314,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     const nreq = reqNode();
     const http = nreq("http");
     const port = Number(plugin.config?.lanSyncPort) || 39099;
+    const listenHost = normalizeLanSyncListenHost(plugin.config?.lanSyncListenHost);
     // 令牌:空则自动生成一次并落盘
     let token = String(plugin.config?.lanSyncToken || "");
     let configDirty = false;
@@ -3271,6 +3358,16 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
                 // 设备隧道重连后递增其共享根版本并广播:等待设备接入的实时监听
                 // 收到版本通知后立即补一轮同步,不用等下一次轮询/手动点击。
                 for (const rootId of rootIds) touchRootRevision(rootId, true);
+            }, (info) => {
+                // 参考 Syncthing OverwriteRemoteDeviceNamesOnConnect：设备名称为空时补全，开启覆盖开关则用对端名称覆盖
+                try {
+                    if (applyRemoteDeviceNameToLinks(plugin, {deviceName: info.deviceName, deviceId: info.deviceId, token: serverToken})) {
+                        void (async () => {
+                            const {saveConfig} = await import("../utils/config");
+                            await saveConfig(plugin, plugin.config);
+                        })().catch(() => undefined);
+                    }
+                } catch { /* 名称更新失败不影响连接 */ }
             });
             return;
         }
@@ -3281,18 +3378,20 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     });
     await new Promise<void>((resolve, reject) => {
         server.once("error", (e: any) => reject(new Error(`端口 ${port} 监听失败: ${e?.message || e}`)));
-        server.listen(port, "0.0.0.0", () => resolve());
+        server.listen(port, listenHost, () => resolve());
     }).catch((e) => {
         try { server?.close?.(); } catch { /* 忽略 */ }
         server = null;
         serverPort = 0;
+        serverListenHost = "";
         throw e;
     });
     serverPort = port;
+    serverListenHost = listenHost;
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     rootRevisions.clear();
-    setLanDiscoveryAdvertise(port);
+    setLanDiscoveryAdvertise(isLoopbackListenHost(listenHost) ? 0 : port);
     watchServerRoots(plugin);
     startAgentProgressBridge(plugin);
     recordLanSyncEvent({
@@ -3315,6 +3414,7 @@ export function stopLanSyncServer(): void {
         server = null;
     }
     serverPort = 0;
+    serverListenHost = "";
     serverToken = "";
     serverTempToken = "";
     stopRootWatchers();
@@ -6753,7 +6853,7 @@ export function resolveLanSyncRateLimit(taskValue: unknown, globalValue: unknown
 export function shouldLimitLanSyncPeer(plugin: {config?: any} | null | undefined, task: {remoteRootId?: string; remoteUrl?: string} | null | undefined): boolean {
     if (plugin?.config?.lanSyncLimitBandwidthInLan !== false) return true;
     if (String(task?.remoteRootId || "").startsWith("agent:")) return false;
-    return !isLanOrLocalHost(String(task?.remoteUrl || ""));
+    return !isLanOrLocalHost(String(task?.remoteUrl || ""), plugin?.config?.lanSyncAlwaysLocalNets);
 }
 
 /** 扫描进度界面刷新间隔毫秒（参考 Syncthing ScanProgressIntervalS；空/0 = 默认 300ms；上限 3600 秒）。 */
@@ -10330,6 +10430,10 @@ async function runLanSyncTaskCore(
         {data: {本端: localRoot, 对端: task.remoteUrl, 共享根: task.remoteRootId, 上限MB: Math.round((task.maxFileBytes || 0) / 1048576)}});
 
     try {
+        if (!preview) {
+            onProgress?.("检查工作空间磁盘余量...");
+            checkLanHomeDiskFree(plugin, `同步任务「${task.name || task.id}」`);
+        }
         onProgress?.("检查文件夹标记...");
         await ensureLanFolderMarker(plugin, task, localRoot, localFs, preview);
         onProgress?.("连接对端...");
