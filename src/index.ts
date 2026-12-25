@@ -474,6 +474,11 @@ import {
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
     updateLanTempPendingSelection,
+    applyLanTempPendingQuickRename,
+    resetLanTempPendingSelection,
+    computeLanTempQuickRenameMap,
+    seedLanTempPendingTransferForTest,
+    getLanTempTransfer,
     resolveLanTempReceiveDir,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
@@ -490,7 +495,7 @@ import {clearLanTombstones, listLanTombstones} from "./api/lan-sync-tombstones";
 import {lanEncryptionSupported} from "./api/lan-sync-crypto";
 import {openOdSyncDialog} from "./components/od-sync-dialog";
 import {openOdRecoveryDialog} from "./components/od-recovery-dialog";
-import {buildLanQrPayloadWithPin, openLanPairingDialog, openLanQrCodeDialog, readLanQrDialogSnapshot} from "./components/lan-sync-pairing-dialog";
+import {buildLanQrPayloadWithPin, openLanPairingDialog, openLanQrCodeDialog, openLanTextZoomDialog, readLanQrDialogSnapshot, readLanZoomDialogSnapshot} from "./components/lan-sync-pairing-dialog";
 import {formatLanDeviceDiscoveryLogs, openLanDeviceDiscoveryDialog, openLanDeviceDiscoveryDialogForWindow, readLanDeviceDiscoveryDialogSnapshot} from "./components/lan-device-discovery-dialog";
 import {buildLanFingerprintVerification} from "./api/lan-sync-verify";
 import {initOdMobileStatus, disposeOdMobileStatus} from "./components/od-mobile-status";
@@ -12982,6 +12987,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanQrDialogSnapshotForTest(): any {
         return readLanQrDialogSnapshot();
+    }
+
+    /** 测试用：网页地址放大显示弹窗（参考 LocalSend ZoomDialog）与快照。 */
+    async lanZoomDialogOpenForTest(text: string, title = "网页地址放大显示", extra?: any): Promise<any> {
+        openLanTextZoomDialog(text, title, this, extra || {});
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return readLanZoomDialogSnapshot();
+    }
+
+    lanZoomDialogSnapshotForTest(): any {
+        return readLanZoomDialogSnapshot();
+    }
+
+    /** 测试用：待接收文件快捷重命名（参考 LocalSend QuickActionsDialog）。 */
+    lanQuickRenameMapForTest(files: Array<{rel: string; skipped?: boolean}>, opts: any, uuids?: string[]): any {
+        const list = Array.isArray(uuids) ? [...uuids] : [];
+        const factory = list.length ? () => String(list.shift() || "") : undefined;
+        return computeLanTempQuickRenameMap(files, opts || {}, factory);
+    }
+
+    lanTempSeedPendingForTest(files: Array<{rel: string; size?: number; skipped?: boolean}>, opts?: any): any {
+        return seedLanTempPendingTransferForTest(files, opts || {});
+    }
+
+    lanTempQuickRenameForTest(id: string, opts: any, uuids?: string[]): any {
+        const list = Array.isArray(uuids) ? [...uuids] : [];
+        const factory = list.length ? () => String(list.shift() || "") : undefined;
+        return applyLanTempPendingQuickRename(this, id, opts || {}, factory);
+    }
+
+    lanTempResetPendingForTest(id: string): any {
+        return resetLanTempPendingSelection(this, id);
+    }
+
+    lanTempGetTransferForTest(id: string): any {
+        return getLanTempTransfer(id);
     }
 
     /** 测试用：重置临时传送内存状态（接收/发送会话与暂存目录）。 */

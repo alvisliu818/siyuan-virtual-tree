@@ -79,6 +79,8 @@ export type LanTempTransferStatus =
 
 export interface LanTempFileEntry {
     rel: string;
+    /** 接收方确认前修改/快捷重命名后仍保留的原始相对路径（参考 LocalSend 重置接收选项） */
+    originalRel?: string;
     size: number;
     mtimeMs?: number;
     /** 可选 SHA-256 校验和（小写十六进制；参考 LocalSend createChecksums/verifyChecksums） */
@@ -1386,6 +1388,182 @@ export function updateLanTempPendingSelection(
     return {ok: true, view: tempView(state)};
 }
 
+export interface LanTempQuickRenameOptions {
+    /** counter：前缀 + 递增序号；random：随机 UUID v4（保留扩展名） */
+    mode: "counter" | "random";
+    prefix?: string;
+    padZero?: boolean;
+    sortBeforehand?: boolean;
+}
+
+/** 参考 LocalSend QuickActionsDialog：只对未跳过的文件重命名，保留目录与扩展名（扩展名小写，对齐 Dart extension 逻辑）。 */
+export function computeLanTempQuickRenameMap(
+    files: Array<{rel: string; skipped?: boolean}>,
+    opts: LanTempQuickRenameOptions,
+    uuidFactory: () => string = lanTempUuidV4,
+): {ok: boolean; error?: string; rels: Record<number, string>} {
+    const rels: Record<number, string> = {};
+    const kept: Array<{index: number; rel: string}> = [];
+    for (let i = 0; i < files.length; i++) {
+        if (files[i]?.skipped !== true) kept.push({index: i, rel: String(files[i]?.rel || "")});
+    }
+    if (!kept.length) return {ok: true, rels};
+    const mode = opts?.mode === "random" ? "random" : "counter";
+    if (mode === "random") {
+        for (const entry of kept) {
+            let uuid = "";
+            try {
+                uuid = String(uuidFactory() || "").trim().toLowerCase();
+            } catch {
+                uuid = "";
+            }
+            if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(uuid)) uuid = lanTempUuidV4();
+            rels[entry.index] = lanTempRenameBaseKeepExt(entry.rel, uuid);
+        }
+        return {ok: true, rels};
+    }
+    const prefix = String(opts?.prefix ?? "");
+    const prefixErr = validateLanTempQuickRenamePrefix(prefix);
+    if (prefixErr) return {ok: false, error: prefixErr, rels};
+    const ordered = opts?.sortBeforehand === true
+        ? [...kept].sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
+        : kept;
+    const width = String(ordered.length).length;
+    for (let i = 0; i < ordered.length; i++) {
+        let number = String(i + 1);
+        if (opts?.padZero === true) number = number.padStart(width, "0");
+        rels[ordered[i].index] = lanTempRenameBaseKeepExt(ordered[i].rel, `${prefix}${number}`);
+    }
+    return {ok: true, rels};
+}
+
+function lanTempUuidV4(): string {
+    try {
+        const c: any = (globalThis as any).crypto;
+        if (c?.randomUUID) return String(c.randomUUID()).toLowerCase();
+        if (c?.getRandomValues) {
+            const b = new Uint8Array(16);
+            c.getRandomValues(b);
+            b[6] = (b[6] & 0x0f) | 0x40;
+            b[8] = (b[8] & 0x3f) | 0x80;
+            const h = Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+            return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+        }
+    } catch {
+        // 回退到 Math.random
+    }
+    const seg = (n: number): string => {
+        let out = "";
+        for (let i = 0; i < n; i++) out += Math.floor(Math.random() * 16).toString(16);
+        return out;
+    };
+    return `${seg(8)}-${seg(4)}-4${seg(3)}-${((8 + Math.floor(Math.random() * 4)).toString(16))}${seg(3)}-${seg(12)}`;
+}
+
+function validateLanTempQuickRenamePrefix(prefix: string): string {
+    if (prefix.length > 180) return "前缀过长（最多 180 个字符）";
+    if (/[<>:"/\\|?*\u0000-\u001f]/.test(prefix)) return "前缀不能包含 \\ / : * ? \" < > | 或控制字符";
+    if (prefix === "." || prefix === "..") return "前缀不能是 . 或 ..";
+    if (/[ .]$/.test(prefix)) return "前缀不能以空格或句点结尾";
+    return "";
+}
+
+function lanTempRenameBaseKeepExt(rel: string, newBase: string): string {
+    const slash = rel.lastIndexOf("/");
+    const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
+    const base = slash >= 0 ? rel.slice(slash + 1) : rel;
+    const dot = base.lastIndexOf(".");
+    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
+    return `${dir}${ext ? `${newBase}.${ext}` : newBase}`;
+}
+
+/** 对待确认请求应用快捷重命名（参考 LocalSend QuickActionsDialog：计数器 / 随机 UUID）。 */
+export function applyLanTempPendingQuickRename(
+    plugin: any,
+    id: string,
+    opts: LanTempQuickRenameOptions,
+    uuidFactory?: () => string,
+): {ok: boolean; error?: string; view?: LanTempTransferView} {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收选项", view: state ? tempView(state) : undefined};
+    }
+    const result = computeLanTempQuickRenameMap(state.files, opts, uuidFactory);
+    if (!result.ok) return {ok: false, error: result.error, view: tempView(state)};
+    for (const key of Object.keys(result.rels)) {
+        const i = Number(key);
+        if (Number.isInteger(i) && i >= 0 && i < state.files.length) state.files[i].rel = result.rels[i];
+    }
+    state.updatedAt = Date.now();
+    void plugin;
+    return {ok: true, view: tempView(state)};
+}
+
+/** 待确认请求恢复原始文件名并重新勾选全部文件（参考 LocalSend 接收选项重置）。 */
+export function resetLanTempPendingSelection(
+    plugin: any,
+    id: string,
+): {ok: boolean; error?: string; view?: LanTempTransferView} {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收选项", view: state ? tempView(state) : undefined};
+    }
+    for (const entry of state.files) {
+        delete entry.skipped;
+        if (entry.originalRel) entry.rel = entry.originalRel;
+    }
+    state.updatedAt = Date.now();
+    void plugin;
+    return {ok: true, view: tempView(state)};
+}
+
+/** 测试/调试：直接注入一条待确认的临时接收请求（桌面端与移动端界面测试共用，不经过网络）。 */
+export function seedLanTempPendingTransferForTest(
+    files: Array<{rel: string; size?: number; skipped?: boolean}>,
+    opts?: {senderName?: string; message?: string},
+): LanTempTransferView {
+    const now = Date.now();
+    const id = "test" + now.toString(36) + (++tempSeq).toString(36);
+    const used = new Set<string>();
+    const entries: LanTempFileEntry[] = [];
+    let totalBytes = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+        const rel = dedupeTempRel(cleanTempRel(String(f?.rel || "file")), used);
+        const size = Math.max(0, Number(f?.size) || 0);
+        totalBytes += size;
+        entries.push({rel, originalRel: rel, size, mtimeMs: now, ...(f?.skipped ? {skipped: true} : {})});
+    }
+    const state: LanTempIncomingState = {
+        id,
+        senderId: "test-sender",
+        senderName: String(opts?.senderName || "测试设备").slice(0, 120),
+        senderAddress: "127.0.0.1",
+        message: String(opts?.message || "").slice(0, 1000),
+        files: entries,
+        totalBytes,
+        receivedBytes: 0,
+        createdAt: now,
+        updatedAt: now,
+        status: "pending",
+        autoAccepted: false,
+        autoAcceptedFromFavorite: false,
+        autoAcceptedFromWebShare: false,
+        savedDir: "",
+        savedFiles: [],
+        error: "",
+        stagingDir: "",
+        fileWritten: entries.map(() => 0),
+        doneFiles: entries.map(() => false),
+        hashes: [],
+        fileVerified: entries.map(() => false),
+        verifyChecksums: false,
+    };
+    incomingTransfers.set(id, state);
+    return tempView(state);
+}
+
 export function acceptLanTempTransfer(
     plugin: any,
     id: string,
@@ -1769,7 +1947,7 @@ export async function handleLanTempRequest(
                 return;
             }
             const unique = dedupeTempRel(rel, used);
-            files.push({rel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
+            files.push({rel: unique, originalRel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
         const now = Date.now();
@@ -3215,7 +3393,8 @@ export async function handleLocalSendRequest(
             }
             const parsedMtime = Date.parse(String(dto?.metadata?.modified || ""));
             const mtimeMs = Number.isFinite(parsedMtime) && parsedMtime > 0 ? parsedMtime : Date.now();
-            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs, ...(sha ? {sha256: sha} : {})});
+            const unique = dedupeTempRel(rel, used);
+            files.push({rel: unique, originalRel: unique, size, mtimeMs, ...(sha ? {sha256: sha} : {})});
         }
         // 参考 LocalSend FileDto.preview / message_preview.dart：仅单个文本文件且 preview 与 size 均不超 16 KiB 时视为文本消息。
         let messagePreview: string | undefined;
@@ -3631,7 +3810,8 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) {
                 return tempAgentError(413, `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`);
             }
-            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
+            const unique = dedupeTempRel(rel, used);
+            files.push({rel: unique, originalRel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
         }
         let receiveDir: string;
         try {

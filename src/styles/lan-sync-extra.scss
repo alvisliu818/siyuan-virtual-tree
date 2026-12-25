@@ -277,6 +277,29 @@
 .syfe-lantemp__files--edit .syfe-lantemp__fileedit.is-skipped { opacity: .55; }
 .syfe-lantemp__files--edit .syfe-lantemp__fileedit input.b3-text-field { flex: 1 1 auto; min-width: 0; height: 26px; padding: 0 6px; font-size: 12px; }
 .syfe-lantemp__files--edit .syfe-lantemp__fileedit .syfe-lantemp__muted { flex: 0 0 auto; font-size: 11px; white-space: nowrap; }
+.syfe-lantemp__hint--quick { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; }
+.syfe-lantemp__quickbtn { height: 24px; padding: 0 6px; font-size: 12px; }
+.syfe-lanquick { display: flex; flex-direction: column; gap: 10px; height: 100%; box-sizing: border-box; overflow-y: auto; }
+.syfe-lanquick__hint { font-size: 12px; line-height: 1.55; color: var(--b3-theme-on-surface-light); }
+.syfe-lanquick__tabs { display: flex; align-items: center; gap: 16px; font-size: 13px; }
+.syfe-lanquick__tab { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+.syfe-lanquick__panel { display: flex; flex-direction: column; gap: 9px; }
+.syfe-lanquick__panel[hidden] { display: none; }
+.syfe-lanquick__field { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+.syfe-lanquick__field span { flex: 0 0 auto; }
+.syfe-lanquick__field input.b3-text-field { flex: 1 1 auto; min-width: 0; }
+.syfe-lanquick__check { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; }
+.syfe-lanquick__preview {
+    padding: 7px 9px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: var(--b3-border-radius, 4px);
+    background: var(--b3-theme-background);
+    font-family: var(--b3-font-family-code);
+    font-size: 12px;
+    word-break: break-all;
+}
+.syfe-lanquick__err { min-height: 18px; font-size: 12px; color: var(--b3-theme-error, #d32f2f); }
+.syfe-lanquick__actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: auto; }
 .syfe-lantemp__textmsg { min-height: 54px; max-height: 140px; resize: vertical; font-size: 13px; line-height: 1.5; margin: 4px 0 6px; }
 .syfe-lantemp__transfermeta { font-size: 12px; opacity: .65; }
 .syfe-lantemp__saved { font-size: 12px; color: #2e9e6b; word-break: break-all; }

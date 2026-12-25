@@ -154,6 +154,102 @@ export function openLanQrCodeDialog(text: string, title: string, hint: string, c
     }, plugin, extra);
 }
 
+export interface LanTextZoomExtraOptions {
+    /** 接收 PIN：放大显示为单独一行，便于远距离查看 */
+    pin?: string;
+    /** 共享下载进行中：实时显示等待本机确认的下载请求数 */
+    watchPendingDownloads?: boolean;
+}
+
+/** 网页地址放大显示（参考 LocalSend ZoomDialog）：大字号展示网页地址、PIN 与待确认下载请求数。 */
+export function openLanTextZoomDialog(rawText: string, title = "放大显示", plugin?: any, extra?: LanTextZoomExtraOptions): Dialog | null {
+    const text = String(rawText || "").trim();
+    if (!text) {
+        showMessage("网页地址为空", 3000, "error");
+        return null;
+    }
+    const pin = String(extra?.pin ?? "").trim();
+    const watchPending = extra?.watchPendingDownloads === true;
+    const pl = plugin || (window as any)?.syfePlugin;
+    const dialog = new Dialog({
+        title,
+        width: "760px",
+        height: pin || watchPending ? "500px" : "400px",
+        content: `<div class="b3-dialog__content syfe-lanzoom" data-lan-zoom-dialog="1" data-lan-zoom-text="${escAttr(text)}" data-lan-zoom-pin-present="${pin ? "1" : "0"}" data-lan-zoom-watch-pending="${watchPending ? "1" : "0"}">
+            <div class="syfe-lanzoom__url" data-lan-zoom-url="1">${escAttr(text)}</div>
+            ${pin ? `<div class="syfe-lanzoom__pin" data-lan-zoom-pin="1"><span class="syfe-lanzoom__pinkey" aria-hidden="true">⚿</span><span>${escAttr(pin)}</span></div>` : ""}
+            <div class="syfe-lanzoom__pending" data-lan-zoom-pending="1" data-pending="0" style="display:none"></div>
+            <div class="syfe-lanzoom__actions">
+                <button class="b3-button b3-button--outline" id="syfe-lanzoom-copy">复制地址</button>
+                <button class="b3-button b3-button--text" id="syfe-lanzoom-close">关闭</button>
+            </div>
+        </div>`,
+    });
+    const q = (sel: string) => dialog.element.querySelector(sel) as HTMLElement;
+    const pendingEl = q("[data-lan-zoom-pending]");
+    let pendingTimer = 0;
+    const stopPendingTimer = (): void => {
+        if (pendingTimer) {
+            clearInterval(pendingTimer);
+            pendingTimer = 0;
+        }
+    };
+    const refreshPending = (): void => {
+        if (!dialog.element?.isConnected || !pendingEl) {
+            stopPendingTimer();
+            return;
+        }
+        const snap = getLanTempDownloadShareSnapshot(pl);
+        const pending = Math.max(0, Number(snap?.pendingDownloads) || 0);
+        pendingEl.dataset.pending = String(pending);
+        if (snap && pending > 0) {
+            pendingEl.textContent = `有 ${pending} 个下载请求等待本机确认，请回到共享下载请求列表处理。`;
+            pendingEl.style.display = "";
+            pendingEl.classList.add("is-warn");
+        } else {
+            pendingEl.textContent = "";
+            pendingEl.style.display = "none";
+            pendingEl.classList.remove("is-warn");
+        }
+    };
+    if (watchPending) {
+        refreshPending();
+        pendingTimer = window.setInterval(refreshPending, 1000);
+    }
+    q("#syfe-lanzoom-copy").addEventListener("click", () => {
+        void navigator.clipboard.writeText(text)
+            .then(() => showMessage("地址已复制", 2200, "info"))
+            .catch(e => showMessage(`复制失败: ${(e as Error)?.message || e}`, 3000, "error"));
+    });
+    q("#syfe-lanzoom-close").addEventListener("click", () => {
+        stopPendingTimer();
+        dialog.destroy();
+    });
+    return dialog;
+}
+
+/** 测试/调试：读取当前最上层放大显示弹窗的文本、PIN、待确认提示与字号。 */
+export function readLanZoomDialogSnapshot(): any {
+    const list = Array.from(document.querySelectorAll("[data-lan-zoom-dialog]")) as HTMLElement[];
+    const el = list[list.length - 1];
+    if (!el) return null;
+    const pendingEl = el.querySelector("[data-lan-zoom-pending]") as HTMLElement | null;
+    const pinEl = el.querySelector("[data-lan-zoom-pin]") as HTMLElement | null;
+    const urlEl = el.querySelector("[data-lan-zoom-url]") as HTMLElement | null;
+    return {
+        text: el.dataset.lanZoomText || "",
+        displayedText: urlEl?.textContent || "",
+        pin: pinEl ? String(pinEl.querySelector("span:last-child")?.textContent || "") : "",
+        pinPresent: el.dataset.lanZoomPinPresent === "1",
+        watchPending: el.dataset.lanZoomWatchPending === "1",
+        pending: Number(pendingEl?.dataset.pending || 0),
+        pendingVisible: !!pendingEl && pendingEl.style.display !== "none",
+        pendingText: pendingEl?.textContent || "",
+        fontSizePx: parseFloat(getComputedStyle(urlEl || el).fontSize || "0") || 0,
+        dialogWidth: Math.round(el.getBoundingClientRect().width || 0),
+    };
+}
+
 /** 测试/调试：读取当前最上层二维码弹窗的载荷、PIN 与待确认下载提示（不依赖思源内部结构）。 */
 export function readLanQrDialogSnapshot(): any {
     const list = Array.from(document.querySelectorAll("[data-lan-qr-dialog]")) as HTMLElement[];

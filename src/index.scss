@@ -403,6 +403,83 @@ span.syfe-mount__icon {
     justify-content: center;
 }
 
+.syfe-lanzoom {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 18px;
+    height: 100%;
+    box-sizing: border-box;
+    padding: 12px 10px;
+    overflow: auto;
+}
+
+.syfe-lanzoom__url {
+    max-width: 100%;
+    font-size: clamp(26px, 6.8vw, 76px);
+    line-height: 1.18;
+    font-weight: 700;
+    text-align: center;
+    word-break: break-all;
+    user-select: all;
+}
+
+.syfe-lanzoom__pin {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    max-width: 100%;
+    color: var(--b3-theme-primary);
+    font-family: var(--b3-font-family-code);
+    font-size: clamp(44px, 10vw, 112px);
+    line-height: 1.05;
+    font-weight: 700;
+    letter-spacing: 2px;
+    word-break: break-all;
+    user-select: all;
+}
+
+.syfe-lanzoom__pinkey {
+    font-size: .65em;
+}
+
+.syfe-lanzoom__pending {
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 14px;
+    line-height: 1.5;
+    text-align: center;
+    box-sizing: border-box;
+    color: var(--b3-theme-error, #d32f2f);
+    background: color-mix(in srgb, var(--b3-theme-error, #d32f2f) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--b3-theme-error, #d32f2f) 45%, transparent);
+}
+
+.syfe-lanzoom__actions {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+}
+
+@media (max-width: 520px) {
+    .syfe-lanzoom {
+        gap: 12px;
+    }
+
+    .syfe-lanzoom__url {
+        font-size: clamp(22px, 8.2vw, 36px);
+    }
+
+    .syfe-lanzoom__pin {
+        font-size: clamp(40px, 13vw, 64px);
+    }
+}
+
 /* OneDrive「云端有、本地没有」选择性拉取面板 */
 .syfe-odmissing {
     display: flex;

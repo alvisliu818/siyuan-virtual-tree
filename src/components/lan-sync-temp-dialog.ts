@@ -7,11 +7,13 @@ import {
     acquireLanTempUi,
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
+    applyLanTempPendingQuickRename,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
     ensureLanTempToken,
     getLanTempDownloadShareSnapshot,
+    getLanTempTransfer,
     isLanTempDownloadShareActive,
     isLanTempFavorite,
     lanTempConnectionString,
@@ -35,6 +37,7 @@ import {
     parseLanTempLocalSendAddress,
     rejectLanTempTransfer,
     removeLanTempHistoryEntry,
+    resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
     scanLanLocalSendSubnets,
     startLanTempDownloadShare,
@@ -47,7 +50,7 @@ import {
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
 import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery, resolveLanPreferredBaseUrl} from "../api/lan-sync-discovery";
-import {openLanQrCodeDialog} from "./lan-sync-pairing-dialog";
+import {openLanQrCodeDialog, openLanTextZoomDialog} from "./lan-sync-pairing-dialog";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -128,6 +131,96 @@ export interface LanTempDialogOptions {
     initialPaths?: string[];
     /** 从设备发现面板进入时预选目标设备 */
     target?: LanTempConnection & {name?: string; peerId?: string; pinRequired?: boolean};
+}
+
+function lanTempExtSuffix(rel: string): string {
+    const base = String(rel || "").split("/").pop() || "";
+    const dot = base.lastIndexOf(".");
+    if (dot < 0) return "";
+    const ext = base.slice(dot + 1).toLowerCase();
+    return ext ? `.${ext}` : "";
+}
+
+/** 待接收文件快捷重命名对话框（参考 LocalSend QuickActionsDialog：计数器 / 随机 UUID）。 */
+function openLanTempQuickRenameDialog(
+    plugin: Plugin & {config: any},
+    transfer: LanTempTransferView,
+    onDone: (message: string) => void,
+): void {
+    const kept = transfer.files.filter(f => f.skipped !== true);
+    const keptCount = kept.length;
+    const exampleExt = lanTempExtSuffix(kept[0]?.rel || transfer.files[0]?.rel || "");
+    const modal = new Dialog({
+        title: "快捷重命名",
+        width: "440px",
+        height: "460px",
+        content: `<div class="b3-dialog__content syfe-lanquick" data-lan-quick-dialog="1" data-quick-transfer-id="${esc(transfer.id)}" data-quick-kept="${keptCount}" data-quick-ext="${esc(exampleExt)}">
+            <div class="syfe-lanquick__hint">仅重命名未跳过的 ${keptCount} 个文件，保留目录与扩展名（扩展名转小写）。</div>
+            <div class="syfe-lanquick__tabs" role="radiogroup" aria-label="快捷重命名方式">
+                <label class="syfe-lanquick__tab"><input type="radio" name="syfe-lanquick-mode" value="counter" checked /> 计数器</label>
+                <label class="syfe-lanquick__tab"><input type="radio" name="syfe-lanquick-mode" value="random" /> 随机 UUID</label>
+            </div>
+            <div class="syfe-lanquick__panel" data-lan-quick-panel="counter">
+                <label class="syfe-lanquick__field"><span>前缀</span><input class="b3-text-field" id="syfe-lanquick-prefix" data-lan-quick-prefix="1" placeholder="例如 IMG_" maxlength="180" autocomplete="off" /></label>
+                <label class="syfe-lanquick__check"><input type="checkbox" id="syfe-lanquick-pad" data-lan-quick-pad="1" /> 以零填充（按文件总数位数）</label>
+                <label class="syfe-lanquick__check"><input type="checkbox" id="syfe-lanquick-sort" data-lan-quick-sort="1" /> 事先以字母顺序排序</label>
+                <div class="syfe-lanquick__preview" data-lan-quick-preview="1"></div>
+            </div>
+            <div class="syfe-lanquick__panel" data-lan-quick-panel="random" hidden>
+                <div class="syfe-lanquick__hint">为每个未跳过的文件生成独立的随机 UUID v4 文件名（保留扩展名）。</div>
+                <div class="syfe-lanquick__preview" data-lan-quick-random-preview="1"></div>
+            </div>
+            <div class="syfe-lanquick__err" data-lan-quick-err="1"></div>
+            <div class="syfe-lanquick__actions">
+                <button class="b3-button b3-button--outline" id="syfe-lanquick-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lanquick-apply">应用</button>
+            </div>
+        </div>`,
+    });
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const prefixInput = q<HTMLInputElement>("[data-lan-quick-prefix]");
+    const padInput = q<HTMLInputElement>("[data-lan-quick-pad]");
+    const sortInput = q<HTMLInputElement>("[data-lan-quick-sort]");
+    const previewEl = q("[data-lan-quick-preview]");
+    const randomPreviewEl = q("[data-lan-quick-random-preview]");
+    const errEl = q("[data-lan-quick-err]");
+    const currentMode = (): "counter" | "random" => {
+        const checked = modal.element.querySelector('input[name="syfe-lanquick-mode"]:checked') as HTMLInputElement | null;
+        return checked?.value === "random" ? "random" : "counter";
+    };
+    const updateView = (): void => {
+        const mode = currentMode();
+        modal.element.querySelectorAll<HTMLElement>("[data-lan-quick-panel]").forEach(el => {
+            el.hidden = el.dataset.lanQuickPanel !== mode;
+        });
+        previewEl.textContent = `示例：${prefixInput.value}${padInput.checked ? "04" : "4"}${exampleExt}`;
+        randomPreviewEl.textContent = `示例：550e8400-e29b-41d4-a716-446655440000${exampleExt}`;
+        errEl.textContent = "";
+    };
+    modal.element.querySelectorAll<HTMLInputElement>('input[name="syfe-lanquick-mode"]').forEach(el => el.addEventListener("change", updateView));
+    prefixInput.addEventListener("input", updateView);
+    padInput.addEventListener("change", updateView);
+    sortInput.addEventListener("change", updateView);
+    updateView();
+    const close = (): void => {
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    q("#syfe-lanquick-cancel").addEventListener("click", close);
+    q("#syfe-lanquick-apply").addEventListener("click", () => {
+        const mode = currentMode();
+        const res = applyLanTempPendingQuickRename(plugin as any, transfer.id, {
+            mode,
+            prefix: prefixInput.value,
+            padZero: padInput.checked,
+            sortBeforehand: sortInput.checked,
+        });
+        if (!res.ok) {
+            errEl.textContent = res.error || "重命名失败";
+            return;
+        }
+        close();
+        onDone(mode === "random" ? `已随机重命名 ${keptCount} 个文件` : `已按计数器重命名 ${keptCount} 个文件`);
+    });
 }
 
 export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempDialogOptions = {}): Dialog | null {
@@ -267,6 +360,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <div class="syfe-lantemp__code" id="syfe-lantemp-weburl">网页互传未开启</div>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-webcopy" disabled>复制网页地址</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webqr" disabled>二维码</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-webzoom" disabled>放大显示</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
             </div>
             <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
@@ -334,6 +428,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const webUrlEl = q<HTMLElement>("#syfe-lantemp-weburl");
     const webCopyBtn = q<HTMLButtonElement>("#syfe-lantemp-webcopy");
     const webQrBtn = q<HTMLButtonElement>("#syfe-lantemp-webqr");
+    const webZoomBtn = q<HTMLButtonElement>("#syfe-lantemp-webzoom");
     const webOpenBtn = q<HTMLButtonElement>("#syfe-lantemp-webopen");
     const webHintEl = q<HTMLElement>("#syfe-lantemp-webhint");
     const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
@@ -409,6 +504,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         webUrlEl.title = url || "";
         webCopyBtn.disabled = !url;
         webQrBtn.disabled = !(url || httpsUrl);
+        webZoomBtn.disabled = !(url || httpsUrl);
         webOpenBtn.disabled = !url;
         const recvOn = plugin.config?.lanTempReceiveEnabled === true;
         const shareActive = isLanTempDownloadShareActive();
@@ -773,7 +869,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span>
                     </li>`).join("") + (t.files.length > 60 ? `<li class="syfe-lantemp__muted">… 其余 ${t.files.length - 60} 个文件保持原名，不提供逐项编辑</li>` : "");
                 filePreview = `<ul class="syfe-lantemp__files syfe-lantemp__files--edit" data-temp-edit-list>${shown}</ul>
-                    <div class="syfe-lantemp__hint">确认前可取消勾选跳过文件，或修改保存文件名</div>`;
+                    <div class="syfe-lantemp__hint syfe-lantemp__hint--quick">
+                        <span>确认前可取消勾选跳过文件、修改保存文件名，或使用快捷重命名</span>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-quick-open="${esc(t.id)}" title="批量计数器或随机 UUID 重命名待接收文件">快捷重命名</button>
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-quick-reset="${esc(t.id)}" title="恢复全部原始文件名并重新勾选">重置</button>
+                    </div>`;
             } else {
                 filePreview = t.files.slice(0, 12).map(f =>
                     `<li title="${esc(f.rel)}"${f.skipped ? ` class="is-skipped"` : ""}>${esc(f.rel)} <span class="syfe-lantemp__muted">${fmtSize(f.size)}${f.skipped ? " · 已跳过" : ""}</span></li>`,
@@ -1359,6 +1460,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             {pin, watchPendingDownloads: activeDownloadShare},
         );
     });
+    webZoomBtn.addEventListener("click", () => {
+        const url = lanTempWebShareUrl(plugin);
+        const httpsUrl = lanTempWebShareHttpsUrl(plugin);
+        const zoomText = url || httpsUrl;
+        if (!zoomText) {
+            showMessage("请先开启网页互传", 2000, "info");
+            return;
+        }
+        const activeDownloadShare = isLanTempDownloadShareActive();
+        const pin = lanTempReceivePin(plugin);
+        openLanTextZoomDialog(zoomText, "网页地址放大显示", plugin, {pin, watchPendingDownloads: activeDownloadShare});
+    });
     autoFinish.addEventListener("change", async () => {
         plugin.config.lanTempAutoFinish = autoFinish.checked;
         await saveConfig(plugin as any, plugin.config);
@@ -1480,6 +1593,32 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     transfersEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
+        const quickOpenEl = target.closest("[data-temp-quick-open]") as HTMLElement | null;
+        if (quickOpenEl) {
+            const view = getLanTempTransfer(String(quickOpenEl.dataset.tempQuickOpen || ""));
+            if (!view || view.status !== "pending") {
+                showMessage("该请求已不在待确认状态", 2500, "info");
+                renderTransfers(true);
+                return;
+            }
+            if (!view.files.some(f => f.skipped !== true)) {
+                showMessage("请先勾选至少一个文件再重命名", 2500, "info");
+                return;
+            }
+            openLanTempQuickRenameDialog(plugin, view, (msg) => {
+                renderTransfers(true);
+                if (msg) showMessage(msg, 2400, "info");
+            });
+            return;
+        }
+        const quickResetEl = target.closest("[data-temp-quick-reset]") as HTMLElement | null;
+        if (quickResetEl) {
+            const res = resetLanTempPendingSelection(plugin as any, String(quickResetEl.dataset.tempQuickReset || ""));
+            if (!res.ok) showMessage(res.error || "重置失败", 3000, "error");
+            else showMessage("已恢复全部原始文件名并重新勾选", 2200, "info");
+            renderTransfers(true);
+            return;
+        }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
             const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tempAccept || ""));
