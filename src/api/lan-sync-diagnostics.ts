@@ -28,6 +28,7 @@ import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVer
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
+import {parseLanLinks} from "../utils/lan-links";
 import {listLanTombstones} from "./lan-sync-tombstones";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
@@ -49,6 +50,8 @@ function runStateLabel(state: any): string {
 export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: any}): Promise<string> {
     const config = plugin?.config || {};
     const tasks = parseLanSyncTasks(config.lanSyncTasks);
+    const linkStore = parseLanLinks(config.lanLinks);
+    const conditionedLinkCount = linkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).length;
     const states = getLanSyncStates();
     const liveStatus = getLanSyncLiveStatus();
     const agent = lanSyncAgentStatus();
@@ -82,6 +85,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 局域网内限速:${config.lanSyncLimitBandwidthInLan === false ? "关闭（局域网/本机地址跳过限速）" : "开启"}（参考 Syncthing LimitBandwidthInLan）`,
         `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
         `- 后台同步低优先级:${config.lanSyncLowPriority === true ? "开启（后台服务降为最低优先级）" : "关闭"}（参考 Syncthing SetLowPriority）`,
+        `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
+        `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
         "",
         "",
         "## 设备发现",
@@ -185,7 +190,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
-    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority",
+    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
@@ -623,6 +628,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             conflicts: (run.details?.conflicts?.length || 0) + (run.details?.conflictCopies?.length || 0),
         }));
     } catch { /* 忽略 */ }
+    const runtimeLinkStore = parseLanLinks(config.lanLinks);
     const runtime = {
         generatedAt: generatedAt.toISOString(),
         pluginVersion: String((plugin as any)?.version || ""),
@@ -643,6 +649,12 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             recv: Math.max(0, Math.floor(Number(config.lanSyncMaxRecvKbps) || 0)),
         },
         lowPriority: config.lanSyncLowPriority === true,
+        showExactTimes: config.lanSyncShowExactTimes === true,
+        linkConditions: runtimeLinkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).map(l => ({
+            id: l.id,
+            name: l.name || l.id,
+            ...l.conditions,
+        })),
         discovery: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
         audit: {

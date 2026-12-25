@@ -39,6 +39,34 @@ function groupLinks(store: LanLinksStore): Array<{pairId: string; links: LanLink
     return [...map.entries()].map(([pairId, links]) => ({pairId, links}));
 }
 
+function renderCondForm(link: LanLink): string {
+    const c = link.conditions || {};
+    const power = c.powerSource || "any";
+    return `<div class="syfe-lanlinks__condform" data-cond-form="${esc(link.id)}">
+        <div class="syfe-lanlinks__condtitle">设备级自定义同步条件（对应 Syncthing Android 设备条件）：只约束使用该链路的自动/实时同步，手动「立即同步」仍可运行</div>
+        <div class="syfe-lanlinks__condrow">
+            <label class="syfe-lanlinks__condcheck"><input type="checkbox" data-cf="enabled"${c.enabled === true ? " checked" : ""} /> 启用</label>
+            <label class="syfe-lanlinks__condcheck"><input type="checkbox" data-cf="wifiOnly"${c.syncWifiOnly === true ? " checked" : ""} /> 仅 Wi‑Fi/有线</label>
+            <label class="syfe-lanlinks__condcheck"><input type="checkbox" data-cf="allowMobile"${c.syncAllowMobileData === false ? "" : " checked"} /> 允许移动数据</label>
+            <label class="syfe-lanlinks__condcheck"><input type="checkbox" data-cf="allowMetered"${c.syncAllowMeteredWifi === false ? "" : " checked"} /> 允许计费 Wi‑Fi</label>
+            <label class="syfe-lanlinks__condcheck"><input type="checkbox" data-cf="allowRoaming"${c.syncAllowRoaming === false ? "" : " checked"} /> 允许漫游</label>
+        </div>
+        <div class="syfe-lanlinks__condrow">
+            <select class="b3-select" data-cf="power">
+                <option value="any"${power === "any" ? " selected" : ""}>电源条件：不限</option>
+                <option value="charger"${power === "charger" ? " selected" : ""}>仅充电时自动同步</option>
+                <option value="battery"${power === "battery" ? " selected" : ""}>仅电池供电时自动同步</option>
+            </select>
+            <input class="b3-text-field" data-cf="minBattery" type="number" min="0" max="100" step="1" placeholder="最低电量 %（0=不限）" value="${c.minBatteryPct ? esc(String(c.minBatteryPct)) : ""}" />
+            <input class="b3-text-field" data-cf="whitelist" placeholder="Wi‑Fi 白名单（逗号/换行分隔；空=不限）" value="${esc(String(c.syncWifiWhitelist || ""))}" />
+        </div>
+        <div class="syfe-lanlinks__condactions">
+            <button class="b3-button b3-button--outline" data-cond-save="${esc(link.id)}">保存条件</button>
+            <button class="b3-button b3-button--text" data-cond-cancel="${esc(link.id)}">取消</button>
+        </div>
+    </div>`;
+}
+
 export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const store = () => parseLanLinks(plugin.config?.lanLinks);
     const save = async (next: LanLinksStore, restart = true): Promise<void> => {
@@ -77,15 +105,18 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
 
     const root = dialog.element;
     const listEl = root.querySelector(".syfe-lanlinks__list") as HTMLElement;
+    let editingCondId = "";
     const field = (name: string): HTMLInputElement => root.querySelector(`[data-field="${name}"]`) as HTMLInputElement;
 
     const render = (): void => {
         const current = store();
         const groups = groupLinks(current);
         if (!groups.length) {
+            editingCondId = "";
             listEl.innerHTML = `<div class="syfe-lanlinks__empty">还没有连接方式,在下面新增一条,或从对端粘贴连接串导入</div>`;
             return;
         }
+        if (editingCondId && !current.links.some(l => l.id === editingCondId)) editingCondId = "";
         listEl.innerHTML = groups.map(g => {
             const isPair = g.links.length > 1;
             const rows = g.links.map(link => {
@@ -95,18 +126,24 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     ? (link.url || `端口 ${link.port || 39199}`)
                     : (link.url || "未填地址");
                 const lastOk = link.lastOkAt ? new Date(link.lastOkAt).toLocaleString() : "从未连上";
+                const condOn = link.role === "agent" && link.conditions?.enabled === true;
+                const condBtn = link.role === "agent"
+                    ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
+                    : "";
+                const condForm = editingCondId === link.id ? renderCondForm(link) : "";
                 return `<div class="syfe-lanlinks__row${active ? " syfe-lanlinks__row--on" : ""}" data-id="${esc(link.id)}">
                     <span class="syfe-lanlinks__role syfe-lanlinks__role--${link.role}">${roleLabel}</span>
                     <span class="syfe-lanlinks__name" data-rename="${esc(link.id)}" title="双击改名">${esc(link.name || autoLinkName(link))}</span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
-                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}</span>
                     <span class="syfe-lanlinks__ops">
+                        ${condBtn}
                         <button class="b3-button b3-button--text" data-use="${esc(link.id)}"${active ? " disabled" : ""}>使用</button>
                         <button class="b3-button b3-button--text" data-auto="${esc(link.id)}">${link.autoName ? "自动" : "手动"}</button>
                         <button class="b3-button b3-button--text" data-copy="${esc(link.id)}">连接串</button>
                         <button class="b3-button b3-button--text" data-del="${esc(link.id)}">删除</button>
                     </span>
-                </div>`;
+                </div>${condForm}`;
             }).join("");
             return `<div class="syfe-lanlinks__group">
                 <div class="syfe-lanlinks__grouphead">配对组 ${esc(g.pairId.slice(-6))}${isPair ? " · 两端已同组" : " · 仅本端"}</div>
@@ -156,6 +193,46 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             await save(current);
             render();
             showMessage(`已导入并切换:${link.name}`, 3000, "info");
+            return;
+        }
+        const condToggle = el.closest("[data-cond]") as HTMLElement | null;
+        if (condToggle) {
+            const id = String(condToggle.dataset.cond || "");
+            editingCondId = editingCondId === id ? "" : id;
+            render();
+            return;
+        }
+        const condCancel = el.closest("[data-cond-cancel]") as HTMLElement | null;
+        if (condCancel) {
+            editingCondId = "";
+            render();
+            return;
+        }
+        const condSave = el.closest("[data-cond-save]") as HTMLElement | null;
+        if (condSave) {
+            const id = String(condSave.dataset.condSave || "");
+            const link = current.links.find(l => l.id === id);
+            const form = condSave.closest("[data-cond-form]") as HTMLElement | null;
+            if (!link || !form) return;
+            const cf = (name: string): HTMLInputElement | HTMLSelectElement =>
+                form.querySelector(`[data-cf="${name}"]`) as HTMLInputElement | HTMLSelectElement;
+            const minRaw = Number(cf("minBattery").value);
+            const minBatteryPct = Number.isFinite(minRaw) && minRaw > 0 ? Math.min(100, Math.floor(minRaw)) : undefined;
+            const power = String(cf("power").value || "any");
+            link.conditions = {
+                enabled: (cf("enabled") as HTMLInputElement).checked,
+                syncWifiOnly: (cf("wifiOnly") as HTMLInputElement).checked || undefined,
+                syncAllowMobileData: (cf("allowMobile") as HTMLInputElement).checked ? undefined : false,
+                syncAllowMeteredWifi: (cf("allowMetered") as HTMLInputElement).checked ? undefined : false,
+                syncAllowRoaming: (cf("allowRoaming") as HTMLInputElement).checked ? undefined : false,
+                powerSource: power === "charger" || power === "battery" ? power : "any",
+                minBatteryPct,
+                syncWifiWhitelist: String(cf("whitelist").value || "").trim() || undefined,
+            };
+            await save(current, false);
+            editingCondId = "";
+            render();
+            showMessage(link.conditions.enabled ? "设备级同步条件已开启" : "设备级同步条件已保存（未启用）", 2500, "info");
             return;
         }
         const useEl = el.closest("[data-use]") as HTMLElement | null;

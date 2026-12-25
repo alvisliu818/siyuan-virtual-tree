@@ -362,10 +362,10 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -393,6 +393,7 @@ import {
     autoLinkName,
     effectiveAgentConfig,
     localAgentLink,
+    matchingLanLinksForTask,
     migrateLanLinks,
     parseLanLinks,
     saveLanLinks,
@@ -2279,6 +2280,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAuditFileInput?: HTMLInputElement;
     private lanSyncVerboseLogInput?: HTMLInputElement;
     private lanSyncLowPriorityInput?: HTMLInputElement;
+    private lanSyncShowExactTimesInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -13265,6 +13267,83 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    /** 调试/测试：0.6.503 参考增强项（回收站按天清理 / 设备链路级同步条件 / 精确时间设置） */
+    async lanSyncReferenceEnhancements0503ForTest(): Promise<string> {
+        const now = Date.now();
+        const day = 86_400_000;
+        const item = (rel: string, ageDays: number, size = 10): any => ({
+            rel, name: rel, path: `/versions/${rel}`, archivedAt: now - ageDays * day, size, taskId: "probe",
+        });
+        const mkRt = (type: string, list: any[], extra: any = {}): any => ({
+            cfg: {type, keep: 2, cleanoutDays: 7, maxAgeDays: 365, maxSizeMb: 0, ...extra},
+            list, byRel: new Map(), dirty: false, store: {}, taskId: "probe",
+        });
+        const trashRt = mkRt("trashcan", [item("old.md", 8), item("fresh.md", 3), item("fresh.md", 1)]);
+        const trashRemoved = pruneVersionList(trashRt, now);
+        const trashKept = trashRt.list.map((e: any) => `${e.rel}@${Math.round((now - (e.archivedAt || 0)) / day)}d`);
+        const trashKeepAllRt = mkRt("trashcan", [item("old.md", 8)], {cleanoutDays: 0});
+        const trashKeepAllRemoved = pruneVersionList(trashKeepAllRt, now);
+        const simpleRt = mkRt("simple", [item("a.md", 10), item("a.md", 2), item("a.md", 1)]);
+        const simpleRemoved = pruneVersionList(simpleRt, now);
+        const simpleKept = simpleRt.list.map((e: any) => Math.round((now - (e.archivedAt || 0)) / day));
+
+        const rawLinks = JSON.stringify({
+            activeId: "a1",
+            links: [{
+                id: "a1", pairId: "p1", role: "agent", name: "手机A", autoName: false,
+                url: "http://192.168.1.20:39199/", token: "probe-token", createdAt: now,
+                conditions: {
+                    enabled: true, syncWifiOnly: true, syncAllowMeteredWifi: false,
+                    powerSource: "charger", minBatteryPct: 150, syncWifiWhitelist: " Home ",
+                },
+            }],
+        });
+        const parsed = parseLanLinks(rawLinks);
+        const condNorm = parsed.links[0]?.conditions || null;
+        const parsedConfig = {lanLinks: JSON.stringify(parsed)};
+        const task: any = {
+            id: "probe-task", name: "probe", remoteUrl: "http://192.168.1.20:39199",
+            remoteRootId: "", remoteToken: "", direction: "both", includeRules: "", excludeRules: "",
+        };
+        const matched = matchingLanLinksForTask(parsedConfig, task).map(l => l.id);
+        const unmatched = matchingLanLinksForTask(parsedConfig, {...task, remoteUrl: "http://192.168.1.21:39199"}).length;
+        const win: any = typeof window !== "undefined" ? window : {};
+        const prevMock = win.__syfeLanEnvMock;
+        let evalResults: any = {};
+        try {
+            const plugin = {config: parsedConfig} as any;
+            win.__syfeLanEnvMock = {online: true, type: "wifi", metered: false, roaming: false, ssid: "Home", charging: true, batteryPct: 80};
+            const pass = await evaluateLanRunConditions(task, {plugin});
+            const forced = await evaluateLanRunConditions(task, {forceMode: "force-start", plugin});
+            win.__syfeLanEnvMock = {online: true, type: "cellular", metered: true, roaming: false, ssid: "Home", charging: false, batteryPct: 30};
+            const failByDevice = await evaluateLanRunConditions(task, {plugin});
+            const otherPeer = await evaluateLanRunConditions({...task, remoteUrl: "http://192.168.1.21:39199"}, {plugin});
+            win.__syfeLanEnvMock = {online: false, type: "none", metered: false, roaming: false, ssid: "", charging: true, batteryPct: 80};
+            const powerOnlyLinks = JSON.stringify({
+                activeId: "a1",
+                links: [{
+                    id: "a1", pairId: "p1", role: "agent", name: "手机A", autoName: false,
+                    url: "http://192.168.1.20:39199", token: "probe-token", createdAt: now,
+                    conditions: {enabled: true, powerSource: "charger"},
+                }],
+            });
+            const powerOnlyTask = {...task, allowFlightMode: true};
+            const powerOnlyOfflinePass = await evaluateLanRunConditions(powerOnlyTask, {plugin: {config: {lanLinks: powerOnlyLinks}} as any});
+            win.__syfeLanEnvMock = {online: false, type: "none", metered: false, roaming: false, ssid: "", charging: false, batteryPct: 19};
+            const powerOnlyOfflineFail = await evaluateLanRunConditions(powerOnlyTask, {plugin: {config: {lanLinks: powerOnlyLinks}} as any});
+            evalResults = {pass, forced, failByDevice, otherPeer, powerOnlyOfflinePass, powerOnlyOfflineFail};
+        } finally {
+            if (prevMock === undefined) delete win.__syfeLanEnvMock;
+            else win.__syfeLanEnvMock = prevMock;
+        }
+        return JSON.stringify({
+            trashcan: {removedCount: trashRemoved.length, kept: trashKept, keepAllRemoved: trashKeepAllRemoved.length},
+            simple: {removedCount: simpleRemoved.length, keptDays: simpleKept},
+            linkConditions: {condNorm, matched, unmatched},
+            evalResults,
+        });
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -16782,6 +16861,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncLowPriorityInput.className = "b3-switch";
         addRow("lanSync", "后台同步低优先级", "参考 Syncthing SetLowPriority：默认关闭。开启后后台同步服务进程降为最低进程优先级，同步大目录时把 CPU 让给编辑器，界面更流畅；保存设置立即生效，同步请求也会携带该设置", this.lanSyncLowPriorityInput);
 
+        this.lanSyncShowExactTimesInput = document.createElement("input");
+        this.lanSyncShowExactTimesInput.id = "syfe-ls-settings-exact-times";
+        this.lanSyncShowExactTimesInput.type = "checkbox";
+        this.lanSyncShowExactTimesInput.className = "b3-switch";
+        addRow("lanSync", "同步时间显示精确时间", "参考 Syncthing Android PREF_SHOW_EXACT_TIMES：默认关闭。开启后侧栏「局域网同步」的最近同步、最近通知、最近触发等时间显示为完整日期时间（YYYY-MM-DD HH:mm:ss），关闭时显示「几分钟前」这类相对时间", this.lanSyncShowExactTimesInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -17512,6 +17597,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanSyncVerboseLogInput) this.lanSyncVerboseLogInput.checked = this.config.lanSyncVerboseLog === true;
         if (this.lanSyncLowPriorityInput) this.lanSyncLowPriorityInput.checked = this.config.lanSyncLowPriority === true;
+        if (this.lanSyncShowExactTimesInput) this.lanSyncShowExactTimesInput.checked = this.config.lanSyncShowExactTimes === true;
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -18270,6 +18356,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanSyncVerboseLog: this.lanSyncVerboseLogInput?.checked ?? this.config.lanSyncVerboseLog === true,
             lanSyncLowPriority: this.lanSyncLowPriorityInput?.checked ?? this.config.lanSyncLowPriority === true,
+            lanSyncShowExactTimes: this.lanSyncShowExactTimesInput?.checked ?? this.config.lanSyncShowExactTimes === true,
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),

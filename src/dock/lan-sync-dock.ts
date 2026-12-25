@@ -98,8 +98,16 @@ function directionLabel(d: LanSyncTask["direction"]): string {
     return d === "push" ? "仅推送" : d === "pull" ? "仅拉取" : "双向";
 }
 
-function relativeTime(ts?: number): string {
+function exactTime(ts?: number): string {
     if (!ts) return "从未同步";
+    const d = new Date(ts);
+    const p = (n: number): string => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function relativeTime(ts?: number, exact = false): string {
+    if (!ts) return "从未同步";
+    if (exact) return exactTime(ts);
     const diff = Date.now() - ts;
     if (diff < 0) return "刚刚";
     if (diff < 60_000) return "刚刚";
@@ -619,6 +627,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
 
             const render = (): void => {
                 const tasks = tasksNow();
+                const showExactTimes = plugin?.config?.lanSyncShowExactTimes === true;
                 const states = getLanSyncStates();
                 const auto = tasks.filter(t => getLanAutoMinutes(plugin, t) > 0).length;
                 const live = tasks.filter(t => t.liveSync).length;
@@ -636,7 +645,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     auto ? `自动 ${auto}` : "",
                     live ? `实时 ${live}` : "",
                     forceLabel ? `全局${forceLabel}` : "",
-                    running ? `同步中 ${running}` : (latest ? `最近 ${relativeTime(latest)}` : ""),
+                    running ? `同步中 ${running}` : (latest ? `最近 ${relativeTime(latest, showExactTimes)}` : ""),
                 ].filter(Boolean).join(" · ");
                 // 自绘下拉打开时先保留触发条(弹层锚点),否则全量重绘会把锚点移走导致菜单悬空;
                 // 选择回调/关闭后下一轮重绘再更新摘要。
@@ -645,7 +654,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                        ${auto ? `<span>· 自动 ${auto}</span>` : ""}
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
-                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest)}</span>` : "")}</span>
+                       ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest, showExactTimes)}</span>` : "")}</span>
                        <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                        ${linkStore.links.length >= 2 ? renderCompactSelect({
                            className: "syfe-odsync__linkselect",
@@ -791,10 +800,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
                             <div class="syfe-odsync__kv"><span>共享根</span><b title="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</b></div>
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
-                            <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs))}</b></div>
-                            ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt))}` : ""}</b></div>` : ""}
+                            <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
+                            ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
-                            ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0)))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
+                            ${t.liveSync && (liveInfo?.lastEventAt || liveInfo?.remoteWsLastEventAt) ? `<div class="syfe-odsync__kv"><span>最近触发</span><b title="${esc(liveInfo?.lastEventPath || "")}">${esc(relativeTime(Math.max(liveInfo?.lastEventAt || 0, liveInfo?.remoteWsLastEventAt || 0), showExactTimes))}${liveInfo?.lastEventPath ? ` · ${esc(liveInfo.lastEventPath)}` : " · 对端通知"}</b></div>` : ""}
                             ${self._plans?.[t.id] ? renderPlan(t, self._plans[t.id]) : `
                             <div class="syfe-odsync__actions">
                                 ${busy
@@ -852,7 +861,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <svg><use xlink:href="#iconPlay"></use></svg>
                             </span>
                         </div>
-                        <div class="syfe-odsync__sub" title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}${peerIp(t) ? ` ${esc(peerIp(t))}` : ""} ⇄ 本机 ${esc(lanServerUrl(t, plugin) || "—")} · ${esc(relativeTime(t.lastSyncTs))}</div>
+                        <div class="syfe-odsync__sub" title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}${peerIp(t) ? ` ${esc(peerIp(t))}` : ""} ⇄ 本机 ${esc(lanServerUrl(t, plugin) || "—")} · ${esc(relativeTime(t.lastSyncTs, showExactTimes))}</div>
                         <div class="syfe-odsync__state${stateTone ? ` syfe-odsync__state--${stateTone}` : ""}">${esc(stateText)}</div>
                         ${detail}
                     </div>`;

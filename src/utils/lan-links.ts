@@ -15,6 +15,42 @@ import {isMobileFrontend} from "./platform";
 
 export type LanLinkRole = "server" | "agent";
 
+/**
+ * 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE 的
+ * sc_device_<id>_custom_sync_conditions 系列偏好）：只约束引用该链路的任务自动/实时触发，
+ * 手动「立即同步」仍可运行；字段语义与任务级同步条件保持一致。
+ */
+export interface LanLinkConditions {
+    enabled?: boolean;
+    syncWifiOnly?: boolean;
+    syncAllowMobileData?: boolean;
+    syncAllowMeteredWifi?: boolean;
+    syncAllowRoaming?: boolean;
+    syncWifiWhitelist?: string;
+    powerSource?: "any" | "charger" | "battery";
+    minBatteryPct?: number;
+}
+
+function normalizeLinkConditions(raw: any): LanLinkConditions | undefined {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+    const power = raw.powerSource === "charger" || raw.powerSource === "battery" ? raw.powerSource : "any";
+    const minPctRaw = Number(raw.minBatteryPct);
+    const minBatteryPct = Number.isFinite(minPctRaw) && minPctRaw > 0
+        ? Math.min(100, Math.max(0, Math.floor(minPctRaw)))
+        : undefined;
+    const out: LanLinkConditions = {
+        enabled: raw.enabled === true,
+        syncWifiOnly: raw.syncWifiOnly === true ? true : undefined,
+        syncAllowMobileData: raw.syncAllowMobileData === false ? false : undefined,
+        syncAllowMeteredWifi: raw.syncAllowMeteredWifi === false ? false : undefined,
+        syncAllowRoaming: raw.syncAllowRoaming === false ? false : undefined,
+        syncWifiWhitelist: String(raw.syncWifiWhitelist || "").trim() || undefined,
+        powerSource: power,
+        minBatteryPct,
+    };
+    return out;
+}
+
 export interface LanLink {
     /** 本端唯一 id */
     id: string;
@@ -34,6 +70,8 @@ export interface LanLink {
     deviceId?: string;
     /** 最近一次连通时间(用于「自动选最近可用的」) */
     lastOkAt?: number;
+    /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
+    conditions?: LanLinkConditions;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
     urlUpdatedAt?: number;
     createdAt: number;
@@ -155,6 +193,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             deviceId: l.deviceId ? String(l.deviceId) : undefined,
             lastOkAt: Number(l.lastOkAt) > 0 ? Number(l.lastOkAt) : undefined,
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
+            conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
         })) : [];
         const store: LanLinksStore = {activeId: String(data.activeId || ""), links};
@@ -190,6 +229,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         port: Number(init.port) > 0 ? Number(init.port) : (role === "server" ? 39199 : undefined),
         deviceName: init.deviceName ? String(init.deviceName).trim() : undefined,
         deviceId: init.deviceId ? String(init.deviceId).trim() : undefined,
+        conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
     if (!link.name || link.autoName) link.name = autoLinkName(link);
@@ -502,6 +542,35 @@ export function applyLanLinkAddressToTasks(config: any, tasks: LanTaskAddressInp
         }
     }
     return changed;
+}
+
+function peerEndpointKey(url: string): string {
+    const raw = normalizeLanBaseUrl(url);
+    if (!raw) return "";
+    const parsed = parseRemoteHostPort(raw);
+    return parsed ? `${parsed.host}:${parsed.port}` : raw.toLowerCase();
+}
+
+/**
+ * 找出当前任务命中的设备级自定义同步条件链路（参考 Syncthing Android 按设备 ID 配置的
+ * PREF_OBJECT_PREFIX_DEVICE 条件）：按任务当前/解析后的对端地址匹配 agent 链路；
+ * 设备隧道任务（agent: 共享根）匹配当前激活/唯一的 agent 链路。
+ */
+export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput): LanLink[] {
+    const store = parseLanLinks(config?.lanLinks);
+    if (!store.links.length) return [];
+    const conditioned = store.links.filter(l => l.role === "agent" && l.conditions?.enabled === true);
+    if (!conditioned.length) return [];
+    const resolved = resolveLanTaskTarget(config, task);
+    const keys = new Set([peerEndpointKey(String(task.remoteUrl || "")), peerEndpointKey(resolved.remoteUrl)].filter(Boolean));
+    const matched = conditioned.filter(l => keys.has(peerEndpointKey(l.url)));
+    if (matched.length) return matched;
+    if (String(task.remoteRootId || "").startsWith("agent:")) {
+        const active = localAgentLink(store);
+        if (active?.conditions?.enabled === true) return [active];
+        if (conditioned.length === 1) return [conditioned[0]];
+    }
+    return [];
 }
 
 /** 保存链路配置(同时回写旧字段并落盘) */

@@ -26339,6 +26339,51 @@ body.syfe-dock-bars-hidden .layout__dockr {
     color: var(--b3-theme-on-surface-light);
 }
 
+.syfe-lanlinks__condform {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-top: 1px dashed var(--b3-border-color);
+    background: var(--b3-theme-surface-lighter);
+}
+
+.syfe-lanlinks__condtitle {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    line-height: 1.5;
+}
+
+.syfe-lanlinks__condrow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+}
+
+.syfe-lanlinks__condrow .b3-select {
+    flex: 0 1 170px;
+    min-width: 140px;
+}
+
+.syfe-lanlinks__condrow .b3-text-field {
+    flex: 1 1 150px;
+    min-width: 130px;
+}
+
+.syfe-lanlinks__condcheck {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 12px;
+    white-space: nowrap;
+}
+
+.syfe-lanlinks__condactions {
+    display: flex;
+    gap: 8px;
+}
+
 .syfe-lanlinks__ips {
     display: flex;
     flex-wrap: wrap;

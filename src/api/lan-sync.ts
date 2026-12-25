@@ -7262,7 +7262,7 @@ async function flushVersionStoreSave(rt: LanVersioningRuntime): Promise<void> {
     await saveLocalStateJson(LAN_VERSIONS_KEY, rt.store);
 }
 
-function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): LanSyncVersionEntry[] {
+export function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): LanSyncVersionEntry[] {
     const {cfg} = rt;
     const removed: LanSyncVersionEntry[] = [];
     // external 版本器由外部命令自行管理归档，插件不保存清单也不做清理
@@ -7287,9 +7287,12 @@ function pruneVersionList(rt: LanVersioningRuntime, now = Date.now()): LanSyncVe
         const kept: LanSyncVersionEntry[] = [];
         if (cfg.type === "trashcan") {
             const latest = sorted[sorted.length - 1];
-            if (latest) {
-                kept.push(latest);
-                for (const old of sorted.slice(0, -1)) removed.push(old);
+            // 参考 Syncthing trashcan.Clean（cleanByAgeAndSize）：回收站只留每个路径的最新一份，
+            // 但超过 cleanoutDays 的这份也要按时间清理，不能只靠总大小上限。
+            for (const e of sorted) {
+                const expired = cleanoutMs > 0 && now - (e.archivedAt || 0) > cleanoutMs;
+                if (e !== latest || expired) removed.push(e);
+                else kept.push(e);
             }
         } else if (cfg.type === "simple") {
             for (const e of sorted) {
