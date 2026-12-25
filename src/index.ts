@@ -508,6 +508,7 @@ import {
     renameLanTempPendingFile,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
+    getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -12989,6 +12990,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：HTTP 错误文本 PIN/URL 查询串脱敏（参考 LocalSend 025f950e）。 */
     lanTempRedactErrorForTest(text: string): string {
         return redactLanTempHttpErrorText(text);
+    }
+
+    /** 测试用：网页互传自定义模板快照/目录（参考 LocalSend deab2010）。 */
+    lanTempWebSharePagesSnapshotForTest(): any {
+        return getLanTempWebSharePagesSnapshot(this as any);
+    }
+
+    lanTempWebSharePagesDirForTest(): string {
+        return resolveLanTempWebSharePagesDir(this as any);
+    }
+
+    lanTempEnsureWebSharePagesDirForTest(): string {
+        return ensureLanTempWebSharePagesDir(this as any);
+    }
+
+    /** 测试用：HTTPS 匿名发送者不采用声明指纹（参考 LocalSend 0d9060ee）。 */
+    lanTempSenderIdentityForTest(tls: boolean, verified: boolean, peerFp = "", claimedFp = ""): string {
+        return resolveLocalSendSenderIdentity(!!tls, !!verified, String(peerFp || ""), String(claimedFp || ""));
     }
 
     lanDiscoveryClearLogsForTest(deviceId?: string): void {

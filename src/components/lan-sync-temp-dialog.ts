@@ -43,6 +43,8 @@ import {
     parseLanTempHashtagCode,
     recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
+    ensureLanTempWebSharePagesDir,
+    getLanTempWebSharePagesSnapshot,
     listLanTempHistory,
     listLanTempWebDownloadRequests,
     listLanTempTransfers,
@@ -872,6 +874,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webqr" disabled>二维码</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webzoom" disabled>放大显示</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-webpages-dir" title="打开局域网同步数据目录下的 web 文件夹；可放入 upload.html、download.html、error-403.html 替换内嵌网页，缺失时自动回退内嵌页面">自定义网页目录</button>
             </div>
             <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
             <div class="syfe-lantemp__label">共享下载请求</div>
@@ -945,6 +948,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const webQrBtn = q<HTMLButtonElement>("#syfe-lantemp-webqr");
     const webZoomBtn = q<HTMLButtonElement>("#syfe-lantemp-webzoom");
     const webOpenBtn = q<HTMLButtonElement>("#syfe-lantemp-webopen");
+    const webPagesDirBtn = q<HTMLButtonElement>("#syfe-lantemp-webpages-dir");
     const webHintEl = q<HTMLElement>("#syfe-lantemp-webhint");
     const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
     const textMsgInput = q<HTMLTextAreaElement>("#syfe-lantemp-textmsg");
@@ -1087,10 +1091,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const httpsUrl = enabled ? lanTempWebShareHttpsUrl(plugin) : "";
         webUrlEl.textContent = enabled ? (url || "正在生成网页地址…") : "网页互传未开启";
         webUrlEl.title = url || "";
+        const pages = getLanTempWebSharePagesSnapshot(plugin);
         webCopyBtn.disabled = !url;
         webQrBtn.disabled = !(url || httpsUrl);
         webZoomBtn.disabled = !(url || httpsUrl);
         webOpenBtn.disabled = !url;
+        webPagesDirBtn.disabled = !(pages.desktop && pages.dir);
         const recvOn = plugin.config?.lanTempReceiveEnabled === true;
         const shareActive = isLanTempDownloadShareActive();
         const snap = getLanTempDownloadShareSnapshot(plugin);
@@ -1117,6 +1123,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
         } else {
             hint = "默认关闭：开启后同一局域网的电脑/手机浏览器访问该地址即可上传或下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。关闭时网页与 /i18n.json 返回 403。";
+        }
+        if (pages.desktop && pages.dir) {
+            if (pages.loaded.length) {
+                hint += ` 自定义网页已加载：${pages.loaded.join("、")}（模板目录 ${pages.dir}）。`;
+            } else {
+                hint += ` 自定义网页模板目录：${pages.dir}（可放入 upload.html、download.html、error-403.html 替换对应内嵌页面，缺失时自动回退内嵌页面）。`;
+            }
+            if (pages.errors.length) hint += ` 模板读取异常：${pages.errors.join("；")}。`;
+        } else if (!pages.desktop) {
+            hint += " 自定义网页模板仅桌面端生效，当前端使用内嵌页面。";
+        } else {
+            hint += " 未找到工作空间下的局域网同步数据目录，无法读取自定义网页模板，使用内嵌页面。";
         }
         webHintEl.textContent = hint;
     };
@@ -2246,6 +2264,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         openExternalUrl(url);
+    });
+    webPagesDirBtn.addEventListener("click", async () => {
+        const dir = ensureLanTempWebSharePagesDir(plugin);
+        if (!dir) {
+            showMessage(isMobileFrontend() ? "自定义网页模板仅桌面端生效" : "无法定位工作空间下的局域网同步数据目录", 3200, "error");
+            return;
+        }
+        await openLanTempReceiveFolder(dir, true);
+        syncWebShareControls();
     });
     webQrBtn.addEventListener("click", () => {
         const url = lanTempWebShareUrl(plugin);

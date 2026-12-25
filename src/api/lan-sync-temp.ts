@@ -9,6 +9,7 @@ import type {Plugin} from "siyuan";
 import {showMessage} from "siyuan";
 import {getNativeRequire} from "../utils/native-require";
 import {getWorkspacePath, toSystemPath} from "../utils/system-path";
+import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {isMobileFrontend} from "../utils/platform";
 import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-path";
 import {decodeBase64} from "../utils/base64";
@@ -30,6 +31,10 @@ const LOCALSEND_SMALL_JSON_BODY_LIMIT = 64 * 1024;
 const LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT = 64 * 1024 * 1024;
 // 参考 LocalSend 541689d1 PINNED_CONNECT_TIMEOUT：已固定指纹/目标的连接建立（TCP + TLS 握手）最多 5 秒，请求本身不缩短。
 const LOCALSEND_PINNED_CONNECT_TIMEOUT_MS = 5000;
+// 参考 LocalSend e05d12a9：取消时若 prepare-upload 响应即将到达，短暂等待拿到 sessionId 并通知对端取消，避免对端留下孤立会话。
+const LOCALSEND_CANCEL_RESPONSE_GRACE_MS = 500;
+// 参考 LocalSend deab2010：网页互传自定义 HTML 模板（目录下 upload.html / download.html / error-403.html），单页最大 2 MiB。
+const LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES = 2 * 1024 * 1024;
 const localSendRegisterDialBackInFlight = new Set<string>();
 const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
@@ -109,6 +114,8 @@ export interface LanTempTransferView {
     message: string;
     /** LocalSend v2 文本消息请求的内联预览（单文件 text/* + preview，≤16 KiB；参考 LocalSend ReceivePage message） */
     messagePreview?: string;
+    /** 是否为文本消息请求（即使旧版客户端附带的 preview 超过 16 KiB、已按普通文件接收，也不自动接收） */
+    messageRequest?: boolean;
     files: LanTempFileEntry[];
     totalBytes: number;
     receivedBytes: number;
@@ -1629,6 +1636,7 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
         senderAddress: state.senderAddress,
         message: state.message,
         ...(typeof state.messagePreview === "string" ? {messagePreview: state.messagePreview} : {}),
+        ...(state.messageRequest === true ? {messageRequest: true} : {}),
         files: state.files.map(f => ({...f})),
         totalBytes: state.totalBytes,
         receivedBytes: state.receivedBytes,
@@ -1981,7 +1989,7 @@ export interface LanTempQuickRenameOptions {
     sortBeforehand?: boolean;
 }
 
-/** 参考 LocalSend QuickActionsDialog：只对未跳过的文件重命名，保留目录与扩展名（扩展名小写，对齐 Dart extension 逻辑）。 */
+/** 参考 LocalSend QuickActionsDialog：只对未跳过的文件重命名，保留目录与扩展名（扩展名保留原大小写，隐藏文件前导点属于文件名）。 */
 export function computeLanTempQuickRenameMap(
     files: Array<{rel: string; skipped?: boolean}>,
     opts: LanTempQuickRenameOptions,
@@ -2058,7 +2066,9 @@ function lanTempRenameBaseKeepExt(rel: string, newBase: string): string {
     const dir = slash >= 0 ? rel.slice(0, slash + 1) : "";
     const base = slash >= 0 ? rel.slice(slash + 1) : rel;
     const dot = base.lastIndexOf(".");
-    const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : "";
+    // 参考 LocalSend 89881acb：隐藏文件的前导点不是扩展名分隔符（.bashrc → .bashrc (2)；.config.json → .config (2).json），
+    // 扩展名保留原大小写（Photo.JPG → Photo (2).JPG）。
+    const ext = dot > 0 ? base.slice(dot + 1) : "";
     return `${dir}${ext ? `${newBase}.${ext}` : newBase}`;
 }
 
@@ -2884,6 +2894,36 @@ function isOwnLocalSendFingerprint(plugin: any, raw: string): boolean {
     return !!ownCert && fp === ownCert;
 }
 
+interface LocalSendRequestTlsState {
+    tls: boolean;
+    verified: boolean;
+    peerFp: string;
+}
+
+function localSendRequestTlsState(req: any): LocalSendRequestTlsState {
+    const sock = req?.socket || {};
+    const verified = sock.__syfeTlsVerified === true;
+    const anonymousTls = sock.__syfeTlsNoClientCert === true;
+    return {
+        tls: verified || anonymousTls,
+        verified,
+        peerFp: verified ? String(sock.__syfeTlsPeerFp || "").trim().toUpperCase() : "",
+    };
+}
+
+/**
+ * 参考 LocalSend 0d9060ee 匿名发送者语义：
+ * - HTTPS + 已验证客户端证书：只采用证书指纹；声明指纹不一致由调用方返回 403；
+ * - HTTPS 但未提供客户端证书（例如浏览器网页互传）：匿名发送者，不信任任何声明指纹，返回空串；
+ * - 纯 HTTP（兼容模式）：沿用协议声明指纹。
+ */
+export function resolveLocalSendSenderIdentity(tls: boolean, verified: boolean, peerFpRaw: string, claimedRaw: string): string {
+    const peerFp = String(peerFpRaw || "").trim().toUpperCase();
+    const claimedFp = String(claimedRaw || "").trim().toUpperCase();
+    if (tls) return verified ? peerFp.slice(0, 128) : "";
+    return claimedFp.slice(0, 128);
+}
+
 function localSendEmpty(res: any, code: number): void {
     try {
         res.writeHead(code, {"Content-Length": "0"});
@@ -3304,6 +3344,135 @@ function localSendWebJsonLiteral(value: unknown): string {
         .replace(/&/g, "\\u0026")
         .replace(/\u2028/g, "\\u2028")
         .replace(/\u2029/g, "\\u2029");
+}
+
+export type LanTempWebPageKind = "upload" | "download" | "error403";
+
+const LOCAL_SEND_WEB_CUSTOM_PAGE_FILES: Array<{kind: LanTempWebPageKind; name: string}> = [
+    {kind: "upload", name: "upload.html"},
+    {kind: "download", name: "download.html"},
+    {kind: "error403", name: "error-403.html"},
+];
+
+export interface LanTempWebPageFileStatus {
+    kind: LanTempWebPageKind;
+    name: string;
+    custom: boolean;
+    bytes: number;
+    mtimeMs: number;
+    error?: string;
+}
+
+export interface LanTempWebSharePagesSnapshot {
+    desktop: boolean;
+    dir: string;
+    files: LanTempWebPageFileStatus[];
+    loaded: string[];
+    missing: string[];
+    errors: string[];
+}
+
+/** 默认自定义网页模板目录：<外部存储>/<局域网同步数据子文件夹>/web（默认 <工作空间>/external/siyuan-virtual-tree/lan-sync/web）。 */
+export function resolveLanTempWebSharePagesDir(plugin?: any): string {
+    if (!getNativeRequire()) return "";
+    const workspace = String(getWorkspacePath() || "").trim();
+    if (!workspace) return "";
+    try {
+        const cfg = plugin?.config || {};
+        const dataDir = lanSyncDataFolderPath(cfg.externalStorageRoot, cfg.lanSyncDataDir, workspace);
+        if (!dataDir) return "";
+        const {path: pathMod} = readNodeFs();
+        return pathMod.join(dataDir, "web");
+    } catch {
+        return "";
+    }
+}
+
+function loadLocalSendCustomWebPages(plugin: any): {snapshot: LanTempWebSharePagesSnapshot; content: Partial<Record<LanTempWebPageKind, string>>} {
+    const desktop = !!getNativeRequire();
+    const dir = resolveLanTempWebSharePagesDir(plugin);
+    const snapshot: LanTempWebSharePagesSnapshot = {
+        desktop,
+        dir,
+        files: [],
+        loaded: [],
+        missing: [],
+        errors: [],
+    };
+    const content: Partial<Record<LanTempWebPageKind, string>> = {};
+    if (!desktop) return {snapshot, content};
+    if (!dir) {
+        snapshot.errors.push("无法定位工作空间下的局域网同步数据目录");
+        return {snapshot, content};
+    }
+    let fs: any;
+    let pathMod: any;
+    try {
+        ({fs, path: pathMod} = readNodeFs());
+    } catch (e) {
+        snapshot.errors.push(String((e as Error)?.message || e));
+        return {snapshot, content};
+    }
+    for (const def of LOCAL_SEND_WEB_CUSTOM_PAGE_FILES) {
+        const full = pathMod.join(dir, def.name);
+        try {
+            const stat = fs.statSync(full);
+            if (!stat.isFile()) {
+                const err = "不是普通文件";
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0, error: err});
+                snapshot.errors.push(`${def.name}：${err}`);
+                snapshot.missing.push(def.name);
+                continue;
+            }
+            if (Number(stat.size) > LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES) {
+                const err = `超过 ${Math.round(LOCALSEND_WEB_CUSTOM_PAGE_MAX_BYTES / 1024 / 1024)} MiB 上限`;
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: Number(stat.size) || 0, mtimeMs: Number(stat.mtimeMs) || 0, error: err});
+                snapshot.errors.push(`${def.name}：${err}`);
+                snapshot.missing.push(def.name);
+                continue;
+            }
+            const text = String(fs.readFileSync(full, "utf8"));
+            content[def.kind] = text;
+            snapshot.files.push({
+                kind: def.kind,
+                name: def.name,
+                custom: true,
+                bytes: Number(stat.size) || Buffer.byteLength(text, "utf8"),
+                mtimeMs: Number(stat.mtimeMs) || 0,
+            });
+            snapshot.loaded.push(def.name);
+        } catch (e) {
+            const err = e as any;
+            if (err?.code === "ENOENT") {
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0});
+                snapshot.missing.push(def.name);
+            } else {
+                const msg = String(err?.message || err);
+                snapshot.files.push({kind: def.kind, name: def.name, custom: false, bytes: 0, mtimeMs: 0, error: msg});
+                snapshot.missing.push(def.name);
+                snapshot.errors.push(`${def.name}：${msg}`);
+            }
+        }
+    }
+    return {snapshot, content};
+}
+
+/** 网页互传自定义页面快照（桌面端从局域网同步数据目录/web 读取；移动端仅使用内嵌页面）。 */
+export function getLanTempWebSharePagesSnapshot(plugin?: any): LanTempWebSharePagesSnapshot {
+    return loadLocalSendCustomWebPages(plugin).snapshot;
+}
+
+/** 创建（如不存在）并返回自定义网页模板目录；不支持本地文件系统时返回空串。 */
+export function ensureLanTempWebSharePagesDir(plugin?: any): string {
+    const dir = resolveLanTempWebSharePagesDir(plugin);
+    if (!dir) return "";
+    try {
+        const {fs} = readNodeFs();
+        fs.mkdirSync(dir, {recursive: true});
+        return dir;
+    } catch {
+        return "";
+    }
 }
 
 const LOCAL_SEND_WEB_CSS = `
@@ -3878,23 +4047,29 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
     const mode = String(query.get("mode") || "").trim().toLowerCase();
     const receive = lanTempReceiveEnabled(plugin);
     const shareActive = isLanTempDownloadShareActive();
+    // 参考 LocalSend deab2010：优先使用局域网同步数据目录/web 下的自定义模板，缺失时回退内嵌页面。
+    const customPages = loadLocalSendCustomWebPages(plugin).content;
+    const customPage = (kind: LanTempWebPageKind, fallback: () => string): string => {
+        const text = customPages[kind];
+        return typeof text === "string" ? text : fallback();
+    };
     let status = 200;
     let html = "";
     if (mode === "upload") {
-        if (receive) html = buildLocalSendWebUploadHtml(plugin);
+        if (receive) html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin));
         else {
             status = 403;
-            html = buildLocalSendWebForbiddenHtml(plugin, "本机尚未开启「允许附近设备临时发送文件到本机」，暂时不能通过网页上传文件。");
+            html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, "本机尚未开启「允许附近设备临时发送文件到本机」，暂时不能通过网页上传文件。"));
         }
     } else if (mode === "download") {
-        html = buildLocalSendWebDownloadHtml(plugin);
+        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin));
     } else if (shareActive) {
-        html = buildLocalSendWebDownloadHtml(plugin);
+        html = customPage("download", () => buildLocalSendWebDownloadHtml(plugin));
     } else if (receive) {
-        html = buildLocalSendWebUploadHtml(plugin);
+        html = customPage("upload", () => buildLocalSendWebUploadHtml(plugin));
     } else {
         status = 403;
-        html = buildLocalSendWebForbiddenHtml(plugin, "网页互传已开启，但当前既没有开启临时接收，也没有共享中的下载文件。");
+        html = customPage("error403", () => buildLocalSendWebForbiddenHtml(plugin, "网页互传已开启，但当前既没有开启临时接收，也没有共享中的下载文件。"));
     }
     writeLocalSendWebHtml(res, status, html, headOnly);
 }
@@ -3976,7 +4151,7 @@ export async function handleLocalSendRequest(
             json(res, 403, {error: "本机未开启临时接收"});
             return;
         }
-        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
+        json(res, 200, localSendDeviceInfo(plugin, localSendRequestTlsState(req).tls));
         return;
     }
     if (method === "POST" && pathname === "/api/localsend/v2/prepare-download") {
@@ -4002,28 +4177,33 @@ export async function handleLocalSendRequest(
             json(res, status, {error: (e as Error)?.message || String(e)});
             return;
         }
-        const regTlsFp = req?.socket?.__syfeTlsVerified === true ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
+        const regTlsState = localSendRequestTlsState(req);
+        const regTlsFp = regTlsState.peerFp;
         const regClaimFp = String(body?.fingerprint || "").trim().toUpperCase();
-        if (regTlsFp && regClaimFp !== regTlsFp) {
+        const regIdentityFp = resolveLocalSendSenderIdentity(regTlsState.tls, regTlsState.verified, regTlsState.peerFp, regClaimFp);
+        if (regTlsState.verified && regTlsFp && regClaimFp !== regTlsFp) {
             // 参考 LocalSend v2 register：TLS 下只信任与客户端证书一致的声明，仍返回本机 info 但不记录该设备
             recordLanVerbose("server", `局域网互传客户端注册指纹与证书不一致，已忽略声明 ${String(body?.alias || "未知设备")}`, {from: remoteAddr});
+        } else if (regTlsState.tls && !regTlsState.verified) {
+            // 参考 LocalSend 0d9060ee：HTTPS 未提供客户端证书的匿名发送者不信任声明指纹，不登记设备也不回拨。
+            recordLanVerbose("server", `局域网互传 HTTPS 注册未提供客户端证书，已忽略匿名声明 ${String(body?.alias || "未知设备")}`, {from: remoteAddr});
         } else {
-            recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: regClaimFp});
-            const regFp = regTlsFp || regClaimFp;
+            recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: regIdentityFp || regClaimFp});
+            const regFp = regIdentityFp;
             const regPort = Math.max(0, Number(body?.port) || 0);
-            const regTls = req?.socket?.__syfeTlsVerified === true || String(body?.protocol || "").toLowerCase() === "https";
+            const regIsTls = regTlsState.tls || String(body?.protocol || "").toLowerCase() === "https";
             if (regFp && !isOwnLocalSendFingerprint(plugin, regFp)) {
                 const deviceId = `localsend:${regFp}`;
                 const inbound = recordLanDeviceInbound({
                     deviceId,
-                    fingerprint: String(body?.fingerprint || regFp).trim(),
-                    certFingerprint: regTlsFp || undefined,
+                    fingerprint: String(regTlsState.verified ? regTlsFp : (body?.fingerprint || regFp)).trim(),
+                    certFingerprint: regTlsState.verified ? regTlsFp : undefined,
                     alias: String(body?.alias || ""),
                     protocol: "localsend",
                     address: remoteAddr,
                     port: regPort,
-                    tls: regTls,
-                    tlsVerified: req?.socket?.__syfeTlsVerified === true,
+                    tls: regIsTls,
+                    tlsVerified: regTlsState.verified,
                     protocolVersion: String(body?.version || ""),
                     deviceModel: String(body?.deviceModel || ""),
                     download: body?.download === true,
@@ -4034,13 +4214,13 @@ export async function handleLocalSendRequest(
                         deviceId,
                         host: remoteAddr,
                         port: regPort,
-                        tls: regTls,
-                        expectedFingerprint: regTlsFp || regFp,
+                        tls: regIsTls,
+                        expectedFingerprint: regTlsState.verified ? regTlsFp : regFp,
                     });
                 }
             }
         }
-        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
+        json(res, 200, localSendDeviceInfo(plugin, localSendRequestTlsState(req).tls));
         return;
     }
 
@@ -4105,42 +4285,51 @@ export async function handleLocalSendRequest(
             const unique = dedupeTempRel(rel, used);
             files.push({rel: unique, originalRel: unique, size, mtimeMs, ...(sha ? {sha256: sha} : {})});
         }
-        // 参考 LocalSend FileDto.preview / message_preview.dart：仅单个文本文件且 preview 与 size 均不超 16 KiB 时视为文本消息。
+        // 参考 LocalSend FileDto.preview / message_preview.dart / 1f36be75：
+        // 单文件 text/* 且带 preview 即为文本消息请求（即使旧版客户端的 preview 超 16 KiB 不内联展示，也须人工确认、不自动接收）；
+        // 仅当 preview 非空、不含 NUL 且 preview 与 size 均不超 16 KiB 时才作为内联文本消息直接展示、不落盘。
+        let messageRequest = false;
         let messagePreview: string | undefined;
         if (fileIds.length === 1) {
             const onlyId = fileIds[0];
             const onlyDto: any = rawFiles[onlyId] || {};
             const onlyType = String(onlyDto?.fileType || onlyDto?.file_type || "").trim().toLowerCase();
-            const pv = typeof onlyDto?.preview === "string" ? onlyDto.preview : "";
+            const rawPreview = onlyDto?.preview;
+            const pv = typeof rawPreview === "string" ? rawPreview : "";
             const onlySize = Math.max(0, Number(onlyDto?.size) || 0);
-            if (onlyType.startsWith("text/") && pv && !pv.includes("\0")
-                && onlySize <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
-                && Buffer.byteLength(pv, "utf8") <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) {
-                messagePreview = pv;
+            if (onlyType.startsWith("text/") && typeof rawPreview === "string") {
+                messageRequest = true;
+                if (!pv.includes("\0")
+                    && onlySize <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES
+                    && Buffer.byteLength(pv, "utf8") <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES) {
+                    messagePreview = pv;
+                }
             }
         }
         const info: any = body?.info || {};
-        const tlsVerified = req?.socket?.__syfeTlsVerified === true;
-        const tlsPeerFp = tlsVerified ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
+        const tlsState = localSendRequestTlsState(req);
+        const tlsVerified = tlsState.verified;
+        const tlsPeerFp = tlsState.peerFp;
+        const claimedFp = String(info?.fingerprint || "").trim().toUpperCase();
         // 参考 LocalSend v2.rs prepare-upload：带客户端证书的发送端必须如实声明证书指纹，防止冒充其他设备
-        if (tlsVerified && tlsPeerFp) {
-            const claimedFp = String(info?.fingerprint || "").trim().toUpperCase();
-            if (claimedFp !== tlsPeerFp) {
-                json(res, 403, {error: "Fingerprint does not match the client certificate"});
-                return;
-            }
+        if (tlsVerified && tlsPeerFp && claimedFp !== tlsPeerFp) {
+            json(res, 403, {error: "Fingerprint does not match the client certificate"});
+            return;
         }
-        const inboundFp = (tlsPeerFp || String(info?.fingerprint || "").trim().toUpperCase()).slice(0, 128);
-        if (inboundFp && !isOwnLocalSendFingerprint(plugin, inboundFp)) {
+        // 参考 LocalSend 0d9060ee：HTTPS 未带客户端证书（例如浏览器网页互传）是匿名发送者，
+        // 不信任声明指纹、不登记设备，也不会命中「仅收藏设备自动接收」。
+        const senderAnonymous = tlsState.tls && !tlsVerified;
+        const senderIdentityFp = resolveLocalSendSenderIdentity(tlsState.tls, tlsVerified, tlsPeerFp, claimedFp);
+        if (!senderAnonymous && senderIdentityFp && !isOwnLocalSendFingerprint(plugin, senderIdentityFp)) {
             recordLanDeviceInbound({
-                deviceId: `localsend:${inboundFp}`,
-                fingerprint: String(info?.fingerprint || inboundFp).trim(),
-                certFingerprint: tlsPeerFp || undefined,
+                deviceId: `localsend:${senderIdentityFp}`,
+                fingerprint: String(tlsVerified ? tlsPeerFp : (info?.fingerprint || senderIdentityFp)).trim(),
+                certFingerprint: tlsVerified ? tlsPeerFp : undefined,
                 alias: String(info?.alias || ""),
                 protocol: "localsend",
                 address: remoteAddr,
                 port: Math.max(0, Number(info?.port) || 0),
-                tls: tlsVerified || String(info?.protocol || "").toLowerCase() === "https",
+                tls: tlsState.tls || String(info?.protocol || "").toLowerCase() === "https",
                 tlsVerified,
                 protocolVersion: String(info?.version || ""),
                 deviceModel: String(info?.deviceModel || ""),
@@ -4165,14 +4354,15 @@ export async function handleLocalSendRequest(
             json(res, 500, {error: (e as Error)?.message || String(e)});
             return;
         }
-        const senderId = String(tlsPeerFp || info?.fingerprint || "").slice(0, 120) || remoteAddr;
+        const senderId = senderAnonymous ? "" : (senderIdentityFp || remoteAddr);
         const state: LanTempIncomingState = {
             id: sessionId,
             senderId,
             senderName: String(info?.alias || "局域网互传客户端").slice(0, 120) || "局域网互传客户端",
             senderAddress: remoteAddr,
-            message: messagePreview !== undefined ? "文本消息" : "第三方局域网互传客户端发送",
+            message: messageRequest ? "文本消息" : "第三方局域网互传客户端发送",
             ...(messagePreview !== undefined ? {messagePreview} : {}),
+            ...(messageRequest ? {messageRequest: true} : {}),
             files,
             totalBytes,
             receivedBytes: 0,
@@ -4194,14 +4384,14 @@ export async function handleLocalSendRequest(
             v2Tokens: {},
             v2Mode: true,
             v2SenderPort: Math.max(0, Number(info?.port) || 0),
-            v2SenderProtocol: tlsVerified ? "https" : String(info?.protocol || "http").toLowerCase(),
-            v2SenderFingerprint: tlsPeerFp || undefined,
+            v2SenderProtocol: tlsState.tls ? "https" : String(info?.protocol || "http").toLowerCase(),
+            v2SenderFingerprint: tlsVerified && tlsPeerFp ? tlsPeerFp : undefined,
             v2UploadAttempts: files.map(() => 0),
         };
         incomingTransfers.set(sessionId, state);
         const webShareUploadAutoAccept = lanTempWebShareUploadShouldAutoAccept(plugin, req?.headers);
-        // 文本消息不自动接收：参考 LocalSend 消息请求需在接收页人工确认后直接展示，不写文件。
-        if (messagePreview === undefined && (lanTempShouldAutoAccept(plugin, senderId) || webShareUploadAutoAccept)) {
+        // 文本消息请求不自动接收（含旧版超大预览请求）：参考 LocalSend 消息请求需在接收页人工确认；仅在 allowlist 规则下才自动接收普通文件。
+        if (!messageRequest && (lanTempShouldAutoAccept(plugin, senderId) || webShareUploadAutoAccept)) {
             const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites" && !webShareUploadAutoAccept;
             acceptLanTempTransfer(plugin, sessionId);
             state.autoAccepted = state.status === "accepted" || state.status === "completed";
@@ -6105,12 +6295,31 @@ async function lanTempLocalSendSendPaths(
     checkAbort(opts.signal);
     const outerSignal = opts.signal;
     const sessionController = new AbortController();
+    const prepareController = new AbortController();
+    let prepareSettled = false;
+    let prepareAbortTimer: any = null;
     const onOuterAbort = (): void => {
         try { sessionController.abort(); } catch { /* 忽略 */ }
+        // 参考 LocalSend e05d12a9：prepare-upload 响应可能已在途中；短暂等待拿到 sessionId 后通知对端取消，
+        // 避免接收端已建立会话却被发送端中断连接留下孤立会话。超时仍未返回则立即中断读取响应。
+        if (!prepareSettled && !prepareController.signal.aborted) {
+            prepareAbortTimer = setTimeout(() => {
+                try { prepareController.abort(); } catch { /* 忽略 */ }
+            }, LOCALSEND_CANCEL_RESPONSE_GRACE_MS);
+            try { prepareAbortTimer?.unref?.(); } catch { /* 忽略 */ }
+        }
     };
     if (outerSignal) {
-        if (outerSignal.aborted) sessionController.abort();
-        else outerSignal.addEventListener("abort", onOuterAbort, {once: true});
+        if (outerSignal.aborted) {
+            sessionController.abort();
+            prepareController.abort();
+        } else {
+            outerSignal.addEventListener("abort", onOuterAbort, {once: true});
+        }
+    }
+    if (outerSignal?.aborted) {
+        outerSignal.removeEventListener("abort", onOuterAbort);
+        throw localSendAbortError();
     }
     const pin = normalizeLanTempPin(opts.pin ?? conn.pin) || undefined;
     const httpsEndpoint = getLocalSendHttpsEndpoint();
@@ -6173,14 +6382,25 @@ async function lanTempLocalSendSendPaths(
                 {"Content-Type": "application/json", Accept: "application/json"},
                 JSON.stringify({info, files: filesDto}),
                 waitMs,
-                sessionController.signal,
+                prepareController.signal,
                 expectedFp,
             );
+            prepareSettled = true;
+            if (prepareAbortTimer) {
+                clearTimeout(prepareAbortTimer);
+                prepareAbortTimer = null;
+            }
         } catch (e) {
+            prepareSettled = true;
+            if (prepareAbortTimer) {
+                clearTimeout(prepareAbortTimer);
+                prepareAbortTimer = null;
+            }
             if (outerSignal?.aborted) throw localSendAbortError();
             throw new Error(`发送请求失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
         }
         if (prepResp.status === 204) {
+            if (outerSignal?.aborted) throw localSendAbortError();
             // 参考 LocalSend send_provider.dart：消息请求的 204 表示对方已收下文本消息，无需再上传文件。
             if (messagePreview) {
                 report({stage: "done", message: "文本消息已送达", current: 1, total: 1, bytesDone: totalBytes, bytesTotal: totalBytes});
@@ -6195,13 +6415,18 @@ async function lanTempLocalSendSendPaths(
             }
             throw new Error("对方跳过了全部文件，未发送任何内容");
         }
-        if (prepResp.status !== 200) throw localSendHttpError("prepare", prepResp.status, prepResp.bytes);
+        if (prepResp.status !== 200) {
+            if (outerSignal?.aborted) throw localSendAbortError();
+            throw localSendHttpError("prepare", prepResp.status, prepResp.bytes);
+        }
         const data = localSendParseJson(prepResp.bytes);
         sessionId = String(data?.sessionId || "").trim();
         if (!sessionId) throw new Error("对方未返回互传会话编号");
         if (data?.files && typeof data.files === "object") {
             tokens = data.files as Record<string, string>;
         }
+        // 响应在取消宽限期内到达：拿到 sessionId 后按已取消处理，由 catch 通知对端取消该会话。
+        if (outerSignal?.aborted) throw localSendAbortError();
         const acceptedIds = fileIds.filter(fid => typeof tokens[fid] === "string" && !!tokens[fid]);
         if (!acceptedIds.length) throw new Error("对方跳过了全部文件，未发送任何内容");
         outboundLocalSendSessions.set(sessionId, {
@@ -6329,6 +6554,11 @@ async function lanTempLocalSendSendPaths(
         if (outerSignal?.aborted) throw localSendAbortError();
         throw e instanceof Error ? e : new Error(String(e));
     } finally {
+        prepareSettled = true;
+        if (prepareAbortTimer) {
+            clearTimeout(prepareAbortTimer);
+            prepareAbortTimer = null;
+        }
         outerSignal?.removeEventListener("abort", onOuterAbort);
         if (sessionId) outboundLocalSendSessions.delete(sessionId);
     }

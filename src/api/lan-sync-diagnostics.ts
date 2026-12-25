@@ -43,6 +43,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {parseLanLinks} from "../utils/lan-links";
+import {getLanTempWebSharePagesSnapshot} from "./lan-sync-temp";
 import {listLanTombstones} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -324,6 +325,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- IPv6 组播发现:${getLanDiscoverySettings(plugin).multicastEnabled ? "开启" : "关闭"} · 地址 ${getLanDiscoverySettings(plugin).multicastAddr}（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go）`,
         `- 第三方互传组播发现:IPv4 ${getLanDiscoverySettings(plugin).localSendMulticastGroup}:53317 · IPv6 [${LOCALSEND_MULTICAST_GROUP_V6_DEFAULT}]:53317（参考第三方局域网互传客户端 multicastGroup / group_v6，启动与刷新时按 100ms / 500ms / 2000ms 突发公告并按网卡逐地址发送）`,
         `- 临时传送设备标识:类型 ${lanDeviceType(plugin)} · 型号 ${lanDeviceModel(plugin)}（参考第三方局域网互传客户端 DeviceType / deviceModel）`,
+        `- 网页互传自定义模板:${(() => { const s = getLanTempWebSharePagesSnapshot(plugin); if (!s.desktop) return "当前端不支持本地文件系统，使用内嵌页面"; if (!s.loaded.length) return `未加载自定义页面（目录 ${s.dir || "未解析"}；缺失时使用内嵌页面）`; return `已加载 ${s.loaded.join("、")}（目录 ${s.dir}）${s.errors.length ? `；异常 ${s.errors.join("；")}` : ""}`; })()}（参考 LocalSend deab2010：upload.html / download.html / error-403.html，单页 ≤2 MiB，缺失自动回退内嵌页面）`,
         `- 发现通道:${describeLanDiscoveryChannels(discoveryChannels)}（参考 Syncthing Android StatusFragment announce server 的 connected/total 语义；广播需本机同步服务正在运行）`,
         `- 发现错误:${formatLanDiscoveryErrors(discoveryChannels) || "无"}（参考 Syncthing /rest/system/status discoveryErrors）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
@@ -1209,6 +1211,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
             webShareDownloadAutoAccept: config.lanTempWebShareDownloadAutoAccept === true,
         },
+        webSharePages: getLanTempWebSharePagesSnapshot(plugin),
         concurrency: getLanSyncConcurrencyDebug(),
         resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),
         resolvedProgressIntervalMs: resolveLanProgressIntervalMs(config.lanSyncProgressIntervalSec),
