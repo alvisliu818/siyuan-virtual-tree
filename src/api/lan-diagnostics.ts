@@ -8,6 +8,7 @@ import {recordLanRecentChangesFromReport} from "./lan-sync-recent-changes";
 import {recordLanFolderScan, recordLanFolderStatsFromReport} from "./lan-sync-peer-stats";
 import {recordLanTaskCompletion} from "./lan-sync-completion";
 import {recordLanFolderStatusForRun} from "./lan-sync-folder-status";
+import {recordLanSyncNeedForRun} from "./lan-sync-need";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -259,6 +260,17 @@ export async function recordLanSyncRun(
                 now: Date.now(),
             });
         } catch { /* 状态快照写入失败不影响预览 */ }
+        try {
+            await recordLanSyncNeedForRun(plugin, task, {
+                report: input.report,
+                preview: true,
+                phase: input.phase,
+                trigger: input.trigger,
+                message: input.message,
+                error: input.error,
+                now: Date.now(),
+            });
+        } catch { /* 待处理清单写入失败不影响预览 */ }
         return;
     }
     const report = input.report;
@@ -340,6 +352,17 @@ export async function recordLanSyncRun(
             now: finishedAt,
         });
     } catch { /* 状态快照写入失败不影响同步记录 */ }
+    try {
+        await recordLanSyncNeedForRun(plugin, task, {
+            report,
+            preview: false,
+            phase: input.phase,
+            trigger: input.trigger,
+            message: input.message,
+            error: input.error,
+            now: finishedAt,
+        });
+    } catch { /* 待处理清单写入失败不影响同步记录 */ }
 }
 
 /**

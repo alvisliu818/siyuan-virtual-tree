@@ -369,6 +369,7 @@ import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport
 import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
 import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
 import {LAN_FOLDER_STATUS_STORAGE_KEY, buildLanFolderStatusSnapshot, recordLanFolderStatus, recordLanFolderStatusForRun, getLanFolderStatusSnapshot, getLanFolderStatusSnapshots, clearLanFolderStatusSnapshots, resetLanFolderStatusStoreForTest, summarizeLanFolderStatus, formatLanFolderStatusBrief, formatLanFolderStatusReportLines, formatLanFolderStatusSummaryDetail, formatLanFolderStatusTime, lanFolderStatusStateLabel} from "./api/lan-sync-folder-status";
+import {buildLanSyncNeedSnapshot, recordLanSyncNeedForRun, getLanSyncNeedSnapshot, listLanSyncNeedSnapshots, getLanSyncNeedSummaries, clearLanSyncNeedSnapshot, readLanSyncNeedStoreRawForTest, restoreLanSyncNeedStoreRawForTest, summarizeLanSyncNeed, summarizeLanSyncNeedSnapshots, formatLanSyncNeedBrief, formatLanSyncNeedReportLines, formatLanSyncNeedSummaryDetail} from "./api/lan-sync-need";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -15544,6 +15545,241 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch { /* 忽略 */ }
         clearLanFolderStatusSnapshots("task-ui-folder-status-0523");
         delete (window as any).__syfeTest0523Saved;
+    }
+
+    /** 调试/测试：0.6.524 待处理项/对端还需/仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）。 */
+    async lanSyncReferenceEnhancements0524ForTest(seedUi = false): Promise<string> {
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const cfg = (this as any).config || ((this as any).config = {});
+        const savedTasksRaw = cfg.lanSyncTasks;
+        const savedNeedRaw = await readLanSyncNeedStoreRawForTest();
+        await restoreLanSyncNeedStoreRawForTest(null);
+        const nreq = getNativeRequire();
+        if (!nreq) {
+            await restoreLanSyncNeedStoreRawForTest(savedNeedRaw);
+            return JSON.stringify({fsOk: false});
+        }
+        const fs = nreq("fs");
+        const path = nreq("path");
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const base = path.join(ws, "temp", "syfe-need-0524");
+        const root = path.join(base, "root");
+        const rmrf = (p: string): void => {
+            try { fs.rmSync(p, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        };
+        const T0 = Date.UTC(2026, 11, 25, 8, 0, 0); // 2026-12-25 16:00:00 CST
+        let res: any = {};
+        try {
+            rmrf(base);
+            fs.mkdirSync(root, {recursive: true});
+            const pureTask: any = {
+                id: "task-0524-pure", name: "待处理项纯函数", direction: "both",
+                remoteUrl: "http://127.0.0.1:39199", localRoot: root, paused: false,
+            };
+            const pureReport: any = {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                conflicts: [], conflictCopies: [], skipped: [],
+                localChanges: ["dir/d.md"], localAdditions: ["dir/b.md"], localDeletions: ["dir/c.md"],
+                plan: [
+                    {path: "dir\\b.md", kind: "push", size: 10},
+                    {path: "dir/b.md", kind: "push", size: 12},
+                    {path: "dir/c.md", kind: "deleteRemote", size: 20, remoteSize: 20},
+                    {path: "dir/d.md", kind: "pull", size: 0, remoteSize: 40},
+                    {path: "dir/e.md", kind: "conflict", size: 50, remoteSize: 60, reason: "both-changed", choice: "keepRemote"},
+                    {path: "dir/f.md", kind: "skip", size: 70, reason: "too-large"},
+                    {path: "dir/g.md", kind: "remoteDeleted", size: 80},
+                ],
+                remoteNeedPaths: ["dir/b.md", "dir/c.md"],
+                stats: {},
+            };
+            const first = buildLanSyncNeedSnapshot({
+                task: pureTask, report: pureReport, preview: false, phase: "done", trigger: "manual",
+                message: "同步完成", now: T0,
+            });
+            const s1 = summarizeLanSyncNeed(first);
+            const byPath = new Map(first.need.map(i => [i.path, i]));
+            const firstOk = first.revision === 1 && first.hasData && !first.stale && !first.truncated
+                && first.need.length === 6 && first.localRoot === root
+                && byPath.get("dir/b.md")?.action === "upload" && byPath.get("dir/b.md")?.size === 12
+                && byPath.get("dir/c.md")?.action === "deleteRemote" && byPath.get("dir/c.md")?.size === 20
+                && byPath.get("dir/d.md")?.action === "download" && byPath.get("dir/d.md")?.size === 40
+                && byPath.get("dir/e.md")?.action === "conflict" && byPath.get("dir/e.md")?.size === 60
+                && byPath.get("dir/e.md")?.reason === "both-changed" && byPath.get("dir/e.md")?.choice === "keepRemote"
+                && byPath.get("dir/f.md")?.action === "skip" && byPath.get("dir/f.md")?.reason === "too-large"
+                && byPath.get("dir/g.md")?.action === "remoteDeleted" && byPath.get("dir/g.md")?.size === 80
+                && first.remoteNeed.length === 2
+                && first.remoteNeed[0].path === "dir/b.md" && first.remoteNeed[0].action === "upload" && first.remoteNeed[0].size === 12
+                && first.remoteNeed[1].path === "dir/c.md" && first.remoteNeed[1].action === "deleteRemote"
+                && first.localChanged.length === 3
+                && first.localChanged[0].path === "dir/b.md" && first.localChanged[0].change === "added" && first.localChanged[0].size === 12
+                && first.localChanged[1].path === "dir/c.md" && first.localChanged[1].change === "deleted" && first.localChanged[1].size === 20
+                && first.localChanged[2].path === "dir/d.md" && first.localChanged[2].change === "modified" && first.localChanged[2].size === 40
+                && s1.uploadCount === 1 && s1.downloadCount === 1 && s1.deleteRemoteCount === 1
+                && s1.remoteDeletedCount === 1 && s1.conflictCount === 1 && s1.skipCount === 1
+                && s1.modifiedCount === 1 && s1.addedCount === 1 && s1.deletedCount === 1
+                && formatLanSyncNeedBrief(s1).includes("待处理 6 项")
+                && formatLanSyncNeedBrief(s1).includes("上传 1 / 下载 1 / 删除对端 1")
+                && formatLanSyncNeedBrief(s1).includes("对端还需 2 项")
+                && formatLanSyncNeedBrief(s1).includes("仅拉取本机变更 3 项");
+            const errSnap = buildLanSyncNeedSnapshot({
+                task: pureTask, preview: false, phase: "error", trigger: "auto",
+                message: "同步中断", error: "端口未监听", now: T0 + 5000,
+            }, first);
+            const errorOk = errSnap.revision === 2 && errSnap.stale && errSnap.hasData
+                && errSnap.need.length === 6 && errSnap.remoteNeed.length === 2 && errSnap.localChanged.length === 3
+                && errSnap.error === "端口未监听" && errSnap.updatedAt === T0 + 5000
+                && formatLanSyncNeedBrief(summarizeLanSyncNeed(errSnap)).includes("沿用上次清单");
+            const emptyErr = buildLanSyncNeedSnapshot({
+                task: pureTask, preview: false, phase: "error", trigger: "auto",
+                message: "扫描失败", error: "端口未监听", now: T0 + 6000,
+            });
+            const emptyOk = !emptyErr.stale && !emptyErr.hasData && emptyErr.need.length === 0
+                && formatLanSyncNeedBrief(summarizeLanSyncNeed(emptyErr)) === "尚无待处理清单";
+
+            const task: any = {
+                id: "task-0524", name: "待处理项测试",
+                localRoot: root, localRootDesktop: root, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            const recorded = await recordLanSyncNeedForRun(this as any, task, {
+                report: pureReport, preview: false, phase: "done", trigger: "manual",
+                message: "同步完成", now: T0,
+            });
+            const rec = await getLanSyncNeedSnapshot(this as any, "task-0524");
+            const rawAfter = await readLanSyncNeedStoreRawForTest();
+            const recordOk = !!recorded && !!rec && rec.taskId === "task-0524"
+                && rec.localRoot === root && rec.need.length === 6 && rec.remoteNeed.length === 2
+                && rec.localChanged.length === 3 && rec.revision === 1
+                && !!rawAfter && rawAfter.includes("task-0524");
+            // 预览路径：recordLanSyncRun 应自动写入待处理清单（且与 remoteNeedPaths 同源）
+            const previewTask: any = {...task, id: "task-0524-run", name: "预览清单测试"};
+            const stats = computeLanSyncSummaryStats(
+                {a: {size: 10}, b: {size: 20}, c: {size: 30}},
+                {a: {size: 10}, d: {size: 40}},
+                ["b", "c", "d"], 2, [], ["b", "c"], ["c"], ["c"],
+            );
+            const previewReport: any = {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                conflicts: [], conflictCopies: [], skipped: [],
+                localChanges: ["m.md"], localAdditions: [], localDeletions: [],
+                plan: [{path: "b", kind: "push", size: 20}, {path: "d", kind: "pull", size: 0, remoteSize: 40}],
+                remoteNeedPaths: ["b"], stats,
+            };
+            await recordLanSyncRun(this as any, previewTask, {
+                startedAt: T0 - 1000, preview: true, trigger: "plan",
+                report: previewReport, phase: "done", message: "预览完成",
+            });
+            const runSnap = await getLanSyncNeedSnapshot(this as any, "task-0524-run");
+            const previewOk = !!runSnap && runSnap.preview === true && runSnap.trigger === "plan"
+                && runSnap.message === "预览完成" && runSnap.need.length === 2 && runSnap.remoteNeed.length === 1
+                && runSnap.localChanged.length === 1 && runSnap.localChanged[0].change === "modified"
+                && runSnap.revision === 1;
+            const all = await listLanSyncNeedSnapshots(this as any);
+            const agg = summarizeLanSyncNeedSnapshots(all);
+            const summaryOk = all.length === 2 && agg.totalTasks === 2 && agg.tasksWithNeed === 2
+                && agg.tasksWithLocalChanged === 2 && agg.needTotal === 8 && agg.remoteNeedTotal === 3
+                && agg.localChangedTotal === 4 && formatLanSyncNeedSummaryDetail(agg).includes("2 个任务")
+                && formatLanSyncNeedSummaryDetail(agg).includes("待处理合计 8 项");
+            const summaryMap = await getLanSyncNeedSummaries(this as any);
+            const summariesOk = summaryMap["task-0524"]?.needCount === 6 && summaryMap["task-0524"]?.uploadCount === 1
+                && summaryMap["task-0524-run"]?.needCount === 2 && summaryMap["task-0524-run"]?.preview === true;
+            const reportLines = formatLanSyncNeedReportLines(all).join("\n");
+            const formatOk = reportLines.includes("待处理项测试") && reportLines.includes("dir/e.md")
+                && reportLines.includes("冲突待处理") && reportLines.includes("选择=keepRemote")
+                && reportLines.includes("dir/f.md") && reportLines.includes("too-large")
+                && reportLines.includes("对端还需") && reportLines.includes("仅拉取本机变更")
+                && reportLines.includes("预览清单测试") && reportLines.includes("第 1 次")
+                && formatLanSyncNeedBrief(summarizeLanSyncNeed(rec!)).includes("待处理 6 项");
+            try { await saveLanSyncTasks(this as any, [task]); } catch { cfg.lanSyncTasks = JSON.stringify([task]); }
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 待处理项与仅拉取清单（/rest/db/need、/rest/db/remoteneed、/rest/db/localchanged，2 个任务）")
+                && diag.includes("待处理项测试") && diag.includes("预览清单测试")
+                && diag.includes("dir/e.md") && diag.includes("冲突待处理")
+                && diag.includes("待处理项与仅拉取清单");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const needJson = JSON.parse(bundle.files["need.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const bundleOk = needJson.summary?.totalTasks === 2 && needJson.tasks?.length === 2
+                && needJson.tasks?.some((s: any) => s.taskId === "task-0524" && s.need?.length === 6 && s.localChanged?.length === 3)
+                && needJson.tasks?.some((s: any) => s.taskId === "task-0524-run" && s.preview === true && s.need?.length === 2)
+                && runtimeJson.needSummary?.totalTasks === 2
+                && runtimeJson.needSnapshots?.some((s: any) => s.taskId === "task-0524-run" && s.preview === true && s.needCount === 2)
+                && readme.includes("need.json");
+            await clearLanSyncNeedSnapshot(this as any, "task-0524-run");
+            const afterClear = await listLanSyncNeedSnapshots(this as any);
+            const clearOk = afterClear.length === 1 && afterClear[0].taskId === "task-0524";
+            res = {firstOk, errorOk, emptyOk, recordOk, previewOk, summariesOk, summaryOk, formatOk, diagOk, bundleOk, clearOk};
+        } finally {
+            try { await saveLanSyncTasks(this as any, parseLanSyncTasks(savedTasksRaw)); } catch { cfg.lanSyncTasks = savedTasksRaw; }
+            rmrf(base);
+            await restoreLanSyncNeedStoreRawForTest(savedNeedRaw);
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            const uiRoot = path.join(ws, "temp", "syfe-need-ui-0524");
+            rmrf(uiRoot);
+            fs.mkdirSync(uiRoot, {recursive: true});
+            const rawTasks = cfg.lanSyncTasks;
+            const existing = parseLanSyncTasks(rawTasks);
+            const uiTask: any = {
+                id: "task-ui-need-0524", name: "待处理项 UI 测试",
+                localRoot: uiRoot, localRootDesktop: uiRoot, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "",
+                ignoreRules: "", autoMinutes: 0, paused: false, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            if (!existing.some(t => t.id === uiTask.id)) existing.push(uiTask);
+            try { await saveLanSyncTasks(this as any, existing); } catch { cfg.lanSyncTasks = JSON.stringify(existing); }
+            const uiReport: any = {
+                pushed: [], pulled: [], deletedRemote: [], deletedLocal: [], remoteDeleted: [], ignoredRemoteDeletes: [],
+                conflicts: [], conflictCopies: [], skipped: [],
+                localChanges: ["Tine/f.md"], localAdditions: ["Tine/g.md"], localDeletions: ["Tine/h.md"],
+                plan: [
+                    {path: "Tine/a.md", kind: "push", size: 1024},
+                    {path: "Tine/b.md", kind: "pull", size: 0, remoteSize: 2048},
+                    {path: "Tine/c.md", kind: "deleteRemote", size: 512},
+                    {path: "Tine/d.md", kind: "conflict", size: 300, remoteSize: 400, reason: "both-changed", choice: "keepRemote"},
+                    {path: "Tine/e.md", kind: "skip", size: 4096, reason: "receive-only-protect"},
+                ],
+                remoteNeedPaths: ["Tine/a.md", "Tine/c.md", "Tine/d.md"],
+                stats: {},
+            };
+            await recordLanSyncNeedForRun(this as any, uiTask, {
+                report: uiReport, preview: false, phase: "done", trigger: "manual",
+                message: "待处理项 UI 测试", now: T0,
+            });
+            (window as any).__syfeTest0524Saved = {__saved: true, tasksRaw: rawTasks, dirs: [uiRoot, base], needStoreRaw: savedNeedRaw};
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.524 待处理清单测试临时目录、任务配置并恢复待处理清单存储（仅测试窗口使用）。 */
+    async lanSyncNeedResetForTest(): Promise<void> {
+        const saved: any = (window as any).__syfeTest0524Saved;
+        if (!saved || !saved.__saved) return;
+        try {
+            const nreq = getNativeRequire();
+            const fs = nreq?.("fs");
+            if (fs) {
+                for (const dir of (saved.dirs || [])) {
+                    try { fs.rmSync(String(dir), {recursive: true, force: true}); } catch { /* 忽略 */ }
+                }
+            }
+        } catch { /* 忽略 */ }
+        try {
+            const cfg = (this as any).config;
+            if (cfg) cfg.lanSyncTasks = saved.tasksRaw;
+            await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
+        } catch { /* 忽略 */ }
+        await restoreLanSyncNeedStoreRawForTest(saved.needStoreRaw ?? null);
+        delete (window as any).__syfeTest0524Saved;
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

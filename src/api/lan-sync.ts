@@ -1336,6 +1336,8 @@ export interface LanSyncReport {
     localAdditions?: string[];
     /** 仅拉取保护：本机已删除、未跟随远端删除的路径 */
     localDeletions?: string[];
+    /** 对端仍需从本端拉取/删除的路径（参考 Syncthing /rest/db/remoteneed；由最终计划与完成情况推导） */
+    remoteNeedPaths?: string[];
     /** 「还原本地更改」(Revert) 实际还原的路径（含覆盖修改/移除本机新增/恢复本机删除） */
     revertedLocal?: string[];
     /** 文件夹摘要统计（参考 Syncthing FolderSummary） */
@@ -9682,6 +9684,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
             report.localDeletions || [],
             remotePlanned,
         );
+        // 供 /rest/db/need 风格待处理清单使用（与摘要统计 remoteNeedFiles 完全同源）
+        report.remoteNeedPaths = remotePlanned.slice();
     };
 
     onProgress?.("比对差异...");

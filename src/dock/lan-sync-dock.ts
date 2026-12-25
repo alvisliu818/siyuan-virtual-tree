@@ -63,6 +63,8 @@ import {openLanFailedItemsDialog} from "../components/lan-sync-failed-dialog";
 import {openLanFolderIgnoresDialog} from "../components/lan-sync-ignores-dialog";
 import {openLanFolderStatusDialog} from "../components/lan-sync-folder-status-dialog";
 import {formatLanFolderStatusBrief, getLanFolderStatusSnapshot} from "../api/lan-sync-folder-status";
+import {openLanNeedDialog} from "../components/lan-sync-need-dialog";
+import {formatLanSyncNeedBrief, getLanSyncNeedSummaries, type LanSyncNeedSummary} from "../api/lan-sync-need";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
@@ -98,6 +100,8 @@ interface LanSyncDockInstance {
     _lastRuns?: Record<string, LanSyncRunRecord>;
     /** 每个任务持久化的失败项数量（参考 Syncthing Failed Items） */
     _failedCounts?: Record<string, number>;
+    /** 每个任务最新待处理项/对端还需/仅拉取本机变更清单摘要（参考 Syncthing /rest/db/need 等） */
+    _needSummaries?: Record<string, LanSyncNeedSummary>;
     /** 文件夹健康状态缓存（参考 Syncthing CheckPath：独立于运行态，任务暂停/已一致时也显示目录/标记错误） */
     _health?: Record<string, LanSyncHealthState>;
     _plans?: Record<string, LanPlanState>;
@@ -918,6 +922,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const folderStatsText = formatLanFolderStatsBrief(getLanFolderStatsForTask(t.id), {exactTimes: showExactTimes});
                     const folderStatusSnap = getLanFolderStatusSnapshot(t.id);
                     const folderStatusText = folderStatusSnap ? formatLanFolderStatusBrief(folderStatusSnap) : "暂无状态快照";
+                    const needSummary = self._needSummaries?.[t.id];
+                    const needText = needSummary ? formatLanSyncNeedBrief(needSummary) : "尚无待处理清单";
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -931,6 +937,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
                             <div class="syfe-odsync__kv"><span>文件统计</span><b data-folder-stats-detail="${esc(t.id)}" title="持久化的任务（文件夹）统计（参考 Syncthing /rest/stats/folder）：最近扫描、最近同步、最近处理的文件（含删除标记）与失败次数">${esc(folderStatsText)}</b></div>
                             <div class="syfe-odsync__kv"><span>文件夹状态</span><b data-folder-status-brief="${esc(t.id)}" title="最近一次预览/同步记录的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）：本机/全局/需处理/已同步文件数、删除项、完成度、忽略规则、仅拉取未回传、失败项与监听异常">${esc(folderStatusText)}</b></div>
+                            <div class="syfe-odsync__kv"><span>待处理清单</span><b data-need-brief="${esc(t.id)}" title="最近一次预览/同步保存的待处理项、对端还需与仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged 与 Web GUI Needed / Out of Sync Items / Local Changed Files）">${esc(needText)}</b></div>
                             <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 Syncthing /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 Syncthing /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>
@@ -952,6 +959,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
                                 <button class="b3-button b3-button--text" data-folder-status="${esc(t.id)}" title="查看该任务最新的文件夹状态快照（参考 Syncthing /rest/db/status 与 Syncthing Android FolderStatus）">文件夹状态…</button>
+                                <button class="b3-button b3-button--text" data-need-items="${esc(t.id)}" title="查看该任务待处理项、对端还需与仅拉取本机变更清单（参考 Syncthing /rest/db/need、/rest/db/remoteneed、/rest/db/localchanged）">待处理项…</button>
                                 <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 Syncthing /rest/db/ignores）">忽略规则…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
@@ -1032,6 +1040,17 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     self._failedCounts = counts;
                     if (changed) scheduleRender();
                 } catch { /* 读不到失败项不影响面板其它内容 */ }
+            };
+            let lastNeedRefreshAt = 0;
+            const refreshNeedSummaries = async (): Promise<void> => {
+                lastNeedRefreshAt = Date.now();
+                try {
+                    const next = await getLanSyncNeedSummaries(plugin as any);
+                    const prev = self._needSummaries || {};
+                    const changed = JSON.stringify(prev) !== JSON.stringify(next);
+                    self._needSummaries = next;
+                    if (changed) scheduleRender();
+                } catch { /* 读不到待处理清单不影响面板其它内容 */ }
             };
 
             const saveLastSync = async (id: string): Promise<void> => {
@@ -1524,6 +1543,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     openLanFolderStatusDialog(plugin as any, String(folderStatusEl.dataset.folderStatus || ""));
                     return;
                 }
+                const needItemsEl = target.closest("[data-need-items]") as HTMLElement | null;
+                if (needItemsEl) {
+                    openLanNeedDialog(plugin as any, String(needItemsEl.dataset.needItems || ""));
+                    window.setTimeout(() => { void refreshNeedSummaries(); }, 500);
+                    return;
+                }
                 const ignoreRulesEl = target.closest("[data-ignore-rules]") as HTMLElement | null;
                 if (ignoreRulesEl) {
                     openLanFolderIgnoresDialog(plugin as any, String(ignoreRulesEl.dataset.ignoreRules || ""));
@@ -1649,6 +1674,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 // 手机面板可见时主动拉一次对端同步进度/完成态,不依赖后台定时器是否被节流。
                 requestLanSyncAgentProgressRefresh();
                 if (Date.now() - lastFailedRefreshAt >= 8000) void refreshFailedCounts();
+                if (Date.now() - lastNeedRefreshAt >= 8000) void refreshNeedSummaries();
                 // 引擎在后台进程里跑:这里顺带把 daemon 的真实运行态拉回来,
                 // 否则界面会一直停在「扫描…」或刷新后误报「上次同步被中断」。
                 void (async () => {
@@ -1679,6 +1705,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             }, 3000);
 
             void refreshFailedCounts();
+            void refreshNeedSummaries();
 
             // 用同步历史回显「上轮条目」:重启后不必等下一次同步才能处理跳过项。
             void (async () => {
