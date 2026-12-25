@@ -1,15 +1,23 @@
-// 局域网同步实时事件对话框:内存事件流的只读视图。
-//
-// 与「同步记录」不同,这里记录的是连接/订阅/收到 revision/本机变化/
-// 实时触发等过程事件,用来确认实时同步是否在工作、卡在连接还是同步阶段。
+// 局域网同步事件与系统日志对话框：参考 Syncthing /rest/system/log、/rest/system/log.txt
+// 与 Syncthing Android LogActivity，在同一窗口内切换「实时事件」与「系统日志」，
+// 支持按级别/关键词筛选、复制与导出 log.txt；两者都只保存在内存中。
 import {Dialog, confirm, showMessage} from "siyuan";
 import {
+    LAN_SYSTEM_LOG_MAX,
     LanSyncEvent,
+    LanSystemLogEntry,
+    LanSystemLogLevel,
     clearLanSyncEvents,
+    clearLanSystemLogs,
     formatLanSyncEvents,
+    formatLanSystemLogTime,
+    formatLanSystemLogTxt,
+    getLanSystemLogCount,
     lanEventKindLabel,
     lanEventSourceLabel,
     listLanSyncEvents,
+    listLanSystemLogs,
+    normalizeLanSystemLogLevel,
     subscribeLanSyncEvents,
 } from "../api/lan-sync-events";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
@@ -45,30 +53,54 @@ async function copyText(text: string): Promise<boolean> {
     }
 }
 
-export function openLanSyncEventsDialog(plugin?: any): Dialog {
+function downloadTextFile(name: string, text: string): void {
+    const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => {
+        try { URL.revokeObjectURL(url); } catch { /* 忽略 */ }
+    }, 1500);
+}
+
+export type LanLogViewMode = "events" | "system";
+
+export function openLanSyncEventsDialog(plugin?: any, initialMode: LanLogViewMode = "events"): Dialog {
+    let mode: LanLogViewMode = initialMode === "system" ? "system" : "events";
     let all: LanSyncEvent[] = [];
     let filter = "";
+    let levelFilter: "" | LanSystemLogLevel = "";
     let renderTimer: ReturnType<typeof setTimeout> | null = null;
 
     const dialog = new Dialog({
-        title: "局域网实时事件",
+        title: "局域网实时事件与系统日志",
         width: "980px",
         height: "660px",
         content: `<div class="syfe-lanhist syfe-lanevents">
             <div class="syfe-lanhist__summary" id="syfe-lanevents-summary">正在读取…</div>
             <div class="syfe-lanevents__tools">
+                <select class="b3-select" id="syfe-lanevents-view" title="切换实时事件与系统日志" style="width:124px">
+                    <option value="events">实时事件</option>
+                    <option value="system">系统日志</option>
+                </select>
+                <select class="b3-select" id="syfe-lanevents-level" title="日志级别筛选" style="width:112px">
+                    <option value="">全部级别</option>
+                    <option value="DEBUG">DEBUG</option>
+                    <option value="INFO">INFO</option>
+                    <option value="WARN">WARN</option>
+                    <option value="ERROR">ERROR</option>
+                </select>
                 <input class="b3-text-field" id="syfe-lanevents-filter" placeholder="过滤任务 / 类型 / 内容…" style="flex:1;min-width:160px" />
                 <span class="syfe-lanhist__status" id="syfe-lanevents-status"></span>
             </div>
             <div class="syfe-lanhist__scroll">
                 <table class="syfe-lanhist__table">
-                    <thead><tr>
-                        <th style="width:110px">时间</th>
-                        <th style="width:80px">来源</th>
-                        <th style="width:70px">类型</th>
-                        <th style="width:180px">任务</th>
-                        <th>事件</th>
-                    </tr></thead>
+                    <thead id="syfe-lanevents-head"></thead>
                     <tbody id="syfe-lanevents-body"></tbody>
                 </table>
                 <div class="syfe-lanhist__empty" id="syfe-lanevents-empty" style="display:none">
@@ -76,10 +108,11 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
                 </div>
             </div>
             <div class="syfe-lanhist__footer">
-                <span class="syfe-lanhist__status">事件只保存在内存中，最多 500 条；重启思源后清空。</span>
+                <span class="syfe-lanhist__status" id="syfe-lanevents-hint">事件只保存在内存中，最多 500 条；重启思源后清空。</span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-lanevents-refresh">刷新</button>
                 <button class="b3-button b3-button--text" id="syfe-lanevents-copy">复制事件</button>
+                <button class="b3-button b3-button--text" id="syfe-lanevents-export" style="display:none">导出 log.txt</button>
                 <button class="b3-button b3-button--text" id="syfe-lanevents-clear">清空</button>
                 <button class="b3-button b3-button--cancel" id="syfe-lanevents-close">关闭</button>
             </div>
@@ -88,12 +121,19 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
 
     const q = (sel: string): HTMLElement => dialog.element.querySelector(sel) as HTMLElement;
     const summaryEl = q("#syfe-lanevents-summary");
+    const headEl = q("#syfe-lanevents-head");
     const bodyEl = q("#syfe-lanevents-body");
     const emptyEl = q("#syfe-lanevents-empty");
     const statusEl = q("#syfe-lanevents-status");
+    const hintEl = q("#syfe-lanevents-hint");
+    const viewSelect = q("#syfe-lanevents-view") as HTMLSelectElement;
+    const levelSelect = q("#syfe-lanevents-level") as HTMLSelectElement;
     const filterInput = q("#syfe-lanevents-filter") as HTMLInputElement;
+    const copyBtn = q("#syfe-lanevents-copy");
+    const exportBtn = q("#syfe-lanevents-export");
+    viewSelect.value = mode;
 
-    const visible = (): LanSyncEvent[] => {
+    const visibleEvents = (): LanSyncEvent[] => {
         const needle = filter.trim().toLowerCase();
         if (!needle) return all;
         return all.filter(event => {
@@ -102,8 +142,57 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
         });
     };
 
+    const visibleLogs = (): LanSystemLogEntry[] => listLanSystemLogs({
+        level: levelFilter,
+        keyword: filter,
+        limit: LAN_SYSTEM_LOG_MAX,
+    });
+
+    const syncModeUi = (): void => {
+        viewSelect.value = mode;
+        levelSelect.style.display = mode === "system" ? "" : "none";
+        levelSelect.value = levelFilter;
+        exportBtn.style.display = mode === "system" ? "" : "none";
+        filterInput.placeholder = mode === "system" ? "过滤设施 / 级别 / 消息…" : "过滤任务 / 类型 / 内容…";
+        hintEl.textContent = mode === "system"
+            ? `系统日志只保存在内存中，最多 ${LAN_SYSTEM_LOG_MAX} 条；重启思源后清空。参考 Syncthing /rest/system/log 与 Android LogActivity。`
+            : "事件只保存在内存中，最多 500 条；重启思源后清空。";
+        copyBtn.textContent = mode === "system" ? "复制日志" : "复制事件";
+        emptyEl.textContent = mode === "system"
+            ? "暂无系统日志。同步、详细调试日志与系统错误会自动记录，可用上方级别/关键字筛选。"
+            : "暂无事件。打开实时同步、修改文件或连接对端后会在这里看到过程。";
+    };
+
     const render = (): void => {
-        const list = visible();
+        if (mode === "system") {
+            const list = visibleLogs();
+            const total = getLanSystemLogCount();
+            const errors = listLanSystemLogs({level: "ERROR", limit: LAN_SYSTEM_LOG_MAX}).length;
+            summaryEl.innerHTML = `<span>共 ${total} 条</span>
+                <span class="syfe-lanhist__phase--error">错误 ${errors}</span>
+                ${levelFilter ? `<span>级别 ${esc(levelFilter)}</span>` : ""}
+                ${filter ? `<span>当前筛选 ${list.length} 条</span>` : ""}
+                <span>缓冲上限 ${LAN_SYSTEM_LOG_MAX}</span>`;
+            emptyEl.style.display = list.length ? "none" : "";
+            headEl.innerHTML = `<tr>
+                <th style="width:190px">时间</th>
+                <th style="width:76px">级别</th>
+                <th style="width:110px">设施</th>
+                <th>消息</th>
+            </tr>`;
+            bodyEl.innerHTML = list.slice().reverse().map(entry => {
+                const detail = entry.detail ? `<span class="syfe-lanevents__detail"> · ${esc(entry.detail)}</span>` : "";
+                const levelCls = entry.level === "ERROR" ? "syfe-lanhist__phase--error" : "";
+                return `<tr class="syfe-lanhist__row">
+                    <td>${esc(formatLanSystemLogTime(entry.when))}</td>
+                    <td class="${levelCls}">${esc(entry.level)}</td>
+                    <td>${esc(entry.facility)}</td>
+                    <td class="syfe-lanevents__message">${esc(entry.message)}${detail}</td>
+                </tr>`;
+            }).join("");
+            return;
+        }
+        const list = visibleEvents();
         const errors = all.filter(event => event.kind === "error").length;
         const last = all[all.length - 1];
         summaryEl.innerHTML = `<span>共 ${all.length} 条</span>
@@ -111,6 +200,13 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
             ${filter ? `<span>当前筛选 ${list.length} 条</span>` : ""}
             ${last ? `<span>最近 ${esc(new Date(last.ts).toLocaleTimeString())}</span>` : ""}`;
         emptyEl.style.display = list.length ? "none" : "";
+        headEl.innerHTML = `<tr>
+            <th style="width:110px">时间</th>
+            <th style="width:80px">来源</th>
+            <th style="width:70px">类型</th>
+            <th style="width:180px">任务</th>
+            <th>事件</th>
+        </tr>`;
         bodyEl.innerHTML = list.slice().reverse().map(event => {
             const task = event.taskName || event.taskId || "—";
             const detail = event.detail ? `<span class="syfe-lanevents__detail"> · ${esc(event.detail)}</span>` : "";
@@ -135,19 +231,54 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
 
     const unsubscribe = subscribeLanSyncEvents(() => scheduleRender());
 
+    viewSelect.addEventListener("change", () => {
+        mode = viewSelect.value === "system" ? "system" : "events";
+        if (mode === "events") {
+            levelFilter = "";
+            levelSelect.value = "";
+        }
+        syncModeUi();
+        render();
+        statusEl.textContent = mode === "system"
+            ? `已加载 ${getLanSystemLogCount()} 条系统日志`
+            : `已加载 ${all.length} 条事件`;
+    });
+
+    levelSelect.addEventListener("change", () => {
+        levelFilter = normalizeLanSystemLogLevel(levelSelect.value, "");
+        levelSelect.value = levelFilter;
+        render();
+    });
+
     filterInput.addEventListener("input", () => {
         filter = filterInput.value;
         render();
     });
 
     q("#syfe-lanevents-refresh").addEventListener("click", () => {
-        all = listLanSyncEvents(500);
-        render();
-        statusEl.textContent = `已加载 ${all.length} 条`;
+        if (mode === "system") {
+            render();
+            statusEl.textContent = `已加载 ${getLanSystemLogCount()} 条系统日志`;
+        } else {
+            all = listLanSyncEvents(500);
+            render();
+            statusEl.textContent = `已加载 ${all.length} 条`;
+        }
     });
 
-    q("#syfe-lanevents-copy").addEventListener("click", () => {
-        const list = visible();
+    copyBtn.addEventListener("click", () => {
+        if (mode === "system") {
+            const list = visibleLogs();
+            if (!list.length) {
+                showMessage("暂无可复制的系统日志", 2500, "info");
+                return;
+            }
+            void copyText(formatLanSystemLogTxt(list)).then(ok => {
+                showMessage(ok ? "系统日志已复制" : "复制失败，请手动选择文本", 3000, ok ? "info" : "error");
+            });
+            return;
+        }
+        const list = visibleEvents();
         if (!list.length) {
             showMessage("暂无可复制的事件", 2500, "info");
             return;
@@ -157,11 +288,32 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
         });
     });
 
+    exportBtn.addEventListener("click", () => {
+        const list = visibleLogs();
+        if (!list.length) {
+            showMessage("暂无可导出的系统日志", 2500, "info");
+            return;
+        }
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        downloadTextFile(`lan-sync-log-${stamp}.txt`, formatLanSystemLogTxt(list));
+        showMessage(`已导出 log.txt（${list.length} 条）`, 3000, "info");
+    });
+
     q("#syfe-lanevents-clear").addEventListener("click", () => {
+        if (mode === "system") {
+            confirm("清空系统日志", "清空当前内存中的全部局域网系统日志？", () => {
+                clearLanSystemLogs();
+                render();
+                statusEl.textContent = "已加载 0 条系统日志";
+                showMessage("系统日志已清空", 2500, "info");
+            }, () => {});
+            return;
+        }
         confirm("清空实时事件", "清空当前内存中的全部局域网同步事件？", () => {
             clearLanSyncEvents();
             all = [];
             render();
+            statusEl.textContent = "已加载 0 条";
             showMessage("事件已清空", 2500, "info");
         }, () => {});
     });
@@ -175,8 +327,11 @@ export function openLanSyncEventsDialog(plugin?: any): Dialog {
         destroy();
     };
 
+    syncModeUi();
     all = listLanSyncEvents(500);
     render();
-    statusEl.textContent = `已加载 ${all.length} 条`;
-    return attachDialogHost(plugin || (window as any)?.syfePlugin, dialog, "lanEvents", "局域网实时事件");
+    statusEl.textContent = mode === "system"
+        ? `已加载 ${getLanSystemLogCount()} 条系统日志`
+        : `已加载 ${all.length} 条`;
+    return attachDialogHost(plugin || (window as any)?.syfePlugin, dialog, "lanEvents", "局域网实时事件与系统日志");
 }

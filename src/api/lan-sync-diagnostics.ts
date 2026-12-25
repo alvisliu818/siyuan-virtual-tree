@@ -29,7 +29,7 @@ import {formatLanTransferStatsDetail, getLanTransferStatsSnapshot, formatLanRunt
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
-import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath} from "./lan-sync-events";
+import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
@@ -53,6 +53,145 @@ function runStateLabel(state: any): string {
     return state.message || "空闲";
 }
 
+// ===== 系统路径与版本快照（参考 Syncthing /rest/system/paths、/rest/system/version 与
+// 支持包 paths.json / version-platform.json：只读展开本机路径与运行版本，不修改任何配置） =====
+
+export interface LanSystemPathsSnapshot {
+    workspace: string;
+    pluginData: string;
+    configFile: string;
+    externalDir: string;
+    auditFile: string;
+    backupDir: string;
+}
+
+export interface LanSystemVersionSnapshot {
+    pluginVersion: string;
+    siyuanVersion: string;
+    platform: string;
+    arch: string;
+    runtime: string;
+    generatedAt: string;
+}
+
+function lanDiagWorkspaceDir(plugin?: any): string {
+    try {
+        if (plugin && typeof plugin.lanSyncWorkspaceDir === "function") {
+            const dir = String(plugin.lanSyncWorkspaceDir() || "").trim();
+            if (dir) return dir;
+        }
+    } catch { /* 回退到全局工作空间配置 */ }
+    return String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "").trim();
+}
+
+/** 插件实例本身不暴露版本号，桌面端从工作空间插件目录的 plugin.json 只读读取（失败返回空串）。 */
+function readLanPluginManifestVersion(workspace: string): string {
+    try {
+        const req = getNativeRequire();
+        const fs = req?.("fs");
+        const pathMod = req?.("path");
+        if (!workspace || !fs?.readFileSync || !pathMod?.join) return "";
+        const file = pathMod.join(workspace, "data", "plugins", "siyuan-virtual-tree", "plugin.json");
+        const parsed = JSON.parse(String(fs.readFileSync(file, "utf8") || "{}"));
+        return String(parsed?.version || "").trim();
+    } catch {
+        return "";
+    }
+}
+
+export function getLanSystemPathsSnapshot(plugin?: any): LanSystemPathsSnapshot {
+    const config = plugin?.config || {};
+    let pathMod: any = null;
+    try { pathMod = getNativeRequire()?.("path") || null; } catch { pathMod = null; }
+    const joinPath = (...parts: string[]): string => {
+        const valid = parts.filter(p => !!p);
+        if (!valid.length) return "";
+        try {
+            if (pathMod?.join) return String(pathMod.join(...valid));
+        } catch { /* 退化手动拼接 */ }
+        const sep = pathMod?.sep || "/";
+        return valid.join(sep).replace(/[\\/]+/g, sep);
+    };
+    const workspace = lanDiagWorkspaceDir(plugin);
+    const pluginData = workspace ? joinPath(workspace, "data", "storage", "petal", "siyuan-virtual-tree") : "";
+    const externalDir = workspace ? joinPath(workspace, "external", "siyuan-virtual-tree") : "";
+    const auditFile = config.lanSyncAuditEnabled === true
+        ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), workspace) || "")
+        : "";
+    const rawBackup = normalizeLanSyncBackupDirInput(config.lanSyncBackupDir);
+    const backupDir = rawBackup
+        ? (resolveLanSyncBackupDir(String(config.lanSyncBackupDir || ""), workspace) || "")
+        : "";
+    return {
+        workspace,
+        pluginData,
+        configFile: pluginData ? joinPath(pluginData, "config.json") : "",
+        externalDir,
+        auditFile,
+        backupDir,
+    };
+}
+
+export function getLanSystemVersionSnapshot(plugin?: any): LanSystemVersionSnapshot {
+    const sys = (globalThis as any)?.siyuan?.config?.system || {};
+    const app = (globalThis as any)?.siyuan || {};
+    let platform = typeof navigator !== "undefined" ? String((navigator as any).platform || "") : "";
+    let arch = "";
+    let runtime = "";
+    try {
+        const osMod = getNativeRequire()?.("os");
+        if (osMod) {
+            platform = String(osMod.platform?.() || platform);
+            arch = String(osMod.arch?.() || "");
+        }
+        const proc = (globalThis as any).process;
+        if (proc?.versions) {
+            const electron = String(proc.versions.electron || "");
+            const node = String(proc.versions.node || "");
+            runtime = [electron ? `Electron ${electron}` : "", node ? `Node ${node}` : ""].filter(Boolean).join(" / ");
+        }
+    } catch { /* 非桌面端降级到 navigator 信息 */ }
+    const workspace = lanDiagWorkspaceDir(plugin);
+    const pluginVersion = String(
+        (plugin as any)?.manifest?.version
+        || (plugin as any)?.version
+        || readLanPluginManifestVersion(workspace)
+        || ""
+    );
+    return {
+        pluginVersion,
+        siyuanVersion: String(sys.kernelVersion || sys.version || app?.app?.version || ""),
+        platform,
+        arch,
+        runtime,
+        generatedAt: new Date().toISOString(),
+    };
+}
+
+export function formatLanSystemPathsDetail(paths: LanSystemPathsSnapshot): string {
+    if (!paths) return "未解析";
+    return [
+        `工作空间 ${paths.workspace || "未解析"}`,
+        `插件数据 ${paths.pluginData || "未解析"}`,
+        `配置 ${paths.configFile || "未解析"}`,
+        `外部目录 ${paths.externalDir || "未解析"}`,
+        `审计日志 ${paths.auditFile || "未启用/未解析"}`,
+        `备份目录 ${paths.backupDir || "未设置/未解析"}`,
+    ].join(" · ");
+}
+
+export function formatLanSystemVersionDetail(info: LanSystemVersionSnapshot): string {
+    if (!info) return "未知版本";
+    const platform = `${info.platform || "未知平台"}${info.arch ? `/${info.arch}` : ""}`;
+    const parts = [
+        `插件 ${info.pluginVersion || "未知"}`,
+        `思源 ${info.siyuanVersion || "未知"}`,
+        platform,
+    ];
+    if (info.runtime) parts.push(info.runtime);
+    return parts.join(" · ");
+}
+
 export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: any}): Promise<string> {
     const config = plugin?.config || {};
     const tasks = parseLanSyncTasks(config.lanSyncTasks);
@@ -74,6 +213,10 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const serverStatus = getLanConnectionServiceStatus();
     const dialStatuses = getLanDialStatuses();
     const systemErrors = getLanSystemErrors();
+    const systemLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+    const systemLogCount = getLanSystemLogCount();
+    const systemPaths = getLanSystemPathsSnapshot(plugin);
+    const versionInfo = getLanSystemVersionSnapshot(plugin);
     const agent = lanSyncAgentStatus();
     const agentConfig = parseAgentConfig(config.lanSyncAgent);
     let tombstones: Awaited<ReturnType<typeof listLanTombstones>> = [];
@@ -93,6 +236,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         `- 生成时间:${new Date().toLocaleString()}`,
         `- 本机地址:${lanLocalIPv4() || "未检测到"}`,
+        `- 版本与平台:${formatLanSystemVersionDetail(versionInfo)}（参考 Syncthing /rest/system/version 与支持包 version-platform.json）`,
+        `- 系统路径:${formatLanSystemPathsDetail(systemPaths)}（参考 Syncthing /rest/system/paths）`,
         "",
         "## 服务端",
         "",
@@ -144,6 +289,26 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         ...(systemErrors.length
             ? systemErrors.slice(-100).map(e => `- ${formatLanSystemErrorLine(e, true)}`)
             : ["- 暂无系统错误。"]),
+        "",
+        `## 系统日志(${systemLogCount})`,
+        "",
+        `- 机制:内存环形缓冲最多 ${LAN_SYSTEM_LOG_MAX} 条（当前 ${systemLogCount} 条），记录同步事件、详细调试日志与系统错误，需手动清除；参考 Syncthing /rest/system/log、/rest/system/log.txt 与 Syncthing Android LogActivity`,
+        `- 级别统计:${(["DEBUG", "INFO", "WARN", "ERROR"] as const).map(level => `${level} ${systemLogs.filter(e => e.level === level).length}`).join(" · ")}`,
+        "- 最近记录:",
+        ...(systemLogs.length
+            ? systemLogs.slice(-120).map(e => `  - ${formatLanSystemLogLine(e)}`)
+            : ["  - 暂无系统日志。"]),
+        "",
+        "## 系统路径与版本",
+        "",
+        `- 版本与平台:${formatLanSystemVersionDetail(versionInfo)}（参考 Syncthing /rest/system/version）`,
+        `- 工作空间:${systemPaths.workspace || "未解析"}`,
+        `- 插件数据目录:${systemPaths.pluginData || "未解析"}`,
+        `- 配置文件:${systemPaths.configFile || "未解析"}`,
+        `- 外部目录:${systemPaths.externalDir || "未解析"}`,
+        `- 审计日志:${systemPaths.auditFile || (config.lanSyncAuditEnabled === true ? "仅桌面端可用/未解析" : "未启用")}`,
+        `- 配置备份目录:${systemPaths.backupDir || (normalizeLanSyncBackupDirInput(config.lanSyncBackupDir) ? "无法解析（仅桌面端可用）" : "未设置（导出走浏览器下载）")}`,
+        "- 说明:路径只读展开，不创建或修改文件（参考 Syncthing /rest/system/paths 与支持包 paths.json）",
         "",
         "## 事件审计",
         "",
@@ -856,14 +1021,20 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     try {
         await refreshLanFolderHealth(plugin, {force: true});
     } catch { /* 健康检查失败不影响支持包导出 */ }
+    const bundleSystemPaths = getLanSystemPathsSnapshot(plugin);
+    const bundleVersionInfo = getLanSystemVersionSnapshot(plugin);
+    const bundleSystemLogCount = getLanSystemLogCount();
     const runtime = {
         generatedAt: generatedAt.toISOString(),
-        pluginVersion: String((plugin as any)?.version || ""),
+        pluginVersion: bundleVersionInfo.pluginVersion || String((plugin as any)?.version || ""),
         platform: {
             userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "",
             platform: typeof navigator !== "undefined" ? String((navigator as any).platform || "") : "",
             language: typeof navigator !== "undefined" ? navigator.language : "",
         },
+        versionPlatform: bundleVersionInfo,
+        systemPaths: bundleSystemPaths,
+        systemLogCount: bundleSystemLogCount,
         server: {
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
@@ -956,8 +1127,11 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
-        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误/系统错误与最近事件）",
+        "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
         "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
+        "- log-inmemory.txt：本次运行会话的系统日志（内存环形缓冲最多 1000 条，按时间正序；参考 Syncthing 支持包 log-inmemory.txt / /rest/system/log）",
+        "- paths.json：展开后的工作空间/插件数据/配置/外部目录/审计日志/备份目录路径（参考 Syncthing /rest/system/paths）",
+        "- version-platform.json：插件版本、思源版本、平台、架构与运行时（参考 Syncthing /rest/system/version）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -968,6 +1142,9 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "diagnostics.txt": diagnostics,
         "config.redacted.json": JSON.stringify(buildLanSyncRedactedConfig(plugin), null, 2),
         "runtime.json": JSON.stringify(runtime, null, 2),
+        "log-inmemory.txt": formatLanSystemLogTxt(listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX})),
+        "paths.json": JSON.stringify(bundleSystemPaths, null, 2),
+        "version-platform.json": JSON.stringify(bundleVersionInfo, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({

@@ -80,9 +80,162 @@ export function isLanSyncVerboseLogEnabled(): boolean {
 
 function scrubVerboseText(text: string): string {
     return String(text || "")
-        .replace(/([?&](?:token|tempToken|remoteToken|access_token)=)[^&#\s"'<>]*/gi, "$1***")
+        .replace(/([?&](?:token|tempToken|remoteToken|access_token|password|passwd|pwd|secret)=)[^&#\s"'<>]*/gi, "$1***")
         .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^\s"',&}<>]+/gi, "$1***")
-        .replace(/(\b(?:token|tempToken|remoteToken|access_token|password|passwd|x-lansync-token|x-lansync-temp-token)["']?\s*[:=]\s*["']?)[^\s"',&}<>]+/gi, "$1***");
+        .replace(/(\b(?:token|tempToken|remoteToken|access_token|password|passwd|pwd|secret|x-lansync-token|x-lansync-temp-token)["']?\s*[:=]\s*["']?)[^\s"',&}<>]+/gi, "$1***");
+}
+
+// ===== 系统运行日志（参考 Syncthing /rest/system/log、/rest/system/log.txt 与
+// Syncthing Android LogActivity：会话内内存环形缓冲，默认最多 1000 条；记录事件流、
+// 详细调试日志与系统错误，供日志窗口按级别/关键词筛选、复制与导出 log.txt，不落盘） =====
+
+export type LanSystemLogLevel = "DEBUG" | "INFO" | "WARN" | "ERROR";
+
+export interface LanSystemLogEntry {
+    when: number;
+    level: LanSystemLogLevel;
+    facility: string;
+    message: string;
+    detail?: string;
+}
+
+export const LAN_SYSTEM_LOG_MAX = 1000;
+const systemLogs: LanSystemLogEntry[] = [];
+
+export function normalizeLanSystemLogLevel(raw: unknown, fallback: LanSystemLogLevel | "" = ""): LanSystemLogLevel | "" {
+    const key = String(raw ?? "").trim().toLowerCase();
+    if (!key || key === "all" || key === "全部") return fallback;
+    if (key === "debug" || key === "trace") return "DEBUG";
+    if (key === "info") return "INFO";
+    if (key === "warn" || key === "warning") return "WARN";
+    if (key === "error" || key === "err") return "ERROR";
+    return fallback;
+}
+
+export function scrubLanSystemLogText(text: string): string {
+    return String(text || "")
+        .replace(/([?&](?:token|tempToken|remoteToken|access_token|password|passwd|pwd|secret|x-lansync-token|x-lansync-temp-token)=)[^&#\s"'<>]*/gi, "$1***")
+        .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^\s"',&}<>]+/gi, "$1***")
+        .replace(/(^|[\s(,{;:"'])((?:token|tempToken|remoteToken|access_token|password|passwd|pwd|secret|x-lansync-token|x-lansync-temp-token)["']?\s*[:=]\s*["']?)[^\s"',&}<>)]+/gi, "$1$2***");
+}
+
+export function recordLanSystemLog(level: unknown, facility: string, message: string, detail?: unknown, when?: number): LanSystemLogEntry {
+    let detailText: string | undefined;
+    if (detail !== undefined && detail !== null) {
+        try {
+            detailText = typeof detail === "string" ? detail : JSON.stringify(detail);
+        } catch {
+            detailText = String(detail);
+        }
+        if (detailText) detailText = scrubLanSystemLogText(detailText).slice(0, 2000);
+    }
+    const ts = Number(when);
+    const entry: LanSystemLogEntry = {
+        when: Number.isFinite(ts) && ts > 0 ? ts : Date.now(),
+        level: normalizeLanSystemLogLevel(level, "INFO") || "INFO",
+        facility: String(facility || "system").trim().slice(0, 80) || "system",
+        message: scrubLanSystemLogText(String(message || "")).slice(0, 1000),
+        detail: detailText,
+    };
+    systemLogs.push(entry);
+    if (systemLogs.length > LAN_SYSTEM_LOG_MAX) systemLogs.splice(0, systemLogs.length - LAN_SYSTEM_LOG_MAX);
+    return entry;
+}
+
+export interface LanSystemLogQuery {
+    /** 仅返回该时间点之后的记录（毫秒时间戳或可解析日期字符串，对应 /rest/system/log?since=） */
+    since?: number | string;
+    /** 日志级别过滤（留空 = 全部级别） */
+    level?: unknown;
+    /** 设施精确过滤（不区分大小写） */
+    facility?: string;
+    /** 关键字过滤（时间、级别、设施、消息、详情） */
+    keyword?: string;
+    limit?: number;
+}
+
+function parseLanLogSince(since: unknown): number {
+    if (since === undefined || since === null || since === "") return 0;
+    if (typeof since === "number") return Number.isFinite(since) && since > 0 ? since : 0;
+    const raw = String(since).trim();
+    if (!raw) return 0;
+    const num = Number(raw);
+    if (Number.isFinite(num)) return num > 0 ? num : 0;
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+export function listLanSystemLogs(opts: LanSystemLogQuery = {}): LanSystemLogEntry[] {
+    const sinceMs = parseLanLogSince(opts.since);
+    const level = normalizeLanSystemLogLevel(opts.level, "");
+    const facility = String(opts.facility || "").trim().toLowerCase();
+    const keyword = String(opts.keyword || "").trim().toLowerCase();
+    let list = systemLogs.filter(e => {
+        if (sinceMs && e.when <= sinceMs) return false;
+        if (level && e.level !== level) return false;
+        if (facility && e.facility.toLowerCase() !== facility) return false;
+        return true;
+    });
+    if (keyword) {
+        list = list.filter(e => `${e.facility} ${e.level} ${e.message} ${e.detail || ""}`.toLowerCase().includes(keyword));
+    }
+    const hasLimit = opts.limit !== undefined && opts.limit !== null;
+    const rawLimit = hasLimit ? Math.floor(Number(opts.limit)) : LAN_SYSTEM_LOG_MAX;
+    if (hasLimit && rawLimit <= 0) return [];
+    const n = Math.max(1, Math.min(LAN_SYSTEM_LOG_MAX, Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : LAN_SYSTEM_LOG_MAX));
+    return list.slice(-n).map(e => ({...e}));
+}
+
+export function getLanSystemLogCount(): number {
+    return systemLogs.length;
+}
+
+export function clearLanSystemLogs(): number {
+    const n = systemLogs.length;
+    systemLogs.length = 0;
+    return n;
+}
+
+/** 测试恢复用：把系统日志缓冲还原为调用前快照。 */
+export function restoreLanSystemLogsForTest(entries: LanSystemLogEntry[]): void {
+    systemLogs.length = 0;
+    if (!Array.isArray(entries)) return;
+    for (const e of entries.slice(-LAN_SYSTEM_LOG_MAX)) {
+        if (!e) continue;
+        const msg = scrubLanSystemLogText(String(e.message || "")).slice(0, 1000);
+        if (!msg) continue;
+        const detail = e.detail ? scrubLanSystemLogText(String(e.detail)).slice(0, 2000) : undefined;
+        systemLogs.push({
+            when: Number.isFinite(Number(e.when)) && Number(e.when) > 0 ? Number(e.when) : Date.now(),
+            level: normalizeLanSystemLogLevel(e.level, "INFO") || "INFO",
+            facility: String(e.facility || "system").trim().slice(0, 80) || "system",
+            message: msg,
+            detail,
+        });
+    }
+}
+
+export function resetLanSystemLogsForTest(): void {
+    systemLogs.length = 0;
+}
+
+export function formatLanSystemLogTime(ts: number): string {
+    const d = new Date(Number(ts) || 0);
+    const pad = (n: number, width = 2): string => String(n).padStart(width, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`;
+}
+
+/** 单条系统日志：`YYYY-MM-DD HH:mm:ss.SSS [LEVEL] [facility] message (detail)`（对齐 log.txt 行格式）。 */
+export function formatLanSystemLogLine(e: LanSystemLogEntry): string {
+    if (!e) return "";
+    const detail = e.detail ? ` (${e.detail})` : "";
+    return `${formatLanSystemLogTime(e.when)} [${e.level}] [${e.facility}] ${e.message}${detail}`;
+}
+
+/** 输出 log.txt 文本（默认全部缓冲，按时间正序）；无记录时返回空串。 */
+export function formatLanSystemLogTxt(entries?: LanSystemLogEntry[]): string {
+    const list = entries || listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+    return list.map(e => formatLanSystemLogLine(e)).join("\n");
 }
 
 /** 记录一条详细调试日志；未开启时直接丢弃，避免常驻开销。 */
@@ -98,13 +251,15 @@ export function recordLanVerbose(tag: string, message: string, detail?: unknown)
         }
         if (detailText) detailText = scrubVerboseText(detailText).slice(0, 1000);
     }
+    const cleanMessage = scrubVerboseText(String(message || "")).slice(0, 1000);
     verboseLogs.push({
         ts: Date.now(),
         tag: String(tag || "debug"),
-        message: scrubVerboseText(String(message || "")).slice(0, 1000),
+        message: cleanMessage,
         detail: detailText,
     });
     if (verboseLogs.length > MAX_VERBOSE_LOGS) verboseLogs.splice(0, verboseLogs.length - MAX_VERBOSE_LOGS);
+    recordLanSystemLog("DEBUG", String(tag || "debug"), cleanMessage, detailText);
 }
 
 export function listLanVerboseLogs(limit = 200): LanSyncVerboseEntry[] {
@@ -229,6 +384,14 @@ export function recordLanSyncEvent(input: {
     events.push(event);
     if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
     appendLanSyncAudit(event);
+    try {
+        const taskLabel = event.taskName || event.taskId ? `[${event.taskName || event.taskId}] ` : "";
+        const level: LanSystemLogLevel = event.kind === "error" ? "ERROR" : event.kind === "run" || event.kind === "server" || event.kind === "ws" || event.kind === "revision" ? "INFO" : "DEBUG";
+        const facility = event.source === "server" ? "服务端" : event.source === "agent" ? "设备" : "客户端";
+        recordLanSystemLog(level, facility, `${taskLabel}${event.message}`, event.detail, event.ts);
+    } catch {
+        // 系统日志异常不能影响同步主流程
+    }
     for (const listener of Array.from(listeners)) {
         try {
             listener(event);

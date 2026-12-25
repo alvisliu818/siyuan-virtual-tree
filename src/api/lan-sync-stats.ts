@@ -9,6 +9,7 @@
 // 的 mUptime/mRamUsage：额外提供只读运行态快照（会话运行时长、进程内存占用），
 // 以及本机设备发现通道活跃数（对应 mAnnounceServer 的 connected/total 语义）。
 import {getNativeRequire} from "../utils/native-require";
+import {recordLanSystemLog} from "./lan-sync-events";
 
 export interface LanTransferStatsSnapshot {
     /** 统计起点（进程/插件加载后首次使用该模块的时间） */
@@ -533,6 +534,7 @@ export function noteLanSystemError(source: string, message: unknown, at = Date.n
     const msg = cleanStatusText(message, 400).replace(/(^|[\s?&(])((?:token|password|passwd|pwd|secret)=)[^&\s"')]+/gi, "$1$2***");
     if (!msg) return;
     const when = Math.max(0, Number(at) || 0);
+    recordLanSystemLog("ERROR", src, msg, undefined, when || Date.now());
     const last = systemErrors[systemErrors.length - 1];
     if (last && last.source === src && last.message === msg) {
         last.when = when;

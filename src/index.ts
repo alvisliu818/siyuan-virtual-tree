@@ -381,9 +381,9 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
-import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir} from "./api/lan-sync-diagnostics";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -12978,9 +12978,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         await flushOdVersions();
     }
 
-    /** 打开局域网实时事件窗口 */
-    openLanSyncEvents(): void {
-        openLanSyncEventsDialog();
+    /** 打开局域网实时事件与系统日志窗口（可指定默认视图：events=实时事件 / system=系统日志） */
+    openLanSyncEvents(mode: "events" | "system" = "events"): void {
+        openLanSyncEventsDialog(this as any, mode);
+    }
+
+    /** 打开局域网系统日志窗口（参考 Syncthing Android LogActivity 的日志查看入口） */
+    openLanSyncLogs(): void {
+        openLanSyncEventsDialog(this as any, "system");
     }
 
     /** 调试/诊断:生成局域网同步诊断报告 */
@@ -14506,6 +14511,97 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (seedUi) {
             clearLanSystemErrors();
             noteLanSystemError("测试", "侧栏系统错误角标测试（点击可打开诊断并清除）", Date.now());
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：0.6.518 系统日志查看（/rest/system/log、log.txt）+ 系统路径/版本快照（/rest/system/paths、version） */
+    async lanSyncReferenceEnhancements0518ForTest(seedUi = false): Promise<string> {
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        let res: any = {};
+        try {
+            resetLanSystemLogsForTest();
+            resetLanSystemErrorsForTest();
+            const t0 = 1_700_100_000_000;
+            recordLanSystemLog("error", "服务监听", "监听失败 token=abc123", "URL ?password=pw999&x=1", t0);
+            recordLanSystemLog("warn", "同步", "任务「手机」等待重试", undefined, t0 + 1000);
+            noteLanSystemError("服务监听", "EADDRINUSE 端口 39099 被占用", t0 + 2000);
+            recordLanSystemLog("info", "fs", "写入完成 a.md", {bytes: 12}, t0 + 3000);
+            recordLanSyncEvent({source: "client", kind: "run", message: "推送 1 个文件", taskName: "手机", detail: {path: "a.md"}});
+            const all = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+            const first = all.find(e => e.facility === "服务监听" && e.message.includes("监听失败"));
+            const firstDetail = first?.detail || "";
+            const sinceList = listLanSystemLogs({since: new Date(t0 + 500).toISOString()});
+            const errList = listLanSystemLogs({level: "error"});
+            const warnList = listLanSystemLogs({level: "warning"});
+            const keywordErr = listLanSystemLogs({keyword: "EADDRINUSE"});
+            const secretList = listLanSystemLogs({keyword: "abc123"});
+            const eventEntry = all.find(e => e.facility === "客户端" && e.message.includes("推送 1 个文件"));
+            const txt = formatLanSystemLogTxt();
+            const logOk = all.length === 5
+                && getLanSystemLogCount() === 5
+                && sinceList.length === 4
+                && errList.length === 2 && warnList.length === 1
+                && keywordErr.length === 1 && secretList.length === 0
+                && !!first && first.message.includes("token=***") && !first.message.includes("abc123")
+                && firstDetail.includes("password=***") && !firstDetail.includes("pw999")
+                && !!eventEntry && eventEntry.message.includes("[手机] 推送 1 个文件")
+                && formatLanSystemLogLine(first!).includes("[ERROR]") && formatLanSystemLogLine(first!).includes("token=***")
+                && txt.split("\n").length === 5 && !txt.includes("abc123") && !txt.includes("pw999")
+                && normalizeLanSystemLogLevel("warning") === "WARN"
+                && normalizeLanSystemLogLevel("全部") === "";
+
+            const paths = getLanSystemPathsSnapshot(this as any);
+            const version = getLanSystemVersionSnapshot(this as any);
+            const pathsText = formatLanSystemPathsDetail(paths);
+            const versionText = formatLanSystemVersionDetail(version);
+            const pathsOk = paths.workspace.includes("siyuan-test-ws")
+                && /siyuan-virtual-tree$/.test(paths.pluginData.replace(/[\\/]+$/, ""))
+                && /config\.json$/.test(paths.configFile)
+                && /siyuan-virtual-tree$/.test(paths.externalDir.replace(/[\\/]+$/, ""))
+                && pathsText.includes("工作空间") && pathsText.includes("插件数据")
+                && !!version.pluginVersion && !!version.platform && !!version.generatedAt
+                && versionText.includes("插件") && versionText.includes("思源");
+
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 系统日志(5)")
+                && diag.includes("[ERROR] [服务监听]") && diag.includes("token=***")
+                && !diag.includes("abc123") && !diag.includes("pw999")
+                && diag.includes("## 系统路径与版本")
+                && diag.includes("插件数据目录:") && diag.includes("版本与平台:")
+                && diag.includes("Syncthing /rest/system/log")
+                && diag.includes("Syncthing /rest/system/paths");
+
+            let bundleOk = false;
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const logTxt = bundle.files["log-inmemory.txt"] || "";
+            const pathsJson = JSON.parse(bundle.files["paths.json"] || "{}");
+            const versionJson = JSON.parse(bundle.files["version-platform.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            bundleOk = logTxt.split("\n").length === 5
+                && logTxt.includes("[ERROR] [服务监听]") && !logTxt.includes("abc123") && !logTxt.includes("pw999")
+                && pathsJson.configFile === paths.configFile && pathsJson.pluginData === paths.pluginData
+                && !!versionJson.pluginVersion && !!versionJson.platform
+                && runtimeJson.systemLogCount === 5
+                && runtimeJson.systemPaths && runtimeJson.systemPaths.configFile === paths.configFile
+                && runtimeJson.versionPlatform && runtimeJson.versionPlatform.pluginVersion === versionJson.pluginVersion
+                && readme.includes("log-inmemory.txt") && readme.includes("paths.json") && readme.includes("version-platform.json");
+            const clearOk = clearLanSystemLogs() === 5 && getLanSystemLogCount() === 0;
+            res = {logOk, pathsOk, diagOk, bundleOk, clearOk};
+        } finally {
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            resetLanSystemLogsForTest();
+            resetLanSystemErrorsForTest();
+            const now = Date.now();
+            recordLanSystemLog("DEBUG", "http", "GET /ping 200", undefined, now - 3000);
+            recordLanSystemLog("INFO", "服务端", "监听 127.0.0.1:39099", undefined, now - 2000);
+            recordLanSystemLog("WARN", "同步", "任务「手机」等待重试", "timeout=5000", now - 1000);
+            noteLanSystemError("服务监听", "EADDRINUSE 端口 39099 被占用", now);
         }
         return JSON.stringify(res);
     }

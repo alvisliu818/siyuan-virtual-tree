@@ -3,6 +3,7 @@ import {Dialog, showMessage} from "siyuan";
 import {buildLanSyncDiagnosticsReport} from "../api/lan-sync-diagnostics";
 import {clearLanSystemErrors, getLanSystemErrorCount} from "../api/lan-sync-stats";
 import {downloadLanSyncSupportBundle} from "./lan-sync-dialog";
+import {openLanSyncEventsDialog} from "./lan-sync-events-dialog";
 import {attachDialogHost} from "../tabs/dialog-host-tab";
 
 async function copyText(text: string): Promise<boolean> {
@@ -37,6 +38,7 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
             <pre class="syfe-landiag__report" id="syfe-landiag-report" style="flex:1;margin:0;white-space:pre-wrap;word-break:break-word;overflow:auto;padding:12px;border:1px solid var(--b3-border-color);border-radius:4px;background:var(--b3-theme-background);font-family:var(--b3-font-family-code);font-size:12px;line-height:1.6;user-select:text"></pre>
             <div class="fn__flex" style="gap:8px;align-items:center">
                 <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-landiag-logs" title="打开系统日志窗口（级别/关键字筛选、复制与导出 log.txt）">查看系统日志</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-clear-errors" title="清除本次运行会话记录的系统错误（不影响同步数据）">清除系统错误</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-refresh">重新生成</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-bundle" title="打包诊断报告、脱敏配置与运行态 zip（不含令牌明文）">导出支持包</button>
@@ -67,6 +69,9 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
         }
     };
 
+    q("#syfe-landiag-logs").addEventListener("click", () => {
+        openLanSyncEventsDialog(plugin, "system");
+    });
     q("#syfe-landiag-clear-errors").addEventListener("click", () => {
         const cleared = clearLanSystemErrors();
         showMessage(cleared > 0 ? `已清除 ${cleared} 条系统错误` : "没有系统错误", 2500, "info");

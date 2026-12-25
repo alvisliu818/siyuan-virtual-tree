@@ -528,7 +528,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
                         <svg><use xlink:href="#iconRefresh"></use></svg>
                     </span>
-                    <span class="block__icon ariaLabel" data-action="events" aria-label="实时事件日志" data-position="north">
+                    <span class="block__icon ariaLabel" data-action="events" aria-label="实时事件与系统日志" data-position="north">
                         <svg><use xlink:href="#iconList"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="recent-changes" aria-label="最近变更（新增/修改/删除的文件）" data-position="north">
