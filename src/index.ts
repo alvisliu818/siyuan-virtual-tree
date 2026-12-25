@@ -421,7 +421,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -441,8 +441,12 @@ import {
     clearLanTempHistory,
     defaultLanTempReceiveDir,
     getLanTempDownloadShareSnapshot,
+    getLanTempFileKindInfo,
+    guessLocalSendFileType,
     isLanTempDownloadShareActive,
     isLanTempFavorite,
+    isLanTempMessageLink,
+    summarizeLanTempPickItems,
     lanTempAutoAcceptMode,
     lanTempAutoFinishEnabled,
     lanTempConnectionString,
@@ -13171,6 +13175,37 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return readLanTroubleshootDialogSnapshot();
     }
 
+    /** 测试用：文本消息链接识别、发送清单文件类型/摘要、风险提示与二次确认弹窗（参考 LocalSend ReceivePage/SelectedFilesPage/QuickSaveNotice/HistoryClearDialog）。 */
+    lanTempMessageLinkForTest(text: any): boolean {
+        return isLanTempMessageLink(text);
+    }
+
+    lanTempFileKindForTest(name: string, isDir = false): any {
+        return getLanTempFileKindInfo(name, !!isDir);
+    }
+
+    lanTempMimeForTest(name: string): string {
+        return guessLocalSendFileType(name);
+    }
+
+    lanTempPickSummaryForTest(items: any[]): any {
+        return summarizeLanTempPickItems(Array.isArray(items) ? items : []);
+    }
+
+    async lanTempNoticeDialogOpenForTest(kind: any, opts?: any): Promise<any> {
+        openLanTempNoticeDialog(kind === "quickSaveFavorites" || kind === "encryptionDisabled" ? kind : "quickSave", opts || {});
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return readLanTempNoticeDialogSnapshot();
+    }
+
+    lanTempNoticeDialogSnapshotForTest(): any {
+        return readLanTempNoticeDialogSnapshot();
+    }
+
+    lanTempConfirmDialogSnapshotForTest(): any {
+        return readLanTempConfirmDialogSnapshot();
+    }
+
     /** 测试用：接收/发送进度统计与格式（参考 LocalSend ProgressPage）。 */
     lanTempProgressStatsForTest(view: any, prev: any, now?: number): any {
         return computeLanTempProgressStats(view || {}, prev || null, now ?? Date.now());
@@ -22012,6 +22047,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         })();
         const prevBrowserEnabled = this.config.browserEnabled === true;        // 挂载关系配置:customOrder 字段已废弃(自动挂载层顺序在挂载配置),剔除旧值避免误导
+        const prevLanTempLocalSendHttps = this.config.lanTempLocalSendHttps !== false;
         const prevRelation = {...(this.config.mountTreeRelation || {})};
         const prevImageAutoIndex = this.config.imageAutoIndex === true;
         const prevImageOnlyNew = this.config.imageAutoIndexOnlyNew !== false;
@@ -22764,6 +22800,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.refreshFileTrees();
         // 引用关系树开关影响「虚拟文档树」面板内容,通知面板重建(立即生效,无需重启)
         window.dispatchEvent(new CustomEvent(SYFE_RELATION_TREE_CHANGED_EVENT));
+        // 参考 LocalSend EncryptionDisabledNotice：从开启 HTTPS 改为关闭时提醒当前为明文 HTTP 通信
+        if (prevLanTempLocalSendHttps && this.config.lanTempLocalSendHttps === false) {
+            try { openLanTempNoticeDialog("encryptionDisabled"); } catch { /* 忽略 */ }
+        }
         showMessage("设置已保存,主题立即生效;终端设置需重开终端 Tab", 3000, "info");
     }
 

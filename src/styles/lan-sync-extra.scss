@@ -2380,7 +2380,10 @@
 }
 .syfe-lanhistinfo__actions {
     display: flex;
+    align-items: center;
     justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 6px;
     margin-top: auto;
 }
 @media (max-width: 520px) {
@@ -2933,5 +2936,91 @@
     .syfe-lannic__actions .b3-button,
     .syfe-lantrouble__actions .b3-button {
         flex: 1 1 auto;
+    }
+}
+/* 0.6.542：发送清单摘要与文件类型徽标、文本消息链接动作、风险提示/二次确认弹窗（参考 LocalSend SelectedFilesPage / ReceivePage / QuickSaveNotice / HistoryClearDialog / CancelSessionDialog） */
+.syfe-lantemp__pathsummary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    margin-bottom: 4px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lantemp__pathcount {
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lantemp__pathkind {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    height: 20px;
+    padding: 0 4px;
+    border-radius: 4px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    color: #fff;
+    background: #7a7f87;
+    user-select: none;
+}
+.syfe-lantemp__pathkind--dir { background: #d99a2b; }
+.syfe-lantemp__pathkind--image { background: #3b9c8f; }
+.syfe-lantemp__pathkind--video { background: #8b5cf6; }
+.syfe-lantemp__pathkind--audio { background: #d85c8a; }
+.syfe-lantemp__pathkind--pdf { background: #d94c4c; font-size: 9px; }
+.syfe-lantemp__pathkind--text { background: #4a90d9; }
+.syfe-lantemp__pathkind--archive { background: #96652f; }
+.syfe-lantemp__pathkind--office { background: #2e8b57; }
+.syfe-lantemp__pathitem.is-missing .syfe-lantemp__pathname {
+    color: var(--b3-theme-error, #d04a4a);
+}
+.syfe-lantemp__pathitem.is-missing .syfe-lantemp__muted {
+    color: var(--b3-theme-error, #d04a4a);
+}
+.syfe-lanqsave,
+.syfe-lantempconfirm {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: 100%;
+    min-height: 0;
+    overflow: auto;
+    padding: 16px 24px;
+    box-sizing: border-box;
+}
+.syfe-lanqsave__title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lanqsave__content,
+.syfe-lantempconfirm__content {
+    font-size: 13px;
+    line-height: 1.65;
+    color: var(--b3-theme-on-surface);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+.syfe-lanqsave__actions,
+.syfe-lantempconfirm__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: auto;
+}
+@media (max-width: 520px) {
+    .syfe-lanqsave,
+    .syfe-lantempconfirm {
+        padding: 12px 16px;
+    }
+    .syfe-lantemp__pathitem {
+        flex-wrap: wrap;
     }
 }

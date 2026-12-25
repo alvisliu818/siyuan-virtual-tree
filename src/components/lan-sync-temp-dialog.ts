@@ -16,10 +16,12 @@ import {
     formatLanTempDuration,
     formatLanTempSpeed,
     generateLanTempPin,
+    getLanTempFileKindInfo,
     getLanTempDownloadShareSnapshot,
     getLanTempTransfer,
     isLanTempDownloadShareActive,
     isLanTempFavorite,
+    isLanTempMessageLink,
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
     lanTempWebShareUrl,
@@ -48,6 +50,7 @@ import {
     setLanTempPendingDestination,
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
+    summarizeLanTempPickItems,
     updateLanTempPendingSelection,
     type LanTempConnection,
     type LanTempDownloadFileView,
@@ -180,7 +183,18 @@ export function formatLanTempHistoryInfoRows(entry: LanTempHistoryEntry): Array<
 
 let activeHistoryInfoDialog: Dialog | null = null;
 
-/** 接收历史单条详情弹窗（参考 LocalSend FileInfoDialog：文件名/路径/大小/来源/时间/校验信息）。 */
+async function copyLanTempText(text: string, okMsg: string, fallbackLabel: string): Promise<boolean> {
+    try {
+        await navigator.clipboard.writeText(text);
+        showMessage(okMsg, 2000, "info");
+        return true;
+    } catch {
+        showMessage(`${fallbackLabel}：${text}`, 4500, "info");
+        return false;
+    }
+}
+
+/** 接收历史单条详情弹窗（参考 LocalSend FileInfoDialog + ReceiveHistoryPage：文件名/路径/大小/来源/时间/校验信息，并可复制文本/链接/打开文件）。 */
 export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog | null {
     if (!entry) return null;
     if (activeHistoryInfoDialog) {
@@ -189,10 +203,25 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog
         try { prev.destroy(); } catch { /* 忽略 */ }
     }
     const rows = formatLanTempHistoryInfoRows(entry);
+    const isMessage = entry.isMessage === true;
+    const messageText = isMessage ? String(entry.fileName || "") : "";
+    const link = isMessage && isLanTempMessageLink(messageText);
+    const filePath = String(entry.path || entry.savedDir || "");
+    const mobile = isMobileFrontend();
+    const actionButtons = [
+        isMessage
+            ? `<button class="b3-button b3-button--text" id="syfe-lanhistinfo-copy" data-info-action="copy-message">复制文本</button>`
+            : `<button class="b3-button b3-button--text" id="syfe-lanhistinfo-copy" data-info-action="copy-path">复制路径</button>`,
+        link ? `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openlink" data-info-action="open-link">打开链接</button>` : "",
+        isMessage ? "" : `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openfile" data-info-action="open-file">${mobile ? "查看保存路径" : "打开文件"}</button>`,
+        isMessage || mobile ? "" : `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-openfolder" data-info-action="open-folder">打开所在文件夹</button>`,
+        `<span class="fn__flex-1"></span>`,
+        `<button class="b3-button b3-button--outline" id="syfe-lanhistinfo-close">关闭</button>`,
+    ].filter(Boolean).join("");
     const modal = new Dialog({
-        title: entry.isMessage ? "消息详情" : "文件详情",
-        width: "520px",
-        height: "440px",
+        title: isMessage ? "消息详情" : "文件详情",
+        width: "560px",
+        height: "480px",
         content: `<div class="b3-dialog__content syfe-lanhistinfo" data-lan-history-info-dialog="1" data-history-id="${esc(entry.id)}" data-history-kind="${entry.isMessage ? "message" : "file"}">
             <div class="syfe-lanhistinfo__list">
                 ${rows.map(row => `<div class="syfe-lanhistinfo__row" data-info-row="1" data-info-label="${esc(row.label)}">
@@ -200,15 +229,32 @@ export function openLanTempHistoryInfoDialog(entry: LanTempHistoryEntry): Dialog
                     <div class="syfe-lanhistinfo__value" data-info-value="1">${esc(row.value)}</div>
                 </div>`).join("")}
             </div>
-            <div class="syfe-lanhistinfo__actions">
-                <button class="b3-button b3-button--outline" id="syfe-lanhistinfo-close">关闭</button>
-            </div>
+            <div class="syfe-lanhistinfo__actions">${actionButtons}</div>
         </div>`,
     });
     activeHistoryInfoDialog = modal;
-    modal.element.querySelector("#syfe-lanhistinfo-close")?.addEventListener("click", () => {
+    const close = (): void => {
         if (activeHistoryInfoDialog === modal) activeHistoryInfoDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    modal.element.querySelector("#syfe-lanhistinfo-close")?.addEventListener("click", close);
+    modal.element.querySelector("#syfe-lanhistinfo-copy")?.addEventListener("click", () => {
+        void copyLanTempText(isMessage ? messageText : filePath, isMessage ? "已复制文本消息" : "已复制文件路径", isMessage ? "文本消息" : "路径");
+    });
+    modal.element.querySelector("#syfe-lanhistinfo-openlink")?.addEventListener("click", () => {
+        if (link) openExternalUrl(messageText.trim());
+    });
+    modal.element.querySelector("#syfe-lanhistinfo-openfile")?.addEventListener("click", async () => {
+        if (mobile) {
+            showMessage(`移动端保存路径：${filePath}`, 3500, "info");
+            return;
+        }
+        if (!filePath) return;
+        await openLanTempReceiveFolder(filePath, true);
+    });
+    modal.element.querySelector("#syfe-lanhistinfo-openfolder")?.addEventListener("click", async () => {
+        if (!filePath || mobile) return;
+        await openLanTempReceiveFolder(filePath);
     });
     return modal;
 }
@@ -228,6 +274,142 @@ export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; k
         id: String(root.dataset.historyId || ""),
         kind: String(root.dataset.historyKind || ""),
         rows,
+    };
+}
+
+export type LanTempNoticeKind = "quickSave" | "quickSaveFavorites" | "encryptionDisabled";
+
+let activeTempNoticeDialog: Dialog | null = null;
+let activeTempNoticeKind = "";
+
+/**
+ * 风险/状态提示弹窗（参考 LocalSend QuickSaveNotice / QuickSaveFromFavoritesNotice / EncryptionDisabledNotice）：
+ * 开启自动接收或关闭 HTTPS 加密后告知当前暴露面，只有一个「关闭」按钮，不阻断已保存的配置。
+ */
+export function openLanTempNoticeDialog(kind: LanTempNoticeKind, opts?: {pinSet?: boolean}): Dialog | null {
+    closeLanTempNoticeDialog();
+    let title = "";
+    let content = "";
+    if (kind === "quickSave") {
+        title = "已开启自动接收";
+        content = "自动接受所有文件传输请求。请注意，这会让此网络中的所有人都可以向你发送文件。"
+            + (opts?.pinSet ? "当前已设置接收 PIN，发送方仍需填写正确 PIN。" : "建议设置接收 PIN，避免同网段陌生设备直接投递文件。");
+    } else if (kind === "quickSaveFavorites") {
+        title = "已开启仅自动接收收藏设备";
+        content = "当前会自动接受收藏列表中设备的文件请求。其他设备发来的文件请求仍需手动确认。";
+    } else {
+        title = "加密已关闭";
+        content = "正在通过未加密的 HTTP 协议与开启第三方局域网互传兼容的设备通信。要使用 HTTPS 双向加密，请在设置中重新开启「第三方局域网互传 HTTPS（mTLS）」。";
+    }
+    const modal = new Dialog({
+        title,
+        width: "460px",
+        height: "240px",
+        content: `<div class="b3-dialog__content syfe-lanqsave" data-lan-temp-notice-dialog="${esc(kind)}" data-notice-title="${esc(title)}" data-notice-content="${esc(content)}">
+            <div class="syfe-lanqsave__content">${esc(content)}</div>
+            <div class="syfe-lanqsave__actions">
+                <button class="b3-button b3-button--text" data-notice-close="1" id="syfe-lanqsave-close">关闭</button>
+            </div>
+        </div>`,
+    });
+    activeTempNoticeDialog = modal;
+    activeTempNoticeKind = kind;
+    modal.element.querySelector("#syfe-lanqsave-close")?.addEventListener("click", () => {
+        if (activeTempNoticeDialog === modal) {
+            activeTempNoticeDialog = null;
+            activeTempNoticeKind = "";
+        }
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    });
+    return modal;
+}
+
+export function closeLanTempNoticeDialog(kind?: LanTempNoticeKind): void {
+    if (!activeTempNoticeDialog) return;
+    if (kind && activeTempNoticeKind !== kind) return;
+    const prev = activeTempNoticeDialog;
+    activeTempNoticeDialog = null;
+    activeTempNoticeKind = "";
+    try { prev.destroy(); } catch { /* 忽略 */ }
+}
+
+export function readLanTempNoticeDialogSnapshot(): {open: boolean; kind?: string; title?: string; content?: string; button?: string} {
+    const root = document.querySelector("[data-lan-temp-notice-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    return {
+        open: true,
+        kind: String(root.dataset.lanTempNoticeDialog || ""),
+        title: String(root.dataset.noticeTitle || root.querySelector(".syfe-lanqsave__title")?.textContent || ""),
+        content: String(root.dataset.noticeContent || root.querySelector(".syfe-lanqsave__content")?.textContent || ""),
+        button: String(root.querySelector("[data-notice-close]")?.textContent || "").trim(),
+    };
+}
+
+export type LanTempConfirmKind = "historyClear" | "cancelSend";
+
+let activeTempConfirmDialog: Dialog | null = null;
+let activeTempConfirmKind = "";
+
+/**
+ * 二次确认弹窗（参考 LocalSend HistoryClearDialog / CancelSessionDialog）：
+ * 清空接收历史、取消正在进行的发送前确认，取消按钮不做任何操作。
+ */
+export function openLanTempConfirmDialog(
+    kind: LanTempConfirmKind,
+    opts: {title: string; content: string; confirmText: string; cancelText: string},
+    onConfirm: () => void,
+): Dialog | null {
+    closeLanTempConfirmDialog();
+    const modal = new Dialog({
+        title: opts.title,
+        width: "440px",
+        height: "240px",
+        content: `<div class="b3-dialog__content syfe-lantempconfirm" data-lan-temp-confirm-dialog="${esc(kind)}" data-confirm-title="${esc(opts.title)}" data-confirm-content="${esc(opts.content)}" data-confirm-ok-text="${esc(opts.confirmText)}" data-confirm-cancel-text="${esc(opts.cancelText)}">
+            <div class="syfe-lantempconfirm__content">${esc(opts.content)}</div>
+            <div class="syfe-lantempconfirm__actions">
+                <button class="b3-button b3-button--outline" data-confirm-cancel="1" id="syfe-lantempconfirm-cancel">${esc(opts.cancelText)}</button>
+                <button class="b3-button b3-button--text" data-confirm-ok="1" id="syfe-lantempconfirm-ok">${esc(opts.confirmText)}</button>
+            </div>
+        </div>`,
+    });
+    activeTempConfirmDialog = modal;
+    activeTempConfirmKind = kind;
+    const close = (): void => {
+        if (activeTempConfirmDialog === modal) {
+            activeTempConfirmDialog = null;
+            activeTempConfirmKind = "";
+        }
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    modal.element.querySelector("#syfe-lantempconfirm-cancel")?.addEventListener("click", close);
+    modal.element.querySelector("#syfe-lantempconfirm-ok")?.addEventListener("click", () => {
+        close();
+        try { onConfirm(); } catch (e) {
+            showMessage(`操作失败：${(e as Error)?.message || e}`, 3500, "error");
+        }
+    });
+    return modal;
+}
+
+export function closeLanTempConfirmDialog(kind?: LanTempConfirmKind): void {
+    if (!activeTempConfirmDialog) return;
+    if (kind && activeTempConfirmKind !== kind) return;
+    const prev = activeTempConfirmDialog;
+    activeTempConfirmDialog = null;
+    activeTempConfirmKind = "";
+    try { prev.destroy(); } catch { /* 忽略 */ }
+}
+
+export function readLanTempConfirmDialogSnapshot(): {open: boolean; kind?: string; title?: string; content?: string; confirmText?: string; cancelText?: string} {
+    const root = document.querySelector("[data-lan-temp-confirm-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    return {
+        open: true,
+        kind: String(root.dataset.lanTempConfirmDialog || ""),
+        title: String(root.dataset.confirmTitle || ""),
+        content: String(root.dataset.confirmContent || ""),
+        confirmText: String(root.dataset.confirmOkText || ""),
+        cancelText: String(root.dataset.confirmCancelText || ""),
     };
 }
 
@@ -615,6 +797,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-pickfile">选择文件…</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-pickdir">选择文件夹…</button>
             </div>
+            <div class="syfe-lantemp__pathsummary" id="syfe-lantemp-pathsummary" data-lantemp-pick-summary="1" hidden></div>
             <div class="syfe-lantemp__paths" id="syfe-lantemp-paths"></div>
             <div class="syfe-lantemp__hint">支持多文件/文件夹；单文件上限 4GB、总量 16GB，按 4MB 分片传输；同名文件自动改名不覆盖。</div>
             <div class="syfe-lantemp__row">
@@ -716,6 +899,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const peersEl = q<HTMLElement>("#syfe-lantemp-peers");
     const badgeEl = q<HTMLElement>("#syfe-lantemp-badge");
     const pathsEl = q<HTMLElement>("#syfe-lantemp-paths");
+    const pathSummaryEl = q<HTMLElement>("#syfe-lantemp-pathsummary");
     const progressEl = q<HTMLElement>("#syfe-lantemp-progress");
     const transfersEl = q<HTMLElement>("#syfe-lantemp-transfers");
     const codeInput = q<HTMLInputElement>("#syfe-lantemp-code");
@@ -1013,16 +1197,56 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         syncWebShareControls();
     };
 
+    const describePickedPath = (p: string): {isDir: boolean; missing: boolean; size?: number} => {
+        if (/[\\/]$/.test(p)) return {isDir: true, missing: false};
+        if (!isMobileFrontend()) {
+            const req = getNativeRequire();
+            if (req) {
+                try {
+                    const fs = req("fs");
+                    const st = fs.statSync(p);
+                    if (st.isDirectory()) return {isDir: true, missing: false};
+                    return {isDir: false, missing: false, size: Math.max(0, Number(st.size) || 0)};
+                } catch {
+                    return {isDir: false, missing: true};
+                }
+            }
+        }
+        return {isDir: false, missing: false};
+    };
+
     const renderPaths = (): void => {
         if (!pickedPaths.length) {
+            pathSummaryEl.hidden = true;
+            pathSummaryEl.innerHTML = "";
             pathsEl.innerHTML = `<div class="syfe-lantemp__empty">还没有选择文件或文件夹</div>`;
             return;
         }
-        pathsEl.innerHTML = pickedPaths.map((p, i) => `
-            <div class="syfe-lantemp__pathitem" title="${esc(p)}">
+        const mobile = isMobileFrontend();
+        const infos = pickedPaths.map(describePickedPath);
+        const summary = summarizeLanTempPickItems(infos);
+        const bits: string[] = [];
+        if (summary.fileCount > 0) bits.push(`文件合计 ${fmtSize(summary.fileBytes)}`);
+        if (summary.dirCount > 0) bits.push(`${summary.dirCount} 个文件夹发送前扫描`);
+        if (summary.missingCount > 0) bits.push(`${summary.missingCount} 项路径不可用`);
+        pathSummaryEl.hidden = false;
+        pathSummaryEl.innerHTML = `<span class="syfe-lantemp__pathcount" data-pick-count="1">已选择 ${summary.pathCount} 项：${summary.fileCount} 个文件${summary.dirCount ? ` · ${summary.dirCount} 个文件夹` : ""}${summary.missingCount ? ` · ${summary.missingCount} 项不可用` : ""}</span>
+            <span class="syfe-lantemp__muted" data-pick-size="1">${esc(bits.length ? bits.join(" · ") : "文件大小将在发送前统计")}</span>
+            <span class="fn__flex-1"></span>
+            <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-clear-paths="1" title="清空全部已选文件/文件夹">清空全部</button>`;
+        pathsEl.innerHTML = pickedPaths.map((p, i) => {
+            const info = infos[i];
+            const kind = getLanTempFileKindInfo(p, info.isDir);
+            const meta = info.missing ? "路径不可用" : (info.isDir ? "文件夹" : (typeof info.size === "number" ? fmtSize(info.size) : ""));
+            return `
+            <div class="syfe-lantemp__pathitem${info.missing ? " is-missing" : ""}" data-path-row="${i}" title="${esc(p)}">
+                <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--${kind.category}" title="${esc(kind.title)}">${esc(kind.label)}</span>
                 <span class="syfe-lantemp__pathname">${esc(p)}</span>
-                <button class="b3-button b3-button--text" data-temp-remove-path="${i}">移除</button>
-            </div>`).join("");
+                <span class="syfe-lantemp__muted">${esc(meta)}</span>
+                ${mobile ? "" : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-open-path="${i}" title="用默认应用打开文件或文件夹">打开</button>`}
+                <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-remove-path="${i}">移除</button>
+            </div>`;
+        }).join("");
     };
 
     const addPaths = (paths: string[]): void => {
@@ -1216,9 +1440,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             const pct = stats ? stats.percent : (t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0));
             const isMessage = typeof t.messagePreview === "string" && t.messagePreview.length > 0;
+            const messageText = isMessage ? String(t.messagePreview || "") : "";
+            const messageLink = isMessage && isLanTempMessageLink(messageText);
             let filePreview = "";
             if (isMessage) {
-                filePreview = `<div class="syfe-lantemp__msgpreview">${esc(t.messagePreview || "")}</div>`;
+                filePreview = `<div class="syfe-lantemp__msgpreview">${esc(messageText)}</div>`;
             } else if (t.status === "pending") {
                 const shown = t.files.slice(0, 60).map((f, i) => {
                     const orig = f.originalRel || f.rel;
@@ -1282,12 +1508,25 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     ? `<div class="syfe-lantemp__saved">已保存到 ${esc(t.savedDir)}：${t.savedFiles.slice(0, 6).map(f => `${esc(f.rel)}${f.verified ? "（已校验）" : ""}`).join("、")}${t.savedFiles.length > 6 ? ` 等 ${t.savedFiles.length} 个` : ""}${verifiedCount ? ` · SHA-256 校验通过 ${verifiedCount} 个` : ""}</div>`
                     : "");
             let actions = "";
-            if (t.status === "pending") {
+            if (isMessage) {
+                const copyAction = `<button class="b3-button b3-button--text" data-temp-msg-copy="${esc(t.id)}">复制文本</button>`;
+                const openLinkAction = messageLink
+                    ? `<button class="b3-button b3-button--outline" data-temp-msg-open="${esc(t.id)}" title="在浏览器打开该链接">打开链接</button>`
+                    : "";
+                if (t.status === "pending") {
+                    actions = `${copyAction}${openLinkAction}<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
+                    <button class="b3-button b3-button--text" data-temp-reject="${esc(t.id)}">拒绝</button>`;
+                } else if (t.status === "completed") {
+                    actions = `${copyAction}${openLinkAction}`;
+                } else if (t.status === "accepted" || t.status === "receiving") {
+                    actions = `<button class="b3-button b3-button--text" data-temp-cancel="${esc(t.id)}">取消接收</button>`;
+                }
+            } else if (t.status === "pending") {
                 actions = `<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
                     <button class="b3-button b3-button--text" data-temp-reject="${esc(t.id)}">拒绝</button>`;
             } else if (t.status === "accepted" || t.status === "receiving") {
                 actions = `<button class="b3-button b3-button--text" data-temp-cancel="${esc(t.id)}">取消接收</button>`;
-            } else if (t.status === "completed" && !isMessage) {
+            } else if (t.status === "completed") {
                 actions = `<button class="b3-button b3-button--text" data-temp-open="${esc(t.id)}">打开接收文件夹</button>`;
             }
             const filesBlock = isMessage ? filePreview : `<ul class="syfe-lantemp__files">${filePreview}</ul>`;
@@ -1327,16 +1566,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         } else {
             html = `<div class="syfe-lantemp__histlist">` + list.map(h => {
                 const isMessage = h.isMessage === true;
+                const messageLink = isMessage && isLanTempMessageLink(h.fileName);
                 return `
                 <div class="syfe-lantemp__histitem" data-history-id="${esc(h.id)}">
                     <div class="syfe-lantemp__histhead">
                         <span class="syfe-lantemp__histname" title="${esc(isMessage ? "文本消息" : (h.path || h.fileName))}">${isMessage ? "文本消息" : esc(h.fileName)}</span>
                         <span class="syfe-lantemp__muted">${esc(fmtDateTime(h.timestamp))} · ${fmtSize(h.fileSize)}${isMessage ? " · 文本消息" : ""}${h.verified ? " · 已校验" : ""}</span>
                         <span class="fn__flex-1"></span>
-                        <button class="b3-button b3-button--text" data-history-info="${esc(h.id)}">详情</button>
-                        ${isMessage ? "" : `<button class="b3-button b3-button--text" data-history-open="${esc(h.id)}">打开位置</button>`}
-                        <button class="b3-button b3-button--text" data-history-copy="${esc(h.id)}">${isMessage ? "复制文本" : "复制路径"}</button>
-                        <button class="b3-button b3-button--text" data-history-remove="${esc(h.id)}">移除</button>
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-info="${esc(h.id)}">详情</button>
+                        ${isMessage
+                            ? (messageLink ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-openlink="${esc(h.id)}" title="在浏览器打开该链接">打开链接</button>` : "")
+                            : `${isMobileFrontend() ? "" : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-openfile="${esc(h.id)}" title="用默认应用打开已接收文件">打开文件</button>`}<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-open="${esc(h.id)}">打开位置</button>`}
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-copy="${esc(h.id)}">${isMessage ? "复制文本" : "复制路径"}</button>
+                        <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-history-remove="${esc(h.id)}">移除</button>
                     </div>
                     ${isMessage ? `<div class="syfe-lantemp__msgpreview" title="${esc(h.fileName)}">${esc(h.fileName)}</div>` : ""}
                     <div class="syfe-lantemp__histmeta" title="${esc(h.path)}">${esc(h.senderName || "局域网设备")}${h.message ? `：${esc(h.message)}` : ""}${isMessage ? "" : ` · ${esc(h.path || h.savedDir || "")}`}</div>
@@ -1372,6 +1614,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             timer = undefined;
         }
         window.removeEventListener("syfe:lan-temp-changed", onTempChanged);
+        try { closeLanTempNoticeDialog(); } catch { /* 忽略 */ }
+        try { closeLanTempConfirmDialog(); } catch { /* 忽略 */ }
         releaseUi();
     };
 
@@ -1683,8 +1927,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const paths = await pickNativePaths("dir");
         if (paths.length) addPaths(paths);
     });
-    pathsEl.addEventListener("click", (e) => {
-        const btn = (e.target as HTMLElement).closest("[data-temp-remove-path]") as HTMLElement | null;
+    pathsEl.addEventListener("click", async (e) => {
+        const target = e.target as HTMLElement;
+        const openBtn = target.closest("[data-temp-open-path]") as HTMLElement | null;
+        if (openBtn) {
+            const idx = Number(openBtn.dataset.tempOpenPath);
+            const p = Number.isInteger(idx) ? pickedPaths[idx] : "";
+            if (p && !isMobileFrontend()) await openLanTempReceiveFolder(p, true);
+            return;
+        }
+        const btn = target.closest("[data-temp-remove-path]") as HTMLElement | null;
         if (!btn) return;
         const idx = Number(btn.dataset.tempRemovePath);
         if (Number.isInteger(idx) && idx >= 0 && idx < pickedPaths.length) {
@@ -1692,6 +1944,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderPaths();
             stopShareIfPathChanged();
         }
+    });
+    pathSummaryEl.addEventListener("click", (e) => {
+        const clearBtn = (e.target as HTMLElement).closest("[data-temp-clear-paths]") as HTMLElement | null;
+        if (!clearBtn || !pickedPaths.length) return;
+        pickedPaths.length = 0;
+        renderPaths();
+        stopShareIfPathChanged();
+        showMessage("已清空全部已选路径", 1800, "info");
     });
 
     recvEnabled.addEventListener("change", async () => {
@@ -1748,6 +2008,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await saveConfig(plugin as any, plugin.config);
         syncReceiveControls();
         showMessage(want ? "已开启自动接收：所有设备发来的临时文件都会自动保存" : "已关闭自动接收，新请求需手动确认", 2800, "info");
+        if (want) openLanTempNoticeDialog("quickSave", {pinSet: !!lanTempReceivePin(plugin)});
     });
     autoAcceptFavorites.addEventListener("change", async () => {
         const want = autoAcceptFavorites.checked;
@@ -1760,6 +2021,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await saveConfig(plugin as any, plugin.config);
         syncReceiveControls();
         showMessage(want ? "已开启仅自动接收收藏设备：其他设备仍需手动确认" : "已关闭仅自动接收收藏设备", 3000, "info");
+        if (want) openLanTempNoticeDialog("quickSaveFavorites");
     });
     overwrite.addEventListener("change", async () => {
         plugin.config.lanTempOverwrite = overwrite.checked;
@@ -1917,22 +2179,33 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             showMessage("接收历史已为空", 1800, "info");
             return;
         }
-        if (!window.confirm(`确定清空 ${count} 条接收历史吗？\n只删除本机历史记录，不会删除已接收的文件。`)) return;
-        clearLanTempHistory();
-        renderHistory(true);
-        showMessage("已清空接收历史（已接收文件未删除）", 2500, "info");
+        openLanTempConfirmDialog("historyClear", {
+            title: "清空接收历史",
+            content: `确定要清空全部 ${count} 条接收历史吗？只删除本机历史记录，不会删除已接收的文件。`,
+            confirmText: "删除",
+            cancelText: "取消",
+        }, () => {
+            clearLanTempHistory();
+            renderHistory(true);
+            showMessage("已清空接收历史（已接收文件未删除）", 2500, "info");
+        });
     });
     historyEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
         const infoEl = target.closest("[data-history-info]") as HTMLElement | null;
         const openEl = target.closest("[data-history-open]") as HTMLElement | null;
+        const openFileEl = target.closest("[data-history-openfile]") as HTMLElement | null;
+        const openLinkEl = target.closest("[data-history-openlink]") as HTMLElement | null;
         const copyEl = target.closest("[data-history-copy]") as HTMLElement | null;
         const removeEl = target.closest("[data-history-remove]") as HTMLElement | null;
-        if (!infoEl && !openEl && !copyEl && !removeEl) return;
-        const id = String((infoEl || openEl || copyEl || removeEl)?.dataset.historyInfo
-            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyOpen
-            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyCopy
-            || (infoEl || openEl || copyEl || removeEl)?.dataset.historyRemove
+        const actionEl = infoEl || openEl || openFileEl || openLinkEl || copyEl || removeEl;
+        if (!actionEl) return;
+        const id = String(actionEl.getAttribute("data-history-info")
+            || actionEl.getAttribute("data-history-open")
+            || actionEl.getAttribute("data-history-openfile")
+            || actionEl.getAttribute("data-history-openlink")
+            || actionEl.getAttribute("data-history-copy")
+            || actionEl.getAttribute("data-history-remove")
             || "");
         const entry: LanTempHistoryEntry | undefined = listLanTempHistory().find(item => item.id === id);
         if (!entry) {
@@ -1943,6 +2216,28 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (infoEl) {
             e.preventDefault();
             openLanTempHistoryInfoDialog(entry);
+            return;
+        }
+        if (openLinkEl) {
+            e.preventDefault();
+            if (!isLanTempMessageLink(entry.fileName)) {
+                showMessage("该消息不是可打开的 http/https 链接", 2500, "info");
+                return;
+            }
+            openExternalUrl(String(entry.fileName || "").trim());
+            return;
+        }
+        if (openFileEl) {
+            e.preventDefault();
+            if (isMobileFrontend()) {
+                showMessage(`移动端保存路径：${entry.path || entry.savedDir}`, 3500, "info");
+                return;
+            }
+            if (!entry.path) {
+                showMessage("该历史条目没有保存路径", 2500, "info");
+                return;
+            }
+            await openLanTempReceiveFolder(entry.path, true);
             return;
         }
         if (openEl) {
@@ -2080,6 +2375,39 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderTransfers(true);
             return;
         }
+        const msgCopyEl = target.closest("[data-temp-msg-copy]") as HTMLElement | null;
+        if (msgCopyEl) {
+            const id = String(msgCopyEl.dataset.tempMsgCopy || "");
+            const view = getLanTempTransfer(id) || snapshots.find(t => t.id === id);
+            const text = String(view?.messagePreview || "");
+            if (!text) {
+                showMessage("该文本消息内容已不可用", 2500, "info");
+                return;
+            }
+            const wasPending = view?.status === "pending";
+            await copyLanTempText(text, wasPending ? "已复制文本消息并记入接收历史" : "已复制文本消息", "文本消息");
+            if (wasPending) acceptLanTempTransfer(plugin as any, id);
+            renderTransfers(true);
+            renderHistory(true);
+            return;
+        }
+        const msgOpenEl = target.closest("[data-temp-msg-open]") as HTMLElement | null;
+        if (msgOpenEl) {
+            const id = String(msgOpenEl.dataset.tempMsgOpen || "");
+            const view = getLanTempTransfer(id) || snapshots.find(t => t.id === id);
+            const text = String(view?.messagePreview || "");
+            if (!isLanTempMessageLink(text)) {
+                showMessage("该消息不是可打开的 http/https 链接", 2500, "info");
+                return;
+            }
+            const wasPending = view?.status === "pending";
+            if (wasPending) acceptLanTempTransfer(plugin as any, id);
+            openExternalUrl(text.trim());
+            showMessage(wasPending ? "已打开链接并记入接收历史" : "已在浏览器打开链接", 2200, "info");
+            renderTransfers(true);
+            renderHistory(true);
+            return;
+        }
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
             const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tempAccept || ""));
@@ -2181,6 +2509,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 }
             }
         } finally {
+            closeLanTempConfirmDialog("cancelSend");
             busy = false;
             controller = null;
             renderSendProgress(true);
@@ -2229,10 +2558,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await executeSend(sendTarget, text);
     });
     cancelBtn.addEventListener("click", () => {
-        if (controller) {
-            controller.abort();
-            showMessage("正在取消发送…", 2000, "info");
-        }
+        if (!controller) return;
+        openLanTempConfirmDialog("cancelSend", {
+            title: "取消发送",
+            content: "要取消当前发送吗？取消后会通知对方，已发送的部分不会继续传输。",
+            confirmText: "取消发送",
+            cancelText: "继续发送",
+        }, () => {
+            if (controller) {
+                controller.abort();
+                showMessage("正在取消发送…", 2000, "info");
+            }
+        });
     });
 
     q<HTMLButtonElement>("#syfe-lantemp-close").addEventListener("click", () => {
