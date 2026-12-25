@@ -54,6 +54,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const conditionedLinkCount = linkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).length;
     const pausedLinkCount = linkStore.links.filter(l => l.paused === true).length;
     const groupedLinkCount = linkStore.links.filter(l => !!l.group).length;
+    const requestLimitLinkCount = linkStore.links.filter(l => l.role === "server" && typeof l.maxRequestKiB === "number").length;
     const states = getLanSyncStates();
     const liveStatus = getLanSyncLiveStatus();
     const agent = lanSyncAgentStatus();
@@ -90,7 +91,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
         `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
-        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）`,
+        `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）· 入站请求预算自定义 ${requestLimitLinkCount} 条（DeviceConfiguration.MaxRequestKiB）`,
+        `- 任务本机文件监听:任务级 FSWatcherEnabled 可用（关闭后不再 fs.watch 本机目录，仍接收对端实时通知；本机改动靠自动同步或定时重扫发现）`,
         "",
         "",
         "## 设备发现",
@@ -139,7 +141,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 分组:${task.group || "未分组"} · 暂停:${task.paused ? "是" : "否"}（参考 Syncthing FolderConfiguration.Group / Paused）`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
-                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
+                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 本机监听:${task.fsWatcherEnabled === false ? "关闭（仅对端实时通知）" : "开启"}（FSWatcherEnabled）· 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}` : "未启动"}`,
@@ -686,6 +688,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             group: l.group || "",
             maxSendKbps: l.maxSendKbps || 0,
             maxRecvKbps: l.maxRecvKbps || 0,
+            maxRequestKiB: l.maxRequestKiB === undefined ? null : l.maxRequestKiB,
         })),
         discovery: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
@@ -706,6 +709,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             group: task.group || "",
             direction: task.direction,
             liveSync: task.liveSync === true,
+            fsWatcherEnabled: task.fsWatcherEnabled !== false,
             autoMinutes: task.autoMinutes,
             rescanIntervalSec: task.rescanIntervalSec,
             pullDelaySec: resolveLanPullDelaySec(task),

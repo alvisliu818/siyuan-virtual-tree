@@ -2336,7 +2336,8 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
     const tasks = parseLanSyncTasks(plugin.config?.lanSyncTasks).map(t => resolveLanSyncTask(plugin.config, t));
     for (const task of tasks) {
         if (!task.liveSync) continue;
-        const needsLocal = task.direction !== "pull";
+        // 参考 Syncthing FolderConfiguration.FSWatcherEnabled：关闭本机文件监听后仍保留对端实时通知与自动/定时重扫
+        const needsLocal = task.direction !== "pull" && task.fsWatcherEnabled !== false;
         const needsRemote = task.direction !== "push";
         const root = liveRootOf(task);
         const live: LiveWatch = {watcher: null, timer: null, suppressUntil: 0, root, failures: 0, nextRetryAt: 0};
@@ -2486,7 +2487,7 @@ export function startLanSyncLiveSync(plugin: PluginWithConfig): void {
                 taskId: task.id,
                 taskName: task.name || task.id,
                 message: "实时监听已启动",
-                detail: `${live.watcher ? "fs.watch" : (live.watchRetryTimer ? "本机监听重连中" : "无本机监听")}${live.remoteTimer ? " + 对端通知" : ""}`,
+                detail: `${live.watcher ? "fs.watch" : (live.watchRetryTimer ? "本机监听重连中" : (task.fsWatcherEnabled === false && task.direction !== "pull" ? "本机监听已关闭" : "无本机监听"))}${live.remoteTimer ? " + 对端通知" : ""}`,
             });
         } else {
             // 双向/推送任务既没有本机 fs.watch 也没有对端轮询/重连安排：无需保留空条目

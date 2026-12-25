@@ -63,7 +63,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanLinkRequestLimitBytes, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -862,6 +862,8 @@ export interface LanSyncTask {
     excludeRules: string;   // 黑名单正则,每行一条(命中即排除,优先于白名单)
     /** 自动同步间隔(分钟;0/空 = 关闭) */
     autoMinutes?: number;
+    /** 实时同步开启时是否监听本机目录变化（参考 Syncthing FSWatcherEnabled；默认开启；关闭后仍接收对端实时通知，本机改动靠自动/定时重扫发现） */
+    fsWatcherEnabled?: boolean;
     /** 本机文件变化后自动同步(桌面端 fs.watch;移动端不生效) */
     liveSync?: boolean;
     /** 本任务单文件上限(空 = 默认:桌面端不限 / 移动端按设置 20/50/100MB) */
@@ -1209,6 +1211,7 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
             excludeRules: t.ignoreSyntax === "glob" ? String(t.excludeRules || "") : effectiveSyncExcludeRules(t.excludeRules),
             ...(t.ignoreSyntax === "glob" ? {ignoreSyntax: "glob" as const} : {}),
             liveSync: t.liveSync !== false,
+            fsWatcherEnabled: t.fsWatcherEnabled !== false,
         })) as LanSyncTask[];
 }
 
@@ -1423,6 +1426,9 @@ let serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(
 // 本插件实例标识：客户端请求带 x-lansync-client-id，服务端把它放进 revision 广播（origin）。
 // 实时监听据此识别「自己写入对端触发的版本回显」，避免多文件推送时误当成对端新改动再补跑一轮。
 export const LAN_SYNC_CLIENT_HEADER = "x-lansync-client-id";
+// 配对链路标识：客户端请求带 x-lansync-link-pair（连接方式的 pairId），
+// 服务端据此把请求归到对应设备链路，应用连接方式级 MaxRequestKiB 入站请求预算。
+export const LAN_SYNC_LINK_PAIR_HEADER = "x-lansync-link-pair";
 const localClientInstanceId = "cli" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 export function lanSyncLocalClientId(): string {
     return localClientInstanceId;
@@ -1771,7 +1777,7 @@ function serverDiskMarginBytes(plugin: any, rootId: string, abs: string): number
 function lanCorsHeaders(): Record<string, string> {
     return {
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token",
+        "Access-Control-Allow-Headers": "Content-Type, x-lansync-token, x-lansync-enc, x-lansync-temp-token, x-lansync-client-id, x-lansync-link-pair",
         "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
         "Access-Control-Allow-Private-Network": "true",
         "Access-Control-Expose-Headers": "x-lansync-total, x-lansync-mtime, x-lansync-offset, x-lansync-size, x-lansync-eof, x-lansync-package-version, x-lansync-package-size, x-lansync-package-name",
@@ -2374,6 +2380,95 @@ export async function lanSyncReferenceEnhancements0505ForTest(): Promise<string>
     });
 }
 
+/** 调试/测试：0.6.507 设备级入站请求预算（Syncthing DeviceConfiguration.MaxRequestKiB）与任务级 FSWatcherEnabled */
+export async function lanSyncReferenceEnhancements0507ForTest(): Promise<string> {
+    const store = parseLanLinks("");
+    const linkDefault = addLink(store, "server", {url: "http://192.168.1.20:39199", token: "req-token-default", port: 39199});
+    const linkCustom = addLink(store, "server", {url: "http://peer-custom-0507.test:39199", token: "req-token-custom", port: 39199, maxRequestKiB: 1});
+    const linkUnlimited = addLink(store, "server", {url: "http://192.168.1.22:39199", token: "req-token-unlimited", port: 39199, maxRequestKiB: -1});
+    addLink(store, "agent", {url: "http://peer-custom-0507.test:39199", token: "req-token-custom", port: 39199});
+    const config = {lanLinks: serializeLanLinks(store), lanSyncMaxConcurrentIncomingMb: 32};
+    const parsed = parseLanLinks(config.lanLinks);
+    const parsedDefault = parsed.links.find(l => l.id === linkDefault.id);
+    const parsedCustom = parsed.links.find(l => l.id === linkCustom.id);
+    const parsedUnlimited = parsed.links.find(l => l.id === linkUnlimited.id);
+    const effective = {
+        default: resolveLanLinkRequestLimitBytes(config, linkDefault.pairId),
+        custom: resolveLanLinkRequestLimitBytes(config, linkCustom.pairId),
+        unlimited: resolveLanLinkRequestLimitBytes(config, linkUnlimited.pairId),
+        unknown: resolveLanLinkRequestLimitBytes(config, "pair-not-exist"),
+    };
+    const tasks = parseLanSyncTasks(JSON.stringify([
+        {id: "t-default", name: "默认", localRoot: "E:/tmp/a", remoteUrl: "http://127.0.0.1:39199", remoteRootId: "r"},
+        {id: "t-off", name: "关监听", localRoot: "E:/tmp/b", remoteUrl: "http://127.0.0.1:39199", remoteRootId: "r", fsWatcherEnabled: false},
+    ]));
+    const fsWatcherDefault = tasks.find(t => t.id === "t-default")?.fsWatcherEnabled === true;
+    const fsWatcherOff = tasks.find(t => t.id === "t-off")?.fsWatcherEnabled === false;
+    const matchedPair = matchingLanLinksForTask(config, {remoteUrl: "http://peer-custom-0507.test:39199", remoteRootId: "r-0507"}, true)[0]?.pairId === linkCustom.pairId;
+
+    // 入站预算调度：同配对链路 1 KiB 配额下第二条排队，但其他配对（默认 32 MiB）不被队首阻塞
+    const plugin = {config};
+    const fakeRes = () => {
+        const listeners: Record<string, Array<() => void>> = {};
+        return {
+            once(ev: string, fn: () => void): void {
+                (listeners[ev] ||= []).push(fn);
+            },
+            off(ev: string, fn: () => void): void {
+                const arr = listeners[ev];
+                if (!arr) return;
+                const i = arr.indexOf(fn);
+                if (i >= 0) arr.splice(i, 1);
+            },
+            emit(ev: string): void {
+                const arr = (listeners[ev] || []).splice(0);
+                for (const fn of arr) {
+                    try { fn(); } catch { /* 忽略测试回调异常 */ }
+                }
+            },
+        };
+    };
+    resetLanIncomingRequestBudgetDebug();
+    const res1 = fakeRes(), res2 = fakeRes(), resOther = fakeRes();
+    const p1 = acquireLanIncomingRequestBudget(plugin, res1, 1024, linkCustom.pairId);
+    const p2 = acquireLanIncomingRequestBudget(plugin, res2, 1024, linkCustom.pairId);
+    const pOther = acquireLanIncomingRequestBudget(plugin, resOther, 1024, linkDefault.pairId);
+    const firstOk = await p1;
+    const otherOk = await pOther;
+    let secondSettled = false;
+    void p2.then(() => { secondSettled = true; });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    const secondBlockedWhileSamePairBusy = !secondSettled;
+    const debugBusy = getLanIncomingRequestBudgetDebug();
+    res1.emit("finish");
+    const secondOk = await p2;
+    const debugAfterRelease = getLanIncomingRequestBudgetDebug();
+    res2.emit("finish");
+    resOther.emit("finish");
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const debugDone = getLanIncomingRequestBudgetDebug();
+    return JSON.stringify({
+        parsed: {
+            defaultUndefined: parsedDefault?.maxRequestKiB === undefined,
+            custom: parsedCustom?.maxRequestKiB === 1,
+            unlimited: parsedUnlimited?.maxRequestKiB === -1,
+        },
+        effective,
+        matchedPair,
+        fsWatcherDefault,
+        fsWatcherOff,
+        budget: {
+            firstOk,
+            otherOk,
+            secondBlockedWhileSamePairBusy,
+            secondOk,
+            debugBusy,
+            debugAfterRelease,
+            debugDone,
+        },
+    });
+}
+
 /**
  * 原生文件系统重命名（不覆盖已有目标）：
  * - 目标不存在：直接 rename，连同父目录按需创建；
@@ -2624,63 +2719,106 @@ interface LanIncomingBudgetWaiter {
     res: any;
     resolve: (ok: boolean) => void;
     cleanup: () => void;
+    /** 设备/连接方式级预算键（连接方式 pairId）；为空表示只受全局容量约束 */
+    deviceKey?: string;
+    /** 设备/连接方式级预算字节数（参考 Syncthing DeviceConfiguration.MaxRequestKiB） */
+    deviceCap?: number;
 }
 let lanIncomingBudgetUsed = 0;
 let lanIncomingBudgetQueue: LanIncomingBudgetWaiter[] = [];
 let lanIncomingBudgetCapacity = 0;
-const lanIncomingBudgetStats = {maxUsedBytes: 0, queuedTotal: 0, peakQueued: 0, closedWhileQueued: 0};
+const lanIncomingBudgetUsedByDevice = new Map<string, number>();
+const lanIncomingBudgetDeviceCaps = new Map<string, number>();
+const lanIncomingBudgetStats = {
+    maxUsedBytes: 0,
+    queuedTotal: 0,
+    peakQueued: 0,
+    closedWhileQueued: 0,
+    deviceQueuedTotal: 0,
+    devicePeakQueued: 0,
+};
 
-function lanIncomingBudgetStart(need: number, res: any): void {
+function lanIncomingBudgetStart(need: number, res: any, deviceKey = "", deviceCap = 0): void {
     lanIncomingBudgetUsed += need;
     if (lanIncomingBudgetUsed > lanIncomingBudgetStats.maxUsedBytes) {
         lanIncomingBudgetStats.maxUsedBytes = lanIncomingBudgetUsed;
+    }
+    if (deviceKey && deviceCap > 0) {
+        lanIncomingBudgetDeviceCaps.set(deviceKey, deviceCap);
+        lanIncomingBudgetUsedByDevice.set(deviceKey, (lanIncomingBudgetUsedByDevice.get(deviceKey) || 0) + need);
     }
     let released = false;
     const release = (): void => {
         if (released) return;
         released = true;
         lanIncomingBudgetUsed = Math.max(0, lanIncomingBudgetUsed - need);
+        if (deviceKey && deviceCap > 0) {
+            const left = Math.max(0, (lanIncomingBudgetUsedByDevice.get(deviceKey) || 0) - need);
+            if (left <= 0) lanIncomingBudgetUsedByDevice.delete(deviceKey);
+            else lanIncomingBudgetUsedByDevice.set(deviceKey, left);
+        }
         lanIncomingBudgetDrain();
     };
     res.once?.("finish", release);
     res.once?.("close", release);
 }
 
-function lanIncomingBudgetDrain(): void {
+function lanIncomingBudgetWaiterFits(waiter: LanIncomingBudgetWaiter): boolean {
     const cap = lanIncomingBudgetCapacity;
+    if (cap > 0 && lanIncomingBudgetUsed + waiter.need > cap) return false;
+    if (waiter.deviceKey && waiter.deviceCap && waiter.deviceCap > 0) {
+        const usedDevice = lanIncomingBudgetUsedByDevice.get(waiter.deviceKey) || 0;
+        if (usedDevice + waiter.need > waiter.deviceCap) return false;
+    }
+    return true;
+}
+
+function lanIncomingBudgetDrain(): void {
     while (lanIncomingBudgetQueue.length) {
-        const head = lanIncomingBudgetQueue[0];
-        if (cap > 0 && lanIncomingBudgetUsed + head.need > cap) break;
-        lanIncomingBudgetQueue.shift();
-        head.cleanup();
-        lanIncomingBudgetStart(head.need, head.res);
-        head.resolve(true);
+        // 队列不要求严格 FIFO：队首被某个设备预算挡住时，让后面其他设备/无设备限制的请求先通过，避免整体饿死
+        const idx = lanIncomingBudgetQueue.findIndex(lanIncomingBudgetWaiterFits);
+        if (idx < 0) break;
+        const waiter = lanIncomingBudgetQueue.splice(idx, 1)[0];
+        waiter.cleanup();
+        lanIncomingBudgetStart(waiter.need, waiter.res, waiter.deviceKey || "", waiter.deviceCap || 0);
+        waiter.resolve(true);
     }
 }
 
 /**
- * 为本条入站请求预留数据量预算；超过当前并发上限时排队，响应结束/断开后释放。
- * 单条请求重量会被钳到容量上限，避免大请求永远等不到足够预算而死锁。
+ * 为本条入站请求预留数据量预算；超过全局容量或对应设备/连接方式预算时排队，响应结束/断开后释放。
+ * 单条请求重量会被钳到各限制上限，避免大请求永远等不到足够预算而死锁。
+ * 参考 Syncthing：全局 globalRequestLimiter + 设备级 deviceRequestLimiter（DeviceConfiguration.MaxRequestKiB）。
  */
-async function acquireLanIncomingRequestBudget(plugin: any, res: any, expectedBytes: number): Promise<boolean> {
+async function acquireLanIncomingRequestBudget(plugin: any, res: any, expectedBytes: number, devicePairId = ""): Promise<boolean> {
     const cap = resolveLanSyncMaxConcurrentIncomingBytes(plugin?.config?.lanSyncMaxConcurrentIncomingMb);
     lanIncomingBudgetCapacity = cap;
-    if (cap <= 0) {
+    const pairId = String(devicePairId || "").trim();
+    const deviceCap = pairId ? resolveLanLinkRequestLimitBytes(plugin?.config, pairId) : 0;
+    if (pairId && deviceCap > 0) lanIncomingBudgetDeviceCaps.set(pairId, deviceCap);
+    const limits = [cap, deviceCap].filter(n => n > 0);
+    if (!limits.length) {
         lanIncomingBudgetDrain();
         return true;
     }
+    const maxAllowed = Math.min(...limits);
     const rawNeed = Number.isFinite(expectedBytes) && expectedBytes > 0 ? Math.ceil(expectedBytes) : CHUNK_BYTES;
-    const need = Math.min(cap, Math.max(1, rawNeed));
-    if (!lanIncomingBudgetQueue.length && lanIncomingBudgetUsed + need <= cap) {
-        lanIncomingBudgetStart(need, res);
+    const need = Math.min(maxAllowed, Math.max(1, rawNeed));
+    const fitsNow = (cap <= 0 || lanIncomingBudgetUsed + need <= cap)
+        && (!pairId || deviceCap <= 0 || (lanIncomingBudgetUsedByDevice.get(pairId) || 0) + need <= deviceCap);
+    if (!lanIncomingBudgetQueue.length && fitsNow) {
+        lanIncomingBudgetStart(need, res, pairId, deviceCap);
         return true;
     }
     lanIncomingBudgetStats.queuedTotal += 1;
+    if (deviceCap > 0) lanIncomingBudgetStats.deviceQueuedTotal += 1;
     return await new Promise<boolean>(resolve => {
         let settled = false;
         const waiter: LanIncomingBudgetWaiter = {
             need,
             res,
+            deviceKey: deviceCap > 0 ? pairId : undefined,
+            deviceCap: deviceCap > 0 ? deviceCap : undefined,
             resolve: (ok: boolean): void => {
                 if (settled) return;
                 settled = true;
@@ -2705,6 +2843,10 @@ async function acquireLanIncomingRequestBudget(plugin: any, res: any, expectedBy
         res.once?.("finish", onClose);
         lanIncomingBudgetQueue.push(waiter);
         lanIncomingBudgetStats.peakQueued = Math.max(lanIncomingBudgetStats.peakQueued, lanIncomingBudgetQueue.length);
+        lanIncomingBudgetStats.devicePeakQueued = Math.max(
+            lanIncomingBudgetStats.devicePeakQueued,
+            lanIncomingBudgetQueue.filter(w => !!w.deviceCap).length,
+        );
         lanIncomingBudgetDrain();
     });
 }
@@ -2717,12 +2859,20 @@ export function getLanIncomingRequestBudgetDebug(): {
     queuedTotal: number;
     peakQueued: number;
     closedWhileQueued: number;
+    deviceQueuedTotal: number;
+    devicePeakQueued: number;
+    deviceLimits: Array<{pairId: string; capacityBytes: number; usedBytes: number}>;
 } {
     return {
         capacityBytes: lanIncomingBudgetCapacity,
         usedBytes: lanIncomingBudgetUsed,
         queued: lanIncomingBudgetQueue.length,
         ...lanIncomingBudgetStats,
+        deviceLimits: Array.from(lanIncomingBudgetDeviceCaps.entries()).map(([pairId, capacityBytes]) => ({
+            pairId,
+            capacityBytes,
+            usedBytes: lanIncomingBudgetUsedByDevice.get(pairId) || 0,
+        })),
     };
 }
 
@@ -2731,6 +2881,8 @@ export function resetLanIncomingRequestBudgetDebug(): void {
     lanIncomingBudgetStats.queuedTotal = 0;
     lanIncomingBudgetStats.peakQueued = lanIncomingBudgetQueue.length;
     lanIncomingBudgetStats.closedWhileQueued = 0;
+    lanIncomingBudgetStats.deviceQueuedTotal = 0;
+    lanIncomingBudgetStats.devicePeakQueued = lanIncomingBudgetQueue.filter(w => !!w.deviceCap).length;
 }
 
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
@@ -2764,6 +2916,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         return;
     }
     const clientOrigin = String(req.headers[LAN_SYNC_CLIENT_HEADER] || "").trim();
+    const incomingLinkPair = String(req.headers[LAN_SYNC_LINK_PAIR_HEADER] || "").trim();
     // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
     if (pathname === "/api/lan-sync/plugin-package" && req.method === "GET") {
         try {
@@ -2999,7 +3152,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
-        if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(query.get("length")) || CHUNK_BYTES))) return;
+        if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(query.get("length")) || CHUNK_BYTES, incomingLinkPair))) return;
         try {
             const nreq = reqNode();
             const f = nreq("fs");
@@ -3096,7 +3249,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             json(res, 400, {error: "参数无效"});
             return;
         }
-        if (!(await acquireLanIncomingRequestBudget(plugin, res, query.has("offset") ? (Number(query.get("length")) || CHUNK_BYTES) : CHUNK_BYTES))) return;
+        if (!(await acquireLanIncomingRequestBudget(plugin, res, query.has("offset") ? (Number(query.get("length")) || CHUNK_BYTES) : CHUNK_BYTES, incomingLinkPair))) return;
         try {
             const nreq = reqNode();
             const f = nreq("fs");
@@ -3215,7 +3368,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "参数无效"});
                 return;
             }
-            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES))) return;
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
             const mtimeMs = Number(query.get("mtimeMs")) || 0;
             const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
             const nreq = reqNode();
@@ -3278,7 +3431,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     }
     if (pathname === "/api/lan-sync/write" && req.method === "POST") {
         try {
-            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES))) return;
+            if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
             const body = await readJsonBody(req, res);
             if (body.offset !== undefined && body.offset !== null && findAgentForRoot(String(body.rootId || ""))) {
                 json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
@@ -3963,9 +4116,18 @@ export function isLanSyncServerRunning(): boolean {
 // ===== 客户端(对端 HTTP 调用) =====
 
 function remoteHeaders(task: LanSyncTask): Record<string, string> {
+    let pairId = "";
+    try {
+        const config = (window as any)?.syfePlugin?.config;
+        if (config) {
+            const links = matchingLanLinksForTask(config, task, true);
+            pairId = links.find(l => l.pairId)?.pairId || "";
+        }
+    } catch { /* 取不到配置时按未配对请求，服务端只走全局请求预算 */ }
     return {
         "x-lansync-token": task.remoteToken || (window as any).syfePlugin?.config?.lanSyncToken || "",
         [LAN_SYNC_CLIENT_HEADER]: localClientInstanceId,
+        [LAN_SYNC_LINK_PAIR_HEADER]: pairId,
     };
 }
 

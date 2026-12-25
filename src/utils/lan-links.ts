@@ -39,6 +39,37 @@ export function normalizeLanLinkRateLimit(raw: unknown): number | undefined {
     return Math.min(1000000, Math.max(1, Math.floor(n)));
 }
 
+/** 设备级入站请求预算默认值（参考 Syncthing defaultPullerPendingKiB = 2 * MaxBlockSize = 32768 KiB） */
+export const LAN_LINK_REQUEST_DEFAULT_KIB = 32768;
+
+/**
+ * 连接方式（设备）级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB）：
+ * 空 / 0 = 使用默认 32768 KiB；负数（-1）= 不限；正数 = 自定义 KiB（上限 1048576）。
+ */
+export function normalizeLanLinkRequestLimitKiB(raw: unknown): number | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n === 0) return undefined;
+    if (n < 0) return -1;
+    return Math.min(1048576, Math.max(1, Math.floor(n)));
+}
+
+/** 解析连接方式（设备）级入站请求预算字节数；仅当本端存在同配对 server 链路时生效，无链路返回 0（不额外限制） */
+export function resolveLanLinkRequestLimitBytes(config: any, pairId: string): number {
+    const id = String(pairId || "").trim();
+    if (!id) return 0;
+    const store = parseLanLinks(config?.lanLinks);
+    const links = store.links.filter(l => l.role === "server" && l.pairId === id);
+    if (!links.length) return 0;
+    let bestKib = Number.POSITIVE_INFINITY;
+    for (const link of links) {
+        if (link.maxRequestKiB === -1) continue;
+        const kib = link.maxRequestKiB && link.maxRequestKiB > 0 ? link.maxRequestKiB : LAN_LINK_REQUEST_DEFAULT_KIB;
+        if (kib < bestKib) bestKib = kib;
+    }
+    return Number.isFinite(bestKib) ? bestKib * 1024 : 0;
+}
+
 function normalizeLinkConditions(raw: any): LanLinkConditions | undefined {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
     const power = raw.powerSource === "charger" || raw.powerSource === "battery" ? raw.powerSource : "any";
@@ -86,6 +117,8 @@ export interface LanLink {
     maxSendKbps?: number;
     /** 设备/连接方式级接收限速 KB/s（参考 Syncthing DeviceConfiguration.MaxRecvKbps；空/0 = 不限） */
     maxRecvKbps?: number;
+    /** 设备/连接方式级最大并发入站请求预算 KiB（参考 Syncthing DeviceConfiguration.MaxRequestKiB；空/0=默认 32768，-1=不限，正数自定义） */
+    maxRequestKiB?: number;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
     conditions?: LanLinkConditions;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
@@ -219,6 +252,7 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             group: normalizeLanGroupName(l.group),
             maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
             maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
+            maxRequestKiB: normalizeLanLinkRequestLimitKiB(l.maxRequestKiB),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -260,6 +294,7 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         group: normalizeLanGroupName(init.group),
         maxSendKbps: normalizeLanLinkRateLimit(init.maxSendKbps),
         maxRecvKbps: normalizeLanLinkRateLimit(init.maxRecvKbps),
+        maxRequestKiB: normalizeLanLinkRequestLimitKiB(init.maxRequestKiB),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };

@@ -134,6 +134,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                     <input id="syfe-ls-live" type="checkbox" checked />
                                     本机或对端变化后自动同步（默认开启；桌面端开启后自动轮询自动关闭；移动端为对端实时推送）
                                 </label>
+                                <label class="syfe-lansync__check" title="参考 Syncthing FSWatcherEnabled：关闭后不再用 fs.watch 监听本机目录变化，仍接收对端实时通知；本机改动由自动同步间隔或定时重扫发现（移动端无本机监听）">
+                                    <input id="syfe-ls-fswatch" type="checkbox" checked />
+                                    监听本机目录变化（关闭后仍接收对端实时通知，本机改动靠自动同步或定时重扫）
+                                </label>
                             </div>
                             <div class="syfe-gitrepo__field">
                                 <span>实时协作</span>
@@ -431,6 +435,8 @@ export function openLanSyncDialog(plugin: any): Dialog {
     const syncAutoFieldState = (): void => {
         const live = inputOf("#syfe-ls-live") as HTMLInputElement;
         const auto = inputOf("#syfe-ls-auto") as HTMLInputElement;
+        const watcher = inputOf("#syfe-ls-fswatch") as HTMLInputElement;
+        const direction = (q("#syfe-ls-dir") as HTMLSelectElement)?.value || "both";
         const suspended = live.checked && !mobile;
         if (suspended) {
             if (auto.dataset.liveBackup === undefined) auto.dataset.liveBackup = auto.value;
@@ -442,9 +448,17 @@ export function openLanSyncDialog(plugin: any): Dialog {
             auto.placeholder = "0 = 跟随全局(默认 1 分钟);单位分钟";
         }
         auto.disabled = suspended;
+        // 本机文件监听只在桌面端、实时同步开启且不是仅拉取任务时可配置
+        const watcherUsable = live.checked && !mobile && direction !== "pull";
+        watcher.disabled = !watcherUsable;
+        const watcherLabel = watcher.closest("label") as HTMLElement | null;
+        if (watcherLabel) watcherLabel.style.opacity = watcherUsable ? "" : "0.55";
     };
     q("#syfe-ls-live").addEventListener("change", syncAutoFieldState);
-    q("#syfe-ls-dir").addEventListener("change", () => refreshRunButtons());
+    q("#syfe-ls-dir").addEventListener("change", () => {
+        syncAutoFieldState();
+        refreshRunButtons();
+    });
 
     const refreshRunButtons = (): void => {
         const st = currentId ? getLanSyncState(currentId) : undefined;
@@ -506,6 +520,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         autoInput.value = t ? String(t.autoMinutes || 0) : "";
         // 实时同步默认开启:新建任务直接勾选;旧任务字段缺省也视为开启,只有显式关闭才是未勾选。
         inputOf("#syfe-ls-live").checked = t ? t.liveSync !== false : true;
+        inputOf("#syfe-ls-fswatch").checked = t ? t.fsWatcherEnabled !== false : true;
         syncAutoFieldState();
         inputOf("#syfe-ls-collab").checked = t?.collab === true;
         inputOf("#syfe-ls-encrypt").checked = t?.encrypt === true;
@@ -655,6 +670,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             // 实时同步开启时输入框被暂存清空,保存时保留原间隔,关掉实时同步后还能恢复。
             autoMinutes: Math.max(0, Math.floor(Number(inputOf("#syfe-ls-auto").value || inputOf("#syfe-ls-auto").dataset.liveBackup || "") || 0)),
             liveSync: inputOf("#syfe-ls-live").checked,
+            fsWatcherEnabled: inputOf("#syfe-ls-fswatch").checked,
             collab: inputOf("#syfe-ls-collab").checked || undefined,
             encrypt: inputOf("#syfe-ls-encrypt").checked || undefined,
             mirrorDeletes: inputOf("#syfe-ls-mirror-deletes").checked || undefined,
