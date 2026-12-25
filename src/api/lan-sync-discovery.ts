@@ -1159,6 +1159,76 @@ export interface LanDiscoveryDeviceRecord {
 const LAN_DISCOVERY_MAX_LOGS = 100;
 const LAN_DISCOVERY_MAX_DEVICES = 200;
 const LAN_DISCOVERY_MAX_CHANNELS = 16;
+
+// ===== 发现调试日志（参考 LocalSend discovery_logs_provider.dart / discovery_debug_page.dart） =====
+// 会话内存环形缓冲（最多 200 条，不落盘）：记录发现服务启动/停止、组播监听、设备公告、/register 请求与主动公告等；
+// 界面显示与复制均按新 → 旧排序，行格式 [HH:mm:ss] 文本；结构化发现记录（每设备通道/日志）仍由 discoveryRecords 维护。
+
+export interface LanDiscoveryDebugLogEntry {
+    timestamp: number;
+    text: string;
+}
+
+export const LAN_DISCOVERY_DEBUG_LOG_MAX = 200;
+const discoveryDebugLogs: LanDiscoveryDebugLogEntry[] = [];
+
+function padDiscoveryLogTimePart(n: number): string {
+    return String(n).padStart(2, "0");
+}
+
+/** 发现调试日志时间戳：本地时间 HH:mm:ss（参考 LocalSend DateFormat.Hms）。 */
+export function formatLanDiscoveryDebugLogTime(timestamp: number): string {
+    const ts = Number(timestamp) > 0 ? Number(timestamp) : Date.now();
+    const d = new Date(ts);
+    return `${padDiscoveryLogTimePart(d.getHours())}:${padDiscoveryLogTimePart(d.getMinutes())}:${padDiscoveryLogTimePart(d.getSeconds())}`;
+}
+
+export function recordLanDiscoveryDebugLog(text: string): void {
+    const clean = String(text ?? "").replace(/\s+/g, " ").trim().slice(0, 500);
+    if (!clean) return;
+    const now = Date.now();
+    const last = discoveryDebugLogs[discoveryDebugLogs.length - 1];
+    if (last && last.text === clean && now - last.timestamp < 500) {
+        last.timestamp = now;
+        return;
+    }
+    discoveryDebugLogs.push({timestamp: now, text: clean});
+    if (discoveryDebugLogs.length > LAN_DISCOVERY_DEBUG_LOG_MAX) {
+        discoveryDebugLogs.splice(0, discoveryDebugLogs.length - LAN_DISCOVERY_DEBUG_LOG_MAX);
+    }
+}
+
+/** 读取发现调试日志（按时间正序旧 → 新返回副本；界面展示/复制时反转）。 */
+export function listLanDiscoveryDebugLogs(): LanDiscoveryDebugLogEntry[] {
+    return discoveryDebugLogs.map(entry => ({...entry}));
+}
+
+export function getLanDiscoveryDebugLogCount(): number {
+    return discoveryDebugLogs.length;
+}
+
+export function clearLanDiscoveryDebugLogs(): number {
+    const n = discoveryDebugLogs.length;
+    discoveryDebugLogs.length = 0;
+    return n;
+}
+
+export function resetLanDiscoveryDebugLogsForTest(): void {
+    discoveryDebugLogs.length = 0;
+}
+
+/** 单行格式：[HH:mm:ss] 文本（参考 LocalSend DiscoveryDebugPage 前缀格式）。 */
+export function formatLanDiscoveryDebugLogLine(entry: Pick<LanDiscoveryDebugLogEntry, "timestamp" | "text"> | null | undefined): string {
+    if (!entry) return "";
+    return `[${formatLanDiscoveryDebugLogTime(Number(entry.timestamp) || 0)}] ${String(entry.text || "").replace(/\s+/g, " ").trim()}`;
+}
+
+/** 复制全部格式：每行一条，按传入顺序（空行忽略）。 */
+export function formatLanDiscoveryDebugLogsForCopy(entries?: LanDiscoveryDebugLogEntry[] | null): string {
+    const list = Array.isArray(entries) ? entries : discoveryDebugLogs;
+    return list.map(entry => formatLanDiscoveryDebugLogLine(entry)).filter(Boolean).join("\n");
+}
+
 const discoveryRecords = new Map<string, LanDiscoveryDeviceRecord>();
 
 function normalizeDiscoveryChannelProtocol(raw: unknown): LanDiscoveryChannelProtocol {
@@ -2359,6 +2429,7 @@ function onLocalSendMessage(msg: Uint8Array, rinfo: {address?: string}): void {
     const prev = localSendPeers.get(peer.deviceId);
     localSendPeers.set(peer.deviceId, peer);
     if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
+        recordLanDiscoveryDebugLog(`[组播] 发现第三方互传设备 ${peer.name} ${peer.address}:${peer.port}`);
         recordLanVerbose("discovery", `发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
             model: peer.deviceModel || "",
@@ -2435,6 +2506,9 @@ export function observeLocalSendRegisterPeer(probe: {
     }
     localSendPeers.set(peerId, peer);
     if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name || prev.lastSeen + 5000 < peer.lastSeen) {
+        if (!prev || prev.address !== peer.address || prev.port !== peer.port || prev.name !== peer.name) {
+            recordLanDiscoveryDebugLog(`[探测] 发现第三方互传设备 ${peer.name} ${peer.address}:${peer.port}`);
+        }
         recordLanVerbose("discovery", `HTTP 探测发现 LocalSend 设备 ${peer.name} ${peer.address}:${peer.port}`, {
             version: peer.version || "",
             model: peer.deviceModel || "",
@@ -2557,12 +2631,14 @@ function startLocalSendListener(dgram: any): void {
             }
             localSendJoined = joined;
             localSendReady = true;
+            recordLanDiscoveryDebugLog(`第三方互传组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}（加入 ${joined} 个网卡）`);
             recordLanVerbose("discovery", `LocalSend 组播发现已监听 ${group}:${LOCALSEND_MULTICAST_PORT}`, {joined});
             scheduleLocalSendAnnouncementBurst();
         });
     } catch (e) {
         localSendError = String((e as Error)?.message || e).slice(0, 200);
         localSendSocket = null;
+        recordLanDiscoveryDebugLog(`第三方互传组播发现启动失败：${localSendError}`);
         recordLanVerbose("discovery", `LocalSend 组播发现启动失败: ${localSendError}`);
     }
     startLocalSendV6Listener(dgram);
@@ -2624,8 +2700,12 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             address: peer.address,
             port: peer.port,
         });
+        const prevPeer = peers.get(peer.deviceId);
         peers.set(peer.deviceId, peer);
         rememberRecentPeer(peer);
+        if (!prevPeer || prevPeer.address !== peer.address || prevPeer.port !== peer.port || prevPeer.name !== peer.name) {
+            recordLanDiscoveryDebugLog(`[组播] 发现设备 ${peer.name} ${peer.address}:${peer.port}`);
+        }
         recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${peerAddress}:${data.port || 0}`, {
             roots: roots.length,
             temp: tempEnabled,
@@ -2709,6 +2789,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
             }
             multicastJoined = joined;
             multicastReady = true;
+            recordLanDiscoveryDebugLog(`IPv6 组播发现已监听 ${settings.multicastGroup}:${settings.multicastPort}（加入 ${joined} 个网卡）`);
             recordLanVerbose("discovery", `IPv6 组播发现已监听 ${settings.multicastGroup}:${settings.multicastPort}`, {
                 joined,
                 interfaces: entries.map(entry => entry.name),
@@ -2718,6 +2799,7 @@ function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): vo
     } catch (e) {
         multicastError = String((e as Error)?.message || e);
         noteLanSystemError("设备发现", `IPv6 组播：${multicastError}`);
+        recordLanDiscoveryDebugLog(`IPv6 组播发现启动失败：${multicastError}`);
         console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播启动失败:", multicastError);
     }
 }
@@ -2773,6 +2855,7 @@ export function startLanDiscovery(plugin: any): boolean {
             starting = false;
             started = true;
             ipv4Error = "";
+            recordLanDiscoveryDebugLog(`发现服务已启动（UDP ${settings.port}，广播间隔 ${settings.intervalSec} 秒）`);
             try {
                 sock.setBroadcast(true);
             } catch {
@@ -2792,8 +2875,10 @@ export function startLanDiscovery(plugin: any): boolean {
         return true;
     } catch (e) {
         starting = false;
-        ipv4Error = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 240);
+        const message = String((e as Error)?.message || e).replace(/\s+/g, " ").slice(0, 240);
+        ipv4Error = message;
         noteLanSystemError("设备发现", `IPv4 广播：${ipv4Error}`);
+        recordLanDiscoveryDebugLog(`发现服务启动失败：${ipv4Error}`);
         console.warn("[siyuan-file-editor] 局域网发现启动失败:", (e as Error)?.message || e);
         return false;
     }
@@ -2931,6 +3016,8 @@ export function setLanDiscoveryAdvertise(port: number): void {
 }
 
 export function stopLanDiscovery(): void {
+    const wasActive = started || starting || !!socket || !!socket6 || !!localSendSocket;
+    const prevPort = boundPort;
     if (broadcastTimer) {
         clearInterval(broadcastTimer);
         broadcastTimer = null;
@@ -2969,6 +3056,7 @@ export function stopLanDiscovery(): void {
     stopLocalSendListener();
     reportedErrors.clear();
     pluginRef = null;
+    if (wasActive) recordLanDiscoveryDebugLog(`发现服务已停止（UDP ${prevPort}）`);
 }
 
 /** 本机服务端当前已接入的移动端临时接收者：本机 UDP 广播不会回环给自己，直接合成进附近设备。 */
@@ -3001,6 +3089,76 @@ export function listLanPeers(): LanPeer[] {
 export function clearLanPeers(): void {
     peers.clear();
     localSendPeers.clear();
+}
+
+// ===== 发现缓存快照（参考 Syncthing /rest/system/discovery） =====
+// 将当前在线设备（UDP 广播 / 第三方互传组播 / 探测）与结构化发现记录按设备 ID 合并成
+// {deviceId, addresses[], lastSeen} 形态的只读缓存，用于调试窗口、诊断报告与支持包；不落盘、不放令牌。
+
+export interface LanDiscoveryCacheEntry {
+    deviceId: string;
+    name: string;
+    protocol: "syfe" | "thirdparty";
+    addresses: string[];
+    lastSeen: number;
+}
+
+export function buildLanDiscoveryCacheSnapshot(): LanDiscoveryCacheEntry[] {
+    const map = new Map<string, LanDiscoveryCacheEntry>();
+    // 对外快照采用中性协议名与设备 ID 前缀，避免界面/支持包出现第三方客户端品牌字样。
+    const neutralDeviceId = (raw: string): string => {
+        const id = String(raw || "").trim();
+        return /^localsend:/i.test(id) ? `thirdparty:${id.slice(10)}` : id;
+    };
+    const ensure = (deviceId: string, name: string, protocol: "syfe" | "thirdparty", lastSeen: number): LanDiscoveryCacheEntry => {
+        const id = neutralDeviceId(deviceId);
+        let entry = map.get(id);
+        if (!entry) {
+            entry = {
+                deviceId: id,
+                name: String(name || "未知设备").slice(0, 120),
+                protocol,
+                addresses: [],
+                lastSeen: Math.max(0, Number(lastSeen) || 0),
+            };
+            map.set(id, entry);
+        } else {
+            if ((!entry.name || entry.name === "未知设备") && name) entry.name = String(name).slice(0, 120);
+            if (entry.protocol !== "thirdparty" && protocol === "thirdparty") entry.protocol = "thirdparty";
+            entry.lastSeen = Math.max(entry.lastSeen, Math.max(0, Number(lastSeen) || 0));
+        }
+        return entry;
+    };
+    const addAddress = (entry: LanDiscoveryCacheEntry, address: string): void => {
+        const clean = String(address || "").trim();
+        if (!clean) return;
+        if (!entry.addresses.includes(clean)) entry.addresses.push(clean);
+    };
+    for (const peer of listLanPeers()) {
+        const id = String(peer.deviceId || "").trim();
+        // localAgent 为服务端内存合成的本机移动端接收者，不是网络发现缓存；经转发 agent 的 deviceId 含冒号但来自 UDP 公告，保留。
+        if (!id || id.startsWith("localagent:")) continue;
+        const protocol: "syfe" | "thirdparty" = peer.protocol === "localsend" ? "thirdparty" : "syfe";
+        const entry = ensure(id, peer.name, protocol, peer.lastSeen);
+        if (peer.port > 0 && peer.address) {
+            const scheme = protocol === "thirdparty" ? (peer.tls ? "https" : "http") : "http";
+            addAddress(entry, `${scheme}://${formatLanHostForUrl(peer.address)}:${peer.port}`);
+        }
+    }
+    for (const record of discoveryRecords.values()) {
+        const lastSeen = Math.max(
+            Number(record.lastUpdatedAt) || 0,
+            Number(record.firstSeenAt) || 0,
+            ...record.channels.map(c => Math.max(Number(c.lastConfirmedAt) || 0, Number(c.outboundAt) || 0, Number(c.inboundAt) || 0)),
+        );
+        if (!record.deviceId || lastSeen <= 0) continue;
+        const protocol: "syfe" | "thirdparty" = record.protocol === "localsend" ? "thirdparty" : "syfe";
+        const entry = ensure(record.deviceId, record.alias, protocol, lastSeen);
+        for (const channel of record.channels) {
+            addAddress(entry, discoveryChannelKey(channel));
+        }
+    }
+    return Array.from(map.values()).sort((a, b) => b.lastSeen - a.lastSeen);
 }
 
 export function lanDiscoverySupported(): boolean {
@@ -3038,6 +3196,51 @@ export function refreshLanDiscovery(): void {
     }
     broadcast();
     if (localSendSocket && wantLocalSend) scheduleLocalSendAnnouncementBurst();
+}
+
+export interface LanDiscoveryAnnounceResult {
+    ok: boolean;
+    ipv4: boolean;
+    ipv6: boolean;
+    localSend: boolean;
+    message: string;
+}
+
+/**
+ * 立即主动公告（参考 LocalSend DiscoveryDebugPage 的 Announce 按钮）：
+ * 不等广播周期/公告突发定时器，立即发送一次 IPv4 广播、IPv6 组播与第三方互传组播公告，
+ * 并把结果写入发现调试日志。移动端/无发现端口/发现未启动时返回原因且不抛错。
+ */
+export function announceLanDiscoveryNow(): LanDiscoveryAnnounceResult {
+    if (isMobileFrontend() || !getNativeRequire()) {
+        const message = "当前环境不支持主动公告（需要思源桌面端）";
+        recordLanDiscoveryDebugLog(`主动公告跳过：${message}`);
+        return {ok: false, ipv4: false, ipv6: false, localSend: false, message};
+    }
+    if (advertisePort <= 0) {
+        const message = "当前没有可公告的服务端口，请先启动局域网同步或临时接收";
+        recordLanDiscoveryDebugLog(`主动公告跳过：${message}`);
+        return {ok: false, ipv4: false, ipv6: false, localSend: false, message};
+    }
+    const ipv4 = !!(socket && started);
+    const ipv6 = !!(socket6 && multicastReady);
+    const localSend = !!(localSendSocket && localSendReady);
+    if (!ipv4 && !ipv6 && !localSend) {
+        const message = "设备发现尚未启动，请先在设置中开启设备发现";
+        recordLanDiscoveryDebugLog(`主动公告跳过：${message}`);
+        return {ok: false, ipv4: false, ipv6: false, localSend: false, message};
+    }
+    clearLocalSendAnnounceTimers();
+    broadcast();
+    // broadcast() 仅在 IPv4 监听可用时顺带发送第三方互传公告；若 IPv4 不可用但互传监听就绪，这里单独补发一次。
+    if (!ipv4 && localSend) sendLocalSendAnnouncementOnce();
+    const parts: string[] = [];
+    if (ipv4) parts.push("IPv4 广播");
+    if (ipv6) parts.push(`IPv6 组播 ${multicastGroup}`);
+    if (localSend) parts.push("第三方互传组播");
+    const message = `已主动公告：${parts.join("、")}`;
+    recordLanDiscoveryDebugLog(message);
+    return {ok: true, ipv4, ipv6, localSend, message};
 }
 
 /**

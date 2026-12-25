@@ -3431,6 +3431,146 @@
 .syfe-lansec__empty { padding: 24px 12px; text-align: center; font-size: 12px; line-height: 1.7; opacity: .7; overflow-wrap: anywhere; }
 .syfe-lansec__danger { border-color: color-mix(in srgb, var(--b3-theme-error, #d93025) 32%, var(--b3-border-color)); }
 .syfe-lansec__danger .syfe-lansec__btn.is-armed { font-weight: 600; }
+
+/* 设备发现调试页（参考 LocalSend DiscoveryDebugPage + Syncthing /rest/system/discovery） */
+.syfe-landbg {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding-right: 2px;
+}
+.syfe-landbg__toolbar {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+}
+.syfe-landbg__count { flex: 0 1 auto; min-width: 0; font-size: 12px; opacity: .68; line-height: 1.5; overflow-wrap: anywhere; }
+.syfe-landbg__toolbar .syfe-landebug__btn { height: auto; min-height: 24px; padding: 2px 7px; font-size: 12px; }
+.syfe-landbg__toolbar .syfe-landebug__btn:disabled,
+.syfe-landbg__sectionhead .syfe-landebug__btn:disabled { opacity: .42; cursor: default; }
+.syfe-landbg__sectionhead {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px 8px;
+    min-width: 0;
+    margin-top: 2px;
+}
+.syfe-landbg__title { font-size: 12px; font-weight: 600; opacity: .85; }
+.syfe-landbg__muted { font-size: 11px; opacity: .62; line-height: 1.5; overflow-wrap: anywhere; min-width: 0; }
+.syfe-landbg__sectionhead .syfe-landebug__btn { height: auto; min-height: 22px; padding: 1px 6px; font-size: 12px; }
+.syfe-landbg__logs {
+    flex: 0 0 auto;
+    max-height: 260px;
+    min-height: 72px;
+    min-width: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 8px;
+    background: var(--b3-theme-background);
+}
+.syfe-landbg__log {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    min-width: 0;
+    padding: 4px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--b3-border-color) 60%, transparent);
+    font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 12px;
+    line-height: 1.55;
+    cursor: copy;
+}
+.syfe-landbg__log:last-child { border-bottom: none; }
+.syfe-landbg__log:hover { background: color-mix(in srgb, var(--b3-theme-primary, #4285f4) 7%, transparent); }
+.syfe-landbg__log-time { flex: 0 0 auto; opacity: .62; white-space: nowrap; }
+.syfe-landbg__log-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
+.syfe-landbg__cache {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    max-height: 280px;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+.syfe-landbg__cache-row {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 7px 9px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 7px;
+    background: var(--b3-theme-background);
+}
+.syfe-landbg__cache-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 6px;
+    min-width: 0;
+}
+.syfe-landbg__cache-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; min-width: 0; }
+.syfe-landbg__tag {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--b3-theme-primary, #4285f4) 14%, transparent);
+    color: var(--b3-theme-primary, #4285f4);
+    font-size: 10px;
+    line-height: 1.7;
+    white-space: nowrap;
+}
+.syfe-landbg__cache-seen { font-size: 11px; opacity: .62; white-space: nowrap; overflow-wrap: anywhere; }
+.syfe-landbg__cache-id {
+    display: block;
+    font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-size: 11px;
+    line-height: 1.5;
+    opacity: .72;
+    overflow-wrap: anywhere;
+    word-break: break-all;
+}
+.syfe-landbg__cache-addrs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 5px;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 1.5;
+}
+.syfe-landbg__cache-addrs code {
+    padding: 0 4px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--b3-theme-primary, #4285f4) 8%, transparent);
+    font-family: var(--b3-font-family-code, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    overflow-wrap: anywhere;
+    word-break: break-all;
+    max-width: 100%;
+}
+.syfe-landbg__empty {
+    padding: 18px 12px;
+    text-align: center;
+    font-size: 12px;
+    line-height: 1.7;
+    opacity: .65;
+    overflow-wrap: anywhere;
+}
+.syfe-landebug__tab:focus-visible,
+.syfe-landebug__btn:focus-visible { outline: 2px solid color-mix(in srgb, var(--b3-theme-primary, #4285f4) 45%, transparent); outline-offset: 1px; }
 @media (max-width: 520px) {
     .syfe-landebug { padding: 10px 12px 12px; gap: 7px; }
     .syfe-landebug__input { flex: 1 1 100%; width: 100%; }
@@ -3439,4 +3579,17 @@
     .syfe-lansec__card { padding: 8px 10px; }
     .syfe-lansec__meta-key { flex-basis: 64px; }
     .syfe-lanhttp__time { display: none; }
+    .syfe-landbg__logs { max-height: 190px; }
+    .syfe-landbg__cache { max-height: 220px; }
+    .syfe-landbg__cache-seen { white-space: normal; }
+    .syfe-landbg__count { flex: 1 1 100%; }
+    /* 移动端调试窗口铺满视口时隐藏思源对话框自带的边缘拖拽手柄，避免手柄外凸造成 3px 横向溢出 */
+    .syfe-landebug-dialog .resize__rd,
+    .syfe-landebug-dialog .resize__ld,
+    .syfe-landebug-dialog .resize__rt,
+    .syfe-landebug-dialog .resize__lt,
+    .syfe-landebug-dialog .resize__r,
+    .syfe-landebug-dialog .resize__l,
+    .syfe-landebug-dialog .resize__t,
+    .syfe-landebug-dialog .resize__b { display: none !important; }
 }

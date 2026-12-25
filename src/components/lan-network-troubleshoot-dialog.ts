@@ -4,10 +4,18 @@
 import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
+    announceLanDiscoveryNow,
+    buildLanDiscoveryCacheSnapshot,
     buildLanNetworkInterfacePreview,
+    clearLanDiscoveryDebugLogs,
+    formatLanDiscoveryDebugLogLine,
+    formatLanDiscoveryDebugLogTime,
+    formatLanDiscoveryDebugLogsForCopy,
     getLocalSendIdentityDetails,
     isValidLanInterfaceFilterRule,
+    LAN_DISCOVERY_DEBUG_LOG_MAX,
     lanLocalIPv4,
+    listLanDiscoveryDebugLogs,
     listLanNetworkInterfaces,
     normalizeLanDiscoveryInterfaceList,
     resetLocalSendIdentity,
@@ -730,17 +738,26 @@ function lanDebugSecurityBodyHtml(plugin: any, armed: boolean): string {
         </div>`;
 }
 
+function lanDebugDiscoveryTimeText(ts: number): string {
+    const d = new Date(Number(ts) || 0);
+    if (!Number.isFinite(d.getTime()) || d.getTime() <= 0) return "—";
+    const pad = (n: number): string => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
 /**
  * 打开局域网收发调试对话框：
  * - HTTP 日志（参考 LocalSend HTTP Logs）：查看入站/出站请求、筛选、复制、清空；
- * - 证书身份（参考 LocalSend Security Debugging）：查看证书指纹/证书/公钥，重置证书身份并重启 HTTPS 旁路。
+ * - 证书身份（参考 LocalSend Security Debugging）：查看证书指纹/证书/公钥，重置证书身份并重启 HTTPS 旁路；
+ * - 设备发现（参考 LocalSend DiscoveryDebugPage 与 Syncthing /rest/system/discovery）：发现调试日志（最多 200 条），
+ *   支持立即主动公告、复制日志/单行/清空；发现缓存按设备 ID 汇总当前发现的协议地址与最近发现时间。
  */
-export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initialTab: "http" | "security" = "http"): Dialog | null {
+export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initialTab: "http" | "security" | "discovery" = "http"): Dialog | null {
     if (activeTransferDebugDialog) {
         try { activeTransferDebugDialog.destroy(); } catch { /* 忽略 */ }
         activeTransferDebugDialog = null;
     }
-    let activeTab: "http" | "security" = initialTab === "security" ? "security" : "http";
+    let activeTab: "http" | "security" | "discovery" = initialTab === "security" ? "security" : initialTab === "discovery" ? "discovery" : "http";
     let resetArmed = false;
     let currentRows: LanHttpLogEntry[] = [];
     const modal = new Dialog({
@@ -748,10 +765,11 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         width: "720px",
         height: "720px",
         content: `<div class="syfe-landebug" data-lan-debug-dialog="1" data-lan-debug-tab="${activeTab}">
-            <div class="syfe-landebug__hint">参考局域网互传客户端的调试能力：HTTP 日志仅保存在内存环形缓冲（最多 ${LAN_HTTP_LOG_MAX} 条），令牌/PIN 等敏感参数自动脱敏；证书身份展示本机 HTTPS 互传证书，不展示私钥。</div>
+            <div class="syfe-landebug__hint">参考局域网互传与文件同步客户端的调试能力：HTTP 日志仅保存在内存环形缓冲（最多 ${LAN_HTTP_LOG_MAX} 条），令牌/PIN 等敏感参数自动脱敏；证书身份展示本机 HTTPS 互传证书，不展示私钥；设备发现展示发现缓存与最多 ${LAN_DISCOVERY_DEBUG_LOG_MAX} 条发现日志，可立即主动公告、复制或清空。</div>
             <div class="syfe-landebug__tabs" role="tablist">
                 <button class="syfe-landebug__tab${activeTab === "http" ? " is-active" : ""}" data-debug-tab="http" role="tab" title="查看局域网收发 HTTP 请求日志">HTTP 日志 <span class="syfe-landebug__badge" data-lanhttp-total="1">${getLanHttpLogCount()}</span></button>
                 <button class="syfe-landebug__tab${activeTab === "security" ? " is-active" : ""}" data-debug-tab="security" role="tab" title="查看本机 HTTPS 证书身份并重置证书">证书身份</button>
+                <button class="syfe-landebug__tab${activeTab === "discovery" ? " is-active" : ""}" data-debug-tab="discovery" role="tab" title="查看设备发现缓存与发现日志，并立即主动公告">设备发现 <span class="syfe-landebug__badge" data-landbg-total="1">${listLanDiscoveryDebugLogs().length}</span></button>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text syfe-landebug__btn" data-lan-debug-close="1" title="关闭调试窗口">关闭</button>
             </div>
@@ -775,6 +793,30 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
             <div class="syfe-landebug__panel" data-lan-debug-panel="security" ${activeTab === "security" ? "" : "hidden"}>
                 <div class="syfe-lansec" data-lansec-body="1"></div>
             </div>
+            <div class="syfe-landebug__panel" data-lan-debug-panel="discovery" ${activeTab === "discovery" ? "" : "hidden"}>
+                <div class="syfe-landbg" data-landbg-body="1">
+                    <div class="syfe-landbg__toolbar">
+                        <span class="syfe-landbg__count" data-landbg-count="1"></span>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text syfe-landebug__btn" data-landbg-refresh="1" title="重新读取发现缓存与发现日志">刷新</button>
+                        <button class="b3-button b3-button--text syfe-landebug__btn" data-landbg-announce="1" title="立即发送一次 IPv4 广播、IPv6 组播与第三方互传公告">主动公告</button>
+                        <button class="b3-button b3-button--text syfe-landebug__btn" data-landbg-copy="1" title="复制全部发现日志（新 → 旧）">复制日志</button>
+                        <button class="b3-button b3-button--text syfe-landebug__btn" data-landbg-clear="1" title="清空内存中的发现日志">清空</button>
+                    </div>
+                    <div class="syfe-landbg__sectionhead">
+                        <span class="syfe-landbg__title">发现日志</span>
+                        <span class="syfe-landbg__muted" data-landbg-logsmeta="1"></span>
+                    </div>
+                    <div class="syfe-landbg__logs" data-landbg-logs="1"></div>
+                    <div class="syfe-landbg__sectionhead">
+                        <span class="syfe-landbg__title">发现缓存</span>
+                        <span class="syfe-landbg__muted" data-landbg-cachemeta="1"></span>
+                        <span class="fn__flex-1"></span>
+                        <button class="b3-button b3-button--text syfe-landebug__btn" data-landbg-copy-cache="1" title="复制发现缓存 JSON">复制缓存</button>
+                    </div>
+                    <div class="syfe-landbg__cache" data-landbg-cache="1"></div>
+                </div>
+            </div>
             <div class="syfe-landebug__err" data-lan-debug-err="1" hidden></div>
         </div>`,
     });
@@ -784,6 +826,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     const root = q<HTMLElement>("[data-lan-debug-dialog]");
     const httpPanel = q<HTMLElement>('[data-lan-debug-panel="http"]');
     const securityPanel = q<HTMLElement>('[data-lan-debug-panel="security"]');
+    const discoveryPanel = q<HTMLElement>('[data-lan-debug-panel="discovery"]');
     const listEl = q<HTMLElement>("[data-lanhttp-list]");
     const countEl = q<HTMLElement>("[data-lanhttp-count]");
     const totalEl = q<HTMLElement>("[data-lanhttp-total]");
@@ -794,6 +837,15 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
     const copyBtn = q<HTMLButtonElement>("[data-lanhttp-copy]");
     const clearBtn = q<HTMLButtonElement>("[data-lanhttp-clear]");
     const secBody = q<HTMLElement>("[data-lansec-body]");
+    const dbgCountEl = q<HTMLElement>("[data-landbg-count]");
+    const dbgTotalEl = q<HTMLElement>("[data-landbg-total]");
+    const dbgLogsEl = q<HTMLElement>("[data-landbg-logs]");
+    const dbgLogsMetaEl = q<HTMLElement>("[data-landbg-logsmeta]");
+    const dbgCacheEl = q<HTMLElement>("[data-landbg-cache]");
+    const dbgCacheMetaEl = q<HTMLElement>("[data-landbg-cachemeta]");
+    const dbgCopyBtn = q<HTMLButtonElement>("[data-landbg-copy]");
+    const dbgClearBtn = q<HTMLButtonElement>("[data-landbg-clear]");
+    const dbgCopyCacheBtn = q<HTMLButtonElement>("[data-landbg-copy-cache]");
     const showErr = (msg: string): void => { errEl.textContent = msg; errEl.hidden = !msg; };
 
     const copyText = async (text: string, okMsg: string): Promise<void> => {
@@ -870,7 +922,35 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         }
     };
 
-    const setTab = (tab: "http" | "security"): void => {
+    const renderDiscovery = (): void => {
+        const rawLogs = listLanDiscoveryDebugLogs();
+        const logs = [...rawLogs].reverse();
+        const cache = buildLanDiscoveryCacheSnapshot();
+        const addressCount = cache.reduce((n, entry) => n + entry.addresses.length, 0);
+        dbgTotalEl.textContent = String(rawLogs.length);
+        dbgCountEl.textContent = `共 ${rawLogs.length} 条发现日志 · 最多保留 ${LAN_DISCOVERY_DEBUG_LOG_MAX} 条`;
+        dbgLogsMetaEl.textContent = logs.length ? "新 → 旧 · 点击单行可复制" : "";
+        dbgCopyBtn.disabled = logs.length === 0;
+        dbgClearBtn.disabled = rawLogs.length === 0;
+        dbgLogsEl.innerHTML = logs.length
+            ? logs.map((entry, idx) => `<div class="syfe-landbg__log" data-landbg-log-idx="${idx}" title="点击复制这条发现日志"><span class="syfe-landbg__log-time">[${esc(formatLanDiscoveryDebugLogTime(entry.timestamp))}]</span><span class="syfe-landbg__log-text">${esc(entry.text)}</span></div>`).join("")
+            : `<div class="syfe-landbg__empty" data-landbg-logs-empty="1">暂无发现日志。启动设备发现、收到设备公告或收到 /register 请求后会显示在这里。</div>`;
+        dbgCacheMetaEl.textContent = cache.length ? `${cache.length} 台设备 · ${addressCount} 个地址` : "";
+        dbgCopyCacheBtn.disabled = cache.length === 0;
+        dbgCacheEl.innerHTML = cache.length
+            ? cache.map(entry => `<div class="syfe-landbg__cache-row" data-landbg-cache-row="${esc(entry.deviceId)}">
+                <div class="syfe-landbg__cache-head">
+                    <span class="syfe-landbg__cache-name">${esc(entry.name || "未知设备")}</span>
+                    <span class="syfe-landbg__tag">${entry.protocol === "thirdparty" ? "第三方互传" : "局域网同步"}</span>
+                    <span class="syfe-landbg__cache-seen">最近发现 ${esc(lanDebugDiscoveryTimeText(entry.lastSeen))}</span>
+                </div>
+                <code class="syfe-landbg__cache-id">${esc(entry.deviceId)}</code>
+                <div class="syfe-landbg__cache-addrs">${entry.addresses.length ? entry.addresses.map(addr => `<code>${esc(addr)}</code>`).join(" ") : `<span class="syfe-landbg__muted">（无地址）</span>`}</div>
+            </div>`).join("")
+            : `<div class="syfe-landbg__empty" data-landbg-cache-empty="1">暂无发现缓存。收到设备公告或完成探测后，会按设备 ID 汇总最近发现的地址。</div>`;
+    };
+
+    const setTab = (tab: "http" | "security" | "discovery"): void => {
         activeTab = tab;
         resetArmed = false;
         root.dataset.lanDebugTab = tab;
@@ -879,12 +959,63 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         });
         httpPanel.hidden = tab !== "http";
         securityPanel.hidden = tab !== "security";
+        discoveryPanel.hidden = tab !== "discovery";
         if (tab === "http") renderHttp();
-        else renderSecurity();
+        else if (tab === "security") renderSecurity();
+        else renderDiscovery();
     };
 
     modal.element.querySelectorAll<HTMLElement>("[data-debug-tab]").forEach(el => {
-        el.addEventListener("click", () => setTab(el.dataset.debugTab === "security" ? "security" : "http"));
+        el.addEventListener("click", () => {
+            const tab = el.dataset.debugTab;
+            setTab(tab === "security" ? "security" : tab === "discovery" ? "discovery" : "http");
+        });
+    });
+    q("[data-landbg-refresh]").addEventListener("click", () => {
+        showErr("");
+        renderDiscovery();
+    });
+    q("[data-landbg-announce]").addEventListener("click", () => {
+        showErr("");
+        const res = announceLanDiscoveryNow();
+        renderDiscovery();
+        if (!res.ok) {
+            showErr(res.message);
+            showMessage(res.message, 3200, "error");
+        } else {
+            showMessage(res.message, 2400, "info");
+        }
+    });
+    dbgCopyBtn.addEventListener("click", () => {
+        const logs = [...listLanDiscoveryDebugLogs()].reverse();
+        if (!logs.length) {
+            showMessage("暂无发现日志可复制", 2000, "info");
+            return;
+        }
+        void copyText(lanDebugNeutralizeText(formatLanDiscoveryDebugLogsForCopy(logs)), `已复制 ${logs.length} 条发现日志`);
+    });
+    dbgClearBtn.addEventListener("click", () => {
+        showErr("");
+        const n = clearLanDiscoveryDebugLogs();
+        renderDiscovery();
+        showMessage(n > 0 ? `已清空 ${n} 条发现日志` : "发现日志已是空的", 1800, "info");
+    });
+    dbgCopyCacheBtn.addEventListener("click", () => {
+        const entries = buildLanDiscoveryCacheSnapshot();
+        if (!entries.length) {
+            showMessage("暂无发现缓存可复制", 2000, "info");
+            return;
+        }
+        void copyText(JSON.stringify({generatedAt: new Date().toISOString(), count: entries.length, entries}, null, 2), `已复制 ${entries.length} 台设备的发现缓存`);
+    });
+    dbgLogsEl.addEventListener("click", (e) => {
+        const row = (e.target as HTMLElement | null)?.closest?.("[data-landbg-log-idx]") as HTMLElement | null;
+        if (!row) return;
+        const idx = Number(row.dataset.landbgLogIdx);
+        const logs = [...listLanDiscoveryDebugLogs()].reverse();
+        const entry = logs[idx];
+        if (!entry) return;
+        void copyText(lanDebugNeutralizeText(formatLanDiscoveryDebugLogLine(entry)), "已复制该条发现日志");
     });
     dirEl.addEventListener("change", renderHttp);
     errorsEl.addEventListener("change", renderHttp);
@@ -914,6 +1045,7 @@ export function openLanTransferDebugDialog(plugin: Plugin & {config: any}, initi
         try { modal.destroy(); } catch { /* 忽略 */ }
     });
     if (activeTab === "security") renderSecurity();
+    else if (activeTab === "discovery") renderDiscovery();
     else renderHttp();
     return modal;
 }
@@ -936,6 +1068,17 @@ export function readLanTransferDebugDialogSnapshot(): {
         armed: boolean;
         empty: boolean;
     };
+    discovery?: {
+        count: number;
+        loaded: number;
+        empty: boolean;
+        logs: Array<{time: string; text: string; line: string}>;
+        cacheLoaded: number;
+        cacheEmpty: boolean;
+        cache: Array<{deviceId: string; name: string; protocol: string; addresses: string[]; text: string}>;
+        countText: string;
+        cacheMetaText: string;
+    };
     error?: string;
 } {
     const root = document.querySelector(".syfe-landebug[data-lan-debug-dialog]") as HTMLElement | null;
@@ -954,6 +1097,18 @@ export function readLanTransferDebugDialogSnapshot(): {
     const pubEl = root.querySelector<HTMLTextAreaElement>("[data-lansec-pubkey]");
     const statusEl = root.querySelector<HTMLElement>("[data-lansec-status]");
     const resetBtn = root.querySelector<HTMLElement>("[data-lansec-reset]");
+    const dbgLogs = Array.from(root.querySelectorAll<HTMLElement>("[data-landbg-log-idx]")).map(row => {
+        const time = String(row.querySelector(".syfe-landbg__log-time")?.textContent || "");
+        const text = String(row.querySelector(".syfe-landbg__log-text")?.textContent || "");
+        return {time, text, line: `${time} ${text}`.trim()};
+    });
+    const dbgCache = Array.from(root.querySelectorAll<HTMLElement>("[data-landbg-cache-row]")).map(row => ({
+        deviceId: String(row.dataset.landbgCacheRow || ""),
+        name: String(row.querySelector(".syfe-landbg__cache-name")?.textContent || ""),
+        protocol: String(row.querySelector(".syfe-landbg__tag")?.textContent || ""),
+        addresses: Array.from(row.querySelectorAll<HTMLElement>(".syfe-landbg__cache-addrs code")).map(code => String(code.textContent || "")),
+        text: String(row.textContent || "").replace(/\s+/g, " ").trim(),
+    }));
     return {
         open: true,
         tab: String(root.dataset.lanDebugTab || ""),
@@ -971,6 +1126,17 @@ export function readLanTransferDebugDialogSnapshot(): {
             status: String(statusEl?.dataset.lansecStatus || statusEl?.textContent || ""),
             armed: resetBtn?.classList.contains("is-armed") === true || /确认重置/.test(String(resetBtn?.textContent || "")),
             empty: !!root.querySelector("[data-lansec-empty]"),
+        },
+        discovery: {
+            count: Number(root.querySelector<HTMLElement>("[data-landbg-total]")?.textContent || 0),
+            loaded: dbgLogs.length,
+            empty: !!root.querySelector("[data-landbg-logs-empty]"),
+            logs: dbgLogs,
+            cacheLoaded: dbgCache.length,
+            cacheEmpty: !!root.querySelector("[data-landbg-cache-empty]"),
+            cache: dbgCache,
+            countText: String(root.querySelector<HTMLElement>("[data-landbg-count]")?.textContent || ""),
+            cacheMetaText: String(root.querySelector<HTMLElement>("[data-landbg-cachemeta]")?.textContent || ""),
         },
         error: errorEl && !errorEl.hidden ? String(errorEl.textContent || "") : "",
     };

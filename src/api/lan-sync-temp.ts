@@ -15,7 +15,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel, recordLanDiscoveryDebugLog} from "./lan-sync-discovery";
 import {recordLanHttpLog, recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
@@ -4604,6 +4604,7 @@ export async function handleLocalSendRequest(
             return;
         }
         const regTlsState = localSendRequestTlsState(req);
+        recordLanDiscoveryDebugLog(`[TCP] 收到 /register 请求：${String(body?.alias || "未知设备")}（${remoteAddr}）`);
         const regTlsFp = regTlsState.peerFp;
         const regClaimFp = String(body?.fingerprint || "").trim().toUpperCase();
         const regIdentityFp = resolveLocalSendSenderIdentity(regTlsState.tls, regTlsState.verified, regTlsState.peerFp, regClaimFp);
