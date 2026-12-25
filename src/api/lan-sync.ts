@@ -401,6 +401,24 @@ function isUnderDirRel(rel: string, dir: string): boolean {
 interface LanIgnoreRule {
     negated: boolean;
     regexes: RegExp[];
+    raw?: string;
+    line?: number;
+}
+
+/** 单条已解析忽略规则摘要（供忽略规则编辑器/诊断展示；参考 Syncthing ignore 规则语义） */
+export interface LanIgnoreRuleSummary {
+    /** 规则在原始文本中的行号（从 1 开始） */
+    line: number;
+    /** 去掉首尾空白后的原始规则行（含 ! / (?i) / (?d) 前缀） */
+    raw: string;
+    /** 是否为 ! 取反规则 */
+    negated: boolean;
+}
+
+/** 路径匹配忽略规则的结果：ignored 为最终结果，matched 为最后一条命中的规则（可能被其后的 ! 规则覆盖） */
+export interface LanIgnorePathMatch {
+    ignored: boolean;
+    matched: LanIgnoreRuleSummary | null;
 }
 
 function globToRegExpSource(pattern: string): string {
@@ -509,8 +527,11 @@ function globToRegExpSource(pattern: string): string {
 
 function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
     const rules: LanIgnoreRule[] = [];
+    let lineNo = 0;
     for (const rawLine of String(raw || "").split(/\r?\n/)) {
-        let line = rawLine.trim();
+        lineNo++;
+        const original = rawLine.trim();
+        let line = original;
         if (!line || line.startsWith("//")) continue;
         if (line.startsWith("#escape=") || line.startsWith("#include")) continue;
         let negated = false;
@@ -572,9 +593,45 @@ function compileLanIgnoreRules(raw: string): LanIgnoreRule[] {
                 regexes.push(new RegExp(`^${globToRegExpSource(form)}/?$`, caseInsensitive ? "i" : ""));
             } catch { /* 非法模式忽略 */ }
         }
-        if (regexes.length) rules.push({negated, regexes});
+        if (regexes.length) rules.push({negated, regexes, raw: original, line: lineNo});
     }
     return rules;
+}
+
+/** 列出可参与匹配的忽略规则（跳过空行、// 注释与 #escape/#include 指令；展开后的规则由调用方负责）。 */
+export function listLanIgnoreRuleSummaries(raw: string): LanIgnoreRuleSummary[] {
+    return compileLanIgnoreRules(raw).map(rule => ({
+        line: rule.line || 0,
+        raw: rule.raw || "",
+        negated: rule.negated,
+    }));
+}
+
+/** 用与同步引擎完全一致的 glob 规则测试单个相对路径是否会被忽略，并返回最后命中的规则。 */
+export function inspectLanIgnorePath(raw: string, rel: string, isDir = false): LanIgnorePathMatch {
+    const rules = compileLanIgnoreRules(raw);
+    let norm = String(rel || "").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!norm) return {ignored: false, matched: null};
+    const candidates = isDir ? [norm, `${norm}/`] : [norm];
+    let ignored = false;
+    let matched: LanIgnoreRuleSummary | null = null;
+    for (const rule of rules) {
+        let hit = false;
+        for (const re of rule.regexes) {
+            for (const cand of candidates) {
+                if (re.test(cand)) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) break;
+        }
+        if (hit) {
+            ignored = !rule.negated;
+            matched = {line: rule.line || 0, raw: rule.raw || "", negated: rule.negated};
+        }
+    }
+    return {ignored, matched};
 }
 
 const ignoreMatcherCache = new Map<string, (rel: string, isDir?: boolean) => boolean>();
@@ -717,19 +774,43 @@ async function loadStignoreInto(
     return true;
 }
 
-/** 读取任务根目录 `.stignore` 并展开 #include；不存在或解析失败返回空串（失败只记日志，不阻断同步）。 */
-export async function loadLanStignoreRules(fs: SyncFs, root: string): Promise<string> {
+/** 读取并解析根目录 `.stignore`（参考 Syncthing `/rest/db/ignores` 的 `ignore`/`expanded`/`error` 结构）。
+ *  raw 为文件原文，patterns 为展开 #include/#escape 后的有效规则行；读文件错误与 #include 解析错误都放在 error 中，
+ *  同时保留此前已经解析出的规则（与 Syncthing LoadIgnores 部分结果语义一致）。 */
+export async function inspectLanStignore(
+    fs: SyncFs,
+    root: string,
+): Promise<{exists: boolean; raw: string; patterns: string[]; error: string}> {
+    let raw = "";
+    try {
+        const res = await fs.read(root, ".stignore");
+        raw = new TextDecoder("utf-8").decode(base64ToBytes(res.dataBase64 || "")).replace(/^\uFEFF/, "");
+    } catch (e) {
+        if (String((e as any)?.code || "").toUpperCase() === "ENOENT") {
+            return {exists: false, raw: "", patterns: [], error: ""};
+        }
+        return {exists: false, raw: "", patterns: [], error: `读取根目录 .stignore 失败: ${(e as Error)?.message || e}`};
+    }
     const out: string[] = [];
     const state: StignoreLoadState = {files: new Set(), lines: new Set()};
+    let error = "";
     try {
-        const loaded = await loadStignoreInto(fs, root, ".stignore", out, state, true);
-        if (!loaded) return "";
+        await loadStignoreInto(fs, root, ".stignore", out, state, true);
     } catch (e) {
+        error = String((e as Error)?.message || e);
+    }
+    return {exists: true, raw, patterns: out, error};
+}
+
+/** 读取任务根目录 `.stignore` 并展开 #include；不存在或解析失败返回空串（失败只记日志，不阻断同步）。 */
+export async function loadLanStignoreRules(fs: SyncFs, root: string): Promise<string> {
+    const inspected = await inspectLanStignore(fs, root);
+    if (inspected.error) {
         // 与 Syncthing parseIgnoreFile 一致：后面的 #include 失败不应丢掉前面已经解析出的规则；
         // 记录告警并继续使用已收集的部分，避免一个坏 include 让整个 .stignore 静默失效。
-        console.warn("[siyuan-virtual-tree] 读取 .stignore 部分规则失败，已保留此前解析出的规则:", e);
+        console.warn("[siyuan-virtual-tree] 读取 .stignore 部分规则失败，已保留此前解析出的规则:", inspected.error);
     }
-    return out.join("\n");
+    return inspected.patterns.join("\n");
 }
 
 /** 任务黑名单为 glob 模式时，自动叠加本端任务根目录的 `.stignore` 规则（追加在后，可覆盖前面的规则）。 */

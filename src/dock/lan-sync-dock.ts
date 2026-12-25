@@ -60,6 +60,7 @@ import {openLanSyncDiagnosticsDialog} from "../components/lan-sync-diagnostics-d
 import {openLanUnsyncedDialog} from "../components/lan-sync-unsynced-dialog";
 import {openLanIgnoredDeletesDialog} from "../components/lan-sync-ignored-deletes-dialog";
 import {openLanFailedItemsDialog} from "../components/lan-sync-failed-dialog";
+import {openLanFolderIgnoresDialog} from "../components/lan-sync-ignores-dialog";
 import {openOdRecoveryDialog} from "../components/od-recovery-dialog";
 import {openLanLinksDialog} from "../components/lan-links-dialog";
 import {openLanDetailLogTab} from "../tabs/lan-detail-log-tab";
@@ -550,6 +551,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     <span class="block__icon ariaLabel" data-action="failed-items" aria-label="失败项（同步失败的文件与重试）" data-position="north">
                         <svg><use xlink:href="#iconBug"></use></svg>
                     </span>
+                    <span class="block__icon ariaLabel" data-action="ignore-rules" aria-label="忽略规则（根目录 .stignore 编辑与测试）" data-position="north">
+                        <svg><use xlink:href="#iconFilter"></use></svg>
+                    </span>
                     <span class="block__icon ariaLabel" data-action="ignored-deletes" aria-label="已忽略的对端删除" data-position="north">
                         <svg><use xlink:href="#iconEyeoff"></use></svg>
                     </span>
@@ -942,6 +946,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                 <button class="b3-button b3-button--text" data-history="${esc(t.id)}">同步记录…</button>
                                 <button class="b3-button b3-button--text" data-detail-log="${esc(t.id)}">详细日志…</button>
                                 <button class="b3-button b3-button--text" data-failed-items="${esc(t.id)}" title="查看该任务失败的文件、原因与次数，可只重试这些路径">失败项${failedCount ? ` (${failedCount})` : ""}…</button>
+                                <button class="b3-button b3-button--text" data-ignore-rules="${esc(t.id)}" title="编辑本端根目录 .stignore 忽略规则并测试路径是否会被忽略（参考 Syncthing /rest/db/ignores）">忽略规则…</button>
                                 <button class="b3-button b3-button--text" data-ignored-deletes="${esc(t.id)}">已忽略删除…</button>
                                 <button class="b3-button b3-button--text" data-edit="${esc(t.id)}">编辑任务…</button>
                             </div>
@@ -1508,6 +1513,11 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     });
                     return;
                 }
+                const ignoreRulesEl = target.closest("[data-ignore-rules]") as HTMLElement | null;
+                if (ignoreRulesEl) {
+                    openLanFolderIgnoresDialog(plugin as any, String(ignoreRulesEl.dataset.ignoreRules || ""));
+                    return;
+                }
                 const ignoredDeletesEl = target.closest("[data-ignored-deletes]") as HTMLElement | null;
                 if (ignoredDeletesEl) {
                     openLanIgnoredDeletesDialog(plugin as any, String(ignoredDeletesEl.dataset.ignoredDeletes || ""));
@@ -1539,6 +1549,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     else if (action === "failed-items") openLanFailedItemsDialog(plugin as any, undefined, () => {
                         void refreshFailedCounts();
                     });
+                    else if (action === "ignore-rules") openLanFolderIgnoresDialog(plugin as any, self._selected || undefined);
                     else if (action === "ignored-deletes") openLanIgnoredDeletesDialog(plugin as any);
                     else if (action === "diagnostics") openLanSyncDiagnosticsDialog(plugin as any);
                     else if (action === "recovery") openOdRecoveryDialog(plugin as any);

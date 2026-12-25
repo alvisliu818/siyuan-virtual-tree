@@ -362,11 +362,12 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
 import {recordLanTaskCompletion, getLanCompletionRecords, getLanTaskCompletionRecords, getLatestLanTaskCompletion, getLanDeviceCompletionSummary, getLanLocalTotalCompletion, getLanTotalSyncCompletion, summarizeLanDeviceCompletions, buildLanCompletionSnapshot, formatLanDeviceCompletionBrief, formatLanCompletionSummaryDetail, formatLanTaskCompletionLine, formatLanCompletionReportLines, getLanCompletionStoreForTest, restoreLanCompletionForTest, resetLanCompletionForTest, LAN_COMPLETION_MAX_ENTRIES} from "./api/lan-sync-completion";
+import {LAN_IGNORES_MAX_BYTES, LAN_IGNORES_MAX_LINES, normalizeLanFolderIgnoreLines, getLanFolderIgnores, saveLanFolderIgnores, testLanFolderIgnorePath, formatLanFolderIgnoresBrief, formatLanIgnoreTestResult} from "./api/lan-sync-ignores";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -15179,6 +15180,154 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
         } catch { /* 忽略 */ }
         delete (window as any).__syfeTest0521Saved;
+    }
+
+    /** 调试/测试：0.6.522 根目录 .stignore 忽略规则编辑器（Syncthing /rest/db/ignores 与 Android FolderIgnoreList） */
+    async lanSyncReferenceEnhancements0522ForTest(seedUi = false): Promise<string> {
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const cfg = (this as any).config || ((this as any).config = {});
+        const savedTasksRaw = cfg.lanSyncTasks;
+        const nreq = getNativeRequire();
+        if (!nreq) return JSON.stringify({fsOk: false});
+        const fs = nreq("fs");
+        const path = nreq("path");
+        const ws = String((window as any)?.siyuan?.config?.system?.workspaceDir || "");
+        const base = path.join(ws, "temp", "syfe-ignores-0522");
+        const root = path.join(base, "root");
+        const rmrf = (p: string): void => {
+            try { fs.rmSync(p, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        };
+        const throws = (fn: () => unknown): boolean => {
+            try { fn(); return false; } catch { return true; }
+        };
+        let res: any = {};
+        try {
+            rmrf(base);
+            fs.mkdirSync(path.join(root, "sub"), {recursive: true});
+            const task: any = {
+                id: "task-0522", name: "忽略规则测试",
+                localRoot: root, localRootDesktop: root, localRootMobile: "",
+                remoteUrl: "", remoteRootId: "", remoteToken: "",
+                direction: "both", group: "", includeRules: "", excludeRules: "*.log",
+                ignoreRules: "", autoMinutes: 0, paused: true, liveSync: false,
+                ignoreSyntax: "glob", disableFsync: true,
+            };
+            const info0 = await getLanFolderIgnores(task);
+            const emptyOk = !info0.exists && info0.ignore.length === 0 && info0.expanded.length === 0
+                && !info0.error && info0.stignoreEffective && info0.taskRulesCount === 1
+                && info0.ruleSyntax === "glob";
+            fs.writeFileSync(path.join(root, "sub", "extra.rules"), "*.bak\n", "utf8");
+            const savedFile = await saveLanFolderIgnores(task, "// 注释\ncache/\n*.tmp\n!keep.tmp\n#include sub/extra.rules");
+            const stignorePath = path.join(root, ".stignore");
+            const stText = fs.existsSync(stignorePath) ? String(fs.readFileSync(stignorePath, "utf8")) : "";
+            const saveOk = stText.endsWith("\n") && stText.includes("#include sub/extra.rules\n")
+                && stText.includes("// 注释") && savedFile.exists
+                && savedFile.ignore.includes("// 注释") && savedFile.ignore.includes("cache/")
+                && savedFile.ignore.includes("*.tmp") && savedFile.ignore.includes("!keep.tmp")
+                && savedFile.ignore.includes("#include sub/extra.rules")
+                && savedFile.expanded.includes("cache/") && savedFile.expanded.includes("*.tmp")
+                && savedFile.expanded.includes("!keep.tmp") && savedFile.expanded.includes("*.bak")
+                && !savedFile.expanded.includes("// 注释") && !savedFile.error
+                && formatLanFolderIgnoresBrief(savedFile).includes("已启用（glob）")
+                && formatLanFolderIgnoresBrief(savedFile).includes("任务黑名单 1 条");
+            const testCache = testLanFolderIgnorePath(task, "cache/a.txt", savedFile.expanded);
+            const testKeep = testLanFolderIgnorePath(task, "x/keep.tmp", savedFile.expanded);
+            const testTask = testLanFolderIgnorePath(task, "logs/app.log", savedFile.expanded);
+            const testInclude = testLanFolderIgnorePath(task, "sub/a.bak", savedFile.expanded);
+            const testDir = testLanFolderIgnorePath(task, "cache", savedFile.expanded, true);
+            const pathTestOk = testCache.supported && testCache.ignored && testCache.matched?.raw === "cache/"
+                && testKeep.supported && !testKeep.ignored && testKeep.matched?.raw === "!keep.tmp" && testKeep.matched?.negated === true
+                && testTask.ignored && testTask.matched?.raw === "*.log"
+                && testInclude.ignored && testInclude.matched?.raw === "*.bak"
+                && testDir.ignored && testDir.matched?.raw === "cache/"
+                && formatLanIgnoreTestResult(testKeep).includes("取反")
+                && formatLanIgnoreTestResult(testCache).includes("已忽略");
+            const taskRegex: any = {...task, id: "task-0522-regex", ignoreSyntax: "regex"};
+            const infoRegex = await getLanFolderIgnores(taskRegex);
+            const testRegex = testLanFolderIgnorePath(taskRegex, "cache/a.txt", savedFile.expanded);
+            const regexOk = !infoRegex.stignoreEffective && infoRegex.ruleSyntax === "regex"
+                && infoRegex.taskRulesCount === 1 && infoRegex.expanded.includes("*.bak")
+                && formatLanFolderIgnoresBrief(infoRegex).includes("未生效")
+                && !testRegex.supported && !testRegex.ignored && !!testRegex.reason;
+            await saveLanFolderIgnores(task, ["cache/", "#include missing.rules"]);
+            const badInfo = await getLanFolderIgnores(task);
+            const badIncludeOk = !!badInfo.error && badInfo.error.includes("missing.rules")
+                && badInfo.expanded.includes("cache/") && badInfo.expanded.length === 1;
+            const normalizeOk = throws(() => normalizeLanFolderIgnoreLines(["cache/", "bad\u0000line"]))
+                && throws(() => normalizeLanFolderIgnoreLines(["a".repeat(LAN_IGNORES_MAX_BYTES + 1)]))
+                && throws(() => normalizeLanFolderIgnoreLines(new Array(LAN_IGNORES_MAX_LINES + 1).fill("*.x")))
+                && normalizeLanFolderIgnoreLines("cache/\r\n\r\n").length === 1;
+            // 恢复好规则，再验证诊断/支持包
+            await saveLanFolderIgnores(task, "// 注释\ncache/\n*.tmp\n!keep.tmp\n#include sub/extra.rules", {silent: true});
+            try { await saveLanSyncTasks(this as any, [task]); } catch { cfg.lanSyncTasks = JSON.stringify([task]); }
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("## 忽略规则（.stignore，1 个任务）")
+                && diag.includes("忽略规则测试") && diag.includes("*.bak") && diag.includes("展开 4 条");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const ignoresJson = JSON.parse(bundle.files["ignores.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const bundleOk = ignoresJson.tasks?.length === 1
+                && ignoresJson.tasks?.[0]?.taskId === "task-0522"
+                && ignoresJson.tasks?.[0]?.expanded?.includes("*.bak")
+                && runtimeJson.ignoreSummary?.[0]?.taskId === "task-0522"
+                && runtimeJson.ignoreSummary?.[0]?.expandedCount === 4
+                && readme.includes("ignores.json")
+                && diag.includes("忽略规则测试");
+            const cleared = await saveLanFolderIgnores(task, "", {silent: true});
+            const clearOk = !fs.existsSync(stignorePath) && !cleared.exists && cleared.raw === "";
+            const inspectDirect = inspectLanIgnorePath("cache/\n!cache/keep.txt", "cache/keep.txt");
+            const inspectOk = !inspectDirect.ignored && inspectDirect.matched?.raw === "!cache/keep.txt";
+            res = {emptyOk, saveOk, pathTestOk, regexOk, badIncludeOk, normalizeOk, diagOk, bundleOk, clearOk, inspectOk};
+        } finally {
+            try { await saveLanSyncTasks(this as any, parseLanSyncTasks(savedTasksRaw)); } catch { cfg.lanSyncTasks = savedTasksRaw; }
+            rmrf(base);
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            const uiRoot = path.join(ws, "temp", "syfe-ignores-ui-0522");
+            rmrf(uiRoot);
+            fs.mkdirSync(uiRoot, {recursive: true});
+            fs.writeFileSync(path.join(uiRoot, ".stignore"), "cache/\n*.tmp\n!keep.tmp\n", "utf8");
+            const rawTasks = cfg.lanSyncTasks;
+            const existing = parseLanSyncTasks(rawTasks);
+            if (!existing.some(t => t.id === "task-ui-ignore-0522")) {
+                existing.push({
+                    id: "task-ui-ignore-0522", name: "忽略规则 UI 测试",
+                    localRoot: uiRoot, localRootDesktop: uiRoot, localRootMobile: "",
+                    remoteUrl: "", remoteRootId: "", remoteToken: "",
+                    direction: "both", group: "", includeRules: "", excludeRules: "*.log",
+                    ignoreRules: "", autoMinutes: 0, paused: true, liveSync: false,
+                    ignoreSyntax: "glob", disableFsync: true,
+                } as any);
+            }
+            try { await saveLanSyncTasks(this as any, existing); } catch { cfg.lanSyncTasks = JSON.stringify(existing); }
+            (window as any).__syfeTest0522Saved = {__saved: true, tasksRaw: rawTasks, dirs: [uiRoot, path.join(ws, "temp", "syfe-ignores-0522")]};
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.522 忽略规则测试临时目录并恢复 UI 测试任务配置（仅测试窗口使用）。 */
+    async lanSyncIgnoresResetForTest(): Promise<void> {
+        const saved: any = (window as any).__syfeTest0522Saved;
+        if (!saved || !saved.__saved) return;
+        try {
+            const nreq = getNativeRequire();
+            const fs = nreq?.("fs");
+            if (fs) {
+                for (const dir of (saved.dirs || [])) {
+                    try { fs.rmSync(String(dir), {recursive: true, force: true}); } catch { /* 忽略 */ }
+                }
+            }
+        } catch { /* 忽略 */ }
+        try {
+            const cfg = (this as any).config;
+            if (cfg) cfg.lanSyncTasks = saved.tasksRaw;
+            await saveLanSyncTasks(this as any, parseLanSyncTasks(saved.tasksRaw));
+        } catch { /* 忽略 */ }
+        delete (window as any).__syfeTest0522Saved;
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

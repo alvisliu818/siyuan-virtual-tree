@@ -31,6 +31,7 @@ import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {summarizeLanPendingAccess, formatLanPendingAccessDetail} from "./lan-sync-pending";
 import {summarizeLanPersistentStats, formatLanStatsSummaryDetail, getLanDeviceStatsSnapshot, getLanFolderStatsSnapshot, formatLanDeviceStatsReportLines, formatLanFolderStatsReportLines, buildLanPersistentStatsRecord} from "./lan-sync-peer-stats";
 import {buildLanCompletionSnapshot, getLanTotalSyncCompletion, formatLanCompletionSummaryDetail, formatLanCompletionReportLines} from "./lan-sync-completion";
+import {collectLanFolderIgnores, formatLanFolderIgnoresReportLines, summarizeLanFolderIgnores} from "./lan-sync-ignores";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
@@ -224,6 +225,10 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
     const folderStats = getLanFolderStatsSnapshot();
     const completionSnapshot = buildLanCompletionSnapshot();
     const completionTotal = getLanTotalSyncCompletion({connectedDeviceIds: completionSnapshot.devices.map(d => d.deviceId)});
+    let folderIgnores: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
+    try {
+        folderIgnores = await collectLanFolderIgnores(tasks);
+    } catch { /* 读取 .stignore 失败不影响其它诊断内容 */ }
     const systemPaths = getLanSystemPathsSnapshot(plugin);
     const versionInfo = getLanSystemVersionSnapshot(plugin);
     const agent = lanSyncAgentStatus();
@@ -305,6 +310,11 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "",
         "- 机制:每轮预览/同步按最终计划中对端还需拉取/删除的路径估算对端完成度（完成度 = 全局字节 - 对端还需字节），与本机完成度一起持久化到 localStorage（最多 200 条）；设备完成度忽略 0% 与 100% 后取平均，总体同步进度为本机任务完成度与在线设备对端完成度的平均（参考 Syncthing /rest/db/completion?device=、Syncthing Android RemoteCompletion / LocalCompletion / RestApi.getTotalSyncCompletion）",
         ...formatLanCompletionReportLines(completionSnapshot.records, completionSnapshot.devices),
+        "",
+        `## 忽略规则（.stignore，${folderIgnores.length} 个任务）`,
+        "",
+        "- 机制:逐任务读取本端根目录 .stignore（不读取对端），解析 #include/#escape 得到展开规则后再与任务黑名单按运行时相同顺序匹配（任务黑名单在前、.stignore 在后，可用 ! 规则取反覆盖）；仅任务忽略规则语法为 glob（.stignore 风格）时生效；保存空内容会删除该文件；参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList/postFolderIgnoreList",
+        ...formatLanFolderIgnoresReportLines(folderIgnores),
         "",
         "## 会话传输统计",
         "",
@@ -1059,6 +1069,11 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
     const bundleStatsRecord = buildLanPersistentStatsRecord();
     const bundleCompletionSnapshot = buildLanCompletionSnapshot();
     const bundleCompletionTotal = getLanTotalSyncCompletion({connectedDeviceIds: bundleCompletionSnapshot.devices.map(d => d.deviceId)});
+    const bundleTasks = parseLanSyncTasks(config.lanSyncTasks);
+    let bundleIgnoreRecords: Awaited<ReturnType<typeof collectLanFolderIgnores>> = [];
+    try {
+        bundleIgnoreRecords = await collectLanFolderIgnores(bundleTasks);
+    } catch { /* 忽略 */ }
     const runtime = {
         generatedAt: generatedAt.toISOString(),
         pluginVersion: bundleVersionInfo.pluginVersion || String((plugin as any)?.version || ""),
@@ -1076,6 +1091,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         completion: bundleCompletionTotal,
         completionDevices: bundleCompletionSnapshot.devices,
         completionRecords: bundleCompletionSnapshot.records,
+        ignoreSummary: summarizeLanFolderIgnores(bundleIgnoreRecords),
         server: {
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
@@ -1123,7 +1139,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             facilities: normalizeLanDebugFacilities(config.lanSyncDebugFacilities),
             entries: config.lanSyncVerboseLog === true ? listLanVerboseLogs(120) : [],
         },
-        tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
+        tasks: bundleTasks.map(task => ({
             id: task.id,
             name: task.name,
             group: task.group || "",
@@ -1176,6 +1192,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "- pending-access.json：未配对设备访问申请、未知共享目录请求与已忽略列表（参考 Syncthing /rest/cluster/pending/devices、/rest/cluster/pending/folders）",
         "- stats.json：持久化的设备统计（lastSeen / lastConnectionDurationS / 设备名 / 地址 / 连接与请求次数）与任务文件夹统计（lastScan / lastSync / lastFile 含删除标记 / 成功与失败次数；参考 Syncthing /rest/stats/device、/rest/stats/folder）",
         "- completion.json：任务对端完成度记录与设备汇总（对端完成度、还需文件数/字节数、本机完成度、预览/暂停标记；参考 Syncthing /rest/db/completion?device= 与 Syncthing Android RemoteCompletion）",
+        "- ignores.json：各任务根目录 .stignore 原文、展开后的有效规则、错误与生效状态（参考 Syncthing /rest/db/ignores 与 Syncthing Android RestApi.getFolderIgnoreList）",
         "",
         "隐私说明：本支持包中的令牌/密码均已脱敏，不包含可用连接凭据；如需迁移完整配置请使用设置页的“导出配置”。",
         "",
@@ -1192,6 +1209,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "pending-access.json": JSON.stringify(bundlePendingAccess, null, 2),
         "stats.json": JSON.stringify(bundleStatsRecord, null, 2),
         "completion.json": JSON.stringify(bundleCompletionSnapshot, null, 2),
+        "ignores.json": JSON.stringify({generatedAt: generatedAt.toISOString(), tasks: bundleIgnoreRecords}, null, 2),
     };
     if (systemErrors.length) {
         files["errors.json"] = JSON.stringify(systemErrors.map(e => ({
