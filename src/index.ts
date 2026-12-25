@@ -365,6 +365,7 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
+import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
@@ -14781,6 +14782,186 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/测试：清理 0.6.519 待确认访问存储（仅测试窗口使用）。 */
     lanSyncPendingResetForTest(): void {
         resetLanPendingAccessForTest();
+    }
+
+    /** 调试/测试：0.6.520 设备统计与文件夹统计（Syncthing /rest/stats/device、/rest/stats/folder） */
+    async lanSyncReferenceEnhancements0520ForTest(seedUi = false): Promise<string> {
+        const savedStats = getLanPeerStatsStoreForTest();
+        const savedLogs = listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX});
+        const savedErrors = getLanSystemErrors();
+        const savedServerStatus = getLanConnectionServiceStatus();
+        const t0 = Date.now() - 300_000;
+        let res: any = {};
+        try {
+            resetLanPersistentStatsForTest();
+            // 设备会话：60 秒内连续 3 次访问 = 1 个会话；间隔超过 60 秒开始新会话并冻结上一会话时长
+            const d1 = recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, t0);
+            const d2 = recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, t0 + 10_000);
+            const d3 = recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9 Pro", address: "192.168.137.26"}, t0 + 20_000);
+            const devActive = getLanDeviceStatsSnapshot(t0 + 30_000).find(d => d.deviceId === "dev-phone-0520");
+            const sessionOk = d1 === true && d2 === true && d3 === true && !!devActive
+                && devActive.connections === 1 && devActive.requestCount === 3
+                && devActive.firstSeen === t0 && devActive.lastSeen === t0 + 20_000
+                && devActive.sessionStartedAt === t0 && devActive.active === true
+                && devActive.lastConnectionDurationMs === 30_000 && devActive.lastConnectionDurationS === 30
+                && devActive.lastSeenIso === new Date(t0 + 20_000).toISOString()
+                && devActive.deviceName === "Pixel 9 Pro" && devActive.address === "192.168.137.26";
+            const gapAt = t0 + 20_000 + LAN_PEER_STATS_SESSION_GAP_MS + 1000;
+            recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9 Pro", address: "192.168.137.26"}, gapAt);
+            recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9 Pro", address: "192.168.137.26"}, gapAt + 15_000);
+            const devActive2 = getLanDeviceStatsSnapshot(gapAt + 19_000).find(d => d.deviceId === "dev-phone-0520");
+            const devIdle2 = getLanDeviceStatsSnapshot(gapAt + 15_000 + LAN_PEER_STATS_SESSION_GAP_MS + 1000).find(d => d.deviceId === "dev-phone-0520");
+            const newSessionOk = !!devActive2 && devActive2.connections === 2 && devActive2.requestCount === 5
+                && devActive2.active === true && devActive2.lastConnectionDurationMs === 19_000
+                && !!devIdle2 && devIdle2.active === false && devIdle2.connections === 2
+                && devIdle2.lastConnectionDurationMs === 15_000;
+            // 无设备身份不记录；仅有名称的旧记录在拿到设备 ID 后合并
+            const ignoredNoIdentity = recordLanDeviceSeen({address: "192.168.137.99"}, t0 + 50_000) === false;
+            recordLanDeviceSeen({deviceName: "无名旧设备"}, t0 + 51_000);
+            recordLanDeviceSeen({deviceId: "dev-merged-0520", deviceName: "无名旧设备"}, t0 + 52_000);
+            const mergedSnap = getLanDeviceStatsSnapshot(t0 + 53_000);
+            const mergeOk = ignoredNoIdentity && mergedSnap.filter(d => d.deviceName === "无名旧设备").length === 1
+                && mergedSnap.some(d => d.deviceId === "dev-merged-0520" && d.requestCount === 2);
+            // 文件夹统计：预览只记扫描；完成记同步与最近文件；失败累加错误；取消只记尝试
+            const taskA = {id: "task-0520", name: "手机同步"};
+            const scanOk = recordLanFolderScan(taskA, t0) === true;
+            const previewOnly = getLanFolderStatsForTask("task-0520");
+            const previewOk = !!previewOnly && previewOnly.lastScan === t0 && previewOnly.syncCount === 0 && previewOnly.lastSync === 0;
+            const done1 = recordLanFolderStatsFromReport(taskA, {pulled: ["Tine/a.md"], pushed: ["Tine/b.md"]}, {startedAt: t0 + 1000, finishedAt: t0 + 5000, phase: "done"});
+            const f1 = getLanFolderStatsForTask("task-0520");
+            const done2 = recordLanFolderStatsFromReport(taskA, {deletedLocal: ["Tine/old.md"], pushed: ["Tine/c.md"]}, {startedAt: t0 + 6000, finishedAt: t0 + 8000, phase: "done"});
+            const f2 = getLanFolderStatsForTask("task-0520");
+            const err1 = recordLanFolderStatsFromReport(taskA, null, {startedAt: t0 + 9000, finishedAt: t0 + 10_000, phase: "error", error: "HTTP 502: boom"});
+            const f3 = getLanFolderStatsForTask("task-0520");
+            const cancel1 = recordLanFolderStatsFromReport(taskA, null, {startedAt: t0 + 11_000, finishedAt: t0 + 12_000, phase: "cancelled"});
+            const f4 = getLanFolderStatsForTask("task-0520");
+            const folderDoneOk = scanOk && previewOk && done1 && done2 && err1 && cancel1 && !!f1 && !!f2 && !!f3 && !!f4
+                && f1.lastScan === t0 + 5000 && f1.lastSync === t0 + 5000 && f1.syncCount === 1 && f1.errorCount === 0
+                && f1.lastFile?.at === t0 + 5000 && f1.lastFile?.filename === "Tine/a.md" && f1.lastFile?.deleted === false
+                && f1.lastDurationMs === 4000
+                && f2.syncCount === 2 && f2.lastSync === t0 + 8000 && f2.lastFile?.at === t0 + 8000
+                && f2.lastFile?.filename === "Tine/old.md" && f2.lastFile?.deleted === true
+                && f3.errorCount === 1 && f3.lastError === "HTTP 502: boom" && f3.lastSync === t0 + 8000
+                && f3.lastFile?.filename === "Tine/old.md" && f3.lastFile.deleted === true && f3.lastDurationMs === 1000
+                && f4.syncCount === 2 && f4.errorCount === 1 && f4.lastAttempt === t0 + 12_000;
+            const formatOk = formatLanStatsSummaryDetail(summarizeLanPersistentStats(t0 + 60_000), t0 + 60_000).includes("设备 2 台")
+                && !!devActive && !!f2 && !!f3
+                && formatLanDeviceStatsBrief(devActive, {now: t0 + 30_000, exactTimes: true}).includes("当前连接 30 秒")
+                && formatLanDeviceStatsBrief(devActive, {now: t0 + 30_000, exactTimes: true}).includes("请求 3 次")
+                && formatLanFolderStatsBrief(f2, {now: t0 + 60_000, exactTimes: false}).includes("文件 old.md（删）")
+                && formatLanFolderStatsLine(f3, true, t0 + 60_000).includes("最近错误 HTTP 502: boom");
+            flushLanPersistentStats();
+            const persistedRaw = localStorage.getItem("syfe-lan-sync-peer-stats") || "";
+            const persistedOk = persistedRaw.includes("dev-phone-0520") && persistedRaw.includes("task-0520")
+                && persistedRaw.includes("Tine/old.md");
+            for (let i = 0; i < LAN_PEER_STATS_MAX_DEVICES + 5; i++) {
+                recordLanDeviceSeen({deviceId: `dev-prune-${i}`, deviceName: `剪枝设备 ${i}`}, t0 + 100_000 + i);
+            }
+            const capOk = getLanDeviceStatsSnapshot(t0 + 200_000).length === LAN_PEER_STATS_MAX_DEVICES;
+            // 为诊断/支持包准备可见数据
+            resetLanPersistentStatsForTest();
+            recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, t0);
+            recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, t0 + 10_000);
+            recordLanDeviceSeen({deviceId: "dev-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, t0 + 20_000);
+            recordLanFolderStatsFromReport(taskA, {pulled: ["Tine/a.md"]}, {startedAt: t0 + 1000, finishedAt: t0 + 5000, phase: "done"});
+            recordLanFolderStatsFromReport(taskA, {deletedLocal: ["Tine/old.md"]}, {startedAt: t0 + 6000, finishedAt: t0 + 8000, phase: "done"});
+            recordLanFolderStatsFromReport(taskA, null, {startedAt: t0 + 9000, finishedAt: t0 + 10_000, phase: "error", error: "HTTP 502: boom"});
+            const diag = await buildLanSyncDiagnosticsReport(this as any);
+            const diagOk = diag.includes("设备与文件夹统计:设备 1 台（活跃 0 台）")
+                && diag.includes("## 设备与文件夹统计(1 台设备 / 1 个任务)")
+                && diag.includes("Pixel 9") && diag.includes("请求 3 次") && diag.includes("Tine/old.md（已删除）")
+                && diag.includes("最近错误 HTTP 502: boom") && diag.includes("Syncthing /rest/stats/device")
+                && diag.includes("/rest/stats/folder");
+            const bundle = await buildLanSyncSupportBundle(this as any);
+            const statsJson = JSON.parse(bundle.files["stats.json"] || "{}");
+            const runtimeJson = JSON.parse(bundle.files["runtime.json"] || "{}");
+            const readme = bundle.files["README.txt"] || "";
+            const phoneStats = statsJson.devices?.["dev-phone-0520"];
+            const folderStats = statsJson.folders?.["task-0520"];
+            const bundleOk = !!phoneStats && phoneStats.deviceName === "Pixel 9" && phoneStats.requestCount === 3
+                && phoneStats.lastSeen === new Date(t0 + 20_000).toISOString()
+                && typeof phoneStats.lastConnectionDurationS === "number"
+                && !!folderStats && folderStats.lastFile?.filename === "Tine/old.md" && folderStats.lastFile?.deleted === true
+                && folderStats.syncCount === 2 && folderStats.errorCount === 1
+                && runtimeJson.stats?.devices?.["dev-phone-0520"]?.requestCount === 3
+                && runtimeJson.persistentStats?.folderCount === 1
+                && readme.includes("stats.json");
+            // 真实服务端端到端：鉴权通过才记录设备；错误令牌不记录
+            const cfg = (this as any).config || ((this as any).config = {});
+            const origPort = cfg.lanSyncPort;
+            const origToken = cfg.lanSyncToken;
+            const origTempToken = cfg.lanTempToken;
+            const wasRunning = isLanSyncServerRunning();
+            let serverOk = false;
+            let serverError = "";
+            try {
+                resetLanPersistentStatsForTest();
+                if (wasRunning) stopLanSyncServer();
+                cfg.lanSyncPort = 39220;
+                cfg.lanSyncToken = "tok-0520-e2e";
+                cfg.lanTempToken = "temp-0520-e2e";
+                await startLanSyncServer(this as any);
+                const http = getNativeRequire()?.("http");
+                const requestStatus = (path: string, headers: Record<string, string>): Promise<number> => new Promise((resolve, reject) => {
+                    const r = http.request({host: "127.0.0.1", port: 39220, path, method: "GET", headers}, (resp: any) => {
+                        resp.resume();
+                        resp.on("end", () => resolve(Number(resp.statusCode) || 0));
+                    });
+                    r.on("error", reject);
+                    r.setTimeout(5000, () => r.destroy(new Error("request timeout")));
+                    r.end();
+                });
+                const authHeaders = {
+                    "x-lansync-token": "tok-0520-e2e",
+                    [LAN_SYNC_DEVICE_ID_HEADER]: "peer-e2e-0520",
+                    [LAN_SYNC_DEVICE_NAME_HEADER]: encodeURIComponent("旧手机 0520"),
+                };
+                const stOk1 = await requestStatus("/api/lan-sync/ping", authHeaders);
+                const stOk2 = await requestStatus("/api/lan-sync/ping", authHeaders);
+                const stBad = await requestStatus("/api/lan-sync/ping", {
+                    "x-lansync-token": "wrong-token-0520",
+                    [LAN_SYNC_DEVICE_ID_HEADER]: "peer-bad-0520",
+                    [LAN_SYNC_DEVICE_NAME_HEADER]: encodeURIComponent("坏令牌设备 0520"),
+                });
+                const e2eSnap = getLanDeviceStatsSnapshot();
+                const e2ePeer = e2eSnap.find(d => d.deviceId === "peer-e2e-0520");
+                serverOk = stOk1 === 200 && stOk2 === 200 && stBad === 401 && !!e2ePeer
+                    && e2ePeer.deviceName === "旧手机 0520" && e2ePeer.requestCount === 2
+                    && e2ePeer.active === true && e2ePeer.address === "127.0.0.1"
+                    && !e2eSnap.some(d => d.deviceId === "peer-bad-0520");
+            } catch (e) {
+                serverError = String((e as Error)?.message || e);
+            } finally {
+                try { stopLanSyncServer(); } catch { /* 忽略 */ }
+                if (origPort === undefined) delete cfg.lanSyncPort; else cfg.lanSyncPort = origPort;
+                if (origToken === undefined) delete cfg.lanSyncToken; else cfg.lanSyncToken = origToken;
+                if (origTempToken === undefined) delete cfg.lanTempToken; else cfg.lanTempToken = origTempToken;
+                try { restoreLanConnectionServiceStatusForTest(savedServerStatus); } catch { /* 忽略 */ }
+                if (wasRunning) {
+                    try { await startLanSyncServer(this as any); } catch { /* 恢复原服务失败不影响测试结论 */ }
+                }
+            }
+            res = {sessionOk, newSessionOk, mergeOk, folderDoneOk, formatOk, persistedOk, capOk, diagOk, bundleOk, serverOk, serverError};
+        } finally {
+            restoreLanPersistentStatsForTest(savedStats);
+            restoreLanSystemLogsForTest(savedLogs);
+            restoreLanSystemErrorsForTest(savedErrors);
+        }
+        if (seedUi) {
+            resetLanPersistentStatsForTest();
+            const now = Date.now();
+            recordLanDeviceSeen({deviceId: "dev-ui-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, now - 8000);
+            recordLanDeviceSeen({deviceId: "dev-ui-phone-0520", deviceName: "Pixel 9", address: "192.168.137.25"}, now - 3000);
+            recordLanFolderStatsFromReport({id: "task-ui-0520", name: "手机同步"}, {pulled: ["Tine/pages/ai-service大纲.md"], pushed: ["Tine/b.md"]}, {startedAt: now - 60_000, finishedAt: now - 2000, phase: "done"});
+            recordLanFolderStatsFromReport({id: "task-ui-0520", name: "手机同步"}, null, {startedAt: now - 50_000, finishedAt: now - 1000, phase: "error", error: "HTTP 502: 测试错误"});
+            flushLanPersistentStats();
+        }
+        return JSON.stringify(res);
+    }
+
+    /** 调试/测试：清理 0.6.520 设备/文件夹统计存储（仅测试窗口使用）。 */
+    lanSyncPeerStatsResetForTest(): void {
+        resetLanPersistentStatsForTest();
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */

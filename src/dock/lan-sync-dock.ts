@@ -43,6 +43,7 @@ import {
 } from "../api/lan-sync-runtime";
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
 import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, getLanConnectionServiceStatus, formatLanServerStatusDetail, getLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, getLanSystemErrors, formatLanSystemErrorDetail} from "../api/lan-sync-stats";
+import {getLanFolderStatsForTask, formatLanFolderStatsBrief} from "../api/lan-sync-peer-stats";
 import {getLanDiscoveryChannelStatus} from "../api/lan-sync-discovery";
 import {LAN_SYNC_HEALTH_EVENT, LAN_SYNC_HEALTH_KEY, getLanFolderHealth, getLanFolderHealthStates, lanFolderHealthLabel, refreshLanFolderHealth, type LanSyncHealthState} from "../api/lan-sync-health";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
@@ -886,6 +887,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     });
                     const statsSource = drReport?.stats || (useAgentFinal ? agentFinal!.summary?.stats : undefined) || (useHistory ? histRun?.details?.stats : undefined) || st?.summary?.stats;
                     const statsText = summaryStatsText(statsSource);
+                    const folderStatsText = formatLanFolderStatsBrief(getLanFolderStatsForTask(t.id), {exactTimes: showExactTimes});
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
@@ -897,6 +899,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 Syncthing FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
+                            <div class="syfe-odsync__kv"><span>文件统计</span><b data-folder-stats-detail="${esc(t.id)}" title="持久化的任务（文件夹）统计（参考 Syncthing /rest/stats/folder）：最近扫描、最近同步、最近处理的文件（含删除标记）与失败次数">${esc(folderStatsText)}</b></div>
                             <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>运行状态</span><b data-runtime-detail="1" title="当前插件会话运行时长、进程内存占用与本机发现通道活跃数（参考 Syncthing /rest/system/status 与 Android StatusFragment 的 uptime / RAM / announce server）">${esc(runtimeDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>服务监听</span><b data-server-status-detail="1" title="本机局域网同步服务端监听地址、已监听时长与最近错误（参考 Syncthing /rest/system/status 的 connectionServiceStatus）">${esc(serverStatusDetail)}</b></div>

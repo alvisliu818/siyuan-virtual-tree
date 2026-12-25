@@ -50,6 +50,7 @@ import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from
 import {deleteToTrash} from "../utils/trash";
 import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
+import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
@@ -3378,6 +3379,20 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         json(res, 401, {error: "令牌不匹配"});
         return;
     }
+    // 参考 Syncthing /rest/stats/device：鉴权通过后记录远端设备最近访问/连接会话/请求次数；
+    // 本机回环任务（设备 ID 等于本机）不按远端设备统计。
+    try {
+        if (clientDeviceId || clientDeviceName) {
+            const selfDeviceId = lanLocalDeviceId();
+            if (!clientDeviceId || clientDeviceId !== selfDeviceId) {
+                recordLanDeviceSeen({
+                    deviceId: clientDeviceId,
+                    deviceName: clientDeviceName,
+                    address: remoteAddrForStats,
+                });
+            }
+        }
+    } catch { /* 设备统计失败不影响同步请求 */ }
     const clientOrigin = String(req.headers[LAN_SYNC_CLIENT_HEADER] || "").trim();
     const incomingLinkPair = String(req.headers[LAN_SYNC_LINK_PAIR_HEADER] || "").trim();
     // 一键局域网更新插件:下载服务端当前已安装插件的 .syplugin.zip
@@ -4998,6 +5013,41 @@ export function lanRevisionWsUrl(task: LanSyncTask): string {
     return `${base}/api/lan-sync/ws?rootId=${encodeURIComponent(rootId)}&token=${encodeURIComponent(token)}&clientId=${encodeURIComponent(localClientInstanceId)}`;
 }
 
+/**
+ * 客户端成功访问对端后记录对端设备统计（参考 Syncthing /rest/stats/device）：
+ * 优先使用链路配置里的设备 ID/名称；缺少设备 ID 时按远端地址归并，指向本机服务的回环任务不记录。
+ */
+function noteRemoteTaskPeerSeen(task: LanSyncTask): void {
+    try {
+        const pluginConfig = typeof window !== "undefined" ? (window as any)?.syfePlugin?.config : null;
+        const links = pluginConfig ? matchingLanLinksForTask(pluginConfig, task, true) : [];
+        const link = links.find(l => String(l.deviceId || "").trim())
+            || links.find(l => String(l.deviceName || l.name || "").trim());
+        const rawUrl = String(task.remoteUrl || "").trim();
+        let host = "";
+        let port = "";
+        if (rawUrl) {
+            try {
+                const parsed = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(rawUrl) ? rawUrl : `http://${rawUrl}`);
+                host = parsed.hostname.replace(/^\[|\]$/g, "");
+                port = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+            } catch { /* 地址解析失败时只按链路身份记录 */ }
+        }
+        const localId = lanLocalDeviceId();
+        let deviceId = String(link?.deviceId || "").trim();
+        const deviceName = String(link?.deviceName || link?.name || "").trim();
+        const address = host ? (port ? `${host}:${port}` : host) : "";
+        if (deviceId && deviceId === localId) return;
+        if (!deviceId) {
+            if (!host) return;
+            if (taskTargetsOwnLanServer(task)) return;
+            deviceId = `addr:${host}:${port || "80"}`;
+        }
+        if (!deviceName && !address) return;
+        recordLanDeviceSeen({deviceId, deviceName: deviceName || address, address});
+    } catch { /* 设备统计失败不影响同步请求 */ }
+}
+
 // 客户端请求:桌面端 Node http 直连;移动端/浏览器端优先 WebView 直连,
 // 服务端 CORS 不可用时回退思源内核代理(/api/network/proxy 或旧版 /api/fetch/proxy)。
 // 大文件同步耗时,超时放宽到 300s;移动端 agent 扫描大目录也走这条链路
@@ -5030,6 +5080,7 @@ async function remoteJson(task: LanSyncTask, pathQuery: string, method: "GET" | 
         if (data?.code) (err as any).code = String(data.code);
         throw err;
     }
+    noteRemoteTaskPeerSeen(task);
     return data;
 }
 
@@ -5264,6 +5315,7 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
     const agent = localAgentFor(task);
     if (agent) {
         const r = await forwardToAgent(agent, {op: "readRange", rootId: task.remoteRootId, rel, offset, length});
+        noteRemoteTaskPeerSeen(task);
         const size = Number(r?.size) || 0;
         const total = Number(r?.total) || 0;
         return {
@@ -5288,6 +5340,7 @@ async function lanReadRangeRaw(task: LanSyncTask, rel: string, offset: number, l
             if (resp.status === 404 || resp.status === 405) {
                 if (origin) lanBinaryState.set(origin, false);
             } else if (resp.status >= 200 && resp.status < 300) {
+                noteRemoteTaskPeerSeen(task);
                 const bytes = new Uint8Array(resp.bytes);
                 const h = resp.headers;
                 return {
@@ -5346,6 +5399,7 @@ async function lanWriteRangeBytes(task: LanSyncTask, rel: string, bytes: Uint8Ar
         return null;
     }
     if (resp.status < 200 || resp.status >= 300) throw lanBinaryError(resp.bytes, resp.status);
+    noteRemoteTaskPeerSeen(task);
     let body: any = {};
     try {
         body = JSON.parse(new TextDecoder("utf-8").decode(new Uint8Array(resp.bytes)) || "{}");
@@ -12498,6 +12552,7 @@ async function fetchLanPluginPackageRaw(task: LanSyncTask): Promise<LanPluginPac
     if (resp.status < 200 || resp.status >= 300) {
         throw lanBinaryError(resp.bytes, resp.status);
     }
+    noteRemoteTaskPeerSeen(task);
     const h = resp.headers || {};
     let version = "";
     try { version = decodeURIComponent(String(h["x-lansync-package-version"] || "")); } catch { version = String(h["x-lansync-package-version"] || ""); }

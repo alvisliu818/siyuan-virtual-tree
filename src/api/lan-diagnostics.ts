@@ -5,6 +5,7 @@ import type {Plugin} from "siyuan";
 import type {LanSyncReport, LanSyncSummaryStats, LanSyncTask} from "./lan-sync";
 import {lanSyncCompletionPercent} from "./lan-sync";
 import {recordLanRecentChangesFromReport} from "./lan-sync-recent-changes";
+import {recordLanFolderScan, recordLanFolderStatsFromReport} from "./lan-sync-peer-stats";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson} from "../utils/local-state";
 import {removeLanHistoryDocLocal} from "../utils/lan-history";
@@ -225,8 +226,16 @@ export async function recordLanSyncRun(
         error?: string;
     },
 ): Promise<void> {
-    // 预览只读扫描不写入历史,避免与真正的同步运行混在一起。
-    if (input.preview) return;
+    // 预览只读扫描不写入历史,避免与真正的同步运行混在一起；但预览完成仍算一次任务扫描，
+    // 更新持久化的文件夹统计 lastScan（参考 Syncthing /rest/stats/folder 的 lastScan）。
+    if (input.preview) {
+        if (input.phase === "done" && input.report?.cancelled !== true) {
+            try {
+                recordLanFolderScan(task, Date.now());
+            } catch { /* 统计写入失败不影响预览 */ }
+        }
+        return;
+    }
     const report = input.report;
     const finishedAt = Date.now();
     const skippedDetail = normalizeSkipDetails({
@@ -278,6 +287,17 @@ export async function recordLanSyncRun(
         } catch {
             /* 最近变更写入失败不影响同步记录 */
         }
+    }
+    try {
+        recordLanFolderStatsFromReport(task, report, {
+            startedAt: input.startedAt,
+            finishedAt,
+            phase: input.phase,
+            error: input.error,
+            trigger: input.trigger,
+        });
+    } catch {
+        /* 持久化文件夹统计写入失败不影响同步记录 */
     }
 }
 
