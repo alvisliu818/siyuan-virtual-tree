@@ -3015,6 +3015,77 @@
     gap: 8px;
     margin-top: auto;
 }
+/* 0.6.543：最近连接设备、待发送文本清单（参考 LocalSend AddressInputDialog LastDevices / SelectedFilesPage 文本条目） */
+.syfe-lantemp__recent {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 4px;
+    margin: 2px 0 4px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lantemp__recent .b3-button {
+    height: auto;
+    min-height: 0;
+    padding: 2px 6px;
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lantemp__recentitem {
+    color: var(--b3-theme-primary);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.syfe-lantemp__textqueue {
+    margin-top: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-background);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+.syfe-lantemp__textqueuehead {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+}
+.syfe-lantemp__textitem {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 4px 0;
+    border-top: 1px dashed var(--b3-border-color);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.syfe-lantemp__textitem:first-child {
+    border-top: none;
+}
+.syfe-lantemp__textitem--editing {
+    display: block;
+    padding-top: 6px;
+}
+.syfe-lantemp__textpreview {
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface);
+}
+.syfe-lantemp__textitem .syfe-lantemp__quickbtn {
+    height: auto;
+    min-height: 0;
+    padding: 1px 5px;
+    font-size: 12px;
+}
 @media (max-width: 520px) {
     .syfe-lanqsave,
     .syfe-lantempconfirm {
@@ -3022,5 +3093,10 @@
     }
     .syfe-lantemp__pathitem {
         flex-wrap: wrap;
+    }
+    .syfe-lantemp__textpreview {
+        flex-basis: 100%;
+        white-space: normal;
+        word-break: break-word;
     }
 }

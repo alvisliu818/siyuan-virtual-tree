@@ -1,6 +1,7 @@
 // 局域网同步诊断对话框:生成一份可复制的纯文本报告。
 import {Dialog, showMessage} from "siyuan";
 import {buildLanSyncDiagnosticsReport} from "../api/lan-sync-diagnostics";
+import {buildLanSyncPrometheusMetrics} from "../api/lan-sync-metrics";
 import {clearLanSystemErrors, getLanSystemErrorCount} from "../api/lan-sync-stats";
 import {downloadLanSyncSupportBundle} from "./lan-sync-dialog";
 import {openLanSyncEventsDialog} from "./lan-sync-events-dialog";
@@ -42,6 +43,7 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
                 <button class="b3-button b3-button--text" id="syfe-landiag-clear-errors" title="清除本次运行会话记录的系统错误（不影响同步数据）">清除系统错误</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-refresh">重新生成</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-bundle" title="打包诊断报告、脱敏配置与运行态 zip（不含令牌明文）">导出支持包</button>
+                <button class="b3-button b3-button--text" id="syfe-landiag-metrics" title="按 Prometheus 文本格式复制当前运行指标（不包含令牌/密码）">复制运行指标</button>
                 <button class="b3-button b3-button--text" id="syfe-landiag-copy">复制全部</button>
                 <button class="b3-button b3-button--cancel" id="syfe-landiag-close">关闭</button>
             </div>
@@ -85,6 +87,18 @@ export function openLanSyncDiagnosticsDialog(plugin: any): Dialog {
             showMessage(`诊断支持包已导出：${name}`, 4000, "info");
         }).catch(e => {
             showMessage(`导出支持包失败：${(e as Error)?.message || e}`, 4000, "error");
+        }).finally(() => {
+            btn.disabled = false;
+        });
+    });
+    q("#syfe-landiag-metrics").addEventListener("click", () => {
+        const btn = q("#syfe-landiag-metrics") as HTMLButtonElement;
+        btn.disabled = true;
+        void buildLanSyncPrometheusMetrics(plugin).then(async text => {
+            const ok = await copyText(text);
+            showMessage(ok ? `运行指标已复制（Prometheus 文本格式，${text.split("\n").length} 行）` : "复制失败，请重试", 3000, ok ? "info" : "error");
+        }).catch(e => {
+            showMessage(`生成运行指标失败：${(e as Error)?.message || e}`, 4000, "error");
         }).finally(() => {
             btn.disabled = false;
         });

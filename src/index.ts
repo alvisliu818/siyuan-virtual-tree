@@ -391,6 +391,7 @@ import {
 import {configureLanSyncAudit, listLanSyncEvents, recordLanSyncEvent, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText, LAN_SYSTEM_LOG_MAX, clearLanSystemLogs, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, normalizeLanSystemLogLevel, recordLanSystemLog, resetLanSystemLogsForTest, restoreLanSystemLogsForTest} from "./api/lan-sync-events";
 import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
+import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
@@ -446,6 +447,13 @@ import {
     isLanTempDownloadShareActive,
     isLanTempFavorite,
     isLanTempMessageLink,
+    buildLanTempHashtagHosts,
+    buildLanTempMessageVirtualFiles,
+    clearLanTempRecentDevices,
+    lanTempBatchMessagePreview,
+    listLanTempRecentDevices,
+    parseLanTempHashtagCode,
+    recordLanTempRecentDevice,
     summarizeLanTempPickItems,
     lanTempAutoAcceptMode,
     lanTempAutoFinishEnabled,
@@ -13206,6 +13214,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return readLanTempConfirmDialogSnapshot();
     }
 
+    /** 测试用：LocalSend 风格末位数字连接、最近连接设备与发送清单文本条目。 */
+    lanTempHashtagCodeForTest(raw: any): number | null {
+        return parseLanTempHashtagCode(raw);
+    }
+
+    lanTempHashtagHostsForTest(code: any, ips?: string[]): string[] {
+        return buildLanTempHashtagHosts(Number(code), Array.isArray(ips) ? ips : undefined);
+    }
+
+    lanTempMessageBatchFilesForTest(texts: any[], now = Date.now()): any[] {
+        return buildLanTempMessageVirtualFiles(Array.isArray(texts) ? texts.map(t => String(t ?? "")) : [], now).map(f => ({
+            rel: f.rel,
+            size: f.bytes.length,
+            preview: f.preview,
+        }));
+    }
+
+    lanTempBatchPreviewForTest(count: number, pickedPathCount = 0): string | undefined {
+        const files = Array.from({length: Math.max(0, Number(count) || 0)}).map(() => ({preview: "hi"}));
+        return lanTempBatchMessagePreview(files, Math.max(0, Number(pickedPathCount) || 0));
+    }
+
+    lanTempRecentDevicesForTest(): any[] {
+        return listLanTempRecentDevices();
+    }
+
+    lanTempRecordRecentDeviceForTest(device: any): any[] {
+        return recordLanTempRecentDevice(device || {});
+    }
+
+    lanTempClearRecentDevicesForTest(): void {
+        clearLanTempRecentDevices();
+    }
+
     /** 测试用：接收/发送进度统计与格式（参考 LocalSend ProgressPage）。 */
     lanTempProgressStatsForTest(view: any, prev: any, now?: number): any {
         return computeLanTempProgressStats(view || {}, prev || null, now ?? Date.now());
@@ -13577,6 +13619,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/诊断:生成局域网同步诊断报告 */
     async lanSyncDiagnostics(): Promise<string> {
         return buildLanSyncDiagnosticsReport(this as any);
+    }
+
+    /** 调试/诊断:Prometheus 文本格式运行指标（参考 Syncthing /metrics）。 */
+    async lanSyncMetricsTextForTest(): Promise<string> {
+        return buildLanSyncPrometheusMetrics(this as any);
+    }
+
+    lanSyncMetricsFormatForTest(snapshot: any): string {
+        return formatLanPrometheusMetrics(snapshot || {} as any);
     }
 
     /** 调试/诊断:当前进程内局域网同步并发槽位状态（跨任务信号量） */

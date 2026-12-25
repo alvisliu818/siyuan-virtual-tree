@@ -201,6 +201,130 @@ export interface LanTempSendOptions {
     pin?: string;
     /** 内存文件源（移动端快发文本/无 Node 文件系统时使用，不读取本地路径） */
     virtualFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
+    /** 追加到已选文件清单后的内存文件（参考 LocalSend SelectedFilesPage：文本消息可与文件一起发送） */
+    extraVirtualFiles?: Array<{rel: string; bytes: Uint8Array; mtimeMs?: number}>;
+}
+
+/** 最近手动连接的局域网互传设备（参考 LocalSend LastDevicesService，仅用于快速重连，最多 5 条）。 */
+export interface LanTempRecentDevice {
+    name: string;
+    baseUrl: string;
+    protocol: "syfe" | "localsend";
+    tls?: boolean;
+    fingerprint?: string;
+    pinRequired?: boolean;
+    lastUsed: number;
+}
+
+const TEMP_RECENT_DEVICES_KEY = "syfe.lanTemp.recentDevices.v1";
+const TEMP_RECENT_DEVICES_MAX = 5;
+
+export function listLanTempRecentDevices(): LanTempRecentDevice[] {
+    try {
+        const raw = localStorage.getItem(TEMP_RECENT_DEVICES_KEY) || "";
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const out: LanTempRecentDevice[] = [];
+        for (const item of parsed) {
+            const baseUrl = String(item?.baseUrl || "").trim();
+            if (!baseUrl) continue;
+            const protocol = item?.protocol === "localsend" ? "localsend" : "syfe";
+            out.push({
+                name: String(item?.name || baseUrl.replace(/^https?:\/\//, "")).slice(0, 120),
+                baseUrl,
+                protocol,
+                ...(item?.tls === true ? {tls: true} : {}),
+                fingerprint: String(item?.fingerprint || "").trim() || undefined,
+                pinRequired: item?.pinRequired === true || undefined,
+                lastUsed: Math.max(0, Number(item?.lastUsed) || 0),
+            });
+            if (out.length >= TEMP_RECENT_DEVICES_MAX) break;
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+export function recordLanTempRecentDevice(input: Omit<LanTempRecentDevice, "lastUsed"> & {lastUsed?: number}): LanTempRecentDevice[] {
+    const baseUrl = String(input?.baseUrl || "").trim();
+    if (!baseUrl) return listLanTempRecentDevices();
+    const item: LanTempRecentDevice = {
+        name: String(input?.name || baseUrl.replace(/^https?:\/\//, "")).slice(0, 120),
+        baseUrl,
+        protocol: input.protocol === "localsend" ? "localsend" : "syfe",
+        ...(input.tls === true ? {tls: true} : {}),
+        fingerprint: String(input?.fingerprint || "").trim() || undefined,
+        pinRequired: input?.pinRequired === true || undefined,
+        lastUsed: Math.max(0, Number(input?.lastUsed) || Date.now()),
+    };
+    const next = [item, ...listLanTempRecentDevices().filter(x => x.baseUrl !== baseUrl)].slice(0, TEMP_RECENT_DEVICES_MAX);
+    try { localStorage.setItem(TEMP_RECENT_DEVICES_KEY, JSON.stringify(next)); } catch { /* 忽略 */ }
+    return next;
+}
+
+export function clearLanTempRecentDevices(): void {
+    try { localStorage.removeItem(TEMP_RECENT_DEVICES_KEY); } catch { /* 忽略 */ }
+}
+
+/** 解析 LocalSend 风格末位数字连接（# 1–254）；返回 null 表示不是末位数字输入。 */
+export function parseLanTempHashtagCode(raw: string): number | null {
+    const text = String(raw ?? "").trim().replace(/^#\s*/, "");
+    if (!/^\d{1,3}$/.test(text)) return null;
+    const n = Number(text);
+    return Number.isInteger(n) && n >= 1 && n <= 254 ? n : null;
+}
+
+/** 按本机各 IPv4 网卡的 /24 前缀拼出末位数字候选地址（去重）。 */
+export function buildLanTempHashtagHosts(code: number, localIps?: string[]): string[] {
+    if (!Number.isInteger(code) || code < 1 || code > 254) return [];
+    const ips = Array.isArray(localIps) ? localIps : lanLocalIPv4();
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of ips) {
+        const ip = String(raw || "").trim();
+        const parts = ip.split(".");
+        if (parts.length !== 4 || parts.some(p => !/^\d{1,3}$/.test(p))) continue;
+        const host = `${parts[0]}.${parts[1]}.${parts[2]}.${code}`;
+        if (!seen.has(host)) {
+            seen.add(host);
+            out.push(host);
+        }
+    }
+    return out;
+}
+
+/** 为待发送文本清单生成内存 .txt 文件（参考 LocalSend SelectedFilesPage 文本消息条目）；同名时追加序号。 */
+export function buildLanTempMessageVirtualFiles(texts: string[], now = Date.now()): Array<{rel: string; bytes: Uint8Array; mtimeMs: number; preview: string}> {
+    const list = (Array.isArray(texts) ? texts : []).map(t => String(t ?? ""));
+    const out: Array<{rel: string; bytes: Uint8Array; mtimeMs: number; preview: string}> = [];
+    if (!list.length) return out;
+    const stamp = new Date(now);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const base = `message-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}`;
+    const encoder = new TextEncoder();
+    let seq = 0;
+    for (const text of list) {
+        if (!text.trim()) continue;
+        if (text.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
+        seq++;
+        out.push({
+            rel: seq === 1 ? `${base}.txt` : `${base}-${seq}.txt`,
+            bytes: encoder.encode(text),
+            mtimeMs: now,
+            preview: text,
+        });
+    }
+    return out;
+}
+
+/** 仅当整批发送项只有一条文本消息时返回内联 preview（参考 LocalSend message preview 限制）。 */
+export function lanTempBatchMessagePreview(files: Array<{preview?: string}>, pickedPathCount: number): string | undefined {
+    if (pickedPathCount > 0 || files.length !== 1) return undefined;
+    const preview = String(files[0]?.preview || "");
+    if (!preview || preview.includes("\0")) return undefined;
+    return tempUtf8ByteLength(preview) <= LAN_TEMP_MESSAGE_PREVIEW_MAX_BYTES ? preview : undefined;
 }
 
 /** 持久化接收历史条目（参考 LocalSend ReceiveHistoryEntry，脱敏保存到本机 localStorage）。 */
@@ -6708,11 +6832,34 @@ export async function lanTempSendPaths(
     opts: LanTempSendOptions = {},
 ): Promise<LanTempSendResult> {
     const virtualFiles = Array.isArray(opts.virtualFiles) ? opts.virtualFiles : [];
+    const extraVirtualFiles = Array.isArray(opts.extraVirtualFiles) ? opts.extraVirtualFiles : [];
+    const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (conn.protocol === "localsend") {
-        if (!getNativeRequire() && (virtualFiles.length > 0 || isMobileFrontend())) {
+        if (!getNativeRequire() && (virtualFiles.length > 0 || extraVirtualFiles.length > 0 || isMobileFrontend())) {
             throw new Error("移动端暂不支持直接向第三方互传 v2 设备发送文件，请使用思源设备间临时传送");
         }
-        return await lanTempLocalSendSendPaths(conn, paths, opts);
+        if (extraVirtualFiles.length) {
+            const {fs, path: pathMod} = readNodeFs();
+            let osMod: any = null;
+            try { osMod = getNativeRequire()?.("os"); } catch { /* 忽略 */ }
+            const base = String(osMod?.tmpdir?.() || "").trim() || (pathMod.sep === "\\" ? "C:\\Windows\\Temp" : "/tmp");
+            const dir = pathMod.join(base, `syfe-lantemp-batch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+            try {
+                fs.mkdirSync(dir, {recursive: true});
+                const materialized: string[] = [];
+                for (const v of extraVirtualFiles) {
+                    const rel = cleanTempRel(String(v.rel || ""));
+                    const baseName = rel.split("/").pop() || rel;
+                    const abs = pathMod.join(dir, baseName);
+                    fs.writeFileSync(abs, v.bytes || new Uint8Array());
+                    materialized.push(abs);
+                }
+                return await lanTempLocalSendSendPaths(conn, [...cleanPaths, ...materialized], {...opts, extraVirtualFiles: undefined});
+            } finally {
+                try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+            }
+        }
+        return await lanTempLocalSendSendPaths(conn, cleanPaths, opts);
     }
     const report = (p: LanTempSendProgress): void => {
         try { opts.onProgress?.(p); } catch { /* 忽略 */ }
@@ -6724,13 +6871,22 @@ export async function lanTempSendPaths(
         pin: normalizeLanTempPin(opts.pin ?? conn.pin) || undefined,
         pinRequired: conn.pinRequired === true || !!normalizeLanTempPin(opts.pin ?? conn.pin),
     };
-    const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
-    if (!cleanPaths.length && !virtualFiles.length) throw new Error("请先选择要发送的文件或文件夹");
+    if (!cleanPaths.length && !virtualFiles.length && !extraVirtualFiles.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
     report({stage: "scanning", message: "正在扫描本地文件…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0});
+    const extraScan: TempSendScanEntry[] = extraVirtualFiles.map(v => {
+        const rel = cleanTempRel(String(v.rel || ""));
+        return {
+            rel,
+            absPath: rel,
+            size: v.bytes?.length || 0,
+            mtimeMs: Number(v.mtimeMs) || Date.now(),
+            bytes: v.bytes,
+        };
+    });
     let scan: TempSendScanEntry[];
     if (virtualFiles.length) {
-        scan = validateTempSendScan(virtualFiles.map(v => {
+        scan = validateTempSendScan([...virtualFiles.map(v => {
             const rel = cleanTempRel(String(v.rel || ""));
             return {
                 rel,
@@ -6739,11 +6895,13 @@ export async function lanTempSendPaths(
                 mtimeMs: Number(v.mtimeMs) || Date.now(),
                 bytes: v.bytes,
             };
-        }));
+        }), ...extraScan]);
     } else if (isMobileFrontend() && !getNativeRequire()) {
-        scan = await scanTempSharedSendPaths(cleanPaths, report);
+        const shared = cleanPaths.length ? await scanTempSharedSendPaths(cleanPaths, report) : [];
+        scan = validateTempSendScan([...shared, ...extraScan]);
     } else {
-        scan = scanTempSendPaths(cleanPaths, report);
+        const disk = cleanPaths.length ? scanTempSendPaths(cleanPaths, report) : [];
+        scan = validateTempSendScan([...disk, ...extraScan]);
     }
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);

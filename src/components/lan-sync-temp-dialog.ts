@@ -11,6 +11,9 @@ import {
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
+    buildLanTempHashtagHosts,
+    buildLanTempMessageVirtualFiles,
+    clearLanTempRecentDevices,
     computeLanTempProgressStats,
     ensureLanTempToken,
     formatLanTempDuration,
@@ -22,17 +25,23 @@ import {
     isLanTempDownloadShareActive,
     isLanTempFavorite,
     isLanTempMessageLink,
+    LOCALSEND_DEFAULT_PORT,
     lanTempConnectionString,
     lanTempWebShareHttpsUrl,
     lanTempWebShareUrl,
+    lanTempBatchMessagePreview,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
+    lanTempLocalSendProbe,
     lanTempPing,
     lanTempReceivePin,
     lanTempReceiveSupported,
     lanTempSendPaths,
     lanTempSendText,
     listLanTempFavorites,
+    listLanTempRecentDevices,
+    parseLanTempHashtagCode,
+    recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
     listLanTempHistory,
     listLanTempWebDownloadRequests,
@@ -769,10 +778,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             </div>
             <div class="syfe-lantemp__peers" id="syfe-lantemp-peers"></div>
             <div class="syfe-lantemp__row">
-                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="手动填 192.168.1.5:39099 或粘贴 syfe-temp://…；填第三方互传地址可省略端口（默认 53317）" />
+                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="填对端地址/连接码，或第三方互传末位数字（如 123 探测同网段 .123）" />
                 <input class="b3-text-field syfe-lantemp__token" id="syfe-lantemp-token" placeholder="令牌（连接码自带可留空）" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-connect">连接</button>
             </div>
+            <div class="syfe-lantemp__recent" id="syfe-lantemp-recent" hidden></div>
             <div class="syfe-lantemp__row syfe-lantemp__pinrow">
                 <input class="b3-text-field syfe-lantemp__pin" id="syfe-lantemp-pin" type="password" placeholder="接收 PIN（对端设置了接收 PIN 时填写，可留空）" maxlength="32" autocomplete="off" />
                 <button type="button" class="b3-button b3-button--text syfe-lantemp__eyebtn" id="syfe-lantemp-pin-eye" title="显示/隐藏 PIN" aria-label="显示或隐藏 PIN">显示</button>
@@ -816,8 +826,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <textarea class="b3-text-field fn__block syfe-lantemp__textmsg" id="syfe-lantemp-textmsg" rows="2" placeholder="输入要发送的文本内容，例如一段口令、链接或备忘" maxlength="200000"></textarea>
             <div class="syfe-lantemp__row">
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-send-text">发送文本消息</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-add-text" title="把当前文本加入待发送清单，可与文件一起发送，发送前可编辑或移除">加入发送清单</button>
                 <span class="syfe-lantemp__muted">支持 v2 文本消息的接收端会直接内联展示（不保存为文件）；思源接收端保存为 message-日期时间.txt，可在接收历史里查看</span>
             </div>
+            <div class="syfe-lantemp__textqueue" id="syfe-lantemp-textqueue" data-lantemp-textqueue="1" hidden></div>
         </div>
         <div class="syfe-lantemp__progress" id="syfe-lantemp-progress"></div>
     </div>
@@ -878,6 +890,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__row">
                 <div class="syfe-lantemp__label">待确认 / 接收记录</div>
+                <span class="syfe-lantemp__muted">待确认时按 Enter 接受、Esc 拒绝</span>
                 <span class="fn__flex-1"></span>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-clear">清空已结束记录</button>
             </div>
@@ -955,6 +968,59 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const shareStartBtn = q<HTMLButtonElement>("#syfe-lantemp-share-start");
     const shareStopBtn = q<HTMLButtonElement>("#syfe-lantemp-share-stop");
     const shareInfoEl = q<HTMLElement>("#syfe-lantemp-share-info");
+    const recentEl = q<HTMLElement>("#syfe-lantemp-recent");
+    const addTextBtn = q<HTMLButtonElement>("#syfe-lantemp-add-text");
+    const textQueueEl = q<HTMLElement>("#syfe-lantemp-textqueue");
+    let pendingTexts: Array<{id: string; text: string}> = [];
+    let editingTextId = "";
+    let textSeq = 0;
+
+    const renderTextQueue = (): void => {
+        if (!pendingTexts.length) {
+            textQueueEl.hidden = true;
+            textQueueEl.innerHTML = "";
+            return;
+        }
+        textQueueEl.hidden = false;
+        textQueueEl.innerHTML = `<div class="syfe-lantemp__textqueuehead">
+                <span class="syfe-lantemp__label">发送清单中的文本消息（${pendingTexts.length}）</span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-text-clear="1" title="清空清单中的全部文本消息">清空文本</button>
+            </div>` + pendingTexts.map(item => {
+            if (editingTextId === item.id) {
+                return `<div class="syfe-lantemp__textitem syfe-lantemp__textitem--editing" data-temp-text-item="${esc(item.id)}">
+                    <textarea class="b3-text-field fn__block syfe-lantemp__textmsg" id="syfe-lantemp-textqueue-edit" rows="2" maxlength="200000">${esc(item.text)}</textarea>
+                    <div class="syfe-lantemp__row">
+                        <button class="b3-button b3-button--outline" data-temp-text-save="${esc(item.id)}">保存</button>
+                        <button class="b3-button b3-button--text" data-temp-text-cancel="1">取消</button>
+                        <span class="syfe-lantemp__muted">保存后随文件一起发送；单条文本发给第三方互传客户端时会内联展示</span>
+                    </div>
+                </div>`;
+            }
+            const preview = item.text.replace(/\s+/g, " ").trim();
+            const shown = preview.length > 80 ? preview.slice(0, 80) + "…" : preview;
+            return `<div class="syfe-lantemp__textitem" data-temp-text-item="${esc(item.id)}">
+                <span class="syfe-lantemp__pathkind syfe-lantemp__pathkind--text" title="文本消息将以 message-日期时间.txt 发送">文本</span>
+                <span class="syfe-lantemp__textpreview" title="${esc(item.text)}">${esc(shown)}</span>
+                <span class="syfe-lantemp__muted">${esc(fmtSize(new TextEncoder().encode(item.text).length))}</span>
+                <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-text-edit="${esc(item.id)}" title="编辑这条文本消息">编辑</button>
+                <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-text-remove="${esc(item.id)}" title="从发送清单移除这条文本消息">移除</button>
+            </div>`;
+        }).join("");
+    };
+
+    const renderRecentDevices = (): void => {
+        const list = listLanTempRecentDevices();
+        if (!list.length) {
+            recentEl.hidden = true;
+            recentEl.innerHTML = "";
+            return;
+        }
+        recentEl.hidden = false;
+        recentEl.innerHTML = `<span class="syfe-lantemp__muted">最近连接：</span>` + list.map(d => `
+            <button class="b3-button b3-button--text syfe-lantemp__recentitem" data-temp-recent-url="${esc(d.baseUrl)}" title="重新连接 ${esc(d.name)}（${esc(d.baseUrl)}）">${esc(d.name)} <span class="syfe-lantemp__muted">${esc(d.baseUrl.replace(/^https?:\/\//, ""))}</span></button>
+        `).join("") + `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-recent-clear="1" title="清空最近连接的设备">清空</button>`;
+    };
 
     let lastPeersHtml = "";
     let lastTransfersHtml = "";
@@ -1673,10 +1739,98 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
 
+    const applyLocalSendTarget = (lsPing: any, baseUrl: string, prev?: {pinRequired?: boolean; fingerprint?: string}): void => {
+        const base = String(lsPing?.baseUrl || baseUrl);
+        const fp = String(lsPing?.fingerprint || prev?.fingerprint || "");
+        manualTarget = {
+            name: String(lsPing?.name || base.replace(/^https?:\/\//, "")),
+            baseUrl: base,
+            token: "",
+            peerId: fp ? "localsend:" + fp : "manual:" + base,
+            pinRequired: prev?.pinRequired === true,
+            protocol: "localsend",
+            tls: lsPing?.tls === true,
+            fingerprint: fp || undefined,
+            download: lsPing?.download === true,
+        };
+        selectedTarget = manualTarget;
+        recordLanTempRecentDevice({
+            name: manualTarget.name,
+            baseUrl: base,
+            protocol: "localsend",
+            tls: lsPing?.tls === true,
+            fingerprint: fp || undefined,
+            pinRequired: manualTarget.pinRequired === true,
+        });
+        renderPeers(true);
+        renderRecentDevices();
+        showMessage(`已连接：${manualTarget.name}（第三方互传 v2 接收端${lsPing?.tls ? " · HTTPS" : ""}${lsPing?.version ? " · v" + lsPing.version : ""}，可直接发送）`, 3500, "info");
+    };
+
+    const connectLocalSendBase = async (baseUrl: string, prev?: {pinRequired?: boolean; fingerprint?: string}): Promise<void> => {
+        connectBtn.disabled = true;
+        connectBtn.textContent = "连接中…";
+        try {
+            const lsPing = await lanTempLocalSendProbe(baseUrl, 6000);
+            applyLocalSendTarget(lsPing, baseUrl, prev);
+        } catch (e) {
+            showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；第三方互传 HTTPS 会自动校验对方证书）`, 6000, "error");
+        } finally {
+            connectBtn.disabled = false;
+            connectBtn.textContent = "连接";
+        }
+    };
+
+    const connectHashtag = async (code: number): Promise<void> => {
+        const hosts = buildLanTempHashtagHosts(code);
+        if (!hosts.length) {
+            showMessage("未检测到可探测的 IPv4 网卡，请检查网络接口白名单/黑名单", 3500, "error");
+            return;
+        }
+        connectBtn.disabled = true;
+        connectBtn.textContent = "探测中…";
+        try {
+            const attempts: string[] = [];
+            for (const host of hosts) {
+                attempts.push(`http://${host}:${LOCALSEND_DEFAULT_PORT}`, `https://${host}:${LOCALSEND_DEFAULT_PORT}`);
+            }
+            const settled = await Promise.allSettled(attempts.map(async url => ({url, res: await lanTempLocalSendProbe(url, 1500)})));
+            const hit = settled.find((r): r is PromiseFulfilledResult<{url: string; res: any}> => r.status === "fulfilled");
+            if (!hit) {
+                showMessage(`在本地网段未找到末位为 ${code} 的第三方互传设备（默认端口 ${LOCALSEND_DEFAULT_PORT}）；请确认对端已开启互传并处于同一 Wi-Fi/热点`, 5000, "error");
+                return;
+            }
+            applyLocalSendTarget(hit.value.res, hit.value.url);
+        } finally {
+            connectBtn.disabled = false;
+            connectBtn.textContent = "连接";
+        }
+    };
+
+    recentEl.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("[data-temp-recent-clear]")) {
+            clearLanTempRecentDevices();
+            renderRecentDevices();
+            return;
+        }
+        const btn = target.closest("[data-temp-recent-url]") as HTMLElement | null;
+        if (!btn || connectBtn.disabled) return;
+        const url = String(btn.dataset.tempRecentUrl || "");
+        const hit = listLanTempRecentDevices().find(d => d.baseUrl === url);
+        if (!hit) return;
+        void connectLocalSendBase(hit.baseUrl, hit);
+    });
+
     connectBtn.addEventListener("click", async () => {
         const raw = codeInput.value.trim();
         if (!raw) {
             showMessage("先填写对端地址或粘贴连接码", 2500, "error");
+            return;
+        }
+        const hashtagCode = tokenInput.value.trim() ? null : parseLanTempHashtagCode(raw);
+        if (hashtagCode !== null) {
+            await connectHashtag(hashtagCode);
             return;
         }
         const parsed = parseLanTempConnectionString(raw, tokenInput.value.trim());
@@ -1691,33 +1845,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             }
             const lsAddr = parseLanTempLocalSendAddress(raw);
             if (!lsAddr) {
-                showMessage("无法识别地址：请填写 192.168.1.5:39099（SiYuan 连接码）或 192.168.1.5[:53317]（第三方互传 v2 地址）", 4000, "error");
+                showMessage("无法识别地址：请填写 192.168.1.5:39099（SiYuan 连接码）、192.168.1.5[:53317]（第三方互传 v2 地址），或 1–254 末位数字", 4000, "error");
                 return;
             }
-            connectBtn.disabled = true;
-            connectBtn.textContent = "连接中…";
-            try {
-                const lsPing = await lanTempPing({baseUrl: lsAddr.baseUrl, token: "", protocol: "localsend"});
-                manualTarget = {
-                    name: String(lsPing?.name || lsAddr.baseUrl.replace(/^https?:\/\//, "")),
-                    baseUrl: String(lsPing?.baseUrl || lsAddr.baseUrl),
-                    token: "",
-                    peerId: lsPing?.fingerprint ? "localsend:" + lsPing.fingerprint : "manual:" + lsAddr.baseUrl,
-                    pinRequired: false,
-                    protocol: "localsend",
-                    tls: lsPing?.tls === true,
-                    fingerprint: lsPing?.fingerprint || undefined,
-                    download: lsPing?.download === true,
-                };
-                selectedTarget = manualTarget;
-                renderPeers(true);
-                showMessage(`已连接：${manualTarget.name}（第三方互传 v2 接收端${lsPing?.tls ? " · HTTPS" : ""}${lsPing?.version ? " · v" + lsPing.version : ""}，可直接发送）`, 3500, "info");
-            } catch (e) {
-                showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；第三方互传 HTTPS 会自动校验对方证书）`, 6000, "error");
-            } finally {
-                connectBtn.disabled = false;
-                connectBtn.textContent = "连接";
-            }
+            await connectLocalSendBase(lsAddr.baseUrl);
             return;
         }
         connectBtn.disabled = true;
@@ -2485,6 +2616,24 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 sendResult = res.inlineMessage === true
                     ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
                     : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+            } else if (pendingTexts.length) {
+                // 参考 LocalSend SelectedFilesPage：文本消息作为清单条目和普通文件一起发送；仅单条文本时保留 v2 内联 preview。
+                const virtualFiles = buildLanTempMessageVirtualFiles(pendingTexts.map(t => t.text));
+                const preview = lanTempBatchMessagePreview(virtualFiles, pickedPaths.length);
+                const res = await lanTempSendPaths(sendTarget, pickedPaths, {
+                    ...opts,
+                    ...(preview !== undefined ? {messagePreview: preview} : {}),
+                    extraVirtualFiles: virtualFiles.map(v => ({rel: v.rel, bytes: v.bytes, mtimeMs: v.mtimeMs})),
+                });
+                const skipped = res.skippedFiles?.length || 0;
+                const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
+                if (!pickedPaths.length && virtualFiles.length === 1) {
+                    sendResult = res.inlineMessage === true
+                        ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
+                        : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${virtualFiles[0].rel}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                } else {
+                    sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}，含 ${virtualFiles.length} 条文本消息）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                }
             } else {
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
                 const skipped = res.skippedFiles?.length || 0;
@@ -2530,11 +2679,116 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
-        if (!pickedPaths.length) {
-            showMessage("请先添加要发送的文件或文件夹", 3000, "error");
+        if (!pickedPaths.length && !pendingTexts.length) {
+            showMessage("请先添加要发送的文件、文件夹，或把文本消息加入发送清单", 3500, "error");
             return;
         }
         await executeSend(sendTarget);
+    });
+
+    addTextBtn.addEventListener("click", () => {
+        const text = String(textMsgInput.value || "").trim();
+        if (!text) {
+            showMessage("请先输入要加入清单的文本内容", 2500, "error");
+            textMsgInput.focus();
+            return;
+        }
+        if (text.length > 200000) {
+            showMessage("文本内容过长，请控制在 20 万字符以内", 3000, "error");
+            return;
+        }
+        pendingTexts.push({id: `t${++textSeq}`, text});
+        textMsgInput.value = "";
+        editingTextId = "";
+        renderTextQueue();
+        showMessage(`已加入发送清单（共 ${pendingTexts.length} 条文本消息），可继续添加文件后一起发送`, 2500, "info");
+    });
+
+    textQueueEl.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement;
+        const saveEl = target.closest("[data-temp-text-save]") as HTMLElement | null;
+        if (saveEl) {
+            const id = String(saveEl.dataset.tempTextSave || "");
+            const input = q<HTMLTextAreaElement>("#syfe-lantemp-textqueue-edit");
+            const next = String(input?.value || "").trim();
+            if (!next) {
+                showMessage("文本消息不能为空", 2500, "error");
+                input?.focus();
+                return;
+            }
+            if (next.length > 200000) {
+                showMessage("文本内容过长，请控制在 20 万字符以内", 3000, "error");
+                input?.focus();
+                return;
+            }
+            const item = pendingTexts.find(t => t.id === id);
+            if (item) item.text = next;
+            editingTextId = "";
+            renderTextQueue();
+            showMessage("已更新发送清单中的文本消息", 2000, "info");
+            return;
+        }
+        if (target.closest("[data-temp-text-cancel]")) {
+            editingTextId = "";
+            renderTextQueue();
+            return;
+        }
+        if (target.closest("[data-temp-text-clear]")) {
+            pendingTexts = [];
+            editingTextId = "";
+            renderTextQueue();
+            return;
+        }
+        const editEl = target.closest("[data-temp-text-edit]") as HTMLElement | null;
+        if (editEl) {
+            editingTextId = String(editEl.dataset.tempTextEdit || "");
+            renderTextQueue();
+            const input = q<HTMLTextAreaElement>("#syfe-lantemp-textqueue-edit");
+            input?.focus();
+            try { input?.setSelectionRange(input.value.length, input.value.length); } catch { /* 忽略 */ }
+            return;
+        }
+        const removeEl = target.closest("[data-temp-text-remove]") as HTMLElement | null;
+        if (removeEl) {
+            const id = String(removeEl.dataset.tempTextRemove || "");
+            pendingTexts = pendingTexts.filter(t => t.id !== id);
+            if (editingTextId === id) editingTextId = "";
+            renderTextQueue();
+        }
+    });
+
+    textQueueEl.addEventListener("keydown", (e) => {
+        if (!editingTextId) return;
+        if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            editingTextId = "";
+            renderTextQueue();
+        } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            const save = textQueueEl.querySelector("[data-temp-text-save]") as HTMLElement | null;
+            save?.click();
+        }
+    });
+
+    root.addEventListener("keydown", (e) => {
+        if (activeTab !== "receive" || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+        const target = e.target as HTMLElement | null;
+        if (target && (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || "") || target.isContentEditable)) return;
+        if (document.querySelector("[data-lan-temp-confirm-dialog]")) return;
+        const pending = snapshots.find(t => t.status === "pending");
+        if (!pending) return;
+        if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            acceptLanTempTransfer(plugin as any, pending.id);
+            renderTransfers(true);
+        } else if (e.key === "Escape") {
+            e.preventDefault();
+            e.stopPropagation();
+            rejectLanTempTransfer(plugin as any, pending.id);
+            renderTransfers(true);
+        }
     });
 
     sendTextBtn.addEventListener("click", async () => {
@@ -2579,6 +2833,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     });
 
     renderPaths();
+    renderTextQueue();
+    renderRecentDevices();
     renderShareControls();
     syncReceiveControls();
     setTab(activeTab);

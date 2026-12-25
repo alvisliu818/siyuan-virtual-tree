@@ -45,6 +45,7 @@ import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {parseLanLinks} from "../utils/lan-links";
 import {listLanTombstones} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
+import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
 }
@@ -1297,6 +1298,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "",
         "文件说明：",
         "- diagnostics.txt：可读诊断报告（配置摘要、运行态、任务、最近事件与同步记录），不含令牌明文",
+        "- metrics.txt：Prometheus 文本格式运行指标（服务/连接/传输统计/任务文件与字节/设备活跃；参考 Syncthing /metrics 与支持包 metrics.txt）",
         "- config.redacted.json：局域网同步配置脱敏副本（令牌/密码类字段替换为“(已脱敏)”）",
         "- runtime.json：机器可读运行态（并发槽位、实时监听、待补同步、自动连接、失败项、待确认访问、设备与文件夹统计摘要/快照、对端完成度与总体同步进度、待处理清单摘要、任务参数、服务监听/最近连接/发现错误/系统错误、系统路径、版本平台、系统日志数与最近事件）",
         "- errors.json：本次运行会话记录的系统错误（仅存在系统错误时附带；参考 Syncthing 支持包 errors.json；已脱敏令牌/密码参数）",
@@ -1315,9 +1317,16 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         "",
     ].join("\n");
     const systemErrors = getLanSystemErrors();
+    let metricsText = "";
+    try {
+        metricsText = await buildLanSyncPrometheusMetrics(plugin);
+    } catch (e) {
+        metricsText = `# 生成运行指标失败：${(e as Error)?.message || e}\n`;
+    }
     const files: Record<string, string> = {
         "README.txt": readme,
         "diagnostics.txt": diagnostics,
+        "metrics.txt": metricsText,
         "config.redacted.json": JSON.stringify(buildLanSyncRedactedConfig(plugin), null, 2),
         "runtime.json": JSON.stringify(runtime, null, 2),
         "log-inmemory.txt": formatLanSystemLogTxt(listLanSystemLogs({limit: LAN_SYSTEM_LOG_MAX})),
