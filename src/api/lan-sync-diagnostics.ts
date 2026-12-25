@@ -5,6 +5,7 @@ import type {Plugin} from "siyuan";
 import JSZip from "jszip";
 import {
     getLanMinHomeDiskFreeStatus,
+    getLanHttpConnectionLimitStats,
     getLanSyncConcurrencyDebug,
     isLanSyncServerRunning,
     lanSyncServerListenHost,
@@ -533,7 +534,7 @@ const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly", "lanTempOverwrite",
     "lanTempCreateChecksums", "lanTempVerifyChecksums", "lanTempSaveHistory",
-    "lanTempLocalSendCompat", "lanTempLocalSendHttps", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempAutoFinish",
+    "lanTempLocalSendCompat", "lanTempLocalSendHttps", "lanTempWebShareEnabled", "lanTempWebShareAutoAccept", "lanTempWebShareDownloadAutoAccept", "lanTempAutoFinish",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanDiscoveryMulticast", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
@@ -1190,12 +1191,14 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         server: {
             running: isLanSyncServerRunning(),
             port: lanSyncServerPort() || Number(config.lanSyncPort) || 39099,
+            connectionLimit: getLanHttpConnectionLimitStats(),
         },
         discovery: getLanDiscoveryDebug(),
         temporalDevice: {
             type: lanDeviceType(plugin),
             model: lanDeviceModel(plugin),
             webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
+            webShareDownloadAutoAccept: config.lanTempWebShareDownloadAutoAccept === true,
         },
         concurrency: getLanSyncConcurrencyDebug(),
         resolvedConcurrencyLimit: resolveLanMaxFolderConcurrency(config.lanSyncMaxFolderConcurrency),

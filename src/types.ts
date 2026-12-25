@@ -365,6 +365,7 @@ export interface EditorConfig {
     lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
     lanTempWebShareEnabled?: boolean; // 网页互传：浏览器访问本机服务 / 上传/下载页面（参考 LocalSend Web Share，默认关）
     lanTempWebShareAutoAccept?: boolean; // 网页互传上传自动接收（参考 LocalSend receiveViaLinkAutoAccept，默认关；仅对网页上传清单生效且仍需 PIN）
+    lanTempWebShareDownloadAutoAccept?: boolean; // 共享下载自动接受（参考 LocalSend shareViaLinkAutoAccept，默认关；开启后浏览器/客户端 prepare-download 无需本机确认）
     lanTempDeviceType?: string;      // 第三方互传上报设备类型（参考 LocalSend DeviceType：空=按平台；desktop/mobile/web/headless/server）
     lanTempDeviceModel?: string;     // 第三方互传上报设备型号（参考 LocalSend deviceModel；空=SiYuan Desktop / SiYuan Mobile）
     lanTempLocalSendHttps?: boolean; // LocalSend v2 HTTPS/mTLS 旁路服务（官方客户端默认 HTTPS，默认开）
@@ -1039,6 +1040,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempLocalSendCompat: true,
             lanTempWebShareEnabled: false,
             lanTempWebShareAutoAccept: false,
+            lanTempWebShareDownloadAutoAccept: false,
             lanTempDeviceType: "",
             lanTempDeviceModel: "",
             lanTempLocalSendHttps: true,

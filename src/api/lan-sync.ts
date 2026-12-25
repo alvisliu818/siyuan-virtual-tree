@@ -1912,6 +1912,114 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 
 let server: any = null;
 let localSendHttpsServer: any = null;
+// ===== HTTP 连接限额（参考 LocalSend http/server/connection_limit.rs） =====
+// 总并发连接 64，单 IP 最多 8；回环地址只计入总数不限制单 IP；IPv4-mapped IPv6 规范成 IPv4；超限直接断开。
+export const LAN_HTTP_MAX_CONNECTIONS = 64;
+export const LAN_HTTP_MAX_CONNECTIONS_PER_IP = 8;
+export interface LanHttpConnectionLimitStats {
+    total: number;
+    maxTotal: number;
+    perIpPeers: number;
+    maxPerIp: number;
+    acceptedTotal: number;
+    rejectedTotal: number;
+    rejectedPerIp: number;
+}
+function normalizeLanHttpPeerIp(raw: unknown): string {
+    let ip = String(raw || "").trim();
+    if (!ip) return "unknown";
+    if (ip.toLowerCase().startsWith("::ffff:")) ip = ip.slice(7);
+    const zone = ip.indexOf("%");
+    if (zone > 0) ip = ip.slice(0, zone);
+    return ip.toLowerCase() || "unknown";
+}
+function isLanHttpLoopbackIp(ip: string): boolean {
+    return ip === "::1" || /^127\./.test(ip);
+}
+class LanHttpConnectionLimiter {
+    private total = 0;
+    private perIp = new Map<string, number>();
+    private acceptedTotal = 0;
+    private rejectedTotal = 0;
+    private rejectedPerIp = 0;
+    tryAcquire(rawIp: unknown): (() => void) | null {
+        const ip = normalizeLanHttpPeerIp(rawIp);
+        if (this.total >= LAN_HTTP_MAX_CONNECTIONS) {
+            this.rejectedTotal++;
+            return null;
+        }
+        const limited = !isLanHttpLoopbackIp(ip);
+        const current = limited ? (this.perIp.get(ip) || 0) : 0;
+        if (limited && current >= LAN_HTTP_MAX_CONNECTIONS_PER_IP) {
+            this.rejectedTotal++;
+            this.rejectedPerIp++;
+            return null;
+        }
+        this.total++;
+        this.acceptedTotal++;
+        if (limited) this.perIp.set(ip, current + 1);
+        let released = false;
+        return () => {
+            if (released) return;
+            released = true;
+            if (this.total > 0) this.total--;
+            if (!limited) return;
+            const cur = this.perIp.get(ip);
+            if (cur === undefined) return;
+            if (cur <= 1) this.perIp.delete(ip);
+            else this.perIp.set(ip, cur - 1);
+        };
+    }
+    snapshot(): LanHttpConnectionLimitStats {
+        return {
+            total: this.total,
+            maxTotal: LAN_HTTP_MAX_CONNECTIONS,
+            perIpPeers: this.perIp.size,
+            maxPerIp: LAN_HTTP_MAX_CONNECTIONS_PER_IP,
+            acceptedTotal: this.acceptedTotal,
+            rejectedTotal: this.rejectedTotal,
+            rejectedPerIp: this.rejectedPerIp,
+        };
+    }
+    resetForTest(): void {
+        this.total = 0;
+        this.perIp.clear();
+        this.acceptedTotal = 0;
+        this.rejectedTotal = 0;
+        this.rejectedPerIp = 0;
+    }
+}
+const httpConnectionLimiter = new LanHttpConnectionLimiter();
+function attachLanHttpConnectionLimit(srv: any): void {
+    if (!srv || typeof srv.on !== "function" || srv.__syfeConnLimitAttached) return;
+    srv.__syfeConnLimitAttached = true;
+    srv.on("connection", (socket: any) => {
+        let release: (() => void) | null = null;
+        try { release = httpConnectionLimiter.tryAcquire(socket?.remoteAddress); } catch { release = null; }
+        if (!release) {
+            try { socket?.destroy?.(); } catch { /* 忽略 */ }
+            return;
+        }
+        let done = false;
+        const onDone = (): void => {
+            if (done) return;
+            done = true;
+            try { release!(); } catch { /* 忽略 */ }
+        };
+        try {
+            socket.once("close", onDone);
+            socket.once("error", onDone);
+        } catch {
+            onDone();
+        }
+    });
+}
+export function getLanHttpConnectionLimitStats(): LanHttpConnectionLimitStats {
+    return httpConnectionLimiter.snapshot();
+}
+export function resetLanHttpConnectionLimiterForTest(): void {
+    httpConnectionLimiter.resetForTest();
+}
 let localSendHttpsPort = 0;
 let serverPort = 0;
 let serverListenHost = "";
@@ -4756,6 +4864,7 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
         recordLanVerbose("server", `局域网互传 HTTPS 旁路创建失败: ${msg}`);
         return;
     }
+    attachLanHttpConnectionLimit(srv);
     srv.on("secureConnection", (socket: any) => {
         try {
             const peerRaw = socket.getPeerCertificate?.(true)?.raw;
@@ -4850,6 +4959,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
             } catch { /* 响应已发出 */ }
         });
     });
+    attachLanHttpConnectionLimit(server);
     noteLanServerStarting(listenHost, port);
     // 参考 Syncthing /rest/system/status 的 connectionServiceStatus.error：监听及运行期错误都保留给诊断面板
     server.on("error", (e: any) => {

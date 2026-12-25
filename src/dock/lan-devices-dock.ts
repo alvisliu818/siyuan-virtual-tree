@@ -419,7 +419,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span>发现的设备</span>
                             <span class="fn__flex-1"></span>
                             <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan">立即扫描</button>
-                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan-http" title="参考 LocalSend 子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送 POST /api/localsend/v2/register（HTTPS 优先，再 HTTP）探测第三方局域网互传客户端">扫描互传设备</button>
+                            <button class="b3-button b3-button--outline syfe-landevices__btn" data-action="scan-http" title="子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送互传 v2 注册探测（HTTPS 优先，再 HTTP）探测第三方局域网互传客户端">扫描互传设备</button>
                         </div>
                         <div class="syfe-landevices__devices" id="syfe-landevices-devices"></div>
                     </div>

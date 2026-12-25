@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -424,6 +424,7 @@ import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
 import {
     acceptLanTempTransfer,
+    acceptLanTempWebDownloadRequest,
     addLanTempFavorite,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
@@ -441,7 +442,11 @@ import {
     lanTempWebShareHttpsUrl,
     lanTempWebShareUrl,
     lanTempWebShareAutoAcceptEnabled,
+    lanTempWebShareDownloadAutoAcceptEnabled,
     lanTempWebShareUploadShouldAutoAccept,
+    declineLanTempWebDownloadRequest,
+    listLanTempWebDownloadRequests,
+    sanitizeLanTempRelPath,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempPinRequired,
@@ -449,6 +454,7 @@ import {
     lanTempReceiveSupported,
     lanTempSaveHistoryEnabled,
     lanTempSendPaths,
+    lanTempSendText,
     lanTempSha256HexForTest,
     lanTempPing,
     lanTempShouldAutoAccept,
@@ -2324,6 +2330,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempLocalSendCompatInput?: HTMLInputElement;
     private lanTempWebShareEnabledInput?: HTMLInputElement;
     private lanTempWebShareAutoAcceptInput?: HTMLInputElement;
+    private lanTempWebShareDownloadAutoAcceptInput?: HTMLInputElement;
     private lanTempLocalSendHttpsInput?: HTMLInputElement;
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
     private lanTempLocalSendMulticastGroupInput?: HTMLInputElement;
@@ -12691,8 +12698,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             connectionString: lanTempConnectionString(this),
             webShareEnabled: this.config?.lanTempWebShareEnabled === true,
             webShareAutoAccept: this.config?.lanTempWebShareAutoAccept === true,
+            webShareDownloadAutoAccept: this.config?.lanTempWebShareDownloadAutoAccept === true,
             webShareUrl: lanTempWebShareUrl(this),
             webShareHttpsUrl: lanTempWebShareHttpsUrl(this),
+            downloadShare: getLanTempDownloadShareSnapshot(this),
+            webDownloadRequests: listLanTempWebDownloadRequests(),
+            connectionLimit: getLanHttpConnectionLimitStats(),
             deviceType: lanDeviceType(this),
             deviceModel: lanDeviceModel(this),
             supported: lanTempReceiveSupported(),
@@ -12758,6 +12769,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!conn) throw new Error("无法识别临时传送地址");
         if (!tok && !conn.token) conn.protocol = "localsend";
         return await lanTempSendPaths(conn, paths, {message});
+    }
+
+    async lanTempSendText(baseUrl: string, token: string, text: string, message?: string): Promise<any> {
+        const tok = String(token || "").trim();
+        let conn: LanTempConnection | null = null;
+        if (!tok) {
+            const ls = parseLanTempLocalSendAddress(baseUrl);
+            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
+        }
+        if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
+        if (!conn) throw new Error("无法识别临时传送地址");
+        if (!tok && !conn.token) conn.protocol = "localsend";
+        return await lanTempSendText(conn, text, {message});
     }
 
     /** 测试用：把官方 LocalSend v2 组播公告注入发现表（验证发现、设备面板与快照）。 */
@@ -12860,7 +12884,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     /** 测试用：共享下载（LocalSend v2.2 Download API）状态、启停与客户端拉取。 */
     lanTempDownloadShareForTest(): any {
-        return {active: isLanTempDownloadShareActive(), snapshot: getLanTempDownloadShareSnapshot()};
+        return {active: isLanTempDownloadShareActive(), snapshot: getLanTempDownloadShareSnapshot(this), requests: listLanTempWebDownloadRequests()};
     }
 
     async lanTempStartDownloadShareForTest(paths: string[]): Promise<any> {
@@ -12873,6 +12897,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempResetDownloadShareForTest(): void {
         resetLanTempDownloadShareForTest();
+    }
+
+    /** 测试用：重置 HTTP 连接限额计数。 */
+    resetLanHttpConnectionLimiterForTest(): void {
+        resetLanHttpConnectionLimiterForTest();
     }
 
     resetLanTempPinFailuresForTest(): void {
@@ -14272,6 +14301,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 invalidPortRejected = true;
             }
             return JSON.stringify({groupNormOk, settingsOk, delaysOk, debugOk, backupOk, invalidGroupRejected, invalidPortRejected});
+        } finally {
+            if (this.config) {
+                for (const key of keys) (this.config as any)[key] = orig[key];
+            }
+        }
+    }
+
+    /** 调试/测试：0.6.533 共享下载确认/自动接受、文件名清理规则、HTTP 连接限额与备份字段 */
+    async lanSyncReferenceEnhancements0533ForTest(): Promise<string> {
+        const keys = ["lanTempWebShareDownloadAutoAccept"] as const;
+        const orig: Record<string, any> = {};
+        for (const key of keys) orig[key] = this.config?.[key];
+        try {
+            const longName = sanitizeLanTempRelPath("目录/" + "文".repeat(100));
+            const longSeg = longName.split("/")[1] || "";
+            const sanitizeOk = sanitizeLanTempRelPath("CON.txt") === "_CON.txt"
+                && sanitizeLanTempRelPath("dir/NUL") === "dir/_NUL"
+                && sanitizeLanTempRelPath("com1.log") === "_com1.log"
+                && sanitizeLanTempRelPath("LPT9") === "_LPT9"
+                && sanitizeLanTempRelPath("a... ") === "a_"
+                && sanitizeLanTempRelPath("x".repeat(300)) === "x".repeat(255)
+                && Array.from(longSeg).length === 85
+                && sanitizeLanTempRelPath("a<b>:c|d?e*f.txt") === "a_b__c_d_e_f.txt"
+                && sanitizeLanTempRelPath(" dir / ok .txt ") === "dir/ok .txt";
+            let traversalRejected = false;
+            try { sanitizeLanTempRelPath("../evil.txt"); } catch { traversalRejected = true; }
+            const autoDefaultOk = lanTempWebShareDownloadAutoAcceptEnabled({config: {}}) === false
+                && lanTempWebShareDownloadAutoAcceptEnabled({config: {lanTempWebShareDownloadAutoAccept: true}}) === true
+                && lanTempWebShareAutoAcceptEnabled({config: {lanTempWebShareDownloadAutoAccept: true}}) === false;
+            if (this.config) this.config.lanTempWebShareDownloadAutoAccept = true;
+            const exported = serializeLanSyncConfigBackup(this as any);
+            const exportedCfg = JSON.parse(exported.json).config;
+            const dst: any = {config: {}};
+            await applyLanSyncConfigBackup(dst, exported.json);
+            const imported = dst.config || {};
+            const backupOk = exportedCfg.lanTempWebShareDownloadAutoAccept === true
+                && imported.lanTempWebShareDownloadAutoAccept === true;
+            const info = this.lanTempInfo();
+            const infoOk = info.webShareDownloadAutoAccept === true
+                && !!info.connectionLimit
+                && info.connectionLimit.maxTotal === 64
+                && info.connectionLimit.maxPerIp === 8
+                && Array.isArray(info.webDownloadRequests);
+            return JSON.stringify({sanitizeOk, traversalRejected, autoDefaultOk, backupOk, infoOk});
         } finally {
             if (this.config) {
                 for (const key of keys) (this.config as any)[key] = orig[key];
@@ -19819,7 +19892,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempLocalSendCompatInput.className = "b3-switch";
         if (!isMobileFrontend()) {
             // v2 兼容接收需要电脑端插件内置 HTTP 服务监听端口；手机端没有 Node 监听，由电脑端经设备隧道转发临时传送，故只在电脑端显示该开关
-            addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供 /api/localsend/v1|v2/info、/v2/register、/v2/prepare-upload、/v2/upload、/v2/cancel、/v2/prepare-download、/v2/download，支持该协议的第三方客户端可直接发送文件到本机或在临时传送对话框开启共享下载供对方拉取（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史；register 64KB、prepare-upload 64MB JSON 请求体限制）", this.lanTempLocalSendCompatInput);
+            addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供互传 v2 的 info、register、prepare-upload、upload、cancel、prepare-download、download 接口，支持该协议的第三方客户端可直接发送文件到本机或在临时传送对话框开启共享下载供对方拉取（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史；register 64KB、prepare-upload 64MB JSON 请求体限制）", this.lanTempLocalSendCompatInput);
 
             this.lanTempLocalSendHttpsInput = document.createElement("input");
             this.lanTempLocalSendHttpsInput.id = "syfe-ls-settings-temp-localsend-https";
@@ -19852,6 +19925,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempWebShareAutoAcceptInput.type = "checkbox";
             this.lanTempWebShareAutoAcceptInput.className = "b3-switch";
             addRow("lanSync", "网页互传上传自动接收", "默认关闭：开启后通过网页上传页提交的文件清单会自动接收，无需在「待确认」列表手动点接受；仍先校验临时接收 PIN，并沿用校验和、同名改名与接收历史（接收记录标注「网页互传」）；普通第三方客户端的自动接收与「仅自动接收收藏设备」逻辑保持不变；关闭时网页上传仍需人工确认", this.lanTempWebShareAutoAcceptInput);
+
+            this.lanTempWebShareDownloadAutoAcceptInput = document.createElement("input");
+            this.lanTempWebShareDownloadAutoAcceptInput.id = "syfe-ls-settings-temp-webshare-download-auto-accept";
+            this.lanTempWebShareDownloadAutoAcceptInput.type = "checkbox";
+            this.lanTempWebShareDownloadAutoAcceptInput.className = "b3-switch";
+            addRow("lanSync", "共享下载自动接受", "默认关闭：关闭时浏览器或第三方客户端请求下载本机共享文件会先挂起，在「局域网临时传送 → 接收文件」页的共享下载请求列表中等候手动接受或拒绝（5 分钟未确认自动失效）；开启后请求通过 PIN 校验即直接建立下载会话，无需确认；与「网页互传上传自动接收」互相独立", this.lanTempWebShareDownloadAutoAcceptInput);
         }
 
         this.lanTempAutoFinishInput = document.createElement("input");
@@ -20957,6 +21036,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
         if (this.lanTempWebShareEnabledInput) this.lanTempWebShareEnabledInput.checked = this.config.lanTempWebShareEnabled === true;
         if (this.lanTempWebShareAutoAcceptInput) this.lanTempWebShareAutoAcceptInput.checked = this.config.lanTempWebShareAutoAccept === true;
+        if (this.lanTempWebShareDownloadAutoAcceptInput) this.lanTempWebShareDownloadAutoAcceptInput.checked = this.config.lanTempWebShareDownloadAutoAccept === true;
         if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
         if (this.lanTempLocalSendMulticastGroupInput) this.lanTempLocalSendMulticastGroupInput.value = normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup);
@@ -21832,6 +21912,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
             lanTempWebShareEnabled: this.lanTempWebShareEnabledInput ? this.lanTempWebShareEnabledInput.checked : this.config.lanTempWebShareEnabled === true,
             lanTempWebShareAutoAccept: this.lanTempWebShareAutoAcceptInput ? this.lanTempWebShareAutoAcceptInput.checked : this.config.lanTempWebShareAutoAccept === true,
+            lanTempWebShareDownloadAutoAccept: this.lanTempWebShareDownloadAutoAcceptInput ? this.lanTempWebShareDownloadAutoAcceptInput.checked : this.config.lanTempWebShareDownloadAutoAccept === true,
             lanTempDeviceType: this.lanTempDeviceTypeInput ? normalizeLanTempDeviceType(this.lanTempDeviceTypeInput.value) : normalizeLanTempDeviceType(this.config.lanTempDeviceType),
             lanTempDeviceModel: this.lanTempDeviceModelInput ? normalizeLanTempDeviceModel(this.lanTempDeviceModelInput.value) : normalizeLanTempDeviceModel(this.config.lanTempDeviceModel),
         lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,

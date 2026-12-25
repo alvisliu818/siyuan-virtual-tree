@@ -6,6 +6,7 @@ import {isLanSyncServerRunning} from "../api/lan-sync";
 import {
     acquireLanTempUi,
     acceptLanTempTransfer,
+    acceptLanTempWebDownloadRequest,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
@@ -23,7 +24,9 @@ import {
     lanTempSendPaths,
     lanTempSendText,
     listLanTempFavorites,
+    declineLanTempWebDownloadRequest,
     listLanTempHistory,
+    listLanTempWebDownloadRequests,
     listLanTempTransfers,
     normalizeLanTempPin,
     openLanTempReceiveFolder,
@@ -174,7 +177,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label syfe-lantemp__label--row">
                 <span>附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP/HTTPS）</span>
-                <button class="b3-button b3-button--outline syfe-lantemp__scanbtn" id="syfe-lantemp-scan-ls" title="参考 LocalSend 子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送 POST /api/localsend/v2/register（HTTPS 优先，再 HTTP）">扫描互传设备</button>
+                <button class="b3-button b3-button--outline syfe-lantemp__scanbtn" id="syfe-lantemp-scan-ls" title="子网回退扫描：对本机每个 IPv4 网卡所在 /24 的其他主机并发发送互传 v2 注册探测（HTTPS 优先，再 HTTP）">扫描互传设备</button>
             </div>
             <div class="syfe-lantemp__peers" id="syfe-lantemp-peers"></div>
             <div class="syfe-lantemp__row">
@@ -222,7 +225,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <textarea class="b3-text-field fn__block syfe-lantemp__textmsg" id="syfe-lantemp-textmsg" rows="2" placeholder="输入要发送的文本内容，例如一段口令、链接或备忘" maxlength="200000"></textarea>
             <div class="syfe-lantemp__row">
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-send-text">发送文本消息</button>
-                <span class="syfe-lantemp__muted">接收端保存为 message-日期时间.txt，可在接收历史里查看</span>
+                <span class="syfe-lantemp__muted">支持 v2 文本消息的接收端会直接内联展示（不保存为文件）；思源接收端保存为 message-日期时间.txt，可在接收历史里查看</span>
             </div>
         </div>
         <div class="syfe-lantemp__progress" id="syfe-lantemp-progress"></div>
@@ -257,12 +260,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__label">网页互传（同一局域网用浏览器上传 / 下载）</div>
             <label class="syfe-lantemp__check" title="开启后同一局域网设备用浏览器访问本机服务地址即可上传/下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史；已共享下载时默认进入下载页，否则进入上传页；关闭时页面返回 403"><input type="checkbox" id="syfe-lantemp-webshare" /> 允许浏览器打开本机网页互传入口（默认关闭）</label>
             <label class="syfe-lantemp__check" title="开启后浏览器上传页提交的文件清单会自动接收，无需在待确认列表手动点接受；仍须先通过接收 PIN 校验，普通客户端的自动接收与仅收藏自动接收逻辑保持不变（默认关闭）"><input type="checkbox" id="syfe-lantemp-webshare-auto-accept" /> 网页互传上传自动接收（默认关闭）</label>
+            <label class="syfe-lantemp__check" title="关闭时浏览器或第三方客户端请求下载共享文件会先挂起，在本列表等待手动接受或拒绝（5 分钟未确认自动失效）；开启后请求通过 PIN 校验即直接建立下载会话（默认关闭）"><input type="checkbox" id="syfe-lantemp-webshare-download-auto-accept" /> 共享下载自动接受（默认关闭）</label>
             <div class="syfe-lantemp__row">
                 <div class="syfe-lantemp__code" id="syfe-lantemp-weburl">网页互传未开启</div>
                 <button class="b3-button b3-button--text" id="syfe-lantemp-webcopy" disabled>复制网页地址</button>
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
             </div>
             <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
+            <div class="syfe-lantemp__label">共享下载请求</div>
+            <div class="syfe-lantemp__webrequests" id="syfe-lantemp-web-requests"></div>
         </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__row">
@@ -303,6 +309,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const tokenInput = q<HTMLInputElement>("#syfe-lantemp-token");
     const pinInput = q<HTMLInputElement>("#syfe-lantemp-pin");
     const pathInput = q<HTMLInputElement>("#syfe-lantemp-pathinput");
+    if (isMobileFrontend()) {
+        pathInput.placeholder = "输入共享文件夹中的路径（如 shared://Download/文件 或子文件夹），回车添加";
+        q<HTMLButtonElement>("#syfe-lantemp-pickfile").style.display = "none";
+        q<HTMLButtonElement>("#syfe-lantemp-pickdir").style.display = "none";
+    }
     const msgInput = q<HTMLInputElement>("#syfe-lantemp-msg");
     const recvEnabled = q<HTMLInputElement>("#syfe-lantemp-recv-enabled");
     const autoAccept = q<HTMLInputElement>("#syfe-lantemp-auto-accept");
@@ -314,6 +325,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const localSendCompat = q<HTMLInputElement>("#syfe-lantemp-localsend-compat");
     const webShare = q<HTMLInputElement>("#syfe-lantemp-webshare");
     const webShareAutoAccept = q<HTMLInputElement>("#syfe-lantemp-webshare-auto-accept");
+    const webShareDownloadAutoAccept = q<HTMLInputElement>("#syfe-lantemp-webshare-download-auto-accept");
+    const webReqEl = q<HTMLElement>("#syfe-lantemp-web-requests");
     const webShareSec = q<HTMLElement>("#syfe-lantemp-webshare-sec");
     const webUrlEl = q<HTMLElement>("#syfe-lantemp-weburl");
     const webCopyBtn = q<HTMLButtonElement>("#syfe-lantemp-webcopy");
@@ -344,6 +357,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let lastTransfersHtml = "";
     let lastProgressHtml = "";
     let lastHistoryHtml = "";
+    let lastWebReqHtml = "";
     let lastDlHtml = "";
     let dlBusy = false;
     let dlInfo = "";
@@ -365,6 +379,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             syncReceiveControls();
             renderTransfers(true);
             renderHistory(true);
+            renderWebDownloadRequests(true);
         } else {
             renderPeers(true);
             renderSendProgress(true);
@@ -383,6 +398,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const enabled = plugin.config?.lanTempWebShareEnabled === true;
         webShare.checked = enabled;
         webShareAutoAccept.checked = plugin.config?.lanTempWebShareAutoAccept === true;
+        webShareDownloadAutoAccept.checked = plugin.config?.lanTempWebShareDownloadAutoAccept === true;
         const url = enabled ? lanTempWebShareUrl(plugin) : "";
         const httpsUrl = enabled ? lanTempWebShareHttpsUrl(plugin) : "";
         webUrlEl.textContent = enabled ? (url || "正在生成网页地址…") : "网页互传未开启";
@@ -391,7 +407,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         webOpenBtn.disabled = !url;
         const recvOn = plugin.config?.lanTempReceiveEnabled === true;
         const shareActive = isLanTempDownloadShareActive();
-        const snap = getLanTempDownloadShareSnapshot();
+        const snap = getLanTempDownloadShareSnapshot(plugin);
         let hint = "";
         if (enabled) {
             if (shareActive) {
@@ -410,21 +426,60 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (plugin.config?.lanTempWebShareAutoAccept === true) {
                 hint += " 网页上传已设为自动接收（仍需 PIN 校验，接收记录标注「网页互传」）。";
             }
+            if (plugin.config?.lanTempWebShareDownloadAutoAccept === true) {
+                hint += " 共享下载已设为自动接受（请求通过 PIN 校验后直接建立下载会话）。";
+            }
         } else {
             hint = "默认关闭：开启后同一局域网的电脑/手机浏览器访问该地址即可上传或下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。关闭时网页与 /i18n.json 返回 403。";
         }
         webHintEl.textContent = hint;
     };
 
+    const renderWebDownloadRequests = (force = false): void => {
+        const active = isLanTempDownloadShareActive();
+        const reqs = active ? listLanTempWebDownloadRequests() : [];
+        const snap = getLanTempDownloadShareSnapshot(plugin);
+        let html = "";
+        if (!active) {
+            html = `<div class="syfe-lantemp__empty">当前未共享下载；点击「开始共享下载」后，浏览器或第三方客户端发出的下载请求会显示在这里等待确认。</div>`;
+        } else if (!reqs.length) {
+            const autoOn = plugin.config?.lanTempWebShareDownloadAutoAccept === true;
+            html = `<div class="syfe-lantemp__empty">暂无共享下载请求${autoOn ? "（已开启自动接受，新请求将直接建立下载会话）" : "；对方请求下载后会在本列表等待接受或拒绝"}。</div>`;
+        } else {
+            html = reqs.map(req => {
+                const pending = req.status === "pending";
+                const label = req.deviceInfo || "浏览器/局域网客户端";
+                return `<div class="syfe-lantemp__transfer syfe-lantemp__transfer--${pending ? "pending" : "completed"}" data-webdl-id="${esc(req.id)}">
+                    <div class="syfe-lantemp__transferhead">
+                        <b title="${esc(label)}">${esc(label.length > 48 ? label.slice(0, 48) + "…" : label)}</b>
+                        <span class="syfe-lantemp__muted">${fmtTime(req.createdAt)} · ${esc(req.ip || "")}</span>
+                        <span class="fn__flex-1"></span>
+                        <span class="syfe-lantemp__status">${pending ? "等待确认" : "已接受"}</span>
+                    </div>
+                    <div class="syfe-lantemp__transfermeta">请求下载本机共享的 ${snap ? snap.fileCount : 0} 个文件（${snap ? fmtSize(snap.totalBytes) : "0 B"}）</div>
+                    ${pending ? `<div class="syfe-lantemp__actions">
+                        <button class="b3-button b3-button--outline" data-webdl-accept="${esc(req.id)}">接受下载</button>
+                        <button class="b3-button b3-button--text" data-webdl-decline="${esc(req.id)}">拒绝</button>
+                    </div>` : ""}
+                </div>`;
+            }).join("");
+        }
+        if (!force && html === lastWebReqHtml) return;
+        lastWebReqHtml = html;
+        webReqEl.innerHTML = html;
+    };
+
     const renderShareControls = (): void => {
-        const snap = getLanTempDownloadShareSnapshot();
+        const snap = getLanTempDownloadShareSnapshot(plugin);
         shareStartBtn.hidden = !!snap;
         shareStopBtn.hidden = !snap;
         shareStartBtn.disabled = !!snap;
+        const pendingDl = snap?.pendingDownloads || 0;
         shareInfoEl.textContent = snap
-            ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}（关闭窗口即停止）`
+            ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}${pendingDl > 0 ? ` · ${pendingDl} 个下载请求等待确认` : ""}${snap.autoAcceptDownloads ? " · 下载自动接受" : ""}（关闭窗口即停止）`
             : "未共享下载";
         syncWebShareControls();
+        renderWebDownloadRequests(true);
     };
 
     const stopShareIfPathChanged = (): void => {
@@ -691,8 +746,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const sorted = [...snapshots].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || b.createdAt - a.createdAt);
         const html = sorted.map(t => {
             const pct = t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0);
+            const isMessage = typeof t.messagePreview === "string" && t.messagePreview.length > 0;
             let filePreview = "";
-            if (t.status === "pending") {
+            if (isMessage) {
+                filePreview = `<div class="syfe-lantemp__msgpreview">${esc(t.messagePreview || "")}</div>`;
+            } else if (t.status === "pending") {
                 const shown = t.files.slice(0, 60).map((f, i) => `
                     <li class="syfe-lantemp__fileedit${f.skipped ? " is-skipped" : ""}" data-temp-file-row="${i}">
                         <input type="checkbox" data-temp-keep-index="${i}" ${f.skipped ? "" : "checked"} title="取消勾选跳过该文件" />
@@ -706,20 +764,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     `<li title="${esc(f.rel)}"${f.skipped ? ` class="is-skipped"` : ""}>${esc(f.rel)} <span class="syfe-lantemp__muted">${fmtSize(f.size)}${f.skipped ? " · 已跳过" : ""}</span></li>`,
                 ).join("") + (t.files.length > 12 ? `<li class="syfe-lantemp__muted">… 共 ${t.files.length} 个文件</li>` : "");
             }
-            const skippedCount = t.files.filter(f => f.skipped === true).length;
+            const skippedCount = isMessage ? 0 : t.files.filter(f => f.skipped === true).length;
             const verifiedCount = t.savedFiles.filter(f => f.verified === true).length;
-            const savedPreview = t.savedFiles.length
-                ? `<div class="syfe-lantemp__saved">已保存到 ${esc(t.savedDir)}：${t.savedFiles.slice(0, 6).map(f => `${esc(f.rel)}${f.verified ? "（已校验）" : ""}`).join("、")}${t.savedFiles.length > 6 ? ` 等 ${t.savedFiles.length} 个` : ""}${verifiedCount ? ` · SHA-256 校验通过 ${verifiedCount} 个` : ""}</div>`
-                : "";
+            const savedPreview = isMessage
+                ? (t.status === "completed" ? `<div class="syfe-lantemp__saved">文本消息已展示并记入接收历史（不保存为文件）</div>` : "")
+                : (t.savedFiles.length
+                    ? `<div class="syfe-lantemp__saved">已保存到 ${esc(t.savedDir)}：${t.savedFiles.slice(0, 6).map(f => `${esc(f.rel)}${f.verified ? "（已校验）" : ""}`).join("、")}${t.savedFiles.length > 6 ? ` 等 ${t.savedFiles.length} 个` : ""}${verifiedCount ? ` · SHA-256 校验通过 ${verifiedCount} 个` : ""}</div>`
+                    : "");
             let actions = "";
             if (t.status === "pending") {
                 actions = `<button class="b3-button b3-button--outline" data-temp-accept="${esc(t.id)}">接受</button>
                     <button class="b3-button b3-button--text" data-temp-reject="${esc(t.id)}">拒绝</button>`;
             } else if (t.status === "accepted" || t.status === "receiving") {
                 actions = `<button class="b3-button b3-button--text" data-temp-cancel="${esc(t.id)}">取消接收</button>`;
-            } else if (t.status === "completed") {
+            } else if (t.status === "completed" && !isMessage) {
                 actions = `<button class="b3-button b3-button--text" data-temp-open="${esc(t.id)}">打开接收文件夹</button>`;
             }
+            const filesBlock = isMessage ? filePreview : `<ul class="syfe-lantemp__files">${filePreview}</ul>`;
+            const metaLine = isMessage
+                ? `文本消息 · ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}`
+                : `${t.files.length} 个文件${skippedCount ? `（跳过 ${skippedCount} 个）` : ""} · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}`;
             return `<div class="syfe-lantemp__transfer syfe-lantemp__transfer--${t.status}" data-temp-id="${esc(t.id)}">
                 <div class="syfe-lantemp__transferhead">
                     <b>${esc(t.senderName || "局域网设备")}</b>
@@ -728,8 +792,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     <span class="syfe-lantemp__status">${esc(statusText(t.status))}</span>
                 </div>
                 ${t.message ? `<div class="syfe-lantemp__message">${esc(t.message)}</div>` : ""}
-                <ul class="syfe-lantemp__files">${filePreview}</ul>
-                <div class="syfe-lantemp__transfermeta">${t.files.length} 个文件${skippedCount ? `（跳过 ${skippedCount} 个）` : ""} · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}</div>
+                ${filesBlock}
+                <div class="syfe-lantemp__transfermeta">${metaLine}</div>
                 ${(t.status === "accepted" || t.status === "receiving") ? `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>` : ""}
                 ${t.error ? `<div class="syfe-lantemp__err">${esc(t.error)}</div>` : ""}
                 ${savedPreview}
@@ -747,18 +811,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!list.length) {
             html = `<div class="syfe-lantemp__empty">暂无接收历史；收到文件后会记录文件名、来源、大小与保存位置（仅保存在本机）。</div>`;
         } else {
-            html = `<div class="syfe-lantemp__histlist">` + list.map(h => `
+            html = `<div class="syfe-lantemp__histlist">` + list.map(h => {
+                const isMessage = h.isMessage === true;
+                return `
                 <div class="syfe-lantemp__histitem" data-history-id="${esc(h.id)}">
                     <div class="syfe-lantemp__histhead">
-                        <span class="syfe-lantemp__histname" title="${esc(h.path || h.fileName)}">${esc(h.fileName)}</span>
-                        <span class="syfe-lantemp__muted">${esc(fmtDateTime(h.timestamp))} · ${fmtSize(h.fileSize)}${h.verified ? " · 已校验" : ""}</span>
+                        <span class="syfe-lantemp__histname" title="${esc(isMessage ? "文本消息" : (h.path || h.fileName))}">${isMessage ? "文本消息" : esc(h.fileName)}</span>
+                        <span class="syfe-lantemp__muted">${esc(fmtDateTime(h.timestamp))} · ${fmtSize(h.fileSize)}${isMessage ? " · 文本消息" : ""}${h.verified ? " · 已校验" : ""}</span>
                         <span class="fn__flex-1"></span>
-                        <button class="b3-button b3-button--text" data-history-open="${esc(h.id)}">打开位置</button>
-                        <button class="b3-button b3-button--text" data-history-copy="${esc(h.id)}">复制路径</button>
+                        ${isMessage ? "" : `<button class="b3-button b3-button--text" data-history-open="${esc(h.id)}">打开位置</button>`}
+                        <button class="b3-button b3-button--text" data-history-copy="${esc(h.id)}">${isMessage ? "复制文本" : "复制路径"}</button>
                         <button class="b3-button b3-button--text" data-history-remove="${esc(h.id)}">移除</button>
                     </div>
-                    <div class="syfe-lantemp__histmeta" title="${esc(h.path)}">${esc(h.senderName || "局域网设备")}${h.message ? `：${esc(h.message)}` : ""} · ${esc(h.path || h.savedDir || "")}</div>
-                </div>`).join("") + `</div>`;
+                    ${isMessage ? `<div class="syfe-lantemp__msgpreview" title="${esc(h.fileName)}">${esc(h.fileName)}</div>` : ""}
+                    <div class="syfe-lantemp__histmeta" title="${esc(h.path)}">${esc(h.senderName || "局域网设备")}${h.message ? `：${esc(h.message)}` : ""}${isMessage ? "" : ` · ${esc(h.path || h.savedDir || "")}`}</div>
+                </div>`;
+            }).join("") + `</div>`;
         }
         if (!force && html === lastHistoryHtml) return;
         lastHistoryHtml = html;
@@ -770,6 +838,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         renderTransfers(true);
         renderHistory(true);
         syncReceiveControls();
+        renderWebDownloadRequests(true);
+        syncWebShareControls();
     };
     window.addEventListener("syfe:lan-temp-changed", onTempChanged);
 
@@ -1202,6 +1272,34 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         syncWebShareControls();
         showMessage(want ? "已开启网页互传上传自动接收：浏览器上传通过 PIN 校验后直接接收" : "已关闭网页互传上传自动接收：浏览器上传将在待确认列表等待人工确认", 3200, "info");
     });
+    webShareDownloadAutoAccept.addEventListener("change", async () => {
+        const want = webShareDownloadAutoAccept.checked;
+        plugin.config.lanTempWebShareDownloadAutoAccept = want;
+        await saveConfig(plugin as any, plugin.config);
+        syncWebShareControls();
+        renderShareControls();
+        showMessage(want ? "已开启共享下载自动接受：浏览器/客户端请求通过 PIN 校验后直接建立下载会话" : "已关闭共享下载自动接受：下载请求需在「共享下载请求」列表手动接受或拒绝", 3200, "info");
+    });
+    webReqEl.addEventListener("click", async (e) => {
+        const target = e.target as HTMLElement;
+        const acceptBtn = target.closest("[data-webdl-accept]") as HTMLElement | null;
+        const declineBtn = target.closest("[data-webdl-decline]") as HTMLElement | null;
+        if (!acceptBtn && !declineBtn) return;
+        const id = String(acceptBtn?.dataset.webdlAccept || declineBtn?.dataset.webdlDecline || "");
+        if (!id) return;
+        try {
+            if (acceptBtn) {
+                const view = acceptLanTempWebDownloadRequest(id, plugin);
+                showMessage(view && view.status === "accepted" ? "已接受共享下载请求，对方可开始下载" : "该共享下载请求已失效", 2800, "info");
+            } else {
+                const ok = declineLanTempWebDownloadRequest(id, plugin);
+                showMessage(ok ? "已拒绝共享下载请求" : "该共享下载请求已失效", 2400, "info");
+            }
+        } catch (err) {
+            showMessage(`处理共享下载请求失败：${(err as Error)?.message || err}`, 3500, "error");
+        }
+        renderShareControls();
+    });
     webCopyBtn.addEventListener("click", async () => {
         const url = lanTempWebShareUrl(plugin);
         if (!url) {
@@ -1275,11 +1373,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         if (copyEl) {
             e.preventDefault();
+            const copyText = entry.isMessage ? entry.fileName : (entry.path || entry.savedDir || "");
             try {
-                await navigator.clipboard.writeText(entry.path || entry.savedDir || "");
-                showMessage("已复制文件路径", 2000, "info");
+                await navigator.clipboard.writeText(copyText);
+                showMessage(entry.isMessage ? "已复制文本消息" : "已复制文件路径", 2000, "info");
             } catch {
-                showMessage(`路径：${entry.path || entry.savedDir || ""}`, 4000, "info");
+                showMessage(entry.isMessage ? `文本消息：${copyText}` : `路径：${copyText}`, 4000, "info");
             }
             return;
         }
@@ -1414,7 +1513,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 const res = await lanTempSendText(sendTarget, text, opts);
                 const skipped = res.skippedFiles?.length || 0;
                 const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
-                sendResult = `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+                sendResult = res.inlineMessage === true
+                    ? `文本消息发送完成（${fmtSize(res.totalBytes)}，已内联送达，接收端不保存为文件）${via}`
+                    : `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
             } else {
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
                 const skipped = res.skippedFiles?.length || 0;
@@ -1513,6 +1614,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         } else {
             renderTransfers();
             renderHistory();
+            renderWebDownloadRequests();
         }
         void startedAt;
     }, 800);

@@ -1151,7 +1151,7 @@ function deviceName(plugin?: any): string {
     } catch {
         // 忽略
     }
-    return "SiYuan 桌面端";
+    return isMobileFrontend() ? "SiYuan 移动端" : "SiYuan 桌面端";
 }
 
 function sharedRoots(): LanPeerRoot[] {
