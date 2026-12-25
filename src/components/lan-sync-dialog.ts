@@ -41,7 +41,7 @@ import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} fro
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
-import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery, normalizeLanAllowedRemoteNets} from "../api/lan-sync-discovery";
+import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery, normalizeLanAllowedRemoteNets, formatLanHostForUrl} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
@@ -973,7 +973,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         if (!btn) return;
         const peer = listLanPeers().find(item => item.deviceId === btn.dataset.peerUse);
         if (!peer || peer.port <= 0) return;
-        inputOf("#syfe-ls-url").value = `http://${peer.address}:${peer.port}`;
+        inputOf("#syfe-ls-url").value = `http://${formatLanHostForUrl(peer.address)}:${peer.port}`;
         if (peer.roots.length) {
             remoteRootSel.innerHTML = peer.roots
                 .map(root => `<option value="${esc(root.id)}">${esc(root.name)}(${esc(root.id)})</option>`)
@@ -981,7 +981,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             remoteRootSel.value = peer.roots[0].id;
         }
         statusEl.textContent = peer.roots.length
-            ? `已填入 ${peer.name} (${peer.address}:${peer.port});共享根已选,点「测试连接」前请先填对端令牌或粘贴连接串`
+            ? `已填入 ${peer.name} (${formatLanHostForUrl(peer.address)}:${peer.port});共享根已选,点「测试连接」前请先填对端令牌或粘贴连接串`
             : `已填入 ${peer.name},但对端还没有共享任务:请先在对端建一个同步任务`;
     });
 

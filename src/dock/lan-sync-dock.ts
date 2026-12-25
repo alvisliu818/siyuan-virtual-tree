@@ -15,6 +15,7 @@ import {
     lanPeerAddresses,
     listLanFailedItems,
     saveLanSyncTasks,
+    setAllLanSyncTasksPaused,
 } from "../api/lan-sync";
 import {
     LAN_SYNC_STATE_EVENT,
@@ -35,6 +36,7 @@ import {
     previewLanSync,
     reloadLanSyncStates,
     runLanSync,
+    startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
@@ -494,6 +496,12 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                         <svg><use xlink:href="#iconFolder"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="sync-all" aria-label="全部同步" data-position="north">
+                        <svg><use xlink:href="#iconPlay"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="pause-all" aria-label="全部暂停（暂停所有任务的自动/实时同步与运行中任务）" data-position="north">
+                        <svg><use xlink:href="#iconPause"></use></svg>
+                    </span>
+                    <span class="block__icon ariaLabel" data-action="resume-all" aria-label="全部继续（恢复所有已暂停的同步任务）" data-position="north">
                         <svg><use xlink:href="#iconPlay"></use></svg>
                     </span>
                     <span class="block__icon ariaLabel" data-action="refresh" aria-label="刷新" data-position="north">
@@ -1067,6 +1075,30 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 showMessage("全部同步完成", 3000, "info");
             };
 
+            // 参考 Syncthing Web GUI setAllFoldersPause：全部暂停/继续所有任务并持久化 paused 标记
+            const setAllPaused = async (paused: boolean): Promise<void> => {
+                const tasks = tasksNow();
+                if (!tasks.length) {
+                    showMessage("还没有局域网同步任务", 2500, "info");
+                    return;
+                }
+                let stopped = 0;
+                if (paused) {
+                    for (const task of tasks) {
+                        if (isLanTaskRunning(task.id)) {
+                            pauseLanSyncTask(task.id);
+                            stopped++;
+                        }
+                    }
+                }
+                const res = await setAllLanSyncTasksPaused(plugin as any, paused);
+                startLanSyncLiveSync(plugin as any);
+                scheduleRender();
+                showMessage(paused
+                    ? `已全部暂停 ${res.total} 个同步任务${stopped ? `（其中 ${stopped} 个运行中任务已暂停）` : ""}`
+                    : `已全部继续 ${res.total} 个同步任务`, 3500, "info");
+            };
+
             const copyText = async (text: string, ok: string): Promise<void> => {
                 try {
                     await navigator.clipboard.writeText(text);
@@ -1391,6 +1423,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 if (actionEl) {
                     const action = actionEl.dataset.action;
                     if (action === "sync-all") void runAll();
+                    else if (action === "pause-all") void setAllPaused(true);
+                    else if (action === "resume-all") void setAllPaused(false);
                     else if (action === "temp") openLanTempDialog(plugin as any);
                     else if (action === "send") openLanSendDialog(plugin as any);
                     else if (action === "roots") openLanSyncRootsDialog(plugin as any);

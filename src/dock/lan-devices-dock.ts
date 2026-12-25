@@ -5,6 +5,7 @@ import type {Plugin} from "siyuan";
 import {LAN_DEVICES_DOCK_TYPE} from "../constants";
 import {isLanSyncServerRunning, lanSyncServerPort} from "../api/lan-sync";
 import {
+    formatLanHostForUrl,
     getLanDiscoverySettings,
     lanDeviceDisplayName,
     lanDiscoverySupported,
@@ -131,7 +132,7 @@ function esc(s: string): string {
 
 function peerTempConnection(peer: LanPeer): string {
     if (!peer.address || !peer.port || !peer.tempEnabled || !peer.tempToken) return "";
-    return `syfe-temp://${peer.address}:${peer.port}?token=${encodeURIComponent(peer.tempToken)}`;
+    return `syfe-temp://${formatLanHostForUrl(peer.address)}:${peer.port}?token=${encodeURIComponent(peer.tempToken)}`;
 }
 
 /** 当前设备发现快照（面板与调试接口共用）。 */
@@ -141,7 +142,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const rawPeers = listLanPeers();
     const peers = rawPeers.map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
-        const baseUrl = peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "";
+        const baseUrl = peer.address && peer.port ? `http://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
         const tempSenderId = String(peer.tempSenderId || "");
         return {
             deviceId: peer.deviceId,
@@ -176,7 +177,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             name: peer.name || "SiYuan 设备",
             address: peer.address || "",
             port: peer.port || 0,
-            baseUrl: peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "",
+            baseUrl: peer.address && peer.port ? `http://${formatLanHostForUrl(peer.address)}:${peer.port}` : "",
             lastSeen: peer.lastSeen,
             ageMs: Math.max(0, now - peer.lastSeen),
             favorite: isLanTempFavorite(peer.deviceId),
@@ -221,7 +222,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             name,
             address,
             port,
-            baseUrl: address && port ? `http://${address}:${port}` : "",
+            baseUrl: address && port ? `http://${formatLanHostForUrl(address)}:${port}` : "",
             tempToken,
             tempEnabled: !!tempToken && !!address && port > 0 && (!live || liveTempEnabled),
             pinRequired,
@@ -675,7 +676,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
                 if (action === "copy-addr") {
                     e.preventDefault();
-                    if (peer.address && peer.port) void copyText(`http://${peer.address}:${peer.port}`, "已复制设备地址");
+                    if (peer.address && peer.port) void copyText(`http://${formatLanHostForUrl(peer.address)}:${peer.port}`, "已复制设备地址");
                     return;
                 }
                 if (action === "copy-code") {
@@ -694,7 +695,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         tab: "send",
                         target: {
                             name: peer.name || "局域网设备",
-                            baseUrl: `http://${peer.address}:${peer.port}`,
+                            baseUrl: `http://${formatLanHostForUrl(peer.address)}:${peer.port}`,
                             token: peer.tempToken,
                             peerId: peer.deviceId,
                             pinRequired: peer.tempPinRequired === true,

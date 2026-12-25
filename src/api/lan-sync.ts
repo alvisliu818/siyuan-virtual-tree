@@ -1565,6 +1565,29 @@ export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncT
     if (server) watchServerRoots(plugin);
 }
 
+/**
+ * 全部暂停/继续所有局域网同步任务（参考 Syncthing Web GUI setAllFoldersPause）。
+ * 只修改任务的 paused 标记并落盘；运行中的任务暂停由调用方先调用 pauseLanSyncTask，
+ * 实时监听随任务变化由调用方重建。返回受影响的任务数量。
+ */
+export async function setAllLanSyncTasksPaused(plugin: PluginWithConfig, paused: boolean): Promise<{total: number; changed: number; pausedCount: number; paused: boolean}> {
+    const tasks = parseLanSyncTasks(plugin?.config?.lanSyncTasks);
+    let changed = 0;
+    let pausedCount = 0;
+    const next = tasks.map(task => {
+        const wasPaused = task.paused === true;
+        if (wasPaused !== paused) changed++;
+        if (paused) pausedCount++;
+        if (paused) return {...task, paused: true};
+        if (!wasPaused) return task;
+        const copy = {...task};
+        delete copy.paused;
+        return copy;
+    });
+    if (changed > 0) await saveLanSyncTasks(plugin, next);
+    return {total: next.length, changed, pausedCount, paused};
+}
+
 // ===== 独立共享根(不与同步任务绑定) =====
 
 export type {LanSharedRoot};

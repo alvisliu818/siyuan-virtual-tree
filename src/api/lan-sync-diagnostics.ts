@@ -24,7 +24,7 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -110,6 +110,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${getLanDiscoverySettings(plugin).enabled ? "开启" : "关闭"}`,
         `- UDP 端口:${getLanDiscoverySettings(plugin).port}`,
         `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
+        `- IPv6 组播发现:${getLanDiscoverySettings(plugin).multicastEnabled ? "开启" : "关闭"} · 地址 ${getLanDiscoverySettings(plugin).multicastAddr}（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go）`,
         `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
         "",
         "## 事件审计",
@@ -222,7 +223,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanTempLocalSendCompat", "lanTempAutoFinish",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
-    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
+    "lanDiscoveryEnabled", "lanDiscoveryMulticast", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
     "lanSyncRunConditionsEnabled", "lanSyncRunWifiOnly", "lanSyncRunAllowMobileData", "lanSyncRunAllowMeteredWifi", "lanSyncRunAllowRoaming",
     "lanSyncRunUseWifiWhitelist",
     "lanSyncRunRespectBatterySaving", "lanSyncRunRespectMasterSync", "lanSyncRunAllowFlightMode", "lanSyncRunTimeSchedule",
@@ -232,7 +233,7 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncProgressIntervalSec", "lanSyncAutoMinutes",
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
-    "lanDiscoveryPort", "lanDiscoveryIntervalSec",
+    "lanDiscoveryPort", "lanDiscoveryIntervalSec", "lanDiscoveryMulticastAddr",
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
@@ -575,6 +576,14 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (key === "lanSyncListenHost") {
             patch[key] = normalizeLanSyncListenHost(patch[key]);
+        }
+        if (key === "lanDiscoveryMulticastAddr") {
+            const rawMulticast = String(patch[key] || "").trim();
+            const normalizedMulticast = normalizeLanDiscoveryMulticastAddr(rawMulticast);
+            if (rawMulticast && !normalizedMulticast) {
+                throw new Error("备份中的设备发现 IPv6 组播地址无效（应形如 ff12::8384 或 [ff12::8384]:39098）");
+            }
+            patch[key] = normalizedMulticast;
         }
         if (key === "lanSyncAlwaysLocalNets") {
             patch[key] = normalizeLanAlwaysLocalNets(patch[key]).join(", ");

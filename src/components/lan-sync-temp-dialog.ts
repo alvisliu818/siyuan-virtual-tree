@@ -31,7 +31,7 @@ import {
     type LanTempSendProgress,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
-import {lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, lanDeviceDisplayName, lanLocalIPv4, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -375,7 +375,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const senderId = String(p.tempSenderId || "");
             cache.push({
                 name: p.name || "SiYuan 设备",
-                baseUrl: `http://${p.address}:${p.port}`,
+                baseUrl: `http://${formatLanHostForUrl(p.address)}:${p.port}`,
                 token: p.tempToken || "",
                 peerId: p.deviceId,
                 tempEnabled: p.tempEnabled === true && !!p.tempToken,
@@ -394,7 +394,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (already) continue;
             cache.push({
                 name: fav.name || "局域网设备",
-                baseUrl: `http://${fav.address}:${fav.port}`,
+                baseUrl: `http://${formatLanHostForUrl(fav.address)}:${fav.port}`,
                 token: fav.tempToken || "",
                 peerId: fav.deviceId,
                 tempEnabled: !!fav.tempToken,
@@ -432,7 +432,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const key = `${p.peerId}|${p.baseUrl}`;
             const on = key === selectedKey;
             const clickable = p.tempEnabled;
-            const addr = p.address ? `${p.address}:${p.port}` : p.baseUrl;
+            const addr = p.address ? `${formatLanHostForUrl(p.address)}:${p.port}` : p.baseUrl;
             const tags = [
                 p.favorite ? (p.offline ? "收藏设备 · 离线缓存" : "收藏设备") : "",
                 p.pinRequired && p.tempEnabled ? "需要 PIN" : "",

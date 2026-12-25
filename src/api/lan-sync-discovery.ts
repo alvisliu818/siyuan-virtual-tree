@@ -15,6 +15,8 @@ export const DISCOVERY_PORT_MAX = 65535;
 export const DISCOVERY_INTERVAL_DEFAULT_SEC = 5;
 export const DISCOVERY_INTERVAL_MIN_SEC = 1;
 export const DISCOVERY_INTERVAL_MAX_SEC = 300;
+// IPv6 本地发现组播组（参考 Syncthing LocalAnnMCAddr 默认 [ff12::8384]:21027）
+export const DISCOVERY_MULTICAST_GROUP_DEFAULT = "ff12::8384";
 // LocalSend 组播发现（参考 packages/core/src/multicast/mod.rs：224.0.0.167:53317，仅发送公告，客户端收到后回 POST /api/localsend/v2/register）
 const LOCALSEND_MULTICAST_GROUP = "224.0.0.167";
 const LOCALSEND_MULTICAST_PORT = 53317;
@@ -32,6 +34,12 @@ export interface LanDiscoverySettings {
     port: number;
     intervalSec: number;
     intervalMs: number;
+    /** IPv6 组播发现开关（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go） */
+    multicastEnabled: boolean;
+    multicastGroup: string;
+    multicastPort: number;
+    /** 生效的 [组播组]:端口 文本 */
+    multicastAddr: string;
 }
 
 /** 从 URL / host:port / 裸 IP 中提取主机名（去端口、方括号与 IPv6 zone）。 */
@@ -367,15 +375,65 @@ export function normalizeLanDiscoveryIntervalSec(raw: unknown): number {
     return Math.min(DISCOVERY_INTERVAL_MAX_SEC, Math.max(DISCOVERY_INTERVAL_MIN_SEC, Math.round(n)));
 }
 
+/**
+ * 规范化设备发现 IPv6 组播地址（参考 Syncthing OptionsConfiguration.LocalAnnMCAddr）。
+ * 接受 `ff12::8384`、`[ff12::8384]` 或 `[ff12::8384]:39098`；组播组必须是 IPv6 multicast(ff00::/8)，
+ * 端口留空跟随设备发现 UDP 端口，指定时必须在 1024~65535。空串/非法输入返回 ""（使用默认组播地址）。
+ */
+export function normalizeLanDiscoveryMulticastAddr(raw: unknown): string {
+    const text = String(raw ?? "").trim();
+    if (!text) return "";
+    let groupRaw = text;
+    let portRaw: string | null = null;
+    if (text.startsWith("[")) {
+        const m = /^\[([^\]]+)\](?::(\d{1,5}))?$/.exec(text);
+        if (!m) return "";
+        groupRaw = m[1];
+        portRaw = m[2] ?? null;
+    }
+    groupRaw = groupRaw.trim();
+    if (!groupRaw || groupRaw.includes("%") || !groupRaw.includes(":")) return "";
+    const words = parseIpv6Words(groupRaw);
+    if (!words || (words[0] & 0xff00) !== 0xff00) return "";
+    const group = formatIpv6Words(words);
+    if (portRaw !== null) {
+        const port = Number(portRaw);
+        if (!Number.isInteger(port) || port < DISCOVERY_PORT_MIN || port > DISCOVERY_PORT_MAX) return "";
+        return `[${group}]:${port}`;
+    }
+    return `[${group}]`;
+}
+
+function parseLanDiscoveryMulticastAddr(raw: unknown, defaultPort: number): {group: string; port: number; text: string} | null {
+    const text = String(raw ?? "").trim();
+    if (!text) {
+        return {group: DISCOVERY_MULTICAST_GROUP_DEFAULT, port: defaultPort, text: `[${DISCOVERY_MULTICAST_GROUP_DEFAULT}]:${defaultPort}`};
+    }
+    const normalized = normalizeLanDiscoveryMulticastAddr(text);
+    if (!normalized) return null;
+    const m = /^\[([^\]]+)\](?::(\d+))?$/.exec(normalized);
+    if (!m) return null;
+    const group = m[1];
+    const port = m[2] ? Number(m[2]) : defaultPort;
+    return {group, port, text: `[${group}]:${port}`};
+}
+
 export function resolveLanDiscoverySettings(config: any): LanDiscoverySettings {
     const cfg = config && typeof config === "object" ? config : {};
     const port = normalizeLanDiscoveryPort(cfg.lanDiscoveryPort);
     const intervalSec = normalizeLanDiscoveryIntervalSec(cfg.lanDiscoveryIntervalSec);
+    const multicastEnabled = cfg.lanDiscoveryMulticast !== false;
+    const mc = parseLanDiscoveryMulticastAddr(cfg.lanDiscoveryMulticastAddr, port)
+        || {group: DISCOVERY_MULTICAST_GROUP_DEFAULT, port, text: `[${DISCOVERY_MULTICAST_GROUP_DEFAULT}]:${port}`};
     return {
         enabled: cfg.lanDiscoveryEnabled !== false,
         port,
         intervalSec,
         intervalMs: intervalSec * 1000,
+        multicastEnabled,
+        multicastGroup: mc.group,
+        multicastPort: mc.port,
+        multicastAddr: mc.text,
     };
 }
 
@@ -422,6 +480,8 @@ interface DiscoveryPacket {
     roots?: LanPeerRoot[];
     temp?: {enabled?: boolean; token?: string; pinRequired?: boolean; senderId?: string};
     agents?: Array<{deviceId?: string; name?: string; tempToken?: string; pinRequired?: boolean; senderId?: string}>;
+    /** 本机可用于 HTTP 访问的地址（IPv4 与非链路本地 IPv6），供 IPv6 组播发现解析对端可用地址 */
+    addrs?: string[];
     ts?: number;
 }
 
@@ -502,6 +562,13 @@ export function clearLanRecentPeers(): void {
 }
 
 let socket: any = null;
+let socket6: any = null;
+let multicastReady = false;
+let multicastJoined = 0;
+let multicastError = "";
+let multicastGroup = "";
+let multicastPort = 0;
+let boundMulticastKey = "off";
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
 let advertisePort = 0;
@@ -511,6 +578,133 @@ let started = false;
 let starting = false;
 const peers = new Map<string, LanPeer>();
 const reportedErrors = new Set<string>();
+
+function isIpv6Family(family: unknown): boolean {
+    return family === "IPv6" || family === "6" || Number(family) === 6;
+}
+
+function isIpv4Family(family: unknown): boolean {
+    return family === "IPv4" || family === "4" || Number(family) === 4;
+}
+
+function ipv6InterfaceEntries(): Array<{name: string; address: string; joinArg: string; routable: boolean; scopeId?: number; mac: string}> {
+    try {
+        const req = getNativeRequire();
+        if (!req) return [];
+        const os = req("os");
+        const nets = os.networkInterfaces?.() || {};
+        const out: Array<{name: string; address: string; joinArg: string; routable: boolean; scopeId?: number; mac: string}> = [];
+        for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
+            for (const item of list || []) {
+                if (!item || item.internal || !isIpv6Family(item.family)) continue;
+                const rawAddress = String(item.address || "").trim();
+                if (!rawAddress) continue;
+                const percent = rawAddress.indexOf("%");
+                const embeddedScope = percent >= 0 ? rawAddress.slice(percent + 1) : "";
+                const address = percent >= 0 ? rawAddress.slice(0, percent) : rawAddress;
+                const words = parseIpv6Words(address);
+                if (!words) continue;
+                const numericScope = Number(item.scopeid);
+                const scopeId = Number.isFinite(numericScope) && numericScope > 0 ? numericScope : undefined;
+                const scopeText = embeddedScope || (scopeId ? String(scopeId) : "");
+                const joinArg = scopeText ? `${address}%${scopeText}` : address;
+                const loopback = words.slice(0, 7).every(w => w === 0) && words[7] === 1;
+                const linkLocal = (words[0] & 0xffc0) === 0xfe80;
+                const multicast = (words[0] & 0xff00) === 0xff00;
+                const unspecified = words.every(w => w === 0);
+                out.push({
+                    name,
+                    address,
+                    joinArg,
+                    routable: !loopback && !linkLocal && !multicast && !unspecified,
+                    scopeId,
+                    mac: String(item.mac || "").toLowerCase(),
+                });
+            }
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+function interfaceIPv4ForScope(rawAddress: string): string {
+    const m = /%([^%]+)$/.exec(String(rawAddress || "").trim());
+    if (!m) return "";
+    const scope = m[1];
+    try {
+        const req = getNativeRequire();
+        const os = req ? req("os") : null;
+        const nets = os?.networkInterfaces?.() || {};
+        let virtualFallback = "";
+        for (const [name, list] of Object.entries(nets) as Array<[string, any[]]>) {
+            const entries = list || [];
+            const matched = entries.some(item => {
+                if (!item || item.internal || !isIpv6Family(item.family)) return false;
+                return String(item.scopeid || "") === scope
+                    || String(item.address || "").endsWith("%" + scope)
+                    || name === scope;
+            });
+            if (!matched) continue;
+            const v4 = entries.find(item => item && !item.internal && isIpv4Family(item.family)
+                && item.address && !String(item.address || "").startsWith("169.254.") && !String(item.address || "").startsWith("127."));
+            if (!v4) continue;
+            const address = String(v4.address || "");
+            if (!isVirtualInterface(name, String(v4.mac || ""))) return address;
+            if (!virtualFallback) virtualFallback = address;
+        }
+        return virtualFallback;
+    } catch {
+        return "";
+    }
+}
+
+function isUsableAdvertisedIpv4(address: string): boolean {
+    return !!address && !address.startsWith("127.") && !address.startsWith("169.254.") && address !== "0.0.0.0";
+}
+
+/**
+ * 根据 UDP 来源地址与包内声明的可用地址，选出最终用于 HTTP 连接的对端主机地址。
+ * 参考 Syncthing dialer 的地址筛选：IPv6 组播收到的是链路本地来源，不能直接用于 URL
+ * （WHATWG URL 不支持 IPv6 zone），优先采用接收网卡对应的 IPv4 / 包内声明的 IPv4，
+ * 纯 IPv6 网络则回退到全局/ULA IPv6。
+ */
+export function resolveLanDiscoveryPeerAddress(rinfoAddress: string, advertised?: unknown): string {
+    const raw = String(rinfoAddress || "").trim().replace(/^\[|\]$/g, "");
+    const clean = raw.split("%")[0];
+    const ip = parseLanIp(clean);
+    if (!ip) return "";
+    if (ip.family === 4) return clean;
+    const adv = Array.isArray(advertised) ? advertised : [];
+    const advIps = adv.map(item => parseLanIp(String(item || "").trim().replace(/^\[|\]$/g, "")))
+        .filter((item): item is NonNullable<ReturnType<typeof parseLanIp>> => !!item);
+    const adv4 = advIps.find((item): item is {family: 4; value: number} => item.family === 4 && isUsableAdvertisedIpv4(formatIpv4Value(item.value)));
+    if (ip.words[0] === 0 && ip.words[1] === 0 && ip.words[2] === 0 && ip.words[3] === 0
+        && ip.words[4] === 0 && ip.words[5] === 0xffff) {
+        return formatIpv4Value(((ip.words[6] << 16) | ip.words[7]) >>> 0);
+    }
+    const scopedV4 = interfaceIPv4ForScope(raw);
+    if (scopedV4) return scopedV4;
+    if (adv4) return formatIpv4Value(adv4.value);
+    const loopback = ip.words.slice(0, 7).every(w => w === 0) && ip.words[7] === 1;
+    const linkLocal = (ip.words[0] & 0xffc0) === 0xfe80;
+    const multicast = (ip.words[0] & 0xff00) === 0xff00;
+    if (!loopback && !linkLocal && !multicast) return formatIpv6Words(ip.words);
+    const adv6 = advIps.find((item): item is {family: 6; words: number[]} => {
+        if (item.family !== 6) return false;
+        const words = item.words;
+        const v6Loop = words.slice(0, 7).every(w => w === 0) && words[7] === 1;
+        return !v6Loop && (words[0] & 0xffc0) !== 0xfe80 && (words[0] & 0xff00) !== 0xff00;
+    });
+    return adv6 ? formatIpv6Words(adv6.words) : "";
+}
+
+/** 生成 URL/连接码可用的主机部分：IPv6 地址加方括号，IPv4/主机名原样返回。 */
+export function formatLanHostForUrl(address: string): string {
+    const raw = String(address || "").trim().replace(/^\[|\]$/g, "");
+    if (!raw) return "";
+    return raw.includes(":") ? `[${raw}]` : raw;
+}
 
 function ipv4Entries(): Array<{name: string; address: string; mac: string}> {
     try {
@@ -613,6 +807,15 @@ function sharedRoots(): LanPeerRoot[] {
     return out;
 }
 
+function discoveryAdvertisedAddresses(): string[] {
+    const out = localIPv4().slice();
+    for (const entry of ipv6InterfaceEntries()) {
+        if (!entry.routable || isVirtualInterface(entry.name, entry.mac)) continue;
+        out.push(entry.address);
+    }
+    return Array.from(new Set(out));
+}
+
 function packet(): Uint8Array {
     const tempEnabled = pluginRef?.config?.lanTempReceiveEnabled === true;
     const tempPinRequired = !!(String(pluginRef?.config?.lanTempReceivePin || "").trim());
@@ -634,6 +837,7 @@ function packet(): Uint8Array {
             ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || ""), pinRequired: tempPinRequired, senderId: deviceId()}
             : {enabled: false},
         agents,
+        addrs: discoveryAdvertisedAddresses(),
         ts: Date.now(),
     });
     return new Uint8Array(new TextEncoder().encode(payload));
@@ -656,47 +860,84 @@ function localSendAnnouncementPacket(): Uint8Array | null {
     return new Uint8Array(new TextEncoder().encode(payload));
 }
 
-function broadcast(): void {
-    if (!socket || advertisePort <= 0) return;
-    const data = packet();
-    const targets = broadcastAddresses();
-    recordLanVerbose("discovery", `广播本机服务 ${deviceName()} 端口 ${advertisePort}`, {targets, roots: sharedRoots().length});
-    for (const address of targets) {
+function broadcastMulticast(data: Uint8Array): void {
+    if (!socket6 || !multicastReady || !multicastGroup || multicastPort <= 0) return;
+    const entries = ipv6InterfaceEntries();
+    const targets: Array<{name: string; address: string}> = entries.length
+        ? entries.map(entry => ({name: entry.name, address: entry.address}))
+        : [{name: "default", address: ""}];
+    for (const target of targets) {
+        const key = `v6:${multicastGroup}@${target.name}`;
         try {
-            socket.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
+            // 参考 Syncthing lib/beacon/multicast.go：TTL=1、逐网卡发往 IPv6 组播组
+            if (target.address) socket6.setMulticastInterface(target.address);
+            socket6.send(data, 0, data.length, multicastPort, multicastGroup, (err: Error | null) => {
                 if (!err) {
-                    reportedErrors.delete(address);
+                    reportedErrors.delete(key);
                     return;
                 }
-                // 某个网卡(如 VPN/虚拟网卡)发不出去很常见,每个地址只提示一次。
-                if (!reportedErrors.has(address)) {
-                    reportedErrors.add(address);
-                    console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, err.message);
+                if (!reportedErrors.has(key)) {
+                    reportedErrors.add(key);
+                    recordLanVerbose("discovery", `IPv6 组播公告发送失败(${target.name}): ${err.message}`);
                 }
             });
         } catch (e) {
-            if (!reportedErrors.has(address)) {
-                reportedErrors.add(address);
-                console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
+            if (!reportedErrors.has(key)) {
+                reportedErrors.add(key);
+                recordLanVerbose("discovery", `IPv6 组播公告发送异常(${target.name}): ${(e as Error)?.message || e}`);
             }
         }
     }
-    const lsPacket = localSendAnnouncementPacket();
-    if (lsPacket) {
-        try {
-            socket.send(lsPacket, 0, lsPacket.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP, (err: Error | null) => {
-                if (err) {
-                    const key = `localsend:${LOCALSEND_MULTICAST_GROUP}`;
-                    if (!reportedErrors.has(key)) {
-                        reportedErrors.add(key);
-                        recordLanVerbose("discovery", `局域网互传组播公告发送失败: ${err.message}`);
+    recordLanVerbose("discovery", `IPv6 组播广播本机服务到 ${multicastGroup}:${multicastPort}`, {
+        interfaces: targets.map(t => t.name),
+        joined: multicastJoined,
+    });
+}
+
+function broadcast(): void {
+    if (advertisePort <= 0) return;
+    const data = packet();
+    if (socket && started) {
+        const targets = broadcastAddresses();
+        recordLanVerbose("discovery", `广播本机服务 ${deviceName()} 端口 ${advertisePort}`, {targets, roots: sharedRoots().length});
+        for (const address of targets) {
+            try {
+                socket.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
+                    if (!err) {
+                        reportedErrors.delete(address);
+                        return;
                     }
+                    // 某个网卡(如 VPN/虚拟网卡)发不出去很常见,每个地址只提示一次。
+                    if (!reportedErrors.has(address)) {
+                        reportedErrors.add(address);
+                        console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, err.message);
+                    }
+                });
+            } catch (e) {
+                if (!reportedErrors.has(address)) {
+                    reportedErrors.add(address);
+                    console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
                 }
-            });
-        } catch (e) {
-            recordLanVerbose("discovery", `局域网互传组播公告发送异常: ${(e as Error)?.message || e}`);
+            }
+        }
+        const lsPacket = localSendAnnouncementPacket();
+        if (lsPacket) {
+            try {
+                socket.send(lsPacket, 0, lsPacket.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP, (err: Error | null) => {
+                    if (err) {
+                        const key = `localsend:${LOCALSEND_MULTICAST_GROUP}`;
+                        if (!reportedErrors.has(key)) {
+                            reportedErrors.add(key);
+                            recordLanVerbose("discovery", `局域网互传组播公告发送失败: ${err.message}`);
+                        }
+                    }
+                });
+            } catch (e) {
+                recordLanVerbose("discovery", `局域网互传组播公告发送异常: ${(e as Error)?.message || e}`);
+            }
         }
     }
+    broadcastMulticast(data);
 }
 
 function prune(): void {
@@ -720,11 +961,13 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
                 }))
             : [];
         const tempEnabled = data.temp?.enabled === true && !!String(data.temp?.token || "");
+        const peerAddress = resolveLanDiscoveryPeerAddress(String(rinfo?.address || ""), data.addrs);
+        if (!peerAddress) return;
         const peer: LanPeer = {
             deviceId: String(data.id),
             name: String(data.name || "SiYuan"),
-            // 以数据包来源地址为准,比广播里写死的 IP 可靠
-            address: String(rinfo?.address || ""),
+            // IPv4 广播用来源地址；IPv6 组播来源是链路本地地址，解析为可访问的 IPv4/全局 IPv6
+            address: peerAddress,
             port: Math.max(0, Number(data.port) || 0),
             roots,
             lastSeen: Date.now(),
@@ -735,7 +978,11 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
         };
         peers.set(peer.deviceId, peer);
         rememberRecentPeer(peer);
-        recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${rinfo?.address || ""}:${data.port || 0}`, {roots: roots.length, temp: tempEnabled});
+        recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${peerAddress}:${data.port || 0}`, {
+            roots: roots.length,
+            temp: tempEnabled,
+            via: rinfo?.address || "",
+        });
         // 电脑端把已登记临时接收的移动端 agent 一起广播出来:发送端看到的是手机名,
         // 地址/端口指向电脑端服务端(由服务端按临时令牌转发给手机 agent)。
         const agentList = Array.isArray(data.agents) ? data.agents : [];
@@ -748,7 +995,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             peers.set(key, {
                 deviceId: key,
                 name: String(agent?.name || "移动端"),
-                address: String(rinfo?.address || ""),
+                address: peerAddress,
                 port: Math.max(0, Number(data.port) || 0),
                 roots: alive?.roots || [],
                 lastSeen: Date.now(),
@@ -764,19 +1011,80 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
     }
 }
 
+function startLanMulticastSocket(dgram: any, settings: LanDiscoverySettings): void {
+    if (!settings.multicastEnabled) return;
+    try {
+        const sock6 = dgram.createSocket({type: "udp6", reuseAddr: true});
+        multicastGroup = settings.multicastGroup;
+        multicastPort = settings.multicastPort;
+        multicastReady = false;
+        multicastJoined = 0;
+        multicastError = "";
+        socket6 = sock6;
+        sock6.on("error", (err: Error) => {
+            multicastError = String(err?.message || err);
+            console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播错误:", multicastError);
+        });
+        sock6.on("message", (msg: Uint8Array, rinfo: {address?: string}) => onMessage(msg, rinfo));
+        sock6.bind(settings.multicastPort, () => {
+            if (socket6 !== sock6) return;
+            try {
+                sock6.setMulticastTTL(1);
+            } catch {
+                // 个别平台不支持设置 TTL，仍保留默认值
+            }
+            try {
+                sock6.setMulticastLoopback(true);
+            } catch {
+                // 忽略
+            }
+            let joined = 0;
+            const entries = ipv6InterfaceEntries();
+            for (const entry of entries) {
+                try {
+                    sock6.addMembership(settings.multicastGroup, entry.joinArg);
+                    joined++;
+                } catch (e) {
+                    recordLanVerbose("discovery", `IPv6 组播加入失败(${entry.name}/${entry.joinArg}): ${(e as Error)?.message || e}`);
+                }
+            }
+            if (!joined) {
+                try {
+                    sock6.addMembership(settings.multicastGroup);
+                    joined = 1;
+                } catch (e) {
+                    multicastError = `加入 IPv6 组播组失败: ${(e as Error)?.message || e}`;
+                    recordLanVerbose("discovery", multicastError);
+                }
+            }
+            multicastJoined = joined;
+            multicastReady = true;
+            recordLanVerbose("discovery", `IPv6 组播发现已监听 ${settings.multicastGroup}:${settings.multicastPort}`, {
+                joined,
+                interfaces: entries.map(entry => entry.name),
+            });
+            if (socket) broadcast();
+        });
+    } catch (e) {
+        multicastError = String((e as Error)?.message || e);
+        console.warn("[siyuan-file-editor] 局域网发现 IPv6 组播启动失败:", multicastError);
+    }
+}
+
 /** 启动 UDP 监听。幂等;移动端没有 Node dgram,直接返回 false。
- *  设备发现开关/端口/广播间隔从插件配置读取（参考 Syncthing LocalAnnPort/LocalAnnInterval）；
+ *  设备发现开关/端口/广播间隔/IPv6 组播从插件配置读取（参考 Syncthing LocalAnnPort/LocalAnnInterval/LocalAnnMCAddr）；
  *  配置变化后调用 restartLanDiscovery 重新绑定端口。 */
 export function startLanDiscovery(plugin: any): boolean {
     pluginRef = plugin;
     const settings = getLanDiscoverySettings(plugin);
     if (!settings.enabled) {
-        if (started || starting || socket) stopLanDiscovery();
+        if (started || starting || socket || socket6) stopLanDiscovery();
         peers.clear();
         return false;
     }
-    if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs) return true;
-    if (started || starting || socket) {
+    const multicastKey = settings.multicastEnabled ? `${settings.multicastGroup}:${settings.multicastPort}` : "off";
+    if ((started || starting) && boundPort === settings.port && boundIntervalMs === settings.intervalMs && boundMulticastKey === multicastKey) return true;
+    if (started || starting || socket || socket6) {
         stopLanDiscovery();
         pluginRef = plugin;
     }
@@ -786,6 +1094,7 @@ export function startLanDiscovery(plugin: any): boolean {
     starting = true;
     boundPort = settings.port;
     boundIntervalMs = settings.intervalMs;
+    boundMulticastKey = multicastKey;
     try {
         const dgram = req("dgram");
         const sock = dgram.createSocket({type: "udp4", reuseAddr: true});
@@ -819,6 +1128,7 @@ export function startLanDiscovery(plugin: any): boolean {
         });
         // 保存 socket 以便 stop 时即使 bind 尚未完成也能关闭
         socket = sock;
+        startLanMulticastSocket(dgram, settings);
         return true;
     } catch (e) {
         starting = false;
@@ -848,6 +1158,14 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         boundPort,
         advertisePort,
         boundIntervalMs,
+        multicastEnabled: settings.multicastEnabled,
+        multicastAddr: settings.multicastAddr,
+        multicastGroup: settings.multicastGroup,
+        multicastPort: settings.multicastPort,
+        multicastActive: !!socket6 && multicastReady,
+        multicastJoined,
+        multicastError,
+        boundMulticastKey,
         peerCount: peers.size,
     };
 }
@@ -863,6 +1181,14 @@ export function stopLanDiscovery(): void {
         clearInterval(broadcastTimer);
         broadcastTimer = null;
     }
+    if (socket6) {
+        try {
+            socket6.close();
+        } catch {
+            // 忽略
+        }
+        socket6 = null;
+    }
     if (socket) {
         try {
             socket.close();
@@ -875,6 +1201,12 @@ export function stopLanDiscovery(): void {
     starting = false;
     boundPort = DISCOVERY_PORT;
     boundIntervalMs = BROADCAST_INTERVAL_MS;
+    boundMulticastKey = "off";
+    multicastReady = false;
+    multicastJoined = 0;
+    multicastError = "";
+    multicastGroup = "";
+    multicastPort = 0;
     advertisePort = 0;
     peers.clear();
     reportedErrors.clear();

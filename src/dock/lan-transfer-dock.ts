@@ -38,7 +38,7 @@ import {
     type LanTransferFileView,
     type LanTransferTrackState,
 } from "../api/lan-transfer-watch";
-import {lanDeviceDisplayName, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
+import {formatLanHostForUrl, lanDeviceDisplayName, listLanPeers, refreshLanDiscovery} from "../api/lan-sync-discovery";
 import {refreshLanSyncAgentRegistration} from "../api/lan-sync-agent";
 import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
@@ -261,7 +261,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             let disposed = false;
 
             const isLivePeer = (peer: any): boolean => !!(peer && peer.tempEnabled && peer.tempToken && peer.address && Number(peer.port) > 0);
-            const peerBaseUrl = (peer: any): string => `http://${peer.address}:${peer.port}`;
+            const peerBaseUrl = (peer: any): string => `http://${formatLanHostForUrl(peer.address)}:${peer.port}`;
             const livePeerById = (peerId: string): any => {
                 if (!peerId) return null;
                 return listLanPeers().find(p => p.deviceId === peerId && isLivePeer(p)) || null;

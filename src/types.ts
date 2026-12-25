@@ -406,6 +406,10 @@ export interface EditorConfig {
     lanDiscoveryPort?: number;
     /** 局域网设备发现广播间隔秒（参考 Syncthing LocalAnnInterval；默认 5；1~300） */
     lanDiscoveryIntervalSec?: number;
+    /** 局域网设备发现 IPv6 组播开关（参考 Syncthing LocalAnnMCAddr / lib/beacon/multicast.go；默认开） */
+    lanDiscoveryMulticast?: boolean;
+    /** 局域网设备发现 IPv6 组播地址（参考 Syncthing LocalAnnMCAddr；留空 = [ff12::8384]:发现端口；可填 [组播组]:端口） */
+    lanDiscoveryMulticastAddr?: string;
     /** 局域网同步事件审计日志开关（参考 Syncthing Options.AuditEnabled；默认关；把事件流逐行写入 JSONL，16MB 轮转） */
     lanSyncAuditEnabled?: boolean;
     /** 事件审计日志文件（参考 Syncthing Options.AuditFile；留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间） */
@@ -1043,6 +1047,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanDiscoveryEnabled: true,       // 局域网 UDP 设备发现默认开启（参考 Syncthing 本地发现）
     lanDiscoveryPort: 39098,         // 局域网发现 UDP 端口（参考 Syncthing LocalAnnPort）
     lanDiscoveryIntervalSec: 5,      // 局域网发现广播间隔秒（参考 Syncthing 本地发现间隔）
+    lanDiscoveryMulticast: true,     // 局域网发现 IPv6 组播默认开启（参考 Syncthing LocalAnnMCAddr）
+    lanDiscoveryMulticastAddr: "",   // 空 = [ff12::8384]:发现端口（参考 Syncthing LocalAnnMCAddr）
     lanSyncAuditEnabled: false,      // 同步事件审计日志默认关闭（参考 Syncthing AuditEnabled）
     lanSyncAuditFile: "",            // 空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
     lanSyncVerboseLog: false,        // 详细调试日志默认关闭（参考 Syncthing Android PREF_VERBOSE_LOG）
