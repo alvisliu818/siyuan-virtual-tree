@@ -2031,6 +2031,32 @@
     color: var(--b3-theme-primary);
     border-color: var(--b3-theme-primary);
 }
+.syfe-landisc__reach {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 6px;
+}
+.syfe-landisc__arrow {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 7px;
+    border: 1px dashed var(--b3-border-color);
+    border-radius: 9px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+.syfe-landisc__arrow--works {
+    border-style: solid;
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-primary);
+    font-weight: 600;
+}
+.syfe-landisc__arrow--failed {
+    border-color: var(--b3-theme-error);
+    color: var(--b3-theme-error);
+}
 .syfe-landisc__kv {
     display: flex;
     gap: 8px;

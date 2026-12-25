@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryTimeoutSec, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, isLanInterfaceFilterAllowed, lanDeviceType, lanDeviceModel, getLanDiscoverySettings, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_DEFAULT, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, LOCALSEND_ANNOUNCE_DELAYS_MS, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT, listLanDiscoveryRecords, resetLanDiscoveryStoreForTest, getLanDeviceDiscoveryRecord, getLanDeviceBestChannel, getLanDeviceReachability, computeLanDiscoveryReachability, getLanDeviceChannel, clearLanDeviceDiscoveryLogs, recordLanDeviceMulticast, recordLanDeviceReached, recordLanDeviceInbound, recordLanDeviceOutbound, resolveLanPreferredBaseUrl, listLanNetworkInterfaces, buildLanNetworkInterfacePreview} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -507,7 +507,7 @@ import {
     validateLanTempSingleFileName,
     renameLanTempPendingFile,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
-    lanTempLocalSendRegister, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
+    lanTempLocalSendRegister, redactLanTempHttpErrorText, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -12971,6 +12971,24 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanDiscoveryBestChannelForTest(deviceId: string): any {
         return getLanDeviceBestChannel(deviceId);
+    }
+
+    /** 测试用：每设备入站/出站方向可达性汇总（参考 LocalSend ef257891）。 */
+    lanDiscoveryReachabilityForTest(deviceId: string): any {
+        return getLanDeviceReachability(deviceId);
+    }
+
+    lanDiscoveryComputeReachabilityForTest(record: any): any {
+        return computeLanDiscoveryReachability(record);
+    }
+
+    lanDiscoveryChannelForTest(deviceId: string, protocol: string, host: string, port: number): any {
+        return getLanDeviceChannel(deviceId, protocol, host, port);
+    }
+
+    /** 测试用：HTTP 错误文本 PIN/URL 查询串脱敏（参考 LocalSend 025f950e）。 */
+    lanTempRedactErrorForTest(text: string): string {
+        return redactLanTempHttpErrorText(text);
     }
 
     lanDiscoveryClearLogsForTest(deviceId?: string): void {

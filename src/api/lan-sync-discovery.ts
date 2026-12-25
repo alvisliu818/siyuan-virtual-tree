@@ -1553,6 +1553,72 @@ export function getLanDeviceBestChannel(deviceId: string): LanDiscoveryChannel |
     return {...sorted[0]};
 }
 
+export type LanDiscoveryDirectionState = "works" | "unknown" | "failed";
+
+export interface LanDiscoveryReachability {
+    /** 本机 → 对端：任一通道可达即 works；没有可达但至少一条失败为 failed；其余 unknown（未测试/无通道） */
+    outgoing: "works" | "unknown" | "failed";
+    /** 对端 → 本机：任一通道收到过入站请求即 works，否则 unknown */
+    incoming: "works" | "unknown";
+    channels: number;
+    inboundAt: number;
+    outboundAt: number;
+    outboundError: string;
+    https: boolean;
+}
+
+/** 把设备各通道方向状态汇总为每方向一个状态（参考 LocalSend ef257891 device_details_page.dart 方向箭头）。 */
+export function computeLanDiscoveryReachability(record: LanDiscoveryDeviceRecord | null | undefined): LanDiscoveryReachability {
+    const channels = Array.isArray(record?.channels) ? record!.channels : [];
+    let incomingAt = 0;
+    let reachableAt = 0;
+    let failedAt = 0;
+    let failedError = "";
+    let https = false;
+    for (const channel of channels) {
+        if (channel.protocol === "https") https = true;
+        if (channel.inboundAt > incomingAt) incomingAt = channel.inboundAt;
+        if (channel.outbound === "reachable" && channel.outboundAt >= reachableAt) reachableAt = channel.outboundAt;
+        if (channel.outbound === "failed" && channel.outboundAt >= failedAt) {
+            failedAt = channel.outboundAt;
+            failedError = channel.outboundError || "";
+        }
+    }
+    const outgoing: LanDiscoveryReachability["outgoing"] = reachableAt > 0 || channels.some(c => c.outbound === "reachable")
+        ? "works"
+        : channels.some(c => c.outbound === "failed") ? "failed" : "unknown";
+    return {
+        outgoing,
+        incoming: channels.some(c => c.inboundAt > 0) ? "works" : "unknown",
+        channels: channels.length,
+        inboundAt: incomingAt,
+        outboundAt: outgoing === "works" ? reachableAt : failedAt,
+        outboundError: outgoing === "failed" ? failedError : "",
+        https,
+    };
+}
+
+/** 读取设备当前通道方向汇总；设备不存在时返回 null。 */
+export function getLanDeviceReachability(deviceId: string): LanDiscoveryReachability | null {
+    const record = findDiscoveryRecord(deviceId);
+    return record ? computeLanDiscoveryReachability(record) : null;
+}
+
+/** 精确查找某设备的指定协议/地址/端口通道（用于入站注册后判断是否需要回拨探测）。 */
+export function getLanDeviceChannel(deviceId: string, protocol: string, host: string, port: number): LanDiscoveryChannel | null {
+    const record = findDiscoveryRecord(deviceId);
+    const normalizedHost = normalizeDiscoveryHost(host);
+    const normalizedPort = Math.max(0, Math.floor(Number(port) || 0));
+    if (!record || !normalizedHost || !normalizedPort) return null;
+    const normalizedProtocol = normalizeDiscoveryChannelProtocol(protocol);
+    const key = discoveryHostKey(normalizedHost);
+    const found = record.channels.find(c =>
+        c.protocol === normalizedProtocol
+        && c.port === normalizedPort
+        && discoveryHostKey(c.host) === key);
+    return found ? {...found} : null;
+}
+
 export interface LanDiscoveryPreferredBaseUrl {
     baseUrl: string;
     protocol: LanDiscoveryChannelProtocol;

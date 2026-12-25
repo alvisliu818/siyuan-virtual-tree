@@ -14,7 +14,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedListDir, sharedMkdir, sharedReadRange, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound} from "./lan-sync-discovery";
+import {type LanPeer, lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert, lanDeviceType, lanDeviceModel, observeLocalSendRegisterPeer, recordLanDeviceInbound, recordLanDeviceOutbound, getLanDeviceChannel} from "./lan-sync-discovery";
 import {recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
@@ -28,6 +28,9 @@ const LOCALSEND_PROTOCOL_VERSION = "2.2";
 // 参考 LocalSend server/v2（d73532df）：小 JSON 请求体限制 64 KiB，上传清单限制 64 MiB，超限返回 413。
 const LOCALSEND_SMALL_JSON_BODY_LIMIT = 64 * 1024;
 const LOCALSEND_PREPARE_UPLOAD_BODY_LIMIT = 64 * 1024 * 1024;
+// 参考 LocalSend 541689d1 PINNED_CONNECT_TIMEOUT：已固定指纹/目标的连接建立（TCP + TLS 握手）最多 5 秒，请求本身不缩短。
+const LOCALSEND_PINNED_CONNECT_TIMEOUT_MS = 5000;
+const localSendRegisterDialBackInFlight = new Set<string>();
 const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
 const TEMP_STATUS_WAIT_MS = 3 * 60 * 1000;
@@ -3896,6 +3899,46 @@ function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: st
     writeLocalSendWebHtml(res, status, html, headOnly);
 }
 
+export interface LocalSendRegisterDialBackTarget {
+    deviceId: string;
+    host: string;
+    port: number;
+    tls: boolean;
+    expectedFingerprint?: string;
+}
+
+/**
+ * 对端 /register 登记后若该通道只有入站、出站尚未测试，则后台回拨一次 register 探测（参考 LocalSend ef257891 dial_back）。
+ * 只在通道 outbound === "untested" 时触发；探测结果由 localSendRawRequest 写入发现记录，成功/失败后不会反复回拨，避免两端循环。
+ */
+export function scheduleLocalSendRegisterDialBack(target: LocalSendRegisterDialBackTarget): boolean {
+    const deviceId = String(target?.deviceId || "").trim();
+    const host = String(target?.host || "").trim();
+    const port = Math.max(0, Math.floor(Number(target?.port) || 0));
+    const protocol = target?.tls ? "https" : "http";
+    if (!deviceId || !host || !port) return false;
+    const channel = getLanDeviceChannel(deviceId, protocol, host, port);
+    if (!channel || channel.outbound !== "untested" || !channel.inboundAt) return false;
+    const key = `${deviceId}|${protocol}|${formatLanHostForUrl(host)}:${port}`;
+    if (localSendRegisterDialBackInFlight.has(key)) return true;
+    localSendRegisterDialBackInFlight.add(key);
+    const base = `${protocol}://${formatLanHostForUrl(host)}:${port}`;
+    const expectedFp = target.tls ? String(target.expectedFingerprint || "").trim() : "";
+    const timer = setTimeout(() => {
+        void (async () => {
+            try {
+                await lanTempLocalSendRegister(base, LOCALSEND_PINNED_CONNECT_TIMEOUT_MS, undefined, expectedFp || undefined);
+            } catch {
+                // 网络失败/HTTP 业务错误的结果已由 localSendRawRequest 写入发现记录；这里只防止未处理拒绝。
+            } finally {
+                localSendRegisterDialBackInFlight.delete(key);
+            }
+        })();
+    }, 20);
+    try { (timer as any).unref?.(); } catch { /* 忽略 */ }
+    return true;
+}
+
 /** LocalSend v2 兼容接收路由（无插件临时令牌；由局域网服务入口直接放行到本函数）。 */
 export async function handleLocalSendRequest(
     plugin: Plugin,
@@ -3967,21 +4010,34 @@ export async function handleLocalSendRequest(
         } else {
             recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: regClaimFp});
             const regFp = regTlsFp || regClaimFp;
+            const regPort = Math.max(0, Number(body?.port) || 0);
+            const regTls = req?.socket?.__syfeTlsVerified === true || String(body?.protocol || "").toLowerCase() === "https";
             if (regFp && !isOwnLocalSendFingerprint(plugin, regFp)) {
-                recordLanDeviceInbound({
-                    deviceId: `localsend:${regFp}`,
+                const deviceId = `localsend:${regFp}`;
+                const inbound = recordLanDeviceInbound({
+                    deviceId,
                     fingerprint: String(body?.fingerprint || regFp).trim(),
                     certFingerprint: regTlsFp || undefined,
                     alias: String(body?.alias || ""),
                     protocol: "localsend",
                     address: remoteAddr,
-                    port: Math.max(0, Number(body?.port) || 0),
-                    tls: req?.socket?.__syfeTlsVerified === true || String(body?.protocol || "").toLowerCase() === "https",
+                    port: regPort,
+                    tls: regTls,
                     tlsVerified: req?.socket?.__syfeTlsVerified === true,
                     protocolVersion: String(body?.version || ""),
                     deviceModel: String(body?.deviceModel || ""),
                     download: body?.download === true,
                 });
+                if (!inbound.ignored) {
+                    // 参考 LocalSend ef257891：/register 只确认入站方向；该通道出站未测试时后台回拨一次 register 探测。
+                    scheduleLocalSendRegisterDialBack({
+                        deviceId,
+                        host: remoteAddr,
+                        port: regPort,
+                        tls: regTls,
+                        expectedFingerprint: regTlsFp || regFp,
+                    });
+                }
             }
         }
         json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
@@ -4663,6 +4719,33 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
 
 // ===== 发送端客户端 =====
 
+/**
+ * 清理 HTTP 错误文本中的 URL 查询串与 PIN（参考 LocalSend 025f950e：请求 URL 可能带 ?pin=...，
+ * 传输层错误回显 URL 时不能把 PIN 暴露到界面、日志或发现记录）。
+ */
+export function redactLanTempHttpErrorText(raw: unknown): string {
+    let text = String(raw ?? "");
+    if (!text) return "";
+    text = text.replace(/\bhttps?:\/\/[^\s"'<>]+/gi, (url) => {
+        const trailingMatch = /[)\]},.;:!?]+$/.exec(url);
+        const trailing = trailingMatch ? trailingMatch[0] : "";
+        const core = trailing ? url.slice(0, url.length - trailing.length) : url;
+        try {
+            const u = new URL(core);
+            u.username = "";
+            u.password = "";
+            u.search = "";
+            u.hash = "";
+            return u.toString() + trailing;
+        } catch {
+            return core.replace(/[?#].*$/, "") + trailing;
+        }
+    });
+    text = text.replace(/([?&])pin=[^&#\s"'<>]*/gi, "$1pin=***");
+    text = text.replace(/\bpin=[^&#\s"'<>]*/gi, "pin=***");
+    return text;
+}
+
 function tempNormalizeBase(raw: string): string {
     let s = String(raw || "").trim().replace(/\/+$/, "");
     if (!s) throw new Error("请填写对端地址");
@@ -4701,8 +4784,9 @@ async function tempRequest(
     try {
         resp = await localHttp(baseUrl + urlPath, method, headers, payload, timeoutMs);
     } catch (e) {
-        recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: false, error: String((e as Error)?.message || e)});
-        throw new Error(`无法连接 ${baseUrl}: ${(e as Error)?.message || e}`);
+        const safeErr = redactLanTempHttpErrorText((e as Error)?.message || e);
+        recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: false, error: safeErr});
+        throw new Error(`无法连接 ${redactLanTempHttpErrorText(baseUrl)}: ${safeErr}`);
     }
     // 收到 HTTP 响应即视为通道可达（即使业务状态为 4xx/5xx）
     recordLanDeviceOutbound({peerId: conn.peerId, baseUrl, ok: true});
@@ -4712,7 +4796,7 @@ async function tempRequest(
         data = text ? JSON.parse(text) : null;
     } catch { /* 非 JSON */ }
     if (resp.status < 200 || resp.status >= 300) {
-        const err: any = new Error(data?.error || `请求失败: HTTP ${resp.status}`);
+        const err: any = new Error(redactLanTempHttpErrorText(data?.error || `请求失败: HTTP ${resp.status}`));
         err.status = resp.status;
         err.data = data;
         throw err;
@@ -4897,7 +4981,10 @@ async function localSendRawRequest(
     let tlsFingerprint = "";
     if (ep.tls) {
         try {
-            const opened = await openLocalSendTlsSocket(ep, expectedFingerprint, Math.min(Math.max(300, timeoutMs), 12000), signal);
+            const connectTimeoutMs = expectedFingerprint
+                ? Math.min(Math.max(300, timeoutMs), LOCALSEND_PINNED_CONNECT_TIMEOUT_MS)
+                : Math.min(Math.max(300, timeoutMs), 12000);
+            const opened = await openLocalSendTlsSocket(ep, expectedFingerprint, connectTimeoutMs, signal);
             tlsSocket = opened.socket;
             tlsFingerprint = opened.fingerprint;
         } catch (e) {
@@ -4909,7 +4996,7 @@ async function localSendRawRequest(
                     port: ep.port,
                     fingerprint: expectedFingerprint || "",
                     ok: false,
-                    error: String((e as Error)?.message || e),
+                    error: redactLanTempHttpErrorText((e as Error)?.message || e),
                 });
             }
             throw e;
@@ -4979,7 +5066,7 @@ async function localSendRawRequest(
                         port: ep.port,
                         fingerprint: expectedFingerprint || tlsFingerprint || "",
                         ok: false,
-                        error: String(e?.message || e),
+                        error: redactLanTempHttpErrorText(e?.message || e),
                     });
                     finish(() => reject(e));
                     destroyTls();
@@ -5000,7 +5087,7 @@ async function localSendRawRequest(
                     port: ep.port,
                     fingerprint: expectedFingerprint || tlsFingerprint || "",
                     ok: false,
-                    error: String(e?.message || e),
+                    error: redactLanTempHttpErrorText(e?.message || e),
                 });
                 finish(() => reject(e));
             }
@@ -5057,7 +5144,10 @@ async function localSendUploadFile(
     let tlsSocket: any = null;
     if (ep.tls) {
         try {
-            const opened = await openLocalSendTlsSocket(ep, opts.expectedFingerprint, 12000, signal);
+            const connectTimeoutMs = opts.expectedFingerprint
+                ? Math.min(12000, LOCALSEND_PINNED_CONNECT_TIMEOUT_MS)
+                : 12000;
+            const opened = await openLocalSendTlsSocket(ep, opts.expectedFingerprint, connectTimeoutMs, signal);
             tlsSocket = opened.socket;
         } catch (e) {
             if (!signal?.aborted) {
@@ -5068,7 +5158,7 @@ async function localSendUploadFile(
                     port: ep.port,
                     fingerprint: opts.expectedFingerprint || "",
                     ok: false,
-                    error: String((e as Error)?.message || e),
+                    error: redactLanTempHttpErrorText((e as Error)?.message || e),
                 });
             }
             throw e;
@@ -5139,7 +5229,7 @@ async function localSendUploadFile(
                         port: ep.port,
                         fingerprint: opts.expectedFingerprint || "",
                         ok: false,
-                        error: String(e?.message || e),
+                        error: redactLanTempHttpErrorText(e?.message || e),
                     });
                     finish(() => reject(e));
                     destroyTls();
@@ -5160,7 +5250,7 @@ async function localSendUploadFile(
                     port: ep.port,
                     fingerprint: opts.expectedFingerprint || "",
                     ok: false,
-                    error: String(e?.message || e),
+                    error: redactLanTempHttpErrorText(e?.message || e),
                 });
                 finish(() => reject(e));
             }
@@ -5216,7 +5306,7 @@ async function localSendUploadFile(
 
 function localSendHttpError(phase: "ping" | "prepare" | "upload" | "download", status: number, bytes: Buffer): any {
     const data = localSendParseJson(bytes);
-    const detail = String(data?.error || data?.message || "").trim();
+    const detail = redactLanTempHttpErrorText(String(data?.error || data?.message || "").trim());
     const err: any = new Error("请求失败");
     err.status = status;
     err.data = data;
@@ -5297,7 +5387,7 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
         resp = await localSendRawRequest(base, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, timeoutMs);
     } catch (e) {
         const err = e as Error;
-        throw new Error(`无法连接 ${base}: ${err?.message || err}`);
+        throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
     }
     if (resp.status < 200 || resp.status >= 300) throw localSendHttpError("ping", resp.status, resp.bytes);
     const data = localSendParseJson(resp.bytes);
@@ -5337,7 +5427,7 @@ function localSendOwnRegisterPayload(plugin?: any): Record<string, any> {
 
 /** 参考 LocalSend discovery::probe / client.register：POST /api/localsend/v2/register 登记并确认对端设备身份。
  *  HTTPS 以 mTLS 握手校验后的对端证书指纹为身份，HTTP 取响应体 fingerprint。 */
-export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal): Promise<any> {
+export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000, signal?: AbortSignal, expectedFingerprint?: string): Promise<any> {
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
     const ep = localSendEndpointInfo(base);
@@ -5347,10 +5437,10 @@ export async function lanTempLocalSendRegister(baseUrl: string, timeoutMs = 6000
         resp = await localSendRawRequest(base, "/api/localsend/v2/register", "POST", {
             "Content-Type": "application/json",
             "Accept": "application/json",
-        }, body, timeoutMs, signal);
+        }, body, timeoutMs, signal, expectedFingerprint);
     } catch (e) {
         const err = e as Error;
-        throw new Error(`无法连接 ${base}: ${err?.message || err}`);
+        throw new Error(`无法连接 ${redactLanTempHttpErrorText(base)}: ${redactLanTempHttpErrorText(err?.message || err)}`);
     }
     if (resp.status === 404 || resp.status === 405 || resp.status === 501) {
         const err: any = localSendHttpError("ping", resp.status, resp.bytes);
@@ -5484,7 +5574,7 @@ export async function scanLanLocalSendHosts(hosts: unknown, options: LanLocalSen
                             host: task.host,
                             port,
                             ok: false,
-                            error: String((e as Error)?.message || e),
+                            error: redactLanTempHttpErrorText((e as Error)?.message || e),
                         });
                     } catch { /* 忽略发现记录异常 */ }
                 }
@@ -6088,7 +6178,7 @@ async function lanTempLocalSendSendPaths(
             );
         } catch (e) {
             if (outerSignal?.aborted) throw localSendAbortError();
-            throw new Error(`发送请求失败: ${(e as Error)?.message || e}`);
+            throw new Error(`发送请求失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
         }
         if (prepResp.status === 204) {
             // 参考 LocalSend send_provider.dart：消息请求的 204 表示对方已收下文本消息，无需再上传文件。
@@ -6198,7 +6288,7 @@ async function lanTempLocalSendSendPaths(
                 } catch (e) {
                     if (remoteCancelled) throw new Error("对方已取消接收");
                     if (outerSignal?.aborted || (e as any)?.name === "AbortError") throw localSendAbortError();
-                    throw new Error(`上传失败: ${(e as Error)?.message || e}`);
+                    throw new Error(`上传失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
                 }
                 if (uploadResp.status === 200) break;
                 // 参考 LocalSend v2 MAX_UPLOAD_ATTEMPTS：422 校验不一致时同一 token 最多重试到第 3 次
@@ -6285,7 +6375,7 @@ export async function lanTempLocalSendPrepareDownload(baseUrl: string, opts: Lan
         );
     } catch (e) {
         if ((e as any)?.name === "AbortError" && opts.signal?.aborted) throw localSendAbortError();
-        throw new Error(`请求共享下载失败：${(e as Error)?.message || e}`);
+        throw new Error(`请求共享下载失败：${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
     }
     if (resp.status !== 200) throw localSendHttpError("download", resp.status, resp.bytes);
     const data = localSendParseJson(resp.bytes);
@@ -6948,7 +7038,7 @@ export async function lanTempSendPaths(
         }, 20000);
     } catch (e) {
         const raw: any = e;
-        const err: any = new Error(`发送请求失败: ${(e as Error)?.message || e}`);
+        const err: any = new Error(`发送请求失败: ${redactLanTempHttpErrorText((e as Error)?.message || e)}`);
         err.status = raw?.status;
         err.data = raw?.data;
         throw err;

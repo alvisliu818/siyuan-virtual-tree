@@ -6,6 +6,7 @@ import {Dialog, showMessage} from "siyuan";
 import type {Plugin} from "siyuan";
 import {
     clearLanDeviceDiscoveryLogs,
+    computeLanDiscoveryReachability,
     getLanDeviceBestChannel,
     getLanDeviceDiscoveryRecord,
     getLocalSendIdentity,
@@ -107,14 +108,23 @@ function renderRecord(record: LanDiscoveryDeviceRecord): string {
         </div>`;
     }).join("");
     const verifyTitle = canVerify ? "与对端设备比对联合证书指纹" : "尚未获取到对端证书指纹（需通过 HTTPS 确认设备后验证）";
-    return `<section class="syfe-landisc__card" data-discovery-record="${esc(record.deviceId)}" data-verified="${record.verified ? "1" : "0"}" data-favorite="${favorite ? "1" : "0"}" data-can-verify="${canVerify ? "1" : "0"}">
+    const reach = computeLanDiscoveryReachability(record);
+    const outgoingLabel = reach.outgoing === "works" ? "出站可达" : reach.outgoing === "failed" ? "出站失败" : "出站未测试";
+    const incomingLabel = reach.incoming === "works" ? "入站可达" : "未收到入站";
+    const outgoingTitle = `本机 → 对端：${outgoingLabel}${reach.outgoing === "failed" && reach.outboundError ? `（${reach.outboundError}）` : ""}`;
+    const incomingTitle = `对端 → 本机：${incomingLabel}`;
+    return `<section class="syfe-landisc__card" data-discovery-record="${esc(record.deviceId)}" data-verified="${record.verified ? "1" : "0"}" data-favorite="${favorite ? "1" : "0"}" data-can-verify="${canVerify ? "1" : "0"}" data-reach-outgoing="${esc(reach.outgoing)}" data-reach-incoming="${esc(reach.incoming)}" data-reach-https="${reach.https ? "1" : "0"}">
         <div class="syfe-landisc__head">
             <b class="syfe-landisc__name">${esc(record.alias || "未命名设备")}</b>
             ${favorite ? `<span class="syfe-landisc__badge syfe-landisc__badge--fav">已收藏</span>` : ""}
             <span class="syfe-landisc__badge syfe-landisc__badge--ok">${record.confirmed ? "已确认" : "未确认"}</span>
-            ${record.verified ? `<span class="syfe-landisc__badge syfe-landisc__badge--ok">HTTPS 已验证</span>` : ""}
+            ${record.verified ? `<span class="syfe-landisc__badge syfe-landisc__badge--ok">HTTPS 已验证</span>` : reach.https ? `<span class="syfe-landisc__badge syfe-landisc__badge--ok">HTTPS</span>` : ""}
             <span class="syfe-landisc__badge">${record.protocol === "localsend" ? "第三方互传 v2" : "SiYuan 设备"}</span>
             <span class="syfe-landisc__muted">${record.channels.length} 通道 · ${record.logs.length} 条日志</span>
+        </div>
+        <div class="syfe-landisc__reach" data-reach-summary="1">
+            <span class="syfe-landisc__arrow syfe-landisc__arrow--${esc(reach.outgoing)}" data-arrow="outgoing" title="${esc(outgoingTitle)}">→ ${esc(outgoingLabel)}</span>
+            <span class="syfe-landisc__arrow syfe-landisc__arrow--${esc(reach.incoming)}" data-arrow="incoming" title="${esc(incomingTitle)}">← ${esc(incomingLabel)}</span>
         </div>
         <div class="syfe-landisc__kv"><span>设备 ID</span><b>${esc(displayDeviceId(record.deviceId))}</b></div>
         ${record.fingerprint ? `<div class="syfe-landisc__kv"><span>指纹</span><b>${esc(record.fingerprint)}</b></div>` : ""}
@@ -368,6 +378,9 @@ export function readLanDeviceDiscoveryDialogSnapshot(): any {
             verified: (el as HTMLElement).dataset.verified === "1",
             favorite: (el as HTMLElement).dataset.favorite === "1",
             canVerify: (el as HTMLElement).dataset.canVerify === "1",
+            reachOutgoing: (el as HTMLElement).dataset.reachOutgoing || "",
+            reachIncoming: (el as HTMLElement).dataset.reachIncoming || "",
+            reachHttps: (el as HTMLElement).dataset.reachHttps === "1",
             channels: Array.from(el.querySelectorAll("[data-discovery-channel]")).map(ch => ({
                 channel: (ch as HTMLElement).dataset.discoveryChannel || "",
                 outbound: (ch as HTMLElement).dataset.outbound || "",
