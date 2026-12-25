@@ -48,7 +48,7 @@ import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets} from "./lan-sync-discovery";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
@@ -57,7 +57,7 @@ import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
-import {recordLanSyncEvent} from "./lan-sync-events";
+import {recordLanSyncEvent, recordLanVerbose} from "./lan-sync-events";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
@@ -842,6 +842,12 @@ export interface LanSyncTask {
     versionDir?: string;
     /** external：归档命令模板，%FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH% 占位符；命令需把原文件移走或删除 */
     versionCommand?: string;
+    /** external：传给归档命令的额外环境变量（每行 KEY=VALUE；参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES） */
+    versionEnv?: string;
+    /** 文件复制方式（参考 Syncthing CopyRangeMethod）：standard=标准复制（默认）；all=优先写时复制 reflink，失败自动回退 */
+    copyRangeMethod?: "standard" | "all";
+    /** 允许访问的远端网段（IP/CIDR，逗号或换行分隔；参考 Syncthing DeviceConfiguration AllowedNetworks；留空不限） */
+    allowedRemoteNets?: string;
     /** simple：每个文件最多保留几份（默认 5） */
     versionKeep?: number;
     /** simple / trashcan：超过多少天的旧版本自动清理（0 = 不按天清理） */
@@ -1083,6 +1089,81 @@ export function parseLanSyncTasks(raw: string | undefined): LanSyncTask[] {
 
 export function serializeLanSyncTasks(tasks: LanSyncTask[]): string {
     return JSON.stringify(tasks);
+}
+
+/** 解析 external 版本器附加环境变量（参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：每行 KEY=VALUE）。 */
+export function parseLanVersionEnv(raw: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of String(raw ?? "").split(/\r?\n/)) {
+        let text = line.trim();
+        if (!text || text.startsWith("#")) continue;
+        if (/^export\s+/i.test(text)) text = text.replace(/^export\s+/i, "");
+        const eq = text.indexOf("=");
+        if (eq <= 0) continue;
+        const key = text.slice(0, eq).trim();
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+        let val = text.slice(eq + 1).trim();
+        if (val.length >= 2 && ((val.startsWith("\"") && val.endsWith("\"")) || (val.startsWith("'") && val.endsWith("'")))) {
+            val = val.slice(1, -1);
+        }
+        out[key] = val;
+    }
+    return out;
+}
+
+/** 规范化任务里的外部版本器环境变量文本（去重、去非法行；空 = 不配置）。 */
+export function normalizeLanVersionEnv(raw: unknown): string {
+    return Object.entries(parseLanVersionEnv(raw)).map(([k, v]) => `${k}=${v}`).join("\n");
+}
+
+/** 规范化文件复制方式（参考 Syncthing CopyRangeMethod：默认 standard；all = 写时复制优先、失败回退）。 */
+export function normalizeLanCopyRangeMethod(raw: unknown): "standard" | "all" {
+    return String(raw ?? "").trim().toLowerCase() === "all" ? "all" : "standard";
+}
+
+function lanRemoteHostOf(rawUrl: string): string {
+    const text = String(rawUrl || "").trim();
+    if (!text) return "";
+    try {
+        const u = new URL(/^[a-z]+:\/\//i.test(text) ? text : `http://${text}`);
+        return u.hostname.replace(/^\[|\]$/g, "").split("%")[0];
+    } catch {
+        return "";
+    }
+}
+
+/**
+ * 校验任务允许访问的远端网段（参考 Syncthing DeviceConfiguration AllowedNetworks）。
+ * 留空/无远端 URL（设备隧道）放行；主机名按当前 DNS 解析结果逐地址校验，任一地址命中即放行。
+ */
+export async function assertLanRemoteAllowed(
+    task: Pick<LanSyncTask, "remoteUrl" | "remoteRootId" | "allowedRemoteNets">,
+    urlOverride?: string,
+): Promise<void> {
+    const nets = normalizeLanAllowedRemoteNets(task.allowedRemoteNets);
+    if (!nets.length) return;
+    const url = String(urlOverride || task.remoteUrl || "").trim();
+    if (!url) return;
+    const host = lanRemoteHostOf(url);
+    if (!host) throw new Error("远端地址格式无效，无法校验允许的远端网段");
+    let addresses: string[] = [];
+    try {
+        const dns = reqNode()("dns");
+        const list = await dns.promises.lookup(host, {all: true});
+        addresses = (Array.isArray(list) ? list : [list]).map((item: any) => String(item?.address || "")).filter(Boolean);
+    } catch {
+        addresses = [];
+    }
+    if (!addresses.length && host === "localhost") addresses = ["127.0.0.1", "::1"];
+    if (!addresses.length && isLanIpInNets(host, nets)) {
+        recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段`, {nets});
+        return;
+    }
+    if (!addresses.length) throw new Error(`无法解析远端主机 ${host}，无法校验允许的远端网段`);
+    if (!addresses.some(ip => isLanIpInNets(ip, nets))) {
+        throw new Error(`远端地址 ${host}（${addresses.join(", ")}）不在任务允许的远端网段内：${nets.join(", ")}`);
+    }
+    recordLanVerbose("allowed-net", `远端 ${host} 命中允许网段`, {addresses, nets});
 }
 
 export async function saveLanSyncTasks(plugin: PluginWithConfig, tasks: LanSyncTask[]): Promise<void> {
@@ -2218,6 +2299,7 @@ export function resetLanIncomingRequestBudgetDebug(): void {
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
+    recordLanVerbose("server", `${String(req.method || "GET").toUpperCase()} ${pathname}`, {from: String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "")});
     const query = new URLSearchParams(url.split("?")[1] || "");
     // 跨源预检不带令牌，且浏览器/WebView 只认 2xx 的 OPTIONS 响应；必须放在鉴权之前
     if (req.method === "OPTIONS") {
@@ -3555,14 +3637,18 @@ async function lanHttpRequest(
     body: LanHttpBody,
     timeoutMs = 300000,
 ): Promise<LanHttpResponse> {
+    const startedAt = Date.now();
+    recordLanVerbose("http", `${method} ${url}`);
     if (lanCanUseDirect(url)) {
         try {
             const resp = await lanFetchDirect(url, method, headers, body, timeoutMs);
             lanRememberDirect(url, true);
+            recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
             const timeout = (e as any)?.name === "AbortError" || /timeout|timed out|请求超时/i.test(String((e as any)?.message || e || ""));
             lanRememberDirect(url, false, timeout);
+            recordLanVerbose("http", "直连失败", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout});
             // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
             if (typeof body !== "string" && body !== null) throw e;
         }
@@ -3588,6 +3674,7 @@ async function lanHttpRequest(
             throw err;
         }
     })();
+    recordLanVerbose("http", `内核代理响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
     // 思源内核代理会把上游响应头加 Siyuan-Proxy- 前缀,这里还原成原始头,
     // 否则移动端回退内核代理时读不到 x-lansync-package-version / total / eof 等元数据。
     const normalizedHeaders: Record<string, string> = {};
@@ -6701,7 +6788,11 @@ export interface ThreeWaySyncOptions {
         cleanupIntervalMin?: number;
         /** external：归档命令模板（%FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH%） */
         command?: string;
+        /** external：附加环境变量（每行 KEY=VALUE） */
+        env?: string;
     };
+    /** 文件复制方式（参考 Syncthing CopyRangeMethod）：standard / all（写时复制优先，失败回退标准复制） */
+    copyRangeMethod?: "standard" | "all";
     /** 单轮最大并发传输/写入数（空/0 = 默认：推送 6 / 拉取 4；1~32） */
     maxConcurrentWrites?: number;
     /** 同一路径冲突副本保留上限（默认 10；0 = 不限） */
@@ -6902,7 +6993,23 @@ function buildVersionArchiveRel(rel: string, kind: LanSyncVersionEntry["kind"], 
     return `${base}/versions/${dirName ? `${dirName}/` : ""}${tagged}`;
 }
 
-async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta): Promise<void> {
+/** 本机文件复制（参考 Syncthing CopyRangeMethod）：all = 优先 COPYFILE_FICLONE 写时复制克隆，失败自动回退标准复制。 */
+export async function copyLanNativeFile(fsMod: any, fullSrc: string, fullDst: string, method: "standard" | "all" = "standard"): Promise<void> {
+    const cloneFlag = Number(fsMod?.constants?.COPYFILE_FICLONE || 0);
+    if (method === "all" && cloneFlag) {
+        try {
+            await fsMod.promises.copyFile(fullSrc, fullDst, cloneFlag);
+            recordLanVerbose("copy", "写时复制克隆复制完成", {dst: fullDst, flag: cloneFlag});
+            return;
+        } catch (e) {
+            recordLanVerbose("copy", "写时复制不可用，回退标准复制", {dst: fullDst, error: (e as Error)?.message || String(e)});
+        }
+    }
+    await fsMod.promises.copyFile(fullSrc, fullDst);
+    if (method === "all") recordLanVerbose("copy", "标准复制完成", {dst: fullDst});
+}
+
+async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string, archiveRel: string, meta: FileMeta, copyRangeMethod: "standard" | "all" = "standard"): Promise<void> {
     if (isSharedStoragePath(localRoot)) {
         const vRoot = normalizeSharedStorageVPath(localRoot);
         let cur = "";
@@ -6940,7 +7047,7 @@ async function copyLocalFileToArchive(fs: SyncFs, localRoot: string, rel: string
         const fullSrc = pathMod.join(rootAbs, rel);
         const fullDst = pathMod.join(rootAbs, archiveRel);
         await ensureParentDirsAsync(f, pathMod, fullDst);
-        await withFsTimeout(f.promises.copyFile(fullSrc, fullDst), 120000, rel);
+        await copyLanNativeFile(f, fullSrc, fullDst, copyRangeMethod);
         if (meta.mtimeMs > 0) {
             try {
                 await f.promises.utimes(fullDst, new Date(meta.mtimeMs), new Date(meta.mtimeMs));
@@ -6982,6 +7089,7 @@ interface LanVersioningRuntime {
     byRel: Map<string, LanSyncVersionEntry[]>;
     dirty: boolean;
     timer: ReturnType<typeof setTimeout> | null;
+    copyRangeMethod?: "standard" | "all";
 }
 
 function buildVersioningRuntime(plugin: PluginWithConfig, opts: ThreeWaySyncOptions, store: LanVersionStore): LanVersioningRuntime | null {
@@ -6993,7 +7101,7 @@ function buildVersioningRuntime(plugin: PluginWithConfig, opts: ThreeWaySyncOpti
         if (!byRel.has(e.rel)) byRel.set(e.rel, []);
         byRel.get(e.rel)!.push(e);
     }
-    return {plugin, taskId: opts.taskId, localRoot: opts.localRoot, localFs: opts.localFs, preview: !!opts.preview, cfg, store, list, byRel, dirty: false, timer: null};
+    return {plugin, taskId: opts.taskId, localRoot: opts.localRoot, localFs: opts.localFs, preview: !!opts.preview, cfg, store, list, byRel, dirty: false, timer: null, copyRangeMethod: normalizeLanCopyRangeMethod(opts.copyRangeMethod)};
 }
 
 function scheduleVersionStoreSave(rt: LanVersioningRuntime): void {
@@ -7156,7 +7264,7 @@ function splitLanCommandLine(command: string): string[] {
 }
 
 /** 执行 Syncthing external 版本器风格的命令:成功返回后原文件必须已被移走/删除（由命令负责归档）。 */
-async function runExternalLanVersionCommand(command: string, folderPath: string, rel: string): Promise<void> {
+export async function runExternalLanVersionCommand(command: string, folderPath: string, rel: string, envText?: string): Promise<void> {
     const nreq = reqNode();
     const pathMod = nreq("path");
     const cp = nreq("child_process");
@@ -7177,13 +7285,16 @@ async function runExternalLanVersionCommand(command: string, folderPath: string,
     };
     const exe = subst(rawArgs[0]);
     const args = rawArgs.slice(1).map(subst);
-    const env = {
+    const extraEnv = parseLanVersionEnv(envText);
+    const env: Record<string, string> = {
         ...((globalThis as any).process?.env || {}),
+        ...extraEnv,
         FOLDER_PATH: folderAbs,
         FILE_PATH: fileAbs,
         RELATIVE_PATH: rel,
         FOLDER_FILESYSTEM: "basic",
     };
+    recordLanVerbose("version", `执行外部版本命令 ${rel}`, {envKeys: Object.keys(extraEnv)});
     await new Promise<void>((resolve, reject) => {
         let settled = false;
         let output = "";
@@ -7240,7 +7351,7 @@ async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, n
         }
         if (!meta || meta.size < 0) return false;
         try {
-            await runExternalLanVersionCommand(command, rt.localRoot, rel);
+            await runExternalLanVersionCommand(command, rt.localRoot, rel, rt.cfg.env);
             // 与 Syncthing external versioner 一致：命令成功退出后原文件必须已不存在
             const left = await rt.localFs.stat(rt.localRoot, rel);
             if (left && left.size >= 0) throw new Error("外部版本命令执行成功但原文件仍存在（命令需要把原文件移走或删除）");
@@ -7268,7 +7379,7 @@ async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, n
                 archiveRel = buildVersionArchiveRel(rel, rt.cfg.type, stamp, seq++, rt.cfg.dir);
             } while (existing.some(e => e.archiveRel === archiveRel));
         }
-        await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta);
+        await copyLocalFileToArchive(rt.localFs, rt.localRoot, rel, archiveRel, meta, rt.copyRangeMethod);
         const entry: LanSyncVersionEntry = {
             archiveRel,
             rel,
@@ -7439,6 +7550,7 @@ export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanS
         taskId: task.id,
         localRoot: root,
         localFs: fs,
+        copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
         remote: {} as any,
         direction: "both",
         rules: {includeRules: "", excludeRules: ""},
@@ -7486,7 +7598,7 @@ export async function restoreLanSyncVersion(plugin: PluginWithConfig, task: LanS
         const fullSrc = pathMod.join(resolveRootAbs(root), entry.archiveRel);
         const fullDst = pathMod.join(resolveRootAbs(root), entry.rel);
         await ensureParentDirsAsync(nreq("fs"), pathMod, fullDst);
-        await nreq("fs").promises.copyFile(fullSrc, fullDst);
+        await copyLanNativeFile(nreq("fs"), fullSrc, fullDst, rt?.copyRangeMethod || "standard");
         if (entry.mtimeMs && entry.mtimeMs > 0) {
             try { await nreq("fs").promises.utimes(fullDst, new Date(entry.mtimeMs), new Date(entry.mtimeMs)); } catch { /* 忽略 */ }
         }
@@ -10430,6 +10542,7 @@ async function runLanSyncTaskCore(
         {data: {本端: localRoot, 对端: task.remoteUrl, 共享根: task.remoteRootId, 上限MB: Math.round((task.maxFileBytes || 0) / 1048576)}});
 
     try {
+        await assertLanRemoteAllowed(task);
         if (!preview) {
             onProgress?.("检查工作空间磁盘余量...");
             checkLanHomeDiskFree(plugin, `同步任务「${task.name || task.id}」`);
@@ -10472,6 +10585,7 @@ async function runLanSyncTaskCore(
                 if (!switched) {
                     ping = await withRetry(pingOnce, options?.signal);
                 } else {
+                    await assertLanRemoteAllowed(task, switched.url);
                     const oldUrl = task.remoteUrl || "";
                     task.remoteUrl = switched.url;
                     // 本轮固定使用切到的新地址:预览不落盘,正式同步也避免请求前又被配置里的旧地址解析回去
@@ -10620,7 +10734,9 @@ async function runLanSyncTaskCore(
                 cleanupIntervalMin: task.versionCleanupIntervalMin,
                 dir: safeLanVersionDir(task),
                 command: task.versionCommand,
+                env: normalizeLanVersionEnv(task.versionEnv) || undefined,
             } : undefined,
+            copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
             // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为

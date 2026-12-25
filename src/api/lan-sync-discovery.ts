@@ -6,6 +6,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {parseLanSharedRoots} from "../utils/lan-shared-roots";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {agentTempReceivers} from "./lan-sync-agent";
+import {recordLanVerbose} from "./lan-sync-events";
 
 const MAGIC = "syfe-lan-sync";
 export const DISCOVERY_PORT = 39098;
@@ -291,6 +292,23 @@ function ipMatchesLanRule(ip: ParsedLanIp, rule: LanNetRule): boolean {
     return false;
 }
 
+/** 规范化任务级「允许访问的远端网段」（参考 Syncthing DeviceConfiguration AllowedNetworks）。 */
+export function normalizeLanAllowedRemoteNets(raw: unknown): string[] {
+    return normalizeLanAlwaysLocalNets(raw);
+}
+
+/** 判断单个 IP 是否落在给定 IP/CIDR 列表内（仅匹配同地址族；IPv4 映射的 IPv6 按 IPv4 处理）。 */
+export function isLanIpInNets(rawIp: string, rawNets: unknown): boolean {
+    const rules = parseAlwaysLocalRules(rawNets);
+    if (!rules.length) return true;
+    let ip = parseLanIp(String(rawIp || "").trim());
+    if (!ip) return false;
+    if (ip.family === 6 && ip.words.slice(0, 5).every(w => w === 0) && ip.words[5] === 0xffff) {
+        ip = {family: 4, value: ((ip.words[6] << 16) | ip.words[7]) >>> 0};
+    }
+    return rules.some(rule => ipMatchesLanRule(ip!, rule));
+}
+
 /**
  * 判断对端地址是否属于局域网/本机（参考 Syncthing connections.isLANHost）：
  * 环回、链路本地、私有网段、本机各网卡同网段地址、以及用户配置的 AlwaysLocalNets 视为 LAN。
@@ -529,7 +547,9 @@ function packet(): Uint8Array {
 function broadcast(): void {
     if (!socket || advertisePort <= 0) return;
     const data = packet();
-    for (const address of broadcastAddresses()) {
+    const targets = broadcastAddresses();
+    recordLanVerbose("discovery", `广播本机服务 ${deviceName()} 端口 ${advertisePort}`, {targets, roots: sharedRoots().length});
+    for (const address of targets) {
         try {
             socket.send(data, 0, data.length, boundPort, address, (err: Error | null) => {
                 if (!err) {
@@ -583,6 +603,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             tempEnabled,
             tempToken: tempEnabled ? String(data.temp?.token || "") : "",
         });
+        recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${rinfo?.address || ""}:${data.port || 0}`, {roots: roots.length, temp: tempEnabled});
         // 电脑端把已登记临时接收的移动端 agent 一起广播出来:发送端看到的是手机名,
         // 地址/端口指向电脑端服务端(由服务端按临时令牌转发给手机 agent)。
         const agentList = Array.isArray(data.agents) ? data.agents : [];

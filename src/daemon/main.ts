@@ -31,7 +31,7 @@ import {cleanOcrEnv, ocrEngineRoot, ocrVenvPython, resolveUvPath, toOcrLines} fr
 import {OCR_ONE_SHOT_SOURCE, OCR_WORKER_SOURCE} from "../utils/ocr-scripts";
 import {getLanSyncState, isLanTaskRunning, markLanSyncEngineInDaemon, runLanSync} from "../api/lan-sync-runtime";
 import type {LanSyncTask} from "../api/lan-sync";
-import {configureLanSyncAudit} from "../api/lan-sync-events";
+import {configureLanSyncAudit, resetLanSyncVerboseLog} from "../api/lan-sync-events";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
 import {UnifiedIndexService} from "./unified-index";
@@ -1399,6 +1399,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncMinHomeDiskFree: String(body?.lanSyncMinHomeDiskFree || ""),
                     lanSyncAuditEnabled: body?.lanSyncAuditEnabled === true,
                     lanSyncAuditFile: String(body?.lanSyncAuditFile || ""),
+                    lanSyncVerboseLog: body?.lanSyncVerboseLog === true,
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,
@@ -1408,6 +1409,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 file: String(body?.lanSyncAuditFile || ""),
                 workspaceDir: args.workspace,
             });
+            resetLanSyncVerboseLog(body?.lanSyncVerboseLog === true);
             const originalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
             const historyRunId = String(body?.historyRunId || "");
             void (async () => {

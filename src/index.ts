@@ -362,9 +362,9 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -378,7 +378,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup} from "./api/lan-sync-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
@@ -2277,6 +2277,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncBackupPasswordInput?: HTMLInputElement;
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
+    private lanSyncVerboseLogInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -2715,6 +2716,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 file: this.config?.lanSyncAuditFile,
                 workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
             });
+            configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
             setGitExecutableOverride(getTimeMachineGitPath());
             setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
             configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
@@ -6714,6 +6716,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             file: this.config?.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
         });
+        configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
         setGitExecutableOverride(getTimeMachineGitPath());
         configureLocalStateStorage(this);
         configureTrashStorage(this);
@@ -13076,6 +13079,99 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    /** 调试/测试：0.6.501 参考增强项（允许远端网段 / external 版本环境变量 / CopyRangeMethod / 详细调试日志） */
+    async lanSyncReferenceEnhancements0501ForTest(): Promise<string> {
+        const allowedCases: Array<{label: string; task: any; url?: string}> = [
+            {label: "ipv4-match", task: {remoteUrl: "http://127.0.0.1:39199", allowedRemoteNets: "127.0.0.0/8"}},
+            {label: "ipv4-block", task: {remoteUrl: "http://127.0.0.1:39199", allowedRemoteNets: "10.0.0.0/8"}},
+            {label: "localhost-match", task: {remoteUrl: "http://localhost:39199", allowedRemoteNets: "127.0.0.1"}},
+            {label: "ipv6-match", task: {remoteUrl: "http://[::1]:39199", allowedRemoteNets: "::1/128"}},
+            {label: "empty-unlimited", task: {remoteUrl: "http://127.0.0.1:39199", allowedRemoteNets: ""}},
+            {label: "override-block", task: {remoteUrl: "http://127.0.0.1:39199", allowedRemoteNets: "192.168.0.0/16"}, url: "http://127.0.0.1:39199"},
+        ];
+        const allowedResults: Record<string, string> = {};
+        for (const c of allowedCases) {
+            try {
+                await assertLanRemoteAllowed(c.task, c.url);
+                allowedResults[c.label] = "ok";
+            } catch (e) {
+                allowedResults[c.label] = String((e as Error)?.message || e);
+            }
+        }
+        const prevVerbose = isLanSyncVerboseLogEnabled();
+        resetLanSyncVerboseLog(false);
+        recordLanVerbose("test", "should-drop");
+        const droppedCount = listLanVerboseLogs(400).length;
+        resetLanSyncVerboseLog(true);
+        recordLanVerbose("test", "hello token=secret123&x=1", {url: "http://a:1/?token=abc", header: "Authorization: Bearer abcdef"});
+        const kept = listLanVerboseLogs(10);
+        const enabledAfterOn = isLanSyncVerboseLogEnabled();
+        const formattedWhileOn = formatLanVerboseLogs(5);
+        resetLanSyncVerboseLog(prevVerbose);
+        let fsIntegration: any = {};
+        try {
+            const req = (window as any).require;
+            const fsMod = req("fs");
+            const pathMod = req("path");
+            const ws = String((window as any).siyuan?.config?.system?.workspaceDir || "");
+            const root = pathMod.join(ws, "data", ".syfe-0501-probe");
+            fsMod.rmSync(root, {recursive: true, force: true});
+            fsMod.mkdirSync(root, {recursive: true});
+            const copySrc = pathMod.join(root, "src.txt");
+            const copyDst = pathMod.join(root, "dst.txt");
+            fsMod.writeFileSync(copySrc, "hello-copy-0501");
+            await copyLanNativeFile(fsMod, copySrc, copyDst, "all");
+            const copyMatch = fsMod.readFileSync(copyDst, "utf8") === "hello-copy-0501";
+            const sourceKept = fsMod.existsSync(copySrc);
+            const archiveScript = pathMod.join(root, "archive.js");
+            fsMod.writeFileSync(archiveScript, 'const fs=require("fs");const path=require("path");const [file,folder,rel]=process.argv.slice(2);fs.mkdirSync(path.join(folder,"archived"),{recursive:true});fs.renameSync(file,path.join(folder,"archived",path.basename(rel)));fs.writeFileSync(path.join(folder,"env.json"),JSON.stringify({FOO:process.env.FOO,BAZ:process.env.BAZ,REL:rel}));');
+            const verFile = pathMod.join(root, "ver.txt");
+            fsMod.writeFileSync(verFile, "old-version");
+            await runExternalLanVersionCommand(`node ${archiveScript} %FILE_PATH% %FOLDER_PATH% %RELATIVE_PATH%`, root, "ver.txt", "FOO=bar\nBAZ=\"hello world\"\nFOO=2");
+            const archivedFile = pathMod.join(root, "archived", "ver.txt");
+            const envFile = pathMod.join(root, "env.json");
+            fsIntegration = {
+                copyMatch,
+                sourceKept,
+                externalSourceMoved: !fsMod.existsSync(verFile),
+                archivedMatch: fsMod.existsSync(archivedFile) && fsMod.readFileSync(archivedFile, "utf8") === "old-version",
+                env: fsMod.existsSync(envFile) ? JSON.parse(fsMod.readFileSync(envFile, "utf8")) : null,
+            };
+            fsMod.rmSync(root, {recursive: true, force: true});
+        } catch (e) {
+            fsIntegration = {...fsIntegration, error: String((e as Error)?.message || e)};
+            try {
+                const req = (window as any).require;
+                const ws = String((window as any).siyuan?.config?.system?.workspaceDir || "");
+                req("fs").rmSync(req("path").join(ws, "data", ".syfe-0501-probe"), {recursive: true, force: true});
+            } catch { /* 忽略清理失败 */ }
+        }
+        return JSON.stringify({
+            allowedResults,
+            allowedNetsNormalized: normalizeLanAllowedRemoteNets("192.168.1.7/24, 10.0.0.5, fd12::5/64, [::1], bad, 10.0.0.1/33"),
+            ipInNets: [
+                ["127.0.0.1", "127.0.0.0/8", isLanIpInNets("127.0.0.1", "127.0.0.0/8")],
+                ["10.1.2.3", "192.168.0.0/16", isLanIpInNets("10.1.2.3", "192.168.0.0/16")],
+                ["::1", "::1/128", isLanIpInNets("::1", "::1/128")],
+                ["::ffff:10.0.0.9", "10.0.0.0/8", isLanIpInNets("::ffff:10.0.0.9", "10.0.0.0/8")],
+            ],
+            versionEnvParsed: parseLanVersionEnv("# comment\nFOO=bar\n export BAZ = \"hello world\" \n1BAD=x\nEMPTY=\nCOUNT=42"),
+            versionEnvNormalized: normalizeLanVersionEnv("FOO=1\nFOO=2\nbad line\nBAR=x=y\n"),
+            versionEnvEmpty: normalizeLanVersionEnv(""),
+            copyRangeNormalized: [undefined, "", "standard", "all", "ALL", "bad"].map(v => [v, normalizeLanCopyRangeMethod(v)]),
+            verbose: {
+                enabledAfterOn,
+                droppedCount,
+                keptCount: kept.length,
+                line: kept[0]?.message || "",
+                detail: kept[0]?.detail || "",
+                formatted: formattedWhileOn,
+                restored: isLanSyncVerboseLogEnabled() === prevVerbose,
+            },
+            fsIntegration,
+        });
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -13141,6 +13237,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 tasks: rt.tasks,
                 liveStatus: rt.liveStatus,
                 states: rt.states,
+                verboseLog: rt.verboseLog,
             },
             diagnosticsChecks: {
                 hasPullDelay: diagnostics.includes("对端聚合延迟"),
@@ -16580,6 +16677,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAuditFileInput.placeholder = "留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl";
         addRow("lanSync", "事件审计日志文件", "参考 Syncthing Options.AuditFile：留空使用工作空间 external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
 
+        this.lanSyncVerboseLogInput = document.createElement("input");
+        this.lanSyncVerboseLogInput.id = "syfe-ls-settings-verbose-log";
+        this.lanSyncVerboseLogInput.type = "checkbox";
+        this.lanSyncVerboseLogInput.className = "b3-switch";
+        addRow("lanSync", "详细调试日志", "参考 Syncthing Android PREF_VERBOSE_LOG：默认关闭。开启后在内存环形缓冲记录设备发现广播/收包、HTTP 请求状态、写时复制回退、远端网段校验、外部版本命令等底层细节（不写令牌），随诊断报告与支持包输出，便于排查同步失败；关闭即清空缓冲，不落盘", this.lanSyncVerboseLogInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -17010,6 +17113,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 同步设置面板控件值为当前配置
     /** 局域网同步配置(服务端/实时监听/设备隧道/自动连接)跟随配置即时生效；设置保存与配置备份导入共用。 */
     private async applyLanSyncRuntimeSettings(): Promise<void> {
+        resetLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
         // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
         if (!isMobileFrontend()) {
             try {
@@ -17307,6 +17411,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
+        if (this.lanSyncVerboseLogInput) this.lanSyncVerboseLogInput.checked = this.config.lanSyncVerboseLog === true;
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -18063,6 +18168,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
+            lanSyncVerboseLog: this.lanSyncVerboseLogInput?.checked ?? this.config.lanSyncVerboseLog === true,
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
@@ -18259,6 +18365,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             file: this.config.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
         });
+        resetLanSyncVerboseLog(this.config.lanSyncVerboseLog === true);
         setGitExecutableOverride(getTimeMachineGitPath());
         if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {
             const cleared = await clearAllImageAiCache(this);

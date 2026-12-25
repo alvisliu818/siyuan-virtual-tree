@@ -17,6 +17,8 @@ import {
     deleteLanSyncVersion,
     clearLanSyncVersions,
     resolveLanVersionDir,
+    normalizeLanVersionEnv,
+    normalizeLanCopyRangeMethod,
     type LanSyncVersionEntry,
 } from "../api/lan-sync";
 import {
@@ -39,7 +41,7 @@ import {applyDeviceRoot, deviceLocalRoot, otherPlatformRoot, rootScopeTitle} fro
 import {MOBILE_MIRROR_BASE} from "../utils/device-mirror";
 import {DEFAULT_SYNC_EXCLUDE_RULES} from "../utils/sync-defaults";
 import {openLanIgnoredDeletesDialog} from "./lan-sync-ignored-deletes-dialog";
-import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery} from "../api/lan-sync-discovery";
+import {getLanDiscoverySettings, lanDiscoverySupported, listLanPeers, parseLanConnectionString, startLanDiscovery, normalizeLanAllowedRemoteNets} from "../api/lan-sync-discovery";
 import {attachLegacyTaskProfiles, createSyncProfileInteractive, editSyncProfileInteractive, fillSyncProfileSelect, loadSyncProfiles, persistSyncProfiles} from "./sync-scope-profile";
 import {openLanPairingDialog} from "./lan-sync-pairing-dialog";
 import {openSyncScopeTreeDialog} from "./sync-scope-tree-dialog";
@@ -243,6 +245,17 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-version-command" placeholder="external 命令，支持 %FILE_PATH% / %FOLDER_PATH% / %RELATIVE_PATH%（需移走或删除原文件）" style="flex:1" />
                             </div>
                             <div class="syfe-gitrepo__field">
+                                <span>版本环境</span>
+                                <textarea class="b3-text-field" id="syfe-ls-version-env" rows="2" placeholder="external 命令附加环境变量，每行 KEY=VALUE（可选；空行与 # 注释忽略）" style="flex:1" title="参考 Syncthing Android PREF_ENVIRONMENT_VARIABLES：传给 external 版本命令的额外环境变量，每行 KEY=VALUE"></textarea>
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>文件复制方式</span>
+                                <select class="b3-select" id="syfe-ls-copy-range" title="参考 Syncthing CopyRangeMethod：影响历史版本归档/恢复时的本机文件复制">
+                                    <option value="standard">标准复制（默认）</option>
+                                    <option value="all">写时复制克隆优先（reflink，失败自动回退标准复制）</option>
+                                </select>
+                            </div>
+                            <div class="syfe-gitrepo__field">
                                 <span>版本目录</span>
                                 <input class="b3-text-field" id="syfe-ls-version-dir" placeholder="相对任务根，默认 .lansync-versions（如 history/versions）" style="flex:1" title="参考 Syncthing FSPath：历史版本归档目录，只能填任务根内的相对路径（不支持绝对路径或 ..）；该目录始终不参与扫描与同步，自定义 MarkerName 目录/.siyuan 不可用作版本目录" />
                             </div>
@@ -276,6 +289,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <input class="b3-text-field" id="syfe-ls-pull-pause" type="number" min="0" step="1" placeholder="失败重试退避秒（默认 1；连续失败指数翻倍，上限 60×）" style="flex:1;min-width:230px" title="参考 Syncthing PullerPauseS：连续失败后按基数 × 2^(次数-1) 退避，最长 60 倍" />
                                 <input class="b3-text-field" id="syfe-ls-keep-temp" type="number" min="0" step="1" placeholder="临时文件保留小时（默认 24；0=扫描时立即清理）" style="flex:1;min-width:210px" title="参考 Syncthing KeepTemporariesH：扫描时清理超过保留时长的 .lansync-part-* / .lansync-upload-* 断点临时文件" />
                                 <input class="b3-text-field" id="syfe-ls-rescan-interval" type="number" min="0" step="1" placeholder="定时全量重扫间隔秒（空/0=关闭；默认关闭）" style="flex:1;min-width:230px" title="参考 Syncthing RescanIntervalS：按间隔触发一次完整扫描与同步，下一次间隔在 75%~125% 间随机抖动；即使开启实时同步或关闭周期自动同步也独立生效，尊重暂停/运行条件/失败退避" />
+                            </div>
+                            <div class="syfe-gitrepo__field">
+                                <span>允许远端网段</span>
+                                <input class="b3-text-field" id="syfe-ls-allowed-nets" placeholder="允许访问的远端 IP/CIDR，逗号或换行分隔（留空不限；如 192.168.1.0/24, 10.0.0.5）" style="flex:1" title="参考 Syncthing AllowedNetworks：同步/预演前解析对端主机地址，不在白名单网段内则拒绝连接；留空不限制" />
                             </div>
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>文件夹行为</span>
@@ -504,6 +521,9 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-version-maxage").value = optStr(t?.versionMaxAgeDays);
         inputOf("#syfe-ls-version-maxsize").value = optStr(t?.versionMaxSizeMb);
         inputOf("#syfe-ls-version-command").value = t?.versionCommand || "";
+        taOf("#syfe-ls-version-env").value = t?.versionEnv || "";
+        (q("#syfe-ls-copy-range") as HTMLSelectElement).value = normalizeLanCopyRangeMethod(t?.copyRangeMethod);
+        inputOf("#syfe-ls-allowed-nets").value = normalizeLanAllowedRemoteNets(t?.allowedRemoteNets).join(", ");
         inputOf("#syfe-ls-version-dir").value = t?.versionDir || "";
         inputOf("#syfe-ls-version-cleanup").value = optStr(t?.versionCleanupIntervalMin);
         inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
@@ -647,6 +667,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionMaxSizeMb: optInt("#syfe-ls-version-maxsize", 0),
             versionCleanupIntervalMin: optInt("#syfe-ls-version-cleanup", 0),
             versionCommand: versionType === "external" ? (inputOf("#syfe-ls-version-command").value.trim() || undefined) : undefined,
+            versionEnv: versionType === "external" ? (normalizeLanVersionEnv(taOf("#syfe-ls-version-env").value) || undefined) : undefined,
+            copyRangeMethod: (q("#syfe-ls-copy-range") as HTMLSelectElement).value === "all" ? "all" as const : undefined,
+            allowedRemoteNets: (() => {
+                const normalized = normalizeLanAllowedRemoteNets(inputOf("#syfe-ls-allowed-nets").value);
+                return normalized.length ? normalized.join(", ") : undefined;
+            })(),
             versionDir: inputOf("#syfe-ls-version-dir").value.trim() || undefined,
             maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
             maxConcurrentWrites: optInt("#syfe-ls-max-concurrent", 0),

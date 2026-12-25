@@ -443,6 +443,7 @@ async function runLanSyncInDaemon(
         lanSyncMinHomeDiskFree: String(plugin.config?.lanSyncMinHomeDiskFree || ""),
         lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
         lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
+        lanSyncVerboseLog: plugin.config?.lanSyncVerboseLog === true,
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);

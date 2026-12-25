@@ -9,6 +9,80 @@ import {getNativeRequire} from "../utils/native-require";
 
 const MAX_EVENTS = 500;
 const AUDIT_MAX_BYTES = 16 * 1024 * 1024;
+const MAX_VERBOSE_LOGS = 400;
+
+// 详细调试日志（参考 Syncthing Android PREF_VERBOSE_LOG / PREF_DEBUG_FACILITIES_ENABLED）：
+// 默认关闭；开启后在内存环形缓冲里记录发现广播、HTTP 请求、复制方式回退、网段校验等底层细节，
+// 供诊断报告与支持包排查使用；不落盘、不影响同步主流程。
+let verboseEnabled = false;
+export interface LanSyncVerboseEntry {
+    ts: number;
+    tag: string;
+    message: string;
+    detail?: string;
+}
+const verboseLogs: LanSyncVerboseEntry[] = [];
+
+export function configureLanSyncVerboseLog(enabled: boolean): void {
+    verboseEnabled = enabled === true;
+}
+
+/** 重配详细调试日志；关闭时同时清空旧缓冲，避免诊断里残留过期细节。 */
+export function resetLanSyncVerboseLog(enabled: boolean): void {
+    verboseEnabled = enabled === true;
+    if (!verboseEnabled) verboseLogs.length = 0;
+}
+
+export function isLanSyncVerboseLogEnabled(): boolean {
+    return verboseEnabled;
+}
+
+function scrubVerboseText(text: string): string {
+    return String(text || "")
+        .replace(/([?&](?:token|tempToken|remoteToken|access_token)=)[^&#\s"'<>]*/gi, "$1***")
+        .replace(/(\bauthorization["']?\s*[:=]\s*["']?(?:bearer\s+)?)[^\s"',&}<>]+/gi, "$1***")
+        .replace(/(\b(?:token|tempToken|remoteToken|access_token|password|passwd|x-lansync-token|x-lansync-temp-token)["']?\s*[:=]\s*["']?)[^\s"',&}<>]+/gi, "$1***");
+}
+
+/** 记录一条详细调试日志；未开启时直接丢弃，避免常驻开销。 */
+export function recordLanVerbose(tag: string, message: string, detail?: unknown): void {
+    if (!verboseEnabled) return;
+    let detailText: string | undefined;
+    if (detail !== undefined && detail !== null) {
+        try {
+            detailText = typeof detail === "string" ? detail : JSON.stringify(detail);
+        } catch {
+            detailText = String(detail);
+        }
+        if (detailText) detailText = scrubVerboseText(detailText).slice(0, 1000);
+    }
+    verboseLogs.push({
+        ts: Date.now(),
+        tag: String(tag || "debug"),
+        message: scrubVerboseText(String(message || "")).slice(0, 1000),
+        detail: detailText,
+    });
+    if (verboseLogs.length > MAX_VERBOSE_LOGS) verboseLogs.splice(0, verboseLogs.length - MAX_VERBOSE_LOGS);
+}
+
+export function listLanVerboseLogs(limit = 200): LanSyncVerboseEntry[] {
+    const n = Math.max(1, Math.min(MAX_VERBOSE_LOGS, Number(limit) || 200));
+    return verboseLogs.slice(-n);
+}
+
+export function clearLanVerboseLogs(): void {
+    verboseLogs.length = 0;
+}
+
+export function formatLanVerboseLogs(limit = 200): string {
+    const list = listLanVerboseLogs(limit);
+    if (!list.length) return verboseEnabled ? "（暂无详细调试记录）" : "（详细调试日志未开启）";
+    return list.map(e => {
+        const time = new Date(e.ts).toLocaleString();
+        const detail = e.detail ? ` (${e.detail})` : "";
+        return `${time} [${e.tag}] ${e.message}${detail}`;
+    }).join("\n");
+}
 
 // 事件审计日志（参考 Syncthing Options.AuditEnabled / AuditFile）：
 // 把事件流按 JSONL 追加到文件，超过 16MB 轮转为 `<file>.1`；仅桌面端可用，写入失败不影响同步。

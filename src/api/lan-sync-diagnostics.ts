@@ -10,8 +10,10 @@ import {
     lanSyncServerListenHost,
     lanSyncServerPort,
     normalizeLanMinHomeDiskFree,
+    normalizeLanCopyRangeMethod,
     normalizeLanSyncListenHost,
     parseLanSyncTasks,
+    parseLanVersionEnv,
     resolveLanMaxFolderConcurrency,
     resolveLanProgressIntervalMs,
     resolveLanPullDelaySec,
@@ -20,8 +22,8 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {getLanDiscoverySettings, lanLocalIPv4, normalizeLanAlwaysLocalNets} from "./lan-sync-discovery";
-import {formatLanSyncEvents, listLanSyncEvents, resolveLanSyncAuditFilePath} from "./lan-sync-events";
+import {getLanDiscoverySettings, lanLocalIPv4, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets} from "./lan-sync-discovery";
+import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
@@ -91,6 +93,12 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${config.lanSyncAuditEnabled === true ? "开启" : "关闭"}（参考 Syncthing AuditEnabled）`,
         `- 文件:${config.lanSyncAuditEnabled === true ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "(仅桌面端可用/未解析)") : "未启用"}`,
         "",
+        "## 详细调试日志",
+        "",
+        `- 开关:${config.lanSyncVerboseLog === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_VERBOSE_LOG；内存环形缓冲 ${listLanVerboseLogs(400).length} 条）`,
+        `- 最近记录:`,
+        ...(config.lanSyncVerboseLog === true ? formatLanVerboseLogs(60).split("\n").map(line => `  - ${line}`) : ["  - （未开启）"]),
+        "",
         "## 设备隧道(移动端 agent)",
         "",
         `- 状态:${agent.state || "unknown"}`,
@@ -116,6 +124,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 对端:${task.remoteUrl} · ${task.remoteRootId}`,
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
+                `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
                 `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
                 `- 当前:${runStateLabel(state)}`,
@@ -173,7 +182,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
-    "lanDiscoveryEnabled", "lanSyncAuditEnabled",
+    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
@@ -637,6 +646,10 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
                 ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "")
                 : "",
         },
+        verboseLog: {
+            enabled: config.lanSyncVerboseLog === true,
+            entries: config.lanSyncVerboseLog === true ? listLanVerboseLogs(120) : [],
+        },
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
             id: task.id,
             name: task.name,
@@ -647,6 +660,9 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             pullDelaySec: resolveLanPullDelaySec(task),
             paused: task.paused === true,
             encrypt: task.encrypt === true,
+            allowedRemoteNets: normalizeLanAllowedRemoteNets(task.allowedRemoteNets),
+            copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
+            versionEnvKeys: Object.keys(parseLanVersionEnv(task.versionEnv)),
         })),
         liveStatus: getLanSyncLiveStatus(),
         states: getLanSyncStates(),
