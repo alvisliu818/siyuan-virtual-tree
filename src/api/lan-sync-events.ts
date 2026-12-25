@@ -15,6 +15,9 @@ const MAX_VERBOSE_LOGS = 400;
 // 默认关闭；开启后在内存环形缓冲里记录发现广播、HTTP 请求、复制方式回退、网段校验等底层细节，
 // 供诊断报告与支持包排查使用；不落盘、不影响同步主流程。
 let verboseEnabled = false;
+// 调试设施筛选（参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE）：空 = 全部设施
+export const LAN_DEBUG_FACILITIES = ["http", "connections", "discovery", "fs", "versioner", "dialer", "copy"] as const;
+let debugFacilities: string[] = [];
 export interface LanSyncVerboseEntry {
     ts: number;
     tag: string;
@@ -23,14 +26,52 @@ export interface LanSyncVerboseEntry {
 }
 const verboseLogs: LanSyncVerboseEntry[] = [];
 
-export function configureLanSyncVerboseLog(enabled: boolean): void {
+const DEBUG_TAG_FACILITY: Record<string, string> = {
+    http: "http",
+    server: "connections",
+    discovery: "discovery",
+    fs: "fs",
+    version: "versioner",
+    "allowed-net": "dialer",
+    copy: "copy",
+};
+
+/** 归一化调试设施列表：支持逗号/空格/换行分隔，大小写不敏感，仅保留已知设施（空 = 全部）。 */
+export function normalizeLanDebugFacilities(raw: unknown): string[] {
+    const parts = Array.isArray(raw) ? raw : String(raw ?? "").split(/[\s,，;；]+/);
+    const out: string[] = [];
+    for (const part of parts) {
+        const key = String(part || "").trim().toLowerCase();
+        if (!key || !(LAN_DEBUG_FACILITIES as readonly string[]).includes(key)) continue;
+        if (!out.includes(key)) out.push(key);
+    }
+    return out;
+}
+
+export function normalizeLanDebugFacilitiesText(raw: unknown): string {
+    return normalizeLanDebugFacilities(raw).join(", ");
+}
+
+export function getLanDebugFacilities(): string[] {
+    return debugFacilities.slice();
+}
+
+export function configureLanSyncVerboseLog(enabled: boolean, facilities?: unknown): void {
     verboseEnabled = enabled === true;
+    if (facilities !== undefined) debugFacilities = normalizeLanDebugFacilities(facilities);
 }
 
 /** 重配详细调试日志；关闭时同时清空旧缓冲，避免诊断里残留过期细节。 */
-export function resetLanSyncVerboseLog(enabled: boolean): void {
-    verboseEnabled = enabled === true;
+export function resetLanSyncVerboseLog(enabled: boolean, facilities?: unknown): void {
+    configureLanSyncVerboseLog(enabled, facilities);
     if (!verboseEnabled) verboseLogs.length = 0;
+}
+
+function verboseTagEnabled(tag: string): boolean {
+    if (!debugFacilities.length) return true;
+    const key = String(tag || "").toLowerCase();
+    const facility = DEBUG_TAG_FACILITY[key] || key;
+    return debugFacilities.includes(facility) || debugFacilities.includes(key);
 }
 
 export function isLanSyncVerboseLogEnabled(): boolean {
@@ -47,6 +88,7 @@ function scrubVerboseText(text: string): string {
 /** 记录一条详细调试日志；未开启时直接丢弃，避免常驻开销。 */
 export function recordLanVerbose(tag: string, message: string, detail?: unknown): void {
     if (!verboseEnabled) return;
+    if (!verboseTagEnabled(tag)) return;
     let detailText: string | undefined;
     if (detail !== undefined && detail !== null) {
         try {

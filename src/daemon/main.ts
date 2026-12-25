@@ -1451,7 +1451,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncAuditEnabled: body?.lanSyncAuditEnabled === true,
                     lanSyncAuditFile: String(body?.lanSyncAuditFile || ""),
                     lanSyncVerboseLog: body?.lanSyncVerboseLog === true,
+                    lanSyncDebugFacilities: String(body?.lanSyncDebugFacilities || ""),
                     lanSyncLowPriority: body?.lanSyncLowPriority === true,
+                    lanLinks: String(body?.lanLinks || ""),
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,
@@ -1461,7 +1463,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 file: String(body?.lanSyncAuditFile || ""),
                 workspaceDir: args.workspace,
             });
-            resetLanSyncVerboseLog(body?.lanSyncVerboseLog === true);
+            resetLanSyncVerboseLog(body?.lanSyncVerboseLog === true, body?.lanSyncDebugFacilities);
             const originalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
             const historyRunId = String(body?.historyRunId || "");
             void (async () => {

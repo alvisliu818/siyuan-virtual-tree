@@ -31,6 +31,14 @@ export interface LanLinkConditions {
     minBatteryPct?: number;
 }
 
+/** 连接方式（设备）级收发限速：参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps；空/0 = 不限，单位 KB/s */
+export function normalizeLanLinkRateLimit(raw: unknown): number | undefined {
+    if (raw === undefined || raw === null || raw === "") return undefined;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return Math.min(1000000, Math.max(1, Math.floor(n)));
+}
+
 function normalizeLinkConditions(raw: any): LanLinkConditions | undefined {
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
     const power = raw.powerSource === "charger" || raw.powerSource === "battery" ? raw.powerSource : "any";
@@ -74,6 +82,10 @@ export interface LanLink {
     paused?: boolean;
     /** 设备分组标签（参考 Syncthing DeviceConfiguration.Group / FolderConfiguration.Group） */
     group?: string;
+    /** 设备/连接方式级发送限速 KB/s（参考 Syncthing DeviceConfiguration.MaxSendKbps；空/0 = 不限） */
+    maxSendKbps?: number;
+    /** 设备/连接方式级接收限速 KB/s（参考 Syncthing DeviceConfiguration.MaxRecvKbps；空/0 = 不限） */
+    maxRecvKbps?: number;
     /** 设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE；仅 agent 链路生效） */
     conditions?: LanLinkConditions;
     /** server 链路地址被本机网卡刷新为最新 IP 的时间(随配置同步给接入端,用于判断是否需要跟随换网) */
@@ -205,6 +217,8 @@ export function parseLanLinks(raw: string | undefined | null): LanLinksStore {
             lastOkAt: Number(l.lastOkAt) > 0 ? Number(l.lastOkAt) : undefined,
             ...(l.paused === true ? {paused: true} : {}),
             group: normalizeLanGroupName(l.group),
+            maxSendKbps: normalizeLanLinkRateLimit(l.maxSendKbps),
+            maxRecvKbps: normalizeLanLinkRateLimit(l.maxRecvKbps),
             urlUpdatedAt: Number(l.urlUpdatedAt) > 0 ? Number(l.urlUpdatedAt) : undefined,
             conditions: normalizeLinkConditions(l.conditions),
             createdAt: Number(l.createdAt) || Date.now(),
@@ -244,6 +258,8 @@ export function addLink(store: LanLinksStore, role: LanLinkRole, init: Partial<L
         deviceId: init.deviceId ? String(init.deviceId).trim() : undefined,
         ...(init.paused === true ? {paused: true} : {}),
         group: normalizeLanGroupName(init.group),
+        maxSendKbps: normalizeLanLinkRateLimit(init.maxSendKbps),
+        maxRecvKbps: normalizeLanLinkRateLimit(init.maxRecvKbps),
         conditions: normalizeLinkConditions(init.conditions),
         createdAt: Date.now(),
     };
@@ -625,6 +641,29 @@ export function matchingLanLinksForTask(config: any, task: LanTaskAddressInput, 
 /** 返回导致该任务被暂停的连接方式（参考 Syncthing DeviceConfiguration.Paused）；未暂停返回 undefined。 */
 export function pausedLanLinkForTask(config: any, task: LanTaskAddressInput): LanLink | undefined {
     return matchingLanLinksForTask(config, task, true).find(l => l.paused === true);
+}
+
+/**
+ * 任务命中的连接方式（设备）级限速（参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps）：
+ * 同设备多条配对链路取最严格的限制；未配置/0 返回 0（不限）。
+ */
+export function resolveLanLinkRateLimitForTask(config: any, task: LanTaskAddressInput, kind: "send" | "recv"): number {
+    if (!config) return 0;
+    let limit = 0;
+    for (const link of matchingLanLinksForTask(config, task, true)) {
+        const raw = kind === "send" ? link.maxSendKbps : link.maxRecvKbps;
+        const v = normalizeLanLinkRateLimit(raw);
+        if (v && (!limit || v < limit)) limit = v;
+    }
+    return limit;
+}
+
+/** 把设备级限速与任务/全局限速叠加：两者都有时取更严格的（正数）；任一为 0 视为该层不限。 */
+export function minLanRateLimit(a: number, b: number): number {
+    const aa = Math.max(0, Math.floor(Number(a) || 0));
+    const bb = Math.max(0, Math.floor(Number(b) || 0));
+    if (aa > 0 && bb > 0) return Math.min(aa, bb);
+    return aa > 0 ? aa : bb;
 }
 
 /** 保存链路配置(同时回写旧字段并落盘) */

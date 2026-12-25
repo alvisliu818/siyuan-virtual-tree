@@ -365,7 +365,7 @@ import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
 import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -378,7 +378,7 @@ import {
     subnetOf,
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
-import {configureLanSyncAudit, listLanSyncEvents, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled} from "./api/lan-sync-events";
+import {configureLanSyncAudit, listLanSyncEvents, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText} from "./api/lan-sync-events";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup} from "./api/lan-sync-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
@@ -396,7 +396,9 @@ import {
     localAgentLink,
     matchingLanLinksForTask,
     migrateLanLinks,
+    minLanRateLimit,
     parseLanLinks,
+    resolveLanLinkRateLimitForTask,
     saveLanLinks,
     serializeLanLinks,
 } from "./utils/lan-links";
@@ -2280,8 +2282,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
     private lanSyncVerboseLogInput?: HTMLInputElement;
+    private lanSyncDebugFacilitiesInput?: HTMLInputElement;
     private lanSyncLowPriorityInput?: HTMLInputElement;
     private lanSyncShowExactTimesInput?: HTMLInputElement;
+    private lanSyncRunConditionsEnabledInput?: HTMLInputElement;
+    private lanSyncRunWifiOnlyInput?: HTMLInputElement;
+    private lanSyncRunAllowMobileDataInput?: HTMLInputElement;
+    private lanSyncRunAllowMeteredWifiInput?: HTMLInputElement;
+    private lanSyncRunAllowRoamingInput?: HTMLInputElement;
+    private lanSyncRunWifiWhitelistInput?: HTMLInputElement;
+    private lanSyncRunPowerSourceInput?: HTMLSelectElement;
+    private lanSyncRunMinBatteryPctInput?: HTMLInputElement;
+    private lanSyncRunRespectBatterySavingInput?: HTMLInputElement;
+    private lanSyncRunRespectMasterSyncInput?: HTMLInputElement;
+    private lanSyncRunAllowFlightModeInput?: HTMLInputElement;
+    private lanSyncRunTimeScheduleInput?: HTMLInputElement;
+    private lanSyncRunSyncDurationMinInput?: HTMLInputElement;
+    private lanSyncRunSleepIntervalMinInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -2720,7 +2737,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 file: this.config?.lanSyncAuditFile,
                 workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
             });
-            configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
+            configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true, this.config?.lanSyncDebugFacilities);
             setGitExecutableOverride(getTimeMachineGitPath());
             setTableFormatPadEnabled(this.config?.tableFormatPadCells !== false);
             configureChineseWordSegmentation({moveEnabled: this.config?.cm6ChineseWordMove !== false, customDict: String(this.config?.cm6ChineseWordDict || "")});
@@ -6720,7 +6737,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             file: this.config?.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
         });
-        configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
+        configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true, this.config?.lanSyncDebugFacilities);
         setGitExecutableOverride(getTimeMachineGitPath());
         configureLocalStateStorage(this);
         configureTrashStorage(this);
@@ -13103,15 +13120,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             }
         }
         const prevVerbose = isLanSyncVerboseLogEnabled();
-        resetLanSyncVerboseLog(false);
+        resetLanSyncVerboseLog(false, "");
         recordLanVerbose("test", "should-drop");
         const droppedCount = listLanVerboseLogs(400).length;
-        resetLanSyncVerboseLog(true);
+        resetLanSyncVerboseLog(true, "");
         recordLanVerbose("test", "hello token=secret123&x=1", {url: "http://a:1/?token=abc", header: "Authorization: Bearer abcdef"});
         const kept = listLanVerboseLogs(10);
         const enabledAfterOn = isLanSyncVerboseLogEnabled();
         const formattedWhileOn = formatLanVerboseLogs(5);
-        resetLanSyncVerboseLog(prevVerbose);
+        resetLanSyncVerboseLog(prevVerbose, this.config?.lanSyncDebugFacilities || "");
         let fsIntegration: any = {};
         try {
             const req = (window as any).require;
@@ -13368,6 +13385,189 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify(data);
     }
 
+    /** 调试/测试：0.6.506 全局运行条件、STTRACE 调试设施筛选、设备级收发限速 */
+    async lanSyncReferenceEnhancements0506ForTest(): Promise<string> {
+        const g = normalizeLanGlobalRunConditions({
+            lanSyncRunConditionsEnabled: true,
+            lanSyncRunWifiOnly: true,
+            lanSyncRunAllowMobileData: false,
+            lanSyncRunAllowMeteredWifi: false,
+            lanSyncRunAllowRoaming: false,
+            lanSyncRunWifiWhitelist: " Home ",
+            lanSyncRunPowerSource: "battery",
+            lanSyncRunMinBatteryPct: 150,
+            lanSyncRunRespectBatterySaving: true,
+            lanSyncRunRespectMasterSync: true,
+            lanSyncRunAllowFlightMode: true,
+            lanSyncRunTimeSchedule: true,
+            lanSyncRunSyncDurationMin: 9999,
+            lanSyncRunSleepIntervalMin: 0,
+        });
+        const linkStore = parseLanLinks(JSON.stringify({
+            activeId: "l1",
+            links: [
+                {
+                    id: "l1", pairId: "pair-0506", role: "agent", name: "手机", autoName: false,
+                    url: "http://192.168.1.30:39199", token: "tok-0506", createdAt: Date.now(),
+                    maxSendKbps: 120, maxRecvKbps: 0,
+                },
+                {
+                    id: "l2", pairId: "pair-0506", role: "server", name: "电脑", autoName: false,
+                    url: "http://192.168.1.30:39199", token: "tok-0506", createdAt: Date.now(),
+                    maxSendKbps: 80, maxRecvKbps: 300,
+                },
+            ],
+        }));
+        const fakeConfig = {lanLinks: serializeLanLinks(linkStore)};
+        const task: any = {
+            id: "t-0506", name: "0506", remoteUrl: "http://192.168.1.30:39199",
+            remoteRootId: "root-0506", direction: "both",
+        };
+        const linkSend = resolveLanLinkRateLimitForTask(fakeConfig, task, "send");
+        const linkRecv = resolveLanLinkRateLimitForTask(fakeConfig, task, "recv");
+        const rate = {
+            linkSend,
+            linkRecv,
+            parsedSend: linkStore.links.find(l => l.id === "l1")?.maxSendKbps || 0,
+            parsedRecvZero: linkStore.links.find(l => l.id === "l1")?.maxRecvKbps ?? -1,
+            minWithTask: minLanRateLimit(200, linkSend),
+            taskWins: minLanRateLimit(50, linkSend),
+            taskUnlimited: minLanRateLimit(0, linkSend),
+            linkZeroKeepsTask: minLanRateLimit(240, 0),
+        };
+
+        const win: any = typeof window !== "undefined" ? window : {};
+        const prevMock = win.__syfeLanEnvMock;
+        let globalEval: any = {};
+        try {
+            win.__syfeLanEnvMock = {
+                online: true, type: "cellular", metered: false, roaming: false,
+                ssid: "Cell", charging: false, batteryPct: 50,
+            };
+            const blocked = await evaluateLanGlobalRunConditions({
+                lanSyncRunConditionsEnabled: true, lanSyncRunWifiOnly: true,
+                lanSyncRunAllowMobileData: false, lanSyncRunPowerSource: "any",
+            });
+            win.__syfeLanEnvMock = {
+                online: true, type: "wifi", metered: false, roaming: false,
+                ssid: "Home", charging: true, batteryPct: 80,
+            };
+            const passed = await evaluateLanGlobalRunConditions({
+                lanSyncRunConditionsEnabled: true, lanSyncRunWifiOnly: true,
+                lanSyncRunAllowMobileData: false, lanSyncRunPowerSource: "any",
+            });
+            const disabled = await evaluateLanGlobalRunConditions({
+                lanSyncRunConditionsEnabled: false, lanSyncRunWifiOnly: true,
+                lanSyncRunAllowMobileData: false,
+            });
+            const plugin = {
+                config: {
+                    lanSyncRunConditionsEnabled: true, lanSyncRunWifiOnly: true,
+                    lanSyncRunAllowMobileData: false, lanSyncRunPowerSource: "any",
+                    lanLinks: serializeLanLinks(linkStore),
+                },
+            } as any;
+            win.__syfeLanEnvMock = {
+                online: true, type: "cellular", metered: false, roaming: false,
+                ssid: "Cell", charging: false, batteryPct: 50,
+            };
+            const runBlocked = await evaluateLanRunConditions(task, {plugin});
+            const runForced = await evaluateLanRunConditions(task, {forceMode: "force-start", plugin});
+            globalEval = {
+                blockedOk: !blocked.ok,
+                blockedReason: !blocked.ok && /仅允许 Wi/.test(String(blocked.reason || "")),
+                blockedDetail: String(blocked.reason || ""),
+                passedOk: passed.ok,
+                disabledOk: disabled.ok,
+                runBlockedOk: !runBlocked.ok,
+                runBlockedGlobalPrefix: !runBlocked.ok && /^全局运行条件：/.test(String(runBlocked.reason || "")),
+                runForcedOk: runForced.ok,
+            };
+        } finally {
+            if (prevMock === undefined) delete win.__syfeLanEnvMock;
+            else win.__syfeLanEnvMock = prevMock;
+        }
+
+        const prevVerbose = isLanSyncVerboseLogEnabled();
+        let facilityFilter: any = {};
+        try {
+            resetLanSyncVerboseLog(true, "http");
+            recordLanVerbose("http", "0506 http keep");
+            recordLanVerbose("fs", "0506 fs drop");
+            recordLanVerbose("server", "0506 server drop");
+            const one = listLanVerboseLogs(50).filter(e => /0506/.test(e.message)).map(e => e.tag);
+            resetLanSyncVerboseLog(false, "fs, discovery");
+            resetLanSyncVerboseLog(true, "fs, discovery");
+            recordLanVerbose("http", "0506 http drop2");
+            recordLanVerbose("discovery", "0506 discovery keep2");
+            recordLanVerbose("server", "0506 server keep2");
+            const two = listLanVerboseLogs(50).filter(e => /0506/.test(e.message)).map(e => e.tag);
+            resetLanSyncVerboseLog(false, "");
+            resetLanSyncVerboseLog(true, "");
+            recordLanVerbose("http", "0506 http all");
+            const all = listLanVerboseLogs(50).filter(e => /0506/.test(e.message)).length;
+            facilityFilter = {
+                norm: normalizeLanDebugFacilitiesText(" HTTP, fs; bad,fs "),
+                one,
+                two,
+                all,
+            };
+        } finally {
+            resetLanSyncVerboseLog(prevVerbose, this.config?.lanSyncDebugFacilities || "");
+        }
+
+        let backupRoundtrip = false;
+        try {
+            const src: any = {
+                version: "0.6.506",
+                config: {
+                    lanSyncRunConditionsEnabled: true,
+                    lanSyncRunWifiOnly: true,
+                    lanSyncRunPowerSource: "charger",
+                    lanSyncRunMinBatteryPct: 35,
+                    lanSyncRunSyncDurationMin: 15,
+                    lanSyncRunSleepIntervalMin: 90,
+                    lanSyncDebugFacilities: "http, fs",
+                },
+            };
+            const exported = serializeLanSyncConfigBackup(src);
+            const dst: any = {config: {}};
+            await applyLanSyncConfigBackup(dst, exported.json);
+            backupRoundtrip = dst.config.lanSyncRunConditionsEnabled === true
+                && dst.config.lanSyncRunWifiOnly === true
+                && dst.config.lanSyncRunPowerSource === "charger"
+                && dst.config.lanSyncRunMinBatteryPct === 35
+                && dst.config.lanSyncRunSyncDurationMin === 15
+                && dst.config.lanSyncRunSleepIntervalMin === 90
+                && dst.config.lanSyncDebugFacilities === "http, fs";
+        } catch {
+            backupRoundtrip = false;
+        }
+
+        return JSON.stringify({
+            globalNorm: {
+                enabled: g.enabled,
+                wifiOnly: g.wifiOnly,
+                allowMobileData: g.allowMobileData,
+                allowMeteredWifi: g.allowMeteredWifi,
+                allowRoaming: g.allowRoaming,
+                whitelist: g.wifiWhitelist,
+                powerSource: g.powerSource,
+                minBatteryPct: g.minBatteryPct,
+                batterySaving: g.respectBatterySaving,
+                masterSync: g.respectMasterSync,
+                flightMode: g.allowFlightMode,
+                timeSchedule: g.timeSchedule,
+                duration: g.syncDurationMin,
+                sleep: g.sleepIntervalMin,
+            },
+            rate,
+            globalEval,
+            facilityFilter,
+            backupRoundtrip,
+        });
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -13429,6 +13629,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 concurrency: rt.concurrency,
                 resolvedConcurrencyLimit: rt.resolvedConcurrencyLimit,
                 resolvedProgressIntervalMs: rt.resolvedProgressIntervalMs,
+                globalRunConditions: rt.globalRunConditions,
+                links: rt.links,
                 discovery: rt.discovery,
                 tasks: rt.tasks,
                 liveStatus: rt.liveStatus,
@@ -13439,6 +13641,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 hasPullDelay: diagnostics.includes("对端聚合延迟"),
                 hasConcurrency: diagnostics.includes("并发同步上限"),
                 hasProgressInterval: diagnostics.includes("进度刷新间隔"),
+                hasGlobalRunConditions: diagnostics.includes("全局运行条件"),
+                hasDebugFacilities: diagnostics.includes("调试设施"),
             },
         });
     }
@@ -16879,6 +17083,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncVerboseLogInput.className = "b3-switch";
         addRow("lanSync", "详细调试日志", "参考 Syncthing Android PREF_VERBOSE_LOG：默认关闭。开启后在内存环形缓冲记录设备发现广播/收包、HTTP 请求状态、写时复制回退、远端网段校验、外部版本命令等底层细节（不写令牌），随诊断报告与支持包输出，便于排查同步失败；关闭即清空缓冲，不落盘", this.lanSyncVerboseLogInput);
 
+        this.lanSyncDebugFacilitiesInput = document.createElement("input");
+        this.lanSyncDebugFacilitiesInput.id = "syfe-ls-settings-debug-facilities";
+        this.lanSyncDebugFacilitiesInput.type = "text";
+        this.lanSyncDebugFacilitiesInput.className = "b3-text-field";
+        this.lanSyncDebugFacilitiesInput.style.width = "360px";
+        this.lanSyncDebugFacilitiesInput.placeholder = "留空 = 全部；可选 http, connections, discovery, fs, versioner, dialer, copy";
+        addRow("lanSync", "调试设施筛选", "参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE：详细调试日志开启后，只记录这里列出的设施类别（逗号或空格分隔）；可选 http（HTTP 请求）、connections（服务端入站）、discovery（设备发现）、fs（文件系统）、versioner（版本归档）、dialer（远端网段校验）、copy（写时复制）；留空 = 全部记录", this.lanSyncDebugFacilitiesInput);
+
         this.lanSyncLowPriorityInput = document.createElement("input");
         this.lanSyncLowPriorityInput.id = "syfe-ls-settings-low-priority";
         this.lanSyncLowPriorityInput.type = "checkbox";
@@ -16890,6 +17102,108 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncShowExactTimesInput.type = "checkbox";
         this.lanSyncShowExactTimesInput.className = "b3-switch";
         addRow("lanSync", "同步时间显示精确时间", "参考 Syncthing Android PREF_SHOW_EXACT_TIMES：默认关闭。开启后侧栏「局域网同步」的最近同步、最近通知、最近触发等时间显示为完整日期时间（YYYY-MM-DD HH:mm:ss），关闭时显示「几分钟前」这类相对时间", this.lanSyncShowExactTimesInput);
+
+        const makeRunCheck = (input: HTMLInputElement, text: string): HTMLLabelElement => {
+            const label = document.createElement("label");
+            label.style.cssText = "display:inline-flex;align-items:center;gap:4px;white-space:nowrap;font-size:12px;";
+            input.type = "checkbox";
+            label.appendChild(input);
+            label.appendChild(document.createTextNode(text));
+            return label;
+        };
+        const runWrapStyle = "display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;max-width:580px;";
+
+        this.lanSyncRunConditionsEnabledInput = document.createElement("input");
+        this.lanSyncRunConditionsEnabledInput.id = "syfe-ls-settings-run-enabled";
+        this.lanSyncRunConditionsEnabledInput.type = "checkbox";
+        this.lanSyncRunConditionsEnabledInput.className = "b3-switch";
+        addRow("lanSync", "全局运行条件", "参考 Syncthing Android SettingsRunConditionsScreen：默认关闭。开启后先于任务自身条件对全部任务的自动/实时同步生效（跳过原因带「全局运行条件：」前缀）；手动「立即同步」和全局强制启动/停止不受限制。下方网络、电源与定时窗口条件仅在开启后生效", this.lanSyncRunConditionsEnabledInput);
+
+        const runNetWrap = document.createElement("div");
+        runNetWrap.style.cssText = runWrapStyle;
+        this.lanSyncRunWifiOnlyInput = document.createElement("input");
+        this.lanSyncRunWifiOnlyInput.id = "syfe-ls-settings-run-wifi-only";
+        runNetWrap.appendChild(makeRunCheck(this.lanSyncRunWifiOnlyInput, "仅 Wi‑Fi/有线"));
+        this.lanSyncRunAllowMobileDataInput = document.createElement("input");
+        this.lanSyncRunAllowMobileDataInput.id = "syfe-ls-settings-run-allow-mobile";
+        runNetWrap.appendChild(makeRunCheck(this.lanSyncRunAllowMobileDataInput, "允许移动数据"));
+        this.lanSyncRunAllowMeteredWifiInput = document.createElement("input");
+        this.lanSyncRunAllowMeteredWifiInput.id = "syfe-ls-settings-run-allow-metered";
+        runNetWrap.appendChild(makeRunCheck(this.lanSyncRunAllowMeteredWifiInput, "允许计费 Wi‑Fi"));
+        this.lanSyncRunAllowRoamingInput = document.createElement("input");
+        this.lanSyncRunAllowRoamingInput.id = "syfe-ls-settings-run-allow-roaming";
+        runNetWrap.appendChild(makeRunCheck(this.lanSyncRunAllowRoamingInput, "允许漫游"));
+        this.lanSyncRunWifiWhitelistInput = document.createElement("input");
+        this.lanSyncRunWifiWhitelistInput.id = "syfe-ls-settings-run-whitelist";
+        this.lanSyncRunWifiWhitelistInput.type = "text";
+        this.lanSyncRunWifiWhitelistInput.className = "b3-text-field";
+        this.lanSyncRunWifiWhitelistInput.style.width = "200px";
+        this.lanSyncRunWifiWhitelistInput.placeholder = "Wi‑Fi SSID 白名单（逗号分隔，空=不限）";
+        runNetWrap.appendChild(this.lanSyncRunWifiWhitelistInput);
+        addRow("lanSync", "全局网络条件", "参考 Syncthing Android PREF_RUN_ON_WIFI / RUN_ON_METERED_WIFI / USE_WIFI_SSID_WHITELIST / RUN_ON_MOBILE_DATA / RUN_ON_ROAMING：对全部任务自动/实时同步统一生效的网络限制；默认不限制，按需勾选", runNetWrap);
+
+        const runPowerWrap = document.createElement("div");
+        runPowerWrap.style.cssText = runWrapStyle;
+        this.lanSyncRunPowerSourceInput = document.createElement("select");
+        this.lanSyncRunPowerSourceInput.id = "syfe-ls-settings-run-power";
+        this.lanSyncRunPowerSourceInput.className = "b3-select";
+        for (const [value, label] of [["any", "电源条件：不限"], ["charger", "仅充电时自动同步"], ["battery", "仅电池供电时自动同步"]]) {
+            const opt = document.createElement("option");
+            opt.value = value;
+            opt.textContent = label;
+            this.lanSyncRunPowerSourceInput.appendChild(opt);
+        }
+        runPowerWrap.appendChild(this.lanSyncRunPowerSourceInput);
+        this.lanSyncRunMinBatteryPctInput = document.createElement("input");
+        this.lanSyncRunMinBatteryPctInput.id = "syfe-ls-settings-run-min-battery";
+        this.lanSyncRunMinBatteryPctInput.type = "number";
+        this.lanSyncRunMinBatteryPctInput.min = "0";
+        this.lanSyncRunMinBatteryPctInput.max = "100";
+        this.lanSyncRunMinBatteryPctInput.step = "1";
+        this.lanSyncRunMinBatteryPctInput.className = "b3-text-field";
+        this.lanSyncRunMinBatteryPctInput.style.width = "120px";
+        this.lanSyncRunMinBatteryPctInput.placeholder = "最低电量 %（0=不限）";
+        runPowerWrap.appendChild(this.lanSyncRunMinBatteryPctInput);
+        this.lanSyncRunRespectBatterySavingInput = document.createElement("input");
+        this.lanSyncRunRespectBatterySavingInput.id = "syfe-ls-settings-run-battery-saving";
+        runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunRespectBatterySavingInput, "省电模式跳过"));
+        this.lanSyncRunRespectMasterSyncInput = document.createElement("input");
+        this.lanSyncRunRespectMasterSyncInput.id = "syfe-ls-settings-run-master-sync";
+        runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunRespectMasterSyncInput, "总同步关闭跳过"));
+        this.lanSyncRunAllowFlightModeInput = document.createElement("input");
+        this.lanSyncRunAllowFlightModeInput.id = "syfe-ls-settings-run-flight";
+        runPowerWrap.appendChild(makeRunCheck(this.lanSyncRunAllowFlightModeInput, "飞行模式仍尝试"));
+        addRow("lanSync", "全局电源条件", "参考 Syncthing Android PREF_POWER_SOURCE / MINIMUM_BATTERY_LEVEL / RESPECT_BATTERY_SAVING / RESPECT_MASTER_SYNC / RUN_IN_FLIGHT_MODE：对全部任务自动/实时同步统一生效的电源与系统限制；最低电量仅在非充电时生效", runPowerWrap);
+
+        const runScheduleWrap = document.createElement("div");
+        runScheduleWrap.style.cssText = runWrapStyle;
+        this.lanSyncRunTimeScheduleInput = document.createElement("input");
+        this.lanSyncRunTimeScheduleInput.id = "syfe-ls-settings-run-schedule";
+        runScheduleWrap.appendChild(makeRunCheck(this.lanSyncRunTimeScheduleInput, "启用定时运行窗口"));
+        this.lanSyncRunSyncDurationMinInput = document.createElement("input");
+        this.lanSyncRunSyncDurationMinInput.id = "syfe-ls-settings-run-duration";
+        this.lanSyncRunSyncDurationMinInput.type = "number";
+        this.lanSyncRunSyncDurationMinInput.min = "1";
+        this.lanSyncRunSyncDurationMinInput.max = "1440";
+        this.lanSyncRunSyncDurationMinInput.step = "1";
+        this.lanSyncRunSyncDurationMinInput.className = "b3-text-field";
+        this.lanSyncRunSyncDurationMinInput.style.width = "96px";
+        this.lanSyncRunSyncDurationMinInput.placeholder = "运行 5 分钟";
+        runScheduleWrap.appendChild(document.createTextNode("运行"));
+        runScheduleWrap.appendChild(this.lanSyncRunSyncDurationMinInput);
+        this.lanSyncRunSleepIntervalMinInput = document.createElement("input");
+        this.lanSyncRunSleepIntervalMinInput.id = "syfe-ls-settings-run-sleep";
+        this.lanSyncRunSleepIntervalMinInput.type = "number";
+        this.lanSyncRunSleepIntervalMinInput.min = "1";
+        this.lanSyncRunSleepIntervalMinInput.max = "1440";
+        this.lanSyncRunSleepIntervalMinInput.step = "1";
+        this.lanSyncRunSleepIntervalMinInput.className = "b3-text-field";
+        this.lanSyncRunSleepIntervalMinInput.style.width = "96px";
+        this.lanSyncRunSleepIntervalMinInput.placeholder = "休眠 60 分钟";
+        runScheduleWrap.appendChild(document.createTextNode("分钟，休眠"));
+        runScheduleWrap.appendChild(this.lanSyncRunSleepIntervalMinInput);
+        runScheduleWrap.appendChild(document.createTextNode("分钟"));
+        addRow("lanSync", "全局定时运行窗口", "参考 Syncthing Android PREF_RUN_ON_TIME_SCHEDULE / SYNC_DURATION_MINUTES / SLEEP_INTERVAL_MINUTES：开启后全部任务的自动/实时同步只在运行窗口内触发；每轮开放指定运行分钟数，然后休眠指定分钟数再进入下一轮（两值范围 1~1440，默认 5 / 60 分钟）", runScheduleWrap);
 
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
@@ -17321,7 +17635,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     // 同步设置面板控件值为当前配置
     /** 局域网同步配置(服务端/实时监听/设备隧道/自动连接)跟随配置即时生效；设置保存与配置备份导入共用。 */
     private async applyLanSyncRuntimeSettings(): Promise<void> {
-        resetLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true);
+        resetLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true, this.config?.lanSyncDebugFacilities);
         // 局域网同步服务端跟随设置即时生效(仅桌面端;启用/停用/端口/令牌变更都重启)
         if (!isMobileFrontend()) {
             try {
@@ -17620,8 +17934,26 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanSyncVerboseLogInput) this.lanSyncVerboseLogInput.checked = this.config.lanSyncVerboseLog === true;
+        if (this.lanSyncDebugFacilitiesInput) this.lanSyncDebugFacilitiesInput.value = normalizeLanDebugFacilitiesText(this.config.lanSyncDebugFacilities);
         if (this.lanSyncLowPriorityInput) this.lanSyncLowPriorityInput.checked = this.config.lanSyncLowPriority === true;
         if (this.lanSyncShowExactTimesInput) this.lanSyncShowExactTimesInput.checked = this.config.lanSyncShowExactTimes === true;
+        {
+            const g = normalizeLanGlobalRunConditions(this.config);
+            if (this.lanSyncRunConditionsEnabledInput) this.lanSyncRunConditionsEnabledInput.checked = g.enabled;
+            if (this.lanSyncRunWifiOnlyInput) this.lanSyncRunWifiOnlyInput.checked = g.wifiOnly;
+            if (this.lanSyncRunAllowMobileDataInput) this.lanSyncRunAllowMobileDataInput.checked = g.allowMobileData;
+            if (this.lanSyncRunAllowMeteredWifiInput) this.lanSyncRunAllowMeteredWifiInput.checked = g.allowMeteredWifi;
+            if (this.lanSyncRunAllowRoamingInput) this.lanSyncRunAllowRoamingInput.checked = g.allowRoaming;
+            if (this.lanSyncRunWifiWhitelistInput) this.lanSyncRunWifiWhitelistInput.value = g.wifiWhitelist;
+            if (this.lanSyncRunPowerSourceInput) this.lanSyncRunPowerSourceInput.value = g.powerSource;
+            if (this.lanSyncRunMinBatteryPctInput) this.lanSyncRunMinBatteryPctInput.value = String(g.minBatteryPct);
+            if (this.lanSyncRunRespectBatterySavingInput) this.lanSyncRunRespectBatterySavingInput.checked = g.respectBatterySaving;
+            if (this.lanSyncRunRespectMasterSyncInput) this.lanSyncRunRespectMasterSyncInput.checked = g.respectMasterSync;
+            if (this.lanSyncRunAllowFlightModeInput) this.lanSyncRunAllowFlightModeInput.checked = g.allowFlightMode;
+            if (this.lanSyncRunTimeScheduleInput) this.lanSyncRunTimeScheduleInput.checked = g.timeSchedule;
+            if (this.lanSyncRunSyncDurationMinInput) this.lanSyncRunSyncDurationMinInput.value = String(g.syncDurationMin);
+            if (this.lanSyncRunSleepIntervalMinInput) this.lanSyncRunSleepIntervalMinInput.value = String(g.sleepIntervalMin);
+        }
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -18082,6 +18414,22 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             : syncContentProfiles[0].id;
         const syncContentScope = syncContentProfiles.find(profile => profile.id === syncContentDefaultId)?.scope
             || {...DEFAULT_CONFIG.syncContentScope};
+        const globalRunSaved = normalizeLanGlobalRunConditions({
+            lanSyncRunConditionsEnabled: this.lanSyncRunConditionsEnabledInput?.checked ?? this.config.lanSyncRunConditionsEnabled === true,
+            lanSyncRunWifiOnly: this.lanSyncRunWifiOnlyInput?.checked ?? this.config.lanSyncRunWifiOnly === true,
+            lanSyncRunAllowMobileData: this.lanSyncRunAllowMobileDataInput?.checked ?? this.config.lanSyncRunAllowMobileData !== false,
+            lanSyncRunAllowMeteredWifi: this.lanSyncRunAllowMeteredWifiInput?.checked ?? this.config.lanSyncRunAllowMeteredWifi !== false,
+            lanSyncRunAllowRoaming: this.lanSyncRunAllowRoamingInput?.checked ?? this.config.lanSyncRunAllowRoaming !== false,
+            lanSyncRunWifiWhitelist: this.lanSyncRunWifiWhitelistInput?.value ?? this.config.lanSyncRunWifiWhitelist ?? "",
+            lanSyncRunPowerSource: this.lanSyncRunPowerSourceInput?.value ?? this.config.lanSyncRunPowerSource,
+            lanSyncRunMinBatteryPct: this.lanSyncRunMinBatteryPctInput?.value ?? this.config.lanSyncRunMinBatteryPct,
+            lanSyncRunRespectBatterySaving: this.lanSyncRunRespectBatterySavingInput?.checked ?? this.config.lanSyncRunRespectBatterySaving === true,
+            lanSyncRunRespectMasterSync: this.lanSyncRunRespectMasterSyncInput?.checked ?? this.config.lanSyncRunRespectMasterSync === true,
+            lanSyncRunAllowFlightMode: this.lanSyncRunAllowFlightModeInput?.checked ?? this.config.lanSyncRunAllowFlightMode === true,
+            lanSyncRunTimeSchedule: this.lanSyncRunTimeScheduleInput?.checked ?? this.config.lanSyncRunTimeSchedule === true,
+            lanSyncRunSyncDurationMin: this.lanSyncRunSyncDurationMinInput?.value ?? this.config.lanSyncRunSyncDurationMin,
+            lanSyncRunSleepIntervalMin: this.lanSyncRunSleepIntervalMinInput?.value ?? this.config.lanSyncRunSleepIntervalMin,
+        });
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -18379,8 +18727,23 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanSyncVerboseLog: this.lanSyncVerboseLogInput?.checked ?? this.config.lanSyncVerboseLog === true,
+            lanSyncDebugFacilities: normalizeLanDebugFacilitiesText(this.lanSyncDebugFacilitiesInput?.value ?? this.config.lanSyncDebugFacilities),
             lanSyncLowPriority: this.lanSyncLowPriorityInput?.checked ?? this.config.lanSyncLowPriority === true,
             lanSyncShowExactTimes: this.lanSyncShowExactTimesInput?.checked ?? this.config.lanSyncShowExactTimes === true,
+            lanSyncRunConditionsEnabled: globalRunSaved.enabled,
+            lanSyncRunWifiOnly: globalRunSaved.wifiOnly,
+            lanSyncRunAllowMobileData: globalRunSaved.allowMobileData,
+            lanSyncRunAllowMeteredWifi: globalRunSaved.allowMeteredWifi,
+            lanSyncRunAllowRoaming: globalRunSaved.allowRoaming,
+            lanSyncRunWifiWhitelist: globalRunSaved.wifiWhitelist,
+            lanSyncRunPowerSource: globalRunSaved.powerSource,
+            lanSyncRunMinBatteryPct: globalRunSaved.minBatteryPct,
+            lanSyncRunRespectBatterySaving: globalRunSaved.respectBatterySaving,
+            lanSyncRunRespectMasterSync: globalRunSaved.respectMasterSync,
+            lanSyncRunAllowFlightMode: globalRunSaved.allowFlightMode,
+            lanSyncRunTimeSchedule: globalRunSaved.timeSchedule,
+            lanSyncRunSyncDurationMin: globalRunSaved.syncDurationMin,
+            lanSyncRunSleepIntervalMin: globalRunSaved.sleepIntervalMin,
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
@@ -18577,7 +18940,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             file: this.config.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
         });
-        resetLanSyncVerboseLog(this.config.lanSyncVerboseLog === true);
+        resetLanSyncVerboseLog(this.config.lanSyncVerboseLog === true, this.config.lanSyncDebugFacilities);
         void applyLanDaemonLowPriority(this as any, this.config.lanSyncLowPriority === true);
         setGitExecutableOverride(getTimeMachineGitPath());
         if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {

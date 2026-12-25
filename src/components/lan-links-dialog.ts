@@ -12,6 +12,7 @@ import {
     buildLinkTicket,
     localLanIPv4,
     normalizeLanGroupName,
+    normalizeLanLinkRateLimit,
     parseLinkTicket,
     parseLanLinks,
     removeLink,
@@ -38,6 +39,20 @@ function groupLinks(store: LanLinksStore): Array<{pairId: string; links: LanLink
         map.set(key, list);
     }
     return [...map.entries()].map(([pairId, links]) => ({pairId, links}));
+}
+
+function renderRateForm(link: LanLink): string {
+    return `<div class="syfe-lanlinks__condform" data-rate-form="${esc(link.id)}">
+        <div class="syfe-lanlinks__condtitle">设备级收发限速（参考 Syncthing DeviceConfiguration.MaxSendKbps / MaxRecvKbps）：只约束使用该连接方式的任务流量，与任务/全局收发限速叠加时取更严格者；留空或 0 = 不限</div>
+        <div class="syfe-lanlinks__condrow">
+            <input class="b3-text-field" data-rf="maxSend" type="number" min="0" max="1000000" step="1" placeholder="发送限速 KB/s（0=不限）" value="${link.maxSendKbps ? esc(String(link.maxSendKbps)) : ""}" />
+            <input class="b3-text-field" data-rf="maxRecv" type="number" min="0" max="1000000" step="1" placeholder="接收限速 KB/s（0=不限）" value="${link.maxRecvKbps ? esc(String(link.maxRecvKbps)) : ""}" />
+        </div>
+        <div class="syfe-lanlinks__condactions">
+            <button class="b3-button b3-button--outline" data-rate-save="${esc(link.id)}">保存限速</button>
+            <button class="b3-button b3-button--text" data-rate-cancel="${esc(link.id)}">取消</button>
+        </div>
+    </div>`;
 }
 
 function renderCondForm(link: LanLink): string {
@@ -94,6 +109,8 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     <input class="b3-text-field" data-field="port" placeholder="监听端口(服务端用,默认 39199)" />
                     <input class="b3-text-field" data-field="device" placeholder="设备名(接入端用,如 我的手机)" />
                     <input class="b3-text-field" data-field="group" placeholder="分组标签(可选,如 手机/办公室；参考 Syncthing DeviceConfiguration.Group)" />
+                    <input class="b3-text-field" data-field="maxSend" type="number" min="0" max="1000000" step="1" placeholder="发送限速 KB/s(可选,0=不限)" />
+                    <input class="b3-text-field" data-field="maxRecv" type="number" min="0" max="1000000" step="1" placeholder="接收限速 KB/s(可选,0=不限)" />
                     <label class="syfe-lanlinks__auto"><input type="checkbox" data-field="autoName" checked /> 自动命名</label>
                     <button class="b3-button b3-button--outline" data-action="add">添加</button>
                 </div>
@@ -108,6 +125,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
     const root = dialog.element;
     const listEl = root.querySelector(".syfe-lanlinks__list") as HTMLElement;
     let editingCondId = "";
+    let editingRateId = "";
     const field = (name: string): HTMLInputElement => root.querySelector(`[data-field="${name}"]`) as HTMLInputElement;
 
     const render = (): void => {
@@ -115,10 +133,12 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
         const groups = groupLinks(current);
         if (!groups.length) {
             editingCondId = "";
+            editingRateId = "";
             listEl.innerHTML = `<div class="syfe-lanlinks__empty">还没有连接方式,在下面新增一条,或从对端粘贴连接串导入</div>`;
             return;
         }
         if (editingCondId && !current.links.some(l => l.id === editingCondId)) editingCondId = "";
+        if (editingRateId && !current.links.some(l => l.id === editingRateId)) editingRateId = "";
         listEl.innerHTML = groups.map(g => {
             const isPair = g.links.length > 1;
             const rows = g.links.map(link => {
@@ -134,6 +154,9 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                     ? `<button class="b3-button b3-button--text" data-cond="${esc(link.id)}" title="设备级自定义同步条件（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）：仅约束使用该链路的自动/实时同步，手动「立即同步」仍可运行">条件${condOn ? "·开" : ""}</button>`
                     : "";
                 const condForm = editingCondId === link.id ? renderCondForm(link) : "";
+                const hasRate = !!(link.maxSendKbps || link.maxRecvKbps);
+                const rateForm = editingRateId === link.id ? renderRateForm(link) : "";
+                const rateTitle = `设备级收发限速（参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps）：当前${hasRate ? `发送 ${link.maxSendKbps || "不限"} / 接收 ${link.maxRecvKbps || "不限"} KB/s` : "不限"}；与任务/全局限速叠加时取更严格者`;
                 return `<div class="syfe-lanlinks__row${active ? " syfe-lanlinks__row--on" : ""}${paused ? " syfe-lanlinks__row--paused" : ""}" data-id="${esc(link.id)}">
                     <span class="syfe-lanlinks__role syfe-lanlinks__role--${link.role}">${roleLabel}</span>
                     <span class="syfe-lanlinks__namewrap">
@@ -142,8 +165,9 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         ${paused ? `<span class="syfe-lanlinks__paused" title="已暂停：使用该连接方式的自动/实时同步会跳过（参考 Syncthing DeviceConfiguration.Paused）">已暂停</span>` : ""}
                     </span>
                     <span class="syfe-lanlinks__url" title="${esc(link.token ? "令牌已设置" : "未设置令牌")}">${esc(target)}</span>
-                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}</span>
+                    <span class="syfe-lanlinks__meta">${active ? "当前使用" : `最近连通 ${esc(lastOk)}`}${condOn ? " · 设备条件开" : ""}${hasRate ? " · 设备限速开" : ""}</span>
                     <span class="syfe-lanlinks__ops">
+                        <button class="b3-button b3-button--text" data-rate="${esc(link.id)}" title="${esc(rateTitle)}">限速${hasRate ? "·开" : ""}</button>
                         ${condBtn}
                         <button class="b3-button b3-button--text" data-pause="${esc(link.id)}" title="参考 Syncthing DeviceConfiguration.Paused：暂停后自动/实时同步跳过使用该连接方式的任务，手动同步仍可运行">${paused ? "恢复" : "暂停"}</button>
                         <button class="b3-button b3-button--text" data-use="${esc(link.id)}"${active ? " disabled" : ""}>使用</button>
@@ -151,7 +175,7 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                         <button class="b3-button b3-button--text" data-copy="${esc(link.id)}">连接串</button>
                         <button class="b3-button b3-button--text" data-del="${esc(link.id)}">删除</button>
                     </span>
-                </div>${condForm}`;
+                </div>${condForm}${rateForm}`;
             }).join("");
             return `<div class="syfe-lanlinks__group">
                 <div class="syfe-lanlinks__grouphead">配对组 ${esc(g.pairId.slice(-6))}${isPair ? " · 两端已同组" : " · 仅本端"}</div>
@@ -190,6 +214,8 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
                 port: Number(field("port").value) || undefined,
                 deviceName: field("device").value.trim(),
                 group: field("group").value,
+                maxSendKbps: normalizeLanLinkRateLimit(field("maxSend").value),
+                maxRecvKbps: normalizeLanLinkRateLimit(field("maxRecv").value),
                 autoName: field("autoName").checked,
             });
             if (!current.activeId) current.activeId = link.id;
@@ -213,6 +239,34 @@ export function openLanLinksDialog(plugin: ILanLinksHost): Dialog {
             await save(current);
             render();
             showMessage(`已导入并切换:${link.name}`, 3000, "info");
+            return;
+        }
+        const rateToggle = el.closest("[data-rate]") as HTMLElement | null;
+        if (rateToggle) {
+            const id = String(rateToggle.dataset.rate || "");
+            editingRateId = editingRateId === id ? "" : id;
+            render();
+            return;
+        }
+        const rateCancel = el.closest("[data-rate-cancel]") as HTMLElement | null;
+        if (rateCancel) {
+            editingRateId = "";
+            render();
+            return;
+        }
+        const rateSave = el.closest("[data-rate-save]") as HTMLElement | null;
+        if (rateSave) {
+            const id = String(rateSave.dataset.rateSave || "");
+            const link = current.links.find(l => l.id === id);
+            const form = rateSave.closest("[data-rate-form]") as HTMLElement | null;
+            if (!link || !form) return;
+            const rf = (name: string): HTMLInputElement => form.querySelector(`[data-rf="${name}"]`) as HTMLInputElement;
+            link.maxSendKbps = normalizeLanLinkRateLimit(rf("maxSend").value);
+            link.maxRecvKbps = normalizeLanLinkRateLimit(rf("maxRecv").value);
+            await save(current, false);
+            editingRateId = "";
+            render();
+            showMessage(link.maxSendKbps || link.maxRecvKbps ? `已保存设备限速：发送 ${link.maxSendKbps || "不限"} / 接收 ${link.maxRecvKbps || "不限"} KB/s` : "已清空设备限速（不限）", 2500, "info");
             return;
         }
         const condToggle = el.closest("[data-cond]") as HTMLElement | null;

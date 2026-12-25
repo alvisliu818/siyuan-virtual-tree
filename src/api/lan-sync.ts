@@ -63,7 +63,7 @@ import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDel
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
 import {mergeTextThreeWay} from "../diff/text-diff";
 import {autoSwitchLanSyncTask, scanLanSyncServer} from "../utils/lan-auto-switch";
-import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
+import {addLink, applyRemoteDeviceNameToLinks, localAgentLink, matchingLanLinksForTask, minLanRateLimit, normalizeLanGroupName, parseLanLinks, pausedLanLinkForTask, resolveLanLinkRateLimitForTask, resolveLanTaskTarget, serializeLanLinks} from "../utils/lan-links";
 import {SYNC_TASKS_CHANGED_EVENT} from "../constants";
 import {LAN_HISTORY_MAX_SIDE_BYTES, type LanHistoryFileEntry} from "../utils/lan-history";
 import {
@@ -11297,8 +11297,19 @@ async function runLanSyncTaskCore(
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
             maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
             // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为
-            maxSendKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps) : 0,
-            maxRecvKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps) : 0,
+            // 参考 Syncthing DeviceConfiguration.MaxSendKbps/MaxRecvKbps：命中该设备的连接方式限速与任务/全局限速叠加，取更严格者
+            maxSendKbps: shouldLimitLanSyncPeer(plugin, task)
+                ? minLanRateLimit(
+                    resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps),
+                    resolveLanLinkRateLimitForTask(plugin.config, task, "send"),
+                )
+                : 0,
+            maxRecvKbps: shouldLimitLanSyncPeer(plugin, task)
+                ? minLanRateLimit(
+                    resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps),
+                    resolveLanLinkRateLimitForTask(plugin.config, task, "recv"),
+                )
+                : 0,
             minDiskFreeBytes: resolveLanMinDiskFreeBytes(task.minDiskFreeMb, localRoot),
             modTimeWindowMs: Math.max(0, Number(task.modTimeWindowSec) || 0) * 1000,
             disableFsync: task.disableFsync === true,

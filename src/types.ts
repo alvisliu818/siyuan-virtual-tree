@@ -407,6 +407,23 @@ export interface EditorConfig {
     lanSyncLowPriority?: boolean;
     /** 同步时间显示精确时间（参考 Syncthing Android PREF_SHOW_EXACT_TIMES；默认关；开启后侧栏显示 YYYY-MM-DD HH:mm:ss 而非「几分钟前」） */
     lanSyncShowExactTimes?: boolean;
+    /** 全局运行条件总开关（参考 Syncthing Android SettingsRunConditionsScreen；默认关；开启后对所有任务的自动/实时同步生效，手动不受限） */
+    lanSyncRunConditionsEnabled?: boolean;
+    lanSyncRunWifiOnly?: boolean;
+    lanSyncRunAllowMobileData?: boolean;
+    lanSyncRunAllowMeteredWifi?: boolean;
+    lanSyncRunAllowRoaming?: boolean;
+    lanSyncRunWifiWhitelist?: string;
+    lanSyncRunPowerSource?: "any" | "charger" | "battery";
+    lanSyncRunMinBatteryPct?: number;
+    lanSyncRunRespectBatterySaving?: boolean;
+    lanSyncRunRespectMasterSync?: boolean;
+    lanSyncRunAllowFlightMode?: boolean;
+    lanSyncRunTimeSchedule?: boolean;
+    lanSyncRunSyncDurationMin?: number;
+    lanSyncRunSleepIntervalMin?: number;
+    /** 调试设施筛选（参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE；逗号分隔，空 = 全部） */
+    lanSyncDebugFacilities?: string;
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -1010,6 +1027,21 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncVerboseLog: false,        // 详细调试日志默认关闭（参考 Syncthing Android PREF_VERBOSE_LOG）
     lanSyncLowPriority: false,       // 后台同步低优先级默认关闭（参考 Syncthing SetLowPriority）
     lanSyncShowExactTimes: false,    // 同步时间显示精确时间默认关闭（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）
+    lanSyncRunConditionsEnabled: false, // 全局运行条件默认关闭（参考 Syncthing Android SettingsRunConditionsScreen）
+    lanSyncRunWifiOnly: false,
+    lanSyncRunAllowMobileData: true,
+    lanSyncRunAllowMeteredWifi: true,
+    lanSyncRunAllowRoaming: true,
+    lanSyncRunWifiWhitelist: "",
+    lanSyncRunPowerSource: "any",
+    lanSyncRunMinBatteryPct: 0,
+    lanSyncRunRespectBatterySaving: false,
+    lanSyncRunRespectMasterSync: false,
+    lanSyncRunAllowFlightMode: false,
+    lanSyncRunTimeSchedule: false,
+    lanSyncRunSyncDurationMin: 5,
+    lanSyncRunSleepIntervalMin: 60,
+    lanSyncDebugFacilities: "",      // 调试设施筛选（空 = 全部；参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

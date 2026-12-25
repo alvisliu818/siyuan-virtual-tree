@@ -461,7 +461,9 @@ async function runLanSyncInDaemon(
         lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
         lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
         lanSyncVerboseLog: plugin.config?.lanSyncVerboseLog === true,
+        lanSyncDebugFacilities: String(plugin.config?.lanSyncDebugFacilities || ""),
         lanSyncLowPriority: plugin.config?.lanSyncLowPriority === true,
+        lanLinks: String(plugin.config?.lanLinks || ""),
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);
@@ -1243,6 +1245,109 @@ function evaluateLanTimeWindow(task: LanSyncTask, now: number): LanRunConditionR
     return {ok: true};
 }
 
+/**
+ * 全局运行条件（参考 Syncthing Android SettingsRunConditionsScreen / RunConditionMonitor 全局偏好）：
+ * 所有任务的自动/实时同步共用这道前置条件；缺省全部宽松，保持旧行为；手动同步不受限。
+ */
+export interface LanGlobalRunConditions {
+    enabled: boolean;
+    wifiOnly: boolean;
+    allowMobileData: boolean;
+    allowMeteredWifi: boolean;
+    allowRoaming: boolean;
+    wifiWhitelist: string;
+    powerSource: "any" | "charger" | "battery";
+    minBatteryPct: number;
+    respectBatterySaving: boolean;
+    respectMasterSync: boolean;
+    allowFlightMode: boolean;
+    timeSchedule: boolean;
+    syncDurationMin: number;
+    sleepIntervalMin: number;
+}
+
+export function normalizeLanGlobalRunConditions(config: any): LanGlobalRunConditions {
+    const intIn = (raw: any, min: number, max: number, fallback: number): number => {
+        if (raw === undefined || raw === null || raw === "") return fallback;
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.min(max, Math.max(min, Math.floor(n)));
+    };
+    const power = config?.lanSyncRunPowerSource === "charger" || config?.lanSyncRunPowerSource === "battery"
+        ? config.lanSyncRunPowerSource
+        : "any";
+    return {
+        enabled: config?.lanSyncRunConditionsEnabled === true,
+        wifiOnly: config?.lanSyncRunWifiOnly === true,
+        allowMobileData: config?.lanSyncRunAllowMobileData !== false,
+        allowMeteredWifi: config?.lanSyncRunAllowMeteredWifi !== false,
+        allowRoaming: config?.lanSyncRunAllowRoaming !== false,
+        wifiWhitelist: String(config?.lanSyncRunWifiWhitelist || "").trim(),
+        powerSource: power,
+        minBatteryPct: intIn(config?.lanSyncRunMinBatteryPct, 0, 100, 0),
+        respectBatterySaving: config?.lanSyncRunRespectBatterySaving === true,
+        respectMasterSync: config?.lanSyncRunRespectMasterSync === true,
+        allowFlightMode: config?.lanSyncRunAllowFlightMode === true,
+        timeSchedule: config?.lanSyncRunTimeSchedule === true,
+        syncDurationMin: intIn(config?.lanSyncRunSyncDurationMin, 1, 1440, 5),
+        sleepIntervalMin: intIn(config?.lanSyncRunSleepIntervalMin, 1, 1440, 60),
+    };
+}
+
+export function formatLanGlobalRunConditions(config: any): string {
+    const g = normalizeLanGlobalRunConditions(config);
+    if (!g.enabled) return "未启用（参考 Syncthing Android SettingsRunConditionsScreen）";
+    const parts: string[] = [];
+    const net = [
+        g.wifiOnly ? "仅 Wi‑Fi/有线" : "任意网络",
+        g.allowMobileData ? "" : "禁移动数据",
+        g.allowMeteredWifi ? "" : "禁计费 Wi‑Fi",
+        g.allowRoaming ? "" : "禁漫游",
+        g.wifiWhitelist ? `SSID 白名单[${g.wifiWhitelist}]` : "",
+    ].filter(Boolean);
+    parts.push(`网络:${net.join("·")}`);
+    const power = [
+        g.powerSource === "charger" ? "仅充电" : g.powerSource === "battery" ? "仅电池" : "电源不限",
+        g.minBatteryPct > 0 ? `最低电量 ${g.minBatteryPct}%` : "",
+        g.respectBatterySaving ? "省电模式跳过" : "",
+        g.respectMasterSync ? "总同步关跳过" : "",
+    ].filter(Boolean);
+    parts.push(`电源:${power.join("·")}`);
+    if (g.allowFlightMode) parts.push("飞行模式仍尝试");
+    if (g.timeSchedule) parts.push(`定时窗口 运行 ${g.syncDurationMin} 分钟 / 休眠 ${g.sleepIntervalMin} 分钟`);
+    return `${parts.join("；")}（参考 Syncthing Android SettingsRunConditionsScreen）`;
+}
+
+export async function evaluateLanGlobalRunConditions(config: any): Promise<LanRunConditionResult> {
+    const g = normalizeLanGlobalRunConditions(config);
+    if (!g.enabled) return {ok: true};
+    const pseudo: LanSyncTask = {
+        id: "__global__",
+        name: "全局运行条件",
+        remoteUrl: "",
+        remoteRootId: "",
+        remoteToken: "",
+        direction: "both",
+        includeRules: "",
+        excludeRules: "",
+        syncWifiOnly: g.wifiOnly,
+        syncAllowMobileData: g.allowMobileData,
+        syncAllowMeteredWifi: g.allowMeteredWifi,
+        syncAllowRoaming: g.allowRoaming,
+        syncWifiWhitelist: g.wifiWhitelist,
+        chargingOnly: g.powerSource === "charger",
+        batteryOnly: g.powerSource === "battery",
+        minBatteryPct: g.minBatteryPct,
+        respectBatterySaving: g.respectBatterySaving,
+        respectMasterSync: g.respectMasterSync,
+        allowFlightMode: g.allowFlightMode,
+        runOnTimeSchedule: g.timeSchedule,
+        syncDurationMin: g.syncDurationMin,
+        sleepIntervalMin: g.sleepIntervalMin,
+    };
+    return evaluateLanTaskConditions(pseudo);
+}
+
 async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunConditionResult> {
     const mock = readLanEnvMock();
     const now = Date.now();
@@ -1346,6 +1451,8 @@ export async function evaluateLanRunConditions(task: LanSyncTask, opts?: {forceM
     if (plugin) {
         const pausedLink = pausedLanLinkForTask(plugin.config, task);
         if (pausedLink) return {ok: false, reason: `设备「${pausedLink.name || pausedLink.id}」已暂停（参考 Syncthing DeviceConfiguration.Paused）`};
+        const globalCond = await evaluateLanGlobalRunConditions(plugin.config);
+        if (!globalCond.ok) return {ok: false, reason: `全局运行条件：${globalCond.reason || "当前不满足"}`};
     }
     const base = await evaluateLanTaskConditions(task);
     if (!base.ok) return base;

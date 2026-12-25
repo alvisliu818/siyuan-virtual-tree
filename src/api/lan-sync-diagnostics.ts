@@ -20,11 +20,11 @@ import {
     resolveLanPullDelaySec,
     resolveLanSyncMaxConcurrentIncomingMb,
 } from "./lan-sync";
-import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
+import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates, formatLanGlobalRunConditions, normalizeLanGlobalRunConditions} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
 import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets} from "./lan-sync-discovery";
-import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, resolveLanSyncAuditFilePath} from "./lan-sync-events";
+import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
@@ -88,6 +88,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
         `- 后台同步低优先级:${config.lanSyncLowPriority === true ? "开启（后台服务降为最低优先级）" : "关闭"}（参考 Syncthing SetLowPriority）`,
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
+        `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
         `- 设备级自定义同步条件:${conditionedLinkCount} 条 agent 连接方式启用（参考 Syncthing Android PREF_OBJECT_PREFIX_DEVICE）`,
         `- 连接方式:${linkStore.links.length} 条 · 已暂停 ${pausedLinkCount} 条（参考 Syncthing DeviceConfiguration.Paused）· 已分组 ${groupedLinkCount} 条（DeviceConfiguration.Group）`,
         "",
@@ -107,6 +108,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "## 详细调试日志",
         "",
         `- 开关:${config.lanSyncVerboseLog === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_VERBOSE_LOG；内存环形缓冲 ${listLanVerboseLogs(400).length} 条）`,
+        `- 调试设施:${normalizeLanDebugFacilities(config.lanSyncDebugFacilities).join(", ") || "全部"}（参考 Syncthing Android PREF_DEBUG_FACILITIES_ENABLED / STTRACE；可选 http / connections / discovery / fs / versioner / dialer / copy）`,
         `- 最近记录:`,
         ...(config.lanSyncVerboseLog === true ? formatLanVerboseLogs(60).split("\n").map(line => `  - ${line}`) : ["  - （未开启）"]),
         "",
@@ -195,6 +197,8 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
+    "lanSyncRunConditionsEnabled", "lanSyncRunWifiOnly", "lanSyncRunAllowMobileData", "lanSyncRunAllowMeteredWifi", "lanSyncRunAllowRoaming",
+    "lanSyncRunRespectBatterySaving", "lanSyncRunRespectMasterSync", "lanSyncRunAllowFlightMode", "lanSyncRunTimeSchedule",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
@@ -202,11 +206,13 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncMaxSendKbps", "lanSyncMaxRecvKbps",
     "lanSyncReconnectIntervalSec", "lanSyncMaxConcurrentIncomingMb",
     "lanDiscoveryPort", "lanDiscoveryIntervalSec",
+    "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
+    "lanSyncRunWifiWhitelist", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
 ]);
 
 type LanBackupParseResult = {
@@ -437,6 +443,12 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
             } else if (key === "lanDiscoveryIntervalSec") {
                 if (n < 1 || n > 300) throw new Error("备份中的设备发现广播间隔必须在 1~300 秒之间");
                 patch[key] = Math.round(n);
+            } else if (key === "lanSyncRunMinBatteryPct") {
+                if (n < 0 || n > 100) throw new Error("备份中的全局最低电量必须在 0~100% 之间");
+                patch[key] = Math.floor(n);
+            } else if (key === "lanSyncRunSyncDurationMin" || key === "lanSyncRunSleepIntervalMin") {
+                if (n < 1 || n > 1440) throw new Error("备份中的定时运行窗口时长与休眠间隔必须在 1~1440 分钟之间");
+                patch[key] = Math.floor(n);
             }
             continue;
         }
@@ -451,6 +463,12 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         }
         if (key === "lanSyncAlwaysLocalNets") {
             patch[key] = normalizeLanAlwaysLocalNets(patch[key]).join(", ");
+        }
+        if (key === "lanSyncRunPowerSource" && patch[key] !== "any" && patch[key] !== "charger" && patch[key] !== "battery") {
+            throw new Error("备份中的全局电源条件无效（只能是 any / charger / battery）");
+        }
+        if (key === "lanSyncDebugFacilities") {
+            patch[key] = normalizeLanDebugFacilitiesText(patch[key]);
         }
         if (key === "lanSyncMinHomeDiskFree") {
             const rawHomeFree = String(patch[key] || "").trim();
@@ -654,6 +672,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         },
         lowPriority: config.lanSyncLowPriority === true,
         showExactTimes: config.lanSyncShowExactTimes === true,
+        globalRunConditions: normalizeLanGlobalRunConditions(config),
         linkConditions: runtimeLinkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).map(l => ({
             id: l.id,
             name: l.name || l.id,
@@ -665,6 +684,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             name: l.name || l.id,
             paused: l.paused === true,
             group: l.group || "",
+            maxSendKbps: l.maxSendKbps || 0,
+            maxRecvKbps: l.maxRecvKbps || 0,
         })),
         discovery: getLanDiscoverySettings(plugin),
         recentPeers: listLanRecentPeers(),
@@ -676,6 +697,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         },
         verboseLog: {
             enabled: config.lanSyncVerboseLog === true,
+            facilities: normalizeLanDebugFacilities(config.lanSyncDebugFacilities),
             entries: config.lanSyncVerboseLog === true ? listLanVerboseLogs(120) : [],
         },
         tasks: parseLanSyncTasks(config.lanSyncTasks).map(task => ({
