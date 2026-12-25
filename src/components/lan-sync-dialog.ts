@@ -271,6 +271,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <span>高级参数</span>
                                 <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
                                 <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="32" step="1" placeholder="最大并发写入（默认推送 6 / 拉取 4）" style="flex:1;min-width:170px" />
+                                <input class="b3-text-field" id="syfe-ls-max-pending" type="number" min="0" max="1048576" step="1024" placeholder="拉取待写入上限 KiB（默认 32768；最小 16384）" style="flex:1;min-width:230px" title="参考 Syncthing PullerMaxPendingKiB：所有拉取写入共用该字节预算（KiB），空/0 用默认 32768，最小 16384；超过预算的新文件排队等待" />
                                 <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxSendKbps：留空跟随设置页「全局发送限速」；填 0 表示本任务不限速；正数覆盖全局" />
                                 <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxRecvKbps：留空跟随设置页「全局接收限速」；填 0 表示本任务不限速；正数覆盖全局" />
                             </div>
@@ -528,6 +529,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-version-cleanup").value = optStr(t?.versionCleanupIntervalMin);
         inputOf("#syfe-ls-max-conflicts").value = optStr(t?.maxConflicts);
         inputOf("#syfe-ls-max-concurrent").value = optStr(t?.maxConcurrentWrites);
+        inputOf("#syfe-ls-max-pending").value = optStr(t?.maxPendingKiB);
         inputOf("#syfe-ls-max-send").value = optStr(t?.maxSendKbps);
         inputOf("#syfe-ls-max-recv").value = optStr(t?.maxRecvKbps);
         inputOf("#syfe-ls-min-free").value = optStr(t?.minDiskFreeMb);
@@ -676,6 +678,13 @@ export function openLanSyncDialog(plugin: any): Dialog {
             versionDir: inputOf("#syfe-ls-version-dir").value.trim() || undefined,
             maxConflicts: optInt("#syfe-ls-max-conflicts", 0),
             maxConcurrentWrites: optInt("#syfe-ls-max-concurrent", 0),
+            maxPendingKiB: (() => {
+                const raw = inputOf("#syfe-ls-max-pending").value.trim();
+                if (!raw) return undefined;
+                const n = Math.floor(Number(raw));
+                if (!Number.isFinite(n) || n <= 0) return undefined;
+                return Math.min(1048576, Math.max(16384, n));
+            })(),
             maxSendKbps: optInt("#syfe-ls-max-send", 0),
             maxRecvKbps: optInt("#syfe-ls-max-recv", 0),
             minDiskFreeMb: (() => {

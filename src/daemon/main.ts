@@ -1236,12 +1236,56 @@ function importCodeProject(body: any): any {
     };
 }
 
+interface DaemonPriorityState {
+    lowPriority: boolean;
+    priority: number;
+    ok: boolean;
+    error?: string;
+}
+
+let daemonBasePriority = 0;
+try {
+    daemonBasePriority = os.getPriority(0);
+} catch {
+    daemonBasePriority = 0;
+}
+let daemonPriorityState: DaemonPriorityState = {lowPriority: false, priority: daemonBasePriority, ok: true};
+
+/**
+ * 后台同步低优先级（参考 Syncthing OptionsConfiguration.SetLowPriority）：
+ * 开启时把后台同步服务进程降到最低优先级（nice 19 / Windows 最低），同步吃满带宽时不卡编辑器；
+ * 关闭时恢复到进程启动时的优先级。
+ */
+function applyDaemonLowPriority(lowPriority: boolean): DaemonPriorityState {
+    const target = lowPriority ? 19 : daemonBasePriority;
+    try {
+        os.setPriority(0, target);
+        const actual = os.getPriority(0);
+        daemonPriorityState = {
+            lowPriority: lowPriority === true,
+            priority: actual,
+            ok: lowPriority ? actual >= 10 : actual <= daemonBasePriority + 1,
+        };
+    } catch (e) {
+        let actual = daemonBasePriority;
+        try { actual = os.getPriority(0); } catch { /* 忽略 */ }
+        daemonPriorityState = {
+            lowPriority: lowPriority === true,
+            priority: actual,
+            ok: false,
+            error: String((e as Error)?.message || e),
+        };
+    }
+    return daemonPriorityState;
+}
+
 function health(): any {
     return {
         ok: true,
         pid: process.pid,
         port,
         version: VERSION,
+        priority: daemonPriorityState,
         uptimeMs: Date.now() - startedAt,
         idleMinutes: args.idleMinutes,
         idleLeftMs: args.idleMinutes > 0 ? Math.max(0, args.idleMinutes * 60000 - (Date.now() - lastActivity)) : -1,
@@ -1271,6 +1315,11 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             send(res, 200, {ok: true});
             shutdown("api");
             return;
+        }
+        if (route === "/lan-sync/priority" && req.method === "POST") {
+            const body = await readBody(req);
+            const state = applyDaemonLowPriority(body?.lowPriority === true);
+            return send(res, 200, {ok: true, priority: state});
         }
         if (route === "/ocr" && req.method === "POST") {
             const body = await readBody(req);
@@ -1350,6 +1399,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             const body = await readBody(req);
             const task = body?.task as LanSyncTask | undefined;
             if (!task?.id) return send(res, 400, {ok: false, error: "missing task"});
+            applyDaemonLowPriority(body?.lanSyncLowPriority === true);
             const existed = lanJobs.get(task.id);
             // 同一任务已在运行:返回 200 + alreadyRunning(幂等),让调用方直接轮询当前进度。
             // 以前返回 409 会在渲染进程控制台留下 "Failed to load resource: 409 (Conflict)"。
@@ -1400,6 +1450,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncAuditEnabled: body?.lanSyncAuditEnabled === true,
                     lanSyncAuditFile: String(body?.lanSyncAuditFile || ""),
                     lanSyncVerboseLog: body?.lanSyncVerboseLog === true,
+                    lanSyncLowPriority: body?.lanSyncLowPriority === true,
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,

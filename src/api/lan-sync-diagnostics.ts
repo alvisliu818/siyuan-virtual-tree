@@ -11,6 +11,7 @@ import {
     lanSyncServerPort,
     normalizeLanMinHomeDiskFree,
     normalizeLanCopyRangeMethod,
+    normalizeLanPullMaxPendingKiB,
     normalizeLanSyncListenHost,
     parseLanSyncTasks,
     parseLanVersionEnv,
@@ -22,7 +23,7 @@ import {
 import {getLanSyncAutoDebug, getLanSyncLiveStatus, getLanSyncStates} from "./lan-sync-runtime";
 import {lanSyncAgentStatus, parseAgentConfig, normalizeLanSyncReconnectIntervalSec} from "./lan-sync-agent";
 import {getLanSyncAutoConnectDebug} from "./lan-sync-autoconnect";
-import {getLanDiscoverySettings, lanLocalIPv4, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets} from "./lan-sync-discovery";
+import {getLanDiscoverySettings, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, resolveLanSyncAuditFilePath} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
 import {deviceLocalRoot} from "../utils/sync-root";
@@ -80,6 +81,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 断线重连间隔:${normalizeLanSyncReconnectIntervalSec(config.lanSyncReconnectIntervalSec)} 秒（参考 Syncthing ReconnectIntervalS）`,
         `- 局域网内限速:${config.lanSyncLimitBandwidthInLan === false ? "关闭（局域网/本机地址跳过限速）" : "开启"}（参考 Syncthing LimitBandwidthInLan）`,
         `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
+        `- 后台同步低优先级:${config.lanSyncLowPriority === true ? "开启（后台服务降为最低优先级）" : "关闭"}（参考 Syncthing SetLowPriority）`,
         "",
         "",
         "## 设备发现",
@@ -87,6 +89,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 开关:${getLanDiscoverySettings(plugin).enabled ? "开启" : "关闭"}`,
         `- UDP 端口:${getLanDiscoverySettings(plugin).port}`,
         `- 广播间隔:${getLanDiscoverySettings(plugin).intervalSec} 秒`,
+        `- 最近在线设备缓存:${listLanRecentPeers().length} 台（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*；保留 30 天，不缓存令牌）`,
         "",
         "## 事件审计",
         "",
@@ -125,7 +128,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
                 `- 对端令牌:${maskToken(task.remoteToken)}`,
                 `- 方向:${task.direction === "push" ? "仅推送" : task.direction === "pull" ? "仅拉取" : "双向"}`,
                 `- 允许的远端网段:${normalizeLanAllowedRemoteNets(task.allowedRemoteNets).join(", ") || "不限"}（参考 Syncthing AllowedNetworks）· 文件复制:${normalizeLanCopyRangeMethod(task.copyRangeMethod) === "all" ? "写时复制优先（失败回退）" : "标准"}（CopyRangeMethod）· 外部版本环境变量:${Object.keys(parseLanVersionEnv(task.versionEnv)).length} 项`,
-                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）`,
+                `- 自动:${Number(task.autoMinutes) > 0 ? `${Number(task.autoMinutes)} 分钟` : "关闭"} · 实时:${task.liveSync ? "开启" : "关闭"} · 对端聚合延迟:${resolveLanPullDelaySec(task)} 秒（PullerDelayS）· 拉取待写入上限:${normalizeLanPullMaxPendingKiB(task.maxPendingKiB)} KiB（PullerMaxPendingKiB）`,
                 `- 加密:${task.encrypt ? "AES-256-GCM" : "明文"} · 删除墓碑:${tombstones.filter(t => t.taskId === task.id).length} 条(保留 30 天)`,
                 `- 当前:${runStateLabel(state)}`,
                 `- 实时通道:${live ? `${live.remoteWsState || "off"}${live.remoteWsError ? ` (${live.remoteWsError})` : ""}${live.remotePending ? ` · 待补同步${live.remotePullAt ? `（约 ${Math.max(0, Math.ceil((live.remotePullAt - Date.now()) / 1000))} 秒后）` : ""}` : ""}` : "未启动"}`,
@@ -182,7 +185,7 @@ const LAN_BACKUP_BOOL_KEYS = new Set([
     "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
-    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog",
+    "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncPort", "lanSyncMobileMaxMb", "lanSyncMaxFolderConcurrency",
@@ -639,7 +642,9 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             send: Math.max(0, Math.floor(Number(config.lanSyncMaxSendKbps) || 0)),
             recv: Math.max(0, Math.floor(Number(config.lanSyncMaxRecvKbps) || 0)),
         },
+        lowPriority: config.lanSyncLowPriority === true,
         discovery: getLanDiscoverySettings(plugin),
+        recentPeers: listLanRecentPeers(),
         audit: {
             enabled: config.lanSyncAuditEnabled === true,
             file: config.lanSyncAuditEnabled === true
@@ -662,6 +667,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
             encrypt: task.encrypt === true,
             allowedRemoteNets: normalizeLanAllowedRemoteNets(task.allowedRemoteNets),
             copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
+            maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
             versionEnvKeys: Object.keys(parseLanVersionEnv(task.versionEnv)),
         })),
         liveStatus: getLanSyncLiveStatus(),

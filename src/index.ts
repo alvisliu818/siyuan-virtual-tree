@@ -362,10 +362,10 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -2278,6 +2278,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
     private lanSyncVerboseLogInput?: HTMLInputElement;
+    private lanSyncLowPriorityInput?: HTMLInputElement;
     private lanDiscoveryEnabledInput?: HTMLInputElement;
     private lanDiscoveryPortInput?: HTMLInputElement;
     private lanDiscoveryIntervalSecInput?: HTMLInputElement;
@@ -13172,6 +13173,98 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    /** 调试/测试：0.6.502 参考增强项（Unicode 路径折叠 / 拉取待写入预算 / 低优先级 / 设备最近在线缓存） */
+    async lanSyncReferenceEnhancements0502ForTest(): Promise<string> {
+        const foldPairs: Array<[string, string, string]> = [
+            ["dotted-capital-I", "İI", "ii"],
+            ["dotted-capital-I-decomposed", "I\u0307I", "ii"],
+            ["I-dot-kinci", "I\u0307kinci", "ikinci"],
+            ["greek-sigma", "Ὀδυσσεύς", "ὀδυσσεύσ"],
+            ["eszett-preserved", "Reichwaldstraße", "reichwaldstraße"],
+            ["kelvin-sign", "\u212A", "k"],
+            ["A-diaeresis", "A\u0308", "ä"],
+        ];
+        const foldResults: Record<string, any> = {};
+        for (const [label, input, expected] of foldPairs) {
+            const actual = lanSyncFoldPath(input);
+            foldResults[label] = {actual, expected, pass: actual === expected};
+        }
+        const internalCases: Array<[string, boolean]> = [
+            [".stversions/foo", true],
+            [".stVERSIons/foo", true],
+            [".ſtVERSIonſ/foo", true],
+            [".STFOLDER", true],
+            [".stignore", true],
+            [".STIGNORE", true],
+            [".siyuan/temp", true],
+            ["sub/.stignore", false],
+            ["docs/Readme.md", false],
+        ];
+        const internalResults: Record<string, boolean> = {};
+        for (const [rel, expected] of internalCases) {
+            internalResults[rel] = isLanSyncInternalRel(rel) === expected;
+        }
+        const meta: any = {size: 1, mtime: 1};
+        const conflictGroups = findLanCaseConflicts(
+            {"A\u0308.md": meta, "İI.md": meta, "Reichwaldstraße.md": meta},
+            {"ä.md": meta, "ii.md": meta, "Reichwaldstrasse.md": meta},
+            false,
+        );
+        const budgetResults = [undefined, 0, 100, 16384, 20000, 32768, 1048576, 9999999].map(v => [v, normalizeLanPullMaxPendingKiB(v)]);
+        const budget = createLanPullPendingBudget(16384);
+        let active = 0;
+        let maxActive = 0;
+        const chunk = 8 * 1024 * 1024;
+        await Promise.all([0, 1, 2, 3].map(() => budget.run(chunk, async () => {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise(resolve => setTimeout(resolve, 25));
+            active--;
+        })));
+        const budgetAfter = budget.snapshot();
+        const order: string[] = [];
+        await Promise.all([
+            budget.run(20 * 1024 * 1024, async () => { order.push("large"); await new Promise(resolve => setTimeout(resolve, 30)); }),
+            budget.run(chunk, async () => { order.push("small"); }),
+        ]);
+        const orderAfter = budget.snapshot();
+        const prevRecentRaw = localStorage.getItem("syfe-lan-recent-peers-v1");
+        let recentSnapshot: any = null;
+        try {
+            const now = Date.now();
+            localStorage.setItem("syfe-lan-recent-peers-v1", JSON.stringify([
+                {deviceId: "peer-valid", name: "手机 A", address: "192.168.1.9", port: 39199, lastSeen: now - 60_000, tempToken: "should-not-leak"},
+                {deviceId: "peer-expired", name: "旧设备", address: "192.168.1.10", port: 39199, lastSeen: now - 31 * 24 * 3600 * 1000},
+            ]));
+            const snap = lanDevicesSnapshot(this as any);
+            recentSnapshot = {
+                count: snap.recentPeers.length,
+                first: snap.recentPeers[0] || null,
+                hasTokenField: JSON.stringify(snap.recentPeers).includes("should-not-leak") || JSON.stringify(snap.recentPeers).includes("tempToken"),
+            };
+        } finally {
+            if (prevRecentRaw === null) localStorage.removeItem("syfe-lan-recent-peers-v1");
+            else localStorage.setItem("syfe-lan-recent-peers-v1", prevRecentRaw);
+        }
+        let priority: any = null;
+        try {
+            const on = await applyLanDaemonLowPriority(this as any, true);
+            const off = await applyLanDaemonLowPriority(this as any, false);
+            priority = {on, off};
+        } catch (e) {
+            priority = {error: String((e as Error)?.message || e)};
+        }
+        return JSON.stringify({
+            foldResults,
+            internalResults,
+            conflictGroups,
+            budgetNormalized: budgetResults,
+            budgetRun: {maxActive, chunkMiB: 8, maxMiB: 16, after: budgetAfter, order, orderAfter},
+            recentSnapshot,
+            priority,
+        });
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -16683,6 +16776,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncVerboseLogInput.className = "b3-switch";
         addRow("lanSync", "详细调试日志", "参考 Syncthing Android PREF_VERBOSE_LOG：默认关闭。开启后在内存环形缓冲记录设备发现广播/收包、HTTP 请求状态、写时复制回退、远端网段校验、外部版本命令等底层细节（不写令牌），随诊断报告与支持包输出，便于排查同步失败；关闭即清空缓冲，不落盘", this.lanSyncVerboseLogInput);
 
+        this.lanSyncLowPriorityInput = document.createElement("input");
+        this.lanSyncLowPriorityInput.id = "syfe-ls-settings-low-priority";
+        this.lanSyncLowPriorityInput.type = "checkbox";
+        this.lanSyncLowPriorityInput.className = "b3-switch";
+        addRow("lanSync", "后台同步低优先级", "参考 Syncthing SetLowPriority：默认关闭。开启后后台同步服务进程降为最低进程优先级，同步大目录时把 CPU 让给编辑器，界面更流畅；保存设置立即生效，同步请求也会携带该设置", this.lanSyncLowPriorityInput);
+
         this.lanSyncMobileMaxInput = document.createElement("select");
         this.lanSyncMobileMaxInput.className = "b3-select";
         for (const mb of [20, 50, 100]) {
@@ -17412,6 +17511,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanSyncVerboseLogInput) this.lanSyncVerboseLogInput.checked = this.config.lanSyncVerboseLog === true;
+        if (this.lanSyncLowPriorityInput) this.lanSyncLowPriorityInput.checked = this.config.lanSyncLowPriority === true;
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -18169,6 +18269,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanSyncVerboseLog: this.lanSyncVerboseLogInput?.checked ?? this.config.lanSyncVerboseLog === true,
+            lanSyncLowPriority: this.lanSyncLowPriorityInput?.checked ?? this.config.lanSyncLowPriority === true,
             lanDiscoveryEnabled: this.lanDiscoveryEnabledInput?.checked ?? this.config.lanDiscoveryEnabled !== false,
             lanDiscoveryPort: normalizeLanDiscoveryPort(this.lanDiscoveryPortInput?.value ?? this.config.lanDiscoveryPort),
             lanDiscoveryIntervalSec: normalizeLanDiscoveryIntervalSec(this.lanDiscoveryIntervalSecInput?.value ?? this.config.lanDiscoveryIntervalSec),
@@ -18366,6 +18467,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
         });
         resetLanSyncVerboseLog(this.config.lanSyncVerboseLog === true);
+        void applyLanDaemonLowPriority(this as any, this.config.lanSyncLowPriority === true);
         setGitExecutableOverride(getTimeMachineGitPath());
         if (prevImageAiPrompt.trim() !== String(this.config.imageAiPrompt || "").trim() && this.config.imageAiAutoClearCache !== false) {
             const cleared = await clearAllImageAiCache(this);

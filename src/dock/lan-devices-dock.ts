@@ -11,6 +11,7 @@ import {
     lanLocalDeviceId,
     lanLocalIPv4,
     listLanPeers,
+    listLanRecentPeers,
     refreshLanDiscovery,
     startLanDiscovery,
     type LanPeer,
@@ -79,9 +80,21 @@ export interface LanDevicesPeerView {
     tempConnectionString: string;
 }
 
+/** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
+export interface LanDevicesRecentPeerView {
+    deviceId: string;
+    name: string;
+    address: string;
+    port: number;
+    baseUrl: string;
+    lastSeen: number;
+    ageMs: number;
+}
+
 export interface LanDevicesSnapshot {
     local: LanDevicesLocalView;
     peers: LanDevicesPeerView[];
+    recentPeers: LanDevicesRecentPeerView[];
     scannedAt: number;
 }
 
@@ -122,9 +135,22 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             tempConnectionString: peerTempConnection(peer),
         };
     });
+    const localDeviceId = lanLocalDeviceId();
+    const activeIds = new Set(peers.map(peer => peer.deviceId));
+    const recentPeers: LanDevicesRecentPeerView[] = listLanRecentPeers(activeIds)
+        .filter(peer => peer.deviceId !== localDeviceId)
+        .map(peer => ({
+            deviceId: peer.deviceId,
+            name: peer.name || "SiYuan 设备",
+            address: peer.address || "",
+            port: peer.port || 0,
+            baseUrl: peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "",
+            lastSeen: peer.lastSeen,
+            ageMs: Math.max(0, now - peer.lastSeen),
+        }));
     return {
         local: {
-            deviceId: lanLocalDeviceId(),
+            deviceId: localDeviceId,
             name: lanDeviceDisplayName(plugin),
             addresses: lanLocalIPv4(),
             discoverySupported: lanDiscoverySupported(),
@@ -137,6 +163,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             tempConnectionString: plugin?.config?.lanTempReceiveEnabled === true ? lanTempConnectionString(plugin) : "",
         },
         peers,
+        recentPeers,
         scannedAt: now,
     };
 }
@@ -166,6 +193,15 @@ function fmtAge(ms: number): string {
     if (sec < 3) return "刚刚";
     if (sec < 60) return `${sec} 秒前`;
     return `${Math.floor(sec / 60)} 分钟前`;
+}
+
+function fmtRecentAge(ms: number): string {
+    const min = Math.max(0, Math.floor(ms / 60000));
+    if (min < 1) return "刚刚";
+    if (min < 60) return `${min} 分钟前`;
+    const hours = Math.floor(min / 60);
+    if (hours < 24) return `${hours} 小时前`;
+    return `${Math.floor(hours / 24)} 天前`;
 }
 
 export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
@@ -264,8 +300,29 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
             };
 
+            const renderRecent = (recent: LanDevicesRecentPeerView[]): string => {
+                if (!recent.length) return "";
+                const rows = recent.map(peer => `<div class="syfe-landevices__device syfe-landevices__device--offline" data-recent-peer-id="${esc(peer.deviceId)}">
+                    <div class="syfe-landevices__devicehead">
+                        <span class="syfe-landevices__dot syfe-landevices__dot--offline"></span>
+                        <span class="syfe-landevices__devicename" title="${esc(peer.name)}">${esc(peer.name)}</span>
+                        <span class="syfe-landevices__badge syfe-landevices__badge--off">离线</span>
+                        <span class="fn__flex-1"></span>
+                        <span class="syfe-landevices__age">${esc(fmtRecentAge(peer.ageMs))}</span>
+                    </div>
+                    <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)}</div>
+                    <div class="syfe-landevices__actions">
+                        <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-recent="1" data-peer-id="${esc(peer.deviceId)}">复制地址</button>
+                    </div>
+                </div>`).join("");
+                return `<div class="syfe-landevices__recent">
+                    <div class="syfe-landevices__recenthead"><span>最近在线（离线缓存）</span><span class="fn__flex-1"></span><span class="syfe-landevices__muted">${recent.length} 台</span></div>
+                    ${rows}
+                </div>`;
+            };
             const renderDevices = (snap: LanDevicesSnapshot): void => {
                 const scanning = Date.now() < scanningUntil;
+                const recentHtml = renderRecent(snap.recentPeers);
                 if (!snap.peers.length) {
                     const empty = !snap.local.discoveryEnabled
                         ? `<div class="syfe-landevices__empty">局域网设备发现已关闭。<br>可在「设置 → 局域网同步」开启「启用局域网设备发现」，或手动填写地址/连接串同步。</div>`
@@ -274,9 +331,10 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             ? `<div class="syfe-landevices__empty">正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）</div>`
                             : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试。</div>`)
                         : `<div class="syfe-landevices__empty">移动端不直接监听局域网广播；在电脑端「局域网设备」面板可查看手机，或到「局域网收发」查看已接入设备。</div>`;
-                    if (empty !== lastDevicesHtml) {
-                        lastDevicesHtml = empty;
-                        devicesEl.innerHTML = empty;
+                    const html = empty + recentHtml;
+                    if (html !== lastDevicesHtml) {
+                        lastDevicesHtml = html;
+                        devicesEl.innerHTML = html;
                     }
                     return;
                 }
@@ -318,7 +376,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         ${rootsLine}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
-                }).join("");
+                }).join("") + recentHtml;
                 if (html !== lastDevicesHtml) {
                     lastDevicesHtml = html;
                     devicesEl.innerHTML = html;
@@ -401,6 +459,14 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 if (!peerId) return;
                 const peer = findPeer(peerId);
                 if (!peer) {
+                    if (action === "copy-addr" && actionEl.dataset.recent === "1") {
+                        e.preventDefault();
+                        const recent = lanDevicesSnapshot(plugin).recentPeers.find(item => item.deviceId === peerId);
+                        if (recent?.baseUrl) {
+                            void copyText(recent.baseUrl, "已复制设备地址");
+                            return;
+                        }
+                    }
                     showMessage("设备已离线，请重新扫描", 2500, "error");
                     render();
                     return;

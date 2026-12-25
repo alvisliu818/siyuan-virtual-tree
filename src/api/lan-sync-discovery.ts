@@ -18,6 +18,11 @@ export const DISCOVERY_INTERVAL_MAX_SEC = 300;
 const BROADCAST_INTERVAL_MS = DISCOVERY_INTERVAL_DEFAULT_SEC * 1000;
 const PEER_TTL_MS = 20000;
 const DEVICE_ID_KEY = "syfe-lan-device-id";
+// 最近在线设备缓存（参考 Syncthing Android PREF_CACHE_DEVICE_LASTSEEN_*）：只存名称/地址/端口/时间，不存临时令牌
+const RECENT_PEERS_KEY = "syfe-lan-recent-peers-v1";
+const RECENT_PEER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const RECENT_PEER_MAX = 50;
+const RECENT_PEER_NAME_MAX = 80;
 
 export interface LanDiscoverySettings {
     enabled: boolean;
@@ -413,6 +418,82 @@ interface DiscoveryPacket {
     ts?: number;
 }
 
+/** 最近在线设备（离线缓存，不包含临时令牌等敏感字段）。 */
+export interface LanRecentPeer {
+    deviceId: string;
+    name: string;
+    address: string;
+    port: number;
+    lastSeen: number;
+}
+
+function readRecentPeers(): LanRecentPeer[] {
+    try {
+        const raw = localStorage.getItem(RECENT_PEERS_KEY) || "";
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const now = Date.now();
+        const seen = new Set<string>();
+        const out: LanRecentPeer[] = [];
+        for (const item of parsed) {
+            const deviceId = String(item?.deviceId || "").trim();
+            if (!deviceId || seen.has(deviceId)) continue;
+            const lastSeen = Math.max(0, Number(item?.lastSeen) || 0);
+            if (!lastSeen || now - lastSeen > RECENT_PEER_TTL_MS) continue;
+            seen.add(deviceId);
+            out.push({
+                deviceId,
+                name: String(item?.name || "SiYuan 设备").slice(0, RECENT_PEER_NAME_MAX),
+                address: String(item?.address || ""),
+                port: Math.max(0, Number(item?.port) || 0),
+                lastSeen,
+            });
+            if (out.length >= RECENT_PEER_MAX) break;
+        }
+        return out.sort((a, b) => b.lastSeen - a.lastSeen);
+    } catch {
+        return [];
+    }
+}
+
+function writeRecentPeers(list: LanRecentPeer[]): void {
+    try {
+        localStorage.setItem(RECENT_PEERS_KEY, JSON.stringify(list.slice(0, RECENT_PEER_MAX)));
+    } catch {
+        // 隐私模式/存储超限时静默忽略，不影响设备发现
+    }
+}
+
+function rememberRecentPeer(peer: LanPeer): void {
+    if (String(peer.deviceId || "").includes(":")) return; // 经转发的临时 agent 不写入设备最近在线缓存
+    const now = Date.now();
+    const list = readRecentPeers().filter(item => item.deviceId !== peer.deviceId);
+    list.unshift({
+        deviceId: peer.deviceId,
+        name: String(peer.name || "SiYuan 设备").slice(0, RECENT_PEER_NAME_MAX),
+        address: String(peer.address || ""),
+        port: Math.max(0, Number(peer.port) || 0),
+        lastSeen: now,
+    });
+    writeRecentPeers(list);
+}
+
+/** 最近在线过的设备（离线缓存，参考 Syncthing Android 设备 lastSeen 缓存；30 天过期，最多 50 台）。 */
+export function listLanRecentPeers(excludeIds?: Iterable<string>): LanRecentPeer[] {
+    const exclude = new Set<string>(excludeIds || []);
+    return readRecentPeers().filter(peer => !exclude.has(peer.deviceId));
+}
+
+/** 清空最近在线设备缓存（测试/隐私清理用）。 */
+export function clearLanRecentPeers(): void {
+    try {
+        localStorage.removeItem(RECENT_PEERS_KEY);
+    } catch {
+        // 忽略
+    }
+}
+
 let socket: any = null;
 let broadcastTimer: ReturnType<typeof setInterval> | null = null;
 let pluginRef: any = null;
@@ -592,7 +673,7 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
                 }))
             : [];
         const tempEnabled = data.temp?.enabled === true && !!String(data.temp?.token || "");
-        peers.set(String(data.id), {
+        const peer: LanPeer = {
             deviceId: String(data.id),
             name: String(data.name || "SiYuan"),
             // 以数据包来源地址为准,比广播里写死的 IP 可靠
@@ -602,7 +683,9 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             lastSeen: Date.now(),
             tempEnabled,
             tempToken: tempEnabled ? String(data.temp?.token || "") : "",
-        });
+        };
+        peers.set(peer.deviceId, peer);
+        rememberRecentPeer(peer);
         recordLanVerbose("discovery", `发现设备 ${data.name || data.id} ${rinfo?.address || ""}:${data.port || 0}`, {roots: roots.length, temp: tempEnabled});
         // 电脑端把已登记临时接收的移动端 agent 一起广播出来:发送端看到的是手机名,
         // 地址/端口指向电脑端服务端(由服务端按临时令牌转发给手机 agent)。

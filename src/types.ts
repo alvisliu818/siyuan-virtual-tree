@@ -403,6 +403,8 @@ export interface EditorConfig {
     lanSyncAuditFile?: string;
     /** 详细调试日志开关（参考 Syncthing Android PREF_VERBOSE_LOG；默认关；开启后在内存记录发现/HTTP/复制/网段校验细节供诊断使用） */
     lanSyncVerboseLog?: boolean;
+    /** 后台同步低优先级开关（参考 Syncthing SetLowPriority；默认关；开启后后台同步服务降为最低进程优先级，界面更流畅） */
+    lanSyncLowPriority?: boolean;
     lanSyncAgent: string;            // 设备隧道 agent 配置(JSON,见 api/lan-sync-agent.ts LanSyncAgentConfig)
     /** 多套连接方式(JSON,见 utils/lan-links.ts);两端同一 pairId 为一组 */
     lanLinks: string;
@@ -1004,6 +1006,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncAuditEnabled: false,      // 同步事件审计日志默认关闭（参考 Syncthing AuditEnabled）
     lanSyncAuditFile: "",            // 空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
     lanSyncVerboseLog: false,        // 详细调试日志默认关闭（参考 Syncthing Android PREF_VERBOSE_LOG）
+    lanSyncLowPriority: false,       // 后台同步低优先级默认关闭（参考 Syncthing SetLowPriority）
     lanSyncAgent: "",                // 空 = agent 关闭
     lanLinks: "",                    // 空 = 由旧配置(lanSyncPort/lanSyncToken/lanSyncAgent)迁移生成
     odSyncTasks: "",                 // 空 = 无 OneDrive 同步任务

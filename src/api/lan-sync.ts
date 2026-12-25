@@ -283,14 +283,71 @@ function ensureDiskSpace(dir: string, needBytes: number, where: string, marginBy
     }
 }
 
+/**
+ * 同步路径 Unicode 折叠（参考 Syncthing lib/fs.folding_test.go 的 toLowerUnicode，
+ * 以及 `fix(fs): fold NFC and NFD forms of dotted capital I identically`）：
+ * 先 NFC 合并组合字符，再逐码点按「大写后小写」折叠，使 `İ` / `I\u0307` / `i` 等
+ * 不同编码形式得到同一个键；ß 保持原样不折叠为 ss，与 Syncthing 保持一致。
+ * 仅用于内部路径判定与大小写冲突检测，不改写真实文件名。
+ */
+export function lanSyncFoldPath(text: string): string {
+    const raw = String(text ?? "");
+    if (!raw) return "";
+    let ascii = true;
+    let hasUpper = false;
+    for (let i = 0; i < raw.length; i++) {
+        const code = raw.charCodeAt(i);
+        if (code > 0x7f) {
+            ascii = false;
+            break;
+        }
+        if (code >= 65 && code <= 90) hasUpper = true;
+    }
+    if (ascii) return hasUpper ? raw.replace(/[A-Z]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 32)) : raw;
+    const nfc = raw.normalize("NFC");
+    let out = "";
+    for (const ch of nfc) {
+        const cp = ch.codePointAt(0) || 0;
+        if (cp <= 0x7f) {
+            out += cp >= 65 && cp <= 90 ? String.fromCharCode(cp + 32) : ch;
+            continue;
+        }
+        // Latin-1 除 µ 用默认小写，避免某些字符（如 ß）被错误展开
+        if (cp <= 0xff) {
+            out += cp === 0xb5 ? ch : ch.toLowerCase();
+            continue;
+        }
+        const lower = ch.toLowerCase();
+        const lowerChars = Array.from(lower);
+        if (cp === 0x0130) {
+            out += "i";
+            continue;
+        }
+        if (lowerChars.length !== 1) {
+            out += lower;
+            continue;
+        }
+        const upperChars = Array.from(ch.toUpperCase());
+        if (upperChars.length !== 1) {
+            out += lower;
+            continue;
+        }
+        const folded = Array.from(upperChars[0].toLowerCase());
+        out += folded.length === 1 ? folded[0] : lower;
+    }
+    return out.normalize("NFC");
+}
+
 // 内核内部目录(回收站/快照等)与 Syncthing 内部路径,任何后端都不同步。
 // 对齐 lib/fs/filesystem.go IsInternal：根目录的 .stfolder、.stignore、.stversions 只在本机存在。
+// 先做 Unicode 折叠，避免 .stVERSIons / .ſtVERSIonſ 之类大小写与编码变体绕过内部路径检查。
 // 子目录里的 .stignore 不属于内部路径（与 Syncthing 一致，仍按普通文件同步）。
-function isKernelInternalRel(rel: string): boolean {
+export function isLanSyncInternalRel(rel: string): boolean {
     const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
-    if (!norm) return false;
-    if (norm === ".stignore") return true;
-    const parts = norm.split("/");
+    const folded = lanSyncFoldPath(norm);
+    if (!folded) return false;
+    if (folded === ".stignore") return true;
+    const parts = folded.split("/");
     if (parts.includes(".siyuan")) return true;
     // 版本归档目录只在任务本机保留，绝不能被扫描/同步到对端
     if (parts[0] === ".lansync-versions") return true;
@@ -322,8 +379,8 @@ function safeFolderMarkerName(task: {markerName?: string} | null | undefined): s
 /** 相对路径是否位于任务标记目录（自定义 MarkerName 或默认 .stfolder）内。 */
 function isFolderMarkerRel(rel: string, task: {markerName?: string} | null | undefined): boolean {
     const norm = String(rel || "").replace(/\\/g, "/").replace(/^\/+/, "");
-    const top = norm.split("/")[0];
-    return top === safeFolderMarkerName(task) || top === ".stfolder";
+    const top = lanSyncFoldPath(norm.split("/")[0]);
+    return top === lanSyncFoldPath(safeFolderMarkerName(task)) || top === ".stfolder";
 }
 
 /** 相对路径是否等于目录 dir 或位于其下（忽略首尾斜杠与反斜杠差异）。 */
@@ -867,6 +924,8 @@ export interface LanSyncTask {
     minDiskFreeMb?: number | string;
     /** 单轮最大并发传输/写入数（空 = 默认：推送 6 / 拉取 4；1~32） */
     maxConcurrentWrites?: number;
+    /** 拉取待写入内存预算 KiB（参考 Syncthing PullerMaxPendingKiB；空/0 = 默认 32768，最小 16384） */
+    maxPendingKiB?: number;
     /** 修改时间容差秒：缺哈希时 |mtime 差| ≤ 容差视为未变化（空 = 0） */
     modTimeWindowSec?: number;
     /** 实时同步本机变化防抖秒数（空 = 3.5） */
@@ -1206,7 +1265,7 @@ export function relPathAllowed(task: {includeRules: string; excludeRules: string
     const norm = rel.replace(/\\/g, "/");
     // 内核内部目录(.siyuan:回收站/快照/索引)绝不同步 —— 远端列表若含它们,
     // 不拦会把内核内部文件当"对端新文件"拉到本地 .siyuan,污染内核数据
-    if (isKernelInternalRel(norm)) return false;
+    if (isLanSyncInternalRel(norm)) return false;
     // 自定义文件夹标记目录（MarkerName）同样只在任务本机存在，绝不同步
     if (isFolderMarkerRel(norm, task)) return false;
     // 版本归档目录（默认 .lansync-versions 或任务自定义的相对目录）只在本机保留，不扫描/同步
@@ -1263,7 +1322,7 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
         const isDir = norm.endsWith("/");
         norm = norm.replace(/^\/+|\/+$/g, "");
         if (!norm) return false;
-        if (isKernelInternalRel(norm)) return false;
+        if (isLanSyncInternalRel(norm)) return false;
         const lower = isDir ? undefined : norm.toLowerCase();
         if (globExcludes) {
             if (globExcludes(norm, isDir)) return false;
@@ -1524,7 +1583,7 @@ function watchServerRoots(plugin: PluginWithConfig): void {
                 if (rel) {
                     if (rootTask) {
                         if (rel !== ".stignore" && !relPathAllowed(rootTask, rel)) return;
-                    } else if (isKernelInternalRel(rel)) {
+                    } else if (isLanSyncInternalRel(rel)) {
                         return;
                     }
                 }
@@ -1724,7 +1783,7 @@ function walkFiles(
         if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
         const childAbs = pathMod.join(abs, e.name);
         const childRel = rel ? rel + "/" + e.name : e.name;
-        if (isKernelInternalRel(childRel)) continue;
+        if (isLanSyncInternalRel(childRel)) continue;
         if (allow && !allow(e.isDirectory() ? childRel + "/" : childRel)) continue;
         if (e.isDirectory()) {
             walkFiles(f, pathMod, childAbs, childRel, out, allow);
@@ -1896,7 +1955,7 @@ async function walkFilesAsync(
             if (normalized) normalizedName = normalized;
         }
         const candidateRel = rel ? rel + "/" + normalizedName : normalizedName;
-        if (isKernelInternalRel(candidateRel)) continue;
+        if (isLanSyncInternalRel(candidateRel)) continue;
         if (allow && !allow((e.isDirectory() || junctionIsDir) ? candidateRel + "/" : candidateRel)) continue;
         if (normalizedName !== entryName) {
             const ok = await normalizeWalkedEntryName(fsp, pathMod, abs, entryName, normalizedName);
@@ -4709,7 +4768,7 @@ interface SyncFs {
 }
 
 function metaOf(rel: string, e: {size: number; mtimeMs: number}): FileMeta | null {
-    if (isKernelInternalRel(rel)) return null; // 内核内部目录不同步
+    if (isLanSyncInternalRel(rel)) return null; // 内核内部目录不同步
     return e;
 }
 
@@ -6033,7 +6092,7 @@ const kernelSyncFs: SyncFs = {
                 // 分片传输的中间文件(.lansync-part-*/.lansync-upload-*)永远不同步
                 if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
-                if (isKernelInternalRel(childRel)) continue;
+                if (isLanSyncInternalRel(childRel)) continue;
                 if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
                 if (e.isDir) {
                     childDirs.push(walk(joinPath(dir, e.name), childRel));
@@ -6316,7 +6375,7 @@ const sharedSyncFs: SyncFs = {
             for (const e of entries || []) {
                 if (e.name.includes(".lansync-part-") || e.name.includes(".lansync-upload-")) continue;
                 const childRel = rel ? rel + "/" + e.name : e.name;
-                if (isKernelInternalRel(childRel)) continue;
+                if (isLanSyncInternalRel(childRel)) continue;
                 if (allow && !allow(e.isDir ? childRel + "/" : childRel)) continue;
                 if (e.isDir) {
                     childDirs.push(walk(joinPath(dir, e.name), childRel));
@@ -6741,6 +6800,83 @@ export interface SyncContentHooks {
     canCaptureHistory?: (rel: string, size?: number) => boolean;
 }
 
+/** 拉取待写入内存预算默认值（KiB，参考 Syncthing defaultPullerPendingKiB = 2 × 16MiB BlockSize）。 */
+export const LAN_PULL_PENDING_DEFAULT_KIB = 32768;
+export const LAN_PULL_PENDING_MIN_KIB = 16384;
+export const LAN_PULL_PENDING_MAX_KIB = 1048576;
+
+/** 规范化拉取待写入字节预算（参考 Syncthing FolderConfiguration.PullerMaxPendingKiB）：空/0 回默认值。 */
+export function normalizeLanPullMaxPendingKiB(value: unknown): number {
+    const n = Math.floor(Number(value) || 0);
+    if (n <= 0) return LAN_PULL_PENDING_DEFAULT_KIB;
+    return Math.min(LAN_PULL_PENDING_MAX_KIB, Math.max(LAN_PULL_PENDING_MIN_KIB, n));
+}
+
+/**
+ * 拉取并发字节预算：每个正在写入/传输的文件按声明大小占用额度，
+ * 超出预算的新文件排队等待已有拉取释放，避免大目录同步时同时落盘大量数据把内存打满。
+ * 单个文件大于总预算时独占运行，保证不会永久饿死。
+ */
+export interface LanPullPendingBudget {
+    readonly maxBytes: number;
+    run<T>(bytes: number, fn: () => Promise<T>): Promise<T>;
+    snapshot(): {usedBytes: number; waiting: number; maxBytes: number};
+}
+
+export function createLanPullPendingBudget(maxKiB: number): LanPullPendingBudget {
+    const maxBytes = normalizeLanPullMaxPendingKiB(maxKiB) * 1024;
+    let usedBytes = 0;
+    let waiting = 0;
+    const waiters: Array<() => void> = [];
+    const wake = (): void => {
+        while (waiters.length) {
+            const next = waiters.shift();
+            if (next) next();
+        }
+    };
+    return {
+        maxBytes,
+        async run<T>(rawBytes: number, fn: () => Promise<T>): Promise<T> {
+            const bytes = Math.max(0, Math.min(maxBytes, Math.floor(Number(rawBytes) || 0)));
+            // 预算为 0 字节的文件直接放行；超过总预算的单文件也独占（used=0 时直接开始）
+            if (bytes > 0 && usedBytes > 0 && usedBytes + bytes > maxBytes) {
+                waiting++;
+                try {
+                    await new Promise<void>(resolve => {
+                        waiters.push(resolve);
+                        // 当前占用释放时会唤醒全部等待者重新检查
+                    });
+                } finally {
+                    waiting--;
+                }
+            } else if (bytes > 0 && usedBytes === 0 && bytes > maxBytes) {
+                // 超大单文件：占用满额，独占运行
+                usedBytes = maxBytes;
+                try {
+                    return await fn();
+                } finally {
+                    usedBytes = 0;
+                    wake();
+                }
+            }
+            // 被唤醒后重新检查：如果额度仍不够就继续等下一轮
+            if (bytes > 0 && usedBytes > 0 && usedBytes + bytes > maxBytes) {
+                return this.run(bytes, fn);
+            }
+            usedBytes += bytes;
+            try {
+                return await fn();
+            } finally {
+                usedBytes = Math.max(0, usedBytes - bytes);
+                wake();
+            }
+        },
+        snapshot() {
+            return {usedBytes, waiting, maxBytes};
+        },
+    };
+}
+
 export interface ThreeWaySyncOptions {
     taskId: string;             // 基线 store 的 key(LAN 任务与 OneDrive 任务共存,各自全局唯一 id)
     localRoot: string;
@@ -6793,6 +6929,8 @@ export interface ThreeWaySyncOptions {
     };
     /** 文件复制方式（参考 Syncthing CopyRangeMethod）：standard / all（写时复制优先，失败回退标准复制） */
     copyRangeMethod?: "standard" | "all";
+    /** 拉取待写入内存预算 KiB（参考 Syncthing PullerMaxPendingKiB；空/0 = 默认 32768，最小 16384） */
+    maxPendingKiB?: number;
     /** 单轮最大并发传输/写入数（空/0 = 默认：推送 6 / 拉取 4；1~32） */
     maxConcurrentWrites?: number;
     /** 同一路径冲突副本保留上限（默认 10；0 = 不限） */
@@ -7331,7 +7469,7 @@ export async function runExternalLanVersionCommand(command: string, folderPath: 
 
 /** 在覆盖/删除本机文件前归档一份旧版本；失败只记日志、不阻断同步（external 命令失败则中止当前文件变更）。 */
 async function archiveLanVersion(rt: LanVersioningRuntime | null, rel: string, note = ""): Promise<boolean> {
-    if (!rt || rt.preview || isLanVersionPath(rel) || isUnderDirRel(rel, rt.cfg.dir || "") || isKernelInternalRel(rel)) return false;
+    if (!rt || rt.preview || isLanVersionPath(rel) || isUnderDirRel(rel, rt.cfg.dir || "") || isLanSyncInternalRel(rel)) return false;
     if (rt.cfg.type === "external") {
         const command = String(rt.cfg.command || "").trim();
         if (!command) {
@@ -7672,7 +7810,7 @@ export function findLanCaseConflicts(
     if (caseSensitiveFS || (platform !== "win32" && platform !== "darwin")) return [];
     const groups = new Map<string, {locals: string[]; remotes: string[]}>();
     const add = (side: "locals" | "remotes", rel: string): void => {
-        const key = rel.toLowerCase();
+        const key = lanSyncFoldPath(rel);
         let g = groups.get(key);
         if (!g) {
             g = {locals: [], remotes: []};
@@ -7728,7 +7866,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
         report.skipped.push(`${rel}(${reason})`);
         (report.skippedDetail ||= []).push({rel, reason});
     };
-    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
+    const {taskId, localRoot, localFs, remote, direction, rules, preview = false, onProgress, choices, signal, onRemoteDeleted, order = "push-first", pathFilter, contentHooks, remoteIdentity, preserveFilteredBaseline = false, forcePullPaths, forcePaths, forceMaxFileBytes, mirrorDeletes = false, ignoreRemoteDeletes = false, ignoredDeletePeer, allowBulkDeletes = false, baselineFlushMs = 800, pathStrategy, transferOrder = "default", versioning, maxConflicts, maxSendKbps = 0, maxRecvKbps = 0, minDiskFreeBytes, modTimeWindowMs = 0, maxConcurrentWrites = 0, maxPendingKiB = 0, disableFsync = false, caseSensitiveFS = false, junctionsAsDirs = false, autoNormalize = false, keepTemporariesMs, scanProgressIntervalSec, receiveOnlyRevert = false} = opts;
     const localIsWindows = opts.localIsWindows === true || (opts.localIsWindows === undefined && syncHostIsWindows());
     const remoteIsWindows = opts.remoteIsWindows === true;
     const remoteRenameAvailable = opts.remoteSupportsRename === true && typeof remote.rename === "function";
@@ -7757,6 +7895,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     // 限速：发送/接收各自独立的令牌时间槽，0 = 不限
     const sendLimiter = makeLanRateLimiter(maxSendKbps);
     const recvLimiter = makeLanRateLimiter(maxRecvKbps);
+    // 拉取待写入预算（参考 Syncthing PullerMaxPendingKiB）：所有拉取共用一份字节额度
+    const pullPendingBudget = createLanPullPendingBudget(maxPendingKiB);
     // 时间片:到点只停「开始新文件」,正在传的文件照常收尾,基线逐文件已落盘
     const budgetDeadline = !preview && opts.budgetMs && opts.budgetMs > 0 ? Date.now() + opts.budgetMs : 0;
     const cap = opts.maxFileBytes && opts.maxFileBytes > 0 ? opts.maxFileBytes : syncMaxFileBytes();
@@ -9152,7 +9292,8 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     const pullQueue: Promise<void>[] = [];
     let pullFailure: unknown;
     const queuePull = (rel: string, meta: FileMeta, onError?: () => void): void => {
-        const p = maybeHeavy(meta.size, () => doPull(rel, meta)).catch(e => {
+        const pendingBytes = Math.max(0, Number(meta.size) || 0);
+        const p = maybeHeavy(meta.size, () => pullPendingBudget.run(pendingBytes, () => doPull(rel, meta))).catch(e => {
             if (isIncompleteDownload(e)) {
                 skipRel(rel, `拉取未完成,断点已保留`);
                 report.incomplete = true;
@@ -10739,6 +10880,7 @@ async function runLanSyncTaskCore(
             copyRangeMethod: normalizeLanCopyRangeMethod(task.copyRangeMethod),
             maxConflicts: task.maxConflicts,
             maxConcurrentWrites: Number(task.maxConcurrentWrites) || 0,
+            maxPendingKiB: normalizeLanPullMaxPendingKiB(task.maxPendingKiB),
             // 参考 Syncthing LimitBandwidthInLan：关闭后对端属于局域网/本机地址时跳过限速；默认开启保持现有行为
             maxSendKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxSendKbps, plugin.config?.lanSyncMaxSendKbps) : 0,
             maxRecvKbps: shouldLimitLanSyncPeer(plugin, task) ? resolveLanSyncRateLimit(task.maxRecvKbps, plugin.config?.lanSyncMaxRecvKbps) : 0,

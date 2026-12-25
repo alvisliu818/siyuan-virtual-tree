@@ -503,6 +503,10 @@
 .syfe-landevices__peeraddr { font-size: 11px; opacity: .75; word-break: break-all; user-select: text; }
 .syfe-landevices__roots { font-size: 11px; opacity: .68; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .syfe-landevices__empty { font-size: 12px; opacity: .58; padding: 8px 4px; line-height: 1.55; }
+.syfe-landevices__recent { display: flex; flex-direction: column; gap: 5px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--b3-border-color); }
+.syfe-landevices__recenthead { display: flex; align-items: center; gap: 5px; font-size: 11px; opacity: .68; padding: 0 2px 2px; }
+.syfe-landevices__device--offline { opacity: .78; background: var(--b3-theme-surface-lighter, var(--b3-theme-surface)); }
+.syfe-landevices__dot--offline { background: #9aa0a6; box-shadow: 0 0 0 2px rgba(154,160,166,.15); }
 .syfe-landevices__foot { font-size: 11px; opacity: .55; line-height: 1.5; }
 
 /* ── 已忽略的对端删除管理面板 ───────────────────────────── */

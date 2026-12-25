@@ -382,6 +382,20 @@ async function canRunInDaemon(plugin: PluginWithConfig): Promise<{port: number; 
     }
 }
 
+/** 把「后台同步低优先级」设置同步给后台 daemon（参考 Syncthing SetLowPriority；失败不阻塞设置保存）。 */
+export async function applyLanDaemonLowPriority(plugin: PluginWithConfig, lowPriority = plugin?.config?.lanSyncLowPriority === true): Promise<any | null> {
+    if (isMobileFrontend()) return null;
+    try {
+        const {ensureDaemon} = await import("../utils/daemon-client");
+        const info = await ensureDaemon();
+        const res = await daemonCall(info, "/lan-sync/priority", {method: "POST", body: JSON.stringify({lowPriority: lowPriority === true})}, 5000);
+        const json = await res.json().catch(() => null);
+        return res.ok ? json : null;
+    } catch {
+        return null;
+    }
+}
+
 // daemon 换了地址(换热点/换 Wi-Fi 后自动切网)时,渲染层负责回写任务地址、链路地址与事件
 async function applyDaemonSwitchedUrl(plugin: PluginWithConfig, task: LanSyncTask, switchedUrl: string): Promise<void> {
     const oldUrl = String(task.remoteUrl || "").trim();
@@ -444,6 +458,7 @@ async function runLanSyncInDaemon(
         lanSyncAuditEnabled: plugin.config?.lanSyncAuditEnabled === true,
         lanSyncAuditFile: String(plugin.config?.lanSyncAuditFile || ""),
         lanSyncVerboseLog: plugin.config?.lanSyncVerboseLog === true,
+        lanSyncLowPriority: plugin.config?.lanSyncLowPriority === true,
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);
