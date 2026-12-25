@@ -51,6 +51,7 @@ import {
     type LanHistoryDoc,
 } from "../utils/lan-history";
 import {recordLanSyncEvent} from "./lan-sync-events";
+import {maybeRefreshLanFolderHealth, refreshLanFolderHealth} from "./lan-sync-health";
 import {applySwitchedAddressToLinks} from "../utils/lan-auto-switch";
 import {detailLog} from "../utils/lan-detail-log";
 // 局域网同步不写内容版本(见 runLanSync 内 contentHooks 注释)
@@ -1634,6 +1635,10 @@ export function startLanSyncAutoSync(plugin: PluginWithConfig): void {
     // 每 15 秒检查一次,最小自动间隔 1 分钟时也能在 60~75 秒内触发(不用等整 2 分钟)
     autoTimer = setInterval(() => void lanAutoTick(plugin), 15_000);
     syncLanRescanSchedules(plugin);
+    // 启动后立刻做一轮文件夹健康检查（参考 Syncthing 9f7b4d410：即使任务暂停或已一致也要报告目录/标记错误）
+    void refreshLanFolderHealth(plugin, {force: true}).catch(e => {
+        console.warn("[siyuan-file-editor] 局域网文件夹健康检查失败:", e);
+    });
     // 先对齐一次任务地址(含服务端换网后的端口/回环地址),再启动实时监听;
     // 桌面端必须先确保局域网服务端已监听,否则实时监听一开始就会连 127.0.0.1 报 ECONNREFUSED。
     void refreshLanSyncTaskAddresses(plugin).catch(e => {
@@ -1691,6 +1696,13 @@ async function lanAutoTick(plugin: PluginWithConfig, opts?: {immediate?: boolean
     }
     const rawTasks = parseLanSyncTasks(plugin.config?.lanSyncTasks);
     const tasks = rawTasks.map(t => resolveLanSyncTask(plugin.config, t));
+    // 文件夹健康检查独立于同步是否到期/任务是否暂停：每轮自动轮询顺带节流检查一次，
+    // 这样两侧已一致（无需同步）或任务暂停时也能发现目录被卸载/标记缺失。
+    try {
+        await maybeRefreshLanFolderHealth(plugin, rawTasks, opts?.immediate === true || opts?.forceLive === true);
+    } catch (e) {
+        console.warn("[siyuan-file-editor] 局域网文件夹健康检查失败:", e);
+    }
     if (tasks.length === 0) return attempted;
     const now = Date.now();
     // 空闲版本清理（Syncthing versionCleanupTimer）：不依赖本轮是否同步/网络条件，

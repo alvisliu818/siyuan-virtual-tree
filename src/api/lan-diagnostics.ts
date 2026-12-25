@@ -105,6 +105,8 @@ function capStats(raw: unknown): LanSyncSummaryStats | undefined {
         inSyncFiles: num(s.inSyncFiles),
         inSyncBytes: num(s.inSyncBytes),
         ignoreRules: num(s.ignoreRules),
+        invalidFiles: num(s.invalidFiles),
+        invalidBytes: num(s.invalidBytes),
     };
 }
 

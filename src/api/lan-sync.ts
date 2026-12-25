@@ -58,6 +58,7 @@ import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, h
 import {readDaemonInfo} from "../utils/daemon-client";
 import {broadcastLanRevision, handleLanRevisionUpgrade, stopLanRevisionSockets} from "./lan-sync-revision";
 import {recordLanSyncEvent, recordLanVerbose} from "./lan-sync-events";
+import {noteLanTransferRequest, recordLanTransfer} from "./lan-sync-stats";
 import {addLanTombstone, clearLanTombstone, getLanTombstone} from "./lan-sync-tombstones";
 import {loadLanIgnoredDeleteStore, saveLanIgnoredDeleteStore, type LanIgnoredDeleteStore, type LanIgnoredRemoteDelete} from "./lan-sync-ignored-deletes";
 import {LAN_SYNC_ENC_HEADER, decryptLanJsonText, encryptLanJsonText, encryptLanPayload, lanEncryptionSupported} from "./lan-sync-crypto";
@@ -1044,17 +1045,24 @@ export interface LanSyncSummaryStats {
     inSyncBytes: number;
     /** 生效的黑名单（忽略规则）条数（参考 FolderSummary.IgnorePatterns） */
     ignoreRules: number;
+    /** 无效文件名（Windows 不兼容/换名被跳过）：不计入需处理/已同步，单独统计（参考 Syncthing FolderSummary.InvalidFiles / ed38528d7） */
+    invalidFiles: number;
+    invalidBytes: number;
 }
 
-/** 按扫描结果与最终计划生成文件夹摘要（参考 Syncthing FolderSummary；纯函数便于诊断/测试复用）。 */
+/** 按扫描结果与最终计划生成文件夹摘要（参考 Syncthing FolderSummary；纯函数便于诊断/测试复用）。
+ *  invalidPaths 为被判定为无效文件名（如 Windows 不兼容）的路径：它们不是可同步项，不计入 need/inSync。 */
 export function computeLanSyncSummaryStats(
     local: Record<string, {size?: number}>,
     remote: Record<string, {size?: number}>,
     plannedPaths: Iterable<string>,
     ignoreRules = 0,
+    invalidPaths?: Iterable<string>,
 ): LanSyncSummaryStats {
     const planned = new Set<string>();
     for (const rel of plannedPaths) planned.add(rel);
+    const invalidSet = new Set<string>();
+    for (const rel of invalidPaths || []) invalidSet.add(rel);
     const allRels = new Set<string>([...Object.keys(local), ...Object.keys(remote)]);
     const knownSize = (st?: {size?: number}): number => {
         const n = Number(st?.size);
@@ -1068,8 +1076,15 @@ export function computeLanSyncSummaryStats(
     let needBytes = 0;
     let inSyncFiles = 0;
     let inSyncBytes = 0;
+    let invalidFiles = 0;
+    let invalidBytes = 0;
     for (const rel of allRels) {
         const size = Math.max(knownSize(local[rel]), knownSize(remote[rel]));
+        if (invalidSet.has(rel)) {
+            invalidFiles++;
+            invalidBytes += size;
+            continue;
+        }
         if (planned.has(rel)) {
             needFiles++;
             needBytes += size;
@@ -1088,6 +1103,8 @@ export function computeLanSyncSummaryStats(
         inSyncFiles,
         inSyncBytes,
         ignoreRules: Math.max(0, Math.floor(Number(ignoreRules) || 0)),
+        invalidFiles,
+        invalidBytes,
     };
 }
 
@@ -3266,7 +3283,11 @@ export function resetLanIncomingRequestBudgetDebug(): void {
 async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> {
     const url = String(req.url || "");
     const pathname = url.split("?")[0];
-    recordLanVerbose("server", `${String(req.method || "GET").toUpperCase()} ${pathname}`, {from: String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "")});
+    const remoteAddrForStats = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+    // 只有真正的远端入站请求才计入服务端传输统计：桌面端自己的同步任务会通过
+    // 127.0.0.1 访问本机服务，若连回环请求也统计会和客户端侧重复计数。
+    const countServerTransfer = !!remoteAddrForStats && remoteAddrForStats !== "127.0.0.1" && remoteAddrForStats !== "::1" && remoteAddrForStats !== "localhost";
+    recordLanVerbose("server", `${String(req.method || "GET").toUpperCase()} ${pathname}`, {from: remoteAddrForStats});
     const query = new URLSearchParams(url.split("?")[1] || "");
     // 跨源预检不带令牌，且浏览器/WebView 只认 2xx 的 OPTIONS 响应；必须放在鉴权之前
     if (req.method === "OPTIONS") {
@@ -3582,6 +3603,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 ...lanCorsHeaders(),
             });
             res.end(body);
+            if (countServerTransfer) recordLanTransfer("up", body.length);
         } catch (e) {
             // 云盘占位文件(仅在线、未下载到本地)读取会抛 UNKNOWN: unknown error, read。
             // 用 409 而不是 500:5xx 会被客户端当成网络瞬时错误并中断整轮同步,4xx 则只跳过该文件。
@@ -3686,6 +3708,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 offset,
                 eof: offset + data.length >= st2.size,
             });
+            if (countServerTransfer) recordLanTransfer("up", data.length);
         } catch (e) {
             json(res, 409, {error: `无法读取共享根文件（可能尚未从云盘下载到本地）: ${String((e as Error)?.message || e)}`, code: "LAN_LOCAL_READ_FAILED"});
         }
@@ -3705,6 +3728,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 json(res, 400, {error: "只有设备隧道共享根支持分块写入"});
                 return;
             }
+            if (countServerTransfer && body.data) recordLanTransfer("down", lanBase64ByteLength(body.data));
             const opMap: Record<string, string> = {
                 "/api/lan-sync/write-begin": "writeBegin",
                 "/api/lan-sync/write-block": "writeBlock",
@@ -3780,6 +3804,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 checkLanHomeDiskFree(plugin, `接收 ${rel}`);
                 ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", serverDiskMarginBytes(plugin, rootId, abs));
                 const buf = await readBody(req);
+                if (countServerTransfer) recordLanTransfer("down", buf.length);
                 if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
                 else await withFsTimeout(f.promises.appendFile(tmp, buf), 60000, rel);
                 const after = cur + buf.length;
@@ -3814,6 +3839,7 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         try {
             if (!(await acquireLanIncomingRequestBudget(plugin, res, Number(req.headers["content-length"]) || CHUNK_BYTES, incomingLinkPair))) return;
             const body = await readJsonBody(req, res);
+            if (countServerTransfer && body.data) recordLanTransfer("down", lanBase64ByteLength(body.data));
             if (body.offset !== undefined && body.offset !== null && findAgentForRoot(String(body.rootId || ""))) {
                 json(res, 400, {error: "设备隧道不支持分片上传,请使用桌面端共享根"});
                 return;
@@ -4645,6 +4671,32 @@ async function lanFetchDirect(
     }
 }
 
+function lanBodyByteLength(body: LanHttpBody): number {
+    if (body === null || body === undefined) return 0;
+    try {
+        if (typeof body === "string") return new TextEncoder().encode(body).length;
+        if (typeof Blob !== "undefined" && body instanceof Blob) return Number(body.size) || 0;
+        return Number((body as any).byteLength) || 0;
+    } catch {
+        return 0;
+    }
+}
+
+function lanResponseByteLength(resp: any): number {
+    const bytes: any = resp?.bytes;
+    if (!bytes) return 0;
+    return Number(bytes.byteLength ?? bytes.length) || 0;
+}
+
+function lanBase64ByteLength(raw: unknown): number {
+    const text = String(raw || "");
+    if (!text) return 0;
+    let padding = 0;
+    if (text.endsWith("==")) padding = 2;
+    else if (text.endsWith("=")) padding = 1;
+    return Math.max(0, Math.floor(text.length * 3 / 4) - padding);
+}
+
 async function lanHttpRequest(
     url: string,
     method: string,
@@ -4653,11 +4705,15 @@ async function lanHttpRequest(
     timeoutMs = 300000,
 ): Promise<LanHttpResponse> {
     const startedAt = Date.now();
+    const requestBytes = lanBodyByteLength(body);
     recordLanVerbose("http", `${method} ${url}`);
     if (lanCanUseDirect(url)) {
         try {
             const resp = await lanFetchDirect(url, method, headers, body, timeoutMs);
             lanRememberDirect(url, true);
+            recordLanTransfer("up", requestBytes);
+            recordLanTransfer("down", lanResponseByteLength(resp));
+            noteLanTransferRequest(true);
             recordLanVerbose("http", `直连响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
             return resp;
         } catch (e) {
@@ -4665,16 +4721,21 @@ async function lanHttpRequest(
             lanRememberDirect(url, false, timeout);
             recordLanVerbose("http", "直连失败", {ms: Date.now() - startedAt, error: (e as Error)?.message || String(e), timeout});
             // 二进制请求体无法经旧版内核代理(只收字符串),只能交回调用方回退 JSON。
-            if (typeof body !== "string" && body !== null) throw e;
+            if (typeof body !== "string" && body !== null) {
+                noteLanTransferRequest(false);
+                throw e;
+            }
         }
     }
     if (typeof body !== "string" && body !== null) {
+        noteLanTransferRequest(false);
         throw new Error("当前环境无法直连局域网服务");
     }
     const resp = await (async () => {
         try {
             return await localHttp(url, method, headers, body ?? null, timeoutMs);
         } catch (e) {
+            noteLanTransferRequest(false);
             const msg = String((e as any)?.message || e || "");
             // 内核代理端点本身不可用(404)保持原样,避免误报成对端不可达
             if (/思源内核代理不可用/.test(msg)) throw e;
@@ -4689,6 +4750,9 @@ async function lanHttpRequest(
             throw err;
         }
     })();
+    recordLanTransfer("up", requestBytes);
+    recordLanTransfer("down", lanResponseByteLength(resp));
+    noteLanTransferRequest(true);
     recordLanVerbose("http", `内核代理响应 ${resp.status}`, {ms: Date.now() - startedAt, bytes: (resp as any).bytes?.byteLength ?? (resp as any).bytes?.length ?? 0});
     // 思源内核代理会把上游响应头加 Siyuan-Proxy- 前缀,这里还原成原始头,
     // 否则移动端回退内核代理时读不到 x-lansync-package-version / total / eof 等元数据。
@@ -9209,7 +9273,7 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
     }).length;
     finalizeSummaryStats = (): void => {
         if (report.stats) return;
-        report.stats = computeLanSyncSummaryStats(local, remoteMap, plannedKinds.keys(), ignoreRuleCount);
+        report.stats = computeLanSyncSummaryStats(local, remoteMap, plannedKinds.keys(), ignoreRuleCount, windowsBlocked.keys());
     };
 
     onProgress?.("比对差异...");
@@ -11717,6 +11781,116 @@ function normalizeFolderMarkerRoot(root: string): string {
     let p = String(root || "").replace(/\\/g, "/").replace(/\/+$/, "");
     if ((globalThis as any).process?.platform === "win32") p = p.toLowerCase();
     return p;
+}
+
+// ===== 文件夹健康检查（参考 Syncthing FolderConfiguration.CheckPath + 9f7b4d410 health-check）=====
+// 不依赖是否有同步在跑：即使任务暂停、上次同步已完成（两侧一致），也能发现
+// 本端目录被卸载/删除、变成文件、或已有标记的目录缺失 .stfolder 的情况，
+// 并在侧栏/诊断里持续显示文件夹错误。注意这里只检查、不创建标记（创建仍由同步时 ensureLanFolderMarker 负责）。
+export type LanFolderHealthState = "ok" | "path-missing" | "path-not-directory" | "marker-missing" | "error";
+
+export interface LanFolderHealthResult {
+    taskId: string;
+    state: LanFolderHealthState;
+    ok: boolean;
+    error?: string;
+    root: string;
+    markerName: string;
+    checkedAt: number;
+}
+
+function folderHealthResult(
+    taskId: string,
+    state: LanFolderHealthState,
+    root: string,
+    markerName: string,
+    error?: string,
+): LanFolderHealthResult {
+    return {taskId, state, ok: state === "ok", ...(error ? {error} : {}), root, markerName, checkedAt: Date.now()};
+}
+
+/** 检查单个任务的文件夹健康（桌面原生目录校验目录/标记；移动端/共享目录只做可用性探测）。 */
+export async function checkLanFolderHealth(plugin: PluginWithConfig, task: LanSyncTask): Promise<LanFolderHealthResult> {
+    let markerName = ".stfolder";
+    try {
+        markerName = resolveFolderMarkerName(task);
+    } catch (e) {
+        return folderHealthResult(task.id, "error", "", markerName, String((e as Error)?.message || e));
+    }
+    let fsInfo: {fs: SyncFs; root: string};
+    try {
+        fsInfo = pickSyncFs(task);
+    } catch (e) {
+        return folderHealthResult(task.id, "error", deviceLocalRoot(task), markerName, String((e as Error)?.message || e));
+    }
+    const {fs: localFs, root: localRoot} = fsInfo;
+    if (localFs !== nativeSyncFs) {
+        // 内核/安卓共享目录在首次推送前允许目录尚未创建（scan 会按空目录处理），
+        // 标记保护只在桌面原生目录启用，避免对移动端误报。
+        return folderHealthResult(task.id, "ok", localRoot, markerName);
+    }
+    const nreq = reqNode();
+    const fs = nreq("fs");
+    const pathMod = nreq("path");
+    const rootAbs = resolveRootAbs(localRoot);
+    let st: any;
+    try {
+        st = fs.statSync(rootAbs);
+    } catch {
+        return folderHealthResult(task.id, "path-missing", rootAbs, markerName, `本端同步目录不存在或未挂载：${rootAbs}`);
+    }
+    if (!st.isDirectory()) {
+        return folderHealthResult(task.id, "path-not-directory", rootAbs, markerName, `本端同步目录不是文件夹：${rootAbs}`);
+    }
+    const markerAbs = pathMod.join(rootAbs, markerName);
+    let hasMarker = false;
+    try {
+        hasMarker = fs.statSync(markerAbs).isDirectory();
+    } catch { /* 不存在 */ }
+    if (hasMarker) return folderHealthResult(task.id, "ok", rootAbs, markerName);
+    // 与 ensureLanFolderMarker 同一判断：只有「之前确实用过该标记」时缺失才算错误；
+    // 首次同步前的目录还没创建标记，不能当成磁盘被清空/卸载。
+    let store: Record<string, LanFolderMarkerRecord> = {};
+    try {
+        const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(plugin, LAN_FOLDER_MARKERS_KEY);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
+    } catch { /* 读取失败按未初始化处理 */ }
+    const rec = store[task.id];
+    const sameRoot = !!rec && normalizeFolderMarkerRoot(rec.root) === normalizeFolderMarkerRoot(rootAbs);
+    const sameMarker = (rec?.markerName || ".stfolder") === markerName;
+    if (rec && sameRoot && sameMarker) {
+        return folderHealthResult(
+            task.id,
+            "marker-missing",
+            rootAbs,
+            markerName,
+            `文件夹标记缺失（${markerName} 不在「${rootAbs}」）：可能是磁盘未挂载或目录被清空，已停止同步以防误删；确认目录内容无误后重新创建 ${markerName} 文件夹再同步`,
+        );
+    }
+    return folderHealthResult(task.id, "ok", rootAbs, markerName);
+}
+
+/** 测试辅助：登记一条文件夹标记记录（用于验证「已登记标记 → 标记缺失」的健康检查路径）。 */
+export async function seedLanFolderMarkerRecordForTest(taskId: string, root: string, markerName = ".stfolder"): Promise<void> {
+    let store: Record<string, LanFolderMarkerRecord> = {};
+    try {
+        const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(undefined as any, LAN_FOLDER_MARKERS_KEY);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
+    } catch { /* 首次使用 */ }
+    store[taskId] = {root, updatedAt: Date.now(), markerName};
+    await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
+}
+
+/** 测试辅助：删除一条文件夹标记记录（清理测试数据）。 */
+export async function clearLanFolderMarkerRecordForTest(taskId: string): Promise<void> {
+    let store: Record<string, LanFolderMarkerRecord> = {};
+    try {
+        const raw = await loadLocalStateJsonMigrated<Record<string, LanFolderMarkerRecord>>(undefined as any, LAN_FOLDER_MARKERS_KEY);
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) store = raw;
+    } catch { return; }
+    if (!(taskId in store)) return;
+    delete store[taskId];
+    await saveLocalStateJson(LAN_FOLDER_MARKERS_KEY, store);
 }
 
 async function ensureLanFolderMarker(

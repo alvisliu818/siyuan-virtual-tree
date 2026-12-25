@@ -362,7 +362,9 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {refreshLanFolderHealth} from "./api/lan-sync-health";
+import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
@@ -12804,16 +12806,21 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }): Promise<string> {
         const task = parseLanSyncTasks(this.config.lanSyncTasks).find(t => t.id === id);
         if (!task) throw new Error(`没有局域网同步任务「${id}」`);
-        const report = preview
-            ? await previewLanSync(this, task)
-            : await runLanSync(this, task, false, undefined, {
-                allowBulkDeletes: options?.allowBulkDeletes === true,
-                receiveOnlyRevert: options?.receiveOnlyRevert === true,
-                overrideRemote: options?.overrideRemote === true,
-                choices: options?.choices,
-                conflictStrategy: options?.conflictStrategy,
-            });
-        return formatLanSyncReport(report);
+        try {
+            const report = preview
+                ? await previewLanSync(this, task)
+                : await runLanSync(this, task, false, undefined, {
+                    allowBulkDeletes: options?.allowBulkDeletes === true,
+                    receiveOnlyRevert: options?.receiveOnlyRevert === true,
+                    overrideRemote: options?.overrideRemote === true,
+                    choices: options?.choices,
+                    conflictStrategy: options?.conflictStrategy,
+                });
+            return formatLanSyncReport(report);
+        } finally {
+            // 同步完成/失败后立刻刷新文件夹健康，不用等下一轮自动轮询（参考 Syncthing health-check）
+            void refreshLanFolderHealth(this as any, {force: true}).catch(() => undefined);
+        }
     }
 
     /** 读取某局域网同步任务上一次运行被批量删除保护挂起的删除项(JSON) */
@@ -13987,6 +13994,100 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const resumedTasks = parseLanSyncTasks(fakePlugin.config.lanSyncTasks);
         const resumeOk = resumeRes.total === 2 && resumeRes.changed === 2 && resumeRes.pausedCount === 0 && resumedTasks.every(t => t.paused !== true);
         return JSON.stringify({defaultOk, customOk, followOk, normOk, peerOk, hostOk, pauseOk, resumeOk});
+    }
+
+    /** 调试/测试：0.6.513 会话传输统计 + 文件夹健康检查（CheckPath/9f7b4d410）+ 无效文件统计（ed38528d7） */
+    async lanSyncReferenceEnhancements0513ForTest(opts?: {tmpRoot?: string}): Promise<string> {
+        const nreq = getNativeRequire();
+        if (!nreq) return JSON.stringify({error: "native-require-unavailable"});
+        const fs = nreq("fs");
+        const pathMod = nreq("path");
+        const os = nreq("os");
+        const tmpParent = String(opts?.tmpRoot || "").trim() || os.tmpdir();
+        const base = pathMod.join(tmpParent, `lan-health-0513-${Date.now()}-${Math.floor(Math.random() * 100000)}`);
+        const okRoot = pathMod.join(base, "ok-root");
+        const fileRoot = pathMod.join(base, "file-root");
+        const missingRoot = pathMod.join(base, "missing-root");
+        const markerTaskId = "t-marker-0513";
+        const mkTask = (id: string, localRoot: string): any => ({
+            id, name: id, localRoot, remoteUrl: "http://127.0.0.1:1", remoteRootId: "root-0513",
+            remoteToken: "", direction: "both", autoMinutes: 0,
+        });
+        let res: any = {};
+        try {
+            fs.mkdirSync(okRoot, {recursive: true});
+            fs.writeFileSync(fileRoot, "x");
+            const fakePlugin: any = {config: {lanSyncTasks: "[]"}, saveData: async () => undefined};
+            const checkOk = await checkLanFolderHealth(fakePlugin, mkTask("t-ok-0513", okRoot));
+            const checkMissing = await checkLanFolderHealth(fakePlugin, mkTask("t-missing-0513", missingRoot));
+            const checkFile = await checkLanFolderHealth(fakePlugin, mkTask("t-file-0513", fileRoot));
+            await seedLanFolderMarkerRecordForTest(markerTaskId, checkOk.root, ".stfolder");
+            const checkMarker = await checkLanFolderHealth(fakePlugin, mkTask(markerTaskId, okRoot));
+            const origTasks = this.config?.lanSyncTasks;
+            let refreshed: Record<string, any> = {};
+            try {
+                if (this.config) {
+                    this.config.lanSyncTasks = JSON.stringify([
+                        mkTask("t-ok-0513", okRoot),
+                        mkTask("t-missing-0513", missingRoot),
+                        mkTask(markerTaskId, okRoot),
+                    ]);
+                    refreshed = await refreshLanFolderHealth(this as any, {force: true});
+                }
+            } finally {
+                if (this.config) {
+                    if (origTasks === undefined) delete (this.config as any).lanSyncTasks;
+                    else this.config.lanSyncTasks = origTasks;
+                    await refreshLanFolderHealth(this as any, {force: true}).catch(() => undefined);
+                }
+            }
+            const refreshStateOk = refreshed["t-ok-0513"]?.ok === true
+                && refreshed["t-missing-0513"]?.state === "path-missing"
+                && refreshed[markerTaskId]?.state === "marker-missing";
+            await clearLanFolderMarkerRecordForTest(markerTaskId);
+            const checkMarkerCleared = await checkLanFolderHealth(fakePlugin, mkTask(markerTaskId, okRoot));
+
+            resetLanTransferStats();
+            const t0 = 1_000_000_000_000;
+            recordLanTransfer("up", 1048576, t0);
+            recordLanTransfer("down", 2048, t0);
+            noteLanTransferRequest(true);
+            noteLanTransferRequest(false);
+            const snap = getLanTransferStatsSnapshot(t0 + 500);
+            const statsOk = snap.upBytes === 1048576 && snap.downBytes === 2048
+                && snap.requests === 2 && snap.errors === 1
+                && snap.upRateBps === 524288 && snap.downRateBps === 1024;
+            const fmtOk = formatLanByteSize(1048576) === "1.00 MB"
+                && formatLanTransferRate(1048576) === "1.00 MB/s"
+                && formatLanTransferSummary(snap).includes("↑ 512 KB/s")
+                && formatLanTransferStatsDetail(snap).includes("共 1.00 MB")
+                && formatLanTransferStatsDetail(snap).includes("失败 1 次");
+            resetLanTransferStats();
+
+            const invalidStats = computeLanSyncSummaryStats(
+                {ok: {size: 3}},
+                {ok: {size: 3}, "bad:name": {size: 5}},
+                ["bad:name"],
+                1,
+                ["bad:name"],
+            );
+            const invalidOk = invalidStats.needFiles === 0 && invalidStats.inSyncFiles === 1
+                && invalidStats.invalidFiles === 1 && invalidStats.invalidBytes === 5 && invalidStats.ignoreRules === 1;
+            res = {
+                healthOk: checkOk.ok === true && checkOk.state === "ok",
+                missingOk: checkMissing.ok === false && checkMissing.state === "path-missing" && !!checkMissing.error,
+                fileOk: checkFile.ok === false && checkFile.state === "path-not-directory",
+                markerOk: checkMarker.ok === false && checkMarker.state === "marker-missing" && !!checkMarker.error,
+                markerClearedOk: checkMarkerCleared.ok === true,
+                refreshStateOk,
+                statsOk, fmtOk, invalidOk,
+            };
+        } finally {
+            try { await clearLanFolderMarkerRecordForTest(markerTaskId); } catch { /* 忽略 */ }
+            resetLanTransferStats();
+            try { fs.rmSync(base, {recursive: true, force: true}); } catch { /* 忽略 */ }
+        }
+        return JSON.stringify(res);
     }
 
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
@@ -18194,6 +18295,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         } catch (e) {
             console.warn("[siyuan-file-editor] 局域网实时同步监听重启失败:", e);
         }
+        // 任务列表/本地目录配置变化后立刻重检文件夹健康（暂停/已一致任务也要显示目录/标记错误）
+        void refreshLanFolderHealth(this as any, {force: true}).catch(e => {
+            console.warn("[siyuan-file-editor] 局域网文件夹健康检查失败:", e);
+        });
         // 设备发现开关/UDP 端口/广播间隔跟随设置即时生效（关闭时停止监听与广播）
         try {
             if (isDetachedSiYuanWindow()) stopLanDiscovery();

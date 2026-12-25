@@ -39,6 +39,8 @@ import {
     startLanSyncLiveSync,
 } from "../api/lan-sync-runtime";
 import {getLanAgentIncomingActivity, getLanAgentRemoteFinal, requestLanSyncAgentProgressRefresh} from "../api/lan-sync-agent";
+import {getLanTransferStatsSnapshot, formatLanTransferStatsDetail, formatLanTransferSummary} from "../api/lan-sync-stats";
+import {LAN_SYNC_HEALTH_EVENT, LAN_SYNC_HEALTH_KEY, getLanFolderHealth, getLanFolderHealthStates, lanFolderHealthLabel, refreshLanFolderHealth, type LanSyncHealthState} from "../api/lan-sync-health";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {deviceLocalRoot, rootScopeTitle} from "../utils/sync-root";
 import {openLanSendDialog} from "../components/lan-sync-send-dialog";
@@ -86,10 +88,13 @@ interface LanSyncDockInstance {
     _lastRuns?: Record<string, LanSyncRunRecord>;
     /** 每个任务持久化的失败项数量（参考 Syncthing Failed Items） */
     _failedCounts?: Record<string, number>;
+    /** 文件夹健康状态缓存（参考 Syncthing CheckPath：独立于运行态，任务暂停/已一致时也显示目录/标记错误） */
+    _health?: Record<string, LanSyncHealthState>;
     _plans?: Record<string, LanPlanState>;
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
     _stateHandler?: () => void;
+    _healthHandler?: () => void;
     _storageHandler?: (e: StorageEvent) => void;
     _timer?: number;
     _renderTimer?: number;
@@ -291,7 +296,8 @@ function summaryStatsText(s: any): string {
     if (!s || typeof s !== "object") return "";
     const n = (k: string): number => Math.max(0, Math.floor(Number(s[k]) || 0));
     const bytes = (k: string): string => formatSize(n(k)) || "0 B";
-    return `本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}`;
+    const invalid = n("invalidFiles");
+    return `本机 ${n("localFiles")} 个 / ${bytes("localBytes")} · 对端 ${n("remoteFiles")} 个 / ${bytes("remoteBytes")} · 需处理 ${n("needFiles")} 个 / ${bytes("needBytes")} · 已同步 ${n("inSyncFiles")} 个 / ${bytes("inSyncBytes")}${invalid ? ` · 无效文件名 ${invalid} 个 / ${bytes("invalidBytes")}（不计入需处理）` : ""}`;
 }
 
 /** 一轮同步的条数摘要(推送 12 · 拉取 3 · 跳过 5…) */
@@ -658,6 +664,9 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     || !!getLanAgentIncomingActivity(t.id)
                     || (!!self._daemon?.[t.id] && self._daemon[t.id].done !== true)).length;
                 const latest = tasks.reduce((max, t) => Math.max(max, Number(t.lastSyncTs) || 0), 0);
+                const netStats = getLanTransferStatsSnapshot();
+                const netSummary = formatLanTransferSummary(netStats);
+                const netDetail = formatLanTransferStatsDetail(netStats, showExactTimes);
 
                 const linkStore = parseLanLinks(plugin.config?.lanLinks);
                 const activeLink = linkStore.links.find(l => l.id === linkStore.activeId) || linkStore.links[0];
@@ -678,6 +687,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                        ${live ? `<span>· 实时 ${live}</span>` : ""}
                        ${forceLabel ? `<span>· 全局${forceLabel}</span>` : ""}
                        ${running ? `<span class="syfe-odsync__running">· 同步中 ${running}</span>` : (latest ? `<span>· 最近 ${relativeTime(latest, showExactTimes)}</span>` : "")}</span>
+                       ${netSummary ? `<span class="syfe-odsync__netstat" data-net-stats="1" title="${esc(netDetail)}">${esc(netSummary)}</span>` : ""}
                        <span class="syfe-odsync__logbtn" data-action="detail-log" title="打开逐文件/逐块的详细日志页签">详细日志</span>
                        ${linkStore.links.length >= 2 ? renderCompactSelect({
                            className: "syfe-odsync__linkselect",
@@ -706,6 +716,10 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 listEl.innerHTML = tasks.map(t => {
                     const failedCount = self._failedCounts?.[t.id] || 0;
                     const st = states[t.id];
+                    const healthInfo = (self._health || {})[t.id] || getLanFolderHealth(t.id);
+                    const healthIssue = healthInfo && healthInfo.state !== "ok"
+                        ? (healthInfo.error || lanFolderHealthLabel(healthInfo.state))
+                        : "";
                     const phase = st?.phase || "idle";
                     const autoText = nextAutoText(t, plugin);
                     const liveInfo = liveInfoById.get(t.id);
@@ -715,6 +729,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     if (t.group) badges.push(`<span class="syfe-odsync__badge" title="任务分组（参考 Syncthing FolderConfiguration.Group）">分组 ${esc(t.group)}</span>`);
                     badges.push(`<span class="syfe-odsync__badge">${esc(directionLabel(t.direction))}</span>`);
                     if (failedCount) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-failed-items="${esc(t.id)}" title="有同步失败的文件，点击查看失败项并重试（参考 Syncthing Failed Items）">失败项 ${failedCount}</span>`);
+                    if (healthIssue) badges.push(`<span class="syfe-odsync__badge syfe-odsync__badge--error" data-folder-health="${esc(t.id)}" title="${esc(healthIssue)}">文件夹异常</span>`);
                     const on = self._selected === t.id;
                     const peerAddr = peerAddressInfo(t);
                     // agent 共享根收到对端经隧道写入/删除时,本机没有本地任务运行态,单独合并入站活跃态。
@@ -802,6 +817,17 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                                         : useHistory
                                             ? historyStateSummary(histRun!, histCounts)
                                             : stateSummary(st, Number(t.lastSyncTs) > 0);
+                    // 文件夹健康错误优先于「同步完成/空闲」展示：目录被卸载或标记缺失时，任务
+                    // 即使暂停或两侧已一致也必须让用户立刻看到错误（参考 Syncthing 9f7b4d410）。
+                    const healthOverrides = !!healthIssue && !busy && phaseShown !== "error";
+                    const finalStateTone = healthOverrides ? "error" : stateTone;
+                    const finalDotShown = healthOverrides ? "error" : dotShown;
+                    const finalStateText = healthOverrides ? `文件夹错误 · ${healthIssue}` : stateText;
+                    const healthDetailText = healthInfo
+                        ? (healthIssue
+                            ? `异常：${healthIssue}`
+                            : `正常${healthInfo.checkedAt ? ` · ${relativeTime(healthInfo.checkedAt, showExactTimes)}检查` : ""}`)
+                        : "尚未检查";
                     const rows = drReport ? reportRows(drReport) : (drRunning ? liveRows(dr?.items) : []);
                     // 重启思源后内存里的本轮报告没了,但同步历史还在:
                     // 用最近一轮历史回显条目,跳过原因和「单独处理」菜单仍然可用。
@@ -823,6 +849,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     const detail = on ? `
                         <div class="syfe-odsync__detail">
                             <div class="syfe-odsync__kv"><span>本端</span><b title="${esc(rootScopeTitle(t))}">${esc(deviceLocalRoot(t))}</b></div>
+                            <div class="syfe-odsync__kv"><span>文件夹健康</span><b data-folder-health-detail="${esc(t.id)}" title="${esc(healthIssue || healthInfo?.root || "尚未检查")}">${esc(healthDetailText)}</b></div>
                             <div class="syfe-odsync__kv"><span>对端</span><b title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}</b></div>
                             <div class="syfe-odsync__kv"><span>对端地址</span><b title="${esc(peerAddr.title)}">${esc(peerAddr.text)}</b></div>
                             <div class="syfe-odsync__kv"><span>本机地址</span><b title="${esc(`手机/平板连这个地址；本机监听 0.0.0.0:${lanServerPort(t, plugin) || "?"}`)}">${esc(lanServerUrl(t, plugin) || "(本机服务未启动)")}</b></div>
@@ -830,6 +857,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             <div class="syfe-odsync__kv"><span>方向</span><b>${esc(directionLabel(t.direction))}</b></div>
                             ${t.group ? `<div class="syfe-odsync__kv"><span>分组</span><b title="参考 Syncthing FolderConfiguration.Group">${esc(t.group)}</b></div>` : ""}
                             ${statsText ? `<div class="syfe-odsync__kv"><span>同步统计</span><b title="参考 Syncthing FolderSummary：扫描范围内本机/对端/需处理/已同步的文件数与总大小">${esc(statsText)}</b></div>` : ""}
+                            <div class="syfe-odsync__kv"><span>会话流量</span><b data-net-stats-detail="1" title="本次插件运行会话内的局域网同步 HTTP 请求/响应流量（参考 Syncthing Android 状态页的上传/下载速率与累计流量；不含临时收发）">${esc(netDetail)}</b></div>
                             <div class="syfe-odsync__kv"><span>上次</span><b>${esc(relativeTime(t.lastSyncTs, showExactTimes))}</b></div>
                             ${t.liveSync ? `<div class="syfe-odsync__kv"><span>实时通道</span><b title="${esc(liveInfo?.remoteWsError || liveInfo?.remoteError || "")}">${esc(liveStateText(liveInfo))}${liveInfo?.remoteWsLastEventAt ? ` · 最近通知 ${esc(relativeTime(liveInfo.remoteWsLastEventAt, showExactTimes))}` : ""}</b></div>` : ""}
                             ${conditionSkip ? `<div class="syfe-odsync__kv"><span>条件跳过</span><b title="${esc(conditionSkip)}">${esc(conditionSkip)}</b></div>` : ""}
@@ -882,7 +910,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                     return `
                     <div class="syfe-odsync__row${on ? " syfe-odsync__row--on" : ""}" data-id="${esc(t.id)}">
                         <div class="syfe-odsync__head">
-                            <span class="syfe-odsync__dot syfe-odsync__dot--${dotShown}"></span>
+                            <span class="syfe-odsync__dot syfe-odsync__dot--${finalDotShown}"></span>
                             <span class="syfe-odsync__name" title="${esc(t.name || t.id)}">${esc(t.name || t.id)}</span>
                             ${badges.join("")}
                             <span class="syfe-odsync__hist" data-history="${esc(t.id)}" title="同步历史记录（每次同步的时间、结果、推送/拉取/跳过与失败原因）">
@@ -893,7 +921,7 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                             </span>
                         </div>
                         <div class="syfe-odsync__sub" title="${esc(peerLabelTitle(t, plugin))}">${esc(peerLabel(t, plugin))}${peerIp(t) ? ` ${esc(peerIp(t))}` : ""} ⇄ 本机 ${esc(lanServerUrl(t, plugin) || "—")} · ${esc(relativeTime(t.lastSyncTs, showExactTimes))}</div>
-                        <div class="syfe-odsync__state${stateTone ? ` syfe-odsync__state--${stateTone}` : ""}">${esc(stateText)}</div>
+                        <div class="syfe-odsync__state${finalStateTone ? ` syfe-odsync__state--${finalStateTone}` : ""}">${esc(finalStateText)}</div>
                         ${detail}
                     </div>`;
                 }).join("");
@@ -972,6 +1000,8 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
                 } finally {
                     self._busy = false;
                     scheduleRender();
+                    // 同步结束（无论成功/失败）立刻重检文件夹健康，徽标/状态行无需等下一轮自动轮询
+                    void refreshLanFolderHealth(plugin as any, {force: true}).catch(() => undefined);
                 }
             };
 
@@ -1496,9 +1526,20 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             this._stateHandler = stateHandler;
             window.addEventListener(LAN_SYNC_STATE_EVENT, stateHandler);
 
+            const healthHandler = (): void => {
+                self._health = getLanFolderHealthStates();
+                scheduleRender();
+            };
+            this._healthHandler = healthHandler;
+            this._health = getLanFolderHealthStates();
+            window.addEventListener(LAN_SYNC_HEALTH_EVENT, healthHandler);
+
             const storageHandler = (e: StorageEvent): void => {
                 if (!e.key || e.key === LAN_SYNC_STATE_KEY) {
                     reloadLanSyncStates();
+                    scheduleRender();
+                } else if (e.key === LAN_SYNC_HEALTH_KEY || !e.key) {
+                    self._health = getLanFolderHealthStates();
                     scheduleRender();
                 } else if (/lanSyncTasks|config/i.test(e.key)) {
                     scheduleRender();
@@ -1571,17 +1612,20 @@ export function createLanSyncDockConfig(plugin: IPluginForLanSync) {
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
             if (this._stateHandler) window.removeEventListener(LAN_SYNC_STATE_EVENT, this._stateHandler);
+            if (this._healthHandler) window.removeEventListener(LAN_SYNC_HEALTH_EVENT, this._healthHandler);
             if (this._storageHandler) window.removeEventListener("storage", this._storageHandler);
             if (this._timer) clearInterval(this._timer);
             if (this._renderTimer) clearTimeout(this._renderTimer);
             this._clickHandler = undefined;
             this._stateHandler = undefined;
+            this._healthHandler = undefined;
             this._storageHandler = undefined;
             this._timer = undefined;
             this._renderTimer = undefined;
             this._selected = undefined;
             this._reports = undefined;
             this._plans = undefined;
+            this._health = undefined;
             this._busy = undefined;
         },
     };
