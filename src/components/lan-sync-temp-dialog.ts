@@ -133,6 +133,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             pin: opts.target.pin,
             pinRequired: opts.target.pinRequired === true,
             protocol: opts.target.protocol,
+            tls: opts.target.tls,
+            fingerprint: opts.target.fingerprint,
         }
         : null;
     let manualTarget: TempTarget | null = null;
@@ -158,7 +160,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     </div>
     <div class="syfe-lantemp__pane" data-pane="send">
         <div class="syfe-lantemp__sec">
-            <div class="syfe-lantemp__label">附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP）</div>
+            <div class="syfe-lantemp__label">附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP/HTTPS）</div>
             <div class="syfe-lantemp__peers" id="syfe-lantemp-peers"></div>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-code" placeholder="手动填 192.168.1.5:39099 或粘贴 syfe-temp://…；填第三方互传地址可省略端口（默认 53317）" />
@@ -206,7 +208,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <label class="syfe-lantemp__check" title="发送端带 SHA-256 时接收端边收边校验，不一致则判定失败并清理损坏文件"><input type="checkbox" id="syfe-lantemp-verify-checksums" /> 接收时校验 SHA-256（发送端提供校验和时）</label>
             <label class="syfe-lantemp__check" title="发送前读取本地文件计算 SHA-256 并随清单发送，会稍增加发送前准备时间"><input type="checkbox" id="syfe-lantemp-create-checksums" /> 发送时生成 SHA-256 校验和</label>
             <label class="syfe-lantemp__check" title="记录已接收文件的来源、大小、时间与保存路径，仅保存在本机，不保存文件内容"><input type="checkbox" id="syfe-lantemp-save-history" /> 保存接收历史</label>
-            <label class="syfe-lantemp__check" title="开启后在局域网组播发现支持 v2 HTTP 协议的第三方局域网互传客户端并可互相收发（使用接收 PIN、校验和、历史和自动接收设置；对方客户端 HTTPS 加密模式暂不支持）"><input type="checkbox" id="syfe-lantemp-localsend-compat" /> 兼容第三方局域网互传客户端（v2 HTTP 协议收发）</label>
+            <label class="syfe-lantemp__check" title="开启后在局域网组播发现支持 v2 HTTP/HTTPS 协议的第三方局域网互传客户端并可互相收发（使用接收 PIN、校验和、历史和自动接收设置；HTTPS 模式使用自签证书双向校验并按对端证书指纹固定）"><input type="checkbox" id="syfe-lantemp-localsend-compat" /> 兼容第三方局域网互传客户端（v2 HTTP/HTTPS 协议收发）</label>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-recv-pin" placeholder="接收 PIN：留空 = 不需要；设置后对方发送时必须填写" maxlength="32" autocomplete="off" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-save-pin">保存 PIN</button>
@@ -376,12 +378,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (!p.address || !p.port) continue;
             const senderId = String(p.tempSenderId || "");
             const isLocalSend = p.protocol === "localsend";
+            const tls = isLocalSend && (p.tls === true || !!p.certFingerprint);
             cache.push({
                 name: p.name || (isLocalSend ? "局域网互传设备" : "SiYuan 设备"),
-                baseUrl: `http://${formatLanHostForUrl(p.address)}:${p.port}`,
+                baseUrl: `${tls ? "https" : "http"}://${formatLanHostForUrl(p.address)}:${p.port}`,
                 token: p.tempToken || "",
                 peerId: p.deviceId,
                 protocol: isLocalSend ? "localsend" : undefined,
+                tls: tls || undefined,
+                fingerprint: tls ? String(p.certFingerprint || "") : undefined,
                 version: isLocalSend ? String(p.version || "") : undefined,
                 tempEnabled: isLocalSend ? p.tempEnabled !== false : (p.tempEnabled === true && !!p.tempToken),
                 address: p.address,
@@ -426,6 +431,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     peerId: first.peerId,
                     pinRequired: first.pinRequired === true,
                     protocol: first.protocol,
+                    tls: first.tls,
+                    fingerprint: first.fingerprint,
                 };
             }
         }
@@ -440,7 +447,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             const clickable = p.tempEnabled;
             const addr = p.address ? `${formatLanHostForUrl(p.address)}:${p.port}` : p.baseUrl;
             const tags = [
-                p.protocol === "localsend" ? `第三方互传 v2${p.version ? " · " + p.version : ""}` : "",
+                p.protocol === "localsend" ? `第三方互传 v2${p.tls ? " · HTTPS" : " · HTTP"}${p.version ? " · " + p.version : ""}` : "",
                 p.favorite ? (p.offline ? "收藏设备 · 离线缓存" : "收藏设备") : "",
                 p.pinRequired && p.tempEnabled ? "需要 PIN" : "",
             ].filter(Boolean).join(" · ");
@@ -615,6 +622,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             favorite: hit.favorite === true,
             offline: hit.offline === true,
             protocol: hit.protocol,
+            tls: hit.tls,
+            fingerprint: hit.fingerprint,
         };
         renderPeers(true);
     });
@@ -651,12 +660,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                     peerId: lsPing?.fingerprint ? "localsend:" + lsPing.fingerprint : "manual:" + lsAddr.baseUrl,
                     pinRequired: false,
                     protocol: "localsend",
+                    tls: lsPing?.tls === true,
+                    fingerprint: lsPing?.fingerprint || undefined,
                 };
                 selectedTarget = manualTarget;
                 renderPeers(true);
-                showMessage(`已连接：${manualTarget.name}（第三方互传 v2 接收端${lsPing?.version ? " · v" + lsPing.version : ""}，可直接发送）`, 3500, "info");
+                showMessage(`已连接：${manualTarget.name}（第三方互传 v2 接收端${lsPing?.tls ? " · HTTPS" : ""}${lsPing?.version ? " · v" + lsPing.version : ""}，可直接发送）`, 3500, "info");
             } catch (e) {
-                showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；对方开启 HTTPS 时需先关闭加密）`, 6000, "error");
+                showMessage(`连接失败：${(e as Error)?.message || e}（若对方是 SiYuan 临时接收，请填写连接码或临时令牌；第三方互传 HTTPS 会自动校验对方证书）`, 6000, "error");
             } finally {
                 connectBtn.disabled = false;
                 connectBtn.textContent = "连接";
@@ -810,7 +821,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
-        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP 协议）：可组播发现并互相收发" : "已关闭第三方局域网互传客户端兼容（v2 HTTP 协议）", 3200, "info");
+        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）", 3200, "info");
     });
     autoFinish.addEventListener("change", async () => {
         plugin.config.lanTempAutoFinish = autoFinish.checked;
@@ -1002,12 +1013,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             if (text !== undefined) {
                 const res = await lanTempSendText(sendTarget, text, opts);
                 const skipped = res.skippedFiles?.length || 0;
-                const via = sendTarget.protocol === "localsend" ? " · 第三方互传 v2" : "";
+                const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
                 sendResult = `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
             } else {
                 const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
                 const skipped = res.skippedFiles?.length || 0;
-                const via = sendTarget.protocol === "localsend" ? " · 第三方互传 v2" : "";
+                const via = sendTarget.protocol === "localsend" ? ` · 第三方互传 v2${sendTarget.tls ? "（HTTPS）" : ""}` : "";
                 sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
             }
             showMessage(sendResult, 3500, "info");

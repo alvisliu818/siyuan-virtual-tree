@@ -363,6 +363,11 @@ export interface EditorConfig {
     lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
     lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
+    lanTempLocalSendHttps?: boolean; // LocalSend v2 HTTPS/mTLS 旁路服务（官方客户端默认 HTTPS，默认开）
+    lanTempLocalSendHttpsPort?: number; // LocalSend HTTPS/mTLS 旁路监听端口（默认 53317）
+    lanTempLocalSendTlsCert?: string; // LocalSend HTTPS 自签证书 PEM（自动生成并持久化）
+    lanTempLocalSendTlsKey?: string; // LocalSend HTTPS 证书私钥 PEM（自动生成并持久化）
+    lanTempLocalSendTlsFingerprint?: string; // LocalSend HTTPS 证书指纹（SHA-256 DER 大写 hex）
     lanTempAutoFinish?: boolean;    // 发送临时文件完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)

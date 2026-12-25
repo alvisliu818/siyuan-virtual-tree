@@ -30,6 +30,180 @@ const RECENT_PEER_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const RECENT_PEER_MAX = 50;
 const RECENT_PEER_NAME_MAX = 80;
 
+// ===== 第三方局域网互传 v2 HTTPS/mTLS 证书身份（参考 LocalSend packages/core/src/crypto/cert.rs） =====
+// 官方客户端默认启用 HTTPS：双方共用同一张 RSA-2048 自签证书既作服务端证书也作客户端证书，
+// 指纹 = SHA-256(DER) 大写十六进制；发现公告 fingerprint 在 HTTPS 模式下换成证书指纹。
+const LS_TLS_CERT_KEY = "lanTempLocalSendTlsCert";
+const LS_TLS_KEY_KEY = "lanTempLocalSendTlsKey";
+const LS_TLS_FP_KEY = "lanTempLocalSendTlsFingerprint";
+const LS_HTTPS_DEFAULT_PORT = 53317;
+let lsIdentityCache: {certPem: string; keyPem: string; fingerprint: string} | null = null;
+let lsHttpsPort = 0;
+let lsHttpsError = "";
+
+function lsDerLength(n: number): Buffer {
+    if (n < 128) return Buffer.from([n]);
+    const bytes: number[] = [];
+    let v = n;
+    while (v > 0) {
+        bytes.unshift(v & 0xff);
+        v = Math.floor(v / 256);
+    }
+    return Buffer.from([0x80 | bytes.length, ...bytes]);
+}
+
+function lsDerTlv(tag: number, content: Buffer): Buffer {
+    return Buffer.concat([Buffer.from([tag]), lsDerLength(content.length), content]);
+}
+
+function lsDerSeq(...items: Buffer[]): Buffer {
+    return lsDerTlv(0x30, Buffer.concat(items));
+}
+
+function lsDerSet(...items: Buffer[]): Buffer {
+    return lsDerTlv(0x31, Buffer.concat(items));
+}
+
+function lsDerOid(raw: Buffer): Buffer {
+    return lsDerTlv(0x06, raw);
+}
+
+function lsDerInteger(raw: Buffer): Buffer {
+    let b = Buffer.from(raw);
+    while (b.length > 1 && b[0] === 0 && (b[1] & 0x80) === 0) b = b.subarray(1);
+    if (b[0] & 0x80) b = Buffer.concat([Buffer.from([0]), b]);
+    return lsDerTlv(0x02, b);
+}
+
+function lsDerAlgId(oid: Buffer): Buffer {
+    return lsDerSeq(lsDerOid(oid), lsDerTlv(0x05, Buffer.alloc(0)));
+}
+
+function lsDerPem(der: Buffer, label: string): string {
+    const b64 = der.toString("base64").match(/.{1,64}/g) || [];
+    return `-----BEGIN ${label}-----\n${b64.join("\n")}\n-----END ${label}-----\n`;
+}
+
+/** 生成一张 LocalSend 兼容的 RSA-2048 自签证书（CN=LocalSend User、1975~4096、无扩展）。 */
+export function generateLocalSendIdentity(): {certPem: string; keyPem: string; fingerprint: string} {
+    const req = getNativeRequire();
+    const crypto = req?.("crypto");
+    if (!crypto) throw new Error("局域网互传 HTTPS 证书生成需要思源桌面端");
+    const {privateKey, publicKey} = crypto.generateKeyPairSync("rsa", {modulusLength: 2048});
+    const spkiDer: Buffer = publicKey.export({type: "spki", format: "der"});
+    const sha256WithRsa = Buffer.from([0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x0b]);
+    const cnOid = Buffer.from([0x55, 0x04, 0x03]);
+    const name = lsDerSeq(lsDerSet(lsDerSeq(lsDerOid(cnOid), lsDerTlv(0x0c, Buffer.from("LocalSend User", "utf8")))));
+    const validity = lsDerSeq(
+        lsDerTlv(0x17, Buffer.from("750101000000Z", "ascii")),
+        lsDerTlv(0x18, Buffer.from("40960101000000Z", "ascii")),
+    );
+    const tbs = lsDerSeq(
+        lsDerTlv(0xa0, lsDerInteger(Buffer.from([2]))),
+        lsDerInteger(crypto.randomBytes(16)),
+        lsDerAlgId(sha256WithRsa),
+        name,
+        validity,
+        name,
+        spkiDer,
+    );
+    const sig: Buffer = crypto.sign("sha256", tbs, privateKey);
+    const certDer = lsDerSeq(tbs, lsDerAlgId(sha256WithRsa), lsDerTlv(0x03, Buffer.concat([Buffer.from([0]), sig])));
+    const keyPem = String(privateKey.export({type: "pkcs8", format: "pem"}));
+    const certPem = lsDerPem(certDer, "CERTIFICATE");
+    const fingerprint = crypto.createHash("sha256").update(certDer).digest("hex").toUpperCase();
+    return {certPem, keyPem, fingerprint};
+}
+
+/** 校验自签证书签名与有效期；成功返回 SHA-256(DER) 大写指纹。 */
+export function verifyLocalSendSelfSignedCert(rawDer: Buffer | Uint8Array): {ok: boolean; fingerprint?: string; error?: string} {
+    try {
+        const req = getNativeRequire();
+        const crypto = req?.("crypto");
+        if (!crypto) return {ok: false, error: "当前环境不支持证书校验"};
+        const cert = new crypto.X509Certificate(Buffer.from(rawDer as any));
+        const from = cert.validFromDate instanceof Date ? cert.validFromDate.getTime() : Date.parse(String(cert.validFrom || ""));
+        const to = cert.validToDate instanceof Date ? cert.validToDate.getTime() : Date.parse(String(cert.validTo || ""));
+        const now = Date.now();
+        if (!Number.isFinite(from) || !Number.isFinite(to) || now < from || now > to) {
+            return {ok: false, error: "证书不在有效期内"};
+        }
+        if (!cert.verify(cert.publicKey)) return {ok: false, error: "证书自签名无效"};
+        const fingerprint = String(cert.fingerprint256 || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+        if (!fingerprint) return {ok: false, error: "无法计算证书指纹"};
+        return {ok: true, fingerprint};
+    } catch (e) {
+        return {ok: false, error: String((e as Error)?.message || e)};
+    }
+}
+
+/** 读取/生成并持久化本机 LocalSend HTTPS 证书身份（配置缺失或损坏时自动重建）。 */
+export function getLocalSendIdentity(plugin?: any): {certPem: string; keyPem: string; fingerprint: string} | null {
+    const pl = plugin || pluginRef;
+    const cfg = pl?.config;
+    if (cfg && typeof cfg === "object") {
+        const certPem = String(cfg[LS_TLS_CERT_KEY] || "").trim();
+        const keyPem = String(cfg[LS_TLS_KEY_KEY] || "").trim();
+        const fp = String(cfg[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+        if (certPem && keyPem && fp) {
+            if (lsIdentityCache && lsIdentityCache.certPem === certPem && lsIdentityCache.keyPem === keyPem) return lsIdentityCache;
+            const req = getNativeRequire();
+            const crypto = req?.("crypto");
+            try {
+                const x509 = new crypto.X509Certificate(certPem);
+                const parsedFp = String(x509.fingerprint256 || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+                if (parsedFp === fp) {
+                    lsIdentityCache = {certPem, keyPem, fingerprint: fp};
+                    return lsIdentityCache;
+                }
+            } catch {
+                // 损坏的证书：回退到重新生成
+            }
+        }
+    }
+    if (!lsIdentityCache) {
+        try {
+            lsIdentityCache = generateLocalSendIdentity();
+        } catch (e) {
+            lsHttpsError = String((e as Error)?.message || e).slice(0, 200);
+            return null;
+        }
+    }
+    if (cfg && typeof cfg === "object") {
+        const changed = String(cfg[LS_TLS_CERT_KEY] || "") !== lsIdentityCache.certPem
+            || String(cfg[LS_TLS_KEY_KEY] || "") !== lsIdentityCache.keyPem
+            || String(cfg[LS_TLS_FP_KEY] || "").toUpperCase() !== lsIdentityCache.fingerprint;
+        cfg[LS_TLS_CERT_KEY] = lsIdentityCache.certPem;
+        cfg[LS_TLS_KEY_KEY] = lsIdentityCache.keyPem;
+        cfg[LS_TLS_FP_KEY] = lsIdentityCache.fingerprint;
+        if (changed) {
+            void import("../utils/config").then(({saveConfig}) => saveConfig(pl, cfg)).catch(() => undefined);
+        }
+    }
+    return lsIdentityCache;
+}
+
+export function resetLocalSendIdentityCacheForTest(): void {
+    lsIdentityCache = null;
+}
+
+/** 由局域网服务端在 LocalSend HTTPS 旁路监听成功后写入/停止时清零。 */
+export function setLocalSendHttpsEndpoint(port: number, error = ""): void {
+    lsHttpsPort = Math.max(0, Math.round(Number(port) || 0));
+    lsHttpsError = String(error || "").slice(0, 200);
+}
+
+export function getLocalSendHttpsEndpoint(): {port: number; error: string} {
+    return {port: lsHttpsPort, error: lsHttpsError};
+}
+
+export function normalizeLocalSendHttpsPort(raw: unknown): number {
+    const n = Math.floor(Number(raw));
+    return Number.isFinite(n) && n >= 1 && n <= 65535 ? n : LS_HTTPS_DEFAULT_PORT;
+}
+
+export {LS_HTTPS_DEFAULT_PORT};
+
 export interface LanDiscoverySettings {
     enabled: boolean;
     port: number;
@@ -476,6 +650,10 @@ export interface LanPeer {
     version?: string;
     /** LocalSend 设备型号（如 Windows / iPhone） */
     deviceModel?: string;
+    /** LocalSend 对端是否启用 HTTPS（mTLS） */
+    tls?: boolean;
+    /** LocalSend 对端 HTTPS 证书指纹（SHA-256 DER 大写十六进制；HTTP 模式无） */
+    certFingerprint?: string;
 }
 
 interface DiscoveryPacket {
@@ -860,14 +1038,26 @@ function localSendAnnouncementPacket(): Uint8Array | null {
     if (pluginRef?.config?.lanTempReceiveEnabled !== true) return null;
     if (pluginRef?.config?.lanTempLocalSendCompat === false) return null;
     const mobile = isMobileFrontend();
+    let port = advertisePort;
+    let protocol: "http" | "https" = "http";
+    let fingerprint = deviceId();
+    if (pluginRef?.config?.lanTempLocalSendHttps !== false && lsHttpsPort > 0) {
+        const identity = getLocalSendIdentity(pluginRef);
+        if (identity) {
+            port = lsHttpsPort;
+            protocol = "https";
+            fingerprint = identity.fingerprint;
+        }
+    }
+    if (!port) return null;
     const payload = JSON.stringify({
         alias: deviceName(),
         version: "2.2",
         deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
         deviceType: mobile ? "mobile" : "desktop",
-        fingerprint: deviceId(),
-        port: advertisePort,
-        protocol: "http",
+        fingerprint,
+        port,
+        protocol,
         download: false,
     });
     return new Uint8Array(new TextEncoder().encode(payload));
@@ -974,8 +1164,11 @@ function parseLocalSendAnnouncement(text: string, address: string): LanPeer | nu
         if (!fingerprint || !port || !addr) return null;
         if (fingerprint === deviceId()) return null;
         const protocol = String(data.protocol || "http").trim().toLowerCase();
-        // 官方客户端默认开启 HTTPS（mTLS/自签证书）；本插件仅实现 HTTP 协议收发，跳过 HTTPS 公告
-        if (protocol !== "http") return null;
+        // 官方客户端默认 HTTPS（mTLS 自签证书），更早客户端为 HTTP；其他协议忽略
+        if (protocol !== "http" && protocol !== "https") return null;
+        const tls = protocol === "https";
+        const ownCertFp = String(pluginRef?.config?.[LS_TLS_FP_KEY] || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+        if (tls && ownCertFp && fingerprint.toUpperCase() === ownCertFp) return null;
         const version = String(data.version || "").trim().slice(0, 24);
         if (version && !/^2(?:\.|$)/.test(version)) return null; // 仅 LocalSend v2 协议
         return {
@@ -992,6 +1185,8 @@ function parseLocalSendAnnouncement(text: string, address: string): LanPeer | nu
             protocol: "localsend",
             version,
             deviceModel: String(data.deviceModel || "").trim().slice(0, 80),
+            tls,
+            certFingerprint: tls ? fingerprint.toUpperCase() : undefined,
         };
     } catch {
         return null;
@@ -1017,6 +1212,16 @@ export function injectLanLocalSendAnnouncementForTest(message: string, address =
     if (!peer) return false;
     localSendPeers.set(peer.deviceId, peer);
     return true;
+}
+
+/** 测试用：返回当前是否会广播 LocalSend 组播公告以及公告正文。 */
+export function buildLocalSendAnnouncementForTest(): string {
+    try {
+        const packet = localSendAnnouncementPacket();
+        return packet ? new TextDecoder().decode(packet) : "";
+    } catch {
+        return "";
+    }
 }
 
 function startLocalSendListener(dgram: any): void {
@@ -1309,6 +1514,10 @@ export function getLanDiscoveryDebug(): Record<string, any> {
         localSendJoined,
         localSendError,
         localSendPeerCount: localSendPeers.size,
+        localSendHttpsActive: lsHttpsPort > 0,
+        localSendHttpsPort: lsHttpsPort,
+        localSendHttpsError: lsHttpsError,
+        localSendCertificateFingerprint: String(pluginRef?.config?.[LS_TLS_FP_KEY] || ""),
         boundMulticastKey,
         peerCount: peers.size,
     };

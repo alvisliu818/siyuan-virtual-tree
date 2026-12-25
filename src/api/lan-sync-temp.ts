@@ -14,7 +14,7 @@ import {isSharedStoragePath, sharedStorageParent} from "../utils/shared-storage-
 import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
-import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl} from "./lan-sync-discovery";
+import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost, formatLanHostForUrl, getLocalSendIdentity, getLocalSendHttpsEndpoint, verifyLocalSendSelfSignedCert} from "./lan-sync-discovery";
 import {recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
@@ -104,16 +104,22 @@ interface LanTempIncomingState extends LanTempTransferView {
     /** LocalSend v2 发送端 info.port / protocol（接收端取消时回 POST /v2/cancel 通知发送端） */
     v2SenderPort?: number;
     v2SenderProtocol?: string;
+    /** HTTPS 模式下发送端证书指纹（取消通知时固定对端证书） */
+    v2SenderFingerprint?: string;
 }
 
 export interface LanTempConnection {
     baseUrl: string;
     token: string;
-    /** 协议：syfe 为插件私有临时传送（默认），localsend 为官方 LocalSend v2 HTTP 协议 */
+    /** 协议：syfe 为插件私有临时传送（默认），localsend 为官方 LocalSend v2 协议 */
     protocol?: "syfe" | "localsend";
     /** 对端开启接收 PIN 时携带（参考 LocalSend pin 查询参数） */
     pin?: string;
     pinRequired?: boolean;
+    /** LocalSend HTTPS 对端证书指纹（SHA-256 DER 大写十六进制；发现或 ping 获得后固定） */
+    fingerprint?: string;
+    /** 是否以 HTTPS（mTLS）访问对端；缺省按 baseUrl 协议判断 */
+    tls?: boolean;
 }
 
 export interface LanTempSendProgress {
@@ -1101,8 +1107,15 @@ function notifyLocalSendSenderCancel(state: LanTempIncomingState): void {
     const port = Number(state.v2SenderPort) || 0;
     const protocol = String(state.v2SenderProtocol || "http").toLowerCase();
     const host = String(state.senderAddress || "").trim();
-    if (!port || protocol !== "http" || !host) return;
-    const url = `http://${formatLanHostForUrl(host)}:${port}/api/localsend/v2/cancel?sessionId=${encodeURIComponent(state.id)}`;
+    if (!port || !host || (protocol !== "http" && protocol !== "https")) return;
+    const pathQuery = `/api/localsend/v2/cancel?sessionId=${encodeURIComponent(state.id)}`;
+    if (protocol === "https") {
+        const base = `https://${formatLanHostForUrl(host)}:${port}`;
+        void localSendRawRequest(base, pathQuery, "POST", {}, null, 4000, undefined, state.v2SenderFingerprint)
+            .catch(() => { /* 对端已离线时忽略取消通知失败 */ });
+        return;
+    }
+    const url = `http://${formatLanHostForUrl(host)}:${port}${pathQuery}`;
     void localHttp(url, "POST", {}, null, 4000).catch(() => { /* 对端已离线时忽略取消通知失败 */ });
 }
 
@@ -1539,16 +1552,18 @@ export async function handleLanTempRequest(
 
 // ===== LocalSend v2 协议兼容接收端（参考 LocalSend packages/core/src/http/server/v2.rs） =====
 // 复用现有临时接收状态机：prepare-upload 生成 pending 记录 → 面板确认/自动接收 → upload 原始二进制流
-// 直接落到现有分段/校验/历史/目录逻辑；不实现 LocalSend 的 download/Web Share 与 HTTPS。
+// 直接落到现有分段/校验/历史/目录逻辑；不实现 LocalSend 的 download/Web Share；
+// HTTPS 版本走独立 mTLS 旁路（requestCert + 自签证书校验 + 发现公告指纹固定）。
 
-function localSendDeviceInfo(plugin: any): Record<string, any> {
+function localSendDeviceInfo(plugin: any, tls = false): Record<string, any> {
     const mobile = isMobileFrontend();
+    const identity = tls ? getLocalSendIdentity(plugin) : null;
     return {
         alias: lanDeviceDisplayName(plugin),
         version: "2.2",
         deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
         deviceType: mobile ? "mobile" : "desktop",
-        fingerprint: lanLocalDeviceId(),
+        fingerprint: identity?.fingerprint || lanLocalDeviceId(),
         download: false,
     };
 }
@@ -1694,7 +1709,7 @@ export async function handleLocalSendRequest(
     pruneTempIncoming();
 
     if (method === "GET" && (pathname === "/api/localsend/v1/info" || pathname === "/api/localsend/v2/info")) {
-        json(res, 200, localSendDeviceInfo(plugin));
+        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
         return;
     }
 
@@ -1702,7 +1717,7 @@ export async function handleLocalSendRequest(
         let body: any = {};
         try { body = await readTempBody(req); } catch { body = {}; }
         recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: String(body?.fingerprint || "")});
-        json(res, 200, localSendDeviceInfo(plugin));
+        json(res, 200, localSendDeviceInfo(plugin, req?.socket?.__syfeTlsVerified === true));
         return;
     }
 
@@ -1777,7 +1792,8 @@ export async function handleLocalSendRequest(
             json(res, 500, {error: (e as Error)?.message || String(e)});
             return;
         }
-        const senderId = String(info?.fingerprint || "").slice(0, 120) || remoteAddr;
+        const tlsPeerFp = req?.socket?.__syfeTlsVerified === true ? String(req.socket.__syfeTlsPeerFp || "").toUpperCase() : "";
+        const senderId = String(tlsPeerFp || info?.fingerprint || "").slice(0, 120) || remoteAddr;
         const state: LanTempIncomingState = {
             id: sessionId,
             senderId,
@@ -1805,7 +1821,8 @@ export async function handleLocalSendRequest(
             v2Tokens: {},
             v2Mode: true,
             v2SenderPort: Math.max(0, Number(info?.port) || 0),
-            v2SenderProtocol: String(info?.protocol || "http").toLowerCase(),
+            v2SenderProtocol: req?.socket?.__syfeTlsVerified === true ? "https" : String(info?.protocol || "http").toLowerCase(),
+            v2SenderFingerprint: tlsPeerFp || undefined,
         };
         incomingTransfers.set(sessionId, state);
         if (lanTempShouldAutoAccept(plugin, senderId)) {
@@ -2389,24 +2406,116 @@ function localSendParseJson(bytes: Buffer | Uint8Array): any {
     }
 }
 
-function localSendRequestOptions(baseUrl: string): {reqMod: any; hostname: string; port: number} {
-    const reqMod = getNativeRequire()?.("http");
-    if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
+interface LocalSendEndpointInfo {
+    baseUrl: string;
+    hostname: string;
+    port: number;
+    tls: boolean;
+}
+
+function localSendEndpointInfo(baseUrl: string): LocalSendEndpointInfo {
+    const req = getNativeRequire();
+    if (!req?.("http")) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
     let url: URL;
     try {
         url = new URL(baseUrl);
     } catch {
         throw new Error("无法识别目标地址");
     }
-    if (url.protocol !== "http:") {
-        throw new Error("暂不支持 HTTPS 加密的第三方互传 v2 目标；请在对方客户端关闭 HTTPS 加密后重试");
-    }
+    const protocol = url.protocol.toLowerCase();
+    if (protocol !== "http:" && protocol !== "https:") throw new Error("无法识别目标地址");
     const hostname = url.hostname.replace(/^\[|\]$/g, "");
-    return {reqMod, hostname, port: Number(url.port) || 80};
+    if (!hostname) throw new Error("无法识别目标地址");
+    const tls = protocol === "https:";
+    const port = Number(url.port) || (tls ? 443 : 80);
+    return {baseUrl: `${protocol}//${url.hostname}:${port}`, hostname, port, tls};
 }
 
-/** 无流式请求体的 LocalSend v2 HTTP 请求（支持 AbortSignal；不经过 private 临时令牌）。 */
-function localSendRawRequest(
+/** 与 LocalSend 客户端一致：先以本机自签证书（同时作客户端证书）完成 mTLS 握手，
+ *  在发送任何 HTTP 字节前校验对端自签证书签名/有效期，并按发现公告的指纹 pin。 */
+function openLocalSendTlsSocket(
+    ep: LocalSendEndpointInfo,
+    expectedFingerprint: string | undefined,
+    timeoutMs: number,
+    signal?: AbortSignal,
+): Promise<{socket: any; fingerprint: string}> {
+    const nodeReq = getNativeRequire();
+    const tlsMod = nodeReq?.("tls");
+    if (!tlsMod) return Promise.reject(new Error("第三方互传 HTTPS 需要思源桌面端"));
+    const identity = getLocalSendIdentity((globalThis as any)?.syfePlugin);
+    if (!identity) return Promise.reject(new Error("无法读取本机局域网互传 HTTPS 证书"));
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        let socket: any = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const onAbort = (): void => fail(localSendAbortError());
+        const cleanup = (): void => {
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+            }
+            signal?.removeEventListener("abort", onAbort);
+        };
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            fn();
+        };
+        const fail = (err: unknown): void => {
+            finish(() => reject(err instanceof Error ? err : new Error(String(err))));
+            try { socket?.destroy(); } catch { /* 忽略 */ }
+        };
+        if (signal?.aborted) {
+            fail(localSendAbortError());
+            return;
+        }
+        signal?.addEventListener("abort", onAbort, {once: true});
+        timer = setTimeout(() => {
+            const err: any = new Error("TLS 握手超时");
+            err.name = "TimeoutError";
+            fail(err);
+        }, Math.max(1000, timeoutMs));
+        try {
+            socket = tlsMod.connect({
+                host: ep.hostname,
+                port: ep.port,
+                key: identity.keyPem,
+                cert: identity.certPem,
+                rejectUnauthorized: false,
+                minVersion: "TLSv1.2",
+            });
+        } catch (e) {
+            fail(e);
+            return;
+        }
+        socket.once("error", (e: any) => fail(e));
+        socket.once("secureConnect", () => {
+            if (settled) return;
+            try {
+                const peer = socket.getPeerCertificate?.(true);
+                if (!peer?.raw) throw new Error("对方未提供 TLS 证书");
+                const checked = verifyLocalSendSelfSignedCert(peer.raw);
+                if (!checked.ok || !checked.fingerprint) throw new Error(`对方证书无效：${checked.error || "未知原因"}`);
+                const verifiedFingerprint = checked.fingerprint;
+                const expected = String(expectedFingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
+                if (expected && expected !== verifiedFingerprint) throw new Error("对方证书指纹不匹配");
+                finish(() => resolve({socket: socket, fingerprint: verifiedFingerprint}));
+                // 交由 HTTP 客户端接管后保持一个空错误监听，避免延时错误触发未捕获异常
+                socket.on("error", () => undefined);
+            } catch (e) {
+                fail(e);
+            }
+        });
+    });
+}
+
+function localSendHostHeader(ep: LocalSendEndpointInfo): string {
+    return `${ep.hostname.includes(":") ? `[${ep.hostname}]` : ep.hostname}:${ep.port}`;
+}
+
+/** 无流式请求体的 LocalSend v2 HTTP(S) 请求（支持 AbortSignal；不经过 private 临时令牌）。 */
+async function localSendRawRequest(
     baseUrl: string,
     pathQuery: string,
     method: "GET" | "POST",
@@ -2414,27 +2523,34 @@ function localSendRawRequest(
     body: string | null,
     timeoutMs: number,
     signal?: AbortSignal,
-): Promise<{status: number; bytes: Buffer}> {
-    return new Promise((resolve, reject) => {
-        let reqMod: any;
-        let hostname = "";
-        let port = 80;
-        try {
-            const opts = localSendRequestOptions(baseUrl);
-            reqMod = opts.reqMod;
-            hostname = opts.hostname;
-            port = opts.port;
-        } catch (e) {
-            reject(e instanceof Error ? e : new Error(String(e)));
-            return;
+    expectedFingerprint?: string,
+): Promise<{status: number; bytes: Buffer; fingerprint?: string}> {
+    const ep = localSendEndpointInfo(baseUrl);
+    const reqMod = getNativeRequire()?.("http");
+    if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
+    const payload = body == null ? null : Buffer.from(body, "utf8");
+    const reqHeaders: Record<string, string | number> = {...headers};
+    if (payload) reqHeaders["Content-Length"] = payload.length;
+    else if (method === "POST") reqHeaders["Content-Length"] = 0;
+    let tlsSocket: any = null;
+    let tlsFingerprint = "";
+    if (ep.tls) {
+        const opened = await openLocalSendTlsSocket(ep, expectedFingerprint, Math.min(Math.max(1000, timeoutMs), 12000), signal);
+        tlsSocket = opened.socket;
+        tlsFingerprint = opened.fingerprint;
+        if (signal?.aborted) {
+            try { tlsSocket.destroy(); } catch { /* 忽略 */ }
+            throw localSendAbortError();
         }
-        const payload = body == null ? null : Buffer.from(body, "utf8");
-        const reqHeaders: Record<string, string | number> = {...headers};
-        if (payload) reqHeaders["Content-Length"] = payload.length;
-        else if (method === "POST") reqHeaders["Content-Length"] = 0;
+    }
+    return await new Promise((resolve, reject) => {
         let settled = false;
         let timer: ReturnType<typeof setTimeout> | null = null;
         let req: any = null;
+        const destroyTls = (): void => {
+            if (!tlsSocket) return;
+            try { tlsSocket.destroy(); } catch { /* 忽略 */ }
+        };
         const cleanup = (): void => {
             if (timer) {
                 clearTimeout(timer);
@@ -2451,27 +2567,40 @@ function localSendRawRequest(
         const onAbort = (): void => {
             finish(() => reject(localSendAbortError()));
             try { req?.destroy(); } catch { /* 忽略 */ }
+            destroyTls();
         };
         try {
-            req = reqMod.request({
-                hostname,
-                port,
+            const options: any = {
+                host: ep.hostname,
+                port: ep.port,
                 path: pathQuery,
                 method,
-                headers: reqHeaders,
-            }, (res: any) => {
+                headers: ep.tls ? {...reqHeaders, Host: localSendHostHeader(ep), Connection: "close"} : reqHeaders,
+            };
+            if (ep.tls) options.createConnection = () => tlsSocket;
+            req = reqMod.request(options, (res: any) => {
                 const chunks: Buffer[] = [];
                 res.on("data", (c: Buffer) => chunks.push(c));
-                res.on("end", () => finish(() => resolve({status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)})));
-                res.on("error", (e: Error) => finish(() => reject(e)));
+                res.on("end", () => {
+                    const out: {status: number; bytes: Buffer; fingerprint?: string} = {status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)};
+                    if (ep.tls) out.fingerprint = tlsFingerprint;
+                    finish(() => resolve(out));
+                    destroyTls();
+                });
+                res.on("error", (e: Error) => {
+                    finish(() => reject(e));
+                    destroyTls();
+                });
             });
         } catch (e) {
+            destroyTls();
             reject(e instanceof Error ? e : new Error(String(e)));
             return;
         }
         req.on("error", (e: Error) => {
             if (signal?.aborted) finish(() => reject(localSendAbortError()));
             else finish(() => reject(e));
+            destroyTls();
         });
         timer = setTimeout(() => {
             finish(() => {
@@ -2480,6 +2609,7 @@ function localSendRawRequest(
                 reject(err);
             });
             try { req.destroy(); } catch { /* 忽略 */ }
+            destroyTls();
         }, Math.max(1000, timeoutMs));
         if (signal) {
             if (signal.aborted) {
@@ -2493,36 +2623,40 @@ function localSendRawRequest(
             req.end();
         } catch (e) {
             finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+            destroyTls();
         }
     });
 }
 
 /** 流式上传文件到 LocalSend v2 upload 端点：按 4MB 读取、应用全局限速，不把整文件读进内存。 */
-function localSendUploadFile(
+async function localSendUploadFile(
     baseUrl: string,
     pathQuery: string,
     absPath: string,
     size: number,
-    opts: {signal?: AbortSignal; onBytes?: (n: number) => void},
+    opts: {signal?: AbortSignal; onBytes?: (n: number) => void; expectedFingerprint?: string},
 ): Promise<{status: number; bytes: Buffer}> {
-    return new Promise((resolve, reject) => {
-        let reqMod: any;
-        let hostname = "";
-        let port = 80;
-        let fs: any;
-        try {
-            const fo = localSendRequestOptions(baseUrl);
-            reqMod = fo.reqMod;
-            hostname = fo.hostname;
-            port = fo.port;
-            fs = readNodeFs().fs;
-        } catch (e) {
-            reject(e instanceof Error ? e : new Error(String(e)));
-            return;
+    const ep = localSendEndpointInfo(baseUrl);
+    const reqMod = getNativeRequire()?.("http");
+    if (!reqMod) throw new Error("第三方互传 v2 直连发送需要思源桌面端");
+    const {fs} = readNodeFs();
+    const signal = opts.signal;
+    let tlsSocket: any = null;
+    if (ep.tls) {
+        const opened = await openLocalSendTlsSocket(ep, opts.expectedFingerprint, 12000, signal);
+        tlsSocket = opened.socket;
+        if (signal?.aborted) {
+            try { tlsSocket.destroy(); } catch { /* 忽略 */ }
+            throw localSendAbortError();
         }
-        const signal = opts.signal;
+    }
+    return await new Promise((resolve, reject) => {
         let settled = false;
         let req: any = null;
+        const destroyTls = (): void => {
+            if (!tlsSocket) return;
+            try { tlsSocket.destroy(); } catch { /* 忽略 */ }
+        };
         const cleanup = (): void => {
             signal?.removeEventListener("abort", onAbort);
         };
@@ -2535,30 +2669,46 @@ function localSendUploadFile(
         const onAbort = (): void => {
             finish(() => reject(localSendAbortError()));
             try { req?.destroy(); } catch { /* 忽略 */ }
+            destroyTls();
         };
         try {
-            req = reqMod.request({
-                hostname,
-                port,
+            const headers: Record<string, string> = {
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(Math.max(0, size)),
+            };
+            if (ep.tls) {
+                headers.Host = localSendHostHeader(ep);
+                headers.Connection = "close";
+            }
+            const options: any = {
+                host: ep.hostname,
+                port: ep.port,
                 path: pathQuery,
                 method: "POST",
-                headers: {
-                    "Content-Type": "application/octet-stream",
-                    "Content-Length": String(Math.max(0, size)),
-                },
-            }, (res: any) => {
+                headers,
+            };
+            if (ep.tls) options.createConnection = () => tlsSocket;
+            req = reqMod.request(options, (res: any) => {
                 const chunks: Buffer[] = [];
                 res.on("data", (c: Buffer) => chunks.push(c));
-                res.on("end", () => finish(() => resolve({status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)})));
-                res.on("error", (e: Error) => finish(() => reject(e)));
+                res.on("end", () => {
+                    finish(() => resolve({status: Number(res.statusCode) || 0, bytes: Buffer.concat(chunks)}));
+                    destroyTls();
+                });
+                res.on("error", (e: Error) => {
+                    finish(() => reject(e));
+                    destroyTls();
+                });
             });
         } catch (e) {
+            destroyTls();
             reject(e instanceof Error ? e : new Error(String(e)));
             return;
         }
         req.on("error", (e: Error) => {
             if (signal?.aborted) finish(() => reject(localSendAbortError()));
             else finish(() => reject(e));
+            destroyTls();
         });
         if (signal) {
             if (signal.aborted) {
@@ -2601,6 +2751,7 @@ function localSendUploadFile(
                 req.end();
             } catch (e) {
                 try { req.destroy(); } catch { /* 忽略 */ }
+                destroyTls();
                 finish(() => reject(e instanceof Error ? e : new Error(String(e))));
             }
         })();
@@ -2656,11 +2807,12 @@ function localSendHttpError(phase: "ping" | "prepare" | "upload", status: number
     return err;
 }
 
-/** 探测 LocalSend v2 HTTP 接收端信息（GET /api/localsend/v2/info）。 */
+/** 探测 LocalSend v2 接收端信息（GET /api/localsend/v2/info；http/https 均可）。 */
 export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): Promise<any> {
     const base = normalizeLocalSendBase(baseUrl);
     if (!base) throw new Error("无法识别第三方互传地址");
-    let resp: {status: number; bytes: Buffer};
+    const ep = localSendEndpointInfo(base);
+    let resp: {status: number; bytes: Buffer; fingerprint?: string};
     try {
         resp = await localSendRawRequest(base, "/api/localsend/v2/info", "GET", {Accept: "application/json"}, null, timeoutMs);
     } catch (e) {
@@ -2676,10 +2828,11 @@ export async function lanTempLocalSendPing(baseUrl: string, timeoutMs = 6000): P
         ok: true,
         protocol: "localsend",
         name: String(data.alias || "局域网互传设备"),
-        fingerprint: String(data.fingerprint || ""),
+        fingerprint: ep.tls ? String(resp.fingerprint || data.fingerprint || "") : String(data.fingerprint || ""),
         version: String(data.version || ""),
         deviceModel: String(data.deviceModel || ""),
         deviceType: String(data.deviceType || ""),
+        tls: ep.tls,
         baseUrl: base,
     };
 }
@@ -2729,8 +2882,9 @@ async function lanTempLocalSendSendPaths(
     };
     const base = normalizeLocalSendBase(conn.baseUrl);
     if (!base) throw new Error("无法识别第三方互传目标地址");
-    // 提前校验协议（https 给出明确提示，避免扫描后才发现不支持）
-    localSendRequestOptions(base);
+    // 提前校验协议（http/https 均支持；https 需要桌面端证书身份）
+    localSendEndpointInfo(base);
+    const expectedFp = String(conn.fingerprint || "").replace(/[^0-9a-f]/gi, "").toUpperCase();
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
@@ -2776,14 +2930,16 @@ async function lanTempLocalSendSendPaths(
         else outerSignal.addEventListener("abort", onOuterAbort, {once: true});
     }
     const pin = normalizeLanTempPin(opts.pin ?? conn.pin) || undefined;
+    const httpsEndpoint = getLocalSendHttpsEndpoint();
+    const httpsIdentity = httpsEndpoint.port > 0 ? getLocalSendIdentity(sendPlugin) : null;
     const info = {
         alias: lanDeviceDisplayName(sendPlugin),
         version: LOCALSEND_PROTOCOL_VERSION,
         deviceModel: isMobileFrontend() ? "SiYuan Mobile" : "SiYuan Desktop",
         deviceType: isMobileFrontend() ? "mobile" : "desktop",
-        fingerprint: lanLocalDeviceId(),
-        port: Math.max(1, Number(configOf(sendPlugin)?.lanSyncPort) || 39099),
-        protocol: "http",
+        fingerprint: httpsIdentity?.fingerprint || lanLocalDeviceId(),
+        port: httpsIdentity ? httpsEndpoint.port : Math.max(1, Number(configOf(sendPlugin)?.lanSyncPort) || 39099),
+        protocol: httpsIdentity ? "https" : "http",
         download: false,
     };
     const fileIds: string[] = [];
@@ -2825,6 +2981,7 @@ async function lanTempLocalSendSendPaths(
                 JSON.stringify({info, files: filesDto}),
                 waitMs,
                 sessionController.signal,
+                expectedFp,
             );
         } catch (e) {
             if (outerSignal?.aborted) throw localSendAbortError();
@@ -2895,6 +3052,7 @@ async function lanTempLocalSendSendPaths(
             try {
                 uploadResp = await localSendUploadFile(base, "/api/localsend/v2/upload?" + qs, entry.absPath, entry.size, {
                     signal: sessionController.signal,
+                    expectedFingerprint: expectedFp,
                     onBytes: (n) => {
                         fileBytesSent = Math.min(entry.size, fileBytesSent + Math.max(0, Number(n) || 0));
                         report({
@@ -2940,7 +3098,7 @@ async function lanTempLocalSendSendPaths(
     } catch (e) {
         if (sessionId) {
             try {
-                await localSendRawRequest(base, `/api/localsend/v2/cancel?sessionId=${encodeURIComponent(sessionId)}`, "POST", {}, null, 4000);
+                await localSendRawRequest(base, `/api/localsend/v2/cancel?sessionId=${encodeURIComponent(sessionId)}`, "POST", {}, null, 4000, undefined, expectedFp);
             } catch { /* 对端可能已离线，忽略取消通知失败 */ }
         }
         if (remoteCancelled) throw new Error("对方已取消接收");

@@ -374,7 +374,7 @@ import {buildLanSyncFileIndex, loadLanSyncFileIndex, buildLanSyncFileDetail, lis
 import {refreshLanFolderHealth} from "./api/lan-sync-health";
 import {getLanTransferStatsSnapshot, resetLanTransferStats, recordLanTransfer, noteLanTransferRequest, formatLanByteSize, formatLanTransferRate, formatLanTransferSummary, formatLanTransferStatsDetail, getLanRuntimeStatusSnapshot, formatLanRuntimeStatusDetail, formatLanRuntimeUptime, getLanConnectionServiceStatus, formatLanServerStatusDetail, restoreLanConnectionServiceStatusForTest, resetLanConnectionServiceStatusForTest, noteLanServerStarting, noteLanServerListening, noteLanServerFailed, noteLanServerStopped, noteLanServerError, noteLanDialAttempt, getLanDialStatuses, resetLanDialStatuses, formatLanDialStatusSummary, formatLanDialStatusDetail, normalizeLanDialTarget, noteLanSystemError, getLanSystemErrors, getLanSystemErrorCount, clearLanSystemErrors, restoreLanSystemErrorsForTest, resetLanSystemErrorsForTest, formatLanSystemErrorLine, formatLanSystemErrorDetail} from "./api/lan-sync-stats";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
-import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest} from "./api/lan-sync-discovery";
+import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanDiscoveryMulticastAddr, resolveLanDiscoverySettings, resolveLanDiscoveryPeerAddress, formatLanHostForUrl, listLanPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost, resolveLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryChannelCount, formatLanDiscoveryErrors, injectLanLocalSendAnnouncementForTest, buildLocalSendAnnouncementForTest, generateLocalSendIdentity, verifyLocalSendSelfSignedCert, getLocalSendIdentity, resetLocalSendIdentityCacheForTest, getLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort, LS_HTTPS_DEFAULT_PORT} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, describeLanWatcherIssue, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions, formatLanRunDecision, getLanRunConditionAllow, getLanRunConditionSkip} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
@@ -2308,6 +2308,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
     private lanTempLocalSendCompatInput?: HTMLInputElement;
+    private lanTempLocalSendHttpsInput?: HTMLInputElement;
+    private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
@@ -12709,7 +12711,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         const tok = String(token || "").trim();
         let conn: LanTempConnection | null = null;
         if (!tok) {
-            // 空令牌优先按 LocalSend v2 地址解析（默认端口 53317，保留 https 以给出明确不支持提示）
+            // 空令牌优先按 LocalSend v2 地址解析（默认端口 53317；http/https 均走对应协议与证书校验）
             const ls = parseLanTempLocalSendAddress(baseUrl);
             if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
         }
@@ -12743,17 +12745,58 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     /** 测试用：带 AbortSignal/PIN 的临时发送入口（私有或 LocalSend v2 均可，空令牌按 LocalSend 处理）。 */
-    async lanTempSendWithSignalForTest(baseUrl: string, token: string, paths: string[], opts?: {signal?: AbortSignal; pin?: string; message?: string}): Promise<any> {
+    async lanTempSendWithSignalForTest(baseUrl: string, token: string, paths: string[], opts?: {signal?: AbortSignal; pin?: string; message?: string; fingerprint?: string; tls?: boolean; waitTimeoutMs?: number}): Promise<any> {
         const tok = String(token || "").trim();
         let conn: LanTempConnection | null = null;
         if (!tok) {
             const ls = parseLanTempLocalSendAddress(baseUrl);
-            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend"};
+            if (ls) conn = {baseUrl: ls.baseUrl, token: "", protocol: "localsend", fingerprint: opts?.fingerprint, tls: opts?.tls};
         }
         if (!conn) conn = parseLanTempConnectionString(baseUrl, tok);
         if (!conn) throw new Error("无法识别临时传送地址");
         if (!tok && !conn.token) conn.protocol = "localsend";
-        return await lanTempSendPaths(conn, paths, {message: opts?.message, signal: opts?.signal, pin: opts?.pin});
+        return await lanTempSendPaths(conn, paths, {message: opts?.message, signal: opts?.signal, pin: opts?.pin, waitTimeoutMs: opts?.waitTimeoutMs});
+    }
+
+    /** 测试用：读取/生成当前 LocalSend HTTPS 证书身份（写入配置）。 */
+    localSendGetIdentityForTest(): any {
+        return getLocalSendIdentity(this as any);
+    }
+
+    generateLocalSendIdentityForTest(): any {
+        return generateLocalSendIdentity();
+    }
+
+    resetLocalSendIdentityCacheForTest(): void {
+        resetLocalSendIdentityCacheForTest();
+    }
+
+    /** 测试用：校验自签证书（PEM 或 DER base64），返回 {ok,fingerprint,error}。 */
+    verifyLocalSendCertForTest(certPemOrBase64: string): any {
+        try {
+            const b64 = String(certPemOrBase64 || "").replace(/-----[^-]+-----/g, "").replace(/\s+/g, "");
+            const bin = atob(b64);
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            return verifyLocalSendSelfSignedCert(bytes);
+        } catch (e) {
+            return {ok: false, error: String((e as Error)?.message || e)};
+        }
+    }
+
+    localSendHttpsStatusForTest(): any {
+        const endpoint = getLocalSendHttpsEndpoint();
+        return {
+            ...endpoint,
+            https: this.config?.lanTempLocalSendHttps !== false,
+            configuredPort: normalizeLocalSendHttpsPort(this.config?.lanTempLocalSendHttpsPort),
+            certificateFingerprint: String(this.config?.lanTempLocalSendTlsFingerprint || ""),
+            defaultPort: LS_HTTPS_DEFAULT_PORT,
+        };
+    }
+
+    buildLocalSendAnnouncementForTest(): string {
+        return buildLocalSendAnnouncementForTest();
     }
 
     /** 测试用：重启/停止局域网发现（验证 LocalSend 组播监听启停与调试快照）。 */
@@ -19473,6 +19516,19 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (!isMobileFrontend()) {
             // v2 兼容接收需要电脑端插件内置 HTTP 服务监听端口；手机端没有 Node 监听，由电脑端经设备隧道转发临时传送，故只在电脑端显示该开关
             addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供 /api/localsend/v1|v2/info、/v2/register、/v2/prepare-upload、/v2/upload、/v2/cancel，支持该协议的第三方客户端可直接发送文件到本机（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史）", this.lanTempLocalSendCompatInput);
+
+            this.lanTempLocalSendHttpsInput = document.createElement("input");
+            this.lanTempLocalSendHttpsInput.id = "syfe-ls-settings-temp-localsend-https";
+            this.lanTempLocalSendHttpsInput.type = "checkbox";
+            this.lanTempLocalSendHttpsInput.className = "b3-switch";
+            addRow("lanSync", "第三方局域网互传 HTTPS（mTLS）", "默认开启：按官方客户端默认协议启动独立 HTTPS 旁路服务（自签 RSA-2048 证书同时作服务端/客户端证书，强制校验对端证书与有效期，发送时按发现公告证书指纹固定）；端口被占用时自动回退 HTTP 公告，不影响主局域网服务", this.lanTempLocalSendHttpsInput);
+
+            this.lanTempLocalSendHttpsPortInput = document.createElement("input");
+            this.lanTempLocalSendHttpsPortInput.id = "syfe-ls-settings-temp-localsend-https-port";
+            this.lanTempLocalSendHttpsPortInput.className = "b3-text-field";
+            this.lanTempLocalSendHttpsPortInput.type = "text";
+            this.lanTempLocalSendHttpsPortInput.placeholder = String(LS_HTTPS_DEFAULT_PORT);
+            addRow("lanSync", "第三方局域网互传 HTTPS 端口", "默认 53317（与官方客户端组播发现端口一致）；修改后保存设置会自动重启局域网服务端与 HTTPS 旁路", this.lanTempLocalSendHttpsPortInput);
         }
 
         this.lanTempAutoFinishInput = document.createElement("input");
@@ -20543,6 +20599,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
         if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
+        if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
+        if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
@@ -21410,6 +21468,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
             lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
+        lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,
+        lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,

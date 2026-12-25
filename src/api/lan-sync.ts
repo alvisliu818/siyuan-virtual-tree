@@ -48,7 +48,7 @@ import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
 import {deleteToTrash} from "../utils/trash";
-import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId} from "./lan-sync-discovery";
+import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
 import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
@@ -1911,6 +1911,8 @@ function buildLanRuleAllow(includeRules: string, excludeRules: string, ignoreSyn
 // ===== 服务端 =====
 
 let server: any = null;
+let localSendHttpsServer: any = null;
+let localSendHttpsPort = 0;
 let serverPort = 0;
 let serverListenHost = "";
 let serverToken = "";
@@ -4682,6 +4684,119 @@ export async function startLanSyncServer(plugin: PluginWithConfig): Promise<void
     return serverStartPromise;
 }
 
+/** 关闭 LocalSend HTTPS/mTLS 旁路服务（与主 HTTP 服务同生命周期）。 */
+function stopLocalSendHttpsServer(): void {
+    if (localSendHttpsServer) {
+        try { localSendHttpsServer.close(); } catch { /* 忽略 */ }
+        localSendHttpsServer = null;
+    }
+    localSendHttpsPort = 0;
+    try { setLocalSendHttpsEndpoint(0, ""); } catch { /* 忽略 */ }
+}
+
+/** 启动 LocalSend v2 HTTPS/mTLS 旁路服务：官方客户端默认 HTTPS，强制客户端证书并校验自签/有效期。
+ *  端口被占用等失败不阻断主局域网服务，仅记录错误并回退 HTTP 组播公告。 */
+async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, listenHost: string): Promise<void> {
+    stopLocalSendHttpsServer();
+    if (plugin.config?.lanTempLocalSendHttps === false) {
+        setLocalSendHttpsEndpoint(0, "");
+        return;
+    }
+    const port = normalizeLocalSendHttpsPort(plugin.config?.lanTempLocalSendHttpsPort);
+    const identity = getLocalSendIdentity(plugin);
+    if (!identity?.certPem || !identity?.keyPem || !identity?.fingerprint) {
+        setLocalSendHttpsEndpoint(0, "局域网互传 HTTPS 证书不可用");
+        recordLanVerbose("server", "局域网互传 HTTPS 旁路未启动: 证书不可用");
+        return;
+    }
+    const https = nreq("https");
+    if (!https?.createServer) {
+        setLocalSendHttpsEndpoint(0, "当前环境不支持 HTTPS");
+        return;
+    }
+    let srv: any;
+    try {
+        srv = https.createServer({
+            key: identity.keyPem,
+            cert: identity.certPem,
+            requestCert: true,
+            rejectUnauthorized: false,
+            minVersion: "TLSv1.2",
+        }, (req: any, res: any) => {
+            if (req?.socket?.__syfeTlsVerified !== true) {
+                try { res.writeHead(403, {"Content-Type": "application/json"}); res.end(JSON.stringify({error: "需要有效的客户端证书"})); } catch { /* 忽略 */ }
+                try { req?.socket?.destroy?.(); } catch { /* 忽略 */ }
+                return;
+            }
+            const url = String(req.url || "");
+            const pathname = url.split("?")[0];
+            if (!pathname.startsWith("/api/localsend/")) {
+                json(res, 404, {error: "not found"});
+                return;
+            }
+            const query = new URLSearchParams(url.split("?")[1] || "");
+            void handleLocalSendRequest(plugin, req, res, pathname, query, {json}).catch((e: any) => {
+                try { json(res, 500, {error: String(e?.message || e)}); } catch { /* 响应已发出 */ }
+            });
+        });
+    } catch (e) {
+        const msg = String((e as Error)?.message || e).slice(0, 200);
+        setLocalSendHttpsEndpoint(0, msg);
+        recordLanVerbose("server", `局域网互传 HTTPS 旁路创建失败: ${msg}`);
+        return;
+    }
+    srv.on("secureConnection", (socket: any) => {
+        try {
+            const peerRaw = socket.getPeerCertificate?.(true)?.raw;
+            if (!peerRaw) {
+                socket.destroy();
+                return;
+            }
+            const checked = verifyLocalSendSelfSignedCert(peerRaw);
+            if (!checked.ok || !checked.fingerprint) {
+                socket.destroy();
+                return;
+            }
+            socket.__syfeTlsVerified = true;
+            socket.__syfeTlsPeerFp = checked.fingerprint;
+        } catch {
+            try { socket?.destroy?.(); } catch { /* 忽略 */ }
+        }
+    });
+    srv.on("tlsClientError", (_err: any, socket: any) => {
+        try { socket?.destroy?.(); } catch { /* 忽略 */ }
+    });
+    const listening = await new Promise<boolean>((resolve) => {
+        let done = false;
+        const finish = (ok: boolean, err?: any): void => {
+            if (done) return;
+            done = true;
+            if (ok) {
+                resolve(true);
+                return;
+            }
+            setLocalSendHttpsEndpoint(0, String(err?.message || err).slice(0, 200));
+            recordLanVerbose("server", `局域网互传 HTTPS 旁路启动失败: ${err?.message || err}`);
+            try { srv.close?.(); } catch { /* 忽略 */ }
+            resolve(false);
+        };
+        srv.once("error", (e: any) => finish(false, e));
+        try {
+            srv.listen(port, listenHost, () => finish(true));
+        } catch (e) {
+            finish(false, e);
+        }
+    });
+    if (!listening) return;
+    localSendHttpsServer = srv;
+    localSendHttpsPort = port;
+    setLocalSendHttpsEndpoint(port, "");
+    srv.on("error", (e: any) => {
+        try { setLocalSendHttpsEndpoint(localSendHttpsPort, `HTTPS 端口 ${localSendHttpsPort}: ${e?.message || e}`); } catch { /* 忽略 */ }
+    });
+    recordLanVerbose("server", `局域网互传 HTTPS 旁路已启动 端口 ${port}`, {fingerprint: identity.fingerprint});
+}
+
 async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     if (!isNativeFsAvailable()) {
         throw new Error("局域网同步需要思源桌面端");
@@ -4774,6 +4889,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
     // 重启服务端 = 新实例,旧版本号不能复用;对端看到 instance 变化会重新比对一轮
     serverInstanceId = "srv" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
     rootRevisions.clear();
+    await startLocalSendHttpsServer(plugin, nreq, listenHost);
     setLanDiscoveryAdvertise(isLoopbackListenHost(listenHost) ? 0 : port);
     watchServerRoots(plugin);
     startAgentProgressBridge(plugin);
@@ -4788,6 +4904,7 @@ async function doStartLanSyncServer(plugin: PluginWithConfig): Promise<void> {
 export function stopLanSyncServer(): void {
     stopAgentProgressBridge();
     stopLanRevisionSockets();
+    stopLocalSendHttpsServer();
     resetLanTempState();
     if (server) {
         recordLanSyncEvent({source: "server", kind: "server", message: "局域网同步服务已停止"});

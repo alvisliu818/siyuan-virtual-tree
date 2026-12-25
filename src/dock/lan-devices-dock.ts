@@ -103,6 +103,9 @@ export interface LanDevicesPeerView {
     protocol?: "syfe" | "localsend";
     version?: string;
     deviceModel?: string;
+    /** LocalSend HTTPS/mTLS 对端与证书指纹 */
+    tls?: boolean;
+    fingerprint?: string;
 }
 
 /** 最近在线过的离线设备（本地缓存，不包含令牌）。 */
@@ -183,7 +186,8 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const peers = rawPeers.map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
         const isLocalSend = peer.protocol === "localsend";
-        const baseUrl = peer.address && peer.port ? `http://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
+        const lsTls = isLocalSend && (peer.tls === true || !!peer.certFingerprint);
+        const baseUrl = peer.address && peer.port ? `${lsTls ? "https" : "http"}://${formatLanHostForUrl(peer.address)}:${peer.port}` : "";
         const tempSenderId = String(peer.tempSenderId || "");
         const tempEnabled = isLocalSend
             ? peer.tempEnabled !== false && !!peer.address && peer.port > 0
@@ -215,6 +219,8 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             protocol: isLocalSend ? ("localsend" as const) : ("syfe" as const),
             version: isLocalSend ? String(peer.version || "") : undefined,
             deviceModel: isLocalSend ? String(peer.deviceModel || "") : undefined,
+            tls: lsTls || undefined,
+            fingerprint: lsTls ? String(peer.certFingerprint || "") : undefined,
         };
     });
     const localDeviceId = lanLocalDeviceId();
@@ -526,7 +532,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 const html = snap.peers.map(peer => {
                     const isLocalSend = peer.protocol === "localsend";
                     const meta = isLocalSend
-                        ? `第三方互传 v2 直连${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}`
+                        ? `第三方互传 v2 直连${peer.tls ? " · HTTPS" : ""}${peer.version ? " · v" + peer.version : ""}${peer.deviceModel ? " · " + peer.deviceModel : ""}`
                         : peer.viaAgent
                             ? (peer.localAgent ? "经本机服务端转发" : "经电脑端服务端转发")
                             : "局域网直连";
@@ -767,7 +773,9 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                 }
                 if (action === "copy-addr") {
                     e.preventDefault();
-                    if (peer.address && peer.port) void copyText(`http://${formatLanHostForUrl(peer.address)}:${peer.port}`, "已复制设备地址");
+                    const copyPeer = peer as any;
+                    const scheme = peer.protocol === "localsend" && (copyPeer.tls === true || !!copyPeer.certFingerprint) ? "https" : "http";
+                    if (peer.address && peer.port) void copyText(`${scheme}://${formatLanHostForUrl(peer.address)}:${peer.port}`, "已复制设备地址");
                     return;
                 }
                 if (action === "copy-code") {
@@ -783,15 +791,18 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         showMessage("该设备未开启临时接收", 3000, "error");
                         return;
                     }
+                    const lsTls = isLocalSendPeer && (peer.tls === true || !!peer.certFingerprint);
                     openLanTempDialog(plugin as any, {
                         tab: "send",
                         target: {
                             name: peer.name || "局域网设备",
-                            baseUrl: `http://${formatLanHostForUrl(peer.address)}:${peer.port}`,
+                            baseUrl: `${lsTls ? "https" : "http"}://${formatLanHostForUrl(peer.address)}:${peer.port}`,
                             token: isLocalSendPeer ? "" : String(peer.tempToken || ""),
                             peerId: peer.deviceId,
                             pinRequired: peer.tempPinRequired === true,
                             protocol: isLocalSendPeer ? "localsend" : undefined,
+                            tls: lsTls || undefined,
+                            fingerprint: lsTls ? String(peer.certFingerprint || "") : undefined,
                         },
                     });
                 }
