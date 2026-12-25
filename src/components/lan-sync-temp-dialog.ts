@@ -15,6 +15,7 @@ import {
     lanTempPing,
     lanTempReceiveSupported,
     lanTempSendPaths,
+    lanTempSendText,
     listLanTempFavorites,
     listLanTempHistory,
     listLanTempTransfers,
@@ -24,6 +25,7 @@ import {
     rejectLanTempTransfer,
     removeLanTempHistoryEntry,
     resolveLanTempReceiveDir,
+    updateLanTempPendingSelection,
     type LanTempConnection,
     type LanTempHistoryEntry,
     type LanTempSendProgress,
@@ -180,6 +182,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label">留言（可选）</div>
             <input class="b3-text-field fn__block" id="syfe-lantemp-msg" placeholder="例如：会议资料，请查收" maxlength="1000" />
+            <label class="syfe-lantemp__check" title="文件或文本发送成功后自动关闭本窗口"><input type="checkbox" id="syfe-lantemp-auto-finish" /> 发送完成后自动关闭窗口</label>
+        </div>
+        <div class="syfe-lantemp__sec">
+            <div class="syfe-lantemp__label">快速发送文本消息（以同名 .txt 文件发送，无需先选择文件）</div>
+            <textarea class="b3-text-field fn__block syfe-lantemp__textmsg" id="syfe-lantemp-textmsg" rows="2" placeholder="输入要发送的文本内容，例如一段口令、链接或备忘" maxlength="200000"></textarea>
+            <div class="syfe-lantemp__row">
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-send-text">发送文本消息</button>
+                <span class="syfe-lantemp__muted">接收端保存为 message-日期时间.txt，可在接收历史里查看</span>
+            </div>
         </div>
         <div class="syfe-lantemp__progress" id="syfe-lantemp-progress"></div>
     </div>
@@ -188,13 +199,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <div class="syfe-lantemp__label">接收设置</div>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-recv-enabled" /> 允许附近设备临时发送文件到本机</label>
             <label class="syfe-lantemp__check"><input type="checkbox" id="syfe-lantemp-auto-accept" /> 自动接收（跳过每次确认，直接保存到接收目录）</label>
-            <label class="syfe-lantemp__check" title="参考 LocalSend QuickSaveMode.paired：开启后仅收藏设备发来的临时文件自动接收，其他设备仍需确认；收藏在侧栏「局域网设备」面板操作"><input type="checkbox" id="syfe-lantemp-auto-accept-favorites" /> 仅自动接收收藏设备（其他设备仍需手动确认）</label>
+            <label class="syfe-lantemp__check" title="开启后仅收藏设备发来的临时文件自动接收，其他设备仍需确认；收藏在侧栏「局域网设备」面板操作"><input type="checkbox" id="syfe-lantemp-auto-accept-favorites" /> 仅自动接收收藏设备（其他设备仍需手动确认）</label>
             <label class="syfe-lantemp__check" title="参考 Syncthing Android「允许覆盖已有文件」：开启后收到同名文件直接覆盖接收目录中的已有文件；关闭时自动改名为 (1) 副本；目标同名是文件夹时始终自动改名"><input type="checkbox" id="syfe-lantemp-overwrite" /> 同名文件覆盖已有文件（关闭时自动改名保存副本）</label>
-            <label class="syfe-lantemp__check" title="参考 LocalSend verifyChecksums：发送端带 SHA-256 时接收端边收边校验，不一致则判定失败并清理损坏文件"><input type="checkbox" id="syfe-lantemp-verify-checksums" /> 接收时校验 SHA-256（发送端提供校验和时）</label>
-            <label class="syfe-lantemp__check" title="参考 LocalSend createChecksums：发送前读取本地文件计算 SHA-256 并随清单发送，会稍增加发送前准备时间"><input type="checkbox" id="syfe-lantemp-create-checksums" /> 发送时生成 SHA-256 校验和</label>
-            <label class="syfe-lantemp__check" title="参考 LocalSend saveToHistory：记录已接收文件的来源、大小、时间与保存路径，仅保存在本机，不保存文件内容"><input type="checkbox" id="syfe-lantemp-save-history" /> 保存接收历史</label>
+            <label class="syfe-lantemp__check" title="发送端带 SHA-256 时接收端边收边校验，不一致则判定失败并清理损坏文件"><input type="checkbox" id="syfe-lantemp-verify-checksums" /> 接收时校验 SHA-256（发送端提供校验和时）</label>
+            <label class="syfe-lantemp__check" title="发送前读取本地文件计算 SHA-256 并随清单发送，会稍增加发送前准备时间"><input type="checkbox" id="syfe-lantemp-create-checksums" /> 发送时生成 SHA-256 校验和</label>
+            <label class="syfe-lantemp__check" title="记录已接收文件的来源、大小、时间与保存路径，仅保存在本机，不保存文件内容"><input type="checkbox" id="syfe-lantemp-save-history" /> 保存接收历史</label>
+            <label class="syfe-lantemp__check" title="开启后局域网内支持 v2 协议的第三方互传客户端可通过组播发现本机并直接发送文件到本机（使用接收 PIN、校验和、历史和自动接收设置）"><input type="checkbox" id="syfe-lantemp-localsend-compat" /> 兼容第三方局域网互传客户端（v2 协议接收）</label>
             <div class="syfe-lantemp__row">
-                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-recv-pin" placeholder="接收 PIN：留空 = 不需要；设置后对方发送时必须填写（参考 LocalSend receivePin）" maxlength="32" autocomplete="off" />
+                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-recv-pin" placeholder="接收 PIN：留空 = 不需要；设置后对方发送时必须填写" maxlength="32" autocomplete="off" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-save-pin">保存 PIN</button>
             </div>
             <div class="syfe-lantemp__row">
@@ -255,6 +267,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const verifyChecksums = q<HTMLInputElement>("#syfe-lantemp-verify-checksums");
     const createChecksums = q<HTMLInputElement>("#syfe-lantemp-create-checksums");
     const saveHistory = q<HTMLInputElement>("#syfe-lantemp-save-history");
+    const localSendCompat = q<HTMLInputElement>("#syfe-lantemp-localsend-compat");
+    const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
+    const textMsgInput = q<HTMLTextAreaElement>("#syfe-lantemp-textmsg");
+    const sendTextBtn = q<HTMLButtonElement>("#syfe-lantemp-send-text");
     const recvPinInput = q<HTMLInputElement>("#syfe-lantemp-recv-pin");
     const dirInput = q<HTMLInputElement>("#syfe-lantemp-dir");
     const sendBtn = q<HTMLButtonElement>("#syfe-lantemp-send");
@@ -308,6 +324,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         verifyChecksums.checked = plugin.config?.lanTempVerifyChecksums !== false;
         createChecksums.checked = plugin.config?.lanTempCreateChecksums === true;
         saveHistory.checked = plugin.config?.lanTempSaveHistory !== false;
+        localSendCompat.checked = plugin.config?.lanTempLocalSendCompat !== false;
+        if (isMobileFrontend()) {
+            // LocalSend v2 直连接收依赖电脑端内置 HTTP 服务；手机端没有本地监听端口，不展示该选项
+            const compatLabel = localSendCompat.closest(".syfe-lantemp__check") as HTMLElement | null;
+            if (compatLabel) {
+                compatLabel.hidden = true;
+                compatLabel.style.display = "none";
+            }
+        }
+        autoFinish.checked = plugin.config?.lanTempAutoFinish === true;
         if (document.activeElement !== recvPinInput) recvPinInput.value = String(plugin.config?.lanTempReceivePin || "");
         if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
         dirInfoEl.textContent = `实际保存位置：${resolveLanTempReceiveDir(plugin)}`;
@@ -448,6 +474,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     };
 
     const renderTransfers = (force = false): void => {
+        const ae = document.activeElement as HTMLElement | null;
+        if (!force && ae && transfersEl.contains(ae) && /^(INPUT|TEXTAREA)$/.test(ae.tagName || "")) return;
         snapshots = listLanTempTransfers();
         const pendingCount = snapshots.filter(t => t.status === "pending").length;
         badgeEl.hidden = pendingCount <= 0;
@@ -463,9 +491,22 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const sorted = [...snapshots].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || b.createdAt - a.createdAt);
         const html = sorted.map(t => {
             const pct = t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0);
-            const filePreview = t.files.slice(0, 12).map(f =>
-                `<li title="${esc(f.rel)}">${esc(f.rel)} <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span></li>`,
-            ).join("") + (t.files.length > 12 ? `<li class="syfe-lantemp__muted">… 共 ${t.files.length} 个文件</li>` : "");
+            let filePreview = "";
+            if (t.status === "pending") {
+                const shown = t.files.slice(0, 60).map((f, i) => `
+                    <li class="syfe-lantemp__fileedit${f.skipped ? " is-skipped" : ""}" data-temp-file-row="${i}">
+                        <input type="checkbox" data-temp-keep-index="${i}" ${f.skipped ? "" : "checked"} title="取消勾选跳过该文件" />
+                        <input class="b3-text-field" data-temp-rename-index="${i}" value="${esc(f.rel)}" ${f.skipped ? "disabled" : ""} title="可修改保存文件名" />
+                        <span class="syfe-lantemp__muted">${fmtSize(f.size)}</span>
+                    </li>`).join("") + (t.files.length > 60 ? `<li class="syfe-lantemp__muted">… 其余 ${t.files.length - 60} 个文件保持原名，不提供逐项编辑</li>` : "");
+                filePreview = `<ul class="syfe-lantemp__files syfe-lantemp__files--edit" data-temp-edit-list>${shown}</ul>
+                    <div class="syfe-lantemp__hint">确认前可取消勾选跳过文件，或修改保存文件名</div>`;
+            } else {
+                filePreview = t.files.slice(0, 12).map(f =>
+                    `<li title="${esc(f.rel)}"${f.skipped ? ` class="is-skipped"` : ""}>${esc(f.rel)} <span class="syfe-lantemp__muted">${fmtSize(f.size)}${f.skipped ? " · 已跳过" : ""}</span></li>`,
+                ).join("") + (t.files.length > 12 ? `<li class="syfe-lantemp__muted">… 共 ${t.files.length} 个文件</li>` : "");
+            }
+            const skippedCount = t.files.filter(f => f.skipped === true).length;
             const verifiedCount = t.savedFiles.filter(f => f.verified === true).length;
             const savedPreview = t.savedFiles.length
                 ? `<div class="syfe-lantemp__saved">已保存到 ${esc(t.savedDir)}：${t.savedFiles.slice(0, 6).map(f => `${esc(f.rel)}${f.verified ? "（已校验）" : ""}`).join("、")}${t.savedFiles.length > 6 ? ` 等 ${t.savedFiles.length} 个` : ""}${verifiedCount ? ` · SHA-256 校验通过 ${verifiedCount} 个` : ""}</div>`
@@ -488,7 +529,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 </div>
                 ${t.message ? `<div class="syfe-lantemp__message">${esc(t.message)}</div>` : ""}
                 <ul class="syfe-lantemp__files">${filePreview}</ul>
-                <div class="syfe-lantemp__transfermeta">${t.files.length} 个文件 · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}</div>
+                <div class="syfe-lantemp__transfermeta">${t.files.length} 个文件${skippedCount ? `（跳过 ${skippedCount} 个）` : ""} · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}</div>
                 ${(t.status === "accepted" || t.status === "receiving") ? `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>` : ""}
                 ${t.error ? `<div class="syfe-lantemp__err">${esc(t.error)}</div>` : ""}
                 ${savedPreview}
@@ -728,6 +769,17 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await saveConfig(plugin as any, plugin.config);
         showMessage(saveHistory.checked ? "已开启保存接收历史" : "已关闭保存接收历史（已有历史仍保留，可手动清空）", 2800, "info");
     });
+    localSendCompat.addEventListener("change", async () => {
+        plugin.config.lanTempLocalSendCompat = localSendCompat.checked;
+        await saveConfig(plugin as any, plugin.config);
+        refreshLanDiscovery();
+        showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容接收（v2 协议）：对方可发现并发送到本机" : "已关闭第三方局域网互传客户端兼容接收（v2 协议）", 3200, "info");
+    });
+    autoFinish.addEventListener("change", async () => {
+        plugin.config.lanTempAutoFinish = autoFinish.checked;
+        await saveConfig(plugin as any, plugin.config);
+        showMessage(autoFinish.checked ? "已开启发送完成后自动关闭窗口" : "已关闭发送完成后自动关闭窗口", 2500, "info");
+    });
     q<HTMLButtonElement>("#syfe-lantemp-save-pin").addEventListener("click", async () => {
         const pin = normalizeLanTempPin(recvPinInput.value);
         plugin.config.lanTempReceivePin = pin;
@@ -814,12 +866,42 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         renderTransfers(true);
     });
 
+    transfersEl.addEventListener("change", (e) => {
+        const target = e.target as HTMLInputElement;
+        const card = target.closest("[data-temp-id]") as HTMLElement | null;
+        if (!card) return;
+        const id = String(card.dataset.tempId || "");
+        if (target.matches("[data-temp-keep-index]")) {
+            const idx = Number(target.dataset.tempKeepIndex);
+            const res = updateLanTempPendingSelection(plugin as any, id, idx, {keep: target.checked});
+            if (!res.ok) {
+                showMessage(res.error || "修改失败", 3000, "error");
+            }
+            renderTransfers(true);
+            return;
+        }
+        if (target.matches("[data-temp-rename-index]")) {
+            const idx = Number(target.dataset.tempRenameIndex);
+            const res = updateLanTempPendingSelection(plugin as any, id, idx, {rel: target.value});
+            if (!res.ok) {
+                showMessage(res.error || "文件名无效", 3500, "error");
+            } else {
+                target.value = res.view?.files?.[idx]?.rel || target.value;
+            }
+            target.blur();
+            renderTransfers(true);
+        }
+    });
+
     transfersEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
         const acceptEl = target.closest("[data-temp-accept]") as HTMLElement | null;
         if (acceptEl) {
             const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tempAccept || ""));
             if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
+            else if (view?.status === "completed" && view.files.length > 0 && view.files.every(f => f.skipped === true)) {
+                showMessage("已接受请求，但跳过了全部文件", 3000, "info");
+            }
             renderTransfers(true);
             return;
         }
@@ -843,45 +925,52 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
 
-    sendBtn.addEventListener("click", async () => {
-        if (busy) return;
+    const ensureSendTarget = (): TempTarget | null => {
         if (!selectedTarget) {
             showMessage("请先选择附近设备，或填写连接码连接对端", 3000, "error");
-            return;
-        }
-        if (!pickedPaths.length) {
-            showMessage("请先添加要发送的文件或文件夹", 3000, "error");
-            return;
+            return null;
         }
         if (!selectedTarget.token) {
             showMessage("目标设备未提供临时传送令牌，请重新选择或使用连接码", 3500, "error");
-            return;
+            return null;
         }
         const pin = normalizeLanTempPin(pinInput.value);
         if (selectedTarget.pinRequired && !pin) {
             showMessage("该设备设置了接收 PIN，请先填写接收 PIN 再发送", 3500, "error");
             syncPinHint();
             pinInput.focus();
-            return;
+            return null;
         }
-        const sendTarget: TempTarget = {...selectedTarget, pin: pin || undefined};
+        return {...selectedTarget, pin: pin || undefined};
+    };
+
+    const executeSend = async (sendTarget: TempTarget, text?: string): Promise<void> => {
+        if (busy) return;
         busy = true;
         controller = new AbortController();
-        progress = {stage: "scanning", message: "准备发送…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0};
+        progress = {stage: "scanning", message: text === undefined ? "准备发送…" : "准备发送文本消息…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0};
         sendResult = "";
         sendError = "";
         renderSendProgress(true);
         try {
-            const res = await lanTempSendPaths(sendTarget, pickedPaths, {
+            const opts = {
                 message: msgInput.value,
                 signal: controller.signal,
-                onProgress: (p) => {
+                onProgress: (p: LanTempSendProgress) => {
                     progress = p;
                     renderSendProgress(true);
                     renderTransfers();
                 },
-            });
-            sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
+            };
+            if (text !== undefined) {
+                const res = await lanTempSendText(sendTarget, text, opts);
+                const skipped = res.skippedFiles?.length || 0;
+                sendResult = `文本消息发送完成（${fmtSize(res.totalBytes)}，接收端保存为 ${res.tempFileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${plugin.config?.lanTempCreateChecksums === true ? "，已发送 SHA-256 校验和" : ""}`;
+            } else {
+                const res = await lanTempSendPaths(sendTarget, pickedPaths, opts);
+                const skipped = res.skippedFiles?.length || 0;
+                sendResult = `发送完成：${res.sentFiles.length} 个文件（${fmtSize(res.totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${plugin.config?.lanTempCreateChecksums === true ? "，已随文件发送 SHA-256 校验和" : ""}`;
+            }
             showMessage(sendResult, 3500, "info");
         } catch (e) {
             const err = e as any;
@@ -891,7 +980,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 sendError = `发送失败：${err?.message || err}`;
                 const rawMsg = String(err?.message || err || "");
                 if (err?.status === 401 || err?.status === 429 || err?.data?.pinRequired === true || rawMsg.includes("PIN")) {
-                    selectedTarget.pinRequired = true;
+                    if (selectedTarget) selectedTarget.pinRequired = true;
                     syncPinHint();
                     pinInput.focus();
                 }
@@ -902,6 +991,39 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderSendProgress(true);
             renderTransfers(true);
         }
+        if (!sendError && plugin.config?.lanTempAutoFinish === true && !closed) {
+            // 参考 LocalSend autoFinish：发送成功后自动关闭临时传送窗口
+            cleanup();
+            dialog.destroy();
+        }
+    };
+
+    sendBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const sendTarget = ensureSendTarget();
+        if (!sendTarget) return;
+        if (!pickedPaths.length) {
+            showMessage("请先添加要发送的文件或文件夹", 3000, "error");
+            return;
+        }
+        await executeSend(sendTarget);
+    });
+
+    sendTextBtn.addEventListener("click", async () => {
+        if (busy) return;
+        const text = String(textMsgInput.value || "").trim();
+        if (!text) {
+            showMessage("请先输入要发送的文本内容", 3000, "error");
+            textMsgInput.focus();
+            return;
+        }
+        if (text.length > 200000) {
+            showMessage("文本内容过长，请控制在 20 万字符以内", 3000, "error");
+            return;
+        }
+        const sendTarget = ensureSendTarget();
+        if (!sendTarget) return;
+        await executeSend(sendTarget, text);
     });
     cancelBtn.addEventListener("click", () => {
         if (controller) {

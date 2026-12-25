@@ -52,7 +52,7 @@ import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNet
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
-import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, resetLanTempState} from "./lan-sync-temp";
+import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -2986,6 +2986,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
     // 跨源预检不带令牌，且浏览器/WebView 只认 2xx 的 OPTIONS 响应；必须放在鉴权之前
     if (req.method === "OPTIONS") {
         json(res, 200, {ok: true});
+        return;
+    }
+    if (pathname.startsWith("/api/localsend/")) {
+        // LocalSend v2 兼容接收：官方客户端不携带插件令牌，由 handleLocalSendRequest 校验
+        // 临时接收开关、LocalSend 兼容开关与 PIN，并复用现有临时接收状态机。
+        await handleLocalSendRequest(plugin, req, res, pathname, query, {json});
         return;
     }
     if (pathname.startsWith("/api/lan-sync/temp/")) {

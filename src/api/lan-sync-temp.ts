@@ -15,6 +15,7 @@ import {decodeBase64} from "../utils/base64";
 import {isSharedStorageBridgeAvailable, sharedMkdir, sharedRemove, sharedRename, sharedStat, sharedWriteRange} from "./shared-storage";
 import {localHttp} from "./search-service";
 import {lanDeviceDisplayName, lanLocalDeviceId, lanLocalIPv4, isLanOrLocalHost} from "./lan-sync-discovery";
+import {recordLanVerbose} from "./lan-sync-events";
 
 export const LAN_TEMP_DEFAULT_DESKTOP_DIR = "Downloads";
 export const LAN_TEMP_DEFAULT_MOBILE_DIR = "shared://Download";
@@ -52,6 +53,8 @@ export interface LanTempFileEntry {
     mtimeMs?: number;
     /** 可选 SHA-256 校验和（小写十六进制；参考 LocalSend createChecksums/verifyChecksums） */
     sha256?: string;
+    /** 接收方确认前跳过该文件（参考 LocalSend receive options 跳过文件） */
+    skipped?: boolean;
 }
 
 export interface LanTempSavedFile {
@@ -92,6 +95,10 @@ interface LanTempIncomingState extends LanTempTransferView {
     /** 每个文件是否带校验并通过（或未启用校验） */
     fileVerified?: boolean[];
     verifyChecksums?: boolean;
+    /** LocalSend v2 协议会话：文件 ID 列表与上传令牌（文件 ID 与 files 下标一一对应） */
+    v2FileIds?: string[];
+    v2Tokens?: Record<string, string>;
+    v2Mode?: boolean;
 }
 
 export interface LanTempConnection {
@@ -117,6 +124,8 @@ export interface LanTempSendResult {
     sentFiles: string[];
     /** 与 sentFiles 一一对应的本地文件系统绝对路径（用于侧栏记录每个文件是否发送过） */
     sentPaths?: string[];
+    /** 接收方在确认前跳过的文件（参考 LocalSend 接收选项） */
+    skippedFiles?: string[];
     totalBytes: number;
 }
 
@@ -248,6 +257,16 @@ export function lanTempCreateChecksumsEnabled(plugin: any): boolean {
 /** 保存接收历史（参考 LocalSend saveToHistory，默认开启）。 */
 export function lanTempSaveHistoryEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempSaveHistory !== false;
+}
+
+/** 兼容 LocalSend v2 客户端（参考 LocalSend /api/localsend/v2/*，默认开启）。 */
+export function lanTempLocalSendCompatEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempLocalSendCompat !== false;
+}
+
+/** 发送完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关闭）。 */
+export function lanTempAutoFinishEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempAutoFinish === true;
 }
 
 /** 自动接收模式（参考 LocalSend QuickSaveMode：off / on / paired=仅收藏设备）。 */
@@ -934,7 +953,46 @@ export function getLanTempTransfer(id: string): LanTempTransferView | null {
     return state ? tempView(state) : null;
 }
 
-export function acceptLanTempTransfer(plugin: any, id: string): LanTempTransferView | null {
+/** 接收方在确认前修改待接收文件：跳过/恢复（参考 LocalSend 接收选项）或重命名目标相对路径。 */
+export function updateLanTempPendingSelection(
+    plugin: any,
+    id: string,
+    index: number,
+    patch: {keep?: boolean; rel?: string},
+): {ok: boolean; error?: string; view?: LanTempTransferView} {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收选项", view: state ? tempView(state) : undefined};
+    }
+    const i = Number(index);
+    if (!Number.isInteger(i) || i < 0 || i >= state.files.length) {
+        return {ok: false, error: "文件序号无效", view: tempView(state)};
+    }
+    const entry = state.files[i];
+    if (typeof patch?.keep === "boolean") {
+        if (patch.keep) delete entry.skipped;
+        else entry.skipped = true;
+    }
+    if (typeof patch?.rel === "string") {
+        try {
+            const rel = cleanTempRel(patch.rel);
+            if (!rel) throw new Error("文件名无效");
+            entry.rel = rel;
+        } catch (e) {
+            return {ok: false, error: (e as Error)?.message || String(e), view: tempView(state)};
+        }
+    }
+    state.updatedAt = Date.now();
+    void plugin;
+    return {ok: true, view: tempView(state)};
+}
+
+export function acceptLanTempTransfer(
+    plugin: any,
+    id: string,
+    selection?: {keep?: boolean[]; rename?: Record<number, string>},
+): LanTempTransferView | null {
     pruneTempIncoming();
     const state = incomingTransfers.get(String(id || ""));
     if (!state || state.status !== "pending") return state ? tempView(state) : null;
@@ -950,9 +1008,52 @@ export function acceptLanTempTransfer(plugin: any, id: string): LanTempTransferV
         failTempState(state, `创建接收目录失败: ${(e as Error)?.message || e}`, plugin);
         return tempView(state);
     }
+    // 应用接收方逐文件选择：跳过的不下载、不计入总大小；保留的文件按最终名称去重。
+    const keepArr = Array.isArray(selection?.keep) ? selection!.keep : [];
+    const renameMap = selection?.rename && typeof selection.rename === "object" ? selection.rename : {};
+    for (let i = 0; i < state.files.length; i++) {
+        const entry = state.files[i];
+        if (keepArr[i] === false) entry.skipped = true;
+        else if (keepArr[i] === true) delete entry.skipped;
+        const renamed = renameMap[i];
+        if (typeof renamed === "string" && renamed.trim()) {
+            try {
+                entry.rel = cleanTempRel(renamed);
+            } catch {
+                /* 非法名称忽略，保留原名称（UI 已提前校验） */
+            }
+        }
+    }
+    const used = new Set<string>();
+    let effectiveTotal = 0;
+    let keptCount = 0;
+    for (let i = 0; i < state.files.length; i++) {
+        const entry = state.files[i];
+        if (entry.skipped) {
+            state.fileWritten[i] = 0;
+            state.doneFiles[i] = true;
+            continue;
+        }
+        keptCount++;
+        try {
+            entry.rel = dedupeTempRel(cleanTempRel(entry.rel), used);
+        } catch {
+            entry.rel = dedupeTempRel(`file-${i + 1}`, used);
+        }
+        effectiveTotal += Number(entry.size) || 0;
+    }
+    state.totalBytes = effectiveTotal;
+    state.receivedBytes = 0;
+    state.updatedAt = Date.now();
+    if (keptCount === 0) {
+        state.status = "completed";
+        state.error = "";
+        removeDirQuiet(state.stagingDir);
+        emitTempChanged(plugin, state.id, "completed", state);
+        return tempView(state);
+    }
     state.status = "accepted";
     state.error = "";
-    state.updatedAt = Date.now();
     emitTempChanged(plugin, state.id, "accepted", state);
     return tempView(state);
 }
@@ -1046,6 +1147,7 @@ function tempStatusPayload(state: LanTempIncomingState): Record<string, unknown>
         receivedBytes: state.receivedBytes,
         error: state.error,
         savedCount: state.savedFiles.length,
+        files: state.files.map(f => ({rel: f.rel, size: f.size, skipped: f.skipped === true})),
     };
 }
 
@@ -1232,6 +1334,10 @@ export async function handleLanTempRequest(
             return;
         }
         const entry = state.files[index];
+        if (entry.skipped === true) {
+            json(res, 409, {error: `接收方已跳过文件: ${entry.rel}`, skipped: true, status: state.status});
+            return;
+        }
         const offset = Number(body?.offset);
         if (!Number.isInteger(offset) || offset < 0 || offset > entry.size) {
             json(res, 400, {error: "分片偏移无效"});
@@ -1387,6 +1493,393 @@ export async function handleLanTempRequest(
     }
 
     json(res, 404, {error: "未知临时传送端点"});
+}
+
+// ===== LocalSend v2 协议兼容接收端（参考 LocalSend packages/core/src/http/server/v2.rs） =====
+// 复用现有临时接收状态机：prepare-upload 生成 pending 记录 → 面板确认/自动接收 → upload 原始二进制流
+// 直接落到现有分段/校验/历史/目录逻辑；不实现 LocalSend 的 download/Web Share 与 HTTPS。
+
+function localSendDeviceInfo(plugin: any): Record<string, any> {
+    const mobile = isMobileFrontend();
+    return {
+        alias: lanDeviceDisplayName(plugin),
+        version: "2.2",
+        deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
+        deviceType: mobile ? "mobile" : "desktop",
+        fingerprint: lanLocalDeviceId(),
+        download: false,
+    };
+}
+
+function localSendEmpty(res: any, code: number): void {
+    try {
+        res.writeHead(code, {"Content-Length": "0"});
+        res.end();
+    } catch { /* 连接可能已关闭 */ }
+}
+
+function streamLocalSendUpload(
+    req: any,
+    partAbs: string,
+    fs: any,
+    expectedSize: number,
+    verifyHash: boolean,
+): Promise<{received: number; sha256?: string}> {
+    return new Promise((resolve, reject) => {
+        let fd = -1;
+        let received = 0;
+        let settled = false;
+        const hasher = verifyHash ? createTempSha256() : null;
+        const finish = (fn: () => void): void => {
+            if (settled) return;
+            settled = true;
+            try { if (fd >= 0) fs.closeSync(fd); } catch { /* 忽略 */ }
+            fn();
+        };
+        try {
+            fs.mkdirSync(partAbs.slice(0, Math.max(partAbs.lastIndexOf("/"), partAbs.lastIndexOf("\\"))), {recursive: true});
+            fs.rmSync(partAbs, {force: true});
+            fd = fs.openSync(partAbs, "w");
+        } catch (e) {
+            reject(e);
+            return;
+        }
+        req.on("data", (chunk: Buffer) => {
+            if (settled) return;
+            try {
+                received += chunk.length;
+                if (received > expectedSize) throw new Error("上传内容超过声明大小");
+                if (chunk.length > 0) fs.writeSync(fd, chunk);
+                if (hasher) hasher.update(chunk);
+            } catch (e) {
+                finish(() => reject(e));
+                try { req.destroy(); } catch { /* 忽略 */ }
+            }
+        });
+        req.on("end", () => {
+            finish(() => resolve({received, ...(hasher ? {sha256: hasher.hex()} : {})}));
+        });
+        req.on("error", (e: Error) => finish(() => reject(e)));
+        req.on("aborted", () => finish(() => reject(new Error("上传连接已中断"))));
+    });
+}
+
+/** LocalSend v2 兼容接收路由（无插件临时令牌；由局域网服务入口直接放行到本函数）。 */
+export async function handleLocalSendRequest(
+    plugin: Plugin,
+    req: any,
+    res: any,
+    pathname: string,
+    query: URLSearchParams,
+    io: LanTempRequestIo,
+): Promise<void> {
+    const {json} = io;
+    const method = String(req.method || "GET").toUpperCase();
+    const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+    if (!lanTempReceiveEnabled(plugin)) {
+        json(res, 403, {error: "本机未开启临时接收"});
+        return;
+    }
+    if (!lanTempLocalSendCompatEnabled(plugin)) {
+        json(res, 404, {error: "未启用局域网互传客户端兼容接收"});
+        return;
+    }
+    pruneTempIncoming();
+
+    if (method === "GET" && (pathname === "/api/localsend/v1/info" || pathname === "/api/localsend/v2/info")) {
+        json(res, 200, localSendDeviceInfo(plugin));
+        return;
+    }
+
+    if (method === "POST" && pathname === "/api/localsend/v2/register") {
+        let body: any = {};
+        try { body = await readTempBody(req); } catch { body = {}; }
+        recordLanVerbose("server", `局域网互传客户端注册 ${String(body?.alias || "未知设备")}`, {from: remoteAddr, fingerprint: String(body?.fingerprint || "")});
+        json(res, 200, localSendDeviceInfo(plugin));
+        return;
+    }
+
+    if (method === "POST" && pathname === "/api/localsend/v2/prepare-upload") {
+        const pin = normalizeLanTempPin(query.get("pin") || req.headers["x-localsend-pin"] || "");
+        const pinErr = verifyLanTempPin(plugin, pin, remoteAddr);
+        if (pinErr) {
+            json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+            return;
+        }
+        let body: any;
+        try {
+            body = await readTempBody(req);
+        } catch (e) {
+            json(res, 400, {error: (e as Error)?.message || String(e)});
+            return;
+        }
+        const rawFiles = body?.files && typeof body.files === "object" && !Array.isArray(body.files) ? body.files : {};
+        const fileIds = Object.keys(rawFiles);
+        if (!fileIds.length) {
+            json(res, 400, {error: "No files provided"});
+            return;
+        }
+        if (fileIds.length > LAN_TEMP_MAX_FILES) {
+            json(res, 413, {error: `文件数超过上限 ${LAN_TEMP_MAX_FILES}`});
+            return;
+        }
+        const used = new Set<string>();
+        const files: LanTempFileEntry[] = [];
+        let totalBytes = 0;
+        for (const fid of fileIds) {
+            const dto: any = rawFiles[fid] || {};
+            let rel: string;
+            try {
+                rel = cleanTempRel(String(dto?.fileName || dto?.file_name || fid || "file").replace(/\\/g, "/"));
+            } catch (e) {
+                json(res, 400, {error: (e as Error)?.message || String(e)});
+                return;
+            }
+            const size = Number(dto?.size) || 0;
+            if (!Number.isFinite(size) || size < 0) {
+                json(res, 400, {error: `文件大小无效: ${rel}`});
+                return;
+            }
+            if (size > LAN_TEMP_MAX_FILE_BYTES) {
+                json(res, 413, {error: `文件「${rel}」超过单文件上限 ${Math.round(LAN_TEMP_MAX_FILE_BYTES / 1024 / 1024 / 1024)}GB`});
+                return;
+            }
+            const sha = normalizeLanTempSha256(dto?.sha256);
+            if (sha === null) {
+                json(res, 400, {error: `文件校验和格式无效: ${rel}`});
+                return;
+            }
+            totalBytes += size;
+            if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) {
+                json(res, 413, {error: `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`});
+                return;
+            }
+            const parsedMtime = Date.parse(String(dto?.metadata?.modified || ""));
+            const mtimeMs = Number.isFinite(parsedMtime) && parsedMtime > 0 ? parsedMtime : Date.now();
+            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs, ...(sha ? {sha256: sha} : {})});
+        }
+        const info: any = body?.info || {};
+        const receiveDir = resolveLanTempReceiveDir(plugin);
+        const now = Date.now();
+        const sessionId = "ls" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 8);
+        let stagingDir = "";
+        try {
+            const {path: pathMod} = readNodeFs();
+            stagingDir = pathMod.join(receiveDir, ".syfe-temp-" + sessionId);
+        } catch (e) {
+            json(res, 500, {error: (e as Error)?.message || String(e)});
+            return;
+        }
+        const senderId = String(info?.fingerprint || "").slice(0, 120) || remoteAddr;
+        const state: LanTempIncomingState = {
+            id: sessionId,
+            senderId,
+            senderName: String(info?.alias || "局域网互传客户端").slice(0, 120) || "局域网互传客户端",
+            senderAddress: remoteAddr,
+            message: "第三方局域网互传客户端发送",
+            files,
+            totalBytes,
+            receivedBytes: 0,
+            createdAt: now,
+            updatedAt: now,
+            status: "pending",
+            autoAccepted: false,
+            autoAcceptedFromFavorite: false,
+            savedDir: receiveDir,
+            savedFiles: [],
+            error: "",
+            stagingDir,
+            fileWritten: files.map(() => 0),
+            doneFiles: files.map(() => false),
+            hashes: [],
+            fileVerified: files.map(() => false),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
+            v2FileIds: fileIds,
+            v2Tokens: {},
+            v2Mode: true,
+        };
+        incomingTransfers.set(sessionId, state);
+        if (lanTempShouldAutoAccept(plugin, senderId)) {
+            const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
+            acceptLanTempTransfer(plugin, sessionId);
+            state.autoAccepted = state.status === "accepted" || state.status === "completed";
+            state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
+        }
+        emitTempChanged(plugin, sessionId, "offer", state);
+
+        // 与 LocalSend prepare-upload 语义一致：在用户确认前保持该 HTTP 请求挂起，确认后返回令牌或 403/204。
+        const deadline = now + Math.min(TEMP_PENDING_TTL_MS, 10 * 60 * 1000);
+        for (;;) {
+            if (res?.destroyed || res?.writableEnded) {
+                if (state.status === "pending") cancelLanTempTransfer(plugin, sessionId);
+                return;
+            }
+            const cur = incomingTransfers.get(sessionId);
+            if (!cur) {
+                json(res, 403, {error: "Rejected"});
+                return;
+            }
+            if (cur.status === "pending") {
+                if (Date.now() > deadline) {
+                    rejectLanTempTransfer(plugin, sessionId);
+                    json(res, 403, {error: "Timed out"});
+                    return;
+                }
+                await new Promise(r => setTimeout(r, 120));
+                continue;
+            }
+            if (cur.status === "rejected" || cur.status === "cancelled" || cur.status === "expired") {
+                json(res, 403, {error: cur.status === "rejected" ? "Rejected" : (cur.error || cur.status)});
+                return;
+            }
+            if (cur.status === "failed") {
+                json(res, 500, {error: cur.error || "接收失败"});
+                return;
+            }
+            const kept: number[] = [];
+            for (let i = 0; i < cur.files.length; i++) {
+                if (cur.files[i].skipped !== true) kept.push(i);
+            }
+            if (!kept.length) {
+                localSendEmpty(res, 204);
+                return;
+            }
+            if (!cur.v2Tokens) cur.v2Tokens = {};
+            const tokens: Record<string, string> = {};
+            for (const i of kept) {
+                const fid = cur.v2FileIds?.[i] || String(i);
+                if (!cur.v2Tokens[fid]) {
+                    cur.v2Tokens[fid] = "lst" + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+                }
+                tokens[fid] = cur.v2Tokens[fid];
+            }
+            json(res, 200, {sessionId, files: tokens});
+            return;
+        }
+    }
+
+    if (method === "POST" && pathname === "/api/localsend/v2/upload") {
+        const sessionId = String(query.get("sessionId") || "");
+        const fileId = String(query.get("fileId") || "");
+        const token = String(query.get("token") || "");
+        if (!sessionId || !fileId || !token) {
+            json(res, 400, {error: "Missing parameters"});
+            return;
+        }
+        const state = incomingTransfers.get(sessionId);
+        const invalidToken = (): void => { json(res, 403, {error: "Invalid token"}); };
+        if (!state || !state.v2Mode) {
+            invalidToken();
+            return;
+        }
+        if (state.senderAddress !== remoteAddr) {
+            invalidToken();
+            return;
+        }
+        if (state.status !== "accepted" && state.status !== "receiving") {
+            invalidToken();
+            return;
+        }
+        const index = (state.v2FileIds || []).indexOf(fileId);
+        if (index < 0 || index >= state.files.length) {
+            invalidToken();
+            return;
+        }
+        if (!state.v2Tokens || !state.v2Tokens[fileId] || state.v2Tokens[fileId] !== token) {
+            invalidToken();
+            return;
+        }
+        if (state.doneFiles[index] === true || state.files[index].skipped === true) {
+            invalidToken();
+            return;
+        }
+        const entry = state.files[index];
+        const {fs, path: pathMod} = readNodeFs();
+        let partAbs = "";
+        try {
+            tempDirReady(state);
+            if (state.status === "accepted") {
+                state.status = "receiving";
+                state.updatedAt = Date.now();
+                emitTempChanged(plugin, state.id, "receiving", state);
+            }
+            partAbs = pathMod.join(state.stagingDir, `${index}.part`);
+            const verifyHash = state.verifyChecksums === true && !!entry.sha256;
+            let streamed: {received: number; sha256?: string};
+            try {
+                streamed = await streamLocalSendUpload(req, partAbs, fs, entry.size, verifyHash);
+            } catch (e) {
+                try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                json(res, 400, {error: (e as Error)?.message || "上传失败"});
+                return;
+            }
+            if (streamed.received !== entry.size) {
+                try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                failTempState(state, `文件大小与清单不一致: ${entry.rel}`, plugin);
+                json(res, 400, {error: "文件大小与清单不一致"});
+                return;
+            }
+            let verified = false;
+            if (verifyHash && entry.sha256) {
+                const actual = entry.size === 0 ? TEMP_SHA256_EMPTY : String(streamed.sha256 || TEMP_SHA256_EMPTY);
+                if (actual !== entry.sha256.toLowerCase()) {
+                    try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                    failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
+                    json(res, 422, {error: "Checksum mismatch"});
+                    return;
+                }
+                verified = true;
+            }
+            state.savedDir = resolveLanTempReceiveDir(plugin);
+            fs.mkdirSync(state.savedDir, {recursive: true});
+            const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
+            fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
+            moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
+            applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs);
+            const savedFile: LanTempSavedFile = {
+                rel: dest.rel, path: dest.abs, size: entry.size,
+                ...(entry.sha256 ? {sha256: entry.sha256} : {}),
+                ...(verified ? {verified: true} : {}),
+            };
+            state.savedFiles.push(savedFile);
+            if (state.fileVerified) state.fileVerified[index] = verified;
+            state.fileWritten[index] = entry.size;
+            state.receivedBytes = state.fileWritten.reduce((n, v) => n + Math.max(0, Number(v) || 0), 0);
+            recordTempHistory(plugin, state, savedFile);
+            state.doneFiles[index] = true;
+            state.updatedAt = Date.now();
+            const allDone = state.doneFiles.every(Boolean);
+            if (allDone) {
+                state.status = "completed";
+                state.error = "";
+                removeDirQuiet(state.stagingDir);
+                emitTempChanged(plugin, state.id, "completed", state);
+            } else {
+                emitTempChanged(plugin, state.id, "progress", state);
+            }
+            localSendEmpty(res, 200);
+        } catch (e) {
+            failTempState(state, `保存文件失败: ${(e as Error)?.message || e}`, plugin);
+            json(res, 500, {error: state.error});
+        }
+        return;
+    }
+
+    if (method === "POST" && pathname === "/api/localsend/v2/cancel") {
+        const sessionId = String(query.get("sessionId") || "");
+        const state = sessionId ? incomingTransfers.get(sessionId) : undefined;
+        if (state && !isTerminalTempStatus(state.status)) {
+            state.status = "cancelled";
+            state.error = "发送方已取消";
+            state.updatedAt = Date.now();
+            removeDirQuiet(state.stagingDir);
+            emitTempChanged(plugin, state.id, "cancelled", state);
+        }
+        localSendEmpty(res, 200);
+        return;
+    }
+
+    json(res, 404, {error: "未知兼容接收端点"});
 }
 
 // ===== 移动端接收端(经设备隧道 agent 执行) =====
@@ -1858,6 +2351,43 @@ function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes:
     return h.hex();
 }
 
+/** 快速发送纯文本消息（参考 LocalSend 快捷文本：生成临时 .txt 文件走同一临时传送链路，发送后清理本地临时文件）。 */
+export async function lanTempSendText(
+    conn: LanTempConnection,
+    text: string,
+    opts: LanTempSendOptions = {},
+): Promise<LanTempSendResult & {text: string; tempFileName: string}> {
+    const content = String(text ?? "");
+    if (!content.trim()) throw new Error("请输入要发送的文本消息");
+    if (content.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
+    const {fs, path: pathMod} = readNodeFs();
+    let osMod: any = null;
+    try { osMod = getNativeRequire()?.("os"); } catch { /* 忽略 */ }
+    const base = String(osMod?.tmpdir?.() || "").trim() || (pathMod.sep === "\\" ? "C:\\Windows\\Temp" : "/tmp");
+    const stamp = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const tempFileName = `message-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.txt`;
+    const dir = pathMod.join(base, `syfe-lantemp-text-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
+    const abs = pathMod.join(dir, tempFileName);
+    try {
+        fs.mkdirSync(dir, {recursive: true});
+        fs.writeFileSync(abs, content, "utf8");
+        const res = await lanTempSendPaths(conn, [abs], {
+            ...opts,
+            message: opts.message || "文本消息",
+            onProgress: opts.onProgress
+                ? (p) => {
+                    const cur = p.message.replace(tempFileName, "文本消息");
+                    opts.onProgress!({...p, message: cur});
+                }
+                : undefined,
+        });
+        return {...res, text: content, tempFileName};
+    } finally {
+        try { fs.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略清理失败 */ }
+    }
+}
+
 /** 把本地文件/文件夹临时发送给已开启临时接收的对端（无需配对共享根）。 */
 export async function lanTempSendPaths(
     conn: LanTempConnection,
@@ -1964,14 +2494,37 @@ export async function lanTempSendPaths(
     if (status !== "accepted" && status !== "receiving" && status !== "completed") {
         throw new Error(`对方未接受请求（${status}）`);
     }
+    // 接收方可能在确认前跳过/重命名了文件：以最终 status 里的清单为准（顺序仍与 offer 一致）。
+    try {
+        const finalSt: any = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000);
+        if (Array.isArray(finalSt?.files) && finalSt.files.length === files.length) {
+            for (let i = 0; i < files.length; i++) {
+                files[i] = {...files[i], ...finalSt.files[i]};
+            }
+        }
+    } catch { /* 状态拉取失败时沿用 offer 清单 */ }
     let bytesDone = 0;
     const sentFiles: string[] = [];
+    const skippedFiles: string[] = [];
     const sentPaths: string[] = [];
     const totalFiles = files.length;
     try {
         for (let i = 0; i < totalFiles; i++) {
             const entry = files[i];
             const local = scan[i];
+            if (entry.skipped === true) {
+                skippedFiles.push(entry.rel);
+                report({
+                    stage: "uploading",
+                    message: `已跳过 ${i + 1}/${totalFiles}: ${entry.rel}`,
+                    current: i + 1,
+                    total: totalFiles,
+                    bytesDone,
+                    bytesTotal: totalBytes,
+                    transferId: id,
+                });
+                continue;
+            }
             if (!local) throw new Error(`找不到本地文件: ${entry.rel}`);
             const size = Number(entry.size) || 0;
             let offset = 0;
@@ -2058,14 +2611,17 @@ export async function lanTempSendPaths(
         } catch { /* 忽略 */ }
         throw e instanceof Error ? e : new Error(String(e));
     }
+    if (sentFiles.length === 0 && skippedFiles.length > 0) {
+        throw new Error("对方跳过了全部文件，未发送任何内容");
+    }
     report({
         stage: "done",
-        message: `已发送 ${sentFiles.length}/${totalFiles} 个文件`,
+        message: `已发送 ${sentFiles.length}/${totalFiles} 个文件${skippedFiles.length ? `（对方跳过 ${skippedFiles.length} 个）` : ""}`,
         current: totalFiles,
         total: totalFiles,
         bytesDone: totalBytes,
         bytesTotal: totalBytes,
         transferId: id,
     });
-    return {transferId: id, sentFiles, sentPaths, totalBytes: bytesDone};
+    return {transferId: id, sentFiles, sentPaths, skippedFiles, totalBytes: bytesDone};
 }

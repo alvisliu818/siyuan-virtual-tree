@@ -15,6 +15,9 @@ export const DISCOVERY_PORT_MAX = 65535;
 export const DISCOVERY_INTERVAL_DEFAULT_SEC = 5;
 export const DISCOVERY_INTERVAL_MIN_SEC = 1;
 export const DISCOVERY_INTERVAL_MAX_SEC = 300;
+// LocalSend 组播发现（参考 packages/core/src/multicast/mod.rs：224.0.0.167:53317，仅发送公告，客户端收到后回 POST /api/localsend/v2/register）
+const LOCALSEND_MULTICAST_GROUP = "224.0.0.167";
+const LOCALSEND_MULTICAST_PORT = 53317;
 const BROADCAST_INTERVAL_MS = DISCOVERY_INTERVAL_DEFAULT_SEC * 1000;
 const PEER_TTL_MS = 20000;
 const DEVICE_ID_KEY = "syfe-lan-device-id";
@@ -636,6 +639,23 @@ function packet(): Uint8Array {
     return new Uint8Array(new TextEncoder().encode(payload));
 }
 
+function localSendAnnouncementPacket(): Uint8Array | null {
+    if (pluginRef?.config?.lanTempReceiveEnabled !== true) return null;
+    if (pluginRef?.config?.lanTempLocalSendCompat === false) return null;
+    const mobile = isMobileFrontend();
+    const payload = JSON.stringify({
+        alias: deviceName(),
+        version: "2.2",
+        deviceModel: mobile ? "SiYuan Mobile" : "SiYuan Desktop",
+        deviceType: mobile ? "mobile" : "desktop",
+        fingerprint: deviceId(),
+        port: advertisePort,
+        protocol: "http",
+        download: false,
+    });
+    return new Uint8Array(new TextEncoder().encode(payload));
+}
+
 function broadcast(): void {
     if (!socket || advertisePort <= 0) return;
     const data = packet();
@@ -659,6 +679,22 @@ function broadcast(): void {
                 reportedErrors.add(address);
                 console.warn(`[siyuan-file-editor] 局域网发现广播到 ${address} 失败:`, (e as Error)?.message || e);
             }
+        }
+    }
+    const lsPacket = localSendAnnouncementPacket();
+    if (lsPacket) {
+        try {
+            socket.send(lsPacket, 0, lsPacket.length, LOCALSEND_MULTICAST_PORT, LOCALSEND_MULTICAST_GROUP, (err: Error | null) => {
+                if (err) {
+                    const key = `localsend:${LOCALSEND_MULTICAST_GROUP}`;
+                    if (!reportedErrors.has(key)) {
+                        reportedErrors.add(key);
+                        recordLanVerbose("discovery", `局域网互传组播公告发送失败: ${err.message}`);
+                    }
+                }
+            });
+        } catch (e) {
+            recordLanVerbose("discovery", `局域网互传组播公告发送异常: ${(e as Error)?.message || e}`);
         }
     }
 }

@@ -420,8 +420,10 @@ import {
     defaultLanTempReceiveDir,
     isLanTempFavorite,
     lanTempAutoAcceptMode,
+    lanTempAutoFinishEnabled,
     lanTempConnectionString,
     lanTempCreateChecksumsEnabled,
+    lanTempLocalSendCompatEnabled,
     lanTempPinRequired,
     lanTempReceivePin,
     lanTempReceiveSupported,
@@ -441,6 +443,7 @@ import {
     removeLanTempFavorite,
     removeLanTempHistoryEntry,
     resetLanTempPinFailures,
+    updateLanTempPendingSelection,
     resolveLanTempReceiveDir,
     verifyLanTempPin,
 } from "./api/lan-sync-temp";
@@ -2289,6 +2292,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempCreateChecksumsInput?: HTMLInputElement;
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
+    private lanTempLocalSendCompatInput?: HTMLInputElement;
+    private lanTempAutoFinishInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
@@ -13836,6 +13841,31 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    /** 调试/测试：0.6.510 LocalSend v2 兼容接收/快捷文本/自动关闭设置与备份字段 */
+    async lanSyncReferenceEnhancements0510ForTest(): Promise<string> {
+        const origCompat = this.config?.lanTempLocalSendCompat;
+        const origAutoFinish = this.config?.lanTempAutoFinish;
+        try {
+            const compatDefault = lanTempLocalSendCompatEnabled({config: {}}) === true;
+            const compatOff = lanTempLocalSendCompatEnabled({config: {lanTempLocalSendCompat: false}}) === false;
+            const autoDefault = lanTempAutoFinishEnabled({config: {}}) === false;
+            const autoOn = lanTempAutoFinishEnabled({config: {lanTempAutoFinish: true}}) === true;
+            const missingSelection = updateLanTempPendingSelection(this as any, "no-such-transfer-0510", 0, {keep: false});
+            if (this.config) {
+                this.config.lanTempLocalSendCompat = false;
+                this.config.lanTempAutoFinish = true;
+            }
+            const backupCfg = JSON.parse(serializeLanSyncConfigBackup(this as any).json).config;
+            const backupOk = backupCfg.lanTempLocalSendCompat === false && backupCfg.lanTempAutoFinish === true;
+            return JSON.stringify({compatDefault, compatOff, autoDefault, autoOn, missingSelectionOk: missingSelection.ok === false && !!missingSelection.error, backupOk});
+        } finally {
+            if (this.config) {
+                this.config.lanTempLocalSendCompat = origCompat;
+                this.config.lanTempAutoFinish = origAutoFinish;
+            }
+        }
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -17182,7 +17212,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempAutoAcceptFavoritesOnlyInput.id = "syfe-ls-settings-temp-fav-autoreceive";
         this.lanTempAutoAcceptFavoritesOnlyInput.type = "checkbox";
         this.lanTempAutoAcceptFavoritesOnlyInput.className = "b3-switch";
-        addRow("lanSync", "仅自动接收收藏设备", "参考 LocalSend QuickSaveMode.paired：开启后只有收藏设备发来的临时文件会自动接收，其他设备仍需手动确认；收藏与取消收藏在侧栏「局域网设备」面板操作，离线收藏设备也可在临时传送里直达发送", this.lanTempAutoAcceptFavoritesOnlyInput);
+        addRow("lanSync", "仅自动接收收藏设备", "对齐局域网互传自动接收模式：开启后只有收藏设备发来的临时文件会自动接收，其他设备仍需手动确认；收藏与取消收藏在侧栏「局域网设备」面板操作，离线收藏设备也可在临时传送里直达发送", this.lanTempAutoAcceptFavoritesOnlyInput);
 
         this.lanTempReceivePinInput = document.createElement("input");
         this.lanTempReceivePinInput.id = "syfe-ls-settings-temp-pin";
@@ -17191,25 +17221,40 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempReceivePinInput.autocomplete = "off";
         this.lanTempReceivePinInput.className = "b3-text-field";
         this.lanTempReceivePinInput.placeholder = "(留空 = 不需要 PIN)";
-        addRow("lanSync", "临时接收 PIN", "参考 LocalSend receivePin：设置后附近设备向本机发送临时文件时必须填写该 PIN（允许特殊字符，最长 32 个字符）；同一 IP 连续 3 次错误后按 LocalSend 规则暂时拒绝（429），5 分钟后自动解锁；随设备发现广播“需要 PIN”标记，不广播 PIN 本身", this.lanTempReceivePinInput);
+        addRow("lanSync", "临时接收 PIN", "设置后附近设备向本机发送临时文件时必须填写该 PIN（允许特殊字符，最长 32 个字符）；同一 IP 连续 3 次错误后暂时拒绝（429），5 分钟后自动解锁；随设备发现广播“需要 PIN”标记，不广播 PIN 本身", this.lanTempReceivePinInput);
 
         this.lanTempVerifyChecksumsInput = document.createElement("input");
         this.lanTempVerifyChecksumsInput.id = "syfe-ls-settings-temp-verify-checksums";
         this.lanTempVerifyChecksumsInput.type = "checkbox";
         this.lanTempVerifyChecksumsInput.className = "b3-switch";
-        addRow("lanSync", "临时接收校验 SHA-256", "参考 LocalSend verifyChecksums（默认开）：发送端随文件清单提供 SHA-256 时，接收端边收边累计校验和，完成后比对；不一致则判定失败、删除暂存文件并清理未完成目录，不落盘损坏文件", this.lanTempVerifyChecksumsInput);
+        addRow("lanSync", "临时接收校验 SHA-256", "默认开启：发送端随文件清单提供 SHA-256 时，接收端边收边累计校验和，完成后比对；不一致则判定失败、删除暂存文件并清理未完成目录，不落盘损坏文件", this.lanTempVerifyChecksumsInput);
 
         this.lanTempCreateChecksumsInput = document.createElement("input");
         this.lanTempCreateChecksumsInput.id = "syfe-ls-settings-temp-create-checksums";
         this.lanTempCreateChecksumsInput.type = "checkbox";
         this.lanTempCreateChecksumsInput.className = "b3-switch";
-        addRow("lanSync", "临时发送生成 SHA-256", "参考 LocalSend createChecksums（默认关）：发送前按 4MB 分片读取本地文件计算 SHA-256 并随清单发送；接收端开启校验时会逐文件验证，大文件会稍增加发送前准备时间", this.lanTempCreateChecksumsInput);
+        addRow("lanSync", "临时发送生成 SHA-256", "默认关闭：发送前按 4MB 分片读取本地文件计算 SHA-256 并随清单发送；接收端开启校验时会逐文件验证，大文件会稍增加发送前准备时间", this.lanTempCreateChecksumsInput);
 
         this.lanTempSaveHistoryInput = document.createElement("input");
         this.lanTempSaveHistoryInput.id = "syfe-ls-settings-temp-save-history";
         this.lanTempSaveHistoryInput.type = "checkbox";
         this.lanTempSaveHistoryInput.className = "b3-switch";
-        addRow("lanSync", "保存临时接收历史", "参考 LocalSend saveToHistory（默认开）：在本机记录已接收文件的文件名、大小、发送方、留言、时间与保存路径（最多 500 条，不保存文件内容），可在「局域网临时传送 → 接收文件」里查看、打开位置、复制路径或清空", this.lanTempSaveHistoryInput);
+        addRow("lanSync", "保存临时接收历史", "默认开启：在本机记录已接收文件的文件名、大小、发送方、留言、时间与保存路径（最多 500 条，不保存文件内容），可在「局域网临时传送 → 接收文件」里查看、打开位置、复制路径或清空", this.lanTempSaveHistoryInput);
+
+        this.lanTempLocalSendCompatInput = document.createElement("input");
+        this.lanTempLocalSendCompatInput.id = "syfe-ls-settings-temp-localsend-compat";
+        this.lanTempLocalSendCompatInput.type = "checkbox";
+        this.lanTempLocalSendCompatInput.className = "b3-switch";
+        if (!isMobileFrontend()) {
+            // v2 兼容接收需要电脑端插件内置 HTTP 服务监听端口；手机端没有 Node 监听，由电脑端经设备隧道转发临时传送，故只在电脑端显示该开关
+            addRow("lanSync", "兼容第三方局域网互传客户端（v2 协议接收）", "默认开启：开启后本机在临时接收开启时向 224.0.0.167:53317 发送组播发现公告，并在局域网服务端提供 /api/localsend/v1|v2/info、/v2/register、/v2/prepare-upload、/v2/upload、/v2/cancel，支持该协议的第三方客户端可直接发送文件到本机（复用接收 PIN、自动接收、收藏设备、SHA-256 校验、逐文件跳过/重命名与接收历史）", this.lanTempLocalSendCompatInput);
+        }
+
+        this.lanTempAutoFinishInput = document.createElement("input");
+        this.lanTempAutoFinishInput.id = "syfe-ls-settings-temp-auto-finish";
+        this.lanTempAutoFinishInput.type = "checkbox";
+        this.lanTempAutoFinishInput.className = "b3-switch";
+        addRow("lanSync", "临时发送完成后自动关闭窗口", "默认关闭：开启后使用「局域网临时传送」发送文件或快速文本消息成功时，自动关闭临时传送窗口；取消、失败或手动关闭不会触发", this.lanTempAutoFinishInput);
 
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
@@ -18254,6 +18299,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempCreateChecksumsInput) this.lanTempCreateChecksumsInput.checked = this.config.lanTempCreateChecksums === true;
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
+        if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
+        if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
@@ -19117,6 +19164,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
+            lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
+            lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")

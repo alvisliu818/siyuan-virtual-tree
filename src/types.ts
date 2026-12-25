@@ -362,6 +362,8 @@ export interface EditorConfig {
     lanTempCreateChecksums: boolean; // 发送临时文件时生成 SHA-256 校验和（参考 LocalSend createChecksums，默认关）
     lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
+    lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
+    lanTempAutoFinish?: boolean;    // 发送临时文件完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
     lanSyncSharedRoots: string;      // 独立共享根(JSON 数组,见 api/lan-sync.ts LanSharedRoot);不绑定同步任务
@@ -1014,6 +1016,8 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempCreateChecksums: false,
             lanTempVerifyChecksums: true,
             lanTempSaveHistory: true,
+            lanTempLocalSendCompat: true,
+            lanTempAutoFinish: false,
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务
     lanSyncSharedRoots: "",          // 空 = 无独立共享根(任务根仍自动共享)
