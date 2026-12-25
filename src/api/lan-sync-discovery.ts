@@ -402,6 +402,10 @@ export interface LanPeer {
     tempEnabled?: boolean;
     /** 临时传送专用令牌（仅对端开启接收时随 UDP 广播，与服务端同步令牌隔离） */
     tempToken?: string;
+    /** 对端临时接收设置了 PIN（参考 LocalSend receivePin），发送时需填写 */
+    tempPinRequired?: boolean;
+    /** 对端临时传送 senderId（移动端 agent 本机设备 ID，用于收藏设备自动接收匹配） */
+    tempSenderId?: string;
     /** 移动端临时接收经电脑端服务端转发（地址是本机电脑 IP:端口） */
     viaAgent?: boolean;
 }
@@ -413,8 +417,8 @@ interface DiscoveryPacket {
     name?: string;
     port?: number;
     roots?: LanPeerRoot[];
-    temp?: {enabled?: boolean; token?: string};
-    agents?: Array<{deviceId?: string; name?: string; tempToken?: string}>;
+    temp?: {enabled?: boolean; token?: string; pinRequired?: boolean; senderId?: string};
+    agents?: Array<{deviceId?: string; name?: string; tempToken?: string; pinRequired?: boolean; senderId?: string}>;
     ts?: number;
 }
 
@@ -608,7 +612,14 @@ function sharedRoots(): LanPeerRoot[] {
 
 function packet(): Uint8Array {
     const tempEnabled = pluginRef?.config?.lanTempReceiveEnabled === true;
-    const agents = agentTempReceivers().map(a => ({deviceId: a.deviceId, name: a.name, tempToken: a.tempToken}));
+    const tempPinRequired = !!(String(pluginRef?.config?.lanTempReceivePin || "").trim());
+    const agents = agentTempReceivers().map(a => ({
+        deviceId: a.deviceId,
+        name: a.name,
+        tempToken: a.tempToken,
+        pinRequired: a.pinRequired === true,
+        senderId: String(a.senderId || ""),
+    }));
     const payload = JSON.stringify({
         magic: MAGIC,
         v: 1,
@@ -617,7 +628,7 @@ function packet(): Uint8Array {
         port: advertisePort,
         roots: sharedRoots(),
         temp: tempEnabled
-            ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || "")}
+            ? {enabled: true, token: String(pluginRef?.config?.lanTempToken || ""), pinRequired: tempPinRequired, senderId: deviceId()}
             : {enabled: false},
         agents,
         ts: Date.now(),
@@ -683,6 +694,8 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
             lastSeen: Date.now(),
             tempEnabled,
             tempToken: tempEnabled ? String(data.temp?.token || "") : "",
+            tempPinRequired: tempEnabled && data.temp?.pinRequired === true,
+            tempSenderId: tempEnabled ? String(data.temp?.senderId || data.id || "") : "",
         };
         peers.set(peer.deviceId, peer);
         rememberRecentPeer(peer);
@@ -705,6 +718,8 @@ function onMessage(msg: Uint8Array, rinfo: {address?: string}): void {
                 lastSeen: Date.now(),
                 tempEnabled: true,
                 tempToken: agentToken,
+                tempPinRequired: agent?.pinRequired === true,
+                tempSenderId: String(agent?.senderId || ""),
                 viaAgent: true,
             });
         }
@@ -845,6 +860,8 @@ function localAgentPeers(): LanPeer[] {
         lastSeen: now,
         tempEnabled: true,
         tempToken: a.tempToken,
+        tempPinRequired: a.pinRequired === true,
+        tempSenderId: String(a.senderId || ""),
         viaAgent: true,
     }));
 }

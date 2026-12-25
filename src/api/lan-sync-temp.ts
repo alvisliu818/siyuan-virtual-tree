@@ -26,6 +26,15 @@ const TEMP_BODY_LIMIT = 12 * 1024 * 1024;
 const TEMP_PENDING_TTL_MS = 10 * 60 * 1000;
 const TEMP_STATUS_WAIT_MS = 3 * 60 * 1000;
 const TEMP_TERMINAL_HISTORY_MS = 2 * 60 * 60 * 1000;
+// 参考 LocalSend pin.rs：同一 IP 连续 3 次 PIN 错误后暂时拒绝（429），成功一次即清零；
+// 额外加 5 分钟窗口避免永久锁死。
+const TEMP_PIN_MAX_ATTEMPTS = 3;
+const TEMP_PIN_FAILURE_WINDOW_MS = 5 * 60 * 1000;
+const TEMP_HISTORY_KEY = "syfe.lanTemp.history.v1";
+const TEMP_HISTORY_MAX = 500;
+const TEMP_FAVORITES_KEY = "syfe.lanTemp.favorites.v1";
+const TEMP_FAVORITES_MAX = 100;
+const TEMP_SHA256_EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 export type LanTempTransferStatus =
     | "pending"
@@ -41,12 +50,17 @@ export interface LanTempFileEntry {
     rel: string;
     size: number;
     mtimeMs?: number;
+    /** 可选 SHA-256 校验和（小写十六进制；参考 LocalSend createChecksums/verifyChecksums） */
+    sha256?: string;
 }
 
 export interface LanTempSavedFile {
     rel: string;
     path: string;
     size: number;
+    sha256?: string;
+    /** 是否已按发送端提供的 SHA-256 校验通过 */
+    verified?: boolean;
 }
 
 export interface LanTempTransferView {
@@ -62,6 +76,8 @@ export interface LanTempTransferView {
     updatedAt: number;
     status: LanTempTransferStatus;
     autoAccepted: boolean;
+    /** 自动接收命中「仅自动接收收藏设备」（参考 LocalSend QuickSaveMode.paired） */
+    autoAcceptedFromFavorite?: boolean;
     savedDir: string;
     savedFiles: LanTempSavedFile[];
     error: string;
@@ -71,15 +87,23 @@ interface LanTempIncomingState extends LanTempTransferView {
     stagingDir: string;
     fileWritten: number[];
     doneFiles: boolean[];
+    /** 接收过程中逐文件累计 SHA-256（不序列化；断线重传幂等跳过不会重复 update） */
+    hashes?: Array<{update(data: Uint8Array): void; hex(): string} | null>;
+    /** 每个文件是否带校验并通过（或未启用校验） */
+    fileVerified?: boolean[];
+    verifyChecksums?: boolean;
 }
 
 export interface LanTempConnection {
     baseUrl: string;
     token: string;
+    /** 对端开启接收 PIN 时携带（参考 LocalSend pin 查询参数） */
+    pin?: string;
+    pinRequired?: boolean;
 }
 
 export interface LanTempSendProgress {
-    stage: "scanning" | "waiting" | "uploading" | "done";
+    stage: "scanning" | "hashing" | "waiting" | "uploading" | "done";
     message: string;
     current: number;
     total: number;
@@ -102,6 +126,49 @@ export interface LanTempSendOptions {
     onProgress?: (p: LanTempSendProgress) => void;
     /** 等待对方接受的超时，默认 3 分钟 */
     waitTimeoutMs?: number;
+    /** 覆盖连接上的 PIN（发送对话框输入后传入） */
+    pin?: string;
+}
+
+/** 持久化接收历史条目（参考 LocalSend ReceiveHistoryEntry，脱敏保存到本机 localStorage）。 */
+export interface LanTempHistoryEntry {
+    id: string;
+    transferId: string;
+    fileName: string;
+    fileSize: number;
+    senderId: string;
+    senderName: string;
+    message: string;
+    path: string;
+    savedDir: string;
+    timestamp: number;
+    sha256?: string;
+    verified?: boolean;
+}
+
+/** 收藏设备（参考 LocalSend FavoriteDevice；保存令牌以便离线也可一键发送）。 */
+export interface LanTempFavoriteDevice {
+    deviceId: string;
+    /** 对端临时传送 senderId（移动端 agent 的本地设备 ID 与服务端 peer key 不同） */
+    senderId?: string;
+    name: string;
+    address: string;
+    port: number;
+    tempToken?: string;
+    pinRequired?: boolean;
+    lastSeen: number;
+    addedAt: number;
+}
+
+export interface LanTempFavoriteInput {
+    deviceId: string;
+    senderId?: string;
+    name?: string;
+    address?: string;
+    port?: number;
+    tempToken?: string;
+    pinRequired?: boolean;
+    lastSeen?: number;
 }
 
 // 插件热更新(一键局域网更新)会重新求值 bundle,模块级 Map 会分裂成新旧两份:
@@ -153,6 +220,372 @@ export function lanTempReceiveEnabled(plugin: any): boolean {
 /** 参考 Syncthing Android「允许覆盖已有文件」(allow overwrite files)：接收同名文件时直接覆盖，而不是自动改名 (1)。 */
 export function lanTempOverwriteEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempOverwrite === true;
+}
+
+/** 规范化接收 PIN（参考 LocalSend receivePin，允许特殊字符，去首尾空白，最长 32 字符）。 */
+export function normalizeLanTempPin(raw: unknown): string {
+    return String(raw ?? "").trim().slice(0, 32);
+}
+
+export function lanTempReceivePin(plugin: any): string {
+    return normalizeLanTempPin(configOf(plugin).lanTempReceivePin);
+}
+
+export function lanTempPinRequired(plugin: any): boolean {
+    return !!lanTempReceivePin(plugin);
+}
+
+/** 接收时校验 SHA-256（参考 LocalSend verifyChecksums，默认开启）。 */
+export function lanTempVerifyChecksumsEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempVerifyChecksums !== false;
+}
+
+/** 发送时生成 SHA-256（参考 LocalSend createChecksums，默认关闭）。 */
+export function lanTempCreateChecksumsEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempCreateChecksums === true;
+}
+
+/** 保存接收历史（参考 LocalSend saveToHistory，默认开启）。 */
+export function lanTempSaveHistoryEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempSaveHistory !== false;
+}
+
+/** 自动接收模式（参考 LocalSend QuickSaveMode：off / on / paired=仅收藏设备）。 */
+export function lanTempAutoAcceptMode(plugin: any): "off" | "on" | "favorites" {
+    const cfg = configOf(plugin);
+    if (cfg.lanTempAutoAcceptFavoritesOnly === true) return "favorites";
+    if (cfg.lanTempAutoAccept === true) return "on";
+    return "off";
+}
+
+export function lanTempShouldAutoAccept(plugin: any, senderId: string): boolean {
+    const mode = lanTempAutoAcceptMode(plugin);
+    if (mode === "on") return true;
+    if (mode === "favorites") return isLanTempFavorite(senderId);
+    return false;
+}
+
+/** 校验接收 PIN：返回 null 表示通过；否则返回 {status, error, pinRequired}。 */
+export function verifyLanTempPin(plugin: any, providedRaw: unknown, remoteAddr: string): {status: number; error: string; pinRequired?: boolean} | null {
+    const required = lanTempReceivePin(plugin);
+    if (!required) return null;
+    const ip = String(remoteAddr || "").replace(/^::ffff:/, "") || "unknown";
+    const now = Date.now();
+    const entry = tempPinFailures.get(ip);
+    if (entry && now - entry.firstAt > TEMP_PIN_FAILURE_WINDOW_MS) tempPinFailures.delete(ip);
+    const cur = tempPinFailures.get(ip);
+    if (cur && cur.count >= TEMP_PIN_MAX_ATTEMPTS) {
+        return {status: 429, error: "接收 PIN 尝试次数过多，请稍后再试", pinRequired: true};
+    }
+    const provided = normalizeLanTempPin(providedRaw);
+    if (!provided) return {status: 401, error: "需要接收 PIN", pinRequired: true};
+    if (provided === required) {
+        tempPinFailures.delete(ip);
+        return null;
+    }
+    const next = cur ? {count: cur.count + 1, firstAt: cur.firstAt} : {count: 1, firstAt: now};
+    tempPinFailures.set(ip, next);
+    return {status: 401, error: "接收 PIN 错误", pinRequired: true};
+}
+
+const tempPinFailures = new Map<string, {count: number; firstAt: number}>();
+
+/** 测试/清理用：清空 PIN 失败计数。 */
+export function resetLanTempPinFailures(): void {
+    tempPinFailures.clear();
+}
+
+// ===== 接收历史（参考 LocalSend ReceiveHistoryEntry，持久化 localStorage） =====
+
+function readTempHistory(): LanTempHistoryEntry[] {
+    try {
+        const raw = localStorage.getItem(TEMP_HISTORY_KEY) || "";
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(item => item && typeof item === "object" && String(item.id || "")).map(item => ({
+            id: String(item.id),
+            transferId: String(item.transferId || ""),
+            fileName: String(item.fileName || ""),
+            fileSize: Math.max(0, Number(item.fileSize) || 0),
+            senderId: String(item.senderId || ""),
+            senderName: String(item.senderName || "局域网设备"),
+            message: String(item.message || ""),
+            path: String(item.path || ""),
+            savedDir: String(item.savedDir || ""),
+            timestamp: Math.max(0, Number(item.timestamp) || 0),
+            sha256: item.sha256 ? String(item.sha256) : undefined,
+            verified: item.verified === true,
+        })).slice(0, TEMP_HISTORY_MAX);
+    } catch {
+        return [];
+    }
+}
+
+function writeTempHistory(list: LanTempHistoryEntry[]): void {
+    try {
+        localStorage.setItem(TEMP_HISTORY_KEY, JSON.stringify(list.slice(0, TEMP_HISTORY_MAX)));
+    } catch { /* 隐私模式/存储超限时忽略 */ }
+}
+
+export function listLanTempHistory(limit = 100): LanTempHistoryEntry[] {
+    const max = Math.max(0, Math.floor(Number(limit) || 0));
+    return readTempHistory().slice(0, max || TEMP_HISTORY_MAX);
+}
+
+export function removeLanTempHistoryEntry(id: string): void {
+    const key = String(id || "");
+    if (!key) return;
+    writeTempHistory(readTempHistory().filter(item => item.id !== key));
+}
+
+export function clearLanTempHistory(): void {
+    try {
+        localStorage.removeItem(TEMP_HISTORY_KEY);
+    } catch { /* 忽略 */ }
+}
+
+function recordTempHistory(plugin: any, state: LanTempIncomingState, file: LanTempSavedFile): void {
+    if (!lanTempSaveHistoryEnabled(plugin)) return;
+    const entry: LanTempHistoryEntry = {
+        id: "th" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7),
+        transferId: state.id,
+        fileName: file.rel,
+        fileSize: Math.max(0, Number(file.size) || 0),
+        senderId: state.senderId,
+        senderName: state.senderName || "局域网设备",
+        message: state.message || "",
+        path: file.path,
+        savedDir: state.savedDir,
+        timestamp: Date.now(),
+        sha256: file.sha256,
+        verified: file.verified === true,
+    };
+    const list = readTempHistory();
+    list.unshift(entry);
+    writeTempHistory(list);
+}
+
+// ===== 收藏设备（参考 LocalSend FavoriteDevice + QuickSaveMode.paired） =====
+
+function readTempFavorites(): LanTempFavoriteDevice[] {
+    try {
+        const raw = localStorage.getItem(TEMP_FAVORITES_KEY) || "";
+        if (!raw) return [];
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const seen = new Set<string>();
+        const out: LanTempFavoriteDevice[] = [];
+        for (const item of parsed) {
+            const deviceId = String(item?.deviceId || "").trim();
+            if (!deviceId || seen.has(deviceId)) continue;
+            seen.add(deviceId);
+            out.push({
+                deviceId,
+                senderId: String(item?.senderId || "").trim() || undefined,
+                name: String(item?.name || "局域网设备").slice(0, 120),
+                address: String(item?.address || ""),
+                port: Math.max(0, Number(item?.port) || 0),
+                tempToken: String(item?.tempToken || "").trim() || undefined,
+                pinRequired: item?.pinRequired === true,
+                lastSeen: Math.max(0, Number(item?.lastSeen) || 0),
+                addedAt: Math.max(0, Number(item?.addedAt) || 0),
+            });
+            if (out.length >= TEMP_FAVORITES_MAX) break;
+        }
+        return out;
+    } catch {
+        return [];
+    }
+}
+
+function writeTempFavorites(list: LanTempFavoriteDevice[]): void {
+    try {
+        localStorage.setItem(TEMP_FAVORITES_KEY, JSON.stringify(list.slice(0, TEMP_FAVORITES_MAX)));
+    } catch { /* 忽略 */ }
+}
+
+export function listLanTempFavorites(): LanTempFavoriteDevice[] {
+    return readTempFavorites();
+}
+
+export function isLanTempFavorite(id: string): boolean {
+    const key = String(id || "").trim();
+    if (!key) return false;
+    return readTempFavorites().some(item => item.deviceId === key || (!!item.senderId && item.senderId === key));
+}
+
+export function addLanTempFavorite(input: LanTempFavoriteInput): LanTempFavoriteDevice[] {
+    const deviceId = String(input?.deviceId || "").trim();
+    const list = readTempFavorites();
+    if (!deviceId) return list;
+    const prev = list.find(item => item.deviceId === deviceId);
+    const item: LanTempFavoriteDevice = {
+        deviceId,
+        senderId: (input.senderId !== undefined ? String(input.senderId || "").trim() : "") || prev?.senderId || undefined,
+        name: String(input.name || prev?.name || "局域网设备").slice(0, 120) || "局域网设备",
+        address: String(input.address || prev?.address || ""),
+        port: Math.max(0, Number(input.port) || prev?.port || 0),
+        tempToken: (input.tempToken !== undefined ? String(input.tempToken || "").trim() : "") || prev?.tempToken || undefined,
+        pinRequired: input.pinRequired !== undefined ? input.pinRequired === true : prev?.pinRequired === true,
+        lastSeen: Math.max(0, Number(input.lastSeen) || prev?.lastSeen || 0) || Date.now(),
+        addedAt: prev?.addedAt || Date.now(),
+    };
+    const next = [item, ...list.filter(f => f.deviceId !== deviceId)].slice(0, TEMP_FAVORITES_MAX);
+    writeTempFavorites(next);
+    return next;
+}
+
+export function removeLanTempFavorite(deviceId: string): LanTempFavoriteDevice[] {
+    const key = String(deviceId || "").trim();
+    const next = readTempFavorites().filter(item => item.deviceId !== key);
+    writeTempFavorites(next);
+    return next;
+}
+
+export function clearLanTempFavorites(): void {
+    try {
+        localStorage.removeItem(TEMP_FAVORITES_KEY);
+    } catch { /* 忽略 */ }
+}
+
+/** 规范化 SHA-256 文本：合法 64 位十六进制返回小写；空值返回 ""；非法返回 null。 */
+export function normalizeLanTempSha256(raw: unknown): string | null {
+    const s = String(raw ?? "").trim().toLowerCase();
+    if (!s) return "";
+    return /^[0-9a-f]{64}$/.test(s) ? s : null;
+}
+
+// ===== 增量 SHA-256（参考 LocalSend 校验和 opt-in：桌面端用 Node crypto，移动端无 Node 时用纯 JS 实现） =====
+
+const TEMP_SHA256_K = new Uint32Array([
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+]);
+
+function tempRotr(x: number, n: number): number {
+    return ((x >>> n) | (x << (32 - n))) >>> 0;
+}
+
+class TempPureSha256 {
+    private h = new Uint32Array([
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    ]);
+    private w = new Uint32Array(64);
+    private buf = new Uint8Array(64);
+    private bufLen = 0;
+    private total = 0;
+
+    update(data: Uint8Array): void {
+        if (!data || !data.length) return;
+        this.total += data.length;
+        let pos = 0;
+        if (this.bufLen > 0) {
+            const need = 64 - this.bufLen;
+            if (data.length < need) {
+                this.buf.set(data, this.bufLen);
+                this.bufLen += data.length;
+                return;
+            }
+            this.buf.set(data.subarray(0, need), this.bufLen);
+            this.compress(this.buf, 0);
+            this.bufLen = 0;
+            pos = need;
+        }
+        while (pos + 64 <= data.length) {
+            this.compress(data, pos);
+            pos += 64;
+        }
+        if (pos < data.length) {
+            this.buf.set(data.subarray(pos), 0);
+            this.bufLen = data.length - pos;
+        }
+    }
+
+    private compress(block: Uint8Array, off: number): void {
+        const w = this.w;
+        for (let i = 0; i < 16; i++) {
+            const j = off + i * 4;
+            w[i] = (((block[j] << 24) | (block[j + 1] << 16) | (block[j + 2] << 8) | block[j + 3]) >>> 0);
+        }
+        for (let i = 16; i < 64; i++) {
+            const x = w[i - 15];
+            const y = w[i - 2];
+            const s0 = (tempRotr(x, 7) ^ tempRotr(x, 18) ^ (x >>> 3)) >>> 0;
+            const s1 = (tempRotr(y, 17) ^ tempRotr(y, 19) ^ (y >>> 10)) >>> 0;
+            w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+        }
+        let a = this.h[0], b = this.h[1], c = this.h[2], d = this.h[3];
+        let e = this.h[4], f = this.h[5], g = this.h[6], h = this.h[7];
+        for (let i = 0; i < 64; i++) {
+            const s1 = (tempRotr(e, 6) ^ tempRotr(e, 11) ^ tempRotr(e, 25)) >>> 0;
+            const ch = ((e & f) ^ (~e & g)) >>> 0;
+            const t1 = (h + s1 + ch + TEMP_SHA256_K[i] + w[i]) >>> 0;
+            const s0 = (tempRotr(a, 2) ^ tempRotr(a, 13) ^ tempRotr(a, 22)) >>> 0;
+            const maj = ((a & b) ^ (a & c) ^ (b & c)) >>> 0;
+            const t2 = (s0 + maj) >>> 0;
+            h = g; g = f; f = e; e = (d + t1) >>> 0;
+            d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+        }
+        this.h[0] = (this.h[0] + a) >>> 0;
+        this.h[1] = (this.h[1] + b) >>> 0;
+        this.h[2] = (this.h[2] + c) >>> 0;
+        this.h[3] = (this.h[3] + d) >>> 0;
+        this.h[4] = (this.h[4] + e) >>> 0;
+        this.h[5] = (this.h[5] + f) >>> 0;
+        this.h[6] = (this.h[6] + g) >>> 0;
+        this.h[7] = (this.h[7] + h) >>> 0;
+    }
+
+    hex(): string {
+        const totalBits = this.total * 8;
+        const hi = Math.floor(totalBits / 0x100000000) >>> 0;
+        const lo = (totalBits % 0x100000000) >>> 0;
+        const padLen = this.bufLen < 56 ? 64 : 128;
+        const pad = new Uint8Array(padLen);
+        pad.set(this.buf.subarray(0, this.bufLen), 0);
+        pad[this.bufLen] = 0x80;
+        const view = new DataView(pad.buffer);
+        view.setUint32(padLen - 8, hi, false);
+        view.setUint32(padLen - 4, lo, false);
+        for (let off = 0; off < padLen; off += 64) this.compress(pad, off);
+        return Array.from(this.h).map(x => x.toString(16).padStart(8, "0")).join("");
+    }
+}
+
+function createTempSha256(): {update(data: Uint8Array): void; hex(): string} {
+    const req = getNativeRequire();
+    if (req) {
+        try {
+            const crypto = req("crypto");
+            const h = crypto.createHash("sha256");
+            let done = "";
+            return {
+                update(data: Uint8Array) {
+                    if (!done && data && data.length) h.update(Buffer.from(data));
+                },
+                hex() {
+                    if (!done) done = h.digest("hex");
+                    return done;
+                },
+            };
+        } catch { /* 回退纯 JS */ }
+    }
+    return new TempPureSha256();
+}
+
+/** 测试/诊断：计算字节串 SHA-256（pure=true 强制使用移动端同款纯 JS 实现）。 */
+export function lanTempSha256HexForTest(input: string | Uint8Array, pure = false): string {
+    const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
+    const h = pure ? new TempPureSha256() : createTempSha256();
+    h.update(bytes);
+    return h.hex();
 }
 
 /** 默认接收目录：电脑端系统下载目录，移动端共享目录的下载目录（shared://Download）。 */
@@ -412,6 +845,7 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
         updatedAt: state.updatedAt,
         status: state.status,
         autoAccepted: state.autoAccepted,
+        autoAcceptedFromFavorite: state.autoAcceptedFromFavorite === true,
         savedDir: state.savedDir,
         savedFiles: state.savedFiles.map(f => ({...f})),
         error: state.error,
@@ -641,6 +1075,7 @@ export async function handleLanTempRequest(
         json(res, 200, {
             ok: true,
             name: lanDeviceDisplayName(plugin),
+            pinRequired: lanTempPinRequired(plugin),
             maxFileBytes: LAN_TEMP_MAX_FILE_BYTES,
             maxTotalBytes: LAN_TEMP_MAX_TOTAL_BYTES,
             maxFiles: LAN_TEMP_MAX_FILES,
@@ -650,6 +1085,11 @@ export async function handleLanTempRequest(
     }
 
     if (pathname === "/api/lan-sync/temp/offer" && method === "POST") {
+        const pinErr = verifyLanTempPin(plugin, query.get("pin") || req.headers["x-lansync-temp-pin"] || "", remoteAddr);
+        if (pinErr) {
+            json(res, pinErr.status, {error: pinErr.error, pinRequired: pinErr.pinRequired === true});
+            return;
+        }
         let body: any;
         try {
             body = await readTempBody(req);
@@ -686,13 +1126,18 @@ export async function handleLanTempRequest(
                 json(res, 413, {error: `文件「${rel}」超过单文件上限 ${Math.round(LAN_TEMP_MAX_FILE_BYTES / 1024 / 1024 / 1024)}GB`});
                 return;
             }
+            const sha = normalizeLanTempSha256(f?.sha256);
+            if (sha === null) {
+                json(res, 400, {error: `文件校验和格式无效: ${rel}`});
+                return;
+            }
             totalBytes += size;
             if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) {
                 json(res, 413, {error: `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`});
                 return;
             }
             const unique = dedupeTempRel(rel, used);
-            files.push({rel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now()});
+            files.push({rel: unique, size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
         }
         const receiveDir = resolveLanTempReceiveDir(plugin);
         const now = Date.now();
@@ -705,9 +1150,10 @@ export async function handleLanTempRequest(
             json(res, 500, {error: (e as Error)?.message || String(e)});
             return;
         }
+        const senderId = String(body?.senderId || "").slice(0, 120);
         const state: LanTempIncomingState = {
             id,
-            senderId: String(body?.senderId || "").slice(0, 120),
+            senderId,
             senderName: String(body?.senderName || "局域网设备").slice(0, 120) || "局域网设备",
             senderAddress: remoteAddr,
             message: String(body?.message || "").slice(0, 1000),
@@ -718,17 +1164,23 @@ export async function handleLanTempRequest(
             updatedAt: now,
             status: "pending",
             autoAccepted: false,
+            autoAcceptedFromFavorite: false,
             savedDir: receiveDir,
             savedFiles: [],
             error: "",
             stagingDir,
             fileWritten: files.map(() => 0),
             doneFiles: files.map(() => false),
+            hashes: [],
+            fileVerified: files.map(() => false),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
         };
         incomingTransfers.set(id, state);
-        if (configOf(plugin).lanTempAutoAccept === true) {
+        if (lanTempShouldAutoAccept(plugin, senderId)) {
+            const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
             acceptLanTempTransfer(plugin, id);
             state.autoAccepted = state.status === "accepted";
+            state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
         emitTempChanged(plugin, id, "offer", state);
         json(res, 200, {
@@ -841,6 +1293,11 @@ export async function handleLanTempRequest(
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, remoteAddr);
                 fs.mkdirSync(state.stagingDir, {recursive: true});
                 fs.appendFileSync(partAbs, chunk);
+                if (state.verifyChecksums === true && entry.sha256) {
+                    if (!state.hashes) state.hashes = [];
+                    if (!state.hashes[index]) state.hashes[index] = createTempSha256();
+                    state.hashes[index]!.update(chunk);
+                }
             }
             const newSize = currentSize + chunk.length;
             state.fileWritten[index] = newSize;
@@ -848,6 +1305,19 @@ export async function handleLanTempRequest(
             state.updatedAt = Date.now();
             let fileDone = state.doneFiles[index] === true;
             if (newSize === entry.size) {
+                let verified = false;
+                if (state.verifyChecksums === true && entry.sha256) {
+                    const actual = entry.size === 0
+                        ? TEMP_SHA256_EMPTY
+                        : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
+                    if (actual !== entry.sha256.toLowerCase()) {
+                        try { fs.rmSync(partAbs, {force: true}); } catch { /* 忽略 */ }
+                        failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
+                        json(res, 422, {error: state.error, checksumMismatch: true});
+                        return;
+                    }
+                    verified = true;
+                }
                 state.savedDir = resolveLanTempReceiveDir(plugin);
                 fs.mkdirSync(state.savedDir, {recursive: true});
                 const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
@@ -857,7 +1327,14 @@ export async function handleLanTempRequest(
                 }
                 moveIntoPlaceAbs(partAbs, dest.abs, dest.overwrite, fs);
                 applyTempMtimeAbs(fs, dest.abs, entry.mtimeMs);
-                state.savedFiles.push({rel: dest.rel, path: dest.abs, size: entry.size});
+                const savedFile: LanTempSavedFile = {
+                    rel: dest.rel, path: dest.abs, size: entry.size,
+                    ...(entry.sha256 ? {sha256: entry.sha256} : {}),
+                    ...(verified ? {verified: true} : {}),
+                };
+                state.savedFiles.push(savedFile);
+                if (state.fileVerified) state.fileVerified[index] = verified;
+                recordTempHistory(plugin, state, savedFile);
                 state.doneFiles[index] = true;
                 fileDone = true;
                 try { fs.rmSync(pathMod.join(state.stagingDir, `${index}.part`), {force: true}); } catch { /* 忽略 */ }
@@ -989,6 +1466,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         return {
             ok: true,
             name: lanDeviceDisplayName(plugin),
+            pinRequired: lanTempPinRequired(plugin),
             maxFileBytes: LAN_TEMP_MAX_FILE_BYTES,
             maxTotalBytes: LAN_TEMP_MAX_TOTAL_BYTES,
             maxFiles: LAN_TEMP_MAX_FILES,
@@ -997,6 +1475,14 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
     }
     if (!lanTempReceiveEnabled(plugin)) return tempAgentError(403, "本机未开启临时接收");
     if (op === "tempOffer") {
+        const pinErr = verifyLanTempPin(plugin, args?.pin, String(args?.senderAddress || ""));
+        if (pinErr) {
+            return {
+                __status: pinErr.status,
+                error: pinErr.error,
+                ...(pinErr.pinRequired ? {pinRequired: true} : {}),
+            };
+        }
         const rawFiles = Array.isArray(args?.files) ? args.files : [];
         if (!rawFiles.length) return tempAgentError(400, "文件清单为空");
         if (rawFiles.length > LAN_TEMP_MAX_FILES) return tempAgentError(413, `文件数超过上限 ${LAN_TEMP_MAX_FILES}`);
@@ -1015,11 +1501,13 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             if (size > LAN_TEMP_MAX_FILE_BYTES) {
                 return tempAgentError(413, `文件「${rel}」超过单文件上限 ${Math.round(LAN_TEMP_MAX_FILE_BYTES / 1024 / 1024 / 1024)}GB`);
             }
+            const sha = normalizeLanTempSha256(f?.sha256);
+            if (sha === null) return tempAgentError(400, `文件校验和格式无效: ${rel}`);
             totalBytes += size;
             if (totalBytes > LAN_TEMP_MAX_TOTAL_BYTES) {
                 return tempAgentError(413, `文件总量超过上限 ${Math.round(LAN_TEMP_MAX_TOTAL_BYTES / 1024 / 1024 / 1024)}GB`);
             }
-            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs: Number(f?.mtimeMs) || Date.now()});
+            files.push({rel: dedupeTempRel(rel, used), size, mtimeMs: Number(f?.mtimeMs) || Date.now(), ...(sha ? {sha256: sha} : {})});
         }
         let receiveDir: string;
         try {
@@ -1029,9 +1517,10 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
         }
         const now = Date.now();
         const id = "tmp" + now.toString(36) + (++tempSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+        const senderId = String(args?.senderId || "").slice(0, 120);
         const state: LanTempIncomingState = {
             id,
-            senderId: String(args?.senderId || "").slice(0, 120),
+            senderId,
             senderName: String(args?.senderName || "局域网设备").slice(0, 120) || "局域网设备",
             senderAddress: String(args?.senderAddress || "").slice(0, 120),
             message: String(args?.message || "").slice(0, 1000),
@@ -1042,17 +1531,23 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             updatedAt: now,
             status: "pending",
             autoAccepted: false,
+            autoAcceptedFromFavorite: false,
             savedDir: receiveDir,
             savedFiles: [],
             error: "",
             stagingDir: tempJoinVPath(receiveDir, ".syfe-temp-" + id),
             fileWritten: files.map(() => 0),
             doneFiles: files.map(() => false),
+            hashes: [],
+            fileVerified: files.map(() => false),
+            verifyChecksums: lanTempVerifyChecksumsEnabled(plugin) && files.some(f => !!f.sha256),
         };
         incomingTransfers.set(id, state);
-        if (configOf(plugin).lanTempAutoAccept === true) {
+        if (lanTempShouldAutoAccept(plugin, senderId)) {
+            const favoritesMode = lanTempAutoAcceptMode(plugin) === "favorites";
             acceptLanTempTransfer(plugin, id);
             state.autoAccepted = state.status === "accepted";
+            state.autoAcceptedFromFavorite = state.autoAccepted && favoritesMode;
         }
         emitTempChanged(plugin, id, "offer", state);
         return {
@@ -1124,6 +1619,11 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 await throttleTempBytes(plugin, "recv", chunk.length, undefined, state.senderAddress);
                 await sharedMkdir(state.stagingDir);
                 await sharedWriteRange(partVPath, offset, chunk, 0);
+                if (state.verifyChecksums === true && entry.sha256) {
+                    if (!state.hashes) state.hashes = [];
+                    if (!state.hashes[index]) state.hashes[index] = createTempSha256();
+                    state.hashes[index]!.update(chunk);
+                }
             }
             const newSize = currentSize + chunk.length;
             state.fileWritten[index] = newSize;
@@ -1131,6 +1631,18 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
             state.updatedAt = Date.now();
             let fileDone = state.doneFiles[index] === true;
             if (newSize === entry.size) {
+                let verified = false;
+                if (state.verifyChecksums === true && entry.sha256) {
+                    const actual = entry.size === 0
+                        ? TEMP_SHA256_EMPTY
+                        : String(state.hashes?.[index]?.hex() || TEMP_SHA256_EMPTY);
+                    if (actual !== entry.sha256.toLowerCase()) {
+                        try { await sharedRemove(partVPath); } catch { /* 忽略 */ }
+                        failTempState(state, `文件校验失败（SHA-256 不匹配）: ${entry.rel}`, plugin);
+                        return {...tempAgentError(422, state.error), checksumMismatch: true};
+                    }
+                    verified = true;
+                }
                 state.savedDir = resolveAgentReceiveDir(plugin);
                 await sharedMkdir(state.savedDir);
                 const dest = await pickDestinationShared(state.savedDir, entry.rel, lanTempOverwriteEnabled(plugin));
@@ -1144,7 +1656,14 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                 }
                 await moveIntoPlaceShared(partVPath, dest.vpath, dest.overwrite);
                 await applyTempMtimeShared(dest.vpath, entry.size, entry.mtimeMs);
-                state.savedFiles.push({rel: dest.rel, path: dest.vpath, size: entry.size});
+                const savedFile: LanTempSavedFile = {
+                    rel: dest.rel, path: dest.vpath, size: entry.size,
+                    ...(entry.sha256 ? {sha256: entry.sha256} : {}),
+                    ...(verified ? {verified: true} : {}),
+                };
+                state.savedFiles.push(savedFile);
+                if (state.fileVerified) state.fileVerified[index] = verified;
+                recordTempHistory(plugin, state, savedFile);
                 state.doneFiles[index] = true;
                 fileDone = true;
             }
@@ -1211,9 +1730,13 @@ async function tempRequest(
         headers["Content-Type"] = "application/json";
         payload = JSON.stringify(body);
     }
+    const pin = normalizeLanTempPin(conn.pin);
+    const urlPath = pin
+        ? pathQuery + (pathQuery.includes("?") ? "&" : "?") + "pin=" + encodeURIComponent(pin)
+        : pathQuery;
     let resp: any;
     try {
-        resp = await localHttp(baseUrl + pathQuery, method, headers, payload, timeoutMs);
+        resp = await localHttp(baseUrl + urlPath, method, headers, payload, timeoutMs);
     } catch (e) {
         throw new Error(`无法连接 ${baseUrl}: ${(e as Error)?.message || e}`);
     }
@@ -1248,7 +1771,7 @@ function walkTempSendDir(
     pathMod: any,
     dir: string,
     relPrefix: string,
-    out: Array<{rel: string; absPath: string; size: number; mtimeMs: number}>,
+    out: Array<{rel: string; absPath: string; size: number; mtimeMs: number; sha256?: string}>,
     depth: number,
 ): void {
     if (depth > 32) return;
@@ -1271,9 +1794,9 @@ function walkTempSendDir(
     }
 }
 
-function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void): Array<{rel: string; absPath: string; size: number; mtimeMs: number}> {
+function scanTempSendPaths(paths: string[], onProgress?: (p: LanTempSendProgress) => void): Array<{rel: string; absPath: string; size: number; mtimeMs: number; sha256?: string}> {
     const {fs, path: pathMod} = readNodeFs();
-    const out: Array<{rel: string; absPath: string; size: number; mtimeMs: number}> = [];
+    const out: Array<{rel: string; absPath: string; size: number; mtimeMs: number; sha256?: string}> = [];
     for (const raw of paths) {
         const src = String(raw || "").trim().replace(/[\\/]+$/, "");
         if (!src) continue;
@@ -1322,6 +1845,19 @@ function readFileChunk(fs: any, absPath: string, offset: number, length: number)
     }
 }
 
+/** 读取本地文件并计算 SHA-256（参考 LocalSend createChecksums，仅在发送端开启生成时调用）。 */
+function hashLocalFile(fs: any, absPath: string, size: number, onBytes?: (bytes: number) => void): string {
+    const h = createTempSha256();
+    let offset = 0;
+    while (offset < size) {
+        const length = Math.min(LAN_TEMP_CHUNK_BYTES, size - offset);
+        h.update(readFileChunk(fs, absPath, offset, length));
+        offset += length;
+        try { onBytes?.(length); } catch { /* 忽略进度回调异常 */ }
+    }
+    return h.hex();
+}
+
 /** 把本地文件/文件夹临时发送给已开启临时接收的对端（无需配对共享根）。 */
 export async function lanTempSendPaths(
     conn: LanTempConnection,
@@ -1332,6 +1868,12 @@ export async function lanTempSendPaths(
     const report = (p: LanTempSendProgress): void => {
         try { opts.onProgress?.(p); } catch { /* 忽略 */ }
     };
+    const requestConn: LanTempConnection = {
+        baseUrl: conn.baseUrl,
+        token: conn.token,
+        pin: normalizeLanTempPin(opts.pin ?? conn.pin) || undefined,
+        pinRequired: conn.pinRequired === true || !!normalizeLanTempPin(opts.pin ?? conn.pin),
+    };
     const cleanPaths = (Array.isArray(paths) ? paths : []).map(p => String(p || "").trim()).filter(Boolean);
     if (!cleanPaths.length) throw new Error("请先选择要发送的文件或文件夹");
     checkAbort(opts.signal);
@@ -1339,19 +1881,53 @@ export async function lanTempSendPaths(
     const scan = scanTempSendPaths(cleanPaths, report);
     const totalBytes = scan.reduce((n, f) => n + f.size, 0);
     checkAbort(opts.signal);
+    const sendPluginForCfg = (globalThis as any)?.syfePlugin;
+    if (lanTempCreateChecksumsEnabled(sendPluginForCfg)) {
+        let hashedBytes = 0;
+        for (let i = 0; i < scan.length; i++) {
+            checkAbort(opts.signal);
+            const item = scan[i];
+            report({
+                stage: "hashing",
+                message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                current: i + 1,
+                total: scan.length,
+                bytesDone: hashedBytes,
+                bytesTotal: totalBytes,
+            });
+            item.sha256 = hashLocalFile(fs, item.absPath, item.size, (n) => {
+                hashedBytes += n;
+                report({
+                    stage: "hashing",
+                    message: `计算校验和 ${i + 1}/${scan.length}: ${item.rel}`,
+                    current: i + 1,
+                    total: scan.length,
+                    bytesDone: Math.min(totalBytes, hashedBytes),
+                    bytesTotal: totalBytes,
+                });
+            });
+        }
+    }
+    checkAbort(opts.signal);
     let offer: any;
     try {
-        offer = await tempRequest({
-            baseUrl: conn.baseUrl,
-            token: conn.token,
-        }, "/api/lan-sync/temp/offer", "POST", {
+        offer = await tempRequest(requestConn, "/api/lan-sync/temp/offer", "POST", {
             senderId: lanLocalDeviceId(),
             senderName: lanDeviceDisplayName(),
             message: String(opts.message || "").slice(0, 1000),
-            files: scan.map(f => ({rel: f.rel, size: f.size, mtimeMs: f.mtimeMs})),
+            files: scan.map(f => ({
+                rel: f.rel,
+                size: f.size,
+                mtimeMs: f.mtimeMs,
+                ...(f.sha256 ? {sha256: f.sha256} : {}),
+            })),
         }, 20000);
     } catch (e) {
-        throw new Error(`发送请求失败: ${(e as Error)?.message || e}`);
+        const raw: any = e;
+        const err: any = new Error(`发送请求失败: ${(e as Error)?.message || e}`);
+        err.status = raw?.status;
+        err.data = raw?.data;
+        throw err;
     }
     const id = String(offer?.id || "");
     if (!id) throw new Error("对端未返回临时传送编号");
@@ -1371,13 +1947,13 @@ export async function lanTempSendPaths(
         checkAbort(opts.signal);
         if (Date.now() > waitDeadline) {
             try {
-                await tempRequest({baseUrl: conn.baseUrl, token: conn.token}, "/api/lan-sync/temp/cancel", "POST", {id, reason: "等待确认超时"}, 6000);
+                await tempRequest(requestConn, "/api/lan-sync/temp/cancel", "POST", {id, reason: "等待确认超时"}, 6000);
             } catch { /* 忽略 */ }
             throw new Error("等待对方确认超时，已取消发送");
         }
         await new Promise(r => setTimeout(r, 600));
         checkAbort(opts.signal);
-        const st = await tempRequest({baseUrl: conn.baseUrl, token: conn.token}, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000);
+        const st = await tempRequest(requestConn, `/api/lan-sync/temp/status?id=${encodeURIComponent(id)}`, "GET", undefined, 8000);
         status = String(st?.status || "pending");
         if (status === "rejected") throw new Error("对方拒绝了接收");
         if (status === "cancelled") throw new Error("对方已取消接收");
@@ -1409,7 +1985,7 @@ export async function lanTempSendPaths(
                     bytesTotal: totalBytes,
                     transferId: id,
                 });
-                let uploadRes = await tempRequest({baseUrl: conn.baseUrl, token: conn.token}, "/api/lan-sync/temp/upload", "POST", {
+                let uploadRes = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
                     id, index: i, offset: 0, total: 0, data: "",
                 }, 60000);
                 if (!uploadRes?.done && uploadRes?.error) throw new Error(String(uploadRes.error));
@@ -1438,7 +2014,7 @@ export async function lanTempSendPaths(
                 for (let attempt = 0; attempt < 4; attempt++) {
                     checkAbort(opts.signal);
                     try {
-                        res = await tempRequest({baseUrl: conn.baseUrl, token: conn.token}, "/api/lan-sync/temp/upload", "POST", {
+                        res = await tempRequest(requestConn, "/api/lan-sync/temp/upload", "POST", {
                             id,
                             index: i,
                             offset,
@@ -1478,7 +2054,7 @@ export async function lanTempSendPaths(
     } catch (e) {
         checkAbort(opts.signal);
         try {
-            await tempRequest({baseUrl: conn.baseUrl, token: conn.token}, "/api/lan-sync/temp/cancel", "POST", {id, reason: "发送失败或已取消"}, 6000);
+            await tempRequest(requestConn, "/api/lan-sync/temp/cancel", "POST", {id, reason: "发送失败或已取消"}, 6000);
         } catch { /* 忽略 */ }
         throw e instanceof Error ? e : new Error(String(e));
     }

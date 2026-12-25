@@ -1112,6 +1112,56 @@ export function parseLanWifiWhitelist(raw: string | undefined): string[] {
     return String(raw || "").split(/[\r\n,，;；]+/).map(s => s.trim()).filter(Boolean);
 }
 
+export const LAN_KNOWN_WIFI_SSIDS_LIMIT = 50;
+const LAN_UNKNOWN_WIFI_SSID_RE = /^<unknown ssid>$/i;
+
+/** 归一单个 SSID：去空白/首尾引号，过滤 Android 的 <unknown ssid> 占位。 */
+export function normalizeLanWifiSsid(raw: unknown): string {
+    let s = String(raw ?? "").trim();
+    if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+        s = s.slice(1, -1).trim();
+    }
+    if (!s || LAN_UNKNOWN_WIFI_SSID_RE.test(s)) return "";
+    return s;
+}
+
+function toLanKnownWifiSsidList(raw: unknown): unknown[] {
+    if (Array.isArray(raw)) return raw;
+    return String(raw ?? "").split(/\r?\n/);
+}
+
+/** 解析已知 Wi‑Fi 缓存（每行一个；也接受数组；SSID 内可包含逗号，不按逗号拆分）。 */
+export function parseLanKnownWifiSsids(raw: unknown): string[] {
+    const out: string[] = [];
+    for (const item of toLanKnownWifiSsidList(raw)) {
+        const ssid = normalizeLanWifiSsid(item);
+        if (ssid && !out.includes(ssid)) out.push(ssid);
+    }
+    return out.slice(-LAN_KNOWN_WIFI_SSIDS_LIMIT);
+}
+
+/** 合并已知 Wi‑Fi 缓存：去重并保留最近探测到的 SSID（参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS 累加语义）。 */
+export function mergeLanKnownWifiSsids(existing: unknown, ...candidates: unknown[]): string[] {
+    const out = parseLanKnownWifiSsids(existing);
+    for (const candidate of candidates) {
+        for (const item of toLanKnownWifiSsidList(candidate)) {
+            const ssid = normalizeLanWifiSsid(item);
+            if (!ssid || out.includes(ssid)) continue;
+            out.push(ssid);
+        }
+    }
+    return out.slice(-LAN_KNOWN_WIFI_SSIDS_LIMIT);
+}
+
+export function serializeLanKnownWifiSsids(raw: unknown): string {
+    return parseLanKnownWifiSsids(raw).join("\n");
+}
+
+/** SSID 白名单开关：默认开启，白名单非空才实际校验；关闭后忽略白名单（参考 PREF_USE_WIFI_SSID_WHITELIST）。 */
+export function isLanWifiWhitelistEnabled(flag: unknown, raw: string | undefined): boolean {
+    return flag !== false && parseLanWifiWhitelist(raw).length > 0;
+}
+
 function readLanEnvMock(): any {
     const g = globalThis as any;
     const src = g.__syfeLanEnvMock ?? (typeof window !== "undefined" ? (window as any).__syfeLanEnvMock : null);
@@ -1127,6 +1177,18 @@ function readLanEnvMock(): any {
 }
 
 let lanWifiProbeCache: {at: number; ssid?: string; isWifi?: boolean} | null = null;
+let lanWifiSsidRecorder: ((ssid: string) => void) | null = null;
+
+/** 注册已知 Wi‑Fi 采集回调：运行时探测到新 SSID 时交给插件持久化。 */
+export function setLanWifiSsidRecorder(recorder: ((ssid: string) => void) | null): void {
+    lanWifiSsidRecorder = recorder;
+}
+
+/** 读取当前 Wi‑Fi SSID（无法读取/未连 Wi‑Fi 返回空串）；fresh=true 绕过 10 秒探测缓存。 */
+export function probeLanWifiSsid(fresh = false): string {
+    if (fresh) lanWifiProbeCache = null;
+    return normalizeLanWifiSsid(probeLanWifiInfo().ssid);
+}
 
 function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
     if (lanWifiProbeCache && Date.now() - lanWifiProbeCache.at < 10000) return lanWifiProbeCache;
@@ -1141,8 +1203,8 @@ function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
                 const out = String(cp.execFileSync("netsh", ["wlan", "show", "interfaces"], {encoding: "utf8", timeout: 2500, windowsHide: true}) || "");
                 const m = /^\s*SSID\s*:\s*(.+?)\s*$/mi.exec(out);
                 if (m && m[1]) {
-                    ssid = m[1].trim();
-                    isWifi = true;
+                    ssid = normalizeLanWifiSsid(m[1]) || undefined;
+                    isWifi = !!ssid;
                 }
             } else if (platform === "darwin") {
                 const out = String(cp.execFileSync(
@@ -1152,18 +1214,19 @@ function probeLanWifiInfo(): {ssid?: string; isWifi?: boolean} {
                 ) || "");
                 const m = /^\s*SSID:\s*(.+?)\s*$/mi.exec(out);
                 if (m && m[1]) {
-                    ssid = m[1].trim();
-                    isWifi = true;
+                    ssid = normalizeLanWifiSsid(m[1]) || undefined;
+                    isWifi = !!ssid;
                 }
             } else {
                 const out = String(cp.execFileSync("iwgetid", ["-r"], {encoding: "utf8", timeout: 2500}) || "");
-                if (out.trim()) {
-                    ssid = out.trim();
-                    isWifi = true;
-                }
+                ssid = normalizeLanWifiSsid(out) || undefined;
+                if (ssid) isWifi = true;
             }
         }
     } catch { /* 没有无线网卡/命令不可用/权限不足 */ }
+    if (ssid) {
+        try { lanWifiSsidRecorder?.(ssid); } catch { /* 记录失败不影响同步条件判断 */ }
+    }
     lanWifiProbeCache = {at: Date.now(), ...(ssid ? {ssid} : {}), ...(isWifi !== undefined ? {isWifi} : {})};
     return lanWifiProbeCache;
 }
@@ -1255,6 +1318,7 @@ export interface LanGlobalRunConditions {
     allowMobileData: boolean;
     allowMeteredWifi: boolean;
     allowRoaming: boolean;
+    useWifiWhitelist: boolean;
     wifiWhitelist: string;
     powerSource: "any" | "charger" | "battery";
     minBatteryPct: number;
@@ -1282,6 +1346,7 @@ export function normalizeLanGlobalRunConditions(config: any): LanGlobalRunCondit
         allowMobileData: config?.lanSyncRunAllowMobileData !== false,
         allowMeteredWifi: config?.lanSyncRunAllowMeteredWifi !== false,
         allowRoaming: config?.lanSyncRunAllowRoaming !== false,
+        useWifiWhitelist: config?.lanSyncRunUseWifiWhitelist !== false,
         wifiWhitelist: String(config?.lanSyncRunWifiWhitelist || "").trim(),
         powerSource: power,
         minBatteryPct: intIn(config?.lanSyncRunMinBatteryPct, 0, 100, 0),
@@ -1303,7 +1368,7 @@ export function formatLanGlobalRunConditions(config: any): string {
         g.allowMobileData ? "" : "禁移动数据",
         g.allowMeteredWifi ? "" : "禁计费 Wi‑Fi",
         g.allowRoaming ? "" : "禁漫游",
-        g.wifiWhitelist ? `SSID 白名单[${g.wifiWhitelist}]` : "",
+        g.wifiWhitelist ? (g.useWifiWhitelist ? `SSID 白名单[${g.wifiWhitelist}]` : "SSID 白名单未启用") : "",
     ].filter(Boolean);
     parts.push(`网络:${net.join("·")}`);
     const power = [
@@ -1334,6 +1399,7 @@ export async function evaluateLanGlobalRunConditions(config: any): Promise<LanRu
         syncAllowMobileData: g.allowMobileData,
         syncAllowMeteredWifi: g.allowMeteredWifi,
         syncAllowRoaming: g.allowRoaming,
+        syncUseWifiWhitelist: g.useWifiWhitelist,
         syncWifiWhitelist: g.wifiWhitelist,
         chargingOnly: g.powerSource === "charger",
         batteryOnly: g.powerSource === "battery",
@@ -1368,7 +1434,9 @@ async function evaluateLanTaskConditions(task: LanSyncTask): Promise<LanRunCondi
     if (mock.metered !== undefined) metered = !!mock.metered;
     else if (typeof conn.metered === "boolean") metered = conn.metered;
     const roaming = mock.roaming !== undefined ? !!mock.roaming : conn.roaming === true;
-    const whitelist = parseLanWifiWhitelist(task.syncWifiWhitelist);
+    const whitelist = isLanWifiWhitelistEnabled(task.syncUseWifiWhitelist, task.syncWifiWhitelist)
+        ? parseLanWifiWhitelist(task.syncWifiWhitelist)
+        : [];
     let wifiInfo: {ssid?: string; isWifi?: boolean} = {};
     const netTypeKnown = !!netType && netType !== "unknown" && netType !== "none" && netType !== "other";
     const needProbe = !offlineAllowed && (whitelist.length > 0 || (task.syncWifiOnly === true && !netTypeKnown));

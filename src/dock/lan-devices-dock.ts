@@ -16,7 +16,13 @@ import {
     startLanDiscovery,
     type LanPeer,
 } from "../api/lan-sync-discovery";
-import {lanTempConnectionString} from "../api/lan-sync-temp";
+import {
+    addLanTempFavorite,
+    isLanTempFavorite,
+    lanTempConnectionString,
+    listLanTempFavorites,
+    removeLanTempFavorite,
+} from "../api/lan-sync-temp";
 import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {openLanSyncDialog} from "../components/lan-sync-dialog";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
@@ -74,6 +80,9 @@ export interface LanDevicesPeerView {
     ageMs: number;
     tempEnabled: boolean;
     hasTempToken: boolean;
+    tempPinRequired: boolean;
+    tempSenderId: string;
+    favorite: boolean;
     viaAgent: boolean;
     localAgent: boolean;
     baseUrl: string;
@@ -89,11 +98,29 @@ export interface LanDevicesRecentPeerView {
     baseUrl: string;
     lastSeen: number;
     ageMs: number;
+    favorite: boolean;
+}
+
+/** 收藏设备（参考 LocalSend FavoriteDevice；在线时优先用实时地址/令牌，离线时用保存的令牌直达）。 */
+export interface LanDevicesFavoriteView {
+    deviceId: string;
+    senderId: string;
+    name: string;
+    address: string;
+    port: number;
+    baseUrl: string;
+    tempToken: string;
+    tempEnabled: boolean;
+    pinRequired: boolean;
+    online: boolean;
+    lastSeen: number;
+    ageMs: number;
 }
 
 export interface LanDevicesSnapshot {
     local: LanDevicesLocalView;
     peers: LanDevicesPeerView[];
+    favorites: LanDevicesFavoriteView[];
     recentPeers: LanDevicesRecentPeerView[];
     scannedAt: number;
 }
@@ -111,9 +138,11 @@ function peerTempConnection(peer: LanPeer): string {
 export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
     const now = Date.now();
     const discovery = getLanDiscoverySettings(plugin);
-    const peers = listLanPeers().map(peer => {
+    const rawPeers = listLanPeers();
+    const peers = rawPeers.map(peer => {
         const localAgent = String(peer.deviceId || "").startsWith("localagent:");
         const baseUrl = peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "";
+        const tempSenderId = String(peer.tempSenderId || "");
         return {
             deviceId: peer.deviceId,
             name: peer.name || "SiYuan 设备",
@@ -129,6 +158,9 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             ageMs: Math.max(0, now - (peer.lastSeen || now)),
             tempEnabled: peer.tempEnabled === true && !!peer.tempToken && !!peer.address && peer.port > 0,
             hasTempToken: !!peer.tempToken,
+            tempPinRequired: peer.tempPinRequired === true,
+            tempSenderId,
+            favorite: isLanTempFavorite(peer.deviceId) || (!!tempSenderId && isLanTempFavorite(tempSenderId)),
             viaAgent: peer.viaAgent === true,
             localAgent,
             baseUrl,
@@ -147,7 +179,57 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             baseUrl: peer.address && peer.port ? `http://${peer.address}:${peer.port}` : "",
             lastSeen: peer.lastSeen,
             ageMs: Math.max(0, now - peer.lastSeen),
+            favorite: isLanTempFavorite(peer.deviceId),
         }));
+    const favorites: LanDevicesFavoriteView[] = listLanTempFavorites().map(fav => {
+        const live = rawPeers.find(peer => peer.deviceId === fav.deviceId
+            || (!!fav.senderId && (peer.tempSenderId === fav.senderId || peer.deviceId === fav.senderId)));
+        const liveTempEnabled = !!live && live.tempEnabled === true && !!live.tempToken && !!live.address && live.port > 0;
+        const address = live?.address || fav.address || "";
+        const port = live?.port || fav.port || 0;
+        const tempToken = live ? (liveTempEnabled ? String(live.tempToken || "") : "") : String(fav.tempToken || "");
+        const pinRequired = live ? live.tempPinRequired === true : fav.pinRequired === true;
+        const senderId = String(live?.tempSenderId || fav.senderId || "");
+        const name = String(live?.name || fav.name || "局域网设备");
+        if (live && liveTempEnabled) {
+            const changed = live.deviceId !== fav.deviceId
+                || (senderId && senderId !== (fav.senderId || ""))
+                || address !== fav.address
+                || port !== fav.port
+                || tempToken !== (fav.tempToken || "")
+                || name !== fav.name
+                || pinRequired !== (fav.pinRequired === true);
+            if (changed) {
+                try {
+                    addLanTempFavorite({
+                        deviceId: fav.deviceId,
+                        senderId,
+                        name,
+                        address,
+                        port,
+                        tempToken,
+                        pinRequired,
+                        lastSeen: live.lastSeen || now,
+                    });
+                } catch { /* 忽略存储异常 */ }
+            }
+        }
+        const lastSeen = live?.lastSeen || fav.lastSeen || 0;
+        return {
+            deviceId: fav.deviceId,
+            senderId,
+            name,
+            address,
+            port,
+            baseUrl: address && port ? `http://${address}:${port}` : "",
+            tempToken,
+            tempEnabled: !!tempToken && !!address && port > 0 && (!live || liveTempEnabled),
+            pinRequired,
+            online: !!live,
+            lastSeen,
+            ageMs: lastSeen ? Math.max(0, now - lastSeen) : Number.MAX_SAFE_INTEGER,
+        };
+    });
     return {
         local: {
             deviceId: localDeviceId,
@@ -163,6 +245,7 @@ export function lanDevicesSnapshot(plugin: any): LanDevicesSnapshot {
             tempConnectionString: plugin?.config?.lanTempReceiveEnabled === true ? lanTempConnectionString(plugin) : "",
         },
         peers,
+        favorites,
         recentPeers,
         scannedAt: now,
     };
@@ -312,6 +395,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     </div>
                     <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)}</div>
                     <div class="syfe-landevices__actions">
+                        <button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-recent="1" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>
                         <button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-recent="1" data-peer-id="${esc(peer.deviceId)}">复制地址</button>
                     </div>
                 </div>`).join("");
@@ -320,9 +404,45 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     ${rows}
                 </div>`;
             };
+            const renderFavorites = (favorites: LanDevicesFavoriteView[]): string => {
+                if (!favorites.length) return "";
+                const rows = favorites.map(fav => {
+                    const onlineBadge = fav.online
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">在线</span>`
+                        : `<span class="syfe-landevices__badge syfe-landevices__badge--off">离线</span>`;
+                    const pinBadge = fav.pinRequired
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">需要 PIN</span>`
+                        : "";
+                    const actions = [
+                        fav.tempEnabled
+                            ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send-favorite" data-favorite-id="${esc(fav.deviceId)}">发送文件</button>`
+                            : `<span class="syfe-landevices__muted">等待设备开启临时接收</span>`,
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-favorite-id="${esc(fav.deviceId)}">取消收藏</button>`,
+                    ].filter(Boolean).join("");
+                    const addrText = fav.baseUrl || `${fav.address || "?"}:${fav.port || "?"}`;
+                    const ageText = fav.online ? fmtAge(fav.ageMs) : (fav.lastSeen ? fmtRecentAge(fav.ageMs) : "尚未在线");
+                    return `<div class="syfe-landevices__device" data-favorite-id="${esc(fav.deviceId)}">
+                        <div class="syfe-landevices__devicehead">
+                            <span class="syfe-landevices__dot${fav.online ? "" : " syfe-landevices__dot--offline"}"></span>
+                            <span class="syfe-landevices__devicename" title="${esc(fav.name)}">${esc(fav.name)}</span>
+                            <span class="syfe-landevices__badge syfe-landevices__badge--fav">已收藏</span>
+                            ${onlineBadge}${pinBadge}
+                            <span class="fn__flex-1"></span>
+                            <span class="syfe-landevices__age">${esc(ageText)}</span>
+                        </div>
+                        <div class="syfe-landevices__peeraddr">${esc(addrText)}</div>
+                        <div class="syfe-landevices__actions">${actions}</div>
+                    </div>`;
+                }).join("");
+                return `<div class="syfe-landevices__recent syfe-landevices__favorites">
+                    <div class="syfe-landevices__recenthead"><span>收藏设备（可自动接收/直达发送）</span><span class="fn__flex-1"></span><span class="syfe-landevices__muted">${favorites.length} 台</span></div>
+                    ${rows}
+                </div>`;
+            };
             const renderDevices = (snap: LanDevicesSnapshot): void => {
                 const scanning = Date.now() < scanningUntil;
                 const recentHtml = renderRecent(snap.recentPeers);
+                const favoritesHtml = renderFavorites(snap.favorites || []);
                 if (!snap.peers.length) {
                     const empty = !snap.local.discoveryEnabled
                         ? `<div class="syfe-landevices__empty">局域网设备发现已关闭。<br>可在「设置 → 局域网同步」开启「启用局域网设备发现」，或手动填写地址/连接串同步。</div>`
@@ -331,7 +451,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             ? `<div class="syfe-landevices__empty">正在扫描局域网设备…（UDP ${snap.local.discoveryPort}）</div>`
                             : `<div class="syfe-landevices__empty">暂未发现局域网设备。<br>请确认对端已开启「启用同步服务端」或临时接收、与本机在同一 Wi-Fi/热点，并放行 UDP ${snap.local.discoveryPort} 与同步端口；点击「立即扫描」重试。</div>`)
                         : `<div class="syfe-landevices__empty">移动端不直接监听局域网广播；在电脑端「局域网设备」面板可查看手机，或到「局域网收发」查看已接入设备。</div>`;
-                    const html = empty + recentHtml;
+                    const html = favoritesHtml + empty + recentHtml;
                     if (html !== lastDevicesHtml) {
                         lastDevicesHtml = html;
                         devicesEl.innerHTML = html;
@@ -346,10 +466,13 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--agent">${peer.localAgent ? "移动端 · 本机转发" : "移动端 · 经转发"}</span>`
                         : `<span class="syfe-landevices__badge">SiYuan 设备</span>`;
                     const recvBadge = peer.tempEnabled
-                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可接收文件</span>`
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可接收文件${peer.tempPinRequired ? " · 需要 PIN" : ""}</span>`
                         : `<span class="syfe-landevices__badge syfe-landevices__badge--off">未开临时接收</span>`;
                     const rootBadge = peer.roots.length
                         ? `<span class="syfe-landevices__badge syfe-landevices__badge--ok">可同步 · ${peer.roots.length} 个共享根</span>`
+                        : "";
+                    const favBadge = peer.favorite
+                        ? `<span class="syfe-landevices__badge syfe-landevices__badge--fav">已收藏</span>`
                         : "";
                     const rootsLine = peer.rootNames.length
                         ? `<div class="syfe-landevices__roots" title="${esc(peer.rootNames.join("、"))}">共享根：${esc(peer.rootNames.join("、"))}</div>`
@@ -358,6 +481,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         peer.tempEnabled
                             ? `<button class="b3-button b3-button--outline syfe-landevices__btn" data-action="send" data-peer-id="${esc(peer.deviceId)}">发送文件</button>`
                             : "",
+                        `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="toggle-fav" data-peer-id="${esc(peer.deviceId)}">${peer.favorite ? "取消收藏" : "收藏"}</button>`,
                         `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-addr" data-peer-id="${esc(peer.deviceId)}">复制地址</button>`,
                         peer.tempConnectionString
                             ? `<button class="b3-button b3-button--text syfe-landevices__btn" data-action="copy-code" data-peer-id="${esc(peer.deviceId)}">复制连接码</button>`
@@ -372,7 +496,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             <span class="syfe-landevices__age">${esc(fmtAge(peer.ageMs))}</span>
                         </div>
                         <div class="syfe-landevices__peeraddr">${esc(peer.baseUrl || `${peer.address}:${peer.port}`)} <span class="syfe-landevices__muted">· ${esc(meta)}</span></div>
-                        <div class="syfe-landevices__badges">${recvBadge}${rootBadge}</div>
+                        <div class="syfe-landevices__badges">${recvBadge}${rootBadge}${favBadge}</div>
                         ${rootsLine}
                         <div class="syfe-landevices__actions">${actions}</div>
                     </div>`;
@@ -455,10 +579,66 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                     }
                     return;
                 }
+                const favoriteId = actionEl.dataset.favoriteId || "";
+                if (action === "toggle-fav" && favoriteId) {
+                    e.preventDefault();
+                    removeLanTempFavorite(favoriteId);
+                    showMessage("已取消收藏", 2000);
+                    render();
+                    return;
+                }
+                if (action === "send-favorite") {
+                    e.preventDefault();
+                    const fav = lanDevicesSnapshot(plugin).favorites.find(item => item.deviceId === favoriteId);
+                    if (!fav) {
+                        showMessage("收藏设备不存在，请重新扫描", 2500, "error");
+                        render();
+                        return;
+                    }
+                    if (!fav.tempEnabled || !fav.tempToken || !fav.baseUrl) {
+                        showMessage("该设备暂未开启临时接收，无法发送", 3000, "error");
+                        return;
+                    }
+                    openLanTempDialog(plugin as any, {
+                        tab: "send",
+                        target: {
+                            name: fav.name || "局域网设备",
+                            baseUrl: fav.baseUrl,
+                            token: fav.tempToken,
+                            peerId: fav.deviceId,
+                            pinRequired: fav.pinRequired,
+                        },
+                    });
+                    return;
+                }
                 const peerId = actionEl.dataset.peerId || "";
                 if (!peerId) return;
                 const peer = findPeer(peerId);
                 if (!peer) {
+                    if (action === "toggle-fav") {
+                        e.preventDefault();
+                        const snap = lanDevicesSnapshot(plugin);
+                        const recent = snap.recentPeers.find(item => item.deviceId === peerId);
+                        const fav = snap.favorites.find(item => item.deviceId === peerId);
+                        if (isLanTempFavorite(peerId)) {
+                            removeLanTempFavorite(peerId);
+                            showMessage("已取消收藏", 2000);
+                        } else if (recent) {
+                            addLanTempFavorite({
+                                deviceId: recent.deviceId,
+                                name: recent.name,
+                                address: recent.address,
+                                port: recent.port,
+                                lastSeen: recent.lastSeen,
+                            });
+                            showMessage("已收藏该设备（上线后可自动接收/直达发送）", 2500);
+                        } else if (fav) {
+                            showMessage("设备已离线，请重新扫描", 2500, "error");
+                            return;
+                        }
+                        render();
+                        return;
+                    }
                     if (action === "copy-addr" && actionEl.dataset.recent === "1") {
                         e.preventDefault();
                         const recent = lanDevicesSnapshot(plugin).recentPeers.find(item => item.deviceId === peerId);
@@ -468,6 +648,28 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                         }
                     }
                     showMessage("设备已离线，请重新扫描", 2500, "error");
+                    render();
+                    return;
+                }
+                if (action === "toggle-fav") {
+                    e.preventDefault();
+                    if (isLanTempFavorite(peer.deviceId) || (!!peer.tempSenderId && isLanTempFavorite(peer.tempSenderId))) {
+                        removeLanTempFavorite(peer.deviceId);
+                        if (peer.tempSenderId && peer.tempSenderId !== peer.deviceId) removeLanTempFavorite(peer.tempSenderId);
+                        showMessage("已取消收藏", 2000);
+                    } else {
+                        addLanTempFavorite({
+                            deviceId: peer.deviceId,
+                            senderId: peer.tempSenderId || "",
+                            name: peer.name || "局域网设备",
+                            address: peer.address || "",
+                            port: peer.port || 0,
+                            tempToken: peer.tempEnabled && peer.tempToken ? peer.tempToken : "",
+                            pinRequired: peer.tempPinRequired === true,
+                            lastSeen: peer.lastSeen || Date.now(),
+                        });
+                        showMessage("已收藏该设备（下线后仍可直达发送，可设为仅自动接收收藏设备）", 2800);
+                    }
                     render();
                     return;
                 }
@@ -495,6 +697,7 @@ export function createLanDevicesDockConfig(plugin: IPluginForLanDevices) {
                             baseUrl: `http://${peer.address}:${peer.port}`,
                             token: peer.tempToken,
                             peerId: peer.deviceId,
+                            pinRequired: peer.tempPinRequired === true,
                         },
                     });
                 }

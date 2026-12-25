@@ -201,7 +201,7 @@ export interface AgentEntry {
     /** 对端连进来时的源地址(手机在局域网里的 IP),用来在面板上显示「对端地址」 */
     ip?: string;
     /** 移动端临时接收登记:开启时由服务端按临时令牌把 /temp/* 转发给该 agent */
-    temp?: {enabled: boolean; token: string; name: string};
+    temp?: {enabled: boolean; token: string; name: string; pinRequired?: boolean; senderId?: string};
 }
 
 const agents = new Map<number, AgentEntry>();
@@ -209,8 +209,8 @@ let agentSeq = 0;
 let heartbeatTimer: any = null;
 
 /** 已登记临时接收的 agent 列表(供局域网发现包下发给发送端,让手机出现在附近设备里)。 */
-export function agentTempReceivers(): Array<{deviceId: string; name: string; tempToken: string; ip: string}> {
-    const out: Array<{deviceId: string; name: string; tempToken: string; ip: string}> = [];
+export function agentTempReceivers(): Array<{deviceId: string; name: string; tempToken: string; ip: string; pinRequired: boolean; senderId: string}> {
+    const out: Array<{deviceId: string; name: string; tempToken: string; ip: string; pinRequired: boolean; senderId: string}> = [];
     for (const a of agents.values()) {
         if (!a.conn.alive || !a.temp?.enabled || !a.temp.token) continue;
         out.push({
@@ -218,6 +218,8 @@ export function agentTempReceivers(): Array<{deviceId: string; name: string; tem
             name: a.temp.name || a.device,
             tempToken: a.temp.token,
             ip: a.ip || "",
+            pinRequired: a.temp.pinRequired === true,
+            senderId: String(a.temp.senderId || ""),
         });
     }
     return out;
@@ -363,6 +365,8 @@ function handleAgentMessage(entry: AgentEntry, conn: WsServerConn, text: string,
                 enabled: tempRaw.enabled === true,
                 token: String(tempRaw.token || ""),
                 name: String(tempRaw.name || entry.device || "设备"),
+                pinRequired: tempRaw.pinRequired === true,
+                senderId: String(tempRaw.senderId || ""),
             }
             : undefined;
         if (onAgentIdentity) {
@@ -1073,6 +1077,20 @@ function agentConnect(plugin: PluginWithConfig, freshCycle = false): void {
     }
 }
 
+// 与发现模块共用的本机临时 senderId（用于收藏设备自动接收匹配）。
+function agentTempSenderId(): string {
+    try {
+        let id = localStorage.getItem("syfe-lan-device-id") || "";
+        if (!id) {
+            id = "dev" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+            localStorage.setItem("syfe-lan-device-id", id);
+        }
+        return id;
+    } catch {
+        return "dev" + Math.random().toString(36).slice(2, 10);
+    }
+}
+
 // 组装注册消息:本机任务共享根 + 临时接收能力(移动端通过服务端转发接收)。
 function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
     const cfg = agentConfigNow(plugin);
@@ -1082,6 +1100,7 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
     }));
     const tempEnabled = plugin.config?.lanTempReceiveEnabled === true;
     const tempToken = String(plugin.config?.lanTempToken || "").trim();
+    const tempPinRequired = !!(String(plugin.config?.lanTempReceivePin || "").trim());
     const isWindows = String((globalThis as any).process?.platform || "") === "win32";
     return {
         type: "register",
@@ -1093,6 +1112,8 @@ function buildAgentRegister(plugin: PluginWithConfig): Record<string, unknown> {
             enabled: tempEnabled && !!tempToken,
             token: tempEnabled ? tempToken : "",
             name: cfg.device || "设备",
+            pinRequired: tempPinRequired,
+            senderId: agentTempSenderId(),
         },
     };
 }

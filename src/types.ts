@@ -355,8 +355,13 @@ export interface EditorConfig {
     lanSyncToken: string;            // 同步令牌(空 = 首次使用自动生成)
     lanTempReceiveEnabled: boolean; // 局域网临时传送允许附近设备发送文件到本机
     lanTempAutoAccept: boolean;     // 临时传送自动接收，跳过每次确认
+    lanTempAutoAcceptFavoritesOnly: boolean; // 仅自动接收收藏设备（参考 LocalSend QuickSaveMode.paired）
     lanTempOverwrite: boolean;      // 临时传送接收同名文件时直接覆盖已有文件（默认关；关闭时自动改名 (1)）
     lanTempReceiveDir: string;      // 临时传送接收目录（空 = 电脑端系统下载目录 / 移动端 shared://Download）
+    lanTempReceivePin: string;      // 临时传送接收 PIN（参考 LocalSend receivePin；留空 = 不需要 PIN）
+    lanTempCreateChecksums: boolean; // 发送临时文件时生成 SHA-256 校验和（参考 LocalSend createChecksums，默认关）
+    lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
+    lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
     lanSyncSharedRoots: string;      // 独立共享根(JSON 数组,见 api/lan-sync.ts LanSharedRoot);不绑定同步任务
@@ -415,7 +420,11 @@ export interface EditorConfig {
     lanSyncRunAllowMobileData?: boolean;
     lanSyncRunAllowMeteredWifi?: boolean;
     lanSyncRunAllowRoaming?: boolean;
+    /** 是否启用 SSID 白名单（参考 Syncthing Android PREF_USE_WIFI_SSID_WHITELIST；默认开启，白名单为空时不限制；关闭后即使填写白名单也不校验） */
+    lanSyncRunUseWifiWhitelist?: boolean;
     lanSyncRunWifiWhitelist?: string;
+    /** 已探测到的 Wi‑Fi SSID 缓存（每行一个；参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS，设置页据此生成白名单勾选项） */
+    lanSyncKnownWifiSsids?: string;
     lanSyncRunPowerSource?: "any" | "charger" | "battery";
     lanSyncRunMinBatteryPct?: number;
     lanSyncRunRespectBatterySaving?: boolean;
@@ -998,8 +1007,13 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncToken: "",
             lanTempReceiveEnabled: false,
             lanTempAutoAccept: false,
+            lanTempAutoAcceptFavoritesOnly: false,
             lanTempOverwrite: false,
             lanTempReceiveDir: "",
+            lanTempReceivePin: "",
+            lanTempCreateChecksums: false,
+            lanTempVerifyChecksums: true,
+            lanTempSaveHistory: true,
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务
     lanSyncSharedRoots: "",          // 空 = 无独立共享根(任务根仍自动共享)
@@ -1035,7 +1049,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncRunAllowMobileData: true,
     lanSyncRunAllowMeteredWifi: true,
     lanSyncRunAllowRoaming: true,
+    lanSyncRunUseWifiWhitelist: true, // 默认启用白名单校验（白名单为空时不限制；关闭后忽略白名单）
     lanSyncRunWifiWhitelist: "",
+    lanSyncKnownWifiSsids: "",
     lanSyncRunPowerSource: "any",
     lanSyncRunMinBatteryPct: 0,
     lanSyncRunRespectBatterySaving: false,

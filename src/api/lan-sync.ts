@@ -926,7 +926,7 @@ export interface LanSyncTask {
     scanProgressIntervalSec?: number;
     /** 拉取写盘前要求的最小磁盘剩余空间：MiB 数字或百分比字符串（如 256 / "1%"；空 = 默认 256MB） */
     minDiskFreeMb?: number | string;
-    /** 单轮最大并发传输/写入数（空 = 默认：推送 6 / 拉取 4；1~32） */
+    /** 单轮最大并发传输/写入数（空 = 默认：推送 6 / 拉取 4；1~256，参考 Syncthing maxConcurrentWritesLimit） */
     maxConcurrentWrites?: number;
     /** 拉取待写入内存预算 KiB（参考 Syncthing PullerMaxPendingKiB；空/0 = 默认 32768，最小 16384） */
     maxPendingKiB?: number;
@@ -971,6 +971,8 @@ export interface LanSyncTask {
     syncAllowRoaming?: boolean;
     /** 指定 Wi‑Fi SSID 白名单（逗号/换行分隔；空 = 不限制） */
     syncWifiWhitelist?: string;
+    /** 是否启用 SSID 白名单（参考 Syncthing Android PREF_USE_WIFI_SSID_WHITELIST；默认开启，白名单为空时不限制） */
+    syncUseWifiWhitelist?: boolean;
     /** 仅充电时自动/实时同步 */
     chargingOnly?: boolean;
     /** 仅电池供电时自动/实时同步（未充电；参考 Syncthing Android 电源条件） */
@@ -2747,6 +2749,8 @@ function getPluginPackage(plugin?: Plugin): {buf: Buffer; version: string; count
 async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname: string, query: URLSearchParams, agent: AgentEntry): Promise<void> {
     const suffix = pathname.slice("/api/lan-sync/temp/".length);
     const method = String(req.method || "GET").toUpperCase();
+    const pin = String(query.get("pin") || req.headers["x-lansync-temp-pin"] || "").trim();
+    const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
     let payload: Record<string, unknown>;
     if (suffix === "ping") {
         payload = {op: "tempPing"};
@@ -2761,10 +2765,12 @@ async function handleAgentTempProxy(plugin: Plugin, req: any, res: any, pathname
             json(res, 400, {error: (e as Error)?.message || "请求体不是有效 JSON"});
             return;
         }
-        const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
-        payload = suffix === "offer"
-            ? {op: "tempOffer", ...body, senderAddress: remoteAddr}
-            : {op: suffix === "upload" ? "tempUpload" : "tempCancel", ...body};
+        payload = {
+            op: suffix === "offer" ? "tempOffer" : suffix === "upload" ? "tempUpload" : "tempCancel",
+            ...body,
+            pin,
+            senderAddress: remoteAddr,
+        };
     } else {
         json(res, 404, {error: "未知临时传送端点"});
         return;
@@ -7629,6 +7635,16 @@ export interface SyncContentHooks {
     canCaptureHistory?: (rel: string, size?: number) => boolean;
 }
 
+/** 任务自定义并发写入上限（参考 Syncthing maxConcurrentWritesLimit = 256）。 */
+export const LAN_MAX_CONCURRENT_WRITES_LIMIT = 256;
+
+/** 规范化任务自定义并发写入：0/空/非法 = 使用默认并发；正数限制在 1~256（参考 Syncthing FolderConfiguration.MaxConcurrentWrites）。 */
+export function normalizeLanMaxConcurrentWrites(value: unknown): number {
+    const n = Math.floor(Number(value) || 0);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return Math.min(LAN_MAX_CONCURRENT_WRITES_LIMIT, n);
+}
+
 /** 拉取待写入内存预算默认值（KiB，参考 Syncthing defaultPullerPendingKiB = 2 × 16MiB BlockSize）。 */
 export const LAN_PULL_PENDING_DEFAULT_KIB = 32768;
 export const LAN_PULL_PENDING_MIN_KIB = 16384;
@@ -10085,9 +10101,10 @@ export async function runThreeWaySync(plugin: PluginWithConfig, opts: ThreeWaySy
 
     // 并行传输:小文件多路并发掩盖单次往返+落地延迟;大文件(手机端 writeBegin 需要整文件
     // 缓冲)单独限成 1 路,避免 6 路大文件同时进内存把手机端顶爆。
-    const customConcurrency = Math.max(0, Math.min(32, Math.floor(Number(maxConcurrentWrites) || 0)));
+    const customConcurrency = normalizeLanMaxConcurrentWrites(maxConcurrentWrites);
     const PUSH_CONCURRENCY = customConcurrency > 0 ? customConcurrency : 6;
-    const PULL_CONCURRENCY = customConcurrency > 0 ? Math.max(1, Math.min(customConcurrency, 8)) : 4;
+    // 拉取侧并发与 Syncthing MaxConcurrentWrites 对齐；内存由 PullerMaxPendingKiB 预算保护
+    const PULL_CONCURRENCY = customConcurrency > 0 ? customConcurrency : 4;
     const HEAVY_TRANSFER_BYTES = 8 * 1024 * 1024;
     let heavyActive = 0;
     const heavyWaiters: Array<() => void> = [];

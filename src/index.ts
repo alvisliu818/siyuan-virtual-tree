@@ -362,10 +362,10 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
-import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions} from "./api/lan-sync-runtime";
+import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions, parseLanKnownWifiSsids, mergeLanKnownWifiSsids, serializeLanKnownWifiSsids, probeLanWifiSsid, setLanWifiSsidRecorder, isLanWifiWhitelistEnabled, parseLanWifiWhitelist, formatLanGlobalRunConditions} from "./api/lan-sync-runtime";
 import {getLanSyncAutoConnectDebug, isLanSyncAutoConnectEnabled, setLanSyncAutoConnectNetworkForTest, startLanSyncAutoConnect, stopLanSyncAutoConnect, triggerLanSyncAutoConnectNow} from "./api/lan-sync-autoconnect";
 import {
     buildSubnetProbeAddresses,
@@ -412,17 +412,37 @@ import {openLanSendDialog} from "./components/lan-sync-send-dialog";
 import {openLanTempDialog} from "./components/lan-sync-temp-dialog";
 import {
     acceptLanTempTransfer,
+    addLanTempFavorite,
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
+    clearLanTempFavorites,
+    clearLanTempHistory,
     defaultLanTempReceiveDir,
+    isLanTempFavorite,
+    lanTempAutoAcceptMode,
     lanTempConnectionString,
+    lanTempCreateChecksumsEnabled,
+    lanTempPinRequired,
+    lanTempReceivePin,
     lanTempReceiveSupported,
-    lanTempPing,
+    lanTempSaveHistoryEnabled,
     lanTempSendPaths,
+    lanTempSha256HexForTest,
+    lanTempPing,
+    lanTempShouldAutoAccept,
+    lanTempVerifyChecksumsEnabled,
+    listLanTempFavorites,
+    listLanTempHistory,
     listLanTempTransfers,
+    normalizeLanTempPin,
+    normalizeLanTempSha256,
     parseLanTempConnectionString,
     rejectLanTempTransfer,
+    removeLanTempFavorite,
+    removeLanTempHistoryEntry,
+    resetLanTempPinFailures,
     resolveLanTempReceiveDir,
+    verifyLanTempPin,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
 import {markDaemonUiCommandsLayoutReady, startDaemonUiCommandWatcher} from "./utils/daemon-ui-commands";
@@ -2264,6 +2284,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncTokenInput?: HTMLInputElement;
     private lanTempReceiveDirInput?: HTMLInputElement;
     private lanTempOverwriteInput?: HTMLInputElement;
+    private lanTempAutoAcceptFavoritesOnlyInput?: HTMLInputElement;
+    private lanTempReceivePinInput?: HTMLInputElement;
+    private lanTempCreateChecksumsInput?: HTMLInputElement;
+    private lanTempVerifyChecksumsInput?: HTMLInputElement;
+    private lanTempSaveHistoryInput?: HTMLInputElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
@@ -2292,7 +2317,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncRunAllowMobileDataInput?: HTMLInputElement;
     private lanSyncRunAllowMeteredWifiInput?: HTMLInputElement;
     private lanSyncRunAllowRoamingInput?: HTMLInputElement;
+    private lanSyncRunUseWifiWhitelistInput?: HTMLInputElement;
     private lanSyncRunWifiWhitelistInput?: HTMLInputElement;
+    private lanSyncKnownWifiListEl?: HTMLElement;
+    private lanSyncKnownWifiStatusEl?: HTMLElement;
+    private lanSyncKnownWifiRefreshBtn?: HTMLButtonElement;
     private lanSyncRunPowerSourceInput?: HTMLSelectElement;
     private lanSyncRunMinBatteryPctInput?: HTMLInputElement;
     private lanSyncRunRespectBatterySavingInput?: HTMLInputElement;
@@ -2747,6 +2776,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.config = {...DEFAULT_CONFIG};
             setTableFormatPadEnabled(true);
         }
+        // 参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS：运行时探测到 SSID 就累加到已知 Wi‑Fi 缓存
+        setLanWifiSsidRecorder((ssid) => this.recordKnownLanWifiSsid(ssid));
         applyDrawioPreviewAlignment();
         // 内置 Python 内核环境偏好：选中的 conda/venv/自定义解释器需在任何内核启动前就绪
         try {
@@ -7111,6 +7142,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     onunload(): void {
+        try { setLanWifiSsidRecorder(null); } catch { /* ignore */ }
         try {
             if ((window as any).__syfeTranscriptNoteMenu) (window as any).__syfeTranscriptNoteMenu = null;
         } catch { /* ignore */ }
@@ -13648,6 +13680,162 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
     }
 
+    /** 调试/测试：0.6.509 已知 Wi‑Fi SSID 缓存与白名单开关（Android PREF_KNOWN_WIFI_SSIDS / PREF_USE_WIFI_SSID_WHITELIST）与并发写入上限 256（Syncthing maxConcurrentWritesLimit） */
+    async lanSyncReferenceEnhancements0509ForTest(): Promise<string> {
+        const origKnown = this.config?.lanSyncKnownWifiSsids;
+        const origUse = this.config?.lanSyncRunUseWifiWhitelist;
+        const origBackupPassword = this.config?.lanSyncBackupPassword;
+        const origPin = this.config?.lanTempReceivePin;
+        const origCreateChecksums = this.config?.lanTempCreateChecksums;
+        const origSaveHistory = this.config?.lanTempSaveHistory;
+        setLanWifiSsidRecorder(null);
+        try {
+            const parsed = parseLanKnownWifiSsids('"Home"\nHome\n Office \n<unknown ssid>\nCafe, 5G');
+            const merged = mergeLanKnownWifiSsids(parsed, "Office", ["New"]);
+            const serialized = serializeLanKnownWifiSsids(merged);
+            const roundtrip = serializeLanKnownWifiSsids(parseLanKnownWifiSsids(serialized)) === serialized;
+            const parseOk = JSON.stringify(parsed) === JSON.stringify(["Home", "Office", "Cafe, 5G"])
+                && JSON.stringify(merged) === JSON.stringify(["Home", "Office", "Cafe, 5G", "New"]);
+            const flagDefault = isLanWifiWhitelistEnabled(undefined, "Home") === true;
+            const flagOff = isLanWifiWhitelistEnabled(false, "Home") === false;
+            const flagEmpty = isLanWifiWhitelistEnabled(true, "  ") === false;
+            const baseCfg = {...(this.config || {}), lanSyncRunConditionsEnabled: false};
+            const gDefault = normalizeLanGlobalRunConditions({...baseCfg, lanSyncRunWifiWhitelist: "Home"});
+            const gDisabled = normalizeLanGlobalRunConditions({...baseCfg, lanSyncRunUseWifiWhitelist: false, lanSyncRunWifiWhitelist: "Home"});
+            const gEmpty = normalizeLanGlobalRunConditions({...baseCfg, lanSyncRunWifiWhitelist: ""});
+            const globalDefaultOk = gDefault.useWifiWhitelist === true
+                && gDisabled.useWifiWhitelist === false
+                && gEmpty.useWifiWhitelist === true
+                && formatLanGlobalRunConditions({...baseCfg, lanSyncRunConditionsEnabled: true, lanSyncRunUseWifiWhitelist: false, lanSyncRunWifiWhitelist: "Home"}).includes("SSID 白名单未启用");
+            let taskDisabledOk = false;
+            let taskEnabledRejected = false;
+            try {
+                const offRes = await evaluateLanRunConditions({
+                    id: "t0509-off", location: "remote", remoteRootId: "r", remoteDir: "/x", localDir: "/tmp/x", direction: "both",
+                    syncWifiOnly: false, syncWifiWhitelist: "__syfe_no_such_ssid_0509__", syncUseWifiWhitelist: false,
+                } as any, {plugin: this as any});
+                taskDisabledOk = offRes.ok === true;
+                const onRes = await evaluateLanRunConditions({
+                    id: "t0509-on", location: "remote", remoteRootId: "r", remoteDir: "/x", localDir: "/tmp/x", direction: "both",
+                    syncWifiOnly: false, syncWifiWhitelist: "__syfe_no_such_ssid_0509__",
+                } as any, {plugin: this as any});
+                taskEnabledRejected = onRes.ok === false;
+            } catch { /* 环境条件评估异常按失败返回 */ }
+            let ssid = "";
+            try { ssid = probeLanWifiSsid(true); } catch { /* 忽略 */ }
+            const concurrencyOk = normalizeLanMaxConcurrentWrites(300) === 256
+                && normalizeLanMaxConcurrentWrites(32) === 32
+                && normalizeLanMaxConcurrentWrites(0) === 0
+                && normalizeLanMaxConcurrentWrites("abc") === 0;
+            // ===== LocalSend 对齐能力（PIN / SHA-256 / 历史 / 收藏设备）=====
+            const pinNormalizeOk = normalizeLanTempPin("  aBc  ") === "aBc"
+                && normalizeLanTempPin(null) === ""
+                && normalizeLanTempPin("x".repeat(40)).length === 32;
+            let pinFlowOk = false;
+            resetLanTempPinFailures();
+            try {
+                const pinCfg = {config: {...(this.config || {}), lanTempReceivePin: " 482916 "}};
+                const pinNone = verifyLanTempPin(pinCfg, "", "10.0.0.9");
+                const pinWrong1 = verifyLanTempPin(pinCfg, "000000", "10.0.0.9");
+                const pinWrong2 = verifyLanTempPin(pinCfg, "000000", "10.0.0.9");
+                const pinWrong3 = verifyLanTempPin(pinCfg, "000000", "10.0.0.9");
+                const pinLocked = verifyLanTempPin(pinCfg, "482916", "10.0.0.9");
+                const pinOkOtherIp = verifyLanTempPin(pinCfg, "482916", "10.0.0.10");
+                const pinWrong4 = verifyLanTempPin(pinCfg, "000000", "10.0.0.10");
+                const pinOkAfter = verifyLanTempPin(pinCfg, "482916", "10.0.0.10");
+                pinFlowOk = pinNone?.status === 401 && pinNone.pinRequired === true
+                    && pinWrong1?.status === 401 && pinWrong1.error === "接收 PIN 错误"
+                    && pinWrong2?.status === 401 && pinWrong3?.status === 401
+                    && pinLocked?.status === 429 && pinLocked.pinRequired === true
+                    && pinOkOtherIp === null && pinWrong4?.status === 401 && pinOkAfter === null;
+            } catch { /* 忽略 */ }
+            resetLanTempPinFailures();
+            const shaNode = lanTempSha256HexForTest("abc", false);
+            const shaPure = lanTempSha256HexForTest("abc", true);
+            const shaEmpty = lanTempSha256HexForTest("", true);
+            const shaUnicodeNode = lanTempSha256HexForTest("思源局域网同步🔐", false);
+            const shaUnicodePure = lanTempSha256HexForTest("思源局域网同步🔐", true);
+            const shaOk = shaNode === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                && shaPure === shaNode
+                && shaEmpty === "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+                && shaUnicodePure === shaUnicodeNode;
+            const favKey = "syfe.lanTemp.favorites.v1";
+            const histKey = "syfe.lanTemp.history.v1";
+            const origFavRaw = localStorage.getItem(favKey);
+            const origHistRaw = localStorage.getItem(histKey);
+            let favOk = false;
+            let autoModeOk = false;
+            let historyOk = false;
+            try {
+                clearLanTempFavorites();
+                const favList = addLanTempFavorite({deviceId: "dev-a", senderId: "sd-a", name: "手机", address: "192.168.1.5", port: 39099, tempToken: "tk"});
+                favOk = favList.length === 1 && isLanTempFavorite("dev-a") && isLanTempFavorite("sd-a") && !isLanTempFavorite("dev-b")
+                    && listLanTempFavorites()[0].name === "手机"
+                    && removeLanTempFavorite("dev-a").length === 0 && listLanTempFavorites().length === 0;
+                addLanTempFavorite({deviceId: "dev-a", senderId: "sd-a", name: "手机"});
+                const modeOff = lanTempAutoAcceptMode({config: {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: false}});
+                const modeOn = lanTempAutoAcceptMode({config: {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false}});
+                const modeFav = lanTempAutoAcceptMode({config: {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true}});
+                autoModeOk = modeOff === "off" && modeOn === "on" && modeFav === "favorites"
+                    && lanTempShouldAutoAccept({config: {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true}}, "sd-a") === true
+                    && lanTempShouldAutoAccept({config: {lanTempAutoAccept: false, lanTempAutoAcceptFavoritesOnly: true}}, "dev-other") === false
+                    && lanTempShouldAutoAccept({config: {lanTempAutoAccept: true, lanTempAutoAcceptFavoritesOnly: false}}, "dev-other") === true;
+                clearLanTempFavorites();
+                localStorage.setItem(histKey, JSON.stringify([
+                    {id: "h1", transferId: "t1", fileName: "a.txt", fileSize: 3, senderId: "dev-a", senderName: "手机", message: "hi", path: "/tmp/a.txt", savedDir: "/tmp", timestamp: Date.now(), sha256: shaNode, verified: true},
+                    {id: "h2", transferId: "t2", fileName: "b.txt", fileSize: 3, senderId: "dev-b", senderName: "电脑", message: "", path: "/tmp/b.txt", savedDir: "/tmp", timestamp: Date.now(), verified: false},
+                ]));
+                const histList = listLanTempHistory(10);
+                removeLanTempHistoryEntry("h1");
+                const histAfterRemove = listLanTempHistory(10);
+                clearLanTempHistory();
+                historyOk = histList.length === 2 && histList[0].fileName === "a.txt" && histList[0].verified === true
+                    && histList[1].fileName === "b.txt" && histAfterRemove.length === 1 && histAfterRemove[0].id === "h2"
+                    && listLanTempHistory(10).length === 0;
+            } catch { /* 忽略 */ }
+            try {
+                if (origFavRaw === null) localStorage.removeItem(favKey); else localStorage.setItem(favKey, origFavRaw);
+                if (origHistRaw === null) localStorage.removeItem(histKey); else localStorage.setItem(histKey, origHistRaw);
+            } catch { /* 忽略 */ }
+            if (this.config) {
+                this.config.lanSyncKnownWifiSsids = "Home\nOffice";
+                this.config.lanSyncRunUseWifiWhitelist = false;
+                this.config.lanSyncBackupPassword = "should-not-leak-0509";
+                this.config.lanTempReceivePin = "482916";
+                this.config.lanTempCreateChecksums = true;
+                this.config.lanTempSaveHistory = false;
+            }
+            let backupOk = false;
+            try {
+                const cfg = JSON.parse(serializeLanSyncConfigBackup(this as any).json).config;
+                backupOk = cfg.lanSyncKnownWifiSsids === "Home\nOffice"
+                    && cfg.lanSyncRunUseWifiWhitelist === false
+                    && cfg.lanTempCreateChecksums === true
+                    && cfg.lanTempSaveHistory === false
+                    && cfg.lanTempReceivePin === "482916"
+                    && !JSON.stringify(cfg).includes("should-not-leak-0509");
+            } catch { /* 忽略 */ }
+            return JSON.stringify({
+                parseOk, roundtrip, flagDefault, flagOff, flagEmpty, globalDefaultOk,
+                taskDisabledOk, taskEnabledRejected, probeSsidIsString: typeof ssid === "string",
+                concurrencyOk,
+                pinNormalizeOk, pinFlowOk, shaOk, shaNode, shaPure, favOk, autoModeOk, historyOk,
+                backupOk,
+            });
+        } finally {
+            if (this.config) {
+                this.config.lanSyncKnownWifiSsids = origKnown;
+                this.config.lanSyncRunUseWifiWhitelist = origUse;
+                this.config.lanSyncBackupPassword = origBackupPassword;
+                this.config.lanTempReceivePin = origPin;
+                this.config.lanTempCreateChecksums = origCreateChecksums;
+                this.config.lanTempSaveHistory = origSaveHistory;
+            }
+            resetLanTempPinFailures();
+            setLanWifiSsidRecorder((ssid) => this.recordKnownLanWifiSsid(ssid));
+        }
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -16990,6 +17178,39 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempOverwriteInput.className = "b3-switch";
         addRow("lanSync", "临时接收同名覆盖", "参考 Syncthing Android「允许覆盖已有文件」：开启后收到与接收目录已存在的同名文件时直接覆盖原文件；关闭（默认）时自动改名为「文件名 (1)」等副本。目标同名的是文件夹时始终自动改名，不覆盖文件夹", this.lanTempOverwriteInput);
 
+        this.lanTempAutoAcceptFavoritesOnlyInput = document.createElement("input");
+        this.lanTempAutoAcceptFavoritesOnlyInput.id = "syfe-ls-settings-temp-fav-autoreceive";
+        this.lanTempAutoAcceptFavoritesOnlyInput.type = "checkbox";
+        this.lanTempAutoAcceptFavoritesOnlyInput.className = "b3-switch";
+        addRow("lanSync", "仅自动接收收藏设备", "参考 LocalSend QuickSaveMode.paired：开启后只有收藏设备发来的临时文件会自动接收，其他设备仍需手动确认；收藏与取消收藏在侧栏「局域网设备」面板操作，离线收藏设备也可在临时传送里直达发送", this.lanTempAutoAcceptFavoritesOnlyInput);
+
+        this.lanTempReceivePinInput = document.createElement("input");
+        this.lanTempReceivePinInput.id = "syfe-ls-settings-temp-pin";
+        this.lanTempReceivePinInput.type = "text";
+        this.lanTempReceivePinInput.maxLength = 32;
+        this.lanTempReceivePinInput.autocomplete = "off";
+        this.lanTempReceivePinInput.className = "b3-text-field";
+        this.lanTempReceivePinInput.placeholder = "(留空 = 不需要 PIN)";
+        addRow("lanSync", "临时接收 PIN", "参考 LocalSend receivePin：设置后附近设备向本机发送临时文件时必须填写该 PIN（允许特殊字符，最长 32 个字符）；同一 IP 连续 3 次错误后按 LocalSend 规则暂时拒绝（429），5 分钟后自动解锁；随设备发现广播“需要 PIN”标记，不广播 PIN 本身", this.lanTempReceivePinInput);
+
+        this.lanTempVerifyChecksumsInput = document.createElement("input");
+        this.lanTempVerifyChecksumsInput.id = "syfe-ls-settings-temp-verify-checksums";
+        this.lanTempVerifyChecksumsInput.type = "checkbox";
+        this.lanTempVerifyChecksumsInput.className = "b3-switch";
+        addRow("lanSync", "临时接收校验 SHA-256", "参考 LocalSend verifyChecksums（默认开）：发送端随文件清单提供 SHA-256 时，接收端边收边累计校验和，完成后比对；不一致则判定失败、删除暂存文件并清理未完成目录，不落盘损坏文件", this.lanTempVerifyChecksumsInput);
+
+        this.lanTempCreateChecksumsInput = document.createElement("input");
+        this.lanTempCreateChecksumsInput.id = "syfe-ls-settings-temp-create-checksums";
+        this.lanTempCreateChecksumsInput.type = "checkbox";
+        this.lanTempCreateChecksumsInput.className = "b3-switch";
+        addRow("lanSync", "临时发送生成 SHA-256", "参考 LocalSend createChecksums（默认关）：发送前按 4MB 分片读取本地文件计算 SHA-256 并随清单发送；接收端开启校验时会逐文件验证，大文件会稍增加发送前准备时间", this.lanTempCreateChecksumsInput);
+
+        this.lanTempSaveHistoryInput = document.createElement("input");
+        this.lanTempSaveHistoryInput.id = "syfe-ls-settings-temp-save-history";
+        this.lanTempSaveHistoryInput.type = "checkbox";
+        this.lanTempSaveHistoryInput.className = "b3-switch";
+        addRow("lanSync", "保存临时接收历史", "参考 LocalSend saveToHistory（默认开）：在本机记录已接收文件的文件名、大小、发送方、留言、时间与保存路径（最多 500 条，不保存文件内容），可在「局域网临时传送 → 接收文件」里查看、打开位置、复制路径或清空", this.lanTempSaveHistoryInput);
+
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
@@ -17218,14 +17439,51 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncRunAllowRoamingInput = document.createElement("input");
         this.lanSyncRunAllowRoamingInput.id = "syfe-ls-settings-run-allow-roaming";
         runNetWrap.appendChild(makeRunCheck(this.lanSyncRunAllowRoamingInput, "允许漫游"));
+        this.lanSyncRunUseWifiWhitelistInput = document.createElement("input");
+        this.lanSyncRunUseWifiWhitelistInput.id = "syfe-ls-settings-run-use-whitelist";
+        runNetWrap.appendChild(makeRunCheck(this.lanSyncRunUseWifiWhitelistInput, "启用 SSID 白名单"));
         this.lanSyncRunWifiWhitelistInput = document.createElement("input");
         this.lanSyncRunWifiWhitelistInput.id = "syfe-ls-settings-run-whitelist";
         this.lanSyncRunWifiWhitelistInput.type = "text";
         this.lanSyncRunWifiWhitelistInput.className = "b3-text-field";
         this.lanSyncRunWifiWhitelistInput.style.width = "200px";
         this.lanSyncRunWifiWhitelistInput.placeholder = "Wi‑Fi SSID 白名单（逗号分隔，空=不限）";
+        this.lanSyncRunWifiWhitelistInput.addEventListener("input", () => this.syncLanKnownWifiChecks());
         runNetWrap.appendChild(this.lanSyncRunWifiWhitelistInput);
-        addRow("lanSync", "全局网络条件", "参考 Syncthing Android PREF_RUN_ON_WIFI / RUN_ON_METERED_WIFI / USE_WIFI_SSID_WHITELIST / RUN_ON_MOBILE_DATA / RUN_ON_ROAMING：对全部任务自动/实时同步统一生效的网络限制；默认不限制，按需勾选", runNetWrap);
+        addRow("lanSync", "全局网络条件", "参考 Syncthing Android PREF_RUN_ON_WIFI / RUN_ON_METERED_WIFI / USE_WIFI_SSID_WHITELIST / RUN_ON_MOBILE_DATA / RUN_ON_ROAMING：对全部任务自动/实时同步统一生效的网络限制；默认不限制，按需勾选。「启用 SSID 白名单」关闭后即使白名单有内容也不校验", runNetWrap);
+
+        const knownWifiWrap = document.createElement("div");
+        knownWifiWrap.style.cssText = "display:flex;flex-direction:column;gap:6px;max-width:580px;";
+        const knownWifiHead = document.createElement("div");
+        knownWifiHead.style.cssText = "display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;";
+        this.lanSyncKnownWifiListEl = document.createElement("div");
+        this.lanSyncKnownWifiListEl.id = "syfe-ls-known-wifi";
+        this.lanSyncKnownWifiListEl.style.cssText = "display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:12px;";
+        this.lanSyncKnownWifiRefreshBtn = document.createElement("button");
+        this.lanSyncKnownWifiRefreshBtn.id = "syfe-ls-known-wifi-refresh";
+        this.lanSyncKnownWifiRefreshBtn.type = "button";
+        this.lanSyncKnownWifiRefreshBtn.className = "b3-button b3-button--outline";
+        this.lanSyncKnownWifiRefreshBtn.textContent = "记录当前 Wi‑Fi";
+        this.lanSyncKnownWifiRefreshBtn.style.cssText = "padding:2px 8px;font-size:12px;flex:none;";
+        this.lanSyncKnownWifiRefreshBtn.addEventListener("click", () => this.refreshLanKnownWifiList(true));
+        this.lanSyncKnownWifiStatusEl = document.createElement("span");
+        this.lanSyncKnownWifiStatusEl.id = "syfe-ls-known-wifi-status";
+        this.lanSyncKnownWifiStatusEl.style.cssText = "color:var(--b3-theme-on-surface-light);font-size:12px;";
+        knownWifiHead.appendChild(this.lanSyncKnownWifiRefreshBtn);
+        knownWifiHead.appendChild(this.lanSyncKnownWifiStatusEl);
+        knownWifiWrap.appendChild(this.lanSyncKnownWifiListEl);
+        knownWifiWrap.appendChild(knownWifiHead);
+        this.lanSyncKnownWifiListEl.addEventListener("change", (ev) => {
+            const target = ev.target as HTMLInputElement | null;
+            const ssid = target?.getAttribute?.("data-ssid") || "";
+            if (!target || target.type !== "checkbox" || !ssid) return;
+            const current = parseLanWifiWhitelist(this.lanSyncRunWifiWhitelistInput?.value || "");
+            const next = target.checked
+                ? Array.from(new Set([...current, ssid]))
+                : current.filter(item => item !== ssid);
+            if (this.lanSyncRunWifiWhitelistInput) this.lanSyncRunWifiWhitelistInput.value = next.join(", ");
+        });
+        addRow("lanSync", "已知 Wi‑Fi 白名单", "参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS / WifiSsidPreference：自动记录本机读到过的 Wi‑Fi SSID，勾选即加入上方白名单；当前连接的 Wi‑Fi 会自动记录并标注「当前」，「记录当前 Wi‑Fi」可立即重新探测一次", knownWifiWrap);
 
         const runPowerWrap = document.createElement("div");
         runPowerWrap.style.cssText = runWrapStyle;
@@ -17991,6 +18249,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanSyncTokenInput) this.lanSyncTokenInput.value = this.config.lanSyncToken || "";
         if (this.lanTempReceiveDirInput) this.lanTempReceiveDirInput.value = this.config.lanTempReceiveDir || "";
         if (this.lanTempOverwriteInput) this.lanTempOverwriteInput.checked = this.config.lanTempOverwrite === true;
+        if (this.lanTempAutoAcceptFavoritesOnlyInput) this.lanTempAutoAcceptFavoritesOnlyInput.checked = this.config.lanTempAutoAcceptFavoritesOnly === true;
+        if (this.lanTempReceivePinInput) this.lanTempReceivePinInput.value = String(this.config.lanTempReceivePin || "");
+        if (this.lanTempCreateChecksumsInput) this.lanTempCreateChecksumsInput.checked = this.config.lanTempCreateChecksums === true;
+        if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
+        if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
@@ -18039,6 +18302,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (this.lanSyncRunAllowMobileDataInput) this.lanSyncRunAllowMobileDataInput.checked = g.allowMobileData;
             if (this.lanSyncRunAllowMeteredWifiInput) this.lanSyncRunAllowMeteredWifiInput.checked = g.allowMeteredWifi;
             if (this.lanSyncRunAllowRoamingInput) this.lanSyncRunAllowRoamingInput.checked = g.allowRoaming;
+            if (this.lanSyncRunUseWifiWhitelistInput) this.lanSyncRunUseWifiWhitelistInput.checked = g.useWifiWhitelist;
             if (this.lanSyncRunWifiWhitelistInput) this.lanSyncRunWifiWhitelistInput.value = g.wifiWhitelist;
             if (this.lanSyncRunPowerSourceInput) this.lanSyncRunPowerSourceInput.value = g.powerSource;
             if (this.lanSyncRunMinBatteryPctInput) this.lanSyncRunMinBatteryPctInput.value = String(g.minBatteryPct);
@@ -18049,6 +18313,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (this.lanSyncRunSyncDurationMinInput) this.lanSyncRunSyncDurationMinInput.value = String(g.syncDurationMin);
             if (this.lanSyncRunSleepIntervalMinInput) this.lanSyncRunSleepIntervalMinInput.value = String(g.sleepIntervalMin);
         }
+        this.renderLanKnownWifiList("");
+        setTimeout(() => {
+            if (this.lanSyncKnownWifiListEl?.isConnected) this.refreshLanKnownWifiList(true);
+        }, 30);
         if (this.lanDiscoveryEnabledInput) this.lanDiscoveryEnabledInput.checked = this.config.lanDiscoveryEnabled !== false;
         if (this.lanDiscoveryPortInput) this.lanDiscoveryPortInput.value = String(this.config.lanDiscoveryPort ?? 39098);
         if (this.lanDiscoveryIntervalSecInput) this.lanDiscoveryIntervalSecInput.value = String(this.config.lanDiscoveryIntervalSec ?? 5);
@@ -18306,6 +18574,74 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
     }
 
+    /** 运行时探测到 Wi‑Fi SSID 后写入已知列表（参考 Syncthing Android PREF_KNOWN_WIFI_SSIDS）。 */
+    private recordKnownLanWifiSsid(ssid: string): void {
+        if (!this.config) return;
+        const current = parseLanKnownWifiSsids(this.config.lanSyncKnownWifiSsids);
+        const next = mergeLanKnownWifiSsids(current, [ssid]);
+        if (next.length === current.length) return;
+        this.config.lanSyncKnownWifiSsids = serializeLanKnownWifiSsids(next);
+        void saveConfig(this, this.config).catch(() => {});
+    }
+
+    private syncLanKnownWifiChecks(): void {
+        const whitelist = parseLanWifiWhitelist(this.lanSyncRunWifiWhitelistInput?.value || "");
+        this.lanSyncKnownWifiListEl?.querySelectorAll<HTMLInputElement>('input[type="checkbox"][data-ssid]').forEach((cb) => {
+            cb.checked = whitelist.includes(cb.dataset.ssid || "");
+        });
+    }
+
+    private renderLanKnownWifiList(currentSsid = ""): void {
+        const el = this.lanSyncKnownWifiListEl;
+        if (!el) return;
+        const whitelist = parseLanWifiWhitelist(this.lanSyncRunWifiWhitelistInput?.value || "");
+        const known = mergeLanKnownWifiSsids(this.config?.lanSyncKnownWifiSsids, whitelist, currentSsid ? [currentSsid] : []);
+        el.innerHTML = "";
+        if (!known.length) {
+            const empty = document.createElement("span");
+            empty.style.color = "var(--b3-theme-on-surface-light)";
+            empty.textContent = "尚未记录到 Wi‑Fi，可点右侧「记录当前 Wi‑Fi」";
+            el.appendChild(empty);
+        } else {
+            known.forEach((ssid, index) => {
+                const label = document.createElement("label");
+                label.style.cssText = "display:inline-flex;align-items:center;gap:4px;white-space:nowrap;";
+                const cb = document.createElement("input");
+                cb.type = "checkbox";
+                cb.id = `syfe-ls-known-wifi-${index}`;
+                cb.dataset.ssid = ssid;
+                cb.checked = whitelist.includes(ssid);
+                label.appendChild(cb);
+                label.appendChild(document.createTextNode(ssid));
+                if (ssid === currentSsid) {
+                    const badge = document.createElement("span");
+                    badge.textContent = "（当前）";
+                    badge.style.color = "var(--b3-theme-primary)";
+                    label.appendChild(badge);
+                }
+                el.appendChild(label);
+            });
+        }
+        if (this.lanSyncKnownWifiStatusEl) {
+            this.lanSyncKnownWifiStatusEl.textContent = currentSsid
+                ? `当前 Wi‑Fi：${currentSsid}`
+                : "当前未检测到 Wi‑Fi（或系统不允许读取 SSID）";
+        }
+    }
+
+    private refreshLanKnownWifiList(fresh = false): void {
+        let current = "";
+        try { current = probeLanWifiSsid(fresh); } catch { /* 读取失败按未检测到处理 */ }
+        const whitelist = parseLanWifiWhitelist(this.lanSyncRunWifiWhitelistInput?.value || "");
+        const before = String(this.config?.lanSyncKnownWifiSsids || "");
+        const merged = serializeLanKnownWifiSsids(mergeLanKnownWifiSsids(before, whitelist, current ? [current] : []));
+        if (this.config && merged !== before) {
+            this.config.lanSyncKnownWifiSsids = merged;
+            void saveConfig(this, this.config).catch(() => {});
+        }
+        this.renderLanKnownWifiList(current);
+    }
+
     // 设置页「连接信息」:列出本机局域网地址与连接串,并允许直接生成新令牌。
     private renderLanSyncInfo(): void {
         const el = this.lanSyncInfoEl;
@@ -18515,6 +18851,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncRunAllowMobileData: this.lanSyncRunAllowMobileDataInput?.checked ?? this.config.lanSyncRunAllowMobileData !== false,
             lanSyncRunAllowMeteredWifi: this.lanSyncRunAllowMeteredWifiInput?.checked ?? this.config.lanSyncRunAllowMeteredWifi !== false,
             lanSyncRunAllowRoaming: this.lanSyncRunAllowRoamingInput?.checked ?? this.config.lanSyncRunAllowRoaming !== false,
+            lanSyncRunUseWifiWhitelist: this.lanSyncRunUseWifiWhitelistInput?.checked ?? this.config.lanSyncRunUseWifiWhitelist !== false,
             lanSyncRunWifiWhitelist: this.lanSyncRunWifiWhitelistInput?.value ?? this.config.lanSyncRunWifiWhitelist ?? "",
             lanSyncRunPowerSource: this.lanSyncRunPowerSourceInput?.value ?? this.config.lanSyncRunPowerSource,
             lanSyncRunMinBatteryPct: this.lanSyncRunMinBatteryPctInput?.value ?? this.config.lanSyncRunMinBatteryPct,
@@ -18525,6 +18862,10 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncRunSyncDurationMin: this.lanSyncRunSyncDurationMinInput?.value ?? this.config.lanSyncRunSyncDurationMin,
             lanSyncRunSleepIntervalMin: this.lanSyncRunSleepIntervalMinInput?.value ?? this.config.lanSyncRunSleepIntervalMin,
         });
+        const knownWifiSaved = serializeLanKnownWifiSsids(mergeLanKnownWifiSsids(
+            this.config?.lanSyncKnownWifiSsids,
+            parseLanWifiWhitelist(globalRunSaved.wifiWhitelist),
+        ));
         this.config = {
             // 编辑器相关的字段不再由本面板直接编辑(已并入「代码编辑器」分组),
             // 这里从 settings.json 的生效值回写,保证读 plugin.config 的老代码一致
@@ -18771,6 +19112,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempReceiveEnabled: this.config.lanTempReceiveEnabled === true,
             lanTempAutoAccept: this.config.lanTempAutoAccept === true,
             lanTempOverwrite: this.lanTempOverwriteInput ? this.lanTempOverwriteInput.checked : this.config.lanTempOverwrite === true,
+            lanTempAutoAcceptFavoritesOnly: this.lanTempAutoAcceptFavoritesOnlyInput ? this.lanTempAutoAcceptFavoritesOnlyInput.checked : this.config.lanTempAutoAcceptFavoritesOnly === true,
+            lanTempReceivePin: this.lanTempReceivePinInput ? normalizeLanTempPin(this.lanTempReceivePinInput.value) : normalizeLanTempPin(this.config.lanTempReceivePin),
+            lanTempCreateChecksums: this.lanTempCreateChecksumsInput ? this.lanTempCreateChecksumsInput.checked : this.config.lanTempCreateChecksums === true,
+            lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
+            lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")
@@ -18831,7 +19177,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanSyncRunAllowMobileData: globalRunSaved.allowMobileData,
             lanSyncRunAllowMeteredWifi: globalRunSaved.allowMeteredWifi,
             lanSyncRunAllowRoaming: globalRunSaved.allowRoaming,
+            lanSyncRunUseWifiWhitelist: globalRunSaved.useWifiWhitelist,
             lanSyncRunWifiWhitelist: globalRunSaved.wifiWhitelist,
+            lanSyncKnownWifiSsids: knownWifiSaved,
             lanSyncRunPowerSource: globalRunSaved.powerSource,
             lanSyncRunMinBatteryPct: globalRunSaved.minBatteryPct,
             lanSyncRunRespectBatterySaving: globalRunSaved.respectBatterySaving,

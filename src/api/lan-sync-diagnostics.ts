@@ -198,11 +198,13 @@ const LAN_BACKUP_ENC_SCHEMA = 1;
 const LAN_BACKUP_PBKDF2_ITERATIONS = 150000;
 const LAN_BACKUP_KEY_RE = /^lan(?:Sync|Temp|Links|Discovery)[A-Za-z0-9]*$/;
 const LAN_BACKUP_BOOL_KEYS = new Set([
-    "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempOverwrite",
+    "lanSyncEnabled", "lanTempReceiveEnabled", "lanTempAutoAccept", "lanTempAutoAcceptFavoritesOnly", "lanTempOverwrite",
+    "lanTempCreateChecksums", "lanTempVerifyChecksums", "lanTempSaveHistory",
     "lanSyncOnStartup", "lanSyncAutoSwitch", "lanSyncAutoConnect", "lanSyncLimitBandwidthInLan",
     "lanSyncOverwriteRemoteDevNames",
     "lanDiscoveryEnabled", "lanSyncAuditEnabled", "lanSyncVerboseLog", "lanSyncLowPriority", "lanSyncShowExactTimes",
     "lanSyncRunConditionsEnabled", "lanSyncRunWifiOnly", "lanSyncRunAllowMobileData", "lanSyncRunAllowMeteredWifi", "lanSyncRunAllowRoaming",
+    "lanSyncRunUseWifiWhitelist",
     "lanSyncRunRespectBatterySaving", "lanSyncRunRespectMasterSync", "lanSyncRunAllowFlightMode", "lanSyncRunTimeSchedule",
 ]);
 const LAN_BACKUP_NUM_KEYS = new Set([
@@ -214,10 +216,10 @@ const LAN_BACKUP_NUM_KEYS = new Set([
     "lanSyncRunMinBatteryPct", "lanSyncRunSyncDurationMin", "lanSyncRunSleepIntervalMin",
 ]);
 const LAN_BACKUP_STRING_KEYS = new Set([
-    "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir",
+    "lanSyncTasks", "lanSyncSharedRoots", "lanSyncToken", "lanTempToken", "lanTempReceiveDir", "lanTempReceivePin",
     "lanSyncDeviceName", "lanSyncForceMode", "lanSyncAgent", "lanLinks",
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
-    "lanSyncRunWifiWhitelist", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
+    "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
 ]);
 
 type LanBackupParseResult = {
@@ -670,7 +672,7 @@ function redactSecretValues(value: any): any {
     if (value && typeof value === "object") {
         const out: Record<string, any> = {};
         for (const [key, raw] of Object.entries(value)) {
-            if (/token|password|passwd|secret|passphrase/i.test(key)) {
+            if (/token|password|passwd|secret|passphrase|pin$/i.test(key)) {
                 out[key] = typeof raw === "string" && raw ? "(已脱敏)" : raw;
             } else {
                 out[key] = redactSecretValues(raw);

@@ -276,7 +276,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
                             <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>高级参数</span>
                                 <input class="b3-text-field" id="syfe-ls-max-conflicts" type="number" min="0" step="1" placeholder="冲突副本上限（默认 10；0=不限）" style="flex:1;min-width:160px" />
-                                <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="32" step="1" placeholder="最大并发写入（默认推送 6 / 拉取 4）" style="flex:1;min-width:170px" />
+                                <input class="b3-text-field" id="syfe-ls-max-concurrent" type="number" min="0" max="256" step="1" placeholder="最大并发写入（默认推送 6 / 拉取 4；1~256）" style="flex:1;min-width:170px" />
                                 <input class="b3-text-field" id="syfe-ls-max-pending" type="number" min="0" max="1048576" step="1024" placeholder="拉取待写入上限 KiB（默认 32768；最小 16384）" style="flex:1;min-width:230px" title="参考 Syncthing PullerMaxPendingKiB：所有拉取写入共用该字节预算（KiB），空/0 用默认 32768，最小 16384；超过预算的新文件排队等待" />
                                 <input class="b3-text-field" id="syfe-ls-max-send" type="number" min="0" step="1" placeholder="发送限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxSendKbps：留空跟随设置页「全局发送限速」；填 0 表示本任务不限速；正数覆盖全局" />
                                 <input class="b3-text-field" id="syfe-ls-max-recv" type="number" min="0" step="1" placeholder="接收限速 KB/s（空=跟随全局；0=不限）" style="flex:1;min-width:190px" title="参考 Syncthing MaxRecvKbps：留空跟随设置页「全局接收限速」；填 0 表示本任务不限速；正数覆盖全局" />
@@ -348,9 +348,10 @@ export function openLanSyncDialog(plugin: any): Dialog {
                                 <span>完成脚本</span>
                                 <label class="syfe-lansync__check" title="同步完成后按文件名顺序执行本端任务根标记目录（默认 .stfolder，可自定义 MarkerName）下的 *.sh，传入参数 sync_complete，工作目录为任务根；仅桌面端本机目录生效，脚本失败只记日志"><input id="syfe-ls-complete-script" type="checkbox" />同步完成后执行标记目录下 *.sh（sync_complete）</label>
                             </div>
-                            <div class="syfe-gitrepo__field">
+                            <div class="syfe-gitrepo__field" style="flex-wrap:wrap">
                                 <span>SSID 白名单</span>
-                                <input class="b3-text-field" id="syfe-ls-wifi-whitelist" placeholder="多个 Wi‑Fi 名称用逗号或换行分隔；空 = 不限制（移动端无法读取 SSID 时会跳过自动同步）" style="flex:1" />
+                                <label class="syfe-lansync__check" title="参考 Syncthing Android PREF_USE_WIFI_SSID_WHITELIST：关闭后即使填写白名单也不校验；白名单为空时始终不限制"><input id="syfe-ls-use-wifi-whitelist" type="checkbox" checked />启用白名单</label>
+                                <input class="b3-text-field" id="syfe-ls-wifi-whitelist" placeholder="多个 Wi‑Fi 名称用逗号或换行分隔；空 = 不限制（移动端无法读取 SSID 时会跳过自动同步）" style="flex:1;min-width:220px" />
                             </div>
                         </div>
                         <div class="syfe-gitrepo__actions">
@@ -582,6 +583,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
         inputOf("#syfe-ls-sync-duration").value = optStr(t?.syncDurationMin);
         inputOf("#syfe-ls-sleep-interval").value = optStr(t?.sleepIntervalMin);
         inputOf("#syfe-ls-complete-script").checked = t?.syncCompleteScript === true;
+        inputOf("#syfe-ls-use-wifi-whitelist").checked = t ? t.syncUseWifiWhitelist !== false : true;
         inputOf("#syfe-ls-wifi-whitelist").value = t?.syncWifiWhitelist || "";
         remoteRootSel.innerHTML = t?.remoteRootId
             ? `<option value="${esc(t.remoteRootId)}">${esc(t.remoteRootId)}</option>` : "";
@@ -750,6 +752,7 @@ export function openLanSyncDialog(plugin: any): Dialog {
             sleepIntervalMin: optInt("#syfe-ls-sleep-interval", 1),
             syncCompleteScript: inputOf("#syfe-ls-complete-script").checked || undefined,
             scheduleIntervalMin: optInt("#syfe-ls-schedule-interval", 0),
+            syncUseWifiWhitelist: inputOf("#syfe-ls-use-wifi-whitelist").checked ? undefined : false,
             syncWifiWhitelist: inputOf("#syfe-ls-wifi-whitelist").value.trim() || undefined,
             lastSyncTs: existing?.lastSyncTs,
         };
