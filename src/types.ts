@@ -363,6 +363,7 @@ export interface EditorConfig {
     lanTempVerifyChecksums: boolean; // 接收临时文件时校验发送端提供的 SHA-256（参考 LocalSend verifyChecksums，默认开）
     lanTempSaveHistory: boolean;    // 保存临时接收历史记录（参考 LocalSend saveToHistory，默认开）
     lanTempLocalSendCompat?: boolean; // 临时接收服务兼容 LocalSend v2 客户端（参考 LocalSend HTTP v2 协议，默认开）
+    lanTempWebShareEnabled?: boolean; // 网页互传：浏览器访问本机服务 / 上传/下载页面（参考 LocalSend Web Share，默认关）
     lanTempLocalSendHttps?: boolean; // LocalSend v2 HTTPS/mTLS 旁路服务（官方客户端默认 HTTPS，默认开）
     lanTempLocalSendHttpsPort?: number; // LocalSend HTTPS/mTLS 旁路监听端口（默认 53317）
     lanTempLocalSendTlsCert?: string; // LocalSend HTTPS 自签证书 PEM（自动生成并持久化）
@@ -1026,6 +1027,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempVerifyChecksums: true,
             lanTempSaveHistory: true,
             lanTempLocalSendCompat: true,
+            lanTempWebShareEnabled: false,
             lanTempAutoFinish: false,
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务

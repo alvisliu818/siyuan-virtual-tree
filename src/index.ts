@@ -438,6 +438,8 @@ import {
     lanTempConnectionString,
     lanTempCreateChecksumsEnabled,
     lanTempLocalSendCompatEnabled,
+    lanTempWebShareHttpsUrl,
+    lanTempWebShareUrl,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempPinRequired,
@@ -2315,6 +2317,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempVerifyChecksumsInput?: HTMLInputElement;
     private lanTempSaveHistoryInput?: HTMLInputElement;
     private lanTempLocalSendCompatInput?: HTMLInputElement;
+    private lanTempWebShareEnabledInput?: HTMLInputElement;
     private lanTempLocalSendHttpsInput?: HTMLInputElement;
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
@@ -12676,6 +12679,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             defaultReceiveDir: defaultLanTempReceiveDir(),
             receiveDir: resolveLanTempReceiveDir(this),
             connectionString: lanTempConnectionString(this),
+            webShareEnabled: this.config?.lanTempWebShareEnabled === true,
+            webShareUrl: lanTempWebShareUrl(this),
+            webShareHttpsUrl: lanTempWebShareHttpsUrl(this),
             supported: lanTempReceiveSupported(),
         };
     }
@@ -14037,6 +14043,35 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             if (this.config) {
                 this.config.lanTempLocalSendCompat = origCompat;
                 this.config.lanTempAutoFinish = origAutoFinish;
+            }
+        }
+    }
+
+    /** 调试/测试：0.6.529 网页互传默认值、地址生成与备份字段（参考 LocalSend Web Share） */
+    async lanSyncReferenceEnhancements0529ForTest(): Promise<string> {
+        const origWeb = this.config?.lanTempWebShareEnabled;
+        const origPort = this.config?.lanSyncPort;
+        try {
+            const offDefault = lanTempWebShareUrl({config: {}}) === "";
+            if (this.config) {
+                this.config.lanTempWebShareEnabled = true;
+                this.config.lanSyncPort = 39328;
+            }
+            const url = lanTempWebShareUrl(this);
+            const uploadUrl = lanTempWebShareUrl(this, "upload");
+            const downloadUrl = lanTempWebShareUrl(this, "download");
+            const backupCfg = JSON.parse(serializeLanSyncConfigBackup(this as any).json).config;
+            return JSON.stringify({
+                offDefault,
+                urlOk: url.startsWith("http://") && url.endsWith("/") && url.includes(":39328"),
+                uploadModeOk: uploadUrl.endsWith("/?mode=upload"),
+                downloadModeOk: downloadUrl.endsWith("/?mode=download"),
+                backupOk: backupCfg.lanTempWebShareEnabled === true,
+            });
+        } finally {
+            if (this.config) {
+                this.config.lanTempWebShareEnabled = origWeb;
+                this.config.lanSyncPort = origPort;
             }
         }
     }
@@ -19569,6 +19604,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.lanTempLocalSendHttpsPortInput.type = "text";
             this.lanTempLocalSendHttpsPortInput.placeholder = String(LS_HTTPS_DEFAULT_PORT);
             addRow("lanSync", "第三方局域网互传 HTTPS 端口", "默认 53317（与官方客户端组播发现端口一致）；修改后保存设置会自动重启局域网服务端与 HTTPS 旁路", this.lanTempLocalSendHttpsPortInput);
+
+            this.lanTempWebShareEnabledInput = document.createElement("input");
+            this.lanTempWebShareEnabledInput.id = "syfe-ls-settings-temp-webshare";
+            this.lanTempWebShareEnabledInput.type = "checkbox";
+            this.lanTempWebShareEnabledInput.className = "b3-switch";
+            addRow("lanSync", "网页互传（浏览器上传/下载）", "默认关闭：开启后同一局域网设备无需安装客户端，浏览器访问 http://本机IP:服务端口/ 即可上传/下载文件（/i18n.json 提供翻译）；已共享下载时默认进入下载页，否则进入上传页，也可追加 ?mode=upload 或 ?mode=download 强制指定；沿用临时接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史；开启时 HTTPS 旁路允许浏览器免客户端证书访问（需手动信任自签证书）。网页地址与入口也在「局域网临时传送 → 接收文件」里展示", this.lanTempWebShareEnabledInput);
         }
 
         this.lanTempAutoFinishInput = document.createElement("input");
@@ -20639,6 +20680,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempVerifyChecksumsInput) this.lanTempVerifyChecksumsInput.checked = this.config.lanTempVerifyChecksums !== false;
         if (this.lanTempSaveHistoryInput) this.lanTempSaveHistoryInput.checked = this.config.lanTempSaveHistory !== false;
         if (this.lanTempLocalSendCompatInput) this.lanTempLocalSendCompatInput.checked = this.config.lanTempLocalSendCompat !== false;
+        if (this.lanTempWebShareEnabledInput) this.lanTempWebShareEnabledInput.checked = this.config.lanTempWebShareEnabled === true;
         if (this.lanTempLocalSendHttpsInput) this.lanTempLocalSendHttpsInput.checked = this.config.lanTempLocalSendHttps !== false;
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
@@ -21508,6 +21550,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             lanTempVerifyChecksums: this.lanTempVerifyChecksumsInput ? this.lanTempVerifyChecksumsInput.checked : this.config.lanTempVerifyChecksums !== false,
             lanTempSaveHistory: this.lanTempSaveHistoryInput ? this.lanTempSaveHistoryInput.checked : this.config.lanTempSaveHistory !== false,
             lanTempLocalSendCompat: this.lanTempLocalSendCompatInput ? this.lanTempLocalSendCompatInput.checked : this.config.lanTempLocalSendCompat !== false,
+            lanTempWebShareEnabled: this.lanTempWebShareEnabledInput ? this.lanTempWebShareEnabledInput.checked : this.config.lanTempWebShareEnabled === true,
         lanTempLocalSendHttps: this.lanTempLocalSendHttpsInput ? this.lanTempLocalSendHttpsInput.checked : this.config.lanTempLocalSendHttps !== false,
         lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,

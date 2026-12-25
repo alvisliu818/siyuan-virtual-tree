@@ -310,6 +310,35 @@ export function lanTempLocalSendCompatEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempLocalSendCompat !== false;
 }
 
+/**
+ * 网页互传（参考 LocalSend Web Share）：
+ * 开启后浏览器可直接访问本机局域网服务根路径（GET /）上传/下载文件，并读取 /i18n.json。
+ * 默认关闭；开启后即使关闭第三方客户端兼容，也允许浏览器页面依赖的本地 v2 接口。
+ */
+export function lanTempWebShareEnabled(plugin: any): boolean {
+    return configOf(plugin).lanTempWebShareEnabled === true;
+}
+
+/** 网页互传入口地址（HTTP 主服务端口）；未开启返回空串。mode 指定 ?mode=upload / ?mode=download。 */
+export function lanTempWebShareUrl(plugin: any, mode: "auto" | "upload" | "download" = "auto"): string {
+    if (!lanTempWebShareEnabled(plugin)) return "";
+    const port = Number(configOf(plugin).lanSyncPort) || 39099;
+    const ip = lanLocalIPv4()[0] || "127.0.0.1";
+    const base = `http://${formatLanHostForUrl(ip)}:${port}`;
+    if (mode === "upload") return `${base}/?mode=upload`;
+    if (mode === "download") return `${base}/?mode=download`;
+    return `${base}/`;
+}
+
+/** 网页互传入口地址（HTTPS 旁路端口，可用时）；未开启或旁路未启动返回空串。 */
+export function lanTempWebShareHttpsUrl(plugin: any): string {
+    if (!lanTempWebShareEnabled(plugin)) return "";
+    const port = Number(getLocalSendHttpsEndpoint()?.port) || 0;
+    if (port <= 0) return "";
+    const ip = lanLocalIPv4()[0] || "127.0.0.1";
+    return `https://${formatLanHostForUrl(ip)}:${port}/`;
+}
+
 /** 发送完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关闭）。 */
 export function lanTempAutoFinishEnabled(plugin: any): boolean {
     return configOf(plugin).lanTempAutoFinish === true;
@@ -2040,6 +2069,626 @@ function streamLocalSendUpload(
     });
 }
 
+// ===== 网页互传（参考 LocalSend Web Share）：GET /、/i18n.json 与上传/下载/403 页面 =====
+// 浏览器不需要安装客户端，也不需要客户端证书；页面沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。
+const LOCAL_SEND_WEB_I18N: Record<string, string> = {
+    waiting: "等待接收方确认…",
+    enterPin: "请输入接收 PIN",
+    invalidPin: "PIN 错误，请重新输入",
+    tooManyAttempts: "PIN 尝试次数过多，请稍后再试",
+    rejected: "接收方拒绝了本次请求",
+    uploadRejected: "接收方拒绝了本次上传",
+    busy: "接收方正忙，请稍后重试",
+    files: "文件",
+    fileName: "文件名",
+    size: "大小",
+    dropHint: "选择或拖拽要发送的文件",
+};
+
+function localSendWebEscapeHtml(raw: unknown): string {
+    return String(raw ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function localSendWebJsonLiteral(value: unknown): string {
+    return JSON.stringify(value === undefined ? null : value)
+        .replace(/</g, "\\u003c")
+        .replace(/>/g, "\\u003e")
+        .replace(/&/g, "\\u0026")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
+}
+
+const LOCAL_SEND_WEB_CSS = `
+* { box-sizing: border-box; }
+html { color-scheme: light; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; background: #f4f6f8; color: #1f2328; }
+.page { max-width: 760px; margin: 0 auto; padding: 24px 16px 40px; }
+.card { background: #fff; border: 1px solid #e1e5ea; border-radius: 12px; padding: 20px; box-shadow: 0 2px 10px rgba(0, 0, 0, .04); }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.device, .hint, footer { font-size: 13px; color: #667085; }
+.hint { line-height: 1.6; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 12px 0; }
+input[type=password], input[type=text] { flex: 1; min-width: 180px; padding: 9px 10px; border: 1px solid #cfd6de; border-radius: 8px; font-size: 14px; background: #fff; color: inherit; }
+button, .btn { padding: 9px 14px; border-radius: 8px; border: 1px solid #2563eb; background: #2563eb; color: #fff; font-size: 14px; cursor: pointer; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; }
+button.secondary { background: transparent; color: #2563eb; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.status { margin: 12px 0; font-size: 14px; min-height: 20px; white-space: pre-wrap; line-height: 1.6; }
+.status.err { color: #b42318; }
+.status.ok { color: #067647; }
+.files { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.file { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid #e4e7ec; border-radius: 8px; background: #fafbfc; }
+.file .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.file .meta { font-size: 12px; color: #667085; white-space: nowrap; }
+.drop { border: 2px dashed #b9c2cc; border-radius: 12px; padding: 26px 16px; text-align: center; cursor: pointer; background: #fafbfc; font-size: 15px; line-height: 1.7; }
+.drop.over { border-color: #2563eb; background: #eef4ff; }
+.drop:focus { outline: 2px solid #2563eb; outline-offset: 2px; }
+footer { margin-top: 16px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+footer a { color: #2563eb; text-decoration: none; }
+`;
+
+function localSendWebShell(title: string, body: string, script = ""): string {
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>${localSendWebEscapeHtml(title)}</title>
+<style>${LOCAL_SEND_WEB_CSS}</style>
+</head>
+<body>
+${body}
+${script ? `<script>${script}</script>` : ""}
+</body>
+</html>`;
+}
+
+function buildLocalSendWebForbiddenHtml(plugin: any, reason: string): string {
+    const body = `<div class="page">
+  <div class="card" data-forbidden="1">
+    <h1>局域网互传</h1>
+    <div class="device">接收方：<span>${localSendWebEscapeHtml(lanDeviceDisplayName(plugin))}</span></div>
+    <div class="status err">${localSendWebEscapeHtml(reason)}</div>
+    <p class="hint">请在接收方设备的「局域网临时传送 → 接收文件」中开启「网页互传」，并开启「允许附近设备临时发送文件到本机」或点击「开始共享下载」后重试。若本机防火墙拦截了端口，请放行对应的局域网服务端口。</p>
+    <footer><span>仅限局域网内使用</span></footer>
+  </div>
+</div>`;
+    return localSendWebShell("局域网互传", body);
+}
+
+function buildLocalSendWebUploadHtml(plugin: any): string {
+    const deviceName = lanDeviceDisplayName(plugin);
+    const body = `<div class="page">
+  <div class="card">
+    <h1>局域网互传</h1>
+    <div class="device">接收方：<span id="device-name"></span></div>
+    <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
+    <div class="drop" id="drop-zone" role="button" tabindex="0">
+      <div id="drop-text">点击选择文件，或将文件拖拽到此处</div>
+      <div class="hint" id="drop-hint">可一次选择多个文件；文件较大时请保持页面打开。</div>
+    </div>
+    <input id="file-input" type="file" multiple hidden>
+    <div class="files" id="selected"></div>
+    <div class="row">
+      <input id="pin" type="password" placeholder="接收 PIN（接收方未设置可留空）" autocomplete="off" maxlength="32">
+      <button id="upload-btn" type="button" disabled>开始上传</button>
+    </div>
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <div class="files" id="progress-list"></div>
+  </div>
+  <footer><span>仅限局域网内使用</span></footer>
+</div>`;
+    const script = `(function () {
+  var DEVICE_NAME = ${localSendWebJsonLiteral(deviceName)};
+  var $ = function (id) { return document.getElementById(id); };
+  var deviceEl = $("device-name");
+  if (deviceEl) deviceEl.textContent = DEVICE_NAME || "局域网设备";
+  var dropZone = $("drop-zone");
+  var fileInput = $("file-input");
+  var selectedEl = $("selected");
+  var progressEl = $("progress-list");
+  var pinEl = $("pin");
+  var uploadBtn = $("upload-btn");
+  var statusEl = $("status");
+  var selected = [];
+  var progressItems = [];
+  var busy = false;
+  function fmtSize(bytes) {
+    var n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+  function setStatus(text, cls) {
+    statusEl.textContent = text || "";
+    statusEl.className = "status" + (cls ? " " + cls : "");
+  }
+  function totalBytes(files) {
+    var sum = 0;
+    for (var i = 0; i < files.length; i++) sum += Number(files[i].size) || 0;
+    return sum;
+  }
+  function getFingerprint() {
+    try {
+      var saved = sessionStorage.getItem("syfe.web.fingerprint");
+      if (saved) return saved;
+      var arr = new Uint8Array(8);
+      (window.crypto || window.msCrypto).getRandomValues(arr);
+      var hex = "";
+      for (var i = 0; i < arr.length; i++) hex += ("0" + arr[i].toString(16)).slice(-2);
+      var fp = "web-" + hex;
+      sessionStorage.setItem("syfe.web.fingerprint", fp);
+      return fp;
+    } catch (e) {
+      return "web-" + Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
+    }
+  }
+  function updateButton() {
+    uploadBtn.disabled = busy || !selected.length;
+    uploadBtn.textContent = busy ? "正在上传…" : "开始上传";
+  }
+  function renderSelected() {
+    selectedEl.innerHTML = "";
+    for (var i = 0; i < selected.length; i++) {
+      (function (idx) {
+        var f = selected[idx];
+        var row = document.createElement("div");
+        row.className = "file";
+        var name = document.createElement("div");
+        name.className = "name";
+        name.textContent = f.name;
+        name.title = f.name;
+        var meta = document.createElement("div");
+        meta.className = "meta";
+        meta.textContent = fmtSize(f.size);
+        var rm = document.createElement("button");
+        rm.type = "button";
+        rm.className = "secondary";
+        rm.textContent = "移除";
+        rm.addEventListener("click", function () {
+          if (busy) return;
+          selected.splice(idx, 1);
+          renderSelected();
+        });
+        row.appendChild(name);
+        row.appendChild(meta);
+        row.appendChild(rm);
+        selectedEl.appendChild(row);
+      })(i);
+    }
+    updateButton();
+  }
+  function renderProgress() {
+    progressEl.innerHTML = "";
+    for (var i = 0; i < progressItems.length; i++) {
+      var item = progressItems[i];
+      var row = document.createElement("div");
+      row.className = "file";
+      var name = document.createElement("div");
+      name.className = "name";
+      name.textContent = item.name;
+      name.title = item.name;
+      var meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = fmtSize(item.size);
+      var st = document.createElement("div");
+      st.className = "meta";
+      st.textContent = item.status;
+      row.appendChild(name);
+      row.appendChild(meta);
+      row.appendChild(st);
+      progressEl.appendChild(row);
+    }
+  }
+  function setProgress(idx, text) {
+    if (!progressItems[idx]) return;
+    progressItems[idx].status = text;
+    renderProgress();
+  }
+  function acceptFiles(fileList) {
+    if (busy) return;
+    selected = Array.prototype.slice.call(fileList || []);
+    progressItems = [];
+    renderProgress();
+    renderSelected();
+    if (selected.length) setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。填写 PIN（如需）后点击「开始上传」。", "");
+    else setStatus("", "");
+  }
+  dropZone.addEventListener("click", function () { if (!busy) fileInput.click(); });
+  dropZone.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!busy) fileInput.click(); }
+  });
+  fileInput.addEventListener("change", function () { acceptFiles(fileInput.files); });
+  dropZone.addEventListener("dragover", function (e) { e.preventDefault(); dropZone.classList.add("over"); });
+  dropZone.addEventListener("dragleave", function () { dropZone.classList.remove("over"); });
+  dropZone.addEventListener("drop", function (e) {
+    e.preventDefault();
+    dropZone.classList.remove("over");
+    if (e.dataTransfer && e.dataTransfer.files) acceptFiles(e.dataTransfer.files);
+  });
+  pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUpload(); } });
+  uploadBtn.addEventListener("click", function () { startUpload(); });
+  function finishUpload() {
+    busy = false;
+    updateButton();
+  }
+  async function startUpload() {
+    if (busy) return;
+    var files = selected.slice();
+    if (!files.length) { setStatus("请先选择要上传的文件。", "err"); return; }
+    busy = true;
+    updateButton();
+    progressItems = files.map(function (f) { return { name: f.name, size: f.size, status: "等待中" }; });
+    renderProgress();
+    var total = totalBytes(files);
+    var pin = pinEl.value.trim();
+    var filesDto = {};
+    for (var i = 0; i < files.length; i++) {
+      var fid = "f" + i;
+      filesDto[fid] = {
+        id: fid,
+        fileName: files[i].name,
+        size: files[i].size,
+        fileType: files[i].type || "application/octet-stream",
+        metadata: { modified: new Date(files[i].lastModified || Date.now()).toISOString() }
+      };
+    }
+    var info = {
+      alias: "网页浏览器",
+      version: "2.2",
+      deviceModel: "Web Browser",
+      deviceType: "web",
+      fingerprint: getFingerprint(),
+      port: 0,
+      protocol: location.protocol.replace(":", ""),
+      download: false
+    };
+    setStatus("正在提交文件清单，等待接收方确认…", "");
+    var prepareUrl = "/api/localsend/v2/prepare-upload" + (pin ? "?pin=" + encodeURIComponent(pin) : "");
+    var resp;
+    try {
+      resp = await fetch(prepareUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ info: info, files: filesDto })
+      });
+    } catch (e) {
+      setStatus("提交文件清单失败：" + (e && e.message ? e.message : e) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+      finishUpload();
+      return;
+    }
+    if (resp.status === 401) {
+      for (var s = 0; s < files.length; s++) setProgress(s, "未上传");
+      setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
+      pinEl.focus();
+      finishUpload();
+      return;
+    }
+    if (resp.status === 429) {
+      for (var s2 = 0; s2 < files.length; s2++) setProgress(s2, "未上传");
+      setStatus("PIN 尝试次数过多，请稍后再试。", "err");
+      finishUpload();
+      return;
+    }
+    if (resp.status === 403) {
+      var rejMsg = "接收方拒绝了本次上传。";
+      try {
+        var rej = await resp.json();
+        if (rej && rej.error === "Timed out") rejMsg = "等待接收方确认超时，请重试。";
+        else if (rej && rej.error === "No files provided") rejMsg = "文件清单为空。";
+        else if (rej && rej.error === "Rejected") rejMsg = "接收方拒绝了本次上传。";
+      } catch (e2) { /* 忽略非 JSON 响应 */ }
+      for (var s3 = 0; s3 < files.length; s3++) setProgress(s3, "未上传");
+      setStatus(rejMsg, "err");
+      finishUpload();
+      return;
+    }
+    if (resp.status === 409) {
+      for (var s4 = 0; s4 < files.length; s4++) setProgress(s4, "未上传");
+      setStatus("接收方正忙，请稍后重试。", "err");
+      finishUpload();
+      return;
+    }
+    if (resp.status === 413) {
+      var bigMsg = "";
+      try { var big = await resp.json(); bigMsg = big && big.error ? big.error : ""; } catch (e3) { /* 忽略 */ }
+      for (var s5 = 0; s5 < files.length; s5++) setProgress(s5, "未上传");
+      setStatus("文件超出限制：" + (bigMsg || "文件数量或大小超过接收方上限"), "err");
+      finishUpload();
+      return;
+    }
+    if (resp.status === 204) {
+      for (var s6 = 0; s6 < files.length; s6++) setProgress(s6, "已跳过");
+      setStatus("接收方跳过了全部文件。", "");
+      finishUpload();
+      return;
+    }
+    if (!resp.ok) {
+      var errMsg = "";
+      try { var errJson = await resp.json(); errMsg = errJson && errJson.error ? errJson.error : ""; } catch (e4) { /* 忽略 */ }
+      for (var s7 = 0; s7 < files.length; s7++) setProgress(s7, "未上传");
+      setStatus("接收方未接受上传（HTTP " + resp.status + (errMsg ? "：" + errMsg : "") + "）。", "err");
+      finishUpload();
+      return;
+    }
+    var data = await resp.json();
+    var sessionId = data && data.sessionId ? data.sessionId : "";
+    var tokens = (data && data.files) || {};
+    var doneCount = 0;
+    var failCount = 0;
+    var skipCount = 0;
+    for (var k = 0; k < files.length; k++) {
+      var fileId = "f" + k;
+      var token = tokens[fileId];
+      if (!token) {
+        skipCount++;
+        setProgress(k, "已跳过");
+        continue;
+      }
+      setProgress(k, "上传中…");
+      setStatus("正在上传 " + (k + 1) + "/" + files.length + "：" + files[k].name + "（已完成 " + doneCount + "/" + files.length + "）", "");
+      try {
+        var up = await fetch("/api/localsend/v2/upload?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fileId) + "&token=" + encodeURIComponent(token), {
+          method: "POST",
+          headers: { "Content-Type": "application/octet-stream" },
+          body: files[k]
+        });
+        if (!up.ok) {
+          var upMsg = "";
+          try { var uj = await up.json(); upMsg = uj && uj.error ? uj.error : ""; } catch (e5) { /* 忽略 */ }
+          throw new Error("HTTP " + up.status + (upMsg ? "：" + upMsg : ""));
+        }
+        doneCount++;
+        setProgress(k, "已完成");
+      } catch (e6) {
+        failCount++;
+        setProgress(k, "失败：" + (e6 && e6.message ? e6.message : e6));
+      }
+    }
+    if (!failCount && !skipCount) {
+      setStatus("上传完成：" + doneCount + " 个文件，共 " + fmtSize(total) + "。", "ok");
+    } else if (!failCount) {
+      setStatus("上传完成：" + doneCount + " 个文件" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "ok");
+    } else {
+      setStatus("上传结束：成功 " + doneCount + " 个，失败 " + failCount + " 个" + (skipCount ? "，跳过 " + skipCount + " 个" : "") + "。", "err");
+    }
+    finishUpload();
+  }
+  window.__syfeWebShareUpload = { start: startUpload };
+})();`;
+    return localSendWebShell("局域网互传 · 网页上传", body, script);
+}
+
+function buildLocalSendWebDownloadHtml(plugin: any): string {
+    const deviceName = lanDeviceDisplayName(plugin);
+    const uploadLink = lanTempReceiveEnabled(plugin)
+        ? `<footer><a href="/?mode=upload">改用网页上传文件给接收方</a><span>仅限局域网内使用</span></footer>`
+        : `<footer><span>仅限局域网内使用</span></footer>`;
+    const body = `<div class="page">
+  <div class="card">
+    <h1>局域网互传</h1>
+    <div class="device">共享方：<span id="device-name"></span></div>
+    <p class="hint">从接收方共享的文件列表中选择要下载的文件。若共享方设置了接收 PIN，请输入正确的 PIN 后刷新列表。</p>
+    <form id="download-form" class="row" autocomplete="off">
+      <input id="pin" type="password" placeholder="接收 PIN（共享方未设置可留空）" maxlength="32" autocomplete="off">
+      <button id="load-btn" type="submit">加载共享文件</button>
+    </form>
+    <div id="status" class="status" role="status" aria-live="polite">正在获取共享文件列表…</div>
+    <div id="file-list" class="files"></div>
+  </div>
+  ${uploadLink}
+</div>`;
+    const script = `(function () {
+  var DEVICE_NAME = ${localSendWebJsonLiteral(deviceName)};
+  var $ = function (id) { return document.getElementById(id); };
+  var deviceEl = $("device-name");
+  if (deviceEl) deviceEl.textContent = DEVICE_NAME || "局域网设备";
+  var form = $("download-form");
+  var pinEl = $("pin");
+  var loadBtn = $("load-btn");
+  var statusEl = $("status");
+  var listEl = $("file-list");
+  var busy = false;
+  var sessionId = "";
+  try { sessionId = sessionStorage.getItem("syfe.web.download.session") || ""; } catch (e) { sessionId = ""; }
+  function saveSession(id) {
+    sessionId = id || "";
+    try {
+      if (sessionId) sessionStorage.setItem("syfe.web.download.session", sessionId);
+      else sessionStorage.removeItem("syfe.web.download.session");
+    } catch (e) { /* 忽略隐私模式限制 */ }
+  }
+  try {
+    var params = new URLSearchParams(location.search);
+    var pinFromUrl = params.get("pin");
+    if (pinFromUrl) pinEl.value = pinFromUrl;
+  } catch (e2) { /* 忽略 */ }
+  function fmtSize(bytes) {
+    var n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + " MB";
+    return (n / 1024 / 1024 / 1024).toFixed(2) + " GB";
+  }
+  function setStatus(text, cls) {
+    statusEl.textContent = text || "";
+    statusEl.className = "status" + (cls ? " " + cls : "");
+  }
+  function renderFiles(filesObj) {
+    listEl.innerHTML = "";
+    var ids = Object.keys(filesObj || {});
+    if (!ids.length) {
+      setStatus("共享方的文件列表为空。", "");
+      return;
+    }
+    var total = 0;
+    for (var i = 0; i < ids.length; i++) {
+      var fid = ids[i];
+      var f = filesObj[fid] || {};
+      var size = Math.max(0, Number(f.size) || 0);
+      total += size;
+      var row = document.createElement("div");
+      row.className = "file";
+      var name = document.createElement("div");
+      name.className = "name";
+      name.textContent = f.fileName || fid;
+      name.title = f.fileName || fid;
+      var meta = document.createElement("div");
+      meta.className = "meta";
+      meta.textContent = fmtSize(size);
+      var link = document.createElement("a");
+      link.className = "btn";
+      link.textContent = "下载";
+      link.href = "/api/localsend/v2/download?sessionId=" + encodeURIComponent(sessionId) + "&fileId=" + encodeURIComponent(fid);
+      link.setAttribute("download", f.fileName || "");
+      row.appendChild(name);
+      row.appendChild(meta);
+      row.appendChild(link);
+      listEl.appendChild(row);
+    }
+    setStatus("共 " + ids.length + " 个共享文件，合计 " + fmtSize(total) + "。", "ok");
+  }
+  async function prepare() {
+    if (busy) return;
+    busy = true;
+    loadBtn.disabled = true;
+    loadBtn.textContent = "获取中…";
+    setStatus("正在获取共享文件列表…", "");
+    var qs = [];
+    if (sessionId) qs.push("sessionId=" + encodeURIComponent(sessionId));
+    var pin = pinEl.value.trim();
+    if (pin) qs.push("pin=" + encodeURIComponent(pin));
+    var url = "/api/localsend/v2/prepare-download" + (qs.length ? "?" + qs.join("&") : "");
+    try {
+      var res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      if (res.status === 401) {
+        saveSession("");
+        listEl.innerHTML = "";
+        setStatus("需要接收 PIN，或 PIN 错误。请输入正确的接收 PIN 后重试。", "err");
+        pinEl.focus();
+        return;
+      }
+      if (res.status === 429) {
+        saveSession("");
+        listEl.innerHTML = "";
+        setStatus("PIN 尝试次数过多，请稍后再试。", "err");
+        return;
+      }
+      if (res.status === 403) {
+        saveSession("");
+        listEl.innerHTML = "";
+        var errText = "";
+        try { var j = await res.json(); errText = j && j.error ? j.error : ""; } catch (e3) { /* 忽略 */ }
+        if (errText === "Web download not initialized.") {
+          setStatus("共享方当前没有共享文件；请在对方设备点击「开始共享下载」后刷新本页。", "err");
+        } else {
+          setStatus("下载请求被拒绝，请稍后重试。", "err");
+        }
+        return;
+      }
+      if (!res.ok) {
+        var failText = "";
+        try { var j2 = await res.json(); failText = j2 && j2.error ? j2.error : ""; } catch (e4) { /* 忽略 */ }
+        setStatus("获取共享文件失败（HTTP " + res.status + (failText ? "：" + failText : "") + "）。", "err");
+        return;
+      }
+      var data = await res.json();
+      if (data && data.sessionId) saveSession(data.sessionId);
+      renderFiles((data && data.files) || {});
+    } catch (e5) {
+      setStatus("获取共享文件失败：" + (e5 && e5.message ? e5.message : e5) + "（请确认仍在同一局域网且服务未被关闭）", "err");
+    } finally {
+      busy = false;
+      loadBtn.disabled = false;
+      loadBtn.textContent = "刷新文件列表";
+    }
+  }
+  form.addEventListener("submit", function (e) { e.preventDefault(); prepare(); });
+  window.__syfeWebShareDownload = { refresh: prepare };
+  prepare();
+})();`;
+    return localSendWebShell("局域网互传 · 网页下载", body, script);
+}
+
+function writeLocalSendWebJson(res: any, status: number, payload: Record<string, any>): void {
+    const body = JSON.stringify(payload);
+    try {
+        res.writeHead(status, {
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": String(Buffer.byteLength(body)),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        });
+        res.end(body);
+    } catch { /* 连接可能已关闭 */ }
+}
+
+function writeLocalSendWebHtml(res: any, status: number, html: string, headOnly = false): void {
+    try {
+        res.writeHead(status, {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "no-referrer",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+        });
+        res.end(headOnly ? undefined : html);
+    } catch { /* 连接可能已关闭 */ }
+}
+
+/** GET /、/index.html、/i18n.json、/favicon.ico：网页互传页面与翻译资源（参考 LocalSend Web Share）。 */
+function handleLocalSendWebRequest(plugin: any, req: any, res: any, pathname: string, query: URLSearchParams): void {
+    const method = String(req.method || "GET").toUpperCase();
+    const headOnly = method === "HEAD";
+    if (pathname === "/favicon.ico") {
+        try {
+            res.writeHead(204, {"Cache-Control": "no-store"});
+            res.end();
+        } catch { /* 忽略 */ }
+        return;
+    }
+    if (method !== "GET" && method !== "HEAD") {
+        writeLocalSendWebJson(res, 405, {error: "Method not allowed"});
+        return;
+    }
+    const enabled = lanTempWebShareEnabled(plugin);
+    if (pathname === "/i18n.json") {
+        if (!enabled) {
+            writeLocalSendWebJson(res, 403, {error: "网页互传未开启"});
+            return;
+        }
+        writeLocalSendWebJson(res, 200, LOCAL_SEND_WEB_I18N);
+        return;
+    }
+    if (!enabled) {
+        writeLocalSendWebHtml(res, 403, buildLocalSendWebForbiddenHtml(plugin, "网页互传未开启。"), headOnly);
+        return;
+    }
+    const mode = String(query.get("mode") || "").trim().toLowerCase();
+    const receive = lanTempReceiveEnabled(plugin);
+    const shareActive = isLanTempDownloadShareActive();
+    let status = 200;
+    let html = "";
+    if (mode === "upload") {
+        if (receive) html = buildLocalSendWebUploadHtml(plugin);
+        else {
+            status = 403;
+            html = buildLocalSendWebForbiddenHtml(plugin, "本机尚未开启「允许附近设备临时发送文件到本机」，暂时不能通过网页上传文件。");
+        }
+    } else if (mode === "download") {
+        html = buildLocalSendWebDownloadHtml(plugin);
+    } else if (shareActive) {
+        html = buildLocalSendWebDownloadHtml(plugin);
+    } else if (receive) {
+        html = buildLocalSendWebUploadHtml(plugin);
+    } else {
+        status = 403;
+        html = buildLocalSendWebForbiddenHtml(plugin, "网页互传已开启，但当前既没有开启临时接收，也没有共享中的下载文件。");
+    }
+    writeLocalSendWebHtml(res, status, html, headOnly);
+}
+
 /** LocalSend v2 兼容接收路由（无插件临时令牌；由局域网服务入口直接放行到本函数）。 */
 export async function handleLocalSendRequest(
     plugin: Plugin,
@@ -2052,7 +2701,13 @@ export async function handleLocalSendRequest(
     const {json} = io;
     const method = String(req.method || "GET").toUpperCase();
     const remoteAddr = String(req?.socket?.remoteAddress || "").replace(/^::ffff:/, "");
-    if (!lanTempLocalSendCompatEnabled(plugin)) {
+    // 网页互传：GET /、/i18n.json、/favicon.ico 在兼容开关之前路由（未开启网页互传时返回 403 页面）
+    if (pathname === "/" || pathname === "/index.html" || pathname === "/i18n.json" || pathname === "/favicon.ico") {
+        handleLocalSendWebRequest(plugin, req, res, pathname, query);
+        return;
+    }
+    // 网页互传开启后即使关闭第三方客户端兼容，也放行网页页面依赖的本地 v2 接口；两者都关闭才返回 404
+    if (!lanTempLocalSendCompatEnabled(plugin) && !lanTempWebShareEnabled(plugin)) {
         json(res, 404, {error: "未启用局域网互传客户端兼容接收"});
         return;
     }

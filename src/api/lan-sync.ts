@@ -54,7 +54,7 @@ import {recordLanDeviceSeen} from "./lan-sync-peer-stats";
 import {holdScreenAwake} from "../utils/screen-awake";
 import {readDir, readBinaryFile} from "./file";
 import {localHttp} from "./search-service";
-import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, resetLanTempState} from "./lan-sync-temp";
+import {ensureLanTempToken, handleLanTempRequest, handleLanAgentTempOp, handleLocalSendRequest, lanTempWebShareEnabled, resetLanTempState} from "./lan-sync-temp";
 import {DirEntry} from "../types";
 import {agentRootsAll, findAgentForRoot, findAgentByTempToken, forwardToAgent, handleAgentUpgrade, sendAgentProgress, waitAgentWritable, type AgentEntry} from "./lan-sync-agent";
 import {readDaemonInfo} from "../utils/daemon-client";
@@ -3508,6 +3508,12 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
         await handleLocalSendRequest(plugin, req, res, pathname, query, {json});
         return;
     }
+    if (pathname === "/" || pathname === "/index.html" || pathname === "/i18n.json" || pathname === "/favicon.ico") {
+        // 网页互传（参考 LocalSend Web Share）：浏览器不需要插件令牌，由 handleLocalSendRequest
+        // 校验网页互传开关、临时接收/共享下载状态并返回上传/下载/403 页面或 i18n。
+        await handleLocalSendRequest(plugin, req, res, pathname, query, {json});
+        return;
+    }
     if (pathname.startsWith("/api/lan-sync/temp/")) {
         const tempToken = String(req.headers["x-lansync-temp-token"] || "");
         // 移动端不监听 TCP:凭已登记 agent 的临时令牌把请求转给手机端执行
@@ -4723,14 +4729,19 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
             rejectUnauthorized: false,
             minVersion: "TLSv1.2",
         }, (req: any, res: any) => {
-            if (req?.socket?.__syfeTlsVerified !== true) {
-                try { res.writeHead(403, {"Content-Type": "application/json"}); res.end(JSON.stringify({error: "需要有效的客户端证书"})); } catch { /* 忽略 */ }
-                try { req?.socket?.destroy?.(); } catch { /* 忽略 */ }
-                return;
-            }
             const url = String(req.url || "");
             const pathname = url.split("?")[0];
-            if (!pathname.startsWith("/api/localsend/")) {
+            // 参考 LocalSend Web Share：网页互传开启时浏览器无法提供客户端证书，
+            // 对页面与 /api/localsend/* 放行；原生客户端仍走 mTLS（__syfeTlsVerified）。
+            if (req?.socket?.__syfeTlsVerified !== true) {
+                const webPath = pathname === "/" || pathname === "/index.html" || pathname === "/i18n.json" || pathname === "/favicon.ico";
+                if (!lanTempWebShareEnabled(plugin) || (!webPath && !pathname.startsWith("/api/localsend/"))) {
+                    try { res.writeHead(403, {"Content-Type": "application/json"}); res.end(JSON.stringify({error: "需要有效的客户端证书"})); } catch { /* 忽略 */ }
+                    try { req?.socket?.destroy?.(); } catch { /* 忽略 */ }
+                    return;
+                }
+            }
+            if (!pathname.startsWith("/api/localsend/") && pathname !== "/" && pathname !== "/index.html" && pathname !== "/i18n.json" && pathname !== "/favicon.ico") {
                 json(res, 404, {error: "not found"});
                 return;
             }
@@ -4748,12 +4759,22 @@ async function startLocalSendHttpsServer(plugin: PluginWithConfig, nreq: any, li
     srv.on("secureConnection", (socket: any) => {
         try {
             const peerRaw = socket.getPeerCertificate?.(true)?.raw;
+            const allowBrowser = lanTempWebShareEnabled(plugin);
             if (!peerRaw) {
+                if (allowBrowser) {
+                    // 网页互传开启时允许无客户端证书的浏览器访问；native 客户端仍按已验证标记走 mTLS 逻辑
+                    socket.__syfeTlsNoClientCert = true;
+                    return;
+                }
                 socket.destroy();
                 return;
             }
             const checked = verifyLocalSendSelfSignedCert(peerRaw);
             if (!checked.ok || !checked.fingerprint) {
+                if (allowBrowser) {
+                    socket.__syfeTlsNoClientCert = true;
+                    return;
+                }
                 socket.destroy();
                 return;
             }

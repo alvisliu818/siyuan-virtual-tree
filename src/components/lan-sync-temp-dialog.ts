@@ -14,6 +14,8 @@ import {
     isLanTempDownloadShareActive,
     isLanTempFavorite,
     lanTempConnectionString,
+    lanTempWebShareHttpsUrl,
+    lanTempWebShareUrl,
     lanTempLocalSendDownloadFile,
     lanTempLocalSendPrepareDownload,
     lanTempPing,
@@ -46,6 +48,7 @@ import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
 import {decorateDialogHost, markDialogHost} from "../tabs/dialog-host-tab";
+import {openExternalUrl} from "../utils/link-mount";
 
 function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -246,6 +249,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             </div>
             <div class="syfe-lantemp__hint">开启后自动启动本机局域网服务并广播“可临时接收”；临时令牌仅在开启接收时随 UDP 局域网发现广播，与服务端同步令牌隔离。</div>
         </div>
+        <div class="syfe-lantemp__sec" id="syfe-lantemp-webshare-sec">
+            <div class="syfe-lantemp__label">网页互传（同一局域网用浏览器上传 / 下载）</div>
+            <label class="syfe-lantemp__check" title="开启后同一局域网设备用浏览器访问本机服务地址即可上传/下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史；已共享下载时默认进入下载页，否则进入上传页；关闭时页面返回 403"><input type="checkbox" id="syfe-lantemp-webshare" /> 允许浏览器打开本机网页互传入口（默认关闭）</label>
+            <div class="syfe-lantemp__row">
+                <div class="syfe-lantemp__code" id="syfe-lantemp-weburl">网页互传未开启</div>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-webcopy" disabled>复制网页地址</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-webopen" disabled>在浏览器打开</button>
+            </div>
+            <div class="syfe-lantemp__hint" id="syfe-lantemp-webhint"></div>
+        </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__row">
                 <div class="syfe-lantemp__label">接收历史</div>
@@ -294,6 +307,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const createChecksums = q<HTMLInputElement>("#syfe-lantemp-create-checksums");
     const saveHistory = q<HTMLInputElement>("#syfe-lantemp-save-history");
     const localSendCompat = q<HTMLInputElement>("#syfe-lantemp-localsend-compat");
+    const webShare = q<HTMLInputElement>("#syfe-lantemp-webshare");
+    const webShareSec = q<HTMLElement>("#syfe-lantemp-webshare-sec");
+    const webUrlEl = q<HTMLElement>("#syfe-lantemp-weburl");
+    const webCopyBtn = q<HTMLButtonElement>("#syfe-lantemp-webcopy");
+    const webOpenBtn = q<HTMLButtonElement>("#syfe-lantemp-webopen");
+    const webHintEl = q<HTMLElement>("#syfe-lantemp-webhint");
     const autoFinish = q<HTMLInputElement>("#syfe-lantemp-auto-finish");
     const textMsgInput = q<HTMLTextAreaElement>("#syfe-lantemp-textmsg");
     const sendTextBtn = q<HTMLButtonElement>("#syfe-lantemp-send-text");
@@ -354,6 +373,39 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             : "接收 PIN（对端设置了接收 PIN 时填写，可留空）";
     };
 
+    const syncWebShareControls = (): void => {
+        const enabled = plugin.config?.lanTempWebShareEnabled === true;
+        webShare.checked = enabled;
+        const url = enabled ? lanTempWebShareUrl(plugin) : "";
+        const httpsUrl = enabled ? lanTempWebShareHttpsUrl(plugin) : "";
+        webUrlEl.textContent = enabled ? (url || "正在生成网页地址…") : "网页互传未开启";
+        webUrlEl.title = url || "";
+        webCopyBtn.disabled = !url;
+        webOpenBtn.disabled = !url;
+        const recvOn = plugin.config?.lanTempReceiveEnabled === true;
+        const shareActive = isLanTempDownloadShareActive();
+        const snap = getLanTempDownloadShareSnapshot();
+        let hint = "";
+        if (enabled) {
+            if (shareActive) {
+                hint = `浏览器打开该地址进入下载页（已共享 ${snap ? snap.fileCount : 0} 个文件）；如需上传可改用 ${lanTempWebShareUrl(plugin, "upload")}${recvOn ? "" : "（需先开启允许临时接收）"}。页面沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。`;
+            } else if (recvOn) {
+                hint = "浏览器打开该地址进入上传页；点击「开始共享下载」后同一地址自动切换为下载页。也可追加 ?mode=upload 或 ?mode=download 强制指定；沿用接收 PIN、自动接收、校验和与接收历史。";
+            } else {
+                hint = "网页互传已开启，但尚未开启「允许附近设备临时发送文件到本机」，也没有共享下载；开启任一项后浏览器即可上传或下载。请确认防火墙放行本机局域网服务端口。";
+            }
+            if (!isLanSyncServerRunning() && !isMobileFrontend()) {
+                hint += " 当前局域网服务未运行：请开启「允许附近设备临时发送文件到本机」或点击「开始共享下载」以启动服务。";
+            }
+            if (httpsUrl) {
+                hint += ` HTTPS 旁路也可打开：${httpsUrl}（浏览器需先信任自签证书，无需客户端证书）。`;
+            }
+        } else {
+            hint = "默认关闭：开启后同一局域网的电脑/手机浏览器访问该地址即可上传或下载文件；沿用接收 PIN、自动接收、校验和、逐文件跳过/重命名与接收历史。关闭时网页与 /i18n.json 返回 403。";
+        }
+        webHintEl.textContent = hint;
+    };
+
     const renderShareControls = (): void => {
         const snap = getLanTempDownloadShareSnapshot();
         shareStartBtn.hidden = !!snap;
@@ -362,6 +414,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         shareInfoEl.textContent = snap
             ? `共享中：${snap.fileCount} 个文件 · ${fmtSize(snap.totalBytes)}${snap.pinRequired ? " · 需要 PIN" : ""}（关闭窗口即停止）`
             : "未共享下载";
+        syncWebShareControls();
     };
 
     const stopShareIfPathChanged = (): void => {
@@ -429,6 +482,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         createChecksums.checked = plugin.config?.lanTempCreateChecksums === true;
         saveHistory.checked = plugin.config?.lanTempSaveHistory !== false;
         localSendCompat.checked = plugin.config?.lanTempLocalSendCompat !== false;
+        webShare.checked = plugin.config?.lanTempWebShareEnabled === true;
         if (isMobileFrontend()) {
             // LocalSend v2 直连接收依赖电脑端内置 HTTP 服务；手机端没有本地监听端口，不展示该选项
             const compatLabel = localSendCompat.closest(".syfe-lantemp__check") as HTMLElement | null;
@@ -436,6 +490,13 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 compatLabel.hidden = true;
                 compatLabel.style.display = "none";
             }
+            if (webShareSec) {
+                webShareSec.hidden = true;
+                webShareSec.style.display = "none";
+            }
+        } else if (webShareSec) {
+            webShareSec.hidden = false;
+            webShareSec.style.display = "";
         }
         autoFinish.checked = plugin.config?.lanTempAutoFinish === true;
         if (document.activeElement !== recvPinInput) recvPinInput.value = String(plugin.config?.lanTempReceivePin || "");
@@ -446,6 +507,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const ips = lanLocalIPv4();
         localEl.textContent = `${lanDeviceDisplayName(plugin)}${ips.length ? ` · ${ips[0]}` : ""}`;
         syncPinHint();
+        syncWebShareControls();
     };
 
     const renderPaths = (): void => {
@@ -1091,6 +1153,34 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         await saveConfig(plugin as any, plugin.config);
         refreshLanDiscovery();
         showMessage(localSendCompat.checked ? "已开启第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）：可组播发现并互相收发" : "已关闭第三方局域网互传客户端兼容（v2 HTTP/HTTPS 协议）", 3200, "info");
+    });
+    webShare.addEventListener("change", async () => {
+        const want = webShare.checked;
+        plugin.config.lanTempWebShareEnabled = want;
+        await saveConfig(plugin as any, plugin.config);
+        syncReceiveControls();
+        showMessage(want ? "已开启网页互传：浏览器访问对话框中的网页地址即可上传/下载（沿用接收 PIN 与自动接收设置）" : "已关闭网页互传：网页与 /i18n.json 返回 403", 3200, "info");
+    });
+    webCopyBtn.addEventListener("click", async () => {
+        const url = lanTempWebShareUrl(plugin);
+        if (!url) {
+            showMessage("请先开启网页互传", 2000, "info");
+            return;
+        }
+        try {
+            await navigator.clipboard.writeText(url);
+            showMessage("已复制网页互传地址", 2000, "info");
+        } catch (e) {
+            showMessage("复制失败，请手动选择网页地址复制", 2500, "error");
+        }
+    });
+    webOpenBtn.addEventListener("click", () => {
+        const url = lanTempWebShareUrl(plugin);
+        if (!url) {
+            showMessage("请先开启网页互传", 2000, "info");
+            return;
+        }
+        openExternalUrl(url);
     });
     autoFinish.addEventListener("change", async () => {
         plugin.config.lanTempAutoFinish = autoFinish.checked;
