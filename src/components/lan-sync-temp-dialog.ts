@@ -11,7 +11,11 @@ import {
     cancelLanTempTransfer,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
+    computeLanTempProgressStats,
     ensureLanTempToken,
+    formatLanTempDuration,
+    formatLanTempSpeed,
+    generateLanTempPin,
     getLanTempDownloadShareSnapshot,
     getLanTempTransfer,
     isLanTempDownloadShareActive,
@@ -40,6 +44,7 @@ import {
     resetLanTempPendingSelection,
     resolveLanTempReceiveDir,
     scanLanLocalSendSubnets,
+    setLanTempPendingDestination,
     startLanTempDownloadShare,
     stopLanTempDownloadShare,
     updateLanTempPendingSelection,
@@ -225,6 +230,121 @@ export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; k
     };
 }
 
+let activeTempDestDialog: Dialog | null = null;
+
+/**
+ * 单次接收目标目录更改弹窗（参考 LocalSend ReceiveOptionsPage destination 编辑）。
+ * 只更改当前待确认请求的保存目录，不修改全局设置；留空恢复默认目录。
+ */
+export function openLanTempDestinationDialog(
+    plugin: Plugin & {config: any},
+    transfer: LanTempTransferView,
+    onSaved?: (view: LanTempTransferView) => void,
+): Dialog | null {
+    if (!transfer || transfer.status !== "pending") {
+        showMessage("只有待确认请求可以更改接收目录", 2500, "info");
+        return null;
+    }
+    if (activeTempDestDialog) {
+        try { activeTempDestDialog.destroy(); } catch { /* 忽略 */ }
+        activeTempDestDialog = null;
+    }
+    const mobile = isMobileFrontend();
+    const fallbackDefault = resolveLanTempReceiveDir(plugin as any);
+    const currentDir = String(transfer.savedDir || (transfer.destDir || fallbackDefault)).trim() || fallbackDefault;
+    const modal = new Dialog({
+        title: "更改接收目录",
+        width: "560px",
+        height: "340px",
+        content: `<div class="b3-dialog__content syfe-lantempdest" data-lan-tempdest-dialog="1" data-transfer-id="${esc(transfer.id)}" data-tempdest-mobile="${mobile ? "1" : "0"}">
+            <div class="syfe-lantempdest__hint">仅更改本次接收的保存目录，不影响全局设置；留空并保存可恢复默认接收目录。${mobile ? "移动端请填写共享文件夹路径（例如 shared://Download/接收）。" : "桌面端可填写绝对路径、相对工作空间的路径，或点击「选择文件夹…」。"}</div>
+            <div class="syfe-lantempdest__current">当前生效目录：<code data-dest-current="1">${esc(currentDir)}</code></div>
+            <div class="syfe-lantempdest__row">
+                <input class="b3-text-field fn__flex-1" id="syfe-lantempdest-input" data-lan-tempdest-input="1" value="${esc(String(transfer.destDir || ""))}" placeholder="${esc("留空 = " + currentDir)}" maxlength="500" autocomplete="off" />
+                ${mobile ? "" : `<button class="b3-button b3-button--outline" id="syfe-lantempdest-pick">选择文件夹…</button>`}
+            </div>
+            <div class="syfe-lantempdest__err" data-dest-err="1" hidden></div>
+            <div class="syfe-lantempdest__actions">
+                <button class="b3-button b3-button--text" id="syfe-lantempdest-reset">恢复默认</button>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--outline" id="syfe-lantempdest-cancel">取消</button>
+                <button class="b3-button b3-button--text" id="syfe-lantempdest-save">保存</button>
+            </div>
+        </div>`,
+    });
+    activeTempDestDialog = modal;
+    const q = <T extends HTMLElement = HTMLElement>(sel: string): T => modal.element.querySelector(sel) as T;
+    const input = q<HTMLInputElement>("[data-lan-tempdest-input]");
+    const errEl = q<HTMLElement>("[data-dest-err]");
+    const close = (): void => {
+        if (activeTempDestDialog === modal) activeTempDestDialog = null;
+        try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    const showErr = (msg: string): void => {
+        errEl.textContent = msg;
+        errEl.hidden = !msg;
+    };
+    const apply = (raw: string): void => {
+        const res = setLanTempPendingDestination(plugin as any, transfer.id, raw);
+        if (!res.ok) {
+            showErr(res.error || "保存失败");
+            return;
+        }
+        showErr("");
+        close();
+        if (res.view) onSaved?.(res.view);
+        showMessage(res.view?.destDir
+            ? `本次接收目录已改为：${res.view.savedDir}`
+            : `本次接收已恢复默认目录：${res.view?.savedDir || ""}`, 3200, "info");
+    };
+    input.addEventListener("input", () => showErr(""));
+    q("#syfe-lantempdest-cancel").addEventListener("click", close);
+    q("#syfe-lantempdest-reset").addEventListener("click", () => {
+        input.value = "";
+        apply("");
+    });
+    q("#syfe-lantempdest-save").addEventListener("click", () => apply(input.value.trim()));
+    const pickBtn = modal.element.querySelector<HTMLButtonElement>("#syfe-lantempdest-pick");
+    if (pickBtn) {
+        pickBtn.addEventListener("click", async () => {
+            try {
+                const picked = await pickNativePaths("dir");
+                if (picked[0]) {
+                    input.value = picked[0];
+                    showErr("");
+                }
+            } catch (e) {
+                showErr(`选择文件夹失败：${(e as Error)?.message || e}`);
+            }
+        });
+    }
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            apply(input.value.trim());
+        }
+    });
+    window.setTimeout(() => {
+        try { input.focus(); } catch { /* 忽略 */ }
+    }, 60);
+    return modal;
+}
+
+export function readLanTempDestinationDialogSnapshot(): {open: boolean; id?: string; input?: string; current?: string; error?: string; mobile?: boolean} {
+    const root = document.querySelector(".syfe-lantempdest[data-lan-tempdest-dialog]") as HTMLElement | null;
+    if (!root) return {open: false};
+    const input = root.querySelector<HTMLInputElement>("[data-lan-tempdest-input]");
+    const errEl = root.querySelector<HTMLElement>("[data-dest-err]");
+    return {
+        open: true,
+        id: String(root.dataset.transferId || ""),
+        input: String(input?.value || ""),
+        current: String(root.querySelector("[data-dest-current]")?.textContent || ""),
+        error: errEl && !errEl.hidden ? String(errEl.textContent || "") : "",
+        mobile: root.dataset.tempdestMobile === "1",
+    };
+}
+
 /** 待接收文件快捷重命名对话框（参考 LocalSend QuickActionsDialog：计数器 / 随机 UUID）。 */
 function openLanTempQuickRenameDialog(
     plugin: Plugin & {config: any},
@@ -364,9 +484,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <input class="b3-text-field syfe-lantemp__token" id="syfe-lantemp-token" placeholder="令牌（连接码自带可留空）" />
                 <button class="b3-button b3-button--outline" id="syfe-lantemp-connect">连接</button>
             </div>
-            <div class="syfe-lantemp__row">
-                <input class="b3-text-field syfe-lantemp__pin" id="syfe-lantemp-pin" placeholder="接收 PIN（对端设置了接收 PIN 时填写，可留空）" maxlength="32" autocomplete="off" />
+            <div class="syfe-lantemp__row syfe-lantemp__pinrow">
+                <input class="b3-text-field syfe-lantemp__pin" id="syfe-lantemp-pin" type="password" placeholder="接收 PIN（对端设置了接收 PIN 时填写，可留空）" maxlength="32" autocomplete="off" />
+                <button type="button" class="b3-button b3-button--text syfe-lantemp__eyebtn" id="syfe-lantemp-pin-eye" title="显示/隐藏 PIN" aria-label="显示或隐藏 PIN">显示</button>
             </div>
+            <div class="syfe-lantemp__hint syfe-lantemp__pinerr" id="syfe-lantemp-pinerr" data-lan-pin-err="1" hidden></div>
             <div class="syfe-lantemp__dl" id="syfe-lantemp-dl" hidden>
                 <div class="syfe-lantemp__label">对方共享下载（第三方局域网互传 v2.2 下载接口）</div>
                 <div class="syfe-lantemp__row">
@@ -420,9 +542,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             <label class="syfe-lantemp__check" title="发送前读取本地文件计算 SHA-256 并随清单发送，会稍增加发送前准备时间"><input type="checkbox" id="syfe-lantemp-create-checksums" /> 发送时生成 SHA-256 校验和</label>
             <label class="syfe-lantemp__check" title="记录已接收文件的来源、大小、时间与保存路径，仅保存在本机，不保存文件内容"><input type="checkbox" id="syfe-lantemp-save-history" /> 保存接收历史</label>
             <label class="syfe-lantemp__check" title="开启后在局域网组播发现支持 v2 HTTP/HTTPS 协议的第三方局域网互传客户端并可互相收发（使用接收 PIN、校验和、历史和自动接收设置；HTTPS 模式使用自签证书双向校验并按对端证书指纹固定）"><input type="checkbox" id="syfe-lantemp-localsend-compat" /> 兼容第三方局域网互传客户端（v2 HTTP/HTTPS 协议收发）</label>
-            <div class="syfe-lantemp__row">
-                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-recv-pin" placeholder="接收 PIN：留空 = 不需要；设置后对方发送时必须填写" maxlength="32" autocomplete="off" />
-                <button class="b3-button b3-button--outline" id="syfe-lantemp-save-pin">保存 PIN</button>
+            <div class="syfe-lantemp__row syfe-lantemp__pinrow">
+                <input class="b3-text-field fn__flex-1" id="syfe-lantemp-recv-pin" type="password" placeholder="接收 PIN：留空 = 不需要；设置后对方发送时必须填写" maxlength="32" autocomplete="off" />
+                <button type="button" class="b3-button b3-button--text syfe-lantemp__eyebtn" id="syfe-lantemp-recv-pin-eye" title="显示/隐藏 PIN" aria-label="显示或隐藏接收 PIN">显示</button>
+                <button type="button" class="b3-button b3-button--outline" id="syfe-lantemp-gen-pin" title="生成 6 位不易混淆的随机 PIN">生成 PIN</button>
+                <button type="button" class="b3-button b3-button--outline" id="syfe-lantemp-save-pin">保存 PIN</button>
             </div>
             <div class="syfe-lantemp__row">
                 <input class="b3-text-field fn__flex-1" id="syfe-lantemp-dir" placeholder="接收目录：留空默认 电脑端系统下载目录 / 移动端 shared://Download，可填绝对路径或 shared://…" />
@@ -490,6 +614,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const codeInput = q<HTMLInputElement>("#syfe-lantemp-code");
     const tokenInput = q<HTMLInputElement>("#syfe-lantemp-token");
     const pinInput = q<HTMLInputElement>("#syfe-lantemp-pin");
+    const pinEyeBtn = q<HTMLButtonElement>("#syfe-lantemp-pin-eye");
+    const pinErrEl = q<HTMLElement>("#syfe-lantemp-pinerr");
     const pathInput = q<HTMLInputElement>("#syfe-lantemp-pathinput");
     if (isMobileFrontend()) {
         pathInput.placeholder = "输入共享文件夹中的路径（如 shared://Download/文件 或子文件夹），回车添加";
@@ -520,6 +646,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const textMsgInput = q<HTMLTextAreaElement>("#syfe-lantemp-textmsg");
     const sendTextBtn = q<HTMLButtonElement>("#syfe-lantemp-send-text");
     const recvPinInput = q<HTMLInputElement>("#syfe-lantemp-recv-pin");
+    const recvPinEyeBtn = q<HTMLButtonElement>("#syfe-lantemp-recv-pin-eye");
+    const genPinBtn = q<HTMLButtonElement>("#syfe-lantemp-gen-pin");
     const dirInput = q<HTMLInputElement>("#syfe-lantemp-dir");
     const sendBtn = q<HTMLButtonElement>("#syfe-lantemp-send");
     const cancelBtn = q<HTMLButtonElement>("#syfe-lantemp-cancel");
@@ -546,6 +674,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let dlBusy = false;
     let dlInfo = "";
     let dlPrepared: {key: string; sessionId: string; files: LanTempDownloadFileView[]} | null = null;
+    /** 接收进度速率样本（每请求缓存上一轮字节与时间；参考 LocalSend ProgressPage measureSpeed）。 */
+    const tempRateCache = new Map<string, {t: number; bytes: number; speedBps: number}>();
+    let sendStartedAt = 0;
 
     const setTab = (tab: "send" | "receive"): void => {
         activeTab = tab;
@@ -570,6 +701,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     };
 
+    const syncPinVisibilityLabel = (input: HTMLInputElement, btn: HTMLButtonElement): void => {
+        btn.textContent = input.type === "password" ? "显示" : "隐藏";
+        btn.setAttribute("aria-pressed", input.type === "password" ? "false" : "true");
+    };
+    const hidePinError = (): void => {
+        pinErrEl.hidden = true;
+        pinErrEl.textContent = "";
+    };
+    const showPinError = (msg: string): void => {
+        pinErrEl.textContent = msg;
+        pinErrEl.hidden = !msg;
+    };
     const syncPinHint = (): void => {
         const need = selectedTarget?.pinRequired === true || manualTarget?.pinRequired === true;
         pinInput.classList.toggle("syfe-lantemp__pin--need", need);
@@ -752,6 +895,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         autoFinish.checked = plugin.config?.lanTempAutoFinish === true;
         if (document.activeElement !== recvPinInput) recvPinInput.value = String(plugin.config?.lanTempReceivePin || "");
+        syncPinVisibilityLabel(recvPinInput, recvPinEyeBtn);
         if (document.activeElement !== dirInput) dirInput.value = String(plugin.config?.lanTempReceiveDir || "");
         dirInfoEl.textContent = `实际保存位置：${resolveLanTempReceiveDir(plugin)}`;
         const code = lanTempConnectionString(plugin);
@@ -913,7 +1057,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (progress) {
             const pct = progress.bytesTotal > 0 ? Math.min(100, Math.round(progress.bytesDone / progress.bytesTotal * 100)) : (progress.stage === "waiting" ? 0 : 100);
             html += `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>`;
-            html += `<div class="syfe-lantemp__msg">${esc(progress.message)}${progress.bytesTotal > 0 ? ` · ${fmtSize(progress.bytesDone)} / ${fmtSize(progress.bytesTotal)}` : ""}</div>`;
+            let statsText = "";
+            if (progress.bytesTotal > 0 && progress.stage !== "done" && busy && sendStartedAt > 0) {
+                const elapsed = Math.max(0.05, (Date.now() - sendStartedAt) / 1000);
+                const speed = progress.bytesDone > 0 ? progress.bytesDone / elapsed : 0;
+                const remaining = Math.max(0, progress.bytesTotal - progress.bytesDone);
+                const eta = speed > 0 ? Math.ceil(remaining / speed) : null;
+                if (speed > 0) statsText = ` · 速度 ${formatLanTempSpeed(speed)}${eta !== null ? ` · 剩余约 ${formatLanTempDuration(eta)}` : ""}`;
+            }
+            html += `<div class="syfe-lantemp__msg">${esc(progress.message)}${progress.bytesTotal > 0 ? ` · ${fmtSize(progress.bytesDone)} / ${fmtSize(progress.bytesTotal)}` : ""}${statsText}</div>`;
         }
         if (sendResult) html += `<div class="syfe-lantemp__ok">${esc(sendResult)}</div>`;
         if (sendError) html += `<div class="syfe-lantemp__err">${esc(sendError)}</div>`;
@@ -930,6 +1082,11 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const ae = document.activeElement as HTMLElement | null;
         if (!force && ae && transfersEl.contains(ae) && /^(INPUT|TEXTAREA)$/.test(ae.tagName || "")) return;
         snapshots = listLanTempTransfers();
+        const now = Date.now();
+        const liveIds = new Set(snapshots.map(t => t.id));
+        for (const id of Array.from(tempRateCache.keys())) {
+            if (!liveIds.has(id)) tempRateCache.delete(id);
+        }
         const pendingCount = snapshots.filter(t => t.status === "pending").length;
         badgeEl.hidden = pendingCount <= 0;
         badgeEl.textContent = String(pendingCount);
@@ -943,7 +1100,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const order: Record<string, number> = {pending: 0, accepted: 1, receiving: 2, completed: 3, failed: 4, rejected: 5, cancelled: 6, expired: 7};
         const sorted = [...snapshots].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || b.createdAt - a.createdAt);
         const html = sorted.map(t => {
-            const pct = t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0);
+            const active = t.status === "accepted" || t.status === "receiving";
+            let stats: ReturnType<typeof computeLanTempProgressStats> | null = null;
+            if (active) {
+                const prev = tempRateCache.get(t.id) || null;
+                stats = computeLanTempProgressStats(t, prev, now);
+                tempRateCache.set(t.id, {t: now, bytes: Math.max(0, Number(t.receivedBytes) || 0), speedBps: stats.speedBps});
+            }
+            const pct = stats ? stats.percent : (t.totalBytes > 0 ? Math.min(100, Math.round(t.receivedBytes / t.totalBytes * 100)) : (t.status === "completed" ? 100 : 0));
             const isMessage = typeof t.messagePreview === "string" && t.messagePreview.length > 0;
             let filePreview = "";
             if (isMessage) {
@@ -963,9 +1127,38 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                         <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-quick-reset="${esc(t.id)}" title="恢复全部原始文件名并重新勾选">重置</button>
                     </div>`;
             } else {
-                filePreview = t.files.slice(0, 12).map(f =>
-                    `<li title="${esc(f.rel)}"${f.skipped ? ` class="is-skipped"` : ""}>${esc(f.rel)} <span class="syfe-lantemp__muted">${fmtSize(f.size)}${f.skipped ? " · 已跳过" : ""}</span></li>`,
-                ).join("") + (t.files.length > 12 ? `<li class="syfe-lantemp__muted">… 共 ${t.files.length} 个文件</li>` : "");
+                const fBytes = Array.isArray(t.fileReceivedBytes) ? t.fileReceivedBytes : [];
+                const fDone = Array.isArray(t.fileDone) ? t.fileDone : [];
+                filePreview = t.files.slice(0, 12).map((f, i) => {
+                    const skipped = f.skipped === true;
+                    const done = !skipped && fDone[i] === true;
+                    const rec = Math.max(0, Number(fBytes[i]) || 0);
+                    const fpct = skipped ? 0 : (f.size > 0 ? Math.min(100, Math.floor(rec / f.size * 100)) : (done ? 100 : 0));
+                    let stateText: string;
+                    if (skipped) stateText = "已跳过";
+                    else if (done) stateText = "已完成";
+                    else if (active) stateText = `${fmtSize(rec)} / ${fmtSize(f.size)} · ${fpct}%`;
+                    else stateText = fmtSize(f.size);
+                    return `<li class="syfe-lantemp__filestate${skipped ? " is-skipped" : ""}" title="${esc(f.rel)}"><span class="syfe-lantemp__filename">${esc(f.rel)}</span><span class="syfe-lantemp__muted">${stateText}</span></li>`;
+                }).join("") + (t.files.length > 12 ? `<li class="syfe-lantemp__muted">… 共 ${t.files.length} 个文件</li>` : "");
+            }
+            const destRow = t.status === "pending"
+                ? `<div class="syfe-lantemp__destrow" data-temp-dest-row="1">
+                    <span class="syfe-lantemp__muted">接收目录：</span>
+                    <span class="syfe-lantemp__destpath" title="${esc(t.savedDir || resolveLanTempReceiveDir(plugin))}">${esc(t.savedDir || resolveLanTempReceiveDir(plugin))}${t.destDir ? "（仅本次）" : "（默认）"}</span>
+                    <button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-dest-open="${esc(t.id)}" title="仅更改本次接收的保存目录">更改目录</button>
+                </div>`
+                : "";
+            let progressMeta = "";
+            if (stats) {
+                const speedText = stats.speedBps > 0
+                    ? `速度 ${formatLanTempSpeed(stats.speedBps)}${stats.etaSec !== null ? ` · 剩余约 ${formatLanTempDuration(stats.etaSec)}` : ""}`
+                    : "正在计算速度…";
+                progressMeta = `<div class="syfe-lantemp__progressmeta" data-temp-progress-meta="1">
+                    <span data-temp-progress-bytes="1">${fmtSize(t.receivedBytes)} / ${fmtSize(t.totalBytes)}（${stats.percent}%）</span>
+                    <span data-temp-progress-speed="1">${speedText}</span>
+                    <span data-temp-progress-files="1">已完成 ${stats.finishedFiles}/${stats.totalFiles} 个文件</span>
+                </div>`;
             }
             const skippedCount = isMessage ? 0 : t.files.filter(f => f.skipped === true).length;
             const verifiedCount = t.savedFiles.filter(f => f.verified === true).length;
@@ -984,9 +1177,12 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 actions = `<button class="b3-button b3-button--text" data-temp-open="${esc(t.id)}">打开接收文件夹</button>`;
             }
             const filesBlock = isMessage ? filePreview : `<ul class="syfe-lantemp__files">${filePreview}</ul>`;
+            const elapsedText = t.status === "completed" && !isMessage
+                ? ` · 用时 ${formatLanTempDuration(Math.max(0, (t.updatedAt - t.createdAt) / 1000))}`
+                : "";
             const metaLine = isMessage
                 ? `文本消息 · ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}`
-                : `${t.files.length} 个文件${skippedCount ? `（跳过 ${skippedCount} 个）` : ""} · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}`;
+                : `${t.files.length} 个文件${skippedCount ? `（跳过 ${skippedCount} 个）` : ""} · 共 ${fmtSize(t.totalBytes)}${t.receivedBytes > 0 ? ` · 已收 ${fmtSize(t.receivedBytes)}` : ""}${elapsedText}`;
             return `<div class="syfe-lantemp__transfer syfe-lantemp__transfer--${t.status}" data-temp-id="${esc(t.id)}">
                 <div class="syfe-lantemp__transferhead">
                     <b>${esc(t.senderName || "局域网设备")}</b>
@@ -996,8 +1192,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 </div>
                 ${t.message ? `<div class="syfe-lantemp__message">${esc(t.message)}</div>` : ""}
                 ${filesBlock}
+                ${destRow}
                 <div class="syfe-lantemp__transfermeta">${metaLine}</div>
-                ${(t.status === "accepted" || t.status === "receiving") ? `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>` : ""}
+                ${active ? `<div class="syfe-lantemp__bar"><i style="width:${pct}%"></i></div>${progressMeta}` : ""}
                 ${t.error ? `<div class="syfe-lantemp__err">${esc(t.error)}</div>` : ""}
                 ${savedPreview}
                 ${actions ? `<div class="syfe-lantemp__actions">${actions}</div>` : ""}
@@ -1289,11 +1486,29 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
     });
     pinInput.addEventListener("input", () => {
+        hidePinError();
         if (dlPrepared) {
             dlPrepared = null;
             dlInfo = "";
         }
         renderDownloadSection(true);
+    });
+    pinEyeBtn.addEventListener("click", () => {
+        pinInput.type = pinInput.type === "password" ? "text" : "password";
+        syncPinVisibilityLabel(pinInput, pinEyeBtn);
+        try { pinInput.focus(); } catch { /* 忽略 */ }
+    });
+    recvPinEyeBtn.addEventListener("click", () => {
+        recvPinInput.type = recvPinInput.type === "password" ? "text" : "password";
+        syncPinVisibilityLabel(recvPinInput, recvPinEyeBtn);
+        try { recvPinInput.focus(); } catch { /* 忽略 */ }
+    });
+    genPinBtn.addEventListener("click", () => {
+        recvPinInput.value = generateLanTempPin(6);
+        recvPinInput.type = "text";
+        syncPinVisibilityLabel(recvPinInput, recvPinEyeBtn);
+        try { recvPinInput.focus(); } catch { /* 忽略 */ }
+        showMessage("已生成 6 位随机 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
     shareStartBtn.addEventListener("click", async () => {
         if (isMobileFrontend()) {
@@ -1696,6 +1911,19 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
 
     transfersEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
+        const destOpenEl = target.closest("[data-temp-dest-open]") as HTMLElement | null;
+        if (destOpenEl) {
+            const view = getLanTempTransfer(String(destOpenEl.dataset.tempDestOpen || ""));
+            if (!view || view.status !== "pending") {
+                showMessage("该请求已不在待确认状态", 2500, "info");
+                renderTransfers(true);
+                return;
+            }
+            openLanTempDestinationDialog(plugin, view, () => {
+                renderTransfers(true);
+            });
+            return;
+        }
         const quickOpenEl = target.closest("[data-temp-quick-open]") as HTMLElement | null;
         if (quickOpenEl) {
             const view = getLanTempTransfer(String(quickOpenEl.dataset.tempQuickOpen || ""));
@@ -1764,6 +1992,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const pin = normalizeLanTempPin(pinInput.value);
         if (selectedTarget.pinRequired && !pin) {
             showMessage("该设备设置了接收 PIN，请先填写接收 PIN 再发送", 3500, "error");
+            showPinError("该设备设置了接收 PIN，请先在下方填写后再发送");
             syncPinHint();
             pinInput.focus();
             return null;
@@ -1778,6 +2007,8 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         progress = {stage: "scanning", message: text === undefined ? "准备发送…" : "准备发送文本消息…", current: 0, total: 0, bytesDone: 0, bytesTotal: 0};
         sendResult = "";
         sendError = "";
+        sendStartedAt = Date.now();
+        hidePinError();
         renderSendProgress(true);
         try {
             const opts = {
@@ -1812,6 +2043,9 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 const rawMsg = String(err?.message || err || "");
                 if (err?.status === 401 || err?.status === 429 || err?.data?.pinRequired === true || rawMsg.includes("PIN")) {
                     if (selectedTarget) selectedTarget.pinRequired = true;
+                    showPinError(err?.status === 429
+                        ? "PIN 错误次数过多，请稍后再试"
+                        : "接收 PIN 错误或未通过验证，请检查后重试");
                     syncPinHint();
                     pinInput.focus();
                 }

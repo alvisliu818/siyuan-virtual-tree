@@ -44,7 +44,7 @@ import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
-import {openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {openLanTempDestinationDialog, openLanTempDialog} from "../components/lan-sync-temp-dialog";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网收发」专属图标：两端设备节点 + 上下双向箭头，表示同一局域网内互发/互收文件。
@@ -461,7 +461,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     list = listLanTempTransfers();
                 } catch { /* 忽略 */ }
                 const shown = list.slice(0, 20);
-                const sig = shown.map(t => `${t.id}:${t.status}:${t.receivedBytes}:${t.totalBytes}:${t.error}`).join("|") + `|${plugin.config?.lanTempReceiveEnabled === true}`;
+                const sig = shown.map(t => `${t.id}:${t.status}:${t.receivedBytes}:${t.totalBytes}:${t.error}:${t.destDir || ""}:${t.savedDir || ""}`).join("|") + `|${plugin.config?.lanTempReceiveEnabled === true}`;
                 if (!force && sig === lastTransferSig) return;
                 lastTransferSig = sig;
                 if (!shown.length) {
@@ -473,6 +473,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const actions: string[] = [];
                     if (t.status === "pending") {
                         actions.push(`<button class="b3-button b3-button--outline syfe-lantransfer__btn" data-tf-accept="${esc(t.id)}">接受</button>`);
+                        actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-dest="${esc(t.id)}" title="仅更改本次接收的保存目录">更改目录</button>`);
                         actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-reject="${esc(t.id)}">拒绝</button>`);
                     } else if (t.status === "accepted" || t.status === "receiving") {
                         actions.push(`<button class="b3-button b3-button--text syfe-lantransfer__btn" data-tf-cancel="${esc(t.id)}">取消接收</button>`);
@@ -765,6 +766,17 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                     const view = acceptLanTempTransfer(plugin as any, String(acceptEl.dataset.tfAccept || ""));
                     if (view?.status === "failed") showMessage(view.error || "创建接收目录失败", 5000, "error");
                     renderTransfers(true);
+                    return;
+                }
+                const destEl = target.closest("[data-tf-dest]") as HTMLElement | null;
+                if (destEl) {
+                    const id = String(destEl.dataset.tfDest || "");
+                    const t = listLanTempTransfers().find(x => x.id === id);
+                    if (t && t.status === "pending") {
+                        openLanTempDestinationDialog(plugin as any, t, () => {
+                            renderTransfers(true);
+                        });
+                    }
                     return;
                 }
                 const rejectEl = target.closest("[data-tf-reject]") as HTMLElement | null;

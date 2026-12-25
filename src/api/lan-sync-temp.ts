@@ -117,7 +117,12 @@ export interface LanTempTransferView {
     autoAcceptedFromFavorite?: boolean;
     /** 自动接收命中「网页互传上传自动接收」（参考 LocalSend receiveViaLinkAutoAccept） */
     autoAcceptedFromWebShare?: boolean;
+    /** 本次接收自定义目标目录（参考 LocalSend ReceiveOptionsPage destination 编辑；留空使用全局接收目录） */
+    destDir?: string;
     savedDir: string;
+    /** 逐文件已接收字节与完成状态（供接收进度明细展示；与 files 下标对应） */
+    fileReceivedBytes?: number[];
+    fileDone?: boolean[];
     savedFiles: LanTempSavedFile[];
     error: string;
 }
@@ -326,6 +331,30 @@ export function lanTempOverwriteEnabled(plugin: any): boolean {
 /** 规范化接收 PIN（参考 LocalSend receivePin，允许特殊字符，去首尾空白，最长 32 字符）。 */
 export function normalizeLanTempPin(raw: unknown): string {
     return String(raw ?? "").trim().slice(0, 32);
+}
+
+/** 不含易混淆字符的 PIN 字母表（去掉 0/O、1/I/L；参考 LocalSend PinDialog 的 noDoppelganger 字母表）。 */
+const LAN_TEMP_PIN_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+
+/** 生成随机接收 PIN（参考 LocalSend PinDialog generateRandom：默认 6 位，可输入 4~32 位）。 */
+export function generateLanTempPin(length = 6): string {
+    const n = Math.max(4, Math.min(32, Math.floor(Number(length) || 6)));
+    let buf: Uint8Array | null = null;
+    try {
+        const c: any = (globalThis as any).crypto;
+        if (c?.getRandomValues) {
+            buf = new Uint8Array(n);
+            c.getRandomValues(buf);
+        }
+    } catch {
+        buf = null;
+    }
+    let out = "";
+    for (let i = 0; i < n; i++) {
+        const r = buf ? buf[i] : Math.floor(Math.random() * 256);
+        out += LAN_TEMP_PIN_ALPHABET[r % LAN_TEMP_PIN_ALPHABET.length];
+    }
+    return out;
 }
 
 export function lanTempReceivePin(plugin: any): string {
@@ -1402,10 +1431,84 @@ function tempView(state: LanTempIncomingState): LanTempTransferView {
         autoAccepted: state.autoAccepted,
         autoAcceptedFromFavorite: state.autoAcceptedFromFavorite === true,
         autoAcceptedFromWebShare: state.autoAcceptedFromWebShare === true,
+        ...(state.destDir ? {destDir: state.destDir} : {}),
         savedDir: state.savedDir,
+        fileReceivedBytes: state.fileWritten.map(n => Math.max(0, Number(n) || 0)),
+        fileDone: state.doneFiles.map(Boolean),
         savedFiles: state.savedFiles.map(f => ({...f})),
         error: state.error,
     };
+}
+
+/** 进度速率统计样本（参考 LocalSend ProgressPage measureSpeed / getRemainingTime）。 */
+export interface LanTempProgressStats {
+    percent: number;
+    speedBps: number;
+    etaSec: number | null;
+    finishedFiles: number;
+    totalFiles: number;
+    activeFileIndex: number;
+}
+
+/**
+ * 计算接收进度统计：整体百分比、瞬时平滑速度、剩余时间、已完成文件数与当前接收文件。
+ * prev 为上一次轮询样本；未提供时速度按 0 处理（等待下一轮计算）。
+ */
+export function computeLanTempProgressStats(
+    view: Pick<LanTempTransferView, "status" | "receivedBytes" | "totalBytes" | "files" | "fileReceivedBytes" | "fileDone">,
+    prev: {t: number; bytes: number; speedBps?: number} | null,
+    now = Date.now(),
+): LanTempProgressStats {
+    const totalBytes = Math.max(0, Number(view?.totalBytes) || 0);
+    const receivedBytes = Math.max(0, Number(view?.receivedBytes) || 0);
+    const files = Array.isArray(view?.files) ? view.files : [];
+    const done = Array.isArray(view?.fileDone) ? view.fileDone : [];
+    let totalFiles = 0;
+    let finishedFiles = 0;
+    let activeFileIndex = -1;
+    for (let i = 0; i < files.length; i++) {
+        if (files[i]?.skipped === true) continue;
+        totalFiles++;
+        if (done[i] === true) finishedFiles++;
+        else if (activeFileIndex < 0) activeFileIndex = i;
+    }
+    const percent = totalBytes > 0
+        ? Math.max(0, Math.min(100, Math.floor(receivedBytes / totalBytes * 100)))
+        : (view?.status === "completed" ? 100 : 0);
+    let speedBps = 0;
+    if (prev && now > prev.t) {
+        const dt = (now - prev.t) / 1000;
+        const delta = Math.max(0, receivedBytes - Math.max(0, Number(prev.bytes) || 0));
+        if (dt > 0.05 && delta > 0) {
+            const inst = delta / dt;
+            const prevSpeed = Math.max(0, Number(prev.speedBps) || 0);
+            speedBps = prevSpeed > 0 ? prevSpeed * 0.5 + inst * 0.5 : inst;
+        }
+    }
+    const remaining = Math.max(0, totalBytes - receivedBytes);
+    const etaSec = speedBps > 0 ? Math.ceil(remaining / speedBps) : null;
+    return {percent, speedBps, etaSec, finishedFiles, totalFiles, activeFileIndex};
+}
+
+/** 速率格式化（接收/发送进度展示）。 */
+export function formatLanTempSpeed(bps: number): string {
+    const n = Math.max(0, Number(bps) || 0);
+    if (n < 1024) return `${Math.round(n)} B/s`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB/s`;
+    if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB/s`;
+    return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB/s`;
+}
+
+/** 时长格式化（参考 LocalSend 剩余时间展示：秒 / 分秒 / 时分）。 */
+export function formatLanTempDuration(seconds: number): string {
+    const s = Math.max(0, Math.round(Number(seconds) || 0));
+    if (s < 60) return `${s} 秒`;
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    if (m < 60) return r > 0 ? `${m} 分 ${r} 秒` : `${m} 分`;
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    return mm > 0 ? `${h} 小时 ${mm} 分` : `${h} 小时`;
 }
 
 function removeDirQuiet(abs: string): void {
@@ -1522,6 +1625,79 @@ export function updateLanTempPendingSelection(
     }
     state.updatedAt = Date.now();
     void plugin;
+    return {ok: true, view: tempView(state)};
+}
+
+/** 构造临时接收暂存目录路径（支持桌面绝对路径与移动端共享文件夹 VPath）。 */
+function tempStagingDirIn(baseDir: string, id: string): string {
+    if (isSharedStoragePath(baseDir)) return tempJoinVPath(baseDir, ".syfe-temp-" + id);
+    const req = getNativeRequire();
+    if (req) {
+        try {
+            return req("path").join(baseDir, ".syfe-temp-" + id);
+        } catch { /* 回退字符串拼接 */ }
+    }
+    return baseDir.replace(/[\\/]+$/, "") + "/.syfe-temp-" + id;
+}
+
+/**
+ * 校验并规范化单次接收目标目录输入（参考 LocalSend ReceiveOptionsPage destination 编辑）。
+ * 空字符串表示使用默认/全局接收目录；桌面端支持绝对路径、相对工作空间路径与 /data/... 映射；
+ * 移动端仅接受共享文件夹路径（shared://…），与移动端实际写入能力一致。
+ */
+export function validateLanTempDestinationInput(plugin: any, rawDir: string): {ok: boolean; error?: string; path?: string; reset?: boolean} {
+    const text = String(rawDir ?? "").trim();
+    if (!text) return {ok: true, path: "", reset: true};
+    if (/[\u0000\r\n]/.test(text)) return {ok: false, error: "接收目录不能包含换行符或空字符"};
+    if (isSharedStoragePath(text)) {
+        const rest = text.replace(/^shared:\/\//i, "").replace(/^\/+|\/+$/g, "");
+        if (!rest) return {ok: false, error: "共享文件夹目录不能为空（例如 shared://Download）"};
+        if (!isMobileFrontend()) return {ok: false, error: "shared:// 路径仅适用于移动端"};
+        return {ok: true, path: `shared://${rest}`};
+    }
+    if (isMobileFrontend()) {
+        return {ok: false, error: "移动端接收目录需为共享文件夹路径（例如 shared://Download）"};
+    }
+    let abs = text;
+    if (/^\/data(\/|$)/i.test(text)) abs = toSystemPath(text, getWorkspacePath());
+    const req = getNativeRequire();
+    if (req) {
+        try {
+            const pathMod = req("path");
+            if (!pathMod.isAbsolute(abs)) abs = pathMod.join(getWorkspacePath(), abs);
+            abs = pathMod.normalize(abs);
+        } catch { /* 保持原样 */ }
+    }
+    if (!abs) return {ok: false, error: "接收目录无效"};
+    void plugin;
+    return {ok: true, path: abs};
+}
+
+/**
+ * 更改某条待确认临时接收请求的单次目标目录（参考 LocalSend ReceiveOptionsPage.setSessionDestinationDir）。
+ * 仅 pending 状态可改；只影响本次接收，不修改全局 lanTempReceiveDir 设置；传空字符串恢复默认目录。
+ */
+export function setLanTempPendingDestination(
+    plugin: any,
+    id: string,
+    rawDir: string,
+): {ok: boolean; error?: string; view?: LanTempTransferView} {
+    pruneTempIncoming();
+    const state = incomingTransfers.get(String(id || ""));
+    if (!state || state.status !== "pending") {
+        return {ok: false, error: "当前状态不可修改接收目录", view: state ? tempView(state) : undefined};
+    }
+    const checked = validateLanTempDestinationInput(plugin, rawDir);
+    if (!checked.ok) return {ok: false, error: checked.error || "接收目录无效", view: tempView(state)};
+    if (checked.reset) {
+        delete state.destDir;
+        state.savedDir = resolveLanTempReceiveDir(plugin);
+    } else {
+        state.destDir = checked.path || "";
+        state.savedDir = state.destDir;
+    }
+    if (state.savedDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
+    state.updatedAt = Date.now();
     return {ok: true, view: tempView(state)};
 }
 
@@ -1701,6 +1877,70 @@ export function seedLanTempPendingTransferForTest(
     return tempView(state);
 }
 
+/** 测试/调试：注入一条接收中/已完成的临时接收记录（用于验证进度速度、剩余时间与逐文件进度展示）。 */
+export function seedLanTempReceivingTransferForTest(
+    files: Array<{rel: string; size?: number; received?: number; done?: boolean; skipped?: boolean}>,
+    opts?: {status?: "accepted" | "receiving" | "completed"; destDir?: string; savedDir?: string; senderName?: string},
+): LanTempTransferView {
+    const now = Date.now();
+    const id = "recv" + now.toString(36) + (++tempSeq).toString(36);
+    const status = opts?.status === "completed" ? "completed" : (opts?.status === "accepted" ? "accepted" : "receiving");
+    const destDir = String(opts?.destDir || "").trim();
+    const savedDir = String(opts?.savedDir || destDir || defaultLanTempReceiveDir()).trim();
+    const used = new Set<string>();
+    const entries: LanTempFileEntry[] = [];
+    const fileWritten: number[] = [];
+    const doneFiles: boolean[] = [];
+    const savedFiles: LanTempSavedFile[] = [];
+    let totalBytes = 0;
+    let receivedBytes = 0;
+    for (const f of Array.isArray(files) ? files : []) {
+        const rel = dedupeTempRel(cleanTempRel(String(f?.rel || "file")), used);
+        const size = Math.max(0, Number(f?.size) || 0);
+        const skipped = f?.skipped === true;
+        const done = skipped || f?.done === true || status === "completed";
+        const rec = skipped ? 0 : Math.min(size, Math.max(0, Number(f?.received ?? (done ? size : 0)) || 0));
+        entries.push({rel, originalRel: rel, size, mtimeMs: now, ...(skipped ? {skipped: true} : {})});
+        fileWritten.push(rec);
+        doneFiles.push(done);
+        if (!skipped) {
+            totalBytes += size;
+            receivedBytes += rec;
+            if (done && status === "completed") {
+                savedFiles.push({rel, path: savedDir.replace(/[\\/]+$/, "") + "/" + rel, size});
+            }
+        }
+    }
+    const state: LanTempIncomingState = {
+        id,
+        senderId: "test-receiver-sender",
+        senderName: String(opts?.senderName || "测试设备").slice(0, 120),
+        senderAddress: "127.0.0.1",
+        message: "",
+        files: entries,
+        totalBytes,
+        receivedBytes,
+        createdAt: now - 5000,
+        updatedAt: now,
+        status,
+        autoAccepted: false,
+        autoAcceptedFromFavorite: false,
+        autoAcceptedFromWebShare: false,
+        ...(destDir ? {destDir} : {}),
+        savedDir,
+        savedFiles,
+        error: "",
+        stagingDir: "",
+        fileWritten,
+        doneFiles,
+        hashes: [],
+        fileVerified: entries.map(() => false),
+        verifyChecksums: false,
+    };
+    incomingTransfers.set(id, state);
+    return tempView(state);
+}
+
 export function acceptLanTempTransfer(
     plugin: any,
     id: string,
@@ -1741,7 +1981,8 @@ export function acceptLanTempTransfer(
         return tempView(state);
     }
     try {
-        state.savedDir = resolveLanTempReceiveDir(plugin);
+        state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
+        if (state.destDir) state.stagingDir = tempStagingDirIn(state.savedDir, state.id);
         if (isSharedStoragePath(state.savedDir)) {
             // 共享文件夹走 Android 桥接(异步):目录在首个分片到达时创建
             if (!isSharedStorageBridgeAvailable()) throw new Error("当前客户端不支持共享文件夹写入");
@@ -2274,7 +2515,7 @@ export async function handleLanTempRequest(
                     }
                     verified = true;
                 }
-                state.savedDir = resolveLanTempReceiveDir(plugin);
+                state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
                 fs.mkdirSync(state.savedDir, {recursive: true});
                 const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
                 fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
@@ -3797,7 +4038,7 @@ export async function handleLocalSendRequest(
                 }
                 verified = true;
             }
-            state.savedDir = resolveLanTempReceiveDir(plugin);
+            state.savedDir = state.destDir || resolveLanTempReceiveDir(plugin);
             fs.mkdirSync(state.savedDir, {recursive: true});
             const dest = pickDestinationAbs(state.savedDir, entry.rel, fs, pathMod, lanTempOverwriteEnabled(plugin));
             fs.mkdirSync(pathMod.dirname(dest.abs), {recursive: true});
@@ -4090,7 +4331,7 @@ export async function handleLanAgentTempOp(plugin: any, op: string, args: any): 
                     }
                     verified = true;
                 }
-                state.savedDir = resolveAgentReceiveDir(plugin);
+                state.savedDir = state.destDir || resolveAgentReceiveDir(plugin);
                 await sharedMkdir(state.savedDir);
                 const dest = await pickDestinationShared(state.savedDir, entry.rel, lanTempOverwriteEnabled(plugin));
                 await ensureSharedParent(dest.vpath);

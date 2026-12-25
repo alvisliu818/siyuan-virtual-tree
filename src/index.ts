@@ -421,13 +421,17 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDialog, openLanTempHistoryInfoDialog, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempHistoryInfoDialog, readLanTempDestinationDialogSnapshot, readLanTempHistoryInfoSnapshot} from "./components/lan-sync-temp-dialog";
 import {
     acceptLanTempTransfer,
     acceptLanTempWebDownloadRequest,
     addLanTempFavorite,
     cancelLanTempTransfer,
+    computeLanTempProgressStats,
     editLanTempFavorite,
+    formatLanTempDuration,
+    formatLanTempSpeed,
+    generateLanTempPin,
     normalizeLanTempFavoriteTarget,
     parseLanTempUserAgentDeviceInfo,
     validateLanTempFavoriteDraft,
@@ -482,8 +486,11 @@ import {
     resetLanTempPendingSelection,
     computeLanTempQuickRenameMap,
     seedLanTempPendingTransferForTest,
+    seedLanTempReceivingTransferForTest,
     getLanTempTransfer,
     resolveLanTempReceiveDir,
+    setLanTempPendingDestination,
+    validateLanTempDestinationInput,
     handleLocalSendCancelNotification, parseLanTempLocalSendAddress, verifyLanTempPin,
     lanTempLocalSendRegister, scanLanLocalSendHosts, scanLanLocalSendSubnets, getLanLocalSendScanSnapshot,
     type LanTempConnection,
@@ -13055,6 +13062,50 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return parseLanTempUserAgentDeviceInfo(ua);
     }
 
+    /** 测试用：PIN 随机生成与显示隐藏（参考 LocalSend PinDialog）。 */
+    lanTempGeneratePinForTest(length?: number): string {
+        return generateLanTempPin(length ?? 6);
+    }
+
+    /** 测试用：单次接收目标目录校验/设置与弹窗（参考 LocalSend ReceiveOptionsPage destination 编辑）。 */
+    lanTempValidateDestForTest(dir: string): any {
+        return validateLanTempDestinationInput(this, dir);
+    }
+
+    lanTempSetPendingDestForTest(id: string, dir: string): any {
+        return setLanTempPendingDestination(this, id, dir);
+    }
+
+    async lanTempDestDialogOpenForTest(id: string): Promise<any> {
+        const view = getLanTempTransfer(id);
+        if (view) openLanTempDestinationDialog(this, view, () => {
+            try { (this as any).emitLanTempEvent?.(); } catch { /* 忽略 */ }
+        });
+        await new Promise(resolve => setTimeout(resolve, 140));
+        return readLanTempDestinationDialogSnapshot();
+    }
+
+    lanTempDestDialogSnapshotForTest(): any {
+        return readLanTempDestinationDialogSnapshot();
+    }
+
+    /** 测试用：接收/发送进度统计与格式（参考 LocalSend ProgressPage）。 */
+    lanTempProgressStatsForTest(view: any, prev: any, now?: number): any {
+        return computeLanTempProgressStats(view || {}, prev || null, now ?? Date.now());
+    }
+
+    lanTempSpeedFormatForTest(bps: number): string {
+        return formatLanTempSpeed(bps);
+    }
+
+    lanTempDurationFormatForTest(seconds: number): string {
+        return formatLanTempDuration(seconds);
+    }
+
+    lanTempSeedReceivingForTest(files: Array<{rel: string; size?: number; received?: number; done?: boolean; skipped?: boolean}>, opts?: any): any {
+        return seedLanTempReceivingTransferForTest(files || [], opts || {});
+    }
+
     /** 测试用：待接收文件快捷重命名（参考 LocalSend QuickActionsDialog）。 */
     lanQuickRenameMapForTest(files: Array<{rel: string; skipped?: boolean}>, opts: any, uuids?: string[]): any {
         const list = Array.isArray(uuids) ? [...uuids] : [];
@@ -20070,12 +20121,42 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         this.lanTempReceivePinInput = document.createElement("input");
         this.lanTempReceivePinInput.id = "syfe-ls-settings-temp-pin";
-        this.lanTempReceivePinInput.type = "text";
+        this.lanTempReceivePinInput.type = "password";
         this.lanTempReceivePinInput.maxLength = 32;
         this.lanTempReceivePinInput.autocomplete = "off";
         this.lanTempReceivePinInput.className = "b3-text-field";
         this.lanTempReceivePinInput.placeholder = "(留空 = 不需要 PIN)";
-        addRow("lanSync", "临时接收 PIN", "设置后附近设备向本机发送临时文件时必须填写该 PIN（允许特殊字符，最长 32 个字符）；同一 IP 连续 3 次错误后暂时拒绝（429），5 分钟后自动解锁；随设备发现广播“需要 PIN”标记，不广播 PIN 本身", this.lanTempReceivePinInput);
+        {
+            const pinWrap = document.createElement("div");
+            pinWrap.className = "syfe-pin-field";
+            const eyeBtn = document.createElement("button");
+            eyeBtn.type = "button";
+            eyeBtn.id = "syfe-ls-settings-temp-pin-eye";
+            eyeBtn.className = "b3-button b3-button--text";
+            eyeBtn.textContent = "显示";
+            eyeBtn.title = "显示/隐藏临时接收 PIN";
+            eyeBtn.addEventListener("click", () => {
+                if (!this.lanTempReceivePinInput) return;
+                const show = this.lanTempReceivePinInput.type === "password";
+                this.lanTempReceivePinInput.type = show ? "text" : "password";
+                eyeBtn.textContent = show ? "隐藏" : "显示";
+            });
+            const genBtn = document.createElement("button");
+            genBtn.type = "button";
+            genBtn.id = "syfe-ls-settings-temp-pin-gen";
+            genBtn.className = "b3-button b3-button--outline";
+            genBtn.textContent = "生成 PIN";
+            genBtn.title = "生成 6 位不易混淆的随机 PIN";
+            genBtn.addEventListener("click", () => {
+                if (!this.lanTempReceivePinInput) return;
+                this.lanTempReceivePinInput.value = generateLanTempPin(6);
+                this.lanTempReceivePinInput.type = "text";
+                eyeBtn.textContent = "隐藏";
+                showMessage("已生成 6 位随机 PIN，点击「保存」后生效", 2600, "info");
+            });
+            pinWrap.append(this.lanTempReceivePinInput, eyeBtn, genBtn);
+            addRow("lanSync", "临时接收 PIN", "设置后附近设备向本机发送临时文件时必须填写该 PIN（允许特殊字符，最长 32 个字符）；可点击「显示/隐藏」切换明文，或「生成 PIN」生成 6 位不易混淆随机 PIN；同一 IP 连续 3 次错误后暂时拒绝（429），5 分钟后自动解锁；随设备发现广播“需要 PIN”标记，不广播 PIN 本身", pinWrap);
+        }
 
         this.lanTempVerifyChecksumsInput = document.createElement("input");
         this.lanTempVerifyChecksumsInput.id = "syfe-ls-settings-temp-verify-checksums";
