@@ -61,8 +61,10 @@ export interface EditorConfig {
     /** 逐行 `权重:正则`，例如 `10:^Important/`；快速切换与 `[[:` 双链提示按路径权重排序 */
     searchWeightRules: string;
     fileTreeRoot: string; // 文件树根目录路径
-    /** 库外存储根目录（留空 = E:/HOME/Runtime/SiYuan；实际路径 <根>/<工作空间名>/<功能文件夹>） */
+    /** 外部存储根目录（留空 = <工作空间>/external/siyuan-virtual-tree，桌面端与移动端一致；相对路径基于工作空间，绝对路径按 <目录>/<工作空间名> 隔离） */
     externalStorageRoot: string;
+    /** 局域网同步数据子目录（位于外部存储根下；留空 = lan-sync；仅支持相对子路径，禁止绝对路径与 ..） */
+    lanSyncDataDir: string;
     terminalBackend: "auto" | "builtin" | "server"; // 终端后端:auto(优先内置)|builtin(内置)|server(外部服务)
     terminalShell: string; // 终端 shell:auto|pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: string; // 终端服务 WebSocket 地址(仅 server 模式)
@@ -429,7 +431,7 @@ export interface EditorConfig {
     lanDiscoveryInterfaceBlacklist?: string;
     /** 局域网同步事件审计日志开关（参考 Syncthing Options.AuditEnabled；默认关；把事件流逐行写入 JSONL，16MB 轮转） */
     lanSyncAuditEnabled?: boolean;
-    /** 事件审计日志文件（参考 Syncthing Options.AuditFile；留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间） */
+    /** 事件审计日志文件（参考 Syncthing Options.AuditFile；留空 = <局域网同步数据目录>/lan-sync-audit.jsonl；相对路径基于工作空间） */
     lanSyncAuditFile?: string;
     /** 详细调试日志开关（参考 Syncthing Android PREF_VERBOSE_LOG；默认关；开启后在内存记录发现/HTTP/复制/网段校验细节供诊断使用） */
     lanSyncVerboseLog?: boolean;
@@ -843,7 +845,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     searchMaxFileSize: 1024 * 1024, // 1MB
     searchWeightRules: "",
     fileTreeRoot: "/data", // 默认思源工作空间 data 目录
-    externalStorageRoot: "", // 留空 = E:/HOME/Runtime/SiYuan
+    externalStorageRoot: "", // 留空 = <工作空间>/external/siyuan-virtual-tree
     terminalBackend: "auto", // 自动选择(桌面端优先内置)
     terminalShell: "auto", // auto 自动检测,可选 pwsh|powershell|cmd|bash(Git Bash)
     terminalServerUrl: "ws://127.0.0.1:9800",
@@ -1077,8 +1079,9 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanDiscoveryTimeoutSec: 20,      // 在线设备超时秒（参考 LocalSend discoveryTimeout）
     lanDiscoveryInterfaceWhitelist: "", // 发现网卡白名单（参考 LocalSend networkWhitelist；空 = 不限制）
     lanDiscoveryInterfaceBlacklist: "", // 发现网卡黑名单（参考 LocalSend networkBlacklist；空 = 不限制）
+    lanSyncDataDir: "",            // 空 = lan-sync（外部存储根下的局域网同步数据子目录）
     lanSyncAuditEnabled: false,      // 同步事件审计日志默认关闭（参考 Syncthing AuditEnabled）
-    lanSyncAuditFile: "",            // 空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
+    lanSyncAuditFile: "",            // 空 = <局域网同步数据目录>/lan-sync-audit.jsonl（参考 Syncthing AuditFile）
     lanSyncVerboseLog: false,        // 详细调试日志默认关闭（参考 Syncthing Android PREF_VERBOSE_LOG）
     lanSyncLowPriority: false,       // 后台同步低优先级默认关闭（参考 Syncthing SetLowPriority）
     lanSyncShowExactTimes: false,    // 同步时间显示精确时间默认关闭（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）

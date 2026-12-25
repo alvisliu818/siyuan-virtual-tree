@@ -32,6 +32,7 @@ export const DEFAULT_SYNC_EXCLUDE_RULES = [
     "(^|/)\\.stfolder/",
     "(^|/)\\.stfolder\\.removed-/",
     "(^|/)\\.lan-vault-sync/",
+    "(^|/)siyuan-virtual-tree/",
     "(^|/)_trash/",
     "(^|/)\\.DS_Store$",
     "(^|/)Thumbs\\.db$",

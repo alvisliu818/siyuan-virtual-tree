@@ -47,6 +47,7 @@ import {detailLog} from "../utils/lan-detail-log";
 import {lanSkipCategoryLabel, lanSkipCategorySummary, lanSkipCategory} from "../utils/lan-skip-reason";
 import {deviceLocalRoot, type PlatformScopedRoot} from "../utils/sync-root";
 import {loadLocalStateJsonMigrated, saveLocalStateJson, saveLocalStateText} from "../utils/local-state";
+import {lanSyncDataFolderPath} from "../utils/external-storage";
 import {deleteToTrash} from "../utils/trash";
 import {setLanDiscoveryAdvertise, isLanOrLocalHost, normalizeLanAllowedRemoteNets, isLanIpInNets, lanDeviceDisplayName, lanLocalDeviceId, getLocalSendIdentity, verifyLocalSendSelfSignedCert, setLocalSendHttpsEndpoint, normalizeLocalSendHttpsPort} from "./lan-sync-discovery";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest} from "./lan-sync-pending";
@@ -6609,7 +6610,7 @@ async function flushDebugQueue(): Promise<void> {
         const pathMod = nreq("path");
         const dir = (window as any)?.siyuan?.config?.system?.workspaceDir || "";
         if (!dir) return;
-        const base = pathMod.join(dir, "external", "siyuan-virtual-tree");
+        const base = lanSyncDataFolderPath(undefined, undefined, dir);
         const file = pathMod.join(base, "lan-debug.log");
         await f.mkdir(base, {recursive: true});
         while (debugQueue.length > 0) {

@@ -39,6 +39,7 @@ import {loadLanSyncFileIndex, summarizeLanSyncFileIndexBundle, summarizeLanSyncF
 import {getLanDiscoverySettings, getLanDiscoveryDebug, lanLocalIPv4, listLanRecentPeers, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, normalizeLanDiscoveryMulticastAddr, normalizeLanDiscoveryInterfaceList, normalizeLanTempDeviceType, normalizeLanTempDeviceModel, normalizeLocalSendMulticastGroup, isValidLocalSendMulticastGroup, LOCALSEND_MULTICAST_GROUP_V6_DEFAULT, lanDeviceType, lanDeviceModel, getLanDiscoveryChannelStatus, describeLanDiscoveryChannels, formatLanDiscoveryErrors} from "./lan-sync-discovery";
 import {formatLanSyncEvents, formatLanVerboseLogs, listLanSyncEvents, listLanVerboseLogs, normalizeLanDebugFacilities, normalizeLanDebugFacilitiesText, resolveLanSyncAuditFilePath, formatLanSystemLogLine, formatLanSystemLogTxt, getLanSystemLogCount, listLanSystemLogs, LAN_SYSTEM_LOG_MAX} from "./lan-sync-events";
 import {fmtLanDuration, fmtLanTime, lanPhaseLabel, lanTriggerLabel, listLanSyncRuns} from "./lan-diagnostics";
+import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-storage";
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {parseLanLinks} from "../utils/lan-links";
@@ -69,6 +70,7 @@ export interface LanSystemPathsSnapshot {
     pluginData: string;
     configFile: string;
     externalDir: string;
+    lanSyncDir: string;
     auditFile: string;
     backupDir: string;
 }
@@ -122,9 +124,11 @@ export function getLanSystemPathsSnapshot(plugin?: any): LanSystemPathsSnapshot 
     };
     const workspace = lanDiagWorkspaceDir(plugin);
     const pluginData = workspace ? joinPath(workspace, "data", "storage", "petal", "siyuan-virtual-tree") : "";
-    const externalDir = workspace ? joinPath(workspace, "external", "siyuan-virtual-tree") : "";
+    const externalRoot = String(config.externalStorageRoot || "");
+    const externalDir = workspace ? workspaceRuntimeRoot(externalRoot, workspace) : "";
+    const lanSyncDir = workspace ? lanSyncDataFolderPath(externalRoot, String(config.lanSyncDataDir || ""), workspace) : "";
     const auditFile = config.lanSyncAuditEnabled === true
-        ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), workspace) || "")
+        ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), workspace, externalRoot, String(config.lanSyncDataDir || "")) || "")
         : "";
     const rawBackup = normalizeLanSyncBackupDirInput(config.lanSyncBackupDir);
     const backupDir = rawBackup
@@ -135,6 +139,7 @@ export function getLanSystemPathsSnapshot(plugin?: any): LanSystemPathsSnapshot 
         pluginData,
         configFile: pluginData ? joinPath(pluginData, "config.json") : "",
         externalDir,
+        lanSyncDir,
         auditFile,
         backupDir,
     };
@@ -183,6 +188,7 @@ export function formatLanSystemPathsDetail(paths: LanSystemPathsSnapshot): strin
         `插件数据 ${paths.pluginData || "未解析"}`,
         `配置 ${paths.configFile || "未解析"}`,
         `外部目录 ${paths.externalDir || "未解析"}`,
+        `局域网同步目录 ${paths.lanSyncDir || "未解析"}`,
         `审计日志 ${paths.auditFile || "未启用/未解析"}`,
         `备份目录 ${paths.backupDir || "未设置/未解析"}`,
     ].join(" · ");
@@ -389,6 +395,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 插件数据目录:${systemPaths.pluginData || "未解析"}`,
         `- 配置文件:${systemPaths.configFile || "未解析"}`,
         `- 外部目录:${systemPaths.externalDir || "未解析"}`,
+        `- 局域网同步数据目录:${systemPaths.lanSyncDir || "未解析"}`,
         `- 审计日志:${systemPaths.auditFile || (config.lanSyncAuditEnabled === true ? "仅桌面端可用/未解析" : "未启用")}`,
         `- 配置备份目录:${systemPaths.backupDir || (normalizeLanSyncBackupDirInput(config.lanSyncBackupDir) ? "无法解析（仅桌面端可用）" : "未设置（导出走浏览器下载）")}`,
         "- 说明:路径只读展开，不创建或修改文件（参考 Syncthing /rest/system/paths 与支持包 paths.json）",
@@ -396,7 +403,7 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         "## 事件审计",
         "",
         `- 开关:${config.lanSyncAuditEnabled === true ? "开启" : "关闭"}（参考 Syncthing AuditEnabled）`,
-        `- 文件:${config.lanSyncAuditEnabled === true ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "(仅桌面端可用/未解析)") : "未启用"}`,
+        `- 文件:${config.lanSyncAuditEnabled === true ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || ""), String(config.externalStorageRoot || ""), String(config.lanSyncDataDir || "")) || "(仅桌面端可用/未解析)") : "未启用"}`,
         "",
         "## 详细调试日志",
         "",
@@ -1235,7 +1242,7 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         audit: {
             enabled: config.lanSyncAuditEnabled === true,
             file: config.lanSyncAuditEnabled === true
-                ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "")
+                ? (resolveLanSyncAuditFilePath(String(config.lanSyncAuditFile || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || ""), String(config.externalStorageRoot || ""), String(config.lanSyncDataDir || "")) || "")
                 : "",
         },
         verboseLog: {

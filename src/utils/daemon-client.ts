@@ -56,23 +56,28 @@ export interface DaemonPrefs {
     hideTrayExit: boolean;
     /** 托盘菜单项是否显示快捷键标注（默认 true；关闭只隐藏标注，不影响快捷键本身） */
     showTrayHotkeys: boolean;
+    /** 一次性迁移标记：旧版 prefs 未带此标记时，全部快捷键按默认关闭处理，保存后写入 1。 */
+    hotkeyDefaultsOffVersion?: number;
 }
+
+export const DAEMON_HOTKEY_DEFAULTS_OFF_VERSION = 1;
 
 export const DEFAULT_DAEMON_PREFS: DaemonPrefs = {
     autoStart: true,
     tray: true,
     idleMinutes: 30,
     docLinkHotkey: "Ctrl+Alt+L",
-    docLinkHotkeyEnabled: true,
+    docLinkHotkeyEnabled: false,
     newDocHotkey: "Ctrl+Alt+Shift+L",
-    newDocHotkeyEnabled: true,
+    newDocHotkeyEnabled: false,
     journalsHotkey: "Ctrl+Alt+J",
-    journalsHotkeyEnabled: true,
+    journalsHotkeyEnabled: false,
     stopAllHotkey: "Ctrl+Alt+Shift+Q",
-    stopAllHotkeyEnabled: true,
+    stopAllHotkeyEnabled: false,
     followKernel: true,
     hideTrayExit: true,
     showTrayHotkeys: true,
+    hotkeyDefaultsOffVersion: DAEMON_HOTKEY_DEFAULTS_OFF_VERSION,
 };
 
 function node(): {fs: any; path: any; cp: any} {
@@ -173,21 +178,25 @@ export function loadDaemonPrefs(): DaemonPrefs {
         const file = path.join(daemonDataDir(), "daemon-prefs.json");
         if (!fs.existsSync(file)) return {...DEFAULT_DAEMON_PREFS};
         const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+        // 旧版 prefs 未带迁移标记时，全部快捷键按默认关闭处理（避免旧默认 true 继续注册全局热键）；
+        // 用户在后台服务面板明确勾选启用并保存后会写入标记，之后按保存值生效。
+        const migrated = raw?.hotkeyDefaultsOffVersion === DAEMON_HOTKEY_DEFAULTS_OFF_VERSION;
         return {
             autoStart: raw?.autoStart !== false,
             tray: raw?.tray !== false,
             idleMinutes: Number.isFinite(Number(raw?.idleMinutes)) ? Math.max(0, Number(raw.idleMinutes)) : 30,
             docLinkHotkey: typeof raw?.docLinkHotkey === "string" ? raw.docLinkHotkey : DEFAULT_DAEMON_PREFS.docLinkHotkey,
-            docLinkHotkeyEnabled: raw?.docLinkHotkeyEnabled !== false,
+            docLinkHotkeyEnabled: migrated && raw?.docLinkHotkeyEnabled === true,
             newDocHotkey: typeof raw?.newDocHotkey === "string" ? raw.newDocHotkey : DEFAULT_DAEMON_PREFS.newDocHotkey,
-            newDocHotkeyEnabled: raw?.newDocHotkeyEnabled !== false,
+            newDocHotkeyEnabled: migrated && raw?.newDocHotkeyEnabled === true,
             journalsHotkey: typeof raw?.journalsHotkey === "string" ? raw.journalsHotkey : DEFAULT_DAEMON_PREFS.journalsHotkey,
-            journalsHotkeyEnabled: raw?.journalsHotkeyEnabled !== false,
+            journalsHotkeyEnabled: migrated && raw?.journalsHotkeyEnabled === true,
             stopAllHotkey: typeof raw?.stopAllHotkey === "string" ? raw.stopAllHotkey : DEFAULT_DAEMON_PREFS.stopAllHotkey,
-            stopAllHotkeyEnabled: raw?.stopAllHotkeyEnabled !== false,
+            stopAllHotkeyEnabled: migrated && raw?.stopAllHotkeyEnabled === true,
             followKernel: raw?.followKernel !== false,
             hideTrayExit: raw?.hideTrayExit !== false,
             showTrayHotkeys: raw?.showTrayHotkeys !== false,
+            hotkeyDefaultsOffVersion: DAEMON_HOTKEY_DEFAULTS_OFF_VERSION,
         };
     } catch {
         return {...DEFAULT_DAEMON_PREFS};
@@ -198,7 +207,8 @@ export function saveDaemonPrefs(prefs: DaemonPrefs): void {
     const {fs, path} = node();
     const dir = daemonDataDir();
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, {recursive: true});
-    fs.writeFileSync(path.join(dir, "daemon-prefs.json"), JSON.stringify(prefs, null, 2), {encoding: "utf8"});
+    const payload = {...prefs, hotkeyDefaultsOffVersion: DAEMON_HOTKEY_DEFAULTS_OFF_VERSION};
+    fs.writeFileSync(path.join(dir, "daemon-prefs.json"), JSON.stringify(payload, null, 2), {encoding: "utf8"});
 }
 
 let starting: Promise<DaemonInfo> | null = null;

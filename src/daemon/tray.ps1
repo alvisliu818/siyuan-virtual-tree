@@ -7,7 +7,7 @@
     [int]$DaemonPid = 0,
     [int]$KernelPort = 0,
     [string]$LinkScript = "",
-    [string]$Hotkey = "Ctrl+Alt+L",
+    [string]$Hotkey = "",
     [string]$PrefsFile = "",
     [int]$TestDocLinkHealth = 0,
     [int]$TestDocLinkOpen = 0,
@@ -221,64 +221,59 @@ function Open-Journals {
     Send-UiCommand "openJournals"
 }
 
-# ===== 文档链接快捷键：可配置 / 可关闭 =====
+# ===== 文档链接快捷键：可配置 / 可关闭（全部快捷键默认关闭） =====
 # 优先级：daemon-prefs.json 的 docLinkHotkey/docLinkHotkeyEnabled > 启动参数 -Hotkey。
+# 旧版 prefs 缺少 hotkeyDefaultsOffVersion 标记时按默认关闭处理；保存设置后写入标记 1 再按勾选状态生效。
 # 托盘每 5 秒随健康检查重读一次；在后台服务面板保存后约 5 秒内自动生效，无需重启 daemon。
 function Get-DesiredHotkey {
     if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
         try {
             $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($p.docLinkHotkeyEnabled -eq $false) { return "" }
-            if ($null -ne $p.docLinkHotkey) { return [string]$p.docLinkHotkey }
+            if ($p.hotkeyDefaultsOffVersion -ne 1 -or $p.docLinkHotkeyEnabled -ne $true) { return "" }
+            if ($null -ne $p.docLinkHotkey) { return ([string]$p.docLinkHotkey).Trim() }
         } catch {
         }
     }
     return $Hotkey
 }
 
-# 新建思源文档快捷键：默认 Ctrl+Alt+Shift+L；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+# 新建思源文档快捷键：默认关闭；只有 prefs 带迁移标记且明确启用时才注册。
 function Get-DesiredNewDocHotkey {
-    $fallback = "Ctrl+Alt+Shift+L"
     if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
         try {
             $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($p.newDocHotkeyEnabled -eq $false) { return "" }
+            if ($p.hotkeyDefaultsOffVersion -ne 1 -or $p.newDocHotkeyEnabled -ne $true) { return "" }
             if ($null -ne $p.newDocHotkey) { return ([string]$p.newDocHotkey).Trim() }
-            return $fallback
         } catch {
         }
     }
-    return $fallback
+    return ""
 }
 
-# 日志流快捷键：默认 Ctrl+Alt+J；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+# 日志流快捷键：默认关闭；只有 prefs 带迁移标记且明确启用时才注册。
 function Get-DesiredJournalHotkey {
-    $fallback = "Ctrl+Alt+J"
     if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
         try {
             $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($p.journalsHotkeyEnabled -eq $false) { return "" }
+            if ($p.hotkeyDefaultsOffVersion -ne 1 -or $p.journalsHotkeyEnabled -ne $true) { return "" }
             if ($null -ne $p.journalsHotkey) { return ([string]$p.journalsHotkey).Trim() }
-            return $fallback
         } catch {
         }
     }
-    return $fallback
+    return ""
 }
 
-# 停止后台服务快捷键：默认 Ctrl+Alt+Shift+Q；prefs 里没有旧字段时也用默认，保证升级后开箱可用。
+# 停止后台服务快捷键：默认关闭；只有 prefs 带迁移标记且明确启用时才注册。
 function Get-DesiredStopAllHotkey {
-    $fallback = "Ctrl+Alt+Shift+Q"
     if ($PrefsFile -and (Test-Path -LiteralPath $PrefsFile)) {
         try {
             $p = Get-Content -LiteralPath $PrefsFile -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($p.stopAllHotkeyEnabled -eq $false) { return "" }
+            if ($p.hotkeyDefaultsOffVersion -ne 1 -or $p.stopAllHotkeyEnabled -ne $true) { return "" }
             if ($null -ne $p.stopAllHotkey) { return ([string]$p.stopAllHotkey).Trim() }
-            return $fallback
         } catch {
         }
     }
-    return $fallback
+    return ""
 }
 
 function Stop-AllBackgroundServices {

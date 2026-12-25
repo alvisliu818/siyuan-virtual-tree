@@ -6,6 +6,7 @@
 //     用来回答“实时同步到底有没有在工作、卡在哪一步”。
 // 只保留最近 500 条,令牌不写入事件。
 import {getNativeRequire} from "../utils/native-require";
+import {lanSyncDataFolderPath} from "../utils/external-storage";
 
 const MAX_EVENTS = 500;
 const AUDIT_MAX_BYTES = 16 * 1024 * 1024;
@@ -285,8 +286,8 @@ export function formatLanVerboseLogs(limit = 200): string {
 // 把事件流按 JSONL 追加到文件，超过 16MB 轮转为 `<file>.1`；仅桌面端可用，写入失败不影响同步。
 let auditFilePath: string | null = null;
 
-/** 解析审计日志路径：留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间。 */
-export function resolveLanSyncAuditFilePath(configured: string, workspaceDir?: string): string | null {
+/** 解析审计日志路径：留空 = <局域网同步数据目录>/lan-sync-audit.jsonl（默认 <工作空间>/external/siyuan-virtual-tree/lan-sync/）；相对路径基于工作空间。 */
+export function resolveLanSyncAuditFilePath(configured: string, workspaceDir?: string, externalStorageRoot?: string, lanSyncDataDir?: string): string | null {
     try {
         const req = getNativeRequire();
         if (!req) return null;
@@ -294,7 +295,8 @@ export function resolveLanSyncAuditFilePath(configured: string, workspaceDir?: s
         const raw = String(configured || "").trim();
         const ws = String(workspaceDir || (globalThis as any)?.siyuan?.config?.system?.workspaceDir || "").trim();
         if (!raw) {
-            return ws ? pathMod.join(ws, "external", "siyuan-virtual-tree", "lan-sync-audit.jsonl") : null;
+            if (!ws) return null;
+            return pathMod.join(lanSyncDataFolderPath(externalStorageRoot, lanSyncDataDir, ws), "lan-sync-audit.jsonl");
         }
         if (pathMod.isAbsolute(raw)) return raw;
         return ws ? pathMod.resolve(ws, raw) : null;
@@ -303,9 +305,9 @@ export function resolveLanSyncAuditFilePath(configured: string, workspaceDir?: s
     }
 }
 
-export function configureLanSyncAudit(opts: {enabled?: boolean; file?: string; workspaceDir?: string}): string | null {
+export function configureLanSyncAudit(opts: {enabled?: boolean; file?: string; workspaceDir?: string; externalStorageRoot?: string; lanSyncDataDir?: string}): string | null {
     auditFilePath = opts.enabled === true
-        ? resolveLanSyncAuditFilePath(String(opts.file || ""), opts.workspaceDir)
+        ? resolveLanSyncAuditFilePath(String(opts.file || ""), opts.workspaceDir, opts.externalStorageRoot, opts.lanSyncDataDir)
         : null;
     return auditFilePath;
 }

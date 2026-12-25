@@ -265,7 +265,7 @@ import {rewriteLinksInContent, collectLinkRewritesBatch} from "./utils/link-rewr
 import {isCleanupAttachmentPath, planDeleteCleanup, planAttachmentTravel, applyAttachmentTravelMoves, cleanupEmptyFoldersForSeeds, applyDeleteCleanup} from "./utils/delete-cleanup";
 import {DEFAULT_SYNC_IGNORE_PATH} from "./utils/sync-defaults";
 import {showOpenDialog} from "./utils/open-dialog";
-import {DEFAULT_EXTERNAL_STORAGE_ROOT} from "./utils/external-storage";
+import {DEFAULT_EXTERNAL_STORAGE_ROOT, defaultExternalStorageRoot} from "./utils/external-storage";
 import {
     applyEditorOptions,
     applyUserSettingsToConfig,
@@ -2147,8 +2147,9 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private searchMaxSizeInput?: HTMLInputElement;
     private searchWeightRulesInput?: HTMLTextAreaElement;
     private fileTreeRootInput?: HTMLInputElement;
-    // 库外存储根目录（留空 = E:/HOME/Runtime/SiYuan；<根>/<工作空间名>/<功能文件夹>）
+    // 外部存储根目录（留空 = <工作空间>/external/siyuan-virtual-tree；默认直接作为各功能子目录的根，绝对路径按 <根>/<工作空间名>/<功能文件夹> 隔离）
     private externalStorageRootInput?: HTMLInputElement;
+    private lanSyncDataDirInput?: HTMLInputElement;
     // 全局搜索服务地址(Everything 文件名 / AnyTXT 全文)
     private searchEverythingUrlInput?: HTMLInputElement;
     private searchAnytxtUrlInput?: HTMLInputElement;
@@ -2818,6 +2819,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 enabled: this.config?.lanSyncAuditEnabled === true,
                 file: this.config?.lanSyncAuditFile,
                 workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+                externalStorageRoot: String(this.config?.externalStorageRoot || ""),
+                lanSyncDataDir: String(this.config?.lanSyncDataDir || ""),
             });
             configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true, this.config?.lanSyncDebugFacilities);
             setGitExecutableOverride(getTimeMachineGitPath());
@@ -6820,6 +6823,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             enabled: this.config?.lanSyncAuditEnabled === true,
             file: this.config?.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+            externalStorageRoot: String(this.config?.externalStorageRoot || ""),
+            lanSyncDataDir: String(this.config?.lanSyncDataDir || ""),
         });
         configureLanSyncVerboseLog(this.config?.lanSyncVerboseLog === true, this.config?.lanSyncDebugFacilities);
         setGitExecutableOverride(getTimeMachineGitPath());
@@ -19130,6 +19135,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
         // 外部存储根目录（参考 my obsidian 的「库外存储根目录」）：统一搜索索引等库外数据落在这里
         {
+            const defaultExternalPath = defaultExternalStorageRoot() || DEFAULT_EXTERNAL_STORAGE_ROOT;
             const wrap = document.createElement("div");
             wrap.style.display = "flex";
             wrap.style.alignItems = "center";
@@ -19138,7 +19144,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             this.externalStorageRootInput.className = "b3-text-field";
             this.externalStorageRootInput.type = "text";
             this.externalStorageRootInput.style.width = "240px";
-            this.externalStorageRootInput.placeholder = `${DEFAULT_EXTERNAL_STORAGE_ROOT}（留空默认）`;
+            this.externalStorageRootInput.placeholder = `${defaultExternalPath}（留空默认）`;
             const pickBtn = document.createElement("button");
             pickBtn.type = "button";
             pickBtn.className = "b3-button b3-button--outline";
@@ -19147,7 +19153,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 const picked = await showOpenDialog({
                     properties: ["openDirectory"],
                     title: "选择外部存储根目录",
-                    defaultPath: this.externalStorageRootInput?.value.trim() || DEFAULT_EXTERNAL_STORAGE_ROOT,
+                    defaultPath: this.externalStorageRootInput?.value.trim() || defaultExternalPath,
                 });
                 if (picked && this.externalStorageRootInput) {
                     this.externalStorageRootInput.value = picked.replace(/\\/g, "/");
@@ -19184,7 +19190,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             addRow(
                 "fileTree",
                 "外部存储根目录",
-                `所有库外运行态数据与缓存统一存放在 <此目录>/<工作空间名>/<功能文件夹>,不同工作空间隔离:unified-index(统一搜索 SQLite FTS5 索引)、save-control-versions(本地版本历史)、scrolling(阅读位置)、extensions(浏览器扩展)、lan-vault-sync / onedrive-sync(同步运行态与历史快照)、command-palette、runtime-state、.vt(插件回收站);桌面端自动把旧位置数据迁移过来。留空 = ${DEFAULT_EXTERNAL_STORAGE_ROOT};删除 unified-index 或点「重建索引」即可重建`,
+                `所有库外运行态数据与缓存统一存放在外部存储根目录下,默认 ${defaultExternalPath}（桌面端与移动端一致）;填写相对路径时基于工作空间解析,填写绝对路径时按 <目录>/<工作空间名> 隔离不同工作空间:unified-index(统一搜索 SQLite FTS5 索引)、save-control-versions(本地版本历史)、scrolling(阅读位置)、extensions(浏览器扩展)、lan-sync(局域网同步运行态,可在下方「局域网同步数据目录」修改)/onedrive-sync(同步运行态与历史快照)、command-palette、runtime-state、.vt(插件回收站);桌面端自动把旧位置数据迁移过来。留空 = ${defaultExternalPath};删除 unified-index 或点「重建索引」即可重建`,
                 wrap,
             );
         }
@@ -19202,7 +19208,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.deleteModeSelect.innerHTML = `
             <option value="plugin">插件回收站(推荐,可一键恢复)</option>
             <option value="system">系统回收站</option>`;
-        addRow("fileTree", "删除方式", "文件/文件夹删除时移入对应回收站:插件回收站按原路径镜像存放(桌面端默认 <外部存储根目录>/<工作空间名>/.vt,旧版 .siyuan/virtual-tree-trash 自动迁移;移动端仍在工作空间内),可随时恢复;系统回收站由操作系统管理。百度网盘文件始终走网盘删除(由网盘回收站兜底)", this.deleteModeSelect);
+        addRow("fileTree", "删除方式", "文件/文件夹删除时移入对应回收站:插件回收站按原路径镜像存放(桌面端默认工作空间 external/siyuan-virtual-tree/.vt,自定义绝对路径时按 <外部存储根>/<工作空间名>/.vt,旧版 .siyuan/virtual-tree-trash 自动迁移;移动端仍在工作空间内),可随时恢复;系统回收站由操作系统管理。百度网盘文件始终走网盘删除(由网盘回收站兜底)", this.deleteModeSelect);
 
         // 回收站管理入口:查看/恢复/彻底删除/清空
         const trashManageBtn = document.createElement("button");
@@ -19944,6 +19950,14 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempAutoFinishInput.className = "b3-switch";
         addRow("lanSync", "临时发送完成后自动关闭窗口", "默认关闭：开启后使用「局域网临时传送」发送文件或快速文本消息成功时，自动关闭临时传送窗口；取消、失败或手动关闭不会触发", this.lanTempAutoFinishInput);
 
+        this.lanSyncDataDirInput = document.createElement("input");
+        this.lanSyncDataDirInput.id = "syfe-ls-settings-data-dir";
+        this.lanSyncDataDirInput.className = "b3-text-field";
+        this.lanSyncDataDirInput.type = "text";
+        this.lanSyncDataDirInput.style.width = "240px";
+        this.lanSyncDataDirInput.placeholder = "留空 = lan-sync（位于外部存储根下）";
+        addRow("lanSync", "局域网同步数据目录", "局域网同步运行态数据（基线、同步记录、待处理清单、失败项、历史版本清单、同步历史、审计日志与详细日志等）统一存放在外部存储根目录下的该子文件夹；默认 lan-sync，即 <外部存储根>/lan-sync；支持相对子路径（如 lan-sync 或 sync/lan），禁止绝对路径与 ..；修改后保存设置生效，已有数据不会自动搬移", this.lanSyncDataDirInput);
+
         this.lanSyncTokenInput = document.createElement("input");
         this.lanSyncTokenInput.className = "b3-text-field";
         this.lanSyncTokenInput.type = "text";
@@ -20158,8 +20172,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanSyncAuditFileInput.type = "text";
         this.lanSyncAuditFileInput.className = "b3-text-field";
         this.lanSyncAuditFileInput.style.width = "360px";
-        this.lanSyncAuditFileInput.placeholder = "留空 = 工作空间/external/siyuan-virtual-tree/lan-sync-audit.jsonl";
-        addRow("lanSync", "事件审计日志文件", "参考 Syncthing Options.AuditFile：留空使用工作空间 external/siyuan-virtual-tree/lan-sync-audit.jsonl；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
+        this.lanSyncAuditFileInput.placeholder = "留空 = <局域网同步数据目录>/lan-sync-audit.jsonl";
+        addRow("lanSync", "事件审计日志文件", "参考 Syncthing Options.AuditFile：留空使用局域网同步数据目录下的 lan-sync-audit.jsonl（默认 <外部存储根>/lan-sync/lan-sync-audit.jsonl）；相对路径基于工作空间解析，也可填绝对路径；修改后保存设置生效", this.lanSyncAuditFileInput);
 
         this.lanSyncVerboseLogInput = document.createElement("input");
         this.lanSyncVerboseLogInput.id = "syfe-ls-settings-verbose-log";
@@ -20869,6 +20883,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.searchHighlightMatchesInput) this.searchHighlightMatchesInput.checked = this.config.searchHighlightMatches !== false;
         if (this.searchShowExcerptInput) this.searchShowExcerptInput.checked = this.config.searchShowExcerpt !== false;
         if (this.externalStorageRootInput) this.externalStorageRootInput.value = this.config.externalStorageRoot || "";
+        if (this.lanSyncDataDirInput) this.lanSyncDataDirInput.value = String(this.config.lanSyncDataDir || "");
         if (this.terminalBackendSelect) this.terminalBackendSelect.value = this.config.terminalBackend || "auto";
         if (this.terminalServerUrlInput) this.terminalServerUrlInput.value = this.config.terminalServerUrl;
         if (this.siyuanWorkspacePathInput) this.siyuanWorkspacePathInput.value = this.config.siyuanWorkspacePath;
@@ -21686,6 +21701,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             searchHighlightMatches: this.searchHighlightMatchesInput?.checked ?? true,
             searchShowExcerpt: this.searchShowExcerptInput?.checked ?? true,
             externalStorageRoot: (this.externalStorageRootInput?.value || "").trim(),
+            lanSyncDataDir: (this.lanSyncDataDirInput?.value || "").trim(),
             terminalBackend: (this.terminalBackendSelect?.value as "auto" | "builtin" | "server") || "auto",
             terminalShell: (this.terminalShellSelect?.value as string) || "auto",
             terminalServerUrl: (this.terminalServerUrlInput?.value || "").trim() || DEFAULT_TERMINAL_SERVER_URL,
@@ -22195,6 +22211,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             enabled: this.config.lanSyncAuditEnabled === true,
             file: this.config.lanSyncAuditFile,
             workspaceDir: String((window as any).siyuan?.config?.system?.workspaceDir || ""),
+            externalStorageRoot: String(this.config.externalStorageRoot || ""),
+            lanSyncDataDir: String(this.config.lanSyncDataDir || ""),
         });
         resetLanSyncVerboseLog(this.config.lanSyncVerboseLog === true, this.config.lanSyncDebugFacilities);
         void applyLanDaemonLowPriority(this as any, this.config.lanSyncLowPriority === true);

@@ -73,7 +73,7 @@ export function openDaemonDialog(): Dialog {
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-hotkey-enabled" />
-            <span>启用思源文档链接快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用思源文档链接快捷键（默认关闭；取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__field">
             <span>新建思源文档快捷键（点输入框后直接按组合键）</span>
@@ -81,7 +81,7 @@ export function openDaemonDialog(): Dialog {
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-new-doc-hotkey-enabled" />
-            <span>启用新建思源文档快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用新建思源文档快捷键（默认关闭；取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__field">
             <span>日志流快捷键（点输入框后直接按组合键）</span>
@@ -89,7 +89,7 @@ export function openDaemonDialog(): Dialog {
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-journal-hotkey-enabled" />
-            <span>启用日志流快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用日志流快捷键（默认关闭；取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__field">
             <span>停止后台服务快捷键（点输入框后直接按组合键）</span>
@@ -97,7 +97,7 @@ export function openDaemonDialog(): Dialog {
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-stop-all-hotkey-enabled" />
-            <span>启用停止后台服务快捷键（取消勾选 = 关闭；托盘菜单始终可用）</span>
+            <span>启用停止后台服务快捷键（默认关闭；取消勾选 = 关闭；托盘菜单始终可用）</span>
         </label>
         <label class="syfe-daemon__check">
             <input type="checkbox" id="syfe-daemon-show-tray-exit" />
@@ -245,6 +245,7 @@ export function openDaemonDialog(): Dialog {
             followKernel: followKernelEl.checked,
             hideTrayExit: !showTrayExitEl.checked,
             showTrayHotkeys: showTrayHotkeysEl.checked,
+            hotkeyDefaultsOffVersion: 1,
         };
     };
 

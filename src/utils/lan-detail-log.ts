@@ -4,10 +4,12 @@
 //  - 同步引擎有时跑在 daemon(独立进程)里,页面拿不到它的内存,所以日志要有
 //    一份可被 HTTP 取走的环形缓冲;页面通过 /lan-sync/log?since=N 增量拉。
 //    引擎退回到进程内运行时,页面直接读这个模块。
-//  - 桌面端同时落盘 `external/siyuan-virtual-tree/lan-detail.log`(JSONL,16MB 轮转),
+//  - 桌面端同时落盘 `<外部存储根>/<局域网同步数据目录>/lan-detail.log`（默认
+//    工作空间/external/siyuan-virtual-tree/lan-sync/lan-detail.log，JSONL，16MB 轮转），
 //    出问题可以直接把文件发出来;移动端没有 append 能力,只保留内存。
 //  - 每条都带任务 id、事件名、相对路径与结构化字段,页签里能按级别/任务/关键词过滤。
 import {getNativeRequire} from "./native-require";
+import {lanSyncDataFolderPath} from "./external-storage";
 
 export type LanDetailLevel = "info" | "warn" | "error" | "block" | "net";
 
@@ -135,8 +137,13 @@ export function seedDetailLogFromFile(workspaceDir: string): number {
         const fsMod = req("fs");
         const dir = String(workspaceDir || "").trim();
         if (!dir) return 0;
-        const file = pathMod.join(dir, "external", "siyuan-virtual-tree", "lan-detail.log");
-        if (!fsMod.existsSync(file)) return 0;
+        const candidates = [
+            pathMod.join(lanSyncDataFolderPath(undefined, undefined, dir), "lan-detail.log"),
+            pathMod.join(dir, "external", "siyuan-virtual-tree", "lan-vault-sync", "lan-detail.log"),
+            pathMod.join(dir, "external", "siyuan-virtual-tree", "lan-detail.log"),
+        ];
+        const file = candidates.find((p) => fsMod.existsSync(p));
+        if (!file) return 0;
         const text = String(fsMod.readFileSync(file, "utf8") || "");
         if (!text) return 0;
         const parsed: LanDetailEntry[] = [];
@@ -185,13 +192,13 @@ export function detailAsText(entries: LanDetailEntry[]): string {
     }).join("\n");
 }
 
-function detailFilePath(): string {
+function detailFilePath(workspaceDir?: string): string {
     try {
         const req = getNativeRequire();
         const pathMod = req?.("path");
-        const dir = (globalThis as any)?.window?.siyuan?.config?.system?.workspaceDir || "";
+        const dir = String(workspaceDir || (globalThis as any)?.window?.siyuan?.config?.system?.workspaceDir || "").trim();
         if (!req || !pathMod || !dir) return "";
-        return pathMod.join(dir, "external", "siyuan-virtual-tree", "lan-detail.log");
+        return pathMod.join(lanSyncDataFolderPath(undefined, undefined, dir), "lan-detail.log");
     } catch {
         return "";
     }

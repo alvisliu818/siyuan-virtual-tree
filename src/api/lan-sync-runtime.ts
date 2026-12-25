@@ -466,6 +466,8 @@ async function runLanSyncInDaemon(
         lanSyncDebugFacilities: String(plugin.config?.lanSyncDebugFacilities || ""),
         lanSyncLowPriority: plugin.config?.lanSyncLowPriority === true,
         lanLinks: String(plugin.config?.lanLinks || ""),
+        externalStorageRoot: String(plugin.config?.externalStorageRoot || ""),
+        lanSyncDataDir: String(plugin.config?.lanSyncDataDir || ""),
     });
     const started = await daemonCall(daemon, "/lan-sync/run", {method: "POST", body}, 45000);
     const startJson = await started.json().catch(() => null);

@@ -34,6 +34,7 @@ import type {LanSyncTask} from "../api/lan-sync";
 import {configureLanSyncAudit, resetLanSyncVerboseLog} from "../api/lan-sync-events";
 import {clearDetailLog, detailEntries, seedDetailLogFromFile} from "../utils/lan-detail-log";
 import {lanHistoryFileName, type LanHistoryDoc} from "../utils/lan-history";
+import {configureExternalStorage, lanSyncDataFolderPath} from "../utils/external-storage";
 import {UnifiedIndexService} from "./unified-index";
 import {synthesizeEdge} from "./edge-tts";
 
@@ -955,18 +956,17 @@ function launchTray(): boolean {
     }
     const icon = path.join(__dirname, "icon.png");
     const linkScript = path.join(__dirname, "tray-doc-link.ps1");
-    // 快捷键偏好由托盘每 5 秒重读，这里传初始值，避免托盘启动瞬间没有热键
+    // 快捷键偏好由托盘每 5 秒重读，这里传初始值；全部快捷键默认关闭，
+    // 只有旧版迁移标记存在且明确启用时才传初始热键。
     const prefsFile = path.join(args.dataDir, "daemon-prefs.json");
-    let hotkey = "Ctrl+Alt+L";
+    let hotkey = "";
     try {
         const prefs = JSON.parse(fs.readFileSync(prefsFile, "utf8"));
-        if (prefs?.docLinkHotkeyEnabled === false) {
-            hotkey = "";
-        } else if (typeof prefs?.docLinkHotkey === "string") {
+        if (prefs?.hotkeyDefaultsOffVersion === 1 && prefs?.docLinkHotkeyEnabled === true && typeof prefs?.docLinkHotkey === "string") {
             hotkey = prefs.docLinkHotkey.trim();
         }
     } catch {
-        // 没有偏好文件时用默认值
+        // 没有偏好文件时默认关闭全部快捷键
     }
     const argv = [
         "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
@@ -1419,6 +1419,10 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     workspaceDir: args.workspace,
                 });
             }
+            configureExternalStorage({
+                externalStorageRoot: String(body?.externalStorageRoot || ""),
+                lanSyncDataDir: String(body?.lanSyncDataDir || ""),
+            });
             const job: LanJob = {
                 taskId: task.id,
                 controller: new AbortController(),
@@ -1454,6 +1458,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                     lanSyncDebugFacilities: String(body?.lanSyncDebugFacilities || ""),
                     lanSyncLowPriority: body?.lanSyncLowPriority === true,
                     lanLinks: String(body?.lanLinks || ""),
+                    externalStorageRoot: String(body?.externalStorageRoot || ""),
+                    lanSyncDataDir: String(body?.lanSyncDataDir || ""),
                 },
                 loadData: async () => null,
                 saveData: async () => undefined,
@@ -1462,6 +1468,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                 enabled: body?.lanSyncAuditEnabled === true,
                 file: String(body?.lanSyncAuditFile || ""),
                 workspaceDir: args.workspace,
+                externalStorageRoot: String(body?.externalStorageRoot || ""),
+                lanSyncDataDir: String(body?.lanSyncDataDir || ""),
             });
             resetLanSyncVerboseLog(body?.lanSyncVerboseLog === true, body?.lanSyncDebugFacilities);
             const originalRemoteUrl = String(task.remoteUrl || "").trim().replace(/\/+$/, "");
@@ -1484,7 +1492,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
                         historyRunId: historyRunId || undefined,
                         onHistoryDoc: async (doc: LanHistoryDoc) => {
                             if (body?.preview === true) return;
-                            const dir = path.join(args.workspace, "external", "siyuan-virtual-tree");
+                            const dir = lanSyncDataFolderPath(String(body?.externalStorageRoot || ""), String(body?.lanSyncDataDir || ""), args.workspace);
                             await fs.promises.mkdir(dir, {recursive: true});
                             await fs.promises.writeFile(path.join(dir, lanHistoryFileName(doc.runId)), JSON.stringify(doc), "utf8");
                         },
