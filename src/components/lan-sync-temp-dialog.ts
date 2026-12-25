@@ -85,6 +85,135 @@ function esc(s: string): string {
     return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+/** 拖拽文件时 DataTransfer.types 同时兼容 FrozenArray（includes）与 DOMStringList（length/item）。 */
+export function isLanFileDragData(dataTransfer: any): boolean {
+    if (!dataTransfer) return false;
+    const types = dataTransfer.types;
+    if (!types) return false;
+    if (typeof types.includes === "function") {
+        try {
+            if (types.includes("Files")) return true;
+        } catch { /* 回退到逐个比较 */ }
+    }
+    const len = Number(types.length) || 0;
+    for (let i = 0; i < len; i++) {
+        if (String(types[i] || "").toLowerCase() === "files") return true;
+    }
+    return false;
+}
+
+export interface LanDropPathsResult {
+    /** 能解析出的本机绝对路径（已去重，保持拖入顺序；目录同样作为一条路径）。 */
+    paths: string[];
+    /** 无法解析出本机路径的拖入项数量（例如浏览器拖入的非本地文件）。 */
+    skipped: number;
+}
+
+function resolveDroppedSinglePath(file: any): string {
+    if (!file) return "";
+    // 测试注入字段优先，其次兼容旧版 Electron 的 File.path，最后使用新版 webUtils.getPathForFile。
+    const testPath = String(file.__syfeTestPath || "").trim();
+    if (testPath) return testPath;
+    const legacy = String(file.path || "").trim();
+    if (legacy) return legacy;
+    const req = getNativeRequire();
+    if (req) {
+        try {
+            const webUtils = req("electron")?.webUtils;
+            if (webUtils && typeof webUtils.getPathForFile === "function") {
+                const p = String(webUtils.getPathForFile(file) || "").trim();
+                if (p) return p;
+            }
+        } catch { /* 忽略不可用环境 */ }
+    }
+    return "";
+}
+
+/** 从拖放 DataTransfer 中解析本机文件/文件夹路径（参考 LocalSend HomePage DropTarget 的文件与文件夹混合拖入）。 */
+export function resolveLanDropFilePaths(dataTransfer: any): LanDropPathsResult {
+    const files: any[] = [];
+    try {
+        const list = dataTransfer?.files;
+        if (list && Number(list.length) > 0) {
+            for (let i = 0; i < list.length; i++) files.push(list[i]);
+        } else if (dataTransfer?.items && Number(dataTransfer.items.length) > 0) {
+            for (let i = 0; i < dataTransfer.items.length; i++) {
+                const it = dataTransfer.items[i];
+                if (String(it?.kind || "") === "file" && typeof it.getAsFile === "function") {
+                    const f = it.getAsFile();
+                    if (f) files.push(f);
+                }
+            }
+        }
+    } catch { /* 忽略不可读的 DataTransfer */ }
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    let skipped = 0;
+    for (const f of files) {
+        const p = resolveDroppedSinglePath(f);
+        if (!p) {
+            skipped++;
+            continue;
+        }
+        if (seen.has(p)) continue;
+        seen.add(p);
+        paths.push(p);
+    }
+    return {paths, skipped};
+}
+
+export interface LanDropOverlayHandle {
+    readonly element: HTMLElement;
+    show(rect: {left: number; top: number; width: number; height: number}, title?: string, hint?: string): void;
+    hide(): void;
+    destroy(): void;
+    isVisible(): boolean;
+}
+
+/** 文件拖拽悬停遮罩：覆盖目标窗口区域并显示松开提示，pointer-events:none 不干扰拖放事件。 */
+export function createLanDropOverlay(): LanDropOverlayHandle {
+    const el = document.createElement("div");
+    el.className = "syfe-landropmask";
+    el.dataset.lanDropMask = "1";
+    el.hidden = true;
+    el.setAttribute("aria-hidden", "true");
+    el.innerHTML = `<div class="syfe-landropmask__card">
+        <span class="syfe-landropmask__icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 16.5v1.8A1.7 1.7 0 0 0 5.7 20h12.6a1.7 1.7 0 0 0 1.7-1.7v-1.8"/></svg></span>
+        <div class="syfe-landropmask__title"></div>
+        <div class="syfe-landropmask__hint"></div>
+    </div>`;
+    const titleEl = el.querySelector(".syfe-landropmask__title") as HTMLElement;
+    const hintEl = el.querySelector(".syfe-landropmask__hint") as HTMLElement;
+    document.body.appendChild(el);
+    return {
+        element: el,
+        show(rect, title, hint) {
+            const left = Math.max(0, Math.round(Number(rect?.left) || 0));
+            const top = Math.max(0, Math.round(Number(rect?.top) || 0));
+            const width = Math.max(80, Math.round(Number(rect?.width) || 0));
+            const height = Math.max(80, Math.round(Number(rect?.height) || 0));
+            el.style.left = `${left}px`;
+            el.style.top = `${top}px`;
+            el.style.width = `${width}px`;
+            el.style.height = `${height}px`;
+            titleEl.textContent = title || "松开鼠标，添加到发送清单";
+            hintEl.textContent = hint || "支持一次拖入多个文件或文件夹（可混合拖入）";
+            el.hidden = false;
+            el.setAttribute("aria-hidden", "false");
+        },
+        hide() {
+            el.hidden = true;
+            el.setAttribute("aria-hidden", "true");
+        },
+        destroy() {
+            try { el.remove(); } catch { /* 忽略 */ }
+        },
+        isVisible() {
+            return !el.hidden;
+        },
+    };
+}
+
 function fmtSize(bytes: number): string {
     const n = Math.max(0, Number(bytes) || 0);
     if (n < 1024) return `${n} B`;
@@ -737,6 +866,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const releaseUi = acquireLanTempUi();
     let closed = false;
     let timer: number | undefined;
+    let dialogClosedObserver: MutationObserver | null = null;
     let activeTab: "send" | "receive" = opts.tab === "receive" ? "receive" : "send";
     let selectedTarget: TempTarget | null = null;
     let pendingTarget: TempTarget | null = opts.target?.baseUrl
@@ -913,6 +1043,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     decorateDialogHost(plugin, dialog, {title: "局域网临时传送", factoryId: "lanTemp"});
 
     const root = dialog.element;
+    const dropOverlay = createLanDropOverlay();
     const q = <T extends HTMLElement>(sel: string): T => root.querySelector(sel) as T;
     const peersEl = q<HTMLElement>("#syfe-lantemp-peers");
     const badgeEl = q<HTMLElement>("#syfe-lantemp-badge");
@@ -1335,11 +1466,16 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }).join("");
     };
 
-    const addPaths = (paths: string[]): void => {
+    const addPaths = (paths: string[]): {added: number; duplicates: number} => {
         let added = 0;
+        let duplicates = 0;
         for (const raw of paths) {
             const p = String(raw || "").trim();
-            if (!p || pickedPaths.includes(p)) continue;
+            if (!p) continue;
+            if (pickedPaths.includes(p)) {
+                duplicates++;
+                continue;
+            }
             pickedPaths.push(p);
             added++;
         }
@@ -1347,6 +1483,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             renderPaths();
             stopShareIfPathChanged();
         }
+        return {added, duplicates};
     };
 
     const renderPeers = (force = false): void => {
@@ -1699,11 +1836,21 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             window.clearInterval(timer);
             timer = undefined;
         }
+        try { dialogClosedObserver?.disconnect(); } catch { /* 忽略 */ }
+        dialogClosedObserver = null;
         window.removeEventListener("syfe:lan-temp-changed", onTempChanged);
+        try { dropOverlay.destroy(); } catch { /* 忽略 */ }
         try { closeLanTempNoticeDialog(); } catch { /* 忽略 */ }
         try { closeLanTempConfirmDialog(); } catch { /* 忽略 */ }
         releaseUi();
     };
+    // SiYuan Dialog 标题栏 X / ESC 直接 destroy 不会走「关闭」按钮回调：用 DOM 变更观察即时清理遮罩、共享下载与 UI 锁。
+    if (typeof MutationObserver !== "undefined") {
+        dialogClosedObserver = new MutationObserver(() => {
+            if (!closed && !dialog.element.isConnected) cleanup();
+        });
+        dialogClosedObserver.observe(document.body, {childList: true, subtree: true});
+    }
 
     root.querySelectorAll<HTMLElement>("[data-temp-tab]").forEach(el => {
         el.addEventListener("click", () => setTab(el.dataset.tempTab === "receive" ? "receive" : "send"));
@@ -2078,6 +2225,80 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         const paths = await pickNativePaths("dir");
         if (paths.length) addPaths(paths);
     });
+
+    // 参考 LocalSend 主页面 DropTarget：拖入文件/文件夹（可混合）到对话框任意位置，松开即加入发送清单并切到发送页签。
+    let dropDepth = 0;
+    const hideDropOverlay = (): void => {
+        dropDepth = 0;
+        dropOverlay.hide();
+    };
+    const showDropOverlay = (): void => {
+        if (closed || busy) return;
+        // dialog.element 是思源 Dialog 的外层占位 div（自身高度可能为 0）；优先覆盖实际可见的对话框容器/内容区。
+        const host = (root.querySelector(".b3-dialog__container") as HTMLElement | null)
+            || (root.closest(".b3-dialog__container") as HTMLElement | null)
+            || (root.querySelector(".syfe-lantemp") as HTMLElement | null)
+            || root;
+        const rect = host.getBoundingClientRect();
+        dropOverlay.show(rect, "松开鼠标，添加到发送清单", "支持同时拖入多个文件或文件夹（可混合拖入）；松开后自动切到「发送文件」并加入清单");
+    };
+    const onFileDragEnter = (e: DragEvent): void => {
+        if (!isLanFileDragData(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (closed || busy) {
+            try { if (e.dataTransfer) e.dataTransfer.dropEffect = "none"; } catch { /* 忽略 */ }
+            return;
+        }
+        dropDepth++;
+        showDropOverlay();
+        try { if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; } catch { /* 忽略 */ }
+    };
+    const onFileDragOver = (e: DragEvent): void => {
+        if (!isLanFileDragData(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        try { if (e.dataTransfer) e.dataTransfer.dropEffect = closed || busy ? "none" : "copy"; } catch { /* 忽略 */ }
+        if (!closed && !busy && dropDepth > 0) showDropOverlay();
+    };
+    const onFileDragLeave = (e: DragEvent): void => {
+        if (!isLanFileDragData(e.dataTransfer) || dropDepth <= 0) return;
+        dropDepth--;
+        if (dropDepth === 0) dropOverlay.hide();
+    };
+    const onFileDrop = (e: DragEvent): void => {
+        if (!isLanFileDragData(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        hideDropOverlay();
+        if (closed) return;
+        if (busy) {
+            showMessage("正在发送中，发送完成后再添加文件", 2800, "info");
+            return;
+        }
+        const dropped = resolveLanDropFilePaths(e.dataTransfer);
+        if (!dropped.paths.length) {
+            showMessage(dropped.skipped > 0
+                ? `未识别到本机文件路径（跳过 ${dropped.skipped} 项）；请改用「选择文件…」`
+                : "未识别到本机文件路径；请改用「选择文件…」", 3500, "error");
+            return;
+        }
+        const res = addPaths(dropped.paths);
+        if (!res.added) {
+            setTab("send");
+            showMessage(res.duplicates > 0 ? "拖入的文件/文件夹已在发送清单中" : "未添加任何文件或文件夹", 2500, "info");
+            return;
+        }
+        setTab("send");
+        const dupNote = res.duplicates > 0 ? `（${res.duplicates} 项已在清单中）` : "";
+        const skippedNote = dropped.skipped > 0 ? `，跳过 ${dropped.skipped} 项无法读取路径的拖入项` : "";
+        showMessage(`已添加 ${res.added} 项到发送清单${dupNote}${skippedNote}`, 2800, "info");
+    };
+    dialog.element.addEventListener("dragenter", onFileDragEnter);
+    dialog.element.addEventListener("dragover", onFileDragOver);
+    dialog.element.addEventListener("dragleave", onFileDragLeave);
+    dialog.element.addEventListener("drop", onFileDrop);
+
     pathsEl.addEventListener("click", async (e) => {
         const target = e.target as HTMLElement;
         const openBtn = target.closest("[data-temp-open-path]") as HTMLElement | null;

@@ -46,7 +46,14 @@ import {isMobileFrontend} from "../utils/platform";
 import {saveConfig} from "../utils/config";
 import {getNativeRequire} from "../utils/native-require";
 import {showOpenDialog} from "../utils/open-dialog";
-import {openLanTempDestinationDialog, openLanTempDialog} from "../components/lan-sync-temp-dialog";
+import {
+    createLanDropOverlay,
+    isLanFileDragData,
+    openLanTempDestinationDialog,
+    openLanTempDialog,
+    resolveLanDropFilePaths,
+    type LanDropOverlayHandle,
+} from "../components/lan-sync-temp-dialog";
 import {mountPanelToolbar, renderPanelToolbar, type PanelToolbarHandle} from "../components/panel-toolbar";
 
 // 侧栏「局域网收发」专属图标：两端设备节点 + 上下双向箭头，表示同一局域网内互发/互收文件。
@@ -72,6 +79,13 @@ interface LanTransferDockInstance {
     _clickHandler?: (e: MouseEvent) => void;
     _changeHandler?: (e: Event) => void;
     _tempHandler?: () => void;
+    _dragHandlers?: {
+        enter: (e: DragEvent) => void;
+        over: (e: DragEvent) => void;
+        leave: (e: DragEvent) => void;
+        drop: (e: DragEvent) => void;
+    };
+    _dropOverlay?: LanDropOverlayHandle;
     _timer?: number;
     _toolbar?: PanelToolbarHandle;
 }
@@ -539,7 +553,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 progressEl.style.display = progressText ? "" : "none";
             };
 
-            const addPaths = async (paths: string[]): Promise<void> => {
+            const addPaths = async (paths: string[]): Promise<{added: number; lastErr: string}> => {
                 let added = 0;
                 let lastErr = "";
                 for (const raw of paths) {
@@ -555,6 +569,7 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 await scanAndRender(true);
                 if (lastErr) showMessage(`添加失败：${lastErr}`, 4000, "error");
                 else if (added > 0) showMessage(`已添加 ${added} 个来源`, 2500, "info");
+                return {added, lastErr};
             };
 
             const currentTarget = (): {conn: LanTempConnection; name: string} | null => {
@@ -897,6 +912,69 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
                 renderTransfers(true);
             };
 
+            // 参考 LocalSend DropTarget：拖入文件/文件夹到侧栏面板任意位置即可作为发送来源加入清单。
+            const dropOverlay = createLanDropOverlay();
+            this._dropOverlay = dropOverlay;
+            let dropDepth = 0;
+            const showDockDropOverlay = (): void => {
+                if (disposed) return;
+                const rect = this.element.getBoundingClientRect();
+                dropOverlay.show(rect, "松开鼠标，添加到发送清单", "支持一次拖入多个文件或文件夹（可混合拖入），作为局域网收发来源");
+            };
+            const hideDockDropOverlay = (): void => {
+                dropDepth = 0;
+                dropOverlay.hide();
+            };
+            const onDragEnter = (e: DragEvent): void => {
+                if (!isLanFileDragData(e.dataTransfer)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                dropDepth++;
+                showDockDropOverlay();
+                try { if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; } catch { /* 忽略 */ }
+            };
+            const onDragOver = (e: DragEvent): void => {
+                if (!isLanFileDragData(e.dataTransfer)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                try { if (e.dataTransfer) e.dataTransfer.dropEffect = "copy"; } catch { /* 忽略 */ }
+                if (dropDepth > 0) showDockDropOverlay();
+            };
+            const onDragLeave = (e: DragEvent): void => {
+                if (!isLanFileDragData(e.dataTransfer) || dropDepth <= 0) return;
+                dropDepth--;
+                if (dropDepth === 0) dropOverlay.hide();
+            };
+            const onDrop = (e: DragEvent): void => {
+                if (!isLanFileDragData(e.dataTransfer)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                hideDockDropOverlay();
+                if (disposed) return;
+                const dropped = resolveLanDropFilePaths(e.dataTransfer);
+                if (!dropped.paths.length) {
+                    showMessage(dropped.skipped > 0
+                        ? `未识别到本机文件路径（跳过 ${dropped.skipped} 项）；请改用「＋文件 / ＋文件夹」`
+                        : "未识别到本机文件路径；请改用「＋文件 / ＋文件夹」", 3500, "error");
+                    return;
+                }
+                void addPaths(dropped.paths).then(res => {
+                    if (disposed || res.lastErr) return;
+                    if (!res.added) {
+                        showMessage("拖入的文件/文件夹已在发送清单中", 2600, "info");
+                        return;
+                    }
+                    if (dropped.skipped > 0) {
+                        showMessage(`已添加 ${res.added} 个来源，跳过 ${dropped.skipped} 项无法读取路径的拖入项`, 3000, "info");
+                    }
+                });
+            };
+            this._dragHandlers = {enter: onDragEnter, over: onDragOver, leave: onDragLeave, drop: onDrop};
+            this.element.addEventListener("dragenter", onDragEnter);
+            this.element.addEventListener("dragover", onDragOver);
+            this.element.addEventListener("dragleave", onDragLeave);
+            this.element.addEventListener("drop", onDrop);
+
             this._clickHandler = onClick;
             this._changeHandler = onChange;
             this._tempHandler = onTempChanged;
@@ -933,10 +1011,21 @@ export function createLanTransferDockConfig(plugin: IPluginForLanTransfer) {
             }
             if (this._clickHandler) this.element.removeEventListener("click", this._clickHandler);
             if (this._changeHandler) this.element.removeEventListener("change", this._changeHandler);
+            if (this._dragHandlers) {
+                this.element.removeEventListener("dragenter", this._dragHandlers.enter);
+                this.element.removeEventListener("dragover", this._dragHandlers.over);
+                this.element.removeEventListener("dragleave", this._dragHandlers.leave);
+                this.element.removeEventListener("drop", this._dragHandlers.drop);
+            }
+            if (this._dropOverlay) {
+                this._dropOverlay.destroy();
+                this._dropOverlay = undefined;
+            }
             if (this._tempHandler) window.removeEventListener("syfe:lan-temp-changed", this._tempHandler);
             if (this._timer) clearInterval(this._timer);
             this._clickHandler = undefined;
             this._changeHandler = undefined;
+            this._dragHandlers = undefined;
             this._tempHandler = undefined;
             this._timer = undefined;
         },

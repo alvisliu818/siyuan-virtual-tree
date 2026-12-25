@@ -422,7 +422,7 @@ import {createLanSyncDockConfig} from "./dock/lan-sync-dock";
 import {createLanTransferDockConfig, LAN_TRANSFER_ICON_SVG} from "./dock/lan-transfer-dock";
 import {createLanDevicesDockConfig, LAN_DEVICES_ICON_SVG, lanDevicesSnapshot, openLanFavoriteEditDialog, readLanFavoriteEditDialogSnapshot} from "./dock/lan-devices-dock";
 import {openLanSendDialog} from "./components/lan-sync-send-dialog";
-import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot} from "./components/lan-sync-temp-dialog";
+import {formatLanTempHistoryInfoRows, openLanTempDestinationDialog, openLanTempDialog, openLanTempFileNameDialog, openLanTempHistoryInfoDialog, openLanTempNoticeDialog, readLanTempConfirmDialogSnapshot, readLanTempDestinationDialogSnapshot, readLanTempFileNameDialogSnapshot, readLanTempHistoryInfoSnapshot, readLanTempNoticeDialogSnapshot, resolveLanDropFilePaths} from "./components/lan-sync-temp-dialog";
 import {buildLanNetworkInterfacesPreviewForTest, buildLanTroubleshootReport, openLanNetworkInterfacesDialog, openLanTroubleshootDialog, readLanNetworkInterfacesDialogSnapshot, readLanTroubleshootDialogSnapshot} from "./components/lan-network-troubleshoot-dialog";
 import {
     acceptLanTempTransfer,
@@ -13024,6 +13024,11 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 测试用：关闭临时接收时取消活跃会话。 */
     lanTempCancelActiveForTest(reason?: string): number {
         return cancelActiveLanTempTransfers(this as any, reason || "接收方已关闭临时接收");
+    }
+
+    /** 测试用：拖入文件/文件夹路径解析（参考 LocalSend DropTarget，支持文件与文件夹混合拖入）。 */
+    lanTempDropPathsForTest(files: any[]): {paths: string[]; skipped: number} {
+        return resolveLanDropFilePaths({files: Array.isArray(files) ? files : []});
     }
 
     lanDiscoveryClearLogsForTest(deviceId?: string): void {

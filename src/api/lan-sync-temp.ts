@@ -3828,8 +3828,8 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     <div class="device">接收方：<span id="device-name"></span></div>
     <p class="hint">在同一局域网用浏览器直接发送文件到接收方。提交后会等待接收方确认；若接收方开启了自动接收则直接保存。接收 PIN、校验和、逐文件跳过/重命名与接收历史沿用接收方设置。</p>
     <div class="drop" id="drop-zone" role="button" tabindex="0">
-      <div id="drop-text">点击选择文件，或将文件拖拽到此处</div>
-      <div class="hint" id="drop-hint">可一次选择多个文件；文件较大时请保持页面打开。</div>
+      <div id="drop-text">点击选择文件，或将文件拖拽到页面任意位置</div>
+      <div class="hint" id="drop-hint">可一次选择或拖入多个文件（文件夹会被跳过，请拖入其中的文件）；文件较大时请保持页面打开。</div>
     </div>
     <input id="file-input" type="file" multiple hidden>
     <div class="files" id="selected"></div>
@@ -3950,26 +3950,116 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     progressItems[idx].status = text;
     renderProgress();
   }
-  function acceptFiles(fileList) {
-    if (busy) return;
-    selected = Array.prototype.slice.call(fileList || []);
+  var dragDepth = 0;
+  function isFileDrag(e) {
+    var dt = e && e.dataTransfer;
+    if (!dt || !dt.types) return false;
+    if (typeof dt.types.includes === "function") return dt.types.includes("Files");
+    for (var i = 0; i < dt.types.length; i++) if (String(dt.types[i] || "").toLowerCase() === "files") return true;
+    return false;
+  }
+  function fileKey(f) { return [f.name, Number(f.size) || 0, Number(f.lastModified) || 0].join("|"); }
+  function readDroppedFiles(dataTransfer) {
+    var files = [];
+    var skippedDirs = 0;
+    if (!dataTransfer) return {files: files, skippedDirs: 0};
+    try {
+      var items = dataTransfer.items;
+      if (items && items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
+        for (var i = 0; i < items.length; i++) {
+          var item = items[i];
+          if (String(item.kind || "file") !== "file") continue;
+          var entry = null;
+          try { entry = item.webkitGetAsEntry(); } catch (err) { entry = null; }
+          if (entry && entry.isDirectory) { skippedDirs++; continue; }
+          var f = typeof item.getAsFile === "function" ? item.getAsFile() : null;
+          if (f) files.push(f);
+        }
+        return {files: files, skippedDirs: skippedDirs};
+      }
+      if (dataTransfer.files) {
+        for (var j = 0; j < dataTransfer.files.length; j++) files.push(dataTransfer.files[j]);
+      }
+    } catch (err2) { /* 忽略不可读的 DataTransfer */ }
+    return {files: files, skippedDirs: skippedDirs};
+  }
+  function acceptFiles(fileList, append, skippedDirs) {
+    if (busy) return {accepted: 0, duplicates: 0, skippedDirs: Number(skippedDirs) || 0, total: selected.length};
+    var incoming = Array.prototype.slice.call(fileList || []);
+    var skipped = Number(skippedDirs) || 0;
+    if (append) {
+      var seen = {};
+      for (var s = 0; s < selected.length; s++) seen[fileKey(selected[s])] = true;
+      var duplicates = 0;
+      var added = [];
+      for (var i = 0; i < incoming.length; i++) {
+        var key = fileKey(incoming[i]);
+        if (seen[key]) { duplicates++; continue; }
+        seen[key] = true;
+        added.push(incoming[i]);
+        selected.push(incoming[i]);
+      }
+      progressItems = [];
+      renderProgress();
+      renderSelected();
+      if (added.length) setStatus("已添加 " + added.length + " 个文件，共已选择 " + selected.length + " 个文件（" + fmtSize(totalBytes(selected)) + "）" + (duplicates ? "，忽略 " + duplicates + " 个重复文件" : "") + (skipped ? "，已跳过 " + skipped + " 个文件夹" : "") + "。填写 PIN（如需）后点击「开始上传」。", "");
+      else if (skipped) setStatus("已跳过 " + skipped + " 个文件夹：网页上传不能直接上传文件夹，请选择或拖入其中的文件。", "err");
+      else if (duplicates) setStatus("拖入的文件已在选择列表中。", "");
+      return {accepted: added.length, duplicates: duplicates, skippedDirs: skipped, total: selected.length};
+    }
+    selected = incoming;
     progressItems = [];
     renderProgress();
     renderSelected();
-    if (selected.length) setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。填写 PIN（如需）后点击「开始上传」。", "");
+    if (selected.length) setStatus("已选择 " + selected.length + " 个文件，共 " + fmtSize(totalBytes(selected)) + "。" + (skipped ? "已跳过 " + skipped + " 个文件夹。" : "") + "填写 PIN（如需）后点击「开始上传」。", "");
+    else if (skipped) setStatus("已跳过 " + skipped + " 个文件夹：网页上传不能直接上传文件夹，请选择或拖入其中的文件。", "err");
     else setStatus("", "");
+    return {accepted: selected.length, duplicates: 0, skippedDirs: skipped, total: selected.length};
+  }
+  function handleDrop(dataTransfer) {
+    var res = readDroppedFiles(dataTransfer);
+    if (busy) {
+      if (res.files.length || res.skippedDirs) setStatus("正在上传，请等待本次上传完成后再拖入新文件。", "err");
+      return {accepted: 0, duplicates: 0, skippedDirs: res.skippedDirs, total: selected.length, busy: true};
+    }
+    return acceptFiles(res.files, true, res.skippedDirs);
+  }
+  function setDragOver(active) {
+    if (active) dropZone.classList.add("over");
+    else dropZone.classList.remove("over");
   }
   dropZone.addEventListener("click", function () { if (!busy) fileInput.click(); });
   dropZone.addEventListener("keydown", function (e) {
     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); if (!busy) fileInput.click(); }
   });
-  fileInput.addEventListener("change", function () { acceptFiles(fileInput.files); });
-  dropZone.addEventListener("dragover", function (e) { e.preventDefault(); dropZone.classList.add("over"); });
-  dropZone.addEventListener("dragleave", function () { dropZone.classList.remove("over"); });
-  dropZone.addEventListener("drop", function (e) {
+  fileInput.addEventListener("change", function () {
+    acceptFiles(fileInput.files, false, 0);
+    try { fileInput.value = ""; } catch (err) { /* 忽略 */ }
+  });
+  document.addEventListener("dragenter", function (e) {
+    if (!isFileDrag(e)) return;
     e.preventDefault();
-    dropZone.classList.remove("over");
-    if (e.dataTransfer && e.dataTransfer.files) acceptFiles(e.dataTransfer.files);
+    if (busy) { try { e.dataTransfer.dropEffect = "none"; } catch (err) {} return; }
+    dragDepth++;
+    setDragOver(true);
+  });
+  document.addEventListener("dragover", function (e) {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = busy ? "none" : "copy"; } catch (err) {}
+    if (!busy) setDragOver(true);
+  });
+  document.addEventListener("dragleave", function (e) {
+    if (!isFileDrag(e) || dragDepth <= 0) return;
+    dragDepth--;
+    if (dragDepth === 0) setDragOver(false);
+  });
+  document.addEventListener("drop", function (e) {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    setDragOver(false);
+    handleDrop(e.dataTransfer);
   });
   pinEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); startUpload(); } });
   uploadBtn.addEventListener("click", function () { startUpload(); });
@@ -4119,7 +4209,34 @@ function buildLocalSendWebUploadHtml(plugin: any): string {
     }
     finishUpload();
   }
-  window.__syfeWebShareUpload = { start: startUpload };
+  window.__syfeWebShareUpload = {
+    start: startUpload,
+    acceptFiles: acceptFiles,
+    readDroppedFiles: readDroppedFiles,
+    handleDrop: handleDrop,
+    isFileDrag: isFileDrag,
+    getState: function () {
+      return {
+        selected: selected.map(function (f) { return f.name; }),
+        busy: busy,
+        dragDepth: dragDepth,
+        dragOver: dropZone.classList.contains("over"),
+        status: statusEl.textContent,
+        statusClass: statusEl.className
+      };
+    },
+    reset: function () {
+      selected = [];
+      progressItems = [];
+      busy = false;
+      dragDepth = 0;
+      setDragOver(false);
+      setStatus("", "");
+      pinEl.value = "";
+      renderProgress();
+      renderSelected();
+    }
+  };
 })();`;
     return localSendWebShell("局域网互传 · 网页上传", body, script);
 }

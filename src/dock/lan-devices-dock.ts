@@ -418,6 +418,7 @@ interface ActiveFavoriteDialogState {
     mode: "add" | "edit";
     favoriteId: string;
     busy: boolean;
+    closed?: boolean;
 }
 
 let activeFavoriteDialog: ActiveFavoriteDialogState | null = null;
@@ -537,8 +538,18 @@ export function openLanFavoriteEditDialog(
     const state: ActiveFavoriteDialogState = {modal, mode: editMode ? "edit" : "add", favoriteId: fav?.deviceId || "", busy: false};
     activeFavoriteDialog = state;
     const close = (): void => {
+        state.closed = true;
         if (activeFavoriteDialog === state) activeFavoriteDialog = null;
         try { modal.destroy(); } catch { /* 忽略 */ }
+    };
+    // 参考 LocalSend 6520d7fb：点击标题栏 X / ESC 直接销毁弹窗时也要忽略迟到的探测结果，避免向已销毁 UI 回写或误保存收藏。
+    const isDialogAlive = (): boolean => {
+        if (activeFavoriteDialog !== state) return false;
+        if (state.closed || !root.isConnected || !modal.element?.isConnected) {
+            if (activeFavoriteDialog === state) activeFavoriteDialog = null;
+            return false;
+        }
+        return true;
     };
     const setBusy = (busy: boolean): void => {
         state.busy = busy;
@@ -569,7 +580,7 @@ export function openLanFavoriteEditDialog(
     });
     saveBtn.addEventListener("click", () => {
         void (async () => {
-            if (state.busy) return;
+            if (state.busy || !isDialogAlive()) return;
             errEl.textContent = "";
             const nameVal = nameInput.value.trim();
             if (editMode && fav) {
@@ -606,6 +617,7 @@ export function openLanFavoriteEditDialog(
             const host = target.address || "";
             const portNum = Number(target.port) || 0;
             const syfeMode = !!target.token || /^syfe-(?:temp|lan):\/\//i.test(addrRaw);
+            if (!isDialogAlive()) return;
             setBusy(true);
             errEl.textContent = "正在探测目标设备…";
             try {
@@ -613,6 +625,7 @@ export function openLanFavoriteEditDialog(
                 if (syfeMode) {
                     const conn: LanTempConnection = {baseUrl: `http://${formatLanHostForUrl(host)}:${portNum}`, token: target.token || ""};
                     const ping = await lanTempPing(conn, 5000);
+                    if (!isDialogAlive()) return;
                     const pingDeviceId = String(ping?.deviceId || "").trim();
                     input = {
                         deviceId: pingDeviceId || `manual:${host}:${portNum}`,
@@ -638,11 +651,14 @@ export function openLanFavoriteEditDialog(
                         try {
                             ping = await lanTempPing(conn, 4200);
                             usedScheme = scheme;
+                            if (!isDialogAlive()) return;
                             break;
                         } catch (e) {
                             lastError = e;
+                            if (!isDialogAlive()) return;
                         }
                     }
+                    if (!isDialogAlive()) return;
                     if (!ping) throw lastError || new Error("目标无响应");
                     const fingerprint = String(ping?.fingerprint || "").trim().toUpperCase() || undefined;
                     const tls = ping?.tls === true || usedScheme === "https" || target.scheme === "https";
@@ -660,13 +676,13 @@ export function openLanFavoriteEditDialog(
                         lastSeen: Date.now(),
                     };
                 }
-                if (activeFavoriteDialog !== state) return;
+                if (!isDialogAlive()) return;
                 addLanTempFavorite(input);
                 close();
                 opts.onChanged?.();
                 showMessage(`已添加收藏设备「${input.name || host}」`, 2600, "info");
             } catch (e) {
-                if (activeFavoriteDialog !== state) return;
+                if (!isDialogAlive()) return;
                 setBusy(false);
                 const message = (e as Error)?.message || String(e);
                 fail(`探测失败：${message}。请确认地址/端口正确，且对方已开启临时接收或第三方局域网互传`);
