@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, type SyncPlanChoice} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, type SyncPlanChoice} from "./api/lan-sync";
 import {getActiveLanCollabStatuses, flushLanCollabClientState, stopAllLanCollabSessions, syncLanCollabNow} from "./api/lan-sync-collab";
 import {startLanDiscovery, stopLanDiscovery, restartLanDiscovery, buildLanConnectionString, lanLocalIPv4, getLanDiscoveryDebug, normalizeLanDiscoveryPort, normalizeLanDiscoveryIntervalSec, normalizeLanAlwaysLocalNets, normalizeLanAllowedRemoteNets, isLanIpInNets, isLanOrLocalHost} from "./api/lan-sync-discovery";
 import {startLanSyncAutoSync, stopLanSyncAutoSync, startLanSyncLiveSync, runLanSync, previewLanSync, getLanSyncLiveStatus, getLanSyncAutoDebug, refreshLanSyncTaskAddresses, applyLanDaemonLowPriority, evaluateLanRunConditions, normalizeLanGlobalRunConditions, evaluateLanGlobalRunConditions} from "./api/lan-sync-runtime";
@@ -379,7 +379,8 @@ import {
     type NativeHttpGet,
 } from "./utils/lan-auto-switch";
 import {configureLanSyncAudit, listLanSyncEvents, configureLanSyncVerboseLog, resetLanSyncVerboseLog, recordLanVerbose, listLanVerboseLogs, formatLanVerboseLogs, isLanSyncVerboseLogEnabled, normalizeLanDebugFacilitiesText} from "./api/lan-sync-events";
-import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup} from "./api/lan-sync-diagnostics";
+import {getNativeRequire} from "./utils/native-require";
+import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir} from "./api/lan-sync-diagnostics";
 import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
@@ -2279,6 +2280,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanSyncMinHomeDiskFreeInput?: HTMLInputElement;
     private lanSyncOverwriteRemoteDevNamesInput?: HTMLInputElement;
     private lanSyncBackupPasswordInput?: HTMLInputElement;
+    private lanSyncBackupDirInput?: HTMLInputElement;
     private lanSyncAuditEnabledInput?: HTMLInputElement;
     private lanSyncAuditFileInput?: HTMLInputElement;
     private lanSyncVerboseLogInput?: HTMLInputElement;
@@ -12992,6 +12994,25 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return JSON.stringify({fileName, json: encrypted, encrypted: true});
     }
 
+    private lanSyncWorkspaceDir(): string {
+        return String((window as any).siyuan?.config?.system?.workspaceDir || (globalThis as any)?.siyuan?.config?.system?.workspaceDir || "");
+    }
+
+    /** 解析当前配置的配置备份目录（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）；未配置/非桌面端返回空串 */
+    lanSyncBackupDirResolved(): string {
+        return resolveLanSyncBackupDir(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir()) || "";
+    }
+
+    /** 把配置备份/支持包写入配置的备份目录（未配置目录返回空串；写入失败抛出可读错误） */
+    lanSyncSaveBackupFile(fileName: string, content: string | Uint8Array): string {
+        return writeLanSyncBackupFileToDir(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir(), fileName, content);
+    }
+
+    /** 从配置备份目录读取最新一份配置备份：返回 {dir,fileName,raw,size} 的 JSON 字符串 */
+    lanSyncReadLatestConfigBackup(): string {
+        return JSON.stringify(readLatestLanSyncBackupFromDir(String(this.config?.lanSyncBackupDir || ""), this.lanSyncWorkspaceDir()));
+    }
+
     /** 导入局域网同步配置备份并立即应用（只覆盖局域网同步字段，刷新设置页；加密备份需传 password） */
     async lanSyncImportConfigBackup(raw: string, password = ""): Promise<string> {
         const res = await applyLanSyncConfigBackup(this as any, raw, password);
@@ -13573,6 +13594,60 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         return lanSyncReferenceEnhancements0507ForTest();
     }
 
+    /** 调试/测试：0.6.508 只读文件/目录写入兼容（Syncthing inWritableDir）与配置备份目录（Android PREF_BACKUP_REL_PATH_TO_ZIP） */
+    async lanSyncReferenceEnhancements0508ForTest(): Promise<string> {
+        const workspaceDir = String((window as any).siyuan?.config?.system?.workspaceDir || "");
+        const relDir = "external/siyuan-virtual-tree/test-backup-0508";
+        const origDir = this.config?.lanSyncBackupDir;
+        let absDir = "";
+        try {
+            const nreq = getNativeRequire();
+            if (!nreq) throw new Error("Node 集成不可用");
+            const f = nreq("fs");
+            const pathMod = nreq("path");
+            absDir = resolveLanSyncBackupDir(relDir, workspaceDir) || "";
+            try { f.rmSync(absDir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+            const newerName = "siyuan-virtual-tree-lan-sync-backup-20991231-235959.json";
+            const olderName = "siyuan-virtual-tree-lan-sync-backup-20200101-000000.json";
+            const payloadNewer = JSON.stringify({kind: "siyuan-virtual-tree-lan-sync-backup", schemaVersion: 1, config: {lanSyncPort: 39123}});
+            const payloadOlder = JSON.stringify({kind: "siyuan-virtual-tree-lan-sync-backup", schemaVersion: 1, config: {lanSyncPort: 39001}});
+            const savedNewer = writeLanSyncBackupFileToDir(relDir, workspaceDir, newerName, payloadNewer);
+            writeLanSyncBackupFileToDir(relDir, workspaceDir, olderName, payloadOlder);
+            if (this.config) this.config.lanSyncBackupDir = relDir;
+            const resolved = this.lanSyncBackupDirResolved();
+            const pluginSaved = this.lanSyncSaveBackupFile("siyuan-virtual-tree-lan-sync-backup-20991231-235958.json", JSON.stringify({kind: "siyuan-virtual-tree-lan-sync-backup", schemaVersion: 1, config: {lanSyncPort: 39124}}));
+            const latest = JSON.parse(this.lanSyncReadLatestConfigBackup());
+            let serialized = "";
+            try { serialized = String(JSON.parse(this.lanSyncExportConfigBackup()).json || ""); } catch { serialized = ""; }
+            const readonly = JSON.parse(await lanSyncReferenceEnhancements0508ForTest());
+            if (this.config) this.config.lanSyncBackupDir = origDir;
+            return JSON.stringify({
+                workspaceDirAvailable: !!workspaceDir,
+                normalized: normalizeLanSyncBackupDirInput("  backups/x  "),
+                relativeResolved: absDir === pathMod.resolve(workspaceDir, relDir),
+                absoluteResolved: resolveLanSyncBackupDir(absDir, workspaceDir) === pathMod.normalize(absDir),
+                emptyResolved: resolveLanSyncBackupDir("", workspaceDir) === null,
+                pluginResolvedMatches: resolved === absDir,
+                savedConfigBackup: savedNewer === pathMod.join(absDir, newerName) && f.existsSync(savedNewer),
+                pluginSavedInDir: pluginSaved === pathMod.join(absDir, "siyuan-virtual-tree-lan-sync-backup-20991231-235958.json") && f.existsSync(pluginSaved),
+                latestName: latest.fileName,
+                latestMatches: latest.fileName === newerName && latest.raw === payloadNewer && Number(latest.size) === payloadNewer.length,
+                excludedFromSerializedBackup: !serialized.includes("lanSyncBackupDir") && !serialized.includes(relDir),
+                readonly,
+            });
+        } catch (e) {
+            if (this.config) this.config.lanSyncBackupDir = origDir;
+            return JSON.stringify({error: String((e as Error)?.message || e)});
+        } finally {
+            if (this.config) this.config.lanSyncBackupDir = origDir;
+            try {
+                const nreq = getNativeRequire();
+                const f = nreq?.("fs");
+                if (f && absDir) f.rmSync(absDir, {recursive: true, force: true});
+            } catch { /* 忽略 */ }
+        }
+    }
+
     /** 调试/测试：备份密码加密往返、错误密码拒绝、明文密码不写入导出备份 */
     async lanSyncBackupCryptoForTest(password = "test-pass-0499"): Promise<string> {
         const orig = this.config?.lanSyncBackupPassword;
@@ -13641,6 +13716,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 liveStatus: rt.liveStatus,
                 states: rt.states,
                 verboseLog: rt.verboseLog,
+                backup: rt.backup,
             },
             diagnosticsChecks: {
                 hasPullDelay: diagnostics.includes("对端聚合延迟"),
@@ -13650,6 +13726,8 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
                 hasDebugFacilities: diagnostics.includes("调试设施"),
                 hasRequestLimit: diagnostics.includes("MaxRequestKiB"),
                 hasFsWatcher: diagnostics.includes("FSWatcherEnabled"),
+                hasBackupDir: diagnostics.includes("配置备份目录"),
+                hasWritableDir: diagnostics.includes("inWritableDir"),
             },
         });
     }
@@ -17230,6 +17308,15 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         });
         addRow("lanSync", "同步任务", "配置要同步的目录(支持 /data/... 内核路径或系统绝对路径)、对端地址、方向与白/黑名单正则;支持按分钟自动同步、桌面端实时双向触发、暂停/取消/继续;侧边栏「局域网同步」可查看进度并执行计划", lanSyncTaskBtn);
 
+        this.lanSyncBackupDirInput = document.createElement("input");
+        this.lanSyncBackupDirInput.id = "syfe-ls-settings-backup-dir";
+        this.lanSyncBackupDirInput.type = "text";
+        this.lanSyncBackupDirInput.className = "b3-text-field";
+        this.lanSyncBackupDirInput.style.width = "360px";
+        this.lanSyncBackupDirInput.placeholder = "留空 = 浏览器下载；如 backups/lan-sync 或绝对路径";
+        this.lanSyncBackupDirInput.title = "参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP：设置后「导出配置」「导出诊断支持包」直接保存到该目录（自动创建），导入弹窗可一键读取该目录最新配置备份；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份";
+        addRow("lanSync", "配置备份目录", "参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP：留空保持浏览器下载；填写后导出配置与诊断支持包直接保存到该目录（不存在自动创建），导入配置弹窗可一键读取该目录最新一份配置备份；相对路径基于工作空间解析，也可填绝对路径；仅桌面端可写文件，保存设置生效", this.lanSyncBackupDirInput);
+
         const lanBackupWrap = document.createElement("div");
         lanBackupWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center";
         this.lanSyncBackupPasswordInput = document.createElement("input");
@@ -17938,6 +18025,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         }
         if (this.lanSyncMinHomeDiskFreeInput) this.lanSyncMinHomeDiskFreeInput.value = normalizeLanMinHomeDiskFree(this.config.lanSyncMinHomeDiskFree);
         if (this.lanSyncBackupPasswordInput) this.lanSyncBackupPasswordInput.value = String(this.config.lanSyncBackupPassword || "");
+        if (this.lanSyncBackupDirInput) this.lanSyncBackupDirInput.value = String(this.config.lanSyncBackupDir || "");
         if (this.lanSyncAuditEnabledInput) this.lanSyncAuditEnabledInput.checked = this.config.lanSyncAuditEnabled === true;
         if (this.lanSyncAuditFileInput) this.lanSyncAuditFileInput.value = String(this.config.lanSyncAuditFile || "");
         if (this.lanSyncVerboseLogInput) this.lanSyncVerboseLogInput.checked = this.config.lanSyncVerboseLog === true;
@@ -18731,6 +18819,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
             })(),
             lanSyncMinHomeDiskFree: normalizeLanMinHomeDiskFree(this.lanSyncMinHomeDiskFreeInput?.value ?? this.config.lanSyncMinHomeDiskFree),
             lanSyncBackupPassword: String(this.lanSyncBackupPasswordInput?.value ?? this.config.lanSyncBackupPassword ?? ""),
+            lanSyncBackupDir: normalizeLanSyncBackupDirInput(this.lanSyncBackupDirInput?.value ?? this.config.lanSyncBackupDir ?? ""),
             lanSyncAuditEnabled: this.lanSyncAuditEnabledInput?.checked ?? this.config.lanSyncAuditEnabled === true,
             lanSyncAuditFile: String(this.lanSyncAuditFileInput?.value ?? this.config.lanSyncAuditFile ?? "").trim(),
             lanSyncVerboseLog: this.lanSyncVerboseLogInput?.checked ?? this.config.lanSyncVerboseLog === true,

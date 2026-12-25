@@ -322,6 +322,12 @@ function moveIntoPlaceAbs(partAbs: string, destAbs: string, overwrite: boolean, 
     try {
         fs.renameSync(partAbs, destAbs);
     } catch {
+        try {
+            // Windows 只读目标直接 rm 会失败：先清只读属性再删除（参考 Syncthing BasicFilesystem.Remove）
+            const st = fs.statSync(destAbs);
+            const mode = Number(st?.mode) || 0;
+            if ((mode & 0o200) === 0) fs.chmodSync(destAbs, (mode & 0o7777) | 0o600);
+        } catch { /* 目标不存在或无法读取属性 */ }
         try { fs.rmSync(destAbs, {force: true}); } catch { /* 忽略 */ }
         fs.renameSync(partAbs, destAbs);
     }

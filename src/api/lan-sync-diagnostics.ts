@@ -30,6 +30,7 @@ import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {parseLanLinks} from "../utils/lan-links";
 import {listLanTombstones} from "./lan-sync-tombstones";
+import {getNativeRequire} from "../utils/native-require";
 function maskToken(value: string | undefined): string {
     return value ? "(已配置)" : "(空)";
 }
@@ -87,6 +88,8 @@ export async function buildLanSyncDiagnosticsReport(plugin: Plugin & {config: an
         `- 断线重连间隔:${normalizeLanSyncReconnectIntervalSec(config.lanSyncReconnectIntervalSec)} 秒（参考 Syncthing ReconnectIntervalS）`,
         `- 局域网内限速:${config.lanSyncLimitBandwidthInLan === false ? "关闭（局域网/本机地址跳过限速）" : "开启"}（参考 Syncthing LimitBandwidthInLan）`,
         `- 配置备份密码:${String(config.lanSyncBackupPassword || "") ? "已设置（AES-GCM，密码不写入导出备份/诊断）" : "未设置（明文备份）"}（参考 Syncthing Android PREF_BACKUP_PASSWORD）`,
+        `- 配置备份目录:${(() => { const raw = normalizeLanSyncBackupDirInput(config.lanSyncBackupDir); if (!raw) return "未设置（导出走浏览器下载）"; const resolved = resolveLanSyncBackupDir(raw, String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")); return resolved || "无法解析（仅桌面端可用）"; })()}（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）`,
+        `- 只读文件/目录写入兼容:开启（参考 Syncthing inWritableDir / BasicFilesystem.Remove；只读父目录临时放宽并恢复，只读文件覆盖/删除前清只读属性）`,
         `- 后台同步低优先级:${config.lanSyncLowPriority === true ? "开启（后台服务降为最低优先级）" : "关闭"}（参考 Syncthing SetLowPriority）`,
         `- 同步时间显示精确时间:${config.lanSyncShowExactTimes === true ? "开启" : "关闭"}（参考 Syncthing Android PREF_SHOW_EXACT_TIMES）`,
         `- 全局运行条件:${formatLanGlobalRunConditions(config)}`,
@@ -245,8 +248,8 @@ export function serializeLanSyncConfigBackup(plugin: Plugin & {config: any}): {f
     const config = plugin?.config || {};
     const subset: Record<string, any> = {};
     for (const key of Object.keys(config).sort()) {
-        // 备份密码本身绝不写入导出备份（参考 Syncthing Android 导出时密码单独处理，不随配置落盘）
-        if (key === "lanSyncBackupPassword") continue;
+        // 备份密码与备份保存目录属于本机偏好，绝不写入导出备份（导入时保留当前本机设置）
+        if (key === "lanSyncBackupPassword" || key === "lanSyncBackupDir") continue;
         if (LAN_BACKUP_KEY_RE.test(key)) subset[key] = config[key];
     }
     const now = new Date();
@@ -260,6 +263,94 @@ export function serializeLanSyncConfigBackup(plugin: Plugin & {config: any}): {f
         config: subset,
     }, null, 2);
     return {fileName, json};
+}
+
+// ===== 配置备份目录（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP：相对外部存储的备份路径 / 导入导出同路径） =====
+const LAN_BACKUP_FILE_RE = /^siyuan-virtual-tree-lan-sync-backup-\d{8}-\d{6}\.json$/;
+
+/** 规范化设置页输入的备份目录：去首尾空白，限制长度，空串表示不启用（继续走浏览器下载）。 */
+export function normalizeLanSyncBackupDirInput(value: any): string {
+    const raw = String(value ?? "").trim();
+    if (!raw) return "";
+    return raw.length > 1024 ? raw.slice(0, 1024) : raw;
+}
+
+/** 解析配置备份目录：留空返回 null；相对路径基于工作空间解析，绝对路径直接规范化。仅桌面端可解析。 */
+export function resolveLanSyncBackupDir(configured: string, workspaceDir?: string): string | null {
+    const raw = normalizeLanSyncBackupDirInput(configured);
+    if (!raw) return null;
+    try {
+        const req = getNativeRequire();
+        if (!req) return null;
+        const pathMod = req("path");
+        const ws = String(workspaceDir || (globalThis as any)?.siyuan?.config?.system?.workspaceDir || "").trim();
+        if (pathMod.isAbsolute(raw)) return pathMod.normalize(raw);
+        return ws ? pathMod.resolve(ws, raw) : null;
+    } catch {
+        return null;
+    }
+}
+
+/** 把配置备份/支持包写入配置的备份目录（自动创建目录，先写临时文件再替换）；未配置目录返回空串。 */
+export function writeLanSyncBackupFileToDir(configured: string, workspaceDir: string | undefined, fileName: string, content: string | Uint8Array): string {
+    if (!normalizeLanSyncBackupDirInput(configured)) return "";
+    const req = getNativeRequire();
+    if (!req) throw new Error("仅桌面端支持保存备份到本地目录");
+    const dir = resolveLanSyncBackupDir(configured, workspaceDir);
+    if (!dir) throw new Error("配置备份目录无法解析（相对路径需要工作空间目录，或请填写绝对路径）");
+    const pathMod = req("path");
+    const f = req("fs");
+    const safeName = pathMod.basename(String(fileName || ""));
+    if (!safeName || safeName !== String(fileName || "")) throw new Error("备份文件名无效");
+    try {
+        f.mkdirSync(dir, {recursive: true});
+        const target = pathMod.join(dir, safeName);
+        const tmp = `${target}.tmp-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+        try {
+            f.writeFileSync(tmp, content);
+            try {
+                f.renameSync(tmp, target);
+            } catch {
+                // Windows 目标被占用或只读时退化为直接覆盖（先清只读属性）
+                try { f.unlinkSync(tmp); } catch { /* 忽略 */ }
+                try {
+                    const st: any = f.statSync(target);
+                    if ((Number(st.mode) & 0o200) === 0) f.chmodSync(target, (Number(st.mode) & 0o7777) | 0o600);
+                } catch { /* 目标不存在 */ }
+                f.writeFileSync(target, content);
+            }
+        } catch (e) {
+            try { if (f.existsSync(tmp)) f.unlinkSync(tmp); } catch { /* 忽略 */ }
+            throw e;
+        }
+        return target;
+    } catch (e) {
+        throw new Error(`写入配置备份目录失败：${(e as Error)?.message || e}`);
+    }
+}
+
+/** 从配置备份目录读取最新一份明文/加密配置备份（按时间戳文件名倒序）。 */
+export function readLatestLanSyncBackupFromDir(configured: string, workspaceDir?: string): {dir: string; fileName: string; raw: string; size: number} {
+    const req = getNativeRequire();
+    if (!req) throw new Error("仅桌面端支持从备份目录读取配置备份");
+    const dir = resolveLanSyncBackupDir(configured, workspaceDir);
+    if (!dir) throw new Error(normalizeLanSyncBackupDirInput(configured) ? "配置备份目录无法解析（相对路径需要工作空间目录，或请填写绝对路径）" : "未配置配置备份目录");
+    const pathMod = req("path");
+    const f = req("fs");
+    if (!f.existsSync(dir)) throw new Error(`配置备份目录不存在：${dir}`);
+    if (!f.statSync(dir).isDirectory()) throw new Error(`配置备份路径不是目录：${dir}`);
+    const candidates = (f.readdirSync(dir) as string[])
+        .filter(name => LAN_BACKUP_FILE_RE.test(name))
+        .map(name => {
+            let mtimeMs = 0;
+            try { mtimeMs = Number(f.statSync(pathMod.join(dir, name)).mtimeMs) || 0; } catch { /* 忽略 */ }
+            return {name, mtimeMs};
+        })
+        .sort((a, b) => b.name.localeCompare(a.name) || b.mtimeMs - a.mtimeMs);
+    if (!candidates.length) throw new Error(`配置备份目录里还没有配置备份：${dir}`);
+    const fileName = candidates[0].name;
+    const raw = String(f.readFileSync(pathMod.join(dir, fileName), "utf8") || "");
+    return {dir, fileName, raw, size: new TextEncoder().encode(raw).length};
 }
 
 // ===== 配置备份密码加密（参考 Syncthing Android PREF_BACKUP_PASSWORD：导出可加密码，导入凭密码解密） =====
@@ -396,7 +487,7 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
     }
     const patch: Record<string, any> = {};
     for (const [key, value] of Object.entries(cfg)) {
-        if (key === "lanSyncBackupPassword") continue;
+        if (key === "lanSyncBackupPassword" || key === "lanSyncBackupDir") continue;
         if (!LAN_BACKUP_KEY_RE.test(key)) continue;
         if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
         if (value === null || value === undefined || (typeof value === "object")) {
@@ -674,6 +765,11 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         },
         lowPriority: config.lanSyncLowPriority === true,
         showExactTimes: config.lanSyncShowExactTimes === true,
+        backup: {
+            passwordSet: String(config.lanSyncBackupPassword || "") !== "",
+            dir: normalizeLanSyncBackupDirInput(config.lanSyncBackupDir),
+            resolvedDir: resolveLanSyncBackupDir(String(config.lanSyncBackupDir || ""), String((globalThis as any)?.siyuan?.config?.system?.workspaceDir || "")) || "",
+        },
         globalRunConditions: normalizeLanGlobalRunConditions(config),
         linkConditions: runtimeLinkStore.links.filter(l => l.role === "agent" && l.conditions?.enabled === true).map(l => ({
             id: l.id,

@@ -2469,6 +2469,93 @@ export async function lanSyncReferenceEnhancements0507ForTest(): Promise<string>
     });
 }
 
+/** 调试/测试：0.6.508 只读文件/目录写入兼容（Syncthing inWritableDir / BasicFilesystem.Remove） */
+export async function lanSyncReferenceEnhancements0508ForTest(): Promise<string> {
+    const nreq = reqNode();
+    const f = nreq("fs");
+    const pathMod = nreq("path");
+    const os = nreq("os");
+    const dir = f.mkdtempSync(pathMod.join(os.tmpdir(), "syfe-ro-0508-"));
+    try {
+        // 1) 原子写覆盖只读目标
+        const rel = "readonly.txt";
+        const abs = pathMod.join(dir, rel);
+        f.writeFileSync(abs, "old-content");
+        f.chmodSync(abs, 0o444);
+        const modeBefore = f.statSync(abs).mode & 0o777;
+        await nativeSyncFs.write(dir, rel, Buffer.from("new-content").toString("base64"), 1700000000000, {disableFsync: true});
+        const writeContent = f.readFileSync(abs, "utf8");
+        const writeModeAfter = f.statSync(abs).mode & 0o777;
+
+        // 2) 分片断点 + 提交覆盖只读目标
+        const relChunk = "chunk.txt";
+        const chunkAbs = pathMod.join(dir, relChunk);
+        f.writeFileSync(chunkAbs, "chunk-old");
+        f.chmodSync(chunkAbs, 0o444);
+        const chunkBuf = Buffer.from("chunk-new-content");
+        await nativeSyncFs.appendPart!(dir, relChunk, chunkBuf.toString("base64"), 0, chunkBuf.length, 1700000001000);
+        await nativeSyncFs.commitPart!(dir, relChunk, chunkBuf.length, 1700000001000, {disableFsync: true});
+        const chunkContent = f.readFileSync(chunkAbs, "utf8");
+
+        // 3) 重命名替换只读目标
+        const renameSrc = pathMod.join(dir, "rename-src.txt");
+        const renameDst = pathMod.join(dir, "rename-dst.txt");
+        f.writeFileSync(renameSrc, "renamed-content");
+        f.writeFileSync(renameDst, "old-target");
+        f.chmodSync(renameDst, 0o444);
+        lanSyncRenameReplaceSync(f, pathMod, renameSrc, renameDst);
+        const renameContent = f.readFileSync(renameDst, "utf8");
+
+        // 4) 强制删除只读文件
+        const delAbs = pathMod.join(dir, "delete-readonly.txt");
+        f.writeFileSync(delAbs, "delete-me");
+        f.chmodSync(delAbs, 0o444);
+        lanSyncUnlinkForceSync(f, delAbs);
+        const deletedReadonly = !f.existsSync(delAbs);
+
+        const tmpFilesLeft = f.readdirSync(dir).filter((n: string) => /lansync-part|lansync-upload/.test(n));
+
+        // 5) POSIX 只读父目录：临时放宽写入后恢复原权限（Windows 无此目录语义，跳过）
+        let posixParent: any = {real: false, skippedOnWindows: true};
+        if (!syncHostIsWindows()) {
+            const roDir = pathMod.join(dir, "ro-parent");
+            f.mkdirSync(roDir, 0o755);
+            f.writeFileSync(pathMod.join(roDir, "p.txt"), "old");
+            f.chmodSync(roDir, 0o555);
+            const parentModeBefore = f.statSync(roDir).mode & 0o777;
+            await nativeSyncFs.write(roDir, "p.txt", Buffer.from("new").toString("base64"), 1700000002000, {disableFsync: true});
+            const parentModeRestored = (f.statSync(roDir).mode & 0o777) === parentModeBefore;
+            const content = f.readFileSync(pathMod.join(roDir, "p.txt"), "utf8");
+            f.chmodSync(roDir, 0o755);
+            posixParent = {real: true, parentModeBefore: parentModeBefore.toString(8), parentModeRestored, content};
+        }
+
+        return JSON.stringify({
+            platform: String((globalThis as any).process?.platform || ""),
+            modeBefore,
+            writeContent,
+            writeModeAfter,
+            chunkContent,
+            renameContent,
+            deletedReadonly,
+            tmpFilesLeft,
+            posixParent,
+        });
+    } finally {
+        try {
+            const walk = (d: string): void => {
+                for (const e of f.readdirSync(d, {withFileTypes: true})) {
+                    const p = pathMod.join(d, e.name);
+                    try { f.chmodSync(p, 0o700); } catch { /* 忽略 */ }
+                    if (e.isDirectory()) walk(p);
+                }
+            };
+            walk(dir);
+        } catch { /* 忽略 */ }
+        try { f.rmSync(dir, {recursive: true, force: true}); } catch { /* 忽略 */ }
+    }
+}
+
 /**
  * 原生文件系统重命名（不覆盖已有目标）：
  * - 目标不存在：直接 rename，连同父目录按需创建；
@@ -3375,55 +3462,52 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
-            // 参考 Syncthing TraversesSymlink / TestSRConflictReplaceFileByDir：拒绝父级符号链接越界，文件/目录类型冲突先另存本地原条目
-            lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-            await ensureParentDirsAsync(f, pathMod, full);
-            const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
-            let cur = 0;
+            // 参考 Syncthing inWritableDir：只读父目录临时放宽，分片写入/提交结束后恢复原权限
+            const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
             try {
-                cur = ((await withFsTimeout<any>(f.promises.stat(tmp), 20000, rel)).size) || 0;
-            } catch { /* 没有临时文件,从头写 */ }
-            const offset = Number(query.get("offset")) || 0;
-            if (offset !== cur) {
-                // 丢弃本次请求体,但连接可复用;让客户端回到真实偏移继续
-                req.resume();
-                json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
-                return;
-            }
-            checkLanHomeDiskFree(plugin, `接收 ${rel}`);
-            ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", serverDiskMarginBytes(plugin, rootId, abs));
-            const buf = await readBody(req);
-            if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
-            else await withFsTimeout(f.promises.appendFile(tmp, buf), 60000, rel);
-            const after = cur + buf.length;
-            if (after > total) {
-                json(res, 400, {error: "分片长度超出文件总大小"});
-                return;
-            }
-            if (after < total) {
-                json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
-                return;
-            }
-            try {
-                await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
-            } catch (renameErr) {
-                // Windows 目标被占用时 rename 覆盖可能失败:确认分片仍在后删旧文件再 rename
-                let tmpExists = false;
-                try { await f.promises.stat(tmp); tmpExists = true; } catch { /* 分片丢失 */ }
-                if (!tmpExists) throw renameErr;
-                try { await f.promises.unlink(full); } catch { /* 目标不存在 */ }
-                await withFsTimeout(f.promises.rename(tmp, full), 30000, rel);
-            }
-            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                // 参考 Syncthing TraversesSymlink / TestSRConflictReplaceFileByDir：拒绝父级符号链接越界，文件/目录类型冲突先另存本地原条目
+                lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
+                await ensureParentDirsAsync(f, pathMod, full);
+                const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
+                let cur = 0;
                 try {
-                    await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
-                } catch { /* utimes 失败不影响写入 */ }
+                    cur = ((await withFsTimeout<any>(f.promises.stat(tmp), 20000, rel)).size) || 0;
+                } catch { /* 没有临时文件,从头写 */ }
+                const offset = Number(query.get("offset")) || 0;
+                if (offset !== cur) {
+                    // 丢弃本次请求体,但连接可复用;让客户端回到真实偏移继续
+                    req.resume();
+                    json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
+                    return;
+                }
+                checkLanHomeDiskFree(plugin, `接收 ${rel}`);
+                ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", serverDiskMarginBytes(plugin, rootId, abs));
+                const buf = await readBody(req);
+                if (cur === 0) await withFsTimeout(f.promises.writeFile(tmp, buf), 60000, rel);
+                else await withFsTimeout(f.promises.appendFile(tmp, buf), 60000, rel);
+                const after = cur + buf.length;
+                if (after > total) {
+                    json(res, 400, {error: "分片长度超出文件总大小"});
+                    return;
+                }
+                if (after < total) {
+                    json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
+                    return;
+                }
+                await lanSyncRenameReplace(f, pathMod, tmp, full);
+                if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                    try {
+                        await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
+                    } catch { /* utimes 失败不影响写入 */ }
+                }
+                const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
+                touchRootRevision(rootId, true, clientOrigin);
+                detailLog(netTaskId(rootId), "net", "net:write-bin",
+                    `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
+                json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
+            } finally {
+                restoreWritable();
             }
-            const st: any = await withFsTimeout(f.promises.stat(full), 20000, rel);
-            touchRootRevision(rootId, true, clientOrigin);
-            detailLog(netTaskId(rootId), "net", "net:write-bin",
-                `对端二进制分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-            json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
         }
@@ -3457,52 +3541,89 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const f = nreq("fs");
             const pathMod = nreq("path");
             const full = pathMod.join(abs, rel);
-            lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-            ensureParentDirs(f, pathMod, full);
-            const mtimeMs = Number(body.mtimeMs);
-            const hasOffset = body.offset !== undefined && body.offset !== null;
-            if (hasOffset) {
-                // 分片写入:先落到 `<目标>.lansync-upload-<total>-<mtime>` 临时文件,
-                // 全部到齐后 rename 覆盖目标 —— 中途断网不会留下半个“正式文件”。
-                const total = Number(body.total) || 0;
-                if (!Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
-                    json(res, 400, {error: "分片参数无效"});
+            // 参考 Syncthing inWritableDir：只读父目录临时放宽，写入/提交结束后恢复权限
+            const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
+            try {
+                lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
+                ensureParentDirs(f, pathMod, full);
+                const mtimeMs = Number(body.mtimeMs);
+                const hasOffset = body.offset !== undefined && body.offset !== null;
+                if (hasOffset) {
+                    // 分片写入:先落到 `<目标>.lansync-upload-<total>-<mtime>` 临时文件,
+                    // 全部到齐后 rename 覆盖目标 —— 中途断网不会留下半个“正式文件”。
+                    const total = Number(body.total) || 0;
+                    if (!Number.isFinite(total) || total <= 0 || total > MAX_FILE_BYTES) {
+                        json(res, 400, {error: "分片参数无效"});
+                        return;
+                    }
+                    const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
+                    const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
+                    let cur = 0;
+                    try {
+                        cur = f.statSync(tmp).size;
+                    } catch { /* 没有临时文件,从头写 */ }
+                    const offset = Number(body.offset) || 0;
+                    if (offset !== cur) {
+                        // 客户端与服务端进度不一致:把真实偏移回给客户端,让它从断点继续
+                        json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
+                        return;
+                    }
+                    // 写盘前先确认对端磁盘空间,别把服务端磁盘写满（按接收任务的 MinDiskFree 配置，含百分比/自定义值）
+                    ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", writeDiskMargin);
+                    const buf = Buffer.from(String(body.data || ""), "base64");
+                    if (cur === 0) f.writeFileSync(tmp, buf);
+                    else f.appendFileSync(tmp, buf);
+                    const after = cur + buf.length;
+                    if (after > total) {
+                        json(res, 400, {error: "分片长度超出文件总大小"});
+                        return;
+                    }
+                    if (after < total) {
+                        json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
+                        return;
+                    }
+                    if (!disableFsync) fsyncNativeFileSync(f, tmp);
+                    lanSyncRenameReplaceSync(f, pathMod, tmp, full);
+                    if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                        try {
+                            f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                        } catch { /* utimes 失败不影响写入 */ }
+                    }
+                    const st = f.statSync(full);
+                    touchRootRevision(String(body.rootId || ""), true, clientOrigin);
+                    detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
+                        `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
+                    json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
                     return;
                 }
-                const mtimeKey = Number.isFinite(mtimeMs) && mtimeMs > 0 ? Math.round(mtimeMs) : 0;
-                const tmp = `${full}.lansync-upload-${total}-${mtimeKey}`;
-                let cur = 0;
-                try {
-                    cur = f.statSync(tmp).size;
-                } catch { /* 没有临时文件,从头写 */ }
-                const offset = Number(body.offset) || 0;
-                if (offset !== cur) {
-                    // 客户端与服务端进度不一致:把真实偏移回给客户端,让它从断点继续
-                    json(res, 200, {ok: true, resync: true, offset: cur, size: cur, mtimeMs: 0, done: false});
-                    return;
-                }
-                // 写盘前先确认对端磁盘空间,别把服务端磁盘写满（按接收任务的 MinDiskFree 配置，含百分比/自定义值）
-                ensureDiskSpace(pathMod.dirname(full), Math.max(0, total - cur), "同步目录所在磁盘", writeDiskMargin);
                 const buf = Buffer.from(String(body.data || ""), "base64");
-                if (cur === 0) f.writeFileSync(tmp, buf);
-                else f.appendFileSync(tmp, buf);
-                const after = cur + buf.length;
-                if (after > total) {
-                    json(res, 400, {error: "分片长度超出文件总大小"});
-                    return;
-                }
-                if (after < total) {
-                    json(res, 200, {ok: true, offset: after, size: after, mtimeMs: 0, done: false});
-                    return;
-                }
-                if (!disableFsync) fsyncNativeFileSync(f, tmp);
+                ensureDiskSpace(pathMod.dirname(full), buf.length, "同步目录所在磁盘", writeDiskMargin);
+                // Syncthing 式原子写:先写同目录临时文件(沿用协议跳过扫描的 .lansync-part- 前缀),
+                // 再 rename 覆盖;Windows 目标被占用时退化为直接覆盖,任何失败都清理临时文件。
+                const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
                 try {
-                    f.renameSync(tmp, full);
-                } catch (renameErr) {
-                    if (!f.existsSync(tmp)) throw renameErr;
-                    try { f.unlinkSync(full); } catch { /* 目标不存在 */ }
-                    f.renameSync(tmp, full);
+                    f.writeFileSync(atomicTmp, buf);
+                    if (!disableFsync) fsyncNativeFileSync(f, atomicTmp);
+                    if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                        try {
+                            f.utimesSync(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
+                        } catch { /* 忽略 */ }
+                    }
+                    try {
+                        lanSyncRenameReplaceSync(f, pathMod, atomicTmp, full);
+                    } catch (renameErr) {
+                        try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                        // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
+                        try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
+                        lanSyncClearReadonlyBitSync(f, full);
+                        f.writeFileSync(full, buf);
+                        if (!disableFsync) fsyncNativeFileSync(f, full);
+                    }
+                } catch (writeErr) {
+                    try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
+                    throw writeErr;
                 }
+                // 对齐对端的 mtime,后续三方比对的基线才有稳定参照
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
                         f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
@@ -3511,47 +3632,11 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                 const st = f.statSync(full);
                 touchRootRevision(String(body.rootId || ""), true, clientOrigin);
                 detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
-                    `对端分片写完成 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
+                    `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
                 json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
-                return;
+            } finally {
+                restoreWritable();
             }
-            const buf = Buffer.from(String(body.data || ""), "base64");
-            ensureDiskSpace(pathMod.dirname(full), buf.length, "同步目录所在磁盘", writeDiskMargin);
-            // Syncthing 式原子写:先写同目录临时文件(沿用协议跳过扫描的 .lansync-part- 前缀),
-            // 再 rename 覆盖;Windows 目标被占用时退化为直接覆盖,任何失败都清理临时文件。
-            const atomicTmp = `${full}.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-            try {
-                f.writeFileSync(atomicTmp, buf);
-                if (!disableFsync) fsyncNativeFileSync(f, atomicTmp);
-                if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
-                    try {
-                        f.utimesSync(atomicTmp, new Date(mtimeMs), new Date(mtimeMs));
-                    } catch { /* 忽略 */ }
-                }
-                try {
-                    f.renameSync(atomicTmp, full);
-                } catch (renameErr) {
-                    try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
-                    // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
-                    try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
-                    f.writeFileSync(full, buf);
-                    if (!disableFsync) fsyncNativeFileSync(f, full);
-                }
-            } catch (writeErr) {
-                try { f.unlinkSync(atomicTmp); } catch { /* 忽略 */ }
-                throw writeErr;
-            }
-            // 对齐对端的 mtime,后续三方比对的基线才有稳定参照
-            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
-                try {
-                    f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
-                } catch { /* utimes 失败不影响写入 */ }
-            }
-            const st = f.statSync(full);
-            touchRootRevision(String(body.rootId || ""), true, clientOrigin);
-            detailLog(netTaskId(String(body.rootId || "")), "net", "net:write",
-                `对端整文件写入 ${(st.size / 1024).toFixed(1)}KB`, {rel, data: {字节: st.size}});
-            json(res, 200, {ok: true, done: true, size: st.size, mtimeMs: st.mtimeMs});
         } catch (e) {
             json(res, 500, {error: String((e as Error)?.message || e)});
         }
@@ -3598,12 +3683,18 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const full = pathMod.join(abs, rel);
             // 参考 Syncthing TestDeleteBehindSymlink：父级经过符号链接时拒绝删除，避免删到共享根外
             lanSyncGuardNativePathParents(abs, rel, f, pathMod);
-            // 同步删除进插件回收站（不物理删除，可一键恢复）
-            let isDir = false;
+            // 参考 Syncthing inWritableDir：只读父目录临时放宽，删除进回收站结束后恢复
+            const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
             try {
-                isDir = f.statSync(full).isDirectory();
-            } catch { /* 已不存在，交给 deleteToTrash 报错 */ }
-            await deleteToTrash(full, isDir, {forcePluginTrash: true});
+                // 同步删除进插件回收站（不物理删除，可一键恢复）
+                let isDir = false;
+                try {
+                    isDir = f.statSync(full).isDirectory();
+                } catch { /* 已不存在，交给 deleteToTrash 报错 */ }
+                await deleteToTrash(full, isDir, {forcePluginTrash: true});
+            } finally {
+                restoreWritable();
+            }
             touchRootRevision(String(body.rootId || ""), true, clientOrigin);
             json(res, 200, {ok: true});
         } catch (e) {
@@ -3631,7 +3722,15 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
             const toAbs = pathMod.join(abs, toRel);
             lanSyncGuardNativePathParents(abs, fromRel, f, pathMod);
             lanSyncGuardNativePathParents(abs, toRel, f, pathMod);
-            await renameNativeFile(f, pathMod, fromAbs, toAbs);
+            // 参考 Syncthing inWritableDir：源/目标父目录只读时临时放宽，改名结束恢复
+            const restoreFrom = lanSyncBeginWritableParent(f, pathMod, fromAbs);
+            const restoreTo = lanSyncBeginWritableParent(f, pathMod, toAbs);
+            try {
+                await renameNativeFile(f, pathMod, fromAbs, toAbs);
+            } finally {
+                restoreTo();
+                restoreFrom();
+            }
             const st: any = await f.promises.stat(toAbs);
             touchRootRevision(rootId, true, clientOrigin);
             detailLog(netTaskId(rootId), "net", "net:rename",
@@ -3718,17 +3817,24 @@ async function handleRequest(plugin: Plugin, req: any, res: any): Promise<void> 
                         const f = nreq("fs");
                         const pathMod = nreq("path");
                         const full = pathMod.join(abs, rel);
-                        lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
-                        ensureParentDirs(f, pathMod, full);
-                        const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
+                        // 参考 Syncthing inWritableDir：协作合并落盘遇到只读父目录/目标时临时放宽并恢复
+                        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
                         try {
-                            f.writeFileSync(tmp, result.text, "utf8");
-                            f.renameSync(tmp, full);
-                        } catch {
-                            try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
-                            // 目标若是符号链接，先移除链接本身再写，避免写穿到任务根外
-                            try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
-                            f.writeFileSync(full, result.text, "utf8");
+                            lanSyncPrepareNativeWritePath(abs, rel, f, pathMod);
+                            ensureParentDirs(f, pathMod, full);
+                            const tmp = `${full}.lan-collab-${Date.now().toString(36)}.tmp`;
+                            try {
+                                f.writeFileSync(tmp, result.text, "utf8");
+                                lanSyncRenameReplaceSync(f, pathMod, tmp, full);
+                            } catch {
+                                try { f.unlinkSync?.(tmp); } catch { /* 忽略 */ }
+                                // 目标若是符号链接，先移除链接本身再写，避免写穿到任务根外
+                                try { if (f.lstatSync(full).isSymbolicLink()) f.unlinkSync(full); } catch { /* 忽略 */ }
+                                lanSyncClearReadonlyBitSync(f, full);
+                                f.writeFileSync(full, result.text, "utf8");
+                            }
+                        } finally {
+                            restoreWritable();
                         }
                         touchRootRevision(rootId, true, clientOrigin);
                     } catch (e) {
@@ -5422,6 +5528,143 @@ async function retryFsRead<T>(rel: string, fn: () => Promise<T>): Promise<T> {
     }
 }
 
+// ===== 只读文件/目录写入兼容（参考 Syncthing model.inWritableDir / BasicFilesystem.Remove） =====
+// Syncthing 覆盖/删除/重命名前会临时放宽只读父目录权限并在结束时恢复；Windows 删只读文件时先清只读属性再重试。
+// 这里集中给同步写盘、分片提交、回收站删除、服务端 /write、/write-bin、/delete、/rename 与本机冲突副本搬移使用。
+function lanSyncIsPermError(e: any): boolean {
+    const code = String(e?.code || "");
+    return code === "EPERM" || code === "EACCES";
+}
+
+function lanSyncClearReadonlyBitSync(f: any, abs: string): void {
+    try {
+        const st: any = f.statSync(abs);
+        const mode = Number(st?.mode) || 0;
+        if ((mode & 0o200) === 0) f.chmodSync(abs, (mode & 0o7777) | 0o600);
+    } catch { /* 目标不存在或无法读取属性：交给原操作报错 */ }
+}
+
+function lanSyncUnlinkForceSync(f: any, abs: string): void {
+    try {
+        f.unlinkSync(abs);
+        return;
+    } catch (e) {
+        if (!lanSyncIsPermError(e)) throw e;
+    }
+    lanSyncClearReadonlyBitSync(f, abs);
+    f.unlinkSync(abs);
+}
+
+async function lanSyncUnlinkForce(f: any, abs: string): Promise<void> {
+    try {
+        await f.promises.unlink(abs);
+        return;
+    } catch (e) {
+        if (!lanSyncIsPermError(e)) throw e;
+    }
+    lanSyncClearReadonlyBitSync(f, abs);
+    await f.promises.unlink(abs);
+}
+
+/** 找到 targetAbs 最近的已存在父目录；POSIX 下缺 owner 写位时临时 chmod +0o700，返回幂等恢复函数。 */
+function lanSyncBeginWritableParent(f: any, pathMod: any, targetAbs: string): () => void {
+    let restore: {dir: string; mode: number} | null = null;
+    // Windows 目录没有 POSIX 写位语义（只读属性主要针对文件本身），不 chmod 目录，避免误改目录属性。
+    if (!syncHostIsWindows()) {
+        try {
+            let dir = pathMod.dirname(targetAbs);
+            while (dir && dir !== pathMod.dirname(dir) && !f.existsSync(dir)) dir = pathMod.dirname(dir);
+            if (dir && f.existsSync(dir)) {
+                const st: any = f.statSync(dir);
+                if (st.isDirectory()) {
+                    const mode = (Number(st.mode) || 0) & 0o7777;
+                    if ((mode & 0o200) === 0) {
+                        f.chmodSync(dir, mode | 0o700);
+                        restore = {dir, mode};
+                    }
+                }
+            }
+        } catch { /* 无法获取/修改父目录权限时按原样执行，让业务错误正常抛出 */ }
+    }
+    let restored = false;
+    return () => {
+        if (restored || !restore) return;
+        restored = true;
+        try { f.chmodSync(restore.dir, restore.mode); } catch { /* 恢复失败不影响业务结果 */ }
+    };
+}
+
+function lanSyncWithWritableParentSync<T>(f: any, pathMod: any, targetAbs: string, fn: () => T): T {
+    const restore = lanSyncBeginWritableParent(f, pathMod, targetAbs);
+    try {
+        const r: any = fn();
+        if (r && typeof r.then === "function") {
+            return Promise.resolve(r).then(
+                (v: any) => { restore(); return v; },
+                (e: any) => { restore(); throw e; },
+            ) as unknown as T;
+        }
+        restore();
+        return r as T;
+    } catch (e) {
+        restore();
+        throw e;
+    }
+}
+
+/** 重命名/原子替换到目标：目标只读或被占用时清只读属性、必要时删旧目标后重试；父目录只读时临时放宽并恢复。 */
+async function lanSyncRenameReplace(f: any, pathMod: any, fromAbs: string, toAbs: string): Promise<void> {
+    await lanSyncWithWritableParentSync(f, pathMod, toAbs, async () => {
+        try {
+            await withFsTimeout(f.promises.rename(fromAbs, toAbs), 30000, toAbs);
+            return;
+        } catch (e) {
+            if (!lanSyncIsPermError(e)) throw e;
+        }
+        lanSyncClearReadonlyBitSync(f, toAbs);
+        try {
+            await withFsTimeout(f.promises.rename(fromAbs, toAbs), 30000, toAbs);
+            return;
+        } catch (e2) {
+            if (!lanSyncIsPermError(e2)) throw e2;
+        }
+        let srcExists = false;
+        try { await f.promises.stat(fromAbs); srcExists = true; } catch { /* 源临时文件已被移走 */ }
+        if (!srcExists) throw new Error(`源临时文件不存在：${fromAbs}`);
+        if (f.existsSync(toAbs)) {
+            try {
+                try { await f.promises.unlink(toAbs); } catch (e3) { if (!lanSyncIsPermError(e3)) throw e3; lanSyncClearReadonlyBitSync(f, toAbs); await f.promises.unlink(toAbs); }
+            } catch (e3) {
+                if (!lanSyncIsPermError(e3)) throw e3;
+            }
+        }
+        await withFsTimeout(f.promises.rename(fromAbs, toAbs), 30000, toAbs);
+    });
+}
+
+function lanSyncRenameReplaceSync(f: any, pathMod: any, fromAbs: string, toAbs: string): void {
+    lanSyncWithWritableParentSync(f, pathMod, toAbs, () => {
+        try {
+            f.renameSync(fromAbs, toAbs);
+            return;
+        } catch (e) {
+            if (!lanSyncIsPermError(e)) throw e;
+        }
+        lanSyncClearReadonlyBitSync(f, toAbs);
+        try {
+            f.renameSync(fromAbs, toAbs);
+            return;
+        } catch (e2) {
+            if (!lanSyncIsPermError(e2)) throw e2;
+        }
+        if (!f.existsSync(fromAbs)) throw new Error(`源临时文件不存在：${fromAbs}`);
+        if (f.existsSync(toAbs)) {
+            try { lanSyncUnlinkForceSync(f, toAbs); } catch (e3) { if (!lanSyncIsPermError(e3)) throw e3; }
+        }
+        f.renameSync(fromAbs, toAbs);
+    });
+}
+
 /** 原生文件写盘后强制刷盘（参考 Syncthing 默认 fsync；失败向上抛出，由调用方保留旧文件/断点）。 */
 function fsyncNativeFileSync(f: any, abs: string): void {
     let fd = -1;
@@ -5505,46 +5748,52 @@ const nativeSyncFs: SyncFs = {
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
-        lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-        await ensureParentDirsAsync(f, pathMod, full);
-        const buf = Buffer.from(dataBase64, "base64");
-        const disableFsync = opts?.disableFsync === true;
-        // 对齐 Syncthing 原子写：先写同目录临时文件（.lansync-part- 前缀会被扫描跳过），
-        // fsync 后改 mtime 再 rename 覆盖正式文件，避免写到一半崩溃/断网留下半截文档。
-        const tmp = full + `.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
-        const writeFull = async (target: string): Promise<void> => {
-            const handle: any = await withFsTimeout(f.promises.open(target, "w"), 20000, rel);
-            try {
-                await withFsTimeout(handle.writeFile(buf), 120000, rel);
-                if (!disableFsync) await withFsTimeout(handle.sync(), 60000, rel);
-            } finally {
-                try { await handle.close(); } catch { /* 忽略 */ }
-            }
-        };
+        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
-            await writeFull(tmp);
-            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+            lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
+            await ensureParentDirsAsync(f, pathMod, full);
+            const buf = Buffer.from(dataBase64, "base64");
+            const disableFsync = opts?.disableFsync === true;
+            // 对齐 Syncthing 原子写：先写同目录临时文件（.lansync-part- 前缀会被扫描跳过），
+            // fsync 后改 mtime 再 rename 覆盖正式文件，避免写到一半崩溃/断网留下半截文档。
+            const tmp = full + `.lansync-part-atomic-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+            const writeFull = async (target: string): Promise<void> => {
+                const handle: any = await withFsTimeout(f.promises.open(target, "w"), 20000, rel);
                 try {
-                    await f.promises.utimes(tmp, new Date(mtimeMs), new Date(mtimeMs));
-                } catch { /* 忽略 */ }
-            }
+                    await withFsTimeout(handle.writeFile(buf), 120000, rel);
+                    if (!disableFsync) await withFsTimeout(handle.sync(), 60000, rel);
+                } finally {
+                    try { await handle.close(); } catch { /* 忽略 */ }
+                }
+            };
             try {
-                await f.promises.rename(tmp, full);
-            } catch (renameErr) {
-                // Windows 上目标被其他进程占用时 rename 覆盖可能失败：退化为直接覆盖写，保证同步不中断
-                try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
-                // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
-                try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
-                await writeFull(full);
+                await writeFull(tmp);
                 if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
                     try {
-                        await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
+                        await f.promises.utimes(tmp, new Date(mtimeMs), new Date(mtimeMs));
                     } catch { /* 忽略 */ }
                 }
+                try {
+                    await lanSyncRenameReplace(f, pathMod, tmp, full);
+                } catch (renameErr) {
+                    // Windows 上目标被其他进程占用时 rename 覆盖可能失败：退化为直接覆盖写，保证同步不中断
+                    try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
+                    // 目标若是符号链接，先移除链接本身再直接写，避免写穿到任务根外
+                    try { if ((await f.promises.lstat(full)).isSymbolicLink()) await f.promises.unlink(full); } catch { /* 忽略 */ }
+                    lanSyncClearReadonlyBitSync(f, full);
+                    await writeFull(full);
+                    if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                        try {
+                            await f.promises.utimes(full, new Date(mtimeMs), new Date(mtimeMs));
+                        } catch { /* 忽略 */ }
+                    }
+                }
+            } catch (e) {
+                try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
+                throw e;
             }
-        } catch (e) {
-            try { await f.promises.unlink(tmp); } catch { /* 忽略 */ }
-            throw e;
+        } finally {
+            restoreWritable();
         }
     },
     async stat(root: string, rel: string): Promise<FileMeta | null> {
@@ -5565,21 +5814,36 @@ const nativeSyncFs: SyncFs = {
         const full = pathMod.join(root, rel);
         // 参考 Syncthing TestDeleteBehindSymlink：父级经过符号链接时不删除任务根外文件
         lanSyncGuardNativePathParents(root, rel, f, pathMod);
-        // 同步删除一律进插件回收站:同步是程序行为,文件必须可找回,
-        // 也不能落进系统回收站被用户当垃圾清掉。
-        let isDir = false;
+        // 参考 Syncthing inWritableDir：只读父目录临时放宽，删除结束恢复权限
+        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
-            isDir = f.statSync(full).isDirectory();
-        } catch { /* 已不存在,交给 deleteToTrash 报错 */ }
-        await deleteToTrash(full, isDir, {forcePluginTrash: true});
+            // 同步删除一律进插件回收站:同步是程序行为,文件必须可找回,
+            // 也不能落进系统回收站被用户当垃圾清掉。
+            let isDir = false;
+            try {
+                isDir = f.statSync(full).isDirectory();
+            } catch { /* 已不存在,交给 deleteToTrash 报错 */ }
+            await deleteToTrash(full, isDir, {forcePluginTrash: true});
+        } finally {
+            restoreWritable();
+        }
     },
     async rename(root: string, fromRel: string, toRel: string): Promise<void> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
+        const fromAbs = pathMod.join(root, fromRel);
+        const toAbs = pathMod.join(root, toRel);
         lanSyncGuardNativePathParents(root, fromRel, f, pathMod);
         lanSyncGuardNativePathParents(root, toRel, f, pathMod);
-        await renameNativeFile(f, pathMod, pathMod.join(root, fromRel), pathMod.join(root, toRel));
+        const restoreFrom = lanSyncBeginWritableParent(f, pathMod, fromAbs);
+        const restoreTo = lanSyncBeginWritableParent(f, pathMod, toAbs);
+        try {
+            await renameNativeFile(f, pathMod, fromAbs, toAbs);
+        } finally {
+            restoreTo();
+            restoreFrom();
+        }
     },
     async readRange(root: string, rel: string, offset: number, length: number): Promise<{dataBase64: string; size: number; total: number}> {
         const nreq = reqNode();
@@ -5625,61 +5889,63 @@ const nativeSyncFs: SyncFs = {
         const pathMod = nreq("path");
         lanSyncGuardNativePathParents(root, rel, f, pathMod);
         const p = partPathFor(root, rel, total, mtimeMs);
-        const buf = Buffer.from(dataBase64, "base64");
-        let cur = 0;
+        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, p);
         try {
-            cur = f.statSync(p).size;
-        } catch { /* 新断点 */ }
-        if (cur !== offset) {
-            // 断点比客户端认为的长:截断到 offset 后继续;
-            // 比客户端短(文件被删/回滚):直接返回磁盘进度,让调用方回到该偏移重读
-            if (offset > cur) return cur;
+            const buf = Buffer.from(dataBase64, "base64");
+            let cur = 0;
             try {
-                f.truncateSync(p, offset);
-            } catch { /* 文件不存在,下面按 0 处理 */ }
+                cur = f.statSync(p).size;
+            } catch { /* 新断点 */ }
+            if (cur !== offset) {
+                // 断点比客户端认为的长:截断到 offset 后继续;
+                // 比客户端短(文件被删/回滚):直接返回磁盘进度,让调用方回到该偏移重读
+                if (offset > cur) return cur;
+                try {
+                    f.truncateSync(p, offset);
+                } catch { /* 文件不存在,下面按 0 处理 */ }
+            }
+            if (offset === 0) f.writeFileSync(p, buf);
+            else f.appendFileSync(p, buf);
+            return offset + buf.length;
+        } finally {
+            restoreWritable();
         }
-        if (offset === 0) f.writeFileSync(p, buf);
-        else f.appendFileSync(p, buf);
-        return offset + buf.length;
     },
     async commitPart(root: string, rel: string, total: number, mtimeMs: number, opts?: SyncWriteOptions): Promise<FileMeta> {
         const nreq = reqNode();
         const f = nreq("fs");
         const pathMod = nreq("path");
         const full = pathMod.join(root, rel);
-        lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
-        const p = partPathFor(root, rel, total, mtimeMs);
-        if (opts?.disableFsync !== true) fsyncNativeFileSync(f, p);
-        // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
-        // 仅当目标被占用/平台不支持覆盖时才删旧文件再 rename，且先确认分片仍在，避免误删正式文件。
+        const restoreWritable = lanSyncBeginWritableParent(f, pathMod, full);
         try {
-            f.renameSync(p, full);
-        } catch (renameErr) {
-            if (!f.existsSync(p)) throw renameErr;
+            lanSyncPrepareNativeWritePath(root, rel, f, pathMod);
+            const p = partPathFor(root, rel, total, mtimeMs);
+            if (opts?.disableFsync !== true) fsyncNativeFileSync(f, p);
+            // 对齐 Syncthing 原子替换：先直接 rename 覆盖（同盘原子替换，目标始终可见）；
+            // 目标只读/被占用时先清只读属性、确认分片仍在再删旧文件重试；POSIX 只读父目录临时放宽并在结束后恢复。
+            lanSyncRenameReplaceSync(f, pathMod, p, full);
+            // 清掉同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
             try {
-                f.unlinkSync(full);
-            } catch { /* 目标不存在 */ }
-            f.renameSync(p, full);
-        }
-        // 清掉同目标的历史断点(源文件改过导致 total/mtime 变了,旧断点已无意义)
-        try {
-            const dir = pathMod.dirname(full);
-            const base = pathMod.basename(full) + ".lansync-part-";
-            for (const name of f.readdirSync(dir)) {
-                if (String(name).startsWith(base) && pathMod.join(dir, String(name)) !== p) {
-                    try {
-                        f.unlinkSync(pathMod.join(dir, String(name)));
-                    } catch { /* 忽略 */ }
+                const dir = pathMod.dirname(full);
+                const base = pathMod.basename(full) + ".lansync-part-";
+                for (const name of f.readdirSync(dir)) {
+                    if (String(name).startsWith(base) && pathMod.join(dir, String(name)) !== p) {
+                        try {
+                            lanSyncUnlinkForceSync(f, pathMod.join(dir, String(name)));
+                        } catch { /* 忽略 */ }
+                    }
                 }
+            } catch { /* 清理失败不影响同步 */ }
+            if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
+                try {
+                    f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
+                } catch { /* 忽略 */ }
             }
-        } catch { /* 清理失败不影响同步 */ }
-        if (Number.isFinite(mtimeMs) && mtimeMs > 0) {
-            try {
-                f.utimesSync(full, new Date(mtimeMs), new Date(mtimeMs));
-            } catch { /* 忽略 */ }
+            const st = f.statSync(full);
+            return {size: st.size, mtimeMs: st.mtimeMs};
+        } finally {
+            restoreWritable();
         }
-        const st = f.statSync(full);
-        return {size: st.size, mtimeMs: st.mtimeMs};
     },
     async dropPart(root: string, rel: string, total: number, mtimeMs: number): Promise<void> {
         const nreq = reqNode();

@@ -383,6 +383,8 @@ export interface EditorConfig {
     lanSyncMaxConcurrentIncomingMb?: number;
     /** 配置备份密码（参考 Syncthing Android PREF_BACKUP_PASSWORD；留空 = 导出明文 JSON；非空 = AES-GCM 加密，不写入导出备份） */
     lanSyncBackupPassword?: string;
+    /** 配置备份目录（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP；留空 = 浏览器下载；相对路径基于工作空间解析，也可填绝对路径；不写入导出备份） */
+    lanSyncBackupDir?: string;
     /** 同步服务端监听地址（参考 Syncthing ListenAddresses；默认 0.0.0.0 全部网卡，也可填 127.0.0.1 或指定网卡 IP） */
     lanSyncListenHost?: string;
     /** 始终视为局域网的网段（参考 Syncthing AlwaysLocalNets；IP/CIDR 逗号或换行分隔，匹配地址在关闭「局域网内同样限速」时跳过限速） */
@@ -1015,6 +1017,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
     lanSyncReconnectIntervalSec: 5,  // 隧道/连接重连间隔秒（参考 Syncthing ReconnectIntervalS；保留现有 5 秒默认）
     lanSyncMaxConcurrentIncomingMb: 0, // 服务端并发入站请求上限 MB（0 = 默认 256MB；-1 = 不限）
     lanSyncBackupPassword: "",       // 配置备份加密密码（可选；不写入导出备份）
+    lanSyncBackupDir: "",            // 配置备份目录（可选；留空 = 浏览器下载；参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）
     lanSyncListenHost: "0.0.0.0",     // 服务端监听地址（参考 Syncthing ListenAddresses；0.0.0.0 = 全部网卡）
     lanSyncAlwaysLocalNets: "",      // 始终视为局域网的网段（参考 Syncthing AlwaysLocalNets；IP/CIDR 列表）
     lanSyncMinHomeDiskFree: "",      // 工作空间最小磁盘余量（参考 Syncthing MinHomeDiskFree；留空 = 关闭）

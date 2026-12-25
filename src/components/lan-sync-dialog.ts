@@ -1381,9 +1381,27 @@ function triggerLanBlobDownload(blob: Blob, fileName: string): void {
     }, 10_000);
 }
 
-/** 导出局域网同步配置为 JSON 备份文件（任务、共享根、令牌、连接方式与全局局域网开关；不含其它插件设置）。 */
+function lanConfiguredBackupDir(plugin: any): string {
+    try {
+        return typeof plugin?.lanSyncBackupDirResolved === "function" ? String(plugin.lanSyncBackupDirResolved() || "") : "";
+    } catch {
+        return "";
+    }
+}
+
+function saveLanSyncBackupToConfiguredDir(plugin: any, fileName: string, content: string | Uint8Array): string {
+    if (!lanConfiguredBackupDir(plugin)) return "";
+    if (typeof plugin?.lanSyncSaveBackupFile !== "function") return "";
+    const saved = plugin.lanSyncSaveBackupFile(fileName, content);
+    return saved ? String(saved) : "";
+}
+
+/** 导出局域网同步配置为 JSON 备份文件（任务、共享根、令牌、连接方式与全局局域网开关；不含其它插件设置）。
+ *  填写「配置备份目录」时直接保存到该目录并返回完整路径，留空则走浏览器下载并返回文件名。 */
 export function downloadLanSyncConfigBackup(plugin: any): string {
     const {fileName, json} = serializeLanSyncConfigBackup(plugin);
+    const savedPath = saveLanSyncBackupToConfiguredDir(plugin, fileName, json);
+    if (savedPath) return savedPath;
     triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
     return fileName;
 }
@@ -1405,13 +1423,20 @@ export async function downloadLanSyncConfigBackupWithPassword(plugin: any, passw
         json = await encryptLanSyncConfigBackup(plain, pass);
     }
     if (!fileName || !json) throw new Error("生成加密配置备份失败");
+    const savedPath = saveLanSyncBackupToConfiguredDir(plugin, fileName, json);
+    if (savedPath) return savedPath;
     triggerLanBlobDownload(new Blob([json], {type: "application/json;charset=utf-8"}), fileName);
     return fileName;
 }
 
-/** 生成并下载诊断支持包 zip（脱敏配置 + 诊断报告 + 运行态，不含令牌明文）。 */
+/** 生成并下载诊断支持包 zip（脱敏配置 + 诊断报告 + 运行态，不含令牌明文）；填写备份目录时保存到该目录。 */
 export async function downloadLanSyncSupportBundle(plugin: any): Promise<string> {
     const bundle = await buildLanSyncSupportBundle(plugin);
+    if (lanConfiguredBackupDir(plugin)) {
+        const bytes = await bundle.zip.generateAsync({type: "uint8array", compression: "DEFLATE"});
+        const savedPath = saveLanSyncBackupToConfiguredDir(plugin, bundle.fileName, bytes);
+        if (savedPath) return savedPath;
+    }
     const blob = await bundle.zip.generateAsync({type: "blob", compression: "DEFLATE"});
     triggerLanBlobDownload(blob, bundle.fileName);
     return bundle.fileName;
@@ -1424,10 +1449,11 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
         width: "780px",
         height: "580px",
         content: `<div class="syfe-gitrepo" style="height:100%;display:flex;flex-direction:column;gap:10px">
-            <div class="syfe-gitrepo__hint">选择或粘贴由「导出配置」生成的 JSON 备份。导入只覆盖备份中包含的局域网同步字段（任务、共享根、令牌、连接方式与全局开关），不会改动其它插件设置；若备份已加密，请在下方输入导出时设置的备份密码。导入确认后立即应用并刷新设置页显示。</div>
+            <div class="syfe-gitrepo__hint">选择或粘贴由「导出配置」生成的 JSON 备份；若设置页填写了「配置备份目录」，也可一键读取该目录最新一份备份。导入只覆盖备份中包含的局域网同步字段（任务、共享根、令牌、连接方式与全局开关），不会改动其它插件设置；若备份已加密，请在下方输入导出时设置的备份密码。导入确认后立即应用并刷新设置页显示。</div>
             <div class="fn__flex" style="gap:8px;align-items:center">
                 <input type="file" id="syfe-ls-import-file" accept=".json,application/json" style="display:none" />
                 <button class="b3-button b3-button--outline" id="syfe-ls-import-pick" type="button">选择备份文件…</button>
+                <button class="b3-button b3-button--outline" id="syfe-ls-import-from-dir" type="button">读取备份目录最新</button>
                 <span class="syfe-gitrepo__hint" id="syfe-ls-import-file-name">未选择文件</span>
             </div>
             <div class="fn__flex" style="gap:8px;align-items:center">
@@ -1450,8 +1476,32 @@ export function openLanSyncImportDialog(plugin: any): Dialog {
     const passwordInput = q("#syfe-ls-import-password") as HTMLInputElement;
     const statusEl = q("#syfe-ls-import-status");
     const applyBtn = q("#syfe-ls-import-apply") as HTMLButtonElement;
+    const fromDirBtn = q("#syfe-ls-import-from-dir") as HTMLButtonElement;
+    const configuredDir = lanConfiguredBackupDir(plugin);
+    if (configuredDir) {
+        fromDirBtn.title = `从 ${configuredDir} 读取最新一份配置备份`;
+    } else {
+        fromDirBtn.disabled = true;
+        fromDirBtn.title = "在设置页填写「配置备份目录」后可一键读取该目录最新配置备份（参考 Syncthing Android PREF_BACKUP_REL_PATH_TO_ZIP）";
+    }
 
     q("#syfe-ls-import-pick").addEventListener("click", () => fileInput.click());
+    fromDirBtn.addEventListener("click", () => {
+        try {
+            if (typeof plugin?.lanSyncReadLatestConfigBackup !== "function") throw new Error("当前环境不支持读取备份目录");
+            const parsed = JSON.parse(String(plugin.lanSyncReadLatestConfigBackup() || "{}"));
+            const raw = String(parsed.raw || "");
+            if (!raw) throw new Error("最新备份文件为空");
+            textarea.value = raw;
+            const sizeKb = Math.max(1, Math.round(Number(parsed.size || 0) / 1024));
+            fileLabel.textContent = `${parsed.fileName || "最新备份"}（${sizeKb} KB）`;
+            statusEl.textContent = `已读取备份目录最新备份：${parsed.fileName || ""}；点击「导入并应用」生效`;
+        } catch (e) {
+            const msg = String((e as Error)?.message || e);
+            statusEl.textContent = `读取备份目录失败：${msg}`;
+            showMessage(`读取备份目录失败：${msg}`, 4000, "error");
+        }
+    });
     fileInput.addEventListener("change", () => {
         const file = fileInput.files && fileInput.files[0];
         if (!file) return;
