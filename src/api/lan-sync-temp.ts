@@ -286,6 +286,369 @@ export function clearLanTempRecentDevices(): void {
     try { localStorage.removeItem(TEMP_RECENT_DEVICES_KEY); } catch { /* 忽略 */ }
 }
 
+// ===== 多设备/后台发送会话（参考 LocalSend SendMode.multiple 1:n 与 SendProvider background session） =====
+
+export type LanTempSendMode = "single" | "multiple";
+
+export function normalizeLanTempSendMode(raw: any): LanTempSendMode {
+    return raw === "multiple" ? "multiple" : "single";
+}
+
+/** 当前配置的发送模式（LocalSend SendMode 持久化 single/multiple；link 为一次性动作不持久化）。 */
+export function lanTempSendModeOf(plugin: any): LanTempSendMode {
+    try { return normalizeLanTempSendMode(configOf(plugin)?.lanTempSendMode); } catch { return "single"; }
+}
+
+export interface LanTempOutgoingJob {
+    id: string;
+    targetName: string;
+    targetBaseUrl: string;
+    protocol: "syfe" | "localsend";
+    tls: boolean;
+    kind: "files" | "text" | "batch";
+    status: "running" | "done" | "error" | "cancelled";
+    startedAt: number;
+    endedAt?: number;
+    progress: LanTempSendProgress;
+    resultText?: string;
+    error?: string;
+    sentFiles: number;
+    skippedFiles: number;
+    totalBytes: number;
+}
+
+export interface LanTempOutgoingJobInput {
+    target: LanTempConnection & {name?: string};
+    paths?: string[];
+    /** 发送清单中的文本消息（与文件一起发送，单条文本无文件时仍保留 v2 内联 preview） */
+    texts?: string[];
+    /** 快速发送单条文本（走 lanTempSendText） */
+    singleText?: string;
+    message?: string;
+    pin?: string;
+}
+
+interface LanTempOutgoingJobInternal {
+    view: LanTempOutgoingJob;
+    controller: AbortController;
+    targetSignature: string;
+}
+
+interface LanTempOutgoingJobRuntime {
+    jobs: Map<string, LanTempOutgoingJobInternal>;
+    seq: number;
+}
+
+const LAN_TEMP_OUTGOING_MAX_RUNNING = 8;
+const LAN_TEMP_OUTGOING_MAX_JOBS = 30;
+let lanTempOutgoingJobTestMode: "" | "success" | "error" | "slow" = "";
+
+function outgoingJobRuntime(): LanTempOutgoingJobRuntime {
+    try {
+        const w = globalThis as any;
+        if (!w.__syfeLanTempOutgoingJobs || typeof w.__syfeLanTempOutgoingJobs !== "object") {
+            w.__syfeLanTempOutgoingJobs = {jobs: new Map(), seq: 0};
+        }
+        if (!(w.__syfeLanTempOutgoingJobs.jobs instanceof Map)) w.__syfeLanTempOutgoingJobs.jobs = new Map();
+        return w.__syfeLanTempOutgoingJobs as LanTempOutgoingJobRuntime;
+    } catch {
+        return {jobs: new Map(), seq: 0};
+    }
+}
+
+function snapshotOutgoingJob(job: LanTempOutgoingJobInternal): LanTempOutgoingJob {
+    return {...job.view, progress: {...(job.view.progress || {stage: "scanning", message: "", current: 0, total: 0, bytesDone: 0, bytesTotal: 0})}};
+}
+
+function notifyLanTempOutgoingJobsChanged(id: string, status?: string): void {
+    try { window.dispatchEvent(new CustomEvent("syfe:lan-temp-changed", {detail: {id, kind: "send-job", status}})); } catch { /* 忽略 */ }
+}
+
+function formatOutgoingJobSize(n: number): string {
+    const v = Math.max(0, Number(n) || 0);
+    if (v >= 1024 * 1024) return `${(v / 1024 / 1024).toFixed(1)} MB`;
+    if (v >= 1024) return `${Math.round(v / 1024)} KB`;
+    return `${v} B`;
+}
+
+function formatOutgoingJobResult(
+    plugin: any,
+    conn: LanTempConnection,
+    singleText: string | undefined,
+    paths: string[],
+    virtualFiles: Array<{rel: string}>,
+    res: any,
+): string {
+    const skipped = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
+    const via = conn.protocol === "localsend" ? ` · 第三方互传 v2${conn.tls ? "（HTTPS）" : ""}` : "";
+    const checksum = plugin?.config?.lanTempCreateChecksums === true;
+    const totalBytes = Number(res?.totalBytes) || 0;
+    if (singleText !== undefined || (!paths.length && virtualFiles.length === 1)) {
+        const fileName = singleText !== undefined ? String(res?.tempFileName || "message.txt") : virtualFiles[0].rel;
+        if (res?.inlineMessage === true) return `文本消息发送完成（${formatOutgoingJobSize(totalBytes)}，已内联送达，接收端不保存为文件）${via}`;
+        return `文本消息发送完成（${formatOutgoingJobSize(totalBytes)}，接收端保存为 ${fileName}${skipped ? `，对方跳过 ${skipped} 个文件` : ""}）${via}${checksum ? "，已发送 SHA-256 校验和" : ""}`;
+    }
+    const sentCount = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
+    if (virtualFiles.length) {
+        return `发送完成：${sentCount} 个文件（${formatOutgoingJobSize(totalBytes)}，含 ${virtualFiles.length} 条文本消息）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${checksum ? "，已发送 SHA-256 校验和" : ""}`;
+    }
+    return `发送完成：${sentCount} 个文件（${formatOutgoingJobSize(totalBytes)}）${skipped ? `，对方跳过 ${skipped} 个文件` : ""}${via}${checksum ? "，已随文件发送 SHA-256 校验和" : ""}`;
+}
+
+function waitOutgoingJobTestDelay(ms: number, signal: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+        if (signal.aborted) {
+            reject(localSendAbortError());
+            return;
+        }
+        const onAbort = (): void => {
+            clearTimeout(timer);
+            reject(localSendAbortError());
+        };
+        const timer = setTimeout(() => {
+            signal.removeEventListener("abort", onAbort);
+            resolve();
+        }, ms);
+        signal.addEventListener("abort", onAbort, {once: true});
+    });
+}
+
+async function runOutgoingJobTestMode(mode: string, paths: string[], texts: string[], singleText: string | undefined, opts: LanTempSendOptions): Promise<any> {
+    const signal = opts.signal || new AbortController().signal;
+    if (mode === "slow") {
+        await waitOutgoingJobTestDelay(30000, signal);
+    } else if (mode === "error") {
+        await waitOutgoingJobTestDelay(30, signal);
+        throw new Error("模拟发送失败");
+    } else {
+        await waitOutgoingJobTestDelay(120, signal);
+    }
+    const names = singleText !== undefined
+        ? ["message.txt"]
+        : [...paths.map(p => String(p).split(/[\\/]/).pop() || "file"), ...texts.map((_, i) => `message-${i + 1}.txt`)];
+    return {
+        transferId: `test-job-${Date.now().toString(36)}`,
+        sentFiles: names,
+        skippedFiles: [],
+        totalBytes: names.length * 1024,
+        ...(singleText !== undefined ? {text: singleText, tempFileName: "message.txt"} : {}),
+    };
+}
+
+export function listLanTempOutgoingJobs(): LanTempOutgoingJob[] {
+    return Array.from(outgoingJobRuntime().jobs.values())
+        .map(snapshotOutgoingJob)
+        .sort((a, b) => b.startedAt - a.startedAt);
+}
+
+export function getLanTempOutgoingJob(id: string): LanTempOutgoingJob | undefined {
+    const job = outgoingJobRuntime().jobs.get(String(id || ""));
+    return job ? snapshotOutgoingJob(job) : undefined;
+}
+
+/** 取消一个后台发送任务（参考 LocalSend closeSession / cancel session）：立即标记取消并中止底层请求。 */
+export function cancelLanTempOutgoingJob(id: string): boolean {
+    const job = outgoingJobRuntime().jobs.get(String(id || ""));
+    if (!job || job.view.status !== "running") return false;
+    job.controller.abort();
+    job.view.status = "cancelled";
+    job.view.error = "已取消发送";
+    job.view.endedAt = Date.now();
+    job.view.progress = {...job.view.progress, message: "已取消发送"};
+    notifyLanTempOutgoingJobsChanged(job.view.id, "cancelled");
+    return true;
+}
+
+/** 移除一条已结束的后台发送任务（运行中的任务需先取消）。 */
+export function dismissLanTempOutgoingJob(id: string): boolean {
+    const rt = outgoingJobRuntime();
+    const job = rt.jobs.get(String(id || ""));
+    if (!job || job.view.status === "running") return false;
+    rt.jobs.delete(job.view.id);
+    notifyLanTempOutgoingJobsChanged(job.view.id, "dismissed");
+    return true;
+}
+
+export function clearFinishedLanTempOutgoingJobs(): number {
+    const rt = outgoingJobRuntime();
+    let count = 0;
+    for (const [id, job] of Array.from(rt.jobs.entries())) {
+        if (job.view.status !== "running") {
+            rt.jobs.delete(id);
+            count++;
+        }
+    }
+    if (count) notifyLanTempOutgoingJobsChanged("", "cleared-finished");
+    return count;
+}
+
+/** 切换回单设备模式或测试清理：取消所有运行中的后台任务并清空任务列表（参考 LocalSend clearAllSessions）。 */
+export function clearLanTempOutgoingJobs(): number {
+    const rt = outgoingJobRuntime();
+    const count = rt.jobs.size;
+    for (const job of Array.from(rt.jobs.values())) {
+        if (job.view.status === "running") {
+            try { job.controller.abort(); } catch { /* 忽略 */ }
+            job.view.status = "cancelled";
+            job.view.error = "已取消发送";
+            job.view.endedAt = Date.now();
+        }
+    }
+    rt.jobs.clear();
+    if (count) notifyLanTempOutgoingJobsChanged("", "cleared");
+    return count;
+}
+
+/** 测试用：控制后台任务执行器（不触碰网络，验证并发、取消、失败与界面状态）；空串恢复真实发送。 */
+export function setLanTempOutgoingJobTestModeForTest(mode: string): void {
+    lanTempOutgoingJobTestMode = mode === "success" || mode === "error" || mode === "slow" ? mode : "";
+}
+
+export function resetLanTempOutgoingJobsForTest(): void {
+    clearLanTempOutgoingJobs();
+    lanTempOutgoingJobTestMode = "";
+}
+
+/**
+ * 启动一个后台发送任务（参考 LocalSend startSession(..., background: true)）：
+ * 快照目标与发送清单后在模块级任务表并发执行，关闭对话框不会中断；同一目标再次发送会取消旧任务。
+ */
+export function startLanTempOutgoingJob(plugin: any, input: LanTempOutgoingJobInput): LanTempOutgoingJob {
+    const target = input?.target;
+    const baseUrl = String(target?.baseUrl || "").trim();
+    if (!baseUrl) throw new Error("缺少发送目标地址");
+    const paths = (Array.isArray(input?.paths) ? input.paths : []).map(p => String(p || "").trim()).filter(Boolean);
+    const texts = (Array.isArray(input?.texts) ? input.texts : []).map(t => String(t ?? "")).filter(t => t.trim());
+    const singleText = input?.singleText !== undefined ? String(input.singleText) : undefined;
+    if (singleText !== undefined && !singleText.trim()) throw new Error("请输入要发送的文本消息");
+    if (singleText === undefined && !paths.length && !texts.length) throw new Error("请先选择要发送的文件或把文本加入发送清单");
+    if (singleText !== undefined && singleText.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
+    for (const t of texts) {
+        if (t.length > 200000) throw new Error("文本消息过长（最多 20 万字）");
+    }
+    const rt = outgoingJobRuntime();
+    const running = Array.from(rt.jobs.values()).filter(j => j.view.status === "running");
+    if (running.length >= LAN_TEMP_OUTGOING_MAX_RUNNING) {
+        throw new Error(`同时进行的后台发送任务过多（最多 ${LAN_TEMP_OUTGOING_MAX_RUNNING} 个）`);
+    }
+    const protocol: "syfe" | "localsend" = target.protocol === "localsend" ? "localsend" : "syfe";
+    const signature = `${protocol}|${baseUrl}`;
+    // 参考 LocalSend onTapDeviceMultiSend：对同一设备再次发送时先关闭旧会话。
+    for (const old of running) {
+        if (old.targetSignature === signature) cancelLanTempOutgoingJob(old.view.id);
+    }
+    const finished = Array.from(rt.jobs.values())
+        .filter(j => j.view.status !== "running")
+        .sort((a, b) => a.view.startedAt - b.view.startedAt);
+    while (rt.jobs.size >= LAN_TEMP_OUTGOING_MAX_JOBS && finished.length) {
+        const old = finished.shift()!;
+        rt.jobs.delete(old.view.id);
+    }
+    const id = `job${Date.now().toString(36)}-${(++rt.seq).toString(36)}`;
+    const tls = target.tls === true || /^https:\/\//i.test(baseUrl);
+    const kind: LanTempOutgoingJob["kind"] = singleText !== undefined ? "text" : (texts.length ? (paths.length ? "batch" : "text") : "files");
+    const targetName = String(target.name || baseUrl.replace(/^https?:\/\//, "")).slice(0, 120);
+    const view: LanTempOutgoingJob = {
+        id,
+        targetName,
+        targetBaseUrl: baseUrl,
+        protocol,
+        tls,
+        kind,
+        status: "running",
+        startedAt: Date.now(),
+        progress: {
+            stage: "scanning",
+            message: singleText !== undefined ? "准备发送文本消息…" : "准备发送…",
+            current: 0,
+            total: 0,
+            bytesDone: 0,
+            bytesTotal: 0,
+        },
+        sentFiles: 0,
+        skippedFiles: 0,
+        totalBytes: 0,
+    };
+    const controller = new AbortController();
+    const internal: LanTempOutgoingJobInternal = {view, controller, targetSignature: signature};
+    rt.jobs.set(id, internal);
+    notifyLanTempOutgoingJobsChanged(id, "running");
+    const conn: LanTempConnection = {
+        baseUrl,
+        token: String(target.token || ""),
+        ...(target.protocol ? {protocol: target.protocol} : {}),
+        ...(target.peerId ? {peerId: target.peerId} : {}),
+        ...(target.pin ? {pin: target.pin} : {}),
+        ...(target.pinRequired ? {pinRequired: target.pinRequired} : {}),
+        ...(target.fingerprint ? {fingerprint: target.fingerprint} : {}),
+        ...(target.tls !== undefined ? {tls: target.tls} : {}),
+        ...(target.download !== undefined ? {download: target.download} : {}),
+    };
+    void (async () => {
+        const onProgress = (p: LanTempSendProgress): void => {
+            if (internal.view.status !== "running") return;
+            internal.view.progress = {...p};
+        };
+        try {
+            const pin = normalizeLanTempPin(input?.pin ?? target.pin);
+            const opts: LanTempSendOptions = {
+                message: String(input?.message || ""),
+                signal: controller.signal,
+                onProgress,
+                ...(pin ? {pin} : {}),
+            };
+            let res: any;
+            let virtualFiles: Array<{rel: string}> = [];
+            if (lanTempOutgoingJobTestMode) {
+                if (singleText === undefined && texts.length) virtualFiles = buildLanTempMessageVirtualFiles(texts);
+                res = await runOutgoingJobTestMode(lanTempOutgoingJobTestMode, paths, texts, singleText, opts);
+            } else if (singleText !== undefined) {
+                res = await lanTempSendText(conn, singleText, opts);
+            } else if (texts.length) {
+                virtualFiles = buildLanTempMessageVirtualFiles(texts);
+                const preview = lanTempBatchMessagePreview(virtualFiles as any, paths.length);
+                res = await lanTempSendPaths(conn, paths, {
+                    ...opts,
+                    ...(preview !== undefined ? {messagePreview: preview} : {}),
+                    extraVirtualFiles: virtualFiles.map(v => ({rel: v.rel, bytes: (v as any).bytes, mtimeMs: (v as any).mtimeMs})),
+                });
+            } else {
+                res = await lanTempSendPaths(conn, paths, opts);
+            }
+            if (internal.view.status !== "running") return;
+            internal.view.status = "done";
+            internal.view.endedAt = Date.now();
+            internal.view.sentFiles = Array.isArray(res?.sentFiles) ? res.sentFiles.length : 0;
+            internal.view.skippedFiles = Array.isArray(res?.skippedFiles) ? res.skippedFiles.length : 0;
+            internal.view.totalBytes = Math.max(0, Number(res?.totalBytes) || 0);
+            internal.view.progress = {
+                stage: "done",
+                message: "发送完成",
+                current: internal.view.sentFiles + internal.view.skippedFiles,
+                total: internal.view.sentFiles + internal.view.skippedFiles,
+                bytesDone: internal.view.totalBytes,
+                bytesTotal: internal.view.totalBytes,
+                ...(res?.transferId ? {transferId: String(res.transferId)} : {}),
+            };
+            internal.view.resultText = formatOutgoingJobResult(plugin, conn, singleText, paths, virtualFiles, res);
+            notifyLanTempOutgoingJobsChanged(id, "done");
+            try { showMessage(`后台发送完成：${targetName}`, 3500, "info"); } catch { /* 忽略 */ }
+        } catch (e) {
+            if (internal.view.status !== "running") return;
+            const aborted = (e as any)?.name === "AbortError" || controller.signal.aborted;
+            internal.view.status = aborted ? "cancelled" : "error";
+            internal.view.endedAt = Date.now();
+            internal.view.error = aborted ? "已取消发送" : `发送失败：${(e as Error)?.message || e}`;
+            internal.view.progress = {...internal.view.progress, message: internal.view.error};
+            notifyLanTempOutgoingJobsChanged(id, internal.view.status);
+            if (!aborted) {
+                try { showMessage(`后台发送失败：${targetName} · ${(e as Error)?.message || e}`, 5000, "error"); } catch { /* 忽略 */ }
+            }
+        }
+    })();
+    return snapshotOutgoingJob(internal);
+}
+
 /** 解析 LocalSend 风格末位数字连接（# 1–254）；返回 null 表示不是末位数字输入。 */
 export function parseLanTempHashtagCode(raw: string): number | null {
     const text = String(raw ?? "").trim().replace(/^#\s*/, "");

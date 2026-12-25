@@ -9,14 +9,18 @@ import {
     acceptLanTempWebDownloadRequest,
     applyLanTempPendingQuickRename,
     cancelActiveLanTempTransfers,
+    cancelLanTempOutgoingJob,
     cancelLanTempTransfer,
     cleanupStaleLanTempArtifacts,
+    clearFinishedLanTempOutgoingJobs,
     clearFinishedLanTempTransfers,
     clearLanTempHistory,
+    clearLanTempOutgoingJobs,
     buildLanTempHashtagHosts,
     buildLanTempMessageVirtualFiles,
     clearLanTempRecentDevices,
     computeLanTempProgressStats,
+    dismissLanTempOutgoingJob,
     ensureLanTempToken,
     formatLanTempDuration,
     formatLanTempSpeed,
@@ -40,9 +44,13 @@ import {
     lanTempReceiveSupported,
     lanTempSendPaths,
     lanTempSendText,
+    lanTempSendModeOf,
     listLanTempFavorites,
+    listLanTempOutgoingJobs,
     listLanTempRecentDevices,
+    normalizeLanTempSendMode,
     parseLanTempHashtagCode,
+    startLanTempOutgoingJob,
     recordLanTempRecentDevice,
     declineLanTempWebDownloadRequest,
     ensureLanTempWebSharePagesDir,
@@ -68,6 +76,8 @@ import {
     type LanTempConnection,
     type LanTempDownloadFileView,
     type LanTempHistoryEntry,
+    type LanTempOutgoingJob,
+    type LanTempSendMode,
     type LanTempSendProgress,
     type LanTempTransferView,
 } from "../api/lan-sync-temp";
@@ -419,7 +429,7 @@ export function readLanTempHistoryInfoSnapshot(): {open: boolean; id?: string; k
     };
 }
 
-export type LanTempNoticeKind = "quickSave" | "quickSaveFavorites" | "encryptionDisabled";
+export type LanTempNoticeKind = "quickSave" | "quickSaveFavorites" | "encryptionDisabled" | "sendMode";
 
 let activeTempNoticeDialog: Dialog | null = null;
 let activeTempNoticeKind = "";
@@ -439,14 +449,19 @@ export function openLanTempNoticeDialog(kind: LanTempNoticeKind, opts?: {pinSet?
     } else if (kind === "quickSaveFavorites") {
         title = "已开启仅自动接收收藏设备";
         content = "当前会自动接受收藏列表中设备的文件请求。其他设备发来的文件请求仍需手动确认。";
-    } else {
+    } else if (kind === "encryptionDisabled") {
         title = "加密已关闭";
         content = "正在通过未加密的 HTTP 协议与开启第三方局域网互传兼容的设备通信。要使用 HTTPS 双向加密，请在设置中重新开启「第三方局域网互传 HTTPS（mTLS）」。";
+    } else {
+        title = "发送模式说明";
+        content = "单设备发送（1:1）：一次只发送给一台设备，发送期间窗口锁定，关闭窗口会取消当前发送。"
+            + "多设备发送（1:n）：点击设备或「发送」会创建后台发送任务，可连续向多台设备并行发送；关闭窗口后任务继续运行，重新打开窗口可查看进度、取消或移除已结束任务。"
+            + "链接分享（1:n）：把已选文件通过网页共享下载提供给同一局域网设备自行拉取，需要桌面端开启临时接收与第三方互传兼容，关闭窗口即停止共享。";
     }
     const modal = new Dialog({
         title,
         width: "460px",
-        height: "240px",
+        height: kind === "sendMode" ? "330px" : "240px",
         content: `<div class="b3-dialog__content syfe-lanqsave" data-lan-temp-notice-dialog="${esc(kind)}" data-notice-title="${esc(title)}" data-notice-content="${esc(content)}">
             <div class="syfe-lanqsave__content">${esc(content)}</div>
             <div class="syfe-lanqsave__actions">
@@ -886,6 +901,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     let manualTarget: TempTarget | null = null;
     let pickedPaths: string[] = Array.isArray(opts.initialPaths) ? opts.initialPaths.filter(Boolean) : [];
     let busy = false;
+    let sendMode: LanTempSendMode = lanTempSendModeOf(plugin);
     let controller: AbortController | null = null;
     let progress: LanTempSendProgress | null = null;
     let sendResult = "";
@@ -905,6 +921,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         <span class="syfe-lantemp__local" id="syfe-lantemp-local"></span>
     </div>
     <div class="syfe-lantemp__pane" data-pane="send">
+        <div class="syfe-lantemp__sec syfe-lantemp__modesec">
+            <div class="syfe-lantemp__row">
+                <span class="syfe-lantemp__label">发送模式</span>
+                <select class="b3-select syfe-lantemp__modesel" id="syfe-lantemp-send-mode" title="发送模式：单设备发送 1:1（前台）/ 多设备发送 1:n（后台并行）">
+                    <option value="single">单设备发送（1:1）</option>
+                    <option value="multiple">多设备发送（1:n 后台并行）</option>
+                </select>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-send-mode-help" type="button" title="查看发送模式说明">说明</button>
+                <button class="b3-button b3-button--outline" id="syfe-lantemp-send-link" type="button" title="链接分享：把已选文件通过网页共享下载提供给局域网设备自行拉取（需桌面端开启临时接收与第三方互传兼容）">链接分享</button>
+                <span class="syfe-lantemp__muted" id="syfe-lantemp-mode-hint"></span>
+            </div>
+        </div>
         <div class="syfe-lantemp__sec">
             <div class="syfe-lantemp__label syfe-lantemp__label--row">
                 <span>附近设备（同一局域网，需对方开启临时接收；兼容第三方局域网互传客户端 v2 HTTP/HTTPS）</span>
@@ -964,6 +992,15 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
                 <span class="syfe-lantemp__muted">支持 v2 文本消息的接收端会直接内联展示（不保存为文件）；思源接收端保存为 message-日期时间.txt，可在接收历史里查看</span>
             </div>
             <div class="syfe-lantemp__textqueue" id="syfe-lantemp-textqueue" data-lantemp-textqueue="1" hidden></div>
+        </div>
+        <div class="syfe-lantemp__sec" id="syfe-lantemp-jobs-sec">
+            <div class="syfe-lantemp__row">
+                <div class="syfe-lantemp__label">后台发送任务</div>
+                <span class="syfe-lantemp__muted" id="syfe-lantemp-jobs-info"></span>
+                <span class="fn__flex-1"></span>
+                <button class="b3-button b3-button--text" id="syfe-lantemp-jobs-clear" type="button" hidden>清空已结束</button>
+            </div>
+            <div class="syfe-lantemp__jobs" id="syfe-lantemp-jobs"></div>
         </div>
         <div class="syfe-lantemp__progress" id="syfe-lantemp-progress"></div>
     </div>
@@ -1105,6 +1142,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
     const shareStartBtn = q<HTMLButtonElement>("#syfe-lantemp-share-start");
     const shareStopBtn = q<HTMLButtonElement>("#syfe-lantemp-share-stop");
     const shareInfoEl = q<HTMLElement>("#syfe-lantemp-share-info");
+    const sendModeSelect = q<HTMLSelectElement>("#syfe-lantemp-send-mode");
+    const sendModeHelpBtn = q<HTMLButtonElement>("#syfe-lantemp-send-mode-help");
+    const sendLinkBtn = q<HTMLButtonElement>("#syfe-lantemp-send-link");
+    const modeHintEl = q<HTMLElement>("#syfe-lantemp-mode-hint");
+    const jobsSecEl = q<HTMLElement>("#syfe-lantemp-jobs-sec");
+    const jobsInfoEl = q<HTMLElement>("#syfe-lantemp-jobs-info");
+    const jobsClearBtn = q<HTMLButtonElement>("#syfe-lantemp-jobs-clear");
+    const jobsEl = q<HTMLElement>("#syfe-lantemp-jobs");
     const recentEl = q<HTMLElement>("#syfe-lantemp-recent");
     const addTextBtn = q<HTMLButtonElement>("#syfe-lantemp-add-text");
     const textQueueEl = q<HTMLElement>("#syfe-lantemp-textqueue");
@@ -1157,6 +1202,58 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         recentEl.innerHTML = `<span class="syfe-lantemp__muted">最近连接：</span>` + list.map(d => `
             <button class="b3-button b3-button--text syfe-lantemp__recentitem" data-temp-recent-url="${esc(d.baseUrl)}" title="重新连接 ${esc(d.name)}（${esc(d.baseUrl)}）">${esc(d.name)} <span class="syfe-lantemp__muted">${esc(d.baseUrl.replace(/^https?:\/\//, ""))}</span></button>
         `).join("") + `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-temp-recent-clear="1" title="清空最近连接的设备">清空</button>`;
+    };
+
+    let lastJobsHtml = "";
+    const renderJobs = (): void => {
+        const jobs = listLanTempOutgoingJobs();
+        const running = jobs.filter(j => j.status === "running").length;
+        jobsSecEl.hidden = sendMode !== "multiple" && !jobs.length;
+        if (jobsSecEl.hidden) {
+            lastJobsHtml = "";
+            return;
+        }
+        jobsInfoEl.textContent = jobs.length
+            ? `进行中 ${running} / 共 ${jobs.length}`
+            : "多设备发送已开启：点击设备或「发送」即创建后台任务，可连续发送给多台设备，关闭窗口后继续运行";
+        jobsClearBtn.hidden = !jobs.some(j => j.status !== "running");
+        const html = jobs.length ? jobs.map((job: LanTempOutgoingJob) => {
+            const p = job.progress || {stage: "scanning", message: "", current: 0, total: 0, bytesDone: 0, bytesTotal: 0};
+            const pct = job.status === "done"
+                ? 100
+                : (Number(p.bytesTotal) > 0 ? Math.min(100, Math.round((Number(p.bytesDone) || 0) / Number(p.bytesTotal) * 100)) : 0);
+            const statusText = job.status === "running"
+                ? (p.message || "准备发送…")
+                : job.status === "done"
+                    ? (job.resultText || `发送完成：${job.sentFiles} 个文件（${fmtSize(job.totalBytes)}）`)
+                    : job.status === "cancelled"
+                        ? "已取消发送"
+                        : (job.error || "发送失败");
+            const proto = job.protocol === "localsend" ? `第三方 v2${job.tls ? " HTTPS" : ""}` : "思源设备";
+            return `<div class="syfe-lantemp__job syfe-lantemp__job--${job.status}" data-job-id="${esc(job.id)}" data-job-status="${job.status}">
+                <div class="syfe-lantemp__jobhead">
+                    <span class="syfe-lantemp__jobtarget" title="${esc(job.targetBaseUrl)}">${esc(job.targetName)}</span>
+                    <span class="syfe-lantemp__jobproto">${esc(proto)}</span>
+                    <span class="syfe-lantemp__jobstatus">${esc(statusText)}</span>
+                    <span class="fn__flex-1"></span>
+                    ${job.status === "running"
+                        ? `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-cancel="${esc(job.id)}" type="button">取消</button>`
+                        : `<button class="b3-button b3-button--text syfe-lantemp__quickbtn" data-job-dismiss="${esc(job.id)}" type="button">移除</button>`}
+                </div>
+                ${job.status === "running" ? `<div class="syfe-lantemp__jobbar"><span class="syfe-lantemp__jobfill" style="width:${pct}%"></span></div>
+                <div class="syfe-lantemp__jobmeta">${esc(p.message || "")}${pct ? ` · ${pct}%` : ""}</div>` : ""}
+            </div>`;
+        }).join("") : `<div class="syfe-lantemp__jobs-empty">暂无后台发送任务。选择文件后点击附近设备、最近连接或「发送」即可创建 1:n 后台任务。</div>`;
+        if (html !== lastJobsHtml) {
+            lastJobsHtml = html;
+            jobsEl.innerHTML = html;
+        }
+    };
+
+    const syncSendModeControls = (): void => {
+        if (sendModeSelect.value !== sendMode) sendModeSelect.value = sendMode;
+        modeHintEl.textContent = sendMode === "multiple" ? "多设备后台并行 · 关闭窗口继续发送" : "单设备前台发送 · 关闭窗口会取消当前发送";
+        renderJobs();
     };
 
     let lastPeersHtml = "";
@@ -1820,12 +1917,18 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         syncReceiveControls();
         renderWebDownloadRequests(true);
         syncWebShareControls();
+        renderJobs();
     };
     window.addEventListener("syfe:lan-temp-changed", onTempChanged);
 
     const cleanup = (): void => {
         if (closed) return;
         closed = true;
+        if (controller) {
+            try { controller.abort(); } catch { /* 忽略 */ }
+            controller = null;
+        }
+        busy = false;
         if (isLanTempDownloadShareActive()) {
             try {
                 stopLanTempDownloadShare();
@@ -1881,6 +1984,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             download: hit.download === true,
         };
         renderPeers(true);
+        if (sendMode === "multiple" && (pickedPaths.length > 0 || pendingTexts.length > 0)) {
+            const autoTarget = ensureSendTarget();
+            if (autoTarget) startBackgroundSend(autoTarget);
+        }
     });
 
     const scanLsBtn = q<HTMLButtonElement>("#syfe-lantemp-scan-ls");
@@ -2166,7 +2273,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         try { recvPinInput.focus(); } catch { /* 忽略 */ }
         showMessage("已生成 6 位随机 PIN，点击「保存 PIN」后生效", 3000, "info");
     });
-    shareStartBtn.addEventListener("click", async () => {
+    const startShareDownload = async (): Promise<void> => {
         if (isMobileFrontend()) {
             showMessage("共享下载需要思源桌面端", 3000, "error");
             return;
@@ -2196,6 +2303,14 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         } finally {
             renderShareControls();
         }
+    };
+    shareStartBtn.addEventListener("click", () => { void startShareDownload(); });
+    sendLinkBtn.addEventListener("click", () => {
+        if (!pickedPaths.length) {
+            showMessage("请先选择要链接分享的文件或文件夹（文本消息请使用「发送」）", 3500, "error");
+            return;
+        }
+        void startShareDownload();
     });
     shareStopBtn.addEventListener("click", () => {
         stopLanTempDownloadShare();
@@ -2841,6 +2956,26 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         return {...selectedTarget, pin: pin || undefined};
     };
 
+    const startBackgroundSend = (sendTarget: TempTarget, text?: string): boolean => {
+        try {
+            const job = startLanTempOutgoingJob(plugin, {
+                target: sendTarget,
+                paths: text === undefined ? pickedPaths.slice() : [],
+                texts: text === undefined ? pendingTexts.map(t => t.text) : [],
+                ...(text !== undefined ? {singleText: text} : {}),
+                message: String(msgInput.value || ""),
+                ...(sendTarget.pin ? {pin: sendTarget.pin} : {}),
+            });
+            lastJobsHtml = "";
+            renderJobs();
+            showMessage(`已开始后台发送：${job.targetName}${sendMode === "multiple" ? "（多设备发送，可继续发送给其他设备）" : ""}`, 3000, "info");
+            return true;
+        } catch (e) {
+            showMessage(`开始后台发送失败：${(e as Error)?.message || e}`, 4500, "error");
+            return false;
+        }
+    };
+
     const executeSend = async (sendTarget: TempTarget, text?: string): Promise<void> => {
         if (busy) return;
         busy = true;
@@ -2933,6 +3068,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         if (!sendTarget) return;
         if (!pickedPaths.length && !pendingTexts.length) {
             showMessage("请先添加要发送的文件、文件夹，或把文本消息加入发送清单", 3500, "error");
+            return;
+        }
+        if (sendMode === "multiple") {
+            startBackgroundSend(sendTarget);
             return;
         }
         await executeSend(sendTarget);
@@ -3061,6 +3200,10 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         }
         const sendTarget = ensureSendTarget();
         if (!sendTarget) return;
+        if (sendMode === "multiple") {
+            startBackgroundSend(sendTarget, text);
+            return;
+        }
         await executeSend(sendTarget, text);
     });
     cancelBtn.addEventListener("click", () => {
@@ -3084,11 +3227,61 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
         dialog.destroy();
     });
 
+    sendModeHelpBtn.addEventListener("click", () => {
+        openLanTempNoticeDialog("sendMode");
+    });
+    sendModeSelect.addEventListener("change", async () => {
+        const next = normalizeLanTempSendMode(sendModeSelect.value);
+        if (next === sendMode) return;
+        if (next === "single") {
+            const cleared = clearLanTempOutgoingJobs();
+            if (cleared > 0) showMessage(`已切换为单设备发送，已取消并清除 ${cleared} 个后台发送任务`, 3000, "info");
+        }
+        sendMode = next;
+        plugin.config.lanTempSendMode = sendMode;
+        try {
+            await saveConfig(plugin as any, plugin.config);
+        } catch (e) {
+            showMessage(`保存发送模式失败：${(e as Error)?.message || e}`, 4000, "error");
+        }
+        lastJobsHtml = "";
+        syncSendModeControls();
+        showMessage(sendMode === "multiple" ? "已切换为多设备发送（1:n 后台并行）" : "已切换为单设备发送（1:1 前台）", 2500, "info");
+    });
+    jobsClearBtn.addEventListener("click", () => {
+        const n = clearFinishedLanTempOutgoingJobs();
+        lastJobsHtml = "";
+        renderJobs();
+        if (n > 0) showMessage(`已清除 ${n} 个已结束的后台发送任务`, 2500, "info");
+    });
+    jobsEl.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement;
+        const cancelEl = target.closest("[data-job-cancel]") as HTMLElement | null;
+        if (cancelEl) {
+            const id = String(cancelEl.dataset.jobCancel || "");
+            if (id && cancelLanTempOutgoingJob(id)) {
+                lastJobsHtml = "";
+                renderJobs();
+                showMessage("已取消该后台发送任务", 2500, "info");
+            }
+            return;
+        }
+        const dismissEl = target.closest("[data-job-dismiss]") as HTMLElement | null;
+        if (dismissEl) {
+            const id = String(dismissEl.dataset.jobDismiss || "");
+            if (id && dismissLanTempOutgoingJob(id)) {
+                lastJobsHtml = "";
+                renderJobs();
+            }
+        }
+    });
+
     renderPaths();
     renderTextQueue();
     renderRecentDevices();
     renderShareControls();
     syncReceiveControls();
+    syncSendModeControls();
     setTab(activeTab);
     timer = window.setInterval(() => {
         if (closed) return;
@@ -3097,6 +3290,7 @@ export function openLanTempDialog(plugin: Plugin & {config: any}, opts: LanTempD
             return;
         }
         syncReceiveControls();
+        renderJobs();
         if (activeTab === "send") {
             renderPeers();
             renderSendProgress();

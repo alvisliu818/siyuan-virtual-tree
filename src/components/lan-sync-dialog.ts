@@ -13,13 +13,20 @@ import {
     formatLanSyncReport,
     lanUpdatePluginFromPeer,
     loadLanSyncVersions,
-    restoreLanSyncVersion,
     deleteLanSyncVersion,
     clearLanSyncVersions,
+    groupLanSyncVersions,
+    filterLanSyncVersionGroups,
+    pruneLanSyncVersionSelections,
+    applyLanSyncVersionMassAction,
+    restoreLanSyncVersionsBatch,
     resolveLanVersionDir,
     normalizeLanVersionEnv,
     normalizeLanCopyRangeMethod,
     type LanSyncVersionEntry,
+    type LanSyncVersionGroup,
+    type LanSyncVersionSelections,
+    type LanSyncVersionMassAction,
 } from "../api/lan-sync";
 import {
     LAN_SYNC_STATE_EVENT,
@@ -1261,12 +1268,12 @@ export function openLanSyncDialog(plugin: any): Dialog {
     return attachDialogHost(plugin, dialog, "lanSync", "局域网同步");
 }
 
-/** 历史版本管理：列出本机 `.lansync-versions/` 中归档的旧版本，支持恢复/删除/清空。 */
+/** 历史版本管理（参考 Syncthing Restore Versions）：按文件分组、按名称/归档日期筛选、逐文件选择版本与批量恢复/删除/清空。 */
 export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialog {
     const dialog = new Dialog({
         title: `历史版本 - ${task.name || task.id}`,
-        width: "760px",
-        height: "540px",
+        width: "820px",
+        height: "620px",
         content: `
             <div class="b3-dialog__content syfe-lv">
                 <div class="syfe-lv__bar">
@@ -1274,6 +1281,31 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
                     <button class="b3-button b3-button--outline" id="syfe-lv-refresh" type="button">刷新</button>
                     <button class="b3-button b3-button--outline" id="syfe-lv-clear" type="button">清空全部…</button>
                 </div>
+                <div class="syfe-lv__filters">
+                    <input class="b3-text-field syfe-lv__search" id="syfe-lv-search" type="search" placeholder="按文件名筛选（不区分大小写，支持 / 或 \\）" autocomplete="off" />
+                    <select class="b3-select syfe-lv__preset" id="syfe-lv-preset" title="按归档日期范围筛选历史版本">
+                        <option value="all">全部时间</option>
+                        <option value="today">今天</option>
+                        <option value="yesterday">昨天</option>
+                        <option value="7d">最近 7 天</option>
+                        <option value="30d">最近 30 天</option>
+                        <option value="month">本月</option>
+                        <option value="lastMonth">上月</option>
+                        <option value="custom">自定义…</option>
+                    </select>
+                    <label class="syfe-lv__date"><span>开始</span><input class="b3-text-field" id="syfe-lv-start" type="date" /></label>
+                    <label class="syfe-lv__date"><span>结束</span><input class="b3-text-field" id="syfe-lv-end" type="date" /></label>
+                </div>
+                <div class="syfe-lv__toolbar">
+                    <span class="syfe-lv__toolbarlabel">批量选择</span>
+                    <button class="b3-button b3-button--outline syfe-lv__mass" data-mass="latest" type="button">选择最新版本</button>
+                    <button class="b3-button b3-button--outline syfe-lv__mass" data-mass="oldest" type="button">选择最早版本</button>
+                    <button class="b3-button b3-button--outline syfe-lv__mass" data-mass="unset" type="button">全部不恢复</button>
+                    <span class="fn__flex-1"></span>
+                    <span class="syfe-lv__selected" id="syfe-lv-selected">已选择 0 个文件</span>
+                    <button class="b3-button b3-button--outline" id="syfe-lv-restore" type="button" disabled>恢复所选…</button>
+                </div>
+                <div class="syfe-lv__errors" id="syfe-lv-errors" hidden></div>
                 <div class="syfe-lv__list" id="syfe-lv-list"></div>
                 <div class="syfe-lv__status" id="syfe-lv-status"></div>
             </div>`,
@@ -1282,7 +1314,19 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
     const summaryEl = q("#syfe-lv-summary");
     const listEl = q("#syfe-lv-list");
     const statusEl = q("#syfe-lv-status");
-    let entries: LanSyncVersionEntry[] = [];
+    const errorsEl = q("#syfe-lv-errors");
+    const searchInput = q("#syfe-lv-search") as HTMLInputElement;
+    const presetSelect = q("#syfe-lv-preset") as HTMLSelectElement;
+    const startInput = q("#syfe-lv-start") as HTMLInputElement;
+    const endInput = q("#syfe-lv-end") as HTMLInputElement;
+    const selectedEl = q("#syfe-lv-selected");
+    const restoreBtn = q("#syfe-lv-restore") as HTMLButtonElement;
+    const clearBtn = q("#syfe-lv-clear") as HTMLButtonElement;
+    let allEntries: LanSyncVersionEntry[] = [];
+    let allGroups: LanSyncVersionGroup[] = [];
+    let selections: LanSyncVersionSelections = {};
+    let errors: Array<{rel: string; error: string}> = [];
+    let busy = false;
     const fmtTime = (ms: number): string => new Date(ms || Date.now()).toLocaleString("zh-CN", {hour12: false});
     const fmtSize = (n: number): string => {
         const v = Number(n) || 0;
@@ -1290,67 +1334,244 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
         if (v >= 1024) return `${Math.round(v / 1024)} KB`;
         return `${v} B`;
     };
+    const pad2 = (n: number): string => String(n).padStart(2, "0");
+    const dateInputValue = (d: Date): string => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    const parseDayMs = (raw: string, endOfDay: boolean): number | undefined => {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(raw || "").trim());
+        if (!m) return undefined;
+        const y = Number(m[1]), mo = Number(m[2]) - 1, d = Number(m[3]);
+        const dt = new Date(y, mo, d, endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+        if (dt.getFullYear() !== y || dt.getMonth() !== mo || dt.getDate() !== d) return NaN;
+        return dt.getTime();
+    };
+    const presetRange = (preset: string): {start: string; end: string} | null => {
+        const now = new Date();
+        const y = now.getFullYear(), m = now.getMonth(), d = now.getDate();
+        const today = new Date(y, m, d);
+        switch (preset) {
+            case "all": return {start: "", end: ""};
+            case "today": return {start: dateInputValue(today), end: dateInputValue(today)};
+            case "yesterday": {
+                const dt = new Date(y, m, d - 1);
+                return {start: dateInputValue(dt), end: dateInputValue(dt)};
+            }
+            case "7d": return {start: dateInputValue(new Date(y, m, d - 6)), end: dateInputValue(today)};
+            case "30d": return {start: dateInputValue(new Date(y, m, d - 29)), end: dateInputValue(today)};
+            case "month": return {start: dateInputValue(new Date(y, m, 1)), end: dateInputValue(today)};
+            case "lastMonth": {
+                const first = new Date(y, m - 1, 1);
+                const last = new Date(y, m, 0);
+                return {start: dateInputValue(first), end: dateInputValue(last)};
+            }
+            default: return null;
+        }
+    };
     const setStatus = (text: string, err = false): void => {
         statusEl.textContent = text;
         statusEl.classList.toggle("syfe-lv__status--err", err);
     };
+    const currentFilter = () => {
+        const startRaw = startInput.value.trim();
+        const endRaw = endInput.value.trim();
+        const startMs = startRaw ? parseDayMs(startRaw, false) : undefined;
+        const endMs = endRaw ? parseDayMs(endRaw, true) : undefined;
+        const invalidDate = (startMs !== undefined && Number.isNaN(startMs)) || (endMs !== undefined && Number.isNaN(endMs));
+        const invalidOrder = !invalidDate && startMs !== undefined && endMs !== undefined && startMs > endMs;
+        const groups = invalidDate || invalidOrder ? [] : filterLanSyncVersionGroups(allGroups, {
+            text: searchInput.value,
+            ...(startMs !== undefined && !Number.isNaN(startMs) ? {startMs} : {}),
+            ...(endMs !== undefined && !Number.isNaN(endMs) ? {endMs} : {}),
+        });
+        return {groups, invalidDate, invalidOrder};
+    };
     const render = (): void => {
-        const totalBytes = entries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
-        summaryEl.textContent = entries.length
-            ? `共 ${entries.length} 个历史版本 · ${fmtSize(totalBytes)} · 保存在 .lansync-versions/（仅本机，不同步）`
+        const totalBytes = allEntries.reduce((sum, e) => sum + (Number(e.size) || 0), 0);
+        const dirLabel = (() => {
+            try { return resolveLanVersionDir(task) || ".lansync-versions"; } catch { return ".lansync-versions"; }
+        })();
+        summaryEl.textContent = allEntries.length
+            ? `共 ${allEntries.length} 个历史版本 · ${allGroups.length} 个文件 · ${fmtSize(totalBytes)} · 保存在 ${dirLabel}/（仅本机，不同步）`
             : "暂无历史版本";
-        (q("#syfe-lv-clear") as HTMLButtonElement).disabled = !entries.length;
-        if (!entries.length) {
-            listEl.innerHTML = `<div class="syfe-lv__empty">当前任务还没有保留的历史版本。在任务里开启「版本保留」后，覆盖或删除本机文件前会自动归档旧版本。</div>`;
+        const {groups: visible, invalidOrder} = currentFilter();
+        const selectedCount = Object.keys(selections).length;
+        selectedEl.textContent = `已选择 ${selectedCount} 个文件`;
+        restoreBtn.disabled = busy || selectedCount < 1;
+        restoreBtn.textContent = busy ? "恢复中…" : "恢复所选…";
+        clearBtn.disabled = busy || !allEntries.length;
+        (q("#syfe-lv-refresh") as HTMLButtonElement).disabled = busy;
+        dialog.element.querySelectorAll<HTMLButtonElement>("[data-mass]").forEach(btn => {
+            btn.disabled = busy || !visible.length;
+        });
+        errorsEl.hidden = !errors.length;
+        errorsEl.innerHTML = errors.length
+            ? `<div class="syfe-lv__errorstitle">部分项目恢复失败（${errors.length}）：</div>` + errors.map(err => `
+                <div class="syfe-lv__errorrow">
+                    <span class="syfe-lv__errorpath" title="${esc(err.rel)}">${esc(err.rel)}</span>
+                    <span class="syfe-lv__errorreason">${esc(err.error)}</span>
+                </div>`).join("")
+            : "";
+        if (!visible.length) {
+            if (!allEntries.length) {
+                listEl.innerHTML = `<div class="syfe-lv__empty">当前任务还没有保留的历史版本。在任务里开启「版本保留」后，覆盖或删除本机文件前会自动归档旧版本。</div>`;
+            } else if (invalidOrder) {
+                listEl.innerHTML = `<div class="syfe-lv__empty">开始日期不能晚于结束日期，请调整日期范围。</div>`;
+            } else {
+                listEl.innerHTML = `<div class="syfe-lv__empty">没有符合筛选条件的历史版本。</div>`;
+            }
             return;
         }
-        listEl.innerHTML = entries.map((e, i) => `
-            <div class="syfe-lv__row">
-                <div class="syfe-lv__main">
-                    <div class="syfe-lv__path" title="${esc(e.rel)}">${esc(e.rel)}</div>
-                    <div class="syfe-lv__meta">${esc(fmtTime(e.archivedAt))} · ${fmtSize(e.size)} · ${esc(e.kind)}</div>
+        listEl.innerHTML = visible.map((group, groupIdx) => {
+            const selectedAt = Number(selections[group.rel]);
+            const hasSelected = Object.prototype.hasOwnProperty.call(selections, group.rel);
+            return `<div class="syfe-lv__group" data-rel="${esc(group.rel)}">
+                <div class="syfe-lv__grouphead">
+                    <div class="syfe-lv__path" title="${esc(group.rel)}">${esc(group.rel)}</div>
+                    <span class="syfe-lv__count">${group.versions.length} 个版本</span>
+                    ${hasSelected
+                        ? `<span class="syfe-lv__badge">将恢复 ${esc(fmtTime(selectedAt))}</span><button class="b3-button b3-button--text syfe-lv__unpick" data-unpick="${groupIdx}" type="button" ${busy ? "disabled" : ""}>不恢复</button>`
+                        : `<span class="syfe-lv__badge syfe-lv__badge--muted">不恢复</span>`}
                 </div>
-                <div class="syfe-lv__actions">
-                    <button class="b3-button b3-button--outline" data-act="restore" data-idx="${i}" type="button">恢复</button>
-                    <button class="b3-button b3-button--text" data-act="delete" data-idx="${i}" type="button">删除</button>
+                <div class="syfe-lv__versions">
+                    ${group.versions.map(v => {
+                        const at = Number(v.archivedAt) || 0;
+                        const checked = hasSelected && Number(selections[group.rel]) === at;
+                        return `<div class="syfe-lv__row${checked ? " syfe-lv__row--selected" : ""}">
+                            <label class="syfe-lv__pick" title="选择此历史版本用于批量恢复">
+                                <input type="radio" name="syfe-lv-pick-${groupIdx}" value="${at}" data-pick="${groupIdx}" ${checked ? "checked" : ""} ${busy ? "disabled" : ""} />
+                                <span class="syfe-lv__picktext">${checked ? "已选择" : "选择"}</span>
+                            </label>
+                            <div class="syfe-lv__main">
+                                <div class="syfe-lv__meta"><b>${esc(fmtTime(at))}</b> · ${fmtSize(v.size)} · ${esc(v.kind)}</div>
+                                <div class="syfe-lv__sub" title="${esc(v.archiveRel)}">${esc(v.archiveRel)}</div>
+                            </div>
+                            <div class="syfe-lv__actions">
+                                <button class="b3-button b3-button--text" data-act="delete" data-rel="${esc(group.rel)}" data-at="${at}" type="button" ${busy ? "disabled" : ""}>删除</button>
+                            </div>
+                        </div>`;
+                    }).join("")}
                 </div>
-            </div>`).join("");
+            </div>`;
+        }).join("");
     };
     const reload = async (): Promise<void> => {
         try {
-            entries = await loadLanSyncVersions(plugin, task.id);
+            allEntries = await loadLanSyncVersions(plugin, task.id);
+            allGroups = groupLanSyncVersions(allEntries);
+            selections = pruneLanSyncVersionSelections(currentFilter().groups, selections);
             render();
         } catch (e) {
             setStatus(`读取历史版本失败: ${(e as Error)?.message || e}`, true);
+            render();
         }
     };
-    q("#syfe-lv-refresh").addEventListener("click", () => void reload());
+    const applyFilters = (): void => {
+        selections = pruneLanSyncVersionSelections(currentFilter().groups, selections);
+        errors = [];
+        render();
+    };
+    const doRestore = async (): Promise<void> => {
+        const picked = {...selections};
+        const count = Object.keys(picked).length;
+        if (!count || busy) return;
+        busy = true;
+        errors = [];
+        setStatus(`正在恢复 ${count} 个文件的历史版本…`);
+        render();
+        try {
+            const res = await restoreLanSyncVersionsBatch(plugin as any, task, picked);
+            selections = {};
+            errors = res.errors;
+            busy = false;
+            await reload();
+            if (errors.length) {
+                setStatus(`已恢复 ${res.restored.length} 个，失败 ${errors.length} 个；请查看上方失败清单`, true);
+            } else {
+                setStatus(`已恢复 ${res.restored.length} 个文件的历史版本`);
+            }
+        } catch (e) {
+            busy = false;
+            setStatus(`批量恢复失败: ${(e as Error)?.message || e}`, true);
+            render();
+        }
+    };
+    searchInput.addEventListener("input", applyFilters);
+    presetSelect.addEventListener("change", () => {
+        const range = presetRange(presetSelect.value);
+        if (!range) return;
+        startInput.value = range.start;
+        endInput.value = range.end;
+        applyFilters();
+    });
+    const onManualDate = (): void => {
+        presetSelect.value = "custom";
+        applyFilters();
+    };
+    startInput.addEventListener("change", onManualDate);
+    endInput.addEventListener("change", onManualDate);
+    q("#syfe-lv-refresh").addEventListener("click", () => {
+        if (!busy) {
+            errors = [];
+            void reload();
+        }
+    });
+    dialog.element.querySelectorAll<HTMLButtonElement>("[data-mass]").forEach(btn => {
+        btn.addEventListener("click", () => {
+            if (busy) return;
+            const action = btn.dataset.mass as LanSyncVersionMassAction;
+            if (action !== "latest" && action !== "oldest" && action !== "unset") return;
+            const groups = currentFilter().groups;
+            selections = applyLanSyncVersionMassAction(groups, selections, action);
+            selections = pruneLanSyncVersionSelections(groups, selections);
+            errors = [];
+            render();
+        });
+    });
+    restoreBtn.addEventListener("click", () => {
+        const count = Object.keys(selections).length;
+        if (!count || busy) return;
+        confirm("批量恢复历史版本", `将恢复 ${count} 个文件选定的历史版本；恢复前会按当前版本策略归档现有文件，恢复成功后对应历史版本会从列表移除。`, () => {
+            void doRestore();
+        });
+    });
+    listEl.addEventListener("change", (ev: Event) => {
+        const input = (ev.target as HTMLElement).closest("input[data-pick]") as HTMLInputElement | null;
+        if (!input || busy) return;
+        const groupIdx = Number(input.dataset.pick);
+        const group = currentFilter().groups[groupIdx];
+        if (!group) return;
+        const at = Number(input.value) || 0;
+        selections = {...selections, [group.rel]: at};
+        errors = [];
+        render();
+    });
     listEl.addEventListener("click", (ev: MouseEvent) => {
-        const btn = (ev.target as HTMLElement).closest("button[data-act]") as HTMLButtonElement | null;
-        if (!btn) return;
-        const idx = Number(btn.dataset.idx);
-        const entry = entries[idx];
+        const target = ev.target as HTMLElement;
+        const unpick = target.closest("[data-unpick]") as HTMLButtonElement | null;
+        if (unpick) {
+            const group = currentFilter().groups[Number(unpick.dataset.unpick)];
+            if (group) {
+                const next = {...selections};
+                delete next[group.rel];
+                selections = next;
+                errors = [];
+                render();
+            }
+            return;
+        }
+        const btn = target.closest("button[data-act]") as HTMLButtonElement | null;
+        if (!btn || busy) return;
+        const rel = String(btn.dataset.rel || "");
+        const at = Number(btn.dataset.at) || 0;
+        const entry = allEntries.find(e => e.rel === rel && (Number(e.archivedAt) || 0) === at);
         if (!entry) return;
         const act = btn.dataset.act;
-        if (act === "restore") {
-            confirm("恢复历史版本", `把「${entry.rel}」恢复为 ${fmtTime(entry.archivedAt)} 的版本吗？当前文件会先按版本策略归档。`, () => {
-                void (async () => {
-                    setStatus("恢复中…");
-                    try {
-                        await restoreLanSyncVersion(plugin, task, entry);
-                        setStatus(`已恢复 ${entry.rel}`);
-                        await reload();
-                    } catch (e) {
-                        setStatus(`恢复失败: ${(e as Error)?.message || e}`, true);
-                    }
-                })();
-            });
-        } else if (act === "delete") {
+        if (act === "delete") {
             confirm("删除历史版本", `删除「${entry.rel}」在 ${fmtTime(entry.archivedAt)} 的历史版本？此操作不可恢复。`, () => {
                 void (async () => {
                     try {
-                        await deleteLanSyncVersion(plugin, task, entry);
+                        await deleteLanSyncVersion(plugin as any, task, entry);
                         setStatus(`已删除 ${entry.rel} 的该历史版本`);
+                        errors = [];
                         await reload();
                     } catch (e) {
                         setStatus(`删除失败: ${(e as Error)?.message || e}`, true);
@@ -1359,17 +1580,24 @@ export function openLanSyncVersionsDialog(plugin: any, task: LanSyncTask): Dialo
             });
         }
     });
-    q("#syfe-lv-clear").addEventListener("click", () => {
-        if (!entries.length) return;
-        confirm("清空历史版本", `删除任务「${task.name || task.id}」的全部 ${entries.length} 个历史版本？此操作不可恢复。`, () => {
+    clearBtn.addEventListener("click", () => {
+        if (!allEntries.length || busy) return;
+        confirm("清空历史版本", `删除任务「${task.name || task.id}」的全部 ${allEntries.length} 个历史版本？此操作不可恢复。`, () => {
             void (async () => {
+                busy = true;
                 setStatus("清理中…");
+                render();
                 try {
-                    const n = await clearLanSyncVersions(plugin, task);
+                    const n = await clearLanSyncVersions(plugin as any, task);
+                    selections = {};
+                    errors = [];
+                    busy = false;
                     setStatus(`已清空 ${n} 个历史版本`);
                     await reload();
                 } catch (e) {
+                    busy = false;
                     setStatus(`清空失败: ${(e as Error)?.message || e}`, true);
+                    render();
                 }
             })();
         });

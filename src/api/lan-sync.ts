@@ -9182,6 +9182,134 @@ export async function loadLanSyncVersions(plugin: PluginWithConfig, taskId: stri
     return list.slice().sort((a, b) => (b.archivedAt || 0) - (a.archivedAt || 0));
 }
 
+/** 历史版本按原始文件路径分组（参考 Syncthing restoreVersions 树）：组内按归档时间从新到旧，组按路径不区分大小写排序。 */
+export interface LanSyncVersionGroup {
+    rel: string;
+    versions: LanSyncVersionEntry[];
+}
+
+export interface LanSyncVersionFilterOptions {
+    /** 按路径筛选（不区分大小写，反斜杠按 / 处理；对应 Syncthing Filter by name） */
+    text?: string;
+    /** 归档时间下界（毫秒，含）；对应 Syncthing Filter by date 开始 */
+    startMs?: number;
+    /** 归档时间上界（毫秒，含）；对应 Syncthing Filter by date 结束 */
+    endMs?: number;
+}
+
+/** 路径 -> 归档时间（毫秒）的选择映射（参考 Syncthing /rest/folder/versions POST 请求体）。 */
+export type LanSyncVersionSelections = Record<string, number>;
+export type LanSyncVersionMassAction = "unset" | "latest" | "oldest";
+
+export function groupLanSyncVersions(entries: LanSyncVersionEntry[]): LanSyncVersionGroup[] {
+    const buckets = new Map<string, LanSyncVersionEntry[]>();
+    for (const entry of Array.isArray(entries) ? entries : []) {
+        const rel = String(entry?.rel || "").trim();
+        if (!rel) continue;
+        const list = buckets.get(rel);
+        if (list) list.push(entry);
+        else buckets.set(rel, [entry]);
+    }
+    const groups: LanSyncVersionGroup[] = [];
+    for (const [rel, versions] of buckets) {
+        groups.push({
+            rel,
+            versions: versions.slice().sort((a, b) => (Number(b.archivedAt) || 0) - (Number(a.archivedAt) || 0)),
+        });
+    }
+    groups.sort((a, b) => {
+        const cmp = a.rel.toLowerCase().localeCompare(b.rel.toLowerCase());
+        return cmp !== 0 ? cmp : a.rel.localeCompare(b.rel);
+    });
+    return groups;
+}
+
+/** 按文件名与归档时间范围筛选分组（日期范围包含端点；开始晚于结束自然无结果）。 */
+export function filterLanSyncVersionGroups(groups: LanSyncVersionGroup[], opts: LanSyncVersionFilterOptions = {}): LanSyncVersionGroup[] {
+    const text = String(opts?.text || "").trim().toLowerCase().replace(/\\/g, "/");
+    const hasStart = Number.isFinite(Number(opts?.startMs));
+    const hasEnd = Number.isFinite(Number(opts?.endMs));
+    const start = hasStart ? Number(opts.startMs) : -Infinity;
+    const end = hasEnd ? Number(opts.endMs) : Infinity;
+    const out: LanSyncVersionGroup[] = [];
+    for (const group of Array.isArray(groups) ? groups : []) {
+        if (text && !group.rel.toLowerCase().replace(/\\/g, "/").includes(text)) continue;
+        const versions = group.versions.filter(v => {
+            const t = Number(v.archivedAt) || 0;
+            return t >= start && t <= end;
+        });
+        if (versions.length) out.push({rel: group.rel, versions});
+    }
+    return out;
+}
+
+/** 筛选条件变化后移除不可见分组或不在日期范围内的选择，确保「恢复所选」只恢复当前所见内容。 */
+export function pruneLanSyncVersionSelections(groups: LanSyncVersionGroup[], selections: LanSyncVersionSelections): LanSyncVersionSelections {
+    const visible = new Map<string, Set<number>>();
+    for (const group of groups) visible.set(group.rel, new Set(group.versions.map(v => Number(v.archivedAt) || 0)));
+    const out: LanSyncVersionSelections = {};
+    for (const [rel, at] of Object.entries(selections || {})) {
+        const stamp = Number(at);
+        if (visible.get(rel)?.has(stamp)) out[rel] = stamp;
+    }
+    return out;
+}
+
+/** 批量选择（参考 Syncthing restoreVersions.massAction）：对当前分组分别选择最新/最早/不恢复。 */
+export function applyLanSyncVersionMassAction(
+    groups: LanSyncVersionGroup[],
+    selections: LanSyncVersionSelections,
+    action: LanSyncVersionMassAction,
+): LanSyncVersionSelections {
+    const out: LanSyncVersionSelections = {...(selections || {})};
+    for (const group of Array.isArray(groups) ? groups : []) {
+        if (!group.versions.length) continue;
+        if (action === "unset") {
+            delete out[group.rel];
+        } else if (action === "latest") {
+            out[group.rel] = Number(group.versions[0].archivedAt) || 0;
+        } else if (action === "oldest") {
+            out[group.rel] = Number(group.versions[group.versions.length - 1].archivedAt) || 0;
+        }
+    }
+    return out;
+}
+
+export interface LanSyncVersionRestoreResult {
+    restored: Array<{rel: string; archivedAt: number}>;
+    errors: Array<{rel: string; error: string}>;
+}
+
+/** 批量恢复历史版本（参考 Syncthing POST /rest/folder/versions）：按路径逐个恢复，单个失败不中断，返回失败清单。 */
+export async function restoreLanSyncVersionsBatch(
+    plugin: PluginWithConfig,
+    task: LanSyncTask,
+    selections: LanSyncVersionSelections,
+): Promise<LanSyncVersionRestoreResult> {
+    const entries = await loadLanSyncVersions(plugin, task.id);
+    const byKey = new Map<string, LanSyncVersionEntry>();
+    for (const entry of entries) {
+        byKey.set(`${entry.rel}\u0000${Number(entry.archivedAt) || 0}`, entry);
+    }
+    const restored: Array<{rel: string; archivedAt: number}> = [];
+    const errors: Array<{rel: string; error: string}> = [];
+    for (const rel of Object.keys(selections || {}).sort()) {
+        const at = Number(selections[rel]);
+        const entry = byKey.get(`${rel}\u0000${at}`);
+        if (!entry) {
+            errors.push({rel, error: "版本不存在或已被清理"});
+            continue;
+        }
+        try {
+            await restoreLanSyncVersion(plugin, task, entry);
+            restored.push({rel, archivedAt: at});
+        } catch (e) {
+            errors.push({rel, error: String((e as Error)?.message || e)});
+        }
+    }
+    return {restored, errors};
+}
+
 function lanVersionStamp(ms: number): string {
     const d = new Date(ms);
     const pad = (n: number) => String(n).padStart(2, "0");

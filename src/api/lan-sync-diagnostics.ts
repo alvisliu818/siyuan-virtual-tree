@@ -43,7 +43,7 @@ import {lanSyncDataFolderPath, workspaceRuntimeRoot} from "../utils/external-sto
 import {deviceLocalRoot} from "../utils/sync-root";
 import {serializeLanSharedRoots} from "../utils/lan-shared-roots";
 import {parseLanLinks} from "../utils/lan-links";
-import {getLanTempWebSharePagesSnapshot} from "./lan-sync-temp";
+import {getLanTempWebSharePagesSnapshot, normalizeLanTempSendMode, listLanTempOutgoingJobs} from "./lan-sync-temp";
 import {listLanTombstones} from "./lan-sync-tombstones";
 import {getNativeRequire} from "../utils/native-require";
 import {buildLanSyncPrometheusMetrics} from "./lan-sync-metrics";
@@ -592,7 +592,7 @@ const LAN_BACKUP_STRING_KEYS = new Set([
     "lanSyncAuditFile", "lanSyncListenHost", "lanSyncAlwaysLocalNets", "lanSyncMinHomeDiskFree",
     "lanSyncRunWifiWhitelist", "lanSyncKnownWifiSsids", "lanSyncRunPowerSource", "lanSyncDebugFacilities",
     "lanDiscoveryMulticastAddr", "lanDiscoveryInterfaceWhitelist", "lanDiscoveryInterfaceBlacklist",
-    "lanTempDeviceType", "lanTempDeviceModel", "lanTempLocalSendMulticastGroup",
+    "lanTempDeviceType", "lanTempDeviceModel", "lanTempLocalSendMulticastGroup", "lanTempSendMode",
 ]);
 
 type LanBackupParseResult = {
@@ -957,6 +957,13 @@ export function parseLanSyncConfigBackup(raw: string): LanBackupParseResult {
         if (key === "lanTempDeviceModel") {
             patch[key] = normalizeLanTempDeviceModel(patch[key]);
         }
+        if (key === "lanTempSendMode") {
+            const rawMode = String(patch[key] || "").trim();
+            if (rawMode && rawMode !== "single" && rawMode !== "multiple") {
+                throw new Error("备份中的临时发送模式无效（只能是 single 或 multiple）");
+            }
+            patch[key] = normalizeLanTempSendMode(rawMode);
+        }
         if (key === "lanTempLocalSendMulticastGroup") {
             const rawGroup = String(patch[key] || "").trim();
             if (rawGroup && !isValidLocalSendMulticastGroup(rawGroup)) {
@@ -1237,6 +1244,8 @@ export async function buildLanSyncSupportBundle(plugin: Plugin & {config: any}):
         temporalDevice: {
             type: lanDeviceType(plugin),
             model: lanDeviceModel(plugin),
+            sendMode: normalizeLanTempSendMode(config.lanTempSendMode),
+            outgoingJobsRunning: listLanTempOutgoingJobs().filter(j => j.status === "running").length,
             webShareAutoAccept: config.lanTempWebShareAutoAccept === true,
             webShareDownloadAutoAccept: config.lanTempWebShareDownloadAutoAccept === true,
         },

@@ -362,7 +362,7 @@ import {loadStartPage, itemFromPath, itemFromDoc, toggleInGroup, START_PAGE_CHAN
 import {isVirtualPath, virtualId, initMountStore, getMountList, dropSyDocMounts} from "./utils/virtual-tree";
 import {initBaiduPanStore} from "./api/baidu-pan";
 import {openBaiduPanDialog} from "./components/baidu-pan-dialog";
-import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest} from "./api/lan-sync";
+import {startLanSyncServer, stopLanSyncServer, isLanSyncServerRunning, executeAgentOp, agentOwnRoots, parseLanSyncTasks, saveLanSyncTasks, formatLanSyncReport, loadLanHeldDeletions, relPathAllowed, lanUpdatePluginFromPeer, fetchLanPluginPackage, installLanPluginPackage, getLanSyncConcurrencyDebug, resetAllLanSyncBaselines, clearAllLanSyncVersions, resolveLanSyncRateLimit, resolveLanScanProgressIntervalMs, shouldLimitLanSyncPeer, getLanIncomingRequestBudgetDebug, resetLanIncomingRequestBudgetDebug, resolveLanSyncMaxConcurrentIncomingMb, normalizeLanSyncListenHost, normalizeLanMinHomeDiskFree, getLanMinHomeDiskFreeStatus, lanSyncServerListenHost, checkLanHomeDiskFree, assertLanRemoteAllowed, normalizeLanVersionEnv, parseLanVersionEnv, normalizeLanCopyRangeMethod, copyLanNativeFile, runExternalLanVersionCommand, lanSyncFoldPath, isLanSyncInternalRel, findLanCaseConflicts, normalizeLanPullMaxPendingKiB, normalizeLanMaxConcurrentWrites, createLanPullPendingBudget, pruneVersionList, lanSyncReferenceEnhancements0504ForTest, lanSyncReferenceEnhancements0505ForTest, lanSyncReferenceEnhancements0507ForTest, lanSyncReferenceEnhancements0508ForTest, emptyLanSyncReport, recordLanSyncFailedItems, listLanFailedItems, clearLanFailedItems, clearAllLanFailedItems, getLanFailedItemsFromReport, classifyLanSyncFailureReason, setAllLanSyncTasksPaused, computeLanSyncSummaryStats, collectLanRemotePlannedPaths, resolveLanTaskPeerIdentity, lanSyncCompletionPercent, checkLanFolderHealth, seedLanFolderMarkerRecordForTest, clearLanFolderMarkerRecordForTest, seedLanSyncBaselineForTest, clearSyncBaseline, type SyncPlanChoice, LAN_SYNC_DEVICE_ID_HEADER, LAN_SYNC_DEVICE_NAME_HEADER, inspectLanIgnorePath, lanFetchDirectForTest, getLanHttpConnectionLimitStats, resetLanHttpConnectionLimiterForTest, detectLanCloudPlaceholderRelsForTest, groupLanSyncVersions, filterLanSyncVersionGroups, pruneLanSyncVersionSelections, applyLanSyncVersionMassAction, restoreLanSyncVersionsBatch} from "./api/lan-sync";
 import {recordLanRecentChangesFromReport, listLanRecentChanges, clearLanRecentChanges, filterLanRecentChanges, withoutUselessRecentChanges, formatLanRecentFolderPath, fileNameOfRecentPath, canOpenLanRecentChange, formatLanRecentTime, LAN_RECENT_CHANGES_KEY} from "./api/lan-sync-recent-changes";
 import {recordLanPendingDeviceRequest, recordLanPendingFolderRequest, summarizeLanPendingAccess, getLanPendingAccessStore, resetLanPendingAccessForTest, restoreLanPendingAccessForTest, ignoreLanPendingDevice, ignoreLanPendingFolder, dismissLanPendingDevice, dismissLanPendingFolder, restoreLanIgnoredDevice, restoreLanIgnoredFolder, clearLanPendingRequests, formatLanPendingAccessDetail, formatLanPendingDeviceLine, formatLanPendingFolderLine, LAN_PENDING_TTL_MS} from "./api/lan-sync-pending";
 import {recordLanDeviceSeen, recordLanFolderScan, recordLanFolderStatsFromReport, getLanDeviceStatsSnapshot, getLanFolderStatsForTask, getLanPeerStatsStoreForTest, restoreLanPersistentStatsForTest, resetLanPersistentStatsForTest, flushLanPersistentStats, summarizeLanPersistentStats, formatLanStatsSummaryDetail, formatLanDeviceStatsBrief, formatLanFolderStatsBrief, formatLanFolderStatsLine, LAN_PEER_STATS_SESSION_GAP_MS, LAN_PEER_STATS_MAX_DEVICES} from "./api/lan-sync-peer-stats";
@@ -394,7 +394,7 @@ import {getNativeRequire} from "./utils/native-require";
 import {buildLanSyncDiagnosticsReport, buildLanSyncSupportBundle, serializeLanSyncConfigBackup, applyLanSyncConfigBackup, encryptLanSyncConfigBackup, decryptLanSyncConfigBackup, isLanSyncEncryptedBackup, normalizeLanSyncBackupDirInput, resolveLanSyncBackupDir, writeLanSyncBackupFileToDir, readLatestLanSyncBackupFromDir, getLanSystemPathsSnapshot, getLanSystemVersionSnapshot, formatLanSystemPathsDetail, formatLanSystemVersionDetail} from "./api/lan-sync-diagnostics";
 import {buildLanSyncPrometheusMetrics, formatLanPrometheusMetrics} from "./api/lan-sync-metrics";
 import {recordLanSyncRun} from "./api/lan-diagnostics";
-import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog} from "./components/lan-sync-dialog";
+import {downloadLanSyncConfigBackup, downloadLanSyncConfigBackupWithPassword, downloadLanSyncSupportBundle, openLanSyncDialog, openLanSyncImportDialog, openLanSyncVersionsDialog} from "./components/lan-sync-dialog";
 import {openLanSyncRootsDialog} from "./components/lan-sync-roots-dialog";
 import {openLanSyncHistoryDialog} from "./components/lan-sync-history-dialog";
 import {openLanUnsyncedDialog} from "./components/lan-sync-unsynced-dialog";
@@ -512,6 +512,9 @@ import {
     lanTempLocalSendV3Nonce, lanTempLocalSendV3Register, lanTempLocalSendV3Probe,
     getLanTempWebSharePagesSnapshot, resolveLanTempWebSharePagesDir, ensureLanTempWebSharePagesDir, resolveLocalSendSenderIdentity,
     cancelActiveLanTempTransfers, cleanupStaleLanTempArtifacts, getLocalSendV3NonceSnapshot,
+    lanTempSendModeOf, normalizeLanTempSendMode, startLanTempOutgoingJob, cancelLanTempOutgoingJob, dismissLanTempOutgoingJob,
+    clearFinishedLanTempOutgoingJobs, clearLanTempOutgoingJobs, listLanTempOutgoingJobs, getLanTempOutgoingJob,
+    setLanTempOutgoingJobTestModeForTest, resetLanTempOutgoingJobsForTest,
     type LanTempConnection,
 } from "./api/lan-sync-temp";
 import {importDocLinkPlacements, startDocLinkPlacementWatcher} from "./api/doc-link-placements";
@@ -2397,6 +2400,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     private lanTempLocalSendHttpsPortInput?: HTMLInputElement;
     private lanTempLocalSendMulticastGroupInput?: HTMLInputElement;
     private lanTempAutoFinishInput?: HTMLInputElement;
+    private lanTempSendModeInput?: HTMLSelectElement;
     private lanSyncOnStartupInput?: HTMLInputElement;
     private lanSyncAutoMinutesInput?: HTMLInputElement;
     private lanSyncAutoSwitchInput?: HTMLInputElement;
@@ -13372,7 +13376,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     }
 
     async lanTempNoticeDialogOpenForTest(kind: any, opts?: any): Promise<any> {
-        openLanTempNoticeDialog(kind === "quickSaveFavorites" || kind === "encryptionDisabled" ? kind : "quickSave", opts || {});
+        openLanTempNoticeDialog(kind === "quickSaveFavorites" || kind === "encryptionDisabled" || kind === "sendMode" ? kind : "quickSave", opts || {});
         await new Promise(resolve => setTimeout(resolve, 140));
         return readLanTempNoticeDialogSnapshot();
     }
@@ -13481,6 +13485,47 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
 
     lanTempResetDownloadShareForTest(): void {
         resetLanTempDownloadShareForTest();
+    }
+
+    /** 测试用：多设备/后台发送任务（参考 LocalSend SendMode.multiple）。 */
+    lanTempSendModeForTest(): string {
+        return lanTempSendModeOf(this as any);
+    }
+
+    lanTempResetOutgoingJobsForTest(): void {
+        resetLanTempOutgoingJobsForTest();
+    }
+
+    lanTempSetOutgoingJobTestModeForTest(mode: string): void {
+        setLanTempOutgoingJobTestModeForTest(mode);
+    }
+
+    lanTempStartOutgoingJobForTest(input: any): any {
+        return startLanTempOutgoingJob(this as any, input || {});
+    }
+
+    lanTempListOutgoingJobsForTest(): any[] {
+        return listLanTempOutgoingJobs();
+    }
+
+    lanTempGetOutgoingJobForTest(id: string): any {
+        return getLanTempOutgoingJob(id) || null;
+    }
+
+    lanTempCancelOutgoingJobForTest(id: string): boolean {
+        return cancelLanTempOutgoingJob(id);
+    }
+
+    lanTempDismissOutgoingJobForTest(id: string): boolean {
+        return dismissLanTempOutgoingJob(id);
+    }
+
+    lanTempClearFinishedOutgoingJobsForTest(): number {
+        return clearFinishedLanTempOutgoingJobs();
+    }
+
+    lanTempClearOutgoingJobsForTest(): number {
+        return clearLanTempOutgoingJobs();
     }
 
     /** 测试用：重置 HTTP 连接限额计数。 */
@@ -13820,6 +13865,39 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
     /** 调试/测试:清空全部历史版本并返回统计 */
     async lanSyncClearAllVersionsForTest(): Promise<string> {
         return JSON.stringify(await clearAllLanSyncVersions(this as any));
+    }
+
+    /** 测试用：历史版本分组/筛选/选择剪除/批量选择纯函数。 */
+    lanSyncGroupVersionsForTest(entries: any[]): string {
+        return JSON.stringify(groupLanSyncVersions(Array.isArray(entries) ? entries : []));
+    }
+
+    lanSyncFilterVersionsForTest(groups: any[], opts: any): string {
+        return JSON.stringify(filterLanSyncVersionGroups(Array.isArray(groups) ? groups : [], opts || {}));
+    }
+
+    lanSyncPruneVersionSelectionsForTest(groups: any[], selections: any): string {
+        return JSON.stringify(pruneLanSyncVersionSelections(Array.isArray(groups) ? groups : [], selections || {}));
+    }
+
+    lanSyncMassActionVersionsForTest(groups: any[], selections: any, action: string): string {
+        return JSON.stringify(applyLanSyncVersionMassAction(Array.isArray(groups) ? groups : [], selections || {}, action as any));
+    }
+
+    /** 测试用：打开指定任务（缺省首个）的 Restore Versions 对话框。 */
+    openLanSyncVersionsDialogForTest(taskId?: string): boolean {
+        const tasks = parseLanSyncTasks(this.config?.lanSyncTasks);
+        const task = tasks.find(t => t.id === taskId) || tasks[0];
+        if (!task) return false;
+        openLanSyncVersionsDialog(this as any, task);
+        return true;
+    }
+
+    /** 测试用：批量恢复历史版本，返回 restored/errors 明细。 */
+    async lanSyncRestoreVersionsForTest(taskId: string, selections: any): Promise<string> {
+        const task = parseLanSyncTasks(this.config?.lanSyncTasks).find(t => t.id === taskId);
+        if (!task) throw new Error("测试任务不存在");
+        return JSON.stringify(await restoreLanSyncVersionsBatch(this as any, task, selections || {}));
     }
 
     /** 调试/测试:重置全部同步基线并返回统计 */
@@ -20570,6 +20648,12 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         this.lanTempAutoFinishInput.className = "b3-switch";
         addRow("lanSync", "临时发送完成后自动关闭窗口", "默认关闭：开启后使用「局域网临时传送」发送文件或快速文本消息成功时，自动关闭临时传送窗口；取消、失败或手动关闭不会触发", this.lanTempAutoFinishInput);
 
+        this.lanTempSendModeInput = document.createElement("select");
+        this.lanTempSendModeInput.id = "syfe-ls-settings-temp-send-mode";
+        this.lanTempSendModeInput.className = "b3-select";
+        this.lanTempSendModeInput.innerHTML = `<option value="single">单设备发送（1:1，前台）</option><option value="multiple">多设备发送（1:n，后台并行）</option>`;
+        addRow("lanSync", "临时发送模式", "单设备发送 1:1 时一次只发送给一台设备，关闭窗口会取消当前发送；多设备发送 1:n 时点击设备或发送按钮会创建后台发送任务，可连续向多台设备并行发送，关闭临时传送窗口后任务继续运行，重新打开窗口可查看进度/取消。默认单设备发送", this.lanTempSendModeInput);
+
         this.lanSyncDataDirInput = document.createElement("input");
         this.lanSyncDataDirInput.id = "syfe-ls-settings-data-dir";
         this.lanSyncDataDirInput.className = "b3-text-field";
@@ -21696,6 +21780,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         if (this.lanTempLocalSendHttpsPortInput) this.lanTempLocalSendHttpsPortInput.value = String(this.config.lanTempLocalSendHttpsPort ?? LS_HTTPS_DEFAULT_PORT);
         if (this.lanTempLocalSendMulticastGroupInput) this.lanTempLocalSendMulticastGroupInput.value = normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup);
         if (this.lanTempAutoFinishInput) this.lanTempAutoFinishInput.checked = this.config.lanTempAutoFinish === true;
+        if (this.lanTempSendModeInput) this.lanTempSendModeInput.value = normalizeLanTempSendMode(this.config.lanTempSendMode);
         this.renderLanSyncInfo();
         if (this.lanSyncOnStartupInput) this.lanSyncOnStartupInput.checked = this.config.lanSyncOnStartup === true;
         if (this.lanSyncAutoMinutesInput) this.lanSyncAutoMinutesInput.value = String(this.config.lanSyncAutoMinutes ?? 1);
@@ -22576,6 +22661,7 @@ export default class FileEditorPlugin extends BrowserFeaturePlugin {
         lanTempLocalSendHttpsPort: this.lanTempLocalSendHttpsPortInput ? normalizeLocalSendHttpsPort(this.lanTempLocalSendHttpsPortInput.value) : normalizeLocalSendHttpsPort(this.config.lanTempLocalSendHttpsPort),
             lanTempLocalSendMulticastGroup: this.lanTempLocalSendMulticastGroupInput ? normalizeLocalSendMulticastGroup(this.lanTempLocalSendMulticastGroupInput.value) : normalizeLocalSendMulticastGroup(this.config.lanTempLocalSendMulticastGroup),
             lanTempAutoFinish: this.lanTempAutoFinishInput ? this.lanTempAutoFinishInput.checked : this.config.lanTempAutoFinish === true,
+            lanTempSendMode: this.lanTempSendModeInput ? normalizeLanTempSendMode(this.lanTempSendModeInput.value) : normalizeLanTempSendMode(this.config.lanTempSendMode),
             lanTempToken: String(this.config.lanTempToken || ""),
             lanSyncOnStartup: this.lanSyncOnStartupInput?.checked ?? false,
             lanSyncAutoMinutes: (this.lanSyncAutoMinutesInput && this.lanSyncAutoMinutesInput.value.trim() !== "")

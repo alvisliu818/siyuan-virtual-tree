@@ -377,6 +377,7 @@ export interface EditorConfig {
     lanTempLocalSendTlsKey?: string; // LocalSend HTTPS 证书私钥 PEM（自动生成并持久化）
     lanTempLocalSendTlsFingerprint?: string; // LocalSend HTTPS 证书指纹（SHA-256 DER 大写 hex）
     lanTempAutoFinish?: boolean;    // 发送临时文件完成后自动关闭临时传送窗口（参考 LocalSend autoFinish，默认关）
+    lanTempSendMode?: "single" | "multiple"; // 临时发送模式（参考 LocalSend SendMode：single 单设备 1:1 / multiple 多设备后台 1:n，默认 single）
     lanTempToken: string;           // 临时传送专用令牌（与服务端同步令牌隔离，仅开启接收时随 UDP 发现广播）
     lanSyncTasks: string;            // 同步任务列表(JSON 数组,见 api/lan-sync.ts LanSyncTask)
     lanSyncSharedRoots: string;      // 独立共享根(JSON 数组,见 api/lan-sync.ts LanSharedRoot);不绑定同步任务
@@ -1049,6 +1050,7 @@ export const DEFAULT_CONFIG: EditorConfig = {
             lanTempLocalSendHttpsPort: 53317,
             lanTempLocalSendMulticastGroup: "224.0.0.167",
             lanTempAutoFinish: false,
+            lanTempSendMode: "single",
             lanTempToken: "",
     lanSyncTasks: "",                // 空 = 无任务
     lanSyncSharedRoots: "",          // 空 = 无独立共享根(任务根仍自动共享)
